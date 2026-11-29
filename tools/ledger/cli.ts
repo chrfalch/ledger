@@ -689,12 +689,12 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const labelGroup = notesGroup
     .command('label')
     .description('Add labels to a task or remove them. A label is 1 to 40 lowercase letters, digits, dots, underscores and hyphens; ledger list --label <label> lists the tasks that carry it.');
-  notesCommand(labelGroup, 'add', 'Add each label the task lacks, after its others. A label no task had before gets the palette colour the fewest labels have, and keeps it.')
+  notesCommand(labelGroup, 'add', 'Add each label the task lacks, after its others, and to each live descendant task that lacks it. A label no task had before gets the palette colour the fewest labels have, and keeps it.')
     .argument('<labels...>', 'the labels, such as sdk-59; uppercase is lowered')
-    .action((labels: string[], { task }: TaskOption) => written(addLabels(context, task, labels), addLabelsText));
-  notesCommand(labelGroup, 'remove', 'Remove each label from the task. A label the task lacks fails, and then none is removed.')
+    .action((labels: string[], { task }: TaskOption) => written(addLabels(context, task, labels), (done) => addLabelsText(context, done)));
+  notesCommand(labelGroup, 'remove', 'Remove each label from the task and from each live descendant task that has it. A label the task lacks fails, and then none is removed anywhere.')
     .argument('<labels...>', 'the labels')
-    .action((labels: string[], { task }: TaskOption) => written(removeLabels(context, task, labels), removeLabelsText));
+    .action((labels: string[], { task }: TaskOption) => written(removeLabels(context, task, labels), (done) => removeLabelsText(context, done)));
   notesCommand(notesGroup, 'next', 'Set the next step, in place of the one there.')
     .argument('<text>', 'exactly one action, with the agent and effort to use')
     .action((text: string, { task }: TaskOption) => written(setNext(context, task, text), setNextText));
@@ -788,7 +788,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       else console.log(shown.length === 0 && labels.length > 0 ? noneCarry(labels, `child task of ${task.slug}`) : parentView(task, repo, shown, painter()));
     });
   const childChanges = [
-    ['add', 'Make <child> a child task of <slug>, in the ledgers of both.'],
+    ['add', 'Make <child> a child task of <slug>, in the ledgers of both. <child> gets each label of <slug> it lacks, after its own.'],
     ['remove', 'Remove <child> from the children of <slug>, in the ledgers of both.'],
     ['start', 'Mark <child> "(started <date>)" on its line under ## Children of <slug>.'],
   ] as const;

@@ -299,6 +299,20 @@ repeatable `--label <l>`, which keeps only the tasks that carry every label
 named; `tree show` keeps the parent row and filters its children. The plugin
 commands pass `--label` through unchanged (principle 6).
 
+**Decision D54 (2026-11-29):** a tree carries its parent's labels, so
+`--label` on a tree finds every part of it. `ledger tree add` gives the child,
+and each of its live descendants, every label of the parent it lacks, after
+its own. `ledger notes label add|remove` on a task does the same to each live
+descendant, active or backlog, in any repo; an archived or retired task is
+left alone. Remove still fails, with nothing written, when the named task
+lacks the label; a descendant that lacks it is skipped. `ledger tree remove`
+changes no labels, because no record says which labels were inherited. A
+descendant on another machine is never written. It is named under `skipped`,
+with the reason `elsewhere`, only when its copy here shows its labels would
+change. The JSON fields `added`, `descendants` and `skipped` are left out when
+empty. An agent changes labels only when the operator asks; the naming
+guidance is in `rules/50-labels.md`, and the CLI checks only the characters.
+
 On git storage, the registry is one file a label, `labels/<label>.json` in
 the clone, committed and pushed with the ledgers. Two machines can each give a
 label its first colour before either syncs. The sync then meets two versions
@@ -514,9 +528,9 @@ The agent changes a task only through `ledger` commands. **Decision D30
 | | `report --step <n> --file <path>` / `report --parent "<text>"` | Step reports; the report to the parent |
 | | `note "<text>"` | General notes (D29) |
 | | `next "<text>"` | Next step |
-| | `label add <label…>` / `label remove <label…>` | Labels, and the colour of a label first used (D53) |
+| | `label add <label…>` / `label remove <label…>` | Labels of the task and its live descendants, and the colour of a label first used (D53, D54) |
 | | `check` | Structure and size check |
-| `ledger tree` | `show [<slug>]`, `add`, `remove`, `start`, `order`, `depends`, `next` | Parents, children, order, dependencies (D16) |
+| `ledger tree` | `show [<slug>]`, `add`, `remove`, `start`, `order`, `depends`, `next` | Parents, children, order, dependencies; `add` copies the parent's labels (D16, D54) |
 | `ledger store` | `migrate`, `repair`, `check`, `sync` | The store (D1, D9) |
 | `ledger worktrees` | as today | Worktree and build folders |
 
@@ -907,6 +921,15 @@ Decided 2026-11-27:
   file a label, and a sync keeps the earlier entry when two machines first
   used a label at once (section 5.5).
 
+Decided 2026-11-29:
+
+- **D54** A child gets its parent's labels. `ledger tree add` copies the
+  labels the child and its live descendants lack, and `ledger notes label
+  add|remove` reaches every live descendant; `ledger tree remove` changes no
+  labels. A descendant on another machine is not written and is named as
+  skipped. Reason: `--label` on a tree should find every part of it
+  (section 5.5).
+
 ## 15. From today to this spec
 
 | Area | Today | Work |
@@ -927,7 +950,7 @@ Decided 2026-11-27:
 | Repo identity (D10) | remote address, normalized by `remoteKey` in `tools/ledger/repo-key.ts` as D10 says, else the main checkout's path; a remote that is a local path keeps its case; `ledger store migrate --repo-ids` converts old tasks once and keeps an alias map; `ledger store repair --remote` files a renamed remote's tasks under the new key and keeps the old address as an alias; before a move starts, a task stays under the old key when its main checkout is gone or belongs to another repo, when it names no main and no alias exists yet, or when the new key has a live task with its title's slug; it refuses the whole command, moving nothing, when an alias of the old key files a live task whose slug the new key has, or when the new key is an alias of a third key already, as that would chain two aliases; it also moves evidence left under the old key whose archive copy is under the new key, and leaves an unreadable record there, names it and exits 1; it writes the aliases before the moves when the plan moves everything, so a run that stops after the moves leaves the alias a rerun finds, and takes them back when a move fails; evidence whose archive copy is under neither key stays and does not block the alias; on git storage a failed commit exits 1, keeps the aliases, which are never committed, and says to run `ledger store sync`, also when a move failed too; repair, commands and sync recognise pending moves when the alias points to the new key, the old HEAD path is gone on disk, HEAD has nothing at the new path or the same blob there under the same spelling, and the new file matches the new path by exact spelling and has the same blob; repair names an unreadable old evidence folder and exits 1; a rerun finishes a record or Markdown linked under both keys without checking the checkout again; it refuses an old key that shares the new key's store folder; file moves check the inode before removing a source or taking back a target, so a writer can reclaim a stale lock and keep its update, except in the limits LLP 0000 records; a dependency that names the old key names the task filed under the new one | none |
 | Hook failures (D11) | allowed, error not visible | failure log at session start |
 | LLP 0000 upkeep (D12) | the rule in `CONTRIBUTING.md`; the reviewer check in `agents/reviewer.md`; the `npm run llp` warning (`llp0000Warnings` in `tools/llp-refs.ts`); the other `npm run llp` checks, in [LLP 0000, Checks](0000-ledger-architecture.explainer.md#checks) | none |
-| Labels (D53) | `labels`, a field of the task record (`tools/ledger/record.ts`), checked by `labelsOf` in `tools/ledger/labels.ts`; the colour registry is the `Labels` interface in `tools/ledger/store.ts`, kept as `~/.claude/ledger-labels/<label>.json`, the `labels` table of `~/.claude/ledgers.db`, or `labels/<label>.json` in the git clone, where `resolveLabelConflicts` in `tools/ledger/sync.ts` keeps the earlier entry during a rebase; `labelPainter` renders them; `--label` filters `list`, `task archive`, `tree show` and `worktrees` (`tools/ledger/cli.ts`); the plugin passes it through (`withoutLabels` in `mods/ledger/hooks/register.ts`) | none |
+| Labels (D53, D54) | `labels`, a field of the task record (`tools/ledger/record.ts`), checked by `labelsOf` in `tools/ledger/labels.ts`; the colour registry is the `Labels` interface in `tools/ledger/store.ts`, kept as `~/.claude/ledger-labels/<label>.json`, the `labels` table of `~/.claude/ledgers.db`, or `labels/<label>.json` in the git clone, where `resolveLabelConflicts` in `tools/ledger/sync.ts` keeps the earlier entry during a rebase; `labelPainter` renders them; `--label` filters `list`, `task archive`, `tree show` and `worktrees` (`tools/ledger/cli.ts`); the plugin passes it through (`withoutLabels` in `mods/ledger/hooks/register.ts`); a parent's labels reach its live descendants through `relabelDescendants` in `tools/ledger/write.ts`, from `tree add` and `notes label add|remove` | none |
 | Design refs (D46) | `designRefs`, a field of the task record (`tools/ledger/record.ts`), set by `ledger task new --design-refs` with the LLPs that `/ledger:task` and `/ledger:go` pick | none |
 | LLP decisions (D47) | the Plan gate in `rules/10-operating-model.md` reads the design refs before the plan and puts lasting decisions in an LLP in the same PR; `agents/reviewer.md` checks that they reached one | none |
 | Deploy migration (D48) | `ledger store migrate --pending` lists the one-time moves from their own dry runs (`tools/ledger/pending.ts`); `bin/deploy` offers them after Deploy, has a Migrate menu entry, and runs them with `--migrate` (`tools/deploy.ts`, `tools/wizard.ts`) | none |

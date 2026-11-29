@@ -752,13 +752,15 @@ export type ParentAction = 'add' | 'remove' | 'start' | 'next' | 'ready';
 export type Blocked = { child: Ref; dependencies: Required<Dependency>[] };
 
 /**
- * What `ledger tree <action> <parent>` did. A start that marks nothing says why: the line is `already-marked` with
- * `mark`, or the child is `retired`. A next names the chain from the parent down to the child to start, empty for none;
- * with none, `blocked` names each child that waits for a task not done. A ready names the chain to every child that can
- * start now and to every child already started, and each child that waits.
+ * What `ledger tree <action> <parent>` did. An add names in `added` each label of the parent the child lacked, which it
+ * got, if any, and what the child's descendants got. A start that marks nothing says why: the line is `already-marked` with `mark`, or the child is `retired`.
+ * A next names the chain from the parent down to the child to start, empty for none; with none, `blocked` names each
+ * child that waits for a task not done. A ready names the chain to every child that can start now and to every child
+ * already started, and each child that waits.
  */
 export type ParentChange =
-  | { action: 'add' | 'remove'; parent: Ref; child: Ref }
+  | ({ action: 'add'; parent: Ref; child: Ref; added?: string[] } & Cascade)
+  | { action: 'remove'; parent: Ref; child: Ref }
   | { action: 'start'; parent: Ref; child: Ref; ledger: string; marked: boolean; reason?: 'already-marked' | 'retired'; mark?: ChildMark['kind'] }
   | { action: 'next'; parent: Ref; chain: Ref[]; blocked?: Blocked[] }
   | { action: 'ready'; parent: Ref; ready: Ref[][]; running: Ref[][]; blocked: Blocked[] };
@@ -786,8 +788,11 @@ export function runningLines(cwd: string, running: Ref[][]): string[] {
 export function parentChangeText({ cwd, paths }: Context, change: ParentChange): string {
   const name = nameFrom(cwd);
   switch (change.action) {
-    case 'add':
-      return `${name(change.child)} is a child of ${name(change.parent)}.`;
+    case 'add': {
+      const linked = `${name(change.child)} is a child of ${name(change.parent)}.`;
+      const got = change.added === undefined ? '' : ` It got the labels of ${name(change.parent)} it lacked: ${change.added.join(', ')}.`;
+      return `${linked}${got}${cascadeText(cwd, 'added to', change)}`;
+    }
     case 'remove':
       return `${name(change.child)} is no longer a child of ${name(change.parent)}.`;
     case 'start':
@@ -824,7 +829,7 @@ export function changeParent(context: Context, parentName: string, action: Paren
   return output;
 }
 
-type Linked = { task: Task; ref: Ref };
+export type Linked = { task: Task; ref: Ref };
 type ParentLine = NonNullable<Location['parent']>;
 
 /** The lines under the parent's ## Children that name `child`: in the parent as it was read, or else in `text`. */
@@ -919,19 +924,86 @@ function addChildTask(context: Context, tasks: Task[], parent: Linked, childRef:
     if (sibling !== child) updateLedger(context, sibling, (text) => setLocationBullet(text, 'order', String(place)));
   }
   // The child's line first: once it is written, running the same add again finishes the parent.
+  const inherited = parent.task.ledger.location.labels ?? [];
+  let added: string[] = [];
   updateLedger(context, child, (text) => {
     let changed: string | undefined = text;
     if (current === undefined) changed = addLocationBullet(changed, `- parent: ${linkFrom(childRef.main, parent.ref)}`);
     if (order !== undefined && changed !== undefined) changed = setLocationBullet(changed, 'order', String(order));
+    const own = parseLedger(text).location.labels ?? [];
+    added = inherited.filter((label) => !own.includes(label));
+    if (added.length > 0 && changed !== undefined) changed = setLocationBullet(changed, 'labels', withLabels(own, inherited).join(', '));
     if (changed === undefined) return fail(`${child.file} has no ## Location section.`);
     return changed === text ? undefined : changed;
   });
+  registerLabels(context.store, added);
   updateLedger(context, parent.task, (text) => {
     const listed = linesOf(parent, childRef, text).length > 0 ? text : addChild(text, childLine(parent, childRef, child.place));
     const sorted = sortChildLines(listed, parent, tasks, orders);
     return sorted === text ? undefined : sorted;
   });
-  return { action: 'add', parent: parent.ref, child: childRef };
+  const cascade = relabelDescendants(context, { task: child, ref: childRef }, (had) => withLabels(had, inherited));
+  return { action: 'add', parent: parent.ref, child: childRef, ...(added.length > 0 ? { added } : {}), ...cascade };
+}
+
+/** Each live task under `parent`: its children, each followed by its own descendants, each task once; a cycle ends the walk. */
+function liveDescendants(tasks: Task[], parent: Linked): Linked[] {
+  const found: Linked[] = [];
+  const visit = (from: Linked): void => {
+    for (const { ref, task } of listedChildren(from.task, from.ref.main, tasks).filter(isLive)) {
+      if (sameTask(ref, parent.ref) || found.some((known) => sameTask(known.ref, ref))) continue;
+      found.push({ task, ref });
+      visit({ task, ref });
+    }
+  };
+  visit(parent);
+  return found;
+}
+
+export const withLabels = (had: readonly string[], wanted: readonly string[]): string[] => [...had, ...wanted.filter((label) => !had.includes(label))];
+
+/** A descendant whose labels a change of labels changed, with the labels it got or lost. */
+export type Relabelled = Ref & { changed: string[] };
+/** A descendant whose labels a change of labels would change, which is not written: its ledger is on another machine. */
+export type Unrelabelled = Ref & { reason: 'elsewhere' };
+/** What a change of labels did to the descendants; each list only when it names any. */
+export type Cascade = { descendants?: Relabelled[]; skipped?: Unrelabelled[] };
+
+const changedLabels = (had: readonly string[], labels: readonly string[]): string[] => [...had, ...labels].filter((label) => had.includes(label) !== labels.includes(label));
+
+/**
+ * Sets the labels of each live descendant of `parent` to what `relabel` makes of its own. One on another machine is
+ * skipped when its copy here says its labels would change.
+ */
+export function relabelDescendants(context: Context, parent: Linked, relabel: (had: string[]) => string[]): Cascade {
+  const descendants: Relabelled[] = [];
+  const skipped: Unrelabelled[] = [];
+  for (const { task, ref } of liveDescendants(findTasks(context.store), parent)) {
+    if (task.elsewhere) {
+      const had = task.ledger.location.labels ?? [];
+      if (changedLabels(had, relabel(had)).length > 0) skipped.push({ ...ref, reason: 'elsewhere' });
+      continue;
+    }
+    let changed: string[] = [];
+    const written = updateLedger(context, task, (text) => {
+      const had = parseLedger(text).location.labels ?? [];
+      const labels = relabel(had);
+      changed = changedLabels(had, labels);
+      return changed.length === 0 ? undefined : setLocationBullet(text, 'labels', labels.length === 0 ? undefined : labels.join(', '));
+    });
+    if (written) descendants.push({ ...ref, changed });
+  }
+  return { ...(descendants.length > 0 ? { descendants } : {}), ...(skipped.length > 0 ? { skipped } : {}) };
+}
+
+/** The sentences that name the descendants a change of labels changed, and those it skipped; empty for none. */
+export function cascadeText(cwd: string, verb: 'added to' | 'removed from', { descendants = [], skipped = [] }: Cascade): string {
+  const name = nameFrom(cwd);
+  const them = new Set(descendants.flatMap(({ changed }) => changed)).size === 1 ? 'it' : 'them';
+  const which = descendants.length === 1 ? 'the descendant that' : 'the descendants that';
+  const changed = descendants.length === 0 ? '' : ` Also ${verb} ${descendants.map(name).join(', ')}, ${which} ${verb === 'added to' ? 'lacked' : 'had'} ${them}.`;
+  const far = skipped.length === 1 ? 'is on another machine, so its labels were' : 'are on other machines, so their labels were';
+  return skipped.length === 0 ? changed : `${changed} ${skipped.map(name).join(', ')} ${far} not changed.`;
 }
 
 /** A change of a parent and child writes both ledgers, so either one being elsewhere refuses it before the other is written. */
