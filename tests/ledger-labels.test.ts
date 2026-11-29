@@ -40,7 +40,7 @@ import { answerGh, APP_PATTERN, failed, ledgerOkHere, machine, remote, remoteFil
 const STORAGES = ['file', 'sqlite', 'git'] as const;
 const RESULT_MARKS = /[🟩🟥🟨]/u;
 
-type Setup = { h: string; app: string; storage: Storage; run: (cwd: string, args: string[], options?: InProcessOptions) => Promise<Ran> };
+type Setup = { h: string; app: string; storage: Storage; addRepo: (main: string) => string; run: (cwd: string, args: string[], options?: InProcessOptions) => Promise<Ran> };
 
 /** A git storage clone in `h` with no remote, so a command that pushes only reports that the push failed. */
 function makeClone(h: string): void {
@@ -55,12 +55,31 @@ function setup(t: TestContext, storage: Storage = 'file', { realGit = storage ==
   copyFileSync(path.join(REPO, 'ledger.template.md'), path.join(h, '.claude/ledger.template.md'));
   if (storage !== 'file') writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage }));
   if (storage === 'git') makeClone(h);
-  const app = repoFixtures(t, h, { realGit }).addRepo(path.join(h, 'repos/app'));
+  const { addRepo } = repoFixtures(t, h, { realGit });
+  const app = addRepo(path.join(h, 'repos/app'));
   if (realGit) writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\n');
   const run = (cwd: string, args: string[], { env, ...options }: InProcessOptions = {}): Promise<Ran> =>
     runInProcessWith(h, cwd, { ...options, env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '1', ...env } }, ...args);
-  return { h, app, storage, run };
+  return { h, app, storage, addRepo, run };
 }
+
+/** Runs `use` on the store of `s`, closed after. */
+function withStore<T>({ h, storage }: Setup, use: (store: LedgerStore) => T): T {
+  const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+  try {
+    return use(store);
+  } finally {
+    store.close?.();
+  }
+}
+
+const backlogText = (s: Setup, slug: string, main = s.app): string | undefined => withStore(s, (store) => store.backlog.read(repoKeyOf(main), slug)?.text);
+const labelsOfTask = (s: Setup, slug: string, main = s.app): string[] | undefined => {
+  const text = backlogText(s, slug, main);
+  return text === undefined ? undefined : parseRecord(text).labels;
+};
+/** The commit the git storage clone is at; undefined for another storage. */
+const cloneHead = ({ h, storage }: Setup): string | undefined => (storage === 'git' ? git(h, path.join(h, '.claude/ledger-data'), 'rev-parse', 'HEAD') : undefined);
 
 const registry = ({ h, storage }: Setup) => {
   const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
@@ -82,6 +101,7 @@ function storedRecord({ h, app, storage }: Setup, slug: string): TaskRecord | un
 }
 
 const json = <T>(ran: Ran): T => JSON.parse(ok(ran)) as T;
+const said = (ran: Ran): string => ok(ran).trimEnd();
 
 /** `markdown` with a `- labels:` line under ## Location. */
 const labelled = (markdown: string, labels: string[]): string => markdown.replace('- design refs: none\n', `- design refs: none\n- labels: ${labels.join(', ')}\n`);
@@ -161,7 +181,159 @@ for (const storage of STORAGES) {
       assert.equal(git(s.h, clone, 'status', '--porcelain'), '', 'the registry is not committed');
     }
   });
+
+  test(`${storage} store: tree add gives the child each label of the parent it lacks, after its own; again it writes nothing; tree remove keeps them`, { skip }, async (t) => {
+    const s = setup(t, storage);
+    ok(await s.run(s.app, ['task', 'new', 'epic', '--goal', 'Epic.', '--label', 'sdk-59', '--label', 'infra', '--label', 'ui']));
+    ok(await s.run(s.app, ['task', 'new', 'kid', '--goal', 'Kid.', '--label', 'ui', '--label', 'own']));
+
+    const added = json<{ action: string; added: string[] }>(await s.run(s.app, ['tree', 'add', 'epic', 'kid', '--json']));
+    assert.equal(added.action, 'add');
+    assert.deepEqual(added.added, ['sdk-59', 'infra']);
+    assert.deepEqual(labelsOfTask(s, 'kid'), ['ui', 'own', 'sdk-59', 'infra']);
+    assert.deepEqual(labelsOfTask(s, 'epic'), ['sdk-59', 'infra', 'ui'], 'the parent changed');
+
+    const [kid, epic, head] = [backlogText(s, 'kid'), backlogText(s, 'epic'), cloneHead(s)];
+    const again = said(await s.run(s.app, ['tree', 'add', 'epic', 'kid']));
+    assert.equal(again, 'kid is a child of epic.');
+    assert.equal(backlogText(s, 'kid'), kid);
+    assert.equal(backlogText(s, 'epic'), epic);
+    assert.equal(cloneHead(s), head, 'an add that changed nothing made a commit');
+
+    ok(await s.run(s.app, ['tree', 'remove', 'epic', 'kid']));
+    assert.deepEqual(labelsOfTask(s, 'kid'), ['ui', 'own', 'sdk-59', 'infra']);
+    ok(await s.run(s.app, ['notes', 'label', 'remove', 'sdk-59', '--task', 'epic']));
+    assert.deepEqual(labelsOfTask(s, 'kid'), ['ui', 'own', 'sdk-59', 'infra'], 'a removed child still follows its old parent');
+
+    ok(await s.run(s.app, ['task', 'new', 'plain', '--goal', 'Plain.']));
+    const text = said(await s.run(s.app, ['tree', 'add', 'epic', 'plain']));
+    assert.equal(text, 'plain is a child of epic. It got the labels of epic it lacked: infra, ui.');
+    assert.deepEqual(labelsOfTask(s, 'plain'), ['infra', 'ui']);
+  });
+
+  test(`${storage} store: tree add gives the parent's labels to each live descendant of the child that lacks one, and names them`, { skip }, async (t) => {
+    const s = setup(t, storage);
+    ok(await s.run(s.app, ['task', 'new', 'epic', '--goal', 'Epic.', '--label', 'a', '--label', 'b']));
+    ok(await s.run(s.app, ['task', 'new', 'kid', '--goal', 'Kid.']));
+    ok(await s.run(s.app, ['task', 'new', 'grand', '--goal', 'Grand.', '--label', 'b']));
+    ok(await s.run(s.app, ['task', 'new', 'deep', '--goal', 'Deep.', '--label', 'a', '--label', 'b']));
+    ok(await s.run(s.app, ['tree', 'add', 'kid', 'grand']));
+    ok(await s.run(s.app, ['tree', 'add', 'grand', 'deep']));
+    const deep = backlogText(s, 'deep');
+
+    const added = json<{ added: string[]; descendants: { slug: string; changed: string[] }[]; skipped?: unknown }>(await s.run(s.app, ['tree', 'add', 'epic', 'kid', '--json']));
+    assert.deepEqual(added.added, ['a', 'b']);
+    assert.deepEqual(added.descendants.map(({ slug, changed }) => [slug, changed]), [['grand', ['a']]]);
+    assert.equal(added.skipped, undefined);
+    assert.deepEqual(labelsOfTask(s, 'grand'), ['b', 'a']);
+    assert.equal(backlogText(s, 'deep'), deep, 'a descendant that had every label was written');
+
+    ok(await s.run(s.app, ['tree', 'remove', 'epic', 'kid']));
+    ok(await s.run(s.app, ['notes', 'label', 'add', 'c', '--task', 'epic']));
+    assert.equal(said(await s.run(s.app, ['tree', 'add', 'epic', 'kid'])), 'kid is a child of epic. It got the labels of epic it lacked: c. Also added to grand, deep, the descendants that lacked it.');
+  });
+
+  test(`${storage} store: notes label add on a parent adds each label to every live descendant that lacks it, and names them`, { skip }, async (t) => {
+    const s = setup(t, storage);
+    withStore(s, (store) => {
+      const key = repoKeyOf(s.app);
+      store.backlog.write(key, 'epic', ledgerText({ slug: 'epic', main: s.app, children: ['- kid', '- old'] }));
+      store.backlog.write(key, 'kid', labelled(ledgerText({ slug: 'kid', main: s.app, parent: 'epic' }), ['ui']));
+      store.archive.write(key, '2026-11-01-old', ledgerText({ slug: 'old', main: s.app, parent: 'epic', worktree: worktreeOf(s.app, 'old'), branch: 'me/old' }));
+    });
+    ok(await s.run(s.app, ['task', 'new', 'grand', '--goal', 'Grand.']));
+    ok(await s.run(s.app, ['tree', 'add', 'kid', 'grand']));
+    const old = withStore(s, (store) => store.archive.read(repoKeyOf(s.app), '2026-11-01-old')?.text);
+
+    const added = json<{ labels: string[]; added: string[]; descendants: { slug: string; main: string }[] }>(
+      await s.run(s.app, ['notes', 'label', 'add', 'ui', 'infra', '--task', 'epic', '--json']),
+    );
+    assert.deepEqual(added.labels, ['ui', 'infra']);
+    assert.deepEqual(added.descendants.map(({ slug }) => slug), ['kid', 'grand']);
+    assert.deepEqual(labelsOfTask(s, 'kid'), ['ui', 'infra']);
+    assert.deepEqual(labelsOfTask(s, 'grand'), ['ui', 'infra']);
+    assert.equal(withStore(s, (store) => store.archive.read(repoKeyOf(s.app), '2026-11-01-old')?.text), old, 'the archived child was changed');
+
+    ok(await s.run(s.app, ['notes', 'label', 'add', 'deep', '--task', 'grand']));
+    const text = said(await s.run(s.app, ['notes', 'label', 'add', 'deep', '--task', 'epic']));
+    assert.equal(text, 'Added deep to epic, which now has the labels ui, infra, deep. Also added to kid, the descendant that lacked it.');
+    assert.deepEqual(labelsOfTask(s, 'grand'), ['ui', 'infra', 'deep']);
+
+    const none = said(await s.run(s.app, ['notes', 'label', 'add', 'deep', '--task', 'epic']));
+    assert.equal(none, 'epic has those labels already: ui, infra, deep.');
+  });
+
+  test(`${storage} store: notes label remove on a parent removes the labels from each live descendant that has them, and fails with nothing written when the parent lacks one`, { skip }, async (t) => {
+    const s = setup(t, storage);
+    ok(await s.run(s.app, ['task', 'new', 'epic', '--goal', 'Epic.', '--label', 'ui', '--label', 'infra']));
+    ok(await s.run(s.app, ['task', 'new', 'kid', '--goal', 'Kid.']));
+    ok(await s.run(s.app, ['task', 'new', 'grand', '--goal', 'Grand.']));
+    ok(await s.run(s.app, ['tree', 'add', 'epic', 'kid']));
+    ok(await s.run(s.app, ['tree', 'add', 'kid', 'grand']));
+    ok(await s.run(s.app, ['notes', 'label', 'remove', 'infra', '--task', 'grand']));
+    ok(await s.run(s.app, ['notes', 'label', 'add', 'own', '--task', 'grand']));
+
+    const before = ['epic', 'kid', 'grand'].map((slug) => backlogText(s, slug));
+    const absent = await s.run(s.app, ['notes', 'label', 'remove', 'infra', 'nope', '--task', 'epic']);
+    assert.equal(absent.status, 1);
+    assert.match(absent.stderr, /nope/);
+    assert.deepEqual(['epic', 'kid', 'grand'].map((slug) => backlogText(s, slug)), before, 'a refused remove wrote a ledger');
+
+    const removed = json<{ labels: string[]; descendants: { slug: string }[] }>(await s.run(s.app, ['notes', 'label', 'remove', 'infra', '--task', 'epic', '--json']));
+    assert.deepEqual(removed.labels, ['ui']);
+    assert.deepEqual(removed.descendants.map(({ slug }) => slug), ['kid']);
+    assert.deepEqual(labelsOfTask(s, 'kid'), ['ui']);
+    assert.deepEqual(labelsOfTask(s, 'grand'), ['ui', 'own']);
+
+    const text = said(await s.run(s.app, ['notes', 'label', 'remove', 'ui', '--task', 'epic']));
+    assert.equal(text, 'Removed ui from epic, which now has no labels. Also removed from kid, grand, the descendants that had it.');
+    assert.equal(labelsOfTask(s, 'kid'), undefined);
+    assert.deepEqual(labelsOfTask(s, 'grand'), ['own']);
+
+    assert.equal(said(await s.run(s.app, ['notes', 'label', 'remove', 'own', '--task', 'grand'])), 'Removed own from grand, which now has no labels.');
+  });
 }
+
+test('a descendant on another machine is not written, and tree add and label add and remove name it as not changed', async (t) => {
+  const s = setup(t);
+  ok(await s.run(s.app, ['task', 'new', 'epic', '--goal', 'Epic.', '--label', 'a']));
+  backlogTask(s.h, s.app, { slug: 'kid', children: ['- far'] });
+  const far = putActive(s.h, s.app, 'far', ledgerText({ slug: 'far', main: s.app, worktree: path.join(s.h, 'gone/far'), branch: 'me/far', parent: 'kid' }));
+  const farText = readFileSync(far, 'utf8');
+  type Skipping = { descendants?: unknown; skipped?: { slug: string; main: string; reason: string }[] };
+  const farSkipped = [{ slug: 'far', main: s.app, reason: 'elsewhere' }];
+
+  const added = json<Skipping>(await s.run(s.app, ['tree', 'add', 'epic', 'kid', '--json']));
+  assert.deepEqual(added.skipped, farSkipped);
+  assert.equal(added.descendants, undefined);
+  assert.deepEqual(labelsOfTask(s, 'kid'), ['a']);
+  assert.equal(said(await s.run(s.app, ['tree', 'add', 'epic', 'kid'])), 'kid is a child of epic. far is on another machine, so its labels were not changed.');
+
+  const labelAdded = json<Skipping>(await s.run(s.app, ['notes', 'label', 'add', 'b', '--task', 'epic', '--json']));
+  assert.deepEqual(labelAdded.skipped, farSkipped);
+  assert.equal(
+    said(await s.run(s.app, ['notes', 'label', 'add', 'c', '--task', 'epic'])),
+    'Added c to epic, which now has the labels a, b, c. Also added to kid, the descendant that lacked it. far is on another machine, so its labels were not changed.',
+  );
+
+  const removed = json<Skipping>(await s.run(s.app, ['notes', 'label', 'remove', 'c', '--task', 'epic', '--json']));
+  assert.equal(removed.skipped, undefined, 'far, whose labels lack c, was named');
+  assert.equal(readFileSync(far, 'utf8'), farText, 'the ledger of another machine was written');
+});
+
+test('a label added to a parent reaches a descendant in another repo, which the output names with its repo', async (t) => {
+  const s = setup(t);
+  const lib = s.addRepo(path.join(s.h, 'repos/lib'));
+  ok(await s.run(s.app, ['task', 'new', 'epic', '--goal', 'Epic.', '--label', 'sdk-59']));
+  ok(await s.run(lib, ['task', 'new', 'part', '--goal', 'Part.']));
+  const text = said(await s.run(s.app, ['tree', 'add', 'epic', `part@${lib}`]));
+  assert.equal(text, `part@${lib} is a child of epic. It got the labels of epic it lacked: sdk-59.`);
+  assert.deepEqual(labelsOfTask(s, 'part', lib), ['sdk-59']);
+
+  const added = said(await s.run(s.app, ['notes', 'label', 'add', 'infra', '--task', 'epic']));
+  assert.equal(added, `Added infra to epic, which now has the labels sdk-59, infra. Also added to part@${lib}, the descendant that lacked it.`);
+  assert.deepEqual(labelsOfTask(s, 'part', lib), ['sdk-59', 'infra']);
+});
 
 test('labels take every palette colour once before any colour is used twice, the lowest index first', async (t) => {
   const s = setup(t);

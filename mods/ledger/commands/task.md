@@ -73,7 +73,9 @@ parent task.
    the `- design refs:` line of the new ledger.
 
    If the operator named labels for the task, add `--label <label>` for
-   each, such as `--label sdk-59`. Add no label the operator did not name.
+   each, such as `--label sdk-59`. Add no label the operator did not name;
+   the "Task labels" rule says when to propose one. A child task gets its
+   parent's labels when step 5 attaches it.
 
    Pick the kind of task from the goal, and always add `--kind` with it.
    Use `docs` when the work changes only documentation. Use `investigation`

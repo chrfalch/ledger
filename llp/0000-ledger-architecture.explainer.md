@@ -165,7 +165,7 @@ changes one item of the task record (D29 in LLP 0001):
 | `report --step <n> --file <path>`, `report --parent "<text>"` | sets the report of a step, or `## Report` |
 | `note "<text>"` | adds a line to the general notes |
 | `next "<text>"` | sets the next step |
-| `label add <label…>`, `label remove <label…>` | adds the labels the task lacks, after its others, and registers the colour of each label the registry lacks; removes labels, and fails, removing none, when the task lacks one |
+| `label add <label…>`, `label remove <label…>` | adds the labels the task lacks, after its others, and registers the colour of each label the registry lacks; removes labels, and fails, removing none, when the task lacks one. Each change reaches every live descendant too (D54 in LLP 0001; `relabelDescendants` in `tools/ledger/write.ts`). The JSON names each descendant written in `descendants`, with the labels it got or lost in `changed`, and each one on another machine whose labels would change in `skipped`; each list is left out when empty |
 | `stage <stage> pass [--step <n>]`, `stage <stage> fail [--back <earlier>]`, `stage <stage> --skip "<reason>"` | records the outcome of the current stage, moves the stage, and adds a dated note |
 | `remove <kind> <n> [--dry-run]` | removes one step, decision, constraint, question or note; `--dry-run` prints it and writes nothing |
 
@@ -1285,6 +1285,10 @@ Known limits of task records:
 
 A parent task stays in the backlog. Its ledger lists its child tasks.
 `ledger tree` adds and removes child tasks and shows their status.
+`ledger tree add` gives the child and its live descendants each parent label
+they lack (`addChildTask` in `tools/ledger/write.ts`). Its JSON names those
+labels in `added`, and has `descendants` and `skipped` as `label add` has;
+each is left out when empty. `ledger tree remove` changes no labels.
 
 ## Known gaps
 

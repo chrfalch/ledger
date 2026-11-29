@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { fail, Failure } from './failure.js';
 import { exists } from './files.js';
+import { mainCheckout } from './git.js';
 import { parseLedger } from './format.js';
 import { isKind, KINDS, STAGES } from './kinds.js';
 import { labelsOf } from './labels.js';
@@ -9,7 +10,7 @@ import { CITATION_ADVICE, realPath, SESSION_CITATION } from './paths.js';
 import { parseRecord, renderRecord, validateRecord, type Constraint, type Decision, type Question, type Step, type TaskRecord } from './record.js';
 import { checkTransition, stateOf } from './states.js';
 import { notOnThisMachine, type Task } from './tasks.js';
-import { currentTask, liveTask, readLedger, registerLabels, today, updateLedger, type Context } from './write.js';
+import { cascadeText, currentTask, liveTask, readLedger, registerLabels, relabelDescendants, today, updateLedger, withLabels, type Context, type Linked } from './write.js';
 
 export const TAGS = ['observed', 'confirmed', 'inferred'] as const;
 export type Tag = (typeof TAGS)[number];
@@ -18,10 +19,17 @@ export type Tag = (typeof TAGS)[number];
  * The task `name` gives, else the one whose worktree holds the folder the command runs in. Never an archive copy, and
  * never a task of another machine: that fails before its text is read.
  */
-function notesTask(context: Context, name: string | undefined): Task {
-  const task = name === undefined ? (currentTask(context.store, context.cwd) ?? fail('No task in this folder. Pass --task <slug>.')) : liveTask(context, name).task;
-  return task.elsewhere ? fail(notOnThisMachine(task)) : task;
+function notesTarget(context: Context, name: string | undefined): Linked {
+  const target = name === undefined ? worktreeTarget(context) : liveTask(context, name);
+  return target.task.elsewhere ? fail(notOnThisMachine(target.task)) : target;
 }
+
+function worktreeTarget({ store, cwd }: Context): Linked {
+  const task = currentTask(store, cwd) ?? fail('No task in this folder. Pass --task <slug>.');
+  return { task, ref: { slug: task.slug, main: task.main ?? mainCheckout(cwd) ?? fail(`${cwd} is not inside a git repository.`) } };
+}
+
+const notesTask = (context: Context, name: string | undefined): Task => notesTarget(context, name).task;
 
 /** `text`; a Failure when it cites a file in a Claude Code session folder, which macOS deletes. */
 const uncited = (text: string): string => (SESSION_CITATION.test(text) ? fail(`${CITATION_ADVICE} Nothing was written; run the command again with that path.`) : text);
@@ -99,7 +107,10 @@ type Written<T> = T & { slug: string; ledger: string; warnings: string[] };
  * record; else nothing is written. The warnings are what `ledger notes check` finds in the written record.
  */
 function write<T extends object>(context: Context, name: string | undefined, apply: (record: TaskRecord, task: Task) => T): Written<T> {
-  const task = notesTask(context, name);
+  return writeTask(context, notesTask(context, name), apply);
+}
+
+function writeTask<T extends object>(context: Context, task: Task, apply: (record: TaskRecord, task: Task) => T): Written<T> {
   let done: { details: T; record: TaskRecord } | undefined;
   updateLedger(context, task, (markdown) => {
     const record = parseRecord(markdown);
@@ -252,38 +263,51 @@ export function addNote(context: Context, name: string | undefined, text: string
 
 export const addNoteText = ({ slug }: ReturnType<typeof addNote>): string => `Added a note to ${slug}.`;
 
-/** Adds each of `given` the task lacks, after its labels, and gives each that the registry lacks its colour (D53). */
+const withoutLabels = (had: string[], unwanted: string[]): string[] => had.filter((label) => !unwanted.includes(label));
+
+/**
+ * Adds each of `given` the task lacks, after its labels, and so for each of its live descendants, and gives each label
+ * the registry lacks its colour (D53).
+ */
 export function addLabels(context: Context, name: string | undefined, given: string[]) {
   const wanted = labelsOf(given);
-  const written = write(context, name, (record) => {
+  const target = notesTarget(context, name);
+  const written = writeTask(context, target.task, (record) => {
     const had = record.labels ?? [];
-    const added = wanted.filter((label) => !had.includes(label));
-    record.labels = [...had, ...added];
-    return { labels: record.labels, added };
+    record.labels = withLabels(had, wanted);
+    return { labels: record.labels, added: wanted.filter((label) => !had.includes(label)) };
   });
   registerLabels(context.store, wanted);
-  return written;
+  const cascade = relabelDescendants(context, target, (had) => withLabels(had, wanted));
+  return { ...written, ...cascade };
 }
 
-export const addLabelsText = ({ slug, added, labels }: ReturnType<typeof addLabels>): string =>
-  added.length === 0 ? `${slug} has those labels already: ${labels.join(', ')}.` : `Added ${added.join(', ')} to ${slug}, which now has the labels ${labels.join(', ')}.`;
+export const addLabelsText = ({ cwd }: Context, { slug, added, labels, ...cascade }: ReturnType<typeof addLabels>): string =>
+  (added.length === 0 ? `${slug} has those labels already: ${labels.join(', ')}.` : `Added ${added.join(', ')} to ${slug}, which now has the labels ${labels.join(', ')}.`) +
+  cascadeText(cwd, 'added to', cascade);
 
-/** Removes each of `given` from the task's labels; a label it lacks fails, and nothing is written. Its colour stays registered. */
+/**
+ * Removes each of `given` from the task's labels, and from each of its live descendants that has it; a label the task
+ * lacks fails, and nothing is written. Its colour stays registered.
+ */
 export function removeLabels(context: Context, name: string | undefined, given: string[]) {
   const unwanted = labelsOf(given);
-  return write(context, name, (record, task) => {
+  const target = notesTarget(context, name);
+  const written = writeTask(context, target.task, (record, task) => {
     const had = record.labels ?? [];
     const missing = unwanted.filter((label) => !had.includes(label));
     if (missing.length > 0) fail(`${task.slug} has no label ${missing.join(', ')}, so no label was removed. Its labels: ${had.join(', ') || 'none'}.`);
-    const labels = had.filter((label) => !unwanted.includes(label));
+    const labels = withoutLabels(had, unwanted);
     if (labels.length === 0) delete record.labels;
     else record.labels = labels;
     return { labels, removed: unwanted };
   });
+  return { ...written, ...relabelDescendants(context, target, (had) => withoutLabels(had, unwanted)) };
 }
 
-export const removeLabelsText = ({ slug, removed, labels }: ReturnType<typeof removeLabels>): string =>
-  `Removed ${removed.join(', ')} from ${slug}, which now has ${labels.length === 0 ? 'no labels' : `the labels ${labels.join(', ')}`}.`;
+export const removeLabelsText = ({ cwd }: Context, { slug, removed, labels, ...cascade }: ReturnType<typeof removeLabels>): string =>
+  `Removed ${removed.join(', ')} from ${slug}, which now has ${labels.length === 0 ? 'no labels' : `the labels ${labels.join(', ')}`}.` +
+  cascadeText(cwd, 'removed from', cascade);
 
 export function setNext(context: Context, name: string | undefined, text: string) {
   const next = given(text, 'The next step');
