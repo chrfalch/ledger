@@ -560,6 +560,17 @@ writes, as written. A ledger with no such line has no `pr` key. A task
 board can then link the PR, even one in another repo. The rows of
 `ledger session --json` come from the same function, so they carry it too.
 
+A row has `dependsOn`, the tasks of the ledger's `- depends on:` line that
+`ledger tree depends` writes, in their order. Each is `{ slug, repo }`, and
+`repo` is always a repo key: a task of the same repo, which the line names
+without one, gets the key of the task's repo (`dependenciesOf` in
+`tools/ledger/tasks.ts`). That is the row's `currentRepo` when it has one,
+else its `repo`. A key the line names itself, such as one written before its
+repo was renamed, is kept as written, an alias of that repo now. A ledger
+that waits for no task has no `dependsOn` key. A task board can then draw
+which task waits for which, across repos. The rows of `ledger session
+--json` carry it too.
+
 Each row also has `labels`, the labels of the ledger's `- labels:` line in
 their order, `[]` for none (D53 in LLP 0001; `parseLabels` in
 `tools/ledger/format.ts`). A line with a value that is no label, or a label

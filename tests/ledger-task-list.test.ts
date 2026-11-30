@@ -101,6 +101,39 @@ for (const storage of ['file', 'sqlite', 'git'] as const) {
 }
 
 for (const storage of ['file', 'sqlite', 'git'] as const) {
+  test(`${storage} store: list --json gives the tasks a task waits for, each with its repo, and no dependsOn for a task that waits for none`, { skip: storage === 'sqlite' && noSqlite }, (t) => {
+    const h = storageHome(t, storage);
+    const app = repository(h, path.join(h, 'repos/app'));
+    const repo = repoKeyOf(app);
+    const waiting = (text: string) => text.replace(/^(- branch: .*)$/m, '$1\n- depends on: api, sdk @ github.com/owner/other');
+    const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+    for (const slug of ['waits', 'free']) {
+      const worktree = worktreeOf(app, slug);
+      git(h, app, 'worktree', 'add', '--quiet', '-b', `me/${slug}`, worktree, 'main');
+      mkdirSync(path.join(worktree, '.claude'));
+      const text = (name: string, at: string) => ledgerText({ slug: name, worktree: at, branch: `me/${name}` });
+      const mark = slug === 'waits' ? waiting : (x: string) => x;
+      store.active.create(repo, slug, mark(text(slug, worktree)));
+      store.archive.write(repo, `2026-10-01-old-${slug}`, mark(text(`old-${slug}`, worktreeOf(app, `old-${slug}`))));
+    }
+    store.close?.();
+
+    const rows = (JSON.parse(ok(ledger(h, app, 'list', '--archived', '--json'))) as { tasks: Record<string, unknown>[] }).tasks;
+    const bySlug = new Map(rows.map((row) => [row.slug, row]));
+    const expected = [
+      { slug: 'api', repo },
+      { slug: 'sdk', repo: 'github.com/owner/other' },
+    ];
+    for (const listed of ['waits', 'old-waits']) assert.deepEqual(bySlug.get(listed)?.dependsOn, expected, listed);
+    for (const listed of ['free', 'old-free']) {
+      const row = bySlug.get(listed);
+      assert.ok(row, `${listed} is listed`);
+      assert.equal(Object.hasOwn(row, 'dependsOn'), false, listed);
+    }
+  });
+}
+
+for (const storage of ['file', 'sqlite', 'git'] as const) {
   test(`${storage} store: list --json gives each task's design refs as its ledger names them`, { skip: storage === 'sqlite' && noSqlite }, (t) => {
     const h = storageHome(t, storage);
     const app = repository(h, path.join(h, 'repos/app'));
