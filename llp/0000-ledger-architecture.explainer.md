@@ -555,6 +555,11 @@ in `tools/ledger/format.ts` reads for the task list and the task record alike.
 `- design refs: none` gives `"none"`. A ledger with no such line, or with the
 template's placeholder, has no `designRefs` key.
 
+A row has `pr`, the URL of the ledger's `- pr:` line that `ledger task pr`
+writes, as written. A ledger with no such line has no `pr` key. A task
+board can then link the PR, even one in another repo. The rows of
+`ledger session --json` come from the same function, so they carry it too.
+
 Each row also has `labels`, the labels of the ledger's `- labels:` line in
 their order, `[]` for none (D53 in LLP 0001; `parseLabels` in
 `tools/ledger/format.ts`). A line with a value that is no label, or a label

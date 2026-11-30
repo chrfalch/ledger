@@ -71,6 +71,36 @@ for (const storage of ['file', 'sqlite', 'git'] as const) {
 }
 
 for (const storage of ['file', 'sqlite', 'git'] as const) {
+  test(`${storage} store: list --json gives the PR a task recorded, and no pr for a task without one`, { skip: storage === 'sqlite' && noSqlite }, (t) => {
+    const h = storageHome(t, storage);
+    const app = repository(h, path.join(h, 'repos/app'));
+    const repo = repoKeyOf(app);
+    const url = 'https://github.com/owner/other/pull/42';
+    const withPr = (text: string) => text.replace(/^(- branch: .*)$/m, `$1\n- pr: ${url}`);
+    const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+    for (const slug of ['with-pr', 'without-pr']) {
+      const worktree = worktreeOf(app, slug);
+      git(h, app, 'worktree', 'add', '--quiet', '-b', `me/${slug}`, worktree, 'main');
+      mkdirSync(path.join(worktree, '.claude'));
+      const text = (name: string, at: string) => ledgerText({ slug: name, worktree: at, branch: `me/${name}` });
+      const mark = slug === 'with-pr' ? withPr : (x: string) => x;
+      store.active.create(repo, slug, mark(text(slug, worktree)));
+      store.archive.write(repo, `2026-10-01-old-${slug}`, mark(text(`old-${slug}`, worktreeOf(app, `old-${slug}`))));
+    }
+    store.close?.();
+
+    const rows = (JSON.parse(ok(ledger(h, app, 'list', '--archived', '--json'))) as { tasks: Record<string, unknown>[] }).tasks;
+    const bySlug = new Map(rows.map((row) => [row.slug, row]));
+    for (const listed of ['with-pr', 'old-with-pr']) assert.equal(bySlug.get(listed)?.pr, url, listed);
+    for (const listed of ['without-pr', 'old-without-pr']) {
+      const row = bySlug.get(listed);
+      assert.ok(row, `${listed} is listed`);
+      assert.equal(Object.hasOwn(row, 'pr'), false, listed);
+    }
+  });
+}
+
+for (const storage of ['file', 'sqlite', 'git'] as const) {
   test(`${storage} store: list --json gives each task's design refs as its ledger names them`, { skip: storage === 'sqlite' && noSqlite }, (t) => {
     const h = storageHome(t, storage);
     const app = repository(h, path.join(h, 'repos/app'));

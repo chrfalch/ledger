@@ -145,6 +145,7 @@ function listed(task: Task) {
     ...(task.elsewhere ? { elsewhere: true } : {}),
     ...(task.host === undefined ? {} : { host: task.host }),
     branch: task.branch ?? '',
+    ...(ledger.location.pr === undefined ? {} : { pr: ledger.location.pr }),
     labels: ledger.location.labels ?? [],
     ...(ledger.location.designRefs === undefined ? {} : { designRefs: ledger.location.designRefs }),
     ...(parent === undefined ? {} : { parent: { slug: parent.slug, ...(parentMain === undefined ? {} : { main: parentMain }) } }),
