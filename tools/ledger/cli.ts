@@ -90,7 +90,7 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, childrenOf, findTasks, taskRef, theTask, type Task } from './tasks.js';
+import { archivedTasks, childrenOf, dependenciesOf, findTasks, taskRef, theTask, type Task } from './tasks.js';
 import { archiveView, listView, parentView, writtenBranch, type ArchiveRow } from './views.js';
 import {
   blockTask,
@@ -146,6 +146,7 @@ function listed(task: Task) {
     ...(task.host === undefined ? {} : { host: task.host }),
     branch: task.branch ?? '',
     ...(ledger.location.pr === undefined ? {} : { pr: ledger.location.pr }),
+    ...(ledger.location.dependencies?.length ? { dependsOn: dependenciesOf(task) } : {}),
     labels: ledger.location.labels ?? [],
     ...(ledger.location.designRefs === undefined ? {} : { designRefs: ledger.location.designRefs }),
     ...(parent === undefined ? {} : { parent: { slug: parent.slug, ...(parentMain === undefined ? {} : { main: parentMain }) } }),
