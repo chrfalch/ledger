@@ -4,7 +4,7 @@ import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, 
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { REPO } from './helpers.js';
-import { activeFile, commandEnv, git, hasLedgerFile, home, LEDGER_BIN, ok, readLedgerFile, repository, storeFolder, worktreeOf, worktreeTask, type Ran } from './ledger-core-fixtures.js';
+import { activeFile, commandEnv, git, hasLedgerFile, home, LEDGER_BIN, ok, PRELOAD_OPTIONS, readLedgerFile, repository, storeFolder, worktreeOf, worktreeTask, type Ran } from './ledger-core-fixtures.js';
 
 /** A HOME with ~/.claude/ledger.template.md and the repo ~/repos/app. */
 function setup(t: TestContext) {
@@ -71,7 +71,7 @@ for (const [lockfile, command] of [
     const started = goJson(h, app, 'fix-login');
     const worktree = worktreeOf(app, 'fix-login');
     assert.deepEqual(installs(h), [`${command} in ${worktree}`]);
-    assert.equal(started.installed, command);
+    assert.equal(started.packages.installed, command);
     assert.equal(existsSync(path.join(worktree, 'node_modules')), true);
   });
 }
@@ -90,22 +90,22 @@ test('the first lockfile in the order bun, pnpm, yarn, npm picks the package man
     worktreeTask(h, app, { slug });
     const worktree = worktreeOf(app, slug);
     for (const lockfile of LOCKFILES.filter((name) => !(kept as readonly string[]).includes(name))) rmSync(path.join(worktree, lockfile), { force: true });
-    assert.equal(goJson(h, app, slug).installed, expected);
+    assert.equal(goJson(h, app, slug).packages.installed, expected);
   }
 });
 
-test('ledger go runs no install without a lockfile, and none when node_modules exists; the result has no installed field', (t) => {
+test('ledger go runs no install without a lockfile, and none when node_modules exists; the result names no clone and no install', (t) => {
   const { h, app } = setup(t);
   stubInstallers(h);
   ok(run(h, app, {}, 'task', 'new', 'plain'));
   const plain = goJson(h, app, 'plain');
-  assert.equal('installed' in plain, false);
+  assert.deepEqual(plain.packages, { cloned: [] });
   worktreeTask(h, app, { slug: 'has-modules' });
   const worktree = worktreeOf(app, 'has-modules');
   writeFileSync(path.join(worktree, 'package-lock.json'), '{}\n');
   mkdirSync(path.join(worktree, 'node_modules'));
   const present = goJson(h, app, 'has-modules');
-  assert.equal('installed' in present, false);
+  assert.deepEqual(present.packages, { cloned: [] });
   assert.deepEqual(installs(h), []);
 });
 
@@ -145,7 +145,7 @@ test('a failed install exits 5, names the command and its last 10 lines, keeps t
 
   stubInstallers(h);
   const retried = goJson(h, app, 'fix-login', 's1');
-  assert.equal(retried.installed, 'npm ci');
+  assert.equal(retried.packages.installed, 'npm ci');
   assert.equal(installs(h).length, 3);
 });
 
@@ -177,3 +177,158 @@ const onPath = (name: string): string | undefined =>
     .split(path.delimiter)
     .map((folder) => path.join(folder, name))
     .find(isExecutable);
+
+test('ledger go to a worktree whose packages were shed installs them and removes the mark; a failed install keeps it', (t) => {
+  const { h, app } = setup(t);
+  stubInstallers(h, ['npm']);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  const worktree = worktreeOf(app, 'fix-login');
+  writeFileSync(path.join(worktree, 'package-lock.json'), '{}\n');
+  const marker = path.join(worktree, '.claude/packages-shed');
+  writeFileSync(marker, 'shed\n');
+  assert.equal(run(h, app, {}, 'go', 'fix-login').status, 5);
+  assert.ok(existsSync(marker), 'a failed install keeps the mark');
+  stubInstallers(h);
+  assert.equal(goJson(h, app, 'fix-login').packages.installed, 'npm ci');
+  assert.equal(existsSync(marker), false);
+});
+
+const cloneLog = (h: string): string => path.join(h, 'clones.log');
+
+/** Each copy the stub cp made, as `cp <args>`. */
+const clones = (h: string): string[] => (existsSync(cloneLog(h)) ? readFileSync(cloneLog(h), 'utf8').trim().split('\n') : []);
+
+/**
+ * A stub cp in <home>/stub-bin that logs its arguments and copies as cp -R does; with `failing`, it leaves a partial copy
+ * and exits 1, as a clone that fails partway does.
+ */
+function stubCp(h: string, { failing = false } = {}): void {
+  const file = path.join(h, 'stub-bin/cp');
+  const body = failing ? ['mkdir -p "$3/partial"', 'echo "cp: clonefile failed: Operation not supported" >&2', 'echo "second line" >&2', 'exit 1'] : ['exec /bin/cp -R "$2" "$3"'];
+  writeFileSync(file, ['#!/bin/sh', `printf '%s\\n' "cp $*" >> "$HOME/clones.log"`, ...body, ''].join('\n'));
+  chmodSync(file, 0o755);
+}
+
+/** Lets ledger clone on any platform, as it does on macOS, so that the stub cp stands in for APFS clonefile. */
+const CLONE_ANYWHERE: NodeJS.ProcessEnv = { NODE_OPTIONS: PRELOAD_OPTIONS, LEDGER_TEST_CLONE_ANYWHERE: '1' };
+
+const goCloning = (h: string, app: string, slug: string) => JSON.parse(ok(run(h, app, { env: CLONE_ANYWHERE }, 'go', slug, '--json')));
+
+/**
+ * The task fix-login with a worktree, and the main checkout with node_modules and ios/Pods; both checkouts have the
+ * same package-lock.json and ios/Podfile.lock, which `lockfiles` may change in the worktree.
+ */
+function cloneWorld(t: TestContext, lockfiles: { npm?: string; pods?: string } = {}) {
+  const { h, app } = setup(t);
+  stubInstallers(h);
+  stubCp(h);
+  writeFileSync(path.join(app, '.git/info/exclude'), 'node_modules/\nios/\n');
+  worktreeTask(h, app, { slug: 'fix-login' });
+  const worktree = worktreeOf(app, 'fix-login');
+  for (const [folder, npm, pods] of [
+    [app, '{"lockfileVersion":3}\n', 'PODS: []\n'],
+    [worktree, lockfiles.npm ?? '{"lockfileVersion":3}\n', lockfiles.pods ?? 'PODS: []\n'],
+  ]) {
+    writeFileSync(path.join(folder, 'package-lock.json'), npm);
+    mkdirSync(path.join(folder, 'ios'), { recursive: true });
+    writeFileSync(path.join(folder, 'ios/Podfile.lock'), pods);
+  }
+  for (const file of ['node_modules/pkg/index.js', 'ios/Pods/Manifest.lock']) {
+    mkdirSync(path.dirname(path.join(app, file)), { recursive: true });
+    writeFileSync(path.join(app, file), 'from main\n');
+  }
+  return { h, app, worktree };
+}
+
+test('ledger go clones node_modules and ios/Pods from the main checkout when its lockfiles are the same, and installs nothing', (t) => {
+  const { h, app, worktree } = cloneWorld(t);
+  const marker = path.join(worktree, '.claude/packages-shed');
+  writeFileSync(marker, 'shed\n');
+  const started = goCloning(h, app, 'fix-login');
+  assert.deepEqual(started.packages, { cloned: ['node_modules', 'ios/Pods'] });
+  assert.deepEqual(clones(h), [`cp -cR ${app}/node_modules ${worktree}/node_modules.cc-clone`, `cp -cR ${app}/ios/Pods ${worktree}/ios/Pods.cc-clone`]);
+  for (const temp of ['node_modules.cc-clone', 'ios/Pods.cc-clone']) assert.equal(existsSync(path.join(worktree, temp)), false, `${temp} is renamed into place`);
+  assert.deepEqual(installs(h), []);
+  assert.equal(readFileSync(path.join(worktree, 'node_modules/pkg/index.js'), 'utf8'), 'from main\n');
+  assert.equal(readFileSync(path.join(worktree, 'ios/Pods/Manifest.lock'), 'utf8'), 'from main\n');
+  assert.equal(existsSync(marker), false, 'a clone removes the shed mark, as an install does');
+  assert.doesNotMatch(ok(run(h, app, { env: CLONE_ANYWHERE }, 'go', 'fix-login')), /^packages/m, 'a second go has nothing to restore');
+});
+
+test('ledger go names the clone in its text output', (t) => {
+  const { h, app } = cloneWorld(t);
+  assert.match(ok(run(h, app, { env: CLONE_ANYWHERE }, 'go', 'fix-login')), /^packages cloned node_modules and ios\/Pods from the main checkout$/m);
+});
+
+test('ledger go installs node_modules when its lockfile differs from the main checkout, and skips ios/Pods when Podfile.lock differs', (t) => {
+  const { h, app, worktree } = cloneWorld(t, { npm: '{"lockfileVersion":3,"changed":true}\n', pods: 'PODS: [changed]\n' });
+  const started = goCloning(h, app, 'fix-login');
+  assert.deepEqual(started.packages, { cloned: [], installed: 'npm ci' });
+  assert.deepEqual(clones(h), []);
+  assert.deepEqual(installs(h), [`npm ci in ${worktree}`]);
+  assert.equal(existsSync(path.join(worktree, 'ios/Pods')), false);
+});
+
+for (const [kind, workspace] of [
+  ['package.json with a workspaces field', { 'package.json': '{"name":"app","workspaces":["packages/*"]}\n' }],
+  ['pnpm-workspace.yaml', { 'package.json': '{"name":"app"}\n', 'pnpm-workspace.yaml': 'packages:\n  - packages/*\n' }],
+] as const) {
+  test(`ledger go installs node_modules, and clones none, in a workspace repo with ${kind}, as a clone would miss the nested node_modules a shed deleted`, (t) => {
+    const { h, app, worktree } = cloneWorld(t);
+    for (const [file, text] of Object.entries(workspace)) for (const folder of [app, worktree]) writeFileSync(path.join(folder, file), text);
+    for (const folder of [app, worktree]) mkdirSync(path.join(folder, 'packages/lib'), { recursive: true });
+    mkdirSync(path.join(app, 'packages/lib/node_modules/dep'), { recursive: true });
+    const started = goCloning(h, app, 'fix-login');
+    assert.deepEqual(started.packages, { cloned: ['ios/Pods'], installed: 'npm ci' });
+    assert.deepEqual(installs(h), [`npm ci in ${worktree}`]);
+    assert.ok(!clones(h).some((clone) => clone.includes('node_modules')), clones(h).join('\n'));
+  });
+}
+
+test('a clone removes a temporary folder an earlier clone left behind, and never puts a partial copy in place', (t) => {
+  const { h, app, worktree } = cloneWorld(t);
+  mkdirSync(path.join(worktree, 'node_modules.cc-clone/stale'), { recursive: true });
+  assert.deepEqual(goCloning(h, app, 'fix-login').packages, { cloned: ['node_modules', 'ios/Pods'] });
+  assert.equal(existsSync(path.join(worktree, 'node_modules/stale')), false);
+  assert.equal(existsSync(path.join(worktree, 'node_modules/pkg/index.js')), true);
+  assert.equal(existsSync(path.join(worktree, 'node_modules.cc-clone')), false);
+});
+
+test('ledger go installs when the main checkout has no node_modules, and skips ios/Pods the worktree already has', (t) => {
+  const { h, app, worktree } = cloneWorld(t);
+  rmSync(path.join(app, 'node_modules'), { recursive: true });
+  mkdirSync(path.join(worktree, 'ios/Pods'));
+  const started = goCloning(h, app, 'fix-login');
+  assert.deepEqual(started.packages, { cloned: [], installed: 'npm ci' });
+  assert.deepEqual(clones(h), []);
+});
+
+test('a clone that fails removes its partial copy and falls back to the install; a failed Pods clone is skipped', (t) => {
+  const { h, app, worktree } = cloneWorld(t);
+  stubCp(h, { failing: true });
+  const started = goCloning(h, app, 'fix-login');
+  assert.deepEqual(started.packages, { cloned: [], installed: 'npm ci' });
+  assert.equal(clones(h).length, 2);
+  assert.deepEqual(installs(h), [`npm ci in ${worktree}`]);
+  for (const partial of ['node_modules/partial', 'node_modules.cc-clone', 'ios/Pods', 'ios/Pods.cc-clone']) assert.equal(existsSync(path.join(worktree, partial)), false, `${partial} is gone`);
+});
+
+test('ledger go reports no clone and no install when nothing needs restoring', (t) => {
+  const { h, app, worktree } = cloneWorld(t);
+  mkdirSync(path.join(worktree, 'node_modules'));
+  mkdirSync(path.join(worktree, 'ios/Pods'));
+  assert.deepEqual(goCloning(h, app, 'fix-login').packages, { cloned: [] });
+  assert.deepEqual([...clones(h), ...installs(h)], []);
+});
+
+test('a clone of node_modules that fails gives the first line of its error as a warning beside the install that ran instead', (t) => {
+  const { h, app } = cloneWorld(t, { pods: 'PODS: [changed]\n' });
+  stubCp(h, { failing: true });
+  const started = goCloning(h, app, 'fix-login');
+  assert.equal(started.packages.installed, 'npm ci');
+  const [warning, ...rest] = started.warnings as string[];
+  assert.deepEqual(rest, []);
+  assert.match(warning, /node_modules/);
+  assert.match(warning, /cp: clonefile failed: Operation not supported/);
+  assert.doesNotMatch(warning, /second line/);
+});

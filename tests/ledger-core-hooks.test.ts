@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after, before, type TestContext } from 'node:test';
@@ -10,6 +10,7 @@ import { fileStore } from '../tools/ledger/file-store.js';
 import { parseLedger } from '../tools/ledger/format.js';
 import { mainCheckout, resetGitLimits } from '../tools/ledger/git.js';
 import { parseHookInput, preToolUse } from '../tools/ledger/hooks.js';
+import { cloneAnywhereForTests } from '../tools/ledger/install.js';
 import { limitLockWaits } from '../tools/ledger/lock.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { parseRecord, recordJson } from '../tools/ledger/record.js';
@@ -29,6 +30,8 @@ function environment(h: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEn
     GIT_CONFIG_GLOBAL: path.join(h, '.gitconfig'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CEILING_DIRECTORIES: path.dirname(h),
+    // Off unless a test turns it on, so that the free space of the machine never changes what a hook prints.
+    LEDGER_DISK_WARN_GB: '0',
     ...extra,
   };
 }
@@ -793,6 +796,121 @@ test('session-start asks gh about every PR at once, and counts a call not done i
   ]);
 });
 
+/**
+ * The task `name` waiting on PR 1, whose checks failed, in a worktree with package-lock.json, no node_modules, and the
+ * mark of a shed; the main checkout has node_modules and a package-lock.json of `mainLockfile`. Beside the gh stub of
+ * that PR are a stub npm and a stub cp that log each run; cp copies as cp -R does. Clones run on any platform.
+ */
+function shedWaitingTask(t: TestContext, h: string, name: string, { mainLockfile = '{}\n' } = {}) {
+  const main = checkout(h, 'app');
+  const { folder, ledger } = waitingTask(h, main, name, 1, '- stage: pr');
+  writeFileSync(path.join(folder, 'package-lock.json'), '{}\n');
+  writeFileSync(path.join(main, 'package-lock.json'), mainLockfile);
+  mkdirSync(path.join(main, 'node_modules/pkg'), { recursive: true });
+  writeFileSync(path.join(main, 'node_modules/pkg/index.js'), 'from main\n');
+  const marker = path.join(folder, '.claude/packages-shed');
+  mkdirSync(path.dirname(marker), { recursive: true });
+  writeFileSync(marker, 'shed\n');
+  const { env } = stubPrs(h, { [prUrl(1)]: { json: open([checkRun('FAILURE')]) } });
+  const log = path.join(h, 'packages.log');
+  writeFileSync(path.join(h, 'pr-stubs/npm'), `#!/bin/sh\nprintf '%s\\n' "npm $* in $PWD" >> '${log}'\nmkdir -p node_modules\n`, { mode: 0o755 });
+  writeFileSync(path.join(h, 'pr-stubs/cp'), `#!/bin/sh\nprintf '%s\\n' "cp $*" >> '${log}'\nexec /bin/cp -R "$2" "$3"\n`, { mode: 0o755 });
+  const allowed = cloneAnywhereForTests(true);
+  t.after(() => cloneAnywhereForTests(allowed));
+  const ran = (): string[] => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
+  return { main, folder, ledger, marker, env, ran };
+}
+
+test('session-start that sends back a task whose packages were shed neither clones nor installs: the mark stays and the line says when packages come back', async (t) => {
+  for (const [name, mainLockfile] of [
+    ['same', '{}\n'],
+    ['changed', '{"changed":true}\n'],
+  ]) {
+    const h = home(t);
+    const { main, folder, ledger, marker, env, ran } = shedWaitingTask(t, h, name, { mainLockfile });
+
+    const context = await startedWith(h, main, env);
+
+    assert.deepEqual(needsYou(context), [`- ${name}: PR checks failed; the task is back at build. Packages come back on the next ledger go.`]);
+    assert.deepEqual(ran(), [], 'no install and no clone ran');
+    assert.equal(existsSync(path.join(folder, 'node_modules')), false);
+    assert.ok(existsSync(marker), 'the mark stays, so the next go restores the packages');
+    assert.equal(storedStage(ledger), 'build');
+  }
+});
+
+test('session-start that sends back a task whose packages were not shed restores nothing', async (t) => {
+  const h = home(t);
+  const { main, marker, env, ran } = shedWaitingTask(t, h, 'kept');
+  rmSync(marker);
+
+  assert.deepEqual(needsYou(await startedWith(h, main, env)), ['- kept: PR checks failed; the task is back at build.']);
+  assert.deepEqual(ran(), []);
+});
+
+// Free disk space
+
+const LOW_DISK = /^Low disk space: \d+\.\d GB free, under the 1000000 GB warning level\..*$/m;
+
+/** A du first on PATH that only notes it ran; gives the PATH and whether it ran. */
+function stubDu(h: string): { PATH: string; ran: () => boolean } {
+  const stubs = path.join(h, 'du-stub');
+  mkdirSync(stubs);
+  const ran = path.join(h, 'du-ran');
+  writeFileSync(path.join(stubs, 'du'), `#!/bin/sh\ntouch '${ran}'\nexit 1\n`, { mode: 0o755 });
+  return { PATH: `${stubs}${path.delimiter}${process.env.PATH ?? ''}`, ran: () => existsSync(ran) };
+}
+
+test('session-start warns in one line when the disk has less free space than LEDGER_DISK_WARN_GB, with the commands that free space, and sizes no worktree', (t) => {
+  const h = home(t);
+  const main = checkout(h, 'main');
+  worktree(h, main, path.join(h, 'alpha'));
+  const du = stubDu(h);
+
+  const low = startedContext(spawnHook(h, 'session-start', startupInput(main), { PATH: du.PATH, LEDGER_DISK_WARN_GB: '1000000' }, 30_000));
+  const line = LOW_DISK.exec(low)?.[0] ?? assert.fail(low);
+  assert.match(line, /`ledger worktrees` lists the worktrees by size/);
+  assert.doesNotMatch(line, /alpha|Largest/);
+  for (const command of ['ledger worktrees shed <name>', 'ledger worktrees prune --all', '/ledger:retire <slug>']) assert.ok(line.includes(command), `${command} in: ${line}`);
+  assert.equal(du.ran(), false, 'du ran');
+});
+
+test('session-start gives no disk line when LEDGER_DISK_WARN_GB is 0', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'main');
+  ledgerIn(h, worktree(h, main, path.join(h, 'alpha')));
+  assert.doesNotMatch(await startedWith(h, main, { LEDGER_DISK_WARN_GB: '0' }), /Low disk space/);
+});
+
+test('session-start outside a git repository still warns of low disk space', async (t) => {
+  const h = home(t);
+  assert.match(await startedWith(h, h, { LEDGER_DISK_WARN_GB: '1000000' }), LOW_DISK);
+});
+
+test('session-start puts the disk line last, after the ledger report and its PR check lines', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'app');
+  waitingTask(h, main, 'alpha', 1, '- stage: pr');
+  const { env } = stubPrs(h, { [prUrl(1)]: { json: open([checkRun('FAILURE')]) } });
+
+  const context = await startedWith(h, main, { ...env, LEDGER_DISK_WARN_GB: '1000000' });
+
+  assert.deepEqual(needsYou(context), ['- alpha: PR checks failed; the task is back at build.']);
+  const parts = context.split('\n\n');
+  assert.match(parts.at(-1) ?? '', /^Low disk space: [^\n]*$/);
+  assert.equal(parts.filter((part) => part.includes('Low disk space')).length, 1, context);
+});
+
+test('session-start adds no disk line when the free space is above the default threshold of 20 GB', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'main');
+  const free = statfsSync(main);
+  if (free.bavail * free.bsize < 20e9) return t.skip('this disk has less than 20 GB free');
+  const ran = await runHook(h, 'session-start', startupInput(main), { LEDGER_DISK_WARN_GB: undefined });
+  assert.doesNotMatch(ran.stdout, /Low disk space/);
+});
+
+
 test('session-start adds no Needs you block when no PR needs the operator, and leaves the rest of its text as it was', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
@@ -1020,6 +1138,38 @@ async function promptSubmitTitle(h: string, input: PromptSubmitInput): Promise<s
   assert.equal(output.hookSpecificOutput.hookEventName, 'UserPromptSubmit');
   return output.hookSpecificOutput.sessionTitle;
 }
+
+type PromptSubmitFields = { hookEventName: string; sessionTitle?: string; additionalContext?: string };
+
+async function promptSubmitWith(h: string, input: PromptSubmitInput, env: NodeJS.ProcessEnv): Promise<PromptSubmitFields | undefined> {
+  const ran = await runHook(h, 'prompt-submit', JSON.stringify({ hook_event_name: 'UserPromptSubmit', ...input }), env);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(ran.stderr, '');
+  return ran.stdout === '' ? undefined : (JSON.parse(ran.stdout) as { hookSpecificOutput: PromptSubmitFields }).hookSpecificOutput;
+}
+
+test('prompt-submit adds one line of context when the disk has less free space than LEDGER_DISK_WARN_GB, pointing to ledger worktrees, and sizes no worktree', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'main');
+  worktree(h, main, path.join(h, 'alpha'));
+  const low = await promptSubmitWith(h, { prompt: 'fix the bug', cwd: main }, { LEDGER_DISK_WARN_GB: '1000000' });
+  assert.equal(low?.hookEventName, 'UserPromptSubmit');
+  assert.equal(low?.sessionTitle, undefined);
+  const line = low?.additionalContext ?? assert.fail('no context');
+  assert.match(line, LOW_DISK);
+  assert.match(line, /`ledger worktrees`/);
+  assert.doesNotMatch(line, /alpha/);
+  assert.equal(await promptSubmitWith(h, { prompt: 'fix the bug', cwd: main }, { LEDGER_DISK_WARN_GB: '0' }), undefined);
+});
+
+test('prompt-submit of go <slug> on a low disk gives both the title and the disk line', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'main');
+  ledgerIn(h, worktree(h, main, path.join(h, 'alpha')));
+  const output = await promptSubmitWith(h, { prompt: 'go alpha', cwd: main }, { LEDGER_DISK_WARN_GB: '1000000' });
+  assert.equal(output?.sessionTitle, '🔨 alpha');
+  assert.match(output?.additionalContext ?? '', LOW_DISK);
+});
 
 const archive = (h: string, repo: string, slug: string): string => archiveCopy(h, repo, `2026-10-01-${slug}`, `# Task ledger — ${slug}\n`);
 
@@ -3306,6 +3456,19 @@ test('session-start whose ledger part throws still reports the earlier failures 
   const lines = readFileSync(failureLog(h), 'utf8').trimEnd().split('\n');
   assert.equal(lines.length, 2);
   assert.match(lines[1], /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\tledger hook session-start\t\S/);
+});
+
+test('session-start whose ledger part throws still warns of low disk space, alone, and logs its own failure for the next report', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'main');
+  // The store opens first in the ledger part, so a settings file it cannot read makes that part throw.
+  writeFileSync(path.join(h, '.claude/ledger-settings.json'), '{ not json');
+
+  assert.match(await startedWith(h, main, { LEDGER_DISK_WARN_GB: '1000000' }), /^Low disk space: [^\n]*$/);
+
+  const lines = readFileSync(failureLog(h), 'utf8').trimEnd().split('\n');
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /\tledger hook session-start\t\S/);
 });
 
 test('session-start whose ledger part throws with no unreported failures fails open as before', async (t) => {

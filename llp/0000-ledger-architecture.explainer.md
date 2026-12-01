@@ -133,7 +133,14 @@ each:
   `sync` pushes and pulls the ledgers of git storage, and `sync init` makes
   its clone.
 - `worktrees`: shows the linked worktrees. `prune` and `prune-orphans` delete
-  their build folders.
+  their build folders. `shed` frees a linked worktree while its PR waits. It
+  deletes what `prune` deletes, and the git-ignored package folders that come
+  back: the root `ios/Pods`, and, when a lockfile at the root picks an
+  install, the root `node_modules` and in a workspace the `node_modules` of
+  each package. It then writes `.claude/packages-shed`
+  (`shedWorktree` in `tools/ledger/worktrees.ts`). `ledger task pr` runs it.
+  The next `ledger go` clones the packages from the main checkout or installs
+  them.
 - `go`, `list`, `show`: short forms of the `task` commands of the same names.
 - `deploy`: runs `bin/deploy`, which installs the files and offers the
   one-time moves that `ledger store migrate --pending` lists. With
@@ -191,6 +198,12 @@ to an earlier stage. A later stage is refused, as is an earlier one, and the
 message says to use `--skip` or `fail --back`. `--step <n>` also sets the
 status of plan step n: `red` after red, `green` after build, `reviewed` after
 review, `done` after any other stage.
+
+A fail with `--back red` or `--back build` sends the task back to work. When
+`ledger worktrees shed` emptied its worktree, the command then restores the
+packages as `ledger go` does: it clones them from the main checkout or
+installs them (`reinstallShed` in `tools/ledger/install.ts`). A failed install
+is a warning. The stage still moves, and the next `ledger go` installs again.
 
 Each fail of the review stage adds one to the record's `reviewRounds`, written
 as `- review rounds: <n>` under `## Location`; a record with none has no line.
@@ -653,6 +666,18 @@ branch is merged, whether a check still blocks the retire, and whether its PR
 is still open. After `/ledger:next`, the plugin also names the parent's next
 child, from `ledger tree next` (`showRetireHint` in `register.ts`).
 
+**While a PR waits.** `ledger task pr` sheds the task's linked worktree, as
+`ledger worktrees shed` does (`recordPr` in `tools/ledger/write.ts`). A task
+in the main checkout is not shed. A folder that cannot be deleted is a
+warning, and the PR is still recorded. The next `ledger go` brings the
+packages back (`installPackages` in `tools/ledger/install.ts`). On macOS it
+clones `node_modules` and `ios/Pods` from the main checkout when the lockfile
+there is the same. Otherwise it installs `node_modules`, and `ios/Pods` waits
+for the next Pods install. A workspace always installs. When the PR check at
+session start sends a shed task back, it restores nothing, as an install can
+take minutes. Its line says that the packages come back on the next
+`ledger go`.
+
 **A task in another repo.** When `/ledger:go` names a task of another repo,
 `ledger go` starts it in that repo, and the plugin does not clear. Its message
 gives the worktree, and says to send a subagent there by its absolute path, or
@@ -743,7 +768,11 @@ because its turn end does not clear the session.
   clears a rebase that was stopped while it wrote its state (`pullForSession`
   in `tools/ledger/sync.ts`). Then gh gets 3 seconds for all PRs at once. The writes
   that gh's answers ask for then get 2 seconds of their own, from when gh is
-  done, as the five seconds may be up by then.
+  done, as the five seconds may be up by then. Last comes one line when the
+  disk of the session's folder has less free space than
+  `LEDGER_DISK_WARN_GB`: 20 GB by default, and 0 turns the line off. The line
+  gives the free space and the commands that free space. It runs no `du`
+  (`tools/ledger/disk.ts`). It still comes when the ledger part fails.
 - `prompt-submit`: titles the session when the prompt is exactly
   `go <slug>`. The title is the plain slug (`taskTitle` in
   `tools/ledger/awareness.ts`, D43), and the plugin renames the session at a
@@ -752,6 +781,8 @@ because its turn end does not clear the session.
   into a task's worktree. A thread rename is recorded only when it succeeds, so
   a failed one is tried again at the next of these points or turn end. /rename
   stays at the turn end, because the engine refuses a command while a turn runs.
+  Each prompt also gets the low-disk line of `session-start` as context, when
+  the free space is under `LEDGER_DISK_WARN_GB`.
 - `pre-compact`: tells the compaction to keep the task's slug, worktree path
   and next step.
 - `pre-tool-use`: denies four kinds of tool calls. The first removes a
@@ -1288,10 +1319,10 @@ Known limits of task records:
 2. `ledger go <slug>` makes the worktree and branch, and moves the ledger
    from the backlog to the active ledgers. The branch starts at the ledger's `- base:` line, or at
    the default branch. It claims the task for the session, when the task is in
-   the repo the command runs in, and installs the
+   the repo the command runs in, and restores the
    packages of a worktree with a lockfile and no `node_modules`
-   (`tools/ledger/install.ts`); a failed install exits 5 and keeps the
-   worktree.
+   (`tools/ledger/install.ts`): it clones them from the main checkout or
+   installs them. A failed install exits 5 and keeps the worktree.
 3. The agent writes the ledger with `ledger notes` during the work, one item
    per command. The rules say when.
 4. `ledger task park` and `ledger task unpark` mark a task that waits.
@@ -1300,7 +1331,8 @@ Known limits of task records:
    of [LLP 0001 section 5.1](0001-ledger-workflow.plan.md#51-states) does
    not allow (`tools/ledger/states.ts`).
    `ledger task pr <url>` records the PR link and marks the task waiting. A
-   code task cannot become waiting without that link. Each session start
+   code task cannot become waiting without that link. It then sheds the
+   task's worktree (see the `worktrees` command). Each session start
    asks GitHub about the PR of each waiting task (`tools/ledger/pr-check.ts`).
 5. `ledger task retire` archives the ledger and removes the worktree.
 

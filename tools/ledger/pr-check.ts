@@ -2,6 +2,8 @@
 import { finalizeAdvice } from './awareness.js';
 import { limitCloneGitCalls } from './clone.js';
 import { prViews, type PrView } from './git.js';
+import { exists } from './files.js';
+import { packagesShedMarker } from './install.js';
 import { limitLockWaits } from './lock.js';
 import { findNamed, listedChildren, storedRepoOf, type Task } from './tasks.js';
 import { gateCommand, markWaitingDone, sendBackToBuild, type Context } from './write.js';
@@ -103,7 +105,11 @@ function outcomeLine(context: Context, task: Task, outcome: PrOutcome, repo: str
     case 'fix': {
       const why = outcome.checksFailed ? `PR checks failed${outcome.changesRequested ? ' and review asked for changes' : ''}` : 'PR review asked for changes';
       const moved = sendBackToBuild(context, task);
-      return moved === undefined ? undefined : { text: `${slug}: ${why}; the task is ${moved === 'build' ? 'back at build' : 'active again'}.` };
+      if (moved === undefined) return undefined;
+      const sentBack = `${slug}: ${why}; the task is ${moved === 'build' ? 'back at build' : 'active again'}.`;
+      // Restoring packages can take minutes, far past the time the session start has, so the next ledger go does it.
+      const shed = task.worktree !== undefined && exists(packagesShedMarker(task.worktree));
+      return { text: shed ? `${sentBack} Packages come back on the next ledger go.` : sentBack };
     }
     case 'closed':
       return { text: `${slug}: PR closed without merging.` };

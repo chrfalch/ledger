@@ -3,6 +3,7 @@ import path from 'node:path';
 import { openTreesReport, sessionReport, taskTitle } from './awareness.js';
 import { claimClock, otherClaim, type ClaimClock } from './claims.js';
 import { clonePaths, limitCloneGitCalls } from './clone.js';
+import { diskWarnBytes, diskWarning, freeBytes } from './disk.js';
 import { Failure } from './failure.js';
 import { fileStoreRoots } from './file-store.js';
 import { folderEntries } from './files.js';
@@ -38,7 +39,7 @@ export type HookInput = { cwd: string; sessionId: string; prompt: string; sessio
 
 type HookOutput<Event extends string, Fields> = { hookSpecificOutput: { hookEventName: Event } & Fields };
 export type SessionStartOutput = HookOutput<'SessionStart', { additionalContext: string; sessionTitle?: string }>;
-export type PromptSubmitOutput = HookOutput<'UserPromptSubmit', { sessionTitle: string }>;
+export type PromptSubmitOutput = HookOutput<'UserPromptSubmit', { sessionTitle?: string; additionalContext?: string }>;
 export type PreToolUseOutput = HookOutput<'PreToolUse', { permissionDecision: 'deny'; permissionDecisionReason: string }>;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -139,6 +140,12 @@ function unmovedHint(store: LedgerStore, cwd: string): string | undefined {
   return count === 0 ? undefined : `${plural(count, 'ledger')} still kept in .claude/ledger.md; run \`ledger store migrate --active\`.`;
 }
 
+/** Below the free space LEDGER_DISK_WARN_GB sets, a line on it, for the session start and each prompt; outside a repo too. */
+function diskHint(cwd: string): string | undefined {
+  const free = freeBytes(cwd);
+  return free === undefined ? undefined : diskWarning({ freeBytes: free, thresholdBytes: diskWarnBytes() });
+}
+
 /** The report goes to the model, which reads no escape codes, so a label is always its square and name. */
 const squares = (store: LedgerStore): PaintLabels => labelPainter(store.labels.read(), 'square');
 
@@ -202,21 +209,23 @@ function afterPrCheck(store: LedgerStore, found: SessionLedgers, main: string | 
 
 /**
  * Hook failures since the last report come first, then the calls allowed only because ledger root was on, above the sync
- * notice and the ledgers; both count as reported once the output is built. When the pull or the ledger part throws, those
- * reports still go out alone and the new failure waits for the next one.
+ * notice and the ledgers; both count as reported once the output is built. The line on low disk space comes last. When
+ * the pull or the ledger part throws, those reports and that line still go out alone and the new failure waits for the
+ * next one.
  */
 export function sessionStart(input: HookInput, context: HookContext, deadline = Date.now() + gitTimeoutMs): SessionStartOutput | undefined {
   const failures = unreportedHookFailures(context.paths);
   const allowed = unreportedRootActions(context.paths.home);
+  const disk = diskHint(folderOf(input, context));
   let ledgers: { hint?: string; text?: string; title?: string };
   try {
     ledgers = sessionLedgerContext(input, context, deadline);
   } catch (error) {
-    if (failures === undefined && allowed === undefined) throw error;
+    if (failures === undefined && allowed === undefined && disk === undefined) throw error;
     logHookFailure(context.paths.home, 'ledger hook session-start', error instanceof Error ? error.message : String(error));
     ledgers = {};
   }
-  const additionalContext = [failures?.text, allowed?.text, ledgers.hint, ledgers.text].filter((part) => part !== undefined).join('\n\n');
+  const additionalContext = [failures?.text, allowed?.text, ledgers.hint, ledgers.text, disk].filter((part) => part !== undefined).join('\n\n');
   if (additionalContext === '') return undefined;
   if (failures !== undefined) markHookFailuresReported(context.paths.home, failures);
   if (allowed !== undefined) markRootActionsReported(context.paths.home, allowed);
@@ -243,13 +252,27 @@ export function preCompactText({ tasks }: SessionLedgers): string {
 
 const GO = /^\s*go[ \t]+(\S+)\s*$/;
 
+/** The session title for the prompt, when it sets one, and the line on low disk space, when it is low. */
+export function promptSubmit(input: HookInput, context: HookContext): PromptSubmitOutput | undefined {
+  const sessionTitle = goTitle(input, context);
+  const additionalContext = diskHint(folderOf(input, context));
+  if (sessionTitle === undefined && additionalContext === undefined) return undefined;
+  return {
+    hookSpecificOutput: {
+      hookEventName: 'UserPromptSubmit',
+      ...(sessionTitle === undefined ? {} : { sessionTitle }),
+      ...(additionalContext === undefined ? {} : { additionalContext }),
+    },
+  };
+}
+
 /**
  * Titles the session with the task title (D43) for a prompt of exactly `go <slug>` that names an active ledger in a
  * worktree of the repo, because Claude Code ignores the SessionStart title after a clear. Any other title gives way, one
  * the operator typed too, unless this session already claims that task. The worktree's own task does not count: after a
  * clear into it, the old title remains.
  */
-export function promptSubmit(input: HookInput, context: HookContext): PromptSubmitOutput | undefined {
+function goTitle(input: HookInput, context: HookContext): string | undefined {
   const target = GO.exec(input.prompt)?.[1];
   if (target === undefined) return undefined;
   const main = mainCheckout(folderOf(input, context));
@@ -261,7 +284,7 @@ export function promptSubmit(input: HookInput, context: HookContext): PromptSubm
   const title = taskTitle({ slug: target });
   if (input.sessionTitle === title) return undefined;
   if (input.sessionId !== '' && active.some(({ slug, location }) => slug === target && location.claim?.session === input.sessionId)) return undefined;
-  return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', sessionTitle: title } };
+  return title;
 }
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));

@@ -372,3 +372,174 @@ test('ledger worktrees outside a git repository says so', (t) => {
   const { h } = setup(t);
   failed(ledger(h, h, 'worktrees'), /not inside a git repository/);
 });
+
+/**
+ * The linked worktree fix-login with an ignored root node_modules (one inside another) and ios/Pods, the nested ignored
+ * apps/x/node_modules, example/node_modules and example/ios/Pods, build, and its Xcode build folder; with a tracked
+ * lib/node_modules, an untracked keep/node_modules that is not ignored, and .claude/evidence and .claude/node_modules.
+ * A package-lock.json at the root picks the install that brings node_modules back; `lockfile: false` leaves it out.
+ * `kept` is what shed keeps: with `workspace`, a package.json that names workspaces makes it delete the nested
+ * node_modules too.
+ */
+function shedWorld(t: TestContext, { workspace = false, lockfile = true } = {}) {
+  const { h, app } = setup(t);
+  writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\nbuild/\nnode_modules/\n.cache/\nPods/\n!/keep/node_modules/\n');
+  worktreeTask(h, app, { slug: 'fix-login' });
+  const worktree = worktreeOf(app, 'fix-login');
+  // Tracked files in example/ and example/ios/, as git lists a folder that holds only ignored files as one entry.
+  const tracked = ['ios/Podfile', 'apps/x/package.json', 'example/package.json', 'example/ios/Podfile', 'lib/node_modules/keep.js'];
+  for (const file of tracked) smallFile(path.join(worktree, file));
+  git(h, worktree, 'add', '-f', ...tracked);
+  git(h, worktree, 'commit', '--quiet', '-m', 'app');
+  if (workspace) writeFileSync(path.join(worktree, 'package.json'), '{"name":"app","workspaces":["apps/*","example"]}\n');
+  if (lockfile) writeFileSync(path.join(worktree, 'package-lock.json'), '{}\n');
+  const nestedModules = ['apps/x/node_modules/y/index.js', 'example/node_modules/z/index.js'];
+  const shed = ['node_modules/pkg/node_modules/dep/index.js', 'ios/Pods/Manifest.lock', ...(workspace ? nestedModules : [])];
+  const kept = [...tracked, 'keep/node_modules/z/index.js', '.claude/evidence/red.txt', '.claude/node_modules/a.js', 'example/ios/Pods/Manifest.lock', ...(workspace ? [] : nestedModules)];
+  for (const file of [...shed, ...kept]) smallFile(path.join(worktree, file));
+  bigFile(path.join(worktree, 'build/out.bin'));
+  const xcode = path.join(buildRoot(app), 'fix-login');
+  bigFile(path.join(xcode, 'Debug-sim/Build/app.o'));
+  return { h, app, worktree, xcode, kept };
+}
+
+/** What shed deletes outside a workspace: only the package folders the next ledger go brings back, and the build folder. */
+const SHED_LABELS = ['node_modules', 'ios/Pods', 'build'];
+
+const NESTED_PACKAGE_LABELS = ['apps/x/node_modules', 'example/node_modules', 'example/ios/Pods'];
+
+const tableRow = (label: string): RegExp => new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s`, 'm');
+
+test('ledger worktrees shed --dry-run lists the ignored root node_modules and ios/Pods, the build folders and the Xcode build folder, and changes nothing', (t) => {
+  const { h, app } = shedWorld(t);
+  const before = snapshot(h);
+  const plan = ok(ledger(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
+  assert.deepEqual(snapshot(h), before);
+  assert.match(plan, /dry run/i);
+  for (const label of SHED_LABELS) assert.match(plan, tableRow(label), label);
+  assert.ok(plan.includes('.claude/worktrees/.build/fix-login '), plan);
+  for (const kept of ['node_modules/pkg/node_modules', 'lib/node_modules', 'keep/node_modules', '.claude/node_modules', '.claude/evidence', ...NESTED_PACKAGE_LABELS]) {
+    assert.doesNotMatch(plan, tableRow(kept), kept);
+  }
+});
+
+test('ledger worktrees shed outside a workspace keeps every nested node_modules and Pods, as the next ledger go would not bring them back', (t) => {
+  const { h, app, worktree, kept } = shedWorld(t);
+  ok(ledger(h, app, 'worktrees', 'shed', 'fix-login'));
+  for (const label of NESTED_PACKAGE_LABELS) assert.ok(existsSync(path.join(worktree, label)), label);
+  for (const file of kept) assert.ok(existsSync(path.join(worktree, file)), file);
+});
+
+test('ledger worktrees shed in a workspace deletes the nested node_modules too, which the install brings back, and still keeps a nested Pods', (t) => {
+  const { h, app, worktree, kept } = shedWorld(t, { workspace: true });
+  const plan = ok(ledger(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
+  for (const label of [...SHED_LABELS, 'apps/x/node_modules', 'example/node_modules']) assert.match(plan, tableRow(label), label);
+  assert.doesNotMatch(plan, tableRow('example/ios/Pods'));
+  ok(ledger(h, app, 'worktrees', 'shed', 'fix-login'));
+  for (const label of [...SHED_LABELS, 'apps/x/node_modules', 'example/node_modules']) assert.equal(existsSync(path.join(worktree, label)), false, label);
+  for (const file of kept) assert.ok(existsSync(path.join(worktree, file)), file);
+  assert.ok(existsSync(path.join(worktree, '.claude/packages-shed')));
+});
+
+test('ledger worktrees shed keeps every node_modules when no lockfile at the worktree root picks an install, as nothing would bring it back', (t) => {
+  for (const workspace of [false, true]) {
+    const { h, app, worktree } = shedWorld(t, { workspace, lockfile: false });
+    const modules = ['node_modules', 'apps/x/node_modules', 'example/node_modules'];
+    const plan = ok(ledger(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
+    for (const label of modules) assert.doesNotMatch(plan, tableRow(label), `${label}, workspace ${workspace}`);
+    assert.match(plan, tableRow('ios/Pods'));
+    ok(ledger(h, app, 'worktrees', 'shed', 'fix-login'));
+    for (const label of modules) assert.ok(existsSync(path.join(worktree, label)), `${label}, workspace ${workspace}`);
+    assert.equal(existsSync(path.join(worktree, 'ios/Pods')), false);
+  }
+});
+
+test('ledger worktrees shed deletes the ignored node_modules, Pods and build folders and the Xcode build folder, keeps .claude and folders git does not ignore, and marks the worktree', (t) => {
+  const { h, app, worktree, xcode, kept } = shedWorld(t);
+  const stdout = ok(ledger(h, app, 'worktrees', 'shed', 'fix-login'));
+  assert.match(stdout, /freed/);
+  for (const label of SHED_LABELS) assert.equal(existsSync(path.join(worktree, label)), false, label);
+  assert.equal(existsSync(xcode), false);
+  for (const file of kept) assert.ok(existsSync(path.join(worktree, file)), file);
+  assert.ok(existsSync(path.join(worktree, '.claude/packages-shed')));
+});
+
+test('ledger worktrees shed with no name sheds the worktree it runs in, and --json lists the folders', (t) => {
+  const { h, worktree } = shedWorld(t);
+  assert.match(ok(ledger(h, h, 'worktrees', '--help')), /^\s+shed\b/m);
+  const shown = JSON.parse(ok(ledger(h, path.join(worktree, 'ios'), 'worktrees', 'shed', '--json'))) as { ok: boolean; dryRun: boolean; name: string; folders: { label: string }[] };
+  assert.equal(shown.ok, true);
+  assert.equal(shown.dryRun, false);
+  assert.equal(shown.name, 'fix-login');
+  for (const label of SHED_LABELS) assert.ok(shown.folders.some((folder) => folder.label === label), label);
+  assert.equal(existsSync(path.join(worktree, 'node_modules')), false);
+});
+
+test('ledger worktrees shed never deletes a node_modules that is a symbolic link, nor what it points to, and leaves no mark', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  const worktree = worktreeOf(app, 'fix-login');
+  writeFileSync(path.join(worktree, 'package-lock.json'), '{}\n');
+  const target = path.join(h, 'precious');
+  smallFile(path.join(target, 'keep.txt'));
+  const link = path.join(worktree, 'node_modules');
+  symlinkSync(target, link);
+  assert.doesNotMatch(ok(ledger(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run')), tableRow('node_modules'));
+  ok(ledger(h, app, 'worktrees', 'shed', 'fix-login'));
+  assert.ok(lstatSync(link).isSymbolicLink());
+  assert.ok(existsSync(path.join(target, 'keep.txt')));
+  assert.equal(existsSync(path.join(worktree, '.claude/packages-shed')), false);
+});
+
+test('ledger worktrees shed refuses the main checkout and an unknown name, and deletes nothing', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  const modules = path.join(app, 'node_modules/pkg/index.js');
+  smallFile(modules);
+  failed(ledger(h, app, 'worktrees', 'shed'), /main checkout/);
+  failed(ledger(h, app, 'worktrees', 'shed', 'nosuch'), /^No linked worktree named "nosuch"\. Worktrees: fix-login/m);
+  assert.ok(existsSync(modules));
+});
+
+test('ledger worktrees marks a worktree whose packages were shed, and gives the free disk space beside the total', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  worktreeTask(h, app, { slug: 'waiting' });
+  smallFile(path.join(worktreeOf(app, 'waiting'), '.claude/packages-shed'));
+  const stdout = ok(ledger(h, app, 'worktrees'));
+  assert.match(stdout, /^Worktrees · 2 worktrees, largest first · \d+\.\d GB total, \d+\.\d GB free$/m);
+  assert.match(row(stdout, 'waiting (shed)'), /^waiting \(shed\)\s/);
+  assert.doesNotMatch(row(stdout, 'fix-login'), /shed/);
+
+  type Listed = { ok: boolean; freeGb: number; worktrees: { name: string; shed: boolean }[] };
+  const listed = JSON.parse(ok(ledger(h, app, 'worktrees', '--json'))) as Listed;
+  assert.ok(listed.freeGb > 0, `freeGb: ${listed.freeGb}`);
+  assert.deepEqual(Object.fromEntries(listed.worktrees.map(({ name, shed }) => [name, shed])), { 'fix-login': false, waiting: true });
+});
+
+test('the shed mark and the shed dry run say how each package folder they delete comes back, with no pod install', (t) => {
+  const { h, app, worktree } = shedWorld(t);
+  const plan = ok(ledger(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
+  ok(ledger(h, app, 'worktrees', 'shed', 'fix-login'));
+  const mark = readFileSync(path.join(worktree, '.claude/packages-shed'), 'utf8');
+  for (const text of [plan, mark]) {
+    assert.doesNotMatch(text, /pod install/);
+    assert.match(text, /node_modules comes back on the next `ledger go`\. On macOS it is cloned from the main checkout when the lockfile there is the same; else it is installed\./);
+    assert.match(text, /A workspace always installs, which brings back the node_modules of its packages too\./);
+    assert.match(text, /ios\/Pods is cloned back the same way when ios\/Podfile\.lock is the same; else it comes back on the next Pods install\./);
+  }
+  assert.match(plan, /Other node_modules and Pods folders are kept, as `ledger go` would not bring them back\./);
+});
+
+test('ledger worktrees shed sizes no package folder with du, and counts the package folders apart from the sized build folders', (t) => {
+  const { h, app } = shedWorld(t);
+  const log = path.join(h, 'du.log');
+  writeFileSync(path.join(h, 'stub-bin/du'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec /usr/bin/du "$@"\n`, { mode: 0o755 });
+  const plan = ok(ledger(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
+  assert.match(plan, /GB in 2 folders, and 2 package folders/);
+  const shed = ok(ledger(h, app, 'worktrees', 'shed', 'fix-login'));
+  assert.match(shed, /GB freed in 2 folders, and 2 package folders/);
+  const sized = readFileSync(log, 'utf8').trim().split('\n');
+  assert.ok(sized.length > 0);
+  assert.ok(!sized.some((args) => /(node_modules|Pods)$/.test(args)), sized.join('\n'));
+});

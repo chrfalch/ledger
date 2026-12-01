@@ -928,6 +928,29 @@ Decided 2026-11-29:
   skipped. Reason: `--label` on a tree should find every part of it
   (section 5.5).
 
+Decided 2026-12-01:
+
+- **D55** A task frees its disk while it waits for review. `ledger task pr`
+  runs `ledger worktrees shed` on the task's worktree. Shed deletes the
+  git-ignored build folders and the task's `cc-dd-path` folder. Of the
+  package folders, it deletes only those that come back: the root `ios/Pods`,
+  and, when a lockfile at the root picks an install, the root `node_modules`
+  and in a workspace repo the `node_modules` of each package. It keeps
+  everything else, such as `example/ios/Pods` and the evidence under
+  `.claude/`. `ledger go` and a send-back to red or build bring
+  the packages back. They are cloned from the main checkout with `cp -c` (APFS clonefile)
+  when the lockfile, or `Podfile.lock`, is byte-identical. The clone goes into a
+  temporary name and is renamed into place when it finishes. A workspace repo
+  (`workspaces` in `package.json`, or `pnpm-workspace.yaml`) installs instead,
+  because a root clone cannot restore the nested `node_modules` that shed
+  removed. The PR check's send-back runs inside session start, so it restores
+  nothing: packages come back on the next `ledger go`. Low disk space never
+  deletes anything: below `LEDGER_DISK_WARN_GB` free (default 20; 0 turns it
+  off), session start and each prompt add one warning line. It gives the free
+  space and the commands that free space, without running `du`.
+  Reason: a task can wait a day or more for review. Measured on 2026-12-01,
+  `node_modules` was 92% of each ledger worktree (section 7).
+
 ## 15. From today to this spec
 
 | Area | Today | Work |
@@ -965,3 +988,4 @@ Decided 2026-11-29:
 | Session name (D43) | renamed to the task's slug on every task change: the prompt hook titles each `go <slug>` the session does not already claim, unless the title is already that; the turn end renames to the worktree's task, else to the task the session claimed, whenever the title differs from the last one it set, and retries a T3 thread rename that has not yet succeeded | none |
 | Worktree location (D6) | inside the main checkout | unchanged: the session-switch test failed (confirmation on every switch); D42 is the safeguard |
 | Build folders (D44, D45) | `.claude/worktrees/.build/<name>/<configuration>`, from `bin/cc-dd-path`; `rules/90-builds.md` and `hooks/derived-data-gate.sh` use it; retire deletes the task's folder; `ledger worktrees derived-data` is gone; `prune-orphans` matches folder names to worktrees (`tools/ledger/worktrees.ts`) | none |
+| Disk budget (D55) | `ledger task pr` sheds the worktree (`shedWorktree` in `tools/ledger/worktrees.ts`); `installPackages` clones from the main checkout (`tools/ledger/install.ts`); the disk line comes from `tools/ledger/disk.ts` in the session start and prompt hooks (`tools/ledger/hooks.ts`); `ledger worktrees` shows free space and marks shed rows | none |

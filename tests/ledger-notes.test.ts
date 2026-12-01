@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn as spawnAsync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { Storage } from '../tools/ledger/settings.js';
@@ -698,6 +698,59 @@ test('stage fail keeps the stage, and with --back returns to an earlier one; eac
   );
   assert.equal(stage(), 'build');
   assert.deepEqual(stageNotes(), [`${TODAY} stage review fail`, `${TODAY} stage review fail, back to build`]);
+});
+
+/**
+ * The task wt at stage review, its worktree with package-lock.json and no node_modules, and a stub npm that logs each run
+ * to <home>/installs.log and makes node_modules, or with `failing` exits 1.
+ */
+function withShedPackages(t: TestContext, { failing = false } = {}) {
+  const task = withStage(t, { stage: 'review' });
+  writeFileSync(path.join(task.worktree, 'package-lock.json'), '{}\n');
+  const npm = path.join(task.h, 'stub-bin/npm');
+  const body = failing ? 'echo "npm broke" >&2; exit 1' : 'mkdir -p node_modules';
+  writeFileSync(npm, `#!/bin/sh\nprintf '%s\\n' "npm $* in $PWD" >> "$HOME/installs.log"\n${body}\n`);
+  chmodSync(npm, 0o755);
+  const marker = path.join(task.worktree, '.claude/packages-shed');
+  const installs = (): string[] => (existsSync(path.join(task.h, 'installs.log')) ? readFileSync(path.join(task.h, 'installs.log'), 'utf8').trim().split('\n') : []);
+  return { ...task, marker, installs };
+}
+
+test('stage fail --back build installs the packages of a worktree whose packages were shed, and removes the mark', async (t) => {
+  const { notes, worktree, marker, installs, stage } = withShedPackages(t);
+  writeFileSync(marker, 'shed\n');
+  const ran = await notes('stage', 'review', 'fail', '--back', 'build');
+  assert.match(passed(ran), /^Stage review of wt failed; back to build\./);
+  assert.match(ran.stdout, /npm ci/);
+  assert.deepEqual(installs(), [`npm ci in ${worktree}`]);
+  assert.equal(existsSync(marker), false);
+  assert.equal(stage(), 'build');
+});
+
+test('stage fail --back red --json gives what came back of a shed worktree: no clone, and the install command', async (t) => {
+  const { notes, marker, stage } = withShedPackages(t);
+  writeFileSync(marker, 'shed\n');
+  const shown = JSON.parse(passed(await notes('stage', 'review', 'fail', '--back', 'red', '--json'))) as { packages: unknown };
+  assert.deepEqual(shown.packages, { cloned: [], installed: 'npm ci' });
+  assert.equal(stage(), 'red');
+});
+
+test('stage fail --back build installs nothing when the packages were not shed', async (t) => {
+  const { notes, installs, stage } = withShedPackages(t);
+  passed(await notes('stage', 'review', 'fail', '--back', 'build'));
+  assert.deepEqual(installs(), []);
+  assert.equal(stage(), 'build');
+});
+
+test('stage fail --back build still records the stage when the install fails, and gives the failure as a warning', async (t) => {
+  const { notes, marker, installs, stage } = withShedPackages(t, { failing: true });
+  writeFileSync(marker, 'shed\n');
+  const ran = await notes('stage', 'review', 'fail', '--back', 'build');
+  assert.match(passed(ran), /^Stage review of wt failed; back to build\./);
+  assert.match(ran.stderr, /^warning: .*npm ci/m);
+  assert.equal(installs().length, 1);
+  assert.equal(stage(), 'build');
+  assert.ok(existsSync(marker), 'the mark stays, so the next go installs');
 });
 
 test('stage --skip passes the current stage and keeps the reason in the note', async (t) => {
