@@ -87,6 +87,9 @@ import {
   prunedFields,
   pruneReport,
   pruneWorktrees,
+  shedReport,
+  shedWorktree,
+  worktreeNamed,
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
@@ -393,7 +396,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const goCommand = (command: Command): Command =>
     command
       .description(
-        "Start a task: a backlog task gets its worktree, and a branch from the ledger's \"- base:\" or the default branch; a parent starts its first backlog child. Claims the task for this session in this repo only; a live claim of another session exits 3 unless --take-over. Installs missing packages; a failed install exits 5 and keeps the worktree.",
+        "Start a task: a backlog task gets its worktree, and a branch from the ledger's \"- base:\" or the default branch; a parent starts its first backlog child. Claims the task for this session in this repo only; a live claim of another session exits 3 unless --take-over. Restores missing packages: on macOS it clones node_modules and ios/Pods from the main checkout when the lockfile there is the same, else it installs node_modules; a failed install exits 5 and keeps the worktree.",
       )
       .argument('<slug>', 'the task')
       .option('--repo <path>', 'start the task of the repo that holds <path>')
@@ -536,12 +539,12 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   taskGroup
     .command('pr')
     .description(
-      'Record the PR of an active or waiting task: a "- pr:" line under ## Location. The task moves to its pr stage and becomes waiting: a "- status: waiting <date>" line. A code task cannot become waiting without it.',
+      'Record the PR of an active or waiting task: a "- pr:" line under ## Location. The task moves to its pr stage and becomes waiting: a "- status: waiting <date>" line. A code task cannot become waiting without it. Then its worktree is shed, as ledger worktrees shed does: its git-ignored build folders, and the packages that come back on the next ledger go, are deleted; a folder that cannot be deleted is a warning.',
     )
     .argument('<url>', 'the PR as https://github.com/<owner>/<repo>/pull/<number>')
     .option('--task <slug>', 'the task in this repo, or <slug>@<path> for the repo at <path>; by default the task of the worktree you are in')
     .option('--json', JSON_HELP)
-    .action((url: string, { task }: { task?: string }) => show(recordPr(context, task, url), recordPrText));
+    .action((url: string, { task }: { task?: string }) => written(recordPr(context, task, url), recordPrText));
   taskGroup
     .command('done')
     .description(
@@ -1020,6 +1023,22 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       const problems = fields.flatMap(({ error, failures }) => [...(error === undefined ? [] : [error]), ...failures]);
       if (problems.length > 0) exitCode = 1;
       printJson({ all, dryRun, worktrees: fields }, problems.length > 0 ? problems.join('\n') : undefined);
+    });
+  worktrees
+    .command('shed')
+    .description(
+      "Free the disk of a linked worktree while its PR waits: delete what prune deletes, and its git-ignored ios/Pods; when a lockfile at its root picks an install, also its root node_modules, and in a workspace the node_modules of each package. Then mark it with .claude/packages-shed. Nothing in .claude, no other node_modules or Pods, and no folder git does not ignore, is deleted. The packages come back on the next ledger go, cloned from the main checkout or installed; an ios/Pods it cannot clone comes back on the next Pods install. ledger task pr runs it.",
+    )
+    .argument('[name]', 'the linked worktree, by its folder name; by default the one you are in')
+    .option('--dry-run', 'only list the folders')
+    .option('--json', JSON_HELP)
+    .action((name: string | undefined, { dryRun = false }: { dryRun?: boolean }) => {
+      const run = shedWorktree(context, worktreeNamed(cwd, name), dryRun);
+      if (!json) return printPruned(shedReport(run));
+      const fields = prunedFields(run);
+      const problems = [...(fields.error === undefined ? [] : [fields.error]), ...fields.failures];
+      if (problems.length > 0) exitCode = 1;
+      printJson({ dryRun, ...fields }, problems.length > 0 ? problems.join('\n') : undefined);
     });
   worktrees
     .command('prune-orphans')

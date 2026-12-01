@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -611,6 +612,54 @@ test('task pr sets stage pr only for a kind that has it: a docs task moves there
 test('task pr outside a task worktree without --task says to pass it', async (t) => {
   const { h, app } = setup(t);
   failed(await runInProcess(h, app, 'task', 'pr', PR), /--task <slug>/);
+});
+
+/**
+ * The real-git task epic whose worktree has an ignored node_modules and the package-lock.json that brings it back; gives
+ * its record, worktree and the shed mark.
+ */
+function withPackages(t: TestContext) {
+  const { h, app, addTask } = setup(t, { realGit: true });
+  writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\nnode_modules/\n');
+  const file = addTask(app, { slug: 'epic' });
+  const worktree = worktreeOf(app, 'epic');
+  writeFileSync(path.join(worktree, 'package-lock.json'), '{}\n');
+  const modules = path.join(worktree, 'node_modules');
+  mkdirSync(path.join(modules, 'pkg'), { recursive: true });
+  writeFileSync(path.join(modules, 'pkg/index.js'), 'x');
+  return { h, app, file, worktree, modules, marker: path.join(worktree, '.claude/packages-shed') };
+}
+
+test('task pr deletes the ignored node_modules of the task worktree while the PR waits, marks it, and names what it deleted', async (t) => {
+  const { h, app, modules, marker } = withPackages(t);
+  const shown = JSON.parse(ok(await runInProcess(h, app, 'task', 'pr', PR, '--task', 'epic', '--json'))) as { shed: { removed: string[]; problem?: string } };
+  assert.deepEqual(shown.shed.removed, [modules]);
+  assert.equal(shown.shed.problem, undefined);
+  assert.equal(existsSync(modules), false);
+  assert.ok(existsSync(marker));
+
+  mkdirSync(path.join(modules, 'pkg'), { recursive: true });
+  writeFileSync(path.join(modules, 'pkg/index.js'), 'x');
+  const stdout = ok(await runInProcess(h, app, 'task', 'pr', PR, '--task', 'epic'));
+  assert.match(stdout, new RegExp(`^Recorded PR ${PR} on epic; the task is waiting\\.$`, 'm'));
+  assert.match(stdout, /while the PR waits/);
+  assert.match(stdout, /ledger go/);
+});
+
+test('task pr still records the PR when the folders cannot be deleted, and gives the problem as a warning', async (t) => {
+  const { h, app, file, modules } = withPackages(t);
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(path.join(h, 'stub-bin/git'), `#!/bin/sh\ncase "$*" in *"status --porcelain --ignored"*) echo "fatal: broken" >&2; exit 128 ;; esac\nexec ${JSON.stringify(realGit)} "$@"\n`);
+  chmodSync(path.join(h, 'stub-bin/git'), 0o755);
+  const shown = JSON.parse(ok(await runInProcess(h, app, 'task', 'pr', PR, '--task', 'epic', '--json'))) as { ok: boolean; shed: { removed: string[]; problem?: string } };
+  assert.equal(shown.ok, true);
+  assert.deepEqual(shown.shed.removed, []);
+  assert.match(shown.shed.problem ?? '', /git status failed/);
+  assert.match(read(file), new RegExp(`^- status: waiting ${today()}$`, 'm'));
+  assert.ok(existsSync(modules));
+  const text = await runInProcess(h, app, 'task', 'pr', PR, '--task', 'epic');
+  assert.match(ok(text), new RegExp(`^Recorded PR ${PR} on epic; the task is waiting\\.$`, 'm'));
+  assert.match(text.stderr, /^warning: .*git status failed/m);
 });
 
 test('ledger go to a blocked task leaves its status line as it is', async (t) => {
@@ -1226,4 +1275,18 @@ test('parent next and parent start ignore a prose bullet under ## Children', asy
   const before = read(file);
   failed(await runInProcess(h, app, 'tree', 'start', 'epic', 'Superseded'), /Superseded.*no task/);
   assert.equal(read(file), before);
+});
+
+test('task pr of a task whose worktree is the main checkout sheds nothing and warns of nothing', async (t) => {
+  const { h, app } = setup(t, { realGit: true });
+  writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\nnode_modules/\n');
+  putActive(h, app, 'solo', ledgerText({ slug: 'solo', worktree: app }));
+  const modules = path.join(app, 'node_modules/pkg/index.js');
+  mkdirSync(path.dirname(modules), { recursive: true });
+  writeFileSync(modules, 'x');
+  const shown = JSON.parse(ok(await runInProcess(h, app, 'task', 'pr', PR, '--task', 'solo', '--json'))) as { ok: boolean; shed?: unknown; warnings: string[] };
+  assert.equal(shown.ok, true);
+  assert.equal(shown.shed, undefined);
+  assert.deepEqual(shown.warnings, []);
+  assert.ok(existsSync(modules));
 });

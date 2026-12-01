@@ -2,7 +2,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fail } from './failure.js';
+import { freeBytes } from './disk.js';
 import { exists, folderEntries, isFolder, writeAtomic } from './files.js';
+import { hasLockfile, isWorkspace, packagesShedMarker } from './install.js';
 import { parseLedger, planProgress } from './format.js';
 import { branchPrs, changedFiles, checkoutRoot, gitDir, ignoredPaths, inMainCheckout, lastCommitDate, mainCheckout, worktrees, type PullRequest, type Worktree } from './git.js';
 import { hasLabels, withLabels, type PaintLabels } from './labels.js';
@@ -130,14 +132,15 @@ function sizeGb(folder: string): number | undefined {
 
 const gbText = (gb: number | undefined): string => (gb === undefined ? '?' : gb.toFixed(1));
 
-type Folder = { path: string; label: string; sizeGb?: number };
+/** `package` marks a node_modules or Pods folder, which is never sized: du of one walks thousands of files. */
+type Folder = { path: string; label: string; sizeGb?: number; package?: true };
 
 const totalGb = (folders: Folder[]): string => gbText(folders.reduce((sum, { sizeGb: size }) => sum + (size ?? 0), 0));
 
 const folderTable = (folders: Folder[]): string[] =>
   table(
     ['folder', 'size GB'],
-    [...folders].sort((a, b) => (b.sizeGb ?? -1) - (a.sizeGb ?? -1)).map(({ label, sizeGb: size }) => [label, gbText(size)]),
+    [...folders].sort((a, b) => (b.sizeGb ?? -1) - (a.sizeGb ?? -1)).map(({ label, sizeGb: size, package: unsized }) => [label, unsized ? '-' : gbText(size)]),
   );
 
 const sized = (folder: string, label: string): Folder => {
@@ -158,11 +161,14 @@ const nameOf = ({ path: folder }: Worktree): string => path.basename(folder);
 /** A worktree's ledger: `activeChildren` when it lists children, counting those not retired; `parent` as its Location names it. */
 export type WorktreeLedger = { slug: string; path: string; labels: string[]; activeChildren?: number; parent?: string };
 
-/** A value git or du could not read is left out; `pr` is null for no PR and left out when gh could not tell. */
-export type WorktreeRow = { name: string; path: string; branch?: string; sizeGb?: number; lastCommit?: string; dirty?: number; ledger: WorktreeLedger | null; pr?: PullRequest | null };
+/**
+ * A value git or du could not read is left out; `pr` is null for no PR and left out when gh could not tell. `shed` says
+ * `ledger worktrees shed` deleted its packages and no install has restored them yet.
+ */
+export type WorktreeRow = { name: string; path: string; branch?: string; sizeGb?: number; lastCommit?: string; dirty?: number; shed: boolean; ledger: WorktreeLedger | null; pr?: PullRequest | null };
 
-/** The rows are largest first; `prError` says why gh could not tell the PRs. */
-export type WorktreesList = { main: string; worktrees: WorktreeRow[]; totalGb: number; prError?: string };
+/** The rows are largest first; `freeGb` is the free space on the disk of the main checkout; `prError` says why gh could not tell the PRs. */
+export type WorktreesList = { main: string; worktrees: WorktreeRow[]; totalGb: number; freeGb?: number; prError?: string };
 
 function worktreeLedgerOf(task: Task, tasks: Task[], main: string): WorktreeLedger {
   const children = namedChildren(task, tasks);
@@ -207,22 +213,24 @@ export function listWorktrees({ store, cwd }: Context, labels: readonly string[]
       ...(size === undefined ? {} : { sizeGb: size }),
       ...(lastCommit === undefined ? {} : { lastCommit }),
       ...(dirty === undefined ? {} : { dirty }),
+      shed: exists(packagesShedMarker(worktree.path)),
       ledger: task === undefined ? null : worktreeLedgerOf(task, tasks, main),
       ...('error' in prs ? {} : { pr: prs[0] ?? null }),
     };
   });
   rows.sort((a, b) => (b.sizeGb ?? -1) - (a.sizeGb ?? -1));
   const totalGb = rows.reduce((sum, { sizeGb: size }) => sum + (size ?? 0), 0);
-  return { main, worktrees: rows, totalGb, ...(prError === undefined ? {} : { prError }) };
+  const free = freeBytes(main);
+  return { main, worktrees: rows, totalGb, ...(free === undefined ? {} : { freeGb: free / 1e9 }), ...(prError === undefined ? {} : { prError }) };
 }
 
-export function worktreesView({ worktrees: rows, totalGb, prError }: WorktreesList, paint: PaintLabels): string {
+export function worktreesView({ worktrees: rows, totalGb, freeGb, prError }: WorktreesList, paint: PaintLabels): string {
   if (rows.length === 0) return 'No linked worktrees.';
   const count = rows.length === 1 ? '1 worktree' : `${rows.length} worktrees, largest first`;
   const prCell = (pr: PullRequest | null | undefined): string => (pr === undefined ? '?' : pr === null ? 'none' : `${pr.state} #${pr.number}`);
-  const cells = rows.map((row) => [withLabels(row.name, row.ledger?.labels, paint), gbText(row.sizeGb), row.lastCommit ?? '?', String(row.dirty ?? '?'), ledgerCell(row.ledger), prCell(row.pr)]);
+  const cells = rows.map((row) => [withLabels(row.shed ? `${row.name} (shed)` : row.name, row.ledger?.labels, paint), gbText(row.sizeGb), row.lastCommit ?? '?', String(row.dirty ?? '?'), ledgerCell(row.ledger), prCell(row.pr)]);
   return [
-    heading('Worktrees', count, `${totalGb.toFixed(1)} GB total`),
+    heading('Worktrees', count, `${totalGb.toFixed(1)} GB total${freeGb === undefined ? '' : `, ${freeGb.toFixed(1)} GB free`}`),
     '',
     ...table(['worktree', 'size GB', 'last commit', 'dirty', 'ledger', 'PR'], cells),
     ...(prError === undefined ? [] : ['', `PR is ? because ${prError}`]),
@@ -249,6 +257,19 @@ function deletionProblem(folder: string, base: string, isAllowed: (inside: strin
 }
 
 const outsideKept = (segments: string[]): boolean => segments.every((segment) => !KEPT_FOLDER_NAMES.has(segment));
+
+/**
+ * Whether a shed deletes the package folder at `segments`. Only a folder that comes back after it: the root ios/Pods,
+ * and when a root lockfile picks an install (`installs`), the root node_modules, and in a `workspace` the node_modules
+ * of its packages, which that install makes again.
+ */
+const shedsPackage =
+  ({ installs, workspace }: { installs: boolean; workspace: boolean }) =>
+  (segments: string[]): boolean => {
+    if (segments.join('/') === 'ios/Pods') return true;
+    if (!installs || segments.at(-1) !== 'node_modules') return false;
+    return segments.length === 1 || (workspace && outsideKept(segments.slice(0, -1)));
+  };
 
 /** `skipped` are the folders a safety rule kept; `failures` the folders that could not be deleted. */
 type Deleted = { deleted: Folder[]; skipped: string[]; failures: string[] };
@@ -289,24 +310,27 @@ function deleteFolders(folders: Folder[], problemOf: (folder: Folder) => string 
   return { deleted, skipped, failures };
 }
 
-/** The git-ignored build folders of the linked worktree, and its folder in `.claude/worktrees/.build`, at `root` of at least 0.05 GB; deleted unless `dryRun`. */
-function pruneBuildFolders(paths: LedgerPaths, root: string, dryRun: boolean, remove = removeNow): Pruned {
+/**
+ * The git-ignored build folders of the linked worktree, and its folder in `.claude/worktrees/.build`, at `root` of at
+ * least 0.05 GB, and its git-ignored package folders that `isShedPackage` picks, of any size. Deleted unless `dryRun`.
+ */
+function pruneBuildFolders(paths: LedgerPaths, root: string, dryRun: boolean, remove = removeNow, isShedPackage = (_segments: string[]): boolean => false): Pruned {
   const ignored = ignoredPaths(root);
   if (ignored === undefined) return { error: `Could not read the ignored files of ${path.basename(root)}: git status failed.` };
-  const inWorktree = ignored
-    .filter((entry) => entry.endsWith('/'))
-    .map((entry) => entry.slice(0, -1).split('/'))
-    .filter((segments) => BUILD_FOLDER_NAMES.has(segments.at(-1) ?? '') && outsideKept(segments))
-    .map((segments) => sized(path.join(root, ...segments), segments.join('/')));
+  const ignoredFolders = ignored.filter((entry) => entry.endsWith('/')).map((entry) => entry.slice(0, -1).split('/'));
+  const inWorktree = (keep: (segments: string[]) => boolean): Folder[] =>
+    ignoredFolders.filter(keep).map((segments) => sized(path.join(root, ...segments), segments.join('/')));
+  const packageFolders = ignoredFolders.filter(isShedPackage).map((segments): Folder => ({ path: path.join(root, ...segments), label: segments.join('/'), package: true }));
   const xcode = xcodeFolderOf(root);
   const own = xcode?.keptBecause === undefined ? xcode?.path : undefined;
-  const folders = [...inWorktree, ...(own === undefined ? [] : [sized(own, paths.tilde(own))])].filter(({ sizeGb: size }) => size === undefined || size >= PRUNE_FLOOR_GB);
+  const buildFolders = [...inWorktree((segments) => BUILD_FOLDER_NAMES.has(segments.at(-1) ?? '') && outsideKept(segments)), ...(own === undefined ? [] : [sized(own, paths.tilde(own))])];
+  const folders = [...buildFolders.filter(({ sizeGb: size }) => size === undefined || size >= PRUNE_FLOOR_GB), ...packageFolders];
   const kept = xcode?.keptBecause === undefined ? undefined : `Skipped ${xcode.path}: ${xcode.keptBecause}.`;
   if (dryRun || (folders.length === 0 && kept === undefined)) return { planned: folders };
   const pruned = deleteFolders(
     folders,
     ({ path: folder }) => {
-      if (folder.startsWith(`${root}${path.sep}`) || own === undefined) return deletionProblem(folder, root, outsideKept);
+      if (folder.startsWith(`${root}${path.sep}`) || own === undefined) return deletionProblem(folder, root, (inside) => outsideKept(inside) || isShedPackage(inside));
       const link = linkAboveBuildFolders(path.dirname(own));
       if (link !== undefined) return { stop: `Skipped ${own}: ${link} is a symbolic link.` };
       return deletionProblem(folder, path.dirname(own), (inside) => inside.length === 1 && inside[0] === path.basename(own));
@@ -319,7 +343,12 @@ function pruneBuildFolders(paths: LedgerPaths, root: string, dryRun: boolean, re
 
 const KEPT_NOTES = ["Folders inside the worktree's .claude folder are never deleted.", 'node_modules and Pods folders are kept, so the worktree still builds.'];
 
-const folderCount = (folders: Folder[]): string => plural(folders.length, 'folder');
+/** The sized folders, and apart from them the package folders, whose size is not in the total. */
+function folderCount(folders: Folder[]): string {
+  const packages = folders.filter((folder) => folder.package).length;
+  const counted = plural(folders.length - packages, 'folder');
+  return packages === 0 ? counted : `${counted}, and ${plural(packages, 'package folder')}`;
+}
 
 const freed = (deleted: Folder[]): string => `${totalGb(deleted)} GB freed in ${folderCount(deleted)}`;
 
@@ -470,6 +499,65 @@ function prunedOf(pruned: Exclude<Pruned, { error: string }>, name: string): Pic
     failures,
     message: left === 0 ? line : `${line} ${left === 1 ? '1 folder was' : `${left} folders were`} not deleted; run \`ledger worktrees prune ${name}\` to see why.`,
   };
+}
+
+/** The linked worktree `name` of the repo that holds `cwd`; without a name, the checkout `cwd` is in. */
+export function worktreeNamed(cwd: string, name: string | undefined): string {
+  if (name === undefined) return checkoutRoot(cwd) ?? fail(`${cwd} is not inside a git repository.`);
+  const { linked } = repoOf(cwd);
+  const matches = linked.filter((worktree) => nameOf(worktree) === name);
+  if (matches.length === 0) fail(`No linked worktree named "${name}". Worktrees: ${linked.map(nameOf).join(', ') || 'none'}`);
+  if (matches.length > 1) fail(`Two or more linked worktrees are named "${name}": ${matches.map(({ path: folder }) => folder).join(', ')}`);
+  return matches[0].path;
+}
+
+/**
+ * `ledger worktrees shed`: deletes what prune deletes from the linked worktree `worktree`, and its git-ignored
+ * package folders that come back after it (shedsPackage), so it takes little disk while its PR waits. When packages
+ * went, it writes PACKAGES_SHED_MARKER, which the next install removes.
+ */
+export function shedWorktree({ paths }: Context, worktree: string, dryRun: boolean): WorktreePruned {
+  if (inMainCheckout(worktree)) fail(`${worktree} is the main checkout; only a linked worktree sheds its folders.`);
+  if (!isLinkedWorktree(worktree)) fail(`${worktree} is not a linked worktree that git lists.`);
+  const trash = trashCan();
+  let pruned: Pruned;
+  try {
+    const own = gitDir(worktree);
+    pruned = pruneBuildFolders(paths, worktree, dryRun, (folder) => trash.move(folder, trashParent(folder, own)), shedsPackage({ installs: hasLockfile(worktree), workspace: isWorkspace(worktree) }));
+  } finally {
+    trash.empty();
+  }
+  if ('deleted' in pruned && pruned.deleted.some((folder) => folder.package)) {
+    const marker = packagesShedMarker(worktree);
+    try {
+      writeAtomic(marker, `ledger worktrees shed deleted the packages of this worktree on ${today()}, to free disk while its PR waits. ${PACKAGES_RETURN} The next ledger go removes this file.\n`);
+    } catch (error) {
+      pruned.failures.push(`Could not write ${marker}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { name: path.basename(worktree), path: worktree, pruned };
+}
+
+/** How the packages a shed deleted come back, as the shed mark and its dry run say. */
+const PACKAGES_RETURN = [
+  'node_modules comes back on the next `ledger go`. On macOS it is cloned from the main checkout when the lockfile there is the same; else it is installed.',
+  'A workspace always installs, which brings back the node_modules of its packages too.',
+  'ios/Pods is cloned back the same way when ios/Podfile.lock is the same; else it comes back on the next Pods install.',
+].join(' ');
+
+const SHED_NOTE = [
+  "Folders inside the worktree's .claude folder, and folders git does not ignore, are never deleted.",
+  'Other node_modules and Pods folders are kept, as `ledger go` would not bring them back.',
+  PACKAGES_RETURN,
+].join(' ');
+
+export function shedReport({ name, pruned }: WorktreePruned): PruneReport {
+  if ('error' in pruned) return report(pruned.error, true);
+  if ('planned' in pruned) {
+    if (pruned.planned.length === 0) return report(`Nothing to shed in ${name}.`);
+    return report([heading(`Shed ${name}`, 'dry run', `${totalGb(pruned.planned)} GB in ${folderCount(pruned.planned)}`), '', ...folderTable(pruned.planned), '', SHED_NOTE, `Run ledger worktrees shed ${name} to delete them.`]);
+  }
+  return report(prunedLines(`Shed ${name}`, pruned), hasFailed(pruned));
 }
 
 const ORPHAN_NOTE = 'An orphan is the build folder of a worktree that git no longer lists.';

@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { fail, Failure } from './failure.js';
 import { exists } from './files.js';
+import { reinstallShed, restoredSentence, type Reinstalled } from './install.js';
 import { mainCheckout } from './git.js';
 import { parseLedger } from './format.js';
 import { isKind, KINDS, STAGES } from './kinds.js';
@@ -384,7 +385,9 @@ const BLOCKING_ROUNDS = 3;
  * pass or skip, to `back` on fail with it. A record with no kind is code; one with no stage is at the first.
  */
 export function recordStage(context: Context, name: string | undefined, stage: string, { outcome, back, skip, step }: StageCall) {
-  return write(context, name, (record, task) => {
+  let worktree: string | undefined;
+  const recorded = write(context, name, (record, task) => {
+    worktree = task.worktree;
     const kind = record.kind ?? 'code';
     if (!isKind(kind)) fail(`${task.slug} has the kind ${kind}, which is not one of ${KINDS}.`);
     const stages = STAGES[kind];
@@ -430,7 +433,12 @@ export function recordStage(context: Context, name: string | undefined, stage: s
     }
     return { stage, result, next, reviewRounds, blocked };
   });
+  const { restored, warnings }: Partial<Reinstalled> = back !== undefined && BACK_TO_WORK.has(back) && worktree !== undefined ? reinstallShed(worktree, recorded.slug) : {};
+  return { ...recorded, ...(restored === undefined ? {} : { packages: restored }), warnings: [...recorded.warnings, ...(warnings ?? [])] };
 }
+
+/** The stages a task goes back to for more work, which needs the packages a shed deleted while its PR waited. */
+const BACK_TO_WORK: ReadonlySet<string> = new Set(['red', 'build']);
 
 /** What a rejected review round asks of the agent (D22): nothing after the first, more effort after the second, the operator after that. */
 function reviewEscalation(slug: string, rounds: number | undefined, blocked: boolean | undefined): string {
@@ -440,7 +448,13 @@ function reviewEscalation(slug: string, rounds: number | undefined, blocked: boo
   return ` ${rejected} ${blocked ? `${slug} is blocked; ask` : 'ask'} the operator what to do.`;
 }
 
-export function recordStageText({ slug, stage, result, next, reviewRounds, blocked }: ReturnType<typeof recordStage>): string {
+export function recordStageText(recorded: ReturnType<typeof recordStage>): string {
+  const line = stageLine(recorded);
+  const restored = recorded.packages && restoredSentence(recorded.packages);
+  return restored === undefined ? line : `${line}\n${restored}`;
+}
+
+function stageLine({ slug, stage, result, next, reviewRounds, blocked }: ReturnType<typeof recordStage>): string {
   const onward = next === FINISHED ? `${slug} is ${FINISHED}` : `next is ${next}`;
   if (result === 'skipped') return `Skipped stage ${stage} of ${slug}; ${onward}.`;
   if (result === 'passed') return `Stage ${stage} of ${slug} passed; ${onward}.`;

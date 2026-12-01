@@ -20,7 +20,7 @@ import {
 } from './edit.js';
 import { fail, Failure } from './failure.js';
 import { exists, isFolder, readText, writeAtomic } from './files.js';
-import { installPackages } from './install.js';
+import { clonedText, installPackages, type PackagesRestored } from './install.js';
 import { findSection, isNewSlug, isReadableSlug, isRepoKeyShape, parseDependencies, parseLedger, showDependencies, type Child, type ChildMark, type Claim, type Dependency, type Location, type Status, type StatusValue, type TaskRef } from './format.js';
 import {
   addWorktree,
@@ -30,6 +30,7 @@ import {
   commonDir,
   currentBranch,
   gitDir,
+  inMainCheckout,
   isBranchName,
   mainCheckout,
   originHead,
@@ -46,6 +47,8 @@ import { parseRecord, storedText } from './record.js';
 import { remoteKey, repoKey } from './repo-key.js';
 import { runClock, runConsole } from './run-io.js';
 import { holdsUnmovedLedger } from './unmoved.js';
+import { plural } from './views.js';
+import { prunedFields, shedWorktree } from './worktrees.js';
 import { hostProblem, noteOwnHost } from './settings.js';
 import { checkPrLink, checkTransition, stateOf } from './states.js';
 import { keyAndAliases, type Change, type LedgerStore } from './store.js';
@@ -407,7 +410,8 @@ function promote(context: Context, slug: string, main: string, repo: string): St
 /**
  * What `ledger go` did. `chain` runs from the named task down to the child it started instead, empty when it started the
  * named task itself. `parent` is the started task's parent and `children` its own child tasks. `marked` is the parent
- * that now marks the task started; `unparked` the parked status it removed. `installed` is the install command it ran.
+ * that now marks the task started; `unparked` the parked status it removed. `packages` names the package folders it cloned
+ * from the main checkout, and the install command it ran.
  * `tookOverFrom` is the live claim of another session it took over; `unclaimed` says why the session given was not claimed.
  */
 export type GoResult = {
@@ -423,7 +427,7 @@ export type GoResult = {
   children: { slug: string; main: string; status: ChildStatus }[];
   unparked?: { date: string; reason: string };
   marked?: { parent: Ref; ledger: string };
-  installed?: string;
+  packages: PackagesRestored;
   tookOverFrom?: Claim;
   unclaimed?: string;
   warnings: string[];
@@ -521,7 +525,7 @@ export function goTask(context: Context, slug: string, repo: string | undefined,
   }
   const children = childrenOf(found, target.main, tasks).map(({ slug: child, main, status }) => ({ slug: child, main, status }));
   const again = inCwdRepo ? `ledger go ${target.slug}` : `ledger go ${target.slug} --repo ${shellWord(target.main)}`;
-  const installed = installPackages(place.worktree, again);
+  const { warnings: installWarnings, ...packages } = installPackages(place.worktree, again);
   return {
     ...target,
     ...place,
@@ -530,14 +534,16 @@ export function goTask(context: Context, slug: string, repo: string | undefined,
     children,
     ...(parked === undefined ? {} : { unparked: parked }),
     ...(marked === undefined ? {} : { marked }),
-    ...(installed === undefined ? {} : { installed }),
+    packages,
     ...(tookOverFrom === undefined ? {} : { tookOverFrom }),
     ...(unclaimed === undefined ? {} : { unclaimed }),
-    warnings,
+    warnings: [...warnings, ...installWarnings],
   };
 }
 
-export function goText(context: Context, { ledger, worktree, branch, base, chain, unparked, marked, installed, tookOverFrom, unclaimed }: GoResult): string {
+export function goText(context: Context, { ledger, worktree, branch, base, chain, unparked, marked, packages, tookOverFrom, unclaimed }: GoResult): string {
+  const { installed } = packages;
+  const cloned = clonedText(packages);
   const name = nameFrom(context.cwd);
   return [
     ...(base === undefined ? [`worktree ${worktree}`, ...(branch === undefined ? [] : [`branch   ${branch}`]), `ledger   ${ledger}`] : startedLines({ worktree, branch: branch ?? '', base, ledger })),
@@ -545,6 +551,7 @@ export function goText(context: Context, { ledger, worktree, branch, base, chain
     ...(unparked === undefined ? [] : [`unparked ${unparked.date} — ${unparked.reason}`]),
     ...(marked === undefined ? [] : [`marked   ${marked.ledger}`]),
     ...(installed === undefined ? [] : [`packages ${installed}`]),
+    ...(cloned === undefined ? [] : [`packages ${cloned}`]),
     ...(tookOverFrom === undefined ? [] : [`claim    took over from session ${tookOverFrom.session}`]),
     ...(unclaimed === undefined ? [] : [`claim    not claimed: ${unclaimed}`]),
   ].join('\n');
@@ -724,11 +731,26 @@ function prLink(url: string): string {
   return link ?? fail(`${url} is not the address of a GitHub PR. Give it as ${PR_FORM}.`);
 }
 
-export type PrResult = { slug: string; ledger: string; pr: string };
+/** What `task pr` deleted from the task's worktree, and why it deleted less, if it did. */
+export type Shed = { removed: string[]; problem?: string };
+
+/** `shed` is left out when the task has no worktree folder on this machine. */
+export type PrResult = { slug: string; ledger: string; pr: string; shed?: Shed; warnings: string[] };
+
+function shedWhileWaiting(context: Context, worktree: string): Shed {
+  try {
+    const { folders, failures, error } = prunedFields(shedWorktree(context, worktree, false));
+    const problems = [...(error === undefined ? [] : [error]), ...failures];
+    return { removed: folders.map(({ path: folder }) => folder), ...(problems.length === 0 ? {} : { problem: problems.join('\n') }) };
+  } catch (error) {
+    return { removed: [], problem: error instanceof Error ? error.message : String(error) };
+  }
+}
 
 /**
  * Records the PR link of a task, the one `name` gives or else the task of the worktree the command runs in, and makes
- * the task waiting at its pr stage, when its kind has one. A waiting task keeps waiting with the new link.
+ * the task waiting at its pr stage, when its kind has one. A waiting task keeps waiting with the new link. Then it sheds
+ * the task's worktree; a shed that falls short is a warning, as the PR is recorded.
  */
 export function recordPr(context: Context, name: string | undefined, url: string): PrResult {
   const pr = prLink(url);
@@ -741,10 +763,17 @@ export function recordPr(context: Context, name: string | undefined, url: string
     const staged = hasStage(parseRecord(linked).kind, 'pr') ? (setLocationBullet(linked, 'stage', 'pr') ?? linked) : linked;
     return movedTo(task, staged, { value: 'waiting', date: today() });
   });
-  return { slug: task.slug, ledger: task.file, pr };
+  // A task worked in the main checkout keeps its packages: the shed is for linked worktrees only.
+  const shed = task.worktree !== undefined && isFolder(task.worktree) && !inMainCheckout(task.worktree) ? shedWhileWaiting(context, task.worktree) : undefined;
+  const warnings = shed?.problem === undefined ? [] : [`Not every ignored folder of ${task.slug}'s worktree was deleted: ${shed.problem}`];
+  return { slug: task.slug, ledger: task.file, pr, ...(shed === undefined ? {} : { shed }), warnings };
 }
 
-export const recordPrText = ({ slug, pr }: PrResult): string => `Recorded PR ${pr} on ${slug}; the task is waiting.`;
+export function recordPrText({ slug, pr, shed }: PrResult): string {
+  const recorded = `Recorded PR ${pr} on ${slug}; the task is waiting.`;
+  if (shed === undefined || shed.removed.length === 0) return recorded;
+  return `${recorded}\nDeleted ${plural(shed.removed.length, 'ignored folder')} of its worktree while the PR waits; its packages come back on the next ledger go, cloned from the main checkout or installed.`;
+}
 
 export type ParentAction = 'add' | 'remove' | 'start' | 'next' | 'ready';
 

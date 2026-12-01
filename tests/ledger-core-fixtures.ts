@@ -112,6 +112,8 @@ export function commandEnv(home: string): NodeJS.ProcessEnv {
     NO_COLOR: '1',
     PATH: `${path.join(home, 'stub-bin')}${path.delimiter}${process.env.PATH ?? ''}`,
     GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'),
+    // Off, so that the free space of the machine never changes what a command prints.
+    LEDGER_DISK_WARN_GB: '0',
   };
   delete env.CLAUDE_CODE_SESSION_ID;
   return env;
