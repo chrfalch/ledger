@@ -23,6 +23,12 @@ layman's terms, the default was wrong — fix the default. Do not tell the opera
 run a command you have not seen exist in this environment; check first, or say it
 is unverified.
 
+Write every pull request you name as a Markdown link to its GitHub page, every
+time, such as `[#184](https://github.com/<owner>/<repo>/pull/184)`. This holds in
+replies, tables, reports and questions. A bare `#184` or a branch name alone is not
+enough. Take the owner and repository from the PR's own URL, not from the current
+repository: a task can name a PR in another repository.
+
 ### Asking the operator
 
 Ask every question that has fixed answers with the question widget (the
