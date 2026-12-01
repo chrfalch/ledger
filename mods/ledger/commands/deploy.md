@@ -1,9 +1,9 @@
 ---
-description: Deploy the latest main of the ledger repo on this machine, and say which open sessions need /reload-plugins. With --machine, start the deploy on another machine linked in T3.
+description: Deploy the latest main of the ledger repo on this machine, and reload the open Claude threads in T3. With --machine, start the deploy on another machine linked in T3.
 argument-hint: "[--machine <name>]"
 ---
 
-The arguments: `$ARGUMENTS`. With `--machine <name>`, go to step 3.
+The arguments: `$ARGUMENTS`. With `--machine <name>`, go to step 4.
 
 1. Run `ledger deploy --latest --json` with Bash, with `timeout` 600000.
    On `"ok": true`, say in plain words:
@@ -22,12 +22,34 @@ The arguments: `$ARGUMENTS`. With `--machine <name>`, go to step 3.
    moved from `from` to `to`; when they are the same, say that it was
    already up to date. Then name each mod in `reinstalled` and `installed`,
    and each line of `warnings`, as for `"ok": true`.
-2. When `needsReload` is true, also after `"ok": false`, load `mcp__t3-code__t3_thread_list` with
-   ToolSearch and call it. List each open thread by its link, this thread
-   too, and say each one needs `/reload-plugins`. If the tool is missing,
-   say T3 is not available, so the threads cannot be listed, and every open
-   Claude Code session needs `/reload-plugins`.
-3. With `--machine <name>`, do not deploy here. The other machine must
+2. When `needsReload` is true, also after `"ok": false`, reload the open
+   threads as in step 3.
+3. Only when step 2 sends you here: load `mcp__t3-code__t3_thread_list`,
+   `mcp__t3-code__t3_thread_send`, `mcp__t3-code__t3_thread_wait` and
+   `mcp__t3-code__t3_thread_read` with ToolSearch. If one is missing, say T3
+   is not available, so the threads cannot be reached, and every open
+   Claude Code session needs `/reload-plugins`. Otherwise, ask the
+   operator nothing:
+   - Call `t3_thread_list` with `allProjects` true. Follow `cursor` until
+     the last page. Keep each thread whose `providerInstanceId` is
+     `claudeAgent` and that is not `archived` and not `settled`. Other
+     providers do not load this plugin. Leave out `includeSubagents`, so
+     subagent threads are not listed.
+   - Call `t3_thread_send` for each kept thread, this thread too, with
+     `message` `/reload-plugins` and `mode` `queue`. An idle thread reloads
+     at once; a thread in a turn reloads when the turn ends. Never use the
+     modes steer, restart or auto: they interrupt a turn.
+   - For each send with `delivery` `started`, call `t3_thread_wait` with its
+     `runId` and `timeoutMs` 15000, then `t3_thread_read`. Never wait on a
+     `queued` send: this thread is one of them, and would wait on itself.
+   - Give one line per thread, by its `link`: reloaded, when the reply
+     starts with `Reloaded:`; reloads when its current turn ends, when the
+     send was `queued`; or failed, with the send error, the timeout or the
+     reply. A failed thread still needs `/reload-plugins` from the operator.
+   - Then say in one line that Claude Code sessions outside T3, and other
+     machines, are not reached. Outside T3 they need `/reload-plugins` by
+     hand; a deploy on another machine, as in step 4, reloads its threads.
+4. With `--machine <name>`, do not deploy here. The other machine must
    already have a version of the ledger plugin with `/ledger:deploy`. If it
    does not, the operator deploys there once by hand with `bin/deploy`. Load
    `mcp__t3-code__t3_environment_links`, `mcp__t3-code__t3_project_list` and

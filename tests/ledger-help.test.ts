@@ -23,6 +23,14 @@ test('/ledger:deploy deploys the latest main and tells the operator what to relo
   }
 });
 
+test('/ledger:deploy reloads the open Claude threads itself, queued behind a running turn, never interrupting one', () => {
+  const body = readFileSync(path.join(REPO, 'mods/ledger/commands/deploy.md'), 'utf8');
+  for (const expected of ['t3_thread_send', '`queue`', 'claudeAgent', 'settled', 'archived']) {
+    assert.ok(body.includes(expected), `deploy.md mentions ${expected}`);
+  }
+  assert.doesNotMatch(body, /`(steer|restart|auto)`/, 'deploy.md sends no reload that could steer or interrupt a turn');
+});
+
 test('/ledger:root has a command file with its arguments, and the help names it', () => {
   const file = path.join(REPO, 'mods/ledger/commands/root.md');
   assert.ok(existsSync(file), 'mods/ledger/commands/root.md exists');

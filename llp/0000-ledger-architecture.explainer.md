@@ -1100,8 +1100,12 @@ plugin install that `bin/deploy` waits for stops with it.
 
 `/ledger:deploy` is a model turn, not answered by a hook. It runs
 `ledger deploy --latest --json` and reports in plain words. When
-`needsReload` is true, it lists the open T3 threads that need
-`/reload-plugins`. `--machine <name>` deploys nothing here: it starts
+`needsReload` is true, it sends `/reload-plugins` to each open Claude
+thread in T3, this thread too, without asking. It sends in queue mode, so a
+thread in a turn reloads when the turn ends, and no turn is interrupted. It
+gives one line per thread: reloaded, reloads after its turn, or failed.
+Claude Code sessions outside T3 still need `/reload-plugins` by hand.
+`--machine <name>` deploys nothing here: it starts
 `/ledger:deploy` in a new thread on the T3 environment of that name, where
 the operator approves it.
 
