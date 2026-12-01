@@ -316,13 +316,82 @@ the same secret scan (`tools/ledger/secret-scan.ts`). Both read a line of a task
 record also with its JSON escapes undone, so a secret after an escaped line
 break starts a line, as it does in Markdown.
 
-A rebase that stops on a conflict only in `labels/<label>.json` files, as when
-two machines first used one label before either synced, does not stop the
-sync: `resolveLabelConflicts` in `tools/ledger/sync.ts` stages, for each file,
-the entry with the earlier `firstUsed`, the lower colour on a tie (`earlier`
-in `tools/ledger/labels.ts`), and the rebase continues. A commit that then
-changes nothing is skipped. A conflict in any other file still aborts the
-rebase, as before. The `.gitignore`, the commit allowlist (`isAllowed` in
+The rebase runs with `-X no-renames`. With rename detection on, git carried an
+edit to a stale backlog ledger into the active or archive file that the other
+machine had moved it to, without a conflict. `resolveConflicts` in
+`tools/ledger/sync.ts` settles a stopped rebase only when it can settle every
+conflicted file:
+- `labels/<label>.json`, as when two machines first used one label before
+  either synced: it stages the entry with the earlier `firstUsed`, the lower
+  colour on a tie (`earlier` in `tools/ledger/labels.ts`).
+- An archive file both sides changed from the copy they shared: the remote's
+  bytes win. An archive copy is never changed. Two different copies that each
+  side added under one name, as when two machines retire one slug on one day,
+  are a conflict for a person.
+- A backlog ledger edited here that the fetched remote commit deleted, while
+  that commit holds an active ledger of the slug under the same repo key, or an
+  archive copy of it there newer than the one the ledger's revive note names:
+  it stays deleted and the edit made here is dropped, as the task was started
+  or retired there. Only the fetched commit counts, not the commits made here
+  that the rebase replayed already. A hand merge that kept such a file is what
+  brought a retired task back as a backlog copy.
+
+The rebase then continues, and a commit that changes nothing is skipped. After
+a rebase, `keepArchiveCopies` restores, in a commit of its own, any archive
+file the remote holds that a replayed commit modified without a conflict. An
+archive file a replayed commit deleted stays deleted. A conflict in any other
+file still aborts the rebase, as before. That includes a backlog ledger
+deleted here and edited on the remote, and one the remote deleted with no such
+active ledger or archive copy, as after `ledger task discard`. For those, the
+hand-merge steps say to rebase with `-X no-renames` too, to keep the deletion
+with `git rm <path>`, and show the edit the deletion drops, at most 40 lines of
+its diff, to make again with ledger commands. A backlog ledger kept as Markdown
+that the remote deleted, for any reason, and that a write here turned into a
+record is no conflict for git, as the replay adds the record as a new file;
+the sync stops at it all the same, and the branch goes back to the commits
+made here before the pull. The sync looks for such a record on the branch its
+rebase made: git skips a commit made here whose change the remote made too,
+such as the deletion of the record, while it replays the commit that added it.
+The hand-merge steps name each such record, also when the rebase stops at
+another conflict. They say to keep its deletion with `git rm <path>`, to commit
+if anything is staged, and only then to rebase by hand, with
+`--reapply-cherry-picks` so that this rebase does not skip that commit either;
+the rebase keeps every record not removed. Until that rebase, a sync between
+two of the steps, such as one a write starts, stops while it still finds such
+a record; once `git rm` has removed the last one, it may commit that deletion
+and push it before the step that commits it. A sync after the rebase pushes
+without a rebase, so a deletion made after the rebase could come too late.
+When any git call fails while a conflict is settled, the rebase is aborted: no file is settled by a side git could not
+read. When git fails while archive copies are put back, the branch
+goes back to the commits made here before the pull. Either way nothing is
+pushed, and the next sync pulls again. Each of these steps ends 500 ms before
+the pull's deadline (`ABORT_MS`), so the abort or the reset has time to run;
+a pull that runs out of time is undone and reported as a timeout, which the
+session start does not record as a problem.
+
+A slug that is archived in a repo, under its key or an old key that is an
+alias of it, is not reused by accident: `task new` refuses it unless
+`--revive` is given. With it, the new ledger gets the note
+`<date> revived <archive entry>`, naming the newest archive entry of the slug
+(`revivedNote` in `tools/ledger/tasks.ts`). A backlog ledger of an archived
+slug without that note for the newest entry is a leftover copy (`leftoverOf`):
+`retire` refuses it, also with `--force`; `list` and the session-start report
+mark it; and `ledger task discard <slug>` deletes it without a new archive
+entry (`tools/ledger/discard.ts`). The session-start report, in a task's
+worktree as in the main checkout, gives each leftover copy of the repo a line
+within its 20 lines, and counts the ones that do not fit on one line,
+`+K more leftover copies`. Discard also deletes an empty backlog ledger,
+where a revive note that names an archive entry of the slug does not count as
+content. It deletes backlog ledgers only: an archive entry is the record of a
+retired task, and discard never deletes one, so it refuses a slug with no
+backlog ledger. Discard refuses, and deletes nothing, while a file named as an
+archive copy of the slug cannot be read, as that copy may be the newest, which
+decides whether a backlog ledger is a leftover copy. It also refuses while any
+backlog file of the repo, or an archive file whose name gives no slug, cannot
+be read, or a backlog record hides a Markdown file of the same name, as that
+file may hold the slug.
+
+The `.gitignore`, the commit allowlist (`isAllowed` in
 `tools/ledger/clone.ts`) and the pre-push hook take `labels/<name>.json`,
 whose name is not `.` or `..` and holds no `/`, `\` or line break. A machine
 with an older ledger refuses to pull such a file, as it is outside that

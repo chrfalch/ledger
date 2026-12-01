@@ -162,3 +162,85 @@ for (const storage of ['file', 'sqlite', 'git'] as const) {
     assert.deepEqual(active.find(({ slug }) => slug === 'refs')?.designRefs, ['3', 'LLP 0004']);
   });
 }
+
+for (const storage of ['file', 'sqlite', 'git'] as const) {
+  test(`${storage} store: list marks a backlog task whose slug is archived in its repo as a leftover copy, with ledger task discard, and --json gives the newest archive entry`, { skip: storage === 'sqlite' && noSqlite }, (t) => {
+    const h = storageHome(t, storage);
+    const app = repository(h, path.join(h, 'repos/app'));
+    const lib = repository(h, path.join(h, 'repos/lib'));
+    const [repo, libRepo] = [repoKeyOf(app), repoKeyOf(lib)];
+    const backlogText = (slug: string, main: string) => ledgerText({ slug, main, branch: slug });
+    const archivedText = (slug: string, main: string) => ledgerText({ slug, main, worktree: worktreeOf(main, slug), branch: `me/${slug}` });
+    const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+    store.backlog.write(repo, 'kid', backlogText('kid', app));
+    store.archive.write(repo, '2026-10-01-kid', archivedText('kid', app));
+    store.archive.write(repo, '2026-11-02-kid', archivedText('kid', app));
+    store.backlog.write(repo, 'idea', backlogText('idea', app));
+    store.backlog.write(repo, 'elsewhere', backlogText('elsewhere', app));
+    store.archive.write(libRepo, '2026-11-02-elsewhere', archivedText('elsewhere', lib));
+    store.close?.();
+
+    for (const args of [['list'], ['list', '--archived']]) {
+      const stdout = ok(ledger(h, app, ...args));
+      assert.match(stdout, /ledger task discard kid\b/, args.join(' '));
+      for (const slug of ['idea', 'elsewhere']) assert.doesNotMatch(stdout, new RegExp(`ledger task discard ${slug}\\b`), `${args.join(' ')}: ${slug}`);
+    }
+
+    for (const args of [['list', '--json'], ['list', '--archived', '--json']]) {
+      const rows = (JSON.parse(ok(ledger(h, app, ...args))) as { tasks: Record<string, unknown>[] }).tasks;
+      const backlog = (slug: string) => rows.find((row) => row.slug === slug && row.place === 'backlog') ?? assert.fail(`${args.join(' ')} lists no backlog ${slug}`);
+      assert.equal(backlog('kid').retiredCopyOf, '2026-11-02-kid', args.join(' '));
+      for (const slug of ['idea', 'elsewhere']) assert.equal(Object.hasOwn(backlog(slug), 'retiredCopyOf'), false, `${args.join(' ')}: ${slug}`);
+      for (const row of rows.filter(({ place }) => place === 'archive')) assert.equal(Object.hasOwn(row, 'retiredCopyOf'), false, `${args.join(' ')}: archive ${String(row.slug)}`);
+    }
+  });
+}
+
+for (const storage of ['file', 'sqlite', 'git'] as const) {
+  test(`${storage} store: list does not mark a backlog task that revived the newest archive copy of its slug, and marks one that revived an older copy`, { skip: storage === 'sqlite' && noSqlite }, (t) => {
+    const h = storageHome(t, storage);
+    const app = repository(h, path.join(h, 'repos/app'));
+    const repo = repoKeyOf(app);
+    const revived = (slug: string, entry: string) => ledgerText({ slug, main: app, branch: slug }).replace('## Next step', `## Notes\n2026-11-20 revived ${entry}\n\n## Next step`);
+    const archivedText = (slug: string) => ledgerText({ slug, main: app, worktree: worktreeOf(app, slug), branch: `me/${slug}` });
+    const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+    store.backlog.write(repo, 'kid', revived('kid', '2026-11-02-kid'));
+    store.archive.write(repo, '2026-11-02-kid', archivedText('kid'));
+    store.backlog.write(repo, 'old', revived('old', '2026-10-01-old'));
+    store.archive.write(repo, '2026-10-01-old', archivedText('old'));
+    store.archive.write(repo, '2026-11-02-old', archivedText('old'));
+    store.close?.();
+
+    const stdout = ok(ledger(h, app, 'list'));
+    assert.doesNotMatch(stdout, /ledger task discard kid\b/);
+    assert.match(stdout, /ledger task discard old\b/);
+    const rows = (JSON.parse(ok(ledger(h, app, 'list', '--json'))) as { tasks: Record<string, unknown>[] }).tasks;
+    const backlog = (slug: string) => rows.find((row) => row.slug === slug && row.place === 'backlog') ?? assert.fail(`no backlog ${slug}`);
+    assert.equal(Object.hasOwn(backlog('kid'), 'retiredCopyOf'), false);
+    assert.equal(backlog('old').retiredCopyOf, '2026-11-02-old');
+  });
+}
+
+for (const storage of ['file', 'sqlite', 'git'] as const) {
+  test(`${storage} store: list marks a leftover copy whose backlog ledger and archive copy are filed one under the repo key and one under its old alias`, { skip: storage === 'sqlite' && noSqlite }, (t) => {
+    const h = storageHome(t, storage);
+    const app = repository(h, path.join(h, 'repos/app'));
+    const [old, key] = [repoKeyOf(app), 'github.com/me/app'];
+    const backlogText = (slug: string) => ledgerText({ slug, main: app, branch: slug });
+    const archivedText = (slug: string) => ledgerText({ slug, main: app, worktree: worktreeOf(app, slug), branch: `me/${slug}` });
+    const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+    store.aliases.add(old, key);
+    store.backlog.write(old, 'kid', backlogText('kid'));
+    store.archive.write(key, '2026-11-02-kid', archivedText('kid'));
+    store.backlog.write(key, 'pal', backlogText('pal'));
+    store.archive.write(old, '2026-11-02-pal', archivedText('pal'));
+    store.close?.();
+
+    const stdout = ok(ledger(h, app, 'list'));
+    for (const slug of ['kid', 'pal']) assert.match(stdout, new RegExp(`ledger task discard ${slug}\\b`), slug);
+    const rows = (JSON.parse(ok(ledger(h, app, 'list', '--json'))) as { tasks: Record<string, unknown>[] }).tasks;
+    const backlog = (slug: string) => rows.find((row) => row.slug === slug && row.place === 'backlog') ?? assert.fail(`no backlog ${slug}`);
+    assert.equal(backlog('kid').retiredCopyOf, '2026-11-02-kid');
+    assert.equal(backlog('pal').retiredCopyOf, '2026-11-02-pal');
+  });
+}

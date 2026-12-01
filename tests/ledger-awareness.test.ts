@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { finalizeAdvice, statusLineText, sessionReport, taskTitle } from '../tools/ledger/awareness.js';
+import { finalizeAdvice, openTreesReport, statusLineText, sessionReport, taskTitle } from '../tools/ledger/awareness.js';
 import { fileStore } from '../tools/ledger/file-store.js';
 import type { GateQuestion } from '../tools/ledger/gates.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
@@ -267,6 +267,48 @@ test('D26: the walk up the parents stops at a task it has passed already', async
   const folder = started(h, main, 'c', { location: ['- parent: a'] });
 
   assert.ok((await sessionStart(h, folder)).context.split('\n').includes('Where: b › a › **c**'));
+});
+
+test('D26: a leftover copy in the backlog of the same repo gets the line the open trees report gives it, after the report', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'app');
+  const folder = started(h, main, 'solo');
+  backlog(h, main, 'kid');
+  retired(h, main, 'kid');
+  const other = checkout(h, 'other');
+  backlog(h, other, 'elsewhere');
+  retired(h, other, 'elsewhere');
+
+  assert.equal(
+    (await sessionStart(h, folder)).context,
+    [
+      tail('solo', folder, 'active, stage plan (code)'),
+      'Needs you: nothing.',
+      'Where: **solo** (no parent)',
+      'Next: Next step of solo.',
+      '- kid in the backlog is a leftover copy of the retired task 2026-11-01-kid, which a sync brought back. Delete it with `ledger task discard kid`.',
+    ].join('\n'),
+  );
+});
+
+test('D26: with more leftover copies than the report has lines for, it stays within 20 lines and counts the leftover copies it leaves out', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'app');
+  const folder = started(h, main, 'solo');
+  const slugs = Array.from({ length: 18 }, (_, index) => `kid-${String(index).padStart(2, '0')}`);
+  for (const slug of slugs) {
+    backlog(h, main, slug);
+    retired(h, main, slug);
+  }
+
+  const { context } = await sessionStart(h, folder);
+
+  const lines = context.split('\n');
+  const shown = lines.filter((line) => /^- kid-\d+ in the backlog is a leftover copy /.test(line)).length;
+  const more = Number(/^- \+(\d+) more leftover copies — `ledger list`$/m.exec(context)?.[1] ?? 0);
+  assert.ok(lines.length <= 20, context);
+  assert.ok(shown > 0, context);
+  assert.equal(shown + more, slugs.length, context);
 });
 
 test('D26: a parent with no ledger is still on the path, with no Siblings or Then line', async (t) => {
@@ -839,6 +881,90 @@ test('D27: at most 12 trees, then how many more and where to see them', async (t
   assert.equal(lines[12], '- idea-11 backlog');
   assert.equal(lines[13], '- +3 more — `ledger list`');
   assert.equal(lines[14], ASK_TREES);
+});
+
+test('D27: a backlog task whose slug is archived in this repo gets one line naming it and ledger task discard', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'app');
+  const other = checkout(h, 'other');
+  backlog(h, main, 'kid');
+  retired(h, main, 'kid');
+  backlog(h, main, 'idea');
+  backlog(h, main, 'elsewhere');
+  retired(h, other, 'elsewhere');
+
+  const lines = (await sessionStart(h, main)).context.split('\n');
+
+  const discard = lines.filter((line) => line.includes('ledger task discard'));
+  assert.equal(discard.length, 1, lines.join('\n'));
+  assert.match(discard[0], /\bkid\b/);
+  assert.match(discard[0], /ledger task discard kid\b/);
+});
+
+test('D27: a backlog task that revived the newest archive copy of its slug gets no ledger task discard line', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'app');
+  backlog(h, main, 'kid', { next: 'Next step of kid.\n\n## Notes\n2026-11-20 revived 2026-11-01-kid' });
+  retired(h, main, 'kid');
+
+  const { context } = await sessionStart(h, main);
+
+  assert.match(context, /- kid backlog/);
+  assert.doesNotMatch(context, /ledger task discard/);
+});
+
+test('D27: a leftover copy gets a list line under the trees', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'app');
+  backlog(h, main, 'idea');
+  backlog(h, main, 'kid');
+  retired(h, main, 'kid');
+
+  assert.equal(
+    (await sessionStart(h, main)).context,
+    [
+      'Open task trees in this repo:',
+      '- idea backlog',
+      '- kid backlog',
+      '- kid in the backlog is a leftover copy of the retired task 2026-11-01-kid, which a sync brought back. Delete it with `ledger task discard kid`.',
+      ASK_TREES,
+    ].join('\n'),
+  );
+});
+
+test('D27: with more leftover copies than the report has lines for, it stays within 20 lines and counts the trees and leftover copies it leaves out', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'app');
+  const slugs = Array.from({ length: 18 }, (_, index) => `kid-${String(index).padStart(2, '0')}`);
+  for (const slug of slugs) {
+    backlog(h, main, slug);
+    retired(h, main, slug);
+  }
+
+  const { context } = await sessionStart(h, main);
+
+  const lines = context.split('\n');
+  const shown = (pattern: RegExp): number => lines.filter((line) => pattern.test(line)).length;
+  const more = (pattern: RegExp): number => Number(pattern.exec(context)?.[1] ?? 0);
+  assert.ok(lines.length <= 20, context);
+  assert.equal(shown(/^- kid-\d+ backlog$/) + more(/^- \+(\d+) more — `ledger list`$/m), slugs.length, context);
+  assert.equal(shown(/^- kid-\d+ in the backlog is a leftover copy /) + more(/^- \+(\d+) more leftover copies — `ledger list`$/m), slugs.length, context);
+  assert.equal(lines.at(-1), ASK_TREES);
+});
+
+test('D27: under the most PR check lines, the trees and the leftover copies each still get the line that counts them', (t) => {
+  const h = home(t);
+  const main = checkout(h, 'app');
+  for (const slug of ['kid-00', 'kid-01', 'kid-02']) {
+    backlog(h, main, slug);
+    retired(h, main, slug);
+  }
+  const checked = Array.from({ length: 20 }, (_, index) => ({ text: `PR merged: task-${index}` }));
+
+  const lines = openTreesReport(findTasks(fileStore(ledgerPaths(h))), main, checked).split('\n');
+
+  assert.equal(lines.length, 20, lines.join('\n'));
+  assert.deepEqual(lines.slice(-4), ['Open task trees in this repo:', '- +3 more — `ledger list`', '- +3 more leftover copies — `ledger list`', ASK_TREES]);
 });
 
 test('D27: a main checkout with no open tree still asks: a new task or quick work', async (t) => {

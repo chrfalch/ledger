@@ -686,6 +686,107 @@ test('ledger retire of a backlog task archives and deletes its ledger, and never
   assert.equal(existsSync(path.join(h, 'gh-was-called')), false);
 });
 
+test('ledger retire refuses a backlog task whose slug is archived already, archives nothing, and names ledger task discard', (t) => {
+  const { h, app } = setup(t);
+  const file = backlogTask(h, app, { slug: 'kid' });
+  const text = read(file);
+  archivedTask(h, app, '2026-11-02', { slug: 'kid' });
+
+  failed(ledger(h, app, 'task', 'retire', 'kid'), /ledger task discard kid/);
+
+  assert.deepEqual(archiveList(h, app), ['2026-11-02-kid.md']);
+  assert.equal(read(file), text);
+});
+
+test('ledger retire of a revived backlog task with content archives it as usual, next to the copy it revived', (t) => {
+  const { h, app } = setup(t);
+  copyFileSync(path.join(REPO, 'ledger.template.md'), path.join(h, '.claude/ledger.template.md'));
+  archivedTask(h, app, '2026-11-02', { slug: 'kid' });
+  ok(ledger(h, app, 'task', 'new', 'kid', '--revive', '--goal', 'Again.'));
+  ok(ledger(h, app, 'notes', 'plan', 'add', 'write the tests', '--owner', 'opus-implementer', '--task', 'kid'));
+
+  ok(ledger(h, app, 'task', 'retire', 'kid'));
+
+  assert.deepEqual(archiveList(h, app), ['2026-11-02-kid.md', `${today()}-kid.json`]);
+});
+
+test('ledger retire --force refuses a backlog task whose slug is archived already too', (t) => {
+  const { h, app } = setup(t);
+  const file = backlogTask(h, app, { slug: 'kid' });
+  archivedTask(h, app, '2026-11-02', { slug: 'kid' });
+
+  failed(ledger(h, app, 'task', 'retire', 'kid', '--force'), /ledger task discard kid/);
+
+  assert.deepEqual(archiveList(h, app), ['2026-11-02-kid.md']);
+  assert.ok(existsSync(file));
+});
+
+test('ledger retire --repo refuses a backlog task whose slug is archived already, from any folder', (t) => {
+  const { h, app } = setup(t);
+  const file = backlogTask(h, app, { slug: 'kid' });
+  archivedTask(h, app, '2026-11-02', { slug: 'kid' });
+
+  failed(ledger(h, h, 'task', 'retire', 'kid', '--repo', repoKeyOf(app)), /ledger task discard kid/);
+
+  assert.deepEqual(archiveList(h, app), ['2026-11-02-kid.md']);
+  assert.ok(existsSync(file));
+});
+
+test('ledger retire refuses a backlog task whose slug is archived under the key that this repo key is an old alias of', (t) => {
+  const { h, app } = setup(t);
+  const file = backlogTask(h, app, { slug: 'kid' });
+  const key = 'github.com/me/app';
+  const store = fileStore(ledgerPaths(h));
+  store.aliases.add(repoKeyOf(app), key);
+  store.archive.write(key, '2026-11-02-kid', ledgerText({ slug: 'kid', main: app, branch: 'me/kid' }));
+
+  failed(ledger(h, app, 'task', 'retire', 'kid'), /ledger task discard kid/);
+
+  assert.deepEqual(archiveList(h, app), []);
+  assert.ok(existsSync(file));
+});
+
+test('ledger retire run again finishes when the archive copy it wrote is under the key that this repo key is an old alias of', (t) => {
+  const { h, app } = setup(t);
+  const file = backlogTask(h, app, { slug: 'kid' });
+  const key = 'github.com/me/app';
+  const store = fileStore(ledgerPaths(h));
+  store.aliases.add(repoKeyOf(app), key);
+  store.archive.write(key, `${today()}-kid`, read(file));
+
+  ok(ledger(h, app, 'task', 'retire', 'kid'));
+
+  assert.equal(existsSync(file), false);
+  assert.deepEqual(store.archive.list(key).map(({ name }) => name), [`${today()}-kid`]);
+  assert.deepEqual(archiveList(h, app), []);
+});
+
+test('ledger retire takes no archive name that a copy under the key this repo key is an old alias of holds, on the same day', (t) => {
+  const { h, app } = setup(t);
+  const key = 'github.com/me/app';
+  const store = fileStore(ledgerPaths(h));
+  store.aliases.add(repoKeyOf(app), key);
+  store.archive.write(key, `${today()}-kid`, ledgerText({ slug: 'kid', main: app, branch: 'me/kid' }));
+  store.backlog.write(repoKeyOf(app), 'kid', ledgerText({ slug: 'kid', main: app, branch: 'kid' }).replace('## Next step', `## Notes\n${today()} revived ${today()}-kid\n\n## Next step`));
+
+  ok(ledger(h, app, 'task', 'retire', 'kid'));
+
+  assert.deepEqual(archiveList(h, app), [`${today()}-kid-2.json`]);
+  assert.deepEqual(store.archive.list(key).map(({ name }) => name), [`${today()}-kid`]);
+});
+
+test('ledger retire of a backlog task whose slug is archived only in another repo archives it as usual', (t) => {
+  const { h, app } = setup(t);
+  const lib = repository(h, path.join(h, 'repos/lib'));
+  const file = backlogTask(h, app, { slug: 'kid' });
+  archivedTask(h, lib, '2026-11-02', { slug: 'kid' });
+
+  ok(ledger(h, app, 'task', 'retire', 'kid'));
+
+  assert.equal(existsSync(file), false);
+  assert.deepEqual(archiveList(h, app), [`${today()}-kid.json`]);
+});
+
 test('ledger retire stops with a message when the backlog ledger cannot be deleted, and names the command to run again', { skip: process.getuid?.() === 0 }, (t) => {
   const { h, app } = setup(t);
   const file = backlogTask(h, app, { slug: 'later' });

@@ -72,6 +72,7 @@ import {
   type Tag,
 } from './notes.js';
 import { openStore, openToRead } from './open-store.js';
+import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
 import { readStorage, STORAGES, type Storage } from './settings.js';
@@ -93,7 +94,7 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, childrenOf, dependenciesOf, findTasks, taskRef, theTask, type Task } from './tasks.js';
+import { archivedTasks, childrenOf, dependenciesOf, findTasks, retiredCopies, taskRef, theTask, type Task } from './tasks.js';
 import { archiveView, listView, parentView, writtenBranch, type ArchiveRow } from './views.js';
 import {
   blockTask,
@@ -131,7 +132,8 @@ import {
 
 const newestFirst = (a: Task, b: Task): number => b.mtimeMs - a.mtimeMs;
 
-function listed(task: Task) {
+/** `retiredCopyOf` names the archive copy that a backlog task is a leftover copy of. */
+function listed(task: Task, retiredCopyOf?: string) {
   const { ledger } = task;
   const parent = ledger.location.parent;
   const parked = parkedOf(ledger.location);
@@ -160,6 +162,7 @@ function listed(task: Task) {
     ...(parked === undefined ? {} : { parked }),
     ...(ledger.location.lost === undefined ? {} : { lost: ledger.location.lost }),
     ...(task.archived === undefined ? {} : { archived: task.archived }),
+    ...(retiredCopyOf === undefined ? {} : { retiredCopyOf }),
   };
 }
 
@@ -173,11 +176,10 @@ function realMains<T>(value: T): T {
   return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, key === 'main' && typeof field === 'string' ? realPath(field) : realMains(field)])) as T;
 }
 
-/** The tasks of every known repo, newest first; retired ones only with `archived`. */
-function list(context: Context, archived: boolean): Task[] {
-  return findTasks(context.store)
-    .filter((task) => archived || task.place !== 'archive')
-    .sort(newestFirst);
+/** The tasks of every known repo, newest first, retired ones only with `archived`; and the backlog tasks that are leftover copies, each with its archive copy. */
+function list(context: Context, archived: boolean): { tasks: Task[]; copies: Map<Task, Task> } {
+  const all = findTasks(context.store);
+  return { tasks: all.filter((task) => archived || task.place !== 'archive').sort(newestFirst), copies: retiredCopies(all) };
 }
 
 function firstMatch(task: Task, term: string): string | undefined {
@@ -420,12 +422,13 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .action(({ archived = false, label = [] }: { archived?: boolean } & LabelOption) => {
         const labels = labelsOf(label);
         const found = list(context, archived);
-        const checks = found.map((task) => markMergedDone(context, task));
-        const tasks = (checks.some(({ marked }) => marked) ? list(context, archived) : found).filter((task) => hasLabels(task.ledger.location.labels, labels));
+        const checks = found.tasks.map((task) => markMergedDone(context, task));
+        const { tasks: listedTasks, copies } = checks.some(({ marked }) => marked) ? list(context, archived) : found;
+        const tasks = listedTasks.filter((task) => hasLabels(task.ledger.location.labels, labels));
         for (const { notice } of checks) if (notice !== undefined) console.error(notice);
         const shown = tasks.flatMap((task) => task.ledger.location.labels ?? []);
-        if (json) printJson({ tasks: realMains(tasks.map(listed)), labelColours: labelColours(context.store.labels.read(), shown) });
-        else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, painter()));
+        if (json) printJson({ tasks: realMains(tasks.map((task) => listed(task, copies.get(task)?.name))), labelColours: labelColours(context.store.labels.read(), shown) });
+        else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, painter(), copies));
       });
   const showCommand = (command: Command): Command =>
     command
@@ -472,6 +475,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .option('--stack', 'make the worktree and branch at once, on top of the current branch')
     .option('--here', 'add a ledger to this linked worktree instead; prints no start line')
     .option('--repo <path>', 'write the task for the repo that holds <path>')
+    .option('--revive', 'use a slug that a retired task of this repo had; without it, such a slug is refused')
     .option('--json', JSON_HELP)
     .action((slug: string | undefined, options: TaskOptions) => show(createTask(context, slug, options), createdText));
   goCommand(taskGroup.command('go'));
@@ -581,6 +585,15 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       const silent = { line: () => {}, warn: () => {} };
       show(json ? abandonTask(context, slug, { reason, dryRun, force }, silent) : abandonTask(context, slug, { reason, dryRun, force }), retireText);
     });
+  taskGroup
+    .command('discard')
+    .description(
+      'Delete a backlog ledger of this repo without archiving it: one whose slug was retired already, which a stuck sync brought back, or an empty one. It never deletes an archive copy. Exits 1, with nothing deleted, for anything else.',
+    )
+    .argument('<slug>', 'the task in this repo')
+    .option('--dry-run', 'print what would be deleted, and delete nothing')
+    .option('--json', JSON_HELP)
+    .action((slug: string, { dryRun = false }: { dryRun?: boolean }) => show(discardTask(context, slug, { dryRun }), discardedText));
   showCommand(taskGroup.command('show'));
   listCommand(taskGroup.command('list'));
   taskGroup

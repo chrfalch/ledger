@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { Ran } from './ledger-core-fixtures.js';
-import { git } from './ledger-core-fixtures.js';
-import { answerGh, failed, hookContext, ledgerOk, machine, remote, remoteFiles, remoteHead, remoteText, run, setUp, type Machine } from './ledger-git-fixtures.js';
+import { git, ok } from './ledger-core-fixtures.js';
+import { answerGh, APP, failed, gitRan, hookContext, ledgerOk, machine, plainClone, pushFrom, remote, remoteFiles, remoteHead, remoteLedger, remoteText, run, setUp, today, type Machine } from './ledger-git-fixtures.js';
 
 /**
  * Machine B cloned the remote, then A pushed the ledger `later`. B fetched it, as a pull that was stopped after its
@@ -304,4 +304,677 @@ test('ledger store sync rebases with the merge backend when the clone sets rebas
   assert.equal(existsSync(path.join(s.b.clone, '.git/rebase-apply')), false);
   assert.equal(git(s.b.h, s.b.clone, 'rev-parse', `${remoteHead(s.b.bare)}^`), s.origin);
   assert.ok(remoteFiles(s.b.bare).some((name) => name.endsWith('/mine.json')), 'the commit made on B is not on the remote');
+});
+
+// --------------------------------------------------------------------------------------------- a stale copy of a moved ledger
+
+/**
+ * Machine A made the parent par with the backlog child kid and pushed them; B cloned the remote after. A sync of A that
+ * gets stuck keeps kid in the backlog of A's clone while B moves it on.
+ */
+function parentAndChild(t: TestContext): { a: Machine; b: Machine; bare: string } {
+  const bare = remote(t);
+  const a = machine(t, bare);
+  setUp(a);
+  ledgerOk(a, 'task', 'new', 'par', '--goal', 'Parent.');
+  ledgerOk(a, 'task', 'new', 'kid', '--goal', 'Child.');
+  ledgerOk(a, 'tree', 'add', 'par', 'kid');
+  ledgerOk(a, 'store', 'sync');
+  const b = machine(t, bare);
+  answerGh(b.h, { visibility: 'PRIVATE', isEmpty: false });
+  setUp(b);
+  return { a, b, bare };
+}
+
+/** B starts kid; with `rewrite`, it adds so much to kid's ledger that git no longer sees the archive copy as the backlog ledger renamed. */
+function startOnB(b: Machine, { rewrite = false } = {}): void {
+  ledgerOk(b, 'go', 'kid');
+  if (!rewrite) return;
+  const worktree = path.join(b.app, '.claude/worktrees/kid');
+  for (let step = 1; step <= 12; step += 1) {
+    ok(run(b, ['notes', 'plan', 'add', `Step ${step}: a fairly long piece of work, number ${step}, with plenty of words to change the text a lot`, '--owner', 'opus-implementer'], { cwd: worktree }));
+  }
+  ok(run(b, ['notes', 'plan', 'summary', 'A long summary sentence that makes the ledger differ much more from its backlog original.'], { cwd: worktree }));
+}
+
+const backlogKid = `backlog/${APP}/kid.json`;
+const archivedKid = (): string => `archive/${APP}/${today()}-kid.json`;
+const activeKid = `active/${APP}/kid.json`;
+
+/** How git sees what happened to the backlog ledger kid between what A last pushed and the remote now: renamed, or deleted. */
+function kidSeenByGit(a: Machine): string {
+  const pushedByA = git(a.h, a.clone, 'rev-parse', 'HEAD');
+  return git(path.dirname(a.bare), a.bare, 'diff', '-M', '--name-status', pushedByA, 'refs/heads/main', '--', backlogKid, `archive/${APP}`, `active/${APP}`);
+}
+
+/** A, still holding its stale backlog kid, adds a label to par, which the label cascade writes into kid too, then syncs. */
+function cascadeAndSyncOnA(a: Machine): Ran {
+  ledgerOk(a, 'notes', 'label', 'add', 'extra', '--task', 'par');
+  assert.match(readFileSync(path.join(a.clone, backlogKid), 'utf8'), /extra/, 'the cascade did not reach the stale backlog kid, so this proves nothing');
+  return run(a, ['store', 'sync']);
+}
+
+function assertSyncedWithoutKid(a: Machine, ran: Ran): void {
+  assert.equal(ran.status, 0, `the sync failed; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
+  assert.doesNotMatch(`${ran.stdout}${ran.stderr}`, /conflict|nothing was pushed/);
+  assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), remoteHead(a.bare), 'A did not push');
+  assert.equal(git(a.h, a.clone, 'status', '--porcelain'), '');
+  assert.equal(existsSync(path.join(a.clone, backlogKid)), false, 'the stale backlog kid is still in the clone of A');
+  assert.ok(!remoteFiles(a.bare).includes(backlogKid), 'the stale backlog kid is on the remote again');
+  assert.match(remoteLedger(a.bare, `backlog/${APP}/par.json`), /^- labels: .*\bextra\b/m, "A's label on par was lost");
+}
+
+test('ledger store sync drops an edit to a backlog ledger that another machine retired meanwhile, and keeps the edit that caused it', (t) => {
+  const { a, b } = parentAndChild(t);
+  startOnB(b, { rewrite: true });
+  ledgerOk(b, 'task', 'retire', 'kid', '--force');
+  ledgerOk(b, 'store', 'sync');
+  const archived = remoteText(b.bare, archivedKid());
+  assert.match(kidSeenByGit(a), new RegExp(`^D\\t${backlogKid}$`, 'm'), 'git sees a rename, which the rename test covers');
+
+  assertSyncedWithoutKid(a, cascadeAndSyncOnA(a));
+
+  assert.equal(remoteText(a.bare, archivedKid()), archived, 'the archive copy changed');
+});
+
+test('ledger store sync drops an edit to a backlog ledger that another machine started meanwhile, and leaves its active ledger as it is', (t) => {
+  const { a, b } = parentAndChild(t);
+  startOnB(b);
+  ledgerOk(b, 'store', 'sync');
+  const active = remoteText(b.bare, activeKid);
+
+  assertSyncedWithoutKid(a, cascadeAndSyncOnA(a));
+
+  assert.equal(remoteText(a.bare, activeKid), active, 'the active ledger changed');
+});
+
+test('ledger store sync never writes an edit to a retired backlog ledger into its archive copy, when git sees the archive copy as the ledger renamed', (t) => {
+  const { a, b } = parentAndChild(t);
+  startOnB(b);
+  ledgerOk(b, 'task', 'retire', 'kid', '--force');
+  ledgerOk(b, 'store', 'sync');
+  const archived = remoteText(b.bare, archivedKid());
+  assert.match(kidSeenByGit(a), new RegExp(`^R\\d*\\t${backlogKid}\\t${archivedKid()}$`, 'm'), 'git sees no rename, so this proves nothing');
+
+  assertSyncedWithoutKid(a, cascadeAndSyncOnA(a));
+
+  assert.equal(remoteText(a.bare, archivedKid()), archived, 'the archive copy changed');
+  const remoteBytes = gitRan(path.dirname(a.bare), a.bare, 'show', `refs/heads/main:${archivedKid()}`).stdout;
+  assert.equal(readFileSync(path.join(a.clone, archivedKid()), 'utf8'), remoteBytes, 'the archive copy in the clone of A differs from the remote');
+});
+
+test('ledger store sync still pushes an edit to a backlog ledger no other machine moved, with what the other machine pushed', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(b, 'task', 'new', 'other', '--goal', 'Made on B.');
+  ledgerOk(b, 'store', 'sync');
+
+  ledgerOk(a, 'task', 'park', 'kid', '--reason', 'waits for design');
+  ledgerOk(a, 'store', 'sync');
+
+  assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), remoteHead(bare));
+  assert.match(remoteLedger(bare, backlogKid), /^- status: parked .* — waits for design$/m);
+  assert.ok(remoteFiles(bare).includes(`backlog/${APP}/other.json`), 'what B pushed is gone from the remote');
+  assert.match(ledgerOk(a, 'show', 'other', '--repo', 'app'), /Made on B\./);
+});
+
+/**
+ * A sync of A stopped on the conflict in `conflicted`, with the rebase aborted: nothing pushed, the commits made here kept,
+ * and the steps to merge by hand. Gives the output.
+ */
+function assertAborted(a: Machine, ran: Ran, pushed: string, head: string, conflicted: string): string {
+  const output = failed(ran);
+  assert.match(output, /has a conflict with the ledger commits made here/);
+  assert.ok(output.includes(conflicted), `the message does not name ${conflicted}:\n${output}`);
+  assert.match(output, ASKS_THE_OPERATOR);
+  assert.equal(remoteHead(a.bare), pushed, 'the sync pushed');
+  assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), head, 'the commits made here moved');
+  assert.equal(existsSync(path.join(a.clone, '.git/rebase-merge')), false, 'the rebase was left half done');
+  assert.equal(git(a.h, a.clone, 'status', '--porcelain'), '');
+  return output;
+}
+
+/** A sync that stops on a backlog ledger one side deleted says to keep the deletion and shows the edit it drops. */
+function assertKeepDeletion(output: string, dropped: RegExp): void {
+  assert.ok(output.includes(`git rm ${backlogKid}`), `the message does not say to keep the deletion:\n${output}`);
+  assert.match(output, dropped);
+}
+
+test('ledger store sync stops when another machine edited a backlog ledger that was started here, says to keep the deletion, and shows their edit', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(b, 'notes', 'label', 'add', 'extra', '--task', 'par');
+  ledgerOk(b, 'store', 'sync');
+  const pushed = remoteHead(bare);
+  ledgerOk(a, 'go', 'kid');
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+
+  const output = assertAborted(a, run(a, ['store', 'sync']), pushed, head, backlogKid);
+
+  assertKeepDeletion(output, /^\+\s*"extra"/m);
+});
+
+test('ledger store sync stops when another machine discarded a backlog ledger edited here, says to keep the deletion, and shows the edit made here', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(b, 'task', 'discard', 'kid');
+  ledgerOk(b, 'store', 'sync');
+  const pushed = remoteHead(bare);
+  ledgerOk(a, 'notes', 'label', 'add', 'extra', '--task', 'par');
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+
+  const output = assertAborted(a, run(a, ['store', 'sync']), pushed, head, backlogKid);
+
+  assertKeepDeletion(output, /^\+\s*"extra"/m);
+});
+
+test('ledger store sync stops when the remote deleted a backlog ledger edited here and holds a copy of it only under another repo key', (t) => {
+  const { a, bare } = parentAndChild(t);
+  const other = plainClone(a);
+  const moved = `archive/${encodeURIComponent('github.com/someone/else')}/2026-11-02-kid.json`;
+  mkdirSync(path.join(other, path.dirname(moved)), { recursive: true });
+  writeFileSync(path.join(other, moved), readFileSync(path.join(other, backlogKid), 'utf8'));
+  rmSync(path.join(other, backlogKid));
+  pushFrom(a, other, 'Move kid to another repo');
+  const pushed = remoteHead(bare);
+  ledgerOk(a, 'notes', 'label', 'add', 'extra', '--task', 'par');
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+
+  assertAborted(a, run(a, ['store', 'sync']), pushed, head, backlogKid);
+});
+
+test('ledger store sync stops when both machines edited the same backlog ledger', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(b, 'task', 'park', 'kid', '--reason', 'parked on B');
+  ledgerOk(b, 'store', 'sync');
+  const pushed = remoteHead(bare);
+  ledgerOk(a, 'task', 'park', 'kid', '--reason', 'parked on A');
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+
+  assertAborted(a, run(a, ['store', 'sync']), pushed, head, backlogKid);
+});
+
+test('ledger store sync stops when both machines archived a different copy under one archive name', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(b, 'task', 'retire', 'kid');
+  ledgerOk(b, 'store', 'sync');
+  const pushed = remoteHead(bare);
+  ledgerOk(a, 'notes', 'note', 'Retired on A.', '--task', 'kid');
+  ledgerOk(a, 'task', 'retire', 'kid');
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+
+  assertAborted(a, run(a, ['store', 'sync']), pushed, head, archivedKid());
+});
+
+/** A git in front of the real one on the PATH of `m`'s ledger commands, which runs `instead` for each git command whose arguments contain one of `on`. */
+function stubGit(m: Machine, on: string[], instead: string): void {
+  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  const file = path.join(m.h, 'stub-bin/git');
+  writeFileSync(file, `#!/bin/sh\ncase "$*" in ${on.map((each) => `*${JSON.stringify(each)}*`).join('|')}) ${instead};; esac\nexec ${JSON.stringify(real)} "$@"\n`);
+  chmodSync(file, 0o755);
+}
+
+/** Fails each git command whose arguments contain one of `failOn`, with the exit code of a git that dies, as one that fails in the middle of a sync does. */
+const failingGit = (m: Machine, ...failOn: string[]): void => stubGit(m, failOn, 'echo "injected failure" >&2; exit 128');
+
+/** Each git command whose arguments contain `stallOn` creates `ran`, then runs until it is stopped, as a git that hangs does. */
+const stallingGit = (m: Machine, stallOn: string, ran: string): void => stubGit(m, [stallOn], `touch ${JSON.stringify(ran)}; exec sleep 60`);
+
+test('ledger store sync aborts the rebase when git fails while it settles a conflict, and keeps the commits made here', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  startOnB(b, { rewrite: true });
+  ledgerOk(b, 'task', 'retire', 'kid', '--force');
+  ledgerOk(b, 'store', 'sync');
+  const pushed = remoteHead(bare);
+  ledgerOk(a, 'notes', 'label', 'add', 'extra', '--task', 'par');
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+  failingGit(a, ' rm --quiet --force ');
+
+  const output = failed(run(a, ['store', 'sync']));
+
+  assert.match(output, /injected failure/);
+  assert.equal(remoteHead(bare), pushed, 'the sync pushed');
+  assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), head, 'the commits made here moved');
+  assert.equal(existsSync(path.join(a.clone, '.git/rebase-merge')), false, 'the rebase was left half done');
+  assert.equal(git(a.h, a.clone, 'status', '--porcelain'), '');
+});
+
+test('ledger store sync leaves the branch whole and pushes nothing when git fails while it puts back an archive copy', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(a, 'task', 'retire', 'kid');
+  ledgerOk(a, 'store', 'sync');
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(b, 'task', 'new', 'other', '--goal', 'Made on B.');
+  ledgerOk(b, 'store', 'sync');
+  const pushed = remoteHead(bare);
+  const file = path.join(a.clone, archivedKid());
+  writeFileSync(file, readFileSync(file, 'utf8').replace('"Child."', '"Changed on A."'));
+  failingGit(a, 'Keep the archive copies');
+
+  const output = failed(run(a, ['store', 'sync']));
+
+  assert.match(output, /injected failure/);
+  assert.equal(remoteHead(bare), pushed, 'the sync pushed');
+  assert.equal(git(a.h, a.clone, 'status', '--porcelain'), '', 'the put-back was left half done');
+  assert.equal(existsSync(path.join(a.clone, '.git/rebase-merge')), false);
+  rmSync(path.join(a.h, 'stub-bin/git'));
+  ledgerOk(a, 'store', 'sync');
+  assert.equal(remoteText(bare, archivedKid()).includes('Changed on A.'), false, 'the next sync pushed the changed archive copy');
+});
+
+test('ledger store sync puts back an archive copy that a commit made here changed, when it rebases', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(a, 'task', 'retire', 'kid');
+  ledgerOk(a, 'store', 'sync');
+  const archived = remoteText(bare, archivedKid());
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(b, 'task', 'new', 'other', '--goal', 'Made on B.');
+  ledgerOk(b, 'store', 'sync');
+  const file = path.join(a.clone, archivedKid());
+  writeFileSync(file, readFileSync(file, 'utf8').replace('"Child."', '"Changed on A."'));
+
+  ledgerOk(a, 'store', 'sync');
+
+  assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), remoteHead(bare));
+  assert.equal(remoteText(bare, archivedKid()), archived, 'the archive copy changed');
+  assert.ok(remoteFiles(bare).includes(`backlog/${APP}/other.json`), 'what B pushed is gone from the remote');
+});
+
+/** A sync of A that git stopped: nothing pushed, and the branch at `head`, the commits made here, with no rebase or change left. */
+function assertUndone(a: Machine, pushed: string, head: string): void {
+  assert.equal(remoteHead(a.bare), pushed, 'the sync pushed');
+  assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), head, 'the branch is not at the commits made here');
+  assert.equal(existsSync(rebaseMerge(a)), false, 'the rebase was left half done');
+  assert.equal(git(a.h, a.clone, 'status', '--porcelain'), '');
+}
+
+/** B started kid and pushed; A, with its stale backlog kid, added a label to par, which the cascade wrote into kid too. */
+function staleEditOnA(t: TestContext): { a: Machine; pushed: string; head: string } {
+  const { a, b, bare } = parentAndChild(t);
+  startOnB(b);
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(a, 'notes', 'label', 'add', 'extra', '--task', 'par');
+  return { a, pushed: remoteHead(bare), head: git(a.h, a.clone, 'rev-parse', 'HEAD') };
+}
+
+test('ledger store sync stops when the remote deleted a backlog ledger edited here, and only a commit made here holds its active ledger', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(b, 'task', 'discard', 'kid');
+  ledgerOk(b, 'store', 'sync');
+  const pushed = remoteHead(bare);
+  const backlog = path.join(a.clone, backlogKid);
+  mkdirSync(path.join(a.clone, path.dirname(activeKid)), { recursive: true });
+  writeFileSync(path.join(a.clone, activeKid), readFileSync(backlog, 'utf8'));
+  git(a.h, a.clone, 'add', '--', activeKid);
+  git(a.h, a.clone, 'commit', '--quiet', '-m', 'Add an active ledger of kid');
+  writeFileSync(backlog, readFileSync(backlog, 'utf8').replace('"Child."', '"Edited on A."'));
+  git(a.h, a.clone, 'commit', '--quiet', '-am', 'Edit the backlog ledger of kid');
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+
+  assertAborted(a, run(a, ['store', 'sync']), pushed, head, backlogKid);
+});
+
+test('ledger store sync stops when another machine discarded a revived backlog ledger edited here, though an archive copy it revived exists', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(a, 'task', 'retire', 'kid');
+  ledgerOk(a, 'task', 'new', 'kid', '--revive', '--goal', 'Again.');
+  ledgerOk(a, 'store', 'sync');
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(b, 'task', 'discard', 'kid');
+  ledgerOk(b, 'store', 'sync');
+  const pushed = remoteHead(bare);
+  ledgerOk(a, 'notes', 'note', 'Worth keeping.', '--task', 'kid');
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+
+  const output = assertAborted(a, run(a, ['store', 'sync']), pushed, head, backlogKid);
+
+  assertKeepDeletion(output, /Worth keeping\./);
+});
+
+test('ledger store sync drops an edit to a revived backlog ledger that another machine retired again', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(a, 'task', 'retire', 'kid');
+  ledgerOk(a, 'task', 'new', 'kid', '--revive', '--goal', 'Again.');
+  ledgerOk(a, 'store', 'sync');
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(b, 'task', 'retire', 'kid');
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(a, 'notes', 'note', 'Worth keeping.', '--task', 'kid');
+
+  const ran = run(a, ['store', 'sync']);
+
+  assert.equal(ran.status, 0, `the sync failed; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
+  assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), remoteHead(bare));
+  assert.equal(existsSync(path.join(a.clone, backlogKid)), false, 'the stale backlog kid is still in the clone of A');
+  assert.ok(!remoteFiles(bare).includes(backlogKid), 'the stale backlog kid is on the remote again');
+});
+
+test('ledger store sync stops when another machine discarded a revived backlog ledger edited here and deleted the archive copy it revived, and only an older copy is left', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(a, 'task', 'retire', 'kid');
+  const older = `archive/${APP}/2026-10-01-kid.json`;
+  writeFileSync(path.join(a.clone, older), readFileSync(path.join(a.clone, archivedKid()), 'utf8'));
+  git(a.h, a.clone, 'add', '--', older);
+  git(a.h, a.clone, 'commit', '--quiet', '-m', 'Add an older archive copy of kid');
+  ledgerOk(a, 'task', 'new', 'kid', '--revive', '--goal', 'Again.');
+  ledgerOk(a, 'store', 'sync');
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(b, 'task', 'discard', 'kid');
+  // ledger task discard never deletes an archive copy, so a person did.
+  rmSync(path.join(b.clone, archivedKid()));
+  ledgerOk(b, 'store', 'sync');
+  assert.deepEqual(remoteFiles(bare).filter((file) => file.includes('kid')), [older], 'B left more than the older archive copy of kid, so this proves nothing');
+  const pushed = remoteHead(bare);
+  ledgerOk(a, 'notes', 'note', 'Worth keeping.', '--task', 'kid');
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+
+  const output = assertAborted(a, run(a, ['store', 'sync']), pushed, head, backlogKid);
+
+  assertKeepDeletion(output, /Worth keeping\./);
+});
+
+test('ledger store sync drops an edit to a backlog ledger that the remote retired as an archive copy named after its branch', (t) => {
+  const { a } = parentAndChild(t);
+  const other = plainClone(a);
+  const named = `archive/${APP}/2026-10-21-feature-kid.json`;
+  mkdirSync(path.join(other, path.dirname(named)), { recursive: true });
+  writeFileSync(path.join(other, named), readFileSync(path.join(other, backlogKid), 'utf8'));
+  rmSync(path.join(other, backlogKid));
+  pushFrom(a, other, 'Retire kid as a copy named after its branch');
+
+  assertSyncedWithoutKid(a, cascadeAndSyncOnA(a));
+});
+
+const backlogMarkdown = (slug: string): string => `backlog/${APP}/${slug}.md`;
+const backlogRecord = (slug: string): string => `backlog/${APP}/${slug}.json`;
+
+/** The backlog ledgers `slugs` kept as Markdown, as before task records, on the remote and in the clones of A and B. */
+function asMarkdown(a: Machine, b: Machine, ...slugs: string[]): void {
+  const other = plainClone(a, 'markdown');
+  for (const slug of slugs) {
+    writeFileSync(path.join(other, backlogMarkdown(slug)), remoteLedger(a.bare, backlogRecord(slug)));
+    rmSync(path.join(other, backlogRecord(slug)));
+  }
+  pushFrom(a, other, 'Keep the backlog ledgers as Markdown');
+  ledgerOk(a, 'store', 'sync');
+  ledgerOk(b, 'store', 'sync');
+  for (const slug of slugs) {
+    assert.ok(existsSync(path.join(a.clone, backlogMarkdown(slug))) && !existsSync(path.join(a.clone, backlogRecord(slug))), `A holds no Markdown ${slug}, so this proves nothing`);
+  }
+}
+
+// Whether the task moved on there or was discarded, the record a write here made of the Markdown would bring it back.
+for (const [what, command] of [
+  ['retired', 'retire'],
+  ['discarded, never archived,', 'discard'],
+] as const) {
+  test(`ledger store sync stops when another machine ${what} a backlog ledger that a write here turned from Markdown into a record, says to keep the deletion, and shows the edit`, (t) => {
+    const { a, b, bare } = parentAndChild(t);
+    asMarkdown(a, b, 'kid');
+    ledgerOk(b, 'task', command, 'kid');
+    ledgerOk(b, 'store', 'sync');
+    const pushed = remoteHead(bare);
+    ledgerOk(a, 'notes', 'label', 'add', 'extra', '--task', 'par');
+    const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+
+    const output = assertAborted(a, run(a, ['store', 'sync']), pushed, head, backlogKid);
+
+    assertKeepDeletion(output, /^\+- labels: .*\bextra\b/m);
+  });
+}
+
+test('ledger store sync stops, and keeps the decision made here, when another machine discarded a Markdown ledger filed under the slug of an archived task', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  const other = plainClone(a, 'keep');
+  const unrelated = `archive/${APP}/2026-10-01-kid.json`;
+  mkdirSync(path.join(other, path.dirname(unrelated)), { recursive: true });
+  writeFileSync(path.join(other, unrelated), readFileSync(path.join(other, backlogKid), 'utf8'));
+  writeFileSync(path.join(other, backlogMarkdown('kid')), remoteLedger(a.bare, backlogKid).replace(/^# Task ledger — kid$/m, '# Task ledger — keep'));
+  rmSync(path.join(other, backlogKid));
+  pushFrom(a, other, 'File the task keep as kid.md, beside an archive copy of kid');
+  ledgerOk(a, 'store', 'sync');
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(b, 'task', 'discard', 'keep');
+  ledgerOk(b, 'store', 'sync');
+  const pushed = remoteHead(bare);
+  ledgerOk(a, 'notes', 'decide', 'Keep files', '--because', 'they are simple', '--tag', 'observed', '--task', 'keep');
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+
+  const output = assertAborted(a, run(a, ['store', 'sync']), pushed, head, backlogKid);
+
+  assertKeepDeletion(output, /^\+.*Keep files/m);
+  assert.match(readFileSync(path.join(a.clone, backlogKid), 'utf8'), /Keep files/, 'the decision made here is gone');
+});
+
+/** The line of a hand merge that gives the steps to run, in order. */
+const handMergeSteps = (output: string): string => output.split('\n').find((line) => line.includes('To merge by hand:')) ?? '';
+
+function assertInOrder(steps: string, order: string[]): void {
+  const at = order.map((step) => steps.indexOf(step));
+  assert.ok(at.every((index, nth) => index >= 0 && (nth === 0 || index > at[nth - 1])), `the steps do not ${order.join(', then ')}:\n${steps}`);
+}
+
+/** B retired kid and discarded kid2, which A kept as Markdown and edited through a label on par; A's sync stopped. Gives its output. */
+function twoStaleRecords(t: TestContext): { a: Machine; bare: string; output: string } {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(a, 'task', 'new', 'kid2', '--goal', 'Second child.');
+  ledgerOk(a, 'tree', 'add', 'par', 'kid2');
+  ledgerOk(a, 'store', 'sync');
+  asMarkdown(a, b, 'kid', 'kid2');
+  ledgerOk(b, 'task', 'retire', 'kid');
+  ledgerOk(b, 'task', 'discard', 'kid2');
+  ledgerOk(b, 'store', 'sync');
+  const pushed = remoteHead(bare);
+  ledgerOk(a, 'notes', 'label', 'add', 'extra', '--task', 'par');
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+  const output = assertAborted(a, run(a, ['store', 'sync']), pushed, head, backlogKid);
+  for (const file of [backlogKid, backlogRecord('kid2')]) assert.ok(output.includes(`git rm ${file}`), `the message does not say to keep the deletion of ${file}:\n${output}`);
+  return { a, bare, output };
+}
+
+/** The rebase by hand of the steps for a record a write here made of Markdown that the remote deleted. */
+const REBASE_BY_HAND = ['rebase', '--reapply-cherry-picks', '-X', 'no-renames', 'origin/main'];
+
+/** A sync between two hand-merge steps, as a write starts one in the background: whether it pushes or stops, none of `dropped` may reach the remote. */
+function syncBetweenSteps(a: Machine, dropped: string[]): void {
+  run(a, ['store', 'sync', '--quiet']);
+  for (const file of dropped) assert.ok(!remoteFiles(a.bare).includes(file), `a sync between the hand-merge steps pushed ${file}`);
+}
+
+/**
+ * Follows the hand-merge steps of `output`, with a sync between every two of them: keeps the deletion of `dropped` and
+ * every other record, and settles each conflict of the rebase by hand in `conflicted` with the side replayed. Then A has
+ * pushed, and none of `dropped` is on the remote.
+ */
+function followHandMerge(a: Machine, output: string, { dropped, conflicted = [] }: { dropped: string[]; conflicted?: string[] }): void {
+  const settle = conflicted.length === 0 ? [] : ['fix each file', 'git add it', 'git rebase --continue'];
+  assertInOrder(handMergeSteps(output), ['git rm each file below whose deletion you keep', 'git commit if anything is staged', `git ${REBASE_BY_HAND.join(' ')}`, ...settle, 'ledger store sync']);
+  const between = (): void => syncBetweenSteps(a, dropped);
+  between();
+  for (const file of dropped) {
+    git(a.h, a.clone, 'rm', '--quiet', file);
+    between();
+  }
+  if (gitRan(a.h, a.clone, 'diff', '--cached', '--quiet').status !== 0) git(a.h, a.clone, 'commit', '--quiet', '-m', 'Keep the deletions');
+  between();
+  for (let rebase = gitRan(a.h, a.clone, ...REBASE_BY_HAND); rebase.status !== 0; rebase = gitRan(a.h, a.clone, '-c', 'core.editor=true', 'rebase', '--continue')) {
+    assert.ok(conflicted.length > 0, `the rebase by hand stopped:\n${rebase.stdout}${rebase.stderr}`);
+    between();
+    for (const file of conflicted) git(a.h, a.clone, 'checkout', '--theirs', '--', file);
+    between();
+    git(a.h, a.clone, 'add', '--', ...conflicted);
+    between();
+  }
+  between();
+  ledgerOk(a, 'store', 'sync');
+
+  assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), remoteHead(a.bare), 'A did not push');
+  for (const file of dropped) assert.ok(!remoteFiles(a.bare).includes(file), `${file} is on the remote again`);
+}
+
+test('ledger store sync names each backlog ledger a write here turned from Markdown into a record that another machine deleted, and its steps, followed with a sync between any two, push neither', (t) => {
+  const { a, bare, output } = twoStaleRecords(t);
+  assert.doesNotMatch(handMergeSteps(output), /rebase --continue/, 'the steps are those of a rebase that stopped, which this one does not');
+
+  followHandMerge(a, output, { dropped: [backlogKid, backlogRecord('kid2')] });
+
+  for (const file of [backlogMarkdown('kid'), backlogMarkdown('kid2')]) assert.ok(!remoteFiles(bare).includes(file), `${file} is on the remote again`);
+  assert.match(remoteLedger(bare, backlogRecord('par')), /^- labels: .*\bextra\b/m, "A's label on par was lost");
+});
+
+test('ledger store sync gives steps that keep a record a write here made of Markdown that another machine deleted, and, followed with a sync between any two, push only that record', (t) => {
+  const { a, bare, output } = twoStaleRecords(t);
+
+  followHandMerge(a, output, { dropped: [backlogKid] });
+
+  assert.match(remoteLedger(bare, backlogRecord('kid2')), /^- labels: .*\bextra\b/m, 'the record of kid2 kept here was not pushed');
+});
+
+// git rebase skips a commit made here whose change the remote made already, though a commit before it brings the file back.
+test('ledger store sync never pushes a record a write here made of Markdown, when the remote made the same record and deleted it in a commit of its own, and the steps are followed with a sync between any two', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  asMarkdown(a, b, 'kid');
+  ledgerOk(a, 'notes', 'label', 'add', 'extra', '--task', 'par');
+  const other = plainClone(a, 'same-record');
+  rmSync(path.join(other, backlogMarkdown('kid')));
+  writeFileSync(path.join(other, backlogKid), readFileSync(path.join(a.clone, backlogKid)));
+  pushFrom(a, other, 'Turn kid into the record A made of it');
+  rmSync(path.join(other, backlogKid));
+  pushFrom(a, other, 'Delete the record of kid');
+  const pushed = remoteHead(bare);
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+  const output = assertAborted(a, run(a, ['store', 'sync']), pushed, head, backlogKid);
+
+  followHandMerge(a, output, { dropped: [backlogKid] });
+
+  assert.match(remoteLedger(bare, backlogRecord('par')), /^- labels: .*\bextra\b/m, "A's label on par was lost");
+});
+
+test('ledger store sync that stops at a conflict also names a record a write here made of Markdown that another machine deleted, and its steps, followed with a sync between any two, do not push it', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  asMarkdown(a, b, 'kid');
+  ledgerOk(b, 'task', 'retire', 'kid');
+  ledgerOk(b, 'task', 'park', 'par', '--reason', 'parked on B');
+  ledgerOk(b, 'store', 'sync');
+  const pushed = remoteHead(bare);
+  ledgerOk(a, 'notes', 'label', 'add', 'extra', '--task', 'par');
+  ledgerOk(a, 'task', 'park', 'par', '--reason', 'parked on A');
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+
+  const output = assertAborted(a, run(a, ['store', 'sync']), pushed, head, backlogRecord('par'));
+
+  assertKeepDeletion(output, /^\+- labels: .*\bextra\b/m);
+  followHandMerge(a, output, { dropped: [backlogKid], conflicted: [backlogRecord('par')] });
+});
+
+test('ledger store sync stops when another machine discarded a revived Markdown ledger that a write here turned into a record, says to keep the deletion, and shows the edit', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(a, 'task', 'retire', 'kid');
+  ledgerOk(a, 'task', 'new', 'kid', '--revive', '--goal', 'Again.');
+  ledgerOk(a, 'store', 'sync');
+  asMarkdown(a, b, 'kid');
+  ledgerOk(b, 'task', 'discard', 'kid');
+  ledgerOk(b, 'store', 'sync');
+  const pushed = remoteHead(bare);
+  ledgerOk(a, 'notes', 'note', 'Worth keeping.', '--task', 'kid');
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+
+  const output = assertAborted(a, run(a, ['store', 'sync']), pushed, head, backlogKid);
+
+  assertKeepDeletion(output, /Worth keeping\./);
+});
+
+test('ledger store sync aborts the rebase, and takes no side, when git fails to read one side of a label conflict', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(a, 'task', 'new', 'on-a', '--goal', 'On A.', '--label', 'shared');
+  ledgerOk(b, 'task', 'new', 'on-b', '--goal', 'On B.', '--label', 'shared');
+  ledgerOk(b, 'store', 'sync');
+  const pushed = remoteHead(bare);
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+  failingGit(a, 'show :3:labels/');
+
+  assert.match(failed(run(a, ['store', 'sync'])), /injected failure/);
+
+  assertUndone(a, pushed, head);
+});
+
+test('ledger store sync aborts the rebase when git fails to tell whether a settled commit still changes anything', (t) => {
+  const { a, pushed, head } = staleEditOnA(t);
+  failingGit(a, 'diff --cached --quiet');
+
+  assert.match(failed(run(a, ['store', 'sync'])), /injected failure/);
+
+  assertUndone(a, pushed, head);
+});
+
+test('the session-start pull keeps the time to abort the rebase when settling a conflict runs out of time', (t) => {
+  const { a, pushed, head } = staleEditOnA(t);
+  const stalled = path.join(a.h, 'stalled');
+  stallingGit(a, 'ls-files --unmerged', stalled);
+
+  hookContext(a);
+
+  assert.ok(existsSync(stalled), 'the pull settled no conflict, so this proves nothing');
+  assertUndone(a, pushed, head);
+  assert.equal(existsSync(a.status), false, 'running out of time was recorded as a problem to fix');
+});
+
+test('ledger store sync gives the rebase of the hand-merge steps with -X no-renames', (t) => {
+  const { a, b } = parentAndChild(t);
+  ledgerOk(b, 'task', 'park', 'kid', '--reason', 'parked on B');
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(a, 'task', 'park', 'kid', '--reason', 'parked on A');
+
+  assert.match(failed(run(a, ['store', 'sync'])), /; git rebase -X no-renames origin\/main; /);
+});
+
+/** A retired kid and synced; B then pushed a new task, and A changed kid's archive copy in a commit of its own. */
+function archiveChangedOnA(t: TestContext): { a: Machine; pushed: string; head: string } {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(a, 'task', 'retire', 'kid');
+  ledgerOk(a, 'store', 'sync');
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(b, 'task', 'new', 'other', '--goal', 'Made on B.');
+  ledgerOk(b, 'store', 'sync');
+  const file = path.join(a.clone, archivedKid());
+  writeFileSync(file, readFileSync(file, 'utf8').replace('"Child."', '"Changed on A."'));
+  git(a.h, a.clone, 'commit', '--quiet', '-am', 'Change an archive copy');
+  return { a, pushed: remoteHead(bare), head: git(a.h, a.clone, 'rev-parse', 'HEAD') };
+}
+
+const PUT_BACK_STEPS: [step: string, failOn: (incoming: string) => string][] = [
+  ['lists the archive copies to put back', () => '--diff-filter=M'],
+  ['checks them out', (incoming) => `checkout ${incoming} -- `],
+  ['commits them', () => 'Keep the archive copies'],
+];
+
+for (const [step, failOn] of PUT_BACK_STEPS) {
+  test(`ledger store sync goes back to the commits made here, and pushes nothing, when git fails as it ${step}`, (t) => {
+    const { a, pushed, head } = archiveChangedOnA(t);
+    failingGit(a, failOn(pushed));
+
+    assert.match(failed(run(a, ['store', 'sync'])), /injected failure/);
+
+    assertUndone(a, pushed, head);
+  });
+}
+
+test('ledger store sync names the reset to run by hand when it can neither put back the archive copies nor go back to the commits made here', (t) => {
+  const { a, pushed, head } = archiveChangedOnA(t);
+  failingGit(a, 'Keep the archive copies', `reset --quiet --hard ${head}`);
+
+  const output = failed(run(a, ['store', 'sync']));
+
+  assert.ok(output.includes(`git reset --hard ${head}`), `the message names no reset to ${head}:\n${output}`);
+  assert.match(output, ASKS_THE_OPERATOR);
+  assert.equal(remoteHead(a.bare), pushed, 'the sync pushed');
+});
+
+test('the session-start pull that runs out of time while it puts back an archive copy goes back to the commits made here, and records no problem', (t) => {
+  const { a, pushed, head } = archiveChangedOnA(t);
+  const stalled = path.join(a.h, 'stalled');
+  stallingGit(a, 'Keep the archive copies', stalled);
+
+  hookContext(a);
+
+  assert.ok(existsSync(stalled), 'the pull put back no archive copy, so this proves nothing');
+  assertUndone(a, pushed, head);
+  assert.equal(existsSync(a.status), false, 'running out of time was recorded as a problem to fix');
 });

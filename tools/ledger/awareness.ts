@@ -8,7 +8,7 @@ import { samePath } from './paths.js';
 import type { CheckedLine } from './pr-check.js';
 import { parseRecord, type TaskRecord } from './record.js';
 import { repoKey } from './repo-key.js';
-import { findNamed, inRepo, orderedChildren, storedRepoOf, type ListedChild, type RepoOf, type Task } from './tasks.js';
+import { findNamed, inRepo, orderedChildren, retiredCopies, storedRepoOf, type ListedChild, type RepoOf, type Task } from './tasks.js';
 import { joined, plural } from './views.js';
 import { gateCommand } from './write.js';
 
@@ -188,7 +188,7 @@ function taskReport(task: Task, tasks: Task[], heldElsewhere: HeldElsewhere, che
   );
   const next = at === -1 || task.main === undefined ? undefined : nextInTree(tasks, { task, ref: { slug: task.slug, main: task.main } }, known.repoOf);
   const then = thenLine(next, at === children.length - 1, known);
-  return [
+  const report = [
     header(task, record, paint),
     ...(needs.length === 0 ? ['Needs you: nothing.'] : needsSection(needs, ITEM_CAP)),
     ancestors.length === 0 ? `Where: ${path} (no parent)` : `Where: ${path}`,
@@ -196,6 +196,16 @@ function taskReport(task: Task, tasks: Task[], heldElsewhere: HeldElsewhere, che
     nextLine(task),
     ...(then === undefined ? [] : [then]),
   ];
+  const ofThisRepo = tasks.filter(({ repoKeys }) => repoKeys.includes(repo));
+  return [...report, ...leftoverLines(retiredCopies(ofThisRepo), REPORT_LINES - report.length)];
+}
+
+/** A line for each leftover copy of `copies` (retiredCopies) within `room` lines, the last of them counting the rest when they do not fit. */
+function leftoverLines(copies: ReadonlyMap<Task, Task>, room: number): string[] {
+  const lines = [...copies].map(
+    ([task, copy]) => `- ${task.slug} in the backlog is a leftover copy of the retired task ${copy.name}, which a sync brought back. Delete it with \`ledger task discard ${task.slug}\`.`,
+  );
+  return capped(lines, lines.length > room ? room - 1 : room, (count) => `- +${count} more leftover copies — \`ledger list\``);
 }
 
 /** Each task of a folder that owns several, with its Next step; the operator picks one. */
@@ -254,16 +264,21 @@ export function openTreesReport(tasks: Task[], main: string, checked: readonly C
   if (heads.length === 0) {
     return [...needs, 'No open task trees in this repo.', 'Ask the operator in one question widget: make a new task, or quick work (a small change with no task).'].join('\n');
   }
+  const leftovers = retiredCopies(here);
   const lines = heads
     .sort((a, b) => rank(a) - rank(b) || a.slug.localeCompare(b.slug))
     .map((head) => {
       const children = openChildren(head, main, known).filter((child) => isLive(child.task)).length;
       return `- ${withLabels(head.slug, head.ledger.location.labels, paint)} ${head.status}${children === 0 ? '' : ` — ${plural(children, 'open child', 'open children')}`}`;
     });
+  // Below the heading and above the question: the trees first, and the rest, at least one line, for the leftover copies.
+  const room = REPORT_LINES - needs.length - 2;
+  const trees = capped(lines, Math.max(0, Math.min(TREE_CAP, room - (leftovers.size === 0 ? 1 : 2))), (count) => `- +${count} more — \`ledger list\``);
   return [
     ...needs,
     'Open task trees in this repo:',
-    ...capped(lines, Math.min(TREE_CAP, REPORT_LINES - needs.length - 3), (count) => `- +${count} more — \`ledger list\``),
+    ...trees,
+    ...leftoverLines(leftovers, room - trees.length),
     'Ask the operator in one question widget: continue one of these trees (name it), make a new task, or quick work (a small change with no task).',
   ].join('\n');
 }

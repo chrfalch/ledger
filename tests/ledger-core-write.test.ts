@@ -129,6 +129,119 @@ test('ledger task refuses a slug that already has a backlog ledger, a branch or 
   failed(await runInProcess(h, app, 'task', 'new', 'folder'), /folder/);
 });
 
+test('ledger task refuses a slug archived in this repo, names the archive date and --revive, and writes nothing', async (t) => {
+  const { h, app } = setup(t);
+  archivedTask(h, app, '2026-11-02', { slug: 'kid' });
+
+  const ran = await runInProcess(h, app, 'task', 'new', 'kid', '--goal', 'Again.');
+
+  failed(ran, /\bkid\b/);
+  assert.match(ran.stderr, /2026-11-02/);
+  assert.match(ran.stderr, /--revive/);
+  assert.equal(existsSync(backlogFile(h, app, 'kid')), false);
+});
+
+test('ledger task refuses a slug archived in this repo whose backlog ledger is left too, names the archive date and --revive, and writes nothing', async (t) => {
+  const { h, app } = setup(t);
+  archivedTask(h, app, '2026-11-02', { slug: 'kid' });
+  const stale = backlogTask(h, app, { slug: 'kid' });
+  const before = readFileSync(stale, 'utf8');
+
+  const ran = await runInProcess(h, app, 'task', 'new', 'kid', '--goal', 'Again.');
+
+  failed(ran, /\bkid\b/);
+  assert.match(ran.stderr, /2026-11-02/);
+  assert.match(ran.stderr, /--revive/);
+  assert.equal(readFileSync(stale, 'utf8'), before);
+  assert.equal(existsSync(backlogFile(h, app, 'kid')), false);
+});
+
+test('ledger task refuses a slug archived as <date>-<slug>-N, and names the newest archive date', async (t) => {
+  const { h, app } = setup(t);
+  archivedTask(h, app, '2026-10-01', { slug: 'kid' });
+  archivedTask(h, app, '2026-11-02', { slug: 'kid' }, 'kid-2');
+
+  const ran = await runInProcess(h, app, 'task', 'new', 'kid', '--goal', 'Again.');
+
+  failed(ran, /--revive/);
+  assert.match(ran.stderr, /2026-11-02/);
+  assert.equal(existsSync(backlogFile(h, app, 'kid')), false);
+});
+
+test('ledger task --revive writes the backlog ledger of an archived slug as for a new one', async (t) => {
+  const { h, app } = setup(t);
+  archivedTask(h, app, '2026-11-02', { slug: 'kid' });
+
+  const stdout = ok(await runInProcess(h, app, 'task', 'new', 'kid', '--revive', '--goal', 'Again.'));
+
+  const file = backlogFile(h, app, 'kid');
+  assert.equal(stdout, `ledger:  ${file}\nstatus:  backlog\nstart:   /ledger:go kid\n`);
+  assert.equal(read(file), `${backlogText('kid', 'Again.', app)}\n## Notes\n${today()} revived 2026-11-02-kid\n`);
+});
+
+test('ledger task --revive records the newest archive copy it revives', async (t) => {
+  const { h, app } = setup(t);
+  archivedTask(h, app, '2026-10-01', { slug: 'kid' });
+  archivedTask(h, app, '2026-11-02', { slug: 'kid' }, 'kid-2');
+
+  ok(await runInProcess(h, app, 'task', 'new', 'kid', '--revive', '--goal', 'Again.'));
+
+  assert.match(read(backlogFile(h, app, 'kid')), new RegExp(`^${today()} revived 2026-11-02-kid-2$`, 'm'));
+});
+
+test('ledger task refuses a slug archived under the key that this repo key is an old alias of', async (t) => {
+  const { h, app } = setup(t);
+  const key = 'github.com/me/app';
+  const store = fileStore(ledgerPaths(h));
+  store.aliases.add(repoKeyOf(app), key);
+  store.archive.write(key, '2026-11-02-kid', ledgerText({ slug: 'kid', main: app, branch: 'me/kid' }));
+
+  const ran = await runInProcess(h, app, 'task', 'new', 'kid', '--goal', 'Again.');
+
+  failed(ran, /--revive/);
+  assert.match(ran.stderr, /2026-11-02/);
+  assert.equal(existsSync(backlogFile(h, app, 'kid')), false);
+});
+
+/** The repo key of `app` made an old alias of github.com/me/app, which holds the archive copy 2026-11-02-kid. */
+function aliasedArchive(h: string, app: string) {
+  const key = 'github.com/me/app';
+  const store = fileStore(ledgerPaths(h));
+  store.aliases.add(repoKeyOf(app), key);
+  store.archive.write(key, '2026-11-02-kid', ledgerText({ slug: 'kid', main: app, branch: 'me/kid' }));
+  return { store, key };
+}
+
+test('ledger task --revive from a checkout whose key is an old alias refuses a slug with a backlog ledger under the key it is an alias of', async (t) => {
+  const { h, app } = setup(t);
+  const { store, key } = aliasedArchive(h, app);
+  store.backlog.write(key, 'kid', ledgerText({ slug: 'kid', main: app, branch: 'kid' }).replace('## Next step', '## Notes\n2026-11-20 revived 2026-11-02-kid\n\n## Next step'));
+
+  failed(await runInProcess(h, app, 'task', 'new', 'kid', '--revive', '--goal', 'Again.'), /A backlog task kid already exists/);
+
+  assert.equal(existsSync(backlogFile(h, app, 'kid')), false);
+});
+
+test('ledger task --revive from a checkout whose key is an old alias refuses a slug that is active under the key it is an alias of', async (t) => {
+  const { h, app } = setup(t);
+  const { key } = aliasedArchive(h, app);
+  putActive(h, app, 'kid', ledgerText({ slug: 'kid', main: app, worktree: worktreeOf(app, 'kid'), branch: 'me/kid' }), key);
+
+  failed(await runInProcess(h, app, 'task', 'new', 'kid', '--revive', '--goal', 'Again.'), /The task kid is active already/);
+
+  assert.equal(existsSync(backlogFile(h, app, 'kid')), false);
+});
+
+test('ledger task accepts a slug archived only in another repo', async (t) => {
+  const { h, app, addRepo } = setup(t);
+  const lib = addRepo(path.join(h, 'repos/lib'));
+  archivedTask(h, lib, '2026-11-02', { slug: 'kid' });
+
+  ok(await runInProcess(h, app, 'task', 'new', 'kid', '--goal', 'Here.'));
+
+  assert.equal(read(backlogFile(h, app, 'kid')), backlogText('kid', 'Here.', app));
+});
+
 test('ledger task fails when ~/.claude/ledger.template.md is missing', async (t) => {
   const { h, app } = setup(t);
   rmSync(path.join(h, '.claude/ledger.template.md'));

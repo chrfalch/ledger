@@ -43,7 +43,7 @@ import { samePath, taskWorktree, type LedgerPaths } from './paths.js';
 import { withHint } from './migrate-repo-ids.js';
 import { hasStage, isKind, KINDS, type Kind } from './kinds.js';
 import { labelsOf } from './labels.js';
-import { parseRecord, storedText } from './record.js';
+import { parseRecord, renderRecord, storedText } from './record.js';
 import { remoteKey, repoKey } from './repo-key.js';
 import { runClock, runConsole } from './run-io.js';
 import { holdsUnmovedLedger } from './unmoved.js';
@@ -55,6 +55,7 @@ import { keyAndAliases, type Change, type LedgerStore } from './store.js';
 import { pauseForTest } from './wait.js';
 import {
   activeTask,
+  archiveCopiesOf,
   childrenOf,
   dependenciesOf,
   dependencyTask,
@@ -68,6 +69,7 @@ import {
   notASlug,
   notOnThisMachine,
   orderedChildren,
+  revivedNote,
   sameTask,
   taskRef,
   theTask,
@@ -241,6 +243,21 @@ function refuseBacklog({ store, paths }: Context, key: string, slug: string): vo
   if (filedUnder !== undefined) fail(`A backlog task ${slug} already exists: ${paths.tilde(store.backlog.location(filedUnder, slug))}`);
 }
 
+/**
+ * A new task's ledger as `fill` makes it. A slug that a retired task of the repo had is refused without `revive`; with it,
+ * the ledger notes which archive copy it revives, so it is not taken for a leftover copy of it (leftoverOf).
+ */
+function revivable({ store, paths }: Context, key: string, slug: string, revive: boolean): (markdown: string) => string {
+  const copy = archiveCopiesOf(store, key, slug)[0];
+  if (copy === undefined) return (markdown) => markdown;
+  if (!revive) fail(`The task ${slug} was retired on ${copy.archived}: ${paths.tilde(copy.file)}. Give the new task another slug, or add --revive to use ${slug} again.`);
+  return (markdown) => {
+    const record = parseRecord(markdown);
+    record.notes.push(revivedNote(today(), copy.name));
+    return renderRecord(record);
+  };
+}
+
 /** `markdown`, a new active ledger, naming this machine's host, which tells other machines whose task it is. */
 const onThisHost = ({ host }: LedgerStore, markdown: string): string => (host === undefined ? markdown : (setLocationBullet(markdown, 'host', host) ?? markdown));
 
@@ -303,9 +320,9 @@ export function registerLabels(store: LedgerStore, labels: readonly string[]): v
   if (labels.length > 0) store.labels.register(labels, runClock().now().toISOString());
 }
 
-export type TaskOptions = { goal?: string; designRefs?: string; kind?: string; label?: string[]; stack?: boolean; here?: boolean; repo?: string };
+export type TaskOptions = { goal?: string; designRefs?: string; kind?: string; label?: string[]; stack?: boolean; here?: boolean; repo?: string; revive?: boolean };
 
-export function createTask(context: Context, slug: string | undefined, { goal: rawGoal, designRefs: refs, kind = 'code', label = [], stack = false, here = false, repo }: TaskOptions): CreatedTask {
+export function createTask(context: Context, slug: string | undefined, { goal: rawGoal, designRefs: refs, kind = 'code', label = [], stack = false, here = false, repo, revive = false }: TaskOptions): CreatedTask {
   const { paths, cwd, store } = context;
   if (here && stack) fail('--here adds a ledger to this worktree, so it takes no --stack.');
   if (here && repo !== undefined) fail('--here adds a ledger to this worktree, so it takes no --repo.');
@@ -327,19 +344,23 @@ export function createTask(context: Context, slug: string | undefined, { goal: r
   const key = repoKey(main);
   const backlog = store.backlog.location(key, slug);
   const taken = (): never => fail(`A backlog task ${slug} already exists: ${paths.tilde(backlog)}`);
-  refuseBacklog(context, key, slug);
-  refuseActive(store, main, slug);
+  // Before the other checks, so an archived slug is refused with its archive date and --revive also beside a leftover backlog copy.
+  const revived = revivable(context, key, slug, revive);
+  const aliases = store.aliases.read();
+  const keyNow = aliases.get(key) ?? key;
+  refuseBacklog(context, keyNow, slug);
+  refuseActive(store, main, slug, keyAndAliases(aliases, keyNow));
   const current = currentTask(store, cwd);
   let created: CreatedTask;
   if (stack) {
     const base = currentBranch(cwd) ?? fail(`--stack needs a branch, but HEAD is detached in ${cwd}.`);
     const root = checkoutRoot(cwd) ?? cwd;
-    const started = startWorktree(context, main, slug, slug, base, (filled) => fillLedger(template, { slug, goal, ...filled, designRefs: designRefs(root, refs), kind, labels }));
+    const started = startWorktree(context, main, slug, slug, base, (filled) => revived(fillLedger(template, { slug, goal, ...filled, designRefs: designRefs(root, refs), kind, labels })));
     created = { slug, main, status: 'active', ...started };
   } else {
     checkTarget(main, slug, slug);
     pauseForTest();
-    if (!store.backlog.create(key, slug, fillLedger(template, { slug, goal, main, designRefs: designRefs(main, refs), kind, labels }))) taken();
+    if (!store.backlog.create(key, slug, revived(fillLedger(template, { slug, goal, main, designRefs: designRefs(main, refs), kind, labels })))) taken();
     created = { slug, main, status: 'backlog', ledger: backlog };
   }
   registerLabels(store, labels);
