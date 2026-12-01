@@ -14,7 +14,7 @@ const GATED_RULES = ['10-operating-model.md', '20-writing.md', ...LIST_GATED_RUL
 // Mirrors the feature list deploy() passes to buildRules for a filtered deploy.
 function deployFeatures({ agents, noCodex = false }: { agents?: string[]; noCodex?: boolean }): string[] {
   const deployed = agents ?? ALL_AGENTS.filter((agent) => !(noCodex && CODEX_AGENTS.includes(agent)));
-  return [...deployed, MODELS, ...(noCodex ? [] : ['codex']), 'argent', 'gh-stack'];
+  return [...deployed, MODELS, ...(noCodex ? [] : ['codex']), 'argent', 'gh-stack', 'antigravity'];
 }
 
 const SELECTIONS: [string, string[]][] = [
@@ -295,6 +295,41 @@ test('no rule names the retired ledger scripts or the dashboard', () => {
 
 test('no rule maps a gate to its agent with "That context is"', () => {
   for (const [name, text] of ruleSources()) assert.doesNotMatch(text, /That context is/, `rules/${name}`);
+});
+
+test('rule 40 ranks gemini-4-neon and offers the Opus → Neon switch only with antigravity', (t) => {
+  const neonRow = /^\| gemini-4-neon +\| 5 +\| 8 +\| 8 +\| T3 Antigravity provider, operator's subscription; opt-in per task \|$/m;
+  const switchHeading = /^### Opus → Neon switch$/m;
+  const withAntigravity = render(t, deployFeatures({})).get('40-model-routing.md') ?? '';
+  assert.match(withAntigravity, neonRow);
+  assert.match(withAntigravity, switchHeading);
+  const withoutAntigravity = render(t, deployFeatures({}).filter((feature) => feature !== 'antigravity')).get('40-model-routing.md') ?? '';
+  assert.doesNotMatch(withoutAntigravity, /gemini|Neon/i);
+});
+
+test('the Opus → Neon switch keeps untrusted input, review and the orchestrator on Opus, and is never a retry', (t) => {
+  const neon = section(render(t, deployFeatures({})).get('40-model-routing.md') ?? '', '### Opus → Neon switch').replace(/\s+/g, ' ');
+  for (const phrase of [
+    '`ledger notes decide "Route opus-implementer work to gemini-4-neon" --because "operator asked" --tag observed`',
+    'until the operator says otherwise',
+    '`delegate_task`',
+    'untrusted or externally-sourced input',
+    '`reviewer`',
+    '`researcher`',
+    '`ui-runner`',
+    '`astra-reviewer`',
+    'Review stays mandatory.',
+    'Never switch on your own judgement, and never as a retry.',
+  ]) assert.ok(neon.includes(phrase), `the switch lacks: ${phrase}\n${neon}`);
+});
+
+test('rule 60 gives the Antigravity delegation only with antigravity', (t) => {
+  const withAntigravity = render(t, deployFeatures({})).get('60-subagent-mechanics.md') ?? '';
+  for (const phrase of ['`delegate_task`', 'providerInstanceId: "antigravity"', '`thought_level`', 'runtimeMode: "auto-accept-edits"']) {
+    assert.ok(withAntigravity.includes(phrase), `rule 60 lacks: ${phrase}`);
+  }
+  const withoutAntigravity = render(t, deployFeatures({}).filter((feature) => feature !== 'antigravity')).get('60-subagent-mechanics.md') ?? '';
+  assert.doesNotMatch(withoutAntigravity, /antigravity|delegate_task|Gemini/i);
 });
 
 const PIPELINE = 'Pipeline: investigate → resolve ambiguity → plan → ledger → red tests → implement (effort stated) → verify (runner) → review (reviewer) → clear point if more remains → you accept.';

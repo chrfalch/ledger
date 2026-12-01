@@ -18,7 +18,7 @@ Change locally, and do not send back:
 
 - The `model:` line in any agent, if your plan differs.
 - Rules that name a tool you do not have. Prefer a deploy flag: `--no-codex`,
-  `--no-argent`, `--no-stacks`, `--models`.
+  `--no-argent`, `--no-antigravity`, `--no-stacks`, `--models`.
 - Anything specific to your employer, your repos, or your own habits.
 - Agents that are yours alone. Put those in `~/.claude/agents/`, where deploy
   leaves them alone, not in `agents/` here.

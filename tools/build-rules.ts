@@ -2,11 +2,11 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync
 import path from 'node:path';
 import { isMain, parseArguments } from './cli.js';
 
-const MODELS = ['gpt-6-luna', 'haiku-5.5', 'gpt-6.2-sol', 'sonnet-5.5', 'opus-5.5', 'gpt-6.2-astra', 'fable-5.2'];
-const TOOLS = ['codex', 'argent', 'gh-stack'];
+const MODELS = ['gpt-6-luna', 'haiku-5.5', 'gpt-6.2-sol', 'sonnet-5.5', 'gemini-4-neon', 'opus-5.5', 'gpt-6.2-astra', 'fable-5.2'];
+const TOOLS = ['codex', 'argent', 'gh-stack', 'antigravity'];
 const AGENTS = ['researcher', 'runner', 'ui-runner', 'opus-implementer', 'fable-implementer', 'sol-implementer', 'astra-implementer', 'astra-reviewer', 'codex-runner', 'reviewer'];
 const VOCABULARY = new Set([...MODELS, ...TOOLS, ...AGENTS]);
-const MODEL_REQUIRES = new Map([['gpt-6-luna', 'codex'], ['gpt-6.2-sol', 'codex'], ['gpt-6.2-astra', 'codex']]);
+const MODEL_REQUIRES = new Map([['gpt-6-luna', 'codex'], ['gpt-6.2-sol', 'codex'], ['gpt-6.2-astra', 'codex'], ['gemini-4-neon', 'antigravity']]);
 
 const OPEN = /^<!--\s*needs:\s*(.+?)\s*-->\s*$/;
 const CLOSE = /^<!--\s*\/needs\s*-->\s*$/;

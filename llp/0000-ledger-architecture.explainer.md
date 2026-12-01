@@ -1006,6 +1006,13 @@ done-file with `Monitor` and relays the result.
 `rules/60-subagent-mechanics.md` sends every Codex run through such an agent.
 `tests/codex-wrappers.test.ts` pins the wait steps of all four.
 
+Where T3 Code's Antigravity provider is installed (feature `antigravity`),
+rule 40 also ranks `gemini-4-neon`; `tools/build-rules.ts` drops that model
+without the tool, as it drops the OpenAI models without `codex`. Only when the
+operator asks for it on a task does the orchestrator send `opus-implementer`
+work to Neon through T3's `delegate_task` (rule 60); everything else stays on
+Opus.
+
 `rules/80-ui-automation.md` sends all device UI automation through the argent
 MCP server to `ui-runner`, so no view hierarchy reaches the orchestrator.
 `ui-runner` runs the flow and reports the steps, a verdict (pass, fail,

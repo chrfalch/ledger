@@ -41,7 +41,8 @@ does not belong in this agent.
 2. **Run via Bash**: `codex exec -m gpt-6.2-astra -c model_reasoning_effort=<effort>`
    — the effort comes from the delegation. Always pass `-m`; the Codex config
    default is a different model. Keep the session's approval policy at
-   `on-request`. Do not pass `--full-auto` or `approval_policy = "never"`.
+   `on-request`. Do not pass `--approve-for-me`, `-a never`,
+   `--dangerously-bypass-approvals-and-sandbox` or `approval_policy = "never"`.
 
 3. **Wait for Codex to end.** A Codex run often takes longer than Bash's
    10-minute foreground limit, at xhigh and max especially.

@@ -248,7 +248,7 @@ test('--dry-run leaves the temporary home unchanged', (t) => {
 });
 
 test('a filtered --dry-run leaves the temporary home unchanged', (t) => {
-  for (const flags of [['--no-codex'], ['--no-argent'], ['--no-stacks'], ['--agents', 'runner'], ['--models', 'opus-5.5']]) {
+  for (const flags of [['--no-codex'], ['--no-argent'], ['--no-antigravity'], ['--no-stacks'], ['--agents', 'runner'], ['--models', 'opus-5.5']]) {
     const home = freshHome(t);
     const before = snapshot(home);
 
@@ -459,6 +459,23 @@ test('--force replaces an owned file and backs it up after refusal', (t) => {
     forced.status === 0 && lstatSync(owned).isSymbolicLink() && preserved,
     '--force replaces it and backs it up',
   );
+});
+
+function geminiProse(home: string) {
+  const rule = (name: string) => readFileSync(path.join(home, '.claude', 'rules', name), 'utf8');
+  return { neonRow: /^\| gemini-4-neon /m.test(rule('40-model-routing.md')), delegateTask: rule('60-subagent-mechanics.md').includes('delegate_task') };
+}
+
+test('a filtered deploy keeps Gemini through Antigravity, and --no-antigravity drops it', (t) => {
+  const kept = freshHome(t);
+  run(kept, DEPLOY, '--no-argent');
+  assert.deepEqual(geminiProse(kept), { neonRow: true, delegateTask: true });
+
+  const dropped = freshHome(t);
+  const result = run(dropped, DEPLOY, '--no-antigravity');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /rules    generated, not linked/);
+  assert.deepEqual(geminiProse(dropped), { neonRow: false, delegateTask: false });
 });
 
 test('--no-codex omits Codex agents and prose', (t) => {
