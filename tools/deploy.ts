@@ -584,6 +584,7 @@ export function deploy(opts: DeployOptions): number {
   }
   link(path.join(REPO, 'ledger.template.md'), path.join(claude, 'ledger.template.md'));
   link(path.join(REPO, 'bin/ledger'), path.join(home, '.local/bin/ledger'));
+  link(path.join(REPO, 'bin/codex-run'), path.join(home, '.local/bin/codex-run'));
   // The settings hooks run it by this path, so they need neither ~/.local/bin nor PATH.
   link(path.join(REPO, 'bin/ledger'), path.join(claude, 'bin/ledger'));
   const onPath = (process.env.PATH ?? '').split(':').some((entry) => entry.replace(/\/+$/, '') === path.join(home, '.local/bin'));
@@ -665,7 +666,7 @@ export function shouldRunWizard(argv: string[], stdinTTY: boolean | undefined, s
 
 const HELP = `Deploy ledger.
 
-Deploy links the ledger command into ~/.local/bin.
+Deploy links the ledger and codex-run commands into ~/.local/bin.
 
   bin/deploy                  link the owned files; apply policy; Codex if present
   bin/deploy --dry-run        print every change and write nothing

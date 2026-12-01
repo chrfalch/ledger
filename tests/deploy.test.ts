@@ -25,13 +25,14 @@ import { git, home as fixtureHome, ledgerText, repoKeyOf, repository, worktreeOf
 
 const DEPLOY = [path.join(REPO, 'bin/deploy')] as const;
 
-test('plain deploy links the ledger terminal command', (t) => {
+test('plain deploy links the ledger and codex-run terminal commands', (t) => {
   const home = freshHome(t);
   const result = run(home, DEPLOY);
   assert.equal(result.status, 0, result.stderr);
   const command = path.join(home, '.local/bin/ledger');
   assert.ok(lstatSync(command).isSymbolicLink());
   assert.equal(readlinkSync(command), path.join(REPO, 'bin/ledger'));
+  assert.equal(readlinkSync(path.join(home, '.local/bin/codex-run')), path.join(REPO, 'bin/codex-run'));
 });
 
 test('--dry-run names the ledger terminal link without creating it', (t) => {
@@ -63,14 +64,16 @@ test('deploy reports a missing terminal command directory on PATH', (t) => {
   }
 });
 
-test('--revert removes the ledger terminal link', (t) => {
+test('--revert removes the ledger and codex-run terminal links', (t) => {
   const home = freshHome(t);
   assert.equal(run(home, DEPLOY).status, 0);
   const command = path.join(home, '.local/bin/ledger');
   assert.ok(lstatSync(command).isSymbolicLink());
+  assert.ok(lstatSync(path.join(home, '.local/bin/codex-run')).isSymbolicLink());
   const result = run(home, DEPLOY, '--revert');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(lstatSync(command, { throwIfNoEntry: false }), undefined);
+  assert.equal(lstatSync(path.join(home, '.local/bin/codex-run'), { throwIfNoEntry: false }), undefined);
 });
 
 test('ledger ownership: own file survives revert when the prompt is declined', async (t) => {

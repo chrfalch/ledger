@@ -39,8 +39,11 @@
 <!-- /needs -->
 <!-- needs: codex -->
 - Inside a wrapper, a Codex run can exceed Bash's 10-minute foreground limit. The
-  wrapper starts Codex in the background with no `timeout`, then waits
-  on a done-file with Monitor. The wrapper never returns before Codex ends. Each
+  wrapper starts Codex with `codex-run start`, which runs Codex apart from the
+  wrapper's shell and returns at once. It then calls `codex-run wait` in the
+  foreground, again and again while the run is still going. The wrapper never
+  returns before Codex ends. When the state is `failed` or `killed`, the wrapper
+  reports blocked, with the output tail that `codex-run wait` printed. Each
   wrapper agent file gives the wait steps.
 <!-- /needs -->
 <!-- needs: codex -->
