@@ -76,17 +76,22 @@ function familyOrder(tasks: Task[]): { task: Task; depth: number }[] {
 
 const nestedName = (slug: string, depth: number): string => (depth === 0 ? slug : `${'  '.repeat(depth - 1)}↳ ${slug}`);
 
-export function listView(tasks: Task[], paint: PaintLabels): string {
+/** `copies` gives the archive copy of each backlog task that is a leftover copy of a retired task. */
+export function listView(tasks: Task[], paint: PaintLabels, copies: ReadonlyMap<Task, Task> = new Map()): string {
   if (tasks.length === 0) return 'No live tasks. Retired tasks are listed by: ledger task archive';
   const count = (status: string): number => tasks.filter((task) => task.status === status).length;
   const someHave = (['blocked', 'waiting', 'done', 'lost'] as const).flatMap((status) => (count(status) > 0 ? [`${count(status)} ${status}`] : []));
   const counts = [`${count('active')} active`, `${count('parked')} parked`, ...someHave, `${count('backlog')} backlog`];
   // A task of another machine names that machine; one of this machine whose worktree is gone gets the footnote, unless it is marked lost.
   const isGone = ({ elsewhere, host, status }: Task): boolean => elsewhere === true && host === undefined && status !== 'lost';
-  const status = (task: Task): string => (task.host !== undefined ? `${task.status} on ${task.host}` : isGone(task) ? `${task.status}*` : task.status);
+  const status = (task: Task): string => (task.host !== undefined ? `${task.status} on ${task.host}` : isGone(task) ? `${task.status}*` : copies.has(task) ? `${task.status}†` : task.status);
   const rows = familyOrder(tasks).map(({ task, depth }) => [repoLabel(task.repo), withLabels(nestedName(task.slug, depth), task.ledger.location.labels, paint), status(task), parentCell(task), localDate(task.mtimeMs), truncate(task.ledger.next)]);
-  const note = tasks.some(isGone) ? ['', '* its worktree is not on this machine'] : [];
-  return [heading('Task ledgers', `${plural(tasks.length, 'task')}: ${counts.join(', ')}`), '', ...table(['repo', 'task', 'status', 'parent', 'updated', 'next'], rows), ...note].join('\n');
+  const leftovers = tasks.flatMap((task) => {
+    const copy = copies.get(task);
+    return copy === undefined ? [] : [`† ${task.slug} is a leftover copy of the retired task ${copy.name}. Delete it with: ledger task discard ${task.slug}`];
+  });
+  const note = [...(tasks.some(isGone) ? ['* its worktree is not on this machine'] : []), ...leftovers];
+  return [heading('Task ledgers', `${plural(tasks.length, 'task')}: ${counts.join(', ')}`), '', ...table(['repo', 'task', 'status', 'parent', 'updated', 'next'], rows), ...(note.length === 0 ? [] : ['', ...note])].join('\n');
 }
 
 export type ArchiveRow = { task: Task; match?: string };

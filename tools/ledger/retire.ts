@@ -24,9 +24,9 @@ import { ledgerBin, realPath, samePath } from './paths.js';
 import { parseRecord, renderRecord, storedText, type TaskRecord } from './record.js';
 import { repoKey, repoLabel } from './repo-key.js';
 import { runConsole } from './run-io.js';
-import type { Archive } from './store.js';
+import { keyAndAliases, type Archive, type LedgerStore } from './store.js';
 import { namedRepos } from './show.js';
-import { findNamed, findTasks, inRepo, locateChild, mainNamedByParent, namedChildren, sameTask, storedRepoOf, storedTasks, type RepoOf, type Task } from './tasks.js';
+import { findNamed, findTasks, inRepo, locateChild, mainNamedByParent, namedChildren, retiredCopyOf, sameTask, storedRepoOf, storedTasks, type RepoOf, type Task } from './tasks.js';
 import { plural } from './views.js';
 import { below, deleteInBackground, linkAboveBuildFolders, removedWorktreeXcodeFolder, xcodeFolderOf } from './worktrees.js';
 import { readLedger, shellWord, today, updateLedger, type Context } from './write.js';
@@ -78,8 +78,10 @@ export type RetireFacts = {
    * gone, and the archive holds the ledger. A rerun then finishes without --force; any other missing worktree needs it.
    */
   removedWorktree?: RemovedWorktree;
-  /** An archive copy with the ledger's text, and whether removing the worktree would lose evidence it does not hold. */
-  alreadyArchived?: { name: string; location: string; losesEvidence: boolean };
+  /** An archive copy with the ledger's text, under any key of the repo, and whether removing the worktree would lose evidence it does not hold. */
+  alreadyArchived?: { repo: string; name: string; location: string; evidenceLocation: string; losesEvidence: boolean };
+  /** For a retire of a backlog task: the newest archive copy of its slug, which makes the backlog ledger a leftover copy. */
+  retiredCopy?: { name: string; location: string };
   archiveLocation: (name: string) => string;
   archiveEvidenceLocation: (name: string) => string;
   today: string;
@@ -148,6 +150,7 @@ export type Blocker =
   | { kind: 'unmerged'; detached?: true }
   | { kind: 'elsewhere'; worktree?: string; lost?: string }
   | { kind: 'evidence'; name: string; copy: string; evidenceLocation: string; evidence: string }
+  | { kind: 'retired-copy'; name: string; location: string }
   | EvidenceProblem;
 
 const isForceable = ({ kind }: Blocker): boolean => kind === 'children' || kind === 'missing-child' || kind === 'dirty' || kind === 'unmerged' || kind === 'elsewhere';
@@ -275,6 +278,7 @@ export function planRetire(facts: RetireFacts, { force }: { force: boolean }): R
     }
     if (worktree.evidenceProblem !== undefined) blockers.push(worktree.evidenceProblem);
   }
+  if (facts.retiredCopy !== undefined) blockers.push({ kind: 'retired-copy', ...facts.retiredCopy });
 
   const actions: RetireAction[] = [];
   const archived = facts.alreadyArchived;
@@ -288,10 +292,10 @@ export function planRetire(facts: RetireFacts, { force }: { force: boolean }): R
   }
   if (archived !== undefined) {
     // A rerun after a failed worktree removal lands here. It goes on only when no evidence would be lost.
-    actions.push({ kind: 'already-archived', repo: facts.archiveRepo, name: archived.name, location: archived.location });
+    actions.push({ kind: 'already-archived', repo: archived.repo, name: archived.name, location: archived.location });
     if (archived.losesEvidence) {
       const evidence = worktree === undefined ? 'the backlog task, which has none' : `${path.join(worktree.folder, '.claude', 'evidence')}/`;
-      blockers.push({ kind: 'evidence', name: archived.name, copy: archived.location, evidenceLocation: facts.archiveEvidenceLocation(archived.name), evidence });
+      blockers.push({ kind: 'evidence', name: archived.name, copy: archived.location, evidenceLocation: archived.evidenceLocation, evidence });
     }
   } else {
     const name = archiveName(facts);
@@ -532,7 +536,8 @@ export function readRetire(context: Context, slug: string | undefined, command: 
     };
   }
   const text = withoutClaim(serializeLedger(task.ledger));
-  const archive = archiveFacts(store.archive, repoKey(main), text, evidence);
+  const archive = archiveFacts(store, repoKey(main), text, evidence);
+  const retiredCopy = leftoverCopy(store, command, task, archive);
   const removedWorktree = archive.alreadyArchived === undefined ? undefined : removedWorktreeOf(context, task, main, warnings, command.verb);
   return {
     task,
@@ -542,6 +547,7 @@ export function readRetire(context: Context, slug: string | undefined, command: 
     tasks,
     repoOf: repoKey,
     ...archive,
+    ...(retiredCopy === undefined ? {} : { retiredCopy }),
     ...(removedWorktree === undefined ? {} : { removedWorktree }),
     today: today(),
     warnings,
@@ -577,26 +583,55 @@ function readRetireIn({ store }: Context, named: string, slug: string | undefine
   // A ledger that names no main has no folder to name it by, so its key stands in, which only its own repo has.
   const main = task.main ?? mainNamedByParent(tasks, task) ?? archiveRepo;
   const text = withoutClaim(serializeLedger(task.ledger));
+  const archive = archiveFacts(store, archiveRepo, text, undefined);
+  const retiredCopy = leftoverCopy(store, command, task, archive);
   return {
     task,
     ref: { slug: task.slug, main },
     text,
     tasks,
     repoOf: storedRepoOf(tasks, { main, key: archiveRepo }),
-    ...archiveFacts(store.archive, archiveRepo, text, undefined),
+    ...archive,
+    ...(retiredCopy === undefined ? {} : { retiredCopy }),
     today: today(),
     warnings: [],
     command,
   };
 }
 
-/** Where `text` is archived under `repo`, and the copy there that holds it already, if one does. */
-function archiveFacts(archive: Archive, repo: string, text: string, evidence: string | undefined): Pick<RetireFacts, 'archiveRepo' | 'archiveNameTaken' | 'alreadyArchived' | 'archiveLocation' | 'archiveEvidenceLocation'> {
-  const identical = archive.list(repo).find((copy) => holds(copy.text, text));
+/**
+ * The archive copy that makes the backlog task of a retire a leftover copy. None when a copy holds its very text: that is
+ * a retire run again after it archived the ledger, which goes on to delete it.
+ */
+function leftoverCopy(store: LedgerStore, command: RetireCommand, task: Task, { alreadyArchived }: ReturnType<typeof archiveFacts>): RetireFacts['retiredCopy'] {
+  if (command.verb !== 'retire' || task.place !== 'backlog' || alreadyArchived !== undefined) return undefined;
+  const copy = retiredCopyOf(store, task);
+  return copy === undefined ? undefined : { name: copy.name, location: copy.file };
+}
+
+/**
+ * Where `text` is archived under `repo`, and the copy that holds it already, if one does. That copy, and a name in use,
+ * may be under any key of the repo: its key now or an old key that is an alias of it.
+ */
+function archiveFacts(store: LedgerStore, repo: string, text: string, evidence: string | undefined): Pick<RetireFacts, 'archiveRepo' | 'archiveNameTaken' | 'alreadyArchived' | 'archiveLocation' | 'archiveEvidenceLocation'> {
+  const { archive } = store;
+  const aliases = store.aliases.read();
+  const keys = keyAndAliases(aliases, aliases.get(repo) ?? repo);
+  const identical = keys.flatMap((key) => archive.list(key)).find((copy) => holds(copy.text, text));
   return {
     archiveRepo: repo,
-    archiveNameTaken: (name) => archive.nameTaken(repo, name),
-    ...(identical === undefined ? {} : { alreadyArchived: { name: identical.name, location: identical.location, losesEvidence: losesEvidence(archive, repo, identical.name, evidence) } }),
+    archiveNameTaken: (name) => keys.some((key) => archive.nameTaken(key, name)),
+    ...(identical === undefined
+      ? {}
+      : {
+          alreadyArchived: {
+            repo: identical.repo,
+            name: identical.name,
+            location: identical.location,
+            evidenceLocation: archive.evidenceLocation(identical.repo, identical.name),
+            losesEvidence: losesEvidence(archive, identical.repo, identical.name, evidence),
+          },
+        }),
     archiveLocation: (name) => archive.location(repo, name),
     archiveEvidenceLocation: (name) => archive.evidenceLocation(repo, name),
   };
@@ -618,6 +653,8 @@ function reasonOf(blocker: Blocker): string {
         : `it is marked lost since ${blocker.lost}, as its worktree is gone`;
     case 'evidence':
       return `${blocker.copy} is archived already, but its evidence differs from ${blocker.evidence}`;
+    case 'retired-copy':
+      return `its slug was retired already, as the archive copy ${blocker.name}, so this backlog ledger is a leftover copy`;
     case 'evidence-link':
       return blocker.isFolder
         ? `${blocker.link} is a symbolic link to ${blocker.target}, outside ${blocker.evidence}/`
@@ -638,7 +675,7 @@ function reasonOf(blocker: Blocker): string {
 }
 
 /** What to do about a blocker that --force does not pass. */
-function remedy(blocker: Blocker, again: string): string {
+function remedy(blocker: Blocker, again: string, slug: string): string {
   switch (blocker.kind) {
     case 'evidence':
       return `See what is archived in ${blocker.evidenceLocation}/ with \`${ledgerCommand} show ${shellWord(blocker.name)} --evidence\`, then make the two match and run ${again} again.`;
@@ -654,6 +691,8 @@ function remedy(blocker: Blocker, again: string): string {
       return `Move it out of the evidence folder, then run ${again} again.`;
     case 'evidence-unreadable':
       return `Make it readable, then run ${again} again.`;
+    case 'retired-copy':
+      return `Delete it without archiving it again: ${ledgerCommand} task discard ${shellWord(slug)}`;
     default:
       return '';
   }
@@ -676,7 +715,7 @@ function refusal({ task, blockers, command }: RetirePlan, force: boolean): strin
   const state = force ? [] : blockers.filter(({ kind }) => kind === 'dirty' || kind === 'unmerged');
   if (state.length > 0) lines.push(`${not} ${state.map(reasonOf).join(' and ')}. Add --force to ${command.verb} it anyway. Uncommitted changes are lost with the worktree.`);
   for (const blocker of blockers) {
-    if (!isForceable(blocker)) lines.push(`${not} ${reasonOf(blocker)}. ${remedy(blocker, rerunLine(command, task.slug))}`);
+    if (!isForceable(blocker)) lines.push(`${not} ${reasonOf(blocker)}. ${remedy(blocker, rerunLine(command, task.slug), task.slug)}`);
   }
   return lines.join('\n');
 }

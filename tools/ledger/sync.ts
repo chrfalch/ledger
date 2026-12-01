@@ -14,6 +14,7 @@ import {
   cloneProblem,
   commitChanges,
   committingGit,
+  conflictedFiles,
   countOf,
   GITIGNORE,
   type GitRun,
@@ -49,9 +50,12 @@ import { gh } from './git.js';
 import { earlier, labelColourJson, parseLabelColour, type LabelColour } from './labels.js';
 import { withLockIfFree } from './lock.js';
 import { realPath, type LedgerPaths } from './paths.js';
+import { parseRecord, readRecordJson, renderRecord, type TaskRecord } from './record.js';
 import { runClock } from './run-io.js';
 import { ADDED_LINES_LOG, CHANGED_PATHS_LOG, MESSAGES_LOG, messageLocations, secretLocations } from './secret-scan.js';
 import { ownHosts, readStorage, validHost } from './settings.js';
+import { readable } from './store.js';
+import { newestCopyFirst, revivedCopy } from './tasks.js';
 import { plural } from './views.js';
 
 type Line = (text: string) => void;
@@ -509,17 +513,28 @@ function fetch({ clone, where, remote }: Sync, upstream: string, deadline?: numb
   return head;
 }
 
-/** Of the time a pull has, what it keeps for git rebase --abort, so a rebase that runs out of time is still undone. */
+/**
+ * Of the time a pull has, what it keeps to undo its rebase, with git rebase --abort or with the reset keepRemoteMoves
+ * makes, so a pull that runs out of time is still undone.
+ */
 const ABORT_MS = 500;
+
+/** The deadline of a step of a pull that may need undoing: ABORT_MS before `deadline`. */
+const undoableBy = (deadline?: number): number | undefined => (deadline === undefined ? undefined : deadline - ABORT_MS);
+
+const isTimeout = (error: unknown): boolean => error instanceof SyncProblem && error.problem === 'timeout';
+
+const undoneInTime = ({ shown }: Remote): SyncProblem => new SyncProblem('timeout', `The pull from ${shown} ran out of time, so it was undone; the next sync pulls again.`);
 
 /**
  * Rebases the commits made here onto `incoming`, the commit the fetch found, once every commit it brings holds only
  * ledgers as plain files; with no commit made here, it moves the branch forward to `incoming` without a rebase. A
- * rebase that stops on label files alone goes on with the earlier entry of each (resolveLabelConflicts). A rebase that
- * stops otherwise or runs out of time is aborted, so the clone is left as it was, with every commit made here; when
- * the abort fails, the rebase left is cleared if it holds no work, and is otherwise a problem a person must fix. When
- * the remote has nothing new, there is nothing to rebase, and a merge stays a merge; otherwise a merge made here stops
- * it, as a rebase would drop it.
+ * rebase that stops on conflicts it has a rule for goes on with the resolution of each (resolveConflicts). A rebase that
+ * stops otherwise or runs out of time is aborted, so the clone is left as it was, with every commit made here; so is
+ * one in which a git call that settles a conflict fails, as no file is settled by a side git could not read. Every
+ * step of the rebase ends by undoableBy, so the abort has its own time. When the abort fails, the rebase left is
+ * cleared if it holds no work, and is otherwise a problem a person must fix. When the remote has nothing new, there is
+ * nothing to rebase, and a merge stays a merge; otherwise a merge made here stops it, as a rebase would drop it.
  */
 function rebaseOnto({ clone, where, remote }: Sync, { upstream, incoming }: { upstream: string; incoming: string }, deadline?: number): void {
   if (incoming === '' || isAncestor(clone, incoming, 'HEAD', deadline)) return;
@@ -545,52 +560,293 @@ function rebaseOnto({ clone, where, remote }: Sync, { upstream, incoming }: { up
     if (forwarded.timedOut) throw new SyncProblem('timeout', `The pull from ${remote.shown} ran out of time; the next sync pulls again.`);
     throw new SyncProblem('conflict', `The pull from ${remote.shown} failed, so nothing was pushed.\n${forwarded.stderr}\n${ASK_THE_OPERATOR}`);
   }
-  const rebaseDeadline = deadline === undefined ? undefined : deadline - ABORT_MS;
-  const conflictsOf = (run: GitRun): string[] => (run.ok || run.timedOut ? [] : nulSeparated(cloneGit(clone, ['diff', '--name-only', '-z', '--diff-filter=U'], { deadline }).stdout));
-  let rebased = committingGit(clone, ['rebase', '--quiet', '--merge', '--no-autostash', incoming], rebaseDeadline);
-  let conflicted = conflictsOf(rebased);
-  while (!rebased.ok && resolveLabelConflicts(clone, conflicted, deadline)) {
-    // A commit that held nothing but the label entry the other machine's won is empty now, and is dropped.
-    const staged = !cloneGit(clone, ['diff', '--cached', '--quiet'], { deadline }).ok;
-    rebased = committingGit(clone, ['rebase', staged ? '--continue' : '--skip'], rebaseDeadline);
+  const rebaseDeadline = undoableBy(deadline);
+  const conflictsOf = (run: GitRun): string[] => (run.ok || run.timedOut ? [] : conflictedFiles(clone, rebaseDeadline));
+  const before = must(cloneGit(clone, ['rev-parse', 'HEAD'], { deadline })).trim();
+  // Without renames, an edit of a backlog ledger that the remote moved to active/ or archive/ is a conflict on the
+  // backlog path, which resolveConflicts settles, instead of an edit git carries into the moved ledger.
+  let rebased = committingGit(clone, ['rebase', '--quiet', '--merge', '-X', 'no-renames', '--no-autostash', incoming], rebaseDeadline);
+  let conflicted: string[] = [];
+  let deletions: string[] = [];
+  let stopped: unknown;
+  try {
     conflicted = conflictsOf(rebased);
+    while (!rebased.ok && resolveConflicts(clone, conflicted, incoming, rebaseDeadline)) {
+      // A commit that held nothing but what the other machine's side won is empty now, and is dropped.
+      rebased = committingGit(clone, ['rebase', holdsStagedChanges(clone, rebaseDeadline) ? '--continue' : '--skip'], rebaseDeadline);
+      conflicted = conflictsOf(rebased);
+    }
+    if (!rebased.ok && !rebased.timedOut) deletions = deletionSteps(clone, conflicted, rebaseDeadline);
+  } catch (error) {
+    stopped = error;
   }
-  if (rebased.ok) return;
+  if (stopped === undefined && rebased.ok) return keepRemoteMoves({ clone, where, remote }, { upstream, incoming }, before, deadline);
   cloneGit(clone, ['rebase', '--abort'], { deadline });
   clearLeftoverRebase(clone, deadline);
-  if (rebased.timedOut) throw new SyncProblem('timeout', `The pull from ${remote.shown} ran out of time, so it was undone; the next sync pulls again.`);
+  if (rebased.timedOut || isTimeout(stopped)) throw undoneInTime(remote);
+  if (stopped !== undefined) {
+    throw new SyncProblem('conflict', `The pull from ${remote.shown} stopped while it settled a conflict, so it was undone and nothing was pushed.\n${messageOf(stopped)}\n${ASK_THE_OPERATOR}`);
+  }
   if (conflicted.length === 0) throw new SyncProblem('conflict', `The pull from ${remote.shown} failed, so nothing was pushed.\n${rebased.stderr.trimEnd()}\n${ASK_THE_OPERATOR}`);
-  throw new SyncProblem(
+  throw handMerge({ where, remote }, upstream, { conflicted, deletions, stale: staleRecords(clone, before, { before, incoming }, deadline) });
+}
+
+/**
+ * What stops a pull for a person: `conflicted`, the files the rebase stopped on, with `deletions`, the steps for those
+ * one side deleted; and `stale`, the records the rebase replays with no conflict that would bring back a deleted ledger.
+ */
+type Stop = { conflicted?: string[]; deletions?: string[]; stale: StaleRecords };
+
+/**
+ * The problem of a pull that stopped for a person: nothing pushed, and the steps to merge by hand. The deletions of stale
+ * records the person keeps are committed before the rebase by hand, so a sync between two steps finds the records again
+ * and stops; one after that rebase pushes what the person chose. The rebase reapplies cherry-picks, as git would skip
+ * the commit of a deletion the remote made as well, yet replay the earlier commit that added the record.
+ */
+function handMerge({ where, remote }: Pick<Sync, 'where' | 'remote'>, upstream: string, { conflicted = [], deletions = [], stale }: Stop): SyncProblem {
+  const onto = upstream.replace(/^refs\/remotes\//, '');
+  const steps = [
+    `cd ${where}`,
+    ...(stale.files.length === 0
+      ? [`git rebase -X no-renames ${onto}`]
+      : ['git rm each file below whose deletion you keep', 'git commit if anything is staged', `git rebase --reapply-cherry-picks -X no-renames ${onto}`]),
+    ...(conflicted.length === 0 ? [] : ['fix each file', 'git add it', 'git rebase --continue']),
+  ];
+  return new SyncProblem(
     'conflict',
     [
-      `The pull from ${remote.shown} has a conflict with the ledger commits made here, in ${shownPaths(conflicted)}, so nothing was pushed.`,
-      `The commits made here stay in ${where}. To merge by hand: cd ${where}; git rebase ${upstream.replace(/^refs\/remotes\//, '')}; fix each file; git add it; git rebase --continue. Then run ledger store sync.`,
+      `The pull from ${remote.shown} has a conflict with the ledger commits made here, in ${shownPaths([...conflicted, ...stale.files])}, so nothing was pushed.`,
+      `The commits made here stay in ${where}. To merge by hand: ${steps.join('; ')}. Then run ledger store sync.`,
+      ...deletions,
+      ...stale.steps,
       ASK_THE_OPERATOR,
     ].join('\n'),
   );
 }
 
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const LITERAL_PATHS = { GIT_LITERAL_PATHSPECS: '1' };
+
+const BACKLOG_LEDGER = /^backlog\/([^/]+)\/([^/]+)\.(?:json|md)$/;
+
+/** The object of each stage, of 1 to 3, the index holds for each path a stopped rebase left unmerged. */
+function unmergedStages(clone: string, deadline?: number): Map<string, Map<string, string>> {
+  const stages = new Map<string, Map<string, string>>();
+  // "<mode> <object> <stage>\t<path>" each.
+  for (const entry of nulSeparated(must(cloneGit(clone, ['ls-files', '--unmerged', '-z'], { deadline })))) {
+    const tab = entry.indexOf('\t');
+    const [, object, stage] = entry.slice(0, tab).split(' ');
+    const file = entry.slice(tab + 1);
+    stages.set(file, (stages.get(file) ?? new Map<string, string>()).set(stage, object));
+  }
+  return stages;
+}
+
 /**
- * Stages, for each of `conflicted`, the paths a rebase stopped on, the registry entry of the machine that first used the
- * label (D53), so two machines that first used one label at once never leave a conflict for a person. False, with
- * nothing staged, when any of them is no label file, or one holds an entry on neither side: then the rebase is aborted
- * as for any other conflict.
+ * Stages a resolution of each of `conflicted`, the paths a rebase stopped on, by the rule of its kind of file. False,
+ * with nothing staged, when any of them has no such rule; then the rebase is aborted as for any other conflict. In a
+ * rebase, stage 2 is the remote's side with the commits replayed so far, and stage 3 the commit replayed now.
+ * - A label file keeps the registry entry of the machine that first used the label (D53), so two machines that first
+ *   used one label at once never leave a conflict for a person.
+ * - An archive copy both sides changed from the one they shared keeps the remote's bytes: an archive copy never changes.
+ *   Two copies that each side added under one name are a conflict for a person.
+ * - A backlog ledger edited here that `onto`, the remote's commit, deleted because the task moved on there (movedOnRemote)
+ *   stays deleted, and the edit made here is dropped: the task was started or retired there, so the edit came from a
+ *   stale copy. A hand merge that kept the file is what brought a retired task back as a backlog copy.
+ * A git call that fails throws, so no file is settled by a side git could not read.
  */
-function resolveLabelConflicts(clone: string, conflicted: string[], deadline?: number): boolean {
-  if (conflicted.length === 0 || !conflicted.every(isLabelFile)) return false;
-  const sideOf = (file: string, stage: 2 | 3): LabelColour | undefined => {
-    const shown = cloneGit(clone, ['show', `:${stage}:${file}`], { deadline });
-    return shown.ok ? parseLabelColour(shown.stdout) : undefined;
-  };
-  const chosen = conflicted.flatMap((file): [string, LabelColour][] => {
-    const [ours, theirs] = [sideOf(file, 2), sideOf(file, 3)];
-    const entry = ours === undefined || theirs === undefined ? (ours ?? theirs) : earlier(ours, theirs);
-    return entry === undefined ? [] : [[file, entry]];
-  });
-  if (chosen.length < conflicted.length) return false;
-  for (const [file, entry] of chosen) writeAtomic(path.join(clone, file), labelColourJson(entry));
-  must(cloneGit(clone, ['add', '--', ...conflicted], { env: { GIT_LITERAL_PATHSPECS: '1' }, deadline }));
+function resolveConflicts(clone: string, conflicted: string[], onto: string, deadline?: number): boolean {
+  if (conflicted.length === 0) return false;
+  const stages = unmergedStages(clone, deadline);
+  const steps: (() => void)[] = [];
+  for (const file of conflicted) {
+    const step = resolution(clone, file, stages.get(file) ?? new Map(), onto, deadline);
+    if (step === undefined) return false;
+    steps.push(step);
+  }
+  for (const step of steps) step();
   return true;
+}
+
+function resolution(clone: string, file: string, stages: ReadonlyMap<string, string>, onto: string, deadline?: number): (() => void) | undefined {
+  const git = (args: string[]): string => must(cloneGit(clone, args, { env: LITERAL_PATHS, deadline }));
+  if (isLabelFile(file)) {
+    const sideOf = (stage: '2' | '3'): LabelColour | undefined => (stages.has(stage) ? parseLabelColour(git(['show', `:${stage}:${file}`])) : undefined);
+    const [ours, theirs] = [sideOf('2'), sideOf('3')];
+    const entry = ours === undefined || theirs === undefined ? (ours ?? theirs) : earlier(ours, theirs);
+    if (entry === undefined) return undefined;
+    return () => {
+      writeAtomic(path.join(clone, file), labelColourJson(entry));
+      git(['add', '--', file]);
+    };
+  }
+  if (file.startsWith('archive/')) {
+    if (!stages.has('1') || !stages.has('2')) return undefined;
+    return () => {
+      git(['checkout', '--ours', '--', file]);
+      git(['add', '--', file]);
+    };
+  }
+  const [, repo, slug] = BACKLOG_LEDGER.exec(file) ?? [];
+  if (slug === undefined || stages.has('2') || !stages.has('3')) return undefined;
+  const notes = recordIn(git(['show', `:3:${file}`]), file)?.notes;
+  if (notes === undefined || !movedOnRemote(clone, onto, { file, repo, slug, notes }, deadline)) return undefined;
+  return () => void git(['rm', '--quiet', '--force', '--', file]);
+}
+
+/** The record in `text`, the content of the ledger file `file`; undefined when it cannot be read. */
+const recordIn = (text: string, file: string): TaskRecord | undefined => (file.endsWith('.json') ? readable(() => readRecordJson(text, file)) : parseRecord(text));
+
+type BacklogLedger = { file: string; repo: string; slug: string; notes: readonly string[] };
+
+/**
+ * Whether `onto`, the remote's commit, lacks the backlog ledger `file` as its task moved on there: it holds the active
+ * ledger of `slug` in the repo folder `repo`, or an archive copy of it there newer than each copy the ledger's `notes` say
+ * it revived, which `onto` may no longer hold. Only the remote's commit tells, as a commit made here that the rebase
+ * replayed already may hold an active ledger of its own.
+ */
+function movedOnRemote(clone: string, onto: string, { file, repo, slug, notes }: BacklogLedger, deadline?: number): boolean {
+  const git = (args: string[]): string => must(cloneGit(clone, args, { env: LITERAL_PATHS, deadline }));
+  const held = nulSeparated(git(['ls-tree', '-r', '-z', '--name-only', onto, '--', file, `active/${repo}`, `archive/${repo}`]));
+  if (held.includes(file)) return false;
+  if (held.includes(`active/${repo}/${slug}.json`)) return true;
+  const revived = notes.flatMap((note) => revivedCopy(note) ?? []);
+  const isLater = (name: string): boolean => revived.every((copy) => newestCopyFirst({ name }, { name: copy }) < 0);
+  // No name tells a copy's slug: an old copy is named after its branch, and <date>-kid-2 is a copy of kid or of kid-2.
+  // Newest first, as the copy that moved the task on is most likely a recent one.
+  return held
+    .flatMap((copy) => {
+      const name = /^archive\/[^/]+\/([^/]+)\.(?:json|md)$/.exec(copy)?.[1];
+      return name !== undefined && isLater(name) ? [{ copy, name }] : [];
+    })
+    .sort(newestCopyFirst)
+    .some(({ copy }) => recordIn(git(['show', `${onto}:${copy}`]), copy)?.slug === slug);
+}
+
+/** Of the diff a hand merge shows the operator, the lines after the first hunk header, at most this many. */
+const SHOWN_DIFF_LINES = 40;
+
+/**
+ * For each of `conflicted` that is a backlog ledger one side deleted and the other edited: the steps that keep it
+ * deleted, so the stale ledger does not come back, and the edit the deletion drops, to make again with ledger commands.
+ */
+function deletionSteps(clone: string, conflicted: string[], deadline?: number): string[] {
+  const stages = unmergedStages(clone, deadline);
+  return conflicted.flatMap((file) => {
+    const sides = stages.get(file);
+    if (!BACKLOG_LEDGER.test(file) || sides === undefined || sides.has('2') === sides.has('3')) return [];
+    const [edited, side, other] = sides.has('2') ? [sides.get('2'), 'on the remote', 'here'] : [sides.get('3'), 'here', 'on the remote'];
+    return keptDeletion(clone, file, { base: sides.get('1'), edited, side, other }, deadline);
+  });
+}
+
+type Deletion = { base?: string; edited?: string; side: string; other: string; markdown?: string };
+
+/**
+ * The steps that keep the backlog ledger `file` deleted, as it was on the `other` side, and the edit made on `side` that
+ * the deletion drops: the diff of the object `edited` from the object `base`. With `markdown`, the `other` side deleted
+ * that Markdown ledger, which a write on `side` turned into `file`.
+ */
+function keptDeletion(clone: string, file: string, { base, edited, side, other, markdown }: Deletion, deadline?: number): string[] {
+  const diff = base === undefined || edited === undefined ? [] : must(cloneGit(clone, ['diff', '--no-color', '--no-ext-diff', base, edited], { deadline })).split('\n');
+  const hunks = diff.slice(Math.max(0, diff.findIndex((line) => line.startsWith('@@')))).filter((line) => line !== '');
+  const more = hunks.length > SHOWN_DIFF_LINES ? [`... ${hunks.length - SHOWN_DIFF_LINES} more lines`] : [];
+  const deleted = markdown === undefined ? `${file} was deleted ${other} and edited ${side}` : `${markdown} was deleted ${other}, and a write ${side} turned it into ${file}`;
+  return [
+    `${deleted}. Keep the deletion: git rm ${file}. The edit made ${side}, to make again with ledger commands on the task where it is now:`,
+    ...hunks.slice(0, SHOWN_DIFF_LINES),
+    ...more,
+  ];
+}
+
+/** Whether the index differs from HEAD: git diff --quiet exits 1 when it does, and with another code when it fails. */
+function holdsStagedChanges(clone: string, deadline?: number): boolean {
+  const diff = cloneGit(clone, ['diff', '--cached', '--quiet'], { deadline });
+  if (diff.status !== 1) must(diff);
+  return diff.status === 1;
+}
+
+type Pulled = { upstream: string; incoming: string };
+
+/**
+ * Keeps, after a rebase, what the remote holds that a replayed commit changed without a conflict: its archive copies, in
+ * a commit of their own (keepArchiveCopies), and its deletions of Markdown ledgers, which a stale record on the rebased
+ * branch would undo, so such a record stops the pull for a person. When git fails at that or runs out of time, or the
+ * pull stops for a person, the branch goes back to `before`, the commits made here before the pull, so it holds no
+ * half-made commit and the next sync rebases, and keeps them, again.
+ */
+function keepRemoteMoves(sync: Pick<Sync, 'clone' | 'where' | 'remote'>, pulled: Pulled, before: string, deadline?: number): void {
+  const { clone, where, remote } = sync;
+  const keepBy = undoableBy(deadline);
+  try {
+    const stale = staleRecords(clone, 'HEAD', { before, incoming: pulled.incoming }, keepBy);
+    if (stale.files.length > 0) throw handMerge({ where, remote }, pulled.upstream, { stale });
+    keepArchiveCopies(clone, pulled.incoming, keepBy);
+  } catch (error) {
+    const reset = cloneGit(clone, ['reset', '--quiet', '--hard', before], { deadline });
+    if (!reset.ok) {
+      throw new SyncProblem(
+        'conflict',
+        [
+          `The pull from ${remote.shown} failed to keep the remote's archive copies and deletions, and then to go back to the commits made here, so nothing was pushed.`,
+          messageOf(error),
+          `The reset failed too: ${reset.stderr || 'no error text'}`,
+          `To go back to them by hand: cd ${where}; git reset --hard ${before}. Then run ledger store sync.`,
+          ASK_THE_OPERATOR,
+        ].join('\n'),
+      );
+    }
+    if (isTimeout(error)) throw undoneInTime(remote);
+    // A conflict is the steps to merge by hand for the stale records; git itself fails with another problem.
+    if (error instanceof SyncProblem && error.problem === 'conflict') throw error;
+    throw new SyncProblem('conflict', `The pull from ${remote.shown} was undone, as keeping the remote's archive copies and deletions failed, so nothing was pushed.\n${messageOf(error)}\n${ASK_THE_OPERATOR}`);
+  }
+}
+
+/**
+ * Puts back each archive copy the remote holds that a replayed commit changed, in a commit of its own, so the push never
+ * changes one. A copy a replayed commit deleted stays deleted.
+ */
+function keepArchiveCopies(clone: string, incoming: string, deadline?: number): void {
+  const changed = nulSeparated(must(cloneGit(clone, ['diff', '--name-only', '-z', '--no-renames', '--diff-filter=M', incoming, 'HEAD', '--', 'archive'], { deadline })));
+  if (changed.length === 0) return;
+  must(cloneGit(clone, ['checkout', incoming, '--', ...changed], { env: LITERAL_PATHS, deadline }));
+  must(committingGit(clone, ['commit', '--quiet', '--no-verify', '-m', 'Keep the archive copies as the remote has them'], deadline));
+}
+
+/** Stale records, by their paths, and the steps that keep the deletion of each. */
+type StaleRecords = { files: string[]; steps: string[] };
+
+/**
+ * Each record <slug>.json that `branch` adds of a backlog ledger <slug>.md the remote deleted, whether the task moved on
+ * there or was discarded: a write here made it of the Markdown, and a rebase replays it as a new file, with no conflict,
+ * so it would bring the ledger back. Additions and deletions count from the fork of `before`, the branch before the
+ * pull, and `incoming`, the remote's commit. `branch` is what a push would send: after a rebase, the rebased branch, as the rebase skips a
+ * commit made here whose change the remote made too, such as the record's deletion, yet replays the commit that added
+ * it; else `before`.
+ */
+function staleRecords(clone: string, branch: string, { before, incoming }: { before: string; incoming: string }, deadline?: number): StaleRecords {
+  const git = (args: string[], input?: string): string => must(cloneGit(clone, args, { env: LITERAL_PATHS, input, deadline }));
+  const forked = cloneGit(clone, ['merge-base', before, incoming], { deadline });
+  // git merge-base exits 1 for histories with no commit in common, which share no ledger to keep deleted.
+  if (forked.status === 1) return { files: [], steps: [] };
+  const fork = must(forked).trim();
+  const changed = (filter: 'A' | 'D', to: string): string[] => nulSeparated(git(['diff', '--name-only', '-z', '--no-renames', `--diff-filter=${filter}`, fork, to, '--', 'backlog']));
+  const [addedHere, addedThere] = [new Set(changed('A', branch)), new Set(changed('A', incoming))];
+  const stale = changed('D', incoming)
+    .map((markdown) => ({ markdown, file: markdown.replace(/\.md$/, '.json') }))
+    .filter(({ markdown, file }) => file !== markdown && addedHere.has(file) && !addedThere.has(file));
+  // Both sides as the Markdown a record renders to, so the diff shows the edit, not the change from Markdown to a record.
+  const markdownBlob = (record: TaskRecord): string => git(['hash-object', '-w', '--stdin'], renderRecord(record)).trim();
+  return {
+    files: stale.map(({ file }) => file),
+    steps: stale.flatMap(({ markdown, file }) => {
+      const record = recordIn(git(['show', `${branch}:${file}`]), file);
+      const base = markdownBlob(parseRecord(git(['show', `${fork}:${markdown}`])));
+      return keptDeletion(clone, file, { base, edited: record === undefined ? undefined : markdownBlob(record), side: 'here', other: 'on the remote', markdown }, deadline);
+    }),
+  };
 }
 
 /**

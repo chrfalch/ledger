@@ -1,9 +1,10 @@
 import path from 'node:path';
 import { fail } from './failure.js';
 import { exists, isFolder, type TimedText } from './files.js';
-import { isReadableSlug, parseLedger, type Child, type Dependency, type Ledger, type StatusValue, type TaskRef } from './format.js';
+import { isReadableSlug, parseLedger, serializeLedger, type Child, type Dependency, type Ledger, type StatusValue, type TaskRef } from './format.js';
 import { mainCheckout, worktrees, type Worktree } from './git.js';
 import { mainOfTaskWorktree, parseArchiveName, samePath } from './paths.js';
+import { parseRecord } from './record.js';
 import { repoKey } from './repo-key.js';
 import { keyAndAliases, readable, type LedgerStore, type StoredLedger } from './store.js';
 
@@ -109,6 +110,47 @@ export function archivedTasks(store: LedgerStore, repo?: string): Task[] {
       const fallbackSlug = parseArchiveName(entry.name)?.slug ?? entry.name;
       return toTask({ file: entry.location, name: entry.name, place: 'archive', repo: entry.repo, aliases, fallbackSlug, mainOf }, entry);
     });
+}
+
+/** Archive copies, by the <date>-<name> they are named: by date, then by the -N a later copy of one day gets. */
+export const newestCopyFirst = (a: Pick<Task, 'name'>, b: Pick<Task, 'name'>): number =>
+  (parseArchiveName(b.name)?.date ?? '').localeCompare(parseArchiveName(a.name)?.date ?? '') || b.name.localeCompare(a.name, 'en', { numeric: true });
+
+/** The archive copies of `slug` among `archived`, newest first. */
+const copiesOf = (archived: Task[], slug: string): Task[] => archived.filter((copy) => copy.slug === slug).sort(newestCopyFirst);
+
+/** The archive copies of `slug` in the repo whose key or old key is `repo`, under every key of it, newest first. */
+export const archiveCopiesOf = (store: LedgerStore, repo: string, slug: string): Task[] => copiesOf(archivedTasks(store, store.aliases.read().get(repo) ?? repo), slug);
+
+const REVIVED = /^\d{4}-\d{2}-\d{2} revived (\S+)$/;
+
+/** The note `ledger task new --revive` adds to the new task: the archive copy whose slug it takes up again. */
+export const revivedNote = (date: string, copy: string): string => `${date} revived ${copy}`;
+
+/** The archive copy a note that `revivedNote` wrote names. */
+export const revivedCopy = (note: string): string | undefined => REVIVED.exec(note)?.[1];
+
+/**
+ * `newest`, the newest archive copy of a backlog ledger's slug in its repo, unless the ledger's `notes` say it revived
+ * that copy. A backlog ledger of a retired slug is otherwise a copy that a stuck sync brought back, not a new task.
+ */
+export const leftoverOf = <Copy extends Pick<Task, 'name'>>(notes: readonly string[], newest: Copy | undefined): Copy | undefined =>
+  newest !== undefined && !notes.some((note) => revivedCopy(note) === newest.name) ? newest : undefined;
+
+const notesOf = ({ ledger }: Task): string[] => parseRecord(serializeLedger(ledger)).notes;
+
+/** The archive copy the backlog task `task` is a leftover copy of, if it is one. */
+export const retiredCopyOf = (store: LedgerStore, task: Task): Task | undefined => leftoverOf(notesOf(task), archiveCopiesOf(store, keyOf(task), task.slug)[0]);
+
+/** `retiredCopyOf` of each backlog task of `tasks`, from the archive copies `tasks` holds. */
+export function retiredCopies(tasks: Task[]): Map<Task, Task> {
+  const archived = tasks.filter(({ place }) => place === 'archive');
+  return new Map(
+    tasks.flatMap((task) => {
+      const copy = task.place === 'backlog' ? leftoverOf(notesOf(task), copiesOf(archived.filter((each) => keyOf(each) === keyOf(task)), task.slug)[0]) : undefined;
+      return copy === undefined ? [] : [[task, copy] as const];
+    }),
+  );
 }
 
 /** The checkout of a clone that is `folder`, with its branch; from one worktree listing per clone, however often asked. */
@@ -272,7 +314,8 @@ function namesParent(task: Task, parent: Required<TaskRef>, repoOf: RepoOf): boo
 
 /**
  * The child `child` of `parent`: an active task beats a backlog ledger, which beats an archive copy, the same rule
- * `ledger list` follows. A slug can be reused, so an archive copy counts only when it names this parent or no parent.
+ * `ledger list` follows. `ledger task new --revive` takes a retired slug up again, so an archive copy counts only when it
+ * names this parent or no parent.
  */
 export function locateChild(tasks: Task[], child: Required<TaskRef>, parent: Required<TaskRef>, repoOf: RepoOf = repoKey): Task | undefined {
   const named = tasks.filter((task) => task.slug === child.slug && inRepo(task, child.main, repoOf));
