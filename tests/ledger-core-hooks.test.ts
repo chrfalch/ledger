@@ -1167,7 +1167,7 @@ test('prompt-submit of go <slug> on a low disk gives both the title and the disk
   const main = checkout(h, 'main');
   ledgerIn(h, worktree(h, main, path.join(h, 'alpha')));
   const output = await promptSubmitWith(h, { prompt: 'go alpha', cwd: main }, { LEDGER_DISK_WARN_GB: '1000000' });
-  assert.equal(output?.sessionTitle, '🔨 alpha');
+  assert.equal(output?.sessionTitle, 'alpha');
   assert.match(output?.additionalContext ?? '', LOW_DISK);
 });
 
