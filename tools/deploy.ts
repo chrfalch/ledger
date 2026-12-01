@@ -12,7 +12,7 @@ import { modsLines } from './deploy-mods-lines.js';
 const REPO = process.env.DEPLOY_REPO || path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const ALL_AGENTS = ['researcher', 'runner', 'ui-runner', 'opus-implementer', 'fable-implementer', 'sol-implementer', 'astra-implementer', 'astra-reviewer', 'codex-runner', 'reviewer'];
 export const CODEX_AGENTS = ['sol-implementer', 'astra-implementer', 'astra-reviewer', 'codex-runner'];
-export const MODELS = 'gpt-6-luna,haiku-5.5,gpt-6.2-sol,sonnet-5.5,opus-5.5,gpt-6.2-astra,fable-5.2';
+export const MODELS = 'gpt-6-luna,haiku-5.5,gpt-6.2-sol,sonnet-5.5,gemini-4-neon,opus-5.5,gpt-6.2-astra,fable-5.2';
 const HOOKS = ['commit-msg', 'prepare-commit-msg', 'pre-commit', 'pre-merge-commit', 'pre-push', 'pre-rebase', 'post-checkout', 'post-merge', 'post-commit', 'post-rewrite'];
 
 interface DeployOptions {
@@ -20,6 +20,7 @@ interface DeployOptions {
   force?: boolean;
   revert?: boolean;
   noArgent?: boolean;
+  noAntigravity?: boolean;
   noStacks?: boolean;
   noGithooks?: boolean;
   noCodex?: boolean;
@@ -41,6 +42,7 @@ const NOT_WITH_MIGRATE: [keyof DeployOptions, string][] = [
   ['revert', '--revert'],
   ['force', '--force'],
   ['noArgent', '--no-argent'],
+  ['noAntigravity', '--no-antigravity'],
   ['noStacks', '--no-stacks'],
   ['noGithooks', '--no-githooks'],
   ['noCodex', '--no-codex'],
@@ -60,6 +62,7 @@ export function parseDeployArguments(argv: string[]): { options: DeployOptions; 
       case '--force': opts.force = true; break;
       case '--revert': opts.revert = true; break;
       case '--no-argent': opts.noArgent = true; break;
+      case '--no-antigravity': opts.noAntigravity = true; break;
       case '--no-stacks': opts.noStacks = true; break;
       case '--no-githooks': opts.noGithooks = true; break;
       case '--no-codex': opts.noCodex = true; break;
@@ -549,7 +552,7 @@ export function deploy(opts: DeployOptions): number {
     note(`retire   ${short(old)}   (the contract now ships as rules)`);
     if (!opts.dry) command('rm', [old]);
   }
-  const filtered = opts.agents || opts.models || opts.noCodex || opts.noArgent || opts.noStacks;
+  const filtered = opts.agents || opts.models || opts.noCodex || opts.noArgent || opts.noAntigravity || opts.noStacks;
   if (!filtered) {
     for (const file of markdownFiles(path.join(REPO, 'rules'))) link(file, path.join(rules, path.basename(file)));
   } else {
@@ -559,6 +562,7 @@ export function deploy(opts: DeployOptions): number {
       const features = [...agents, opts.models || MODELS];
       if (!opts.noCodex) features.push('codex');
       if (!opts.noArgent) features.push('argent');
+      if (!opts.noAntigravity) features.push('antigravity');
       if (!opts.noStacks) features.push('gh-stack');
       const status = buildRules({ src: path.join(REPO, 'rules'), out, features: features.join(',') });
       if (status !== 0) return status;
@@ -668,6 +672,7 @@ Deploy links the ledger command into ~/.local/bin.
   bin/deploy --no-codex       skip Codex, and the four agents that drive it
   bin/deploy --codex          require Codex; fail if ~/.codex/config.toml is missing
   bin/deploy --no-argent      skip ui-runner and the UI automation rule
+  bin/deploy --no-antigravity skip Gemini through T3 Code's Antigravity provider
   bin/deploy --no-stacks      skip the stacked-PR rule (needs the gh stack extension)
   bin/deploy --no-githooks    skip the git hook guard; leave core.hooksPath alone
   bin/deploy --no-mods        skip the Claude Code mods (${MOD_COMMANDS})

@@ -10,6 +10,7 @@ import { ALL_AGENTS, CODEX_AGENTS, deploy, DeployError, MIGRATE_HINT, MODELS, mo
 const COMPONENTS = [
   { value: 'codex', label: 'Codex', flag: '--no-codex' },
   { value: 'argent', label: 'Argent UI automation', flag: '--no-argent' },
+  { value: 'antigravity', label: 'Gemini through T3 Antigravity', flag: '--no-antigravity' },
   { value: 'stacks', label: 'Stacked-PR rule', flag: '--no-stacks' },
   { value: 'githooks', label: 'Git hook guard', flag: '--no-githooks' },
   { value: 'mods', label: 'Ledger mod (/ledger)', flag: '--no-mods' },
@@ -27,6 +28,7 @@ type Answers =
 interface Environment {
   codex: boolean;
   argent: boolean;
+  antigravity: boolean;
   stacks: boolean;
   claude: boolean;
   hooksPath: string;
@@ -67,6 +69,7 @@ export function detectEnvironment(): Environment {
   return {
     codex: existsSync(path.join(homedir(), '.codex/config.toml')),
     argent: output('sh', ['-c', 'command -v argent']) !== undefined,
+    antigravity: existsSync(path.join(homedir(), '.t3/tools/antigravity-acp')),
     stacks: output('gh', ['extension', 'list'])?.includes('stack') ?? false,
     claude: output('sh', ['-c', 'command -v claude']) !== undefined,
     hooksPath: output('git', ['config', '--global', 'core.hooksPath']) ?? '',
@@ -132,6 +135,7 @@ export function detectedComponents(env: Environment): Components {
   return {
     codex: env.codex,
     argent: env.argent,
+    antigravity: env.antigravity,
     stacks: env.stacks,
     githooks: !env.hooksPath || resolveHome(env.hooksPath) === guardDir,
     mods: env.claude,
@@ -143,6 +147,7 @@ async function askDeployAnswers(env: Environment): Promise<Answers> {
   const missing: Record<Component, string> = {
     codex: 'no ~/.codex/config.toml',
     argent: 'argent is not on PATH',
+    antigravity: 'no ~/.t3/tools/antigravity-acp',
     stacks: 'gh stack extension not installed',
     githooks: `core.hooksPath is ${env.hooksPath}`,
     mods: 'no claude CLI on PATH',
@@ -153,7 +158,7 @@ async function askDeployAnswers(env: Environment): Promise<Answers> {
     initialValues: COMPONENTS.map(({ value }) => value).filter((value) => found[value]),
     required: false,
   }));
-  const components: Components = { codex: false, argent: false, stacks: false, githooks: false, mods: false };
+  const components: Components = { codex: false, argent: false, antigravity: false, stacks: false, githooks: false, mods: false };
   for (const value of selected) components[value] = true;
   const agents = await ask(multiselect<string>({
     message: 'Which agents?',
@@ -191,6 +196,7 @@ function describe(env: Environment): string {
   return [
     `~/.codex/config.toml  ${env.codex ? 'found' : 'not found'}`,
     `argent                ${env.argent ? 'on PATH' : 'not on PATH'}`,
+    `T3 Antigravity        ${env.antigravity ? 'found' : 'not found'}`,
     `gh stack              ${env.stacks ? 'installed' : 'not installed'}`,
     `claude                ${env.claude ? 'on PATH' : 'not on PATH'}`,
     `core.hooksPath        ${env.hooksPath || 'not set'}`,

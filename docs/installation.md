@@ -18,6 +18,7 @@ parts that depend on it:
 |---|---|---|
 | Codex CLI | `sol-implementer`, `astra-implementer`, `astra-reviewer`, `codex-runner`, and the second-opinion path in `reviewer` | `--no-codex` |
 | argent MCP server | `ui-runner`, and the UI automation rule | `--no-argent` |
+| T3 Code's Antigravity provider | the `gemini-4-neon` row and the opt-in Opus → Neon switch | `--no-antigravity` |
 | `gh stack` extension | the stacked-PR rule | `--no-stacks` |
 
 ## Deploy
@@ -84,6 +85,7 @@ through. `ledger --help` lists its commands: `deploy`, and the read-only
 | `--no-codex` | Skip Codex, and the four agents that drive it. |
 | `--codex` | Require Codex; fail if its config is missing. |
 | `--no-argent` | Skip `ui-runner` and the UI automation rule. |
+| `--no-antigravity` | Skip Gemini through T3 Code's Antigravity provider. |
 | `--no-stacks` | Skip the stacked-PR rule. |
 | `--no-mods` | Skip the ledger mod (`/ledger` and its `/ledger:` commands). |
 | `--agents a,b,c` | Deploy only the agents named. |
@@ -329,8 +331,8 @@ Two of those files, and parts of others, are gated on tools and models you may
 not have. See [customizing.md](customizing.md) for how gating works.
 
 With no selection flags, the rule files are symlinked, so an edit in the repo is
-live at once. With `--models`, `--agents`, `--no-codex`, `--no-argent` or
-`--no-stacks`, deploy writes filtered copies instead, and says so; after that,
+live at once. With `--models`, `--agents`, `--no-codex`, `--no-argent`,
+`--no-antigravity` or `--no-stacks`, deploy writes filtered copies instead, and says so; after that,
 repo edits need another deploy.
 
 > **Cowork.** A Cowork session on the desktop skips a symlinked

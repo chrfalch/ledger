@@ -1,8 +1,16 @@
 ## Subagent mechanics
 
 - Claude models run via the Agent/Workflow model parameter with `effort` per
-  delegation. opus-5.x: thinking on by default; `thinking: disabled` with xhigh/max
-  → 400; `max_tokens` caps thinking plus response.
+  delegation. `max_tokens` caps thinking plus response.
+<!-- needs: opus-5.5 -->
+- opus-5.5: thinking always on; `thinking: disabled` → 400 at any effort.
+<!-- /needs -->
+<!-- needs: sonnet-5.5 -->
+- sonnet-5.5: thinking always on; `thinking: disabled` → 400 at any effort.
+<!-- /needs -->
+<!-- needs: haiku-5.5 -->
+- haiku-5.5: `thinking: disabled` → 400 only at xhigh/max.
+<!-- /needs -->
 <!-- needs: fable-5.2 -->
 - fable-5.2: adaptive thinking is always on; `thinking` set to enabled or
   disabled → 400. Forced tool use (`tool_choice` any or tool) → 400. Only Fable
@@ -13,7 +21,8 @@
   `~/.codex/config.toml` sets its own default model, which can be any model. Always
   pass `-m` explicitly to `codex exec`: `-m gpt-6.2-sol`, or `-m gpt-6.2-astra`.
   Never rely on the config default. Reasoning effort is a config override, not a
-  flag: `-c model_reasoning_effort=high|xhigh|max`. `codex review` accepts
+  flag: `-c model_reasoning_effort=high|xhigh|max`. Codex also accepts `ultra`,
+  which spawns subagents; never use it in a wrapper. `codex review` accepts
   neither `-m` nor `-s`; set its model with `-c model="gpt-6.2-astra"`.
 <!-- /needs -->
 <!-- needs: gpt-6.2-sol -->
@@ -21,8 +30,8 @@
 <!-- /needs -->
 <!-- needs: gpt-6.2-astra -->
 - ⚠ Astra: `approval_policy = "on-request"`, set globally in `~/.codex/config.toml`.
-  Never `--full-auto`, never
-  `approval_policy = "never"`. Reviews `-s read-only`. Log tool results with a
+  Never `--approve-for-me`, `-a never`, `--dangerously-bypass-approvals-and-sandbox`
+  or `approval_policy = "never"`. Reviews `-s read-only`. Log tool results with a
   `post_tool_use` hook.
 <!-- /needs -->
 <!-- needs: codex, codex-runner -->
@@ -41,4 +50,15 @@
 - Workflow budgets count Claude tokens only. Sol and Luna are plan-covered; track Astra spend via
   Codex thread metadata (`model` / `reasoningEffort`) until the plan allowance is
   confirmed.
+<!-- /needs -->
+<!-- needs: antigravity, gemini-4-neon -->
+- Gemini runs only through T3's `delegate_task`, never a CLI from Bash.
+- Always pass `providerInstanceId: "antigravity"` and `model: "gemini-4-neon"`.
+  Never rely on a default model.
+- Effort maps to `thought_level`: medium→medium, high→high, max→xhigh.
+- Use `runtimeMode: "auto-accept-edits"` for implementation. Edits go through;
+  each shell command pauses for the operator. Never `auto` or `full-access`.
+- Put the task's worktree path and the whole delegation contract in `task`.
+  The child has no history.
+- Follow the delegate's `next`. Do not poll.
 <!-- /needs -->

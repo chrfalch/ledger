@@ -2,8 +2,9 @@
 
 Kept out of the rule files to save context. Update when the routing table changes.
 
-## Published rates, Anthropic and OpenAI re-checked 2026-11-16
+## Published rates, Anthropic and OpenAI re-checked 2026-12-01
 
+No Claude or OpenAI model or price changed since 2026-11-17.
 Anthropic added Fable 5.2 and Mythos 5.2 on 2026-11-09. Its other rates are
 unchanged since 2026-10-09. OpenAI list prices are unchanged since 2026-10-27.
 
@@ -25,9 +26,11 @@ Anthropic (source: platform.claude.com pricing page):
 | haiku-5.5, prompt >100k | 0.50 | 2.50 | 0.05 | 0.625 |
 | haiku-4.5 | 1 | 5 | 0.10 | 1.25 |
 
-OpenAI API list prices (sources: OpenAI launch posts for GPT-6 Sol/Luna and
-GPT-6.1 Sol; OpenRouter for cached rates and Astra; the OpenAI model page for
-GPT-6.1 Terra, 2026-10-27). These models run here
+Fable 5.2 fast mode $16/$80 (not used here). Opus 4.5 retires 2027-01-22;
+Sonnet 4.5 retired 2026-11-30; neither is routed.
+
+OpenAI API list prices (source: OpenAI API pricing page
+(developers.openai.com/api/docs/pricing), read 2026-12-01). These models run here
 through the Codex plan, so list price is what the usage would cost on the API,
 not what the plan charges.
 
@@ -41,6 +44,9 @@ not what the plan charges.
 | gpt-6-sol | 2 | 0.20 | 10 | 1.1M |
 | gpt-6-luna | 0.10 | 0.01 | 0.50 | 1.1M |
 
+Above 272k input tokens: input and cached input 2x, output 1.5x. Codex default
+context: Astra 272k, Sol 500k.
+
 Codex's model list (learn.chatgpt.com/docs/models, 2026-09-30) recommends
 `gpt-6-astra`, `gpt-6.1-sol` and `gpt-6-luna`. `gpt-5.6-sol` is no longer in
 that list. Plan coverage for the GPT-6 family is assumed from the launch posts
@@ -49,10 +55,46 @@ that list. Plan coverage for the GPT-6 family is assumed from the launch posts
 On 2026-10-27 the same list recommends `gpt-6-astra`, `gpt-6.1-sol`,
 `gpt-6.1-terra` and `gpt-6-luna`.
 
+On 2026-12-01 Codex lists gpt-6.2-astra, gpt-6.2-sol (catalog default since CLI
+0.171.0), gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna. Luna effort tops
+out at `max`.
+
 **Cache read is the number that matters here**, not the headline rate: the
 eight-week measurement put cache reads at 61.5% of the bill and generation at
 13.6%. Opus 5.5 and Sonnet 5 charge $0.20/M for a cache read. Sonnet 5.5 charges
 $0.10/M (pricing page, checked 2026-10-09; the 2026-09-30 table had $0.20).
+
+## Google Gemini (2026-12-01)
+
+US dollars per million tokens. All four models have a 1M context and are
+multimodal.
+
+| model | input | cached input | output |
+|---|---|---|---|
+| gemini-4-carbon (from 2026-12-01) | 4 | — | 20 |
+| gemini-4-neon | 3 | 0.15 | 15 |
+| gemini-4-hydrogen | 1.50 | — | 7.50 |
+| gemini-4-argon | restricted access | — | — |
+
+- **Benchmarks** (Google's own figures, for gemini-4-neon): Terminal-Bench 4.1
+  65.2% (Opus 5.5 65.8, Sol 61.5). FrontierCode 2.0 46.2% (Opus 47.3).
+  CursorBench 4.1 65.4% (Opus 58.1). SWE-sweep 39.0% in Antigravity's harness,
+  12.8% in mini-SWE.
+- **Injection:** Gray Swan IPI 0.0% for Neon at its highest thinking level,
+  with Google's real-time safeguards on (Google). Whether T3's Antigravity
+  route runs those safeguards is unverified. Not comparable with OpenAI's
+  figures.
+- **Scores:** cost 5, intelligence 8, taste 8. Slightly under Opus 5.5 on
+  Terminal-Bench and FrontierCode, well ahead on CursorBench; covered by the operator's subscription.
+- **Access:** the T3 Code Antigravity provider, on the operator's AI
+  subscription. Gemini CLI no longer serves subscription sign-ins since
+  2026-06-18.
+- **Unverified:** Neon's quality in T3's harness; quota behaviour.
+
+Sources, read 2026-12-01:
+https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/,
+https://aistudio.google.com/docs/pricing,
+https://deepmind.google/models/gemini/.
 
 ## Changes on 2026-11-17
 

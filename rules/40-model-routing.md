@@ -18,6 +18,9 @@ design, copy. Rationale and benchmarks: `~/.claude/notes/model-routing-rationale
 <!-- needs: sonnet-5.5 -->
 | sonnet-5.5  | 7    | 7            | 7     |                                        |
 <!-- /needs -->
+<!-- needs: gemini-4-neon -->
+| gemini-4-neon | 5  | 8            | 8     | T3 Antigravity provider, operator's subscription; opt-in per task |
+<!-- /needs -->
 <!-- needs: opus-5.5 -->
 | opus-5.5    | 5    | 9            | 9     | you; default for everything judged     |
 <!-- /needs -->
@@ -49,7 +52,7 @@ design, copy. Rationale and benchmarks: `~/.claude/notes/model-routing-rationale
 | sol-implementer   | gpt-6.2-sol | routine only    | implement free volume work                 | hard tier, untrusted input, taste work, fill spec gaps |
 <!-- /needs -->
 <!-- needs: astra-implementer, gpt-6.2-astra -->
-| astra-implementer | gpt-6.2-astra | high/xhigh/max  | implement the hardest well-specified work  | routine work, taste work, untrusted input, fill spec gaps, `--full-auto` |
+| astra-implementer | gpt-6.2-astra | high/xhigh/max  | implement the hardest well-specified work  | routine work, taste work, untrusted input, fill spec gaps, auto-approval flags |
 <!-- /needs -->
 <!-- needs: reviewer -->
 | reviewer          | opus-5.5    | medium          | is it actually done, red/green provenance  | fix code                                              |
@@ -125,6 +128,41 @@ Rules:
   scope review is mandatory. Never add "verify your work".
 - Never use Haiku 4.5. Never use Haiku 5.5 for code, review, verdicts or
   untrusted input.
+
+<!-- needs: gemini-4-neon, opus-implementer, opus-5.5 -->
+### Opus → Neon switch
+
+Switch only when the operator asks for it on a task, such as "use Neon instead
+of Opus". Record the switch in the ledger with
+`ledger notes decide "Route opus-implementer work to gemini-4-neon" --because "operator asked" --tag observed`.
+It holds for that task until the operator says otherwise.
+
+While it holds, every delegation that would go to `opus-implementer` goes to
+Gemini 4 Neon through `delegate_task`. Rule 60 says how to call it.
+Everything else stays on opus-5.5:
+- You, the orchestrator.
+<!-- needs: reviewer -->
+- `reviewer`.
+<!-- /needs -->
+<!-- needs: researcher -->
+- `researcher`.
+<!-- /needs -->
+<!-- needs: argent, ui-runner -->
+- `ui-runner`.
+<!-- /needs -->
+- Any work with untrusted or externally-sourced input.
+
+The switch also covers taste work that Usage pace below keeps on
+`opus-implementer`. Untrusted input stays on opus-5.5 under this switch and
+under Usage pace.
+
+Review stays mandatory.
+<!-- needs: astra-reviewer, gpt-6.2-astra -->
+Add `astra-reviewer` as the blind cross-check for every non-routine step Neon
+implemented.
+<!-- /needs -->
+Never switch on your own judgement, and never as a retry.
+<!-- /needs -->
 
 ### Usage pace
 

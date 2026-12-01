@@ -288,8 +288,8 @@ GitHub CLI, `gh`, finds merged PRs for `/ledger:retire` and for the retire hint
 of `/ledger:next` and `/ledger:go`. `/ledger:worktrees` uses it for its PR
 column. Without `gh`, these parts do not show. The first run of `bin/deploy`
 runs `npm ci`, which installs dependencies into `node_modules` and writes the
-npm cache in `~/.npm`. Codex CLI, the argent MCP server, and the `gh stack`
-extension are optional; deploy has a flag to skip each one.
+npm cache in `~/.npm`. Codex CLI, the argent MCP server, the `gh stack`
+extension and T3 Code's Antigravity provider are optional; deploy has a flag to skip each one.
 
 Run `bin/deploy` with no flags in a terminal to start an interactive wizard.
 Its menu has Deploy, Migrate, and Revert the last deploy. Every deploy moves

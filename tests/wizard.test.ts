@@ -7,7 +7,7 @@ import { ALL_AGENTS, CODEX_AGENTS, DeployError, MODELS, parseDeployArguments, sh
 import { answersToArgs, detectedComponents, detectEnvironment, type Components } from '../tools/wizard.js';
 
 const allModels = MODELS.split(',');
-const allOn: Components = { codex: true, argent: true, stacks: true, githooks: true, mods: true };
+const allOn: Components = { codex: true, argent: true, antigravity: true, stacks: true, githooks: true, mods: true };
 
 function deployAnswers(components: Partial<Components> = {}, agents?: string[], models = allModels) {
   const selected = { ...allOn, ...components };
@@ -30,6 +30,7 @@ test('default deploy answers map to no flags', () => {
 test('each component turned off maps to its --no flag', () => {
   assert.deepEqual(answersToArgs(deployAnswers({ codex: false })), ['--no-codex']);
   assert.deepEqual(answersToArgs(deployAnswers({ argent: false })), ['--no-argent']);
+  assert.deepEqual(answersToArgs(deployAnswers({ antigravity: false })), ['--no-antigravity']);
   assert.deepEqual(answersToArgs(deployAnswers({ stacks: false })), ['--no-stacks']);
   assert.deepEqual(answersToArgs(deployAnswers({ githooks: false })), ['--no-githooks']);
   assert.deepEqual(
@@ -103,11 +104,14 @@ test('environment detection reports nothing found instead of throwing', (t) => {
   });
   process.env.HOME = home;
   process.env.PATH = '';
-  assert.deepEqual(detectEnvironment(), { codex: false, argent: false, stacks: false, claude: false, hooksPath: '' });
+  assert.deepEqual(detectEnvironment(), { codex: false, argent: false, antigravity: false, stacks: false, claude: false, hooksPath: '' });
 
   mkdirSync(path.join(home, '.codex'));
   writeFileSync(path.join(home, '.codex/config.toml'), '');
   assert.equal(detectEnvironment().codex, true);
+
+  mkdirSync(path.join(home, '.t3/tools/antigravity-acp'), { recursive: true });
+  assert.equal(detectEnvironment().antigravity, true);
 });
 
 test('the git hook guard counts as detected when core.hooksPath names its directory in any spelling', (t) => {
@@ -118,7 +122,7 @@ test('the git hook guard counts as detected when core.hooksPath names its direct
     rmSync(home, { recursive: true, force: true });
   });
   process.env.HOME = home;
-  const guard = (hooksPath: string) => detectedComponents({ codex: false, argent: false, stacks: false, claude: false, hooksPath }).githooks;
+  const guard = (hooksPath: string) => detectedComponents({ codex: false, argent: false, antigravity: false, stacks: false, claude: false, hooksPath }).githooks;
 
   assert.equal(guard(''), true);
   assert.equal(guard(path.join(home, '.config/git/hooks')), true);
@@ -142,7 +146,7 @@ test('a relative core.hooksPath never counts as the guard, even from the home di
   });
   process.env.HOME = home;
   process.chdir(home);
-  const guard = (hooksPath: string) => detectedComponents({ codex: false, argent: false, stacks: false, claude: false, hooksPath }).githooks;
+  const guard = (hooksPath: string) => detectedComponents({ codex: false, argent: false, antigravity: false, stacks: false, claude: false, hooksPath }).githooks;
 
   assert.equal(guard('.config/git/hooks'), false);
   assert.equal(guard('./.config/git/hooks/'), false);
@@ -150,8 +154,8 @@ test('a relative core.hooksPath never counts as the guard, even from the home di
 
 test('detected components pass the other findings through', () => {
   assert.deepEqual(
-    detectedComponents({ codex: true, argent: false, stacks: true, claude: true, hooksPath: '/elsewhere/hooks' }),
-    { codex: true, argent: false, stacks: true, githooks: false, mods: true },
+    detectedComponents({ codex: true, argent: false, antigravity: true, stacks: true, claude: true, hooksPath: '/elsewhere/hooks' }),
+    { codex: true, argent: false, antigravity: true, stacks: true, githooks: false, mods: true },
   );
 });
 
@@ -162,7 +166,7 @@ test('--migrate parses alone and with --dry-run', () => {
 });
 
 test('--migrate refuses every flag that shapes a deploy of files, and names it', () => {
-  for (const flag of [['--revert'], ['--force'], ['--no-argent'], ['--no-stacks'], ['--no-githooks'], ['--no-codex'], ['--no-mods'], ['--codex'], ['--agents', 'runner'], ['--agents=runner'], ['--models', 'opus-5.5']]) {
+  for (const flag of [['--revert'], ['--force'], ['--no-argent'], ['--no-antigravity'], ['--no-stacks'], ['--no-githooks'], ['--no-codex'], ['--no-mods'], ['--codex'], ['--agents', 'runner'], ['--agents=runner'], ['--models', 'opus-5.5']]) {
     for (const args of [['--migrate', ...flag], [...flag, '--migrate']]) {
       assert.throws(
         () => parseDeployArguments(args),
