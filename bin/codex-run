@@ -1,0 +1,145 @@
+#!/bin/bash
+# Runs Codex detached from the caller, so it outlives the shell and the agent turn that started it,
+# and waits for it in bounded steps that fit in one foreground Bash call.
+# Usage: codex-run start <prompt-file> -- <codex args...>
+#          Starts `codex <codex args...> -` with the prompt on stdin, prints the run directory, returns at once.
+#          Exits 1 when the run did not start within CODEX_RUN_START_SECONDS (default 10).
+#        codex-run wait <dir>
+#          Waits up to CODEX_RUN_WAIT_SECONDS (default 540) for the run to end, polling every
+#          CODEX_RUN_POLL_SECONDS (default 5), then prints its state, exit status and output tail.
+#          Exits 0 when done, 1 when failed or killed, 2 when still running.
+# Both exit 64 on a usage error. The run directory holds prompt, output, lock, claimed, pid, and on
+# exit: exit and done.
+# claimed is made by the run as it starts, or by start when it gives up waiting. mkdir is atomic, so
+# only one of them makes it, and the run starts Codex only if it did.
+set -eu
+
+usage() {
+  echo "usage: codex-run start <prompt-file> -- <codex args...>" >&2
+  echo "       codex-run wait <dir>" >&2
+  exit 64
+}
+
+# bash 3.2 on macOS has no sub-second clock; perl's Time::HiRes is always there. The monotonic clock
+# does not jump when the system time is set, and it is the same in every process.
+deadline_in() {
+  perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%.3f\n", clock_gettime(CLOCK_MONOTONIC) + $ARGV[0]' "$1"
+}
+
+# Prints how long to sleep: the poll interval, or less when the deadline comes first.
+# Fails once the deadline has passed.
+nap_until() {
+  perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e '$left = $ARGV[0] - clock_gettime(CLOCK_MONOTONIC); exit 1 if $left <= 0; printf "%.3f\n", $left < $ARGV[1] ? $left : $ARGV[1]' "$@"
+}
+
+# Waits until the run has written pid, or done without starting Codex. Fails at the deadline, and
+# on any other failure, so a caller never mistakes a broken wait for a started run.
+await_start() {
+  local nap
+  until { [ -f "$1/pid" ] && [ -s "$1/pid" ]; } || [ -e "$1/done" ]; do
+    nap=$(nap_until "$2" 0.1) && sleep "$nap" || return 1
+  done
+}
+
+start() {
+  [ $# -ge 3 ] && [ "$2" = "--" ] || usage
+  local prompt=$1
+  shift 2
+  if [ ! -f "$prompt" ]; then
+    echo "codex-run: no prompt file at $prompt" >&2
+    exit 1
+  fi
+  local tmp=${TMPDIR:-/tmp}
+  local dir deadline
+  dir=$(mktemp -d "${tmp%/}/codex-run.XXXXXX")
+  cp -- "$prompt" "$dir/prompt"
+  : > "$dir/output"
+  # Before the launch, so that a failure here cannot end start while the run goes on unclaimed.
+  deadline=$(deadline_in "${CODEX_RUN_START_SECONDS:-10}")
+
+  # setsid puts the run in a session and process group of its own: a harness that kills the
+  # starting shell's group misses it, and once this script exits, init adopts it.
+  # The lock is taken on fd 9 before pid is written, and Codex inherits fd 9, so the lock is held
+  # for as long as any process of the run lives, even after the supervising shell dies.
+  perl -MPOSIX -e 'POSIX::setsid() != -1 or die "codex-run: setsid: $!\n"; exec @ARGV or die "codex-run: exec: $!\n"' \
+    bash -c '
+      dir=$1
+      shift
+      # Bash does not exit on a failed exec redirection; a stale fd 9 from the caller would hold no lock of ours.
+      exec 9> "$dir/lock" || exit 1
+      perl -MFcntl=:flock -e "flock(STDIN, LOCK_EX) or die qq(codex-run: lock: \$!\n)" <&9 || exit 1
+      mkdir "$dir/claimed" 2>/dev/null || { echo "codex-run: start gave up on this run, so Codex was not started"; exit 1; }
+      if ! echo $$ > "$dir/pid"; then
+        echo "codex-run: could not write $dir/pid, so Codex was not started"
+        echo 1 > "$dir/exit"
+        touch "$dir/done"
+        exit 1
+      fi
+      status=0
+      codex "$@" - < "$dir/prompt" || status=$?
+      echo "$status" > "$dir/exit"
+      touch "$dir/done"
+    ' codex-run "$dir" "$@" < /dev/null >> "$dir/output" 2>&1 &
+
+  # Returning before the run has left this process group would let a kill of the group reach it.
+  if ! await_start "$dir" "$deadline"; then
+    if mkdir "$dir/claimed" 2>/dev/null; then
+      echo "codex-run: Codex did not start in time; the run was cancelled; see $dir/output" >&2
+      exit 1
+    fi
+    if [ ! -d "$dir/claimed" ]; then
+      echo "codex-run: Codex did not start in time, and the run could not be cancelled; check with codex-run wait $dir" >&2
+      exit 1
+    fi
+    # The run claimed itself just before the deadline, so pid is on its way.
+    if ! await_start "$dir" "$(deadline_in 5)"; then
+      echo "codex-run: state of the run unknown; check with codex-run wait $dir" >&2
+      exit 1
+    fi
+  fi
+  if [ ! -f "$dir/pid" ] || [ ! -s "$dir/pid" ]; then
+    echo "codex-run: the run ended without starting Codex; see $dir/output" >&2
+    exit 1
+  fi
+  printf '%s\n' "$dir"
+}
+
+# Every process of the run holds the lock through the fd 9 it inherited, so the lock is free
+# only once all of them are gone. A pid would not do: it can be reused by another program.
+# The probe takes a shared lock, so two waits probing at once do not see each other as the run.
+alive() {
+  perl -MFcntl=:flock -e 'open(my $f, "<", $ARGV[0]) or exit 1; exit(flock($f, LOCK_SH | LOCK_NB) || !$!{EWOULDBLOCK})' "$1/lock"
+}
+
+wait_for() {
+  [ $# -eq 1 ] || usage
+  local dir=${1%/}
+  [ -f "$dir/prompt" ] || { echo "codex-run: $dir is not a codex-run directory" >&2; usage; }
+  local deadline nap
+  deadline=$(deadline_in "${CODEX_RUN_WAIT_SECONDS:-540}")
+  while [ ! -f "$dir/done" ] && alive "$dir" && nap=$(nap_until "$deadline" "${CODEX_RUN_POLL_SECONDS:-5}"); do
+    sleep "$nap"
+  done
+
+  # Ask alive first: the run writes done before it exits, so a run that ends between
+  # the two checks is still seen as done, never as killed.
+  local state exit=- code running=0
+  alive "$dir" && running=1
+  if [ -f "$dir/done" ]; then
+    exit=$(cat "$dir/exit" 2>/dev/null) || exit='?'
+    if [ "$exit" = 0 ] && [ -s "$dir/output" ]; then state=done; code=0; else state=failed; code=1; fi
+  elif [ $running = 1 ]; then
+    state=running; code=2
+  else
+    state=killed; code=1
+  fi
+  printf 'state: %s\nexit: %s\ndir: %s\n--- output tail ---\n' "$state" "$exit" "$dir"
+  tail -n 40 "$dir/output"
+  exit $code
+}
+
+case "${1:-}" in
+  start) shift; start "$@" ;;
+  wait) shift; wait_for "$@" ;;
+  *) usage ;;
+esac

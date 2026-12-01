@@ -1068,10 +1068,16 @@ the first verdict (`agents/astra-reviewer.md`).
 
 `sol-implementer`, `astra-implementer`, `astra-reviewer` and `codex-runner`
 are thin Claude agents, on `claude-haiku-5-5` at low effort, that run Codex.
-Each writes a self-contained prompt and starts `codex exec`, or
-`codex review`, in the background. The command writes the output and the exit
-code of Codex to files, then makes a done-file. The agent waits for the
-done-file with `Monitor` and relays the result.
+Each writes a self-contained prompt to a file and starts Codex with
+`bin/codex-run start`. That command runs `codex exec` in a session of its own,
+with the prompt on stdin, so Codex outlives the agent's shell and its turn. It
+writes the output, the process id and, at the end, the exit code to a run
+directory. The run's shell locks the file `lock` in that directory on a file
+descriptor that Codex inherits. `wait` counts the run as alive while that lock
+is held, not by its process id, which another program can reuse. A process that
+Codex leaves behind with the descriptor open keeps the run alive too. The agent then calls `codex-run wait` in the foreground, again while
+it prints `state: running`, and relays the result. Deploy links `codex-run`
+into `~/.local/bin`; `tests/codex-run.test.ts` covers it.
 `rules/60-subagent-mechanics.md` sends every Codex run through such an agent.
 `tests/codex-wrappers.test.ts` pins the wait steps of all four.
 

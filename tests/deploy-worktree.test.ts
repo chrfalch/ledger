@@ -92,6 +92,7 @@ test('bin/deploy --from-worktree deploys from a linked worktree and warns, in on
   assert.equal(result.stderr, warning(fixture));
   assert.ok(existsSync(path.join(home, '.claude/.ledger-manifest')));
   assert.equal(realpathSync(path.join(home, '.local/bin/ledger')), realpathSync(path.join(REPO, 'bin/ledger')));
+  assert.equal(realpathSync(path.join(home, '.local/bin/codex-run')), realpathSync(path.join(REPO, 'bin/codex-run')));
 });
 
 test('DEPLOY_FROM_WORKTREE=1 deploys from a linked worktree without a warning', (t) => {

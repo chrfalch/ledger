@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 import { REPO } from './helpers.js';
 
-const WRAPPERS = ['sol-implementer', 'astra-implementer', 'astra-reviewer', 'codex-runner'];
+const WRAPPERS = ['sol-implementer', 'astra-implementer', 'astra-reviewer', 'codex-runner'] as const;
 
 function splitAgent(agent: string): { tools: string[]; body: string } {
   const text = readFileSync(path.join(REPO, 'agents', `${agent}.md`), 'utf8');
@@ -18,36 +18,59 @@ function rule(name: string): string {
   return readFileSync(path.join(REPO, 'rules', name), 'utf8');
 }
 
+const START_FLAGS: Record<(typeof WRAPPERS)[number], RegExp> = {
+  'sol-implementer': /`codex-run start <prompt-file> -- exec -m gpt-6\.2-sol -c model_reasoning_effort=<effort>`/,
+  'astra-implementer': /`codex-run start <prompt-file> -- exec -m gpt-6\.2-astra -c model_reasoning_effort=<effort>`/,
+  'astra-reviewer': /`codex-run start <prompt-file> -- exec -s read-only -m gpt-6\.2-astra -c model_reasoning_effort=high`/,
+  'codex-runner': /`codex-run start <prompt-file> -- exec -s read-only -m gpt-6\.2-sol`/,
+};
+
 for (const agent of WRAPPERS) {
-  test(`Codex wrapper ${agent} waits on a done-file with Monitor`, () => {
+  test(`Codex wrapper ${agent} starts Codex with codex-run and keeps its own flags`, () => {
     assert.ok(existsSync(path.join(REPO, 'agents', `${agent}.md`)), `agents/${agent}.md exists`);
     const { tools, body } = splitAgent(agent);
-    assert.ok(tools.includes('Monitor'), `tools include Monitor: ${JSON.stringify(tools)}`);
-    assert.ok(!/background and poll/i.test(body), 'the body does not say "background and poll"');
-    assert.ok(body.includes('done-file'), 'the body names the done-file');
+    assert.ok(!tools.includes('Monitor'), `tools do not include Monitor: ${JSON.stringify(tools)}`);
+    assert.match(body, START_FLAGS[agent]);
+    assert.doesNotMatch(body, /\bMonitor\b|done-file|run_in_background/);
+    assert.ok(!body.includes('does not apply to a background command'), 'no claim that timeout skips background commands');
   });
 
-  test(`Codex wrapper ${agent} creates the done-file only when Codex ends`, () => {
+  test(`Codex wrapper ${agent} waits in the foreground and never ends its turn while Codex runs`, () => {
     const wait = /\*\*Wait for Codex to end\.\*\*[\s\S]*?(?=\n\d+\. \*\*|$)/.exec(splitAgent(agent).body)?.[0] ?? '';
     assert.ok(wait, 'the body has a "Wait for Codex to end" step');
-    assert.match(wait, /`mktemp -d`/);
-    assert.match(wait, /\bdo not create the done-file\b/i);
-    assert.doesNotMatch(wait, /\b(make|create)\b[^.`]*\ba done-file\b/i, 'no step makes the done-file before the run');
-    assert.match(wait, /`<codex command> [^`]*;\s*touch <done-file>`/);
-    assert.match(wait, /`until \[ -f <done-file> \]; do sleep \d+; done`/);
-    assert.match(wait, /\b30 minutes\b/);
-    assert.match(wait, /\bdefault is 5 minutes\b/);
-    assert.match(wait, /\barm it again\b/i);
-    assert.match(wait, /\bnon-zero\b/);
-    assert.match(wait, /\boutput file is empty\b/);
-    assert.match(wait, /\bnever return while Codex runs\b/i);
-    assert.match(wait, /`timeout_ms: 1800000`/);
-    assert.ok(!wait.includes('explicit `timeout`'), 'a background Bash command takes no timeout');
-    assert.ok(!wait.includes('stopped Codex at the timeout'), 'Bash does not stop a background command at a timeout');
-    const largeNumbers = (wait.match(/\d+/g) ?? []).map(Number).filter((n) => n > 600000 && n !== 1800000);
-    assert.deepEqual(largeNumbers, [], 'no deadline above 600000 ms other than Monitor\'s maximum');
+    assert.match(wait, /`codex-run wait <dir>`/);
+    assert.match(wait, /`timeout: 600000`/);
+    assert.match(wait, /`state: running`/);
+    assert.match(wait, /\bagain\b/);
+    assert.match(wait, /\bnever end (your|the) turn\b/i);
+    assert.match(wait, /`failed`[\s\S]*`killed`[\s\S]*\bblocked\b/);
   });
 }
+
+test('astra-reviewer runs only codex exec read-only, never codex review', () => {
+  assert.ok(!splitAgent('astra-reviewer').body.includes('codex review'));
+});
+
+test('astra-implementer states the approval policy codex exec runs with, and still forbids changing it', () => {
+  const { body } = splitAgent('astra-implementer');
+  assert.doesNotMatch(body, /approval policy at\s+`on-request`/);
+  assert.match(body, /approval_policy `never`/);
+  assert.match(body, /Do not pass `--approve-for-me`, `-a never`/);
+  assert.ok(!body.includes('every run reports'), 'no claim that every run reports approval_policy never');
+});
+
+test('astra-reviewer can report a run that did not finish as blocked', () => {
+  const { body } = splitAgent('astra-reviewer');
+  assert.match(body, /^- \*\*Verdict\*\*: .*\| blocked$/m);
+});
+
+test('rule 60 sends the wrappers\' wait through codex-run', () => {
+  const text = rule('60-subagent-mechanics.md');
+  assert.match(text, /`codex-run start`/);
+  assert.match(text, /`codex-run wait`/);
+  assert.match(text, /`failed` or `killed`[^.]*blocked/);
+  assert.doesNotMatch(text, /done-file|\bMonitor\b/);
+});
 
 test('the routing rule sends Codex work to a wrapper, not to codex exec', () => {
   assert.ok(!rule('40-model-routing.md').includes('codex exec'), 'rules/40-model-routing.md does not run codex exec');
