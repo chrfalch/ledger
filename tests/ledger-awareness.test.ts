@@ -138,7 +138,7 @@ test('D26: the session start in a task folder gives the report in its fixed orde
 
   const { context, title } = await sessionStart(h, folder);
 
-  assert.equal(title, '🟡 part-b');
+  assert.equal(title, 'part-b');
   assert.equal(
     context,
     [
@@ -922,30 +922,20 @@ test('D28: the status line text counts several ledgers of one folder', (t) => {
 
 // D. The session title (D43)
 
-test('D43: a task title is its state icon and slug, the first state that applies giving the icon', (t) => {
+test('a task title is its slug, whatever the task\'s state', (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   const status = (value: string): string => `- status: ${value} 2026-11-20`;
-  const asked = ['- Which API version?'];
-  const cases: [slug: string, spec: Spec, title: string][] = [
-    ['finished', { location: [status('done')] }, '✅ finished'],
-    ['stuck', { location: [status('blocked')] }, '⛔ stuck'],
-    ['resting', { location: [status('parked')] }, '💤 resting'],
-    ['asking', { questions: asked }, '🟡 asking'],
-    ['pending', { location: [status('waiting')] }, '⏳ pending'],
-    ['checked', { location: ['- stage: review'] }, '🔍 checked'],
-    ['plain', {}, '🔨 plain'],
-    ['building', { location: ['- stage: implement'] }, '🔨 building'],
-    ['answered', { questions: ['- (resolved) Old one?'] }, '🔨 answered'],
-    ['done-asking', { location: [status('done')], questions: asked }, '✅ done-asking'],
-    ['parked-asking', { location: [status('parked')], questions: asked }, '💤 parked-asking'],
-    ['waiting-asking', { location: [status('waiting')], questions: asked }, '🟡 waiting-asking'],
-    ['waiting-review', { location: ['- stage: review', status('waiting')] }, '⏳ waiting-review'],
-  ];
-  for (const [slug, spec] of cases) recorded(h, main, slug, spec);
-  const tasks = activeTasks(fileStore(ledgerPaths(h)));
+  const specs: Record<string, Spec> = {
+    plain: {},
+    finished: { location: [status('done')] },
+    stuck: { location: [status('blocked')] },
+    asking: { questions: ['- Which API version?'] },
+    checked: { location: ['- stage: review'] },
+  };
+  for (const [slug, spec] of Object.entries(specs)) recorded(h, main, slug, spec);
 
-  for (const [slug, , title] of cases) assert.equal(taskTitle(tasks.find((task) => task.slug === slug)!), title, slug);
+  assert.deepEqual(activeTasks(fileStore(ledgerPaths(h))).map(taskTitle).sort(), Object.keys(specs).sort());
 });
 
 /**

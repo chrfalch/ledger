@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { done, ledgerOf, MAIN, ran, refused, session, task, turnEnd, world, worktreeOf } from './fake-ledger.test-helper'
 
-// D43: the session name is always the state icon and slug of the task the session works on, and changes at each task change and each state change.
+// The session name is the slug of the task the session works on, and changes at each task change only.
 
 const A = worktreeOf('alpha')
 const B = worktreeOf('beta')
@@ -24,7 +24,7 @@ test('D43: after /ledger:go clears and sends go <slug>, the turn that entered th
   w.clearsTo('session-2')
 
   await $.turn.complete(turnEnd)
-  expect(renames(w.events)).toEqual(['rename: 🔨 alpha'])
+  expect(renames(w.events)).toEqual(['rename: alpha'])
 
   await $.command.run({ command: 'ledger:go', args: 'beta' })
   await $.turn.complete(turnEnd)
@@ -33,7 +33,7 @@ test('D43: after /ledger:go clears and sends go <slug>, the turn that entered th
   w.enterWorktree(B)
   await $.turn.complete(turnEnd)
 
-  expect(renames(w.events)).toEqual(['rename: 🔨 alpha', 'rename: 🔨 beta'])
+  expect(renames(w.events)).toEqual(['rename: alpha', 'rename: beta'])
 })
 
 test('D43: a session that enters another task\'s worktree without a clear is renamed to that task at the turn end', async ($, on) => {
@@ -43,7 +43,7 @@ test('D43: a session that enters another task\'s worktree without a clear is ren
   w.enterWorktree(B)
   await $.turn.complete(turnEnd)
 
-  expect(renames(w.events)).toEqual(['rename: 🔨 alpha', 'rename: 🔨 beta'])
+  expect(renames(w.events)).toEqual(['rename: alpha', 'rename: beta'])
 })
 
 test('D43: a session in the main checkout that claimed a task with go <slug> is named after it at the turn end', async ($, on) => {
@@ -52,7 +52,7 @@ test('D43: a session in the main checkout that claimed a task with go <slug> is 
   await $.prompt.submit({ text: 'go beta' })
   await $.turn.complete(turnEnd)
 
-  expect(renames(w.events)).toEqual(['rename: 🔨 beta'])
+  expect(renames(w.events)).toEqual(['rename: beta'])
 })
 
 test('D43: a session that claimed a task, then worked in another task\'s worktree, is not renamed back to the claim in the main checkout', async ($, on) => {
@@ -65,7 +65,7 @@ test('D43: a session that claimed a task, then worked in another task\'s worktre
   w.enterWorktree(MAIN)
   await $.turn.complete(turnEnd)
 
-  expect(renames(w.events)).toEqual(['rename: 🔨 beta', 'rename: 🔨 alpha'])
+  expect(renames(w.events)).toEqual(['rename: beta', 'rename: alpha'])
 })
 
 test('D43: a new session in a task\'s worktree is named after it even when an earlier session last took that name', async ($, on) => {
@@ -75,7 +75,7 @@ test('D43: a new session in a task\'s worktree is named after it even when an ea
   w.newSession('session-2')
   await $.turn.complete(turnEnd)
 
-  expect(renames(w.events)).toEqual(['rename: 🔨 beta', 'rename: 🔨 beta'])
+  expect(renames(w.events)).toEqual(['rename: beta', 'rename: beta'])
 })
 
 test('D43: a new session that claims a task with go <slug> is named after it at the turn end, though its claim leaves the prompt hook no title to give', async ($, on) => {
@@ -87,29 +87,28 @@ test('D43: a new session that claims a task with go <slug> is named after it at 
   await $.prompt.submit({ text: 'go beta' })
   await $.turn.complete(turnEnd)
 
-  expect(renames(w.events)).toEqual(['rename: 🔨 beta', 'rename: 🔨 beta'])
+  expect(renames(w.events)).toEqual(['rename: beta', 'rename: beta'])
 })
 
-test('D43: a session is renamed when its own task\'s state changes, and only then', async ($, on) => {
+test('a session is not renamed when its own task\'s state changes', async ($, on) => {
   const w = world(on, ownTasks, { cwd: A })
 
   await $.turn.complete(turnEnd)
-  w.reply(sessionAt(A), session(A, task('alpha', { title: '🔍 alpha' })))
-  await $.turn.complete(turnEnd)
+  w.reply(sessionAt(A), session(A, task('alpha', { status: 'waiting' })))
   await $.turn.complete(turnEnd)
 
-  expect(renames(w.events)).toEqual(['rename: 🔨 alpha', 'rename: 🔍 alpha'])
+  expect(renames(w.events)).toEqual(['rename: alpha'])
 })
 
-test('D43: a session that claimed a task is named with that task\'s title, and renamed when its state changes', async ($, on) => {
-  const w = world(on, { [sessionAt(MAIN)]: session(MAIN, undefined, [task('alpha'), task('beta', { title: '🟡 beta' })]), 'task claim beta --session session-1 --json': claimed('beta', 'session-1') }, { cwd: MAIN })
+test('D43: a session that claimed a task is named with that task\'s title, and not renamed when its state changes', async ($, on) => {
+  const w = world(on, { [sessionAt(MAIN)]: session(MAIN, undefined, [task('alpha'), task('beta')]), 'task claim beta --session session-1 --json': claimed('beta', 'session-1') }, { cwd: MAIN })
 
   await $.prompt.submit({ text: 'go beta' })
   await $.turn.complete(turnEnd)
-  w.reply(sessionAt(MAIN), session(MAIN, undefined, [task('beta', { title: '⏳ beta' })]))
+  w.reply(sessionAt(MAIN), session(MAIN, undefined, [task('beta', { status: 'waiting' })]))
   await $.turn.complete(turnEnd)
 
-  expect(renames(w.events)).toEqual(['rename: 🟡 beta', 'rename: ⏳ beta'])
+  expect(renames(w.events)).toEqual(['rename: beta'])
 })
 
 test('D43: a session that claimed a task the session reply does not list is named with its bare slug', async ($, on) => {
@@ -131,7 +130,7 @@ test('D43: in T3 Code the turn that names the session also renames its thread, o
   w.enterWorktree(B)
   await $.turn.complete(turnEnd)
 
-  expect(w.events).toEqual(['rename: 🔍 alpha', 't3: 🔍 alpha', 'rename: 🔨 beta', 't3: 🔨 beta'])
+  expect(w.events).toEqual(['rename: alpha', 't3: alpha', 'rename: beta', 't3: beta'])
 })
 
 test('D43: outside T3 Code the session is named as before, and nothing is logged', async ($, on) => {
@@ -140,16 +139,16 @@ test('D43: outside T3 Code the session is named as before, and nothing is logged
   await $.turn.complete(turnEnd)
   await $.turn.complete(turnEnd)
 
-  expect(w.events).toEqual(['rename: 🔍 alpha'])
+  expect(w.events).toEqual(['rename: alpha'])
 })
 
-test('D43: a T3 thread rename that fails is not tried again, nor is /rename', async ($, on) => {
+test('D43: a T3 thread rename that fails is tried again at the next turn end, and /rename is not', async ($, on) => {
   const w = world(on, ownTasks, { cwd: A, t3: 'fails' })
 
   await $.turn.complete(turnEnd)
   await $.turn.complete(turnEnd)
 
-  expect(w.events).toEqual(['rename: 🔍 alpha', 't3: 🔍 alpha'])
+  expect(w.events).toEqual(['rename: alpha', 't3: alpha', 't3: alpha'])
 })
 
 const inMain = { [sessionAt(MAIN)]: session(MAIN, undefined, [task('beta')]) }
@@ -160,10 +159,10 @@ test('D43: in T3 Code a go <slug> prompt that claims a task renames the thread a
   const w = world(on, { ...inMain, [claimBeta]: claimed('beta', 'session-1') }, { cwd: MAIN, t3: 'renames' })
 
   await $.prompt.submit({ text: 'go beta' })
-  expect(w.events).toEqual(['t3: 🔨 beta', 'submit: go beta'])
+  expect(w.events).toEqual(['t3: beta', 'submit: go beta'])
 
   await $.turn.complete(turnEnd)
-  expect(w.events).toEqual(['t3: 🔨 beta', 'submit: go beta', 'rename: 🔨 beta'])
+  expect(w.events).toEqual(['t3: beta', 'submit: go beta', 'rename: beta'])
 })
 
 test('D43: in T3 Code a go <slug> prompt names the thread with the bare slug when the session cannot be read', async ($, on) => {
@@ -188,10 +187,10 @@ test('D43: in T3 Code the main agent\'s EnterWorktree renames the thread at the 
   const w = world(on, ownTasks, { cwd: A, t3: 'renames' })
 
   await $.tool.call({ tool: 'EnterWorktree', path: B })
-  expect(w.events).toEqual(['t3: 🔨 beta'])
+  expect(w.events).toEqual(['t3: beta'])
 
   await $.turn.complete(turnEnd)
-  expect(w.events).toEqual(['t3: 🔨 beta', 'rename: 🔨 beta'])
+  expect(w.events).toEqual(['t3: beta', 'rename: beta'])
 })
 
 for (const [name, answer] of [['errors', { isError: true }], ['is denied', { deny: 'no worktree' }]] as const) {
@@ -220,7 +219,7 @@ test('D43: outside T3 Code an EnterWorktree and a go <slug> prompt rename nothin
   await $.tool.call({ tool: 'EnterWorktree', path: B })
   await $.turn.complete(turnEnd)
 
-  expect(w.events).toEqual(['submit: go beta', 'rename: 🔨 beta'])
+  expect(w.events).toEqual(['submit: go beta', 'rename: beta'])
 })
 
 test('D43: in T3 Code a go <slug> prompt in another task\'s worktree takes the claimed task\'s title from the main checkout', async ($, on) => {
@@ -228,7 +227,7 @@ test('D43: in T3 Code a go <slug> prompt in another task\'s worktree takes the c
 
   await $.prompt.submit({ text: 'go beta' })
 
-  expect(w.events).toEqual(['t3: 🔨 beta', 'submit: go beta'])
+  expect(w.events).toEqual(['t3: beta', 'submit: go beta'])
 })
 
 test('D43: in T3 Code a go <slug> prompt in another task\'s worktree names the thread with the bare slug when the main checkout does not list it', async ($, on) => {

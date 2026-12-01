@@ -20,9 +20,9 @@ export const ledgerOf = (slug: string, main = MAIN): string => `/home/.claude/le
 
 type Ref = { slug: string; main: string }
 
-/** A task as `ledger session --json` and `ledger list --json` list it; its title carries the icon of a plain active task unless given. */
+/** A task as `ledger session --json` and `ledger list --json` list it; its title is its slug unless given. */
 export function task(slug: string, extra: { main?: string; parent?: Ref; finished?: boolean; status?: string; parked?: { date: string; reason: string }; title?: string } = {}) {
-  const { main = MAIN, finished = false, status = 'active', title = `🔨 ${slug}`, ...rest } = extra
+  const { main = MAIN, finished = false, status = 'active', title = slug, ...rest } = extra
   return {
     slug,
     title,
