@@ -21,7 +21,7 @@ import { holdsUnmovedLedger, keepsUnmovedLedger } from './unmoved.js';
 import { sqliteFile } from './sqlite-store.js';
 import { pullForSession, syncNotice } from './sync.js';
 import { keyAndAliases, type LedgerStore } from './store.js';
-import { activeStatus, activeTask, activeTasks, archivedTasks, inRepo, storedTasks, type Task } from './tasks.js';
+import { activeTask, activeTasks, archivedTasks, inRepo, storedTasks, type Task } from './tasks.js';
 import { plural } from './views.js';
 import type { Context } from './write.js';
 
@@ -257,9 +257,8 @@ export function promptSubmit(input: HookInput, context: HookContext): PromptSubm
   const { store } = context;
   // From the records alone: the hook runs at every prompt, so it asks git nothing per task.
   const active = keyAndAliases(store.aliases.read(), repoKey(main)).flatMap((repo) => store.active.list(repo).map(({ text }) => parseLedger(text)));
-  const ledger = active.find(({ slug }) => slug === target);
-  if (ledger === undefined) return undefined;
-  const title = taskTitle({ slug: target, status: activeStatus(ledger), ledger });
+  if (!active.some(({ slug }) => slug === target)) return undefined;
+  const title = taskTitle({ slug: target });
   if (input.sessionTitle === title) return undefined;
   if (input.sessionId !== '' && active.some(({ slug, location }) => slug === target && location.claim?.session === input.sessionId)) return undefined;
   return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', sessionTitle: title } };

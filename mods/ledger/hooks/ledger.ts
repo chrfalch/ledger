@@ -3,7 +3,7 @@ type Ref = { slug: string; main: string }
 /** A task as `ledger list --json` and `ledger session --json` give it; only the fields the mod reads. */
 export type ListedTask = {
   slug: string
-  /** `<icon> <slug>`, the session title of the task (D43). */
+  /** The session title of the task (D43): its slug. */
   title?: string
   main?: string
   status: string

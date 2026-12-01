@@ -1539,3 +1539,22 @@ gives the Claude title at `go <slug>`.
 **Each name is set once per session and title.** The mod keeps the last thread
 title apart from the last /rename title. A failed thread rename is not tried
 again; a failed /rename is tried at the next turn end.
+
+## 2026-12-01 — The session name is the plain slug
+
+**The state icon is gone.** This replaces the icon part of the 2026-11-27
+entry. A title refreshes only from its own thread: at its turn end, at a
+`go <slug>` claim, or at EnterWorktree. A state change made anywhere else,
+such as in another thread, from the CLI, at merge or at retire, left the old
+icon in place. In the threads open on 2026-12-01, only 1 of 5 task threads
+showed the right icon. A slug that is always right beats a state that is often
+wrong, so the Claude Code name and the T3 thread name are now the slug alone.
+`ledger session --json` and `ledger list --json` keep the `title` field; it
+equals the slug.
+
+**A failed T3 rename is tried again.** Before, a failed thread rename was
+recorded as done and never retried. This replaces the retry rule of the
+2026-11-28 entry. Now the mod records the thread title only
+when the rename succeeds, so the next turn end, `go <slug>` claim or
+EnterWorktree tries again. /rename still runs once per title change, not every
+turn.

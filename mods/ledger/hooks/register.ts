@@ -288,34 +288,33 @@ async function showRetireHint($: EngineInterface, previous: PreviousTask, namesN
 
 /**
  * Names the session after its task with /rename, because a hook's sessionTitle does not reach Remote Control in VS Code,
- * and renames its T3 Code thread. Only a new title renames: a new task, or a new state of the task, which replaces a title
- * the operator gave too. A failed /rename is tried again next turn, a failed thread rename is not; neither is worth a line
- * in the transcript.
+ * and renames its T3 Code thread. Only a new title runs /rename: a new task, which replaces a title the operator gave too.
+ * A failed /rename or thread rename is tried again next turn; neither is worth a line in the transcript.
  */
 async function titleSession($: EngineInterface, title: string): Promise<void> {
   try {
     const sessionId = await $.session.id()
     const { value: last } = await $.state.get(titled)
-    // A title from before titles were kept per session is a plain string, and so names no session; one from before
-    // titles had icons holds a slug, and so never equals a title.
-    if (last?.sessionId === sessionId && last.title === title) return
-    await $.command.run({ command: 'rename', args: title })
+    // A title from before titles were kept per session is a plain string, and so names no session.
+    if (last?.sessionId !== sessionId || last.title !== title) {
+      await $.command.run({ command: 'rename', args: title })
+      await $.state.set(titled, { sessionId, title })
+    }
     await titleThread($, title)
-    await $.state.set(titled, { sessionId, title })
   } catch {}
 }
 
 /**
- * Renames the session's T3 Code thread, once per session and title. Unlike /rename, it may run while a turn waits on a
- * hook, so it can follow the task as soon as the session takes one.
+ * Renames the session's T3 Code thread, once per session and title; a rename that fails, or a session outside T3 Code,
+ * leaves it to the next call. Unlike /rename, it may run while a turn waits on a hook, so it can follow the task as soon
+ * as the session takes one.
  */
 async function titleThread($: EngineInterface, title: string): Promise<void> {
   try {
     const sessionId = await $.session.id()
     const { value: last } = await $.state.get(threadTitled)
     if (last?.sessionId === sessionId && last.title === title) return
-    await renameT3Thread($, title)
-    await $.state.set(threadTitled, { sessionId, title })
+    if (await renameT3Thread($, title)) await $.state.set(threadTitled, { sessionId, title })
   } catch {}
 }
 
