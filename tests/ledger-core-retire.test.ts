@@ -1091,6 +1091,74 @@ test('ledger task abandon of a child and ledger retire --dry-run wake no fleet t
   assert.equal(existsSync(worktreeOf(app, 'part')), false);
 });
 
+/** Adds `bullets` under ## Location of the ledger `file`. */
+function withLocation(file: string, ...bullets: string[]): void {
+  writeLedgerFile(file, read(file).replace('- design refs: none\n', `- design refs: none\n${bullets.map((bullet) => `${bullet}\n`).join('')}`));
+}
+
+const settleLines = (stdout: string): string[] => stdout.split('\n').filter((line) => line.startsWith('settle-thread'));
+
+test('ledger retire settles the T3 thread the ledger records, with one line after it deleted the active ledger, when the task is on this machine', (t) => {
+  for (const host of [[], [`- host: ${THIS_HOST}`]]) {
+    const { h, app } = setup(t);
+    const file = worktreeTask(h, app, { slug: 'fix-login' });
+    withLocation(file, ...host, '- thread: T-1');
+    const lines = ok(ledger(h, app, 'task', 'retire', 'fix-login')).split('\n');
+    assert.deepEqual(settleLines(lines.join('\n')), ['settle-thread T-1']);
+    const removedActive = lines.findIndex((line) => line === `removed  ${file}`);
+    assert.ok(removedActive !== -1 && lines.indexOf('settle-thread T-1') > removedActive, lines.join('\n'));
+  }
+});
+
+test('ledger task retire --help and ledger task abandon --help name settling the T3 thread', (t) => {
+  const { h } = setup(t);
+  for (const verb of ['retire', 'abandon']) assert.match(ok(ledger(h, h, 'task', verb, '--help')).replace(/\s+/g, ' '), /T3 thread/);
+});
+
+test('ledger retire run in the thread it settles still prints the line, as T3 settles the calling thread when its turn ends', async (t) => {
+  const { h, app } = setup(t);
+  withLocation(worktreeTask(h, app, { slug: 'fix-login' }), '- thread: T-1');
+  const stdout = ok(await runInProcessWith(h, app, { env: { T3CODE_THREAD_ID: 'T-1' } }, 'task', 'retire', 'fix-login'));
+  assert.deepEqual(settleLines(stdout), ['settle-thread T-1']);
+});
+
+test('ledger task abandon settles the T3 thread the ledger records too', (t) => {
+  const { h, app } = setup(t);
+  withLocation(worktreeTask(h, app, { slug: 'fix-login' }), '- thread: T-1');
+  assert.deepEqual(settleLines(ok(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'not needed'))), ['settle-thread T-1']);
+});
+
+test('ledger retire --dry-run lists settling the T3 thread as a step after deleting the active ledger, and prints no settle-thread line', (t) => {
+  const { h, app } = setup(t);
+  withLocation(worktreeTask(h, app, { slug: 'fix-login' }), '- thread: T-1');
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'fix-login', '--dry-run'));
+  assert.match(stdout, /^\d+\. delete the active ledger .*\n\d+\. settle the T3 thread T-1$/m);
+  assert.deepEqual(settleLines(stdout), []);
+});
+
+test('ledger retire settles no thread when the ledger records none', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  assert.doesNotMatch(ok(ledger(h, app, 'task', 'retire', 'fix-login', '--dry-run')), /thread/);
+  assert.deepEqual(settleLines(ok(ledger(h, app, 'task', 'retire', 'fix-login'))), []);
+});
+
+test('ledger retire settles no thread that another active task of the repo records, as that task still works in it', (t) => {
+  const { h, app } = setup(t);
+  withLocation(worktreeTask(h, app, { slug: 'fix-login' }), '- thread: T-1');
+  withLocation(worktreeTask(h, app, { slug: 'next-up' }), '- thread: T-1');
+  assert.doesNotMatch(ok(ledger(h, app, 'task', 'retire', 'fix-login', '--dry-run')), /thread/);
+  assert.deepEqual(settleLines(ok(ledger(h, app, 'task', 'retire', 'fix-login'))), []);
+  assert.deepEqual(settleLines(ok(ledger(h, app, 'task', 'retire', 'next-up'))), ['settle-thread T-1']);
+});
+
+test('ledger retire --force of a task on another machine settles no thread: its T3 thread runs on that machine', (t) => {
+  const { h, app } = setup(t);
+  const worktree = path.join(h, 'other-machine/app/.claude/worktrees/far');
+  putActive(h, app, 'far', ledgerText({ slug: 'far', main: app, worktree }).replace('- design refs: none\n', '- design refs: none\n- host: other-machine\n- thread: T-1\n'));
+  assert.deepEqual(settleLines(ok(ledger(h, app, 'task', 'retire', 'far', '--force'))), []);
+});
+
 test('ledger retire only warns when the parent named in the ledger is not found', (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'part', parent: 'nowhere' });

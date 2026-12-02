@@ -48,7 +48,7 @@ import {
   type Switch,
   type GoFields,
 } from './ledger'
-import { renameT3Thread } from './t3'
+import { renameT3Thread, settleT3Thread, unsettleT3Thread } from './t3'
 
 type Armed = NonNullable<PluginState['ledger']['armed']>
 type GoArm = Extract<Armed, { mode: 'go' }>
@@ -167,6 +167,7 @@ async function startGo(
     let fields: GoFields
     if (started.ok) {
       if (started.main !== here) return { text: startedElsewhereMessage(started) }
+      await unsettleT3Thread($)
       const same = own !== undefined && own.slug === started.slug && own.main === started.main
       arm = { mode: 'go', slug: started.slug, sessionId, ...typed, ...(own === undefined ? {} : same ? { worktree: own.worktree } : { previous: previousOf(own) }) }
       fields = { ...goFields(started, here), ...typed }
@@ -407,14 +408,34 @@ const ASSIGNMENT = /^[A-Za-z_]\w*=/
 
 const ARRAY_ASSIGNMENT = /^[A-Za-z_]\w*\+?=$/
 
+/** The words of a simple command from the program on, past its variable assignments and the reserved words before it. */
+function programWords(words: string[]): string[] {
+  const start = words.findIndex(word => !ASSIGNMENT.test(word) && !BEFORE_COMMAND.has(word))
+  return start === -1 ? [] : words.slice(start)
+}
+
 /** Whether a simple command runs `gh pr create` without -h or --help, which would only print its help. */
 function isGhPrCreate(words: string[]): boolean {
-  const start = words.findIndex(word => !ASSIGNMENT.test(word) && !BEFORE_COMMAND.has(word))
-  const [gh, pr, create, ...rest] = start === -1 ? [] : words.slice(start)
+  const [gh, pr, create, ...rest] = programWords(words)
   return gh === 'gh' && pr === 'pr' && create === 'create' && !rest.some(word => word === '-h' || word === '--help')
 }
 
 const runsGhPrCreate = (command: string): boolean => shellCommands(command).some(isGhPrCreate)
+
+/** Whether a simple command runs `ledger task retire` or `ledger task abandon`, by any path to bin/ledger. */
+function isLedgerRetire(words: string[]): boolean {
+  const [program = '', group, verb] = programWords(words)
+  return basename(program) === 'ledger' && group === 'task' && (verb === 'retire' || verb === 'abandon')
+}
+
+const runsLedgerRetire = (command: string): boolean => shellCommands(command).some(isLedgerRetire)
+
+const SETTLE_THREAD = /^settle-thread (\S+)$/gm
+
+/** Settles each T3 Code thread a retire or abandon named in `output`, one `settle-thread <id>` line each. */
+async function settleRetiredThreads($: EngineInterface, output: string): Promise<void> {
+  for (const [, thread] of output.matchAll(SETTLE_THREAD)) await settleT3Thread($, thread)
+}
 
 /** Whether a tool call may open a PR: `gh pr create` in Bash, or an MCP tool whose name ends in pull_request_create. */
 const opensPr = (tool: string, command: unknown): boolean => (tool === 'Bash' ? typeof command === 'string' && runsGhPrCreate(command) : tool.endsWith('pull_request_create'))
@@ -535,6 +556,7 @@ async function claimAtGo($: EngineInterface, slug: string): Promise<ClaimLine | 
   if (answer.ok) {
     await $.state.set(heldTask, null).catch(() => undefined)
     await $.state.set(claimedTask, { sessionId, slug: answer.slug }).catch(() => undefined)
+    await unsettleT3Thread($)
     await titleClaimedThread($, answer.slug)
     return undefined
   }
@@ -647,7 +669,10 @@ function answerOf($: EngineInterface, command: string, args: string | undefined)
     case 'ledger:worktrees':
       return ledgerText($, ['worktrees', ...given], LONG_TIMEOUT_MS)
     case 'ledger:retire':
-      return ledgerText($, ['task', 'retire', ...given], LONG_TIMEOUT_MS)
+      return ledgerText($, ['task', 'retire', ...given], LONG_TIMEOUT_MS).then(async text => {
+        await settleRetiredThreads($, text)
+        return text
+      })
     case 'ledger:help':
       return Promise.resolve(HELP)
     case 'ledger:root': {
@@ -873,6 +898,13 @@ export const register: Register = (on, options) => {
     }
     return next(e)
   })
+
+  // At once, as the settle-thread lines are in this call's output; T3 itself holds a settle of the calling thread until its turn ends.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (runsLedgerRetire(e.command)) await settleRetiredThreads($, ran.result?.stdout ?? '')
+    return ran
+  }).catch(async ($, e, next) => next(e))
 
   // The first word names another task only when a live task of this repo has that slug; otherwise it is part of the reason. A slug of
   // another task with no reason is a mistake, not this task's reason.
