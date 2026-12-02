@@ -5,6 +5,8 @@ export const STAGES: Readonly<Record<'code' | 'docs' | 'investigation', readonly
   investigation: ['plan', 'investigate', 'report', 'review'],
 };
 export type Kind = keyof typeof STAGES;
+/** The stage of a task whose every stage has passed. */
+export const FINISHED = 'finished';
 export const KINDS = Object.keys(STAGES).join(', ');
 export const isKind = (kind: string): kind is Kind => Object.hasOwn(STAGES, kind);
 

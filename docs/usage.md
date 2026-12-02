@@ -203,6 +203,15 @@ When the last review passes, there is no clear point — a clear before acceptan
 saves nothing. The orchestrator reports the result and asks whether to commit or
 open a PR.
 
+You can let a task skip part of that question. Its autonomy setting is `ask`
+by default, which asks before the commit. At `commit`, the orchestrator commits
+and then asks to push and open the PR. At `push`, it commits and pushes, then
+asks to open the PR. At `pr`, it commits, pushes and opens the PR without
+asking, then records it with `ledger task pr <url>`. The setting applies only
+after verify and review have passed. A task of kind `docs` needs only a passed
+review. Ask the orchestrator to change it, such as "Set the autonomy of this
+task to push"; it runs `ledger notes autonomy push`.
+
 ## The ledger in detail
 
 ### Why it exists

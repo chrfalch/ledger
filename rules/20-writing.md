@@ -41,7 +41,15 @@ whether to commit and open a PR.
   open the PR?", "Proceed?") is a yes/no question. It has fixed answers, so it
   goes in the widget. Give it three options: the action, labelled with what it
   does; "Not yet", which stops and waits; and Close, which saves where the task
-  stands and stops.
+  stands and stops. A task's autonomy setting can replace this question for
+  the commit, push and PR. `ledger task gate pr` says which of them run
+  without asking.
+- A task's autonomy setting applies only once verify and review have passed.
+  A task of kind `docs` needs only a passed review. When the JSON of
+  `ledger task gate pr` has `autonomy.run`, run those actions first, in order. Then, whenever the JSON has a question, ask it. Action
+  `pr` means: open the pull request, then record it with
+  `ledger task pr <url>`. Set the autonomy with
+  `ledger notes autonomy <level>` only when the operator asks.
 - In a multi-select widget, Close ticked with other options runs those
   options, then stops. Close ticked alone runs nothing and stops.
   At the retro question, Close goes on to the finalize question instead of

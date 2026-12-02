@@ -1,11 +1,12 @@
 // @ref LLP 0000#the-notes-commands — where each notes command writes today, and what check finds.
 import path from 'node:path';
+import { AUTONOMY_LEVEL_NAMES, DEFAULT_AUTONOMY, isAutonomy } from './autonomy.js';
 import { fail, Failure } from './failure.js';
 import { exists } from './files.js';
 import { reinstallShed, restoredSentence, type Reinstalled } from './install.js';
 import { mainCheckout } from './git.js';
 import { parseLedger } from './format.js';
-import { isKind, KINDS, STAGES } from './kinds.js';
+import { FINISHED, isKind, KINDS, STAGES } from './kinds.js';
 import { labelsOf } from './labels.js';
 import { CITATION_ADVICE, realPath, SESSION_CITATION } from './paths.js';
 import { addOwnNotes, parseRecord, renderRecord, validateRecord, type Constraint, type Decision, type Question, type Step, type TaskRecord } from './record.js';
@@ -64,13 +65,13 @@ function sizeProblem(record: TaskRecord): string[] {
   return [`The ledger is ${count(markdown.length)} characters, over the limit of ${count(LEDGER_SIZE_LIMIT)}. Shorten the largest sections: ${largest.join(', ')}.`];
 }
 
-const FINISHED = 'finished';
-
 function stageProblems({ kind = 'code', stage }: TaskRecord): string[] {
   if (!isKind(kind)) return [`The kind ${kind} is not one of ${KINDS}.`];
   const stages = STAGES[kind];
   return stage === undefined || stage === FINISHED || stages.includes(stage) ? [] : [`The stage ${stage} is neither ${FINISHED} nor a stage of a ${kind} task: ${stages.join(', ')}.`];
 }
+
+const autonomyProblems = ({ autonomy }: TaskRecord): string[] => (autonomy === undefined || isAutonomy(autonomy) ? [] : [`The autonomy ${autonomy} is not one of ${AUTONOMY_LEVEL_NAMES}.`]);
 
 /** What `ledger notes check` finds beyond the record's shape. A resolved question blocks nothing. */
 function problemsOf(record: TaskRecord): string[] {
@@ -78,6 +79,7 @@ function problemsOf(record: TaskRecord): string[] {
   return [
     ...(record.goal.trim() === '' ? ['The goal is empty.'] : []),
     ...stageProblems(record),
+    ...autonomyProblems(record),
     ...record.questions.flatMap(({ id, blocks, resolved }) =>
       blocks === undefined || resolved || steps.has(String(blocks)) ? [] : [`Question ${id} blocks step ${blocks}, which is not in the plan.`],
     ),
@@ -309,6 +311,18 @@ export function removeLabels(context: Context, name: string | undefined, given: 
 export const removeLabelsText = ({ cwd }: Context, { slug, removed, labels, ...cascade }: ReturnType<typeof removeLabels>): string =>
   `Removed ${removed.join(', ')} from ${slug}, which now has ${labels.length === 0 ? 'no labels' : `the labels ${labels.join(', ')}`}.` +
   cascadeText(cwd, 'removed from', cascade);
+
+/** Sets how far the agent goes at the pr gate without asking (D59). `ask` removes the line, as a task without one asks. */
+export function setAutonomy(context: Context, name: string | undefined, level: string) {
+  const autonomy = isAutonomy(level) ? level : fail(`"${level}" is not an autonomy level. The levels are ${AUTONOMY_LEVEL_NAMES}.`);
+  return write(context, name, (record) => {
+    if (autonomy === DEFAULT_AUTONOMY) delete record.autonomy;
+    else record.autonomy = autonomy;
+    return { autonomy };
+  });
+}
+
+export const setAutonomyText = ({ slug, autonomy }: ReturnType<typeof setAutonomy>): string => `Set the autonomy of ${slug} to ${autonomy}.`;
 
 export function setNext(context: Context, name: string | undefined, text: string) {
   const next = given(text, 'The next step');

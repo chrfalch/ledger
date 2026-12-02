@@ -56,6 +56,8 @@ export type TaskRecord = {
   kind?: string;
   /** Absent for none, so a record never holds an empty list, which its Markdown could not tell from none. */
   labels?: string[];
+  /** Absent is `ask`, so a record never holds that level. Any text reads, so `ledger notes check` can name a wrong one. */
+  autonomy?: string;
   /** A person's `- state:` line from before the status line; one with a status value reads as `status`. */
   state?: string;
   stage?: string;
@@ -102,6 +104,7 @@ const FIELDS = [
   'title',
   'kind',
   'labels',
+  'autonomy',
   'state',
   'stage',
   'reviewRounds',
@@ -173,7 +176,7 @@ function tidy(lines: readonly string[]): string[] {
   return kept;
 }
 
-type LocationKey = 'main' | 'worktree' | 'host' | 'branch' | 'base' | 'designRefs' | 'parent' | 'title' | 'kind' | 'labels' | 'state' | 'stage' | 'reviewRounds' | 'order' | 'dependencies' | 'claim' | 'pr' | 'repo' | 'status' | 'lost';
+type LocationKey = 'main' | 'worktree' | 'host' | 'branch' | 'base' | 'designRefs' | 'parent' | 'title' | 'kind' | 'labels' | 'autonomy' | 'state' | 'stage' | 'reviewRounds' | 'order' | 'dependencies' | 'claim' | 'pr' | 'repo' | 'status' | 'lost';
 
 /**
  * A `- <name>: <value>` bullet under ## Location. `template` is the value ledger.template.md gives it, which reads as
@@ -251,6 +254,7 @@ const BULLETS: Bullet[] = [
   bullet('title', 'title', asText, asText),
   bullet('kind', 'kind', asText, asText),
   bullet('labels', 'labels', parseLabels, (labels) => labels.join(', '), { written: false }),
+  bullet('autonomy', 'autonomy', asText, asText),
   stateBullet,
   bullet('stage', 'stage', asText, asText),
   bullet('review rounds', 'reviewRounds', asCount, String),
@@ -627,7 +631,7 @@ const isRecord = shape(
     next: isText,
   },
   {
-    ...Object.fromEntries((['title', 'kind', 'state', 'stage', 'pr', 'repo', 'worktree', 'host', 'branch', 'main'] as const).map((key) => [key, isText])),
+    ...Object.fromEntries((['title', 'kind', 'autonomy', 'state', 'stage', 'pr', 'repo', 'worktree', 'host', 'branch', 'main'] as const).map((key) => [key, isText])),
     claim: shape({ session: isText, since: isClaimStamp, active: isClaimStamp }),
     parent: isRef,
     order: isWhole,

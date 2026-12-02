@@ -695,6 +695,19 @@ test('a stage note lands in the general notes, before a copied ## Child reports 
   assert.deepEqual(linesOf(read(), /^## Child reports$/), ['### kid', 'Done.']);
 });
 
+test('stage and note lines go to the task own Notes, before a section copied into them, so the pr gate sees the stage lines', async (t) => {
+  const { file, read, notes, run, worktree } = withStage(t, { autonomy: 'pr', stage: 'verify' });
+  const copied = ['## Child reports', '2026-11-20 stage review skipped: a child'];
+  writeLedgerFile(file, `${read()}\n${copied.join('\n')}\n`);
+  passed(await notes('stage', 'verify', 'pass'));
+  passed(await notes('stage', 'review', 'pass'));
+  passed(await notes('note', 'Ready for the PR.'));
+  assert.deepEqual(linesOf(read(), /^## Notes$/), [`${TODAY} stage verify pass`, `${TODAY} stage review pass`, 'Ready for the PR.']);
+  assert.deepEqual(linesOf(read(), /^## Child reports$/), copied.slice(1));
+  const gate = JSON.parse(passed(await run(worktree, 'task', 'gate', 'pr'))) as { autonomy?: unknown };
+  assert.deepEqual(gate.autonomy, { level: 'pr', run: ['commit', 'push', 'pr'] });
+});
+
 test('stage follows the stages of the docs and investigation kinds', async (t) => {
   const docs = withStage(t, { kind: 'docs', stage: 'plan' });
   passed(await docs.notes('stage', 'plan', 'pass'));
@@ -858,6 +871,49 @@ test('check lists an unknown kind, and a stage that is not a stage of the kind',
   assert.match(problems, /red/);
   assert.match(problems, /plan, build, review, pr/);
   assert.equal(passed(await withStage(t, { stage: 'finished' }).notes('check')), 'ok');
+});
+
+const autonomyLines = (markdown: string): string[] => linesOf(markdown, /^## Location$/).filter((line) => line.startsWith('- autonomy:'));
+
+test('autonomy sets the level as a - autonomy: line under ## Location, in place of an earlier one', async (t) => {
+  const { notes, read, app, run } = withWorktree(t);
+  assert.deepEqual(autonomyLines(read()), []);
+  assert.equal(passed(await notes('autonomy', 'commit')), 'Set the autonomy of wt to commit.');
+  assert.deepEqual(autonomyLines(read()), ['- autonomy: commit']);
+  assert.equal(passed(await run(app, 'notes', 'autonomy', 'pr', '--task', 'wt')), 'Set the autonomy of wt to pr.');
+  assert.deepEqual(autonomyLines(read()), ['- autonomy: pr']);
+  const result = JSON.parse(passed(await notes('autonomy', 'push', '--json')));
+  assert.equal(result.ok, true);
+  assert.equal(result.autonomy, 'push');
+  assert.equal(result.slug, 'wt');
+  assert.deepEqual(autonomyLines(read()), ['- autonomy: push']);
+  assert.equal(passed(await notes('check')), 'ok');
+});
+
+test('autonomy ask removes the line, as ask is the level a task has without one', async (t) => {
+  const { notes, read } = withWorktree(t);
+  passed(await notes('autonomy', 'push'));
+  assert.equal(passed(await notes('autonomy', 'ask')), 'Set the autonomy of wt to ask.');
+  assert.deepEqual(autonomyLines(read()), []);
+  assert.doesNotMatch(read(), /autonomy/);
+  assert.equal(passed(await notes('autonomy', 'ask')), 'Set the autonomy of wt to ask.');
+  assert.doesNotMatch(read(), /autonomy/);
+});
+
+test('autonomy refuses a level it does not know, names the four levels, and writes nothing', async (t) => {
+  const { notes, read } = withWorktree(t);
+  passed(await notes('autonomy', 'commit'));
+  const before = read();
+  for (const level of ['yolo', 'PR', '']) {
+    const message = refused(await notes('autonomy', level));
+    assert.match(message, /ask, commit, push, pr/, level);
+    assert.equal(read(), before, level);
+  }
+});
+
+test('check lists an autonomy that is not a level', async (t) => {
+  assert.match(refused(await withStage(t, { autonomy: 'yolo' }).notes('check')), /The autonomy yolo is not one of ask, commit, push, pr\./);
+  for (const autonomy of ['ask', 'commit', 'push', 'pr']) assert.equal(passed(await withStage(t, { autonomy }).notes('check')), 'ok', autonomy);
 });
 
 const reviewRounds = (markdown: string): string | undefined => linesOf(markdown, /^## Location$/).find((line) => line.startsWith('- review rounds:'));
