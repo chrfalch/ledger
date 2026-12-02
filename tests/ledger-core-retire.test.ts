@@ -569,7 +569,7 @@ test('ledger retire refuses ignored files that would be deleted, names them, and
   writeFileSync(path.join(worktree, '.env.local'), 'SECRET=1\n');
   mkdirSync(path.join(worktree, 'node_modules'));
   writeFileSync(path.join(worktree, 'node_modules/x.js'), '');
-  failed(
+  needsOperator(
     ledger(h, app, 'task', 'retire', 'fix-login'),
     /^Not retired: it holds 1 ignored file or folder that would be deleted: \.env\.local\. Add --force to retire it anyway\. Ignored files are lost with the worktree\.$/m,
   );
@@ -623,7 +623,7 @@ test('ledger retire does not count top-level ignored ios/ and android/, which ex
   writeFileSync(path.join(worktreeOf(app, 'nested'), 'packages/a/ios/Podfile.lock'), '');
   ok(ledger(h, app, 'task', 'retire', 'fix-login'));
   assert.equal(existsSync(worktreeOf(app, 'fix-login')), false);
-  failed(ledger(h, app, 'task', 'retire', 'nested'), /^Not retired: it holds 1 ignored file or folder that would be deleted: packages\/a\/ios\/\. Add --force/m);
+  needsOperator(ledger(h, app, 'task', 'retire', 'nested'), /^Not retired: it holds 1 ignored file or folder that would be deleted: packages\/a\/ios\/\. Add --force/m);
 });
 
 test('ledger retire refuses and names ignored files whose names git quotes: a space, a non-ASCII letter', (t) => {
@@ -633,7 +633,7 @@ test('ledger retire refuses and names ignored files whose names git quotes: a sp
   const worktree = worktreeOf(app, 'fix-login');
   for (const name of ['secret notes.txt', 'nøkkel.env']) {
     writeFileSync(path.join(worktree, name), 'SECRET=1\n');
-    failed(ledger(h, app, 'task', 'retire', 'fix-login'), new RegExp(`^Not retired: it holds 1 ignored file or folder that would be deleted: ${escapeRegExp(name)}\\. Add --force`, 'm'));
+    needsOperator(ledger(h, app, 'task', 'retire', 'fix-login'), new RegExp(`^Not retired: it holds 1 ignored file or folder that would be deleted: ${escapeRegExp(name)}\\. Add --force`, 'm'));
     rmSync(path.join(worktree, name));
   }
   assert.ok(existsSync(worktree));
@@ -661,7 +661,7 @@ test('ledger retire does not count ignored files that tools make again: Xcode, G
   assert.equal(existsSync(worktree), false);
   mkdirSync(path.join(worktreeOf(app, 'bundled'), 'bundle'));
   writeFileSync(path.join(worktreeOf(app, 'bundled'), 'bundle/x'), '');
-  failed(ledger(h, app, 'task', 'retire', 'bundled'), /^Not retired: it holds 1 ignored file or folder that would be deleted: bundle\/\. Add --force/m);
+  needsOperator(ledger(h, app, 'task', 'retire', 'bundled'), /^Not retired: it holds 1 ignored file or folder that would be deleted: bundle\/\. Add --force/m);
 });
 
 test('ledger retire lists at most five ignored paths, then how many more, folders with their slash', (t) => {
@@ -672,9 +672,9 @@ test('ledger retire lists at most five ignored paths, then how many more, folder
   mkdirSync(path.join(worktree, 'secrets'));
   writeFileSync(path.join(worktree, 'secrets/key'), '');
   writeFileSync(path.join(worktree, 'a.local'), '');
-  failed(ledger(h, app, 'task', 'retire', 'fix-login'), /it holds 2 ignored files and folders that would be deleted: a\.local, secrets\/\. Add --force/m);
+  needsOperator(ledger(h, app, 'task', 'retire', 'fix-login'), /it holds 2 ignored files and folders that would be deleted: a\.local, secrets\/\. Add --force/m);
   for (const name of ['b', 'c', 'd', 'e', 'f']) writeFileSync(path.join(worktree, `${name}.local`), '');
-  failed(ledger(h, app, 'task', 'retire', 'fix-login'), /it holds 7 ignored files and folders that would be deleted: a\.local, b\.local, c\.local, d\.local, e\.local and 2 more\. Add --force/m);
+  needsOperator(ledger(h, app, 'task', 'retire', 'fix-login'), /it holds 7 ignored files and folders that would be deleted: a\.local, b\.local, c\.local, d\.local, e\.local and 2 more\. Add --force/m);
 });
 
 test('ledger retire names uncommitted changes and ignored files together when a worktree has both', (t) => {
@@ -683,7 +683,7 @@ test('ledger retire names uncommitted changes and ignored files together when a 
   ignoreIn(app, ['.env.local']);
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), '.env.local'), '');
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), 'scratch.txt'), '');
-  failed(
+  needsOperator(
     ledger(h, app, 'task', 'retire', 'fix-login'),
     /^Not retired: it has 1 uncommitted change; it holds 1 ignored file or folder that would be deleted: \.env\.local\. Add --force to retire it anyway\. Uncommitted changes and ignored files are lost with the worktree\.$/m,
   );
@@ -703,7 +703,7 @@ test('ledger task abandon refuses ignored files without --force too', (t) => {
   worktreeTask(h, app, { slug: 'fix-login' });
   ignoreIn(app, ['.env.local']);
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), '.env.local'), '');
-  failed(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'), /^Not abandoned: it holds 1 ignored file or folder that would be deleted: \.env\.local\. Add --force to abandon it anyway\./m);
+  needsOperator(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'), /^Not abandoned: it holds 1 ignored file or folder that would be deleted: \.env\.local\. Add --force to abandon it anyway\./m);
   assert.ok(existsSync(worktreeOf(app, 'fix-login')));
 });
 
