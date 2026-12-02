@@ -5,6 +5,7 @@ import { fail } from './failure.js';
 import { folderEntries, holdsAnything, isTaken, treeEntries } from './files.js';
 import { isReadableSlug, parseLedger, serializeLedger, type Child } from './format.js';
 import {
+  allIgnoredPaths,
   branchPrs,
   changedFiles,
   checkoutRoot,
@@ -28,7 +29,7 @@ import { keyAndAliases, type Archive, type LedgerStore } from './store.js';
 import { namedRepos } from './show.js';
 import { findNamed, findTasks, inRepo, locateChild, mainNamedByParent, namedChildren, retiredCopyOf, sameTask, storedRepoOf, storedTasks, type RepoOf, type Task } from './tasks.js';
 import { plural } from './views.js';
-import { below, deleteInBackground, linkAboveBuildFolders, removedWorktreeXcodeFolder, xcodeFolderOf } from './worktrees.js';
+import { below, comesBack, deleteInBackground, linkAboveBuildFolders, removedWorktreeXcodeFolder, xcodeFolderOf } from './worktrees.js';
 import { readLedger, shellWord, today, updateLedger, type Context } from './write.js';
 
 /** bin/ledger as one shell word, so the commands that messages name can be pasted as they are. */
@@ -55,7 +56,7 @@ export type EvidenceProblem =
   | { kind: 'evidence-unreadable'; entry: string; error: string };
 
 /** `evidence` is set when the folder holds anything. */
-export type WorktreeFacts = { folder: string; state: BranchState; evidence?: string; evidenceProblem?: EvidenceProblem; buildFolders: string[] };
+export type WorktreeFacts = { folder: string; state: BranchState; ignored: string[]; evidence?: string; evidenceProblem?: EvidenceProblem; buildFolders: string[] };
 
 /** The worktree `folder` of the repo at `main`, which git removed while it still lists it, with the state of its branch. */
 export type RemovedWorktree = { main: string; folder: string; state: BranchState; buildFolders: string[] };
@@ -147,13 +148,14 @@ export type Blocker =
   | { kind: 'children'; names: string[] }
   | { kind: 'missing-child'; name: string }
   | { kind: 'dirty'; count: number }
+  | { kind: 'ignored'; paths: string[] }
   | { kind: 'unmerged'; detached?: true }
   | { kind: 'elsewhere'; worktree?: string; lost?: string }
   | { kind: 'evidence'; name: string; copy: string; evidenceLocation: string; evidence: string }
   | { kind: 'retired-copy'; name: string; location: string }
   | EvidenceProblem;
 
-const isForceable = ({ kind }: Blocker): boolean => kind === 'children' || kind === 'missing-child' || kind === 'dirty' || kind === 'unmerged' || kind === 'elsewhere';
+const isForceable = ({ kind }: Blocker): boolean => kind === 'children' || kind === 'missing-child' || kind === 'dirty' || kind === 'ignored' || kind === 'unmerged' || kind === 'elsewhere';
 
 export type RetireAction =
   /**
@@ -272,6 +274,7 @@ export function planRetire(facts: RetireFacts, { force }: { force: boolean }): R
   }
   if (worktree !== undefined) {
     if (worktree.state.dirty > 0) blockers.push({ kind: 'dirty', count: worktree.state.dirty });
+    if (worktree.ignored.length > 0) blockers.push({ kind: 'ignored', paths: worktree.ignored });
     if (!isMerged(worktree.state)) {
       if (facts.command.verb === 'retire') blockers.push({ kind: 'unmerged' });
       else if (worktree.state.branch === undefined) blockers.push({ kind: 'unmerged', detached: true });
@@ -356,6 +359,10 @@ function stateFacts(folder: string, main: string, warnings: string[], verb: Verb
   const changes = changedFiles(folder) ?? fail(`Could not read the state of ${folder}: git status failed.`);
   return branchState(folder, main, currentBranch(folder), commitOf(folder, 'HEAD'), changes.length, warnings, verb);
 }
+
+/** The ignored files and folders of `folder` that `git worktree remove` deletes without --force and that do not come back on their own. */
+const lostIgnored = (folder: string): string[] =>
+  (allIgnoredPaths(folder) ?? fail(`Could not read the ignored files of ${folder}: git status failed.`)).filter((entry) => !comesBack(entry));
 
 /** The state of `branch`, checked out at `head`, read in `folder`, a checkout of the repo at `main`, with `dirty` uncommitted changes. */
 function branchState(folder: string, main: string, branch: string | undefined, head: string | undefined, dirty: number, warnings: string[], verb: Verb): BranchState {
@@ -530,6 +537,7 @@ export function readRetire(context: Context, slug: string | undefined, command: 
     worktree = {
       folder,
       state: stateFacts(folder, main, warnings, command.verb),
+      ignored: lostIgnored(folder),
       ...(folderEntries(evidence).length > 0 ? { evidence } : {}),
       ...(problem === undefined ? {} : { evidenceProblem: problem }),
       buildFolders: xcode === undefined || xcode.keptBecause !== undefined ? [] : [xcode.path],
@@ -645,6 +653,11 @@ function reasonOf(blocker: Blocker): string {
       return `child ${blocker.name} has no ledger anywhere`;
     case 'dirty':
       return `it has ${plural(blocker.count, 'uncommitted change')}`;
+    case 'ignored': {
+      const shown = blocker.paths.slice(0, 5).join(', ');
+      const more = blocker.paths.length > 5 ? ` and ${blocker.paths.length - 5} more` : '';
+      return `it holds ${plural(blocker.paths.length, 'ignored file or folder', 'ignored files and folders')} that would be deleted: ${shown}${more}`;
+    }
     case 'unmerged':
       return blocker.detached ? 'its detached HEAD has commits that are not merged and that no branch keeps, so they would be lost' : 'its branch is not merged';
     case 'elsewhere':
@@ -698,6 +711,12 @@ function remedy(blocker: Blocker, again: string, slug: string): string {
   }
 }
 
+function lostWith(blockers: Blocker[]): string {
+  const ignored = blockers.some(({ kind }) => kind === 'ignored');
+  if (!ignored) return 'Uncommitted changes are lost with the worktree.';
+  return blockers.some(({ kind }) => kind === 'dirty') ? 'Uncommitted changes and ignored files are lost with the worktree.' : 'Ignored files are lost with the worktree.';
+}
+
 /** The lines that say why the plan stops, old wording kept: the children first, as the old script checked them first. */
 function refusal({ task, blockers, command }: RetirePlan, force: boolean): string {
   const lines: string[] = [];
@@ -712,8 +731,8 @@ function refusal({ task, blockers, command }: RetirePlan, force: boolean): strin
   for (const blocker of blockers) {
     if (blocker.kind === 'elsewhere' && !force) lines.push(`${not} ${reasonOf(blocker)}. Add --force to archive its ledger and remove it from the store; no worktree is removed.`);
   }
-  const state = force ? [] : blockers.filter(({ kind }) => kind === 'dirty' || kind === 'unmerged');
-  if (state.length > 0) lines.push(`${not} ${state.map(reasonOf).join(' and ')}. Add --force to ${command.verb} it anyway. Uncommitted changes are lost with the worktree.`);
+  const state = force ? [] : blockers.filter(({ kind }) => kind === 'dirty' || kind === 'ignored' || kind === 'unmerged');
+  if (state.length > 0) lines.push(`${not} ${state.map(reasonOf).join('; ')}. Add --force to ${command.verb} it anyway. ${lostWith(state)}`);
   for (const blocker of blockers) {
     if (!isForceable(blocker)) lines.push(`${not} ${reasonOf(blocker)}. ${remedy(blocker, rerunLine(command, task.slug), task.slug)}`);
   }

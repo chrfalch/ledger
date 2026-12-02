@@ -220,6 +220,20 @@ export const ignoredPaths = (folder: string): string[] | undefined =>
     ?.filter((entry) => entry.startsWith('!! ') && !entry.startsWith('!! "'))
     .map((entry) => entry.slice('!! '.length));
 
+/** ignoredPaths with every path, also those git would quote, as `-z` leaves them unquoted. */
+export function allIgnoredPaths(folder: string): string[] | undefined {
+  const fields = git(folder, 'status', '--porcelain', '-z', '--ignored')?.split('\0');
+  if (fields === undefined) return undefined;
+  const ignored: string[] = [];
+  for (let at = 0; at < fields.length; at++) {
+    const field = fields[at] ?? '';
+    if (field.startsWith('!! ')) ignored.push(field.slice('!! '.length));
+    // A rename or copy is followed by a field of its own with the old path.
+    else if (/^[RC]|^.[RC]/.test(field)) at++;
+  }
+  return ignored;
+}
+
 /** YYYY-MM-DD of the last commit. */
 export const lastCommitDate = (folder: string): string | undefined => line(folder, 'log', '-1', '--format=%cs');
 

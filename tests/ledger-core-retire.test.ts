@@ -550,7 +550,158 @@ test('ledger retire lists every reason together when a worktree is both dirty an
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), 'a.txt'), 'x');
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), 'b.txt'), 'x');
   noPr(h);
-  failed(ledger(h, app, 'task', 'retire', 'fix-login'), /^Not retired: it has 2 uncommitted changes and its branch is not merged\. Add --force/m);
+  failed(ledger(h, app, 'task', 'retire', 'fix-login'), /^Not retired: it has 2 uncommitted changes; its branch is not merged\. Add --force/m);
+});
+
+/** Ignores `patterns` in every checkout of the repo, as a .gitignore would, without changing a tracked file. */
+function ignoreIn(app: string, patterns: string[]): void {
+  writeFileSync(path.join(app, '.git/info/exclude'), ['.claude/', ...patterns, ''].join('\n'));
+}
+
+test('ledger retire refuses ignored files that would be deleted, names them, and keeps the worktree; --force retires anyway', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  ignoreIn(app, ['.env.local', 'node_modules/']);
+  const worktree = worktreeOf(app, 'fix-login');
+  writeFileSync(path.join(worktree, '.env.local'), 'SECRET=1\n');
+  mkdirSync(path.join(worktree, 'node_modules'));
+  writeFileSync(path.join(worktree, 'node_modules/x.js'), '');
+  failed(
+    ledger(h, app, 'task', 'retire', 'fix-login'),
+    /^Not retired: it holds 1 ignored file or folder that would be deleted: \.env\.local\. Add --force to retire it anyway\. Ignored files are lost with the worktree\.$/m,
+  );
+  assert.ok(existsSync(path.join(worktree, '.env.local')));
+  assert.deepEqual(archiveList(h, app), []);
+  ok(ledger(h, app, 'task', 'retire', 'fix-login', '--force'));
+  assert.equal(existsSync(worktree), false);
+  assert.deepEqual(archiveList(h, app), [`${today()}-fix-login.json`]);
+});
+
+test('ledger retire does not count ignored files that come back on their own: build and package folders, .DS_Store, logs', (t) => {
+  const { h, app } = setup(t);
+  // Tracked files in ios/ and packages/a/, as in a real app, so git lists the ignored folders inside them, not the folders.
+  for (const file of ['ios/Podfile', 'packages/a/package.json']) {
+    mkdirSync(path.dirname(path.join(app, file)), { recursive: true });
+    writeFileSync(path.join(app, file), '');
+    git(h, app, 'add', file);
+  }
+  git(h, app, 'commit', '--quiet', '-m', 'app');
+  git(h, app, 'push', '--quiet', 'origin', 'main');
+  worktreeTask(h, app, { slug: 'fix-login' });
+  ignoreIn(app, ['node_modules/', 'build/', 'Pods/', 'dist/', '.DS_Store', '*.log', '*.tsbuildinfo']);
+  const worktree = worktreeOf(app, 'fix-login');
+  for (const folder of ['node_modules', 'build', 'ios/Pods', 'packages/a/dist']) {
+    mkdirSync(path.join(worktree, folder), { recursive: true });
+    writeFileSync(path.join(worktree, folder, 'x'), '');
+  }
+  for (const file of ['.DS_Store', 'ios/.DS_Store', 'npm-debug.log', 'tsconfig.tsbuildinfo']) writeFileSync(path.join(worktree, file), '');
+  ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  assert.equal(existsSync(worktree), false);
+});
+
+test('ledger retire does not count top-level ignored ios/ and android/, which expo prebuild makes again, but counts a nested ios/', (t) => {
+  const { h, app } = setup(t);
+  mkdirSync(path.join(app, 'packages/a'), { recursive: true });
+  writeFileSync(path.join(app, 'packages/a/package.json'), '');
+  git(h, app, 'add', 'packages/a/package.json');
+  git(h, app, 'commit', '--quiet', '-m', 'app');
+  git(h, app, 'push', '--quiet', 'origin', 'main');
+  worktreeTask(h, app, { slug: 'fix-login' });
+  worktreeTask(h, app, { slug: 'nested' });
+  ignoreIn(app, ['ios/', 'android/']);
+  for (const slug of ['fix-login', 'nested']) {
+    const worktree = worktreeOf(app, slug);
+    for (const file of ['ios/Podfile.lock', 'android/app/build.gradle']) {
+      mkdirSync(path.dirname(path.join(worktree, file)), { recursive: true });
+      writeFileSync(path.join(worktree, file), '');
+    }
+  }
+  mkdirSync(path.join(worktreeOf(app, 'nested'), 'packages/a/ios'));
+  writeFileSync(path.join(worktreeOf(app, 'nested'), 'packages/a/ios/Podfile.lock'), '');
+  ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  assert.equal(existsSync(worktreeOf(app, 'fix-login')), false);
+  failed(ledger(h, app, 'task', 'retire', 'nested'), /^Not retired: it holds 1 ignored file or folder that would be deleted: packages\/a\/ios\/\. Add --force/m);
+});
+
+test('ledger retire refuses and names ignored files whose names git quotes: a space, a non-ASCII letter', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  ignoreIn(app, ['secret notes.txt', 'nøkkel.env']);
+  const worktree = worktreeOf(app, 'fix-login');
+  for (const name of ['secret notes.txt', 'nøkkel.env']) {
+    writeFileSync(path.join(worktree, name), 'SECRET=1\n');
+    failed(ledger(h, app, 'task', 'retire', 'fix-login'), new RegExp(`^Not retired: it holds 1 ignored file or folder that would be deleted: ${escapeRegExp(name)}\\. Add --force`, 'm'));
+    rmSync(path.join(worktree, name));
+  }
+  assert.ok(existsSync(worktree));
+});
+
+test('ledger retire does not count ignored files that tools make again: Xcode, Gradle, Expo, Python, ESLint, vendor/bundle', (t) => {
+  const { h, app } = setup(t);
+  mkdirSync(path.join(app, 'vendor'));
+  writeFileSync(path.join(app, 'vendor/README'), '');
+  git(h, app, 'add', 'vendor/README');
+  git(h, app, 'commit', '--quiet', '-m', 'vendor');
+  git(h, app, 'push', '--quiet', 'origin', 'main');
+  worktreeTask(h, app, { slug: 'fix-login' });
+  worktreeTask(h, app, { slug: 'bundled' });
+  const folders = ['xcuserdata', '.cxx', '.kotlin', '__pycache__', '.venv', '.pytest_cache', 'vendor/bundle'];
+  const files = ['.xcode.env.local', 'local.properties', 'expo-env.d.ts', '.eslintcache'];
+  ignoreIn(app, [...folders.map((folder) => `/${folder}/`), ...files, '/bundle/']);
+  const worktree = worktreeOf(app, 'fix-login');
+  for (const folder of folders) {
+    mkdirSync(path.join(worktree, folder), { recursive: true });
+    writeFileSync(path.join(worktree, folder, 'x'), '');
+  }
+  for (const file of files) writeFileSync(path.join(worktree, file), '');
+  ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  assert.equal(existsSync(worktree), false);
+  mkdirSync(path.join(worktreeOf(app, 'bundled'), 'bundle'));
+  writeFileSync(path.join(worktreeOf(app, 'bundled'), 'bundle/x'), '');
+  failed(ledger(h, app, 'task', 'retire', 'bundled'), /^Not retired: it holds 1 ignored file or folder that would be deleted: bundle\/\. Add --force/m);
+});
+
+test('ledger retire lists at most five ignored paths, then how many more, folders with their slash', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  ignoreIn(app, ['*.local', 'secrets/']);
+  const worktree = worktreeOf(app, 'fix-login');
+  mkdirSync(path.join(worktree, 'secrets'));
+  writeFileSync(path.join(worktree, 'secrets/key'), '');
+  writeFileSync(path.join(worktree, 'a.local'), '');
+  failed(ledger(h, app, 'task', 'retire', 'fix-login'), /it holds 2 ignored files and folders that would be deleted: a\.local, secrets\/\. Add --force/m);
+  for (const name of ['b', 'c', 'd', 'e', 'f']) writeFileSync(path.join(worktree, `${name}.local`), '');
+  failed(ledger(h, app, 'task', 'retire', 'fix-login'), /it holds 7 ignored files and folders that would be deleted: a\.local, b\.local, c\.local, d\.local, e\.local and 2 more\. Add --force/m);
+});
+
+test('ledger retire names uncommitted changes and ignored files together when a worktree has both', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  ignoreIn(app, ['.env.local']);
+  writeFileSync(path.join(worktreeOf(app, 'fix-login'), '.env.local'), '');
+  writeFileSync(path.join(worktreeOf(app, 'fix-login'), 'scratch.txt'), '');
+  failed(
+    ledger(h, app, 'task', 'retire', 'fix-login'),
+    /^Not retired: it has 1 uncommitted change; it holds 1 ignored file or folder that would be deleted: \.env\.local\. Add --force to retire it anyway\. Uncommitted changes and ignored files are lost with the worktree\.$/m,
+  );
+});
+
+test('ledger retire --dry-run --json shows ignored files as a blocker --force lifts', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  ignoreIn(app, ['.env.local']);
+  writeFileSync(path.join(worktreeOf(app, 'fix-login'), '.env.local'), '');
+  const plan = JSON.parse(ledger(h, app, 'task', 'retire', 'fix-login', '--dry-run', '--json').stdout);
+  assert.deepEqual(plan.blockers, [{ kind: 'ignored', reason: 'it holds 1 ignored file or folder that would be deleted: .env.local', forceable: true }]);
+});
+
+test('ledger task abandon refuses ignored files without --force too', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  ignoreIn(app, ['.env.local']);
+  writeFileSync(path.join(worktreeOf(app, 'fix-login'), '.env.local'), '');
+  failed(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'), /^Not abandoned: it holds 1 ignored file or folder that would be deleted: \.env\.local\. Add --force to abandon it anyway\./m);
+  assert.ok(existsSync(worktreeOf(app, 'fix-login')));
 });
 
 test('ledger retire counts a merged PR that ends at HEAD as merged: no --force, and the branch is deleted', (t) => {
@@ -606,14 +757,16 @@ test('ledger retire warns when gh cannot tell about PRs, and decides on the comm
   assert.match(ran.stderr, /^warning: .*gh pr list/m);
 });
 
-/** A worktree task whose folder holds an untracked bin/ledger, as one that deploy ran from does. */
+/** A worktree task whose folder holds bin/ledger, tracked in the repo, as one that deploy ran from does. */
 function deployedFromWorktree(t: TestContext) {
   const { h, app } = setup(t);
-  writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\nbin/\n');
+  mkdirSync(path.join(app, 'bin'));
+  writeFileSync(path.join(app, 'bin/ledger'), '');
+  git(h, app, 'add', 'bin/ledger');
+  git(h, app, 'commit', '--quiet', '-m', 'add bin/ledger');
+  git(h, app, 'push', '--quiet', 'origin', 'main');
   worktreeTask(h, app, { slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
-  mkdirSync(path.join(worktree, 'bin'));
-  writeFileSync(path.join(worktree, 'bin/ledger'), '');
   mkdirSync(path.join(h, '.local/bin'), { recursive: true });
   mkdirSync(path.join(h, '.claude/bin'), { recursive: true });
   return { h, app, worktree };

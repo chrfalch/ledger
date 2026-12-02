@@ -241,6 +241,7 @@ const COMMANDS: Command[] = [
   { usage: 'rev-list --count *', answer: countAhead },
   { usage: 'status --porcelain', answer: (here) => status(here, false) },
   { usage: 'status --porcelain --ignored', answer: (here) => status(here, true) },
+  { usage: 'status --porcelain -z --ignored', answer: ({ checkout }) => done((checkout.status ?? []).map((entry) => `${entry}\0`).join('')) },
   { usage: 'worktree repair *', answer: repairWorktree },
   { usage: 'worktree prune', answer: pruneWorktrees },
   { usage: 'update-ref -d * *', answer: deleteRef },
