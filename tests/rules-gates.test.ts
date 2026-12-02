@@ -186,7 +186,7 @@ test('rule 10 states each ledger rule in exact words', () => {
     'Keep the ledger under ~4k tokens.',
     'Never pass `--force`.',
     'Never remove or delete a worktree whose ledger is unarchived.',
-    "A ticked option is the operator's approval to run it.",
+    "Each chosen option is the operator's approval to run it; Keep retires nothing.",
   ]) {
     assert.ok(rule.includes(sentence), `rule 10 lacks: ${sentence}`);
   }
@@ -399,9 +399,9 @@ test('docs/fleet.md links to rules 10 and 40 instead of copying the agent table'
   assert.ok(!fleetLines.filter((line) => line.startsWith('|')).map(tableHeaderCells).includes(tableHeaderCells(agentHeader)), 'docs/fleet.md copies the agent table of rule 40');
 });
 
-test('rule 10 ends a task with the question ledger task gate finalize prints, and repeats it up the tree', () => {
+test('rule 10 ends a task with the questions ledger task gate finalize prints, and repeats them up the tree', () => {
   const rule = flatRule10();
-  assert.match(rule, /End of task\.[^]*ask the question `ledger task gate finalize` prints/);
+  assert.match(rule, /End of task\.[^]*ask the questions `ledger task gate finalize` prints/);
   assert.match(rule, /`\/ledger:retire <slug> --dry-run` for each ticked retire/);
   assert.match(rule, /On "Finalize <parent>", ask `ledger task gate finalize <parent>`/);
   assert.match(rule, /At the top of the tree, say the tree is done\./);
@@ -423,7 +423,7 @@ test('rule 10 merges a PR only on "Merge now", and ends a task with no PR only o
   );
   const [merge, goal, end] = ['- **Merge.**', '- **Goal met.**', '- **End of task.**'].map((bullet) => rule.indexOf(bullet));
   assert.ok(merge < goal && goal < end, 'the Merge and Goal met bullets come right before End of task');
-  assert.match(rule, /- \*\*End of task\.\*\* When a task becomes done, [^*]*ask the question `ledger task gate finalize` prints\. It is multi-select\./);
+  assert.match(rule, /- \*\*End of task\.\*\* When a task becomes done, [^*]*ask the questions `ledger task gate finalize` prints, in one widget\. Each chosen option is the operator's approval to run it; Keep retires nothing\./);
 });
 
 test('rule 10 runs the autonomy actions of the pr gate before any question, as a full grant prints none (D59)', () => {
@@ -477,7 +477,7 @@ test('rule 10 asks the retro question before the finalize question, and saves le
   assert.match(step, /Saving nothing is a normal result/);
   assert.match(step, /auto memory, or to a rule file/);
   assert.match(step, /never [^.]*ledger/i);
-  assert.match(end, /In every case, then ask the question `ledger task gate finalize` prints\./);
+  assert.match(end, /Then always ask the questions `ledger task gate finalize` prints, in one widget\./);
 });
 
 /** The Failure gate of rule 10 with each run of whitespace collapsed to one space. */

@@ -19,10 +19,10 @@ export type GateDefinition = {
   /** The question about `task`: the task's slug, or "this task" when none is known. */
   question: (task: string) => string;
   multiSelect: boolean;
-  /** One to three actions, the recommended one first. Close is added after them. */
+  /** One to three actions, the recommended one first. Close is added after them, unless `close` is false. */
   actions: GateAction[];
-  /** What Close does, when it is not the default of saving where the task stands. */
-  close?: string;
+  /** What Close does, when it is not the default of saving where the task stands; false leaves Close out. */
+  close?: string | false;
 };
 
 export type GateQuestion = { question: string; header: string; multiSelect: boolean; options: GateAction[] };
@@ -40,6 +40,7 @@ export function buildGate(gate: GateDefinition, slug?: string): GateQuestion {
   };
   if (gate.header.length === 0 || gate.header.length > MAX_HEADER) refuse(`needs a header of 1 to ${MAX_HEADER} characters, not "${gate.header}".`);
   if (gate.actions.length === 0) refuse('needs at least one action.');
+  if (gate.close === false && gate.actions.length < 2) refuse('needs at least two actions when it has no Close.');
   if (gate.actions.length > MAX_ACTIONS) refuse(`has ${gate.actions.length} actions; a gate gives at most three actions, plus Close.`);
   for (const { label, description } of gate.actions) {
     if (label.trim() === '') refuse('has an action with an empty label.');
@@ -54,7 +55,7 @@ export function buildGate(gate: GateDefinition, slug?: string): GateQuestion {
     options: [
       { label: `${recommended.label} (Recommended)`, description: recommended.description },
       ...others.map(({ label, description }) => ({ label, description })),
-      { label: 'Close', description: gate.close ?? (gate.multiSelect ? MULTI_SELECT_CLOSE : CLOSE) },
+      ...(gate.close === false ? [] : [{ label: 'Close', description: gate.close ?? (gate.multiSelect ? MULTI_SELECT_CLOSE : CLOSE) }]),
     ],
   };
 }

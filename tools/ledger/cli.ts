@@ -631,7 +631,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     });
   taskGroup
     .command('gate')
-    .description('Print the question to ask the operator at a gate, as one AskUserQuestion question in JSON: the recommended action first, Close last. The pr gate may also list actions to run first in autonomy.run, and when it runs them all it prints no question.')
+    .description('Print the question to ask the operator at a gate, as one AskUserQuestion question in JSON: the recommended action first, Close last. The pr gate may also list actions to run first in autonomy.run, and when it runs them all it prints no question. The finalize gate prints a list of one or two questions, as its Retire or Keep question has no Close.')
     .argument('<name>', `the gate: ${ALL_GATE_NAMES.join(', ')}`)
     .argument('[slug]', 'the task the question names; by default the task of the worktree you are in')
     .addOption(new Option('--lesson <text>', 'a lesson for the retro gate, as "<label> — <description>"; repeat for up to three').argParser(repeated))

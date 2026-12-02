@@ -1098,7 +1098,8 @@ the rules. The agent follows them.
 
 At a gate, the agent asks the operator with the question widget. For the gates
 that `ledger task gate <name>` knows, `plan`, `pr`, `merge`, `goal`, `abandon`, `retro` and `finalize` today, the question comes
-from that command, not from the rule text. The agent writes any other gate
+from that command, not from the rule text. `finalize` prints one or two
+questions, and its Retire or Keep question has no Close. The agent writes any other gate
 itself, by the same rules: one to three actions, the recommended one first, and
 Close last.
 `rules/20-writing.md` says how to ask everything else.

@@ -150,8 +150,9 @@ The **task ledger** records the task. See `ledger --help`.
   `ledger task gate retro --lesson "<label> — <description>"` prints, with at
   most three lessons. Saving nothing is a normal result. Save each ticked
   lesson to auto memory, or to a rule file; never to the ledger.
-  In every case, then ask the question `ledger task gate finalize` prints. It is
-  multi-select. A ticked option is the operator's approval to run it.
+  Then always ask the questions `ledger task gate finalize` prints, in one
+  widget. Each chosen option is the operator's approval to run it; Keep
+  retires nothing.
   1. Run `/ledger:retire <slug> --dry-run` for each ticked retire. Stop on any
      problem it names, and say what is missing. Ask before you discard any
      change.
