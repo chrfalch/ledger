@@ -355,12 +355,12 @@ test('ledger task gate finalize outside a task, with no slug, says to name one',
 
 test('ledger task gate names the finalize gate in its help, and an unknown name exits 1 and lists the gates', async (t) => {
   const task = bare(t);
-  assert.match(ok(await gate(task, task.h, '--help')), /plan, pr, merge, goal, abandon, finalize/);
+  assert.match(ok(await gate(task, task.h, '--help')), /plan, pr, merge, goal, abandon, retro, finalize/);
   const ran = await gate(task, task.h, 'ship');
   assert.equal(ran.status, 1);
   assert.equal(ran.stdout, '');
   assert.match(ran.stderr, /"ship"/);
-  assert.match(ran.stderr, /plan, pr, merge, goal, abandon, finalize/);
+  assert.match(ran.stderr, /plan, pr, merge, goal, abandon, retro, finalize/);
 });
 
 test('the abandon gate asks to abandon the task, offers Abandon task, Not yet and Close, and closes as the pr gate does', () => {
@@ -413,6 +413,70 @@ test('ledger task gate goal asks whether the goal of a task with no PR is met, w
   assert.equal(gateQuestion('goal').question, 'Every stage of this task has passed. Is its goal met?');
 });
 
-test('the gates come in the order of the lifecycle: plan, pr, merge, goal, abandon, finalize', () => {
-  assert.deepEqual(ALL_GATE_NAMES, ['plan', 'pr', 'merge', 'goal', 'abandon', 'finalize']);
+test('the gates come in the order of the lifecycle: plan, pr, merge, goal, abandon, retro, finalize', () => {
+  assert.deepEqual(ALL_GATE_NAMES, ['plan', 'pr', 'merge', 'goal', 'abandon', 'retro', 'finalize']);
+});
+
+test('ledger task gate retro offers the lessons as a tick list, the first recommended, and Close saves none (D56)', async (t) => {
+  const task = bare(t);
+  const question = JSON.parse(ok(await gate(task, task.h, 'retro', 'fix-login', '--lesson', 'A — a', '--lesson', 'B  —  b '))) as GateQuestion;
+  assertQuestionShape(question);
+  assert.deepEqual(question, {
+    question: 'fix-login is finished. Which lessons should be saved for later tasks? Each ticked lesson goes to auto memory or a rule file, never the ledger.',
+    header: 'Retro',
+    multiSelect: true,
+    options: [
+      { label: 'A (Recommended)', description: 'a' },
+      { label: 'B', description: 'b' },
+      { label: 'Close', description: 'Save only the ticked lessons; ticked alone, none. The finalize question follows.' },
+    ],
+  });
+});
+
+test('ledger task gate retro splits a lesson on its first dash, and without a slug asks about this task', async (t) => {
+  const task = bare(t);
+  const question = JSON.parse(ok(await gate(task, task.h, 'retro', '--lesson', 'Ask first — a rule — with a dash'))) as GateQuestion;
+  assert.deepEqual(question.options[0], { label: 'Ask first (Recommended)', description: 'a rule — with a dash' });
+  assert.match(question.question, /^this task is finished\./);
+});
+
+test('ledger task gate retro refuses no lesson, more than three, or a lesson not in the form "<label> — <description>"', async (t) => {
+  const task = bare(t);
+  const refused = async (args: string[], message: RegExp): Promise<void> => {
+    const ran = await gate(task, task.h, 'retro', 'fix-login', ...args);
+    assert.equal(ran.status, 1, args.join(' '));
+    assert.equal(ran.stdout, '');
+    assert.match(ran.stderr, message);
+  };
+  await refused([], /No lesson to ask about\. Saving nothing is a normal result: skip the retro and ask the finalize question\./);
+  await refused(['A — a', 'B — b', 'C — c', 'D — d'].flatMap((lesson) => ['--lesson', lesson]), /at most three lessons/);
+  for (const lesson of ['A - a', 'A —a', ' — a', 'A — ']) await refused(['--lesson', lesson], /<label> — <description>/);
+});
+
+test('ledger task gate retro refuses a lesson on two lines, a label used twice, or a label named Close', async (t) => {
+  const task = bare(t);
+  const refused = async (lessons: string[], message: RegExp): Promise<void> => {
+    const ran = await gate(task, task.h, 'retro', 'fix-login', ...lessons.flatMap((lesson) => ['--lesson', lesson]));
+    assert.equal(ran.status, 1, lessons.join(' | '));
+    assert.equal(ran.stdout, '');
+    assert.match(ran.stderr, message);
+    assert.doesNotMatch(ran.stderr, /\n\s+at /);
+  };
+  await refused(['A\nB — a'], /one line/);
+  await refused(['A — a\nb'], /one line/);
+  await refused(['A — a', 'A — b'], /label "A" twice/);
+  await refused(['close — a'], /Close/);
+});
+
+test('ledger task gate refuses --lesson for any gate but retro', async (t) => {
+  const task = bare(t);
+  const ran = await gate(task, task.h, 'pr', '--lesson', 'A — a');
+  assert.equal(ran.status, 1);
+  assert.equal(ran.stdout, '');
+  assert.match(ran.stderr, /--lesson/);
+  assert.match(ran.stderr, /retro/);
+});
+
+test('only the retro gate changes its Close: the other gates keep the default', () => {
+  for (const name of GATE_NAMES) assert.equal(gateQuestion(name).options.at(-1)?.description, SINGLE_SELECT_CLOSE.description, name);
 });

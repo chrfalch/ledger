@@ -34,8 +34,8 @@ repository: a task can name a PR in another repository.
 Ask every question that has fixed answers with the question widget (the
 AskUserQuestion tool), not as text. This includes yes/no questions, such as
 whether to commit and open a PR.
-- At a gate that `ledger task gate` knows (`plan`, `pr`, `merge`, `goal`, `abandon`
-  and `finalize` today), show the question it prints as JSON. Do not write its options yourself. Write any
+- At a gate that `ledger task gate` knows (`plan`, `pr`, `merge`, `goal`, `abandon`,
+  `retro` and `finalize` today), show the question it prints as JSON. Do not write its options yourself. Write any
   other gate yourself, with at most three actions, plus Close.
 - A request for approval of one proposed action ("Shall I commit, push and
   open the PR?", "Proceed?") is a yes/no question. It has fixed answers, so it
@@ -44,6 +44,8 @@ whether to commit and open a PR.
   stands and stops.
 - In a multi-select widget, Close ticked with other options runs those
   options, then stops. Close ticked alone runs nothing and stops.
+  At the retro question, Close goes on to the finalize question instead of
+  stopping.
 - During an operator walkthrough of a document, ask in plain text, one point
   at a time. The widget returns at the next gate.
 - When your report ends with a question that has fixed answers, end the turn with the widget

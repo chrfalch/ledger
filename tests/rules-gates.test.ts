@@ -104,11 +104,11 @@ function flatRule10(): string {
 
 const OLD_CLEAR_POINT = 'Clear point. Ledger updated.';
 
-test('the ledger sections of rule 10 state policy in 300 to 650 words and point to ledger --help', () => {
+test('the ledger sections of rule 10 state policy in 300 to 720 words and point to ledger --help', () => {
   const text = ruleSource('10-operating-model.md');
   const sections = ['### Checkpoint gate', '### Archiving a ledger', '## Compact Instructions'].map((heading) => section(text, heading)).join('\n');
   const words = sections.split(/\s+/).filter(Boolean).length;
-  assert.ok(words >= 300 && words <= 650, `the three sections hold ${words} words`);
+  assert.ok(words >= 300 && words <= 720, `the three sections hold ${words} words`);
   assert.match(sections, /`ledger --help`/);
 });
 
@@ -409,7 +409,7 @@ test('rule 10 ends a task with the question ledger task gate finalize prints, an
 });
 
 test('rule 20 names every gate ledger task gate knows', () => {
-  assert.match(ruleSource('20-writing.md').replace(/\s+/g, ' '), /\(`plan`, `pr`, `merge`, `goal`, `abandon` and `finalize` today\)/);
+  assert.match(ruleSource('20-writing.md').replace(/\s+/g, ' '), /\(`plan`, `pr`, `merge`, `goal`, `abandon`, `retro` and `finalize` today\)/);
 });
 
 test('rule 10 merges a PR only on "Merge now", and ends a task with no PR only on "Goal met" (D4, D15)', () => {
@@ -423,7 +423,21 @@ test('rule 10 merges a PR only on "Merge now", and ends a task with no PR only o
   );
   const [merge, goal, end] = ['- **Merge.**', '- **Goal met.**', '- **End of task.**'].map((bullet) => rule.indexOf(bullet));
   assert.ok(merge < goal && goal < end, 'the Merge and Goal met bullets come right before End of task');
-  assert.match(rule, /- \*\*End of task\.\*\* When a task becomes done, ask the question `ledger task gate finalize` prints\. It is multi-select\./);
+  assert.match(rule, /- \*\*End of task\.\*\* When a task becomes done, [^*]*ask the question `ledger task gate finalize` prints\. It is multi-select\./);
+});
+
+test('rule 10 asks the retro question before the finalize question, and saves lessons outside the ledger (D56)', () => {
+  const rule = flatRule10();
+  const end = rule.slice(rule.indexOf('- **End of task.**'));
+  const [retro, finalize] = ['`ledger task gate retro', '`ledger task gate finalize`'].map((command) => end.indexOf(command));
+  assert.ok(retro >= 0 && retro < finalize, 'the retro question comes before the finalize question');
+  const step = end.slice(0, finalize);
+  assert.match(step, /--lesson "<label> — <description>"/);
+  assert.match(step, /at most three/);
+  assert.match(step, /Saving nothing is a normal result/);
+  assert.match(step, /auto memory, or to a rule file/);
+  assert.match(step, /never [^.]*ledger/i);
+  assert.match(end, /In every case, then ask the question `ledger task gate finalize` prints\./);
 });
 
 /** The Failure gate of rule 10 with each run of whitespace collapsed to one space. */
