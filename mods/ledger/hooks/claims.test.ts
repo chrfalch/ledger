@@ -15,11 +15,11 @@ const claimed = (slug: string) => done({ slug, ledger: ledgerOf(slug), claim: { 
 
 const claim = (slug: string) => `task claim ${slug} --session session-1 --json`
 const claimArgv = (slug: string) => ['task', 'claim', slug, '--session', 'session-1', '--json']
-const touchAllArgv = (id = 'session-1') => ['task', 'touch', '--all', '--session', id]
+const touchAllArgv = (id = 'session-1') => ['task', 'touch', '--all', '--session', id, '--json']
 const releaseAllArgv = (id = 'session-1') => ['task', 'release', '--all', '--session', id]
 const TOUCH_ALL = touchAllArgv().join(' ')
 const RELEASE_ALL = releaseAllArgv().join(' ')
-const touchedSome = ran(0, 'touched epic\ntouched kid')
+const touchedSome = done({ touched: ['epic', 'kid'] })
 const touches = (w: ReturnType<typeof world>) => w.argvs().filter(argv => argv[1] === 'touch')
 const autoPrune = { [`worktrees auto-prune ${CWD} --json`]: done({ ledger: EPIC, worktree: CWD, marker: '', finished: false, outcome: 'unchanged' }) }
 const started = (slug: string) => done({ slug, main: MAIN, ledger: ledgerOf(slug), worktree: worktreeOf(slug), branch: `me/${slug}`, promoted: false, chain: [], warnings: [] })
@@ -176,6 +176,90 @@ test('/ledger:go through the Skill tool of a held task hands go.md the held: lin
   expect(w.skills).toEqual([{ skill: 'ledger:go', args: `task: kid\nledger: epic\n${HELD_TEXT}` }])
   expect(w.armed).toEqual([])
   expect(w.events.filter(event => event === 'clear')).toEqual([])
+})
+
+const PERSON_TEXT = 'Git storage is not set up in ~/.claude/ledger-data: it is missing.\nRun ledger store sync init <url>.'
+const needsPerson = ran(6, JSON.stringify({ ok: false, error: PERSON_TEXT, needsOperator: true }))
+const PERSON_LINE = 'needs-operator: Git storage is not set up in ~/.claude/ledger-data: it is missing. Run ledger store sync init <url>.'
+
+test('a go <slug> prompt whose claim stops for a person to act asks the operator, with three options none recommended, and claims once', async ($, on) => {
+  const w = world(on, { [claim('epic')]: needsPerson }, { cwd: CWD })
+
+  await $.prompt.submit({ text: 'go epic' })
+
+  expect(w.argvs()).toEqual([claimArgv('epic')])
+  expect(w.events).toEqual(['submit: go epic'])
+  expect(w.reminders.length).toBe(1)
+  const [reminder = ''] = w.reminders
+  expect(reminder).toContain('Could not claim task epic for this session.')
+  expect(reminder).toContain(PERSON_TEXT)
+  expect(reminder).toContain('A person must act first')
+  expect(reminder).toContain('do not start work on epic')
+  expect(reminder).toContain('do not run the claim again on your own')
+  expect(reminder).toContain('AskUserQuestion')
+  expect(reminder).toContain('none marked "(Recommended)"')
+  expect(reminder).toContain('"I fixed it"')
+  expect(reminder).toContain("/bin/ledger' task claim 'epic' --session session-1` once")
+  expect(reminder).toContain('"Pick another task"')
+  expect(reminder).toContain('"Stop"')
+})
+
+test('a go <slug> prompt whose claim stops for a person to act leaves the clear-point offer for the next plain prompt', EVERY_100, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), ...autoPrune, [claim('kid')]: needsPerson }, { cwd: CWD })
+
+  w.useContext(120)
+  await $.turn.complete(turnEnd)
+  await $.prompt.submit({ text: 'go kid' })
+  expect(w.reminders.length).toBe(1)
+  expect(w.reminders[0]).toContain('"I fixed it"')
+
+  await $.prompt.submit({ text: 'later' })
+  expect(w.reminders.slice(1)).toEqual([clearPointReminder(120)])
+})
+
+test('/ledger:go that ledger go refuses for a person to act hands go.md a needs-operator: line, retries nothing and arms no clear', async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), 'go kid --session session-1 --json': needsPerson }, { cwd: CWD })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: `task: kid\nledger: epic\n${PERSON_LINE}` })
+  expect(w.argvs().filter(argv => argv[0] === 'go')).toHaveLength(1)
+  expect(w.armed).toEqual([])
+  expect(w.events.filter(event => event === 'clear')).toEqual([])
+})
+
+test('/ledger:go through the Skill tool that ledger go refuses for a person to act hands go.md the needs-operator: line and arms no clear', async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), 'go kid --session session-1 --json': needsPerson }, { cwd: CWD })
+
+  const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+
+  expect(answer.deny).toBeUndefined()
+  expect(w.skills).toEqual([{ skill: 'ledger:go', args: `task: kid\nledger: epic\n${PERSON_LINE}` }])
+  expect(w.armed).toEqual([])
+  expect(w.events.filter(event => event === 'clear')).toEqual([])
+})
+
+test('/ledger:go whose session lookup stops for a person to act hands go.md the needs-operator: line, runs no ledger go and arms no clear', async ($, on) => {
+  const w = world(on, { [SESSION]: needsPerson }, { cwd: CWD })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: `task: kid\nledger: none\n${PERSON_LINE}` })
+  expect(w.argvs().filter(argv => argv[0] === 'go')).toEqual([])
+  expect(w.armed).toEqual([])
+  expect(w.events.filter(event => event === 'clear')).toEqual([])
+})
+
+test('a ledger go refusal with exit 6 but no needsOperator field is a failed start', async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), 'go kid --session session-1 --json': refused('It failed.', 6) }, { cwd: CWD })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(text).toContain('Could not start task kid.')
+  expect(w.markdown()).toBeUndefined()
 })
 
 test('a ledger go refusal with exit 3 but no held claim is a failed start, not a held task', async ($, on) => {
@@ -481,9 +565,61 @@ test('a touch that bin/ledger could not run is tried again at the next turn end'
   expect(touches(w)).toEqual([touchAllArgv(), touchAllArgv()])
 })
 
+const logs = (w: ReturnType<typeof world>) => w.events.filter(event => event.startsWith('log: '))
+
+test('a touch that stops for a person to act runs once in this session, and tells the operator once', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), ...autoPrune, [TOUCH_ALL]: needsPerson }, { cwd: CWD })
+
+  await $.turn.complete(turnEnd)
+  await clock.advance(15 * MINUTE)
+  await $.turn.complete(turnEnd)
+
+  expect(touches(w)).toEqual([touchAllArgv()])
+  expect(logs(w).length).toBe(1)
+  expect(logs(w)[0]).toContain(PERSON_TEXT)
+  expect(logs(w)[0]).toContain('go <slug>')
+})
+
+test('a touch refused with exit 6 but no needsOperator field is tried again at the next turn end, and says nothing', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), ...autoPrune, [TOUCH_ALL]: refused('It failed.', 6) }, { cwd: CWD })
+
+  await $.turn.complete(turnEnd)
+  await clock.advance(MINUTE)
+  await $.turn.complete(turnEnd)
+
+  expect(touches(w)).toEqual([touchAllArgv(), touchAllArgv()])
+  expect(logs(w)).toEqual([])
+})
+
+test('after a touch stopped for a person, a go <slug> prompt that claims its task lets the turn ends touch again', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), ...autoPrune, [TOUCH_ALL]: needsPerson, [claim('epic')]: claimed('epic') }, { cwd: CWD })
+
+  await $.turn.complete(turnEnd)
+  w.reply(TOUCH_ALL, touchedSome)
+  await clock.advance(15 * MINUTE)
+  await $.prompt.submit({ text: 'go epic' })
+  await $.turn.complete(turnEnd)
+
+  expect(touches(w)).toEqual([touchAllArgv(), touchAllArgv()])
+})
+
+test('a touch stopped for a person stops only its own session: a new session touches at its first turn end', async ($, on) => {
+  mock.clock(on)
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), ...autoPrune, [TOUCH_ALL]: needsPerson, [touchAllArgv('session-2').join(' ')]: touchedSome }, { cwd: CWD })
+
+  await $.turn.complete(turnEnd)
+  w.newSession('session-2')
+  await $.turn.complete(turnEnd)
+
+  expect(touches(w)).toEqual([touchAllArgv(), touchAllArgv('session-2')])
+})
+
 test('a new session marks its own claims active at its first turn end', async ($, on) => {
   mock.clock(on)
-  const w = world(on, { [SESSION]: session(CWD, task('epic')), ...autoPrune, [TOUCH_ALL]: touchedSome, 'task touch --all --session session-2': touchedSome }, { cwd: CWD })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), ...autoPrune, [TOUCH_ALL]: touchedSome, [touchAllArgv('session-2').join(' ')]: touchedSome }, { cwd: CWD })
 
   await $.turn.complete(turnEnd)
   w.newSession('session-2')
@@ -593,6 +729,21 @@ test('after an armed /ledger:go clears with its release failed, the new session 
     ['task', 'claim', 'kid', '--session', 'session-2', '--from', 'session-1', '--json'],
     ['task', 'claim', 'kid', '--session', 'session-2', '--json'],
   ])
+})
+
+test('a hand-over claim that stops for a person to act keeps --from in the "I fixed it" claim', async ($, on) => {
+  const w = world(
+    on,
+    { [SESSION]: session(CWD, task('epic')), 'go kid --session session-1 --json': started('kid'), ...autoPrune, [RELEASE_ALL]: ran(1, '', 'release broke'), [handOver('kid')]: needsPerson },
+    { cwd: CWD },
+  )
+  w.clearsTo('session-2')
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+
+  expect(w.reminders.length).toBe(1)
+  expect(w.reminders[0]).toContain("/bin/ledger' task claim 'kid' --session session-2 --from session-1` once")
 })
 
 test('a go <slug> prompt for another task than the armed one claims without --from, and ends the hand-over', async ($, on) => {

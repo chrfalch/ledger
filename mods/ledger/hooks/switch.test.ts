@@ -284,6 +284,63 @@ test('/ledger:go <new slug> does not clear when go.md made no task', async ($, o
   expect(w.events[0]).toContain('did not create task new-api')
 })
 
+/** go.md made new-api, and its `ledger go` failed, so the task waits in the backlog. */
+const NEW_API_IN_BACKLOG = {
+  [SESSION]: ownEpic(),
+  'go new-api --session session-1 --json': refused('No backlog task new-api for the repo at /repo.', 2),
+  'list --json': done({ tasks: [task('epic'), task('new-api', { status: 'backlog' })] }),
+  [autoPrune(CWD)]: unchanged(CWD),
+}
+const asking = (...labels: string[]) => {
+  const questions = [{ question: 'What now?', header: 'Next', options: labels.map(label => ({ label, description: `Picks ${label}.` })), multiSelect: false }]
+  return { tool: 'AskUserQuestion', questions } as const
+}
+const clearsAndSends = (w: ReturnType<typeof world>) => w.events.filter(event => event === 'clear' || event.startsWith('submit: '))
+
+test('/ledger:go <new slug> neither clears nor sends go <slug> once go.md asks the operator about an exit 6', async ($, on) => {
+  const w = world(on, { ...NEW_API_IN_BACKLOG }, { cwd: CWD })
+
+  await $.command.run({ command: 'ledger:go', args: 'new-api' })
+  await $.tool.call(asking('I fixed it', 'Pick another task', 'Stop'))
+  await $.turn.complete(turnEnd)
+
+  expect(clearsAndSends(w)).toEqual([])
+  expect(w.argvs().filter(([command, action]) => command === 'task' && action === 'release')).toEqual([])
+})
+
+test('/ledger:go <new slug> still clears and sends go <slug> when ledger go fails with no question, so the next session tries again', async ($, on) => {
+  const w = world(on, { ...NEW_API_IN_BACKLOG }, { cwd: CWD })
+
+  await $.command.run({ command: 'ledger:go', args: 'new-api' })
+  await $.turn.complete(turnEnd)
+
+  expect(clearsAndSends(w)).toEqual(['clear', 'submit: go new-api'])
+})
+
+test('/ledger:go <new slug> still clears after a question that offers no "I fixed it"', async ($, on) => {
+  const w = world(on, { ...NEW_API_IN_BACKLOG }, { cwd: CWD })
+
+  await $.command.run({ command: 'ledger:go', args: 'new-api' })
+  await $.tool.call(asking('Code', 'Docs'))
+  await $.turn.complete(turnEnd)
+
+  expect(clearsAndSends(w)).toEqual(['clear', 'submit: go new-api'])
+})
+
+test('after go.md asks about an exit 6 of a new task, an "I fixed it" pick may start it with /ledger:go in the same turn, and that switch clears', async ($, on) => {
+  const w = world(on, { ...NEW_API_IN_BACKLOG }, { cwd: CWD })
+  w.answerQuestion({ answers: { 'What now?': 'I fixed it' } })
+
+  await $.command.run({ command: 'ledger:go', args: 'new-api' })
+  await $.tool.call(asking('I fixed it', 'Pick another task', 'Stop'))
+  w.reply('go new-api --session session-1 --json', started('new-api'))
+  const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'new-api' })
+  await $.turn.complete(turnEnd)
+
+  expect(answer.deny).toBeUndefined()
+  expect(clearsAndSends(w)).toEqual(['clear', 'submit: go new-api'])
+})
+
 test('/ledger:go answers a refusal of ledger go with its error, and arms nothing', async ($, on) => {
   const w = world(on, { [SESSION]: ownEpic(), 'go epic-two --session session-1 --json': refused('The branch epic-two already exists in /repo.') }, { cwd: CWD })
 

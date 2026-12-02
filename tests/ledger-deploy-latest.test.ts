@@ -278,6 +278,32 @@ test('deploy --latest stops when the main checkout has a detached HEAD', async (
   assert.deepEqual(fixture.runs(), []);
 });
 
+const unready: [state: string, change: (fixture: ReturnType<typeof deployRepo>) => unknown][] = [
+  ['has a change to a tracked file', (fixture) => writeFileSync(path.join(fixture.repo, 'notes.txt'), 'edited\n')],
+  ['is on another branch', (fixture) => fixture.git(fixture.repo, 'checkout', '--quiet', '-b', 'feature', '--track', 'origin/main')],
+  ['has a commit not pushed', (fixture) => fixture.commit(fixture.repo, 'Local commit')],
+];
+
+for (const [state, change] of unready) {
+  test(`deploy --latest exits 6, and says so in the JSON, when the main checkout ${state}, as only a person may change it`, async (t) => {
+    const fixture = deployRepo(t);
+    change(fixture);
+    const { code, report } = await deployLatestJson(fixture.repo);
+    assert.equal(code, 6, JSON.stringify(report));
+    assert.deepEqual({ ok: report.ok, needsOperator: (report as Record<string, unknown>).needsOperator }, { ok: false, needsOperator: true });
+    assert.equal((await deployLatest({ repo: fixture.repo })).code, 6);
+    assert.deepEqual(fixture.runs(), []);
+  });
+}
+
+test('deploy --latest exits 1 when the fetch fails, as a retry may work', async (t) => {
+  const fixture = deployRepo(t);
+  fixture.git(fixture.repo, 'remote', 'set-url', 'origin', path.join(fixture.home, 'missing.git'));
+  const { code, report } = await deployLatestJson(fixture.repo);
+  assert.equal(code, 1, JSON.stringify(report));
+  assert.equal((report as Record<string, unknown>).needsOperator, undefined);
+});
+
 test('deploy --latest stops, and says how to set it, when the main checkout has no origin/HEAD', async (t) => {
   const fixture = deployRepo(t);
   fixture.pushed('Remote commit');
@@ -416,6 +442,15 @@ test('deploy --latest fails with the error bin/deploy printed when it exits non-
   assert.equal(fixture.runs().length, 1);
 });
 
+test('deploy --latest exits 6 and needs the operator when bin/deploy exits 6', async (t) => {
+  const fixture = deployRepo(t);
+  fixture.stub({ stdout: [], stderr: ['deploy: a file of your own is in the way'], exitCode: 6 });
+  const run = await deployLatestJson(fixture.repo);
+  assert.equal(run.code, 6);
+  assert.equal((run.report as Record<string, unknown>).needsOperator, true);
+  assert.equal((run.report as Record<string, unknown>).stdout, undefined);
+});
+
 const PARTIAL_DEPLOY: StubConfig = {
   stdout: ['mods     reinstalled ledger@ledger (installed copy differed from mods/ledger)', 'mods     skipped (no claude CLI on PATH)'],
   stderr: ['deploy: links failed: boom'],
@@ -458,10 +493,10 @@ test('deploy --latest that fails after the fast-forward prints the move and the 
   }
 });
 
-test('deploy --latest that stops before the deploy reports only the error', async (t) => {
+test('deploy --latest that stops before the deploy reports only the error, and whether it needs the operator', async (t) => {
   const fixture = deployRepo(t);
   writeFileSync(path.join(fixture.repo, 'notes.txt'), 'edited\n');
-  assert.deepEqual(Object.keys((await deployLatestJson(fixture.repo)).report), ['ok', 'error']);
+  assert.deepEqual(Object.keys((await deployLatestJson(fixture.repo)).report), ['ok', 'error', 'needsOperator']);
 });
 
 /** Points origin at an ssh address served by `script`, a shell script run in place of ssh. */

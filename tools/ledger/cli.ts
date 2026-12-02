@@ -12,7 +12,7 @@ import { claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask
 import { limitCloneGitCalls } from './clone.js';
 import { systemClock, type Clock } from './clock.js';
 import { deployLatest } from './deploy-latest.js';
-import { fail, Failure } from './failure.js';
+import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
 import { parseLedger, planProgress } from './format.js';
@@ -403,7 +403,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const goCommand = (command: Command): Command =>
     command
       .description(
-        "Start a task: a backlog task gets its worktree, and a branch from the ledger's \"- base:\" or the default branch; a parent starts its first backlog child. Claims the task for this session in this repo only; a live claim of another session exits 3 unless --take-over. Restores missing packages: on macOS it clones node_modules and ios/Pods from the main checkout when the lockfile there is the same, else it installs node_modules; a failed install exits 5 and keeps the worktree.",
+        "Start a task: a backlog task gets its worktree, and a branch from the ledger's \"- base:\" or the default branch; a parent starts its first backlog child. Claims the task for this session in this repo only; a live claim of another session exits 3 unless --take-over. Restores missing packages: on macOS it clones node_modules and ios/Pods from the main checkout when the lockfile there is the same, else it installs node_modules; a failed install exits 5 and keeps the worktree. Exits 6 when a person must act first, such as when git storage is not set up.",
       )
       .argument('<slug>', 'the task')
       .option('--repo <path>', 'start the task of the repo that holds <path>')
@@ -443,7 +443,8 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .addOption(new Option('--evidence [file]', "list the archive copy's evidence files, one path per line, or print the bytes of one").conflicts('json'))
       .option('--json', 'print one JSON object: {"ok":true,"repo":...,"name":...,"location":...,"text":...}')
       .action((slug: string | undefined, { repo, evidence }: { repo?: string; evidence?: string | true }) => {
-        // Every failure goes to stderr as plain text, also with --json, whose stdout is only ever the ledger.
+        // With --json, stdout holds the ledger, or for a failure a person must act on the JSON error every command prints. Any
+        // other failure goes to stderr only, as plain text.
         try {
           if (slug === undefined && (repo !== undefined || evidence !== undefined)) fail('--repo and --evidence name a task of their own: ledger show <slug>');
           const found = slug === undefined ? ownLedger(context) : shownLedger(context, slug, { repo, archived: evidence !== undefined });
@@ -460,7 +461,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
             stdout.write(found.text);
           }
         } catch (error) {
-          if (!(error instanceof Failure)) throw error;
+          if (!(error instanceof Failure) || (json && error.exitCode === NEEDS_OPERATOR)) throw error;
           console.error(error.message);
           exitCode = error.exitCode;
         }
@@ -578,7 +579,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   taskGroup
     .command('retire')
     .description(
-      "Archive a task's ledger and evidence, remove its worktree or backlog ledger, mark it retired in its parent, and delete its merged branch and its Xcode build folders. Exits 1, with nothing changed, when a check stops it.",
+      "Archive a task's ledger and evidence, remove its worktree or backlog ledger, mark it retired in its parent, and delete its merged branch and its Xcode build folders. Exits 6, with nothing changed, when a person must act first: one of the checks that --dry-run lists stops it, such as uncommitted changes or an unmerged branch; two tasks share the slug or the worktree; the worktree is the main checkout; or --repo names an active task, or a short label that more than one repo has. Any other refusal exits 1, such as a slug no task has.",
     )
     .argument('[slug]', "the task in this repo, or in the repo --repo names; by default the task of the worktree you are in")
     .option('--repo <repo>', 'retire a backlog task of that repo from any folder, also when no checkout of it is on this machine: its key, such as github.com/me/app, an alias, or its short label, such as me/app')
@@ -592,7 +593,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   taskGroup
     .command('abandon')
     .description(
-      'Retire a task that is no longer needed, with nothing merged: as retire does, but an unmerged branch does not stop it and is kept. Its first step adds the note "<date> abandoned: <reason>" to the ## Notes of the ledger, which is then archived. Exits 1, with nothing changed, when a check stops it.',
+      'Retire a task that is no longer needed, with nothing merged: as retire does, but an unmerged branch does not stop it and is kept. Its first step adds the note "<date> abandoned: <reason>" to the ## Notes of the ledger, which is then archived. Its refusals exit 6 or 1, with nothing changed, as those of retire do.',
     )
     .argument('[slug]', 'the task in this repo; by default the task of the worktree you are in')
     .requiredOption('--reason <text>', 'one line: why the task is no longer needed')
@@ -890,7 +891,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   storeGroup
     .command('migrate')
     .description(
-      'Move the backlog ledgers, the archive with its evidence, and the repo aliases from one storage to the storage --to names. It copies everything, reads every copy back, and then sets "storage" in ~/.claude/ledger-settings.json. Exits 1, with nothing changed, when the target already has a name to copy. A move into or out of git storage commits and pushes; a failed push is reported, and ledger store sync pushes later. With --repo-ids instead, it files the ledgers kept under the folder name of a repo under its address, once. With --records instead, it rewrites each backlog and archive ledger still kept as Markdown as a task record, once; a line that fits no field of the record goes to its general notes. With --active instead, it moves the .claude/ledger.md of each linked worktree into an active record for that worktree, once, and deletes the file; .claude/evidence/ stays. Exits 1, with that ledger left as it is, when its slug or worktree is taken. With --pending instead, it lists what --repo-ids, --active and --records would move, in the order they run, and changes nothing.',
+      'Move the backlog ledgers, the archive with its evidence, and the repo aliases from one storage to the storage --to names. It copies everything, reads every copy back, and then sets "storage" in ~/.claude/ledger-settings.json. Exits 6, with nothing changed, when the target already has a name to copy, or git storage will not commit the copy until a person acts. A move into or out of git storage commits and pushes; a failed push is reported, and ledger store sync pushes later. With --repo-ids instead, it files the ledgers kept under the folder name of a repo under its address, once; it exits 1 when it leaves one, and 6 when one it leaves fits more than one checkout or repo, for a person to pick. With --records instead, it rewrites each backlog and archive ledger still kept as Markdown as a task record, once; a line that fits no field of the record goes to its general notes, and a task kept both as a record and as Markdown stays, with exit 6, for a person to merge. With --active instead, it moves the .claude/ledger.md of each linked worktree into an active record for that worktree, once, and deletes the file; .claude/evidence/ stays. Exits 6, with that ledger left as it is, when a person must act on it first, as when its slug or worktree is taken or its heading names no slug. With --pending instead, it lists what --repo-ids, --active and --records would move, in the order they run, and changes nothing.',
     )
     .addOption(new Option('--to <storage>', 'the storage to move the ledgers to').choices(STORAGES))
     .addOption(new Option('--from <storage>', 'the storage to move the ledgers from; by default the one "storage" names, and when that is --to, the other of file and sqlite').choices(STORAGES))
@@ -955,8 +956,13 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
               print(json ? JSON.stringify({ moves }, null, 2) : pendingText(moves));
               return;
             }
-            const conflicts = active ? migrateActive(store, { dryRun, cwd, home: paths.home }, print) : records ? migrateRecords(store, { dryRun }, print) : migrateRepoIds(store, { dryRun, home: paths.home }, print);
-            if (conflicts > 0) exitCode = 1;
+            if (records) {
+              // Each conflict it leaves is a task kept two ways, for a person to merge.
+              if (migrateRecords(store, { dryRun }, print) > 0) exitCode = NEEDS_OPERATOR;
+            } else {
+              const { left, forOperator } = active ? migrateActive(store, { dryRun, cwd, home: paths.home }, print) : migrateRepoIds(store, { dryRun, home: paths.home }, print);
+              if (left > 0) exitCode = forOperator > 0 ? NEEDS_OPERATOR : 1;
+            }
           } finally {
             dryStore?.close?.();
           }
@@ -973,7 +979,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   storeGroup
     .command('repair')
     .description(
-      'Find the active tasks whose recorded folder is gone, and the repo keys whose remote was renamed, and print the command that fixes each; it searches the disk only with --search, and only in the folders named. With a task, point it at the folder it moved to, or mark it lost. With --remote, file every task of an old repo key under the key of this repo. Exits 1 when it finds a problem, or leaves one.',
+      'Find the active tasks whose recorded folder is gone, and the repo keys whose remote was renamed, and print the command that fixes each; it searches the disk only with --search, and only in the folders named. With a task, point it at the folder it moved to, or mark it lost. With --remote, file every task of an old repo key under the key of this repo. Exits 1 when it finds a problem, or leaves one, and 6 when git storage will not commit the moves of --remote until a person acts.',
     )
     .argument('[slug]', 'the task to repair, or <slug>@<path> for the repo at <path>')
     .addOption(new Option('--search <folder...>', `look in these folders, ${SEARCH_DEPTH} levels down, for a checkout on the branch of each task whose folder is gone`))
@@ -1017,7 +1023,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const sync = storeGroup
     .command('sync')
     .description(
-      'Push the ledgers of git storage to their private GitHub repository, and pull those of your other machines: it commits, pulls with a rebase, checks that only ledgers and no secret-like text go out, and pushes. Exits 1, with nothing pushed, when a check or the pull stops it.',
+      'Push the ledgers of git storage to their private GitHub repository, and pull those of your other machines: it commits, pulls with a rebase, checks that only ledgers and no secret-like text go out, and pushes. With nothing pushed, it exits 6 when a check or the pull stops it for a person to act on, and 1 when a retry may work, as after a network error.',
     )
     .option('--quiet', 'print nothing, and only record a problem in ~/.claude/ledger-data.status.json; for the push after each command')
     .addHelpText(
@@ -1033,8 +1039,8 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       if (!quiet) return syncLedgers(paths, print);
       try {
         syncInBackground(paths);
-      } catch {
-        exitCode = 1;
+      } catch (error) {
+        exitCode = error instanceof Failure && error.exitCode === NEEDS_OPERATOR ? NEEDS_OPERATOR : 1;
       }
     });
   sync
@@ -1221,7 +1227,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       return error.exitCode;
     }
     if (error instanceof Failure) {
-      if (json) printJson(error instanceof Held ? { held: error.held } : {}, error.message);
+      if (json) printJson(error instanceof Held ? { held: error.held } : error.exitCode === NEEDS_OPERATOR ? { needsOperator: true } : {}, error.message);
       else console.error(error.message);
       return error.exitCode;
     }

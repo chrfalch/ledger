@@ -6,7 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { clearStatus, cloneEnv, FORMAT, readStatus, recordProblem, SyncProblem } from '../tools/ledger/clone.js';
+import { clearStatus, cloneEnv, FORMAT, limitCloneGitCalls, readStatus, recordProblem, setUpClone, SyncProblem } from '../tools/ledger/clone.js';
+import { Failure } from '../tools/ledger/failure.js';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { gitStore } from '../tools/ledger/git-store.js';
 import { withLock } from '../tools/ledger/lock.js';
@@ -36,6 +37,7 @@ import {
   lineOf,
   machine,
   machineEnv,
+  needsOperator,
   PASSWORD,
   plainClone,
   pushFrom,
@@ -156,12 +158,12 @@ test('sync init accepts the ssh form of a GitHub URL', async (t) => {
   assert.match(readFileSync(path.join(a.h, 'gh-calls'), 'utf8'), /repo view github\.com\/me\/ledgers /);
 });
 
-test('sync init refuses a public repository: exit 1, no clone, nothing pushed', async (t) => {
+test('sync init refuses a public repository: exit 6, no clone, nothing pushed', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
   answerGh(a.h, { visibility: 'PUBLIC', isEmpty: true });
 
-  const output = failed(await runHere(a, ['store', 'sync', 'init', URL]));
+  const output = needsOperator(await runHere(a, ['store', 'sync', 'init', URL]));
 
   assert.match(output, /private/i);
   assert.match(output, /PUBLIC/);
@@ -169,11 +171,35 @@ test('sync init refuses a public repository: exit 1, no clone, nothing pushed', 
   assert.equal(remoteHead(bare), '');
 });
 
-test('sync init exits 1 with the reason when gh fails, and when gh is not installed', async (t) => {
+test('sync init keeps exit 6 when its first push stops for a reason a person must act on', async (t) => {
+  const bare = remote(t);
+  const a = machine(t, bare);
+  // A not-private marker left by an earlier check makes the first sync ask gh again, which now says PUBLIC.
+  writeFileSync(path.join(a.h, '.claude/ledger-data.not-private'), '');
+  const gh = path.join(a.h, 'stub-bin/gh');
+  writeFileSync(
+    gh,
+    [
+      '#!/bin/sh',
+      'if [ -f "$HOME/gh-asked" ]; then echo \'{"visibility":"PUBLIC","isEmpty":false}\'; exit 0; fi',
+      'touch "$HOME/gh-asked"',
+      'echo \'{"visibility":"PRIVATE","isEmpty":true}\'',
+      '',
+    ].join('\n'),
+  );
+  chmodSync(gh, 0o755);
+
+  const output = needsOperator(await runHere(a, ['store', 'sync', 'init', URL]));
+
+  assert.match(output, /its first push to .* failed: .*PUBLIC/);
+  assert.equal(remoteHead(bare), '');
+});
+
+test('sync init exits 6 with the reason when gh is not signed in, and when gh is not installed', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
   answerGh(a.h, 'fail');
-  assert.match(failed(await runHere(a, ['store', 'sync', 'init', URL])), /gh/);
+  assert.match(needsOperator(await runHere(a, ['store', 'sync', 'init', URL])), /gh/);
   assert.equal(existsSync(a.clone), false);
 
   const tools = path.join(a.h, 'tools-bin');
@@ -181,7 +207,7 @@ test('sync init exits 1 with the reason when gh fails, and when gh is not instal
   symlinkSync(process.execPath, path.join(tools, 'node'));
   const noGh = { ...quietEnv(a), PATH: [tools, '/usr/bin', '/bin'].join(path.delimiter) };
   assert.equal(spawnSync('sh', ['-c', 'command -v gh'], { env: noGh }).status, 1, 'gh must not be on this PATH');
-  const output = failed(await runHere(a, ['store', 'sync', 'init', URL], { env: noGh }));
+  const output = needsOperator(await runHere(a, ['store', 'sync', 'init', URL], { env: noGh }));
   assert.match(output, /gh/);
   assert.equal(existsSync(a.clone), false);
   assert.equal(remoteHead(bare), '');
@@ -285,7 +311,7 @@ test('sync init refuses a repository with a symbolic link, an executable file or
     const b = machine(t, bare);
     answerGh(b.h, { visibility: 'PRIVATE', isEmpty: false });
 
-    assert.ok(failed(await runHere(b, ['store', 'sync', 'init', URL])).includes(file), file);
+    assert.ok(needsOperator(await runHere(b, ['store', 'sync', 'init', URL])).includes(file), file);
     assert.equal(existsSync(b.clone), false, file);
   }
 });
@@ -317,9 +343,23 @@ test('ledger commands under git storage need a set-up clone and say to run ledge
   const a = machine(t, bare);
   useGitStorage(a);
 
-  assert.match(failed(await runHere(a, ['list'])), /ledger store sync init/);
-  assert.match(failed(await runHere(a, ['store', 'sync'])), /ledger store sync init/);
+  assert.match(needsOperator(await runHere(a, ['list'])), /ledger store sync init/);
+  assert.match(needsOperator(await runHere(a, ['store', 'sync'])), /ledger store sync init/);
   assert.equal(await hookContextHere(a), '');
+});
+
+test('with --json, ledger show and ledger session under git storage that is not set up print needsOperator: true and exit 6', async (t) => {
+  const a = machine(t, remote(t));
+  useGitStorage(a);
+
+  for (const args of [['show', 'fix-login'], ['session']]) {
+    const ran = await runHere(a, [...args, '--json']);
+    assert.equal(ran.status, 6, `${args[0]}: ${ran.stdout}${ran.stderr}`);
+    const answer = JSON.parse(ran.stdout) as { ok: boolean; error: string; needsOperator?: boolean };
+    assert.equal(answer.ok, false, args[0]);
+    assert.equal(answer.needsOperator, true, args[0]);
+    assert.match(answer.error, /ledger store sync init/, args[0]);
+  }
 });
 
 test('task, park, parent add and retire under git storage each commit in the clone, and ledger store sync pushes them', async (t) => {
@@ -442,7 +482,7 @@ test('only allowlisted paths reach the remote: no evidence, lock or temporary fi
   for (const file of files) assert.match(file, ALLOWED);
 });
 
-test('a file a nested .gitignore un-ignores is refused: the sync exits 1, names it, and pushes nothing', async (t) => {
+test('a file a nested .gitignore un-ignores is refused: the sync exits 6, names it, and pushes nothing', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
   await setUpHere(a);
@@ -451,7 +491,7 @@ test('a file a nested .gitignore un-ignores is refused: the sync exits 1, names 
   writeFileSync(path.join(a.clone, `backlog/${APP}/evil.txt`), 'un-ignored\n');
   const before = remoteHead(bare);
 
-  const output = failed(await runHere(a, ['store', 'sync']));
+  const output = needsOperator(await runHere(a, ['store', 'sync']));
 
   assert.match(output, new RegExp(String.raw`backlog\/${APP_PATTERN}\/evil\.txt`));
   assert.equal(remoteHead(bare), before);
@@ -468,11 +508,11 @@ test('a non-allowlisted file committed or staged in the clone blocks the push an
   git(a.h, a.clone, 'add', '-f', 'notes.txt');
   const before = remoteHead(bare);
 
-  assert.match(failed(await runHere(a, ['store', 'sync'])), /notes\.txt/);
+  assert.match(needsOperator(await runHere(a, ['store', 'sync'])), /notes\.txt/);
   assert.equal(remoteHead(bare), before);
 
   git(a.h, a.clone, 'commit', '--quiet', '-m', 'by hand');
-  assert.match(failed(await runHere(a, ['store', 'sync'])), /notes\.txt/);
+  assert.match(needsOperator(await runHere(a, ['store', 'sync'])), /notes\.txt/);
   assert.equal(remoteHead(bare), before);
   assert.equal(JSON.parse(readFileSync(a.status, 'utf8')).problem, 'allowlist');
 });
@@ -487,7 +527,7 @@ test('a token in a backlog ledger blocks the push: file:line is named, the token
   await ledgerOkHere(a, 'task', 'new', 'leak', '--goal', `Use ${GITHUB_TOKEN} to log in.`);
   const line = lineOf(readFileSync(path.join(a.clone, `backlog/${APP}/leak.json`), 'utf8'), GITHUB_TOKEN);
 
-  const output = failed(await runHere(a, ['store', 'sync']));
+  const output = needsOperator(await runHere(a, ['store', 'sync']));
 
   assert.ok(output.includes(`backlog/${APP}/leak.json:${line}`), output);
   assert.ok(!output.includes(GITHUB_TOKEN), 'the token is printed');
@@ -551,7 +591,7 @@ test('a token added in a merge resolution is caught by ledger store sync and by 
   const pushed = gitRan(a.h, a.clone, 'push', 'origin', 'HEAD:main');
   assert.notEqual(pushed.status, 0);
   assert.ok(pushed.stderr.includes(hit), pushed.stderr);
-  const synced = failed(await runHere(a, ['store', 'sync']));
+  const synced = needsOperator(await runHere(a, ['store', 'sync']));
   assert.ok(synced.includes(hit), synced);
   assert.ok(!`${pushed.stderr}${synced}`.includes(GITHUB_TOKEN));
   assert.equal(remoteHead(bare), before);
@@ -661,7 +701,7 @@ test('the pre-push hook fails closed: when its scan cannot run, the push is bloc
 
 // ------------------------------------------------------------------------------------------------------------- conflict
 
-test('when two machines change the same ledger, the second sync exits 1, names the file, keeps its commit, and the next session start says so', async (t) => {
+test('when two machines change the same ledger, the second sync exits 6, names the file, keeps its commit, and the next session start says so', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
   await setUpHere(a);
@@ -676,7 +716,7 @@ test('when two machines change the same ledger, the second sync exits 1, names t
   ok(await runHere(b, ['task', 'park', 'fix-login', '--reason', 'parked on B'], { cwd: a.app }));
   const local = git(b.h, b.clone, 'rev-parse', 'HEAD');
 
-  const output = failed(await runHere(b, ['store', 'sync']));
+  const output = needsOperator(await runHere(b, ['store', 'sync']));
 
   assert.match(output, new RegExp(String.raw`backlog\/${APP_PATTERN}\/fix-login\.json`));
   assert.match(output, ASKS_THE_OPERATOR);
@@ -692,7 +732,7 @@ test('when two machines change the same ledger, the second sync exits 1, names t
   assert.match(context, /ledger store sync/);
 });
 
-test('a pull whose rebase fails without a conflict exits 1, pushes nothing and tells an agent to ask the operator', async (t) => {
+test('a pull whose rebase fails without a conflict exits 6, pushes nothing and tells an agent to ask the operator', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
   await setUpHere(a);
@@ -710,7 +750,7 @@ test('a pull whose rebase fails without a conflict exits 1, pushes nothing and t
   const local = git(b.h, b.clone, 'rev-parse', 'HEAD');
   const remoteBefore = remoteHead(bare);
 
-  const output = failed(await runHere(b, ['store', 'sync']));
+  const output = needsOperator(await runHere(b, ['store', 'sync']));
 
   assert.match(output, /failed, so nothing was pushed/);
   assert.match(output, /pre-rebase refuses/);
@@ -850,7 +890,7 @@ test('migrate --to git without a set-up clone says to run ledger store sync init
   const bare = remote(t);
   const a = machine(t, bare);
   await ledgerOkHere(a, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
-  assert.match(failed(await runHere(a, ['store', 'migrate', '--to', 'git'])), /ledger store sync init/);
+  assert.match(needsOperator(await runHere(a, ['store', 'migrate', '--to', 'git'])), /ledger store sync init/);
   assert.equal(existsSync(path.join(a.h, '.claude/ledger-settings.json')), false);
 });
 
@@ -911,7 +951,7 @@ for (const [file, add] of BAD_ENTRIES) {
     await ledgerOkHere(a, 'task', 'new', 'mine', '--goal', 'Made here.');
     const local = git(a.h, a.clone, 'rev-parse', 'HEAD');
 
-    assert.ok(failed(await runHere(a, ['store', 'sync'])).includes(file));
+    assert.ok(needsOperator(await runHere(a, ['store', 'sync'])).includes(file));
     // Removed, so the session start must find the problem itself rather than show the one ledger store sync recorded.
     rmSync(a.status);
     assert.match(await hookContextHere(a), /ledger store sync/);
@@ -982,7 +1022,7 @@ test('ledger store sync refuses when git config would send the push of the check
   await ledgerOkHere(a, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
   const before = remoteHead(bare);
 
-  assert.match(failed(await runHere(a, ['store', 'sync'])), /insteadOf/);
+  assert.match(needsOperator(await runHere(a, ['store', 'sync'])), /insteadOf/);
 
   assert.equal(remoteHead(evil), '');
   assert.equal(remoteHead(bare), before);
@@ -1007,11 +1047,24 @@ test('ledger store sync asks gh whether the repository is still private each tim
   answerGh(a.h, { visibility: 'PUBLIC', isEmpty: false });
   await ledgerOkHere(a, 'task', 'new', 'third', '--goal', 'Third.');
   const before = remoteHead(bare);
-  assert.match(failed(await runHere(a, ['store', 'sync'])), /PUBLIC/);
+  assert.match(needsOperator(await runHere(a, ['store', 'sync'])), /PUBLIC/);
   assert.equal(JSON.parse(readFileSync(a.status, 'utf8')).problem, 'private');
   const quiet = await runHere(a, ['store', 'sync', '--quiet']);
-  assert.equal(quiet.status, 1);
+  assert.equal(quiet.status, 6, 'a background sync keeps the exit code that asks for a person');
   assert.equal(calls(), atInit + 3, 'after a public answer, a background sync asks again');
+  assert.equal(remoteHead(bare), before);
+});
+
+test('ledger store sync exits 6 when gh is not signed in, as only a person can sign in', async (t) => {
+  const bare = remote(t);
+  const a = machine(t, bare);
+  await setUpHere(a);
+  await ledgerOkHere(a, 'task', 'new', 'first', '--goal', 'First.');
+  const before = remoteHead(bare);
+  answerGh(a.h, 'fail');
+
+  assert.match(needsOperator(await runHere(a, ['store', 'sync'])), /gh auth login/);
+  assert.equal(JSON.parse(readFileSync(a.status, 'utf8')).problem, 'private');
   assert.equal(remoteHead(bare), before);
 });
 
@@ -1052,7 +1105,7 @@ test('a staged path whose name ends in a line break is checked as it is, and ref
   git(a.h, a.clone, 'add', '-f', '--', name);
   const before = remoteHead(bare);
 
-  failed(await runHere(a, ['store', 'sync']));
+  needsOperator(await runHere(a, ['store', 'sync']));
 
   assert.equal(remoteHead(bare), before);
   assert.equal(JSON.parse(readFileSync(a.status, 'utf8')).problem, 'allowlist');
@@ -1066,7 +1119,7 @@ test('a path with a secret-like name is withheld in the output, the status file 
   writeFileSync(path.join(a.clone, name), 'notes\n');
   git(a.h, a.clone, 'add', '-f', '--', name);
 
-  const output = failed(await runHere(a, ['store', 'sync']));
+  const output = needsOperator(await runHere(a, ['store', 'sync']));
 
   assert.match(output, /<file name withheld>/);
   for (const [where, text] of [['output', output], ['status file', readFileSync(a.status, 'utf8')], ['session context', await hookContextHere(a)]]) {
@@ -1088,7 +1141,7 @@ test('ledger store sync and the pre-push hook scan from the remote branch, so a 
   assert.notEqual(pushed.status, 0, 'the pre-push hook let it through');
   assert.match(pushed.stderr, new RegExp(String.raw`backlog\/${APP_PATTERN}\/leak\.json:\d+`));
   git(a.h, a.clone, 'update-ref', 'refs/remotes/origin/side', 'HEAD');
-  assert.match(failed(await runHere(a, ['store', 'sync'])), new RegExp(String.raw`backlog\/${APP_PATTERN}\/leak\.json:\d+`));
+  assert.match(needsOperator(await runHere(a, ['store', 'sync'])), new RegExp(String.raw`backlog\/${APP_PATTERN}\/leak\.json:\d+`));
   assert.equal(remoteHead(bare), before);
 });
 
@@ -1176,7 +1229,7 @@ test('a stash that left a conflict stops the commit of every command and of ledg
   assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), head);
   assert.notEqual(git(a.h, a.clone, 'ls-files', '-u'), '', 'the conflict was marked as resolved');
   assert.equal(JSON.parse(readFileSync(a.status, 'utf8')).problem, 'conflict');
-  const output = failed(await runHere(a, ['store', 'sync']));
+  const output = needsOperator(await runHere(a, ['store', 'sync']));
   assert.match(output, new RegExp(String.raw`backlog\/${APP_PATTERN}\/fix-login\.json`));
   assert.match(output, ASKS_THE_OPERATOR);
   assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), head);
@@ -1197,7 +1250,7 @@ test('during a rebase a person has not finished, ledger store sync refuses, push
   git(b.h, b.clone, 'fetch', '--quiet', 'origin');
   assert.notEqual(gitRan(b.h, b.clone, 'rebase', 'origin/main').status, 0, 'the rebase stops');
 
-  const output = failed(await runHere(b, ['store', 'sync']));
+  const output = needsOperator(await runHere(b, ['store', 'sync']));
   assert.match(output, /rebase/);
   assert.match(output, ASKS_THE_OPERATOR);
 
@@ -1353,7 +1406,7 @@ test('when the remote moves between the fetch and the push, ledger store sync pu
 
 // --------------------------------------------------------------------------------------------------- migrate and git
 
-test('migrate --to git --remove-source stops before it removes or switches anything when git storage cannot commit', async (t) => {
+test('migrate --to git --remove-source stops before it removes or switches anything when git storage cannot commit, and keeps the exit 6 of a file in the clone that is not a ledger', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
   await ledgerOkHere(a, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
@@ -1361,7 +1414,7 @@ test('migrate --to git --remove-source stops before it removes or switches anyth
   writeFileSync(path.join(a.clone, 'notes.txt'), 'private\n');
   git(a.h, a.clone, 'add', '-f', 'notes.txt');
 
-  assert.match(failed(await runHere(a, ['store', 'migrate', '--to', 'git', '--remove-source'])), /notes\.txt/);
+  assert.match(needsOperator(await runHere(a, ['store', 'migrate', '--to', 'git', '--remove-source'])), /notes\.txt/);
 
   assert.ok(existsSync(path.join(a.h, `.claude/ledger-backlog/${APP}/fix-login.json`)), 'the source was removed');
   assert.equal(existsSync(path.join(a.h, '.claude/ledger-settings.json')), false);
@@ -1381,7 +1434,7 @@ test('a ledger or repo named . or .. is outside the allowlist: a staged archive/
   }
   git(a.h, a.clone, 'add', '-f', '--', 'archive/app/...md', 'backlog/app/..md');
 
-  const output = failed(await runHere(a, ['store', 'sync']));
+  const output = needsOperator(await runHere(a, ['store', 'sync']));
 
   assert.ok(output.includes('archive/app/...md'), output);
   assert.equal(remoteHead(bare), before);
@@ -1484,7 +1537,7 @@ test('a pull refuses incoming history that held a path ledger never checks out, 
   await ledgerOkHere(a, 'task', 'new', 'mine', '--goal', 'Made here.');
   const local = git(a.h, a.clone, 'rev-parse', 'HEAD');
 
-  assert.match(failed(await runHere(a, ['store', 'sync'])), /notes\.txt/);
+  assert.match(needsOperator(await runHere(a, ['store', 'sync'])), /notes\.txt/);
 
   assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), local);
   assert.equal(JSON.parse(readFileSync(a.status, 'utf8')).problem, 'incoming');
@@ -1509,7 +1562,7 @@ test('sync init refuses a repository whose history held a symbolic link, though 
   const b = machine(t, bare);
   answerGh(b.h, { visibility: 'PRIVATE', isEmpty: false });
 
-  assert.match(failed(await runHere(b, ['store', 'sync', 'init', URL])), new RegExp(String.raw`backlog\/${APP_PATTERN}\/link\.md`));
+  assert.match(needsOperator(await runHere(b, ['store', 'sync', 'init', URL])), new RegExp(String.raw`backlog\/${APP_PATTERN}\/link\.md`));
 
   assert.equal(existsSync(b.clone), false);
 });
@@ -1524,7 +1577,7 @@ test('no environment variable lets a URL rewrite send the checked URL to a local
   const before = remoteHead(bare);
   const env = { ...commandEnv(a.h), LEDGER_TEST_REMOTE: a.bare, LEDGER_TEST_NO_BACKGROUND_SYNC: '1' };
 
-  assert.match(failed(run(a, ['store', 'sync'], { env })), /insteadOf/);
+  assert.match(needsOperator(run(a, ['store', 'sync'], { env })), /insteadOf/);
 
   assert.equal(remoteHead(bare), before);
 });
@@ -1610,7 +1663,7 @@ test('a symbolic link or an executable file at a ledger path is never committed 
   const link = path.join(a.clone, `backlog/${APP}/link.md`);
   symlinkSync('/etc/hosts', link);
 
-  assert.match(failed(await runHere(a, ['store', 'sync'])), new RegExp(String.raw`backlog\/${APP_PATTERN}\/link\.md`));
+  assert.match(needsOperator(await runHere(a, ['store', 'sync'])), new RegExp(String.raw`backlog\/${APP_PATTERN}\/link\.md`));
   assert.equal(JSON.parse(readFileSync(a.status, 'utf8')).problem, 'allowlist');
   assert.equal(remoteHead(bare), before);
 
@@ -1621,7 +1674,7 @@ test('a symbolic link or an executable file at a ledger path is never committed 
   git(a.h, a.clone, 'add', `backlog/${APP}/run.md`);
   git(a.h, a.clone, 'commit', '--quiet', '-m', 'by hand');
 
-  assert.match(failed(await runHere(a, ['store', 'sync'])), new RegExp(String.raw`backlog\/${APP_PATTERN}\/run\.md`));
+  assert.match(needsOperator(await runHere(a, ['store', 'sync'])), new RegExp(String.raw`backlog\/${APP_PATTERN}\/run\.md`));
   assert.equal(JSON.parse(readFileSync(a.status, 'utf8')).problem, 'allowlist');
   assert.equal(remoteHead(bare), before);
 });
@@ -1654,7 +1707,7 @@ test('migrate withholds a secret-like name when it names a name the target alrea
   mkdirSync(path.join(a.clone, `backlog/${APP}`), { recursive: true });
   writeFileSync(path.join(a.clone, file), '# notes\n');
 
-  const output = failed(await runHere(a, ['store', 'migrate', '--to', 'git']));
+  const output = needsOperator(await runHere(a, ['store', 'migrate', '--to', 'git']));
 
   assert.ok(!output.includes(GITHUB_TOKEN), 'migrate printed the secret-like name');
   assert.match(output, /already has 1 name/);
@@ -1993,8 +2046,8 @@ test('gh error text is printed and recorded without secret-like words', async (t
   const b = machine(t, bare);
   for (const h of [a.h, b.h]) writeFileSync(path.join(h, 'stub-bin/gh'), `#!/bin/sh\necho "gh: the token ${GITHUB_TOKEN} is not valid" >&2\nexit 4\n`);
 
-  const synced = failed(await runHere(a, ['store', 'sync']));
-  const init = failed(await runHere(b, ['store', 'sync', 'init', URL]));
+  const synced = needsOperator(await runHere(a, ['store', 'sync']));
+  const init = needsOperator(await runHere(b, ['store', 'sync', 'init', URL]));
 
   for (const [where, text] of [['sync', synced], ['status file', readFileSync(a.status, 'utf8')], ['init', init]]) {
     assert.match(text, /not valid/, where);
@@ -2228,7 +2281,7 @@ test('a left-over lock behind a left-over reclaim guard is taken over by one pro
   }
 });
 
-test('a clone whose .git is a symbolic link is no git storage: a command exits 1 and says why', async (t) => {
+test('a clone whose .git is a symbolic link is no git storage: a command exits 6 and says why', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
   await setUpHere(a);
@@ -2236,11 +2289,11 @@ test('a clone whose .git is a symbolic link is no git storage: a command exits 1
   renameSync(path.join(a.clone, '.git'), moved);
   symlinkSync(moved, path.join(a.clone, '.git'));
 
-  assert.match(failed(await runHere(a, ['task', 'new', 'fix-login', '--goal', 'Users cannot log in.'])), /\.git is not a folder/);
+  assert.match(needsOperator(await runHere(a, ['task', 'new', 'fix-login', '--goal', 'Users cannot log in.'])), /\.git is not a folder/);
   assert.equal(existsSync(path.join(a.clone, `backlog/${APP}/fix-login.json`)), false);
 });
 
-test('a clone whose git names another top folder is no git storage: a command exits 1 and says why', async (t) => {
+test('a clone whose git names another top folder is no git storage: a command exits 6 and says why', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
   await setUpHere(a);
@@ -2248,12 +2301,42 @@ test('a clone whose git names another top folder is no git storage: a command ex
   mkdirSync(other);
   git(a.h, a.clone, 'config', 'core.worktree', other);
 
-  assert.match(failed(await runHere(a, ['task', 'new', 'fix-login', '--goal', 'Users cannot log in.'])), /top folder/);
+  assert.match(needsOperator(await runHere(a, ['task', 'new', 'fix-login', '--goal', 'Users cannot log in.'])), /top folder/);
   assert.equal(existsSync(path.join(a.clone, `backlog/${APP}/fix-login.json`)), false);
   assert.deepEqual(readdirSync(other), []);
 });
 
-test('a clone whose .git/hooks is a symbolic link is no git storage: ledger store sync exits 1 and writes no hook through it', async (t) => {
+test('a git that does not finish while it checks the clone fails with exit 1, as it says nothing of the clone; a git that finds no repository there still exits 6', async (t) => {
+  const a = machine(t, remote(t));
+  await setUpHere(a);
+  const exitOf = (): { exitCode: number; message: string } => {
+    try {
+      setUpClone(ledgerPaths(a.h));
+    } catch (error) {
+      if (error instanceof Failure) return error;
+      throw error;
+    }
+    return assert.fail('setUpClone did not throw');
+  };
+
+  limitCloneGitCalls(Date.now() - 1);
+  let outOfTime: { exitCode: number; message: string };
+  try {
+    outOfTime = exitOf();
+  } finally {
+    limitCloneGitCalls(Infinity);
+  }
+  assert.equal(outOfTime.exitCode, 1, outOfTime.message);
+  assert.match(outOfTime.message, /the time for it was up/);
+  assert.doesNotMatch(outOfTime.message, /sync init/);
+
+  rmSync(path.join(a.clone, '.git/HEAD'));
+  const noRepository = exitOf();
+  assert.equal(noRepository.exitCode, 6, noRepository.message);
+  assert.match(noRepository.message, /ledger store sync init/);
+});
+
+test('a clone whose .git/hooks is a symbolic link is no git storage: ledger store sync exits 6 and writes no hook through it', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
   await setUpHere(a);
@@ -2262,11 +2345,11 @@ test('a clone whose .git/hooks is a symbolic link is no git storage: ledger stor
   rmSync(path.join(outside, 'pre-push'));
   symlinkSync(outside, path.join(a.clone, '.git/hooks'));
 
-  assert.match(failed(await runHere(a, ['store', 'sync'])), /hooks is a symbolic link/);
+  assert.match(needsOperator(await runHere(a, ['store', 'sync'])), /hooks is a symbolic link/);
   assert.equal(existsSync(path.join(outside, 'pre-push')), false);
 });
 
-test('ledger store sync refuses to rebase a merge commit made in the clone, which a rebase would drop: exit 1, the merge stays, nothing is pushed', async (t) => {
+test('ledger store sync refuses to rebase a merge commit made in the clone, which a rebase would drop: exit 6, the merge stays, nothing is pushed', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
   await setUpHere(a);
@@ -2289,7 +2372,7 @@ test('ledger store sync refuses to rebase a merge commit made in the clone, whic
   await ledgerOkHere(a, 'store', 'sync');
   const before = remoteHead(bare);
 
-  const output = failed(await runHere(b, ['store', 'sync']));
+  const output = needsOperator(await runHere(b, ['store', 'sync']));
   assert.match(output, /merge commit/);
   assert.match(output, ASKS_THE_OPERATOR);
 
@@ -2340,7 +2423,7 @@ test('a path whose name holds a line break is outside the allowlist of ledger st
 
   assert.notEqual(pushed.status, 0, 'git push was not blocked');
   assert.match(pushed.stderr, /ledger pre-push: the push is blocked/);
-  const output = failed(synced);
+  const output = needsOperator(synced);
   assert.match(output, /these paths are not ledgers/);
   assert.doesNotMatch(output, /ledger pre-push/);
   assert.equal(remoteHead(bare), before);
@@ -2354,7 +2437,7 @@ for (const where of ['origin', 'a URL rewrite'] as const) {
     if (where === 'origin') git(a.h, a.clone, 'config', 'remote.origin.url', `https://example.com/${GITHUB_TOKEN}.git`);
     else git(a.h, a.clone, 'config', `url.https://example.com/${GITHUB_TOKEN}/.pushInsteadOf`, 'https://github.com/me/');
 
-    const output = failed(await runHere(a, ['store', 'sync']));
+    const output = needsOperator(await runHere(a, ['store', 'sync']));
 
     assert.match(output, /nothing was pulled or pushed/);
     for (const [what, text] of [['output', output], ['status file', readFileSync(a.status, 'utf8')]]) assert.ok(!text.includes(GITHUB_TOKEN), `the ${what} holds the secret-like word`);
@@ -2515,9 +2598,9 @@ test('sync init never prints a secret-like part of a URL, of the repository gh c
   const outputs: [string, string][] = [];
   outputs.push(['a URL that is not GitHub', failed(await runHere(a, ['store', 'sync', 'init', tokenUrl]))]);
   answerGh(a.h, { visibility: 'PUBLIC', isEmpty: true });
-  outputs.push(['a GitHub repository name', failed(await runHere(a, ['store', 'sync', 'init', tokenRepoUrl]))]);
+  outputs.push(['a GitHub repository name', needsOperator(await runHere(a, ['store', 'sync', 'init', tokenRepoUrl]))]);
   answerGh(a.h, { visibility: GITHUB_TOKEN, isEmpty: true });
-  outputs.push(['the visibility gh names', failed(await runHere(a, ['store', 'sync', 'init', URL]))]);
+  outputs.push(['the visibility gh names', needsOperator(await runHere(a, ['store', 'sync', 'init', URL]))]);
   answerGh(a.h, { visibility: 'PRIVATE', isEmpty: true });
   outputs.push(['a repository git cannot reach', failed(await runHere(a, ['store', 'sync', 'init', tokenRepoUrl]))]);
   await setUpHere(a);
@@ -2592,7 +2675,7 @@ test('when gh says the repository is no longer private but the clone lock is bus
   answerGh(a.h, { visibility: 'PUBLIC', isEmpty: false });
   const lock = path.join(a.h, '.claude/ledger-data.lock');
   writeFileSync(lock, JSON.stringify({ pid: process.pid, since: new Date().toISOString() }));
-  failed(await runHere(a, ['store', 'sync'], { env: shortLockWait(a) }));
+  needsOperator(await runHere(a, ['store', 'sync'], { env: shortLockWait(a) }));
   rmSync(lock);
 
   // A background sync asks gh at most once a day.
@@ -2614,7 +2697,7 @@ test('a fetch never moves the remote-tracking branch back after the remote lost 
   const fetched = remoteHead(bare);
   git(path.dirname(bare), bare, 'update-ref', 'refs/heads/main', older);
 
-  const output = failed(await runHere(a, ['store', 'sync']));
+  const output = needsOperator(await runHere(a, ['store', 'sync']));
   // So the warning can only come from the session start's own pull.
   rmSync(a.status);
   const context = await hookContextHere(a);
@@ -2642,10 +2725,10 @@ for (const [what, prepare] of [
     git(path.dirname(bare), bare, 'update-ref', 'refs/heads/main', older);
     const env = prepare(a);
 
-    const output = failed(await runHere(a, ['store', 'sync'], { env }));
+    const output = needsOperator(await runHere(a, ['store', 'sync'], { env }));
     rmSync(a.status);
     const hook = await runHere(a, ['hook', 'session-start'], { cwd: a.h, env, input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: a.h }) });
-    failed(await runHere(a, ['store', 'sync'], { env }));
+    needsOperator(await runHere(a, ['store', 'sync'], { env }));
 
     assert.equal(hook.status, 0, hook.stderr);
     const context = (JSON.parse(hook.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
@@ -2667,7 +2750,7 @@ test('after the remote lost commits, git fetch --force origin in the clone and t
   await ledgerOkHere(a, 'store', 'sync');
   const fetched = remoteHead(bare);
   git(path.dirname(bare), bare, 'update-ref', 'refs/heads/main', older);
-  failed(await runHere(a, ['store', 'sync']));
+  needsOperator(await runHere(a, ['store', 'sync']));
 
   git(a.h, a.clone, 'fetch', '--quiet', '--force', 'origin');
   await ledgerOkHere(a, 'store', 'sync');
@@ -2684,7 +2767,7 @@ test('when gh says the repository is no longer private but git cannot change the
   answerGh(a.h, { visibility: 'PUBLIC', isEmpty: false });
   const configLock = path.join(a.clone, '.git/config.lock');
   writeFileSync(configLock, '');
-  assert.match(failed(await runHere(a, ['store', 'sync'])), /PUBLIC/);
+  assert.match(needsOperator(await runHere(a, ['store', 'sync'])), /PUBLIC/);
   rmSync(configLock);
 
   // A background sync asks gh at most once a day.
@@ -2787,14 +2870,14 @@ test('after gh says the repository is not private, no sync trusts the earlier ch
   const configLock = path.join(a.clone, '.git/config.lock');
   writeFileSync(configLock, '');
 
-  assert.match(failed(await runHere(a, ['store', 'sync'])), /PUBLIC/);
+  assert.match(needsOperator(await runHere(a, ['store', 'sync'])), /PUBLIC/);
   assert.ok(checked(), 'git forgot the earlier check, so this test forces nothing');
-  failed(await runHere(a, ['store', 'sync', '--quiet']));
+  needsOperator(await runHere(a, ['store', 'sync', '--quiet']));
   assert.equal(remoteHead(bare), before, 'a background sync pushed after the forget failed');
 
   recordProblem(ledgerPaths(a.h), new SyncProblem('git', 'Could not commit in ~/.claude/ledger-data.'));
   const asked = calls();
-  failed(await runHere(a, ['store', 'sync', '--quiet']));
+  needsOperator(await runHere(a, ['store', 'sync', '--quiet']));
   assert.equal(remoteHead(bare), before, 'a background sync pushed after another problem replaced the recorded one');
   assert.equal(calls(), asked + 1, 'the background sync did not ask gh again');
 
@@ -2836,9 +2919,9 @@ test('when gh says the repository is not private and neither the marker nor the 
 
   assert.equal(existsSync(lockAfterAnswer), false, 'gh was not asked, so this test forces nothing');
   assert.equal(gitRan(a.h, a.clone, 'config', '--get', 'ledger.checkedPrivate').status, 0, 'git forgot the earlier check, so this test forces nothing');
-  assert.match(failed(ran), /PUBLIC/);
+  assert.match(needsOperator(ran), /PUBLIC/);
   // A background sync asks gh at most once a day.
-  failed(await runHere(a, ['store', 'sync', '--quiet']));
+  needsOperator(await runHere(a, ['store', 'sync', '--quiet']));
   assert.equal(remoteHead(bare), before);
 });
 
@@ -2854,7 +2937,7 @@ test('a sync that cannot write the not-private marker stops before it asks gh, s
   const ran = await runHere(a, ['store', 'sync']);
 
   assert.equal(ghCalls(a), asked, 'gh was asked though the marker cannot be written');
-  assert.match(failed(ran), /could not write \S*ledger-data\.not-private/);
+  assert.match(needsOperator(ran), /could not write \S*ledger-data\.not-private/);
   assert.equal(remoteHead(bare), before);
 });
 
@@ -2871,7 +2954,7 @@ test('a PRIVATE answer to a check that started before another check found the re
   rmSync(hold);
   answerGh(a.h, { visibility: 'PUBLIC', isEmpty: false });
 
-  assert.match(failed(run(a, ['store', 'sync'])), /PUBLIC/);
+  assert.match(needsOperator(run(a, ['store', 'sync'])), /PUBLIC/);
   answerGh(a.h, { visibility: 'PRIVATE', isEmpty: false });
   writeFileSync(path.join(a.h, 'gh-release'), '');
   ok(await earlier);
@@ -2879,7 +2962,7 @@ test('a PRIVATE answer to a check that started before another check found the re
   assert.ok(existsSync(marker), 'the PRIVATE answer of the earlier check cleared the marker of the later one');
   const before = ghCalls(a);
   answerGh(a.h, 'fail');
-  failed(run(a, ['store', 'sync', '--quiet']));
+  needsOperator(run(a, ['store', 'sync', '--quiet']));
   assert.equal(ghCalls(a), before + 1, 'a background sync trusted the check of the earlier sync');
 });
 
@@ -2919,7 +3002,7 @@ test('after the remote lost commits on purpose, the refusal says how to accept t
   git(path.dirname(bare), bare, 'update-ref', 'refs/heads/main', older);
   await ledgerOkHere(a, 'task', 'new', 'third', '--goal', 'Third.');
 
-  const output = failed(await runHere(a, ['store', 'sync']));
+  const output = needsOperator(await runHere(a, ['store', 'sync']));
 
   assert.match(output, /To push the lost commits back: run git fetch --force origin in \S+, then ledger store sync\./);
   assert.match(output, /git fetch --force origin, then git reset --hard origin\/main/);
@@ -2989,7 +3072,7 @@ test('when the remote lacks the branch the clone pushes to and another branch lo
   git(path.dirname(bare), bare, 'update-ref', 'refs/heads/side', older);
   git(path.dirname(bare), bare, 'update-ref', '-d', 'refs/heads/main');
 
-  const output = failed(await runHere(a, ['store', 'sync']));
+  const output = needsOperator(await runHere(a, ['store', 'sync']));
 
   assert.doesNotMatch(output, /Could not reach/);
   assert.match(output, /has no branch main, which this clone pushes to/);

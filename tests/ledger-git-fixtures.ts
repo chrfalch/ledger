@@ -230,10 +230,13 @@ function clearRunLimits(): void {
 /** `ledgerOk` inside this process. */
 export const ledgerOkHere = async (m: Machine, ...args: string[]): Promise<string> => ok(await runHere(m, args));
 
-export function failed(ran: Ran): string {
-  assert.equal(ran.status, 1, `exit 1 expected; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
+export function failed(ran: Ran, status = 1): string {
+  assert.equal(ran.status, status, `exit ${status} expected; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
   return `${ran.stdout}${ran.stderr}`;
 }
+
+/** A failure only a person can resolve exits 6, so an agent asks the operator rather than retrying. */
+export const needsOperator = (ran: Ran): string => failed(ran, 6);
 
 /** git without the asserting wrapper, for a command that may fail. */
 export function gitRan(h: string, cwd: string, ...args: string[]): Ran {

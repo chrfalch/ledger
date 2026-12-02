@@ -159,7 +159,7 @@ test('storage switch previews, checks conflicts and round-trips active records',
   const sqlite = stores.sqlite(h);
   sqlite.active.write('app', 'live', text);
   const conflict = run('sqlite', '--remove-source');
-  assert.equal(conflict.status, 1);
+  assert.equal(conflict.status, 6);
   assert.match(conflict.stderr, /active app\/live/);
   assert.ok(sqlite.active.remove('app', 'live', storedText(text)));
   assert.match(ok(run('sqlite', '--remove-source')), /copied 1 active ledger\b/i);

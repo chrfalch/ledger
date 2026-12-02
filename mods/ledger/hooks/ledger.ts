@@ -123,6 +123,12 @@ const claimText = ({ session, since, active }: Claim): string => `session ${sess
 /** The held option in a question box; a pick of it lets the model start /ledger:go <slug> --take-over once, for the held task. */
 export const TAKE_OVER_OPTION = 'Take over'
 
+/**
+ * The option of a question about a command that exited 6. A question that offers it drops the clear a /ledger:go of a new
+ * task armed, so nothing starts that task before the operator answers.
+ */
+export const FIXED_IT_OPTION = 'I fixed it'
+
 export const TAKE_OVER_UNPICKED = `/ledger:go --take-over ends another session's claim, so the model may run it only right after the operator picks "${TAKE_OVER_OPTION}". Nothing was started. First ask the operator with AskUserQuestion, with the options "${TAKE_OVER_OPTION}", "Pick another task" and "Stop".`
 
 const shellQuoted = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`
@@ -140,11 +146,28 @@ export function heldMessage(slug: string, { session, since, active }: Claim, bin
 
 export const claimFailedMessage = (slug: string, error: string): string => `Could not claim task ${slug} for this session. ${sentence(error)}`
 
+export function claimNeedsOperatorMessage(slug: string, error: string, bin: string, own: string, from: string[] = []): string {
+  const ledger = shellQuoted(bin)
+  const takeOver = from.length > 0 ? ` ${from.join(' ')}` : ''
+  return [
+    `${claimFailedMessage(slug, error)} A person must act first, so do not start work on ${slug}, do not run the claim again on your own, and do not add --force, --revive or --take-over.`,
+    'Put that error in your reply, and ask the operator what to do with AskUserQuestion, with three options, none marked "(Recommended)":',
+    `"${FIXED_IT_OPTION}", which says the operator did what the error asks: then run \`${ledger} task claim ${shellQuoted(slug)} --session ${own}${takeOver}\` once, and continue the task when it succeeds;`,
+    `"Pick another task": list this repo's tasks with \`${ledger} list\` and ask which one to continue;`,
+    '"Stop": nothing changes.',
+  ].join(' ')
+}
+
+export const touchStoppedMessage = (error: string): string =>
+  `Could not mark the task claims of this session active. ${sentence(error)} A person must act first, so the session stops marking them, and they may expire. Once that is fixed, type go <slug> to claim the task again.`
+
 /** What `ledger go` did, as go.md reads it. `parent` and `children` name tasks as the operator types them. */
 export type GoFields = {
   isNew?: true
   /** Another session's live claim, which stopped `ledger go`. */
   held?: Claim
+  /** Why `ledger go` stopped until a person acts, which go.md asks the operator about. */
+  needsOperator?: string
   unparked?: { date: string; reason: string }
   parent?: string
   /** Each child task of the started task, with its status: `fix-login (active)`. */
@@ -173,12 +196,13 @@ export const notQueuedMessage = (mode: 'next' | 'go', slug: string): string =>
 
 // One field per line, because a path can hold spaces. go.md reads this format. `ledger` names the session's own task as
 // `ledger notes --task` takes it.
-export function goArgs(target: string, ledger: string | undefined, { isNew, held, unparked, parent, children = [], promoted, picked, marked, warnings = [], typed }: GoFields): string {
+export function goArgs(target: string, ledger: string | undefined, { isNew, held, needsOperator, unparked, parent, children = [], promoted, picked, marked, warnings = [], typed }: GoFields): string {
   return [
     `task: ${target}`,
     `ledger: ${ledger ?? 'none'}`,
     ...(isNew ? ['new: yes'] : []),
     ...(held ? [`held: ${claimText(held)}`] : []),
+    ...(needsOperator ? [`needs-operator: ${needsOperator.replace(/\s*\n\s*/g, ' ')}`] : []),
     ...(unparked ? [`parked: ${unparked.date} — ${unparked.reason}`] : []),
     ...(parent ? [`parent: ${parent}`] : []),
     ...(children.length > 0 ? [`children: ${children.join(', ')}`] : []),

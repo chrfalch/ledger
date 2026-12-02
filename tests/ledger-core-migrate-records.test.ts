@@ -104,12 +104,12 @@ for (const storage of ['file', 'sqlite'] as const) {
     assert.deepEqual(seen(store()), after);
   });
 
-  test(`${storage} store: migrate --records names a task kept both as a record and as Markdown as a conflict, exits 1, also in a dry run, and keeps both`, { skip }, (t) => {
+  test(`${storage} store: migrate --records names a task kept both as a record and as Markdown as a conflict, exits 6, also in a dry run, as a person must merge the two, and keeps both`, { skip }, (t) => {
     const { h, store } = legacyWorld(t, storage);
     plantMarkdown(h, storage, 'kept', STRAY);
     for (const args of [['--dry-run'], []]) {
       const ran = migrate(h, ...args);
-      assert.equal(ran.status, 1, `${args.join(' ')}\n${ran.stdout}\n${ran.stderr}`);
+      assert.equal(ran.status, 6, `${args.join(' ')}\n${ran.stdout}\n${ran.stderr}`);
       assert.match(lineWith(ran.stdout, 'kept'), /^left backlog me\/app kept: .*both a record and Markdown/);
       assert.deepEqual(store().backlog.hiddenMarkdown?.(KEY), ['kept']);
     }

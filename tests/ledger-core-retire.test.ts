@@ -40,10 +40,13 @@ function stubGh(h: string, script: string): void {
 const mergedPr = (h: string, head: string): void => stubGh(h, `echo '[{"number":7,"headRefOid":"${head}"}]'`);
 const noPr = (h: string): void => stubGh(h, "echo '[]'");
 
-function failed(ran: Ran, pattern: RegExp): void {
-  assert.equal(ran.status, 1, `exit 1 expected; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
+function failed(ran: Ran, pattern: RegExp, status = 1): void {
+  assert.equal(ran.status, status, `exit ${status} expected; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
   assert.match(ran.stderr, pattern);
 }
+
+/** A refusal only a person can lift exits 6, so an agent asks the operator rather than adding --force. */
+const needsOperator = (ran: Ran, pattern: RegExp): void => failed(ran, pattern, 6);
 
 /** A commit on the worktree's branch, so it is one commit ahead of origin/main. */
 function commitIn(h: string, worktree: string, name = 'work.txt'): string {
@@ -161,7 +164,7 @@ test('ledger retire refuses, even with --force, a rerun whose worktree got more 
   const { h, app, worktree, evidence } = retiredOnceLocked(t);
   writeFileSync(path.join(evidence, 'later.txt'), 'added after the first run\n');
   for (const flags of [[], ['--force']]) {
-    failed(ledger(h, app, 'task', 'retire', 'fix-login', ...flags), differs);
+    needsOperator(ledger(h, app, 'task', 'retire', 'fix-login', ...flags), differs);
     assert.ok(existsSync(path.join(evidence, 'later.txt')));
     assert.ok(existsSync(worktree));
     assert.deepEqual(archiveList(h, app), [`${today()}-fix-login`, `${today()}-fix-login.json`]);
@@ -177,7 +180,7 @@ test('ledger retire refuses, even with --force, an identical archive copy that h
   mkdirSync(evidence, { recursive: true });
   writeFileSync(path.join(evidence, 'red.txt'), 'failing\n');
   for (const flags of [[], ['--force']]) {
-    failed(ledger(h, app, 'task', 'retire', 'fix-login', ...flags), differs);
+    needsOperator(ledger(h, app, 'task', 'retire', 'fix-login', ...flags), differs);
     assert.ok(existsSync(file));
     assert.deepEqual(archiveList(h, app), ['2026-01-02-fix-login.md']);
   }
@@ -191,7 +194,7 @@ test('ledger retire quotes the archive name as one shell word in the show comman
   mkdirSync(path.join(worktreeOf(app, 'fix-login'), '.claude/evidence'));
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), '.claude/evidence/red.txt'), 'failing\n');
   const name = escapeRegExp(shellWord("2026-01-02-fix login's copy"));
-  failed(ledger(h, app, 'task', 'retire', 'fix-login'), new RegExp(`with \`${escapeRegExp(shellWord(LEDGER_BIN))} show ${name} --evidence\`, then make the two match`));
+  needsOperator(ledger(h, app, 'task', 'retire', 'fix-login'), new RegExp(`with \`${escapeRegExp(shellWord(LEDGER_BIN))} show ${name} --evidence\`, then make the two match`));
 });
 
 /**
@@ -272,7 +275,7 @@ test('ledger retire names its own bin/ledger in what to run, quoted as one shell
   writeFileSync(path.join(archiveFolder(h, app), '2026-01-02-fix-login.md'), read(file));
   mkdirSync(path.join(worktreeOf(app, 'fix-login'), '.claude/evidence'));
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), '.claude/evidence/red.txt'), 'failing\n');
-  failed(spawn(h, app, bin, ['task', 'retire', 'fix-login']), new RegExp(`with \`${command} show 2026-01-02-fix-login --evidence\`, then make the two match`));
+  needsOperator(spawn(h, app, bin, ['task', 'retire', 'fix-login']), new RegExp(`with \`${command} show 2026-01-02-fix-login --evidence\`, then make the two match`));
 });
 
 test('ledger retire stops with a message, and no stack trace, when the archive copy cannot be written; it retires once the cause is fixed', { skip: process.getuid?.() === 0 }, (t) => {
@@ -329,7 +332,7 @@ test('ledger retire archives a relative symbolic link in the evidence as the sam
 /** Retire refuses, even with --force, and leaves the worktree and the archive as they were. */
 function refusedEvenForced(h: string, app: string, pattern: RegExp): void {
   for (const flags of [[], ['--force']]) {
-    failed(ledger(h, app, 'task', 'retire', 'fix-login', ...flags), pattern);
+    needsOperator(ledger(h, app, 'task', 'retire', 'fix-login', ...flags), pattern);
     assert.ok(existsSync(activeFile(h, app, 'fix-login')));
     assert.deepEqual(archiveList(h, app), []);
   }
@@ -523,7 +526,7 @@ test('ledger retire refuses uncommitted changes without --force, and --force ret
   const { h, app } = setup(t);
   const file = worktreeTask(h, app, { slug: 'fix-login' });
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), 'scratch.txt'), 'not committed\n');
-  failed(ledger(h, app, 'task', 'retire', 'fix-login'), /^Not retired: it has 1 uncommitted change\. Add --force to retire it anyway\. Uncommitted changes are lost with the worktree\.$/m);
+  needsOperator(ledger(h, app, 'task', 'retire', 'fix-login'), /^Not retired: it has 1 uncommitted change\. Add --force to retire it anyway\. Uncommitted changes are lost with the worktree\.$/m);
   assert.ok(existsSync(file));
   assert.deepEqual(archiveList(h, app), []);
   ok(ledger(h, app, 'task', 'retire', 'fix-login', '--force'));
@@ -536,7 +539,7 @@ test('ledger retire refuses an unmerged branch without --force; --force retires 
   worktreeTask(h, app, { slug: 'fix-login' });
   const head = commitIn(h, worktreeOf(app, 'fix-login'));
   noPr(h);
-  failed(ledger(h, app, 'task', 'retire', 'fix-login'), /^Not retired: its branch is not merged\. Add --force/m);
+  needsOperator(ledger(h, app, 'task', 'retire', 'fix-login'), /^Not retired: its branch is not merged\. Add --force/m);
   assert.ok(existsSync(worktreeOf(app, 'fix-login')));
   const stdout = ok(ledger(h, app, 'task', 'retire', 'fix-login', '--force'));
   assert.match(stdout, /kept +branch me\/fix-login, because it is not merged/);
@@ -550,7 +553,7 @@ test('ledger retire lists every reason together when a worktree is both dirty an
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), 'a.txt'), 'x');
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), 'b.txt'), 'x');
   noPr(h);
-  failed(ledger(h, app, 'task', 'retire', 'fix-login'), /^Not retired: it has 2 uncommitted changes; its branch is not merged\. Add --force/m);
+  needsOperator(ledger(h, app, 'task', 'retire', 'fix-login'), /^Not retired: it has 2 uncommitted changes; its branch is not merged\. Add --force/m);
 });
 
 /** Ignores `patterns` in every checkout of the repo, as a .gitignore would, without changing a tracked file. */
@@ -720,7 +723,7 @@ test('ledger retire does not count a merged PR that ends at another commit: it n
   const merged = commitIn(h, worktreeOf(app, 'fix-login'), 'one.txt');
   const head = commitIn(h, worktreeOf(app, 'fix-login'), 'two.txt');
   mergedPr(h, merged);
-  failed(ledger(h, app, 'task', 'retire', 'fix-login'), /^Not retired: its branch is not merged\./m);
+  needsOperator(ledger(h, app, 'task', 'retire', 'fix-login'), /^Not retired: its branch is not merged\./m);
   const stdout = ok(ledger(h, app, 'task', 'retire', 'fix-login', '--force'));
   assert.match(stdout, /kept +branch me\/fix-login, because/);
   assert.equal(git(h, app, 'rev-parse', 'me/fix-login'), head);
@@ -845,7 +848,7 @@ test('ledger retire refuses a backlog task whose slug is archived already, archi
   const text = read(file);
   archivedTask(h, app, '2026-11-02', { slug: 'kid' });
 
-  failed(ledger(h, app, 'task', 'retire', 'kid'), /ledger task discard kid/);
+  needsOperator(ledger(h, app, 'task', 'retire', 'kid'), /ledger task discard kid/);
 
   assert.deepEqual(archiveList(h, app), ['2026-11-02-kid.md']);
   assert.equal(read(file), text);
@@ -868,7 +871,7 @@ test('ledger retire --force refuses a backlog task whose slug is archived alread
   const file = backlogTask(h, app, { slug: 'kid' });
   archivedTask(h, app, '2026-11-02', { slug: 'kid' });
 
-  failed(ledger(h, app, 'task', 'retire', 'kid', '--force'), /ledger task discard kid/);
+  needsOperator(ledger(h, app, 'task', 'retire', 'kid', '--force'), /ledger task discard kid/);
 
   assert.deepEqual(archiveList(h, app), ['2026-11-02-kid.md']);
   assert.ok(existsSync(file));
@@ -879,7 +882,7 @@ test('ledger retire --repo refuses a backlog task whose slug is archived already
   const file = backlogTask(h, app, { slug: 'kid' });
   archivedTask(h, app, '2026-11-02', { slug: 'kid' });
 
-  failed(ledger(h, h, 'task', 'retire', 'kid', '--repo', repoKeyOf(app)), /ledger task discard kid/);
+  needsOperator(ledger(h, h, 'task', 'retire', 'kid', '--repo', repoKeyOf(app)), /ledger task discard kid/);
 
   assert.deepEqual(archiveList(h, app), ['2026-11-02-kid.md']);
   assert.ok(existsSync(file));
@@ -893,7 +896,7 @@ test('ledger retire refuses a backlog task whose slug is archived under the key 
   store.aliases.add(repoKeyOf(app), key);
   store.archive.write(key, '2026-11-02-kid', ledgerText({ slug: 'kid', main: app, branch: 'me/kid' }));
 
-  failed(ledger(h, app, 'task', 'retire', 'kid'), /ledger task discard kid/);
+  needsOperator(ledger(h, app, 'task', 'retire', 'kid'), /ledger task discard kid/);
 
   assert.deepEqual(archiveList(h, app), []);
   assert.ok(existsSync(file));
@@ -958,7 +961,7 @@ test('ledger retire refuses a parent with active children, names them, and --for
   backlogTask(h, app, { slug: 'a', parent: 'epic' });
   worktreeTask(h, app, { slug: 'b', parent: 'epic' });
   archivedTask(h, app, '2026-11-02', { slug: 'done', parent: 'epic' });
-  failed(ledger(h, app, 'task', 'retire', 'epic'), /^epic has active children: a, b\. Retire them first, or pass --force\.$/m);
+  needsOperator(ledger(h, app, 'task', 'retire', 'epic'), /^epic has active children: a, b\. Retire them first, or pass --force\.$/m);
   assert.ok(existsSync(epic));
   assert.deepEqual(archiveList(h, app), ['2026-11-02-done.md']);
   ok(ledger(h, app, 'task', 'retire', 'epic', '--force'));
@@ -978,7 +981,7 @@ test('ledger retire of a backlog parent with an active child is refused too', (t
   const { h, app } = setup(t);
   const file = backlogTask(h, app, { slug: 'epic', children: ['- part'] });
   worktreeTask(h, app, { slug: 'part', parent: 'epic' });
-  failed(ledger(h, app, 'task', 'retire', 'epic'), /^epic has active children: part\. Retire them first, or pass --force\.$/m);
+  needsOperator(ledger(h, app, 'task', 'retire', 'epic'), /^epic has active children: part\. Retire them first, or pass --force\.$/m);
   assert.ok(existsSync(file));
 });
 
@@ -1111,14 +1114,15 @@ test('ledger retire resolves no slug in the main checkout, an unknown slug and a
     git(h, app, 'worktree', 'add', '--quiet', '-b', `me/${folder}`, worktree, 'main');
     putActive(h, app, 'same', ledgerText({ slug: 'same', worktree, branch: `me/${folder}` }), key);
   }
-  failed(ledger(h, app, 'task', 'retire', 'same'), /^Several task ledgers are named "same"/m);
+  needsOperator(ledger(h, app, 'task', 'retire', 'same'), /^Several task ledgers are named "same"/m);
   assert.deepEqual(archiveList(h, app), []);
 });
 
 test('ledger retire refuses the main checkout', (t) => {
   const { h, app } = setup(t);
   const file = putActive(h, app, 'in-main', ledgerText({ slug: 'in-main', worktree: app }));
-  failed(ledger(h, app, 'task', 'retire', 'in-main', '--force'), /is the main checkout, not a linked worktree/);
+  needsOperator(ledger(h, app, 'task', 'retire', 'in-main', '--force'), /is the main checkout, not a linked worktree/);
+  needsOperator(ledger(h, app, 'task', 'abandon', 'in-main', '--reason', 'not needed'), /is the main checkout, not a linked worktree/);
   assert.ok(existsSync(file));
   assert.deepEqual(archiveList(h, app), []);
 });
@@ -1311,7 +1315,7 @@ test('ledger retire leaves the active ledger, and says so, when it changes after
 test('ledger retire refuses a parent whose child has no ledger anywhere, even when its line says retired; --force retires it', (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'epic', children: [`- lost @ ${app} (retired 2026-10-01)`] });
-  failed(ledger(h, app, 'task', 'retire', 'epic'), /^Not retired: child lost has no ledger anywhere\. Remove its line under ## Children, or pass --force\.$/m);
+  needsOperator(ledger(h, app, 'task', 'retire', 'epic'), /^Not retired: child lost has no ledger anywhere\. Remove its line under ## Children, or pass --force\.$/m);
   assert.ok(existsSync(worktreeOf(app, 'epic')));
   assert.match(ok(ledger(h, app, 'task', 'retire', 'epic', '--dry-run')), /^Retiring it needs --force: child lost has no ledger anywhere\.$/m);
   ok(ledger(h, app, 'task', 'retire', 'epic', '--force'));
@@ -1439,7 +1443,7 @@ test('ledger task abandon refuses uncommitted changes without --force, and --for
   const { h, app } = setup(t);
   const file = worktreeTask(h, app, { slug: 'fix-login' });
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), 'scratch.txt'), 'not committed\n');
-  failed(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'), /1 uncommitted change[^]*--force/);
+  needsOperator(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'), /1 uncommitted change[^]*--force/);
   assert.ok(existsSync(file));
   assert.deepEqual(archiveList(h, app), []);
   ok(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed', '--force'));
@@ -1451,7 +1455,7 @@ test('ledger task abandon refuses a parent with active children without --force,
   const { h, app } = setup(t);
   const epic = worktreeTask(h, app, { slug: 'epic', children: ['- part'] });
   backlogTask(h, app, { slug: 'part', parent: 'epic' });
-  failed(ledger(h, app, 'task', 'abandon', 'epic', '--reason', 'no longer needed'), /epic has active children: part\./);
+  needsOperator(ledger(h, app, 'task', 'abandon', 'epic', '--reason', 'no longer needed'), /epic has active children: part\./);
   assert.ok(existsSync(epic));
   assert.deepEqual(archiveList(h, app), []);
   ok(ledger(h, app, 'task', 'abandon', 'epic', '--reason', 'no longer needed', '--force'));
@@ -1497,7 +1501,7 @@ test('ledger task abandon names abandon in its refusals: "Not abandoned:", and t
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), 'scratch.txt'), 'not committed\n');
-  failed(
+  needsOperator(
     ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'),
     /^Not abandoned: it has 1 uncommitted change\. Add --force to abandon it anyway\. Uncommitted changes are lost with the worktree\.$/m,
   );
@@ -1510,7 +1514,7 @@ test('ledger task abandon names the abandon to run again, with its slug and the 
   mkdirSync(path.join(worktree, '.claude/logs'));
   symlinkSync('logs', path.join(worktree, '.claude/evidence'));
   const ran = ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed');
-  failed(ran, new RegExp(`^Not abandoned: .*then run ${abandonCommand} fix-login --reason 'no longer needed' again\\.$`, 'm'));
+  needsOperator(ran, new RegExp(`^Not abandoned: .*then run ${abandonCommand} fix-login --reason 'no longer needed' again\\.$`, 'm'));
   assert.doesNotMatch(ran.stderr, /task retire/);
 });
 
@@ -1523,7 +1527,7 @@ test('ledger task abandon names abandon in its slug hints', (t) => {
 /** Abandons the active task `slug`, written as `markdown` with a worktree that is not on this machine: refused, then done with --force. */
 function abandonNotHere(h: string, app: string, slug: string, markdown: string, refusal: RegExp): void {
   const file = putActive(h, app, slug, markdown);
-  failed(ledger(h, app, 'task', 'abandon', slug, '--reason', 'no longer needed'), refusal);
+  needsOperator(ledger(h, app, 'task', 'abandon', slug, '--reason', 'no longer needed'), refusal);
   assert.doesNotMatch(read(file), /abandoned:/);
   assert.deepEqual(archiveList(h, app), []);
   ok(ledger(h, app, 'task', 'abandon', slug, '--reason', 'no longer needed', '--force'));
@@ -1555,7 +1559,7 @@ test('ledger task abandon of a detached HEAD with unmerged commits needs --force
   const plan = JSON.parse(ok(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed', '--dry-run', '--json')));
   assert.deepEqual(plan.blockers.map(({ kind, forceable }: { kind: string; forceable: boolean }) => ({ kind, forceable })), [{ kind: 'unmerged', forceable: true }]);
   assert.match(plan.blockers[0].reason, /would be lost/);
-  failed(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'), /^Not abandoned: .*would be lost\. Add --force to abandon it anyway\./m);
+  needsOperator(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'), /^Not abandoned: .*would be lost\. Add --force to abandon it anyway\./m);
   assert.ok(existsSync(worktree));
   ok(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed', '--force'));
   assert.equal(existsSync(worktree), false);
@@ -1650,7 +1654,7 @@ test('ledger task abandon --dry-run lists adding the note as its first step and 
 
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), 'scratch.txt'), 'not committed\n');
   const dirty = snapshot(h);
-  failed(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'), /^Not abandoned: it has 1 uncommitted change\./m);
+  needsOperator(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'), /^Not abandoned: it has 1 uncommitted change\./m);
   assert.deepEqual(snapshot(h), dirty);
 });
 
@@ -1745,7 +1749,7 @@ test('ledger task abandon of a parent that gains a child link after its children
   stopsBeforeNote(abandonWithChange(h, app, 'epic', 'after reading', link), epic, 'epic');
   notAbandoned(h, app, 'epic', epic);
   assert.match(read(epic), /^- part$/m);
-  failed(ledger(h, app, 'task', 'abandon', 'epic', '--reason', 'no longer needed'), /^Not abandoned: epic has active children: part\./m);
+  needsOperator(ledger(h, app, 'task', 'abandon', 'epic', '--reason', 'no longer needed'), /^Not abandoned: epic has active children: part\./m);
 });
 
 test('ledger task abandon of a parent that gains a child link and another abandon note after it was read adds no note of its own, archives nothing and removes nothing; run again, it names the child', (t) => {
@@ -1760,7 +1764,7 @@ test('ledger task abandon of a parent that gains a child link and another abando
   assert.match(read(epic), /^- part$/m);
   assert.deepEqual(archiveList(h, app), []);
   assert.ok(existsSync(worktreeOf(app, 'epic')));
-  failed(ledger(h, app, 'task', 'abandon', 'epic', '--reason', 'no longer needed'), /^Not abandoned: epic has active children: part\./m);
+  needsOperator(ledger(h, app, 'task', 'abandon', 'epic', '--reason', 'no longer needed'), /^Not abandoned: epic has active children: part\./m);
 });
 
 test('ledger task abandon archives the ledger it read and noted, though its goal changed and changed back after the read: a rerun finds that one copy', (t) => {
@@ -1865,7 +1869,7 @@ test('ledger task abandon after a retire refuses, as a retire run again does, ev
   const { h, app, evidence } = retiredOnceLocked(t);
   writeFileSync(path.join(evidence, 'later.txt'), 'added after the retire\n');
   const before = snapshot(h);
-  failed(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'done another way', '--force'), /^Not abandoned: .*fix-login\.json is archived already, but its evidence differs from .*\/\.claude\/evidence\/\./m);
+  needsOperator(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'done another way', '--force'), /^Not abandoned: .*fix-login\.json is archived already, but its evidence differs from .*\/\.claude\/evidence\/\./m);
   assert.deepEqual(snapshot(h), before);
 });
 
@@ -1911,7 +1915,7 @@ test('ledger task abandon says "Not abandoned:" when active children stop it', (
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'epic', children: ['- part'] });
   backlogTask(h, app, { slug: 'part', parent: 'epic' });
-  failed(ledger(h, app, 'task', 'abandon', 'epic', '--reason', 'no longer needed'), /^Not abandoned: epic has active children: part\. Retire them first, or pass --force\.$/m);
+  needsOperator(ledger(h, app, 'task', 'abandon', 'epic', '--reason', 'no longer needed'), /^Not abandoned: epic has active children: part\. Retire them first, or pass --force\.$/m);
 });
 
 // --- A backlog task of a repo with no checkout, retired by --repo ---
@@ -1974,7 +1978,24 @@ test('ledger retire --repo refuses an active task and points to ledger store rep
   const { h, store } = uncheckedOut(t);
   store.active.write(EXACT, 'live', ledgerText({ slug: 'live', main: path.join(h, 'repos/exact2'), worktree: path.join(h, 'repos/exact2/.claude/worktrees/live'), branch: 'live' }));
   const before = snapshot(h);
-  failed(ledger(h, h, 'task', 'retire', 'live', '--repo', 'me/exact2'), /ledger store repair .*--lost/);
+  needsOperator(ledger(h, h, 'task', 'retire', 'live', '--repo', 'me/exact2'), /ledger store repair .*--lost/);
+  assert.deepEqual(snapshot(h), before);
+});
+
+test('ledger retire --repo refuses a slug two backlog ledgers of the repo share with exit 6, as a person must rename one', (t) => {
+  const { h, store, child } = uncheckedOut(t);
+  store.aliases.add('old-exact2', EXACT);
+  store.backlog.write('old-exact2', child, ledgerText({ slug: child, main: path.join(h, 'repos/exact2'), branch: child }));
+  const before = snapshot(h);
+  needsOperator(ledger(h, h, 'task', 'retire', child, '--repo', 'me/exact2'), new RegExp(`^Several task ledgers are named "${child}"`, 'm'));
+  assert.deepEqual(snapshot(h), before);
+});
+
+test('ledger retire --repo refuses a short label two repos share with exit 6, as a person must pick the repo', (t) => {
+  const { h, store, child } = uncheckedOut(t);
+  store.backlog.write('gitlab.com/me/exact2', child, ledgerText({ slug: child, branch: child }));
+  const before = snapshot(h);
+  needsOperator(ledger(h, h, 'task', 'retire', child, '--repo', 'me/exact2'), /^--repo me\/exact2 names 2 repos: github\.com\/me\/exact2, gitlab\.com\/me\/exact2\./m);
   assert.deepEqual(snapshot(h), before);
 });
 
@@ -1996,7 +2017,7 @@ function childWithoutMain(t: TestContext) {
 test('ledger retire --repo refuses a parent whose live child in another repo names no main, as a normal retire does', (t) => {
   const { h } = childWithoutMain(t);
   const before = snapshot(h);
-  failed(ledger(h, h, 'task', 'retire', 'ios-game-sound', '--repo', 'me/kerb-racer'), /^ios-game-sound has active children: ios-silent-and-volume-signals @ .*Retire them first, or pass --force\.$/m);
+  needsOperator(ledger(h, h, 'task', 'retire', 'ios-game-sound', '--repo', 'me/kerb-racer'), /^ios-game-sound has active children: ios-silent-and-volume-signals @ .*Retire them first, or pass --force\.$/m);
   assert.deepEqual(snapshot(h), before);
 });
 

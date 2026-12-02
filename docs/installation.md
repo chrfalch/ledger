@@ -48,8 +48,9 @@ where they are. Run it while no other ledger command runs, in this or any other 
 The command only renames files on the same disk. It leaves a ledger where it is
 when it cannot tell the repo for sure, when the address already has a ledger of
 that name, or when the address's folder is on another disk. It lists each one
-and exits 1. Move those by hand, then run the command again to check that
-nothing is left.
+and exits 1, or 6 when a ledger or evidence folder it left fits more than one
+checkout or repo, as only you can pick the right one. Move those by hand, then
+run the command again to check that nothing is left.
 
 Active ledgers used to be files inside each task's worktree. They now live in
 the ledger store, like the backlog. Each deploy runs
@@ -138,10 +139,13 @@ for new upstream commits first, so it never asks to pull and never changes the
 checkout. The list is a preview: before each kind of move, it checks again and
 runs the move only when that check still lists a task it can take. A task a move
 leaves, for the reason it names, is printed with that reason and is not a
-failure. The command exits 1 only in these cases:
+failure. When a move exits 6, as a task it left needs a person, or the check
+for pending moves exits 6, the command exits 6 too, also when something else
+failed. Otherwise it exits 1 only in these cases:
 
 - the check for pending moves fails;
-- a move cannot start, is stopped by a signal, or exits with a status above 1;
+- a move cannot start, is stopped by a signal, or exits with another status
+  above 1;
 - the last check still lists a move it could have made.
 
 ## Ledger storage
@@ -170,7 +174,7 @@ The backlog ledgers and the archive are files under `~/.claude` by default:
   GitHub repository, `~/.claude/ledger-data`, so several machines share them.
   It needs `git` and `gh`, logged in. Set it up with `ledger store sync init <url>`,
   then `ledger store migrate --to git`. Without the clone, every `ledger` command
-  that uses the storage exits 1 and says to run `ledger store sync init`. The clone
+  that uses the storage exits 6 and says to run `ledger store sync init`. The clone
   sets its own `core.hooksPath`, so hooks from a global `core.hooksPath` do not
   run in it. See [usage.md](usage.md) for what is pushed and what stays.
 - `"host"` names this machine, such as

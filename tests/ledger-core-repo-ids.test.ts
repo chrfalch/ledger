@@ -24,10 +24,13 @@ const openStore = (h: string, storage: Storage): LedgerStore => (storage === 'sq
 
 const useSqlite = (h: string): void => writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage: 'sqlite' }));
 
-const failedWith = (ran: Ran): string => {
-  assert.equal(ran.status, 1, `exit 1 expected:\n${ran.stdout}\n${ran.stderr}`);
+const failedWith = (ran: Ran, status = 1): string => {
+  assert.equal(ran.status, status, `exit ${status} expected:\n${ran.stdout}\n${ran.stderr}`);
   return `${ran.stdout}${ran.stderr}`;
 };
+
+/** A run that left an item only a person can place, as one of several candidates, exits 6. */
+const needsOperatorWith = (ran: Ran): string => failedWith(ran, 6);
 
 const convert = (h: string, ...args: string[]): Ran => ledger(h, h, 'store', 'migrate', '--repo-ids', ...args);
 
@@ -304,14 +307,14 @@ test('sqlite store: a dry run on a database from before the alias table adds no 
 
 // --- 7. An ownerless ledger whose folder name fits more than one checkout ---
 
-test('an archive copy that names no main is left as ambiguous when its folder name fits a checkout that is gone too', (t) => {
+test('an archive copy that names no main is left as ambiguous when its folder name fits a checkout that is gone too, and the run exits 6 for a person to pick', (t) => {
   const { h, app, store } = appWorld(t);
   store.archive.write('app', '2026-01-01-bare', ledgerText({ slug: 'bare' }));
   writeOldTaskList(h, [
     { ...backlogEntry(store, 'app', 'one', app), status: 'active', path: path.join(app, '.claude/worktrees/one/.claude/ledger.md') },
     { ...backlogEntry(store, 'app', 'two', path.join(h, 'issues/app')), status: 'active', path: path.join(h, 'issues/app/.claude/worktrees/two/.claude/ledger.md') },
   ]);
-  const out = failedWith(convert(h));
+  const out = needsOperatorWith(convert(h));
   assert.match(lineWith(out, '2026-01-01-bare'), /^left .*ambiguous|^left .*2 checkouts/);
   assert.equal(store.archive.has('app', '2026-01-01-bare'), true);
 });
@@ -577,7 +580,7 @@ test('a conversion reports a ledger on another disk as one to move by hand, reco
   const { h, app, store } = appWorld(t);
   store.backlog.write('app', 'x', ledgerText({ slug: 'x', main: app }));
   const lines: string[] = [];
-  const left = migrateRepoIds(fileStore(ledgerPaths(h), { link: failed('EXDEV'), rename: failed('EXDEV') }), { dryRun: false }, (line) => lines.push(line));
+  const { left } = migrateRepoIds(fileStore(ledgerPaths(h), { link: failed('EXDEV'), rename: failed('EXDEV') }), { dryRun: false }, (line) => lines.push(line));
   assert.equal(left, 1);
   assert.match(lineWith(lines.join('\n'), 'backlog app/x'), /^left .*on another disk, move by hand/);
   assert.equal(store.backlog.has('app', 'x'), true);
@@ -1166,9 +1169,10 @@ function ambiguousWorld(t: TestContext) {
   return world;
 }
 
-test('an archive copy that names no main, whose folder name fits two checkouts, stays, and its folder name gets no alias', (t) => {
+test('an archive copy that names no main, whose folder name fits two checkouts, stays, its folder name gets no alias, and the run exits 6, also in a dry run', (t) => {
   const { h, store } = ambiguousWorld(t);
-  const out = failedWith(convert(h));
+  assert.match(lineWith(needsOperatorWith(convert(h, '--dry-run')), '2026-01-01-bare'), /^left .*ambiguous/);
+  const out = needsOperatorWith(convert(h));
   assert.match(lineWith(out, '2026-01-01-bare'), /^left .*ambiguous/);
   assert.equal(store.archive.has('app', '2026-01-01-bare'), true);
   assert.equal(store.aliases.read().get('app'), undefined);
@@ -1177,7 +1181,7 @@ test('an archive copy that names no main, whose folder name fits two checkouts, 
 test('an archive copy whose folder name fits two checkouts is not moved by an alias saved before', (t) => {
   const { h, key, store } = ambiguousWorld(t);
   store.aliases.add('app', key);
-  assert.match(lineWith(failedWith(convert(h)), '2026-01-01-bare'), /^left .*ambiguous/);
+  assert.match(lineWith(needsOperatorWith(convert(h)), '2026-01-01-bare'), /^left .*ambiguous/);
   assert.equal(store.archive.has('app', '2026-01-01-bare'), true);
 });
 
@@ -1402,8 +1406,8 @@ test('evidence left under one folder name is not attached to a copy this run mov
   assert.equal(store.archive.has(repoKeyOf(b), '2026-01-01-old'), true);
   assert.deepEqual(store.archive.evidenceFiles(repoKeyOf(b), '2026-01-01-old'), []);
   assert.equal(existsSync(path.join(stray, 'red.txt')), true);
-  const rerun = failedWith(convert(h));
-  assert.match(lineWith(rerun, 'evidence b/2026-01-01-old'), /^left evidence b\/2026-01-01-old/);
+  const rerun = needsOperatorWith(convert(h));
+  assert.match(lineWith(rerun, 'evidence b/2026-01-01-old'), /^left evidence b\/2026-01-01-old: ambiguous/);
   assert.deepEqual(store.archive.evidenceFiles(repoKeyOf(b), '2026-01-01-old'), []);
   assert.equal(existsSync(path.join(stray, 'red.txt')), true);
   assert.deepEqual([...store.aliases.read()], [['a', repoKeyOf(b)]]);
@@ -1639,17 +1643,29 @@ for (const [what, arrange] of [
     },
   ],
 ] as const) {
-  test(`stray evidence whose copy is ambiguous, as ${what}, is reported as ambiguous and stays`, (t) => {
+  test(`stray evidence whose copy is ambiguous, as ${what}, is reported as ambiguous and stays, and the run exits 6 for a person to pick`, (t) => {
     const h = home(t);
     const store = fileStore(ledgerPaths(h));
     arrange(h, store);
     const stray = store.archive.evidenceLocation('b', '2026-01-01-old');
     mkdirSync(stray, { recursive: true });
     writeFileSync(path.join(stray, 'red.txt'), 'failing\n');
-    assert.match(lineWith(failedWith(convert(h)), 'evidence b/2026-01-01-old'), /^left evidence b\/2026-01-01-old: ambiguous/);
+    assert.match(lineWith(needsOperatorWith(convert(h)), 'evidence b/2026-01-01-old'), /^left evidence b\/2026-01-01-old: ambiguous/);
     assert.equal(existsSync(path.join(stray, 'red.txt')), true);
   });
 }
+
+test('stray evidence of a folder name whose ledgers move to two repos stays for a person to pick the repo, and the run exits 6', (t) => {
+  const h = home(t);
+  const store = fileStore(ledgerPaths(h));
+  store.backlog.write('b', 'x', ledgerText({ slug: 'x', main: localRepo(h, path.join(h, 'repos/b')) }));
+  store.backlog.write('b', 'y', ledgerText({ slug: 'y', main: localRepo(h, path.join(h, 'issues/b')) }));
+  const stray = store.archive.evidenceLocation('b', '2026-01-01-gone');
+  mkdirSync(stray, { recursive: true });
+  writeFileSync(path.join(stray, 'red.txt'), 'failing\n');
+  assert.match(lineWith(needsOperatorWith(convert(h)), 'evidence b/2026-01-01-gone'), /^left .*of one of the repos .*; move them by hand to the right one$/);
+  assert.equal(existsSync(path.join(stray, 'red.txt')), true);
+});
 
 // --- 53. ledger go names the clone it starts a child in ---
 

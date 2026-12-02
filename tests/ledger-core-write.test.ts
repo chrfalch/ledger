@@ -129,13 +129,13 @@ test('ledger task refuses a slug that already has a backlog ledger, a branch or 
   failed(await runInProcess(h, app, 'task', 'new', 'folder'), /folder/);
 });
 
-test('ledger task refuses a slug archived in this repo, names the archive date and --revive, and writes nothing', async (t) => {
+test('ledger task refuses a slug archived in this repo with exit 6, names the archive date and --revive, and writes nothing', async (t) => {
   const { h, app } = setup(t);
   archivedTask(h, app, '2026-11-02', { slug: 'kid' });
 
   const ran = await runInProcess(h, app, 'task', 'new', 'kid', '--goal', 'Again.');
 
-  failed(ran, /\bkid\b/);
+  failed(ran, /\bkid\b/, 6);
   assert.match(ran.stderr, /2026-11-02/);
   assert.match(ran.stderr, /--revive/);
   assert.equal(existsSync(backlogFile(h, app, 'kid')), false);
@@ -149,7 +149,7 @@ test('ledger task refuses a slug archived in this repo whose backlog ledger is l
 
   const ran = await runInProcess(h, app, 'task', 'new', 'kid', '--goal', 'Again.');
 
-  failed(ran, /\bkid\b/);
+  failed(ran, /\bkid\b/, 6);
   assert.match(ran.stderr, /2026-11-02/);
   assert.match(ran.stderr, /--revive/);
   assert.equal(readFileSync(stale, 'utf8'), before);
@@ -163,7 +163,7 @@ test('ledger task refuses a slug archived as <date>-<slug>-N, and names the newe
 
   const ran = await runInProcess(h, app, 'task', 'new', 'kid', '--goal', 'Again.');
 
-  failed(ran, /--revive/);
+  failed(ran, /--revive/, 6);
   assert.match(ran.stderr, /2026-11-02/);
   assert.equal(existsSync(backlogFile(h, app, 'kid')), false);
 });
@@ -198,7 +198,7 @@ test('ledger task refuses a slug archived under the key that this repo key is an
 
   const ran = await runInProcess(h, app, 'task', 'new', 'kid', '--goal', 'Again.');
 
-  failed(ran, /--revive/);
+  failed(ran, /--revive/, 6);
   assert.match(ran.stderr, /2026-11-02/);
   assert.equal(existsSync(backlogFile(h, app, 'kid')), false);
 });
