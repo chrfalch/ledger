@@ -9,6 +9,8 @@ const EPIC = ledgerOf('epic')
 const UNCHANGED = 'Nothing was written, and the session was not cleared.'
 
 const autoPrune = (worktree: string) => `worktrees auto-prune ${worktree} --json`
+const autoClean = (worktree: string) => `worktrees auto-clean --session session-1 --worktree ${worktree} --json`
+const cleanArgv = (worktree: string) => ['worktrees', 'auto-clean', '--session', 'session-1', '--worktree', worktree, '--json']
 const unchanged = (worktree: string, finished = false) => done({ ledger: EPIC, worktree, marker: '', finished, outcome: 'unchanged' })
 
 /** `ledger go --json` of a task that already has a worktree, unless `fields` say otherwise. */
@@ -26,7 +28,11 @@ test('/ledger:close passes the task to close.md, and the turn end clears without
   await $.turn.complete(turnEnd)
 
   expect(w.markdown()).toEqual({ command: 'ledger:close', args: 'ledger: epic' })
-  expect(w.argvs()).toEqual([['session', CWD, '--json'], ['task', 'release', '--all', '--session', 'session-1']])
+  expect(w.argvs()).toEqual([
+    ['session', CWD, '--json'],
+    ['task', 'release', '--all', '--session', 'session-1'],
+    cleanArgv(CWD),
+  ])
   expect(w.events).toEqual(['clear'])
 })
 
@@ -84,7 +90,7 @@ test('/ledger:next clears at the turn end, then continues the same task with go 
   expect(w.argvs()).toEqual([
     ['session', CWD, '--json'],
     ['task', 'release', '--all', '--session', 'session-1'],
-    ['worktrees', 'auto-prune', CWD, '--json'],
+    cleanArgv(CWD),
     ['task', 'claim', 'epic', '--session', 'session-1', '--json'],
   ])
 })
@@ -95,7 +101,7 @@ test('/ledger:next of a finished child task shows the prune, how to finalize it,
     on,
     {
       [SESSION]: ownEpic({ parent }),
-      [autoPrune(CWD)]: done({ ledger: EPIC, worktree: CWD, marker: '', finished: true, outcome: 'pruned', message: 'Pruned the build folders of epic, because its task is finished: 1.2 GB freed in 1 folder.' }),
+      [autoClean(CWD)]: done({ finished: true, message: 'Freed 1.2 GB: build folders of the finished task 1.2 GB (epic).' }),
       [`tree next umbrella@${MAIN} --json`]: done({ action: 'next', parent, chain: [parent, { slug: 'part', main: MAIN }] }),
     },
     { cwd: CWD },
@@ -105,7 +111,7 @@ test('/ledger:next of a finished child task shows the prune, how to finalize it,
   await $.turn.complete(turnEnd)
 
   const [clear, pruned, retire, child, submit] = w.events
-  expect([clear, pruned, submit]).toEqual(['clear', 'log: Pruned the build folders of epic, because its task is finished: 1.2 GB freed in 1 folder.', 'submit: go epic'])
+  expect([clear, pruned, submit]).toEqual(['clear', 'log: Freed 1.2 GB: build folders of the finished task 1.2 GB (epic).', 'submit: go epic'])
   expect(retire).toBe('log: Task epic is finished. Ask the question `ledger task gate finalize epic` prints.')
   expect(child).toContain('part')
   expect(child).toContain('/ledger:go umbrella')
@@ -178,7 +184,7 @@ test('/ledger:go of the own task of the session arms no previous task: the same 
 
   await $.command.run({ command: 'ledger:go', args: 'epic' })
 
-  expect(w.armed).toEqual([{ mode: 'go', slug: 'epic', sessionId: 'session-1' }])
+  expect(w.armed).toEqual([{ mode: 'go', slug: 'epic', sessionId: 'session-1', worktree: CWD }])
   expect(w.markdown()?.args).toBe('task: epic\nledger: epic')
 })
 
@@ -895,7 +901,7 @@ test('a turn that clears neither renames nor runs auto-prune a second time', asy
   await $.turn.complete(turnEnd)
 
   expect(w.events).toEqual(['clear', 'submit: go kid'])
-  expect(w.argvs().filter(([, command]) => command === 'auto-prune').length).toBe(1)
+  expect(w.argvs().filter(([, command]) => command === 'auto-prune' || command === 'auto-clean').length).toBe(1)
 })
 
 test('an answered turn in a folder with no ledger of its own renames nothing and prunes nothing', async ($, on) => {
@@ -1156,7 +1162,7 @@ test('/ledger:go passes on the parent of the task it starts and the status of ea
 
 // the lines after a finished task's clear
 
-const finishedPrune = done({ ledger: EPIC, worktree: CWD, marker: '', finished: true, outcome: 'pruned', message: 'Pruned the build folders of epic.' })
+const finishedClean = done({ finished: true, message: 'Freed 1.2 GB: build folders of the finished task 1.2 GB (epic).' })
 const RETIRE_PLAN = 'task retire epic --dry-run --json'
 const retirePlan = (worktree: object, fields: object = {}) =>
   done({
@@ -1178,7 +1184,7 @@ const retirePlan = (worktree: object, fields: object = {}) =>
 test('/ledger:go from a finished task shows how to finalize it, and looks up no next child: go already picked it', async ($, on) => {
   const w = world(
     on,
-    { [SESSION]: ownEpic({ finished: true, parent: { slug: 'umbrella', main: MAIN } }), 'go kid --session session-1 --json': started('kid'), [autoPrune(CWD)]: finishedPrune },
+    { [SESSION]: ownEpic({ finished: true, parent: { slug: 'umbrella', main: MAIN } }), 'go kid --session session-1 --json': started('kid'), [autoClean(CWD)]: finishedClean },
     { cwd: CWD },
   )
 
@@ -1192,7 +1198,7 @@ test('/ledger:go from a finished task shows how to finalize it, and looks up no 
 })
 
 test('a finished task whose branch is merged gets the line to finalize it', async ($, on) => {
-  const w = world(on, { [SESSION]: ownEpic({ finished: true }), [autoPrune(CWD)]: finishedPrune, [RETIRE_PLAN]: retirePlan({ ahead: 0, mergedPr: 'at-head', merged: true }) }, { cwd: CWD })
+  const w = world(on, { [SESSION]: ownEpic({ finished: true }), [autoClean(CWD)]: finishedClean, [RETIRE_PLAN]: retirePlan({ ahead: 0, mergedPr: 'at-head', merged: true }) }, { cwd: CWD })
 
   await $.command.run({ command: 'ledger:next', args: '' })
   await $.turn.complete(turnEnd)
@@ -1206,7 +1212,7 @@ test('a finished, merged task whose retire is blocked says what blocks it, not t
     { kind: 'children', reason: 'it has active children: part', forceable: true },
   ]
   const plan = retirePlan({ ahead: 0, mergedPr: 'at-head', merged: true, dirty: 2 }, { blocked: true, needsForce: true, blockers })
-  const w = world(on, { [SESSION]: ownEpic({ finished: true }), [autoPrune(CWD)]: finishedPrune, [RETIRE_PLAN]: plan }, { cwd: CWD })
+  const w = world(on, { [SESSION]: ownEpic({ finished: true }), [autoClean(CWD)]: finishedClean, [RETIRE_PLAN]: plan }, { cwd: CWD })
 
   await $.command.run({ command: 'ledger:next', args: '' })
   await $.turn.complete(turnEnd)
@@ -1220,7 +1226,7 @@ test('a finished, merged task whose retire is blocked says what blocks it, not t
 test('a finished task whose PR is still open says so, and to finalize it once the PR merges', async ($, on) => {
   const w = world(
     on,
-    { [SESSION]: ownEpic({ finished: true }), [autoPrune(CWD)]: finishedPrune, [RETIRE_PLAN]: retirePlan({ ahead: 3, mergedPr: 'none', merged: false, openPr: 12 }) },
+    { [SESSION]: ownEpic({ finished: true }), [autoClean(CWD)]: finishedClean, [RETIRE_PLAN]: retirePlan({ ahead: 3, mergedPr: 'none', merged: false, openPr: 12 }) },
     { cwd: CWD },
   )
 
@@ -1234,7 +1240,7 @@ test('a finished child task whose parent has no child left says so', async ($, o
   const parent = { slug: 'umbrella', main: MAIN }
   const w = world(
     on,
-    { [SESSION]: ownEpic({ finished: true, parent }), [autoPrune(CWD)]: finishedPrune, [`tree next umbrella@${MAIN} --json`]: done({ action: 'next', parent, chain: [] }) },
+    { [SESSION]: ownEpic({ finished: true, parent }), [autoClean(CWD)]: finishedClean, [`tree next umbrella@${MAIN} --json`]: done({ action: 'next', parent, chain: [] }) },
     { cwd: CWD },
   )
 
@@ -1249,7 +1255,7 @@ test('a finished child task whose next-child lookup fails shows no child line, a
   const parent = { slug: 'umbrella', main: MAIN }
   const w = world(
     on,
-    { [SESSION]: ownEpic({ finished: true, parent }), [autoPrune(CWD)]: finishedPrune, [`tree next umbrella@${MAIN} --json`]: refused('umbrella is retired') },
+    { [SESSION]: ownEpic({ finished: true, parent }), [autoClean(CWD)]: finishedClean, [`tree next umbrella@${MAIN} --json`]: refused('umbrella is retired') },
     { cwd: CWD },
   )
 
@@ -1266,7 +1272,7 @@ test('a finished child task of a parent in another repo names the parent as /led
     on,
     {
       [SESSION]: ownEpic({ finished: true, parent }),
-      [autoPrune(CWD)]: finishedPrune,
+      [autoClean(CWD)]: finishedClean,
       'tree next umbrella@/lib --json': done({ action: 'next', parent, chain: [parent, { slug: 'part', main: '/lib' }] }),
     },
     { cwd: CWD },
@@ -1390,7 +1396,7 @@ test('/ledger:next with no person at the prompt, after the model queued go <slug
   expect(w.argvs()).toEqual([
     ['session', CWD, '--json'],
     ['task', 'release', '--all', '--session', 'session-1'],
-    ['worktrees', 'auto-prune', CWD, '--json'],
+    cleanArgv(CWD),
   ])
   expect(w.events).toEqual([])
 })

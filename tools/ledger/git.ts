@@ -330,9 +330,9 @@ function ghAtOnce(calls: { folder: string; args: string[] }[], timeoutMs: number
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 
-/** The default branch of the GitHub repo of `folder`, such as main, as gh names it. */
-export function ghDefaultBranch(folder: string): string | { error: string } {
-  const result = gh(folder, ['repo', 'view', '--json', 'defaultBranchRef']);
+/** The default branch of the GitHub repo of `folder`, or of `repo` as owner/name, such as main, as gh names it. */
+export function ghDefaultBranch(folder: string, repo?: string): string | { error: string } {
+  const result = gh(folder, ['repo', 'view', ...(repo === undefined ? [] : [repo]), '--json', 'defaultBranchRef']);
   if (!result.ok) return { error: result.error };
   try {
     const parsed: unknown = JSON.parse(result.stdout);
@@ -345,9 +345,12 @@ export function ghDefaultBranch(folder: string): string | { error: string } {
   return { error: 'gh repo view printed no default branch' };
 }
 
-/** The PRs gh lists from the branch `branch`, as records; an error when gh fails or prints no JSON list. */
-function listPrs(folder: string, branch: string, state: string, fields: string, limit?: number): Record<string, unknown>[] | { error: string } {
-  const result = gh(folder, ['pr', 'list', '--head', branch, '--state', state, '--json', fields, ...(limit === undefined ? [] : ['--limit', String(limit)])]);
+/**
+ * The PRs gh lists from the branch `branch` of the repo of `folder`, or of `repo` as owner/name, as records; an error
+ * when gh fails or prints no JSON list.
+ */
+function listPrs(folder: string, branch: string, state: string, fields: string, { limit, repo }: { limit?: number; repo?: string } = {}): Record<string, unknown>[] | { error: string } {
+  const result = gh(folder, ['pr', 'list', '--head', branch, '--state', state, '--json', fields, ...(limit === undefined ? [] : ['--limit', String(limit)]), ...(repo === undefined ? [] : ['--repo', repo])]);
   if (!result.ok) return { error: result.error };
   try {
     const parsed: unknown = JSON.parse(result.stdout);
@@ -407,7 +410,7 @@ const MERGED_PR_LIMIT = 1000;
 
 /** The head commit of each merged PR from the branch. */
 export function mergedPrHeads(folder: string, branch: string): string[] | { error: string } {
-  const prs = listPrs(folder, branch, 'merged', 'number,headRefOid', MERGED_PR_LIMIT);
+  const prs = listPrs(folder, branch, 'merged', 'number,headRefOid', { limit: MERGED_PR_LIMIT });
   return 'error' in prs ? prs : prs.flatMap(({ headRefOid }) => (typeof headRefOid === 'string' ? [headRefOid] : []));
 }
 
@@ -417,4 +420,19 @@ export type PullRequest = { state: string; number: number };
 export function branchPrs(folder: string, branch: string): PullRequest[] | { error: string } {
   const prs = listPrs(folder, branch, 'all', 'state,number');
   return 'error' in prs ? prs : prs.flatMap(({ state, number }) => (typeof state === 'string' && typeof number === 'number' ? [{ state, number }] : []));
+}
+
+/** Past gh's 30, as forks with a branch of the same name list their open PRs too, and a second own one must still be seen. */
+const OPEN_PR_LIMIT = 100;
+
+/**
+ * The address of the one open PR from `branch` of the GitHub repo `repo`, as owner/name, itself; undefined when gh
+ * fails, or lists none or more than one that it says comes from the same repo rather than a fork, whose branch only
+ * shares the name.
+ */
+export function ownOpenPr(folder: string, repo: string, branch: string): string | undefined {
+  const prs = listPrs(folder, branch, 'open', 'state,url,isCrossRepository', { repo, limit: OPEN_PR_LIMIT });
+  if ('error' in prs) return undefined;
+  const own = prs.filter(({ state, isCrossRepository }) => state === 'OPEN' && isCrossRepository === false);
+  return own.length === 1 && typeof own[0].url === 'string' ? own[0].url : undefined;
 }

@@ -114,6 +114,10 @@ export function commandEnv(home: string): NodeJS.ProcessEnv {
     GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'),
     // Off, so that the free space of the machine never changes what a command prints.
     LEDGER_DISK_WARN_GB: '0',
+    // Inside the fake HOME, so that no test cleans the session folders of the real /tmp/claude-<uid>.
+    LEDGER_SCRATCH_ROOT: path.join(home, 'tmp-claude'),
+    // So that no clean-up of the scratch runs on after its test, in a HOME the test removes; a test runs clean-scratch itself.
+    LEDGER_TEST_NO_BACKGROUND_CLEAN: '1',
   };
   delete env.CLAUDE_CODE_SESSION_ID;
   return env;

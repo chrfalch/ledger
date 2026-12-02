@@ -6,6 +6,7 @@ import { checkoutRoot, mainCheckout } from './git.js';
 import { repoKey } from './repo-key.js';
 import { runClock, runEnv } from './run-io.js';
 import { readClaimExpiryMinutes } from './settings.js';
+import type { LedgerStore } from './store.js';
 import { activeTasks, activeTask as worktreeTask, findNamed, findTasks, notOnThisMachine, taskRef, theTask, type Task } from './tasks.js';
 import { updateActive, type Context } from './write.js';
 
@@ -22,6 +23,22 @@ export const claimClock = (home: string): ClaimClock => ({ now: runClock().now()
 
 const liveClaim = (claim: Claim | undefined, { now: at, expiryMinutes }: ClaimClock): Claim | undefined =>
   claim !== undefined && minutesSince(claim.active, at) < expiryMinutes ? claim : undefined;
+
+/**
+ * The sessions that hold a live claim on an active task of any repo, read from the store alone; undefined when an active
+ * record, or the folder of them, cannot be read, as a claim it holds is then not known.
+ */
+export function liveClaimSessions(store: LedgerStore, clock: ClaimClock): Set<string> | undefined {
+  const repos = store.active.repos();
+  try {
+    store.active.checkRepos?.();
+    if (repos.some((repo) => store.active.unreadable(repo).length > 0)) return undefined;
+  } catch {
+    return undefined;
+  }
+  const records = repos.flatMap((repo) => store.active.list(repo));
+  return new Set(records.flatMap(({ text }) => liveClaim(parseLedger(text).location.claim, clock)?.session ?? []));
+}
 
 /** The live claim of a session other than `session`; with no session known, any live claim. */
 export function otherClaim(claim: Claim | undefined, session: string | undefined, clock: ClaimClock): Claim | undefined {

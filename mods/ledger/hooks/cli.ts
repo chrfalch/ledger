@@ -115,6 +115,12 @@ export type Started = {
 
 export type AutoPruned = { finished: boolean; message?: string }
 
+/** What `ledger task auto-pr` did, as the line to show, when there is one. */
+export type Shown = { message?: string }
+
+/** What `ledger worktrees auto-clean` freed, as one line, and whether the task of the worktree it was given is finished. */
+export type Cleaned = { finished?: boolean; message?: string }
+
 export type RetirePlan = { worktree?: { merged: boolean; openPr?: number }; blocked: boolean; blockers: { reason: string }[] }
 
 export type NextChild = { chain: Ref[] }

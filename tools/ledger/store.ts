@@ -45,6 +45,11 @@ export interface LedgerCollection {
   repoLocation(repo?: string): string;
   /** The keys of the repos that have ledgers. */
   repos(): string[];
+  /**
+   * Fails when the repos cannot be known, as for a folder of them that is there but cannot be read, of which `repos`
+   * gives none. A store that always knows them has no such check.
+   */
+  checkRepos?(): void;
   /** The ledgers of one repo, in the order of their file names; none for an unknown repo. */
   list(repo: string): StoredLedger[];
   /**

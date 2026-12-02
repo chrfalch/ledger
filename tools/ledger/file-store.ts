@@ -198,6 +198,7 @@ function collection(root: string, legacyMarkdown = true): FileCollection {
         .filter((name) => isFolder(path.join(root, name)))
         .map(repoOf)
         .sort(byCodeUnit),
+    checkRepos: () => void readableEntries(root),
     list: (repo) => names(repo).flatMap((name) => readable(() => read(repo, name)) ?? []),
     unreadable: (repo) => names(repo, readableEntries).filter((name) => readable(() => read(repo, name)) === undefined),
     read,
