@@ -1,5 +1,5 @@
 ---
-description: Work through the child tasks of a parent task in T3. Each child task that can start runs in its own T3 thread, up to a limit at a time. Questions in those threads that have a recommended option are answered with it and logged in the parent ledger; the others come to the operator. Runs only when the operator types it, and again after each child task is retired.
+description: Work through the child tasks of a parent task in T3. Each child task that can start runs in its own T3 thread, up to a limit at a time. Questions in those threads that have a recommended option are answered with it and logged in the parent ledger; the others come to the operator. The agent runs it when the operator asks for a fleet on a parent task, or does a `/ledger:go` of a parent task with several child tasks ready, and when its thread is woken because a child task was retired.
 argument-hint: <parent>
 ---
 
@@ -19,6 +19,16 @@ Run every `ledger` command in this file one at a time, never in parallel:
 they write the shared task list.
 
 ## 1. Find the threads
+
+The parent ledger also records the thread that runs this command, as a note
+`fleet thread <thread id>`; the latest such note counts. This thread's id
+is in `$T3CODE_THREAD_ID`. Read the notes with `ledger show <parent>`. When
+the latest one names another thread, call `t3_thread_read` with that thread
+id and `limit` 1. When its `activeRunId` is not null, that thread runs this
+command already: tell the operator its link in one line, and stop. When the
+latest note does not name this thread, record it:
+`ledger notes note --task <parent> "fleet thread $T3CODE_THREAD_ID"`.
+Retiring a child task then prints a line that wakes this thread.
 
 The parent ledger records each thread this command started, as a note
 `fleet started <child> in thread <thread id>`. Read them with
@@ -116,5 +126,5 @@ Stop when no thread is left to watch, or every thread waits for a person.
 When children are still waiting, say which, and what for: a set-aside
 thread, a task in `blocked`, or a child held back because it overlaps
 another. End with
-one line: after a child task is retired, type `/ledger:fleet <parent>` to
-start what can start next.
+one line: retiring a child task wakes this thread, which then starts what
+can start next.

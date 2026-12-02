@@ -22,9 +22,9 @@ import {
   removeLinkedWorktree,
 } from './git.js';
 import { ledgerBin, realPath, samePath } from './paths.js';
-import { parseRecord, renderRecord, storedText, type TaskRecord } from './record.js';
+import { addOwnNotes, ownNotes, parseRecord, renderRecord, storedText } from './record.js';
 import { repoKey, repoLabel } from './repo-key.js';
-import { runConsole } from './run-io.js';
+import { runConsole, runEnv } from './run-io.js';
 import { keyAndAliases, type Archive, type LedgerStore } from './store.js';
 import { namedRepos } from './show.js';
 import { findNamed, findTasks, inRepo, locateChild, mainNamedByParent, namedChildren, retiredCopyOf, sameTask, storedRepoOf, storedTasks, type RepoOf, type Task } from './tasks.js';
@@ -124,19 +124,13 @@ const outsideLine = (command: RetireCommand, slug: string | undefined): string =
 const abandonNote = (date: string, reason: string): string => `${date} abandoned: ${reason}`;
 const isAbandonNote = (note: string): boolean => /^\d{4}-\d{2}-\d{2} abandoned: /.test(note);
 
-/** The notes of the ledger's own ## Notes: those before the first section copied into the notes, such as ## Child reports. */
-function ownNotes(record: TaskRecord): string[] {
-  const copied = parseLedger(record.notes.join('\n')).sections[0]?.start ?? record.notes.length;
-  return record.notes.slice(0, copied);
-}
-
 /** Whether the ledger's own ## Notes hold an abandon note, of any date and reason. */
 const holdsAbandonNote = (text: string): boolean => ownNotes(parseRecord(text)).some(isAbandonNote);
 
 /** `text` with `note` as the last line of its own ## Notes. */
 function withAbandonNote(text: string, note: string): string {
   const record = parseRecord(text);
-  record.notes.splice(ownNotes(record).length, 0, note);
+  addOwnNotes(record, [note]);
   return renderRecord(record);
 }
 
@@ -176,7 +170,9 @@ export type RetireAction =
   | { kind: 'delete-branch'; main: string; branch: string; head: string }
   | { kind: 'keep-branch'; branch: string; reason: string }
   | { kind: 'delete-build-folders'; folders: string[] }
-  | { kind: 'hint'; text: string };
+  | { kind: 'hint'; text: string }
+  /** What the agent sends the T3 thread that runs `/ledger:fleet` of the parent, so that it starts the next child. */
+  | { kind: 'wake-fleet'; thread: string; text: string };
 
 export type RetirePlan = {
   task: Task;
@@ -217,8 +213,19 @@ function archiveName(facts: RetireFacts): string {
   return name;
 }
 
-/** The parent's ## Children line, report copy and hint; warnings for what cannot be done. */
-function parentActions({ task, ref, tasks, repoOf }: RetireFacts, warnings: string[]): RetireAction[] {
+const FLEET_THREAD = /^fleet thread (\S+)$/;
+
+/** The T3 thread of the latest `fleet thread <id>` note, which `/ledger:fleet` adds to the parent when it starts. */
+const fleetThreadOf = (parent: Task): string | undefined =>
+  ownNotes(parseRecord(serializeLedger(parent.ledger)))
+    .flatMap((note) => FLEET_THREAD.exec(note)?.[1] ?? [])
+    .at(-1);
+
+const wakeText = (thread: string, childName: string, parent: string): string =>
+  `Wake the fleet of ${parent}: call t3_thread_send with threadId "${thread}", mode "queue" and message "Child ${childName} of ${parent} was retired. Run /ledger:fleet ${parent}."`;
+
+/** The parent's ## Children line, report copy, fleet wake and hint; warnings for what cannot be done. */
+function parentActions({ task, ref, tasks, repoOf, command }: RetireFacts, warnings: string[]): RetireAction[] {
   const named = task.ledger.location.parent;
   if (named === undefined) return [];
   const parentRef = { slug: named.slug, main: named.main ?? ref.main };
@@ -242,6 +249,8 @@ function parentActions({ task, ref, tasks, repoOf }: RetireFacts, warnings: stri
   const { report } = task.ledger;
   if (report.length === 0) warnings.push(`${task.file} has no report under ## Report, so none is copied to ${shown}.`);
   else actions.push({ kind: 'copy-report', parent, parentRef, heading: samePath(parentRef.main, ref.main) ? ref.slug : `${ref.slug}@${ref.main}`, report, childName });
+  const thread = command.verb === 'retire' ? fleetThreadOf(parent) : undefined;
+  if (thread !== undefined) actions.push({ kind: 'wake-fleet', thread, text: wakeText(thread, childName, parentRef.slug) });
   const siblingsActive = namedChildren(parent, tasks).some((child) => !sameTask(lineRef(child, parentRef.main), ref, repoOf) && childStatus(tasks, child, parentRef, repoOf) !== 'retired');
   if (line !== undefined && !siblingsActive) {
     const text = samePath(parentRef.main, ref.main)
@@ -325,8 +334,8 @@ export function planRetire(facts: RetireFacts, { force }: { force: boolean }): R
         [{ kind: 'remove-worktree', main: ref.main, folder: worktree.folder, force } as const]),
   );
   const parent = parentActions(facts, warnings);
-  const hint = parent.filter(({ kind }) => kind === 'hint');
-  actions.push(...parent.filter(({ kind }) => kind !== 'hint'));
+  const isLast = ({ kind }: RetireAction): boolean => kind === 'wake-fleet' || kind === 'hint';
+  actions.push(...parent.filter((action) => !isLast(action)));
   const state = worktree?.state ?? removed?.state;
   if (state?.branch !== undefined) {
     actions.push(
@@ -339,7 +348,7 @@ export function planRetire(facts: RetireFacts, { force }: { force: boolean }): R
   if (buildFolders.length > 0) actions.push({ kind: 'delete-build-folders', folders: buildFolders });
   // Last, so a retire that stops before it leaves the task for a plain rerun to find and finish.
   if (task.place === 'active') actions.push({ kind: 'remove-active', ...removal });
-  actions.push(...hint);
+  actions.push(...parent.filter(isLast));
 
   const blocked = blockers.some((blocker) => !isForceable(blocker) || !force);
   return { task, ...(worktree === undefined ? {} : { worktree }), blockers, blocked, warnings, actions, command: facts.command, repoOf };
@@ -768,6 +777,7 @@ function stepText(action: RetireAction): string | string[] | undefined {
     case 'delete-build-folders':
       return `delete ${plural(action.folders.length, 'build folder')}: ${action.folders.join(', ')}`;
     case 'hint':
+    case 'wake-fleet':
       return undefined;
   }
 }
@@ -1004,6 +1014,9 @@ export function executeRetire(context: Context, plan: RetirePlan, out: Output = 
       }
       case 'hint':
         if (parentMarked) out.line(action.text);
+        break;
+      case 'wake-fleet':
+        if (runEnv().T3CODE_THREAD_ID !== action.thread) out.line(action.text);
         break;
     }
   }

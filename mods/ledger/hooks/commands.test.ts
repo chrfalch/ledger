@@ -202,6 +202,13 @@ test('/ledger:help lists no dashboard', () => {
   expect(HELP).not.toContain('dashboard')
 })
 
+test('/ledger:help says that an agent may start /ledger:fleet, and that a retired child wakes it', () => {
+  const fleet = HELP.split('\n').find(line => line.startsWith('- `/ledger:fleet'))
+
+  expect(fleet).not.toContain('Only the operator')
+  expect(fleet).toContain('retire')
+})
+
 test('/ledger shows the goal, current step and next step of each ledger the session works on', async ($, on) => {
   const parked = task('fix-login', { status: 'parked', parked: { date: '2026-11-10', reason: 'waits for review' } })
   const w = world(on, { [`session ${MAIN} --json`]: session(MAIN, undefined, [task('epic', { parent: { slug: 'umbrella', main: MAIN } }), parked]) }, { cwd: MAIN })

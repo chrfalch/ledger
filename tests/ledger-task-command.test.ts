@@ -221,6 +221,11 @@ test('ticked options run in a fixed order: dry runs, leave the worktree, retires
   assert.deepEqual([...order].sort((a, b) => a - b), order);
 });
 
+test('an end-of-task retire sends the fleet wake line it prints', () => {
+  const bullet = checkpointBullet('**End of task.**').replace(/\s+/g, ' ');
+  assert.match(bullet, /3\. Retire each ticked task, this task first\. Send any printed fleet wake line\./);
+});
+
 test('the agent retires without --force after a dry run', () => {
   const archiving = read('rules/10-operating-model.md').match(/### Archiving a ledger.*?### /)?.[0] ?? '';
   assert.match(archiving, /Never pass `--force`/);

@@ -450,6 +450,15 @@ const isCanonical = (name: Known, heading: string): boolean => (name === 'Plan' 
 
 const knownName = (section: Section): Known | undefined => KNOWN.find((name) => findSection([section], name) !== undefined);
 
+/** The notes of the ledger's own ## Notes: those before the first section copied into the notes, such as ## Child reports. */
+export function ownNotes(record: TaskRecord): string[] {
+  const copied = parseLedger(record.notes.join('\n')).sections[0]?.start ?? record.notes.length;
+  return record.notes.slice(0, copied);
+}
+
+/** Adds `notes` as the last lines of the record's own ## Notes, before any section copied into the notes. */
+export const addOwnNotes = (record: TaskRecord, notes: readonly string[]): void => void record.notes.splice(ownNotes(record).length, 0, ...notes);
+
 /** The record of a ledger in Markdown. It never fails: a line it cannot place goes to the notes. */
 export function parseRecord(markdown: string): TaskRecord {
   const ledger = parseLedger(markdown);
