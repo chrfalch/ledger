@@ -172,7 +172,7 @@ test('the Plan gate asks for approval only for a task with more than one file or
 test('a finished task ends with one multi-select question for retire and the next task', () => {
   assert.match(checkpointBullet('**Resume.**'), /When every plan step is done, ask with `ledger task gate pr`\./);
   const bullet = checkpointBullet('**End of task.**');
-  assert.match(bullet, /When a task becomes done, ask the question `ledger task gate finalize` prints\. It is multi-select\./);
+  assert.match(bullet, /When a task becomes done, [^]*ask the question `ledger task gate finalize` prints\. It is multi-select\./);
   assert.match(bullet, /Start the next task, if ticked\./);
   assert.match(bullet, /On "Finalize <parent>", ask `ledger task gate finalize <parent>` and repeat these steps for the parent\./);
   assert.match(bullet, /A ticked option is the operator's approval to run it\./);
@@ -182,7 +182,7 @@ const askingTheOperator = () => read('rules/20-writing.md').match(/### Asking th
 
 test('the writing rule takes the widget of each gate ledger task gate knows from it', () => {
   const section = askingTheOperator();
-  assert.match(section, /At a gate that `ledger task gate` knows \(`plan`, `pr`, `merge`, `goal`, `abandon` and `finalize` today\), show the question it prints as JSON\. Do not write its options yourself\./);
+  assert.match(section, /At a gate that `ledger task gate` knows \(`plan`, `pr`, `merge`, `goal`, `abandon`, `retro` and `finalize` today\), show the question it prints as JSON\. Do not write its options yourself\./);
   assert.match(section, /Write any other gate yourself, with at most three actions, plus Close\./);
 });
 
@@ -194,6 +194,7 @@ test('the writing rule gives an approval question the action, "Not yet" and Clos
 
 test('the writing rule states the multi-select Close rule', () => {
   assert.match(askingTheOperator(), /In a multi-select widget, Close ticked with other options runs those options, then stops\. Close ticked alone runs nothing and stops\./);
+  assert.match(askingTheOperator(), /At the retro question, Close goes on to the finalize question instead of stopping\./);
 });
 
 test('the writing rule asks in plain text during a walkthrough of a document', () => {

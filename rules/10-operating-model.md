@@ -144,9 +144,14 @@ The **task ledger** records the task. See `ledger --help`.
   "Goal met". When its last stage passes, or the operator calls it
   finished, ask the question `ledger task gate goal` prints. On "Goal met",
   run `ledger task done`, then follow End of task.
-- **End of task.** When a task becomes done, ask the question
-  `ledger task gate finalize` prints. It is multi-select. A ticked option is
-  the operator's approval to run it.
+- **End of task.** When a task becomes done, first look back. Did the
+  operator correct you, did a decision change the workflow, or was a mistake
+  costly? If so, ask the question
+  `ledger task gate retro --lesson "<label> — <description>"` prints, with at
+  most three lessons. Saving nothing is a normal result. Save each ticked
+  lesson to auto memory, or to a rule file; never to the ledger.
+  In every case, then ask the question `ledger task gate finalize` prints. It is
+  multi-select. A ticked option is the operator's approval to run it.
   1. Run `/ledger:retire <slug> --dry-run` for each ticked retire. Stop on any
      problem it names, and say what is missing. Ask before you discard any
      change.

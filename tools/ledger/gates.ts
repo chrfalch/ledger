@@ -19,6 +19,8 @@ export type GateDefinition = {
   multiSelect: boolean;
   /** One to three actions, the recommended one first. Close is added after them. */
   actions: GateAction[];
+  /** What Close does, when it is not the default of saving where the task stands. */
+  close?: string;
 };
 
 export type GateQuestion = { question: string; header: string; multiSelect: boolean; options: GateAction[] };
@@ -50,7 +52,7 @@ export function buildGate(gate: GateDefinition, slug?: string): GateQuestion {
     options: [
       { label: `${recommended.label} (Recommended)`, description: recommended.description },
       ...others.map(({ label, description }) => ({ label, description })),
-      { label: 'Close', description: gate.multiSelect ? MULTI_SELECT_CLOSE : CLOSE },
+      { label: 'Close', description: gate.close ?? (gate.multiSelect ? MULTI_SELECT_CLOSE : CLOSE) },
     ],
   };
 }
@@ -107,8 +109,11 @@ export const PLAN_GATE = 'plan';
 /** The gate whose actions come from the task's tree and repo, which finalize.ts reads from the store. */
 export const FINALIZE_GATE = 'finalize';
 
+/** The gate whose actions are the lessons the agent proposes, which `retroQuestion` takes as "<label> — <description>". */
+export const RETRO_GATE = 'retro';
+
 /** Every gate `ledger task gate` asks. */
-export const ALL_GATE_NAMES: readonly string[] = [PLAN_GATE, ...GATE_NAMES, FINALIZE_GATE];
+export const ALL_GATE_NAMES: readonly string[] = [PLAN_GATE, ...GATE_NAMES, RETRO_GATE, FINALIZE_GATE];
 
 /** The task the gate `gate` asks about: `slug`, by default the task of the worktree `context.cwd` is in. */
 export function gateTask(context: Context, gate: string, slug?: string): { task: Task; ref: Required<TaskRef>; tasks: Task[] } {
@@ -144,4 +149,38 @@ export function planQuestion(context: Context, slug?: string): GateQuestion {
 export function gateQuestion(name: string, slug?: string): GateQuestion {
   const gate = GATES.find((candidate) => candidate.name === name) ?? fail(`No gate is named "${name}". Gates: ${ALL_GATE_NAMES.join(', ')}.`);
   return buildGate(gate, slug);
+}
+
+const LESSON_SEPARATOR = ' — ';
+
+function lessonAction(lesson: string): GateAction {
+  const at = lesson.indexOf(LESSON_SEPARATOR);
+  const [label, description] = at < 0 ? ['', ''] : [lesson.slice(0, at).trim(), lesson.slice(at + LESSON_SEPARATOR.length).trim()];
+  if (label === '' || description === '') fail(`The lesson "${lesson}" needs the form "<label> — <description>", with an em dash between spaces.`);
+  if (/[\r\n]/.test(lesson)) fail(`The lesson "${label}" needs to be on one line.`);
+  if (label.toLowerCase() === 'close') fail('A lesson cannot be labelled Close: the question adds its own Close.');
+  return { label, description };
+}
+
+function uniqueLabels(actions: GateAction[]): GateAction[] {
+  const twice = actions.find(({ label }, at) => actions.findIndex((other) => other.label === label) !== at);
+  if (twice) fail(`A retro names the label "${twice.label}" twice. Give each lesson its own label.`);
+  return actions;
+}
+
+/** The retro question for the task `slug`: a tick list of the lessons the agent proposes, each as "<label> — <description>" (D56). */
+export function retroQuestion(lessons: string[], slug?: string): GateQuestion {
+  if (lessons.length === 0) fail('No lesson to ask about. Saving nothing is a normal result: skip the retro and ask the finalize question.');
+  if (lessons.length > MAX_ACTIONS) fail(`A retro proposes at most three lessons, not ${lessons.length}. Keep the three that matter most.`);
+  return buildGate(
+    {
+      name: RETRO_GATE,
+      header: 'Retro',
+      question: (subject) => `${subject} is finished. Which lessons should be saved for later tasks? Each ticked lesson goes to auto memory or a rule file, never the ledger.`,
+      multiSelect: true,
+      actions: uniqueLabels(lessons.map(lessonAction)),
+      close: 'Save only the ticked lessons; ticked alone, none. The finalize question follows.',
+    },
+    slug,
+  );
 }

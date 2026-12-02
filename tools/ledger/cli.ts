@@ -14,7 +14,7 @@ import { fail, Failure } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
 import { parseLedger, planProgress } from './format.js';
-import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion } from './gates.js';
+import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, RETRO_GATE, retroQuestion } from './gates.js';
 import { limitGitCalls, mainCheckout, resetGitLimits } from './git.js';
 import { logHookFailure, oneLine } from './hook-failures.js';
 import { answerHook, HOOK_EVENTS, sessionLedgers, sessionTitle, type HookContext, type HookEvent } from './hooks.js';
@@ -616,9 +616,18 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .description('Print the question to ask the operator at a gate, as one AskUserQuestion question in JSON: the recommended action first, Close last.')
     .argument('<name>', `the gate: ${ALL_GATE_NAMES.join(', ')}`)
     .argument('[slug]', 'the task the question names; by default the task of the worktree you are in')
-    .action((name: string, slug: string | undefined) => {
+    .addOption(new Option('--lesson <text>', 'a lesson for the retro gate, as "<label> — <description>"; repeat for up to three').argParser(repeated))
+    .action((name: string, slug: string | undefined, { lesson: lessons }: { lesson?: string[] }) => {
+      if (lessons !== undefined && name !== RETRO_GATE) fail(`Only the retro gate takes --lesson, not the ${name} gate.`);
+      const currentSlug = (): string | undefined => slug ?? currentTask(context.store, cwd)?.slug;
       const question =
-        name === FINALIZE_GATE ? finalizeQuestion(context, slug) : name === PLAN_GATE ? planQuestion(context, slug) : gateQuestion(name, slug ?? currentTask(context.store, cwd)?.slug);
+        name === FINALIZE_GATE
+          ? finalizeQuestion(context, slug)
+          : name === PLAN_GATE
+            ? planQuestion(context, slug)
+            : name === RETRO_GATE
+              ? retroQuestion(lessons ?? [], currentSlug())
+              : gateQuestion(name, currentSlug());
       print(JSON.stringify(question, null, 2));
     });
 
