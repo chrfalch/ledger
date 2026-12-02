@@ -72,6 +72,23 @@ for (const command of ['cat retire.log', 'echo ledger task retire epic', 'ledger
   })
 }
 
+for (const command of [
+  'ledger task retire epic --dry-run && cat old-retire.log',
+  'ledger task retire epic; cat old-retire.log',
+  'ledger task retire epic || true',
+  'ledger task retire epic | tee retire.log',
+  'ledger task retire epic && ledger task retire kid',
+]) {
+  test(`a Bash call that runs ${command} settles nothing, as its output may not be the retire's own`, async ($, on) => {
+    const w = world(on, {}, { cwd: CWD, t3: 'renames' })
+    on('tool.call', { tool: 'Bash' }, async () => bashRan(RETIRED))
+
+    await $.tool.call({ tool: 'Bash', command })
+
+    expect(w.organized).toEqual([])
+  })
+}
+
 for (const [name, answer] of [
   ['errors', { isError: true, result: { stdout: RETIRED, stderr: 'Not retired.', interrupted: false }, text: 'Exit code 1' }],
   ['is denied', { deny: 'not allowed' }],
@@ -183,6 +200,15 @@ test('/ledger:go whose package install failed keeps the claim, so it unsettles t
   await $.command.run({ command: 'ledger:go', args: 'kid' })
 
   expect(w.organized).toEqual(['unsettle'])
+})
+
+test('/ledger:go <slug>@<path> whose package install failed unsettles nothing, as a task in another repo is not claimed', async ($, on) => {
+  const failedInstall = ran(5, JSON.stringify({ ok: false, error: 'npm install failed' }))
+  const w = world(on, { [`session ${CWD} --json`]: session(CWD, task('epic')), 'go kid --repo /lib --session session-1 --json': failedInstall }, { cwd: CWD, t3: 'renames' })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid@/lib' })
+
+  expect(w.organized).toEqual([])
 })
 
 test('/ledger:go of a task in another repo, which ledger go does not claim, unsettles nothing', async ($, on) => {
