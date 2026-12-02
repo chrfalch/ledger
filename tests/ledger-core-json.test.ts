@@ -203,6 +203,19 @@ test('with --json, list and show give the task as done in the JSON, and print th
   assert.match(String(done(shown).text), new RegExp(`^- status: done ${today()}$`, 'm'));
 });
 
+test('notes autonomy --json reports the level it set, show --json gives it under ## Location, and an unknown level is a JSON error', async (t) => {
+  const { h, app, addTask } = setup(t);
+  addTask({ slug: 'ship' });
+  const set = done(await json(h, app, 'notes', 'autonomy', 'push', '--task', 'ship'));
+  assert.equal(set.autonomy, 'push');
+  assert.equal(set.slug, 'ship');
+  assert.deepEqual(set.warnings, []);
+  assert.match(String(done(await json(h, app, 'show', 'ship')).text), /^## Location\n(?:- .*\n)*- autonomy: push\n/m);
+  refused(await json(h, app, 'notes', 'autonomy', 'always', '--task', 'ship'), /"always".*ask, commit, push, pr/);
+  done(await json(h, app, 'notes', 'autonomy', 'ask', '--task', 'ship'));
+  assert.doesNotMatch(String(done(await json(h, app, 'show', 'ship')).text), /autonomy/);
+});
+
 test('a merged PR whose done mark cannot be written fails neither list nor show: one warning line, and the task stays waiting', async (t) => {
   const lockWaitMs = limitLockWaitForTests(200);
   t.after(() => limitLockWaitForTests(lockWaitMs));

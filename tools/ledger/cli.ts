@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { statusLineText, taskTitle } from './awareness.js';
+import { AUTONOMY_LEVEL_NAMES } from './autonomy.js';
 import { autoClean, cleanScratch } from './cleanup.js';
 import { claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask, requiredSession, touchAll, touchTask, type AllResult } from './claims.js';
 import { limitCloneGitCalls } from './clone.js';
@@ -15,7 +16,7 @@ import { fail, Failure } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
 import { parseLedger, planProgress } from './format.js';
-import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, RETRO_GATE, retroQuestion } from './gates.js';
+import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, PR_GATE, prQuestion, RETRO_GATE, retroQuestion } from './gates.js';
 import { checkoutRoot, limitGitCalls, mainCheckout, resetGitLimits } from './git.js';
 import { logHookFailure, oneLine } from './hook-failures.js';
 import { answerHook, HOOK_EVENTS, sessionLedgers, sessionTitle, type HookContext, type HookEvent } from './hooks.js';
@@ -63,6 +64,8 @@ import {
   reportToParentText,
   resolveQuestion,
   resolveQuestionText,
+  setAutonomy,
+  setAutonomyText,
   setNext,
   setNextText,
   setPlanSummary,
@@ -628,7 +631,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     });
   taskGroup
     .command('gate')
-    .description('Print the question to ask the operator at a gate, as one AskUserQuestion question in JSON: the recommended action first, Close last.')
+    .description('Print the question to ask the operator at a gate, as one AskUserQuestion question in JSON: the recommended action first, Close last. The pr gate may also list actions to run first in autonomy.run, and when it runs them all it prints no question.')
     .argument('<name>', `the gate: ${ALL_GATE_NAMES.join(', ')}`)
     .argument('[slug]', 'the task the question names; by default the task of the worktree you are in')
     .addOption(new Option('--lesson <text>', 'a lesson for the retro gate, as "<label> — <description>"; repeat for up to three').argParser(repeated))
@@ -640,9 +643,11 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
           ? finalizeQuestion(context, slug)
           : name === PLAN_GATE
             ? planQuestion(context, slug)
-            : name === RETRO_GATE
-              ? retroQuestion(lessons ?? [], currentSlug())
-              : gateQuestion(name, currentSlug());
+            : name === PR_GATE
+              ? prQuestion(context, slug)
+              : name === RETRO_GATE
+                ? retroQuestion(lessons ?? [], currentSlug())
+                : gateQuestion(name, currentSlug());
       print(JSON.stringify(question, null, 2));
     });
 
@@ -737,6 +742,13 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   notesCommand(labelGroup, 'remove', 'Remove each label from the task and from each live descendant task that has it. A label the task lacks fails, and then none is removed anywhere.')
     .argument('<labels...>', 'the labels')
     .action((labels: string[], { task }: TaskOption) => written(removeLabels(context, task, labels), (done) => removeLabelsText(context, done)));
+  notesCommand(
+    notesGroup,
+    'autonomy',
+    `Set how far the agent goes at the pr gate without asking, once verify and review have passed (review alone for a docs task): ${AUTONOMY_LEVEL_NAMES}. ask, the level of a task with none, removes the line. Change it only when the operator asks.`,
+  )
+    .argument('<level>', 'ask: ask before the commit; commit: commit, then ask; push: commit and push, then ask; pr: commit, push and open the PR')
+    .action((level: string, { task }: TaskOption) => written(setAutonomy(context, task, level), setAutonomyText));
   notesCommand(notesGroup, 'next', 'Set the next step, in place of the one there.')
     .argument('<text>', 'exactly one action, with the agent and effort to use')
     .action((text: string, { task }: TaskOption) => written(setNext(context, task, text), setNextText));
@@ -770,7 +782,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   notesCommand(
     notesGroup,
     'check',
-    `Check the ledger and change nothing: the record reads back the same from its Markdown, the goal is not empty, each open question and step report names a step of the plan, the kind and stage are known, and the ledger is at most ${count(LEDGER_SIZE_LIMIT)} characters. Prints ok, or each problem on a line and exits 1.`,
+    `Check the ledger and change nothing: the record reads back the same from its Markdown, the goal is not empty, each open question and step report names a step of the plan, the kind and stage are known, the autonomy is a level, and the ledger is at most ${count(LEDGER_SIZE_LIMIT)} characters. Prints ok, or each problem on a line and exits 1.`,
   ).action(({ task }: TaskOption) => {
     const checked = checkTask(context, task);
     const { problems } = checked;

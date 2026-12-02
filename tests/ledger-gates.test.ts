@@ -22,6 +22,8 @@ const pick: GateDefinition = {
 
 const labels = ({ options }: GateQuestion): string[] => options.map(({ label }) => label);
 
+const withSuffix = (question: GateQuestion, suffix: string): GateQuestion => ({ ...question, question: `${question.question}${suffix}` });
+
 function assertQuestionShape(question: GateQuestion): void {
   assert.deepEqual(Object.keys(question).sort(), ['header', 'multiSelect', 'options', 'question']);
   assert.equal(typeof question.question, 'string');
@@ -203,14 +205,174 @@ test('ledger task gate takes the slug of the worktree it runs in', async (t) => 
   const task = tree(t);
   worktreeTask(task, { slug: 'fix-login' });
   const question = JSON.parse(ok(await gate(task, worktreeOf(task.app, 'fix-login'), 'pr'))) as GateQuestion;
-  assert.deepEqual(question, gateQuestion('pr', 'fix-login'));
+  assert.deepEqual(question, withSuffix(gateQuestion('pr', 'fix-login'), ' Autonomy: ask.'));
 });
 
 test('ledger task gate in an untitled worktree ledger takes the folder slug', async (t) => {
   const task = tree(t);
   worktreeTask(task, { slug: 'fix-login' }, (text) => text.replace('# Task ledger — fix-login', '# Task ledger — <slug>'));
   const question = JSON.parse(ok(await gate(task, worktreeOf(task.app, 'fix-login'), 'pr'))) as GateQuestion;
-  assert.deepEqual(question, gateQuestion('pr', 'fix-login'));
+  assert.deepEqual(question, withSuffix(gateQuestion('pr', 'fix-login'), ' Autonomy: ask.'));
+});
+
+/** A worktree task `fix-login` with `location` as extra bullets under ## Location, and `notes` under ## Notes; gives the pr gate's JSON for it. */
+async function prGate(t: TestContext, location: Record<string, string>, notes: string[] = []): Promise<Record<string, unknown>> {
+  const task = tree(t);
+  const bullets = Object.entries(location).map(([key, value]) => `- ${key}: ${value}`);
+  const notesSection = notes.length === 0 ? '' : ['## Notes', ...notes, ''].join('\n');
+  worktreeTask(task, { slug: 'fix-login' }, (text) => text.replace('- design refs: none\n', ['- design refs: none', ...bullets, ''].join('\n')) + notesSection);
+  const printed = JSON.parse(ok(await gate(task, worktreeOf(task.app, 'fix-login'), 'pr'))) as Record<string, unknown>;
+  assert.deepEqual(JSON.parse(ok(await gate(task, task.app, 'pr', 'fix-login'))), printed);
+  return printed;
+}
+
+const ASK_TODAY = gateQuestion('pr', 'fix-login');
+
+test('the pr gate of a task with no autonomy, or autonomy ask, asks as before and says Autonomy: ask', async (t) => {
+  for (const location of [{}, { stage: 'pr' }, { autonomy: 'ask', stage: 'pr' }] as Record<string, string>[]) {
+    const question = (await prGate(t, location)) as GateQuestion;
+    assertQuestionShape(question);
+    assert.deepEqual(question, withSuffix(ASK_TODAY, ' Autonomy: ask.'), JSON.stringify(location));
+  }
+});
+
+test('the pr gate before verify and review have both passed asks as before and says the autonomy is not used', async (t) => {
+  for (const autonomy of ['commit', 'push', 'pr']) {
+    for (const stage of ['plan', 'build', 'review']) {
+      const question = (await prGate(t, { autonomy, stage })) as GateQuestion;
+      assertQuestionShape(question);
+      assert.deepEqual(question, withSuffix(ASK_TODAY, ` Autonomy: ${autonomy}, not used: verify and review have not both passed.`), `${autonomy} at ${stage}`);
+    }
+  }
+  assert.deepEqual(await prGate(t, { autonomy: 'pr' }), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: verify and review have not both passed.'));
+});
+
+test('the pr gate of a docs task before review passed, and of a task past its pr stage, says why the autonomy is not used', async (t) => {
+  assert.deepEqual(await prGate(t, { kind: 'docs', autonomy: 'push', stage: 'review' }), withSuffix(ASK_TODAY, ' Autonomy: push, not used: review has not passed.'));
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'finished' }), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: the task is past its pr stage.'));
+});
+
+test('the pr gate of an investigation task never uses the autonomy, as the task has no PR stage', async (t) => {
+  for (const stage of ['review', 'finished']) {
+    assert.deepEqual(await prGate(t, { kind: 'investigation', autonomy: 'pr', stage }), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: the task has no PR stage.'));
+  }
+});
+
+/** The notes lines `ledger notes stage` writes, as tests/ledger-notes.test.ts pins them. */
+const stageLines = (...lines: string[]): string[] => lines.map((line) => `2026-11-20 stage ${line}`);
+const CHECKED = stageLines('plan pass', 'red pass', 'build pass', 'verify pass', 'review pass');
+
+test('the pr gate at stage pr does not use the autonomy when verify or review has no recorded pass', async (t) => {
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'pr' }), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: verify and review have no recorded pass.'));
+  const noReview = stageLines('plan pass', 'red pass', 'build pass', 'verify pass');
+  assert.deepEqual(await prGate(t, { autonomy: 'push', stage: 'pr' }, noReview), withSuffix(ASK_TODAY, ' Autonomy: push, not used: review has no recorded pass.'));
+});
+
+test('the pr gate at stage pr does not use the autonomy when verify or review was skipped, and says which', async (t) => {
+  const verifySkipped = stageLines('plan pass', 'red pass', 'build pass', 'verify skipped: no device', 'review pass');
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'pr' }, verifySkipped), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: verify was skipped.'));
+  const reviewSkipped = stageLines('plan pass', 'red pass', 'build pass', 'verify pass', 'review skipped: trivial');
+  assert.deepEqual(await prGate(t, { autonomy: 'commit', stage: 'pr' }, reviewSkipped), withSuffix(ASK_TODAY, ' Autonomy: commit, not used: review was skipped.'));
+  const bothSkipped = stageLines('plan pass', 'red pass', 'build pass', 'verify skipped: no device', 'review skipped: trivial');
+  assert.deepEqual(await prGate(t, { autonomy: 'push', stage: 'pr' }, bothSkipped), withSuffix(ASK_TODAY, ' Autonomy: push, not used: verify and review were skipped.'));
+  const docsReviewSkipped = stageLines('plan pass', 'build pass', 'review skipped: a typo');
+  assert.deepEqual(await prGate(t, { kind: 'docs', autonomy: 'pr', stage: 'pr' }, docsReviewSkipped), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: review was skipped.'));
+});
+
+test('the pr gate at stage pr does not use the autonomy when the last line of verify or review is a fail, even after a pass', async (t) => {
+  const reviewFailed = stageLines('plan pass', 'red pass', 'build pass', 'verify pass', 'review pass', 'review fail, back to build');
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'pr' }, reviewFailed), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: review failed.'));
+  const verifyFailed = stageLines('plan pass', 'red pass', 'build pass', 'verify pass', 'review pass', 'verify fail');
+  assert.deepEqual(await prGate(t, { autonomy: 'push', stage: 'pr' }, verifyFailed), withSuffix(ASK_TODAY, ' Autonomy: push, not used: verify failed.'));
+  const bothFailed = stageLines('plan pass', 'red pass', 'build pass', 'verify pass', 'review pass', 'verify fail', 'review fail, back to build');
+  assert.deepEqual(await prGate(t, { autonomy: 'commit', stage: 'pr' }, bothFailed), withSuffix(ASK_TODAY, ' Autonomy: commit, not used: verify and review failed.'));
+  const failedOverSkipped = stageLines('plan pass', 'red pass', 'build pass', 'verify skipped: no device', 'review fail');
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'pr' }, failedOverSkipped), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: review failed.'));
+  const docsReviewFailed = stageLines('plan pass', 'build pass', 'review pass', 'review fail, back to build');
+  assert.deepEqual(await prGate(t, { kind: 'docs', autonomy: 'pr', stage: 'pr' }, docsReviewFailed), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: review failed.'));
+});
+
+test('the pr gate goes by the last pass, skip or fail of each check: a pass after a skip and a fail back clears it, a skip after a pass does not', async (t) => {
+  const passedAfterSkip = stageLines('build pass', 'verify skipped: no device', 'review fail, back to build', 'build pass', 'verify pass', 'review pass');
+  assert.deepEqual((await prGate(t, { autonomy: 'pr', stage: 'pr' }, passedAfterSkip)).autonomy, { level: 'pr', run: ['commit', 'push', 'pr'] });
+  const skippedAfterPass = stageLines('build pass', 'verify pass', 'review fail, back to build', 'build pass', 'verify skipped: no device', 'review pass');
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'pr' }, skippedAfterPass), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: verify was skipped.'));
+});
+
+test('the pr gate of a task whose PR is recorded runs nothing again and says the PR is already open', async (t) => {
+  for (const stage of ['pr', 'finished']) {
+    const pr = 'https://github.com/me/app/pull/7';
+    assert.deepEqual(await prGate(t, { autonomy: 'pr', stage, pr }, CHECKED), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: the PR is already open.'), stage);
+  }
+});
+
+test('the pr gate reads the stage lines of the task own notes only, not those of a section copied into them', async (t) => {
+  const reviewSkipped = stageLines('plan pass', 'red pass', 'build pass', 'verify pass', 'review skipped: trivial');
+  const copiedPass = ['## Child reports', ...stageLines('verify pass', 'review pass')];
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'pr' }, [...reviewSkipped, ...copiedPass]), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: review was skipped.'));
+  const noReview = stageLines('plan pass', 'red pass', 'build pass', 'verify pass');
+  assert.deepEqual(await prGate(t, { autonomy: 'push', stage: 'pr' }, [...noReview, ...copiedPass]), withSuffix(ASK_TODAY, ' Autonomy: push, not used: review has no recorded pass.'));
+});
+
+test('the pr gate refuses an archived task, so its autonomy runs nothing, and prints nothing', async (t) => {
+  const task = tree(t);
+  const fields = { slug: 'fix-login', worktree: worktreeOf(task.app, 'fix-login'), branch: 'me/fix-login', base: 'origin/main @ 1234567' };
+  const text = ledgerText(fields).replace('- design refs: none\n', '- design refs: none\n- autonomy: pr\n- stage: pr\n') + ['## Notes', ...CHECKED, ''].join('\n');
+  task.store.archive.write(repoKeyOf(task.app), '2026-11-20-fix-login', text);
+  const ran = await gate(task, task.app, 'pr', 'fix-login');
+  assert.equal(ran.status, 1);
+  assert.equal(ran.stdout, '');
+  assert.match(ran.stderr, /fix-login is retired: only its archive copy is left/);
+});
+
+test('at autonomy commit, once verify and review passed, the pr gate runs the commit and asks to push and open the PR', async (t) => {
+  const printed = await prGate(t, { autonomy: 'commit', stage: 'pr' }, CHECKED);
+  const { autonomy, ...question } = printed;
+  assert.deepEqual(autonomy, { level: 'commit', run: ['commit'] });
+  assertQuestionShape(question as GateQuestion);
+  assert.deepEqual(question, {
+    question: 'The changes of fix-login are committed. Push the branch and open its pull request? Autonomy: commit.',
+    header: 'Pull request',
+    multiSelect: false,
+    options: [
+      { label: 'Push and open the PR (Recommended)', description: 'Push the branch and open a pull request for review.' },
+      { label: 'Not yet', description: 'Nothing is pushed. The session waits for what you say next.' },
+      SINGLE_SELECT_CLOSE,
+    ],
+  });
+});
+
+test('at autonomy push, once verify and review passed, the pr gate runs the commit and push and asks to open the PR', async (t) => {
+  const printed = await prGate(t, { autonomy: 'push', stage: 'pr' }, CHECKED);
+  const { autonomy, ...question } = printed;
+  assert.deepEqual(autonomy, { level: 'push', run: ['commit', 'push'] });
+  assertQuestionShape(question as GateQuestion);
+  assert.deepEqual(question, {
+    question: 'The changes of fix-login are committed and pushed. Open its pull request? Autonomy: push.',
+    header: 'Pull request',
+    multiSelect: false,
+    options: [
+      { label: 'Open the PR (Recommended)', description: 'Open a pull request for review.' },
+      { label: 'Not yet', description: 'No pull request is opened. The session waits for what you say next.' },
+      SINGLE_SELECT_CLOSE,
+    ],
+  });
+  assert.deepEqual((await prGate(t, { kind: 'docs', autonomy: 'push', stage: 'pr' }, stageLines('plan pass', 'build pass', 'review pass'))).autonomy, { level: 'push', run: ['commit', 'push'] });
+});
+
+test('at autonomy pr, once verify and review passed, the pr gate runs the commit, push and PR, and asks nothing', async (t) => {
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'pr' }, CHECKED), { autonomy: { level: 'pr', run: ['commit', 'push', 'pr'] } });
+});
+
+test('the pr gate refuses an autonomy that is not a level, names the levels, and prints nothing', async (t) => {
+  const task = tree(t);
+  worktreeTask(task, { slug: 'fix-login' }, (text) => text.replace('- design refs: none\n', '- design refs: none\n- autonomy: yolo\n- stage: pr\n'));
+  const ran = await gate(task, worktreeOf(task.app, 'fix-login'), 'pr');
+  assert.equal(ran.status, 1);
+  assert.equal(ran.stdout, '');
+  assert.match(ran.stderr, /yolo/);
+  assert.match(ran.stderr, /ask, commit, push, pr/);
+  assert.match(ran.stderr, /ledger notes autonomy <level>/);
 });
 
 /** A HOME with no repo, whose ledgers are in a memory store. */

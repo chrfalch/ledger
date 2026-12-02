@@ -135,8 +135,8 @@ The **task ledger** records the task. See `ledger --help`.
   backlog task has no worktree: run `/ledger:go <slug>` yourself. If the task
   has a parent or children, show its tree with `/ledger:parent <parent>`. Do not re-read
   files or rerun tests to re-establish state. When every plan step is done,
-  ask with `ledger task gate pr`. A task with no PR asks
-  `ledger task gate goal` instead.
+  run `ledger task gate pr` and its `autonomy.run`, before any question. A
+  task with no PR asks `ledger task gate goal` instead.
 - **Merge.** When the PR check says a task's checks and review passed, ask
   the question `ledger task gate merge` prints. Merge only on "Merge now":
   merge the PR, run `ledger task done <slug>`, then follow End of task.

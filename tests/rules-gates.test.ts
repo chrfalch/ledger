@@ -414,7 +414,7 @@ test('rule 20 names every gate ledger task gate knows', () => {
 
 test('rule 10 merges a PR only on "Merge now", and ends a task with no PR only on "Goal met" (D4, D15)', () => {
   const rule = flatRule10();
-  assert.ok(rule.includes('When every plan step is done, ask with `ledger task gate pr`. A task with no PR asks `ledger task gate goal` instead.'), rule);
+  assert.ok(rule.includes('When every plan step is done, run `ledger task gate pr` and its `autonomy.run`, before any question. A task with no PR asks `ledger task gate goal` instead.'), rule);
   assert.match(rule, /- \*\*Merge\.\*\* When the PR check says a task's checks and review passed, ask the question `ledger task gate merge` prints\. Merge only on "Merge now": merge the PR, run `ledger task done <slug>`, then follow End of task\./);
   assert.ok(
     rule.includes(
@@ -424,6 +424,46 @@ test('rule 10 merges a PR only on "Merge now", and ends a task with no PR only o
   const [merge, goal, end] = ['- **Merge.**', '- **Goal met.**', '- **End of task.**'].map((bullet) => rule.indexOf(bullet));
   assert.ok(merge < goal && goal < end, 'the Merge and Goal met bullets come right before End of task');
   assert.match(rule, /- \*\*End of task\.\*\* When a task becomes done, [^*]*ask the question `ledger task gate finalize` prints\. It is multi-select\./);
+});
+
+test('rule 10 runs the autonomy actions of the pr gate before any question, as a full grant prints none (D59)', () => {
+  const rule = flatRule10();
+  const resume = rule.slice(rule.indexOf('- **Resume.**'), rule.indexOf('- **Merge.**'));
+  assert.ok(resume.includes('run `ledger task gate pr` and its `autonomy.run`, before any question. A task with no PR asks'), resume);
+  assert.doesNotMatch(resume, /ask with `ledger task gate pr`/);
+});
+
+test('rule 20 says the autonomy setting can replace the approval question, runs autonomy.run first, records the PR it opens, and changes only when the operator asks (D59)', () => {
+  const asking = section(ruleSource('20-writing.md'), '### Asking the operator').replace(/\s+/g, ' ');
+  for (const sentence of [
+    "A task's autonomy setting can replace this question for the commit, push and PR.",
+    '`ledger task gate pr` says which of them run without asking.',
+    "A task's autonomy setting applies only once verify and review have passed.",
+    'A task of kind `docs` needs only a passed review.',
+    'When the JSON of `ledger task gate pr` has `autonomy.run`, run those actions first, in order.',
+    'Then, whenever the JSON has a question, ask it.',
+    'Action `pr` means: open the pull request, then record it with `ledger task pr <url>`.',
+    'Set the autonomy with `ledger notes autonomy <level>` only when the operator asks.',
+  ]) {
+    assert.ok(asking.includes(sentence), sentence);
+  }
+  assert.doesNotMatch(asking, /prints no question/, 'a task the autonomy does not apply to still gets a question at level pr');
+});
+
+test('the README and the usage guide say that autonomy pr opens the PR and records it with ledger task pr (D59)', () => {
+  for (const file of ['README.md', 'docs/usage.md']) {
+    const text = readFileSync(path.join(REPO, file), 'utf8').replace(/\s+/g, ' ');
+    assert.match(text, /`pr`[^.|]* opens the PR[^.|]* records it with `ledger task pr <url>`/, file);
+  }
+});
+
+test('the README and the usage guide say a task of kind docs needs only a passed review, and the README says pr may print no question (D59)', () => {
+  for (const file of ['README.md', 'docs/usage.md']) {
+    const text = readFileSync(path.join(REPO, file), 'utf8').replace(/\s+/g, ' ');
+    assert.ok(text.includes('A task of kind `docs` needs only a passed review.'), file);
+  }
+  const gateRow = readFileSync(path.join(REPO, 'README.md'), 'utf8').split('\n').find((line) => line.startsWith('| `ledger task gate <'));
+  assert.match(gateRow ?? '', /When it runs all three, `pr` prints no question\./);
 });
 
 test('rule 10 asks the retro question before the finalize question, and saves lessons outside the ledger (D56)', () => {

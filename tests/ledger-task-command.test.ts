@@ -170,7 +170,7 @@ test('the Plan gate asks for approval only for a task with more than one file or
 
 // The finalize question's options come from `ledger task gate finalize`; tests/ledger-gates.test.ts covers them.
 test('a finished task ends with one multi-select question for retire and the next task', () => {
-  assert.match(checkpointBullet('**Resume.**'), /When every plan step is done, ask with `ledger task gate pr`\./);
+  assert.match(checkpointBullet('**Resume.**'), /When every plan step is done, run `ledger task gate pr` and its `autonomy\.run`, before any question\./);
   const bullet = checkpointBullet('**End of task.**');
   assert.match(bullet, /When a task becomes done, [^]*ask the question `ledger task gate finalize` prints\. It is multi-select\./);
   assert.match(bullet, /Start the next task, if ticked\./);
