@@ -382,6 +382,10 @@ function shellCommands(script: string): string[][] {
     } else if (char === '\n') {
       endCommand()
       at = afterBodies(at + 1)
+    } else if (char === '&' && (script[at + 1] === '>' || '<>'.includes(script[at - 1] ?? ''))) {
+      // A redirect such as 2>&1, >&2 or &> file, not the end of a command.
+      endWord()
+      at += 1
     } else if (';&|()`'.includes(char)) {
       endCommand()
       at += 1

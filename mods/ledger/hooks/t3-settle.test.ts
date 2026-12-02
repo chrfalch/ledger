@@ -49,6 +49,9 @@ for (const command of [
   'ledger task retire epic',
   '"$HOME/.claude/bin/ledger" task retire',
   'cd /repo && /repo/bin/ledger task abandon epic --reason "not needed"',
+  'ledger task retire epic 2>&1',
+  'ledger task retire epic >&2',
+  'ledger task retire epic &> retire.log',
 ]) {
   test(`a Bash call that runs ${command} settles the thread its output names, at once`, async ($, on) => {
     const w = world(on, {}, { cwd: CWD, t3: 'renames' })
