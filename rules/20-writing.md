@@ -54,6 +54,8 @@ whether to commit and open a PR.
   options, then stops. Close ticked alone runs nothing and stops.
   At the retro question, Close goes on to the finalize question instead of
   stopping.
+- The finalize gate's Retire or Keep question has no Close. Keep stops for
+  that task just as Close does.
 - During an operator walkthrough of a document, ask in plain text, one point
   at a time. The widget returns at the next gate.
 - When your report ends with a question that has fixed answers, end the turn with the widget

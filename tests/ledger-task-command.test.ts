@@ -169,13 +169,13 @@ test('the Plan gate asks for approval only for a task with more than one file or
 });
 
 // The finalize question's options come from `ledger task gate finalize`; tests/ledger-gates.test.ts covers them.
-test('a finished task ends with one multi-select question for retire and the next task', () => {
+test('a finished task ends with a Retire or Keep question, then a tick list of the other options', () => {
   assert.match(checkpointBullet('**Resume.**'), /When every plan step is done, run `ledger task gate pr` and its `autonomy\.run`, before any question\./);
   const bullet = checkpointBullet('**End of task.**');
-  assert.match(bullet, /When a task becomes done, [^]*ask the question `ledger task gate finalize` prints\. It is multi-select\./);
+  assert.match(bullet, /When a task becomes done, [^]*ask the questions `ledger task gate finalize` prints, in one widget\. Each chosen option is the operator's approval to run it; Keep retires nothing\./);
   assert.match(bullet, /Start the next task, if ticked\./);
   assert.match(bullet, /On "Finalize <parent>", ask `ledger task gate finalize <parent>` and repeat these steps for the parent\./);
-  assert.match(bullet, /A ticked option is the operator's approval to run it\./);
+  assert.match(bullet, /Each chosen option is the operator's approval to run it; Keep retires nothing\./);
 });
 
 const askingTheOperator = () => read('rules/20-writing.md').match(/### Asking the operator.*?## /)?.[0] ?? '';
@@ -234,7 +234,7 @@ test('the agent retires without --force after a dry run', () => {
   assert.match(endOfTask, /Run `\/ledger:retire <slug> --dry-run` for each ticked retire\. Stop on any problem it names/);
   assert.doesNotMatch(endOfTask, /Retire this task, then/);
   assert.match(endOfTask, /Ask before you discard any change/);
-  assert.match(endOfTask, /A ticked option is the operator's approval to run it/);
+  assert.match(endOfTask, /Each chosen option is the operator's approval to run it/);
 });
 
 test('no rule says only the operator runs a retire', () => {
