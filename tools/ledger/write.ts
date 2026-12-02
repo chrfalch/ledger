@@ -18,7 +18,7 @@ import {
   withDesignRefsBullet,
   withoutClaim,
 } from './edit.js';
-import { fail, Failure } from './failure.js';
+import { fail, Failure, needsOperator } from './failure.js';
 import { exists, isFolder, readText, writeAtomic } from './files.js';
 import { clonedText, installPackages, type PackagesRestored } from './install.js';
 import { findSection, isNewSlug, isReadableSlug, isRepoKeyShape, parseDependencies, parseLedger, showDependencies, type Child, type ChildMark, type Claim, type Dependency, type Location, type Status, type StatusValue, type TaskRef } from './format.js';
@@ -252,7 +252,7 @@ function refuseBacklog({ store, paths }: Context, key: string, slug: string): vo
 function revivable({ store, paths }: Context, key: string, slug: string, revive: boolean): (markdown: string) => string {
   const copy = archiveCopiesOf(store, key, slug)[0];
   if (copy === undefined) return (markdown) => markdown;
-  if (!revive) fail(`The task ${slug} was retired on ${copy.archived}: ${paths.tilde(copy.file)}. Give the new task another slug, or add --revive to use ${slug} again.`);
+  if (!revive) needsOperator(`The task ${slug} was retired on ${copy.archived}: ${paths.tilde(copy.file)}. Give the new task another slug, or add --revive to use ${slug} again.`);
   return (markdown) => {
     const record = parseRecord(markdown);
     record.notes.push(revivedNote(today(), copy.name));
@@ -720,8 +720,12 @@ export function doneTask(context: Context, name: string | undefined): DoneResult
   const { pr } = task.ledger.location;
   if (pr !== undefined && !task.elsewhere) {
     const state = prState(task.main ?? context.cwd, pr);
+    if (typeof state === 'object') {
+      const setUp = state.unusable === 'not installed' ? 'Install gh and run gh auth login' : 'Run gh auth login';
+      needsOperator(`${slug}: gh is ${state.unusable}, so it could not say whether its PR ${pr} is merged. ${setUp}, then ledger task done ${slug} again.`);
+    }
     if (state === 'unknown') fail(`${slug}: gh could not say whether its PR ${pr} is merged, so the task is not done. Try again once gh answers.`);
-    if (state === 'not merged') fail(`${slug}: its PR ${pr} is not merged, so the task is not done. Merge it first, after the question from \`${gateCommand('merge', task, repo)}\`.`);
+    if (state === 'not merged') needsOperator(`${slug}: its PR ${pr} is not merged, so the task is not done. Merge it first, after the question from \`${gateCommand('merge', task, repo)}\`.`);
   }
   updateLedger(context, task, (text) =>
     parseLedger(text).location.pr === pr ? movedTo(task, text, { value: 'done', date: today() }) : fail(`${slug}: its PR link changed while it was being marked done. Run ledger task done again.`),

@@ -64,7 +64,7 @@ function done(ran: Ran): Json {
 function refused(ran: Ran, pattern: RegExp, status = 1): void {
   const object = parsed(ran);
   assert.equal(ran.status, status, ran.stdout);
-  assert.deepEqual(Object.keys(object).sort(), ['error', 'ok']);
+  assert.deepEqual(Object.keys(object).sort(), status === 6 ? ['error', 'needsOperator', 'ok'] : ['error', 'ok']);
   assert.match(String(object.error), pattern);
 }
 
@@ -249,6 +249,18 @@ test('a waiting task whose PR is open, or for which gh fails, stays waiting and 
     }
   }
   assert.match(read(calls), /^pr view 42 --json state$/m);
+});
+
+test('with --json, a refusal only a person can resolve exits 6 and says needsOperator: true', async (t) => {
+  const { h, app, addTask } = setup(t);
+  stubGh(h, path.join(h, 'gh-calls'), prState('OPEN'));
+  locatedTask(addTask, 'review', '- status: waiting 2026-11-20', '- pr: 42');
+  const ran = await json(h, app, 'task', 'done', 'review');
+  const object = parsed(ran);
+  assert.equal(ran.status, 6, ran.stdout);
+  assert.deepEqual(Object.keys(object).sort(), ['error', 'needsOperator', 'ok']);
+  assert.equal(object.needsOperator, true);
+  assert.match(String(object.error), /not merged/);
 });
 
 test('gh is asked about no task that is not waiting with a PR: active, blocked, parked or done with one, waiting without one, a waiting backlog task', async (t) => {
@@ -574,7 +586,7 @@ test('retire --dry-run --json gives the plan and its blockers; retire --json lis
   assert.equal(existsSync(archive), true);
   assert.match(String(retired.hint), /Parent epic has no active children left/);
   refused(await json(h, app, 'task', 'retire', 'ghost'), /ghost/);
-  refused(await json(h, app, 'task', 'retire', 'epic'), /uncommitted change/);
+  refused(await json(h, app, 'task', 'retire', 'epic'), /uncommitted change/, 6);
 });
 
 test('worktrees --json gives each linked worktree with its ledger; prune --json gives the folders per worktree', async (t) => {

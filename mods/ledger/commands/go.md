@@ -16,6 +16,8 @@ $ARGUMENTS
 - `held:`, when present, means another session holds a live claim on that
   task: `session <id> since <time>, active <time>`. Nothing was started, and
   the session does not clear.
+- `needs-operator:`, when present, is why `ledger go` stopped until a person
+  acts; it exited 6. Nothing was started, and the session does not clear.
 - `new:`, when present, means no task has the `task:` slug yet. Make it first,
   as the next section says.
 - `parked:`, when present, is the date and reason the task was parked. The
@@ -49,6 +51,22 @@ three options:
 
 Offer "Stop", not "Close": /ledger:close would write a ledger that the other
 session owns.
+
+If there is a `needs-operator:` line, change no files and skip the rest of
+this command. Do not run `/ledger:go` or `ledger go` again, and do not add
+`--force`, `--revive` or `--take-over`: only a person can clear the cause.
+Put the line's text in your reply, and ask the operator with
+AskUserQuestion what to do. Name the task and the cause. Give three options,
+none of them marked "(Recommended)", so that no one answers in the
+operator's place:
+
+1. "I fixed it", described as the operator having done what the text asks.
+   If picked, run `/ledger:go <task>` once, where `<task>` is the `task:`
+   value.
+2. "Pick another task". If picked, list this repo's tasks, ask which one to
+   continue, and run `/ledger:go` with the slug the operator picks.
+3. "Stop", described as changing nothing. If picked, say that nothing
+   changed.
 
 If there is a `new:` line, make the task in this turn with these new-task
 steps, before anything else. Its ledger is not this session's ledger, so the
@@ -91,12 +109,21 @@ ledger steps below still apply.
    lockfile, and claims the task for this session. Do not move this session
    into the worktree: the next session does.
 6. If `ledger task new` fails, nothing was made. Reply with its error and stop:
-   the session does not clear. If only `ledger go` fails, the backlog ledger
-   exists, so the session still clears, and the next session tries to start
-   it again. Then still do the ledger steps, and put the error in your reply.
+   the session does not clear. If only `ledger go` fails with an exit other
+   than 6, the backlog ledger exists, so the session still clears, and the
+   next session tries to start it again. Then still do the ledger steps, and
+   put the error in your reply.
    If `ledger go` exits 5, only the package install failed: the worktree and
    its ledger exist. Put the error in your reply, and say that running
    `/ledger:go <slug>` again installs the packages.
+   If `ledger task new` or `ledger go` exits 6, a person must act first: stop
+   the new-task steps there. Do not run either command again in this turn,
+   and do not add `--force`, `--revive` or `--take-over`. Put its message in
+   your reply, and ask the operator what to do with AskUserQuestion before
+   the ledger steps. Offer the three options of the `needs-operator:` line
+   above, with the labels "I fixed it", "Pick another task" and "Stop", none
+   marked "(Recommended)". That question keeps the session from clearing, so
+   nothing starts the task before the operator answers.
 7. If `ledger:` is not `none` and `ledger task new` printed no `noted` line,
    add one decision that names the new task to that ledger, with
    `ledger notes decide`, together with the ledger steps below. A `noted`
@@ -126,7 +153,11 @@ task with these ledger steps. `<task>` in them is the `ledger:` value:
 3. Roll each finished step into one line:
    `ledger notes step <n> --note "<one line>"`. Keep the ledger under about 4k
    tokens.
-4. If the argument block holds a `continue: typed` line, follow its
+4. After an exit 6 in new-task step 6, queue nothing, and end your reply with
+   one line saying whether the ledger is updated (or that there is none), and
+   that the session was not cleared, so that the operator can act first.
+
+   Otherwise, if the argument block holds a `continue: typed` line, follow its
    instruction: queue the new session. Call `mcp__t3-code__t3_thread_list`
    and take its `currentThreadId`. As the last tool call of this turn, call
    `mcp__t3-code__t3_thread_send` with that `threadId`, `message` exactly
@@ -144,11 +175,12 @@ task with these ledger steps. `<task>` in them is the `ledger:` value:
    task that the `task:` value names, so the operator types nothing. Do not
    show `go <task>` or any other command for the operator to type.
 
-   In both cases, do not ask the operator to run `/clear`. If
+   In each case, do not ask the operator to run `/clear`. If
    there is a `new:` line, add one line
    before that last line: the task was made, and its worktree is at the path on the
    `worktree` line that `ledger go` printed. If `ledger go` failed with any
-   exit but 5, say instead that the task is in the backlog. If there is a `parked:` line, add
+   exit but 5, say instead that the task is in the backlog. After exit 6, also
+   say that the operator must act before it can start. If there is a `parked:` line, add
    one line before it: the task was parked on that date, the reason, and that it is no
    longer parked. If there is a `parent:` line, add one line before it that
    names the parent task. If there is a `children:` line, add one line before

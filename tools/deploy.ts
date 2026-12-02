@@ -38,6 +38,9 @@ export class DeployError extends Error {
   constructor(message: string, readonly status = 1) { super(message); }
 }
 
+// NEEDS_OPERATOR of tools/ledger/failure.ts, which deploy does not import (see LEDGER); keep them in step.
+const NEEDS_OPERATOR = 6;
+
 const NOT_WITH_MIGRATE: [keyof DeployOptions, string][] = [
   ['revert', '--revert'],
   ['force', '--force'],
@@ -263,10 +266,10 @@ const isMove = (value: unknown): value is PendingMove =>
   && typeof value.to === 'string'
   && typeof value.auto === 'boolean';
 
-/** What `ledger store migrate --pending` finds still to move, or why it could not check. */
-export function pendingMoves(home: string): { moves: PendingMove[] } | { error: string } {
+/** What `ledger store migrate --pending` finds still to move, or why it could not check, with the code it exited with. */
+export function pendingMoves(home: string): { moves: PendingMove[] } | { error: string; status: number | null } {
   const ran = runLedger(home, ['store', 'migrate', '--pending', '--json']);
-  if (ran.error) return { error: ran.error.message };
+  if (ran.error) return { error: ran.error.message, status: ran.status };
   let parsed: unknown;
   try {
     parsed = JSON.parse(ran.stdout);
@@ -276,16 +279,19 @@ export function pendingMoves(home: string): { moves: PendingMove[] } | { error: 
   const moves = isRecord(parsed) ? parsed.moves : undefined;
   if (ran.status === 0 && Array.isArray(moves) && moves.every(isMove)) return { moves };
   const error = isRecord(parsed) && typeof parsed.error === 'string' ? parsed.error : `${ran.stderr}${ran.stdout}`.trim();
-  return { error: error || `ledger store migrate --pending exited ${ran.status ?? 'on a signal'}` };
+  return { error: error || `ledger store migrate --pending exited ${ran.status ?? 'on a signal'}`, status: ran.status };
 }
 
-/** The moves still to do, or undefined, reported, when the check fails. */
-function checkMoves(home: string, what = 'moves'): PendingMove[] | undefined {
+/** The moves still to do; or, reported, the code a failed check gives: 6 when the check needs a person, else 1, also when it exited 0. */
+function checkMoves(home: string, what = 'moves'): PendingMove[] | number {
   const found = pendingMoves(home);
   if (!('error' in found)) return found.moves;
   console.log(`moves    could not check for ${what}: ${found.error}`);
-  return undefined;
+  return found.status === NEEDS_OPERATOR ? NEEDS_OPERATOR : 1;
 }
+
+/** The moves a check found, or none when it failed, for a report that a failed check does not stop. */
+const orNone = (checked: PendingMove[] | number): PendingMove[] => (typeof checked === 'number' ? [] : checked);
 
 export const moveText = ({ from, to, auto, reason }: PendingMove): string => (auto ? `${from} → ${to}` : `${from} stays: ${reason ?? 'the move leaves it'}`);
 
@@ -331,35 +337,42 @@ function runMove(home: string, kind: MoveKind): SpawnSyncReturns<string> {
 /**
  * Runs each kind of move, in order, when a check made just before it lists a task it can take: a list shown earlier may
  * be out of date, and a move may make a task of a later kind movable. A move exits 1 for any task it leaves, also one the
- * check named already, so the run fails only when a move could not run or exited above 1, or a task a last check names
- * can still move. Prints each task that stays, with why, the accepted ones only with `showAccepted`, and gives 1 for a
- * failed run.
+ * check named already, which is no failure, and 6 when a task it leaves needs a person. Prints each task that stays, with
+ * why, the accepted ones only with `showAccepted`. Gives 6 when a move or a check needs a person, ahead of any other
+ * failure, as that person must act either way. Else gives 1 when a check fails, a move could not run or exited with
+ * another code above 1, or a task a last check names can still move.
  */
 export function runMoves(home: string, { showAccepted = true } = {}): number {
   let broken = false;
+  let forOperator = false;
+  const status = (code: number): number => (forOperator ? NEEDS_OPERATOR : code);
   for (const kind of MOVE_KINDS) {
     const moves = checkMoves(home);
-    if (moves === undefined) return 1;
+    if (typeof moves === 'number') return status(moves);
     if (!canMove(moves, kind)) continue;
     const moved = runMove(home, kind);
+    if (moved.status === NEEDS_OPERATOR) {
+      forOperator = true;
+      continue;
+    }
     const rerun = `ledger store migrate --${kind}`;
     if (moved.error) console.log(`ledgers  could not run ${rerun}: ${moved.error.message}`);
     else if (moved.status === null || moved.status > 1) console.log(`ledgers  ${rerun} exited ${moved.status ?? 'on a signal'}`);
     broken ||= moved.error !== undefined || moved.status === null || moved.status > 1;
   }
   const moves = checkMoves(home);
-  if (moves === undefined) return 1;
+  if (typeof moves === 'number') return status(moves);
   printLeftovers(showAccepted ? moves : moves.filter(({ accepted }) => !accepted));
   if (canMove(moves)) {
     console.log('moves    still to do after the run:');
     printMoves(moves.filter(({ auto }) => auto));
   }
-  return broken || canMove(moves) ? 1 : 0;
+  return status(broken || canMove(moves) ? 1 : 0);
 }
 
 function migrate(home: string, dry: boolean): number {
   const moves = checkMoves(home);
-  if (moves === undefined) return 1;
+  if (typeof moves === 'number') return moves;
   if (moves.length === 0) {
     console.log('Nothing to move.');
     return 0;
@@ -382,14 +395,14 @@ function moveAfterDeploy(home: string, named: boolean): void {
   if (moved.error) console.log(`ledgers  could not run ${rerun}: ${moved.error.message}. Run it by hand.`);
   else if (moved.status !== 0) console.log(`ledgers  ${rerun} exited ${moved.status ?? 'on a signal'}; the deploy is done. Fix what it names above, then run ${rerun} again.`);
   if (!named) return;
-  const other = checkMoves(home, 'other moves')?.filter(({ auto }) => auto) ?? [];
+  const other = orNone(checkMoves(home, 'other moves')).filter(({ auto }) => auto);
   if (other.length === 0) return;
   printMoves(other);
   console.log(`moves    ${MIGRATE_HINT}`);
 }
 
 function listMovesStillToDo(home: string): void {
-  const moves = checkMoves(home)?.filter(({ accepted }) => !accepted) ?? [];
+  const moves = orNone(checkMoves(home)).filter(({ accepted }) => !accepted);
   if (moves.length === 0) return;
   console.log('moves    still to do:');
   printMoves(moves);
@@ -528,7 +541,7 @@ export function deploy(opts: DeployOptions): number {
         if (!opts.force) {
           const kind = foreignLink ? ' (a symlink outside this repo)' : ', not a symlink';
           if (!process.stdin.isTTY) {
-            throw new DeployError(`\n${label} is a file of your own${kind}.\nDeploy would back it up and replace it with a symlink into this repo.\nRun bin/deploy --dry-run to see every change, then --force to proceed.`);
+            throw new DeployError(`\n${label} is a file of your own${kind}.\nDeploy would back it up and replace it with a symlink into this repo.\nRun bin/deploy --dry-run to see every change, then --force to proceed.`, NEEDS_OPERATOR);
           }
           process.stdout.write(`${label} is a file of your own${kind}. Back it up and replace it with a symlink? [y/N] `);
           if (!['y', 'Y', 'yes', 'YES'].includes(readReply())) {

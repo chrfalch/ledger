@@ -1,6 +1,6 @@
 import { rmSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { fail, Failure } from './failure.js';
+import { Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { readTimedText } from './files.js';
 import { parseLedger } from './format.js';
 import { checkoutRoot, inMainCheckout, mainCheckout, worktrees } from './git.js';
@@ -73,8 +73,8 @@ function takenReason(store: LedgerStore, repo: string, slug: string, folder: str
   return backlog === undefined ? undefined : `a backlog task ${slug} exists already, at ${store.backlog.location(backlog, slug)}.`;
 }
 
-/** What became of one ledger: the task it moved to, with its lines to general notes, or why it stays. */
-type Outcome = { task: string; notes: string } | { left: string };
+/** What became of one ledger: the task it moved to, with its lines to general notes, or why it stays and whether only a person can move it. */
+type Outcome = { task: string; notes: string } | { left: string; forOperator?: true };
 
 type Run = { dryRun: boolean; home: string; reserved: Set<string> };
 
@@ -83,14 +83,14 @@ function moveLedger(store: LedgerStore | undefined, { file, folder, main }: Lega
   const found = readTimedText(file, { followLinks: true });
   if (found === undefined) return { left: 'it cannot be read.' };
   const slug = parseLedger(found.text).slug;
-  if (slug === undefined) return { left: 'its heading names no task slug. Make its first line "# Task ledger — <slug>", then run this again.' };
+  if (slug === undefined) return { left: 'its heading names no task slug. Make its first line "# Task ledger — <slug>", then run this again.', forOperator: true };
   const repo = repoKey(main);
   const text = renderRecord({ ...recordToWrite(found.text, file), worktree: folder, ...(store?.host === undefined ? {} : { host: store.host }) });
   // A run that stopped after it wrote the record left the file: this one finishes the move.
   const writtenBefore = store !== undefined && readable(() => store.active.read(repo, slug))?.text === text;
   const name = `${repo}\n${slug}`;
   const taken = writtenBefore ? undefined : ((store && takenReason(store, repo, slug, folder)) ?? (reserved.has(name) ? `another ledger this run moves takes the slug ${slug} first.` : undefined));
-  if (taken !== undefined) return { left: `${taken} Keep one of the two: merge them by hand and remove the other, then run this again.` };
+  if (taken !== undefined) return { left: `${taken} Keep one of the two: merge them by hand and remove the other, then run this again.`, forOperator: true };
   reserved.add(name);
   const moved = { task: `${repoLabel(repo)} ${slug}`, notes: `${plural(notedLines(found.text), 'line')} to general notes` };
   if (dryRun || store === undefined) return moved;
@@ -99,12 +99,13 @@ function moveLedger(store: LedgerStore | undefined, { file, folder, main }: Lega
     if (!store.active.create(repo, slug, text)) return { left: `another command made the active task ${slug} while this one ran.` };
     if (store.host !== undefined) noteOwnHost(home, store.host);
     store.active.setModified?.(repo, slug, found.mtimeMs);
-    if (store.active.read(repo, slug)?.text !== text) fail(`The active record ${location} does not read back as ${file} converts, so ${file} was kept. Compare the two by hand.`);
+    if (store.active.read(repo, slug)?.text !== text) needsOperator(`The active record ${location} does not read back as ${file} converts, so ${file} was kept. Compare the two by hand.`);
   }
   try {
     store.commit?.([{ place: 'active', repo, name: slug, text }]);
   } catch (error) {
-    return { left: `its active record ${location} is written, but the store could not commit it: ${error instanceof Error ? error.message : String(error)} The file was kept. Run this again.` };
+    const left = `its active record ${location} is written, but the store could not commit it: ${error instanceof Error ? error.message : String(error)} The file was kept. Run this again.`;
+    return error instanceof Failure && error.exitCode === NEEDS_OPERATOR ? { left, forOperator: true } : { left };
   }
   // Under the lock an older ledger writes the file with, so no write of it lands between the check and the delete.
   let unchanged: boolean;
@@ -119,7 +120,7 @@ function moveLedger(store: LedgerStore | undefined, { file, folder, main }: Lega
     return { left: `its active record ${location} is written, and the file was kept: ${error.message}` };
   }
   if (!unchanged) {
-    return { left: `it changed after its active record ${location} was written, so it was kept. Merge the two by hand and remove the other, then run this again.` };
+    return { left: `it changed after its active record ${location} was written, so it was kept. Merge the two by hand and remove the other, then run this again.`, forOperator: true };
   }
   return moved;
 }
@@ -130,7 +131,7 @@ function moveLedger(store: LedgerStore | undefined, { file, folder, main }: Lega
  * file is still what was moved; .claude/evidence/ stays. A second run finds none left, and one after a run that stopped
  * between the record and the delete finishes the move. A ledger whose slug or worktree is taken stays as it is, for a
  * person to merge. `store` is undefined for a database that is not there. Prints one line per ledger to `line`, gives
- * each to `onMove` as it prints it, and returns how many it left, which a dry run counts the same. A ledger whose record would not read back the same stops it
+ * each to `onMove` as it prints it, and returns how many it left and how many of those only a person can move, which a dry run counts the same. A ledger whose record would not read back the same stops it
  * with a Failure, a dry run too.
  */
 export function migrateActive(
@@ -138,10 +139,11 @@ export function migrateActive(
   { dryRun, cwd, home }: { dryRun: boolean; cwd: string; home: string },
   line: (text: string) => void,
   onMove?: OnMove,
-): number {
+): { left: number; forOperator: number } {
   line(`Move the .claude/ledger.md of each linked worktree into an active record${dryRun ? ' · dry run, nothing changed' : ''}`);
   let moved = 0;
   let left = 0;
+  let forOperator = 0;
   const run: Run = { dryRun, home, reserved: new Set() };
   for (const ledger of legacyLedgers(store, cwd)) {
     const outcome = moveLedger(store, ledger, run);
@@ -149,6 +151,7 @@ export function migrateActive(
       line(`left ${ledger.file}: ${outcome.left}`);
       onMove?.({ kind: 'active', from: ledger.file, to: 'active record', auto: false, reason: outcome.left });
       left++;
+      if (outcome.forOperator) forOperator++;
     } else {
       line(`${dryRun ? 'would move' : 'moved'} ${ledger.file} to active ${outcome.task}: ${outcome.notes}`);
       onMove?.({ kind: 'active', from: ledger.file, to: `active ${outcome.task}`, auto: true });
@@ -157,5 +160,5 @@ export function migrateActive(
   }
   line(`${dryRun ? 'Would move' : 'Moved'} ${plural(moved, 'ledger')}.`);
   if (left > 0) line(`Left ${plural(left, 'ledger')} in .claude/ledger.md; nothing of them changed.`);
-  return left;
+  return { left, forOperator };
 }

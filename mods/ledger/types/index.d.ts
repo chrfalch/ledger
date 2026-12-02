@@ -29,7 +29,9 @@ declare module 'claude-code' {
      * question box picked "Save, clear and continue", so the model may start /ledger:next once. `clearPoint`: for session
      * `sessionId`, the context size in tokens that marks the next clear-point offer, and `pending`, the size at a marked
      * offer no prompt has carried yet. `touched`: when, in ms of the engine clock, the turn end of session `sessionId` last
-     * marked its claims active. `heldTask`: the task another session held when a `go <slug>` prompt or /ledger:go of
+     * marked its claims active. `touchStopped`: session `sessionId`, whose mark exited 6 as a person must act first; its
+     * turn ends mark nothing until a `go <slug>` prompt claims a task.
+     * `heldTask`: the task another session held when a `go <slug>` prompt or /ledger:go of
      * session `sessionId` last found one held. `takeOverApproved`: that task's slug, when the operator's last answer in a
      * question box picked "Take over", so the model may start /ledger:go <slug> --take-over for it once. `handover`: the
      * task an armed /ledger:go cleared the session for, and the session `from` that claimed it, for the next `go <slug>`
@@ -48,6 +50,7 @@ declare module 'claude-code' {
       handover: { slug: string; from: string } | null
       clearPoint: { sessionId: string; threshold: number; pending: number | null }
       touched: { sessionId: string; at: number }
+      touchStopped: { sessionId: string } | null
       sessionStart: { sessionId: string; interactive: boolean }
       prOpened: { sessionId: string } | null
     }

@@ -29,6 +29,7 @@ import {
   ledgerOkHere,
   lineOf,
   machine,
+  needsOperator,
   plainClone,
   quietEnv,
   remote,
@@ -747,7 +748,7 @@ test('ledger store sync leaves the .gitignore as it is while a merge is in progr
   const { a } = await cloneBeforeActive(t);
   writeFileSync(path.join(a.clone, '.git/MERGE_HEAD'), git(a.h, a.clone, 'rev-parse', 'HEAD'));
 
-  const synced = failed(await runHere(a, ['store', 'sync']));
+  const synced = needsOperator(await runHere(a, ['store', 'sync']));
 
   assert.match(synced, /A merge is in progress/);
   assert.equal(readFileSync(path.join(a.clone, '.gitignore'), 'utf8'), GITIGNORE_BEFORE_ACTIVE);
@@ -840,7 +841,7 @@ test('a token in an active record blocks its push: file:line is named, the token
   const hit = `${recordOf()}:${lineOf(readFileSync(record, 'utf8'), GITHUB_TOKEN)}`;
   const before = remoteHead(bare);
 
-  const synced = failed(await runHere(a, ['store', 'sync']));
+  const synced = needsOperator(await runHere(a, ['store', 'sync']));
   const pushed = gitRan(a.h, a.clone, 'push', 'origin', 'HEAD:main');
 
   assert.ok(synced.includes(hit), synced);
@@ -1070,7 +1071,7 @@ test('a plain retire of a task of this machine whose worktree folder is gone sti
   await startTask(a);
   git(a.h, a.app, 'worktree', 'remove', '--force', worktreeOf(a));
 
-  const refused = failed(await runHere(a, ['task', 'retire', SLUG]));
+  const refused = needsOperator(await runHere(a, ['task', 'retire', SLUG]));
 
   assert.match(refused, /--force/);
   assert.ok(existsSync(path.join(a.clone, recordOf())), 'the record is gone');
@@ -1081,7 +1082,7 @@ test('a plain retire of a task of this machine whose worktree folder is gone sti
   editRecord(record, (markdown) => markdown.replace('## Next step\n', '## Next step\nA line written after the archive copy.\n'));
   assert.match(readLedgerFile(record), /A line written after the archive copy/);
 
-  const refused = failed(await runHere(a, ['task', 'retire', SLUG]));
+  const refused = needsOperator(await runHere(a, ['task', 'retire', SLUG]));
 
   assert.match(refused, /--force/);
   assert.ok(existsSync(record), 'the record is gone');

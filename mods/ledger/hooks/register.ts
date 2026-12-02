@@ -1,12 +1,14 @@
 import type { EngineInterface, PluginState, Register, ToolCallResult } from 'claude-code'
 
-import { ledgerBin, ledgerJson, ledgerSucceeded, ledgerText, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type NextChild, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started } from './cli'
+import { ledgerBin, ledgerJson, ledgerText, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type NextChild, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
 import {
   claimFailedMessage,
+  claimNeedsOperatorMessage,
   CLEAR_POINT_OPTION,
   clearPointReminder,
   continueTypedArgs,
   descriptionMessage,
+  FIXED_IT_OPTION,
   formatLedgers,
   GO_FROM_SUBAGENT,
   GO_USAGE,
@@ -43,6 +45,7 @@ import {
   TAKE_OVER_OPTION,
   TAKE_OVER_UNPICKED,
   taskName,
+  touchStoppedMessage,
   typedOnlyMessage,
   type BranchFacts,
   type Switch,
@@ -63,6 +66,7 @@ const clearApproved = { plugin: 'ledger', key: 'clearApproved' } as const
 const takeOverApproved = { plugin: 'ledger', key: 'takeOverApproved' } as const
 const clearPoint = { plugin: 'ledger', key: 'clearPoint' } as const
 const touched = { plugin: 'ledger', key: 'touched' } as const
+const touchStopped = { plugin: 'ledger', key: 'touchStopped' } as const
 const heldTask = { plugin: 'ledger', key: 'heldTask' } as const
 const handover = { plugin: 'ledger', key: 'handover' } as const
 const sessionStart = { plugin: 'ledger', key: 'sessionStart' } as const
@@ -131,15 +135,16 @@ function goFields({ worktree, promoted, chain, parent, children = [], unparked, 
 
 /**
  * Everything /ledger:go does before go.md runs: read this session's ledger, let `ledger go` start the task, and arm the
- * clear. A text says why the task was not started, or where a task of another repo was started; `heldArgs` hand go.md the
- * claim of the session that holds the task. Then the clear is not armed, and a clear this turn already armed stays.
+ * clear. A text says why the task was not started, or where a task of another repo was started; `askArgs` hand go.md the
+ * claim of the session that holds the task, or why a person must act first, for go.md to ask the operator. Then the clear
+ * is not armed, and a clear this turn already armed stays.
  * The model may take over only the held task the operator picked "Take over" for, once per pick.
  */
 async function startGo(
   $: EngineInterface,
   input: string,
   by: 'operator' | 'model',
-): Promise<{ target: string; fields: GoFields; args: string; arm: GoArm } | { heldArgs: string } | { text: string }> {
+): Promise<{ target: string; fields: GoFields; args: string; arm: GoArm } | { askArgs: string } | { text: string }> {
   const given = input.trim()
   const takeOver = given === TAKE_OVER || given.endsWith(` ${TAKE_OVER}`)
   const target = takeOver ? given.slice(0, -TAKE_OVER.length).trim() : given
@@ -157,7 +162,7 @@ async function startGo(
     const { value: alreadyArmed } = await $.state.get(armed)
     if (alreadyArmed) return { text: oneSwitchPerTurnMessage(alreadyArmed, target) }
     const session = await readSession($)
-    if (!session.ok) return { text: lookupFailedMessage(session.error) }
+    if (!session.ok) return session.needsOperator ? { askArgs: goArgs(target, undefined, { needsOperator: session.error }) } : { text: lookupFailedMessage(session.error) }
     const own = ownTask(session)
     const here = session.main
     const sessionId = await $.session.id()
@@ -172,7 +177,9 @@ async function startGo(
       fields = { ...goFields(started, here), ...typed }
     } else if (started.held !== undefined) {
       await recordHeld($, sessionId, target)
-      return { heldArgs: goArgs(target, own && ownName(own, here), { held: started.held }) }
+      return { askArgs: goArgs(target, own && ownName(own, here), { held: started.held }) }
+    } else if (started.needsOperator) {
+      return { askArgs: goArgs(target, own && ownName(own, here), { needsOperator: started.error }) }
     } else if (started.exitCode === NO_SUCH_TASK && isNewSlug(target) && here !== undefined) {
       arm = { mode: 'go', slug: target, sessionId, ...typed, isNew: true, main: here, ...(own === undefined ? {} : { previous: previousOf(own) }) }
       fields = { isNew: true, ...typed }
@@ -512,8 +519,11 @@ async function takeClearPoint($: EngineInterface): Promise<number | undefined> {
 /** The slug of a prompt that is exactly `go <slug>`, as a /ledger:go or /ledger:next sends it after the clear. */
 const goSlug = (text: string): string | undefined => /^go\s+([^\s-]\S*)$/.exec(text.trim())?.[1]
 
-/** A line for the model beside the prompt; `held` when another session holds the task, so the turn asks the operator. */
-type ClaimLine = { text: string; held: boolean }
+/**
+ * A line for the model beside the prompt; `asks` when the turn asks the operator: another session holds the task, or a
+ * person must act first.
+ */
+type ClaimLine = { text: string; asks: boolean }
 
 /** Names the task a "Take over" pick may approve. A lost record only makes that pick approve nothing. */
 async function recordHeld($: EngineInterface, sessionId: string, slug: string): Promise<void> {
@@ -523,8 +533,9 @@ async function recordHeld($: EngineInterface, sessionId: string, slug: string): 
 /**
  * Claims the task for this session and names the T3 Code thread after it; a line for the model when it could not, which
  * never stops the turn. A claim forgets a task found held before, so a later "Take over" pick cannot approve taking that
- * one over. The first go prompt after an armed /ledger:go cleared ends the hand-over; for that task, it takes the claim
- * over from the session that cleared.
+ * one over, and lets the turn ends mark the claims active again after a mark that needed a person. The first go prompt
+ * after an armed /ledger:go cleared ends the hand-over; for that task, it takes the claim over from the session that
+ * cleared.
  */
 async function claimAtGo($: EngineInterface, slug: string): Promise<ClaimLine | undefined> {
   const sessionId = await $.session.id()
@@ -534,13 +545,15 @@ async function claimAtGo($: EngineInterface, slug: string): Promise<ClaimLine | 
   const answer = await ledgerJson<Claimed>($, ['task', 'claim', slug, '--session', sessionId, ...from])
   if (answer.ok) {
     await $.state.set(heldTask, null).catch(() => undefined)
+    await $.state.set(touchStopped, null).catch(() => undefined)
     await $.state.set(claimedTask, { sessionId, slug: answer.slug }).catch(() => undefined)
     await titleClaimedThread($, answer.slug)
     return undefined
   }
-  if (answer.held === undefined) return { text: claimFailedMessage(slug, answer.error), held: false }
+  if (answer.needsOperator) return { text: claimNeedsOperatorMessage(slug, answer.error, ledgerBin($), sessionId, from), asks: true }
+  if (answer.held === undefined) return { text: claimFailedMessage(slug, answer.error), asks: false }
   await recordHeld($, sessionId, slug)
-  return { text: heldMessage(slug, answer.held, ledgerBin($), sessionId), held: true }
+  return { text: heldMessage(slug, answer.held, ledgerBin($), sessionId), asks: true }
 }
 
 /** The task this session last claimed with a `go <slug>` prompt; undefined when it claimed none, or the read failed. */
@@ -556,7 +569,8 @@ async function claimedSlug($: EngineInterface): Promise<string | undefined> {
 
 /**
  * Marks every claim of this session active, so that none expires while the session works, whichever way it was taken.
- * Only a touch that succeeded counts, so a failure is tried again at the next turn end.
+ * Only a touch that succeeded counts, so a failure is tried again at the next turn end. A touch that needs a person is
+ * not: the operator is told once, and this session touches again only after a `go <slug>` prompt claims a task.
  */
 async function touchClaims($: EngineInterface): Promise<void> {
   try {
@@ -564,7 +578,15 @@ async function touchClaims($: EngineInterface): Promise<void> {
     const now = await $.clock.now()
     const { value } = await $.state.get(touched)
     if (value?.sessionId === sessionId && now - value.at < TOUCH_EVERY_MS) return
-    if (await ledgerSucceeded($, ['task', 'touch', '--all', '--session', sessionId])) await $.state.set(touched, { sessionId, at: now })
+    const { value: stopped } = await $.state.get(touchStopped)
+    if (stopped?.sessionId === sessionId) return
+    const touch = await ledgerJson<Touched>($, ['task', 'touch', '--all', '--session', sessionId])
+    if (touch.ok) await $.state.set(touched, { sessionId, at: now })
+    else if (touch.needsOperator) {
+      // Written before the log line, so that a failed write repeats the touch, never the line.
+      await $.state.set(touchStopped, { sessionId })
+      await $.ui.log(touchStoppedMessage(touch.error))
+    }
   } catch {}
 }
 
@@ -678,6 +700,9 @@ function operatorAnswers(asked: ToolCallResult<'AskUserQuestion'>): string[] {
 
 const labelsOf = (option: string): string[] => [option, `${option} (Recommended)`]
 
+const offers = ({ questions }: { questions: readonly { options: readonly { label: string }[] }[] }, option: string): boolean =>
+  questions.some(({ options }) => options.some(({ label }) => labelsOf(option).includes(label)))
+
 /**
  * Whether the operator picked the clear-point option. A multi-select answer joins its labels with ", ", which the
  * option's label holds too, so a pick is matched as a whole label between separators rather than by splitting.
@@ -772,7 +797,7 @@ export const register: Register = (on, options) => {
     if (isGoArgs(e.args ?? '')) return next(e)
     const started = await startGo($, e.args ?? '', 'operator')
     if ('text' in started) return started
-    if ('heldArgs' in started) return next({ ...e, args: started.heldArgs })
+    if ('askArgs' in started) return next({ ...e, args: started.askArgs })
     return disarmedOnFailure($, started.arm, next({ ...e, args: started.args }))
   }).catch(async ($, e, next) => (next.called ? next(e) : { text: lookupFailedMessage(next.error.message ?? next.error.kind) }))
 
@@ -795,7 +820,7 @@ export const register: Register = (on, options) => {
     if (/^(task|ledger):/.test(e.args ?? '')) return { deny: slugExpectedMessage(e.args ?? '') }
     const started = await startGo($, e.args ?? '', 'model')
     if ('text' in started) return { deny: started.text }
-    if ('heldArgs' in started) return next({ ...e, args: started.heldArgs })
+    if ('askArgs' in started) return next({ ...e, args: started.askArgs })
     // The permission prompt runs inside next(), after `ledger go`. A started worktree stays: the next /ledger:go finds it.
     const ran = await disarmedOnFailure($, started.arm, next({ ...e, args: started.args }))
     // A person's No at the permission prompt comes back as an error result, not as a deny.
@@ -828,6 +853,12 @@ export const register: Register = (on, options) => {
   // Every answer replaces the last approval, so a later "Not yet" takes back an earlier pick. A subagent's question box
   // approves nothing: the clear-point and held questions are the main session's. Nor do answers the model wrote into the call itself.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    // go.md offers "I fixed it" when the `ledger task new` or `ledger go` of a new task exits 6. The clear its /ledger:go
+    // armed would start that task in a new session without the operator, so it is dropped before the box shows.
+    if (e.agentId === undefined && offers(e, FIXED_IT_OPTION)) {
+      const { value } = await $.state.get(armed)
+      if (value?.mode === 'go' && 'isNew' in value) await $.state.set(armed, null)
+    }
     const asked = await next(e)
     const byOperator = e.agentId === undefined && e.answers === undefined
     await $.state.set(clearApproved, byOperator && picksClearPoint(asked))
@@ -909,9 +940,9 @@ export const register: Register = (on, options) => {
   on('prompt.submit', async ($, e, next) => {
     if (e.command !== undefined) return next(e)
     const slug = goSlug(e.text)
-    const claim = slug === undefined ? undefined : await claimAtGo($, slug).catch((error): ClaimLine => ({ text: claimFailedMessage(slug, message(error)), held: false }))
-    // The held question has the turn to itself, so the offer waits for a later prompt.
-    const tokens = claim?.held ? undefined : await takeClearPoint($).catch(() => undefined)
+    const claim = slug === undefined ? undefined : await claimAtGo($, slug).catch((error): ClaimLine => ({ text: claimFailedMessage(slug, message(error)), asks: false }))
+    // The operator's question has the turn to itself, so the offer waits for a later prompt.
+    const tokens = claim?.asks ? undefined : await takeClearPoint($).catch(() => undefined)
     const lines = [claim?.text, tokens === undefined ? undefined : clearPointReminder(tokens)].filter(line => line !== undefined)
     return next(lines.length === 0 ? e : { ...e, context: [...(e.context ?? []), ...lines] })
   }).catch(async ($, e, next) => next(e))

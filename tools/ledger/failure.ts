@@ -8,7 +8,14 @@ export class Failure extends Error {
   }
 }
 
+/** The exit code of a command that cannot go on until a person acts: an agent asks the operator, and never retries it. */
+export const NEEDS_OPERATOR = 6;
+
 /** A declaration, not an arrow, so TypeScript narrows after `if (…) fail(…)`. */
 export function fail(message: string, exitCode?: number): never {
   throw new Failure(message, exitCode);
+}
+
+export function needsOperator(message: string): never {
+  fail(message, NEEDS_OPERATOR);
 }

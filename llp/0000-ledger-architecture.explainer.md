@@ -156,6 +156,56 @@ the ledgers a session in a folder works on. `hook` answers a Claude Code hook
 
 Most commands take `--json`. The plugin reads that output.
 
+#### Exit codes
+
+A command throws a `Failure` (`tools/ledger/failure.ts`) with its exit code,
+and `runLedger` in `tools/ledger/cli.ts` returns that code.
+
+| Code | Meaning |
+|------|---------|
+| 0 | It worked. |
+| 1 | Any other failure: a `Failure` with no code of its own. The message says why and what to do. |
+| 2 | `ledger go` found no backlog task with that slug, which the plugin takes as a new task to make; `task claim`, `touch` or `release` got no usable session id or a task that is not active; `touch --all` or `release --all` got a slug too; or `deploy --latest` got an argument other than `--json`. `claim` has no `--all`: commander refuses the option with exit 1. |
+| 3 | Another session holds the task (`Held`), or the task belongs to another repo. |
+| 4 | The backlog ledger has no `- main:` line. |
+| 5 | `ledger go` started the task, but its package install failed. |
+| 6 | `NEEDS_OPERATOR`: a person must act first. Running it again changes nothing. |
+
+Exit 6 exists so that an agent stops and asks the operator, rather than
+retrying or adding `--force`, `--revive` or `--take-over` on its own. The
+helper `needsOperator()` throws it. A `SyncProblem` takes its code from its
+kind: `conflict`, `allowlist`, `secret`, `incoming` and `private` exit 6, and
+`network` and `timeout` exit 1. A `private` problem exits 1 instead when `gh`
+fails in the privacy check for a reason other than a missing install or
+sign-in, such as a timeout, as a rerun may work (`viewRepo` in
+`tools/ledger/sync.ts`). A sync problem of another kind exits 6 only
+where a person must act, as for a git lock file whose use ledger could not
+check, or a clone with a detached HEAD. A git lock file that a running git or
+program may still hold, young or in use, exits 1, as it clears once that
+program ends, and so does one that ledger ran out of time to check, as the
+next run checks it again. Other paths that exit 6: git storage that is not set up, though
+a git that does not finish while it checks the clone exits 1; `sync init` of a
+repository whose history holds a path ledger would not check out; a `--repo`
+label of `show` or `task retire` that more than one repo has; a retire or
+abandon stopped by a check of its plan, by two tasks with one slug or one
+worktree, by the main checkout as its worktree or by `--repo` on an active
+task; `task done` for a PR that is not merged or a `gh` that is not installed
+or not signed in; `task new` for a retired slug without `--revive`;
+`store migrate` into a target that already holds a ledger, or whose copy git
+storage will not commit until a person acts; `store migrate --active` that leaves a
+ledger to merge or name by hand, or whose record the store will not commit
+until a person acts; `--records` that leaves a task kept both as a record and
+as Markdown; `--repo-ids` that leaves an item that more than one checkout or
+repo fits; `store repair --remote` whose commit git storage refuses until a
+person acts; and `deploy --latest` on a main checkout that has changes, is on
+another branch, or has commits not pushed. `store sync --quiet` and the first
+push of `sync init` keep the code of the sync. `bin/deploy` exits 6 too, for a
+file of your own in the way, and `bin/deploy --migrate` passes on the 6 of a
+move it runs or of its check for moves, ahead of any other failure. With `--json`, the
+error object has `"needsOperator": true`; the plugin reads that field, not
+the code, so it keeps no copy of it. `tools/deploy.ts` keeps a copy of the
+code as `NEEDS_OPERATOR`, as it does not import the ledger.
+
 ### The notes commands
 
 `tools/ledger/notes.ts` implements `ledger notes`. Each write command adds or
@@ -478,11 +528,14 @@ of move, runs the kind only when that check lists an item it can move, and
 checks once more at the end. It never runs an item the move
 would leave; that item waits for a person, or for nobody when it is accepted.
 Such an item is not a failure: `bin/deploy --migrate` prints it with its reason
-and still exits 0. Of the `--repo-ids` run it ran, it passes on the moves and
+and exits 0, unless a move it ran exited 6 for such an item; then it exits 6
+too. A check that exits 6 gives 6 as well, and a 6 goes before any other
+failure of the run. Of the `--repo-ids` run it ran, it passes on the moves and
 the final count, not the lines on what that run left, as the last check prints
-each of those once. It exits 1
+each of those once. Otherwise it exits 1
 only when a check fails, a move cannot start, is stopped by a signal or exits
-above 1, or the last check still lists a move it could have made.
+with another code above 1, or the last check still lists a move it could have
+made.
 
 `bin/deploy --migrate`, its dry run and `ledger store migrate --pending` print
 the items in three groups: the moves they can make, then the tasks that need a
@@ -588,7 +641,9 @@ flags only and never prompts:
   conflicting ledger under the new key still blocks the move. If the old
   key holds only hidden Markdown, repair checks both its slug and the slug
   of the record under the new key. On git storage,
-  repair commits the moves. A failed commit exits 1 and keeps the aliases, which are
+  repair commits the moves. A failed commit exits 1, or 6 when git storage
+  refuses it until a person acts, as for a file in the clone that is not a
+  ledger, and keeps the aliases, which are
   never committed, also when a move failed too; the message says to fix the
   problem and then run `ledger store sync`. A rerun that finds old → new
   recorded already also commits the moves a run left uncommitted
@@ -613,7 +668,7 @@ flags only and never prompts:
   `commitPending`, so on a file or SQLite store a rerun opens nothing to
   write. A rerun with nothing left under
   the old key prints "Nothing is left under <old-key> to move." and exits 0,
-  or exits 1 with the sync message when that commit fails. A key that has no task and no alias,
+  or exits 1 with the sync message when that commit fails, or 6 as above. A key that has no task and no alias,
   also before a SQLite store's database exists, gives "No task is filed under
   <old-key>, so nothing was moved." and exits 1.
 - `--dry-run` with `--to`, `--lost` or `--remote` prints what would change and
@@ -719,7 +774,12 @@ For `/ledger:go`, `startGo` in `register.ts` runs
 only when that succeeds, or when the slug names a task that does not exist
 yet. A task that started in another repo returns before the clear is armed.
 `go.md` runs `ledger go` itself only for a task that does not exist yet,
-after `ledger task new`.
+after `ledger task new`. When either of the two exits 6, `go.md` asks the
+operator with a question that offers "I fixed it" (`FIXED_IT_OPTION` in
+`ledger.ts`). Before that box shows, the `AskUserQuestion` handler in
+`register.ts` drops the clear armed for the new task, so no new session
+starts the task before the operator answers. Any other failure of that
+`ledger go` still clears, and the next session tries again.
 
 `/ledger:park <reason>` arms a clear too. At the end of its turn, the plugin
 runs `ledger task park <slug> --reason <reason>` for the session's task, then
@@ -815,8 +875,12 @@ gets the same text (`answerOf` in `register.ts`).
 section 5.4](0001-ledger-workflow.plan.md#54-claims)). `ledger go --session`
 claims the task when it is in the repo the command runs in; a task of another
 repo is not claimed, as the session stays in its own repo. A `go <slug>`
-prompt claims with `ledger task claim`. Each turn end marks the session's
-claims active, and a clear releases them. A release can fail, so before an
+prompt claims with `ledger task claim`; when that exits 6, the prompt gets a
+line that asks the operator, as for a held task. Each turn end marks the session's
+claims active, and a clear releases them. A mark that exits 6 is not tried
+again in that session: the operator sees its message once, and the next
+`go <slug>` prompt that claims a task starts the marks again (`touchStopped`
+in `register.ts`). A release can fail, so before an
 armed `/ledger:go` clears, `register.ts` writes the state key `handover`: the
 task's slug and the session `from` that claimed it. The new session's first
 `go <slug>` prompt reads and empties it, and for that slug runs
@@ -1021,7 +1085,7 @@ runs through `hooks/logged.sh`, except the status line:
 ### Retire and archive
 
 `retireTask` in `tools/ledger/retire.ts` retires a task. It checks first. It
-exits 1 with nothing changed when a check stops it. Checks include uncommitted
+exits 6 with nothing changed when a check stops it. Checks include uncommitted
 changes, an unmerged branch and active child tasks. They also include
 git-ignored files that do not come back on their own, such as `.env.local`:
 `git worktree remove` deletes ignored files without asking. Build and package
@@ -1422,7 +1486,7 @@ When a task has both, as after an older machine wrote one, the record is read
 and the Markdown is hidden; no write removes it. Removing such a task fails,
 as the Markdown would be read again without the record; a move takes both
 along. `ledger store migrate --records` converts all Markdown at once, and
-names each task kept both ways as a conflict for a person to merge. Its dry
+names each task kept both ways as a conflict for a person to merge, with exit 6. Its dry
 run checks each ledger as the conversion does, so it fails where the
 conversion would.
 
@@ -1514,4 +1578,5 @@ these hold:
 Otherwise every lock stays, nothing is committed or pushed, and the message
 says why and to wait for that git, then run `ledger store sync`. When `lsof`
 cannot run, the message says the lock may be removed by hand once no git runs
-there.
+there. When the time runs out before `lsof` answers, it says to run
+`ledger store sync` to check again instead.

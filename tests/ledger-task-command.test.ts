@@ -315,6 +315,12 @@ test('/ledger:task and /ledger:go always pass --kind to ledger task new', () => 
   }
 });
 
+test('/ledger:go asks with "I fixed it" after an exit 6 of a new task, as that label keeps the session from clearing', () => {
+  const go = read('mods/ledger/commands/go.md');
+  const newTaskSteps = go.slice(go.indexOf('If there is a `new:` line'), go.indexOf('If `ledger:` is `none`'));
+  assert.match(newTaskSteps, /exits 6[^]*"I fixed it"/);
+});
+
 test('no ledger mod command names a removed script', () => {
   for (const file of ['go.md', 'task.md', 'update.md', 'close.md', 'next.md', 'park.md']) {
     assert.doesNotMatch(read(`mods/ledger/commands/${file}`), /cc-task-new|cc-ledger-parent|cc-ledgers|cc-worktree-retire|cc-ledger-dashboard/, file);

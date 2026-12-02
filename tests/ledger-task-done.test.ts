@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { FakeGit } from './fixtures/fake-git.js';
-import { backlogTask, fakeRepository, fakeWorktreeTask, home, readLedgerFile, runInProcess, recordFile, useFakeGit, worktreeOf, writeLedgerFile, type Ran } from './ledger-core-fixtures.js';
+import { backlogTask, fakeRepository, fakeWorktreeTask, home, readLedgerFile, runInProcess, runInProcessWith, recordFile, useFakeGit, worktreeOf, writeLedgerFile, type Ran } from './ledger-core-fixtures.js';
 
 // LLP 0001 D4 and D15: a task becomes done on "Goal met" when it has no PR, and only once its PR is merged when it has one.
 
@@ -38,8 +38,8 @@ function today(): string {
 const doneLine = (): RegExp => new RegExp(`^- status: done ${today()}$`, 'm');
 const doneText = (slug: string, finalize = slug): string => `${slug} is done. Finalize it with the question from \`ledger task gate finalize ${finalize}\`.\n`;
 
-function refused(ran: Ran, message: RegExp): void {
-  assert.equal(ran.status, 1, ran.stdout);
+function refused(ran: Ran, message: RegExp, status = 1): void {
+  assert.equal(ran.status, status, ran.stdout);
   assert.equal(ran.stdout, '');
   assert.match(ran.stderr, message);
 }
@@ -103,7 +103,7 @@ test('task done marks a task done whose PR gh says is merged, waiting or active'
   assert.match(readFileSync(calls, 'utf8'), new RegExp(`^pr view ${PR} --json state$`, 'm'));
 });
 
-test('task done refuses a task whose PR is not merged, and says to merge it after the merge question', async (t) => {
+test('task done refuses a task whose PR is not merged with exit 6, and says to merge it after the merge question', async (t) => {
   const { h, app, calls, fake } = setup(t);
   const file = located(fake, h, app, 'epic', '- status: waiting 2026-11-20', `- pr: ${PR}`);
   const before = readLedgerFile(file);
@@ -112,20 +112,45 @@ test('task done refuses a task whose PR is not merged, and says to merge it afte
     refused(
       await runInProcess(h, app, 'task', 'done', 'epic'),
       new RegExp(`^epic: its PR ${PR} is not merged, so the task is not done\\. Merge it first, after the question from \`ledger task gate merge epic\`\\.$`, 'm'),
+      6,
     );
     assert.equal(readLedgerFile(file), before, state);
   }
 });
 
-test('task done refuses a task with a PR when gh cannot say whether it is merged, and changes nothing', async (t) => {
+test('task done refuses a task with a PR when gh cannot say whether it is merged, exits 1 as a retry may work, and changes nothing', async (t) => {
   const { h, app, calls, fake } = setup(t);
   const file = located(fake, h, app, 'epic', '- status: waiting 2026-11-20', `- pr: ${PR}`);
   const before = readLedgerFile(file);
-  for (const script of ['echo "gh: not logged in" >&2; exit 4', 'echo not json']) {
+  for (const script of ['echo "error connecting to api.github.com" >&2; exit 1', 'echo not json']) {
     stubGh(h, calls, script);
     refused(await runInProcess(h, app, 'task', 'done', 'epic'), new RegExp(`^epic: gh could not say whether its PR ${PR} is merged, so the task is not done\\.`, 'm'));
     assert.equal(readLedgerFile(file), before, script);
   }
+});
+
+test('task done exits 6 when gh is not signed in, says to run gh auth login, and changes nothing', async (t) => {
+  const { h, app, calls, fake } = setup(t);
+  const file = located(fake, h, app, 'epic', '- status: waiting 2026-11-20', `- pr: ${PR}`);
+  const before = readLedgerFile(file);
+  stubGh(h, calls, 'echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4');
+  refused(await runInProcess(h, app, 'task', 'done', 'epic'), new RegExp(`^epic: gh is not signed in, so it could not say whether its PR ${PR} is merged\\. Run gh auth login, then ledger task done epic again\\.$`, 'm'), 6);
+  assert.equal(readLedgerFile(file), before);
+});
+
+test('task done exits 6 when gh is not installed, says to install it, and changes nothing', async (t) => {
+  const { h, app, fake } = setup(t);
+  const file = located(fake, h, app, 'epic', '- status: waiting 2026-11-20', `- pr: ${PR}`);
+  const before = readLedgerFile(file);
+  const noGh = path.join(h, 'no-gh-bin');
+  mkdirSync(noGh);
+
+  refused(
+    await runInProcessWith(h, app, { env: { PATH: noGh } }, 'task', 'done', 'epic'),
+    new RegExp(`^epic: gh is not installed, so it could not say whether its PR ${PR} is merged\\. Install gh and run gh auth login, then ledger task done epic again\\.$`, 'm'),
+    6,
+  );
+  assert.equal(readLedgerFile(file), before);
 });
 
 test('task done does not ask gh about a task with a PR that cannot become done', async (t) => {
