@@ -8,7 +8,7 @@ import { parseLedger } from './format.js';
 import { isKind, KINDS, STAGES } from './kinds.js';
 import { labelsOf } from './labels.js';
 import { CITATION_ADVICE, realPath, SESSION_CITATION } from './paths.js';
-import { parseRecord, renderRecord, validateRecord, type Constraint, type Decision, type Question, type Step, type TaskRecord } from './record.js';
+import { addOwnNotes, parseRecord, renderRecord, validateRecord, type Constraint, type Decision, type Question, type Step, type TaskRecord } from './record.js';
 import { checkTransition, stateOf } from './states.js';
 import { notOnThisMachine, type Task } from './tasks.js';
 import { cascadeText, currentTask, liveTask, readLedger, registerLabels, relabelDescendants, today, updateLedger, withLabels, type Context, type Linked } from './write.js';
@@ -256,8 +256,8 @@ export const reportToParentText = ({ slug }: ReturnType<typeof reportToParent>):
 
 export function addNote(context: Context, name: string | undefined, text: string) {
   const note = given(text, 'The note');
-  return write(context, name, ({ notes }) => {
-    notes.push(...note.split('\n'));
+  return write(context, name, (record) => {
+    addOwnNotes(record, note.split('\n'));
     return { note };
   });
 }
@@ -420,7 +420,7 @@ export function recordStage(context: Context, name: string | undefined, stage: s
     const next = result === 'failed' ? (back ?? stage) : (stages[at + 1] ?? FINISHED);
     record.stage = next;
     const note = reason !== undefined ? `skipped: ${reason}` : back !== undefined ? `fail, back to ${back}` : outcome;
-    record.notes.push(`${today()} stage ${stage} ${note}`);
+    addOwnNotes(record, [`${today()} stage ${stage} ${note}`]);
     if (stage !== 'review' || result !== 'failed') return { stage, result, next };
 
     const reviewRounds = (record.reviewRounds ?? 0) + 1;

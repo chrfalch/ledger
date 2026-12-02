@@ -314,6 +314,16 @@ test('note appends to the general notes; next replaces the next step', async (t)
   assert.equal(read(), before);
 });
 
+test('note lands in the general notes, before a copied ## Child reports section', async (t) => {
+  const { file, notes, read } = withWorktree(t);
+  passed(await notes('note', 'Before the copy.'));
+  writeLedgerFile(file, `${read().trimEnd()}\n\n## Child reports\n### kid\nDone.\n`);
+  passed(await notes('note', 'After the copy.'));
+  passed(await notes('note', 'Later still.'));
+  assert.deepEqual(linesOf(read(), /^## Notes$/), ['Before the copy.', 'After the copy.', 'Later still.']);
+  assert.deepEqual(linesOf(read(), /^## Child reports$/), ['### kid', 'Done.']);
+});
+
 const bytesOf = (file: string): Buffer => readFileSync(existsSync(recordFile(file)) ? recordFile(file) : file);
 
 test('remove decision and remove constraint drop the item by its place, print its text, and leave a ledger that checks ok', async (t) => {
@@ -675,6 +685,14 @@ test('stage pass moves a task with no kind or stage from plan through the code s
     stageNotes(),
     ['plan', 'red', 'build', 'verify', 'review', 'pr'].map((name) => `${TODAY} stage ${name} pass`),
   );
+});
+
+test('a stage note lands in the general notes, before a copied ## Child reports section', async (t) => {
+  const { file, notes, read, stageNotes } = withStage(t);
+  writeLedgerFile(file, `${read().trimEnd()}\n\n## Child reports\n### kid\nDone.\n`);
+  passed(await notes('stage', 'plan', 'pass'));
+  assert.deepEqual(stageNotes(), [`${TODAY} stage plan pass`]);
+  assert.deepEqual(linesOf(read(), /^## Child reports$/), ['### kid', 'Done.']);
 });
 
 test('stage follows the stages of the docs and investigation kinds', async (t) => {

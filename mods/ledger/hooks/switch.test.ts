@@ -601,7 +601,6 @@ test('two /ledger:next calls through the Skill tool that overlap start only the 
 for (const [command, args] of [
   ['ledger:close', ''],
   ['ledger:park', 'waits for review'],
-  ['ledger:fleet', 'umbrella'],
 ] as const) {
   test(`/${command} through the Skill tool stays refused after the pick`, async ($, on) => {
     const w = world(on, { [SESSION]: ownEpic() }, { cwd: CWD })
@@ -614,6 +613,16 @@ for (const [command, args] of [
     expect(w.armed).toEqual([])
   })
 }
+
+test('/ledger:fleet through the Skill tool runs: an agent may start a fleet', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic() }, { cwd: CWD })
+
+  const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:fleet', args: 'umbrella' })
+
+  expect(answer.deny).toBeUndefined()
+  expect(w.skills).toEqual([{ skill: 'ledger:fleet', args: 'umbrella' }])
+  expect(w.armed).toEqual([])
+})
 
 test('/ledger:next through the Skill tool after /ledger:go in the same turn is refused, and the go stays armed', async ($, on) => {
   const w = world(on, { [SESSION]: ownEpic(), 'go kid --session session-1 --json': started('kid'), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })

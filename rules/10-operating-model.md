@@ -156,7 +156,8 @@ The **task ledger** records the task. See `ledger --help`.
      problem it names, and say what is missing. Ask before you discard any
      change.
   2. `ExitWorktree` with `keep`, if a retire removes this session's worktree.
-  3. Retire each ticked task, this task first.
+  3. Retire each ticked task, this task first. Send any printed fleet wake
+     line.
   4. Start the next task, if ticked.
 
   On "Finalize <parent>", ask `ledger task gate finalize <parent>` and repeat
