@@ -29,11 +29,13 @@ import {
   commitOf,
   commonDir,
   currentBranch,
+  ghDefaultBranch,
   gitDir,
   inMainCheckout,
   isBranchName,
   mainCheckout,
   originHead,
+  ownOpenPr,
   prState,
   removeWorktree,
   shortCommit,
@@ -44,7 +46,7 @@ import { withHint } from './migrate-repo-ids.js';
 import { hasStage, isKind, KINDS, type Kind } from './kinds.js';
 import { labelsOf } from './labels.js';
 import { parseRecord, renderRecord, storedText } from './record.js';
-import { remoteKey, repoKey } from './repo-key.js';
+import { githubRepo, remoteKey, repoKey } from './repo-key.js';
 import { runClock, runConsole } from './run-io.js';
 import { holdsUnmovedLedger } from './unmoved.js';
 import { plural } from './views.js';
@@ -776,18 +778,63 @@ function shedWhileWaiting(context: Context, worktree: string): Shed {
 export function recordPr(context: Context, name: string | undefined, url: string): PrResult {
   const pr = prLink(url);
   const task = name === undefined ? (currentTask(context.store, context.cwd) ?? fail('No task in this folder. Pass --task <slug>.')) : liveTask(context, name).task;
+  writePr(context, task, pr);
+  return shedForPr(context, task, pr);
+}
+
+/**
+ * Makes `task` waiting with the PR link `pr`, unless `still`, asked about the ledger's text under the lock of the write,
+ * says no; false then, and nothing is written.
+ */
+function writePr(context: Context, task: Task, pr: string, still: (text: string) => boolean = () => true): boolean {
   if (task.place === 'backlog') fail(`${task.slug} is in the backlog, so it cannot become waiting. Start it first: ledger go ${task.slug}`);
   // Before the write too: updateLedger refuses a lost task as one of another machine, which hides why it cannot move.
   checkMove(task, task.ledger.location, 'waiting');
-  updateLedger(context, task, (text) => {
+  return updateLedger(context, task, (text) => {
+    if (!still(text)) return undefined;
     const linked = setLocationBullet(text, 'pr', pr) ?? text;
     const staged = hasStage(parseRecord(linked).kind, 'pr') ? (setLocationBullet(linked, 'stage', 'pr') ?? linked) : linked;
     return movedTo(task, staged, { value: 'waiting', date: today() });
   });
+}
+
+function shedForPr(context: Context, task: Task, pr: string): PrResult {
   // A task worked in the main checkout keeps its packages: the shed is for linked worktrees only.
   const shed = task.worktree !== undefined && isFolder(task.worktree) && !inMainCheckout(task.worktree) ? shedWhileWaiting(context, task.worktree) : undefined;
   const warnings = shed?.problem === undefined ? [] : [`Not every ignored folder of ${task.slug}'s worktree was deleted: ${shed.problem}`];
   return { slug: task.slug, ledger: task.file, pr, ...(shed === undefined ? {} : { shed }), warnings };
+}
+
+/**
+ * The default branch of the GitHub repo `repo` as gh names it, else by origin/HEAD of `folder` when gh cannot; undefined
+ * when neither knows.
+ */
+function defaultBranch(folder: string, repo: string): string | undefined {
+  const remote = ghDefaultBranch(folder, repo);
+  return typeof remote === 'string' ? remote : originHead(folder)?.replace(/^origin\//, '') || undefined;
+}
+
+/**
+ * `ledger task auto-pr`, at the end of a turn that opened a PR some other way than `task pr`: records the one open PR
+ * from the same repo that gh lists for the branch of the task in the linked worktree `worktree`, in the GitHub repo its
+ * origin names, as `task pr` does. Undefined, with nothing changed, when the task has a PR recorded already, also one
+ * recorded while gh was asked; when `worktree` is the main checkout, has no origin on github.com, or is on the default
+ * branch, which no task's PR comes from, or on another branch by the time the PR is written; or when gh lists no such
+ * PR, or more than one, or fails.
+ */
+export function recordOpenedPr(context: Context, worktree: string): PrResult | undefined {
+  const task = currentTask(context.store, worktree);
+  if (task === undefined || task.elsewhere || task.ledger.location.pr !== undefined) return undefined;
+  const repo = githubRepo(worktree);
+  const branch = currentBranch(worktree);
+  if (repo === undefined || branch === undefined) return undefined;
+  const base = defaultBranch(worktree, repo);
+  if (base === undefined || branch === base) return undefined;
+  const url = ownOpenPr(worktree, repo, branch);
+  if (url === undefined) return undefined;
+  const pr = prLink(url);
+  const unchanged = (text: string): boolean => parseLedger(text).location.pr === undefined && currentBranch(worktree) === branch;
+  return writePr(context, task, pr, unchanged) ? shedForPr(context, task, pr) : undefined;
 }
 
 export function recordPrText({ slug, pr, shed }: PrResult): string {

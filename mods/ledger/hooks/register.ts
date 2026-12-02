@@ -1,6 +1,6 @@
 import type { EngineInterface, PluginState, Register, ToolCallResult } from 'claude-code'
 
-import { ledgerBin, ledgerJson, ledgerSucceeded, ledgerText, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type NextChild, type OwnTask, type Parked, type RetirePlan, type Session, type Started } from './cli'
+import { ledgerBin, ledgerJson, ledgerSucceeded, ledgerText, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type NextChild, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started } from './cli'
 import {
   claimFailedMessage,
   CLEAR_POINT_OPTION,
@@ -66,6 +66,7 @@ const touched = { plugin: 'ledger', key: 'touched' } as const
 const heldTask = { plugin: 'ledger', key: 'heldTask' } as const
 const handover = { plugin: 'ledger', key: 'handover' } as const
 const sessionStart = { plugin: 'ledger', key: 'sessionStart' } as const
+const prOpened = { plugin: 'ledger', key: 'prOpened' } as const
 
 /** `ledger go` exits 2 when no task has the slug. */
 const NO_SUCH_TASK = 2
@@ -166,7 +167,8 @@ async function startGo(
     let fields: GoFields
     if (started.ok) {
       if (started.main !== here) return { text: startedElsewhereMessage(started) }
-      arm = { mode: 'go', slug: started.slug, sessionId, ...typed, ...(own === undefined || (own.slug === started.slug && own.main === started.main) ? {} : { previous: previousOf(own) }) }
+      const same = own !== undefined && own.slug === started.slug && own.main === started.main
+      arm = { mode: 'go', slug: started.slug, sessionId, ...typed, ...(own === undefined ? {} : same ? { worktree: own.worktree } : { previous: previousOf(own) }) }
       fields = { ...goFields(started, here), ...typed }
     } else if (started.held !== undefined) {
       await recordHeld($, sessionId, target)
@@ -269,14 +271,12 @@ async function branchFacts($: EngineInterface, slug: string): Promise<BranchFact
 /**
  * Shown after the clear, because the model may have just finished the last step. The lines are only advice, so a failed
  * lookup skips them. `namesNextChild` is false after /ledger:go: it has already marked its target started, so the
- * parent's next child would be the one after it. The build folders of a finished task are pruned first. The retire dry
- * run asks git and gh whether the branch is merged, which can take seconds.
+ * parent's next child would be the one after it. `finished` is what cleanUp found of the task, which also pruned its
+ * build folders; unknown shows nothing. The retire dry run asks git and gh whether the branch is merged, which can take
+ * seconds.
  */
-async function showRetireHint($: EngineInterface, previous: PreviousTask, namesNextChild: boolean): Promise<void> {
-  const pruned = await ledgerJson<AutoPruned>($, ['worktrees', 'auto-prune', previous.worktree])
-  if (!pruned.ok) return
-  if (pruned.message) await $.ui.log(pruned.message)
-  if (!pruned.finished) return
+async function showRetireHint($: EngineInterface, previous: PreviousTask, namesNextChild: boolean, finished: boolean | undefined): Promise<void> {
+  if (!finished) return
   await $.ui.log(retireHint(previous.slug, await branchFacts($, previous.slug)))
   const { parent, main: here } = previous
   if (!namesNextChild || parent === undefined) return
@@ -284,6 +284,157 @@ async function showRetireHint($: EngineInterface, previous: PreviousTask, namesN
   const next = await ledgerJson<NextChild>($, ['tree', 'next', `${ref.slug}@${ref.main}`])
   const child = next.ok ? next.chain.at(-1) : undefined
   if (next.ok) await $.ui.log(nextChildHint(taskName(ref, here), child && taskName(child, here)))
+}
+
+/** The worktree of the task a clear leaves, whose build folders the clean-up prunes once that task is finished. */
+function leftWorktree(arm: Armed): string | undefined {
+  if (arm.mode === 'park') return undefined
+  if (arm.mode === 'go') return arm.previous?.worktree ?? arm.worktree
+  return arm.mode === 'close' ? arm.worktree : arm.previous.worktree
+}
+
+/**
+ * At a clear point: prunes the build folders of the finished task of `worktree`, then deletes what belongs to no task,
+ * and shows one line on all that freed. Whether that task is finished; undefined when the clean-up failed. The line is
+ * only advice, so a failure shows none.
+ */
+async function cleanUp($: EngineInterface, worktree: string | undefined): Promise<boolean | undefined> {
+  try {
+    const cleaned = await ledgerJson<Cleaned>($, ['worktrees', 'auto-clean', '--session', await $.session.id(), ...(worktree === undefined ? [] : ['--worktree', worktree])], LONG_TIMEOUT_MS)
+    if (!cleaned.ok) return undefined
+    if (cleaned.message) await $.ui.log(cleaned.message)
+    return cleaned.finished
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The simple commands of a shell script, each as its words with the quotes taken off. A command ends at ;, &, |, (, ), a
+ * backquote or a newline outside quotes. A comment, the body of a here-document, and the values of an array assignment
+ * name=( … ) belong to no command. Text in double quotes stays one word, with any command substitution in it.
+ */
+function shellCommands(script: string): string[][] {
+  const commands: string[][] = [[]]
+  const bodies: { end: string; tabs: boolean }[] = []
+  let word: string | undefined
+  let delimiter: { tabs: boolean } | undefined
+  let inArray = false
+  const endWord = (): void => {
+    if (word === undefined) return
+    if (delimiter !== undefined) bodies.push({ end: word, tabs: delimiter.tabs })
+    else if (!inArray) commands[commands.length - 1].push(word)
+    word = undefined
+    delimiter = undefined
+  }
+  const endCommand = (): void => {
+    endWord()
+    delimiter = undefined
+    if (commands[commands.length - 1].length > 0) commands.push([])
+  }
+  /** Where the line after the here-document bodies that start at `at` begins. */
+  const afterBodies = (at: number): number => {
+    for (const { end, tabs } of bodies.splice(0)) {
+      while (at < script.length) {
+        const newline = script.indexOf('\n', at)
+        const stop = newline === -1 ? script.length : newline
+        const line = script.slice(at, stop)
+        at = stop + 1
+        if ((tabs ? line.replace(/^\t+/, '') : line) === end) break
+      }
+    }
+    return at
+  }
+  let at = 0
+  while (at < script.length) {
+    const char = script[at]
+    if (char === "'") {
+      const close = script.indexOf("'", at + 1)
+      const stop = close === -1 ? script.length : close
+      word = (word ?? '') + script.slice(at + 1, stop)
+      at = stop + 1
+    } else if (char === '"') {
+      let text = ''
+      for (at += 1; at < script.length && script[at] !== '"'; at += 1) {
+        if (script[at] === '\\') at += 1
+        text += script[at] ?? ''
+      }
+      word = (word ?? '') + text
+      at += 1
+    } else if (char === '\\') {
+      if (script[at + 1] !== '\n') word = (word ?? '') + (script[at + 1] ?? '')
+      at += 2
+    } else if (char === '#' && word === undefined) {
+      const newline = script.indexOf('\n', at)
+      at = newline === -1 ? script.length : newline
+    } else if (char === '(' && word !== undefined && ARRAY_ASSIGNMENT.test(word)) {
+      endWord()
+      inArray = true
+      at += 1
+    } else if (inArray && ' \t\n)'.includes(char)) {
+      endWord()
+      if (char === ')') inArray = false
+      at += 1
+    } else if (char === '\n') {
+      endCommand()
+      at = afterBodies(at + 1)
+    } else if (';&|()`'.includes(char)) {
+      endCommand()
+      at += 1
+    } else if (script.startsWith('<<<', at)) {
+      endWord()
+      at += 3
+    } else if (script.startsWith('<<', at)) {
+      endWord()
+      delimiter = { tabs: script[at + 2] === '-' }
+      at += delimiter.tabs ? 3 : 2
+    } else if (' \t<>'.includes(char)) {
+      endWord()
+      at += 1
+    } else {
+      word = (word ?? '') + char
+      at += 1
+    }
+  }
+  endCommand()
+  return commands.filter(words => words.length > 0)
+}
+
+/** Words after which a command still starts: reserved words of the shell, and the builtin `command`. */
+const BEFORE_COMMAND = new Set(['!', '{', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'command'])
+
+const ASSIGNMENT = /^[A-Za-z_]\w*=/
+
+const ARRAY_ASSIGNMENT = /^[A-Za-z_]\w*\+?=$/
+
+/** Whether a simple command runs `gh pr create` without -h or --help, which would only print its help. */
+function isGhPrCreate(words: string[]): boolean {
+  const start = words.findIndex(word => !ASSIGNMENT.test(word) && !BEFORE_COMMAND.has(word))
+  const [gh, pr, create, ...rest] = start === -1 ? [] : words.slice(start)
+  return gh === 'gh' && pr === 'pr' && create === 'create' && !rest.some(word => word === '-h' || word === '--help')
+}
+
+const runsGhPrCreate = (command: string): boolean => shellCommands(command).some(isGhPrCreate)
+
+/** Whether a tool call may open a PR: `gh pr create` in Bash, or an MCP tool whose name ends in pull_request_create. */
+const opensPr = (tool: string, command: unknown): boolean => (tool === 'Bash' ? typeof command === 'string' && runsGhPrCreate(command) : tool.endsWith('pull_request_create'))
+
+/**
+ * After a turn that may have opened a PR some other way than `ledger task pr`, records it on the session's own task and
+ * sheds its worktree, as `ledger task pr` does. The mark is used once; a failure leaves the PR for `ledger task pr`.
+ */
+async function recordOpenedPr($: EngineInterface): Promise<void> {
+  try {
+    const sessionId = await $.session.id()
+    const { value } = await $.state.get(prOpened)
+    if (value?.sessionId !== sessionId) return
+    await $.state.set(prOpened, null)
+    const session = await readSession($)
+    const own = session.ok ? ownTask(session) : undefined
+    if (own === undefined) return
+    const recorded = await ledgerJson<Shown>($, ['task', 'auto-pr', own.worktree], LONG_TIMEOUT_MS)
+    if (recorded.ok && recorded.message) await $.ui.log(recorded.message)
+  } catch {}
 }
 
 /**
@@ -606,7 +757,7 @@ export const register: Register = (on, options) => {
     }
     const own = ownTask(session)
     if (own === undefined) return { text: noLedgerMessage(session.folder) }
-    await $.state.set(armed, { mode: 'close', slug: own.slug })
+    await $.state.set(armed, { mode: 'close', slug: own.slug, worktree: own.worktree })
     // Set here, so only this hook can tell close.md that there is no ledger.
     return next({ ...e, args: `ledger: ${ownName(own, session.main)}` })
   }).catch(async ($, e, next) => {
@@ -712,6 +863,17 @@ export const register: Register = (on, options) => {
     return entered
   }).catch(async ($, e, next) => next(e))
 
+  // Any tool may open a PR, so this hook has no filter. The mark is set before the call, as its result does not tell
+  // whether a PR was made; the turn end asks gh. A subagent's call counts too: its PR is the session task's.
+  on('tool.call', async ($, e, next) => {
+    if (opensPr(e.tool, 'command' in e ? e.command : undefined)) {
+      try {
+        await $.state.set(prOpened, { sessionId: await $.session.id() })
+      } catch {}
+    }
+    return next(e)
+  })
+
   // The first word names another task only when a live task of this repo has that slug; otherwise it is part of the reason. A slug of
   // another task with no reason is a mistake, not this task's reason.
   on('command.run', { command: 'ledger:park' }, async ($, e, next) => {
@@ -762,9 +924,10 @@ export const register: Register = (on, options) => {
     await $.state.set(takeOverApproved, null).catch(() => undefined)
     await $.state.set(clearApproved, false).catch(() => undefined)
     await touchClaims($)
+    await recordOpenedPr($)
     const { value } = await $.state.get(armed)
     // A turn that clears does not rename: the session is still in the old task, and the turn of `go <slug>` renames.
-    // It prunes through showRetireHint instead, so each turn prunes at most once.
+    // It prunes through cleanUp instead, so each turn prunes at most once.
     if (!value) {
       if (e.reason === 'answer') await finishTurn($, clearPointTokens)
       return next(e)
@@ -795,7 +958,8 @@ export const register: Register = (on, options) => {
     // A release that failed leaves that claim live; the new session's go prompt takes it over.
     if (value.mode === 'go') await $.state.set(handover, { slug: value.slug, from: value.sessionId }).catch(() => undefined)
     if ((value.mode === 'next' || value.mode === 'go') && value.queued) {
-      if (value.previous) await showRetireHint($, value.previous, value.mode === 'next')
+      const finished = await cleanUp($, leftWorktree(value))
+      if (value.previous) await showRetireHint($, value.previous, value.mode === 'next', finished)
       return next(e)
     }
     const go = `go ${value.slug}`
@@ -806,8 +970,9 @@ export const register: Register = (on, options) => {
       await $.ui.log(`/ledger:${value.mode} could not clear the session: ${message(error)}. Run /clear${continues ? `, then say: ${go}` : ''}.`)
       return next(e)
     }
+    const finished = value.mode === 'park' ? undefined : await cleanUp($, leftWorktree(value))
+    if ((value.mode === 'next' || value.mode === 'go') && value.previous) await showRetireHint($, value.previous, value.mode === 'next', finished)
     if (value.mode === 'next' || value.mode === 'go') {
-      if (value.previous) await showRetireHint($, value.previous, value.mode === 'next')
       if (value.typed) {
         try {
           await $.ui.log(notQueuedMessage(value.mode, value.slug))

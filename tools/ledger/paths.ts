@@ -55,6 +55,9 @@ export const samePath = (a: string, b: string): boolean => a === b || realPath(a
 
 const UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 
+/** The name Claude Code gives the folder of a session: its id. */
+export const SESSION_ID = new RegExp(`^${UUID}$`);
+
 /** A path into a Claude Code session folder or its scratchpad, which macOS deletes, so no ledger may cite one. */
 export const SESSION_CITATION = new RegExp(`/tmp/claude-[0-9]+/[^/\\s]+/${UUID}|<scratchpad>/\\S|scratchpad/[A-Za-z0-9_.-]`);
 

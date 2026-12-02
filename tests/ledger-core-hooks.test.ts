@@ -901,11 +901,11 @@ test('session-start puts the disk line last, after the ledger report and its PR 
   assert.equal(parts.filter((part) => part.includes('Low disk space')).length, 1, context);
 });
 
-test('session-start adds no disk line when the free space is above the default threshold of 20 GB', async (t) => {
+test('session-start adds no disk line when the free space is above the default level of 10% of the disk', async (t) => {
   const h = home(t);
   const main = checkout(h, 'main');
   const free = statfsSync(main);
-  if (free.bavail * free.bsize < 20e9) return t.skip('this disk has less than 20 GB free');
+  if (free.bavail < free.blocks / 10) return t.skip('this disk has less than 10% free');
   const ran = await runHook(h, 'session-start', startupInput(main), { LEDGER_DISK_WARN_GB: undefined });
   assert.doesNotMatch(ran.stdout, /Low disk space/);
 });

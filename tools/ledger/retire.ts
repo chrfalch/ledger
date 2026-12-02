@@ -1,5 +1,6 @@
 import { accessSync, constants, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { cleanOrphans, freedLine } from './cleanup.js';
 import { markRetired, putChildReport, withoutClaim } from './edit.js';
 import { fail } from './failure.js';
 import { folderEntries, holdsAnything, isTaken, treeEntries } from './files.js';
@@ -1102,6 +1103,8 @@ function settle(context: Context, slug: string | undefined, { dryRun, force }: R
   if (!dryRun) {
     if (plan.blocked) fail(refusal(plan, force));
     executeRetire(context, plan, recorded);
+    const freed = freedLine({ orphans: cleanOrphans(context) });
+    if (freed !== undefined) recorded.line(freed);
   }
   const { task, worktree } = plan;
   const archive = plan.actions.flatMap((action) => (action.kind === 'archive' || action.kind === 'already-archived' ? [action.location] : [])).at(0);

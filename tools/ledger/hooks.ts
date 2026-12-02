@@ -3,7 +3,7 @@ import path from 'node:path';
 import { openTreesReport, sessionReport, taskTitle } from './awareness.js';
 import { claimClock, otherClaim, type ClaimClock } from './claims.js';
 import { clonePaths, limitCloneGitCalls } from './clone.js';
-import { diskWarnBytes, diskWarning, freeBytes } from './disk.js';
+import { diskSpace, diskWarnLevel, diskWarning } from './disk.js';
 import { Failure } from './failure.js';
 import { fileStoreRoots } from './file-store.js';
 import { folderEntries } from './files.js';
@@ -140,10 +140,10 @@ function unmovedHint(store: LedgerStore, cwd: string): string | undefined {
   return count === 0 ? undefined : `${plural(count, 'ledger')} still kept in .claude/ledger.md; run \`ledger store migrate --active\`.`;
 }
 
-/** Below the free space LEDGER_DISK_WARN_GB sets, a line on it, for the session start and each prompt; outside a repo too. */
+/** Below 10% of the disk free, or the free space LEDGER_DISK_WARN_GB sets, a line on it, for the session start and each prompt; outside a repo too. */
 function diskHint(cwd: string): string | undefined {
-  const free = freeBytes(cwd);
-  return free === undefined ? undefined : diskWarning({ freeBytes: free, thresholdBytes: diskWarnBytes() });
+  const space = diskSpace(cwd);
+  return space === undefined ? undefined : diskWarning({ freeBytes: space.freeBytes, level: diskWarnLevel(space.totalBytes) });
 }
 
 /** The report goes to the model, which reads no escape codes, so a label is always its square and name. */

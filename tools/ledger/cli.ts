@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { statusLineText, taskTitle } from './awareness.js';
+import { autoClean, cleanScratch } from './cleanup.js';
 import { claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask, requiredSession, touchAll, touchTask, type AllResult } from './claims.js';
 import { limitCloneGitCalls } from './clone.js';
 import { systemClock, type Clock } from './clock.js';
@@ -15,7 +16,7 @@ import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
 import { parseLedger, planProgress } from './format.js';
 import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, RETRO_GATE, retroQuestion } from './gates.js';
-import { limitGitCalls, mainCheckout, resetGitLimits } from './git.js';
+import { checkoutRoot, limitGitCalls, mainCheckout, resetGitLimits } from './git.js';
 import { logHookFailure, oneLine } from './hook-failures.js';
 import { answerHook, HOOK_EVENTS, sessionLedgers, sessionTitle, type HookContext, type HookEvent } from './hooks.js';
 import { KINDS, STAGES } from './kinds.js';
@@ -117,6 +118,7 @@ import {
   parkText,
   recordPr,
   recordPrText,
+  recordOpenedPr,
   runningLines,
   setDependencies,
   unblockTask,
@@ -549,6 +551,19 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .option('--task <slug>', 'the task in this repo, or <slug>@<path> for the repo at <path>; by default the task of the worktree you are in')
     .option('--json', JSON_HELP)
     .action((url: string, { task }: { task?: string }) => written(recordPr(context, task, url), recordPrText));
+  taskGroup
+    .command('auto-pr', { hidden: true })
+    .description(
+      'Record the open PR gh lists for the branch of the task in a worktree, as ledger task pr does, unless the task has a PR recorded already. Claude Code runs it at the end of a turn that opened a PR. Prints a line only when it recorded one.',
+    )
+    .argument('[worktree]', 'the linked worktree of the task; by default the one you are in')
+    .option('--json', JSON_HELP)
+    .action((worktree: string | undefined) => {
+      const folder = worktree === undefined ? checkoutRoot(cwd) : path.resolve(cwd, worktree);
+      const recorded = folder === undefined ? undefined : recordOpenedPr(context, folder);
+      if (recorded === undefined) return show({ recorded: false }, () => '');
+      written({ recorded: true, ...recorded, message: recordPrText(recorded) }, ({ message }) => message);
+    });
   taskGroup
     .command('done')
     .description(
@@ -1067,6 +1082,24 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .description('Delete the Xcode build folders in .claude/worktrees/.build whose worktree git no longer lists. The main checkout keeps its folder, .main.')
     .option('--dry-run', 'only list the folders')
     .action(({ dryRun = false }: { dryRun?: boolean }) => printPruned(pruneOrphans(context, dryRun)));
+  worktrees
+    .command('auto-clean', { hidden: true })
+    .description(
+      'Delete, in the background, the build folders of the finished task of a worktree, as auto-prune does, and the orphan Xcode build folders of every repo the store knows with a checkout here, as prune-orphans does; and start clean-scratch in a process of its own. Claude Code runs it at each clear point. Prints one line on what it freed and what clean-scratch freed since the last auto-clean, or nothing.',
+    )
+    .option('--session <id>', 'the session whose folder to keep; by default CLAUDE_CODE_SESSION_ID')
+    .option('--worktree <path>', 'the linked worktree whose task, when finished, has its build folders pruned')
+    .option('--json', JSON_HELP)
+    .action(({ session, worktree }: { session?: string; worktree?: string }) =>
+      show(autoClean(context, knownSession(session), worktree === undefined ? undefined : path.resolve(cwd, worktree)), (result) => result.message ?? ''),
+    );
+  worktrees
+    .command('clean-scratch', { hidden: true })
+    .description(
+      'Delete each Claude Code session folder in /tmp/claude-<uid> (LEDGER_SCRATCH_ROOT) whose newest file is 7 days old, but those of the session and of a session with a live claim, and keep what that freed for the next auto-clean to name. auto-clean runs it in a process of its own; while one runs, another does nothing. Prints nothing.',
+    )
+    .option('--session <id>', 'the session whose folder to keep; by default CLAUDE_CODE_SESSION_ID')
+    .action(({ session }: { session?: string }) => cleanScratch(context, knownSession(session)));
   worktrees
     .command('auto-prune', { hidden: true })
     .description(

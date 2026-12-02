@@ -517,7 +517,7 @@ test('the touch runs before an armed clear, which then releases every claim of t
   await $.command.run({ command: 'ledger:close', args: '' })
   await $.turn.complete(turnEnd)
 
-  expect(w.argvs()).toEqual([['session', CWD, '--json'], touchAllArgv(), releaseAllArgv()])
+  expect(w.argvs()).toEqual([['session', CWD, '--json'], touchAllArgv(), releaseAllArgv(), ['worktrees', 'auto-clean', '--session', 'session-1', '--worktree', CWD, '--json']])
   expect(w.events).toEqual(['clear'])
 })
 
@@ -550,7 +550,7 @@ test('an armed /ledger:close releases every claim of the session before it clear
   await $.command.run({ command: 'ledger:close', args: '' })
   await $.turn.complete(turnEnd)
 
-  expect(w.argvs()).toEqual([['session', CWD, '--json'], releaseAllArgv()])
+  expect(w.argvs()).toEqual([['session', CWD, '--json'], releaseAllArgv(), ['worktrees', 'auto-clean', '--session', 'session-1', '--worktree', CWD, '--json']])
   expect(w.callsBeforeClear).toEqual([2])
   expect(w.events).toEqual(['clear'])
 })

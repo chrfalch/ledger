@@ -1558,3 +1558,77 @@ recorded as done and never retried. This replaces the retry rule of the
 when the rename succeeds, so the next turn end, `go <slug>` claim or
 EnterWorktree tries again. /rename still runs once per title change, not every
 turn.
+
+## 2026-12-02 — The disk warning is 10% of the disk
+
+**A share of the disk, not a fixed 20 GB.** 20 GB is a lot on a small disk and
+little on a large one, where builds fill the rest fast. The session start and
+each prompt now warn when less than 10% of the disk's size is free, with the
+size read from the same `statfs` as the free space. The line says the level is
+10% of the disk. `LEDGER_DISK_WARN_GB`, when it is a number of 0 or more, still
+sets a level in GB, and wins over the share.
+
+## 2026-12-02 — Cleanup runs on its own at fixed points
+
+**Each point touches only the session's own task, or what belongs to no task.**
+A cleanup that runs without the operator must never delete another task's work.
+
+- **The end of a turn that opened a PR.** A Bash call with `gh pr create`, or an
+  MCP tool whose name ends in `pull_request_create`, marks the turn. At its end,
+  `ledger task auto-pr` asks gh for the open PR of the branch of the session's
+  own task. When the task has no PR recorded and gh lists one, it does what
+  `ledger task pr <url>` does: it records the PR and sheds the worktree. A PR
+  opened another way was never recorded, so its worktree kept its packages.
+- **Each clear point: /ledger:next, /ledger:go and /ledger:close.** Each makes
+  one `ledger worktrees auto-clean --worktree <path>` call, for the task the
+  session leaves. It prunes that task's build folders once its plan is
+  finished, as `auto-prune` does, so no separate `auto-prune` runs. It also
+  deletes the orphan build folders of every repo the store knows with a main
+  checkout on this machine, as `prune-orphans` does with all its checks. The
+  cleanup of old session folders of Claude Code runs in the background, and
+  the next clear point reports what it freed.
+- **A retire.** It deletes the same orphan build folders, after the task.
+
+**An orphan belongs to no task.** It is a build folder in
+`.claude/worktrees/.build` that no worktree git lists is named for. A repo the
+store names but that has no checkout here is skipped.
+
+**An old session folder belongs to no task.** Claude Code keeps each session's
+scratchpad in `/tmp/claude-<uid>/<project>/<session id>`; 23 GB had piled up on
+one machine. A session folder is deleted only when its newest file is 7 days old
+or more, it is not the current session's, and no live claim names its session.
+A folder that is a symbolic link, that resolves outside the root, or that another
+user owns is never deleted, nor one whose name is not a session id. A project
+folder goes only when that leaves it empty. `LEDGER_SCRATCH_ROOT` moves the root,
+so tests never touch the real one.
+
+**A turn never waits for a delete.** Folders are moved into a `.cc-trash-*`
+folder and deleted by a background process, as auto-prune does. Each run prints
+at most one line, such as "Freed 23.1 GB: orphan build folders 23.0 GB
+(cadence), old session scratch 0.1 GB (3 sessions)."
+
+**Silence when nothing was freed.** A "Freed 0.0 GB" line tells the operator
+nothing, so a run whose total would show as 0.0 GB prints no line. A prune that
+failed is the one exception: it prints only its own short line, such as "1
+build folder of epic could not be deleted; run `ledger worktrees prune epic` to
+see why." A build folder that a safety rule kept, because another worktree may
+use it, is no failure and prints nothing.
+
+**A clear point never walks the session folders.** A walk with a time limit
+that starts over at each clear point never deletes a folder with more files
+than the limit, nor any folder after it. So `auto-clean` starts `ledger
+worktrees clean-scratch` in a process of its own, which walks the whole root
+with no limit. A lock in `~/.claude` lets one such process run at a time; a
+lock whose process is gone is taken over. The process adds what it freed to
+`~/.claude/ledger-scratch-freed.json`. The next `auto-clean` takes that file,
+names what it freed in its line, and removes it, so each delete is reported
+once.
+
+**A session folder is deleted only when every check still holds right before
+the delete.** The process walks the folder again just before it deletes it.
+Every file and folder inside must still be older than 7 days and owned by the
+user the process runs as. A file written deep inside changes no date on the
+folder itself, so checking only the folder would miss it. The root must be
+its own real path, not reached through a link. While any active ledger cannot
+be read, the process deletes nothing, because that ledger's claim on a
+session cannot be seen.

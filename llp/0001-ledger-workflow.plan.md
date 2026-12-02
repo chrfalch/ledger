@@ -984,6 +984,22 @@ Decided 2026-12-02:
   check and the answers to recommended options stay as D50 says. Reason:
   the operator had to type the command again after each retire, so a fleet
   stood still until a person came back.
+- **D58** Cleanup runs at fixed moments, not only on a warning. A turn that
+  opens a PR with `gh pr create` or `pull_request_create` records the open PR
+  and sheds, as `ledger task pr` does (`ledger task auto-pr`). Each clear
+  point (`/ledger:next`, `go`, `/ledger:close`) makes one
+  `ledger worktrees auto-clean` call: it prunes the finished task's build
+  folders and orphan build folders in every repo the store knows with a
+  checkout here, and starts a background clean of Claude session scratch
+  folders untouched for 7 days that are not the current session's, hold no
+  live claim and belong to this user. What that background clean frees is
+  reported at the next clear point. Each retire deletes orphan build folders.
+  Each run prints at most one line saying what it freed. Automatic cleanup touches only the
+  session's own task or folders that belong to no task. The warning level
+  default becomes 10% of the disk (D55's 20 GB was silent on a 927 GB disk
+  at 95% used). Simulator data and package caches stay manual.
+  Reason: measured 2026-12-02, a MacBook had 50 GB free, 23 GB of it held by
+  orphan build folders of another repo.
 
 ## 15. From today to this spec
 

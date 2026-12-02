@@ -726,14 +726,51 @@ clears, and nothing starts. When the park fails, the plugin says so and does
 not clear. When the first word is the slug of another live task of the repo,
 the plugin parks that task at once and does not clear.
 
-**After a clear.** The plugin looks at the task the session worked on after
-`/ledger:next`, and after a `/ledger:go` that leaves it for another task. It
-runs `ledger worktrees auto-prune` on that task's worktree, which deletes its
-build folders once its plan is finished. For a finished task, it then shows a
-retire hint. The hint uses `ledger task retire --dry-run` to say whether the
-branch is merged, whether a check still blocks the retire, and whether its PR
-is still open. After `/ledger:next`, the plugin also names the parent's next
-child, from `ledger tree next` (`showRetireHint` in `register.ts`).
+**After a clear.** After `/ledger:next`, `/ledger:close` and `/ledger:go`, a
+T3 queued run included, the plugin makes one `ledger worktrees auto-clean`
+call (`cleanUp` in `register.ts`, `autoClean` in `tools/ledger/cleanup.ts`).
+It deletes two things. First, the build folders of the task the session
+leaves, once its plan is finished, as `ledger worktrees auto-prune` does.
+Second, the orphan build folders of every repo the store knows with a main
+checkout on this machine, as `prune-orphans` does. Then it starts
+`ledger worktrees clean-scratch` in a background process (`cleanScratch`),
+so a clear never waits for its walk. That process deletes each Claude Code
+session folder in `/tmp/claude-<uid>` whose newest file is 7 days old, unless
+it is this session's or a session with a live claim. Session ids match
+regardless of case. A root that is a symbolic link, or that another user
+owns, is left alone. The process walks the whole root, with no limit. A lock
+in `~/.claude` lets one run at a time, and a lock whose process is gone is
+taken over. Just before each session folder is deleted, the process checks
+again that it is old, unclaimed, the user's own and still inside the root. A
+folder is moved to a trash folder, and the process deletes it there itself;
+one that cannot be moved stays, and one whose delete fails is not counted as
+freed. The process writes what it freed to
+`~/.claude/ledger-scratch-freed.json`. The next `auto-clean` takes that file
+and names it once. Each `auto-clean` prints at most one line with everything
+it freed. When that would show as 0.0 GB, it prints nothing, unless a prune
+failed: then it prints only that failure, in a short line of its own. A
+build folder that a safety rule kept, as another worktree may use it, is no
+failure and prints nothing.
+
+For a finished task left by `/ledger:next` or `/ledger:go`, the plugin then
+shows a retire hint. The hint uses `ledger task retire --dry-run` to say
+whether the branch is merged, whether a check still blocks the retire, and
+whether its PR is still open. After `/ledger:next`, the plugin also names the
+parent's next child, from `ledger tree next` (`showRetireHint` in
+`register.ts`).
+
+**At a turn end.** A turn may open a PR without `ledger task pr`: a Bash
+call that runs `gh pr create` where a command starts, or a tool whose name
+ends in `pull_request_create`. A `tool.call` handler marks it, a subagent's
+call too, and the main turn's end runs `ledger task auto-pr` for the
+session's task (`recordOpenedPr` in `register.ts` and in
+`tools/ledger/write.ts`). It asks gh about the GitHub repo that `origin`
+names, and records a PR only when exactly one open PR of the task's branch
+comes from that repo, not a fork; then it sheds the worktree as
+`ledger task pr` does. It skips a task in the main checkout or on the
+default branch, which it takes from gh first and from `origin/HEAD` only
+when gh fails. Under the ledger's write lock it checks again that no PR was
+recorded and that the branch has not changed while it asked gh.
 
 **While a PR waits.** `ledger task pr` sheds the task's linked worktree, as
 `ledger worktrees shed` does (`recordPr` in `tools/ledger/write.ts`). A task
@@ -839,7 +876,8 @@ because its turn end does not clear the session.
   that gh's answers ask for then get 2 seconds of their own, from when gh is
   done, as the five seconds may be up by then. Last comes one line when the
   disk of the session's folder has less free space than
-  `LEDGER_DISK_WARN_GB`: 20 GB by default, and 0 turns the line off. The line
+  `LEDGER_DISK_WARN_GB`: 10% of the disk's total size by default, and 0 turns
+  the line off. The line
   gives the free space and the commands that free space. It runs no `du`
   (`tools/ledger/disk.ts`). It still comes when the ledger part fails.
 - `prompt-submit`: titles the session when the prompt is exactly

@@ -57,6 +57,13 @@ export function remoteKey(url: string, base: string): string | undefined {
   }
 }
 
+/** The repo on github.com that origin of the checkout `folder` names, as owner/name in lower case; undefined for any other origin. */
+export function githubRepo(folder: string): string | undefined {
+  const url = remoteUrls(folder)?.get('origin');
+  const key = url === undefined ? undefined : remoteKey(url, folder);
+  return key === undefined ? undefined : /^github\.com\/([^/]+\/[^/]+)$/.exec(key)?.[1];
+}
+
 const keys = new Map<string, string>();
 
 export const forgetRepoKeys = (): void => keys.clear();
