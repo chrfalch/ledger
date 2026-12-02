@@ -914,6 +914,7 @@ export const register: Register = (on, options) => {
   })
 
   // At once, as the settle-thread lines are in this call's output; T3 itself holds a settle of the calling thread until its turn ends.
+  // isError is the exit status of the whole command line, so `ledger task retire x || true` can hide a failed retire; a failed retire prints no settle-thread line itself.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const ran = await next(e)
     if (ran.deny === undefined && ran.isError !== true && runsLedgerRetire(e.command)) await settleRetiredThreads($, ran.result?.stdout ?? '')
