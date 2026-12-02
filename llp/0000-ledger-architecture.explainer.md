@@ -983,8 +983,13 @@ runs through `hooks/logged.sh`, except the status line:
 
 `retireTask` in `tools/ledger/retire.ts` retires a task. It checks first. It
 exits 1 with nothing changed when a check stops it. Checks include uncommitted
-changes, an unmerged branch and active child tasks. `--force` skips these
-checks. It never skips an evidence check, such as an archive copy whose
+changes, an unmerged branch and active child tasks. They also include
+git-ignored files that do not come back on their own, such as `.env.local`:
+`git worktree remove` deletes ignored files without asking. Build and package
+folders, such as `node_modules/` and `build/`, are not counted. Nor are `ios/`
+and `android/` at the top of the checkout, which `expo prebuild` makes again in
+an Expo app that ignores them. `--force` skips
+these checks. It never skips an evidence check, such as an archive copy whose
 evidence differs or a link in `.claude/evidence/`, as evidence would be lost.
 `--dry-run` prints the plan. It changes nothing but the remote-tracking branch
 of the default branch, which it fetches.

@@ -19,6 +19,40 @@ const BUILD_FOLDER_NAMES = new Set(['.build', '.expo-prebuild', '.cache', 'build
 /** Never pruned: `.claude` holds agent state, and keeping `node_modules` and `Pods` lets a pruned worktree build without reinstalling. */
 const KEPT_FOLDER_NAMES = new Set(['.claude', 'node_modules', 'Pods']);
 
+const OTHER_REGENERABLE_NAMES = new Set([
+  'dist',
+  '.expo',
+  '.next',
+  '.turbo',
+  'coverage',
+  '.gradle',
+  '.DS_Store',
+  '.xcode.env.local',
+  'xcuserdata',
+  'local.properties',
+  '.cxx',
+  '.kotlin',
+  'expo-env.d.ts',
+  '__pycache__',
+  '.venv',
+  '.pytest_cache',
+  '.eslintcache',
+]);
+
+/** `expo prebuild` makes these again in an Expo app that git-ignores them (Continuous Native Generation). */
+const PREBUILD_FOLDERS = new Set(['ios/', 'android/']);
+
+/**
+ * Whether an ignored `entry` of a checkout, a path from its top and a folder when it ends in `/`, comes back on its own
+ * after the checkout is gone.
+ */
+export function comesBack(entry: string): boolean {
+  if (PREBUILD_FOLDERS.has(entry)) return true;
+  const name = path.basename(entry);
+  if (name === 'bundle') return path.basename(path.dirname(entry)) === 'vendor';
+  return BUILD_FOLDER_NAMES.has(name) || KEPT_FOLDER_NAMES.has(name) || OTHER_REGENERABLE_NAMES.has(name) || name.endsWith('.tsbuildinfo') || name.endsWith('.log');
+}
+
 /** A folder whose size prints as 0.0 is not worth a line. */
 const PRUNE_FLOOR_GB = 0.05;
 
