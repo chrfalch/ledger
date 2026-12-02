@@ -578,7 +578,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   taskGroup
     .command('retire')
     .description(
-      "Archive a task's ledger and evidence, remove its worktree or backlog ledger, mark it retired in its parent, and delete its merged branch and its Xcode build folders. Last, it prints settle-thread <id> for the T3 thread the task ran in, which the ledger hooks settle, unless another active task of the repo runs in that thread or the task is on another machine. Exits 1, with nothing changed, when a check stops it.",
+      "Archive a task's ledger and evidence, remove its worktree or backlog ledger, mark it retired in its parent, and delete its merged branch and its Xcode build folders. Once the active ledger is deleted, it prints settle-thread <id> for the T3 thread the task ran in, which the ledger hooks settle, unless another active task of the repo runs in that thread or the task is on another machine. Exits 1, with nothing changed, when a check stops it.",
     )
     .argument('[slug]', "the task in this repo, or in the repo --repo names; by default the task of the worktree you are in")
     .option('--repo <repo>', 'retire a backlog task of that repo from any folder, also when no checkout of it is on this machine: its key, such as github.com/me/app, an alias, or its short label, such as me/app')

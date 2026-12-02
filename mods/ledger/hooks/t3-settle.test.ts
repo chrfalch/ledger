@@ -72,6 +72,55 @@ for (const command of ['cat retire.log', 'echo ledger task retire epic', 'ledger
   })
 }
 
+for (const [name, answer] of [
+  ['errors', { isError: true, result: { stdout: RETIRED, stderr: 'Not retired.', interrupted: false }, text: 'Exit code 1' }],
+  ['is denied', { deny: 'not allowed' }],
+] as const) {
+  test(`a Bash retire that ${name} settles nothing, though its stdout names a thread`, async ($, on) => {
+    const w = world(on, {}, { cwd: CWD, t3: 'renames' })
+    on('tool.call', { tool: 'Bash' }, async () => answer)
+
+    await $.tool.call({ tool: 'Bash', command: 'printf "settle-thread T-1\\n"; ledger task retire epic' })
+
+    expect(w.organized).toEqual([])
+  })
+}
+
+const RETIRED_JSON = JSON.stringify({ ok: true, verb: 'retire', slug: 'epic', dryRun: false, done: [`archived /home/x.json`, `removed  ${CWD}`, 'settle-thread T-1'], warnings: [] }, null, 2)
+
+test('a Bash retire with --json settles the thread its done list names', async ($, on) => {
+  const w = world(on, {}, { cwd: CWD, t3: 'renames' })
+  on('tool.call', { tool: 'Bash' }, async () => bashRan(`${RETIRED_JSON}\n`))
+
+  await $.tool.call({ tool: 'Bash', command: 'ledger task retire epic --json' })
+
+  expect(w.organized).toEqual(['settle T-1'])
+})
+
+test('/ledger:retire with --json settles the thread its done list names', async ($, on) => {
+  const w = world(on, { 'task retire epic --json': ran(0, `${RETIRED_JSON}\n`) }, { cwd: CWD, t3: 'renames' })
+
+  await $.command.run({ command: 'ledger:retire', args: 'epic --json' })
+
+  expect(w.organized).toEqual(['settle T-1'])
+})
+
+test('/ledger:retire that exits 1 settles nothing, though its stdout names a thread', async ($, on) => {
+  const w = world(on, { 'task retire epic': ran(1, RETIRED, 'Could not remove the active ledger.\n') }, { cwd: CWD, t3: 'renames' })
+
+  await $.command.run({ command: 'ledger:retire', args: 'epic' })
+
+  expect(w.organized).toEqual([])
+})
+
+test('/ledger:retire reads the settle-thread lines from stdout only, not from stderr', async ($, on) => {
+  const w = world(on, { 'task retire epic': ran(0, 'archived /home/x.json\n', 'warning: settle-thread T-9\nsettle-thread T-9\n') }, { cwd: CWD, t3: 'renames' })
+
+  await $.command.run({ command: 'ledger:retire', args: 'epic' })
+
+  expect(w.organized).toEqual([])
+})
+
 test('a Bash retire outside T3 Code gives its result back as it was', async ($, on) => {
   const w = world(on, {}, { cwd: CWD })
   on('tool.call', { tool: 'Bash' }, async () => bashRan(RETIRED))
@@ -121,6 +170,15 @@ const startedKid = (main: string) =>
 
 test('/ledger:go, whose ledger go claims the task, unsettles the calling T3 thread', async ($, on) => {
   const w = world(on, { [`session ${CWD} --json`]: session(CWD, task('epic')), 'go kid --session session-1 --json': startedKid(MAIN) }, { cwd: CWD, t3: 'renames' })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(w.organized).toEqual(['unsettle'])
+})
+
+test('/ledger:go whose package install failed keeps the claim, so it unsettles the calling T3 thread too', async ($, on) => {
+  const failedInstall = ran(5, JSON.stringify({ ok: false, error: 'npm install failed' }))
+  const w = world(on, { [`session ${CWD} --json`]: session(CWD, task('epic')), 'go kid --session session-1 --json': failedInstall }, { cwd: CWD, t3: 'renames' })
 
   await $.command.run({ command: 'ledger:go', args: 'kid' })
 

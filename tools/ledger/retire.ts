@@ -31,7 +31,7 @@ import { namedRepos } from './show.js';
 import { findNamed, findTasks, inRepo, locateChild, mainNamedByParent, namedChildren, retiredCopyOf, sameTask, storedRepoOf, storedTasks, type RepoOf, type Task } from './tasks.js';
 import { plural } from './views.js';
 import { below, comesBack, deleteInBackground, linkAboveBuildFolders, removedWorktreeXcodeFolder, xcodeFolderOf } from './worktrees.js';
-import { otherMachineRecord, readLedger, shellWord, today, updateLedger, type Context } from './write.js';
+import { readLedger, shellWord, today, updateLedger, type Context } from './write.js';
 
 /** bin/ledger as one shell word, so the commands that messages name can be pasted as they are. */
 const ledgerCommand = shellWord(ledgerBin);
@@ -75,7 +75,7 @@ export type RetireFacts = {
   repoOf: RepoOf;
   /** Whether a copy or an evidence folder already uses the archive name. */
   archiveNameTaken: (name: string) => boolean;
-  /** Whether the ledger's `- host:` names another machine, whose T3 Code threads this one cannot reach. */
+  /** Whether the ledger's `- host:` may name another machine, whose T3 Code threads this one cannot reach. */
   otherHost: boolean;
   /**
    * A retire that stopped after git removed the worktree folder: the record names a host of this machine, the folder is
@@ -264,6 +264,15 @@ function parentActions({ task, ref, tasks, repoOf, command }: RetireFacts, warni
     return [...actions, { kind: 'hint', text }];
   }
   return actions;
+}
+
+/**
+ * Whether `text` names a host that is none of this machine's. With no host label of its own, this machine can match none,
+ * so any host counts; unlike the write guard, which then lets the record through.
+ */
+function namesOtherHost({ host, ownHosts }: LedgerStore, text: string): boolean {
+  const named = parseLedger(text).location.host;
+  return named !== undefined && (host === undefined || (named !== host && !(ownHosts?.has(named) ?? false)));
 }
 
 /** The T3 Code thread the task records, unless its host is another machine or another active task of the repo works in it. */
@@ -569,7 +578,7 @@ export function readRetire(context: Context, slug: string | undefined, command: 
   }
   const text = withoutClaim(serializeLedger(task.ledger));
   const archive = archiveFacts(store, repoKey(main), text, evidence);
-  const otherHost = otherMachineRecord(store, task.name, text) !== undefined;
+  const otherHost = namesOtherHost(store, text);
   const retiredCopy = leftoverCopy(store, command, task, archive);
   const removedWorktree = archive.alreadyArchived === undefined ? undefined : removedWorktreeOf(context, task, main, warnings, command.verb);
   return {
@@ -618,7 +627,7 @@ function readRetireIn({ store }: Context, named: string, slug: string | undefine
   const main = task.main ?? mainNamedByParent(tasks, task) ?? archiveRepo;
   const text = withoutClaim(serializeLedger(task.ledger));
   const archive = archiveFacts(store, archiveRepo, text, undefined);
-  const otherHost = otherMachineRecord(store, task.name, text) !== undefined;
+  const otherHost = namesOtherHost(store, text);
   const retiredCopy = leftoverCopy(store, command, task, archive);
   return {
     task,

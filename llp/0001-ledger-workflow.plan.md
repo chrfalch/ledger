@@ -1060,8 +1060,9 @@ Decided 2026-12-02:
 - **D61** A retire or an abandon settles the T3 Code thread that worked on
   the task. A claim in T3 records its thread as `- thread: <id>` under
   ## Location, from `$T3CODE_THREAD_ID`; a later claim from another thread
-  replaces it. The retire prints `settle-thread <id>` as its last step, and
-  the ledger hooks settle that thread with `t3_thread_organize`. It settles
+  replaces it. Once it has deleted the active ledger, and before any hint or
+  fleet wake, the retire prints `settle-thread <id>`, and the ledger hooks
+  settle that thread with `t3_thread_organize`. It settles
   none when another active task of the repo records the same thread, or when
   the task's host is another machine. A task claimed in the thread later
   unsettles it. Subagent threads are not settled on their own. Reason:
@@ -1097,7 +1098,7 @@ Decided 2026-12-02:
 | Deploy migration (D48) | `ledger store migrate --pending` lists the one-time moves from their own dry runs (`tools/ledger/pending.ts`); `bin/deploy` offers them after Deploy, has a Migrate menu entry, and runs them with `--migrate` (`tools/deploy.ts`, `tools/wizard.ts`) | none |
 | Task kinds (D14) | none; every task is treated as code | `--kind`; stages per kind |
 | Claims (D5, D17) | `ledger task claim` with expiry; `ledger go` claims on start | none |
-| Thread settle (D61) | a claim in T3 records `- thread: <id>` (`inThread` in `tools/ledger/claims.ts`); a retire or abandon prints `settle-thread <id>` last (`settle-thread` in `tools/ledger/retire.ts`); the hooks settle each such thread after `/ledger:retire` and after a Bash `ledger task retire` or `abandon`, and unsettle the calling thread when a `go <slug>` prompt or `/ledger:go` claims a task (`settleT3Thread` and `unsettleT3Thread` in `mods/ledger/hooks/t3.ts`) | none |
+| Thread settle (D61) | a claim in T3 records `- thread: <id>` (`inThread` in `tools/ledger/claims.ts`); a retire or abandon prints `settle-thread <id>` after it deletes the active ledger, before any hint or fleet wake (`settle-thread` in `tools/ledger/retire.ts`); the hooks settle each such thread after `/ledger:retire` and after a Bash `ledger task retire` or `abandon`, and unsettle the calling thread when a `go <slug>` prompt or `/ledger:go` claims a task (`settleT3Thread` and `unsettleT3Thread` in `mods/ledger/hooks/t3.ts`) | none |
 | Clear points (D13) | rule text; operator types `/ledger:next` | offer after review and on size; agent starts `/ledger:next` after the widget choice |
 | Start step (D18) | `ledger go` installs packages, claims the task, and files its active record under the repo's key, naming its worktree (`promote` in `tools/ledger/write.ts`) | none |
 | Session start list | can be out of date when another session changes tasks | read the tree from the store at session start (D8, D9) |

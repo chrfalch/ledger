@@ -1152,6 +1152,16 @@ test('ledger retire settles no thread that another active task of the repo recor
   assert.deepEqual(settleLines(ok(ledger(h, app, 'task', 'retire', 'next-up'))), ['settle-thread T-1']);
 });
 
+test('a retire plan settles no thread of a ledger that names a host while this machine has no host label, as no host can be matched', (t) => {
+  const { h, app } = setup(t);
+  withLocation(worktreeTask(h, app, { slug: 'fix-login' }), `- host: ${THIS_HOST}`, '- thread: T-1');
+  asCli(t, h);
+  const paths = ledgerPaths(h);
+  const kinds = (store: Context['store']): string[] => planRetire(readRetire({ paths, cwd: app, store }, 'fix-login'), { force: false }).actions.map(({ kind }) => kind);
+  assert.ok(kinds(fileStore(paths)).includes('settle-thread'));
+  assert.ok(!kinds({ ...fileStore(paths), host: undefined, ownHosts: undefined }).includes('settle-thread'));
+});
+
 test('ledger retire --force of a task on another machine settles no thread: its T3 thread runs on that machine', (t) => {
   const { h, app } = setup(t);
   const worktree = path.join(h, 'other-machine/app/.claude/worktrees/far');

@@ -1,6 +1,6 @@
 import type { EngineInterface, PluginState, Register, ToolCallResult } from 'claude-code'
 
-import { ledgerBin, ledgerJson, ledgerSucceeded, ledgerText, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type NextChild, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started } from './cli'
+import { ledgerBin, ledgerJson, ledgerOutput, ledgerSucceeded, ledgerText, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type NextChild, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started } from './cli'
 import {
   claimFailedMessage,
   CLEAR_POINT_OPTION,
@@ -178,6 +178,8 @@ async function startGo(
       arm = { mode: 'go', slug: target, sessionId, ...typed, isNew: true, main: here, ...(own === undefined ? {} : { previous: previousOf(own) }) }
       fields = { isNew: true, ...typed }
     } else if (started.exitCode === INSTALL_FAILED) {
+      // The task started and keeps its claim; only its packages are missing.
+      await unsettleT3Thread($)
       return { text: installFailedMessage(target, started.error) }
     } else {
       return { text: startFailedMessage(target, started.error) }
@@ -430,11 +432,23 @@ function isLedgerRetire(words: string[]): boolean {
 
 const runsLedgerRetire = (command: string): boolean => shellCommands(command).some(isLedgerRetire)
 
-const SETTLE_THREAD = /^settle-thread (\S+)$/gm
+const SETTLE_THREAD = /^settle-thread (\S+)$/
 
-/** Settles each T3 Code thread a retire or abandon named in `output`, one `settle-thread <id>` line each. */
-async function settleRetiredThreads($: EngineInterface, output: string): Promise<void> {
-  for (const [, thread] of output.matchAll(SETTLE_THREAD)) await settleT3Thread($, thread)
+/** The lines a retire or abandon printed: its stdout, or with --json the `done` list of its result. */
+function retireLines(stdout: string): string[] {
+  try {
+    const { done } = JSON.parse(stdout) as { done?: unknown }
+    if (Array.isArray(done)) return done.filter(line => typeof line === 'string')
+  } catch {}
+  return stdout.split('\n')
+}
+
+/** Settles each T3 Code thread a retire or abandon named in its `stdout`, one `settle-thread <id>` line each. */
+async function settleRetiredThreads($: EngineInterface, stdout: string): Promise<void> {
+  for (const line of retireLines(stdout)) {
+    const thread = SETTLE_THREAD.exec(line)?.[1]
+    if (thread !== undefined) await settleT3Thread($, thread)
+  }
 }
 
 /** Whether a tool call may open a PR: `gh pr create` in Bash, or an MCP tool whose name ends in pull_request_create. */
@@ -669,8 +683,8 @@ function answerOf($: EngineInterface, command: string, args: string | undefined)
     case 'ledger:worktrees':
       return ledgerText($, ['worktrees', ...given], LONG_TIMEOUT_MS)
     case 'ledger:retire':
-      return ledgerText($, ['task', 'retire', ...given], LONG_TIMEOUT_MS).then(async text => {
-        await settleRetiredThreads($, text)
+      return ledgerOutput($, ['task', 'retire', ...given], LONG_TIMEOUT_MS).then(async ({ text, stdout }) => {
+        if (stdout !== undefined) await settleRetiredThreads($, stdout)
         return text
       })
     case 'ledger:help':
@@ -902,7 +916,7 @@ export const register: Register = (on, options) => {
   // At once, as the settle-thread lines are in this call's output; T3 itself holds a settle of the calling thread until its turn ends.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const ran = await next(e)
-    if (runsLedgerRetire(e.command)) await settleRetiredThreads($, ran.result?.stdout ?? '')
+    if (ran.deny === undefined && ran.isError !== true && runsLedgerRetire(e.command)) await settleRetiredThreads($, ran.result?.stdout ?? '')
     return ran
   }).catch(async ($, e, next) => next(e))
 
