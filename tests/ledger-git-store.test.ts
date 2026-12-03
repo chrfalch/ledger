@@ -272,7 +272,7 @@ test('sync init on a second machine accepts a repository with the marker and ins
   assertOwnHook(b);
 });
 
-test('sync init again on the same clone changes nothing; another URL or a folder that is no clone is refused', async (t) => {
+test('sync init again on the same clone changes nothing; another URL or a folder that is no clone is refused with exit 6, for a person to move it away', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
   ok(await runHere(a, ['store', 'sync', 'init', URL]));
@@ -283,14 +283,49 @@ test('sync init again on the same clone changes nothing; another URL or a folder
   assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), head);
   assert.equal(remoteHead(bare), head);
 
-  assert.match(failed(await runHere(a, ['store', 'sync', 'init', 'https://github.com/me/other.git'])), /ledger-data/);
+  assert.match(needsOperator(await runHere(a, ['store', 'sync', 'init', 'https://github.com/me/other.git'])), /ledger-data/);
   assert.equal(git(a.h, a.clone, 'config', 'remote.origin.url'), URL);
 
   const b = machine(t, bare);
   mkdirSync(b.clone);
   writeFileSync(path.join(b.clone, 'mine.txt'), 'keep\n');
-  assert.match(failed(await runHere(b, ['store', 'sync', 'init', URL])), /ledger-data/);
+  assert.match(needsOperator(await runHere(b, ['store', 'sync', 'init', URL])), /ledger-data/);
   assert.deepEqual(readdirSync(b.clone), ['mine.txt']);
+});
+
+test('sync init again exits 1, and takes the clone for no other one, when git fails to read its origin', async (t) => {
+  const bare = remote(t);
+  const a = machine(t, bare);
+  ok(await runHere(a, ['store', 'sync', 'init', URL]));
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(
+    path.join(a.h, 'stub-bin/git'),
+    `#!/bin/sh\ncase "$*" in *"config --get remote.origin.url"*) echo "injected failure" >&2; exit 3;; esac\nexec '${realGit}' "$@"\n`,
+    { mode: 0o755 },
+  );
+
+  const output = failed(await runHere(a, ['store', 'sync', 'init', URL]));
+
+  assert.match(output, /injected failure/);
+  assert.doesNotMatch(output, /is not a clone of it/);
+});
+
+test('sync init again exits 1, and takes the clone for no other one, when git fails to find the top folder of the clone', async (t) => {
+  const bare = remote(t);
+  const a = machine(t, bare);
+  ok(await runHere(a, ['store', 'sync', 'init', URL]));
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(
+    path.join(a.h, 'stub-bin/git'),
+    `#!/bin/sh\ncase "$*" in *"rev-parse --show-toplevel"*) echo "fatal: bad config line 1 in file .git/config" >&2; exit 128;; esac\nexec '${realGit}' "$@"\n`,
+    { mode: 0o755 },
+  );
+
+  const output = failed(await runHere(a, ['store', 'sync', 'init', URL]));
+
+  assert.match(output, /bad config line 1/);
+  assert.doesNotMatch(output, /is not a clone of it|Move .* away/);
+  assert.equal(git(a.h, a.clone, 'config', 'remote.origin.url'), URL);
 });
 
 test('sync init refuses a repository with a symbolic link, an executable file or a path outside the allowlist, before any of it is checked out', async (t) => {
@@ -332,7 +367,7 @@ test('sync never prints the user name or password of a URL, also when it fails',
 
   assert.doesNotMatch(output, new RegExp(PASSWORD));
   assert.doesNotMatch(output, /me:/);
-  const answer = failed(await runHere(a, ['store', 'sync', 'init', 'https://me:other-secret@github.com/me/other.git']));
+  const answer = needsOperator(await runHere(a, ['store', 'sync', 'init', 'https://me:other-secret@github.com/me/other.git']));
   assert.doesNotMatch(answer, /other-secret/);
 });
 
@@ -732,7 +767,7 @@ test('when two machines change the same ledger, the second sync exits 6, names t
   assert.match(context, /ledger store sync/);
 });
 
-test('a pull whose rebase fails without a conflict exits 6, pushes nothing and tells an agent to ask the operator', async (t) => {
+test('a pull whose rebase fails without a conflict is undone, pushes nothing and exits 1, as the next sync pulls again', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
   await setUpHere(a);
@@ -750,14 +785,15 @@ test('a pull whose rebase fails without a conflict exits 6, pushes nothing and t
   const local = git(b.h, b.clone, 'rev-parse', 'HEAD');
   const remoteBefore = remoteHead(bare);
 
-  const output = needsOperator(await runHere(b, ['store', 'sync']));
+  const output = failed(await runHere(b, ['store', 'sync']));
 
-  assert.match(output, /failed, so nothing was pushed/);
+  assert.match(output, /undone.*the next sync pulls again/);
   assert.match(output, /pre-rebase refuses/);
-  assert.match(output, ASKS_THE_OPERATOR);
+  assert.doesNotMatch(output, ASKS_THE_OPERATOR);
   assert.equal(git(b.h, b.clone, 'rev-parse', 'HEAD'), local);
+  assert.equal(existsSync(path.join(b.clone, '.git/rebase-merge')), false, 'the rebase was left half done');
   assert.equal(remoteHead(bare), remoteBefore);
-  assert.equal(JSON.parse(readFileSync(b.status, 'utf8')).problem, 'conflict');
+  assert.equal(JSON.parse(readFileSync(b.status, 'utf8')).problem, 'git');
 });
 
 // -------------------------------------------------------------------------------------------------------------- offline
@@ -2605,7 +2641,7 @@ test('sync init never prints a secret-like part of a URL, of the repository gh c
   outputs.push(['a repository git cannot reach', failed(await runHere(a, ['store', 'sync', 'init', tokenRepoUrl]))]);
   await setUpHere(a);
   git(a.h, a.clone, 'config', 'remote.origin.url', tokenUrl);
-  outputs.push(['the origin of the clone', failed(await runHere(a, ['store', 'sync', 'init', URL]))]);
+  outputs.push(['the origin of the clone', needsOperator(await runHere(a, ['store', 'sync', 'init', URL]))]);
 
   for (const [what, output] of outputs) {
     assert.match(output, /ledger store sync init stopped/, what);
@@ -3177,7 +3213,7 @@ test('ledger store migrate --repo-ids with git storage moves clone ledgers and t
   assert.deepEqual(JSON.parse(readFileSync(gitAliases(a), 'utf8')), { app: APP_KEY });
 });
 
-test('migrate file → git copies the repo aliases into git storage, and a git storage alias that cannot be read stops it with nothing changed', async (t) => {
+test('migrate file → git copies the repo aliases into git storage, and a git storage alias that cannot be read stops it with nothing changed and exit 6', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
   fileStore(ledgerPaths(a.h)).aliases.add('app', APP_KEY);
@@ -3185,7 +3221,7 @@ test('migrate file → git copies the repo aliases into git storage, and a git s
   ok(await runHere(a, ['store', 'sync', 'init', URL]));
   writeFileSync(gitAliases(a), '[]\n');
 
-  assert.match(failed(await runHere(a, ['store', 'migrate', '--to', 'git'])), /stopped, and nothing changed/);
+  assert.match(needsOperator(await runHere(a, ['store', 'migrate', '--to', 'git'])), /stopped, and nothing changed/);
   assert.equal(existsSync(path.join(a.clone, 'backlog', APP)), false);
 
   rmSync(gitAliases(a));

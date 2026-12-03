@@ -117,7 +117,7 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
   const ledgers = { backlog, active, archive };
   const evidenceCount = archive.reduce((count, { repo, name }) => count + (source?.archive.evidenceFiles(repo, name).length ?? 0), 0);
   const unread = source?.aliases.problem();
-  if (unread !== undefined) fail(`ledger store migrate stopped, and nothing changed: not every alias of the ${STORAGE_NAME[from]} can be read. ${unread}`);
+  if (unread !== undefined) needsOperator(`ledger store migrate stopped, and nothing changed: not every alias of the ${STORAGE_NAME[from]} can be read. ${unread}`);
 
   if (target !== undefined) {
     const conflict = (place: string, collection: LedgerCollection) => (ledger: StoredLedger) =>
@@ -142,9 +142,9 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
       const theirs = kept.get(old);
       return theirs === undefined || theirs === key ? [] : [`${old} is an alias of ${theirs}, not of ${key}`];
     });
-    if (otherKeys.length > 0) fail(`ledger store migrate stopped, and nothing changed: in the ${STORAGE_NAME[to]}, ${joined(otherKeys)}. An alias is never changed.`);
+    if (otherKeys.length > 0) needsOperator(`ledger store migrate stopped, and nothing changed: in the ${STORAGE_NAME[to]}, ${joined(otherKeys)}. An alias is never changed.`);
     const refused = target.aliases.problem();
-    if (refused !== undefined) fail(`ledger store migrate stopped, and nothing changed: the ${STORAGE_NAME[to]} takes no alias. ${refused} Fix or remove that alias first.`);
+    if (refused !== undefined) needsOperator(`ledger store migrate stopped, and nothing changed: the ${STORAGE_NAME[to]} takes no alias. ${refused} Fix or remove that alias first.`);
   }
 
   const act = (done: string, planned: string): string => (dryRun ? `would ${planned}` : done);

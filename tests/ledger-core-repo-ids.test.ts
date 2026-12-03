@@ -1109,7 +1109,7 @@ test('store migrate --to sqlite stops, with nothing copied, when the database ha
   const before = sqliteStore({ home: h });
   before.aliases.add('app', 'github.com/me/other');
   before.close?.();
-  const out = failedWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite'));
+  const out = needsOperatorWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite'));
   assert.match(lineWith(out, 'alias'), /github\.com\/me\/other/);
   const after = sqliteStore({ home: h });
   t.after(() => after.close?.());
@@ -1127,7 +1127,7 @@ test('store migrate --to sqlite stops before it copies a ledger when the databas
   const db = sqliteDb(h);
   db.exec(`INSERT INTO aliases VALUES ('lib', '..')`);
   db.close();
-  failedWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite'));
+  needsOperatorWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite'));
   const after = sqliteStore({ home: h });
   t.after(() => after.close?.());
   assert.equal(after.backlog.has(OTHER, 'x'), false);
@@ -1494,12 +1494,12 @@ test('store migrate --to sqlite --dry-run stops, like the run, when the database
   db.exec(`INSERT INTO aliases VALUES ('lib', '..')`);
   db.close();
   for (const args of [['--dry-run'], []]) {
-    const out = failedWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite', ...args));
+    const out = needsOperatorWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite', ...args));
     assert.match(lineWith(out, 'stopped'), /lib/);
   }
 });
 
-test('store migrate --to sqlite stops, also as a dry run, when the alias file it copies from cannot be read', { skip: noSqlite || process.platform === 'win32' || process.getuid?.() === 0 }, (t) => {
+test('store migrate --to sqlite stops with exit 6, for a person to fix it, also as a dry run, when the alias file it copies from cannot be read', { skip: noSqlite || process.platform === 'win32' || process.getuid?.() === 0 }, (t) => {
   const h = home(t);
   const files = fileStore(ledgerPaths(h));
   files.aliases.add('app', OTHER);
@@ -1507,7 +1507,7 @@ test('store migrate --to sqlite stops, also as a dry run, when the alias file it
   const aliasFile = path.join(h, '.claude/ledger-aliases.json');
   chmodSync(aliasFile, 0o000);
   for (const args of [['--dry-run'], []]) {
-    const out = failedWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite', ...args));
+    const out = needsOperatorWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite', ...args));
     assert.match(lineWith(out, 'stopped'), /alias/);
   }
   const after = sqliteStore({ home: h });
@@ -1589,7 +1589,7 @@ test('store migrate --to sqlite stops when the database refuses alias writes, th
   db.exec(`INSERT INTO aliases VALUES ('lib', '..')`);
   db.close();
   for (const args of [['--dry-run'], []]) {
-    const out = failedWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite', ...args));
+    const out = needsOperatorWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite', ...args));
     assert.match(lineWith(out, 'stopped'), /lib/);
   }
 });

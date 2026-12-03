@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { fail } from './failure.js';
+import { fail, needsOperator } from './failure.js';
 import { exists, isFolder, type TimedText } from './files.js';
 import { isReadableSlug, parseLedger, serializeLedger, type Child, type Dependency, type Ledger, type StatusValue, type TaskRef } from './format.js';
 import { mainCheckout, worktrees, type Worktree } from './git.js';
@@ -349,7 +349,7 @@ export function taskRef(cwd: string, name: string): Required<TaskRef> {
 export function theTask(tasks: Task[], ref: Required<TaskRef>, { live = false } = {}): Task {
   const named = findNamed(tasks, ref);
   const found = live ? named.filter(({ place }) => place !== 'archive') : named;
-  if (found.length > 1) fail(`${found.length} ledgers in the repo at ${ref.main} have the slug ${ref.slug}: ${found.map(({ file }) => file).join(', ')}`);
+  if (found.length > 1) needsOperator(`${found.length} ledgers in the repo at ${ref.main} have the slug ${ref.slug}: ${found.map(({ file }) => file).join(', ')}`);
   if (found.length === 0) fail(named.length > 0 ? `${ref.slug} is retired: only its archive copy is left, ${named[0].file}.` : `No task ledger has the slug ${ref.slug} in the repo at ${ref.main}.`);
   return found[0];
 }

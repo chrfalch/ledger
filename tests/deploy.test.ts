@@ -816,12 +816,12 @@ for (const dry of [false, true]) {
   });
 }
 
-test('--migrate names the tasks that need a person apart from the finished tasks that stay, and exits 0', (t) => {
+test('--migrate names the tasks that need a person apart from the finished tasks that stay, and exits 6 as it can move none', (t) => {
   const { home, gone } = homeWithFinishedLeftovers(t, { stuck: true });
 
   const migrated = runWithoutClaude(home, DEPLOY, '--migrate');
 
-  assert.equal(migrated.status, 0, migrated.stdout);
+  assert.equal(migrated.status, 6, migrated.stdout);
   assert.deepEqual(migrated.stdout.trimEnd().split('\n'), [
     'moves    1 task needs a person to move it:',
     `moves    repo-ids backlog react-native-netinfo/later stays: its repo folder ${gone} is gone`,
@@ -830,12 +830,21 @@ test('--migrate names the tasks that need a person apart from the finished tasks
   ]);
 });
 
-test('--migrate that moves a task names each task that stays once, under one line for the finished ones, and exits 0', (t) => {
+test('--migrate --dry-run names the tasks that need a person and exits 0, as it moves nothing anyway', (t) => {
+  const { home } = homeWithFinishedLeftovers(t, { stuck: true });
+
+  const migrated = runWithoutClaude(home, DEPLOY, '--migrate', '--dry-run');
+
+  assert.equal(migrated.status, 0, migrated.stdout);
+  assert.match(migrated.stdout, /^moves {4}1 task needs a person to move it:$/m);
+});
+
+test('--migrate that moves a task names each task that stays once, under one line for the finished ones, and exits 6 as one still needs a person', (t) => {
   const { home } = homeWithFinishedLeftovers(t, { movable: true, stuck: true });
 
   const migrated = runWithoutClaude(home, DEPLOY, '--migrate');
 
-  assert.equal(migrated.status, 0, migrated.stdout);
+  assert.equal(migrated.status, 6, migrated.stdout);
   const lines = migrated.stdout.split('\n');
   assert.match(migrated.stdout, /^ledgers +moved backlog app\/next to /m);
   for (const name of [...FINISHED, 'react-native-netinfo/later']) assert.equal(lines.filter((line) => line.includes(name)).length, 1, `${name}:\n${migrated.stdout}`);

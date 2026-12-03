@@ -196,12 +196,25 @@ storage will not commit until a person acts; `store migrate --active` that leave
 ledger to merge or name by hand, or whose record the store will not commit
 until a person acts; `--records` that leaves a task kept both as a record and
 as Markdown; `--repo-ids` that leaves an item that more than one checkout or
-repo fits; `store repair --remote` whose commit git storage refuses until a
-person acts; and `deploy --latest` on a main checkout that has changes, is on
+repo fits; `store migrate` whose source has an alias file it cannot read,
+or whose target holds an alias it cannot use, or one of the source's aliases
+as an alias of another key; `store repair --remote`
+whose commit git storage refuses until a person acts, or whose re-pointed
+aliases would hide a live task with the slug of one of this repo; a slug two
+live ledgers of the repo share, named to `notes --task`, to `task park`,
+`unpark`, `block`, `unblock`, `done`, `pr`, `retire`, `abandon` or
+`gate plan`, `pr` or `finalize`, or to a `tree` command (`theTask`);
+`task claim` that sees two or more matches and none active;
+`store repair` of a slug two active records share, and a worktree two active
+records name (`SharedWorktree`); `go`, `task retire` or `task abandon` of a
+task whose record hides Markdown from before records (`HiddenMarkdown`); `sync init` where the clone's folder
+exists and git reports it is not a clone of that URL, though a git that cannot
+read the clone or its origin exits 1; and `deploy --latest` on a main checkout that has changes, is on
 another branch, or has commits not pushed. `store sync --quiet` and the first
 push of `sync init` keep the code of the sync. `bin/deploy` exits 6 too, for a
 file of your own in the way, and `bin/deploy --migrate` passes on the 6 of a
-move it runs or of its check for moves, ahead of any other failure. With `--json`, the
+move it runs or of its check for moves, ahead of any other failure. It exits 6
+as well when its last check names a task that waits for a person. With `--json`, the
 error object has `"needsOperator": true`; the plugin reads that field, not
 the code, so it keeps no copy of it. `tools/deploy.ts` keeps a copy of the
 code as `NEEDS_OPERATOR`, as it does not import the ledger.
@@ -415,7 +428,10 @@ without a rebase, so a deletion made after the rebase could come too late.
 When any git call fails while a conflict is settled, the rebase is aborted: no file is settled by a side git could not
 read. When git fails while archive copies are put back, the branch
 goes back to the commits made here before the pull. Either way nothing is
-pushed, and the next sync pulls again. Each of these steps ends 500 ms before
+pushed, and the next sync pulls again. So such a git failure exits 1, not 6,
+unless what stopped the settling itself needs a person; so does any rebase
+step of the pull that fails with no file left unmerged, the first one as well
+as a `rebase --continue` or `--skip`, as it is undone too. Each of these steps ends 500 ms before
 the pull's deadline (`ABORT_MS`), so the abort or the reset has time to run;
 a pull that runs out of time is undone and reported as a timeout, which the
 session start does not record as a problem.
@@ -527,9 +543,11 @@ only for display: `runMoves` in `tools/deploy.ts` checks again before each kind
 of move, runs the kind only when that check lists an item it can move, and
 checks once more at the end. It never runs an item the move
 would leave; that item waits for a person, or for nobody when it is accepted.
-Such an item is not a failure: `bin/deploy --migrate` prints it with its reason
-and exits 0, unless a move it ran exited 6 for such an item; then it exits 6
-too. A check that exits 6 gives 6 as well, and a 6 goes before any other
+`bin/deploy --migrate` prints such an item with its reason. When the last
+check names an item that waits for a person, it exits 6, whether or not a move
+ran; it decides from that same check, the one it prints. An accepted item is no
+failure, and the dry run exits 0 for either kind. A move or a check that exits 6
+gives 6 as well, and a 6 goes before any other
 failure of the run. Of the `--repo-ids` run it ran, it passes on the moves and
 the final count, not the lines on what that run left, as the last check prints
 each of those once. Otherwise it exits 1
@@ -672,8 +690,10 @@ flags only and never prompts:
   also before a SQLite store's database exists, gives "No task is filed under
   <old-key>, so nothing was moved." and exits 1.
 - `--dry-run` with `--to`, `--lost` or `--remote` prints what would change and
-  changes nothing. It runs the same checks, so it refuses, and exits 1,
-  wherever the command itself would refuse.
+  changes nothing. It runs the same checks, so it refuses, with the same exit
+  code, wherever a check of the command would refuse. It commits nothing, so
+  a `--remote` commit that git storage refuses, with exit 6 when a person must
+  act, shows only in the real run.
 - Every check reads a read-only store. The store opens for writing only once
   the checks pass, so the report, a dry run and a refusal make no SQLite
   database and repair no git hook. Before a SQLite store's database exists,
@@ -1483,9 +1503,11 @@ A store still reads a ledger kept as Markdown from before records: a
 that Markdown with a record. It holds the lock of `<name>.md` as well as that
 of `<name>.json`, as a writer from before records locks only the Markdown.
 When a task has both, as after an older machine wrote one, the record is read
-and the Markdown is hidden; no write removes it. Removing such a task fails,
-as the Markdown would be read again without the record; a move takes both
-along. `ledger store migrate --records` converts all Markdown at once, and
+and the Markdown is hidden; no write removes it. `go`, `task retire` and
+`task abandon` of such a task fail with exit 6, as the Markdown would be read
+again without the record; `task discard` fails with exit 1, and
+`store migrate --remove-source` keeps it in the source, says so, and succeeds.
+A move takes both along. `ledger store migrate --records` converts all Markdown at once, and
 names each task kept both ways as a conflict for a person to merge, with exit 6. Its dry
 run checks each ledger as the conversion does, so it fails where the
 conversion would.

@@ -343,12 +343,17 @@ function runMove(home: string, kind: MoveKind): SpawnSyncReturns<string> {
  * another code above 1, or a task a last check names can still move.
  */
 export function runMoves(home: string, { showAccepted = true } = {}): number {
+  return runMovesAndCheck(home, showAccepted).status;
+}
+
+/** What runMoves does, with `left`, the moves its last check found, which it reports; undefined when a check failed. */
+function runMovesAndCheck(home: string, showAccepted: boolean): { status: number; left?: PendingMove[] } {
   let broken = false;
   let forOperator = false;
   const status = (code: number): number => (forOperator ? NEEDS_OPERATOR : code);
   for (const kind of MOVE_KINDS) {
     const moves = checkMoves(home);
-    if (typeof moves === 'number') return status(moves);
+    if (typeof moves === 'number') return { status: status(moves) };
     if (!canMove(moves, kind)) continue;
     const moved = runMove(home, kind);
     if (moved.status === NEEDS_OPERATOR) {
@@ -361,15 +366,16 @@ export function runMoves(home: string, { showAccepted = true } = {}): number {
     broken ||= moved.error !== undefined || moved.status === null || moved.status > 1;
   }
   const moves = checkMoves(home);
-  if (typeof moves === 'number') return status(moves);
+  if (typeof moves === 'number') return { status: status(moves) };
   printLeftovers(showAccepted ? moves : moves.filter(({ accepted }) => !accepted));
   if (canMove(moves)) {
     console.log('moves    still to do after the run:');
     printMoves(moves.filter(({ auto }) => auto));
   }
-  return status(broken || canMove(moves) ? 1 : 0);
+  return { status: status(broken || canMove(moves) ? 1 : 0), left: moves };
 }
 
+/** --migrate gives 6 while a task its last check names needs a person, as only that person can move it. */
 function migrate(home: string, dry: boolean): number {
   const moves = checkMoves(home);
   if (typeof moves === 'number') return moves;
@@ -377,11 +383,15 @@ function migrate(home: string, dry: boolean): number {
     console.log('Nothing to move.');
     return 0;
   }
-  if (!dry && canMove(moves)) return runMoves(home);
+  if (!dry && canMove(moves)) {
+    const { status, left = [] } = runMovesAndCheck(home, true);
+    return left.some(needsPerson) ? NEEDS_OPERATOR : status;
+  }
   printMoves(moves.filter(({ auto }) => auto));
   printLeftovers(moves);
-  if (!dry && moves.some(needsPerson)) console.log('Nothing deploy can move: each task above stays for the reason it names.');
-  return 0;
+  if (dry || !moves.some(needsPerson)) return 0;
+  console.log('Nothing deploy can move: each task above stays for the reason it names.');
+  return NEEDS_OPERATOR;
 }
 
 /**
@@ -712,6 +722,8 @@ names any other stored task data still in an older format. --migrate moves it,
 and does not offer to pull new commits first. Each move is a ledger store
 migrate command, which checks again as it runs. A task a move cannot take
 safely is left as it is and named with the reason, after the wizard's Deploy too.
+--migrate exits 6 when such a task waits for a person to move it; its dry run
+exits 0.
 
 The contract ships as rule files in ~/.claude/rules/, which Claude Code loads
 for every project. Your own ~/.claude/CLAUDE.md is never touched.

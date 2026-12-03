@@ -138,10 +138,13 @@ what it names, then run the move again.
 for new upstream commits first, so it never asks to pull and never changes the
 checkout. The list is a preview: before each kind of move, it checks again and
 runs the move only when that check still lists a task it can take. A task a move
-leaves, for the reason it names, is printed with that reason and is not a
-failure. When a move exits 6, as a task it left needs a person, or the check
-for pending moves exits 6, the command exits 6 too, also when something else
-failed. Otherwise it exits 1 only in these cases:
+leaves is printed with the reason it names. When the last check for pending
+moves still names a task that waits for a person, the command exits 6, also
+when no move ran. It exits 6 too when a move or the check for pending moves
+exits 6. A 6 goes before any other failure. A finished task that stays under
+its old repo folder name needs nobody and is no failure. The dry run lists a
+task that waits for a person and still exits 0. Otherwise the command exits 1
+only in these cases:
 
 - the check for pending moves fails;
 - a move cannot start, is stopped by a signal, or exits with another status

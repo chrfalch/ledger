@@ -2,8 +2,8 @@
 description: Write the latest results to this task's ledger, clear the session, and continue from the next step
 ---
 
-Update the ledger of the task of the current working directory. It exists:
-the command checked that before this prompt ran. Do not start a task.
+Update the ledger of the task of the current working directory. Do not start
+a task.
 
 The block below is what the ledger hook passed for this run:
 
@@ -16,6 +16,22 @@ An empty block means the hook passed no instruction. A block with a
 `continue: typed` line means the new session cannot start by itself. The
 line under it says how to queue the new session. Step 4 says when to follow
 it.
+
+A block with a `needs-operator:` line means the ledger lookup of this
+session stopped until a person acts; it exited 6. The session does not
+clear. Change no files and skip the steps below. Do not run `/ledger:next`
+again, and do not add `--force`, `--revive` or `--take-over`: only a person
+can clear the cause. Put the line's text in your reply, and ask the operator
+with AskUserQuestion what to do. Name this session's folder and the cause. Give two options, neither marked
+"(Recommended)", so that no one answers in the operator's place:
+
+1. "I fixed it", described as the operator having done what the text asks.
+   If picked, ask the operator to type `/ledger:next` again. Only the
+   operator can start it now.
+2. "Stop", described as changing nothing. If picked, say that nothing
+   changed.
+
+Otherwise the ledger exists: the command checked that before this prompt ran.
 
 1. Read the ledger with `ledger show` in this session's folder. Change it with
    `ledger notes`, one item per command; `ledger notes --help` lists the

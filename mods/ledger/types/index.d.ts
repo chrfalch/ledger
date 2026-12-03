@@ -36,7 +36,8 @@ declare module 'claude-code' {
      * question box picked "Take over", so the model may start /ledger:go <slug> --take-over for it once. `handover`: the
      * task an armed /ledger:go cleared the session for, and the session `from` that claimed it, for the next `go <slug>`
      * prompt. `sessionStart`: whether a person was at the prompt when session `sessionId` started. `prOpened`: a tool
-     * call of session `sessionId` may have opened a PR, which its turn end records on the task. A StateRead gives
+     * call of session `sessionId` may have opened a PR, which its turn end records on the task. `lookupStopped`: the session
+     * lookup of /ledger:next or /ledger:close exited 6 in this turn, so its turn end does not look the session up again. A StateRead gives
      * undefined when the value was never written.
      */
     ledger: {
@@ -53,6 +54,7 @@ declare module 'claude-code' {
       touchStopped: { sessionId: string } | null
       sessionStart: { sessionId: string; interactive: boolean }
       prOpened: { sessionId: string } | null
+      lookupStopped: boolean
     }
   }
 }
