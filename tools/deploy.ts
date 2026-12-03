@@ -39,7 +39,7 @@ export class DeployError extends Error {
 }
 
 // NEEDS_OPERATOR of tools/ledger/failure.ts, which deploy does not import (see LEDGER); keep them in step.
-const NEEDS_OPERATOR = 6;
+export const NEEDS_OPERATOR = 6;
 
 const NOT_WITH_MIGRATE: [keyof DeployOptions, string][] = [
   ['revert', '--revert'],
@@ -338,22 +338,17 @@ function runMove(home: string, kind: MoveKind): SpawnSyncReturns<string> {
  * Runs each kind of move, in order, when a check made just before it lists a task it can take: a list shown earlier may
  * be out of date, and a move may make a task of a later kind movable. A move exits 1 for any task it leaves, also one the
  * check named already, which is no failure, and 6 when a task it leaves needs a person. Prints each task that stays, with
- * why, the accepted ones only with `showAccepted`. Gives 6 when a move or a check needs a person, ahead of any other
- * failure, as that person must act either way. Else gives 1 when a check fails, a move could not run or exited with
- * another code above 1, or a task a last check names can still move.
+ * why, the accepted ones only with `showAccepted`. Gives 6 when a move or a check needs a person, or a task the last
+ * check names needs one, ahead of any other failure, as that person must act either way. Else gives 1 when a check
+ * fails, a move could not run or exited with another code above 1, or a task the last check names can still move.
  */
 export function runMoves(home: string, { showAccepted = true } = {}): number {
-  return runMovesAndCheck(home, showAccepted).status;
-}
-
-/** What runMoves does, with `left`, the moves its last check found, which it reports; undefined when a check failed. */
-function runMovesAndCheck(home: string, showAccepted: boolean): { status: number; left?: PendingMove[] } {
   let broken = false;
   let forOperator = false;
   const status = (code: number): number => (forOperator ? NEEDS_OPERATOR : code);
   for (const kind of MOVE_KINDS) {
     const moves = checkMoves(home);
-    if (typeof moves === 'number') return { status: status(moves) };
+    if (typeof moves === 'number') return status(moves);
     if (!canMove(moves, kind)) continue;
     const moved = runMove(home, kind);
     if (moved.status === NEEDS_OPERATOR) {
@@ -366,13 +361,14 @@ function runMovesAndCheck(home: string, showAccepted: boolean): { status: number
     broken ||= moved.error !== undefined || moved.status === null || moved.status > 1;
   }
   const moves = checkMoves(home);
-  if (typeof moves === 'number') return { status: status(moves) };
+  if (typeof moves === 'number') return status(moves);
   printLeftovers(showAccepted ? moves : moves.filter(({ accepted }) => !accepted));
   if (canMove(moves)) {
     console.log('moves    still to do after the run:');
     printMoves(moves.filter(({ auto }) => auto));
   }
-  return { status: status(broken || canMove(moves) ? 1 : 0), left: moves };
+  if (moves.some(needsPerson)) return NEEDS_OPERATOR;
+  return status(broken || canMove(moves) ? 1 : 0);
 }
 
 /** --migrate gives 6 while a task its last check names needs a person, as only that person can move it. */
@@ -383,10 +379,7 @@ function migrate(home: string, dry: boolean): number {
     console.log('Nothing to move.');
     return 0;
   }
-  if (!dry && canMove(moves)) {
-    const { status, left = [] } = runMovesAndCheck(home, true);
-    return left.some(needsPerson) ? NEEDS_OPERATOR : status;
-  }
+  if (!dry && canMove(moves)) return runMoves(home);
   printMoves(moves.filter(({ auto }) => auto));
   printLeftovers(moves);
   if (dry || !moves.some(needsPerson)) return 0;

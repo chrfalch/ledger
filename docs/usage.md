@@ -397,8 +397,9 @@ covers a slug that two live ledgers of one repo share, given to
 two or more matches and none is active. An active task hides its backlog copy
 of the same slug. It covers a worktree that two active tasks name. It
 covers `ledger go`, `ledger task retire` and `ledger task abandon` of a task
-kept both as a record and as Markdown from before records. On such a task,
-`ledger task discard` exits 1, and `ledger store migrate --remove-source` keeps
+kept both as a record and as Markdown from before records, and
+`ledger task discard` while any backlog ledger of the repo hides such Markdown.
+On such a task, `ledger store migrate --remove-source` keeps
 that copy in the source, says so, and succeeds. It covers
 `ledger store sync init` when its folder already exists and is not a
 clone of that URL. It covers `ledger store migrate` when the alias file of the

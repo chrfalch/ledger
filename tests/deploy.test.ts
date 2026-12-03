@@ -851,6 +851,16 @@ test('--migrate that moves a task names each task that stays once, under one lin
   assert.equal(lines.filter((line) => /\d+ finished tasks? /.test(line)).length, 1, migrated.stdout);
 });
 
+test('runMoves, as the wizard runs it, exits 6 as --migrate does when a task its last check names still needs a person', (t) => {
+  const { home } = homeWithFinishedLeftovers(t, { movable: true, stuck: true });
+  const deployModule = JSON.stringify(path.join(REPO, 'tools/deploy.ts'));
+
+  const ran = runWithoutClaude(home, [process.execPath, '--import', 'tsx', '--input-type=module', '-e', `const { runMoves } = await import(${deployModule}); process.exitCode = runMoves(process.env.HOME);`]);
+
+  assert.equal(ran.status, 6, ran.stdout + ran.stderr);
+  assert.match(ran.stdout, /^ledgers +moved backlog app\/next to /m);
+});
+
 test('--migrate words its leftovers as ledger store migrate --pending does', (t) => {
   const { home } = homeWithFinishedLeftovers(t, { stuck: true });
 

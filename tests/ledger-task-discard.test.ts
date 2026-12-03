@@ -320,7 +320,9 @@ test('ledger task discard refuses a revived backlog ledger, and changes nothing,
   fileStore(ledgerPaths(h)).backlog.write(repoKeyOf(app), 'kid', ledgerText({ slug: 'kid', main: app, branch: 'kid' }).replace('## Next step', '## Notes\n2026-11-20 revived 2026-11-02-kid\n\n## Next step'));
   const before = snapshot(h);
 
-  refused(await runInProcess(h, app, 'task', 'discard', 'kid'), /2026-11-02-kid/);
+  const ran = await runInProcess(h, app, 'task', 'discard', 'kid');
+  refused(ran, /2026-11-02-kid/);
+  assert.equal(ran.status, 1);
 
   assert.deepEqual(snapshot(h), before);
 });
@@ -341,7 +343,9 @@ for (const name of ['kid', 'other']) {
     unreadableBacklog(h, app, name);
     const before = snapshot(h);
 
-    refused(await runInProcess(h, app, 'task', 'discard', 'kid'), new RegExp(`${name}\\.json`));
+    const ran = await runInProcess(h, app, 'task', 'discard', 'kid');
+    refused(ran, new RegExp(`${name}\\.json`));
+    assert.equal(ran.status, 1);
 
     assert.deepEqual(snapshot(h), before);
   });
@@ -397,8 +401,9 @@ test('ledger task discard deletes no archive entry while a dated archive file na
   assert.deepEqual(snapshot(h), before);
 });
 
-// The store reads one file a name: the record hides the Markdown, which may be the task.
-test('ledger task discard refuses, and changes nothing, while a backlog record hides a Markdown ledger of the same name', async (t) => {
+// The store reads one file a name: the record hides the Markdown, which may be the task. Only a person can tell which
+// file to keep, so it exits 6.
+test('ledger task discard refuses with exit 6, and changes nothing, while a backlog record hides a Markdown ledger of the same name', async (t) => {
   const { h, app } = setup(t);
   const store = fileStore(ledgerPaths(h));
   store.backlog.write(repoKeyOf(app), 'kid', ledgerText({ slug: 'keep', main: app, branch: 'keep' }));
@@ -407,7 +412,9 @@ test('ledger task discard refuses, and changes nothing, while a backlog record h
   archivedTask(h, app, '2026-11-02', { slug: 'kid' });
   const before = snapshot(h);
 
-  refused(await runInProcess(h, app, 'task', 'discard', 'kid'), /kid\.json/);
+  const ran = await runInProcess(h, app, 'task', 'discard', 'kid');
+  refused(ran, /kid\.json/);
+  assert.equal(ran.status, 6);
 
   assert.deepEqual(snapshot(h), before);
 });

@@ -343,8 +343,10 @@ function checkExisting(paths: LedgerPaths, url: string, line: Line): void {
   if (top !== undefined && !top.ok) fail(`${STOPPED}: git could not read ${where}: ${top.stderr || 'no error text'}`);
   const isClone = top?.stdout.trim() === realPath(clone);
   const origin = isClone ? cloneGit(clone, ['config', '--get', 'remote.origin.url']) : undefined;
-  // git config --get exits 1 for a key that is not set, and with another code when it cannot read the config.
-  if (origin !== undefined && !origin.ok && origin.status !== 1) fail(`${STOPPED}: git could not read the origin of ${where}: ${origin.stderr || 'no error text'}`);
+  // git config --get exits 1, silently, for a key that is not set; it exits 1 with an error, or another code, when it
+  // cannot read the config.
+  const unset = origin?.status === 1 && origin.stderr.trim() === '';
+  if (origin !== undefined && !origin.ok && !unset) fail(`${STOPPED}: git could not read the origin of ${where}: ${origin.stderr || 'no error text'}`);
   const configured = origin?.ok ? origin.stdout.trim() : '';
   if (configured !== url) {
     const what = configured === '' ? 'is not a clone of it' : `is a clone of ${redacted(configured)}`;

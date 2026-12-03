@@ -230,6 +230,22 @@ test('after a deploy, the wizard lists the other pending moves and yes runs them
   assert.equal(existsSync(markdownFile), false);
 });
 
+test('after a deploy, yes runs the other moves and says a task needs a person, not that a move failed, when one is left', { skip }, (t) => {
+  const { home, markdownFile } = homeWithUnmovedLedger(t, true);
+  const gone = path.join(home, 'repos/gone/gone');
+  mkdirSync(path.dirname(gone), { recursive: true });
+  fileStore(ledgerPaths(home)).backlog.write('gone', 'later', ledgerText({ slug: 'later', main: gone }));
+  const { status, output } = wizard(home, [
+    ...DEFAULT_SELECTIONS,
+    answer('Apply these changes?', ENTER),
+    answer('Run these moves now?', ENTER),
+  ]);
+  assert.equal(status, 0, output);
+  assert.equal(existsSync(markdownFile), false);
+  assert.match(output, /Deployed\. A task needs you; see above\./);
+  assert.doesNotMatch(output, /A move failed/);
+});
+
 test('after a deploy, no leaves the other pending moves as they are and names deploy --migrate', { skip }, (t) => {
   const { home, file, markdownFile } = homeWithUnmovedLedger(t, true);
   const { status, output } = wizard(home, [
@@ -253,6 +269,19 @@ test('Migrate lists the pending moves and runs them, without deploying files', {
   assert.match(output, /ledgers +moved .* to active app task/);
   assert.equal(existsSync(file), false);
   assert.equal(existsSync(path.join(home, '.local/bin/ledger')), false);
+});
+
+test('Migrate that runs the moves but leaves a task that needs a person exits 6 and says so', { skip }, (t) => {
+  const { home, file } = homeWithUnmovedLedger(t);
+  const gone = path.join(home, 'repos/gone/gone');
+  mkdirSync(path.dirname(gone), { recursive: true });
+  fileStore(ledgerPaths(home)).backlog.write('gone', 'later', ledgerText({ slug: 'later', main: gone }));
+  const { status, output } = wizard(home, [MIGRATE, answer(MIGRATE_CHOICE, ENTER)]);
+  assert.equal(status, 6, output);
+  assert.match(output, /ledgers +moved .* to active app task/);
+  assert.match(output, /A task needs you; see above\./);
+  assert.doesNotMatch(output, /A move failed/);
+  assert.equal(existsSync(file), false);
 });
 
 test('Migrate with nothing to move offers only the store switch, and a store switch whose preview fails changes nothing', { skip }, (t) => {

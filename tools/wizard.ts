@@ -5,7 +5,7 @@ import path from 'node:path';
 import { format } from 'node:util';
 import { cancel, type CANCEL_SYMBOL, confirm, intro, isCancel, log, multiselect, note, outro, select } from '@clack/prompts';
 import pc from 'picocolors';
-import { ALL_AGENTS, CODEX_AGENTS, deploy, DeployError, MIGRATE_HINT, MODELS, moveText, parseDeployArguments, pendingMoves, printedLines, runLedger, runMoves, type PendingMove } from './deploy.js';
+import { ALL_AGENTS, CODEX_AGENTS, deploy, DeployError, MIGRATE_HINT, MODELS, moveText, NEEDS_OPERATOR, parseDeployArguments, pendingMoves, printedLines, runLedger, runMoves, type PendingMove } from './deploy.js';
 
 const COMPONENTS = [
   { value: 'codex', label: 'Codex', flag: '--no-codex' },
@@ -269,7 +269,7 @@ async function migrateWizard(): Promise<number> {
   if (choice === 'switch') return switchStore(home);
   sameAs(answersToArgs({ action: 'migrate' }));
   const status = runMoves(home);
-  outro(status === 0 ? 'Done.' : 'A move failed; see above.');
+  outro(status === 0 ? 'Done.' : status === NEEDS_OPERATOR ? 'A task needs you; see above.' : 'A move failed; see above.');
   return status;
 }
 
@@ -338,7 +338,7 @@ export async function runWizard(): Promise<number> {
     }
     const moved = answers.action === 'deploy' ? await offerMoves() : 0;
     // As in a deploy without the wizard, a move that fails does not fail the deploy.
-    outro(moved === 0 ? 'Done.' : 'Deployed. A move failed; see above.');
+    outro(moved === 0 ? 'Done.' : moved === NEEDS_OPERATOR ? 'Deployed. A task needs you; see above.' : 'Deployed. A move failed; see above.');
     return 0;
   } catch (error) {
     // runDeploy catches its own errors, so anything that lands here came before the apply.

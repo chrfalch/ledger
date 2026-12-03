@@ -607,7 +607,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   taskGroup
     .command('discard')
     .description(
-      'Delete a backlog ledger of this repo without archiving it: one whose slug was retired already, which a stuck sync brought back, or an empty one. It never deletes an archive copy. Exits 1, with nothing deleted, for anything else.',
+      'Delete a backlog ledger of this repo without archiving it: one whose slug was retired already, which a stuck sync brought back, or an empty one. It never deletes an archive copy. Exits 6, with nothing deleted, while a backlog ledger hides Markdown from before records, and 1 for anything else.',
     )
     .argument('<slug>', 'the task in this repo')
     .option('--dry-run', 'print what would be deleted, and delete nothing')

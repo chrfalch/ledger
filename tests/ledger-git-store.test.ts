@@ -310,6 +310,24 @@ test('sync init again exits 1, and takes the clone for no other one, when git fa
   assert.doesNotMatch(output, /is not a clone of it/);
 });
 
+// git config --get exits 1 for an unset key, and for some read errors too; only the error writes to stderr.
+test('sync init again exits 1, and takes the clone for no other one, when git fails to read its origin with exit 1 and an error', async (t) => {
+  const bare = remote(t);
+  const a = machine(t, bare);
+  ok(await runHere(a, ['store', 'sync', 'init', URL]));
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(
+    path.join(a.h, 'stub-bin/git'),
+    `#!/bin/sh\ncase "$*" in *"config --get remote.origin.url"*) echo "error: could not read the config" >&2; exit 1;; esac\nexec '${realGit}' "$@"\n`,
+    { mode: 0o755 },
+  );
+
+  const output = failed(await runHere(a, ['store', 'sync', 'init', URL]));
+
+  assert.match(output, /git could not read the origin of .*could not read the config/);
+  assert.doesNotMatch(output, /is not a clone of it|Move .* away/);
+});
+
 test('sync init again exits 1, and takes the clone for no other one, when git fails to find the top folder of the clone', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
