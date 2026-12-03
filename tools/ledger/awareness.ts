@@ -8,8 +8,8 @@ import { samePath } from './paths.js';
 import type { CheckedLine } from './pr-check.js';
 import { parseRecord, type TaskRecord } from './record.js';
 import { repoKey } from './repo-key.js';
-import { findNamed, inRepo, orderedChildren, retiredCopies, storedRepoOf, type ListedChild, type RepoOf, type Task } from './tasks.js';
-import { joined, plural } from './views.js';
+import { findNamed, inRepo, orderedChildren, parentProgress, retiredCopies, storedRepoOf, type ListedChild, type RepoOf, type Task } from './tasks.js';
+import { joined, plural, progressText } from './views.js';
 import { gateCommand } from './write.js';
 
 /** The live claim of another session on a task, if any. */
@@ -268,8 +268,11 @@ export function openTreesReport(tasks: Task[], main: string, checked: readonly C
   const lines = heads
     .sort((a, b) => rank(a) - rank(b) || a.slug.localeCompare(b.slug))
     .map((head) => {
+      const name = `- ${withLabels(head.slug, head.ledger.location.labels, paint)}`;
+      const progress = parentProgress(head, main, tasks);
+      if (progress !== undefined) return `${name} ${progressText(progress)}`;
       const children = openChildren(head, main, known).filter((child) => isLive(child.task)).length;
-      return `- ${withLabels(head.slug, head.ledger.location.labels, paint)} ${head.status}${children === 0 ? '' : ` — ${plural(children, 'open child', 'open children')}`}`;
+      return `${name} ${head.status}${children === 0 ? '' : ` — ${plural(children, 'open child', 'open children')}`}`;
     });
   // Below the heading and above the question: the trees first, and the rest, at least one line, for the leftover copies.
   const room = REPORT_LINES - needs.length - 2;

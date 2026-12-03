@@ -11,11 +11,14 @@ import {
   lineWith,
   noSqlite,
   ok,
+  putActive,
   repoFixtures,
   repoKeyOf,
   runInProcess,
   storeFolder,
   touch,
+  worktreeOf,
+  type Fields,
 } from './ledger-core-fixtures.js';
 import { REPO } from './helpers.js';
 
@@ -62,7 +65,7 @@ function world(t: TestContext, { realGit = false } = {}) {
   return { h, app, lib, files: { epic, live, parked, idea, libPart }, addRepo, addTask };
 }
 
-type ListedTask = { slug: string; repo: string; main: string; status: string; worktree?: string; path?: string; branch: string; parent?: { slug: string; main: string }; updated: string; goal: string; next: string };
+type ListedTask = { slug: string; repo: string; main: string; status: string; place: string; progress?: { state: string; started: number; open: number }; worktree?: string; path?: string; branch: string; parent?: { slug: string; main: string }; updated: string; goal: string; next: string };
 type ShownChild = { slug: string; main: string; status: string; next: string; report: string[] };
 type Shown = { slug: string; main: string; goal: string; children: ShownChild[] };
 
@@ -156,6 +159,112 @@ test('ledger list puts each child task under its parent, marked ↳ and indented
   assert.equal(lineWith(rows.join('\n'), ' plan ').includes('↳'), false);
   assert.ok(arrow('deep') > arrow('step-b'), rows.join('\n'));
   assert.equal(arrow('step-a'), arrow('step-b'));
+});
+
+type Kid = 'backlog' | 'active' | 'parked' | 'lost' | 'retired';
+
+/** The backlog parent plan in app, with a child task of each state `kids` gives, in that order under ## Children. */
+function backlogParent(t: TestContext, kids: Record<string, Kid>) {
+  const h = home(t);
+  const { addRepo, addTask } = repoFixtures(t, h);
+  const app = addRepo(path.join(h, 'repos/app'));
+  backlogTask(h, app, { slug: 'plan', children: Object.keys(kids).map((slug) => `- ${slug}`) });
+  for (const [slug, kid] of Object.entries(kids)) {
+    const fields = { slug, parent: 'plan' };
+    const stateLine = kid === 'parked' ? '- status: parked 2026-11-20' : `- lost: 2026-11-22 — folder ${worktreeOf(app, slug)} not found`;
+    if (kid === 'backlog') backlogTask(h, app, fields);
+    else if (kid === 'active') addTask(app, fields);
+    else if (kid === 'retired') archivedTask(h, app, '2026-11-01', fields);
+    else putActive(h, app, slug, ledgerText({ ...fields, main: app, worktree: worktreeOf(app, slug), branch: `me/${slug}` }).replace('- design refs: none\n', `- design refs: none\n${stateLine}\n`));
+  }
+  return { h, app };
+}
+
+const STARTED_KIDS: Record<string, Kid> = { 'step-a': 'active', 'step-b': 'backlog', 'step-c': 'parked', old: 'retired', gone: 'lost' };
+
+test('ledger list shows a backlog parent with a started open child as in progress, and counts it so', async (t) => {
+  const { h, app } = backlogParent(t, STARTED_KIDS);
+  const stdout = ok(await runInProcess(h, app, 'list'));
+  assert.equal(stdout.split('\n')[0], 'Task ledgers · 5 tasks: 1 active, 1 parked, 1 lost, 1 in progress, 1 backlog');
+  assert.match(stdout, /^app\s+plan\s+in progress \(2 of 3 open children started\)\s/m);
+  assert.match(lineWith(stdout, '↳ step-b'), /step-b\s+backlog\s/);
+});
+
+test('ledger list --json gives a backlog parent with a started open child its progress, and keeps its stored status', async (t) => {
+  const { h, app } = backlogParent(t, STARTED_KIDS);
+  const tasks = await listJson(h, app);
+  const plan = tasks.find(({ slug }) => slug === 'plan');
+  assert.equal(plan?.status, 'backlog');
+  assert.equal(plan?.place, 'backlog');
+  assert.deepEqual(plan?.progress, { state: 'in-progress', started: 2, open: 3 });
+  assert.deepEqual(tasks.filter((task) => 'progress' in task).map(({ slug }) => slug), ['plan']);
+});
+
+test('ledger tree show adds the progress of a backlog parent with a started open child, in text and JSON', async (t) => {
+  const { h, app } = backlogParent(t, STARTED_KIDS);
+  const text = ok(await runInProcess(h, app, 'tree', 'show', 'plan'));
+  assert.match(text, /^Parent task plan · 5 children, 1 active · in progress \(2 of 3 open children started\)$/m);
+  const shown = JSON.parse(ok(await runInProcess(h, app, 'tree', 'show', 'plan', '--json')));
+  assert.deepEqual(shown.progress, { state: 'in-progress', started: 2, open: 3 });
+});
+
+for (const [why, kids] of [
+  ['only backlog children', { 'step-a': 'backlog', 'step-b': 'backlog' }],
+  ['no started child but a retired and a lost one', { 'step-a': 'backlog', old: 'retired', gone: 'lost' }],
+] as const) {
+  test(`a backlog parent with ${why} stays backlog in ledger list and tree show, with no progress`, async (t) => {
+    const { h, app } = backlogParent(t, kids);
+    const count = Object.keys(kids).length;
+    const listText = ok(await runInProcess(h, app, 'list'));
+    assert.match(listText, /^app\s+plan\s+backlog\s/m);
+    assert.doesNotMatch(listText, /in progress/);
+    assert.equal((await listJson(h, app)).some((task) => 'progress' in task), false);
+    assert.match(ok(await runInProcess(h, app, 'tree', 'show', 'plan')), new RegExp(`^Parent task plan · ${count} children, 0 active$`, 'm'));
+    assert.equal('progress' in JSON.parse(ok(await runInProcess(h, app, 'tree', 'show', 'plan', '--json'))), false);
+  });
+}
+
+/** A ledger with `lines` added to its Location, written as `slug` of the repo at `app` in the place `place`. */
+function storedLedger(h: string, app: string, place: 'active' | 'backlog', fields: Fields, lines: string[] = []): void {
+  const text = ledgerText(fields).replace('- design refs: none\n', ['- design refs: none', ...lines, ''].join('\n'));
+  if (place === 'active') putActive(h, app, fields.slug, text);
+  else {
+    const file = path.join(storeFolder(h, 'ledger-backlog', app), `${fields.slug}.md`);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  }
+}
+
+test('a backlog parent named at another machine\'s checkout of its repo counts children named at a third machine\'s or this one\'s', async (t) => {
+  const h = home(t);
+  const { addRepo, addTask } = repoFixtures(t, h);
+  const app = addRepo(path.join(h, 'repos/app'));
+  const laptop = path.join(h, 'laptop/app');
+  const mini = path.join(h, 'mini/app');
+  storedLedger(h, app, 'backlog', { slug: 'plan', main: laptop, children: ['- here', `- idea @ ${mini}`] });
+  addTask(app, { slug: 'here', parent: `plan @ ${laptop}` });
+  storedLedger(h, app, 'backlog', { slug: 'idea', main: mini, parent: `plan @ ${laptop}` });
+
+  assert.match(ok(await runInProcess(h, app, 'list')), /^app\s+plan\s+in progress \(1 of 2 open children started\)\s/m);
+  assert.deepEqual((await listJson(h, app)).find(({ slug }) => slug === 'plan')?.progress, { state: 'in-progress', started: 1, open: 2 });
+  assert.match(ok(await runInProcess(h, app, 'tree', 'show', 'plan')), /^Parent task plan · 2 children, 1 active · in progress \(1 of 2 open children started\)$/m);
+});
+
+test('a backlog parent of another machine counts its children that run on that machine', async (t) => {
+  const h = home(t);
+  const { addRepo } = repoFixtures(t, h);
+  const app = addRepo(path.join(h, 'repos/app'));
+  const mini = path.join(h, 'mini/app');
+  const onMini = (slug: string): Fields => ({ slug, main: mini, worktree: worktreeOf(mini, slug), branch: `me/${slug}`, parent: `plan @ ${mini}` });
+  storedLedger(h, app, 'backlog', { slug: 'plan', main: mini, children: [`- away @ ${mini}`, `- shipped @ ${mini}`, `- idea @ ${mini}`] });
+  storedLedger(h, app, 'active', onMini('away'), ['- host: mini']);
+  storedLedger(h, app, 'active', onMini('shipped'), ['- host: mini', '- status: done 2026-11-20']);
+  storedLedger(h, app, 'backlog', { slug: 'idea', main: mini, parent: `plan @ ${mini}` });
+
+  const listText = ok(await runInProcess(h, app, 'list'));
+  assert.match(listText, /\baway\s+active on mini\s/);
+  assert.match(listText, /^app\s+plan\s+in progress \(2 of 3 open children started\)\s/m);
+  assert.deepEqual((await listJson(h, app)).find(({ slug }) => slug === 'plan')?.progress, { state: 'in-progress', started: 2, open: 3 });
 });
 
 test('list finds the repos of the stored ledgers from any folder, and writes no ~/.claude/ledgers.json', async (t) => {

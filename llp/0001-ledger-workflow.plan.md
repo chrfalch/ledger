@@ -174,6 +174,17 @@ progress. Every rule in this spec must work the same with each store.
 A parent task's state follows its children: active while any child is not
 retired; done when all children are retired.
 
+A parent task has no worktree, so its stored status stays backlog. Its shown
+state is derived, for display only. An open child is one that is neither
+retired nor lost. A started child is an open child that is not in the backlog.
+A backlog parent with at least one started child shows as `in progress (S of O
+open children started)`, or `(1 of 1 open child started)` for one open child.
+`ledger list`, `ledger tree show` and the open trees of the session start show
+it. The JSON of `ledger list` and `ledger tree show` keeps `status` and
+`place`, and adds
+`"progress": {"state": "in-progress", "started": S, "open": O}`. Any other
+parent shows its stored status, with no `progress` field.
+
 **A backlog task of a repo that is gone.** `ledger task retire <slug> --repo
 <repo>` retires a backlog task of the repo `--repo` names, by its key, an alias
 or its label, from any folder. It needs no checkout of that repo and runs no git

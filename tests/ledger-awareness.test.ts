@@ -819,7 +819,7 @@ test('D27: a main checkout lists the open trees of its repo and asks what to do'
 
   assert.equal(
     (await sessionStart(h, main)).context,
-    ['Open task trees in this repo:', '- solo parked', '- epic backlog — 2 open children', '- single backlog — 1 open child', ASK_TREES].join('\n'),
+    ['Open task trees in this repo:', '- solo parked', '- epic in progress (1 of 2 open children started)', '- single in progress (1 of 1 open child started)', ASK_TREES].join('\n'),
   );
 });
 
@@ -1001,6 +1001,30 @@ test('D27: a lost child is not counted as open, and a lost root with only lost c
   recorded(h, main, 'gone', { location: ['- parent: epic', lost('gone')] });
   recorded(h, main, 'old', { location: [lost('old')], children: ['- older'] });
   recorded(h, main, 'older', { location: ['- parent: old', lost('older')] });
+
+  assert.equal((await sessionStart(h, main)).context, ['Open task trees in this repo:', '- epic backlog — 1 open child', ASK_TREES].join('\n'));
+});
+
+test('D27: a backlog root with a started open child reads in progress, counting only its open children', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'app');
+  backlog(h, main, 'epic', { children: ['- running', '- paused', '- idea', '- old', '- gone'] });
+  recorded(h, main, 'running', { location: ['- parent: epic'] });
+  recorded(h, main, 'paused', { location: ['- parent: epic', '- status: parked 2026-11-20'] });
+  backlog(h, main, 'idea', { location: ['- parent: epic'] });
+  retired(h, main, 'old', { location: ['- parent: epic'] });
+  recorded(h, main, 'gone', { location: ['- parent: epic', `- lost: 2026-11-22 — folder ${worktreeOf(main, 'gone')} not found`] });
+
+  assert.equal((await sessionStart(h, main)).context, ['Open task trees in this repo:', '- epic in progress (2 of 3 open children started)', ASK_TREES].join('\n'));
+});
+
+test('D27: a backlog root whose only children past the backlog are retired or lost stays backlog', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'app');
+  backlog(h, main, 'epic', { children: ['- idea', '- old', '- gone'] });
+  backlog(h, main, 'idea', { location: ['- parent: epic'] });
+  retired(h, main, 'old', { location: ['- parent: epic'] });
+  recorded(h, main, 'gone', { location: ['- parent: epic', `- lost: 2026-11-22 — folder ${worktreeOf(main, 'gone')} not found`] });
 
   assert.equal((await sessionStart(h, main)).context, ['Open task trees in this repo:', '- epic backlog — 1 open child', ASK_TREES].join('\n'));
 });
