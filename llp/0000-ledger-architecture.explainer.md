@@ -1114,7 +1114,8 @@ git-ignored files that do not come back on their own, such as `.env.local`:
 `git worktree remove` deletes ignored files without asking. Build and package
 folders, such as `node_modules/` and `build/`, are not counted. Nor are `ios/`
 and `android/` at the top of the checkout, which `expo prebuild` makes again in
-an Expo app that ignores them. `--force` skips
+an Expo app that ignores them. Nor is an ignored `.claude/evidence/`, which the
+retire archives before it removes the worktree. `--force` skips
 these checks. It never skips an evidence check, such as an archive copy whose
 evidence differs or a link in `.claude/evidence/`, as evidence would be lost.
 `--dry-run` prints the plan. It changes nothing but the remote-tracking branch

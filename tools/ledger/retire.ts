@@ -393,9 +393,14 @@ function stateFacts(folder: string, main: string, warnings: string[], verb: Verb
   return branchState(folder, main, currentBranch(folder), commitOf(folder, 'HEAD'), changes.length, warnings, verb);
 }
 
-/** The ignored files and folders of `folder` that `git worktree remove` deletes without --force and that do not come back on their own. */
+/** Retire archives this folder before it removes the worktree. */
+const EVIDENCE_ENTRY = '.claude/evidence/';
+
+/** The ignored files and folders of `folder` that `git worktree remove` deletes without --force, that do not come back on their own and that retire does not archive. */
 const lostIgnored = (folder: string): string[] =>
-  (allIgnoredPaths(folder) ?? fail(`Could not read the ignored files of ${folder}: git status failed.`)).filter((entry) => !comesBack(entry));
+  (allIgnoredPaths(folder) ?? fail(`Could not read the ignored files of ${folder}: git status failed.`)).filter(
+    (entry) => !comesBack(entry) && !entry.startsWith(EVIDENCE_ENTRY),
+  );
 
 /** The state of `branch`, checked out at `head`, read in `folder`, a checkout of the repo at `main`, with `dirty` uncommitted changes. */
 function branchState(folder: string, main: string, branch: string | undefined, head: string | undefined, dirty: number, warnings: string[], verb: Verb): BranchState {

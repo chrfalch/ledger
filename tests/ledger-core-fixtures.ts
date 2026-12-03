@@ -335,7 +335,7 @@ export function worktreeTask(h: string, main: string, fields: Omit<Fields, 'work
   const worktree = worktreeOf(main, fields.slug);
   git(h, main, 'worktree', 'add', '--quiet', '-b', `me/${fields.slug}`, worktree, 'main');
   const short = git(h, main, 'rev-parse', '--short', 'main');
-  mkdirSync(path.join(worktree, '.claude'));
+  mkdirSync(path.join(worktree, '.claude'), { recursive: true });
   return putActive(h, main, fields.slug, ledgerText({ ...fields, worktree, branch: `me/${fields.slug}`, base: `origin/main @ ${short}` }));
 }
 
