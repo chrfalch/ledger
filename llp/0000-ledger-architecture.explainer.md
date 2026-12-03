@@ -131,7 +131,10 @@ each:
   (`nameChildClone` in `tools/ledger/write.ts`).
 - `store`: `migrate` moves the ledgers between file, SQLite and git storage.
   `sync` pushes and pulls the ledgers of git storage, and `sync init` makes
-  its clone.
+  its clone. `pull` only pulls: it never pushes, and the only commit it can
+  make is one that the rebase it shares with `sync` may add to put archived
+  ledgers back as the repository has them. It does nothing for file and
+  SQLite storage.
 - `worktrees`: shows the linked worktrees. `prune` and `prune-orphans` delete
   their build folders. `shed` frees a linked worktree while its PR waits. It
   deletes what `prune` deletes, and the git-ignored package folders that come
@@ -149,6 +152,11 @@ each:
 - `root`: `on`, `off` and `status` of the operator's override of the
   pre-tool-use gates (see [Hooks](#hooks)). `on` lasts 30 minutes, or
   `--minutes`, from 1 to 240; run again, it sets a new end time.
+- `serve`: a local HTTP server on 127.0.0.1 that serves every task as JSON
+  and pushes changes as Server-Sent Events (`tools/ledger/serve.ts`). It reads
+  only through the CLI, and its reads never ask GitHub. It writes label edits a page
+  asks for, and on its own only the stage and done status of a task whose PR
+  merged. [LLP 0003](0003-task-server.decision.md) records the design.
 
 Two commands are for Claude Code and stay out of the help. `session` prints
 the ledgers a session in a folder works on. `hook` answers a Claude Code hook
@@ -293,7 +301,9 @@ Three stores implement the interfaces:
   archive ledgers in `~/.claude/ledger-data`, a clone of a private GitHub repository.
   It is the file store with other folders. After a command writes, it commits
   once and starts `ledger store sync --quiet` in the background, so a command
-  never waits for the network. Only the ledgers, the label colours in
+  never waits for the network. Any command, a read too, starts that sync when
+  the clone holds commits not pushed yet. `LEDGER_NO_BACKGROUND_SYNC=1` turns
+  it off; `ledger serve` sets it for its reads. Only the ledgers, the label colours in
   `labels/<label>.json`, a `.ledger-data` marker and a `.gitignore` are
   committed. Evidence, the old task list and the repo aliases stay on this
   machine.
@@ -314,7 +324,10 @@ that loses nothing (`clearLeftoverRebase` in `tools/ledger/clone.ts`; see
 [Known gaps](#known-gaps)). A pre-push hook in the clone runs
 the same secret scan (`tools/ledger/secret-scan.ts`). Both read a line of a task
 record also with its JSON escapes undone, so a secret after an escaped line
-break starts a line, as it does in Markdown.
+break starts a line, as it does in Markdown. `ledger store pull`
+(`pullLedgers`) fetches and rebases the same way, but pushes nothing and
+commits no ledger changed here. After a rebase it may add one commit that puts
+archived ledgers back as the repository has them.
 
 The rebase runs with `-X no-renames`. With rename detection on, git carried an
 edit to a stale backlog ledger into the active or archive file that the other
@@ -664,6 +677,15 @@ fallback colour of its name while the registry lacks it. The rows of
 have `labels` too, and so has the `ledger` of a `ledger worktrees --json` row.
 `--label <l>` on each of those commands, repeatable, keeps the rows that carry
 every label named.
+
+Each row has `kind` and `stage`. A record that names no kind gets `code`. A
+record that names no stage gets the first stage of its kind (`stageOf` in
+`tools/ledger/awareness.ts`). A parent's row has `children`: the children
+that `ledger tree show` gives, in the same order, each as `{ slug, main }`
+like `parent`. A row with no children has no `children` key.
+
+With `--no-pr-check`, `ledger list` and `ledger show` do not ask gh about
+PRs, so they mark no task done.
 
 Older versions kept a cache of it, the registry: `~/.claude/ledgers.json`, the
 `registry` table of `~/.claude/ledgers.db`, or `~/.claude/ledgers-git.json`.
@@ -1434,8 +1456,10 @@ each is left out when empty. `ledger tree remove` changes no labels.
 
 `ledger notes stage` tracks a task's stage, claims track the session that
 works on a task, and `ledger tree order` keeps a parent's child order. The
-code does not track PR state. `ledger notes step` sets a step's status as free
-text, and only rules guard most steps. [LLP 0001
+code does not track PR state, except `ledger serve`, which asks `gh` every
+few minutes while it runs ([LLP 0003](0003-task-server.decision.md)).
+`ledger notes step` sets a step's status as free text, and only rules guard
+most steps. [LLP 0001
 section 15](0001-ledger-workflow.plan.md#15-from-today-to-this-spec) lists each
 gap and the planned work.
 

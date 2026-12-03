@@ -12,6 +12,7 @@ const FULL_RUN_ONLY = [
   'tests/usage-pace.test.ts',
   'tests/derived-data-gate.test.ts',
   'tests/wizard-pty.test.ts',
+  'tests/ledger-serve-process.test.ts',
 ];
 
 const missing = FULL_RUN_ONLY.filter((file) => !existsSync(file));

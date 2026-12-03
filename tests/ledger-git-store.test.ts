@@ -415,6 +415,18 @@ test('without the test switch a command returns first, prints only its own outpu
   assert.ok(remoteFiles(bare).includes(`backlog/${APP}/fix-login.json`));
 });
 
+test('with LEDGER_NO_BACKGROUND_SYNC a read starts no background sync, even while the clone has commits its remote lacks', async (t) => {
+  const a = machine(t, remote(t));
+  await setUpHere(a);
+  await ledgerOkHere(a, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
+  const list = ['list', '--json', '--no-pr-check'];
+
+  ok(await runHere(a, list, { env: { ...machineEnv(a), LEDGER_NO_BACKGROUND_SYNC: '1' } }));
+  assert.equal(existsSync(backgroundPids(a.h)), false, 'the read started a background sync');
+  ok(await runHere(a, list, { env: machineEnv(a) }));
+  assert.equal(existsSync(backgroundPids(a.h)), true, 'without it, the same read starts the sync that pushes the new task');
+});
+
 // ------------------------------------------------------------------------------------------------------------ allowlist
 
 test('only allowlisted paths reach the remote: no evidence, lock or temporary file', async (t) => {

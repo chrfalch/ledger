@@ -5,7 +5,7 @@ import { withHint } from './migrate-repo-ids.js';
 import { isRepoKey, repoKey, repoLabel } from './repo-key.js';
 import { keyAndAliases, type Archive, type LedgerStore, type StoredLedger } from './store.js';
 import { asActiveTask } from './tasks.js';
-import { currentTask, markMergedDone, type Context } from './write.js';
+import { currentTask, markMergedDone, type Context, type MergedCheck } from './write.js';
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -44,11 +44,14 @@ export function namedRepos(store: LedgerStore, named: string, main: string | und
   return keyAndAliases(aliases, aliases.get(key) ?? key);
 }
 
+/** Without `prCheck`, gh is not asked whether the PR of an active task is merged, so showing it never marks it done. */
+export type ShowOptions = { prCheck?: boolean };
+
 /** The ledger `ledger show` prints without a slug: that of the active task of the worktree you are in. */
-export function ownLedger(context: Context): ShownLedger {
+export function ownLedger(context: Context, { prCheck = true }: ShowOptions = {}): ShownLedger {
   const { cwd, store } = context;
   const task = currentTask(store, cwd) ?? fail('No active task has the worktree you are in, so name one: ledger show <slug>');
-  return shownActive(context, store.active.read(task.repo, task.name) ?? fail(`The ledger ${task.file} is gone.`));
+  return shownActive(context, store.active.read(task.repo, task.name) ?? fail(`The ledger ${task.file} is gone.`), prCheck);
 }
 
 /**
@@ -57,10 +60,10 @@ export function ownLedger(context: Context): ShownLedger {
  */
 export type ShownLedger = StoredLedger & { host?: string; notice?: string };
 
-/** `entry`, an active record, marked done when its merged PR makes it so, with the machine its task is on when that is another one. */
-function shownActive(context: Context, entry: StoredLedger): ShownLedger {
+/** `entry`, an active record, marked done when `prCheck` is on and its merged PR makes it so, with the machine its task is on when that is another one. */
+function shownActive(context: Context, entry: StoredLedger, prCheck: boolean): ShownLedger {
   const task = asActiveTask(context.store, entry);
-  const { marked, notice } = markMergedDone(context, task);
+  const { marked, notice }: MergedCheck = prCheck ? markMergedDone(context, task) : { marked: false };
   const shown = marked ? (context.store.active.read(entry.repo, entry.name) ?? entry) : entry;
   return { ...shown, ...(task.host === undefined ? {} : { host: task.host }), ...(notice === undefined ? {} : { notice }) };
 }
@@ -71,11 +74,15 @@ function shownActive(context: Context, entry: StoredLedger): ShownLedger {
  * archive copy of `slug`. The store is searched under the repo's key and its old keys together. With `archived`, the
  * active and backlog ledgers are skipped.
  */
-export function shownLedger(context: Context, slug: string, { repo: named, archived = false }: { repo?: string; archived?: boolean }): ShownLedger {
+export function shownLedger(
+  context: Context,
+  slug: string,
+  { repo: named, archived = false, prCheck = true }: { repo?: string; archived?: boolean } & ShowOptions,
+): ShownLedger {
   const { cwd, store } = context;
   const active = (repo: string): ShownLedger | undefined => {
     const entry = store.active.read(repo, slug);
-    return entry && shownActive(context, entry);
+    return entry && shownActive(context, entry, prCheck);
   };
   if (!isPlainName(slug)) fail(`"${slug}" cannot name a ledger. A name is not empty and holds no .., / or \\.`);
   const main = mainCheckout(cwd);

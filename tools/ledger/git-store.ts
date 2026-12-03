@@ -25,9 +25,13 @@ export function onBackgroundSyncForTests(started: (pid: number) => void): void {
   backgroundSyncStarted = started;
 }
 
-/** Pushes in a process of its own that outlives this command. LEDGER_TEST_NO_BACKGROUND_SYNC lets a test sync when it chooses. */
+/**
+ * Pushes in a process of its own that outlives this command. LEDGER_NO_BACKGROUND_SYNC turns it off for a command run
+ * only to read, as ledger serve runs its reads; LEDGER_TEST_NO_BACKGROUND_SYNC lets a test sync when it chooses.
+ */
 function startBackgroundSync(paths: LedgerPaths): void {
-  if (runEnv().LEDGER_TEST_NO_BACKGROUND_SYNC) return;
+  const env = runEnv();
+  if (env.LEDGER_NO_BACKGROUND_SYNC || env.LEDGER_TEST_NO_BACKGROUND_SYNC) return;
   const child = spawn(process.execPath, [ledgerBin, 'store', 'sync', '--quiet'], { cwd: paths.home, detached: true, stdio: 'ignore', env: { ...cloneEnv(), HOME: paths.home } });
   child.on('error', () => {});
   child.unref();
