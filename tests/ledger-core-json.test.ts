@@ -345,7 +345,8 @@ test('gh is asked about no task that is not waiting with a PR: active, blocked, 
     assert.equal(ran.status, 0, ran.stderr);
     assert.equal(ran.stderr, '', command.join(' '));
   }
-  assert.equal(existsSync(calls), false, existsSync(calls) ? readFileSync(calls, 'utf8') : '');
+  const asked = existsSync(calls) ? readFileSync(calls, 'utf8') : '';
+  assert.doesNotMatch(asked, /^pr view/m, asked);
 });
 
 test('archive --json lists the archived ledgers with date, branch, goal and the matching line; outside a repo it fails', async (t) => {

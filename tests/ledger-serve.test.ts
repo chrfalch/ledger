@@ -6,7 +6,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { Failure } from '../tools/ledger/failure.js';
 import { reclaimGuard } from '../tools/ledger/lock.js';
-import { startServer, type CliRun, type CliRunner, type LedgerServer } from '../tools/ledger/serve.js';
+import { ghRunner, startServer, type CliRun, type CliRunner, type LedgerServer } from '../tools/ledger/serve.js';
 import { home, runInProcess } from './ledger-core-fixtures.js';
 
 const LIST_ARGS = ['list', '--archived', '--json', '--no-pr-check'];
@@ -309,6 +309,71 @@ test('ledger serve is in the help, with its port', async (t) => {
   assert.match(own.stdout, /--port <n>/);
   assert.match(own.stdout, /7420/);
   assert.match(own.stdout, /127\.0\.0\.1/);
+  assert.match(own.stdout, /reviewState/);
+});
+
+test("the server's gh asks GitHub's GraphQL API for the PR's state, draft flag and review threads, and fails when gh does", async (t) => {
+  const h = home(t);
+  const stubs = path.join(h, 'stub-bin');
+  const answer = JSON.stringify({ data: { repository: { pullRequest: { state: 'OPEN', mergedAt: null, isDraft: false, reviewThreads: { totalCount: 2, nodes: [{ isResolved: true }, { isResolved: false }] } } } } });
+  const script = [
+    '#!/bin/sh',
+    'case "$*" in',
+    `  'api graphql -f query='*' -f owner=me -f name=app -F number=7') printf '%s\\n' '${answer}' ;;`,
+    `  'api graphql -f query='*' -F owner={owner} -F name={repo} -F number=9') [ "$(pwd -P)" = '${h}' ] && printf '%s\\n' '${answer}' ;;`,
+    '  *) echo "gh: not logged in" >&2; exit 4 ;;',
+    'esac',
+    '',
+  ];
+  writeFileSync(path.join(stubs, 'gh'), script.join('\n'));
+  const gh = ghRunner({ ...process.env, PATH: `${stubs}${path.delimiter}${process.env.PATH ?? ''}` });
+  const { signal } = new AbortController();
+  assert.deepEqual(await gh({ pr: 'https://github.com/me/app/pull/7', main: h }, signal), { state: 'OPEN', mergedAt: null, isDraft: false, unresolvedThreads: 1 });
+  await assert.rejects(gh({ pr: 'https://github.com/me/app/pull/8', main: h }, signal), /not logged in/);
+  assert.equal((await gh({ pr: '9', main: h }, signal)).unresolvedThreads, 1, 'a number is asked in the checkout, whose repo gh fills in');
+  await assert.rejects(gh({ pr: '9' }, signal), /9 names a PR only in the task's own checkout, and the task has none/);
+  await assert.rejects(gh({ pr: 'PR seven', main: h }, signal), /PR seven/);
+});
+
+test("the server's gh reads a PR address in a browser's form, and asks gh pr view for the state alone of a PR its query cannot name: an address anywhere, anything else in the checkout", async (t) => {
+  const h = home(t);
+  const stubs = path.join(h, 'stub-bin');
+  const facts = JSON.stringify({ data: { repository: { pullRequest: { state: 'OPEN', mergedAt: null, isDraft: false, reviewThreads: { totalCount: 0, nodes: [] } } } } });
+  const merged = JSON.stringify({ state: 'MERGED', mergedAt: '2026-12-02T10:00:00Z' });
+  const script = [
+    '#!/bin/sh',
+    'case "$*" in',
+    `  'api graphql -f query='*' -f owner=me -f name=app -F number=7') printf '%s\\n' '${facts}' ;;`,
+    `  'pr view https://github.example.com/me/app/pull/8 --json state,mergedAt') [ "$(pwd -P)" != '${h}' ] && printf '%s\\n' '${merged}' ;;`,
+    `  'pr view me/fix --json state,mergedAt') [ "$(pwd -P)" = '${h}' ] && printf '%s\\n' '${merged}' ;;`,
+    '  *) echo "gh: not logged in" >&2; exit 4 ;;',
+    'esac',
+    '',
+  ];
+  writeFileSync(path.join(stubs, 'gh'), script.join('\n'));
+  const gh = ghRunner({ ...process.env, PATH: `${stubs}${path.delimiter}${process.env.PATH ?? ''}` });
+  const { signal } = new AbortController();
+  assert.deepEqual(await gh({ pr: 'https://github.com/me/app/pull/7/files', main: h }, signal), { state: 'OPEN', mergedAt: null, isDraft: false, unresolvedThreads: 0 });
+  const state = { state: 'MERGED', mergedAt: '2026-12-02T10:00:00Z' };
+  assert.deepEqual(await gh({ pr: 'https://github.example.com/me/app/pull/8', main: h, stateOnly: true }, signal), state, 'an address, outside the checkout');
+  assert.deepEqual(await gh({ pr: 'me/fix', main: h, stateOnly: true }, signal), state, 'a branch, in the checkout');
+  await assert.rejects(gh({ pr: 'me/fix', stateOnly: true }, signal), /me\/fix names a PR only in the task's own checkout, and the task has none/);
+});
+
+test("the server's gh asks github.com about a PR address in any case, whatever host GH_HOST names, and outside any checkout", async (t) => {
+  const h = home(t);
+  const stubs = path.join(h, 'stub-bin');
+  const log = path.join(h, 'gh-calls');
+  const facts = JSON.stringify({ data: { repository: { pullRequest: { state: 'OPEN', mergedAt: null, isDraft: false, reviewThreads: { totalCount: 0, nodes: [] } } } } });
+  writeFileSync(path.join(stubs, 'gh'), `#!/bin/sh\nprintf '%s' "$*" | tr '\\n' ' ' >> '${log}'\necho >> '${log}'\nprintf '%s\\n' '${facts}'\n`);
+  const gh = ghRunner({ ...process.env, GH_HOST: 'github.example.com', PATH: `${stubs}${path.delimiter}${process.env.PATH ?? ''}` });
+  const { signal } = new AbortController();
+  for (const pr of ['https://github.com/me/app/pull/7', 'HTTP://WWW.GITHUB.COM/me/app/pull/7']) {
+    assert.deepEqual(await gh({ pr }, signal), { state: 'OPEN', mergedAt: null, isDraft: false, unresolvedThreads: 0 }, pr);
+  }
+  const calls = readFileSync(log, 'utf8').trimEnd().split('\n');
+  assert.equal(calls.length, 2);
+  for (const call of calls) assert.match(call, /^api graphql .* --hostname github\.com .*-f owner=me -f name=app -F number=7$/);
 });
 
 test('ledger serve refuses a port that is not one', async (t) => {

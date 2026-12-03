@@ -6,9 +6,11 @@ import path from 'node:path';
 import { clonePaths } from './clone.js';
 import { fail } from './failure.js';
 import { fileStoreRoots } from './file-store.js';
+import { parsePrFacts, pinnedPrFactsArgs, prQuery } from './git.js';
 import { isLabel } from './labels.js';
 import { holdLock } from './lock.js';
 import { ledgerBin, ledgerPaths } from './paths.js';
+import { reviewStateOf } from './review-state.js';
 import { readStorage } from './settings.js';
 import { sqliteFile } from './sqlite-store.js';
 import { byCodeUnit } from './store.js';
@@ -34,9 +36,14 @@ export type CliKind = 'read' | 'write';
 /** Runs the ledger command line with `args`, without `ledger` itself, and gives what it printed; stops it once `signal` aborts. */
 export type CliRunner = (args: string[], signal: AbortSignal, kind: CliKind) => Promise<CliRun>;
 
-export type PrState = { state: string; mergedAt: string | null };
-/** Asks GitHub for the state of the PR `pr`, a URL, or a number in the checkout `main`; stops once `signal` aborts. */
-export type GhRunner = (task: { pr: string; main?: string }, signal: AbortSignal) => Promise<PrState>;
+/** What GitHub says of a PR; a PR whose draft flag is left out gets no review state, and one whose thread count is left out is ready. */
+export type PrState = { state: string; mergedAt: string | null; isDraft?: boolean; unresolvedThreads?: number };
+/**
+ * Asks GitHub about the PR `pr`, a URL, or else one the checkout `main` names, such as a number: with the GraphQL query
+ * of `prFactsArgs`, or with `stateOnly`, for a PR that query cannot name, with gh pr view for its state and merge time
+ * alone. Stops once `signal` aborts.
+ */
+export type GhRunner = (task: { pr: string; main?: string; stateOnly?: boolean }, signal: AbortSignal) => Promise<PrState>;
 export type PrChange = { repo: string; slug: string; url: string; state: string; previous: string; mergedAt: string | null };
 
 /** Calls `callback` once after `ms`, unless the function it gives back is called first. */
@@ -117,20 +124,33 @@ export function cliRunner({ cwd, env }: { cwd: string; env: NodeJS.ProcessEnv })
     });
 }
 
-/** Runs `gh pr view` with `env`: in the task's checkout for a PR number, which names a PR only there. */
+const isAddress = (pr: string): boolean => /^https?:\/\//i.test(pr);
+
+/** The state and merge time in what `gh pr view --json state,mergedAt` printed. */
+function viewedState(stdout: string): PrState | { error: string } {
+  try {
+    const view: unknown = JSON.parse(stdout);
+    if (isRecord(view) && typeof view.state === 'string') return { state: view.state, mergedAt: typeof view.mergedAt === 'string' ? view.mergedAt : null };
+  } catch {
+    // Not JSON: the same answer as JSON without a state.
+  }
+  return { error: 'gh pr view printed no PR state' };
+}
+
+/** Runs gh with `env`: in the task's checkout for a PR that is no address, which names a PR only there. */
 export function ghRunner(env: NodeJS.ProcessEnv): GhRunner {
-  return ({ pr, main }, signal) =>
+  return ({ pr, main, stateOnly = false }, signal) =>
     new Promise((resolve, reject) => {
-      const cwd = /^https?:\/\//.test(pr) ? undefined : main;
-      execFile('gh', ['pr', 'view', pr, '--json', 'state,mergedAt'], { cwd, env, signal, timeout: GH_TIMEOUT_MS }, (error, stdout, stderr) => {
+      const args = stateOnly ? ['pr', 'view', pr, '--json', 'state,mergedAt'] : pinnedPrFactsArgs(pr);
+      if (args === undefined) return reject(new Error(`${pr} names no GitHub PR.`));
+      const address = isAddress(pr);
+      if (!address && main === undefined) return reject(new Error(`${pr} names a PR only in the task's own checkout, and the task has none.`));
+      const cwd = address ? undefined : main;
+      execFile('gh', args, { cwd, env, signal, timeout: GH_TIMEOUT_MS }, (error, stdout, stderr) => {
         if (error) return reject(new Error(stderr.trim() || error.message));
-        try {
-          const view: unknown = JSON.parse(stdout);
-          if (isRecord(view) && typeof view.state === 'string') return resolve({ state: view.state, mergedAt: typeof view.mergedAt === 'string' ? view.mergedAt : null });
-        } catch {
-          // Not JSON: the same answer as JSON without a state.
-        }
-        reject(new Error('gh pr view printed no PR state.'));
+        const answer = stateOnly ? viewedState(stdout) : parsePrFacts(stdout);
+        if ('error' in answer) reject(new Error(`${answer.error}.`));
+        else resolve(answer);
       });
     });
 }
@@ -191,7 +211,7 @@ function tasksOf(ran: CliRun): unknown[] {
   return listing.tasks as unknown[];
 }
 
-type PolledTask = { repo: string; slug: string; pr: string; waiting: boolean; main?: string; stage?: string };
+type PolledTask = { repo: string; slug: string; pr: string; waiting: boolean; main?: string; kind?: string; stage?: string };
 
 /**
  * The listed tasks whose PR state can still change what the task is: those with a PR that are neither done nor retired,
@@ -200,9 +220,10 @@ type PolledTask = { repo: string; slug: string; pr: string; waiting: boolean; ma
 const polledTasks = (tasks: unknown[]): PolledTask[] =>
   tasks.flatMap((task) => {
     if (!isRecord(task)) return [];
-    const { repo, slug, pr, main, stage, status, place, elsewhere } = task;
+    const { repo, slug, pr, main, kind, stage, status, place, elsewhere } = task;
     if (typeof repo !== 'string' || typeof slug !== 'string' || typeof pr !== 'string' || status === 'done' || place === 'archive' || elsewhere === true) return [];
-    return [{ repo, slug, pr, waiting: status === 'waiting', ...(typeof main === 'string' ? { main } : {}), ...(typeof stage === 'string' ? { stage } : {}) }];
+    const known = { ...(typeof main === 'string' ? { main } : {}), ...(typeof kind === 'string' ? { kind } : {}), ...(typeof stage === 'string' ? { stage } : {}) };
+    return [{ repo, slug, pr, waiting: status === 'waiting', ...known }];
   });
 
 type TaskName = { repo: string; slug: string };
@@ -226,15 +247,17 @@ type Followed = {
   snapshot: () => Snapshot | undefined;
   /** Resolves at once while a list is held; else once a load has run, which may fail. */
   loaded: () => Promise<void>;
+  /** Listed tasks with the review state that the last PR poll gives each, as the held list carries them. */
+  withReviewStates: (tasks: unknown[]) => unknown[];
 };
 
-const unfollowed: Followed = { snapshot: () => undefined, loaded: () => Promise.resolve() };
+const unfollowed: Followed = { snapshot: () => undefined, loaded: () => Promise.resolve(), withReviewStates: (tasks) => tasks };
 
 /**
  * Loads the task list at once, and again after the store changes, after each store pull and after a PR changes state;
- * sends each list that differs from the one before as `snapshot`. For a polled task that waits and whose PR is merged,
- * it tries at each PR poll to pass the pr stage and mark the task done, until done goes through, and sends each try as
- * `write`. Stops every timer, watcher and write once `signal` aborts.
+ * sends each list, with the review state each PR poll gives a task, that differs from the one before as `snapshot`. For
+ * a polled task that waits and whose PR is merged, it tries at each PR poll to pass the pr stage and mark the task done,
+ * until done goes through, and sends each try as `write`. Stops every timer, watcher and write once `signal` aborts.
  */
 function followChanges(
   { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, debounceMs = DEBOUNCE_MS, watchPath = watchRecursively, schedule = scheduleTimeout }: ChangeOptions,
@@ -279,7 +302,32 @@ function followChanges(
     after(ms, turn);
   };
 
-  let held: Snapshot & { text: string; polled: PolledTask[] } | undefined;
+  /** The PR answers, by `prQuery` key, that the review states of the held list come from; a poll replaces them once it ends. */
+  let published = new Map<string, PrState>();
+  const prKeyOf = ({ pr, repo, main }: PolledTask): string | undefined => prQuery(pr, repo, main)?.key;
+  const reviewStateOfRow = (row: unknown) => {
+    const [task] = polledTasks([row]);
+    if (task === undefined) return undefined;
+    const key = prKeyOf(task);
+    return key === undefined ? undefined : reviewStateOf(task.kind, task.stage, published.get(key));
+  };
+  const withReviewStates = (tasks: unknown[]): unknown[] =>
+    tasks.map((row) => {
+      const reviewState = reviewStateOfRow(row);
+      return reviewState === undefined || !isRecord(row) ? row : { ...row, reviewState };
+    });
+
+  let listed: { tasks: unknown[]; polled: PolledTask[] } | undefined;
+  let held: (Snapshot & { text: string }) | undefined;
+  /** Sends the listed tasks, with their review states, as `snapshot` when they differ from those held. */
+  const publish = (): void => {
+    if (listed === undefined || signal.aborted) return;
+    const tasks = withReviewStates(listed.tasks);
+    const text = canonical(tasks);
+    if (held?.text === text) return;
+    held = { version: (held?.version ?? 0) + 1, tasks, text };
+    broadcast('snapshot', { version: held.version, tasks });
+  };
   const load = async (): Promise<void> => {
     let tasks: unknown[];
     try {
@@ -287,10 +335,9 @@ function followChanges(
     } catch (error) {
       return report('Could not read the task list', error);
     }
-    const text = canonical(tasks);
-    if (signal.aborted || held?.text === text) return;
-    held = { version: (held?.version ?? 0) + 1, tasks, text, polled: polledTasks(tasks) };
-    broadcast('snapshot', { version: held.version, tasks });
+    if (signal.aborted) return;
+    listed = { tasks, polled: polledTasks(tasks) };
+    publish();
   };
 
   let refreshing: Promise<void> | undefined;
@@ -382,14 +429,9 @@ function followChanges(
   /** The last state seen of each polled task's PR, and whether the server has marked the task done for that PR in this run. */
   const prStates = new Map<string, { url: string; state: string; recorded: boolean }>();
   const ghSlot = limiter(MAX_GH_RUNS, signal);
-  const checkPr = async (task: PolledTask): Promise<void> => {
-    const { repo, slug, pr, main } = task;
-    let seen: PrState;
-    try {
-      seen = await ghSlot(() => gh({ pr, main }, signal));
-    } catch (error) {
-      return report(`Could not read the state of PR ${pr} of ${slug}`, error);
-    }
+  /** Sends a change of the state of `task`'s PR as `pr`, and marks the task done once the PR is merged and the task waits. */
+  const settlePr = async (task: PolledTask, seen: PrState): Promise<void> => {
+    const { repo, slug, pr } = task;
     const key = taskKey(task);
     const before = prStates.get(key);
     const known = before !== undefined && before.url === pr ? before : undefined;
@@ -411,10 +453,47 @@ function followChanges(
     if (merged !== undefined) latest.recorded = await recordMerged(merged);
     if (changed || merged !== undefined) void refresh();
   };
+  /**
+   * How a poll asks about the PR of `task`, under a key that every task naming that PR shares: with the GraphQL query
+   * when `prQuery` names the PR; else with gh pr view for its state alone, such as for a PR on GitHub Enterprise, so
+   * that a merged one still marks its waiting task done. A PR that is no address is asked only in the task's checkout,
+   * so not at all for a task with none.
+   */
+  const pollOf = (task: PolledTask): { key: string; stateOnly: boolean } | undefined => {
+    const { pr, main } = task;
+    const key = prKeyOf(task);
+    if (key !== undefined) return { key, stateOnly: false };
+    if (isAddress(pr)) return { key: `gh pr view ${pr}`, stateOnly: true };
+    return main === undefined ? undefined : { key: `gh pr view ${pr} in ${main}`, stateOnly: true };
+  };
+  /** Asks once about each PR the polled tasks name; an answer that fails keeps the one the poll before published. */
   const pollPrs = async (): Promise<void> => {
-    await Promise.all((held?.polled ?? []).map(checkPr));
-    const polled = new Set((held?.polled ?? []).map(taskKey));
-    for (const key of prStates.keys()) if (!polled.has(key)) prStates.delete(key);
+    const byPr = new Map<string, { stateOnly: boolean; tasks: PolledTask[] }>();
+    for (const task of listed?.polled ?? []) {
+      const poll = pollOf(task);
+      if (poll !== undefined) byPr.set(poll.key, { stateOnly: poll.stateOnly, tasks: [...(byPr.get(poll.key)?.tasks ?? []), task] });
+    }
+    const answers = new Map(published);
+    await Promise.all(
+      [...byPr].map(async ([key, { stateOnly, tasks }]) => {
+        // An address names the PR wherever gh runs, a number only in the repo that gh finds for the checkout.
+        const { slug, pr, main } = tasks.find((task) => isAddress(task.pr)) ?? tasks[0];
+        let seen: PrState;
+        try {
+          seen = await ghSlot(() => gh({ pr, main, stateOnly }, signal));
+        } catch (error) {
+          return report(`Could not read the state of PR ${pr} of ${slug}`, error);
+        }
+        if (!stateOnly) answers.set(key, seen);
+        for (const task of tasks) await settlePr(task, seen);
+      }),
+    );
+    const polled = listed?.polled ?? [];
+    const tasks = new Set(polled.map(taskKey));
+    for (const key of prStates.keys()) if (!tasks.has(key)) prStates.delete(key);
+    const prs = new Set(polled.flatMap((task) => prKeyOf(task) ?? []));
+    published = new Map([...answers].filter(([key]) => prs.has(key)));
+    publish();
   };
 
   void refresh();
@@ -423,6 +502,7 @@ function followChanges(
   return {
     snapshot: () => held && { version: held.version, tasks: held.tasks },
     loaded: () => (held === undefined ? (refreshing ?? refresh()) : Promise.resolve()),
+    withReviewStates,
   };
 }
 
@@ -566,7 +646,7 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
     for (const stream of streams) stream.write(text);
   };
 
-  const read = async (response: ServerResponse, args: string[]): Promise<void> => {
+  const read = async (response: ServerResponse, args: string[], shape: (output: unknown) => unknown = (output) => output): Promise<void> => {
     const command = commandOf(args);
     let ran: CliRun;
     try {
@@ -579,11 +659,15 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
       return sendJson(response, 502, { ok: false, error: `${command} exited ${ran.code}${reason === undefined ? '.' : `: ${reason}`}`, stderr: tail(ran.stderr) });
     }
     try {
-      sendJson(response, 200, JSON.parse(ran.stdout));
+      sendJson(response, 200, shape(JSON.parse(ran.stdout)));
     } catch {
       sendJson(response, 502, { ok: false, error: `${command} printed no JSON.`, stderr: tail(ran.stderr) });
     }
   };
+
+  /** The listing GET /tasks gives: ledger list asks GitHub nothing, so the review states come from the last PR poll, as in hello and snapshot. */
+  const listingWithReviewStates = (listing: unknown): unknown =>
+    isRecord(listing) && Array.isArray(listing.tasks) ? { ...listing, tasks: followed.withReviewStates(listing.tasks) } : listing;
 
   /** The task as its writes name it: by its main checkout, the `main` of its live row in `ledger list`, as followChanges names it. */
   const writeTarget = async (named: TaskName): Promise<(TaskName & { main: string }) | Refusal> => {
@@ -691,7 +775,7 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
     const route = segments?.join('/');
     if (args === undefined && route !== 'health' && route !== 'events') return sendJson(response, 404, { ok: false, error: `No route ${request.url}.` });
     if (request.method !== 'GET') return sendJson(response, 405, { ok: false, error: `${request.url} takes GET only.` }, { Allow: 'GET' });
-    if (args !== undefined) return void read(response, args);
+    if (args !== undefined) return void read(response, args, route === 'tasks' ? listingWithReviewStates : undefined);
     if (route === 'health') return sendJson(response, 200, { ok: true, pid: process.pid, startedAt, clients: streams.size });
     void openStream(response).catch(() => response.destroy());
   });

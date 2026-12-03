@@ -17,7 +17,7 @@ import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
 import { parseLedger, planProgress } from './format.js';
 import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, PR_GATE, prQuestion, RETRO_GATE, retroQuestion } from './gates.js';
-import { checkoutRoot, limitGitCalls, mainCheckout, resetGitLimits } from './git.js';
+import { checkoutRoot, limitGitCalls, mainCheckout, prFacts, prQuery, resetGitLimits, type PrFacts } from './git.js';
 import { logHookFailure, oneLine } from './hook-failures.js';
 import { answerHook, HOOK_EVENTS, sessionLedgers, sessionTitle, type HookContext, type HookEvent } from './hooks.js';
 import { KINDS, STAGES } from './kinds.js';
@@ -31,6 +31,7 @@ import { migrateRecords } from './migrate-records.js';
 import { migrateRepoIds } from './migrate-repo-ids.js';
 import { pendingMoves, pendingText } from './pending.js';
 import { repairStore, SEARCH_DEPTH, type RepairContext } from './repair.js';
+import { reviewStateOf } from './review-state.js';
 import {
   addConstraint,
   addConstraintText,
@@ -171,6 +172,25 @@ function listed(task: Task, retiredCopyOf?: string) {
     ...(task.archived === undefined ? {} : { archived: task.archived }),
     ...(retiredCopyOf === undefined ? {} : { retiredCopyOf }),
   };
+}
+
+/**
+ * What GitHub says of the PR of each task that can have a review state: one with a PR that is neither done, retired nor
+ * elsewhere, the tasks ledger serve polls. Each PR is asked once, all at once; a task GitHub gives no answer for is left out.
+ */
+function reviewedPrs(tasks: Task[]): Map<Task, PrFacts> {
+  const asked = tasks.flatMap((task) => {
+    const { pr } = task.ledger.location;
+    const query = pr === undefined || task.status === 'done' || task.place === 'archive' || task.elsewhere ? undefined : prQuery(pr, task.repo, task.main);
+    return query === undefined ? [] : [{ task, query }];
+  });
+  const facts = prFacts(asked.map(({ query }) => query));
+  return new Map(
+    asked.flatMap(({ task, query }) => {
+      const answer = facts.get(query.key);
+      return answer === undefined ? [] : [[task, answer] as const];
+    }),
+  );
 }
 
 /**
@@ -442,8 +462,11 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       )
       .option('--archived', 'list the retired tasks too')
       .addOption(labelFilter('tasks'))
-      .option('--no-pr-check', PR_CHECK_HELP)
-      .option('--json', 'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}')
+      .option('--no-pr-check', 'do not ask GitHub about PRs, and so never mark a task done or give one a reviewState')
+      .option(
+        '--json',
+        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task has no reviewState when it is done, retired or elsewhere, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
+      )
       .action(({ archived = false, label = [], prCheck }: { archived?: boolean; prCheck: boolean } & LabelOption) => {
         const labels = labelsOf(label);
         const found = list(context, archived);
@@ -453,7 +476,12 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         for (const { notice } of checks) if (notice !== undefined) console.error(notice);
         const shown = tasks.flatMap((task) => task.ledger.location.labels ?? []);
         if (json) {
-          const rows = tasks.map((task) => ({ ...listed(task, copies.get(task)?.name), ...childrenField(task, all) }));
+          const prs = prCheck ? reviewedPrs(tasks) : new Map<Task, PrFacts>();
+          const rows = tasks.map((task) => {
+            const row = { ...listed(task, copies.get(task)?.name), ...childrenField(task, all) };
+            const reviewState = reviewStateOf(row.kind, row.stage, prs.get(task));
+            return reviewState === undefined ? row : { ...row, reviewState };
+          });
           printJson({ tasks: realMains(rows), labelColours: labelColours(context.store.labels.read(), shown) });
         } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, painter(), copies));
       });
@@ -1172,7 +1200,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   program
     .command('serve')
     .description(
-      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port> gets 403. /events opens with a hello event that carries the task list, then sends a snapshot event each time that list changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh every 3 minutes about each PR of a task that is not done. On its own it writes only for the merged PR of a waiting task: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1.',
+      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port> gets 403. /events opens with a hello event that carries the task list, then sends a snapshot event each time that list changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh every 3 minutes about each PR of a task that is not done, retired or on another machine. From that answer each task row of /tasks, hello and snapshot gets the reviewState that ledger list --json gives, and a change of it is a snapshot. No row carries reviewState until the first PR poll ends, about 3 minutes after the server starts. On its own it writes only for the merged PR of a waiting task: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1.',
     )
     .option('--port <n>', 'the port to listen on', String(DEFAULT_PORT))
     .action(async ({ port }: { port: string }) => {
