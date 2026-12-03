@@ -115,7 +115,10 @@ field. [observed] (tools/ledger/cli.ts, tools/ledger/write.ts)
 Both ask about each PR once, however many tasks name it and however they
 write it. A github.com address also counts in the forms a browser gives:
 over `http://`, at `www.`, or with a trailing slash, a tab such as `/files`,
-a query or a fragment. The ledger keeps the PR as it was written. Each PR
+a query or a fragment, with the scheme and host in any case. The ledger keeps
+the PR as it was written. The query for an address always goes to
+github.com (`gh api --hostname github.com`), so a `GH_HOST` that names
+another server cannot answer for a github.com PR. Each PR
 has one key, its repo key and number, such as `github.com/me/app#7`, in
 lowercase because GitHub ignores the case of owner and repo. So an address
 and a bare number in a checkout of that repo share one query, which asks by
