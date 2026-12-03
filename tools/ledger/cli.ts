@@ -17,7 +17,7 @@ import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
 import { parseLedger, planProgress } from './format.js';
 import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, PR_GATE, prQuestion, RETRO_GATE, retroQuestion } from './gates.js';
-import { checkoutRoot, limitGitCalls, mainCheckout, resetGitLimits } from './git.js';
+import { checkoutRoot, limitGitCalls, mainCheckout, prFacts, resetGitLimits, type PrFacts } from './git.js';
 import { logHookFailure, oneLine } from './hook-failures.js';
 import { answerHook, HOOK_EVENTS, sessionLedgers, sessionTitle, type HookContext, type HookEvent } from './hooks.js';
 import { KINDS, STAGES } from './kinds.js';
@@ -31,6 +31,7 @@ import { migrateRecords } from './migrate-records.js';
 import { migrateRepoIds } from './migrate-repo-ids.js';
 import { pendingMoves, pendingText } from './pending.js';
 import { repairStore, SEARCH_DEPTH, type RepairContext } from './repair.js';
+import { reviewStateOf } from './review-state.js';
 import {
   addConstraint,
   addConstraintText,
@@ -171,6 +172,24 @@ function listed(task: Task, retiredCopyOf?: string) {
     ...(task.archived === undefined ? {} : { archived: task.archived }),
     ...(retiredCopyOf === undefined ? {} : { retiredCopyOf }),
   };
+}
+
+/**
+ * What GitHub says of the PR of each task that can have a review state: one with a PR that is neither done, retired nor
+ * elsewhere, the tasks ledger serve polls. All are asked at once; a task GitHub gives no answer for is left out.
+ */
+function reviewedPrs(context: Context, tasks: Task[]): Map<Task, PrFacts> {
+  const asked = tasks.flatMap((task) => {
+    const { pr } = task.ledger.location;
+    return pr === undefined || task.status === 'done' || task.place === 'archive' || task.elsewhere ? [] : [{ task, pr, folder: task.main ?? context.cwd }];
+  });
+  const facts = prFacts(asked);
+  return new Map(
+    asked.flatMap(({ task }, index) => {
+      const answer = facts[index];
+      return 'error' in answer ? [] : [[task, answer] as const];
+    }),
+  );
 }
 
 /**
@@ -442,8 +461,11 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       )
       .option('--archived', 'list the retired tasks too')
       .addOption(labelFilter('tasks'))
-      .option('--no-pr-check', PR_CHECK_HELP)
-      .option('--json', 'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}')
+      .option('--no-pr-check', `${PR_CHECK_HELP} or give one a reviewState`)
+      .option(
+        '--json',
+        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready"; a task that is done, retired or elsewhere has none',
+      )
       .action(({ archived = false, label = [], prCheck }: { archived?: boolean; prCheck: boolean } & LabelOption) => {
         const labels = labelsOf(label);
         const found = list(context, archived);
@@ -453,7 +475,12 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         for (const { notice } of checks) if (notice !== undefined) console.error(notice);
         const shown = tasks.flatMap((task) => task.ledger.location.labels ?? []);
         if (json) {
-          const rows = tasks.map((task) => ({ ...listed(task, copies.get(task)?.name), ...childrenField(task, all) }));
+          const prs = prCheck ? reviewedPrs(context, tasks) : new Map<Task, PrFacts>();
+          const rows = tasks.map((task) => {
+            const row = { ...listed(task, copies.get(task)?.name), ...childrenField(task, all) };
+            const reviewState = reviewStateOf(row.kind, row.stage, prs.get(task));
+            return reviewState === undefined ? row : { ...row, reviewState };
+          });
           printJson({ tasks: realMains(rows), labelColours: labelColours(context.store.labels.read(), shown) });
         } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, painter(), copies));
       });
