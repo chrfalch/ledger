@@ -890,7 +890,9 @@ because its turn end does not clear the session.
   into a task's worktree. A thread rename is recorded only when it succeeds, so
   a failed one is tried again at the next of these points or turn end. /rename
   stays at the turn end, because the engine refuses a command while a turn runs.
-  Each prompt also gets the low-disk line of `session-start` as context, when
+  A `go <slug>` prompt or `/ledger:go` that claims a task also unsettles the
+  calling T3 thread, so a thread that a retire settled becomes active again
+  (LLP 0001 D61). Each prompt also gets the low-disk line of `session-start` as context, when
   the free space is under `LEDGER_DISK_WARN_GB`.
 - `pre-compact`: tells the compaction to keep the task's slug, worktree path
   and next step.
