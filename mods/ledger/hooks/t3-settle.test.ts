@@ -100,7 +100,7 @@ for (const [name, answer] of [
     const w = world(on, {}, { cwd: CWD, t3: 'renames' })
     on('tool.call', { tool: 'Bash' }, async () => answer)
 
-    await $.tool.call({ tool: 'Bash', command: 'printf "settle-thread T-1\\n"; ledger task retire epic' })
+    await $.tool.call({ tool: 'Bash', command: 'ledger task retire epic' })
 
     expect(w.organized).toEqual([])
   })
@@ -123,6 +123,14 @@ test('/ledger:retire with --json settles the thread its done list names', async 
   await $.command.run({ command: 'ledger:retire', args: 'epic --json' })
 
   expect(w.organized).toEqual(['settle T-1'])
+})
+
+test('/ledger:retire --dry-run settles nothing, though its output holds a settle-thread line', async ($, on) => {
+  const w = world(on, { 'task retire epic --dry-run': ran(0, RETIRED) }, { cwd: CWD, t3: 'renames' })
+
+  await $.command.run({ command: 'ledger:retire', args: 'epic --dry-run' })
+
+  expect(w.organized).toEqual([])
 })
 
 test('/ledger:retire that exits 1 settles nothing, though its stdout names a thread', async ($, on) => {
@@ -196,23 +204,19 @@ test('/ledger:go, whose ledger go claims the task, unsettles the calling T3 thre
   expect(w.organized).toEqual(['unsettle'])
 })
 
-test('/ledger:go whose package install failed keeps the claim, so it unsettles the calling T3 thread too', async ($, on) => {
-  const failedInstall = ran(5, JSON.stringify({ ok: false, error: 'npm install failed' }))
-  const w = world(on, { [`session ${CWD} --json`]: session(CWD, task('epic')), 'go kid --session session-1 --json': failedInstall }, { cwd: CWD, t3: 'renames' })
+for (const [target, command] of [
+  ['kid', 'go kid --session session-1 --json'],
+  ['kid@/lib', 'go kid --repo /lib --session session-1 --json'],
+]) {
+  test(`/ledger:go ${target} whose package install failed unsettles nothing, as its output does not say which repo the task is in`, async ($, on) => {
+    const failedInstall = ran(5, JSON.stringify({ ok: false, error: 'npm install failed' }))
+    const w = world(on, { [`session ${CWD} --json`]: session(CWD, task('epic')), [command]: failedInstall }, { cwd: CWD, t3: 'renames' })
 
-  await $.command.run({ command: 'ledger:go', args: 'kid' })
+    await $.command.run({ command: 'ledger:go', args: target })
 
-  expect(w.organized).toEqual(['unsettle'])
-})
-
-test('/ledger:go <slug>@<path> whose package install failed unsettles nothing, as a task in another repo is not claimed', async ($, on) => {
-  const failedInstall = ran(5, JSON.stringify({ ok: false, error: 'npm install failed' }))
-  const w = world(on, { [`session ${CWD} --json`]: session(CWD, task('epic')), 'go kid --repo /lib --session session-1 --json': failedInstall }, { cwd: CWD, t3: 'renames' })
-
-  await $.command.run({ command: 'ledger:go', args: 'kid@/lib' })
-
-  expect(w.organized).toEqual([])
-})
+    expect(w.organized).toEqual([])
+  })
+}
 
 test('/ledger:go of a task in another repo, which ledger go does not claim, unsettles nothing', async ($, on) => {
   const w = world(on, { [`session ${CWD} --json`]: session(CWD, task('epic')), 'go kid --session session-1 --json': startedKid('/lib') }, { cwd: CWD, t3: 'renames' })

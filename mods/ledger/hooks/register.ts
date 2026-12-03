@@ -178,9 +178,6 @@ async function startGo(
       arm = { mode: 'go', slug: target, sessionId, ...typed, isNew: true, main: here, ...(own === undefined ? {} : { previous: previousOf(own) }) }
       fields = { isNew: true, ...typed }
     } else if (started.exitCode === INSTALL_FAILED) {
-      // The task started and keeps its claim; only its packages are missing. A <slug>@<path> target may be in another
-      // repo, which ledger go does not claim, so only a plain slug unsettles.
-      if (!target.includes('@')) await unsettleT3Thread($)
       return { text: installFailedMessage(target, started.error) }
     } else {
       return { text: startFailedMessage(target, started.error) }
@@ -696,7 +693,7 @@ function answerOf($: EngineInterface, command: string, args: string | undefined)
       return ledgerText($, ['worktrees', ...given], LONG_TIMEOUT_MS)
     case 'ledger:retire':
       return ledgerOutput($, ['task', 'retire', ...given], LONG_TIMEOUT_MS).then(async ({ text, stdout }) => {
-        if (stdout !== undefined) await settleRetiredThreads($, stdout)
+        if (stdout !== undefined && !given.includes('--dry-run')) await settleRetiredThreads($, stdout)
         return text
       })
     case 'ledger:help':
