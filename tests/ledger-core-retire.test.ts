@@ -602,6 +602,25 @@ test('ledger retire does not count ignored files that come back on their own: bu
   assert.equal(existsSync(worktree), false);
 });
 
+test('ledger retire does not count an ignored .claude/evidence/ as lost, since it archives it', (t) => {
+  const { h, app } = setup(t);
+  // A tracked file in .claude/, as in a repo that ships skills, so git lists the ignored evidence folder, not .claude/.
+  mkdirSync(path.join(app, '.claude'));
+  writeFileSync(path.join(app, '.claude/settings.json'), '{}\n');
+  git(h, app, 'add', '--force', '.claude/settings.json');
+  git(h, app, 'commit', '--quiet', '-m', 'settings');
+  git(h, app, 'push', '--quiet', 'origin', 'main');
+  writeFileSync(path.join(app, '.git/info/exclude'), '.claude/evidence/\n.claude/worktrees/\n');
+  worktreeTask(h, app, { slug: 'fix-login' });
+  const evidence = path.join(worktreeOf(app, 'fix-login'), '.claude/evidence');
+  mkdirSync(path.join(evidence, 'logs'), { recursive: true });
+  writeFileSync(path.join(evidence, 'red.txt'), 'failing\n');
+  writeFileSync(path.join(evidence, 'logs/build.log'), 'built\n');
+  ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  assert.equal(existsSync(worktreeOf(app, 'fix-login')), false);
+  assert.equal(read(path.join(archiveFolder(h, app), `${today()}-fix-login`, 'red.txt')), 'failing\n');
+});
+
 test('ledger retire does not count top-level ignored ios/ and android/, which expo prebuild makes again, but counts a nested ios/', (t) => {
   const { h, app } = setup(t);
   mkdirSync(path.join(app, 'packages/a'), { recursive: true });
