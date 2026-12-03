@@ -594,7 +594,7 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
     } catch (error) {
       return { status: 502, error: `Could not run ${commandOf(args)}: ${messageOf(error)}` };
     }
-    // Not 404: show exits 1 for a missing task and for every other failure alike, and says which only in its text.
+    // Not 404: show exits non-zero for a missing task and for other failures alike, and says which only in its text.
     if (shown.code !== 0) return { status: 502, error: exitText(args, shown) };
     const { repo } = jsonObject(shown.stdout);
     if (typeof repo !== 'string') return { status: 502, error: `${commandOf(args)} printed no repo.` };

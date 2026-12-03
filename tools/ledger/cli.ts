@@ -1076,7 +1076,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   storeGroup
     .command('pull')
     .description(
-      "Bring the ledgers of git storage up to date with their private GitHub repository: it fetches, and rebases the commits made here onto what it fetched. It pushes nothing and commits no ledger changed here; ledger store sync does both. After a rebase it may add one commit that puts archived ledgers back as the repository has them. Exits 1, with the clone left as it was, when the pull cannot complete, such as when it would overwrite a ledger changed here and not committed yet. With file or SQLite storage, it does nothing.",
+      "Bring the ledgers of git storage up to date with their private GitHub repository: it fetches, and rebases the commits made here onto what it fetched. It pushes nothing and commits no ledger changed here; ledger store sync does both. After a rebase it may add one commit that puts archived ledgers back as the repository has them. When the pull cannot complete, it leaves the clone as it was; it exits 6 when a person must act, such as on a conflict, and 1 when a later pull may work, such as on a network failure. With file or SQLite storage, it does nothing.",
     )
     .option('--quiet', 'print nothing when the pull succeeds')
     .option('--json', 'print one JSON object: {"ok":true,"changed":<whether the pull brought anything>} or {"ok":false,"error":"..."}')
