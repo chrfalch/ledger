@@ -35,7 +35,7 @@ import {
   type InProcessOptions,
   type Ran,
 } from './ledger-core-fixtures.js';
-import { answerGh, APP_PATTERN, failed, ledgerOkHere, machine, remote, remoteFiles, remoteHead, remoteText, runHere, setUpHere } from './ledger-git-fixtures.js';
+import { answerGh, APP_PATTERN, ledgerOkHere, machine, needsOperator, remote, remoteFiles, remoteHead, remoteText, runHere, setUpHere } from './ledger-git-fixtures.js';
 
 const STORAGES = ['file', 'sqlite', 'git'] as const;
 const RESULT_MARKS = /[🟩🟥🟨]/u;
@@ -578,7 +578,7 @@ test('git storage: a pull whose rebase stops on a label file and a ledger too is
   const local = git(b.h, b.clone, 'rev-parse', 'HEAD');
   const ownEntry = readFileSync(path.join(b.clone, 'labels/shared.json'), 'utf8');
 
-  const output = failed(await runHere(b, ['store', 'sync']));
+  const output = needsOperator(await runHere(b, ['store', 'sync']));
 
   assert.match(output, /labels\/shared\.json/);
   assert.match(output, new RegExp(String.raw`backlog\/${APP_PATTERN}\/fix-login\.json`));

@@ -50,11 +50,6 @@ export async function ledgerOutput($: EngineInterface, args: string[], timeoutMs
   return { text: ran.exitCode === 0 ? 'Done.' : `bin/ledger failed (exit ${ran.exitCode}) and printed nothing.`, ...stdout }
 }
 
-export async function ledgerSucceeded($: EngineInterface, args: string[]): Promise<boolean> {
-  const ran = await run($, args)
-  return !('error' in ran) && ran.exitCode === 0
-}
-
 const isClaim = (value: unknown): value is Claim =>
   typeof value === 'object' &&
   value !== null &&
@@ -67,9 +62,9 @@ const isClaim = (value: unknown): value is Claim =>
 
 /**
  * A `--json` answer: the fields of `{"ok":true,...}`, or the error of `{"ok":false,...}` with the exit code. `held` is the
- * live claim of another session that made the command refuse.
+ * live claim of another session that made the command refuse; `needsOperator` says a person must act before it can work.
  */
-export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string; exitCode?: number; held?: Claim }
+export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string; exitCode?: number; held?: Claim; needsOperator?: true }
 
 /** Runs `ledger <args> --json`. Its fields are pinned by tests/ledger-core-json.test.ts, so they are read as `T` without a check. */
 export async function ledgerJson<T>($: EngineInterface, args: string[], timeoutMs?: number): Promise<Answer<T>> {
@@ -84,7 +79,13 @@ export async function ledgerJson<T>($: EngineInterface, args: string[], timeoutM
   if (typeof answer !== 'object' || answer === null || !('ok' in answer)) return { ok: false, error: `bin/ledger ${args[0]} printed no JSON object.`, exitCode: ran.exitCode }
   if (answer.ok === true) return answer as Answer<T>
   const error = 'error' in answer ? String(answer.error) : 'unknown error'
-  return { ok: false, error, exitCode: ran.exitCode, ...('held' in answer && isClaim(answer.held) ? { held: answer.held } : {}) }
+  return {
+    ok: false,
+    error,
+    exitCode: ran.exitCode,
+    ...('held' in answer && isClaim(answer.held) ? { held: answer.held } : {}),
+    ...('needsOperator' in answer && answer.needsOperator === true ? { needsOperator: true } : {}),
+  }
 }
 
 type Ref = { slug: string; main: string }
@@ -134,3 +135,5 @@ export type NextChild = { chain: Ref[] }
 export type Parked = { parked: { date: string; reason: string } }
 
 export type Claimed = { slug: string; claim: Claim }
+
+export type Touched = { touched: string[] }

@@ -364,6 +364,29 @@ removes the new worktree, keeps the backlog ledger, and exits 1. Run
 prints the install's last lines, and keeps the worktree and its ledger. Fix
 the cause and run `ledger go` again: it installs again.
 
+#### Exit codes
+
+Each `ledger` command ends with one of these exit codes. `bin/deploy` uses 0, 1
+and 6 the same way.
+
+| Code | Meaning |
+|------|---------|
+| 0 | It worked. |
+| 1 | It failed for a reason no other code names. The message says why and what to do. |
+| 2 | `ledger go` found no backlog task with that slug; `ledger task claim`, `touch` or `release` got no usable session id or a task that is not active; `touch --all` or `release --all` got a slug too; or `ledger deploy --latest` got an argument other than `--json`. `claim` takes no `--all`. |
+| 3 | Another session holds the task, or the task belongs to another repo. |
+| 4 | The backlog ledger has no `- main:` line, so its repo is unknown. |
+| 5 | `ledger go` started the task, but its package install failed. |
+| 6 | A person must act first. Running it again changes nothing. |
+
+Exit 6 covers, for example: a conflict in git storage, a file in the clone
+that is not a ledger, `gh` not installed or not signed in, a retire that needs
+`--force`, `ledger task done` for a PR that is not merged, a slug that needs
+`--revive`, a `--repo` label that more than one repo has, and
+`ledger deploy --latest` on a main checkout with changes of its own. With `--json`, the error also has `"needsOperator": true`. An agent shows
+the message to you and asks what to do. It does not run the command again, and
+it does not add `--force`, `--revive` or `--take-over` on its own.
+
 #### Switching storage
 
 A change of the setting by hand hides the ledgers in the other storage. To
@@ -388,11 +411,13 @@ Switch the store type, then the new store. It shows the dry run and asks before
 it copies anything. It never removes the old copy.
 
 When the database already has a ledger of the same name, the command lists
-each one, exits 1, and changes nothing. A ledger with identical text counts
+each one, exits 6, and changes nothing. A ledger with identical text counts
 too.
 
 If a copy fails, or reads back different, the command removes the copies it
-made and exits 1. The setting and the original files stay as they were.
+made and exits 1. It exits 6 instead when git storage will not commit the
+copies until you act, as for a file in the clone that is not a ledger. The
+setting and the original files stay as they were.
 
 `ledger store migrate` copies from the storage the setting names. To copy from
 another one, add `--from file`, `--from sqlite` or `--from git`.

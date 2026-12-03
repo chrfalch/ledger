@@ -80,6 +80,9 @@ the Claude verdict first. Where two reviews disagree, you decide.
   effort and tell the operator. The third blocks the task: ask the operator.
 - If a subagent fails, times out or returns an empty report, tell the operator
   what failed and ask what to do with the question widget; do not retry it.
+- A `ledger` command that exits 6 needs the operator. Show its message and
+  ask what to do with the question widget. Never run it again on your own.
+  Never add `--force`, `--revive` or `--take-over` on your own.
 - A merge conflict sends the task back to build with `fail --back build`.
   Resolve it there; then verify and review run again.
 - To drop a task, show the question `ledger task gate abandon` prints in the

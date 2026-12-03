@@ -2,7 +2,7 @@ import { accessSync, constants, lstatSync, readdirSync, readFileSync, readlinkSy
 import path from 'node:path';
 import { cleanOrphans, freedLine } from './cleanup.js';
 import { markRetired, putChildReport, withoutClaim } from './edit.js';
-import { fail } from './failure.js';
+import { fail, needsOperator } from './failure.js';
 import { folderEntries, holdsAnything, isTaken, treeEntries } from './files.js';
 import { isReadableSlug, parseLedger, serializeLedger, type Child } from './format.js';
 import {
@@ -427,7 +427,7 @@ function findTarget(tasks: Task[], cwd: string, main: string, slug: string | und
     const root = checkoutRoot(cwd);
     // A lost task's old path may hold another task's worktree now.
     const own = root === undefined ? [] : tasks.filter(({ worktree, status }) => status !== 'lost' && worktree !== undefined && samePath(worktree, root));
-    if (own.length > 1) fail(`${own.length} active tasks name the worktree ${root}: ${own.map(({ slug }) => slug).join(', ')}. ${nothing} Give the slug of the one to ${command.verb}: ${commandLine(command, SLUG_PLACEHOLDER)}.`);
+    if (own.length > 1) needsOperator(`${own.length} active tasks name the worktree ${root}: ${own.map(({ slug }) => slug).join(', ')}. ${nothing} Give the slug of the one to ${command.verb}: ${commandLine(command, SLUG_PLACEHOLDER)}.`);
     return own[0] ?? fail(`No task ledger in or above ${cwd}. Give a slug: ${commandLine(command, SLUG_PLACEHOLDER)}.`);
   }
   const named = findNamed(tasks, { slug, main });
@@ -435,7 +435,7 @@ function findTarget(tasks: Task[], cwd: string, main: string, slug: string | und
   const live = named.filter(({ place }) => place !== 'archive');
   const inWorktrees = live.filter(({ place }) => place === 'active');
   const found = inWorktrees.length > 0 ? inWorktrees : live;
-  if (found.length > 1) fail(`Several task ledgers are named "${slug}": ${found.map(({ file }) => file).join(', ')}. ${nothing} Give each task its own slug in its ledger's title.`);
+  if (found.length > 1) needsOperator(`Several task ledgers are named "${slug}": ${found.map(({ file }) => file).join(', ')}. ${nothing} Give each task its own slug in its ledger's title.`);
   if (found.length === 0) {
     const known = tasks.filter((task) => task.place !== 'archive' && inRepo(task, main)).map((task) => task.slug);
     fail(`No task ledger is named "${slug}" in the repo at ${main}. ${nothing} Task ledgers: ${known.join(', ') || 'none'}.`);
@@ -562,7 +562,7 @@ export function readRetire(context: Context, slug: string | undefined, command: 
   let evidence: string | undefined;
   if (task.worktree !== undefined && !task.elsewhere) {
     const folder = task.worktree;
-    if (samePath(folder, main)) fail(`${folder} is the main checkout, not a linked worktree. ledger task ${command.verb} removes only linked worktrees.`);
+    if (samePath(folder, main)) needsOperator(`${folder} is the main checkout, not a linked worktree. ledger task ${command.verb} removes only linked worktrees.`);
     evidence = path.join(folder, '.claude', 'evidence');
     const problem = evidenceProblem(evidence);
     const xcode = xcodeFolderOf(folder);
@@ -613,9 +613,9 @@ function readRetireIn({ store }: Context, named: string, slug: string | undefine
   const found = ofRepo.filter((task) => task.slug === slug);
   const live = found.filter(({ place }) => place !== 'archive');
   if (live.some(({ place }) => place === 'active')) {
-    fail(`${slug} is an active task of ${label}, and --repo retires only a backlog task. ${nothing} If its worktree is gone, mark it lost from a checkout of its repo with ledger store repair ${shellWord(slug)} --lost.`);
+    needsOperator(`${slug} is an active task of ${label}, and --repo retires only a backlog task. ${nothing} If its worktree is gone, mark it lost from a checkout of its repo with ledger store repair ${shellWord(slug)} --lost.`);
   }
-  if (live.length > 1) fail(`Several task ledgers are named "${slug}": ${live.map(({ file }) => file).join(', ')}. ${nothing} Give each task its own slug in its ledger's title.`);
+  if (live.length > 1) needsOperator(`Several task ledgers are named "${slug}": ${live.map(({ file }) => file).join(', ')}. ${nothing} Give each task its own slug in its ledger's title.`);
   const [task] = live;
   if (task === undefined) {
     if (found.length > 0) fail(`${slug} is retired already: ${found[0].file}`);
@@ -1134,7 +1134,7 @@ function settle(context: Context, slug: string | undefined, { dryRun, force }: R
   const relink = plan.actions.flatMap((action) => (action.kind === 'remove-worktree' ? (installedLinksWarning(context, action, command.verb) ?? []) : []));
   for (const warning of [...plan.warnings, ...relink]) recorded.warn(warning);
   if (!dryRun) {
-    if (plan.blocked) fail(refusal(plan, force));
+    if (plan.blocked) needsOperator(refusal(plan, force));
     executeRetire(context, plan, recorded);
     const freed = freedLine({ orphans: cleanOrphans(context) });
     if (freed !== undefined) recorded.line(freed);

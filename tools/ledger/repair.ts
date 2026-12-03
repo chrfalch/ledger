@@ -2,7 +2,7 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { setLocationBullet, setLostMark } from './edit.js';
-import { fail } from './failure.js';
+import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
 import { folderEntries, isFolder } from './files.js';
 import { lostText, parseLedger } from './format.js';
 import { checkoutRoot, currentBranch, mainCheckout, repairWorktree } from './git.js';
@@ -429,7 +429,10 @@ function refileRemote({ store, cwd, paths }: Context, writable: () => LedgerStor
   } catch (error) {
     // An alias is never committed, so it stays: once the problem is fixed, the next sync commits the moves.
     const alias = aliasesFirst || saved !== undefined ? ` ${old} is recorded as an alias of ${shown(key)} here.` : '';
-    fail(`The store commit failed, so the tasks moved from ${old} to ${key} are on this machine only; other machines still find them under ${old}.${alias} Fix the problem below, then run ledger store sync.\n${messageOf(error)}`);
+    fail(
+      `The store commit failed, so the tasks moved from ${old} to ${key} are on this machine only; other machines still find them under ${old}.${alias} Fix the problem below, then run ledger store sync.\n${messageOf(error)}`,
+      error instanceof Failure && error.exitCode === NEEDS_OPERATOR ? NEEDS_OPERATOR : 1,
+    );
   }
   if (left > 0) {
     if (aliasesFirst) target().aliases.replace(added, removed);

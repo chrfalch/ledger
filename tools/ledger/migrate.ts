@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { redacted } from './clone.js';
-import { fail } from './failure.js';
+import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { exists, holdsAnything } from './files.js';
 import { parseLedger } from './format.js';
 import type { LabelColour } from './labels.js';
@@ -131,11 +131,11 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
     ];
     if (conflicts.length > 0) {
       const summary = `ledger store migrate stopped, and nothing changed: the ${STORAGE_NAME[to]} already has ${plural(conflicts.length, 'name')} to copy. A ledger with identical text counts too.`;
-      fail([summary, ...conflicts].join('\n'));
+      needsOperator([summary, ...conflicts].join('\n'));
     }
     const shared = sharedWorktrees([...active, ...everyLedger(target.active)]);
     if (shared.length > 0) {
-      fail([`ledger store migrate stopped, and nothing changed: in the ${STORAGE_NAME[to]}, more than one active task would name a worktree. Retire or fix all but one of each.`, ...shared].join('\n'));
+      needsOperator([`ledger store migrate stopped, and nothing changed: in the ${STORAGE_NAME[to]}, more than one active task would name a worktree. Retire or fix all but one of each.`, ...shared].join('\n'));
     }
     const kept = target.aliases.read();
     const otherKeys = [...(source?.aliases.read() ?? [])].flatMap(([old, key]) => {
@@ -220,7 +220,8 @@ function copyChecked(
     const expected = (place: WrittenLedger['place']) => ({ repo, name, text }: StoredLedger): WrittenLedger => ({ place, repo, name, text });
     if (differs.length === 0) target.commit?.(places.flatMap((place) => planned[place].map(expected(place))));
   } catch (error) {
-    return fail(redacted(stopped(`copying to the ${planned.targetName} failed: ${messageOf(error)}.`, undo(target, written, planned.targetName))));
+    const message = redacted(stopped(`copying to the ${planned.targetName} failed: ${messageOf(error)}.`, undo(target, written, planned.targetName)));
+    return fail(message, error instanceof Failure && error.exitCode === NEEDS_OPERATOR ? NEEDS_OPERATOR : 1);
   }
   if (differs.length > 0) {
     const reason = `${plural(differs.length, 'copy', 'copies')} in the ${planned.targetName} read back different.`;

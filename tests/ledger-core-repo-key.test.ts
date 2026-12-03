@@ -330,6 +330,25 @@ test('ledger show --repo with a short label two repos share fails and names both
   );
 });
 
+test('ledger show --repo with a short label two repos share exits 6 for a person to pick one, and with --json says needsOperator: true', (t) => {
+  const h = home(t);
+  const store = fileStore(ledgerPaths(h));
+  store.backlog.write('github.com/me/app', 'idea', 'idea in github\n');
+  store.backlog.write('gitlab.com/me/app', 'idea', 'idea in gitlab\n');
+
+  const ran = ledger(h, h, 'show', 'idea', '--repo', 'me/app');
+  assert.equal(ran.status, 6, ran.stderr);
+  assert.equal(ran.stdout, '');
+  assert.match(ran.stderr, /^--repo me\/app names 2 repos: github\.com\/me\/app, gitlab\.com\/me\/app\. Pass the one you mean\.$/m);
+
+  const json = ledger(h, h, 'show', 'idea', '--repo', 'me/app', '--json');
+  assert.equal(json.status, 6, json.stderr);
+  const answer = JSON.parse(json.stdout) as { ok: boolean; error: string; needsOperator?: boolean };
+  assert.equal(answer.ok, false);
+  assert.equal(answer.needsOperator, true);
+  assert.match(answer.error, /names 2 repos/);
+});
+
 test('ledger show --repo refuses a repo that climbs out with ..', (t) => {
   const { show } = showWorld(t);
   for (const repo of ['..', '../ledger-archive', 'github.com/../x']) {
