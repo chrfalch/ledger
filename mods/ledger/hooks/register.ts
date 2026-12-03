@@ -22,6 +22,7 @@ import {
   isGoArgs,
   isNewSlug,
   lookupFailedMessage,
+  needsOperatorLine,
   NEXT_FROM_SUBAGENT,
   nextAfterSwitchMessage,
   nextChildHint,
@@ -71,6 +72,7 @@ const heldTask = { plugin: 'ledger', key: 'heldTask' } as const
 const handover = { plugin: 'ledger', key: 'handover' } as const
 const sessionStart = { plugin: 'ledger', key: 'sessionStart' } as const
 const prOpened = { plugin: 'ledger', key: 'prOpened' } as const
+const lookupStopped = { plugin: 'ledger', key: 'lookupStopped' } as const
 
 /** `ledger go` exits 2 when no task has the slug. */
 const NO_SUCH_TASK = 2
@@ -117,8 +119,18 @@ async function typing($: EngineInterface): Promise<{ typed?: true }> {
   }
 }
 
-/** next.md takes no argument of its own, so the continue line replaces whatever was passed. */
-const withNextArgs = <E extends { args?: string }>(e: E, { typed, slug }: NextArm): E => (typed ? { ...e, args: continueTypedArgs(slug) } : e)
+/** next.md takes no argument of its own, so whatever was passed is dropped, and a needs-operator: line is only ever the mod's. */
+const withNextArgs = <E extends { args?: string }>(e: E, { typed, slug }: NextArm): E => ({ ...e, args: typed ? continueTypedArgs(slug) : '' })
+
+/**
+ * The needs-operator: line for next.md or close.md, whose session lookup exited 6. The session must not clear, so a clear
+ * armed earlier in the turn is dropped; and the turn end does not look the session up again.
+ */
+async function askOperator($: EngineInterface, error: string): Promise<string> {
+  await $.state.set(armed, null)
+  await $.state.set(lookupStopped, true)
+  return needsOperatorLine(error)
+}
 
 /** The fields go.md reads from what `ledger go` did, each task named as the operator types it in the repo at `here`. */
 function goFields({ worktree, promoted, chain, parent, children = [], unparked, marked, warnings }: Started, here: string): GoFields {
@@ -198,11 +210,11 @@ async function startGo(
 
 /**
  * Everything /ledger:next does before next.md runs: read this session's ledger and arm the clear. A text says why it
- * cannot; then nothing is armed.
+ * cannot; `askArgs` are next.md's, for a lookup that needs the operator. Then nothing is armed.
  */
-async function armNext($: EngineInterface): Promise<{ arm: NextArm } | { text: string }> {
+async function armNext($: EngineInterface): Promise<{ arm: NextArm } | { text: string } | { askArgs: string }> {
   const session = await readSession($)
-  if (!session.ok) return { text: lookupFailedMessage(session.error) }
+  if (!session.ok) return session.needsOperator ? { askArgs: await askOperator($, session.error) } : { text: lookupFailedMessage(session.error) }
   if (session.removed) return { text: removedFolderMessage(session.folder) }
   const own = ownTask(session)
   if (own === undefined) return { text: noLedgerMessage(session.folder) }
@@ -215,7 +227,7 @@ async function armNext($: EngineInterface): Promise<{ arm: NextArm } | { text: s
  * Everything a model-started /ledger:next does before next.md runs: use up the operator's pick, then arm the clear as the
  * typed command does. A text says why it did not; then nothing is armed.
  */
-async function startNext($: EngineInterface, args: string): Promise<{ arm: NextArm } | { text: string }> {
+async function startNext($: EngineInterface, args: string): Promise<{ arm: NextArm } | { text: string } | { askArgs: string }> {
   if (switchStarting !== undefined) return { text: nextAfterSwitchMessage(switchStarting) }
   switchStarting = { mode: 'next' }
   try {
@@ -472,14 +484,16 @@ const opensPr = (tool: string, command: unknown): boolean => (tool === 'Bash' ? 
 
 /**
  * After a turn that may have opened a PR some other way than `ledger task pr`, records it on the session's own task and
- * sheds its worktree, as `ledger task pr` does. The mark is used once; a failure leaves the PR for `ledger task pr`.
+ * sheds its worktree, as `ledger task pr` does. The mark is used once; a failure leaves the PR for `ledger task pr`, and
+ * so does a turn whose session lookup stopped for a person, which looks the session up no more.
  */
-async function recordOpenedPr($: EngineInterface): Promise<void> {
+async function recordOpenedPr($: EngineInterface, lookupStoppedThisTurn: boolean): Promise<void> {
   try {
     const sessionId = await $.session.id()
     const { value } = await $.state.get(prOpened)
     if (value?.sessionId !== sessionId) return
     await $.state.set(prOpened, null)
+    if (lookupStoppedThisTurn) return
     const session = await readSession($)
     const own = session.ok ? ownTask(session) : undefined
     if (own === undefined) return
@@ -817,13 +831,15 @@ export const register: Register = (on, options) => {
 
   // The markdown command writes to the ledger, so it runs only for the session's own ledger. The exception is
   // /ledger:close after the session folder was removed: told there is no ledger, it writes nothing, and its turn's end clears.
+  // A lookup that needs the operator also runs the markdown, which writes nothing and asks; with nothing armed, nothing clears.
   on('command.run', { command: ['ledger:close', 'ledger:next'] }, async ($, e, next) => {
     if (e.command === 'ledger:next') {
       const nextArmed = await armNext($)
-      return 'text' in nextArmed ? nextArmed : next(withNextArgs(e, nextArmed.arm))
+      if ('text' in nextArmed) return nextArmed
+      return next('askArgs' in nextArmed ? { ...e, args: nextArmed.askArgs } : withNextArgs(e, nextArmed.arm))
     }
     const session = await readSession($)
-    if (!session.ok) return { text: lookupFailedMessage(session.error) }
+    if (!session.ok) return session.needsOperator ? next({ ...e, args: await askOperator($, session.error) }) : { text: lookupFailedMessage(session.error) }
     if (session.removed) {
       await $.state.set(armed, { mode: 'close', slug: basename(session.folder) })
       return next({ ...e, args: 'ledger: none' })
@@ -892,6 +908,7 @@ export const register: Register = (on, options) => {
     if (e.agentId !== undefined) return { deny: NEXT_FROM_SUBAGENT }
     const started = await startNext($, e.args ?? '')
     if ('text' in started) return { deny: started.text }
+    if ('askArgs' in started) return next({ ...e, args: started.askArgs })
     const ran = await disarmedOnFailure($, started.arm, next(withNextArgs(e, started.arm)))
     // A person's No at the permission prompt comes back as an error result, not as a deny.
     if (ran.isError === true || ran.deny !== undefined) await disarm($, started.arm)
@@ -1009,13 +1026,15 @@ export const register: Register = (on, options) => {
     // standing or skips the turn's end; the take-over pick goes first, as it ends another session's claim.
     await $.state.set(takeOverApproved, null).catch(() => undefined)
     await $.state.set(clearApproved, false).catch(() => undefined)
+    const { value: stopped } = await $.state.get(lookupStopped)
+    await $.state.set(lookupStopped, false).catch(() => undefined)
     await touchClaims($)
-    await recordOpenedPr($)
+    await recordOpenedPr($, stopped === true)
     const { value } = await $.state.get(armed)
     // A turn that clears does not rename: the session is still in the old task, and the turn of `go <slug>` renames.
     // It prunes through cleanUp instead, so each turn prunes at most once.
     if (!value) {
-      if (e.reason === 'answer') await finishTurn($, clearPointTokens)
+      if (e.reason === 'answer' && stopped !== true) await finishTurn($, clearPointTokens)
       return next(e)
     }
     await $.state.set(armed, null)

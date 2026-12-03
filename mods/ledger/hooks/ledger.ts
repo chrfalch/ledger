@@ -191,6 +191,9 @@ export const continueTypedArgs = (slug: string): string =>
     `This session runs in T3 and cannot restart by itself, so queue the next session now: call mcp__t3-code__t3_thread_list and take its currentThreadId; then, as the last tool call of this turn, call mcp__t3-code__t3_thread_send with that threadId, message exactly "go ${slug}", mode "queue" and freshContext true. If either tool is missing or a call fails, your last line tells the operator to type: go ${slug}`,
   ].join('\n')
 
+/** The line that tells go.md, next.md and close.md a ledger command exited 6. One line, as each field is one line. */
+export const needsOperatorLine = (error: string): string => `needs-operator: ${error.replace(/\s*\n\s*/g, ' ')}`
+
 export const notQueuedMessage = (mode: 'next' | 'go', slug: string): string =>
   `/ledger:${mode} cleared the session, but no "go ${slug}" was queued in T3. Type: go ${slug}`
 
@@ -202,7 +205,7 @@ export function goArgs(target: string, ledger: string | undefined, { isNew, held
     `ledger: ${ledger ?? 'none'}`,
     ...(isNew ? ['new: yes'] : []),
     ...(held ? [`held: ${claimText(held)}`] : []),
-    ...(needsOperator ? [`needs-operator: ${needsOperator.replace(/\s*\n\s*/g, ' ')}`] : []),
+    ...(needsOperator ? [needsOperatorLine(needsOperator)] : []),
     ...(unparked ? [`parked: ${unparked.date} — ${unparked.reason}`] : []),
     ...(parent ? [`parent: ${parent}`] : []),
     ...(children.length > 0 ? [`children: ${children.join(', ')}`] : []),

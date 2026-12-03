@@ -339,11 +339,16 @@ function checkOut(clone: string, shown: string): void {
 function checkExisting(paths: LedgerPaths, url: string, line: Line): void {
   const { clone } = clonePaths(paths);
   const [where, shown] = [paths.tilde(clone), redacted(url)];
-  const isClone = isFolder(path.join(clone, '.git')) && cloneGit(clone, ['rev-parse', '--show-toplevel']).stdout.trim() === realPath(clone);
-  const configured = isClone ? cloneGit(clone, ['config', '--get', 'remote.origin.url']).stdout.trim() : '';
+  const top = isFolder(path.join(clone, '.git')) ? cloneGit(clone, ['rev-parse', '--show-toplevel']) : undefined;
+  if (top !== undefined && !top.ok) fail(`${STOPPED}: git could not read ${where}: ${top.stderr || 'no error text'}`);
+  const isClone = top?.stdout.trim() === realPath(clone);
+  const origin = isClone ? cloneGit(clone, ['config', '--get', 'remote.origin.url']) : undefined;
+  // git config --get exits 1 for a key that is not set, and with another code when it cannot read the config.
+  if (origin !== undefined && !origin.ok && origin.status !== 1) fail(`${STOPPED}: git could not read the origin of ${where}: ${origin.stderr || 'no error text'}`);
+  const configured = origin?.ok ? origin.stdout.trim() : '';
   if (configured !== url) {
     const what = configured === '' ? 'is not a clone of it' : `is a clone of ${redacted(configured)}`;
-    fail(`${STOPPED}: ${where} already exists and ${what}, not of ${shown}. Move ${where} away, or run ledger store sync init with the URL it was set up with.`);
+    needsOperator(`${STOPPED}: ${where} already exists and ${what}, not of ${shown}. Move ${where} away, or run ledger store sync init with the URL it was set up with.`);
   }
   const problem = cloneProblem(clone);
   if (problem !== undefined) fail(`${STOPPED}: ${where} is a clone of ${shown}, but ${problem}.`);
@@ -593,11 +598,20 @@ function rebaseOnto({ clone, where, remote }: Sync, { upstream, incoming }: { up
   cloneGit(clone, ['rebase', '--abort'], { deadline });
   clearLeftoverRebase(clone, deadline);
   if (rebased.timedOut || isTimeout(stopped)) throw undoneInTime(remote);
-  if (stopped !== undefined) {
-    throw new SyncProblem('conflict', `The pull from ${remote.shown} stopped while it settled a conflict, so it was undone and nothing was pushed.\n${messageOf(stopped)}\n${ASK_THE_OPERATOR}`);
-  }
-  if (conflicted.length === 0) throw new SyncProblem('conflict', `The pull from ${remote.shown} failed, so nothing was pushed.\n${rebased.stderr.trimEnd()}\n${ASK_THE_OPERATOR}`);
+  // Had the abort left a rebase behind, clearLeftoverRebase would have thrown for a person: the pull is undone, so a retry may work.
+  if (stopped !== undefined) throw stoppedSettling(remote, stopped);
+  if (conflicted.length === 0) throw new SyncProblem('git', `The pull from ${remote.shown} failed, so it was undone and nothing was pushed; the next sync pulls again.\n${rebased.stderr.trimEnd()}`);
   throw handMerge({ where, remote }, upstream, { conflicted, deletions, stale: staleRecords(clone, before, { before, incoming }, deadline) });
+}
+
+/**
+ * The problem of a pull that `stopped`, the error thrown while it settled a conflict, after the pull was undone: for a
+ * person only when that error was, as a retry may otherwise work.
+ */
+export function stoppedSettling({ shown }: Pick<Remote, 'shown'>, stopped: unknown): SyncProblem {
+  const undone = `The pull from ${shown} stopped while it settled a conflict, so it was undone and nothing was pushed`;
+  if (stopped instanceof Failure && stopped.exitCode === NEEDS_OPERATOR) return new SyncProblem('conflict', `${undone}.\n${messageOf(stopped)}\n${ASK_THE_OPERATOR}`);
+  return new SyncProblem('git', `${undone}; the next sync pulls again.\n${messageOf(stopped)}`);
 }
 
 /**

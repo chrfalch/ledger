@@ -3,6 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { Failure } from '../tools/ledger/failure.js';
+import { stoppedSettling } from '../tools/ledger/sync.js';
 import type { Ran } from './ledger-core-fixtures.js';
 import { git, ok } from './ledger-core-fixtures.js';
 import { answerGh, APP, failed, gitRan, hookContext, ledgerOk, machine, needsOperator, plainClone, pushFrom, remote, remoteFiles, remoteHead, remoteLedger, remoteText, run, setUp, today, type Machine } from './ledger-git-fixtures.js';
@@ -517,7 +519,15 @@ const failingGit = (m: Machine, ...failOn: string[]): void => stubGit(m, failOn,
 /** Each git command whose arguments contain `stallOn` creates `ran`, then runs until it is stopped, as a git that hangs does. */
 const stallingGit = (m: Machine, stallOn: string, ran: string): void => stubGit(m, [stallOn], `touch ${JSON.stringify(ran)}; exec sleep 60`);
 
-test('ledger store sync aborts the rebase when git fails while it settles a conflict, and keeps the commits made here', (t) => {
+/** A sync that git failed while it settled a conflict, after it undid the pull: exit 1, as the next sync pulls again, and no question for the operator. */
+function assertPullUndone(ran: Ran): void {
+  const output = failed(ran);
+  assert.match(output, /injected failure/);
+  assert.match(output, /undone.*the next sync pulls again/);
+  assert.doesNotMatch(output, ASKS_THE_OPERATOR);
+}
+
+test('ledger store sync aborts the rebase when git fails while it settles a conflict, keeps the commits made here, and exits 1', (t) => {
   const { a, b, bare } = parentAndChild(t);
   startOnB(b, { rewrite: true });
   ledgerOk(b, 'task', 'retire', 'kid', '--force');
@@ -527,9 +537,8 @@ test('ledger store sync aborts the rebase when git fails while it settles a conf
   const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
   failingGit(a, ' rm --quiet --force ');
 
-  const output = needsOperator(run(a, ['store', 'sync']));
+  assertPullUndone(run(a, ['store', 'sync']));
 
-  assert.match(output, /injected failure/);
   assert.equal(remoteHead(bare), pushed, 'the sync pushed');
   assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), head, 'the commits made here moved');
   assert.equal(existsSync(path.join(a.clone, '.git/rebase-merge')), false, 'the rebase was left half done');
@@ -882,7 +891,7 @@ test('ledger store sync stops when another machine discarded a revived Markdown 
   assertKeepDeletion(output, /Worth keeping\./);
 });
 
-test('ledger store sync aborts the rebase, and takes no side, when git fails to read one side of a label conflict', (t) => {
+test('ledger store sync aborts the rebase, and takes no side, when git fails to read one side of a label conflict, and exits 1', (t) => {
   const { a, b, bare } = parentAndChild(t);
   ledgerOk(a, 'task', 'new', 'on-a', '--goal', 'On A.', '--label', 'shared');
   ledgerOk(b, 'task', 'new', 'on-b', '--goal', 'On B.', '--label', 'shared');
@@ -891,18 +900,41 @@ test('ledger store sync aborts the rebase, and takes no side, when git fails to 
   const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
   failingGit(a, 'show :3:labels/');
 
-  assert.match(needsOperator(run(a, ['store', 'sync'])), /injected failure/);
+  assertPullUndone(run(a, ['store', 'sync']));
 
   assertUndone(a, pushed, head);
 });
 
-test('ledger store sync aborts the rebase when git fails to tell whether a settled commit still changes anything', (t) => {
+test('ledger store sync aborts the rebase when git fails to tell whether a settled commit still changes anything, and exits 1', (t) => {
   const { a, pushed, head } = staleEditOnA(t);
   failingGit(a, 'diff --cached --quiet');
 
-  assert.match(needsOperator(run(a, ['store', 'sync'])), /injected failure/);
+  assertPullUndone(run(a, ['store', 'sync']));
 
   assertUndone(a, pushed, head);
+});
+
+test('ledger store sync aborts the rebase when git rebase --continue or --skip fails after a conflict was settled, and exits 1', (t) => {
+  const { a, pushed, head } = staleEditOnA(t);
+  failingGit(a, 'rebase --continue', 'rebase --skip');
+
+  assertPullUndone(run(a, ['store', 'sync']));
+
+  assertUndone(a, pushed, head);
+});
+
+test('a pull undone after settling a conflict stopped asks the operator only when what stopped it needs a person', () => {
+  const remote = { shown: 'github.com/me/ledgers' };
+
+  const forPerson = stoppedSettling(remote, new Failure('Two machines wrote one label.', 6));
+  const forRetry = stoppedSettling(remote, new Failure('git failed in the clone: injected failure'));
+
+  assert.equal(forPerson.exitCode, 6);
+  assert.match(forPerson.message, /undone[\s\S]*Two machines wrote one label\./);
+  assert.match(forPerson.message, ASKS_THE_OPERATOR);
+  assert.equal(forRetry.exitCode, 1);
+  assert.match(forRetry.message, /undone.*the next sync pulls again[\s\S]*injected failure/);
+  assert.doesNotMatch(forRetry.message, ASKS_THE_OPERATOR);
 });
 
 test('the session-start pull keeps the time to abort the rebase when settling a conflict runs out of time', (t) => {

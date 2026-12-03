@@ -429,6 +429,17 @@ test('store repair --remote re-points no alias while a conflict keeps tasks unde
   assert.equal(aliases.get(key), undefined);
 });
 
+test('store repair of a slug that two active records of the repo share exits 6 for a person to pick, and repairs neither', async (t) => {
+  const { h, app, key } = setup(t);
+  const store = fileStore(ledgerPaths(h));
+  const worktree = path.join(app, '.claude/worktrees/twin');
+  for (const name of ['twin', 'twin-copy']) store.active.write(key, name, ledgerText({ slug: 'twin', main: app, worktree, branch: 'me/twin' }));
+  const ran = await runInProcess(h, app, 'store', 'repair', 'twin', '--lost');
+  assert.equal(ran.status, 6, `${ran.stdout}${ran.stderr}`);
+  assert.match(ran.stderr, /2 active records of .* have the slug twin/);
+  for (const name of ['twin', 'twin-copy']) assert.equal(parseLedger(store.active.read(key, name)?.text ?? '').location.lost, undefined, name);
+});
+
 test('store repair --remote fails for a key that has no task', async (t) => {
   const { h, app } = setup(t);
   fails(await runInProcess(h, app, 'store', 'repair', '--remote', 'github.com/nobody/nothing'), 'github.com/nobody/nothing');
@@ -1183,7 +1194,7 @@ for (const storage of ['file', 'sqlite'] as const) {
   });
 }
 
-test('store repair --remote refuses, moving nothing, when an alias of the old key files a task whose slug the current key has', async (t) => {
+test('store repair --remote refuses, moving nothing, when an alias of the old key files a task whose slug the current key has, and exits 6 for a person to retire or rename one', async (t) => {
   const { h, app, key, newKey, repair } = await renamedRemote(t);
   await start(repair, app, 'fix');
   const store = fileStore(ledgerPaths(h));
@@ -1195,7 +1206,7 @@ test('store repair --remote refuses, moving nothing, when an alias of the old ke
 
   for (const args of [['--dry-run'], []]) {
     const ran = await repair(app, 'store', 'repair', '--remote', key, ...args);
-    assert.equal(ran.status, 1, `${ran.stdout}${ran.stderr}`);
+    assert.equal(ran.status, 6, `${ran.stdout}${ran.stderr}`);
     assert.match(ran.stderr, /app-folder/);
     assert.match(ran.stderr, /\bfix\b/);
     assert.match(ran.stderr, /nothing was moved/);

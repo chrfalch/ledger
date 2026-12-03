@@ -65,6 +65,7 @@ function refused(ran: Ran, pattern: RegExp, status = 1): void {
   const object = parsed(ran);
   assert.equal(ran.status, status, ran.stdout);
   assert.deepEqual(Object.keys(object).sort(), status === 6 ? ['error', 'needsOperator', 'ok'] : ['error', 'ok']);
+  if (status === 6) assert.equal(object.needsOperator, true);
   assert.match(String(object.error), pattern);
 }
 
@@ -261,6 +262,13 @@ test('with --json, a refusal only a person can resolve exits 6 and says needsOpe
   assert.deepEqual(Object.keys(object).sort(), ['error', 'needsOperator', 'ok']);
   assert.equal(object.needsOperator, true);
   assert.match(String(object.error), /not merged/);
+});
+
+test('with --json, a slug that two backlog ledgers of one repo share exits 6 for a person to pick, and says needsOperator: true', async (t) => {
+  const { h, app } = setup(t);
+  const first = backlogTask(h, app, { slug: 'twin' });
+  writeFileSync(path.join(path.dirname(first), 'twin-copy.md'), ledgerText({ slug: 'twin', main: app, branch: 'twin' }));
+  refused(await json(h, app, 'task', 'park', 'twin', '--reason', 'Later.'), /2 ledgers in the repo at .* have the slug twin/, 6);
 });
 
 test('gh is asked about no task that is not waiting with a PR: active, blocked, parked or done with one, waiting without one, a waiting backlog task', async (t) => {

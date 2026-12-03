@@ -13,6 +13,20 @@ there is no ledger to update. Write nothing and create nothing. Reply with one
 line: there was no ledger to update, and the session clears automatically
 after this turn. Stop there.
 
+If the line starts with `needs-operator:`, the ledger lookup of this session
+stopped until a person acts; it exited 6. The session does not clear. Change
+no files and skip the rest of this command. Do not run `/ledger:close` again,
+and do not add `--force`, `--revive` or `--take-over`: only a person can clear
+the cause. Put the line's text in your reply, and ask the operator with
+AskUserQuestion what to do. Name this session's folder and the cause. Give two options, neither marked
+"(Recommended)", so that no one answers in the operator's place:
+
+1. "I fixed it", described as the operator having done what the text asks.
+   If picked, ask the operator to type `/ledger:close` again. Only the
+   operator can start it.
+2. "Stop", described as changing nothing. If picked, say that nothing
+   changed.
+
 Otherwise the line is `ledger: <task>`, the task as `ledger notes --task`
 takes it. Update that task's ledger. `<task>` below is that value. It
 exists: the command checked that before this prompt ran. Do not start a

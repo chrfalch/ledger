@@ -2,7 +2,7 @@ import { accessSync, constants, lstatSync, readdirSync, readFileSync, readlinkSy
 import path from 'node:path';
 import { cleanOrphans, freedLine } from './cleanup.js';
 import { markRetired, putChildReport, withoutClaim } from './edit.js';
-import { fail, needsOperator } from './failure.js';
+import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { folderEntries, holdsAnything, isTaken, treeEntries } from './files.js';
 import { isReadableSlug, parseLedger, serializeLedger, type Child } from './format.js';
 import {
@@ -991,7 +991,8 @@ export function executeRetire(context: Context, plan: RetirePlan, out: Output = 
         try {
           removed = store.backlog.remove(action.repo, action.name, text);
         } catch (error) {
-          fail(`Could not delete the backlog ledger ${action.location}: ${sentence(message(error))} Its archive copy is written. Fix the cause, then run ${again} again.`);
+          const forPerson = error instanceof Failure && error.exitCode === NEEDS_OPERATOR;
+          fail(`Could not delete the backlog ledger ${action.location}: ${sentence(message(error))} Its archive copy is written. Fix the cause, then run ${again} again.`, forPerson ? NEEDS_OPERATOR : undefined);
         }
         if (!removed) stopBefore(removal, [`the ledger ${plan.task.file}`], copy, again);
         out.line(`removed  ${action.location}`);

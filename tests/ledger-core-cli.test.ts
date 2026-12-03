@@ -451,7 +451,7 @@ test('ledger task new, show, list, park, unpark, go, retire and archive take a t
   assert.match(ok(ledger(h, app, 'task', 'archive')), /fix-login/);
 });
 
-test('ledger go and ledger task retire refuse a backlog task whose record hides Markdown: they say why, exit 1, and keep both', async (t) => {
+test('ledger go and ledger task retire refuse a backlog task whose record hides Markdown: they say why, exit 6 for a person to merge, and keep both', async (t) => {
   const { h, app } = writable(t);
   ok(await runInProcess(h, app, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.'));
   const record = backlogLedger(h, app, 'fix-login');
@@ -459,10 +459,13 @@ test('ledger go and ledger task retire refuse a backlog task whose record hides 
   writeFileSync(markdown, '# Task ledger — fix-login\n\n## Goal\nAn older copy.\n');
   for (const args of [['go', 'fix-login'], ['task', 'retire', 'fix-login']]) {
     const ran = await runInProcess(h, app, ...args);
-    assert.equal(ran.status, 1, `${args.join(' ')}\n${ran.stdout}\n${ran.stderr}`);
+    assert.equal(ran.status, 6, `${args.join(' ')}\n${ran.stdout}\n${ran.stderr}`);
     assert.match(ran.stderr, new RegExp(`${record.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} has both a task record and Markdown from before records`));
     assert.ok(existsSync(record) && existsSync(markdown), `${args.join(' ')} kept both`);
   }
+  const json = await runInProcess(h, app, 'task', 'retire', 'fix-login', '--json');
+  assert.equal(json.status, 6, json.stderr);
+  assert.equal((JSON.parse(json.stdout) as { needsOperator?: boolean }).needsOperator, true);
   assert.equal(existsSync(path.join(app, '.claude/worktrees/fix-login')), false);
 });
 

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import path from 'node:path';
 import test from 'node:test';
 import { FORMAT } from '../tools/ledger/clone.js';
-import { Failure } from '../tools/ledger/failure.js';
+import { Failure, NEEDS_OPERATOR } from '../tools/ledger/failure.js';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { gitStore } from '../tools/ledger/git-store.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
@@ -64,7 +64,7 @@ for (const [kind, open] of Object.entries(stores)) {
     store.close?.();
   });
 
-  if (kind !== 'git') test(`${kind} active worktree lookup`, { skip }, (t) => {
+  if (kind !== 'git') test(`${kind} active worktree lookup, which exits 6 for a person when two records name one folder`, { skip }, (t) => {
     const h = home(t);
     const store = open(h);
     const { active } = store;
@@ -80,7 +80,7 @@ for (const [kind, open] of Object.entries(stores)) {
     assert.deepEqual(active.byWorktree(missing), { repo: 'lib', slug: 'remote' });
     assert.equal(active.byWorktree(missing + '/'), undefined);
     put('lib', 'second', h);
-    assert.throws(() => active.byWorktree(h), (e) => e instanceof Failure && ['app', 'first', 'lib', 'second'].every((s) => e.message.includes(s)));
+    assert.throws(() => active.byWorktree(h), (e) => e instanceof Failure && e.exitCode === NEEDS_OPERATOR && ['app', 'first', 'lib', 'second'].every((s) => e.message.includes(s)));
     store.close?.();
   });
 }

@@ -321,6 +321,17 @@ test('/ledger:go asks with "I fixed it" after an exit 6 of a new task, as that l
   assert.match(newTaskSteps, /exits 6[^]*"I fixed it"/);
 });
 
+test('/ledger:next and /ledger:close ask the operator with AskUserQuestion, "I fixed it" or "Stop", when the hook passes a needs-operator: line', () => {
+  for (const file of ['next.md', 'close.md']) {
+    const command = read(`mods/ledger/commands/${file}`);
+    const start = command.indexOf('`needs-operator:`');
+    assert.ok(start >= 0, `${file} has no needs-operator: section`);
+    const section = command.slice(start, command.indexOf('Otherwise', start));
+    assert.match(section, /ask the operator with AskUserQuestion/, file);
+    assert.match(section, /"I fixed it"[^]*"Stop"/, file);
+  }
+});
+
 test('no ledger mod command names a removed script', () => {
   for (const file of ['go.md', 'task.md', 'update.md', 'close.md', 'next.md', 'park.md']) {
     assert.doesNotMatch(read(`mods/ledger/commands/${file}`), /cc-task-new|cc-ledger-parent|cc-ledgers|cc-worktree-retire|cc-ledger-dashboard/, file);

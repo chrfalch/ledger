@@ -402,7 +402,7 @@ test('two active records naming one worktree are both listed, and only the looku
   assert.deepEqual(tasks.map(({ slug }) => slug).sort(), ['a', 'b']);
 
   const ran = await runInProcess(h, worktreeOf(app, 'a'), 'show');
-  assert.equal(ran.status, 1, ran.stderr);
+  assert.equal(ran.status, 6, ran.stderr);
   assert.match(ran.stderr, /\ba\b.*\bb\b|\bb\b.*\ba\b/);
 });
 
