@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import path from 'node:path';
 import { redacted } from './clone.js';
 import { mainOfTaskWorktree } from './paths.js';
@@ -341,13 +341,21 @@ function ghAtOnce(calls: { folder?: string; args: string[] }[], timeoutMs: numbe
     maxBuffer: GH_AT_ONCE_MAX_BUFFER,
     env: runEnv(),
   });
-  let runs: unknown;
-  try {
-    runs = JSON.parse(result.stdout ?? '');
-  } catch {
-    // No report: the child process hung or failed, which the answer below says for every call.
+  return batchResults(calls, result, timeoutMs);
+}
+
+/** What each of `calls` came to, from how the child process of `ghAtOnce` that ran them ended. */
+export function batchResults(calls: { args: string[] }[], result: Pick<SpawnSyncReturns<string>, 'status' | 'stdout' | 'stderr' | 'error'>, timeoutMs: number): GhResult[] {
+  // What a child process printed before it failed or overran the buffer can read as a whole report, yet is not to be trusted.
+  if (result.error === undefined && result.status === 0) {
+    let runs: unknown;
+    try {
+      runs = JSON.parse(result.stdout ?? '');
+    } catch {
+      // No report, which the answer below says for every call.
+    }
+    if (Array.isArray(runs) && runs.length === calls.length) return (runs as GhRun[]).map((run, index) => ghResult(calls[index].args, run, timeoutMs));
   }
-  if (Array.isArray(runs) && runs.length === calls.length) return (runs as GhRun[]).map((run, index) => ghResult(calls[index].args, run, timeoutMs));
   const timedOut = (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
   return calls.map(() => (timedOut ? ghTimedOut(timeoutMs) : { ok: false, stdout: '', error: `gh did not run: ${result.error?.message ?? (result.stderr || 'no report').trim()}` }));
 }
@@ -440,17 +448,32 @@ const PR_FACTS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) { state mergedAt isDraft reviewThreads(first: 100) { totalCount nodes { isResolved } } } }
 }`;
 
+const PR_FACTS_CALL = ['api', 'graphql', '-f', `query=${PR_FACTS_QUERY}`];
+
 /** A github.com PR address, also in the forms a browser gives: over http, at www., or with a trailing slash, a tab such as /files, a query or a fragment. */
 const GITHUB_PR = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/;
+const GITHUB_ORIGIN = /^https?:\/\/(?:www\.)?github\.com\//i;
+
+/** The owner, repo and number of a github.com PR address, whose scheme and host may be in any case, as in a browser. */
+function githubPr(pr: string): { owner: string; name: string; number: string } | undefined {
+  const [, owner, name, number] = GITHUB_PR.exec(pr.replace(GITHUB_ORIGIN, (origin) => origin.toLowerCase())) ?? [];
+  return number === undefined ? undefined : { owner, name, number };
+}
 
 /** The gh call that asks GitHub about the PR `pr`: its address, or its number in the repo of the folder gh runs in; undefined for neither. */
 export function prFactsArgs(pr: string): string[] | undefined {
-  const query = ['api', 'graphql', '-f', `query=${PR_FACTS_QUERY}`];
-  const [, owner, name, number] = GITHUB_PR.exec(pr) ?? [];
+  const address = githubPr(pr);
   // -f keeps owner and name strings, where -F would turn an all-digit name into a number; only -F fills in {owner} and {repo}.
-  if (number !== undefined) return [...query, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`];
-  if (/^\d+$/.test(pr)) return [...query, '-F', 'owner={owner}', '-F', 'name={repo}', '-F', `number=${pr}`];
+  if (address !== undefined) return [...PR_FACTS_CALL, '-f', `owner=${address.owner}`, '-f', `name=${address.name}`, '-F', `number=${address.number}`];
+  if (/^\d+$/.test(pr)) return [...PR_FACTS_CALL, '-F', 'owner={owner}', '-F', 'name={repo}', '-F', `number=${pr}`];
   return undefined;
+}
+
+/** `prFactsArgs`, sent to github.com for an address: gh api asks the host GH_HOST names unless told one. */
+export function pinnedPrFactsArgs(pr: string): string[] | undefined {
+  const args = prFactsArgs(pr);
+  if (args === undefined || githubPr(pr) === undefined) return args;
+  return [...PR_FACTS_CALL, '--hostname', 'github.com', ...args.slice(PR_FACTS_CALL.length)];
 }
 
 /** Undefined when GitHub left threads out and none it gave is unresolved, as one left out could be. */
@@ -488,10 +511,10 @@ export type PrQuery = { key: string; args: string[]; folder?: string };
  * repo's folder. Undefined for a PR that cannot be asked.
  */
 export function prQuery(pr: string, repo: string, main: string | undefined): PrQuery | undefined {
-  const args = prFactsArgs(pr);
+  const args = pinnedPrFactsArgs(pr);
   if (args === undefined) return undefined;
-  const [, owner, name, number] = GITHUB_PR.exec(pr) ?? [];
-  if (number !== undefined) return { key: `github.com/${owner}/${name}#${number}`.toLowerCase(), args };
+  const address = githubPr(pr);
+  if (address !== undefined) return { key: `github.com/${address.owner}/${address.name}#${address.number}`.toLowerCase(), args };
   return main === undefined ? undefined : { key: `${repo}#${pr}`, args, folder: main };
 }
 

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { clonePaths } from './clone.js';
 import { fail } from './failure.js';
 import { fileStoreRoots } from './file-store.js';
-import { parsePrFacts, prFactsArgs, prQuery } from './git.js';
+import { parsePrFacts, pinnedPrFactsArgs, prQuery } from './git.js';
 import { isLabel } from './labels.js';
 import { holdLock } from './lock.js';
 import { ledgerBin, ledgerPaths } from './paths.js';
@@ -124,7 +124,7 @@ export function cliRunner({ cwd, env }: { cwd: string; env: NodeJS.ProcessEnv })
     });
 }
 
-const isAddress = (pr: string): boolean => /^https?:\/\//.test(pr);
+const isAddress = (pr: string): boolean => /^https?:\/\//i.test(pr);
 
 /** The state and merge time in what `gh pr view --json state,mergedAt` printed. */
 function viewedState(stdout: string): PrState | { error: string } {
@@ -141,7 +141,7 @@ function viewedState(stdout: string): PrState | { error: string } {
 export function ghRunner(env: NodeJS.ProcessEnv): GhRunner {
   return ({ pr, main, stateOnly = false }, signal) =>
     new Promise((resolve, reject) => {
-      const args = stateOnly ? ['pr', 'view', pr, '--json', 'state,mergedAt'] : prFactsArgs(pr);
+      const args = stateOnly ? ['pr', 'view', pr, '--json', 'state,mergedAt'] : pinnedPrFactsArgs(pr);
       if (args === undefined) return reject(new Error(`${pr} names no GitHub PR.`));
       const address = isAddress(pr);
       if (!address && main === undefined) return reject(new Error(`${pr} names a PR only in the task's own checkout, and the task has none.`));

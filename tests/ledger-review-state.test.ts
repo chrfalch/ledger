@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { parsePrFacts, prFacts, prFactsArgs, prQuery, type PrQuery } from '../tools/ledger/git.js';
+import { batchResults, parsePrFacts, prFacts, prFactsArgs, prQuery, type PrQuery } from '../tools/ledger/git.js';
 import { reviewStateOf } from '../tools/ledger/review-state.js';
 import { asCli, home } from './ledger-core-fixtures.js';
 
@@ -125,4 +125,42 @@ test('the answers of one batch come back past 1 MiB in all: 3 MB, as much as abo
 test('a batch whose answers come to more than 16 MiB loses those answers and throws nothing', (t) => {
   paddedGh(t, 1_000_000);
   assert.deepEqual(prFacts(addressQueries(17)), new Map());
+});
+
+test('a PR address in any case of scheme and host is read, keyed and queried as the lowercase form', () => {
+  const lower = prQuery('https://github.com/me/app/pull/7', 'github.com/someone/else', '/repos/else');
+  for (const pr of ['https://GitHub.com/me/app/pull/7', 'HTTP://WWW.GITHUB.COM/me/app/pull/7', 'Https://Www.GitHub.Com/me/app/pull/7/files']) {
+    assert.deepEqual(prFactsArgs(pr), prFactsArgs('https://github.com/me/app/pull/7'), pr);
+    assert.deepEqual(prQuery(pr, 'github.com/someone/else', '/repos/else'), lower, pr);
+  }
+});
+
+/** gh, first on PATH, that writes each call's arguments as one line to the file it gives back, and answers with an open PR. */
+function loggingGh(t: TestContext): string {
+  const h = home(t);
+  const log = path.join(h, 'gh-calls');
+  const answer = JSON.stringify({ data: { repository: { pullRequest: { state: 'OPEN', mergedAt: null, isDraft: false } } } });
+  writeFileSync(path.join(h, 'stub-bin', 'gh'), `#!/bin/sh\nprintf '%s' "$*" | tr '\\n' ' ' >> '${log}'\necho >> '${log}'\nprintf '%s' '${answer}'\n`);
+  asCli(t, h);
+  return log;
+}
+
+test('the query for a PR address goes to github.com, whatever host GH_HOST names', (t) => {
+  const log = loggingGh(t);
+  const saved = process.env.GH_HOST;
+  process.env.GH_HOST = 'github.example.com';
+  t.after(() => (saved === undefined ? delete process.env.GH_HOST : (process.env.GH_HOST = saved)));
+  assert.equal(prFacts(addressQueries(1)).size, 1);
+  assert.match(readFileSync(log, 'utf8'), /^api graphql .* --hostname github\.com .*-F number=1$/m);
+});
+
+test('a batch whose child process failed fails every call, even when what it printed reads as a full report', () => {
+  const calls = [{ args: ['api', 'graphql'] }];
+  const report = JSON.stringify([{ status: 0, stdout: answer({ state: 'OPEN', mergedAt: null, isDraft: false }), stderr: '', timedOut: false }]);
+  const oks = (result: Parameters<typeof batchResults>[1]): boolean[] => batchResults(calls, result, 1000).map(({ ok }) => ok);
+  assert.deepEqual(oks({ status: 0, stdout: report, stderr: '', error: undefined }), [true], 'a batch that ended well');
+  const overflow = Object.assign(new Error('spawnSync node ENOBUFS'), { code: 'ENOBUFS' });
+  assert.deepEqual(oks({ status: 0, stdout: report, stderr: '', error: overflow }), [false], 'too much output');
+  assert.deepEqual(oks({ status: null, stdout: report, stderr: '', error: undefined }), [false], 'killed by a signal');
+  assert.deepEqual(oks({ status: 1, stdout: report, stderr: 'boom', error: undefined }), [false], 'a non-zero exit');
 });
