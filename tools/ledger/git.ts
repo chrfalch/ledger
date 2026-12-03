@@ -324,8 +324,8 @@ Promise.all(calls.map(run)).then((runs) => process.stdout.write(JSON.stringify(r
 /** How long the child process may take beyond `timeoutMs` to start and report before it counts as hung. */
 const GH_AT_ONCE_SLACK_MS = 2000;
 
-/** Runs every gh call at once; one not done in `timeoutMs` is an error, as with gh(). */
-function ghAtOnce(calls: { folder: string; args: string[] }[], timeoutMs: number): GhResult[] {
+/** Runs every gh call at once, each in its folder or else in this process's; one not done in `timeoutMs` is an error, as with gh(). */
+function ghAtOnce(calls: { folder?: string; args: string[] }[], timeoutMs: number): GhResult[] {
   if (calls.length === 0) return [];
   const result = spawnSync(process.execPath, ['-e', GH_AT_ONCE], { input: JSON.stringify({ calls, timeoutMs }), encoding: 'utf8', timeout: timeoutMs + GH_AT_ONCE_SLACK_MS, env: runEnv() });
   let runs: unknown;
@@ -462,15 +462,30 @@ export function parsePrFacts(stdout: string): PrFacts | { error: string } {
   return { error: 'gh api graphql printed no PR state' };
 }
 
-/** What GitHub says of each PR, as `prFactsArgs` names it, asked in its folder; all are asked at once. */
-export function prFacts(queries: { folder: string; pr: string }[]): (PrFacts | { error: string })[] {
-  const facts: (PrFacts | { error: string })[] = queries.map(({ pr }) => ({ error: `${pr} names no GitHub PR` }));
-  const calls = queries.flatMap(({ folder, pr }, index) => {
-    const args = prFactsArgs(pr);
-    return args === undefined ? [] : [{ index, folder, args }];
-  });
-  ghAtOnce(calls, PR_STATE_TIMEOUT_MS).forEach((result, n) => (facts[calls[n].index] = result.ok ? parsePrFacts(result.stdout) : { error: result.error }));
-  return facts;
+/** How to ask GitHub about a task's PR: `key` names the PR the same way for every task that names it, and gh runs in `folder`. */
+export type PrQuery = { key: string; args: string[]; folder?: string };
+
+/**
+ * How to ask about the PR `pr` of a task of the repo `repo` whose own checkout is `main`. An address is asked anywhere. A
+ * bare number names a PR only in the task's own checkout, so with none it is not asked at all, rather than in some other
+ * repo's folder. Undefined for a PR that cannot be asked.
+ */
+export function prQuery(pr: string, repo: string, main: string | undefined): PrQuery | undefined {
+  const args = prFactsArgs(pr);
+  if (args === undefined) return undefined;
+  if (GITHUB_PR.test(pr)) return { key: pr, args };
+  return main === undefined ? undefined : { key: `${repo}#${pr}`, args, folder: main };
+}
+
+/** What GitHub says of each PR, by its key: each is asked once, all at once, and one GitHub gives no answer for is left out. */
+export function prFacts(queries: PrQuery[]): Map<string, PrFacts> {
+  const asked = [...new Map(queries.map((query) => [query.key, query])).values()];
+  return new Map(
+    ghAtOnce(asked, PR_STATE_TIMEOUT_MS).flatMap((result, index) => {
+      const facts = result.ok ? parsePrFacts(result.stdout) : undefined;
+      return facts === undefined || 'error' in facts ? [] : [[asked[index].key, facts] as const];
+    }),
+  );
 }
 
 /** gh lists 30 PRs unless told otherwise; a branch reused for years can have more merged ones than that. */
