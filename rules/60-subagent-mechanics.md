@@ -59,8 +59,14 @@
 - Always pass `providerInstanceId: "antigravity"` and `model: "gemini-4-neon"`.
   Never rely on a default model.
 - Effort maps to `thought_level`: medium→medium, high→high, max→xhigh.
-- Use `runtimeMode: "auto-accept-edits"` for implementation. Edits go through;
-  each shell command pauses for the operator. Never `auto` or `full-access`.
+- Use `runtimeMode: "auto"`. Gemini then runs commands without asking, in a
+  sandbox: no network, and no writes outside its work folders. It fits code
+  changes and tests.
+- Work that needs the network or an Xcode build needs
+  `runtimeMode: "full-access"`. Use it only when the operator says so for
+  that task.
+- Never `approval-required` or `auto-accept-edits`: each shell command then
+  pauses for the operator.
 - Put the task's worktree path and the whole delegation contract in `task`.
   The child has no history.
 - Follow the delegate's `next`. Do not poll.

@@ -325,7 +325,7 @@ test('the Opus → Neon switch keeps untrusted input, review and the orchestrato
 
 test('rule 60 gives the Antigravity delegation only with antigravity', (t) => {
   const withAntigravity = render(t, deployFeatures({})).get('60-subagent-mechanics.md') ?? '';
-  for (const phrase of ['`delegate_task`', 'providerInstanceId: "antigravity"', '`thought_level`', 'runtimeMode: "auto-accept-edits"']) {
+  for (const phrase of ['`delegate_task`', 'providerInstanceId: "antigravity"', '`thought_level`', 'runtimeMode: "auto"']) {
     assert.ok(withAntigravity.includes(phrase), `rule 60 lacks: ${phrase}`);
   }
   const withoutAntigravity = render(t, deployFeatures({}).filter((feature) => feature !== 'antigravity')).get('60-subagent-mechanics.md') ?? '';
