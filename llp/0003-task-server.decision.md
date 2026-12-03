@@ -1,0 +1,134 @@
+# LLP 0003: Task server
+
+**Type:** Decision
+**Status:** Draft
+**Systems:** ledger CLI, ledger store
+**Author:** Christian Falch / Claude
+**Date:** 2026-12-02
+**Related:** LLP 0000, LLP 0001
+
+## Summary
+
+Pages that show tasks, such as the vllp task board and later the control
+room, each collect tasks on their own today. They run `ledger list --json`,
+ask GitHub for PR states and watch folders. Each copy can lag or disagree.
+
+`ledger serve` is one long-running process on one machine that does this job
+for every page. It serves every task as JSON over HTTP, pushes changes to
+open pages with Server-Sent Events, and makes a small set of writes. It has no
+user interface. vllp stays the viewer and keeps its own outside access
+(vllp LLP 0008); its collector later reads from this server.
+
+## Decisions
+
+### Reads go through the CLI
+
+The server learns about tasks only by running `ledger` commands:
+`ledger list --archived --json --no-pr-check`,
+`ledger show --repo=<repo> --no-pr-check --json -- <slug>` and
+`ledger tree show --json -- <slug>`. `tree show` never asks GitHub, so it
+takes no `--no-pr-check`. It never reads store files with rules of
+its own, so the store format stays private to the CLI. [observed] (operator,
+task goal)
+
+`--no-pr-check` exists for the server. Plain `ledger list` and `ledger show`
+ask GitHub about each task's PR and can mark it done (`markMergedDone`). A
+server that polls would otherwise write on every read. [observed]
+(tools/ledger/cli.ts, tools/ledger/write.ts)
+
+`ledger list --json` gives each task's `kind` and `stage`, and the
+`children` of a task that has any; a leaf task has no `children`. So a page
+can draw a tree and stage words without one `show` per task.
+
+A read never pushes. With git storage, any command that ends with commits the
+remote lacks starts a background push. The server runs its reads (`list`,
+`show`, `tree show`) with `LEDGER_NO_BACKGROUND_SYNC=1`, so a read on a timer
+never pushes. Its writes push as any command does. [observed]
+(tools/ledger/git-store.ts)
+
+### One server at a time
+
+The server takes `~/.claude/ledger-server.lock`, which holds its process id.
+It refuses to start while a live process holds the lock and removes a stale
+lock. Two servers would both make the writes below. [inferred]
+
+### Polling, not webhooks
+
+The server notices changes three ways:
+
+- It watches the store, with a short delay to group bursts of changes: the
+  clone folder with git storage, the database file with SQLite storage, and
+  the backlog, active, archive and label folders with file storage.
+- It runs `ledger store pull` about once a minute, which brings in the other
+  machine's tasks. `ledger store pull` only pulls. `ledger store sync` also
+  commits and pushes, and the server must not push on a timer.
+- It asks GitHub for PR states about every three minutes, only for tasks that
+  have a PR and are not done.
+
+It sends an event to open pages only when the task list it reads has changed.
+A page needs only `/events`: the `hello` event carries the task list that
+each later `snapshot` is compared with, read first if the server has none
+yet. A page that read `GET /tasks` and then opened `/events` could miss a
+change made between the two.
+Webhooks (GitHub through a relay or Tailscale Funnel) stay a later option and
+are unverified. [observed] (operator, 2026-12-02)
+
+### What the server writes
+
+It makes these changes on its own initiative, each through the CLI:
+
+When GitHub reports a task's PR merged and the task is waiting, it runs two
+writes, in this order. A task that is not waiting gets neither write; a later
+poll writes once it waits. This matches `ledger list`, which marks a merged
+task done only while it waits (`markMergedDone`). [observed] (operator)
+
+1. If the task's stage is still `pr`: `ledger notes stage pr pass`. A merged
+   PR is the only stage lag that an outside fact proves. Other lags, such as a
+   stage behind a running review, need the thread's state and stay out.
+2. `ledger task done <slug>`, which itself refuses while the task
+   names a PR that gh does not confirm merged. It runs even when the stage write failed, because done is the
+   write that matters. When done fails, the next poll tries the writes
+   again; the server counts a task as recorded only once done went through.
+
+The server takes whether a task waits from the task list it last read,
+before GitHub answers. `ledger task done` checks again that the PR is merged,
+but not that the task still waits. So a task that became active in that
+short window can be marked done. This narrow race is accepted. [observed]
+(tools/ledger/serve.ts, `doneTask` in tools/ledger/write.ts)
+
+It makes one change only when a person asks on a page: adding or removing
+labels, through `ledger notes label add|remove`.
+
+It never merges, retires, deletes, answers gates or runs `ledger task pr`,
+which deletes packages and build folders. [observed] (operator, 2026-12-02)
+
+Each write is sent to open pages as an event. The writes after a merged PR
+are also printed to the terminal; a label edit is not, because the page that
+asked for it already has the answer.
+
+### Who can reach it
+
+It listens on 127.0.0.1 only. A request whose `Host` header is not
+`127.0.0.1:<port>` or `localhost:<port>` gets 403, so a site that points its
+own name at 127.0.0.1 (DNS rebinding) cannot read the tasks from the
+operator's browser. Outside access goes through vllp's tunnel.
+[observed] (operator chose to drop Tailscale, 2026-12-02)
+
+Listening on the Tailscale address was planned and dropped. The plan let in a
+device only when `tailscale whois` named the same Tailscale user as this
+machine. The Mac mini is a tagged device on a company tailnet whose other
+devices are all tagged servers, so that rule let no device in, and matching
+the shared `tagged-devices` user would let every server in. A token was not
+chosen either: a browser's `EventSource` cannot send headers, so a token
+would sit in URLs and logs. [observed] (tailscale status --json, 2026-12-02)
+
+A label edit is a `POST` with a JSON body and an `X-Ledger-Request` header.
+A page from another site cannot send that header without the server's
+permission, which it never gives, so such a page cannot change labels in the
+operator's browser. A label edit whose `Origin` header is not
+`http://127.0.0.1:<port>` or `http://localhost:<port>` also gets 403.
+
+### Started by hand
+
+The operator starts it with `ledger serve`. A launchd job is a later option.
+[observed] (operator, 2026-12-02)

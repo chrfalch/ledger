@@ -1,0 +1,823 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { get } from 'node:http';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import {
+  startServer,
+  storePaths,
+  type ChangeOptions,
+  type CliKind,
+  type CliRun,
+  type CliRunner,
+  type GhRunner,
+  type LedgerServer,
+  type PathWatcher,
+  type PrChange,
+  type PrState,
+  type Schedule,
+} from '../tools/ledger/serve.js';
+import { home } from './ledger-core-fixtures.js';
+
+const LIST_ARGS = ['list', '--archived', '--json', '--no-pr-check'];
+const PULL_ARGS = ['store', 'pull', '--json'];
+
+const settle = async (): Promise<void> => {
+  for (let round = 0; round < 3; round += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+async function until(check: () => boolean, what: string, ms = 5_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (reason: unknown) => void };
+
+function deferred<T>(): Deferred<T> {
+  let resolve: (value: T) => void = () => {};
+  let reject: (reason: unknown) => void = () => {};
+  const promise = new Promise<T>((yes, no) => ((resolve = yes), (reject = no)));
+  return { promise, resolve, reject };
+}
+
+/** A clock whose time moves only through `advance`, which runs each timer that falls due, in order. */
+function fakeClock() {
+  let now = 0;
+  let next = 0;
+  const timers = new Map<number, { at: number; callback: () => void }>();
+  const schedule: Schedule = (callback, ms) => {
+    const id = next++;
+    timers.set(id, { at: now + ms, callback });
+    return () => timers.delete(id);
+  };
+  const advance = async (ms: number): Promise<void> => {
+    const end = now + ms;
+    for (;;) {
+      const [due] = [...timers].filter(([, timer]) => timer.at <= end).sort(([a, one], [b, two]) => one.at - two.at || a - b);
+      if (due === undefined) break;
+      const [id, timer] = due;
+      timers.delete(id);
+      now = timer.at;
+      timer.callback();
+      await settle();
+    }
+    now = end;
+    await settle();
+  };
+  return { schedule, advance, pending: () => timers.size };
+}
+
+/** A watcher that reports changes only when the test calls `change`; a target named in `failing` cannot be watched. */
+function fakeWatcher(failing: string[] = []) {
+  const watched = new Map<string, { onChange: (file?: string) => void; onError: (error: Error) => void; closed: boolean }>();
+  const watchPath: PathWatcher = (target, onChange, onError) => {
+    if (failing.includes(target)) throw new Error(`ENOENT: no such file or directory, watch '${target}'`);
+    const entry = { onChange, onError, closed: false };
+    watched.set(target, entry);
+    return { close: () => void (entry.closed = true) };
+  };
+  return { watchPath, watched, change: (target: string, file?: string) => watched.get(target)?.onChange(file) };
+}
+
+const listing = (tasks: unknown[]): CliRun => ({ code: 0, stdout: JSON.stringify({ ok: true, tasks, labelColours: {} }), stderr: '' });
+
+/** A runner whose answer to each command the test can change, or hold back with `hold`, and that counts what runs at once. */
+function scriptedRunner() {
+  const calls: string[][] = [];
+  const kinds: CliKind[] = [];
+  const signals: AbortSignal[] = [];
+  let running = 0;
+  let mostAtOnce = 0;
+  const state = {
+    list: listing([]),
+    pull: { code: 0, stdout: '{"ok":true,"changed":false}', stderr: '' } as CliRun,
+    hold: undefined as Deferred<void> | undefined,
+    /** The answer to a command that is neither list nor store pull, when not {"ok":true}. */
+    answer: undefined as ((args: string[]) => CliRun | undefined) | undefined,
+  };
+  const run: CliRunner = async (args, signal, kind) => {
+    calls.push(args);
+    kinds.push(kind);
+    signals.push(signal);
+    running += 1;
+    mostAtOnce = Math.max(mostAtOnce, running);
+    try {
+      const held = state.hold;
+      if (held !== undefined) {
+        await Promise.race([
+          held.promise,
+          new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
+        ]);
+      }
+      return args[0] === 'list' ? state.list : args[0] === 'store' ? state.pull : (state.answer?.(args) ?? { code: 0, stdout: '{"ok":true}', stderr: '' });
+    } finally {
+      running -= 1;
+    }
+  };
+  return { run, calls, kinds, signals, state, running: () => running, mostAtOnce: () => mostAtOnce, count: (args: string[]) => calls.filter((call) => call.join(' ') === args.join(' ')).length };
+}
+
+/** A gh that answers from `states`, by PR, and counts what runs at once. */
+function scriptedGh() {
+  const asked: string[] = [];
+  const states = new Map<string, PrState | Error>();
+  let running = 0;
+  let mostAtOnce = 0;
+  const state = { hold: undefined as Deferred<void> | undefined };
+  const gh: GhRunner = async ({ pr }) => {
+    asked.push(pr);
+    running += 1;
+    mostAtOnce = Math.max(mostAtOnce, running);
+    try {
+      if (state.hold !== undefined) await state.hold.promise;
+      const answer = states.get(pr) ?? new Error(`no PR ${pr}`);
+      if (answer instanceof Error) throw answer;
+      return answer;
+    } finally {
+      running -= 1;
+    }
+  };
+  return { gh, asked, states, state, running: () => running, mostAtOnce: () => mostAtOnce };
+}
+
+type Harness = {
+  server: LedgerServer;
+  runner: ReturnType<typeof scriptedRunner>;
+  github: ReturnType<typeof scriptedGh>;
+  clock: ReturnType<typeof fakeClock>;
+  watcher: ReturnType<typeof fakeWatcher>;
+  printed: string[];
+  changes: PrChange[];
+};
+
+async function harness(t: TestContext, setUp: (runner: ReturnType<typeof scriptedRunner>) => void = () => {}, options: Partial<ChangeOptions> & { failing?: string[] } = {}): Promise<Harness> {
+  const runner = scriptedRunner();
+  setUp(runner);
+  const github = scriptedGh();
+  const clock = fakeClock();
+  const watcher = fakeWatcher(options.failing);
+  const printed: string[] = [];
+  const changes: PrChange[] = [];
+  const server = await startServer({
+    port: 0,
+    lockPath: path.join(home(t), '.claude', 'ledger-server.lock'),
+    run: runner.run,
+    changes: {
+      storePaths: ['/store'],
+      print: (text) => printed.push(text),
+      gh: github.gh,
+      onPrChange: (change) => changes.push(change),
+      schedule: clock.schedule,
+      watchPath: watcher.watchPath,
+      ...options,
+    },
+  });
+  t.after(() => server.close());
+  await settle();
+  return { server, runner, github, clock, watcher, printed, changes };
+}
+
+/** A store pull too rare for any test to reach, so that only what the test does reads the list again. */
+const NO_PULL: Partial<ChangeOptions> = { pullEveryMs: 24 * 60 * 60_000 };
+
+type EventStream = { received: () => string; events: (name: string) => unknown[]; close: () => void };
+
+function openEvents(server: LedgerServer): Promise<EventStream> {
+  return new Promise((resolve, reject) => {
+    const request = get(`${server.url}/events`, (response) => {
+      let text = '';
+      response.setEncoding('utf8').on('data', (chunk: string) => (text += chunk));
+      response.on('error', () => {});
+      const events = (name: string): unknown[] =>
+        text
+          .split('\n\n')
+          .filter((block) => block.startsWith(`event: ${name}\n`))
+          .map((block) => JSON.parse(block.slice(block.indexOf('data: ') + 'data: '.length)) as unknown);
+      resolve({ received: () => text, events, close: () => request.destroy() });
+    });
+    request.on('error', reject);
+  });
+}
+
+async function helloOf(server: LedgerServer): Promise<Record<string, unknown>> {
+  const stream = await openEvents(server);
+  try {
+    await until(() => stream.events('hello').length === 1, 'hello');
+    return stream.events('hello')[0] as Record<string, unknown>;
+  } finally {
+    stream.close();
+  }
+}
+
+const task = (slug: string, more: Record<string, unknown> = {}) => ({ slug, repo: 'github.com/me/app', status: 'active', place: 'active', main: '/repos/app', ...more });
+
+test('a stream opened before the first load gets hello with version 1 and its tasks once it is loaded; an equal list sends nothing; a changed one sends snapshot with version 2', async (t) => {
+  const first = deferred<void>();
+  const { server, runner, clock, watcher } = await harness(t, (runner) => {
+    runner.state.list = listing([task('fix-login', { stage: 'build', labels: ['ios'] })]);
+    runner.state.hold = first;
+  });
+  const stream = await openEvents(server);
+  t.after(() => stream.close());
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(stream.received(), '', 'no hello before the first load');
+
+  runner.state.hold = undefined;
+  first.resolve();
+  await until(() => stream.events('hello').length === 1, 'hello');
+  assert.deepEqual(stream.events('hello')[0], { pid: process.pid, startedAt: (stream.events('hello')[0] as { startedAt: unknown }).startedAt, version: 1, tasks: [task('fix-login', { stage: 'build', labels: ['ios'] })] });
+  assert.equal(stream.events('snapshot').length, 0, 'hello already carries the first list');
+  assert.equal((await helloOf(server)).version, 1);
+
+  runner.state.list = { code: 0, stdout: JSON.stringify({ labelColours: {}, tasks: [{ labels: ['ios'], stage: 'build', ...task('fix-login') }], ok: true }), stderr: '' };
+  watcher.change('/store', 'active/app/fix-login.md');
+  await clock.advance(500);
+  assert.equal(runner.count(LIST_ARGS), 2, 'the change was read');
+
+  runner.state.list = listing([task('fix-login', { stage: 'review', labels: ['ios'] })]);
+  watcher.change('/store', 'active/app/fix-login.md');
+  await clock.advance(500);
+  assert.equal(runner.count(LIST_ARGS), 3);
+  await until(() => stream.events('snapshot').length === 1, 'the second version');
+  assert.deepEqual(stream.events('snapshot')[0], { version: 2, tasks: [task('fix-login', { stage: 'review', labels: ['ios'] })] });
+  assert.equal((await helloOf(server)).version, 2);
+});
+
+test('hello carries the task list the server holds, the same tasks GET /tasks gives', async (t) => {
+  const tasks = [task('fix-login', { stage: 'build', labels: ['ios'] }), task('epic', { kind: 'parent', children: ['fix-login'] })];
+  const { server } = await harness(t, (runner) => (runner.state.list = listing(tasks)));
+  const hello = await helloOf(server);
+  const listed = (await (await fetch(`${server.url}/tasks`)).json()) as { tasks: unknown };
+  assert.equal(hello.version, 1);
+  assert.deepEqual(hello.tasks, tasks);
+  assert.deepEqual(hello.tasks, listed.tasks);
+});
+
+test('a stream that opens while the list cannot be read gets hello with version 0 and no tasks, then the first snapshot', async (t) => {
+  const { server, runner, clock, watcher } = await harness(t, (runner) => (runner.state.list = { code: 1, stdout: JSON.stringify({ ok: false, error: 'The store is locked.' }), stderr: '' }));
+  const stream = await openEvents(server);
+  t.after(() => stream.close());
+  await until(() => stream.events('hello').length === 1, 'hello');
+  const hello = stream.events('hello')[0] as Record<string, unknown>;
+  assert.equal(hello.version, 0);
+  assert.equal('tasks' in hello, false);
+
+  runner.state.list = listing([task('fix-login')]);
+  watcher.change('/store', 'active/app/fix-login.json');
+  await clock.advance(500);
+  await until(() => stream.events('snapshot').length === 1, 'the first snapshot');
+  assert.deepEqual(stream.events('snapshot')[0], { version: 1, tasks: [task('fix-login')] });
+});
+
+test('a failed refresh is printed and keeps the snapshot', async (t) => {
+  const { server, runner, clock, watcher, printed } = await harness(t, (runner) => (runner.state.list = listing([task('fix-login')])));
+  assert.equal((await helloOf(server)).version, 1);
+
+  runner.state.list = { code: 1, stdout: JSON.stringify({ ok: false, error: 'The store is locked.' }), stderr: '' };
+  watcher.change('/store', 'active/app/fix-login.md');
+  await clock.advance(500);
+  runner.state.list = { code: 0, stdout: 'not json', stderr: '' };
+  watcher.change('/store', 'active/app/fix-login.md');
+  await clock.advance(500);
+
+  assert.equal(printed.length, 2, printed.join('\n'));
+  assert.match(printed[0] ?? '', /The store is locked\./);
+  assert.equal((await helloOf(server)).version, 1);
+});
+
+test('watch events within the debounce give one refresh, and changes inside .git give none', async (t) => {
+  const { runner, clock, watcher } = await harness(t);
+  assert.equal(runner.count(LIST_ARGS), 1, 'the first load');
+  assert.equal(watcher.watched.has('/store'), true);
+
+  for (const file of ['active/app/a.md', 'active/app/b.md', undefined, 'labels/ios.json', 'active/app/c.md']) {
+    watcher.change('/store', file);
+    await clock.advance(100);
+  }
+  assert.equal(runner.count(LIST_ARGS), 1, 'still within the debounce');
+  await clock.advance(500);
+  assert.equal(runner.count(LIST_ARGS), 2, 'one refresh for the burst');
+
+  watcher.change('/store', '.git/objects/ab/cdef');
+  watcher.change('/store', path.join('.git', 'index'));
+  await clock.advance(1_000);
+  assert.equal(runner.count(LIST_ARGS), 2, 'no refresh for .git');
+});
+
+test('refresh requests while a refresh runs give one more run, not one each', async (t) => {
+  const { runner, clock, watcher } = await harness(t);
+  const held = deferred<void>();
+  runner.state.hold = held;
+  watcher.change('/store', 'active/app/a.md');
+  await clock.advance(500);
+  assert.equal(runner.count(LIST_ARGS), 2);
+
+  for (let request = 0; request < 3; request += 1) {
+    watcher.change('/store', 'active/app/a.md');
+    await clock.advance(500);
+  }
+  assert.equal(runner.count(LIST_ARGS), 2, 'no refresh runs beside another');
+  runner.state.hold = undefined;
+  held.resolve();
+  await settle();
+  await clock.advance(1_000);
+  assert.equal(runner.count(LIST_ARGS), 3, 'one run again for the three requests');
+});
+
+test('a store path that cannot be watched is printed, and the others are still watched', async (t) => {
+  const { watcher, printed } = await harness(t, undefined, { storePaths: ['/missing', '/store'], failing: ['/missing'] });
+  assert.equal(watcher.watched.has('/store'), true);
+  assert.equal(printed.length, 1);
+  assert.match(printed[0] ?? '', /\/missing/);
+  assert.match(printed[0] ?? '', /ENOENT/);
+});
+
+test('a watcher that fails later is printed and closed', async (t) => {
+  const { watcher, printed } = await harness(t);
+  watcher.watched.get('/store')?.onError(new Error('EMFILE: too many open files'));
+  assert.equal(watcher.watched.get('/store')?.closed, true);
+  assert.match(printed.join('\n'), /\/store[\s\S]*EMFILE/);
+});
+
+test('every minute the server runs store pull and then reads the list again', async (t) => {
+  const { runner, clock } = await harness(t);
+  runner.calls.length = 0;
+  await clock.advance(59_999);
+  assert.deepEqual(runner.calls, []);
+  await clock.advance(1);
+  assert.deepEqual(runner.calls, [PULL_ARGS, LIST_ARGS]);
+  await clock.advance(60_000);
+  assert.deepEqual(runner.calls, [PULL_ARGS, LIST_ARGS, PULL_ARGS, LIST_ARGS]);
+});
+
+test('a failing pull is printed, and the next tick pulls again', async (t) => {
+  const { runner, clock, printed } = await harness(t, (runner) => {
+    runner.state.pull = { code: 1, stdout: JSON.stringify({ ok: false, error: 'Could not reach github.com.' }), stderr: '' };
+  });
+  await clock.advance(60_000);
+  assert.equal(printed.length, 1);
+  assert.match(printed[0] ?? '', /store pull/);
+  assert.match(printed[0] ?? '', /Could not reach github\.com\./);
+
+  runner.state.pull = { code: 0, stdout: '', stderr: '' };
+  await clock.advance(60_000);
+  assert.equal(runner.count(PULL_ARGS), 2);
+  assert.equal(printed.length, 1, 'the second pull succeeded');
+});
+
+test('a pull that cannot be started is printed and does not stop the next tick', async (t) => {
+  let pulls = 0;
+  const printed: string[] = [];
+  const clock = fakeClock();
+  const server = await startServer({
+    port: 0,
+    lockPath: path.join(home(t), '.claude', 'ledger-server.lock'),
+    run: async (args) => {
+      if (args[0] !== 'store') return listing([]);
+      pulls += 1;
+      throw new Error('spawn ENOENT');
+    },
+    changes: { storePaths: [], print: (text) => printed.push(text), gh: async () => ({ state: 'OPEN', mergedAt: null }), schedule: clock.schedule, watchPath: fakeWatcher().watchPath },
+  });
+  t.after(() => server.close());
+  await clock.advance(120_000);
+  assert.equal(pulls, 2);
+  assert.equal(printed.filter((line) => /ENOENT/.test(line)).length, 2);
+});
+
+test('a tick that finds the last pull still running skips', async (t) => {
+  const { runner, clock } = await harness(t);
+  const held = deferred<void>();
+  runner.state.hold = held;
+  await clock.advance(60_000);
+  await clock.advance(60_000);
+  await clock.advance(60_000);
+  assert.equal(runner.count(PULL_ARGS), 1, 'one pull while it runs');
+  runner.state.hold = undefined;
+  held.resolve();
+  await settle();
+  await clock.advance(60_000);
+  assert.equal(runner.count(PULL_ARGS), 2);
+});
+
+const URL_OPEN = 'https://github.com/me/app/pull/7';
+
+test('PR states: the first answer sends nothing, a change sends pr with the previous state, calls onPrChange and reads the list again', async (t) => {
+  const tasks = [
+    task('active-one', { pr: URL_OPEN }),
+    task('no-pr'),
+    task('done-one', { status: 'done', pr: 'https://github.com/me/app/pull/8' }),
+    task('retired-one', { status: 'retired', place: 'archive', archived: '2026-11-30', pr: 'https://github.com/me/app/pull/9' }),
+  ];
+  const { server, runner, github, clock, changes } = await harness(t, (runner) => (runner.state.list = listing(tasks)), NO_PULL);
+  github.states.set(URL_OPEN, { state: 'OPEN', mergedAt: null });
+  const stream = await openEvents(server);
+  t.after(() => stream.close());
+
+  await clock.advance(179_999);
+  assert.deepEqual(github.asked, []);
+  await clock.advance(1);
+  assert.deepEqual(github.asked, [URL_OPEN], 'only the task with a PR that is not done or retired');
+  const lists = runner.count(LIST_ARGS);
+
+  await clock.advance(180_000);
+  assert.deepEqual(github.asked, [URL_OPEN, URL_OPEN]);
+  assert.deepEqual(changes, [], 'the same state twice is no change');
+  assert.equal(runner.count(LIST_ARGS), lists, 'and reads no list');
+
+  github.states.set(URL_OPEN, { state: 'MERGED', mergedAt: '2026-12-02T10:00:00Z' });
+  await clock.advance(180_000);
+  const change = { repo: 'github.com/me/app', slug: 'active-one', url: URL_OPEN, state: 'MERGED', previous: 'OPEN' };
+  assert.equal(changes.length, 1);
+  assert.deepEqual(changes[0], { ...change, mergedAt: '2026-12-02T10:00:00Z' });
+  await until(() => stream.events('pr').length === 1, 'the pr event');
+  assert.deepEqual(stream.events('pr')[0], { ...change, mergedAt: '2026-12-02T10:00:00Z' });
+  assert.equal(runner.count(LIST_ARGS), lists + 1, 'the change reads the list again: no pull runs, and an active task gets no write');
+});
+
+test('PR states: at most two gh calls run at once, and one that fails is printed without stopping the others', async (t) => {
+  const urls = Array.from({ length: 5 }, (_, n) => `https://github.com/me/app/pull/${n + 1}`);
+  const { github, clock, printed } = await harness(t, (runner) => (runner.state.list = listing(urls.map((pr, n) => task(`task-${n}`, { status: 'waiting', pr })))));
+  for (const pr of urls) github.states.set(pr, { state: 'OPEN', mergedAt: null });
+  github.states.set(urls[1] ?? '', new Error('HTTP 502'));
+  const held = deferred<void>();
+  github.state.hold = held;
+
+  await clock.advance(180_000);
+  assert.equal(github.running(), 2);
+  await clock.advance(180_000);
+  assert.equal(github.asked.length, 2, 'the next poll waits for this one');
+  github.state.hold = undefined;
+  held.resolve();
+  await settle();
+  assert.equal(github.asked.length, 5);
+  assert.equal(github.mostAtOnce(), 2);
+  assert.equal(printed.length, 1);
+  assert.match(printed[0] ?? '', /task-1[\s\S]*HTTP 502|HTTP 502[\s\S]*task-1/);
+});
+
+const MERGED: PrState = { state: 'MERGED', mergedAt: '2026-12-02T10:00:00Z' };
+const writesOf = (runner: ReturnType<typeof scriptedRunner>): string[][] => runner.calls.filter(([command]) => command === 'notes' || command === 'task');
+const stagePass = (slug: string): string[] => ['notes', 'stage', 'pr', 'pass', `--task=${slug}@/repos/app`, '--json'];
+const markDone = (slug: string): string[] => ['task', 'done', '--json', '--', `${slug}@/repos/app`];
+
+test('merged PRs: a PR that turns MERGED at stage pr passes the stage, then marks the task done, and sends and prints each write', async (t) => {
+  const { server, runner, github, clock, printed, changes } = await harness(t, (runner) => (runner.state.list = listing([task('merged-one', { status: 'waiting', stage: 'pr', pr: URL_OPEN })])));
+  github.states.set(URL_OPEN, { state: 'OPEN', mergedAt: null });
+  const stream = await openEvents(server);
+  t.after(() => stream.close());
+  await clock.advance(180_000);
+  assert.deepEqual(writesOf(runner), [], 'nothing is written for an open PR');
+
+  github.states.set(URL_OPEN, MERGED);
+  const lists = runner.count(LIST_ARGS);
+  await clock.advance(180_000);
+  assert.deepEqual(writesOf(runner), [stagePass('merged-one'), markDone('merged-one')]);
+  assert.equal(changes.length, 1, 'onPrChange still sees the change');
+  await until(() => stream.events('write').length === 2, 'two write events');
+  assert.deepEqual(stream.events('write'), [
+    { repo: 'github.com/me/app', slug: 'merged-one', command: stagePass('merged-one'), ok: true },
+    { repo: 'github.com/me/app', slug: 'merged-one', command: markDone('merged-one'), ok: true },
+  ]);
+  assert.equal(stream.events('pr').length, 1, 'the pr event is still sent');
+  assert.equal(printed.length, 2, printed.join('\n'));
+  assert.match(printed[0] ?? '', /merged-one[\s\S]*notes stage pr pass[\s\S]*ok/);
+  assert.match(printed[1] ?? '', /merged-one[\s\S]*task done[\s\S]*ok/);
+  assert.ok(runner.count(LIST_ARGS) > lists, 'the list is read again after the writes');
+
+  await clock.advance(180_000);
+  assert.equal(writesOf(runner).length, 2, 'a task the list still shows as not done is written once per run');
+});
+
+test('merged PRs: a PR already MERGED at the first poll marks the task done, and passes the stage only at stage pr', async (t) => {
+  const tasks = [
+    task('at-pr', { status: 'waiting', stage: 'pr', pr: 'https://github.com/me/app/pull/1' }),
+    task('at-merge', { status: 'waiting', stage: 'merge', pr: 'https://github.com/me/app/pull/2' }),
+    task('no-stage', { status: 'waiting', pr: 'https://github.com/me/app/pull/3' }),
+  ];
+  const { runner, github, clock, changes } = await harness(t, (runner) => (runner.state.list = listing(tasks)));
+  for (const n of [1, 2, 3]) github.states.set(`https://github.com/me/app/pull/${n}`, MERGED);
+  await clock.advance(180_000);
+  const writes = writesOf(runner).map((args) => args.join(' '));
+  assert.equal(writes.length, 4, writes.join('\n'));
+  assert.ok(writes.indexOf(stagePass('at-pr').join(' ')) < writes.indexOf(markDone('at-pr').join(' ')) && writes.includes(stagePass('at-pr').join(' ')), 'the stage first');
+  assert.ok(writes.includes(markDone('at-merge').join(' ')));
+  assert.ok(writes.includes(markDone('no-stage').join(' ')));
+  assert.deepEqual(changes, [], 'a first answer is no change');
+});
+
+test('merged PRs: nothing is written for an OPEN or CLOSED PR, also when it changes between them', async (t) => {
+  const { runner, github, clock, changes } = await harness(t, (runner) =>
+    (runner.state.list = listing([task('open-one', { status: 'waiting', stage: 'pr', pr: URL_OPEN }), task('closed-one', { status: 'waiting', stage: 'pr', pr: 'https://github.com/me/app/pull/8' })])),
+  );
+  github.states.set(URL_OPEN, { state: 'OPEN', mergedAt: null });
+  github.states.set('https://github.com/me/app/pull/8', { state: 'CLOSED', mergedAt: null });
+  await clock.advance(180_000);
+  github.states.set(URL_OPEN, { state: 'CLOSED', mergedAt: null });
+  github.states.set('https://github.com/me/app/pull/8', { state: 'OPEN', mergedAt: null });
+  await clock.advance(180_000);
+  assert.equal(changes.length, 2);
+  assert.deepEqual(writesOf(runner), []);
+});
+
+test('merged PRs: a failed write is printed and sent with ok false, the done write still runs, and both are tried again until done goes through', async (t) => {
+  const notAtPr: CliRun = { code: 1, stdout: JSON.stringify({ ok: false, error: 'stuck is at the merge stage, not pr.' }), stderr: '' };
+  const { server, runner, github, clock, printed } = await harness(t, (runner) => {
+    runner.state.list = listing([task('stuck', { status: 'waiting', stage: 'pr', pr: URL_OPEN })]);
+    runner.state.answer = (args) => (args[0] === 'notes' ? notAtPr : { code: 1, stdout: '', stderr: 'The store is locked.\n' });
+  });
+  github.states.set(URL_OPEN, MERGED);
+  const stream = await openEvents(server);
+  t.after(() => stream.close());
+  await clock.advance(180_000);
+
+  assert.deepEqual(writesOf(runner), [stagePass('stuck'), markDone('stuck')]);
+  await until(() => stream.events('write').length === 2, 'two write events');
+  const [stage, done] = stream.events('write') as { command: string[]; ok: boolean; error?: string }[];
+  assert.deepEqual({ ...stage, error: undefined }, { repo: 'github.com/me/app', slug: 'stuck', command: stagePass('stuck'), ok: false, error: undefined });
+  assert.match(stage?.error ?? '', /stuck is at the merge stage, not pr\./);
+  assert.equal(done?.ok, false);
+  assert.match(done?.error ?? '', /The store is locked\./);
+  assert.equal(printed.length, 2, printed.join('\n'));
+  assert.match(printed[0] ?? '', /stuck[\s\S]*notes stage pr pass[\s\S]*merge stage/);
+  assert.match(printed[1] ?? '', /stuck[\s\S]*task done[\s\S]*store is locked/);
+
+  runner.state.answer = (args) => (args[0] === 'notes' ? notAtPr : undefined);
+  await clock.advance(180_000);
+  assert.deepEqual(writesOf(runner).slice(2), [stagePass('stuck'), markDone('stuck')], 'the next poll tries both, as the list still shows the task at pr');
+  await clock.advance(360_000);
+  assert.equal(writesOf(runner).length, 4, 'done went through, so nothing is tried again, though the stage write failed');
+});
+
+test('merged PRs: a done write that failed is tried again on the next poll, and not again once it went through', async (t) => {
+  const { runner, github, clock, printed } = await harness(t, (runner) => {
+    runner.state.list = listing([task('flaky', { status: 'waiting', stage: 'finished', pr: URL_OPEN })]);
+    runner.state.answer = () => ({ code: 1, stdout: JSON.stringify({ ok: false, error: 'The store is locked.' }), stderr: '' });
+  });
+  github.states.set(URL_OPEN, MERGED);
+  await clock.advance(180_000);
+  assert.deepEqual(writesOf(runner), [markDone('flaky')]);
+
+  runner.state.answer = undefined;
+  await clock.advance(180_000);
+  assert.deepEqual(writesOf(runner), [markDone('flaky'), markDone('flaky')], 'the next poll tries done again');
+  await clock.advance(360_000);
+  assert.equal(writesOf(runner).length, 2, 'once done went through, it is not tried again');
+  assert.equal(printed.length, 2, printed.join('\n'));
+  assert.match(printed[0] ?? '', /flaky[\s\S]*task done[\s\S]*failed[\s\S]*The store is locked\./);
+  assert.match(printed[1] ?? '', /flaky[\s\S]*task done[\s\S]*ok$/);
+});
+
+test('merged PRs: after a stage write that went through and a done write that failed, the next poll tries only done again', async (t) => {
+  const { runner, github, clock } = await harness(t, (runner) => {
+    runner.state.list = listing([task('half', { status: 'waiting', stage: 'pr', pr: URL_OPEN })]);
+    runner.state.answer = (args) => {
+      if (args[0] !== 'notes') return { code: 1, stdout: JSON.stringify({ ok: false, error: 'The store is locked.' }), stderr: '' };
+      runner.state.list = listing([task('half', { status: 'waiting', stage: 'finished', pr: URL_OPEN })]);
+      return undefined;
+    };
+  });
+  github.states.set(URL_OPEN, MERGED);
+  await clock.advance(180_000);
+  assert.deepEqual(writesOf(runner), [stagePass('half'), markDone('half')]);
+
+  runner.state.answer = undefined;
+  await clock.advance(180_000);
+  assert.deepEqual(writesOf(runner).slice(2), [markDone('half')], 'the list shows the stage passed, so only done is tried again');
+  await clock.advance(360_000);
+  assert.equal(writesOf(runner).length, 3, 'once done went through, nothing is tried again');
+});
+
+test('merged PRs: a write that cannot be started is printed and sent with ok false', async (t) => {
+  const printed: string[] = [];
+  const clock = fakeClock();
+  const server = await startServer({
+    port: 0,
+    lockPath: path.join(home(t), '.claude', 'ledger-server.lock'),
+    run: async (args) => {
+      if (args[0] === 'list') return listing([task('a', { status: 'waiting', stage: 'review', pr: URL_OPEN })]);
+      throw new Error('spawn ENOENT');
+    },
+    changes: { storePaths: [], print: (text) => printed.push(text), gh: async () => MERGED, schedule: clock.schedule, watchPath: fakeWatcher().watchPath },
+  });
+  t.after(() => server.close());
+  const stream = await openEvents(server);
+  t.after(() => stream.close());
+  await clock.advance(180_000);
+  await until(() => stream.events('write').length === 1, 'the write event');
+  assert.equal((stream.events('write')[0] as { ok: boolean }).ok, false);
+  assert.match((stream.events('write')[0] as { error: string }).error, /ENOENT/);
+  assert.equal(printed.filter((line) => /task done[\s\S]*ENOENT/.test(line)).length, 1, printed.join('\n'));
+});
+
+test('merged PRs: a task whose checkout the list does not give is printed once and not written', async (t) => {
+  const { runner, github, clock, printed } = await harness(t, (runner) => (runner.state.list = listing([{ ...task('far', { status: 'waiting', pr: URL_OPEN }), main: undefined }])));
+  github.states.set(URL_OPEN, MERGED);
+  await clock.advance(360_000);
+  assert.deepEqual(writesOf(runner), []);
+  assert.equal(printed.length, 1, printed.join('\n'));
+  assert.match(printed[0] ?? '', /far/);
+});
+
+test('merged PRs: a task with no checkout is tried again on each poll but printed once, and is written once the list gives its checkout', async (t) => {
+  const { runner, github, clock, watcher, printed } = await harness(t, (runner) => (runner.state.list = listing([{ ...task('far', { status: 'waiting', stage: 'pr', pr: URL_OPEN }), main: undefined }])));
+  github.states.set(URL_OPEN, MERGED);
+  await clock.advance(540_000);
+  assert.deepEqual(writesOf(runner), []);
+  assert.equal(printed.length, 1, printed.join('\n'));
+
+  runner.state.list = listing([task('far', { status: 'waiting', stage: 'pr', pr: URL_OPEN })]);
+  watcher.change('/store', 'active/app/far.json');
+  await clock.advance(180_000);
+  assert.deepEqual(writesOf(runner), [stagePass('far'), markDone('far')]);
+  await clock.advance(180_000);
+  assert.equal(writesOf(runner).length, 2, 'written once per run');
+});
+
+test('merged PRs: a task that is not waiting is not written, and is written once it waits', async (t) => {
+  const { runner, github, clock, watcher, printed } = await harness(t, (runner) => (runner.state.list = listing([task('early', { status: 'active', stage: 'pr', pr: URL_OPEN })])));
+  github.states.set(URL_OPEN, MERGED);
+  await clock.advance(360_000);
+  assert.deepEqual(writesOf(runner), [], 'an active task is not marked done');
+  assert.deepEqual(printed, []);
+
+  runner.state.list = listing([task('early', { status: 'waiting', stage: 'pr', pr: URL_OPEN })]);
+  watcher.change('/store', 'active/app/early.json');
+  await clock.advance(180_000);
+  assert.deepEqual(writesOf(runner), [stagePass('early'), markDone('early')]);
+  await clock.advance(180_000);
+  assert.equal(writesOf(runner).length, 2, 'written once per run');
+});
+
+test('PR states: a task elsewhere, whose worktree is not on this machine, gets no gh call and no write', async (t) => {
+  const near = 'https://github.com/me/app/pull/8';
+  const { runner, github, clock } = await harness(t, (runner) =>
+    (runner.state.list = listing([task('far', { status: 'waiting', stage: 'pr', pr: URL_OPEN, elsewhere: true }), task('near', { status: 'waiting', stage: 'pr', pr: near })])),
+  );
+  github.states.set(URL_OPEN, MERGED);
+  github.states.set(near, { state: 'OPEN', mergedAt: null });
+  await clock.advance(360_000);
+  assert.deepEqual(github.asked, [near, near], 'only the task here is asked about');
+  assert.deepEqual(writesOf(runner), []);
+});
+
+test('the list is read as a read, and the writes for a merged PR and for a label edit run as writes', async (t) => {
+  const { server, runner, github, clock } = await harness(
+    t,
+    (runner) => {
+      runner.state.list = listing([task('merged-one', { status: 'waiting', stage: 'pr', pr: URL_OPEN })]);
+      runner.state.answer = (args) => (args[0] === 'show' ? { code: 0, stdout: JSON.stringify({ ok: true, repo: 'github.com/me/app' }), stderr: '' } : undefined);
+    },
+    NO_PULL,
+  );
+  github.states.set(URL_OPEN, MERGED);
+  await clock.advance(180_000);
+  const labelled = await fetch(`${server.url}/tasks/${encodeURIComponent('github.com/me/app')}/merged-one/labels`, {
+    method: 'POST',
+    headers: { 'X-Ledger-Request': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ add: ['ios'] }),
+  });
+  assert.equal(labelled.status, 200, await labelled.text());
+  assert.deepEqual(
+    runner.calls.map((args, n) => ({ kind: runner.kinds[n], args })),
+    [
+      { kind: 'read', args: LIST_ARGS },
+      { kind: 'write', args: stagePass('merged-one') },
+      { kind: 'write', args: markDone('merged-one') },
+      { kind: 'read', args: LIST_ARGS },
+      { kind: 'read', args: ['show', '--repo=github.com/me/app', '--no-pr-check', '--json', '--', 'merged-one'] },
+      { kind: 'read', args: LIST_ARGS },
+      { kind: 'write', args: ['notes', 'label', 'add', '--task=merged-one@/repos/app', '--json', '--', 'ios'] },
+    ],
+  );
+});
+
+test('PR states: a task that leaves the polled tasks is forgotten, so it counts as new when it comes back', async (t) => {
+  const polled = listing([task('back', { status: 'waiting', stage: 'pr', pr: URL_OPEN })]);
+  const { runner, github, clock, watcher, changes } = await harness(t, (runner) => (runner.state.list = polled));
+  github.states.set(URL_OPEN, { state: 'OPEN', mergedAt: null });
+  await clock.advance(180_000);
+
+  runner.state.list = listing([task('back', { status: 'waiting', stage: 'pr' })]);
+  watcher.change('/store', 'active/app/back.md');
+  await clock.advance(180_000);
+  runner.state.list = polled;
+  watcher.change('/store', 'active/app/back.md');
+  github.states.set(URL_OPEN, MERGED);
+  await clock.advance(180_000);
+  assert.deepEqual(changes, [], 'no change from a state the server forgot');
+  assert.equal(writesOf(runner).length, 2, 'written as a first answer');
+
+  runner.state.list = listing([task('back', { status: 'done', stage: 'finished', pr: URL_OPEN })]);
+  watcher.change('/store', 'active/app/back.md');
+  await clock.advance(180_000);
+  runner.state.list = polled;
+  watcher.change('/store', 'active/app/back.md');
+  await clock.advance(180_000);
+  assert.equal(writesOf(runner).length, 4, 'the once-per-run mark went with the task');
+});
+
+test('merged PRs: after close no write starts and nothing is printed', async (t) => {
+  const { server, runner, github, clock, printed } = await harness(t, (runner) => (runner.state.list = listing([task('late', { status: 'waiting', stage: 'pr', pr: URL_OPEN })])));
+  github.states.set(URL_OPEN, MERGED);
+  const answer = deferred<void>();
+  github.state.hold = answer;
+  await clock.advance(180_000);
+  assert.equal(github.running(), 1);
+  await server.close();
+  github.state.hold = undefined;
+  answer.resolve();
+  await settle();
+  assert.deepEqual(writesOf(runner), []);
+  assert.deepEqual(printed, []);
+});
+
+test('merged PRs: close between the two writes stops the second, and the first is not printed as failed', async (t) => {
+  const { server, runner, github, clock, printed } = await harness(t, (runner) => (runner.state.list = listing([task('late', { status: 'waiting', stage: 'pr', pr: URL_OPEN })])));
+  github.states.set(URL_OPEN, MERGED);
+  runner.state.hold = deferred<void>();
+  await clock.advance(180_000);
+  assert.deepEqual(writesOf(runner), [stagePass('late')]);
+  await server.close();
+  await settle();
+  assert.deepEqual(writesOf(runner), [stagePass('late')]);
+  assert.deepEqual(printed, []);
+});
+
+test('at most four CLI commands run at once; the rest wait in order', async (t) => {
+  const runner = scriptedRunner();
+  const held = deferred<void>();
+  runner.state.hold = held;
+  const server = await startServer({ port: 0, lockPath: path.join(home(t), '.claude', 'ledger-server.lock'), run: runner.run });
+  t.after(() => server.close());
+  const slugs = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const responses = slugs.map((slug) => fetch(`${server.url}/trees/${slug}`));
+  await until(() => runner.calls.length === 4, 'four commands');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(runner.calls.length, 4, 'the fifth waits');
+  runner.state.hold = undefined;
+  held.resolve();
+  assert.deepEqual((await Promise.all(responses)).map(({ status }) => status), [200, 200, 200, 200, 200, 200]);
+  assert.equal(runner.mostAtOnce(), 4);
+  assert.deepEqual(runner.calls.slice(4).map((args) => args.at(-1)), ['e', 'f'], 'in the order they came');
+});
+
+test('close stops running commands through their signal, refuses the waiting ones, and returns at once', async (t) => {
+  const runner = scriptedRunner();
+  runner.state.hold = deferred<void>();
+  const server = await startServer({ port: 0, lockPath: path.join(home(t), '.claude', 'ledger-server.lock'), run: runner.run });
+  t.after(() => server.close());
+  const responses = ['a', 'b', 'c', 'd', 'e', 'f'].map((slug) => fetch(`${server.url}/trees/${slug}`).catch(() => undefined));
+  await until(() => runner.calls.length === 4, 'four commands');
+
+  const started = Date.now();
+  await server.close();
+  assert.ok(Date.now() - started < 1_000, `close took ${Date.now() - started} ms`);
+  assert.equal(runner.signals.every((signal) => signal.aborted), true, 'every running command was told to stop');
+  await settle();
+  assert.equal(runner.running(), 0);
+  assert.equal(runner.calls.length, 4, 'no waiting command started');
+  await Promise.all(responses);
+});
+
+test('after close no timer or watcher is left, and time running on starts nothing', async (t) => {
+  const { server, runner, github, clock, watcher } = await harness(t, (runner) => (runner.state.list = listing([task('a', { status: 'waiting', pr: URL_OPEN })])));
+  github.states.set(URL_OPEN, { state: 'OPEN', mergedAt: null });
+  watcher.change('/store', 'active/app/a.md');
+  assert.ok(clock.pending() > 0);
+  await server.close();
+  assert.equal(clock.pending(), 0);
+  assert.equal(watcher.watched.get('/store')?.closed, true);
+  const calls = runner.calls.length;
+  await clock.advance(600_000);
+  assert.equal(runner.calls.length, calls);
+  assert.deepEqual(github.asked, []);
+});
+
+test('with real timers, close leaves no timer behind', async (t) => {
+  const timeouts = (): number => process.getActiveResourcesInfo().filter((kind) => kind === 'Timeout').length;
+  const before = timeouts();
+  const server = await startServer({
+    port: 0,
+    lockPath: path.join(home(t), '.claude', 'ledger-server.lock'),
+    run: async () => listing([]),
+    changes: { storePaths: [], print: () => {}, gh: async () => ({ state: 'OPEN', mergedAt: null }), pullEveryMs: 5, prEveryMs: 5, debounceMs: 5 },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  await server.close();
+  assert.equal(timeouts(), before);
+});
+
+test('the store paths are those of the storage the settings name', (t) => {
+  const h = home(t);
+  const claude = path.join(h, '.claude');
+  assert.deepEqual(storePaths(h), ['ledger-backlog', 'ledger-active', 'ledger-archive', 'ledger-labels'].map((name) => path.join(claude, name)));
+  mkdirSync(claude, { recursive: true });
+  writeFileSync(path.join(claude, 'ledger-settings.json'), JSON.stringify({ storage: 'git' }));
+  assert.deepEqual(storePaths(h), [path.join(claude, 'ledger-data')]);
+  writeFileSync(path.join(claude, 'ledger-settings.json'), JSON.stringify({ storage: 'sqlite' }));
+  assert.deepEqual(storePaths(h), [path.join(claude, 'ledgers.db')]);
+});

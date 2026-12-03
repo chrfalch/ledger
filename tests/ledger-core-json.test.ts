@@ -150,6 +150,43 @@ test('list gives the status of an active task from its status line, a legacy - s
   assert.match(lineWith(listed, 'review'), /\bwaiting\b/);
 });
 
+test('list --json gives the kind and stage of each task: code, and the first stage of its kind, when its record names none', async (t) => {
+  const { h, app, addTask } = setup(t);
+  addTask({ slug: 'plain' });
+  locatedTask(addTask, 'writing', '- kind: docs');
+  locatedTask(addTask, 'digging', '- kind: investigation', '- stage: report');
+  locatedTask(addTask, 'checked', '- stage: verify');
+  backlogTask(h, app, { slug: 'later' });
+
+  const tasks = done(await json(h, app, 'list')).tasks as Record<string, unknown>[];
+  assert.deepEqual(Object.fromEntries(tasks.map(({ slug, kind, stage }) => [slug, [kind, stage]])), {
+    plain: ['code', 'plan'],
+    writing: ['docs', 'plan'],
+    digging: ['investigation', 'report'],
+    checked: ['code', 'verify'],
+    later: ['code', 'plan'],
+  });
+});
+
+test('list --json gives the children of a task as tree show finds them, one in another repo too; a task with none has no children field', async (t) => {
+  const { h, app, addRepo, addTask } = setup(t);
+  const lib = addRepo(path.join(h, 'repos/lib'));
+  addTask({ slug: 'epic', children: ['- first', '- Prose that names no task.', `- part @ ${lib}`, '- gone (started 2026-11-02)'] });
+  backlogTask(h, app, { slug: 'first', parent: 'epic' });
+  backlogTask(h, lib, { slug: 'part' });
+
+  const bySlug = new Map((done(await json(h, app, 'list')).tasks as Record<string, unknown>[]).map((task) => [task.slug, task]));
+  const expected = [
+    { slug: 'first', main: app },
+    { slug: 'part', main: lib },
+    { slug: 'gone', main: app },
+  ];
+  assert.deepEqual(bySlug.get('epic')?.children, expected);
+  const tree = done(await json(h, app, 'tree', 'show', 'epic')).children as { slug: string; main: string }[];
+  assert.deepEqual(tree.map(({ slug, main }) => ({ slug, main })), expected);
+  for (const slug of ['first', 'part']) assert.equal(Object.hasOwn(bySlug.get(slug) ?? {}, 'children'), false, slug);
+});
+
 test('list counts only the statuses inside active that some task has', async (t) => {
   const { h, app, addTask } = setup(t);
   addTask({ slug: 'plain' });
@@ -202,6 +239,27 @@ test('with --json, list and show give the task as done in the JSON, and print th
   const shown = await runInProcess(h, app, 'show', 'other', '--json');
   assert.equal(shown.stderr, mergedHint('other'));
   assert.match(String(done(shown).text), new RegExp(`^- status: done ${today()}$`, 'm'));
+});
+
+test('with --no-pr-check, list and show ask gh nothing and write nothing: a waiting task whose PR is merged stays waiting', async (t) => {
+  const { h, app, addTask } = setup(t);
+  const calls = path.join(h, 'gh-calls');
+  stubGh(h, calls, prState('MERGED'));
+  const file = locatedTask(addTask, 'review', '- status: waiting 2026-11-20', '- pr: 42');
+  const before = read(file);
+
+  const worktree = worktreeOf(app, 'review');
+  const commands = [[app, 'list'], [app, 'list', '--json'], [app, 'task', 'list'], [app, 'show', 'review'], [app, 'show', 'review', '--json'], [app, 'task', 'show', 'review'], [worktree, 'show']];
+  for (const [cwd, ...command] of commands) {
+    const ran = await runInProcess(h, cwd, ...command, '--no-pr-check');
+    assert.equal(ran.status, 0, `${command.join(' ')}: ${ran.stderr}`);
+    assert.equal(ran.stderr, '', command.join(' '));
+    assert.equal(read(file), before, command.join(' '));
+  }
+  assert.equal(existsSync(calls), false, `gh was called:\n${existsSync(calls) ? read(calls) : ''}`);
+  assert.equal((done(await json(h, app, 'list', '--no-pr-check')).tasks as Record<string, unknown>[])[0].status, 'waiting');
+
+  assert.equal((done(await json(h, app, 'list')).tasks as Record<string, unknown>[])[0].status, 'done', 'without the flag, the same gh marks it done');
 });
 
 test('notes autonomy --json reports the level it set, show --json gives it under ## Location, and an unknown level is a JSON error', async (t) => {

@@ -21,10 +21,10 @@ const TREE_CAP = 12;
 /** The report is read again on every turn, so it stays within this many lines. */
 const REPORT_LINES = 20;
 
-const recordOf = ({ ledger }: Pick<Task, 'ledger'>): TaskRecord => parseRecord(serializeLedger(ledger));
+export const recordOf = ({ ledger }: Pick<Task, 'ledger'>): TaskRecord => parseRecord(serializeLedger(ledger));
 
 /** A record with no kind is code, and one with no stage is at the first stage of its kind. */
-function stageOf({ kind = 'code', stage }: TaskRecord): { kind: string; stage: string } {
+export function stageOf({ kind = 'code', stage }: TaskRecord): { kind: string; stage: string } {
   return { kind, stage: stage ?? (isKind(kind) ? STAGES[kind][0] : 'unknown') };
 }
 

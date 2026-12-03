@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { statusLineText, taskTitle } from './awareness.js';
+import { recordOf, stageOf, statusLineText, taskTitle } from './awareness.js';
 import { AUTONOMY_LEVEL_NAMES } from './autonomy.js';
 import { autoClean, cleanScratch } from './cleanup.js';
 import { claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask, requiredSession, touchAll, touchTask, type AllResult } from './claims.js';
@@ -83,8 +83,9 @@ import { readStorage, STORAGES, type Storage } from './settings.js';
 import { ownLedger, shownLedger } from './show.js';
 import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runClock, runConsole, runEnv } from './run-io.js';
+import { DEFAULT_PORT, serve } from './serve.js';
 import { forgetCreatedCopies, type LedgerStore } from './store.js';
-import { initSync, syncInBackground, syncLedgers } from './sync.js';
+import { initSync, pullLedgers, syncInBackground, syncLedgers } from './sync.js';
 import {
   autoPrune,
   listWorktrees,
@@ -98,7 +99,7 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, childrenOf, dependenciesOf, findTasks, retiredCopies, taskRef, theTask, type Task } from './tasks.js';
+import { archivedTasks, childrenOf, dependenciesOf, findTasks, namedChildren, orderedChildren, retiredCopies, taskRef, theTask, type Task } from './tasks.js';
 import { archiveView, listView, parentView, writtenBranch, type ArchiveRow } from './views.js';
 import {
   blockTask,
@@ -151,6 +152,7 @@ function listed(task: Task, retiredCopyOf?: string) {
     ...(task.main === undefined ? {} : { main: task.main }),
     status: task.status,
     place: task.place,
+    ...stageOf(recordOf(task)),
     ...(task.worktree === undefined ? {} : { worktree: task.worktree }),
     ...(task.elsewhere ? { elsewhere: true } : {}),
     ...(task.host === undefined ? {} : { host: task.host }),
@@ -181,10 +183,26 @@ function realMains<T>(value: T): T {
   return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, key === 'main' && typeof field === 'string' ? realPath(field) : realMains(field)])) as T;
 }
 
-/** The tasks of every known repo, newest first, retired ones only with `archived`; and the backlog tasks that are leftover copies, each with its archive copy. */
-function list(context: Context, archived: boolean): { tasks: Task[]; copies: Map<Task, Task> } {
+/**
+ * The tasks of every known repo, newest first, retired ones only with `archived`; the backlog tasks that are leftover
+ * copies, each with its archive copy; and every task, retired ones too, which the children of a task are found among.
+ */
+function list(context: Context, archived: boolean): { tasks: Task[]; copies: Map<Task, Task>; all: Task[] } {
   const all = findTasks(context.store);
-  return { tasks: all.filter((task) => archived || task.place !== 'archive').sort(newestFirst), copies: retiredCopies(all) };
+  return { tasks: all.filter((task) => archived || task.place !== 'archive').sort(newestFirst), copies: retiredCopies(all), all };
+}
+
+/**
+ * The children of `task` that `ledger tree show` gives, each in the shape of `parent`, in its order; for a task whose main
+ * is unknown, which tree show cannot name, in the order of their lines.
+ */
+function childrenField(task: Task, all: Task[]) {
+  const { main } = task;
+  const found =
+    main === undefined
+      ? namedChildren(task, all).map(({ slug, main: childMain }) => ({ slug, ...(childMain === undefined ? {} : { main: childMain }) }))
+      : orderedChildren(task, main, all).map(({ ref }) => ({ slug: ref.slug, main: ref.main }));
+  return found.length === 0 ? {} : { children: found };
 }
 
 function firstMatch(task: Task, term: string): string | undefined {
@@ -297,6 +315,7 @@ function deploy(args: string[]): number {
 }
 
 const JSON_HELP = 'print one JSON object: {"ok":true,...} or {"ok":false,"error":"..."}';
+const PR_CHECK_HELP = 'do not ask GitHub about PRs, and so never mark a task done';
 const sessionOption = (): Option => new Option('--session <id>', 'the Claude Code session; by default $CLAUDE_CODE_SESSION_ID');
 const ACTIVE_SLUG = 'the active task in this repo, or <slug>@<path> for the repo at <path>; by default the task of the worktree you are in';
 const repeated = (value: string, previous: string[] = []): string[] => [...previous, value];
@@ -423,17 +442,20 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       )
       .option('--archived', 'list the retired tasks too')
       .addOption(labelFilter('tasks'))
+      .option('--no-pr-check', PR_CHECK_HELP)
       .option('--json', 'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}')
-      .action(({ archived = false, label = [] }: { archived?: boolean } & LabelOption) => {
+      .action(({ archived = false, label = [], prCheck }: { archived?: boolean; prCheck: boolean } & LabelOption) => {
         const labels = labelsOf(label);
         const found = list(context, archived);
-        const checks = found.tasks.map((task) => markMergedDone(context, task));
-        const { tasks: listedTasks, copies } = checks.some(({ marked }) => marked) ? list(context, archived) : found;
+        const checks = prCheck ? found.tasks.map((task) => markMergedDone(context, task)) : [];
+        const { tasks: listedTasks, copies, all } = checks.some(({ marked }) => marked) ? list(context, archived) : found;
         const tasks = listedTasks.filter((task) => hasLabels(task.ledger.location.labels, labels));
         for (const { notice } of checks) if (notice !== undefined) console.error(notice);
         const shown = tasks.flatMap((task) => task.ledger.location.labels ?? []);
-        if (json) printJson({ tasks: realMains(tasks.map((task) => listed(task, copies.get(task)?.name))), labelColours: labelColours(context.store.labels.read(), shown) });
-        else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, painter(), copies));
+        if (json) {
+          const rows = tasks.map((task) => ({ ...listed(task, copies.get(task)?.name), ...childrenField(task, all) }));
+          printJson({ tasks: realMains(rows), labelColours: labelColours(context.store.labels.read(), shown) });
+        } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, painter(), copies));
       });
   const showCommand = (command: Command): Command =>
     command
@@ -441,13 +463,14 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .argument('[slug]', 'the task, or a full archive name <date>-<slug>[-N] for that one copy; by default the task of the worktree you are in')
       .option('--repo <repo>', 'read the ledgers of another repo: its key, such as github.com/me/app, an alias, or its short label, such as me/app')
       .addOption(new Option('--evidence [file]', "list the archive copy's evidence files, one path per line, or print the bytes of one").conflicts('json'))
+      .option('--no-pr-check', PR_CHECK_HELP)
       .option('--json', 'print one JSON object: {"ok":true,"repo":...,"name":...,"location":...,"text":...}')
-      .action((slug: string | undefined, { repo, evidence }: { repo?: string; evidence?: string | true }) => {
+      .action((slug: string | undefined, { repo, evidence, prCheck }: { repo?: string; evidence?: string | true; prCheck: boolean }) => {
         // With --json, stdout holds the ledger, or for a failure a person must act on the JSON error every command prints. Any
         // other failure goes to stderr only, as plain text.
         try {
           if (slug === undefined && (repo !== undefined || evidence !== undefined)) fail('--repo and --evidence name a task of their own: ledger show <slug>');
-          const found = slug === undefined ? ownLedger(context) : shownLedger(context, slug, { repo, archived: evidence !== undefined });
+          const found = slug === undefined ? ownLedger(context, { prCheck }) : shownLedger(context, slug, { repo, archived: evidence !== undefined, prCheck });
           if (found.notice !== undefined) console.error(found.notice);
           if (evidence === true) stdout.write(context.store.archive.evidenceFiles(found.repo, found.name).map((file) => `${file}\n`).join(''));
           else if (evidence !== undefined) {
@@ -1050,6 +1073,17 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     )
     .argument('<url>', 'the private repository, as https://github.com/<owner>/<repo>.git or git@github.com:<owner>/<repo>.git')
     .action((url: string) => initSync(paths, url, print));
+  storeGroup
+    .command('pull')
+    .description(
+      "Bring the ledgers of git storage up to date with their private GitHub repository: it fetches, and rebases the commits made here onto what it fetched. It pushes nothing and commits no ledger changed here; ledger store sync does both. After a rebase it may add one commit that puts archived ledgers back as the repository has them. When the pull cannot complete, it leaves the clone as it was; it exits 6 when a person must act, such as on a conflict, and 1 when a later pull may work, such as on a network failure. With file or SQLite storage, it does nothing.",
+    )
+    .option('--quiet', 'print nothing when the pull succeeds')
+    .option('--json', 'print one JSON object: {"ok":true,"changed":<whether the pull brought anything>} or {"ok":false,"error":"..."}')
+    .action(({ quiet = false }: { quiet?: boolean }) => {
+      const changed = pullLedgers(paths, json || quiet ? () => {} : print);
+      if (json) printJson({ changed });
+    });
 
   const worktrees = program
     .command('worktrees')
@@ -1135,6 +1169,16 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   goCommand(program.command('go'));
   listCommand(program.command('list'));
   showCommand(program.command('show'));
+  program
+    .command('serve')
+    .description(
+      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port> gets 403. /events opens with a hello event that carries the task list, then sends a snapshot event each time that list changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh every 3 minutes about each PR of a task that is not done. On its own it writes only for the merged PR of a waiting task: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1.',
+    )
+    .option('--port <n>', 'the port to listen on', String(DEFAULT_PORT))
+    .action(async ({ port }: { port: string }) => {
+      if (!/^\d+$/.test(port) || Number(port) > 65_535) fail(`--port takes a whole number from 0 to 65535, not ${port}.`, 2);
+      await serve({ port: Number(port), home, cwd, env: runEnv(), print });
+    });
   program
     .command('session', { hidden: true })
     .description('Print the tasks a Claude Code session in a folder works on, as the session-start hook finds them: the worktree of each, one per line.')

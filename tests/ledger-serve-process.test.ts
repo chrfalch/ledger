@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { cliRunner } from '../tools/ledger/serve.js';
+import { commandEnv, git, home, LEDGER_BIN } from './ledger-core-fixtures.js';
+import { backgroundPids, ledgerOk, machine, machineEnv, remote, remoteHead, setUp } from './ledger-git-fixtures.js';
+
+type Serving = { child: ChildProcess; url: string; stderr: () => string };
+
+/** Starts bin/ledger serve on a free port under the HOME `h`, and gives it once it says where it listens. */
+async function serve(t: TestContext, h: string): Promise<Serving> {
+  const child = spawn(LEDGER_BIN, ['serve', '--port', '0'], { cwd: h, env: commandEnv(h), stdio: ['ignore', 'pipe', 'pipe'] });
+  t.after(() => child.kill('SIGKILL'));
+  let stdout = '';
+  let stderr = '';
+  child.stderr?.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
+  const url = await new Promise<string>((resolve, reject) => {
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk;
+      const found = /http:\/\/127\.0\.0\.1:\d+/.exec(stdout);
+      if (found) resolve(found[0]);
+    });
+    child.on('exit', (code) => reject(new Error(`ledger serve exited ${code}: ${stderr}`)));
+  });
+  return { child, url, stderr: () => stderr };
+}
+
+test('bin/ledger serve reads tasks through bin/ledger, refuses a second server, and removes its lock on SIGTERM', { timeout: 60_000 }, async (t) => {
+  const h = home(t);
+  const lock = path.join(h, '.claude', 'ledger-server.lock');
+  const first = await serve(t, h);
+  assert.ok(existsSync(lock));
+
+  const health = (await (await fetch(`${first.url}/health`)).json()) as { pid: unknown };
+  assert.equal(health.pid, first.child.pid);
+  const tasks = await fetch(`${first.url}/tasks`);
+  assert.equal(tasks.status, 200, await tasks.clone().text());
+  assert.deepEqual(((await tasks.json()) as { tasks: unknown }).tasks, []);
+
+  const second = spawn(LEDGER_BIN, ['serve', '--port', '0'], { cwd: h, env: commandEnv(h), stdio: ['ignore', 'pipe', 'pipe'] });
+  let refusal = '';
+  second.stderr.setEncoding('utf8').on('data', (chunk: string) => (refusal += chunk));
+  const [code] = (await once(second, 'exit')) as [number | null];
+  assert.equal(code, 1);
+  assert.match(refusal, new RegExp(`already running as process ${first.child.pid}`));
+
+  first.child.kill('SIGTERM');
+  const [exitCode] = (await once(first.child, 'exit')) as [number | null];
+  assert.equal(exitCode, 0, first.stderr());
+  assert.equal(existsSync(lock), false);
+});
+
+test('a command cliRunner runs gets SIGTERM when its signal aborts', { timeout: 60_000 }, async (t) => {
+  const h = home(t);
+  const lock = path.join(h, '.claude', 'ledger-server.lock');
+  const stopping = new AbortController();
+  const running = cliRunner({ cwd: h, env: commandEnv(h) })(['serve', '--port', '0'], stopping.signal, 'write');
+  running.catch(() => {});
+  const deadline = Date.now() + 30_000;
+  while (!existsSync(lock)) {
+    assert.ok(Date.now() < deadline, 'the served lock');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  stopping.abort();
+  await assert.rejects(running, { name: 'AbortError' });
+  while (existsSync(lock)) {
+    assert.ok(Date.now() < deadline, 'ledger serve gave its lock back, as it does on SIGTERM');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+});
+
+test('a read cliRunner runs starts no background sync, even while the clone has commits its remote lacks; the same command run as a write does', { timeout: 60_000 }, async (t) => {
+  const a = machine(t, remote(t));
+  setUp(a);
+  ledgerOk(a, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
+  assert.notEqual(git(a.h, a.clone, 'rev-parse', 'HEAD'), remoteHead(a.bare), 'the new task is not pushed');
+
+  const ledger = cliRunner({ cwd: a.app, env: machineEnv(a) });
+  const { signal } = new AbortController();
+  const list = ['list', '--archived', '--json', '--no-pr-check'];
+  const read = await ledger(list, signal, 'read');
+  assert.equal(read.code, 0, read.stderr);
+  assert.equal(existsSync(backgroundPids(a.h)), false, 'the read started a background sync');
+
+  const written = await ledger(list, signal, 'write');
+  assert.equal(written.code, 0, written.stderr);
+  assert.equal(existsSync(backgroundPids(a.h)), true, 'run as a write, it starts the sync that pushes the new task');
+});

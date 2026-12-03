@@ -1,0 +1,759 @@
+import { execFile, spawn } from 'node:child_process';
+import { mkdirSync, watch } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { clonePaths } from './clone.js';
+import { fail } from './failure.js';
+import { fileStoreRoots } from './file-store.js';
+import { isLabel } from './labels.js';
+import { holdLock } from './lock.js';
+import { ledgerBin, ledgerPaths } from './paths.js';
+import { readStorage } from './settings.js';
+import { sqliteFile } from './sqlite-store.js';
+import { byCodeUnit } from './store.js';
+
+export const DEFAULT_PORT = 7420;
+const HOST = '127.0.0.1';
+const KEEP_ALIVE_MS = 15_000;
+const STDERR_TAIL_LINES = 20;
+const MAX_CLI_RUNS = 4;
+const MAX_GH_RUNS = 2;
+const PULL_EVERY_MS = 60_000;
+const PR_EVERY_MS = 180_000;
+const DEBOUNCE_MS = 500;
+/** A gh that hangs would hold one of the two gh slots, and with it every later PR poll. */
+const GH_TIMEOUT_MS = 30_000;
+const MAX_BODY_BYTES = 16 * 1024;
+const LIST_ARGS = ['list', '--archived', '--json', '--no-pr-check'];
+const PULL_ARGS = ['store', 'pull', '--json'];
+
+export type CliRun = { code: number; stdout: string; stderr: string };
+/** A `read` only reads, such as `ledger list`, and so must not push; any other command is a `write`. */
+export type CliKind = 'read' | 'write';
+/** Runs the ledger command line with `args`, without `ledger` itself, and gives what it printed; stops it once `signal` aborts. */
+export type CliRunner = (args: string[], signal: AbortSignal, kind: CliKind) => Promise<CliRun>;
+
+export type PrState = { state: string; mergedAt: string | null };
+/** Asks GitHub for the state of the PR `pr`, a URL, or a number in the checkout `main`; stops once `signal` aborts. */
+export type GhRunner = (task: { pr: string; main?: string }, signal: AbortSignal) => Promise<PrState>;
+export type PrChange = { repo: string; slug: string; url: string; state: string; previous: string; mergedAt: string | null };
+
+/** Calls `callback` once after `ms`, unless the function it gives back is called first. */
+export type Schedule = (callback: () => void, ms: number) => () => void;
+/** Watches `target` and everything under it; `file` is the changed path relative to it, when the platform says. */
+export type PathWatcher = (target: string, onChange: (file?: string) => void, onError: (error: Error) => void) => { close(): void };
+
+export type ChangeOptions = {
+  /** What the store keeps its tasks in: `storePaths` of the server's home. */
+  storePaths: readonly string[];
+  print: (text: string) => void;
+  gh: GhRunner;
+  /** Called when a PR's state differs from the one the poll before saw. */
+  onPrChange?: (change: PrChange) => void;
+  pullEveryMs?: number;
+  prEveryMs?: number;
+  debounceMs?: number;
+  watchPath?: PathWatcher;
+  schedule?: Schedule;
+};
+
+export type LedgerServer = {
+  /** http://127.0.0.1:<port> */
+  url: string;
+  address: AddressInfo;
+  /** Sends `event`, with `data` as JSON, to every open /events stream. */
+  broadcast(event: string, data: unknown): void;
+  /** Ends the event streams, stops listening and gives the lock back; safe to call again. */
+  close(): Promise<void>;
+};
+
+export type ServerOptions = {
+  /** 0 for any free port. */
+  port: number;
+  lockPath: string;
+  run: CliRunner;
+  keepAliveMs?: number;
+  /**
+   * Keeps the task list `ledger list` prints, reads it again when the store changes, and sends each new version and each
+   * PR state change to the open streams, and marks a waiting task done once GitHub says its PR is merged. Without it, the server
+   * only answers requests.
+   */
+  changes?: ChangeOptions;
+};
+
+export const serverLockPath = (home: string): string => path.join(home, '.claude', 'ledger-server.lock');
+
+/** The folders, or the SQLite file, that the storage `home`'s settings name keeps its tasks in. */
+export function storePaths(home: string): string[] {
+  const paths = ledgerPaths(home);
+  switch (readStorage(home)) {
+    case 'file': {
+      const { backlog, active, archive, labels } = fileStoreRoots(paths);
+      return [backlog, active, archive, labels];
+    }
+    case 'sqlite':
+      return [sqliteFile(home)];
+    case 'git':
+      return [clonePaths(paths).clone];
+  }
+}
+
+/**
+ * Runs this checkout's bin/ledger as a child process. A read runs with LEDGER_NO_BACKGROUND_SYNC: with git storage, any
+ * command would otherwise push the commits the clone holds, and a read that the server runs on a timer must not.
+ */
+export function cliRunner({ cwd, env }: { cwd: string; env: NodeJS.ProcessEnv }): CliRunner {
+  const readEnv = { ...env, LEDGER_NO_BACKGROUND_SYNC: '1' };
+  return (args, signal, kind) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [ledgerBin, ...args], { cwd, env: kind === 'read' ? readEnv : env, signal, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
+      child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    });
+}
+
+/** Runs `gh pr view` with `env`: in the task's checkout for a PR number, which names a PR only there. */
+export function ghRunner(env: NodeJS.ProcessEnv): GhRunner {
+  return ({ pr, main }, signal) =>
+    new Promise((resolve, reject) => {
+      const cwd = /^https?:\/\//.test(pr) ? undefined : main;
+      execFile('gh', ['pr', 'view', pr, '--json', 'state,mergedAt'], { cwd, env, signal, timeout: GH_TIMEOUT_MS }, (error, stdout, stderr) => {
+        if (error) return reject(new Error(stderr.trim() || error.message));
+        try {
+          const view: unknown = JSON.parse(stdout);
+          if (isRecord(view) && typeof view.state === 'string') return resolve({ state: view.state, mergedAt: typeof view.mergedAt === 'string' ? view.mergedAt : null });
+        } catch {
+          // Not JSON: the same answer as JSON without a state.
+        }
+        reject(new Error('gh pr view printed no PR state.'));
+      });
+    });
+}
+
+const scheduleTimeout: Schedule = (callback, ms) => {
+  const timer = setTimeout(callback, ms);
+  return () => clearTimeout(timer);
+};
+
+const watchRecursively: PathWatcher = (target, onChange, onError) => watch(target, { recursive: true }, (_event, file) => onChange(file ?? undefined)).on('error', onError);
+
+/** Runs at most `max` pieces of work at once, and the rest in the order they came; once `signal` aborts, it refuses those waiting and any new. */
+function limiter(max: number, signal: AbortSignal): <T>(work: () => Promise<T>) => Promise<T> {
+  let running = 0;
+  const waiting: { start: () => void; refuse: (reason: unknown) => void }[] = [];
+  signal.addEventListener('abort', () => waiting.splice(0).forEach(({ refuse }) => refuse(signal.reason)), { once: true });
+  return async <T>(work: () => Promise<T>): Promise<T> => {
+    signal.throwIfAborted();
+    if (running < max) running += 1;
+    else await new Promise<void>((start, refuse) => waiting.push({ start, refuse }));
+    try {
+      return await work();
+    } finally {
+      // The slot passes straight to the next in line, so a newcomer cannot take it in between.
+      const next = waiting.shift();
+      if (next === undefined) running -= 1;
+      else next.start();
+    }
+  };
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** `value` as JSON with the keys of every object sorted, so that two equal values give the same text. */
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, field: unknown) => (isRecord(field) ? Object.fromEntries(Object.entries(field).sort(([a], [b]) => byCodeUnit(a, b))) : field));
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** `ledger <subcommands>` of a command line, without its options. */
+const commandOf = (args: string[]): string => `ledger ${args.slice(0, args.findIndex((arg) => arg.startsWith('-'))).join(' ')}`;
+
+function exitText(args: string[], { code, stdout, stderr }: CliRun): string {
+  const reason = jsonError(stdout) ?? tail(stderr);
+  return `${commandOf(args)} exited ${code}${reason === '' ? '.' : `: ${reason}`}`;
+}
+
+/** The tasks of what `ledger list --json` printed; throws why there are none. */
+function tasksOf(ran: CliRun): unknown[] {
+  if (ran.code !== 0) throw new Error(exitText(LIST_ARGS, ran));
+  let listing: unknown;
+  try {
+    listing = JSON.parse(ran.stdout);
+  } catch {
+    throw new Error(`${commandOf(LIST_ARGS)} printed no JSON.`);
+  }
+  if (!isRecord(listing) || !Array.isArray(listing.tasks)) throw new Error(`${commandOf(LIST_ARGS)} printed no task list.`);
+  return listing.tasks as unknown[];
+}
+
+type PolledTask = { repo: string; slug: string; pr: string; waiting: boolean; main?: string; stage?: string };
+
+/**
+ * The listed tasks whose PR state can still change what the task is: those with a PR that are neither done nor retired,
+ * nor `elsewhere`, with no worktree on this machine, which markMergedDone leaves alone too.
+ */
+const polledTasks = (tasks: unknown[]): PolledTask[] =>
+  tasks.flatMap((task) => {
+    if (!isRecord(task)) return [];
+    const { repo, slug, pr, main, stage, status, place, elsewhere } = task;
+    if (typeof repo !== 'string' || typeof slug !== 'string' || typeof pr !== 'string' || status === 'done' || place === 'archive' || elsewhere === true) return [];
+    return [{ repo, slug, pr, waiting: status === 'waiting', ...(typeof main === 'string' ? { main } : {}), ...(typeof stage === 'string' ? { stage } : {}) }];
+  });
+
+type TaskName = { repo: string; slug: string };
+
+const taskKey = ({ repo, slug }: TaskName): string => `${repo}\n${slug}`;
+
+/** The `write` event of one write the server ran for a task; `error` says why it failed. */
+const writeEvent = ({ repo, slug }: TaskName, command: string[], error?: string) => ({ repo, slug, command, ok: error === undefined, ...(error === undefined ? {} : { error }) });
+
+/** What the server writes for a task whose PR is merged: the stage first, which it passes only while the task is at pr. */
+function mergedWrites({ slug, main, stage }: PolledTask & { main: string }): string[][] {
+  const ref = `${slug}@${main}`;
+  return [...(stage === 'pr' ? [['notes', 'stage', 'pr', 'pass', `--task=${ref}`, '--json']] : []), ['task', 'done', '--json', '--', ref]];
+}
+
+type Background = { cli: (args: string[], kind: CliKind) => Promise<CliRun>; broadcast: (event: string, data: unknown) => void; signal: AbortSignal };
+
+type Snapshot = { version: number; tasks: unknown[] };
+type Followed = {
+  /** The task list held now, which each later `snapshot` is compared with; undefined while no load has worked. */
+  snapshot: () => Snapshot | undefined;
+  /** Resolves at once while a list is held; else once a load has run, which may fail. */
+  loaded: () => Promise<void>;
+};
+
+const unfollowed: Followed = { snapshot: () => undefined, loaded: () => Promise.resolve() };
+
+/**
+ * Loads the task list at once, and again after the store changes, after each store pull and after a PR changes state;
+ * sends each list that differs from the one before as `snapshot`. For a polled task that waits and whose PR is merged,
+ * it tries at each PR poll to pass the pr stage and mark the task done, until done goes through, and sends each try as
+ * `write`. Stops every timer, watcher and write once `signal` aborts.
+ */
+function followChanges(
+  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, debounceMs = DEBOUNCE_MS, watchPath = watchRecursively, schedule = scheduleTimeout }: ChangeOptions,
+  { cli, broadcast, signal }: Background,
+): Followed {
+  const timers = new Set<() => void>();
+  const watchers: { close(): void }[] = [];
+  signal.addEventListener(
+    'abort',
+    () => {
+      timers.forEach((cancel) => cancel());
+      timers.clear();
+      watchers.forEach((watcher) => watcher.close());
+    },
+    { once: true },
+  );
+  const report = (what: string, error: unknown): void => {
+    if (!signal.aborted) print(`${what}: ${messageOf(error)}`);
+  };
+
+  const after = (ms: number, callback: () => void): (() => void) => {
+    if (signal.aborted) return () => {};
+    const cancel = schedule(() => {
+      timers.delete(cancel);
+      callback();
+    }, ms);
+    timers.add(cancel);
+    return () => {
+      timers.delete(cancel);
+      cancel();
+    };
+  };
+  /** Runs `tick` every `ms`, and skips a turn while the one before still runs; `tick` must not throw. */
+  const every = (ms: number, tick: () => Promise<void>): void => {
+    let ticking = false;
+    const turn = (): void => {
+      after(ms, turn);
+      if (ticking) return;
+      ticking = true;
+      void tick().finally(() => (ticking = false));
+    };
+    after(ms, turn);
+  };
+
+  let held: Snapshot & { text: string; polled: PolledTask[] } | undefined;
+  const load = async (): Promise<void> => {
+    let tasks: unknown[];
+    try {
+      tasks = tasksOf(await cli(LIST_ARGS, 'read'));
+    } catch (error) {
+      return report('Could not read the task list', error);
+    }
+    const text = canonical(tasks);
+    if (signal.aborted || held?.text === text) return;
+    held = { version: (held?.version ?? 0) + 1, tasks, text, polled: polledTasks(tasks) };
+    broadcast('snapshot', { version: held.version, tasks });
+  };
+
+  let refreshing: Promise<void> | undefined;
+  let again = false;
+  const refresh = (): Promise<void> => {
+    if (refreshing !== undefined) {
+      again = true;
+      return refreshing;
+    }
+    const loads = async (): Promise<void> => {
+      try {
+        do {
+          again = false;
+          await load();
+        } while (again && !signal.aborted);
+      } finally {
+        // Cleared in the same microtask as the last `again` check, so no refresh() call is dropped between them.
+        refreshing = undefined;
+      }
+    };
+    refreshing = loads();
+    return refreshing;
+  };
+
+  let cancelDebounce = (): void => {};
+  const storeChanged = (file?: string): void => {
+    if (file?.split(/[\\/]/).includes('.git')) return;
+    cancelDebounce();
+    cancelDebounce = after(debounceMs, () => void refresh());
+  };
+  for (const target of storePaths) {
+    try {
+      const watcher = watchPath(target, storeChanged, (error) => {
+        report(`Stopped watching ${target}`, error);
+        watcher.close();
+      });
+      watchers.push(watcher);
+    } catch (error) {
+      report(`Not watching ${target}`, error);
+    }
+  }
+
+  const pull = async (): Promise<void> => {
+    try {
+      const ran = await cli(PULL_ARGS, 'write');
+      if (ran.code !== 0) report('Could not pull the store', exitText(PULL_ARGS, ran));
+    } catch (error) {
+      report(`Could not run ${commandOf(PULL_ARGS)}`, error);
+    }
+    await refresh();
+  };
+
+  /** Gives whether the write went through. Silent once the server stops: a write that ends after close is neither printed nor sent. */
+  const write = async (task: PolledTask, command: string[]): Promise<boolean> => {
+    let error: string | undefined;
+    try {
+      const ran = await cli(command, 'write');
+      if (ran.code !== 0) error = exitText(command, ran);
+    } catch (caught) {
+      error = `Could not run ${commandOf(command)}: ${messageOf(caught)}`;
+    }
+    if (!signal.aborted) {
+      print(`${task.slug} in ${task.repo}: ledger ${command.join(' ')}: ${error === undefined ? 'ok' : `failed. ${error}`}`);
+      broadcast('write', writeEvent(task, command, error));
+    }
+    return error === undefined;
+  };
+  /** Gives whether the last write, done, went through. */
+  const recordMerged = async (task: PolledTask & { main: string }): Promise<boolean> => {
+    let wrote = false;
+    // The done write runs also after a failed stage write: the stage in the list can be stale, and done is what matters.
+    for (const command of mergedWrites(task)) {
+      if (signal.aborted) return false;
+      wrote = await write(task, command);
+    }
+    return wrote;
+  };
+  const unnamed = new Set<string>();
+  /** `task` with the checkout its writes name it by; undefined while the list gives none, which is printed once a run. */
+  const withMain = (task: PolledTask): (PolledTask & { main: string }) | undefined => {
+    const { main } = task;
+    if (main !== undefined) return { ...task, main };
+    const key = taskKey(task);
+    if (!unnamed.has(key)) report(`Not marking ${task.slug} in ${task.repo} done`, 'the task list gives no checkout of its repo to name it by');
+    unnamed.add(key);
+    return undefined;
+  };
+
+  /** The last state seen of each polled task's PR, and whether the server has marked the task done for that PR in this run. */
+  const prStates = new Map<string, { url: string; state: string; recorded: boolean }>();
+  const ghSlot = limiter(MAX_GH_RUNS, signal);
+  const checkPr = async (task: PolledTask): Promise<void> => {
+    const { repo, slug, pr, main } = task;
+    let seen: PrState;
+    try {
+      seen = await ghSlot(() => gh({ pr, main }, signal));
+    } catch (error) {
+      return report(`Could not read the state of PR ${pr} of ${slug}`, error);
+    }
+    const key = taskKey(task);
+    const before = prStates.get(key);
+    const known = before !== undefined && before.url === pr ? before : undefined;
+    // Only a waiting task is marked done, as ledger list does (markMergedDone); one that waits later is tried then.
+    const merged = seen.state === 'MERGED' && known?.recorded !== true && task.waiting ? withMain(task) : undefined;
+    const latest = { url: pr, state: seen.state, recorded: known?.recorded === true };
+    prStates.set(key, latest);
+    if (signal.aborted) return;
+    const changed = known !== undefined && known.state !== seen.state;
+    if (changed) {
+      const change: PrChange = { repo, slug, url: pr, state: seen.state, previous: known.state, mergedAt: seen.mergedAt };
+      broadcast('pr', change);
+      try {
+        onPrChange?.(change);
+      } catch (error) {
+        report(`Could not act on the ${change.state} state of PR ${pr} of ${slug}`, error);
+      }
+    }
+    if (merged !== undefined) latest.recorded = await recordMerged(merged);
+    if (changed || merged !== undefined) void refresh();
+  };
+  const pollPrs = async (): Promise<void> => {
+    await Promise.all((held?.polled ?? []).map(checkPr));
+    const polled = new Set((held?.polled ?? []).map(taskKey));
+    for (const key of prStates.keys()) if (!polled.has(key)) prStates.delete(key);
+  };
+
+  void refresh();
+  every(pullEveryMs, pull);
+  every(prEveryMs, pollPrs);
+  return {
+    snapshot: () => held && { version: held.version, tasks: held.tasks },
+    loaded: () => (held === undefined ? (refreshing ?? refresh()) : Promise.resolve()),
+  };
+}
+
+const showArgs = ({ repo, slug }: TaskName): string[] => ['show', `--repo=${repo}`, '--no-pr-check', '--json', '--', slug];
+
+/** The command line a read route runs; undefined for a path that names no read. */
+function readArgs([route, first, second, ...more]: string[]): string[] | undefined {
+  if (more.length > 0) return undefined;
+  if (route === 'tasks' && first === undefined) return ['list', '--archived', '--json', '--no-pr-check'];
+  if (route === 'tasks' && first !== undefined && second !== undefined) return showArgs({ repo: first, slug: second });
+  if (route === 'trees' && first !== undefined && second === undefined) return ['tree', 'show', '--json', '--', first];
+  return undefined;
+}
+
+/** The task /tasks/<repo>/<slug>/labels names, `repo` as ledger show --repo takes it; undefined for any other path. */
+function labelsRoute([route, repo, slug, last, ...more]: string[]): TaskName | undefined {
+  return route === 'tasks' && repo !== undefined && slug !== undefined && last === 'labels' && more.length === 0 ? { repo, slug } : undefined;
+}
+
+type Refusal = { status: number; error: string };
+type LabelEdit = { add: string[]; remove: string[] };
+
+/** Why a write is refused before its body is read; undefined for one this server's own page may have sent. */
+function writeRefusal({ headers }: IncomingMessage, port: number): Refusal | undefined {
+  // A page of another site can send this header only after a CORS preflight, which this server never grants.
+  if (!headers['x-ledger-request']) return { status: 403, error: 'A write needs the header X-Ledger-Request.' };
+  const own = [`http://${HOST}:${port}`, `http://localhost:${port}`];
+  const { origin } = headers;
+  if (origin !== undefined && !own.includes(origin)) return { status: 403, error: `A page of ${origin} may not write; only one of ${own.join(' or ')} may.` };
+  if (headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') return { status: 415, error: 'A write takes Content-Type: application/json.' };
+  return undefined;
+}
+
+/** The request body as text; undefined once it passes `max` bytes, and the rest is then dropped unread into memory. */
+function bodyOf(request: IncomingMessage, max: number): Promise<string | undefined> {
+  return new Promise((resolve, reject) => {
+    if (Number(request.headers['content-length']) > max) return resolve(undefined);
+    const chunks: Buffer[] = [];
+    let size = 0;
+    request.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size <= max) chunks.push(chunk);
+      else resolve(undefined);
+    });
+    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    request.on('error', reject);
+  });
+}
+
+const labelList = (value: unknown): string[] | undefined =>
+  value === undefined ? [] : Array.isArray(value) && value.every((label): label is string => typeof label === 'string') ? value.map((label) => label.toLowerCase()) : undefined;
+
+/** The labels a body {"add":[...],"remove":[...]} asks to add and remove, lowered; a string says why it is no such body. */
+function labelEdit(text: string): LabelEdit | string {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return 'The body is not JSON.';
+  }
+  if (!isRecord(body)) return 'The body is not a JSON object such as {"add":["sdk-59"],"remove":["ios"]}.';
+  const unknownKeys = Object.keys(body).filter((key) => key !== 'add' && key !== 'remove');
+  if (unknownKeys.length > 0) return `The body takes add and remove only, not ${unknownKeys.join(', ')}.`;
+  const add = labelList(body.add);
+  const remove = labelList(body.remove);
+  if (add === undefined || remove === undefined) return 'add and remove are each a list of labels.';
+  const notLabel = [...add, ...remove].find((label) => !isLabel(label));
+  if (notLabel !== undefined) return `${JSON.stringify(notLabel)} is no label. A label is 1 to 40 lowercase letters, digits, dots, underscores and hyphens, and starts with a letter or digit.`;
+  if (add.length + remove.length === 0) return 'The body names no label to add or remove.';
+  const both = add.filter((label) => remove.includes(label));
+  if (both.length > 0) return `${both.join(', ')} cannot be both added and removed.`;
+  return { add, remove };
+}
+
+function jsonObject(text: string): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(text);
+    return isRecord(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+const stringsIn = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []);
+
+/** The decoded segments of a request path; undefined for an empty or badly encoded one. */
+function segmentsOf(url = '/'): string[] | undefined {
+  try {
+    const segments = new URL(url, `http://${HOST}`).pathname.slice(1).split('/').map(decodeURIComponent);
+    return segments.includes('') ? undefined : segments;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a request names this server itself; anything else is a DNS-rebinding page reaching 127.0.0.1 under its own name. */
+function isOwnHost(host: string | undefined, port: number): boolean {
+  const name = host?.toLowerCase();
+  return name === `${HOST}:${port}` || name === `localhost:${port}`;
+}
+
+function sendJson(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }).end(JSON.stringify(body));
+}
+
+const tail = (text: string): string => text.trimEnd().split('\n').slice(-STDERR_TAIL_LINES).join('\n');
+
+/** The error a failed command printed as {"ok":false,"error":...}, as most commands do with --json. */
+function jsonError(stdout: string): string | undefined {
+  try {
+    const { error } = JSON.parse(stdout) as { error?: unknown };
+    return typeof error === 'string' ? error : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const eventText = (event: string, data: unknown): string => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+
+/**
+ * Takes the lock at `lockPath` and serves the tasks over HTTP on 127.0.0.1, each read through `run`, at most four at once.
+ * Fails, with the lock left as it was, while another live process holds it.
+ */
+export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIVE_MS, changes }: ServerOptions): Promise<LedgerServer> {
+  mkdirSync(path.dirname(lockPath), { recursive: true });
+  const lock = holdLock(lockPath);
+  if (!('release' in lock)) {
+    const by = lock.holder === undefined ? 'by another process' : `as process ${lock.holder.pid} since ${lock.holder.since}`;
+    fail(`ledger serve is already running ${by}: ${lockPath} holds its process id. Stop that one first.`);
+  }
+
+  const startedAt = new Date().toISOString();
+  const streams = new Set<ServerResponse>();
+  const stopping = new AbortController();
+  const cliSlot = limiter(MAX_CLI_RUNS, stopping.signal);
+  const cli = (args: string[], kind: CliKind): Promise<CliRun> => cliSlot(() => run(args, stopping.signal, kind));
+  let followed = unfollowed;
+
+  const broadcast = (event: string, data: unknown): void => {
+    const text = eventText(event, data);
+    for (const stream of streams) stream.write(text);
+  };
+
+  const read = async (response: ServerResponse, args: string[]): Promise<void> => {
+    const command = commandOf(args);
+    let ran: CliRun;
+    try {
+      ran = await cli(args, 'read');
+    } catch (error) {
+      return sendJson(response, 502, { ok: false, error: `Could not run ${command}: ${error instanceof Error ? error.message : String(error)}` });
+    }
+    if (ran.code !== 0) {
+      const reason = jsonError(ran.stdout);
+      return sendJson(response, 502, { ok: false, error: `${command} exited ${ran.code}${reason === undefined ? '.' : `: ${reason}`}`, stderr: tail(ran.stderr) });
+    }
+    try {
+      sendJson(response, 200, JSON.parse(ran.stdout));
+    } catch {
+      sendJson(response, 502, { ok: false, error: `${command} printed no JSON.`, stderr: tail(ran.stderr) });
+    }
+  };
+
+  /** The task as its writes name it: by its main checkout, the `main` of its live row in `ledger list`, as followChanges names it. */
+  const writeTarget = async (named: TaskName): Promise<(TaskName & { main: string }) | Refusal> => {
+    const args = showArgs(named);
+    let shown: CliRun;
+    try {
+      shown = await cli(args, 'read');
+    } catch (error) {
+      return { status: 502, error: `Could not run ${commandOf(args)}: ${messageOf(error)}` };
+    }
+    // Not 404: show exits non-zero for a missing task and for other failures alike, and says which only in its text.
+    if (shown.code !== 0) return { status: 502, error: exitText(args, shown) };
+    const { repo } = jsonObject(shown.stdout);
+    if (typeof repo !== 'string') return { status: 502, error: `${commandOf(args)} printed no repo.` };
+    let tasks: unknown[];
+    try {
+      tasks = tasksOf(await cli(LIST_ARGS, 'read'));
+    } catch (error) {
+      return { status: 502, error: messageOf(error) };
+    }
+    const { slug } = named;
+    const live = tasks.filter((task) => isRecord(task) && task.repo === repo && task.slug === slug && task.place !== 'archive');
+    if (live.length === 0) return { status: 404, error: `${slug} in the repo ${repo} is retired, and a retired task's labels do not change.` };
+    if (live.some((task) => isRecord(task) && task.elsewhere === true)) {
+      return { status: 409, error: `${slug} in the repo ${repo} is active in a worktree that is not on this machine, so its labels cannot be written here.` };
+    }
+    const mains = [...new Set(live.flatMap((task) => (isRecord(task) && typeof task.main === 'string' ? [task.main] : [])))];
+    const [main, other] = mains;
+    if (main === undefined) return { status: 409, error: `${slug} in the repo ${repo} has no checkout on this machine, so its labels cannot be written here.` };
+    if (other !== undefined) return { status: 409, error: `${slug} in the repo ${repo} is listed with the checkouts ${mains.join(' and ')}, so which one to write is unclear.` };
+    return { repo, slug, main };
+  };
+
+  type Written = { ok: true; output: Record<string, unknown> } | ({ ok: false } & Refusal);
+  const writtenOf = (command: string[], ran: CliRun): Written => {
+    if (ran.code !== 0) return { ok: false, status: 422, error: exitText(command, ran) };
+    const output = jsonObject(ran.stdout);
+    return output.ok === true ? { ok: true, output } : { ok: false, status: 422, error: `${commandOf(command)} printed no result: it exited 0 without printing {"ok":true,...}.` };
+  };
+  /** Runs `command`, one write to `task`, and sends the try as `write`; gives what it printed as JSON, or why it failed. */
+  const write = async (task: TaskName, command: string[]): Promise<Written> => {
+    const written = await cli(command, 'write').then(
+      (ran) => writtenOf(command, ran),
+      (error: unknown): Written => ({ ok: false, status: 502, error: `Could not run ${commandOf(command)}: ${messageOf(error)}` }),
+    );
+    if (!stopping.signal.aborted) broadcast('write', writeEvent(task, command, written.ok ? undefined : written.error));
+    return written;
+  };
+
+  const refuse = (response: ServerResponse, { status, error }: Refusal, more: Record<string, unknown> = {}): void => sendJson(response, status, { ok: false, error, ...more });
+
+  /** Adds the labels the body names to the task, then removes those it names; the remove runs only after an add that went through. */
+  const editLabels = async (request: IncomingMessage, response: ServerResponse, named: TaskName): Promise<void> => {
+    const refused = writeRefusal(request, own);
+    if (refused !== undefined) return refuse(response, refused);
+    const text = await bodyOf(request, MAX_BODY_BYTES);
+    if (text === undefined) return refuse(response, { status: 413, error: `The body is over ${MAX_BODY_BYTES} bytes.` });
+    const edit = labelEdit(text);
+    if (typeof edit === 'string') return refuse(response, { status: 400, error: edit });
+    const task = await writeTarget(named);
+    if ('error' in task) return refuse(response, task);
+
+    const outputs: Partial<Record<'add' | 'remove', Record<string, unknown>>> = {};
+    for (const verb of ['add', 'remove'] as const) {
+      const labels = edit[verb];
+      if (labels.length === 0) continue;
+      const written = await write(task, ['notes', 'label', verb, `--task=${task.slug}@${task.main}`, '--json', '--', ...labels]);
+      if (!written.ok) {
+        const { add } = outputs;
+        return add === undefined ? refuse(response, written) : refuse(response, { ...written, error: `${written.error} The add before it went through.` }, { added: stringsIn(add.added) });
+      }
+      outputs[verb] = written.output;
+    }
+    const { add, remove } = outputs;
+    sendJson(response, 200, { ok: true, added: stringsIn(add?.added), removed: stringsIn(remove?.removed), labels: stringsIn((remove ?? add)?.labels) });
+  };
+
+  /** Sends hello with the task list each later snapshot is compared with, so a page needs no GET /tasks before it. */
+  const openStream = async (response: ServerResponse): Promise<void> => {
+    response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store' }).flushHeaders();
+    let open = true;
+    response.on('close', () => {
+      open = false;
+      streams.delete(response);
+    });
+    await followed.loaded();
+    if (!open || stopping.signal.aborted) return;
+    // In one step with the read of the list, so that no snapshot can be sent between hello and the stream's first event.
+    streams.add(response);
+    response.write(eventText('hello', { pid: process.pid, startedAt, version: 0, ...followed.snapshot() }));
+  };
+
+  let own = 0;
+  const server = createServer({ requireHostHeader: false }, (request, response) => {
+    if (!isOwnHost(request.headers.host, own)) {
+      return sendJson(response, 403, { ok: false, error: `Host ${request.headers.host ?? '(none)'} is not served; only ${HOST}:${own} or localhost:${own} is.` });
+    }
+    const segments = segmentsOf(request.url);
+    const labelled = segments && labelsRoute(segments);
+    if (labelled !== undefined) {
+      if (request.method !== 'POST') return sendJson(response, 405, { ok: false, error: `${request.url} takes POST only.` }, { Allow: 'POST' });
+      return void editLabels(request, response, labelled).catch(() => response.destroy());
+    }
+    const args = segments && readArgs(segments);
+    const route = segments?.join('/');
+    if (args === undefined && route !== 'health' && route !== 'events') return sendJson(response, 404, { ok: false, error: `No route ${request.url}.` });
+    if (request.method !== 'GET') return sendJson(response, 405, { ok: false, error: `${request.url} takes GET only.` }, { Allow: 'GET' });
+    if (args !== undefined) return void read(response, args);
+    if (route === 'health') return sendJson(response, 200, { ok: true, pid: process.pid, startedAt, clients: streams.size });
+    void openStream(response).catch(() => response.destroy());
+  });
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, HOST, () => {
+        server.off('error', reject);
+        own = (server.address() as AddressInfo).port;
+        resolve();
+      });
+    });
+  } catch (error) {
+    lock.release();
+    fail(`ledger serve cannot listen on ${HOST}:${port}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  const keepAlive = setInterval(() => {
+    for (const stream of streams) stream.write(': keep-alive\n\n');
+  }, keepAliveMs);
+  if (changes !== undefined) followed = followChanges(changes, { cli, broadcast, signal: stopping.signal });
+
+  let closing: Promise<void> | undefined;
+  const address = server.address() as AddressInfo;
+  return {
+    url: `http://${HOST}:${address.port}`,
+    address,
+    broadcast,
+    close: () =>
+      (closing ??= new Promise((resolve) => {
+        stopping.abort(new Error('ledger serve stopped.'));
+        clearInterval(keepAlive);
+        for (const stream of streams) stream.end();
+        server.close(() => {
+          lock.release();
+          resolve();
+        });
+        server.closeAllConnections();
+      })),
+  };
+}
+
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
+
+/** `ledger serve`: serves until SIGINT or SIGTERM, reading through this checkout's bin/ledger in `cwd` with `env`. */
+export async function serve({ port, home, cwd, env, print }: { port: number; home: string; cwd: string; env: NodeJS.ProcessEnv; print: (text: string) => void }): Promise<void> {
+  let stop = (): void => {};
+  const stopped = new Promise<void>((resolve) => (stop = resolve));
+  // Before the start, so that a signal during it still stops the server, which then gives the lock back.
+  for (const signal of STOP_SIGNALS) process.on(signal, stop);
+  try {
+    const server = await startServer({
+      port,
+      lockPath: serverLockPath(home),
+      run: cliRunner({ cwd, env }),
+      changes: { storePaths: storePaths(home), print, gh: ghRunner(env) },
+    });
+    print(`Serving the tasks on ${server.url}. Press Ctrl-C to stop.`);
+    await stopped;
+    await server.close();
+  } finally {
+    for (const signal of STOP_SIGNALS) process.off(signal, stop);
+  }
+}

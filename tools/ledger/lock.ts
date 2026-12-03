@@ -26,7 +26,7 @@ export function limitLockWaits(until: number): void {
   limit = until;
 }
 
-type Holder = { pid: number; since: string };
+export type Holder = { pid: number; since: string };
 
 const lockText = (lock: string): string | undefined => {
   try {
@@ -164,6 +164,21 @@ export function withLock<T>(target: string, work: () => T, options: LockOptions 
     fail(`Gave up waiting for the lock ${lock}${by}: another ledger command is writing ${target}. Try again. If no ledger command is running, delete the lock and ${lock}.reclaim, if it is there.`);
   }
   return holding(lock, taken, work);
+}
+
+/**
+ * A lock left over with its reclaim guard takes two tries: the first removes the guard only. So holdLock waits this
+ * long, and no more, as the process that holds the lock holds it for as long as it runs.
+ */
+const HOLD_WAIT_MS = 2_000;
+
+/**
+ * Takes the lock file `lock` for as long as this process runs, and gives its release; or gives the process that holds
+ * it, undefined when its text cannot be read. A lock whose process is gone is taken over, however old.
+ */
+export function holdLock(lock: string): { release: () => void } | { holder?: Holder } {
+  const taken = take(lock, { waitMs: HOLD_WAIT_MS, keepWhileRunning: true });
+  return typeof taken === 'string' ? { release: () => release(lock, taken) } : taken;
 }
 
 /** Runs `work` under `<target>.lock` when no other process holds it, and gives its result; 'busy' at once otherwise. */

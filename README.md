@@ -131,6 +131,8 @@ ledgers; each edit changes only the lines it names.
 | `ledger store migrate --pending [--json]` | Lists what `--repo-ids`, `--active` and `--records` would move, in the order they run: each task from where to where. A task a move would leave is marked with the reason. It prints `Nothing to move.` when nothing is left, and changes nothing. `--json` prints the list as one JSON object. `bin/deploy` reads this list to offer the moves. The list is a preview: each move checks again when it runs, so it can still leave a task the list showed as movable. |
 | `ledger store sync init <url>` | Sets up git storage in `~/.claude/ledger-data` from a private GitHub repository. It asks `gh` whether the repository is private, and stops when it is not, or when `gh` cannot tell. An empty repository gets its layout, pushed at once; a repository another machine set up keeps its contents; any other repository is refused. It does not change the storage setting. |
 | `ledger store sync [--quiet]` | With git storage: asks `gh` whether the repository is still private, commits the ledgers, pulls with a rebase, checks that the commits hold only ledgers and no secret-like text, and pushes. It pushes nothing when it stops, and names the file or `file:line`. It exits 6 on a conflict, a check that fails, or a `gh` that is not signed in, and 1 on a network failure. `--quiet` prints nothing, asks `gh` once a day, and exits at once when another `--quiet` sync runs; the background push after each command uses it. |
+| `ledger store pull [--quiet] [--json]` | With git storage: fetches the ledgers of your other machines and rebases the commits made here onto them. It pushes nothing and commits no ledger changed here. After a rebase it may add one commit that puts archived ledgers back as the repository has them. When the pull cannot complete, it leaves the clone as it was. It exits 6 when a person must act, such as on a conflict, and 1 when a later pull may work, such as on a network failure. With file or SQLite storage, it does nothing. `--json` prints `{"ok":true,"changed":…}`, where `changed` says whether the pull brought anything. |
+| `ledger serve [--port <n>]` | Serves every task as JSON over HTTP on this machine until Ctrl-C. See [The task server](#the-task-server). |
 | `ledger worktrees` | Shows each linked worktree of this repo: size, last commit, uncommitted files, ledger and PR, largest first. |
 | `ledger worktrees prune <name>\|--all [--dry-run]` | Deletes the git-ignored build folders (`.build`, `.expo-prebuild`, `.cache`, `build`, `.DerivedData`) and the worktree's own Xcode build folder, `.claude/worktrees/.build/<name>` in the main checkout, each of 0.05 GB or more. It never deletes anything else in `.claude`, nor anything in `node_modules` or `Pods`. `--dry-run` only lists the folders. It exits 1 when a folder could not be deleted. |
 | `ledger worktrees prune-orphans [--dry-run]` | Deletes the Xcode build folders in `.claude/worktrees/.build/` whose worktree git no longer lists. It keeps `.main`, the folder of the main checkout. `--dry-run` only lists the folders. It exits 1 when a folder could not be deleted. |
@@ -186,6 +188,69 @@ Do not run `git push` in the clone yourself: that is not supported. The
 pre-push hook still checks such a push, but ledger puts a changed hook back
 only when a ledger command, `ledger store sync` or a session start runs. Push with
 `ledger store sync`.
+
+### The task server
+
+`ledger serve` is one process that serves every task as JSON over HTTP, so
+pages such as a task board need not collect tasks on their own. It has no user
+interface. Start it by hand in a terminal; Ctrl-C stops it.
+
+```sh
+ledger serve              # http://127.0.0.1:7420
+ledger serve --port 8080
+```
+
+It listens on 127.0.0.1 only. A request whose `Host` header is not
+`127.0.0.1:<port>` or `localhost:<port>` gets 403. This stops a web page that
+points its own name at 127.0.0.1 from reading your tasks.
+
+| Route | What it gives |
+|---|---|
+| `GET /health` | `{"ok":true,…}` with the server's process id, start time and number of open event streams. |
+| `GET /tasks` | What `ledger list --archived --json` prints. |
+| `GET /tasks/<repo>/<slug>` | What `ledger show <slug> --repo <repo> --json` prints. Write the repo key URL-encoded, such as `github.com%2Fme%2Fapp`. |
+| `GET /trees/<slug>` | What `ledger tree show <slug> --json` prints. |
+| `GET /events` | A stream of Server-Sent Events: `hello` with the task list when the stream opens, `snapshot` with the task list each time it changes, `pr` when a PR changes state, and `write` for each write the server runs. |
+| `POST /tasks/<repo>/<slug>/labels` | Adds and removes labels with `ledger notes label add` and `remove`. The body is JSON, such as `{"add":["sdk-59"],"remove":["ios"]}`. The request needs `Content-Type: application/json` and an `X-Ledger-Request` header. A request with an `Origin` header is refused unless it is `http://127.0.0.1:<port>` or `http://localhost:<port>`. Any other method gets 405. |
+
+A page needs only `/events`. Its `hello` event carries `tasks`, the task list
+that each later `snapshot` is compared with, so no change between the two is
+lost. Before the server has read the list once, `hello` waits for that read; if
+the read fails, `hello` has no `tasks`, and the first `snapshot` follows once a
+read works.
+
+A label edit that fails gives one of these codes:
+
+| Code | Why |
+|---|---|
+| 400 | The body is not a JSON object with `add` and `remove` lists of labels. |
+| 403 | The `X-Ledger-Request` header is missing, the `Origin` is another site, or the `Host` is not this server. |
+| 404 | The task is retired. |
+| 409 | The task has no checkout on this machine, or has two, or its worktree is not on this machine. |
+| 413 | The body is larger than 16 KiB. |
+| 415 | The `Content-Type` is not `application/json`. |
+| 422 | `ledger notes label` failed; the body says why. |
+| 502 | The CLI could not show the task, such as when no task has that name. |
+
+Every read runs the `ledger` command. `list` and `show` run with
+`--no-pr-check`, and `tree show` never asks GitHub. So a read never marks a
+task done. A read also never starts the background push of git storage.
+
+The server notices changes in three ways. It watches the store: the clone
+folder with git storage, the database file with SQLite storage, and the
+backlog, active, archive and label folders with file storage. It
+runs `ledger store pull` every minute. It asks `gh` every 3 minutes about the
+PR of each task on this machine that has one and is not done. It sends a `snapshot` event only
+when the task list has changed.
+
+The server writes on its own only when `gh` says the PR of a waiting task is
+merged. Then it runs `ledger notes stage pr pass` if the task is still at its pr stage, and
+`ledger task done`. It prints each of these writes in the terminal. Every
+write, a label edit too, goes out as a `write` event. The server never merges or
+retires a task.
+
+One server runs at a time. `~/.claude/ledger-server.lock` holds its process
+id, and a second `ledger serve` exits 1. LLP 0003 explains these choices.
 
 ## Commands
 

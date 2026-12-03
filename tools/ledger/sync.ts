@@ -929,6 +929,33 @@ export function pullForSession(paths: LedgerPaths, deadline: number): void {
   }
 }
 
+/**
+ * `ledger store pull`: fetches and rebases the clone's branch, as pullForSession does, but pushes nothing and commits
+ * no ledger written here, so one not committed yet stays so; the only commit it may add is keepRemoteMoves' commit that
+ * puts archive copies back as the remote has them. git refuses a pull that would overwrite an uncommitted ledger, and a
+ * pull that stops leaves the branch and the files as they were and throws. Gives whether the branch moved; storage
+ * other than git has nothing to pull.
+ */
+export function pullLedgers(paths: LedgerPaths, line: Line): boolean {
+  const storage = readStorage(paths.home);
+  if (storage !== 'git') {
+    line(`The ledgers are kept in ${storage} storage, which does not sync, so there is nothing to pull.`);
+    return false;
+  }
+  const clone = setUpClone(paths);
+  const sync: Sync = { clone, where: paths.tilde(clone), remote: checkedRemote(clone), line, host: validHost(paths.home), ownHosts: ownHosts(paths.home) };
+  const head = (): string => must(cloneGit(clone, ['rev-parse', 'HEAD'])).trim();
+  const changed = withCloneLock(clone, () => {
+    checkFinished(clone);
+    const upstream = `refs/remotes/origin/${branchOf(clone)}`;
+    const before = head();
+    rebaseOnto(sync, { upstream, incoming: fetch(sync, upstream) });
+    return head() !== before;
+  });
+  line(changed ? `Pulled the ledger commits of ${sync.remote.shown}.` : `Nothing to pull: ${sync.where} has every ledger commit of ${sync.remote.shown}.`);
+  return changed;
+}
+
 /** The line a session start shows when the last sync of git storage stopped; undefined when there is nothing to say. */
 export function syncNotice(paths: LedgerPaths): string | undefined {
   try {
