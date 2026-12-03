@@ -101,6 +101,31 @@ for (const storage of ['file', 'sqlite', 'git'] as const) {
 }
 
 for (const storage of ['file', 'sqlite', 'git'] as const) {
+  test(`${storage} store: list --json gives the T3 thread and environment a task recorded, and neither for a task without them`, { skip: storage === 'sqlite' && noSqlite }, (t) => {
+    const h = storageHome(t, storage);
+    const app = repository(h, path.join(h, 'repos/app'));
+    const inThread = (text: string) => text.replace('- design refs: none\n', '- design refs: none\n- thread: mcp:launch:9f2c\n- environment: E-1\n');
+    const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+    for (const slug of ['in-thread', 'no-thread']) {
+      const worktree = worktreeOf(app, slug);
+      git(h, app, 'worktree', 'add', '--quiet', '-b', `me/${slug}`, worktree, 'main');
+      mkdirSync(path.join(worktree, '.claude'));
+      const text = ledgerText({ slug, worktree, branch: `me/${slug}` });
+      store.active.create(repoKeyOf(app), slug, slug === 'in-thread' ? inThread(text) : text);
+    }
+    store.close?.();
+
+    const rows = (JSON.parse(ok(ledger(h, app, 'list', '--json'))) as { tasks: Record<string, unknown>[] }).tasks;
+    const bySlug = new Map(rows.map((row) => [row.slug, row]));
+    assert.equal(bySlug.get('in-thread')?.thread, 'mcp:launch:9f2c');
+    assert.equal(bySlug.get('in-thread')?.environment, 'E-1');
+    const without = bySlug.get('no-thread');
+    assert.ok(without, 'no-thread is listed');
+    for (const key of ['thread', 'environment']) assert.equal(Object.hasOwn(without, key), false, key);
+  });
+}
+
+for (const storage of ['file', 'sqlite', 'git'] as const) {
   test(`${storage} store: list --json gives the tasks a task waits for, each with its repo, and no dependsOn for a task that waits for none`, { skip: storage === 'sqlite' && noSqlite }, (t) => {
     const h = storageHome(t, storage);
     const app = repository(h, path.join(h, 'repos/app'));

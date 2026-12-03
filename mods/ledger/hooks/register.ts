@@ -574,8 +574,19 @@ async function takeClearPoint($: EngineInterface): Promise<number | undefined> {
   return value.pending
 }
 
-/** The slug of a prompt that is exactly `go <slug>`, as a /ledger:go or /ledger:next sends it after the clear. */
-const goSlug = (text: string): string | undefined => /^go\s+([^\s-]\S*)$/.exec(text.trim())?.[1]
+/** The first line T3 Code puts on a message another thread's agent sent, as t3_thread_launch and t3_thread_send do. */
+const T3_RELAY = /^\[T3 Code: .* sent this message, not the user\.\]$/
+
+/**
+ * The slug of a prompt whose first paragraph is exactly `go <slug>`, as a /ledger:go or /ledger:next sends it after the
+ * clear, or an agent sends another T3 thread, where a relay line comes first and the instructions follow.
+ */
+function goSlug(text: string): string | undefined {
+  const [first = '', ...rest] = text.trim().split(/\r?\n/)
+  const body = T3_RELAY.test(first) ? rest.join('\n') : text
+  const [paragraph = ''] = body.trim().split(/\r?\n[ \t]*\r?\n/)
+  return /^go\s+([^\s-]\S*)$/.exec(paragraph.trim())?.[1]
+}
 
 /**
  * A line for the model beside the prompt; `asks` when the turn asks the operator: another session holds the task, or a

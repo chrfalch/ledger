@@ -320,6 +320,17 @@ test('a thread bullet reads as the thread field and round-trips; none is no line
   assert.throws(() => validateRecord({ ...JSON.parse(JSON.stringify(FULL)), thread: 3 }), /thread/);
 });
 
+test('an environment bullet reads as the environment field and round-trips; none is no line', () => {
+  const markdown = ledgerText({ slug: 'fix-login', main: '/repos/app' }).replace('- design refs: none\n', '- design refs: none\n- thread: T-1\n- environment: E-1\n');
+  const record = parseRecord(markdown);
+  assert.equal(record.environment, 'E-1');
+  assert.equal(renderRecord(record), markdown);
+  assert.deepEqual(validateRecord(JSON.parse(JSON.stringify(record))), record);
+  assert.equal(parseRecord(TEMPLATE).environment, undefined);
+  assert.doesNotMatch(renderRecord({ ...record, environment: undefined }), /environment/);
+  assert.throws(() => validateRecord({ ...JSON.parse(JSON.stringify(FULL)), environment: 3 }), /environment/);
+});
+
 test('validateRecord rejects a wrong shape and names where', () => {
   const valid = JSON.parse(JSON.stringify(FULL)) as Record<string, unknown>;
   const rejects = (value: unknown, where: RegExp): void => assert.throws(() => validateRecord(value), where);

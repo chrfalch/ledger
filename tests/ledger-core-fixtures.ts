@@ -122,6 +122,7 @@ export function commandEnv(home: string): NodeJS.ProcessEnv {
   delete env.CLAUDE_CODE_SESSION_ID;
   // A test run inside a T3 Code thread would otherwise record that thread on every claim.
   delete env.T3CODE_THREAD_ID;
+  delete env.T3CODE_HOME;
   return env;
 }
 
