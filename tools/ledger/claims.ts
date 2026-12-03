@@ -1,5 +1,5 @@
 // @ref LLP 0001#54-claims — D5, D17: a session claims the active task it works on; a claim with no activity expires.
-import { withClaim, withoutClaim } from './edit.js';
+import { setLocationBullet, withClaim, withoutClaim } from './edit.js';
 import { fail, Failure } from './failure.js';
 import { claimText, parseLedger, type Claim } from './format.js';
 import { checkoutRoot, mainCheckout } from './git.js';
@@ -128,6 +128,12 @@ function changedInRepo(context: Context, verb: string, work: (state: ClaimState)
 
 const claimed = (task: ClaimedLedger, text: string, claim: Claim): string => withClaim(text, claim) ?? fail(`${task.file} has no ## Location section to hold the claim.`);
 
+/** `text` with the T3 Code thread this command runs in as its `- thread:` bullet, for a retire to settle; outside T3, as it is. */
+function inThread(text: string): string {
+  const thread = runEnv().T3CODE_THREAD_ID;
+  return thread !== undefined && /^\S+$/.test(thread) ? (setLocationBullet(text, 'thread', thread) ?? text) : text;
+}
+
 export type ClaimResult = { slug: string; ledger: string; claim: Claim; tookOverFrom?: Claim };
 
 /** `from` names the session this one continues, such as the one before a /clear: its claim passes over with no take-over. */
@@ -140,7 +146,7 @@ export function claimLedger(context: Context, task: ClaimedLedger, session: stri
     if (other !== undefined && !takeOver) throw new Held(other);
     const time = stamp(at);
     const claim = { session, since: live?.session === session ? live.since : time, active: time };
-    return { result: { slug: task.slug, ledger: task.file, claim, ...(other === undefined ? {} : { tookOverFrom: other }) }, text: claimed(task, text, claim) };
+    return { result: { slug: task.slug, ledger: task.file, claim, ...(other === undefined ? {} : { tookOverFrom: other }) }, text: inThread(claimed(task, text, claim)) };
   });
 }
 

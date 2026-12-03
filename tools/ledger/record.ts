@@ -67,6 +67,8 @@ export type TaskRecord = {
   order?: number;
   dependencies?: Dependency[];
   claim?: Claim;
+  /** The T3 Code thread of the session that last claimed the task, which a retire settles. */
+  thread?: string;
   pr?: string;
   repo?: string;
   worktree?: string;
@@ -112,6 +114,7 @@ const FIELDS = [
   'order',
   'dependencies',
   'claim',
+  'thread',
   'pr',
   'repo',
   'worktree',
@@ -176,7 +179,7 @@ function tidy(lines: readonly string[]): string[] {
   return kept;
 }
 
-type LocationKey = 'main' | 'worktree' | 'host' | 'branch' | 'base' | 'designRefs' | 'parent' | 'title' | 'kind' | 'labels' | 'autonomy' | 'state' | 'stage' | 'reviewRounds' | 'order' | 'dependencies' | 'claim' | 'pr' | 'repo' | 'status' | 'lost';
+type LocationKey = 'main' | 'worktree' | 'host' | 'branch' | 'base' | 'designRefs' | 'parent' | 'title' | 'kind' | 'labels' | 'autonomy' | 'state' | 'stage' | 'reviewRounds' | 'order' | 'dependencies' | 'claim' | 'thread' | 'pr' | 'repo' | 'status' | 'lost';
 
 /**
  * A `- <name>: <value>` bullet under ## Location. `template` is the value ledger.template.md gives it, which reads as
@@ -261,6 +264,7 @@ const BULLETS: Bullet[] = [
   bullet('order', 'order', parseOrder, String),
   bullet('depends on', 'dependencies', parseDependencies, showDependencies),
   bullet('claim', 'claim', parseClaim, claimText),
+  bullet('thread', 'thread', asText, asText),
   bullet('pr', 'pr', asText, asText),
   bullet('repo', 'repo', asText, asText),
 ];
@@ -631,7 +635,7 @@ const isRecord = shape(
     next: isText,
   },
   {
-    ...Object.fromEntries((['title', 'kind', 'autonomy', 'state', 'stage', 'pr', 'repo', 'worktree', 'host', 'branch', 'main'] as const).map((key) => [key, isText])),
+    ...Object.fromEntries((['title', 'kind', 'autonomy', 'state', 'stage', 'pr', 'repo', 'worktree', 'host', 'branch', 'main', 'thread'] as const).map((key) => [key, isText])),
     claim: shape({ session: isText, since: isClaimStamp, active: isClaimStamp }),
     parent: isRef,
     order: isWhole,

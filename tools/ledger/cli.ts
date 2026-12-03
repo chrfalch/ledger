@@ -579,7 +579,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   taskGroup
     .command('retire')
     .description(
-      "Archive a task's ledger and evidence, remove its worktree or backlog ledger, mark it retired in its parent, and delete its merged branch and its Xcode build folders. Exits 6, with nothing changed, when a person must act first: one of the checks that --dry-run lists stops it, such as uncommitted changes or an unmerged branch; two tasks share the slug or the worktree; the worktree is the main checkout; or --repo names an active task, or a short label that more than one repo has. Any other refusal exits 1, such as a slug no task has.",
+      "Archive a task's ledger and evidence, remove its worktree or backlog ledger, mark it retired in its parent, and delete its merged branch and its Xcode build folders. Once the active ledger is deleted, it prints settle-thread <id> for the T3 thread the task ran in, which the ledger hooks settle, unless another active task of the repo runs in that thread or the task is on another machine. Exits 6, with nothing changed, when a person must act first: one of the checks that --dry-run lists stops it, such as uncommitted changes or an unmerged branch; two tasks share the slug or the worktree; the worktree is the main checkout; or --repo names an active task, or a short label that more than one repo has. Any other refusal exits 1, such as a slug no task has.",
     )
     .argument('[slug]', "the task in this repo, or in the repo --repo names; by default the task of the worktree you are in")
     .option('--repo <repo>', 'retire a backlog task of that repo from any folder, also when no checkout of it is on this machine: its key, such as github.com/me/app, an alias, or its short label, such as me/app')
@@ -593,7 +593,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   taskGroup
     .command('abandon')
     .description(
-      'Retire a task that is no longer needed, with nothing merged: as retire does, but an unmerged branch does not stop it and is kept. Its first step adds the note "<date> abandoned: <reason>" to the ## Notes of the ledger, which is then archived. Its refusals exit 6 or 1, with nothing changed, as those of retire do.',
+      'Retire a task that is no longer needed, with nothing merged: as retire does, but an unmerged branch does not stop it and is kept. Its first step adds the note "<date> abandoned: <reason>" to the ## Notes of the ledger, which is then archived. Like retire, it prints settle-thread <id> for the T3 thread the task ran in. Its refusals exit 6 or 1, with nothing changed, as those of retire do.',
     )
     .argument('[slug]', 'the task in this repo; by default the task of the worktree you are in')
     .requiredOption('--reason <text>', 'one line: why the task is no longer needed')

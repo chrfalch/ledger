@@ -60,7 +60,8 @@ export type Breakable = 'markdown' | 'skill' | 'clear' | 'rename' | 'submit' | '
  * `replies` are keyed by the arguments after bin/ledger, joined by spaces. Any other program, and any arguments with no
  * reply, are refused, so a test fails on a call it did not expect. `missing` are folders fs.stat does not find.
  * `events` records, in order, each /clear, /rename, prompt submit and ui.log line that went through, and each T3 thread
- * rename as `t3: <title>`. With no `t3`, the session runs outside T3 Code: there is no t3-code server to call.
+ * rename as `t3: <title>`. `organized` records each T3 settle or unsettle, as `settle <threadId>`, or the bare action for
+ * the calling thread. With no `t3`, the session runs outside T3 Code: there is no t3-code server to call.
  */
 export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, missing = [], t3 }: { cwd: string; missing?: string[]; t3?: 'renames' | 'fails' }) {
   let cwd = startCwd
@@ -68,6 +69,7 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
   const callsBeforeClear: number[] = []
   const others: string[][] = []
   const events: string[] = []
+  const organized: string[] = []
   const armed: unknown[] = []
   const skills: { skill: string; args?: string }[] = []
   const asked: string[] = []
@@ -164,6 +166,10 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
   })
   on('mcp.call', async (_, e) => {
     if (t3 === undefined || e.server !== 't3-code') return { deny: `no MCP server ${e.server}` }
+    if (e.tool === 't3_thread_organize' && (e.args.action === 'settle' || e.args.action === 'unsettle')) {
+      organized.push(e.args.threadId === undefined ? e.args.action : `${e.args.action} ${e.args.threadId}`)
+      return { value: { content: [], isError: t3 === 'fails' } }
+    }
     if (e.tool !== 't3_thread_update' || e.args.action !== 'rename' || 'threadId' in e.args) return { deny: `unexpected T3 call: ${e.tool} ${JSON.stringify(e.args)}` }
     events.push(`t3: ${e.args.title}`)
     return { value: { content: [], isError: t3 === 'fails' } }
@@ -183,6 +189,7 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
     argvs: () => calls.map(({ args }) => args),
     others,
     events,
+    organized,
     armed,
     skills,
     /** Each question box the operator saw, as its questions joined by " | ". */

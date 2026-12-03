@@ -37,11 +37,17 @@ async function run($: EngineInterface, args: string[], timeoutMs?: number): Prom
 
 /** `ledger <args>` as the operator would see it in a terminal: stdout, then stderr, which holds errors and warnings. */
 export async function ledgerText($: EngineInterface, args: string[], timeoutMs?: number): Promise<string> {
+  return (await ledgerOutput($, args, timeoutMs)).text
+}
+
+/** What ledgerText shows, and `stdout` alone when the command exited 0. */
+export async function ledgerOutput($: EngineInterface, args: string[], timeoutMs?: number): Promise<{ text: string; stdout?: string }> {
   const ran = await run($, args, timeoutMs)
-  if ('error' in ran) return ran.error
+  if ('error' in ran) return { text: ran.error }
+  const stdout = ran.exitCode === 0 ? { stdout: ran.stdout } : {}
   const shown = [ran.stdout, ran.stderr].map(text => text.trimEnd()).filter(text => text !== '')
-  if (shown.length > 0) return shown.join('\n\n')
-  return ran.exitCode === 0 ? 'Done.' : `bin/ledger failed (exit ${ran.exitCode}) and printed nothing.`
+  if (shown.length > 0) return { text: shown.join('\n\n'), ...stdout }
+  return { text: ran.exitCode === 0 ? 'Done.' : `bin/ledger failed (exit ${ran.exitCode}) and printed nothing.`, ...stdout }
 }
 
 const isClaim = (value: unknown): value is Claim =>
