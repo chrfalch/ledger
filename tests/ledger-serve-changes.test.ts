@@ -821,3 +821,90 @@ test('the store paths are those of the storage the settings name', (t) => {
   writeFileSync(path.join(claude, 'ledger-settings.json'), JSON.stringify({ storage: 'sqlite' }));
   assert.deepEqual(storePaths(h), [path.join(claude, 'ledgers.db')]);
 });
+
+const reviewed = (unresolvedThreads: number | undefined, more: Partial<PrState> = {}): PrState => ({ state: 'OPEN', mergedAt: null, isDraft: false, unresolvedThreads, ...more });
+
+/** A harness whose one task, at `stage`, has the PR URL_OPEN, which GitHub first says is `first`; with an event stream past hello. */
+async function reviewHarness(t: TestContext, stage: string, first: PrState) {
+  const row = task('reviewing', { stage, pr: URL_OPEN });
+  const harnessed = await harness(t, (runner) => (runner.state.list = listing([row])), NO_PULL);
+  harnessed.github.states.set(URL_OPEN, first);
+  const stream = await openEvents(harnessed.server);
+  t.after(() => stream.close());
+  await until(() => stream.events('hello').length === 1, 'hello');
+  return { ...harnessed, row, stream };
+}
+
+test('review states: an open PR past review is ready while a thread is unresolved, in review once none is, and ready again on a new thread; each change is a snapshot', async (t) => {
+  const { row, github, clock, stream } = await reviewHarness(t, 'pr', reviewed(1));
+  assert.deepEqual((stream.events('hello')[0] as { tasks: unknown }).tasks, [row], 'no review state before GitHub answered');
+
+  await clock.advance(180_000);
+  await until(() => stream.events('snapshot').length === 1, 'ready');
+  assert.deepEqual(stream.events('snapshot')[0], { version: 2, tasks: [{ ...row, reviewState: 'ready' }] });
+
+  github.states.set(URL_OPEN, reviewed(0));
+  await clock.advance(180_000);
+  await until(() => stream.events('snapshot').length === 2, 'in-review');
+  assert.deepEqual(stream.events('snapshot')[1], { version: 3, tasks: [{ ...row, reviewState: 'in-review' }] });
+
+  github.states.set(URL_OPEN, reviewed(1));
+  await clock.advance(180_000);
+  await until(() => stream.events('snapshot').length === 3, 'ready again');
+  assert.deepEqual(stream.events('snapshot')[2], { version: 4, tasks: [{ ...row, reviewState: 'ready' }] });
+});
+
+test('review states: polls that change no row send no snapshot, also when the thread count changes but not the state', async (t) => {
+  const { github, clock, stream } = await reviewHarness(t, 'pr', reviewed(2));
+  await clock.advance(180_000);
+  await until(() => stream.events('snapshot').length === 1, 'ready');
+  await clock.advance(180_000);
+  github.states.set(URL_OPEN, reviewed(3));
+  await clock.advance(180_000);
+  github.states.set(URL_OPEN, reviewed(undefined));
+  await clock.advance(180_000);
+  await settle();
+  assert.equal(stream.events('snapshot').length, 1);
+});
+
+test('review states: a stage that passes review, read from the store, puts the task in review', async (t) => {
+  const { row, runner, clock, watcher, stream } = await reviewHarness(t, 'review', reviewed(0));
+  await clock.advance(180_000);
+  await until(() => stream.events('snapshot').length === 1, 'ready');
+  assert.deepEqual(stream.events('snapshot')[0], { version: 2, tasks: [{ ...row, reviewState: 'ready' }] });
+
+  runner.state.list = listing([{ ...row, stage: 'pr' }]);
+  watcher.change('/store', 'active/app/reviewing.md');
+  await clock.advance(500);
+  await until(() => stream.events('snapshot').length === 2, 'in-review');
+  assert.deepEqual(stream.events('snapshot')[1], { version: 3, tasks: [{ ...row, stage: 'pr', reviewState: 'in-review' }] });
+});
+
+test('review states: a draft has none until it is ready for review, and a closed PR has none', async (t) => {
+  const { row, github, clock, stream } = await reviewHarness(t, 'pr', reviewed(0, { isDraft: true }));
+  await clock.advance(180_000);
+  await settle();
+  assert.equal(stream.events('snapshot').length, 0, 'a draft changes no row');
+
+  github.states.set(URL_OPEN, reviewed(0));
+  await clock.advance(180_000);
+  await until(() => stream.events('snapshot').length === 1, 'in-review');
+  assert.deepEqual(stream.events('snapshot')[0], { version: 2, tasks: [{ ...row, reviewState: 'in-review' }] });
+
+  github.states.set(URL_OPEN, reviewed(0, { state: 'CLOSED' }));
+  await clock.advance(180_000);
+  await until(() => stream.events('snapshot').length === 2, 'closed');
+  assert.deepEqual(stream.events('snapshot')[1], { version: 3, tasks: [row] });
+});
+
+test('review states: hello and GET /tasks carry the review state the last poll gave', async (t) => {
+  const { server, row, clock, stream } = await reviewHarness(t, 'pr', reviewed(0));
+  const unpolled = (await (await fetch(`${server.url}/tasks`)).json()) as { tasks: unknown };
+  assert.deepEqual(unpolled.tasks, [row]);
+
+  await clock.advance(180_000);
+  await until(() => stream.events('snapshot').length === 1, 'in-review');
+  const listed: unknown = await (await fetch(`${server.url}/tasks`)).json();
+  assert.deepEqual(listed, { ok: true, tasks: [{ ...row, reviewState: 'in-review' }], labelColours: {} });
+  assert.deepEqual((await helloOf(server)).tasks, [{ ...row, reviewState: 'in-review' }]);
+});

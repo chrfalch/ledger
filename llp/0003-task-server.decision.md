@@ -36,6 +36,10 @@ ask GitHub about each task's PR and can mark it done (`markMergedDone`). A
 server that polls would otherwise write on every read. [observed]
 (tools/ledger/cli.ts, tools/ledger/write.ts)
 
+`--no-pr-check` also leaves out each task's `reviewState`, which needs
+GitHub. The server adds it to the rows itself, from its own PR poll; see
+Review state below. [observed] (tools/ledger/serve.ts)
+
 `ledger list --json` gives each task's `kind` and `stage`, and the
 `children` of a task that has any; a leaf task has no `children`. So a page
 can draw a tree and stage words without one `show` per task.
@@ -62,16 +66,47 @@ The server notices changes three ways:
 - It runs `ledger store pull` about once a minute, which brings in the other
   machine's tasks. `ledger store pull` only pulls. `ledger store sync` also
   commits and pushes, and the server must not push on a timer.
-- It asks GitHub for PR states about every three minutes, only for tasks that
-  have a PR and are not done.
+- It asks GitHub about PRs about every three minutes, only for tasks that
+  have a PR and are not done, retired or elsewhere. One GraphQL query per PR
+  gives its state, whether it is a draft, and its review threads.
+  `gh pr view --json` has no review threads, so the server runs
+  `gh api graphql`. [observed] (gh pr view --help, gh 2.87.3)
 
-It sends an event to open pages only when the task list it reads has changed.
+It sends an event to open pages only when the task list it reads has changed,
+or when a PR poll changes a task's review state.
 A page needs only `/events`: the `hello` event carries the task list that
 each later `snapshot` is compared with, read first if the server has none
 yet. A page that read `GET /tasks` and then opened `/events` could miss a
 change made between the two.
 Webhooks (GitHub through a relay or Tailscale Funnel) stay a later option and
 are unverified. [observed] (operator, 2026-12-02)
+
+### Review state
+
+A task row can carry `reviewState`, so a page such as the vllp board does
+not work it out itself. The rule is the one the vllp board used. [observed]
+(vllp src/taskboard.ts)
+
+- `"ready"`: the task's PR is open and not a draft.
+- `"in-review"`: also, the task's review stage has passed and no review
+  thread is unresolved. The review stage has passed when the stage is
+  `finished` or comes after `review` in the task's kind; a task with no kind
+  is code. A skipped review counts as passed, because the stage has moved
+  past it.
+- No field: the PR is a draft, closed or merged, the task has no PR, or
+  GitHub's answer is missing. The task's status, such as parked, does not
+  matter.
+
+GitHub gives at most 100 review threads. When none of those is unresolved
+but there are more, or when the threads are missing from the answer, the
+count is unknown and the task stays `"ready"`. [observed]
+(tools/ledger/review-state.ts, tools/ledger/git.ts)
+
+`ledger list --json` asks GitHub about every PR at once, for the same tasks
+the server polls. The text list and `--no-pr-check` ask nothing and give no
+field. The server fills the field from its poll in `GET /tasks`, `hello` and
+each `snapshot`. A failed poll of a PR keeps the answer of the poll before.
+[observed] (tools/ledger/cli.ts, tools/ledger/serve.ts)
 
 ### What the server writes
 
