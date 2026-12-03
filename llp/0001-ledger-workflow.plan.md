@@ -1068,8 +1068,24 @@ Decided 2026-12-02:
   unsettles it. Subagent threads are not settled on their own. Reason:
   decided by the operator on 2026-12-02. Settle, not archive, because a
   settled thread stays findable and `unsettle` undoes it. A thread on
-  another machine is skipped because nothing maps a host to its T3
-  environment.
+  another machine is skipped because nothing mapped a host to its T3
+  environment when this was decided. D62 now records the environment at
+  claim, for links; settling still skips other machines.
+- **D62** A claim in T3 also records the T3 environment of its machine as
+  `- environment: <id>` beside `- thread:`, read from
+  `$T3CODE_HOME/userdata/environment-id`; when that file cannot be read or
+  is not one word, the claim drops any earlier `- environment:`. `ledger list --json` gives each
+  task its `thread` and `environment` when it records them, and so does the
+  task server, which serves the list rows. A `go <slug>` prompt counts when
+  its first paragraph is `go <slug>` alone, after dropping a first line
+  `[T3 Code: … sent this message, not the user.]`. Decided on 2026-12-03.
+  Reason: T3 puts that line, and the sender's other text, into a message
+  an agent sends a thread, so a thread started with `go <slug>` never
+  claimed its task and the task kept the thread that started it. The
+  first-paragraph rule holds for a typed prompt too, so `go <slug>` followed
+  by a blank line and more text claims the task. A link to
+  a thread, `t3-thread://v2/<environment>/<thread>`, needs both ids; the
+  environment is recorded at claim, so no setting maps a host to it.
 
 ## 15. From today to this spec
 
@@ -1099,6 +1115,7 @@ Decided 2026-12-02:
 | Task kinds (D14) | none; every task is treated as code | `--kind`; stages per kind |
 | Claims (D5, D17) | `ledger task claim` with expiry; `ledger go` claims on start | none |
 | Thread settle (D61) | a claim in T3 records `- thread: <id>` (`inThread` in `tools/ledger/claims.ts`); a retire or abandon prints `settle-thread <id>` after it deletes the active ledger, before any hint or fleet wake (`settle-thread` in `tools/ledger/retire.ts`); the hooks settle each such thread after `/ledger:retire` and after a successful Bash call whose only command, after any `cd`, is `ledger task retire` or `abandon` without `--dry-run`, and unsettle the calling thread when a `go <slug>` prompt or `/ledger:go` claims a task (`settleT3Thread` and `unsettleT3Thread` in `mods/ledger/hooks/t3.ts`) | none |
+| Thread links (D62) | a claim in T3 records `- environment: <id>` from `$T3CODE_HOME/userdata/environment-id` beside `- thread:`, and drops it when the file cannot be read (`t3Environment` and `inThread` in `tools/ledger/claims.ts`); `ledger list --json` rows carry `thread` and `environment` (`listed` in `tools/ledger/cli.ts`); a go prompt is the first paragraph after an optional T3 relay line (`goSlug` in `mods/ledger/hooks/register.ts`) | none |
 | Clear points (D13) | rule text; operator types `/ledger:next` | offer after review and on size; agent starts `/ledger:next` after the widget choice |
 | Start step (D18) | `ledger go` installs packages, claims the task, and files its active record under the repo's key, naming its worktree (`promote` in `tools/ledger/write.ts`) | none |
 | Session start list | can be out of date when another session changes tasks | read the tree from the store at session start (D8, D9) |

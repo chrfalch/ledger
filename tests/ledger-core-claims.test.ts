@@ -35,14 +35,25 @@ function setup(t: TestContext) {
   return { h, app, file, fake, worktree: worktreeOf(app, 'fix-login') };
 }
 
-type Env = { now: string; session?: string; thread?: string; input?: string };
+type Env = { now: string; session?: string; thread?: string; t3Home?: string; input?: string };
 
-/** `ledger` at the time `now`, in the session `session` of the T3 thread `thread`; none of them comes from the environment the tests run in. */
-const run = (h: string, cwd: string, { now, session, thread, input }: Env, ...args: string[]): Promise<Ran> =>
+/**
+ * `ledger` at the time `now`, in the session `session` of the T3 thread `thread`, with T3 Code's home at `t3Home`; none of
+ * them comes from the environment the tests run in.
+ */
+const run = (h: string, cwd: string, { now, session, thread, t3Home, input }: Env, ...args: string[]): Promise<Ran> =>
   runInProcessWith(
     h,
     cwd,
-    { clock: fakeClock(now), env: { ...(session === undefined ? {} : { CLAUDE_CODE_SESSION_ID: session }), ...(thread === undefined ? {} : { T3CODE_THREAD_ID: thread }) }, input },
+    {
+      clock: fakeClock(now),
+      env: {
+        ...(session === undefined ? {} : { CLAUDE_CODE_SESSION_ID: session }),
+        ...(thread === undefined ? {} : { T3CODE_THREAD_ID: thread }),
+        ...(t3Home === undefined ? {} : { T3CODE_HOME: t3Home }),
+      },
+      input,
+    },
     ...args,
   );
 
@@ -486,6 +497,52 @@ test('go records the T3 thread of the session it claims for, also for a backlog 
   assert.deepEqual(threadsOf(file), ['- thread: T-1']);
   exits(await run(h, app, { now: T0, session: 's1', thread: 'T-2' }, 'go', 'next-up'), 0);
   assert.deepEqual(threadsOf(activeFile(h, app, 'next-up')), ['- thread: T-2']);
+});
+
+const ENVIRONMENT_LINES = /^- environment: .*$/gm;
+const environmentsOf = (file: string): string[] => readLedgerFile(file).match(ENVIRONMENT_LINES) ?? [];
+
+/** A T3 Code home in the fake HOME whose environment-id file holds `id`, or none for undefined. */
+function t3Folder(h: string, name: string, id: string | undefined): string {
+  const folder = path.join(h, name);
+  mkdirSync(path.join(folder, 'userdata'), { recursive: true });
+  if (id !== undefined) writeFileSync(path.join(folder, 'userdata/environment-id'), id);
+  return folder;
+}
+
+test('a claim in a T3 thread records the T3 environment beside the thread, and a claim from another environment replaces it', async (t) => {
+  const { h, app, file } = setup(t);
+  exits(await run(h, app, { now: T0, thread: 'mcp:launch:9f2c', t3Home: t3Folder(h, 't3-a', 'E-1\n') }, 'task', 'claim', 'fix-login', '--session', 's1'), 0);
+  assert.deepEqual(threadsOf(file), ['- thread: mcp:launch:9f2c']);
+  assert.deepEqual(environmentsOf(file), ['- environment: E-1']);
+  assert.match(readLedgerFile(file), /## Location\n(?:- .*\n)*- thread: mcp:launch:9f2c\n- environment: E-1\n/);
+  exits(await run(h, app, { now: later(1), thread: 'T-2', t3Home: t3Folder(h, 't3-b', '  E-2  \n') }, 'task', 'claim', 'fix-login', '--session', 's2', '--take-over'), 0);
+  assert.deepEqual(environmentsOf(file), ['- environment: E-2']);
+});
+
+test('a claim in a T3 thread whose environment cannot be read drops the environment an earlier claim recorded', async (t) => {
+  const { h, app, file } = setup(t);
+  exits(await run(h, app, { now: T0, thread: 'T-1', t3Home: t3Folder(h, 't3-a', 'E-1\n') }, 'task', 'claim', 'fix-login', '--session', 's1'), 0);
+  exits(await run(h, app, { now: later(1), thread: 'T-2', t3Home: t3Folder(h, 't3-missing', undefined) }, 'task', 'claim', 'fix-login', '--session', 's2', '--take-over'), 0);
+  assert.deepEqual(threadsOf(file), ['- thread: T-2']);
+  assert.deepEqual(environmentsOf(file), []);
+});
+
+test('a claim records no T3 environment outside a T3 thread, or when the environment-id file is missing, empty or not one token, and still claims', async (t) => {
+  const { h, app, file } = setup(t);
+  const cases: Env[] = [
+    { now: T0, t3Home: t3Folder(h, 't3-no-thread', 'E-1\n') },
+    { now: T0, thread: 'T-1' },
+    { now: T0, thread: 'T-1', t3Home: t3Folder(h, 't3-missing', undefined) },
+    { now: T0, thread: 'T-1', t3Home: t3Folder(h, 't3-empty', ' \n') },
+    { now: T0, thread: 'T-1', t3Home: t3Folder(h, 't3-two', 'E-1 E-2\n') },
+    { now: T0, thread: 'T-1', t3Home: path.join(h, 't3-nowhere') },
+  ];
+  for (const env of cases) {
+    exits(await run(h, app, env, 'task', 'claim', 'fix-login', '--session', 's1'), 0);
+    assert.match(claimOf(file) ?? '', /session s1/);
+    assert.deepEqual(environmentsOf(file), [], JSON.stringify(env));
+  }
 });
 
 test('the hook input gives the session id', () => {

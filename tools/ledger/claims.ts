@@ -1,6 +1,8 @@
 // @ref LLP 0001#54-claims — D5, D17: a session claims the active task it works on; a claim with no activity expires.
+import path from 'node:path';
 import { setLocationBullet, withClaim, withoutClaim } from './edit.js';
 import { fail, Failure } from './failure.js';
+import { readText } from './files.js';
 import { claimText, parseLedger, type Claim } from './format.js';
 import { checkoutRoot, mainCheckout } from './git.js';
 import { repoKey } from './repo-key.js';
@@ -128,10 +130,28 @@ function changedInRepo(context: Context, verb: string, work: (state: ClaimState)
 
 const claimed = (task: ClaimedLedger, text: string, claim: Claim): string => withClaim(text, claim) ?? fail(`${task.file} has no ## Location section to hold the claim.`);
 
-/** `text` with the T3 Code thread this command runs in as its `- thread:` bullet, for a retire to settle; outside T3, as it is. */
+/** The id T3 Code keeps in `$T3CODE_HOME/userdata/environment-id`, which a link to one of its threads names; undefined when it cannot be read. */
+function t3Environment(): string | undefined {
+  const home = runEnv().T3CODE_HOME;
+  if (!home) return undefined;
+  try {
+    const id = readText(path.join(home, 'userdata/environment-id')).trim();
+    return /^\S+$/.test(id) ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `text` with the T3 Code thread this command runs in as its `- thread:` bullet, for a retire to settle, and the T3
+ * environment as its `- environment:` bullet, which a link to the thread needs; outside T3, as it is.
+ */
 function inThread(text: string): string {
   const thread = runEnv().T3CODE_THREAD_ID;
-  return thread !== undefined && /^\S+$/.test(thread) ? (setLocationBullet(text, 'thread', thread) ?? text) : text;
+  if (thread === undefined || !/^\S+$/.test(thread)) return text;
+  const withThread = setLocationBullet(text, 'thread', thread) ?? text;
+  // An environment that cannot be read drops the old one, so a link never pairs this thread with another machine.
+  return setLocationBullet(withThread, 'environment', t3Environment()) ?? withThread;
 }
 
 export type ClaimResult = { slug: string; ledger: string; claim: Claim; tookOverFrom?: Claim };

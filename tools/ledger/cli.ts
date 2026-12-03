@@ -159,6 +159,8 @@ function listed(task: Task, retiredCopyOf?: string) {
     ...(task.host === undefined ? {} : { host: task.host }),
     branch: task.branch ?? '',
     ...(ledger.location.pr === undefined ? {} : { pr: ledger.location.pr }),
+    ...(ledger.location.thread === undefined ? {} : { thread: ledger.location.thread }),
+    ...(ledger.location.environment === undefined ? {} : { environment: ledger.location.environment }),
     ...(ledger.location.dependencies?.length ? { dependsOn: dependenciesOf(task) } : {}),
     labels: ledger.location.labels ?? [],
     ...(ledger.location.designRefs === undefined ? {} : { designRefs: ledger.location.designRefs }),
@@ -465,7 +467,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .option('--no-pr-check', 'do not ask GitHub about PRs, and so never mark a task done or give one a reviewState')
       .option(
         '--json',
-        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task has no reviewState when it is done, retired or elsewhere, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
+        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task that recorded the T3 Code thread it last ran in has "thread" and, when known, "environment", the T3 environment of that thread. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task has no reviewState when it is done, retired or elsewhere, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
       )
       .action(({ archived = false, label = [], prCheck }: { archived?: boolean; prCheck: boolean } & LabelOption) => {
         const labels = labelsOf(label);

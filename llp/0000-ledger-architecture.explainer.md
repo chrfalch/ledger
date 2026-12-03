@@ -731,6 +731,12 @@ writes, as written. A ledger with no such line has no `pr` key. A task
 board can then link the PR, even one in another repo. The rows of
 `ledger session --json` come from the same function, so they carry it too.
 
+A row has `thread` and `environment`, the ledger's `- thread:` and
+`- environment:` lines that a claim inside T3 writes (LLP 0001 D62). A
+ledger without such a line has no such key. A task board can then link
+the task's T3 thread as `t3-thread://v2/<environment>/<thread>`. The task
+server and `ledger session --json` carry them too, as they do `pr`.
+
 A row has `dependsOn`, the tasks of the ledger's `- depends on:` line that
 `ledger tree depends` writes, in their order. Each is `{ slug, repo }`, and
 `repo` is always a repo key: a task of the same repo, which the line names
@@ -988,8 +994,9 @@ because its turn end does not clear the session.
   the line off. The line
   gives the free space and the commands that free space. It runs no `du`
   (`tools/ledger/disk.ts`). It still comes when the ledger part fails.
-- `prompt-submit`: titles the session when the prompt is exactly
-  `go <slug>`. The title is the plain slug (`taskTitle` in
+- `prompt-submit`: titles the session when the prompt's first paragraph is
+  `go <slug>` alone, after dropping a first line
+  `[T3 Code: … sent this message, not the user.]` (D62). The title is the plain slug (`taskTitle` in
   `tools/ledger/awareness.ts`, D43), and the plugin renames the session at a
   turn end whenever that title changes. The T3 thread is renamed sooner: when a
   `go <slug>` prompt claims a task, and when EnterWorktree moves the session
@@ -1153,7 +1160,9 @@ Then it does these steps:
 5. Removes the active record. It comes after every other change to the task, so a retire that stops early
    leaves the task for a plain rerun to find and finish.
 6. Prints `settle-thread <id>` when the ledger's `- thread:` bullet names a T3
-   thread. A claim made inside T3 writes that bullet from `T3CODE_THREAD_ID`.
+   thread. A claim made inside T3 writes that bullet from `T3CODE_THREAD_ID`,
+   and beside it `- environment:` from `$T3CODE_HOME/userdata/environment-id`
+   (LLP 0001 D62).
    The line is printed only when the task belongs to this machine and no other
    active task of the repo names the same thread. The CLI cannot reach T3, so
    the plugin's hooks read the line and settle the thread (LLP 0001 D61).
