@@ -419,6 +419,60 @@ export function prViews(queries: { folder: string; pr: string }[], timeoutMs: nu
   return ghAtOnce(calls, timeoutMs).map((result) => (result.ok ? prView(result.stdout) : { error: result.error }));
 }
 
+/** What GitHub says of a PR; `unresolvedThreads` is undefined when its answer cannot tell. */
+export type PrFacts = { state: string; mergedAt: string | null; isDraft: boolean; unresolvedThreads: number | undefined };
+
+// `gh pr view --json` has no review threads, so the PR is asked of the GraphQL API.
+const PR_FACTS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { state mergedAt isDraft reviewThreads(first: 100) { totalCount nodes { isResolved } } } }
+}`;
+
+const GITHUB_PR = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)$/;
+
+/** The gh call that asks GitHub about the PR `pr`: its address, or its number in the repo of the folder gh runs in; undefined for neither. */
+export function prFactsArgs(pr: string): string[] | undefined {
+  const query = ['api', 'graphql', '-f', `query=${PR_FACTS_QUERY}`];
+  const [, owner, name, number] = GITHUB_PR.exec(pr) ?? [];
+  // -f keeps owner and name strings, where -F would turn an all-digit name into a number; only -F fills in {owner} and {repo}.
+  if (number !== undefined) return [...query, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`];
+  if (/^\d+$/.test(pr)) return [...query, '-F', 'owner={owner}', '-F', 'name={repo}', '-F', `number=${pr}`];
+  return undefined;
+}
+
+/** Undefined when GitHub left threads out and none it gave is unresolved, as one left out could be. */
+function unresolvedOf(threads: unknown): number | undefined {
+  if (!isRecord(threads) || typeof threads.totalCount !== 'number' || !Array.isArray(threads.nodes)) return undefined;
+  const unresolved = threads.nodes.filter((thread) => !isRecord(thread) || thread.isResolved !== true).length;
+  return unresolved === 0 && threads.totalCount > threads.nodes.length ? undefined : unresolved;
+}
+
+/** The facts in GitHub's answer to `prFactsArgs`; an error for one without the PR's state and draft flag. */
+export function parsePrFacts(stdout: string): PrFacts | { error: string } {
+  try {
+    const parsed: unknown = JSON.parse(stdout);
+    const data = isRecord(parsed) ? parsed.data : undefined;
+    const repository = isRecord(data) ? data.repository : undefined;
+    const pr = isRecord(repository) ? repository.pullRequest : undefined;
+    if (isRecord(pr) && typeof pr.state === 'string' && typeof pr.isDraft === 'boolean') {
+      return { state: pr.state, mergedAt: typeof pr.mergedAt === 'string' ? pr.mergedAt : null, isDraft: pr.isDraft, unresolvedThreads: unresolvedOf(pr.reviewThreads) };
+    }
+  } catch {
+    // Not JSON: the same answer as JSON without a PR.
+  }
+  return { error: 'gh api graphql printed no PR state' };
+}
+
+/** What GitHub says of each PR, as `prFactsArgs` names it, asked in its folder; all are asked at once. */
+export function prFacts(queries: { folder: string; pr: string }[]): (PrFacts | { error: string })[] {
+  const facts: (PrFacts | { error: string })[] = queries.map(({ pr }) => ({ error: `${pr} names no GitHub PR` }));
+  const calls = queries.flatMap(({ folder, pr }, index) => {
+    const args = prFactsArgs(pr);
+    return args === undefined ? [] : [{ index, folder, args }];
+  });
+  ghAtOnce(calls, PR_STATE_TIMEOUT_MS).forEach((result, n) => (facts[calls[n].index] = result.ok ? parsePrFacts(result.stdout) : { error: result.error }));
+  return facts;
+}
+
 /** gh lists 30 PRs unless told otherwise; a branch reused for years can have more merged ones than that. */
 const MERGED_PR_LIMIT = 1000;
 
