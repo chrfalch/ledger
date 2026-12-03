@@ -103,10 +103,22 @@ count is unknown and the task stays `"ready"`. [observed]
 (tools/ledger/review-state.ts, tools/ledger/git.ts)
 
 `ledger list --json` asks GitHub about every PR at once, for the same tasks
-the server polls. The text list and `--no-pr-check` ask nothing and give no
-field. The server fills the field from its poll in `GET /tasks`, `hello` and
-each `snapshot`. A failed poll of a PR keeps the answer of the poll before.
-[observed] (tools/ledger/cli.ts, tools/ledger/serve.ts)
+the server polls. The text list gives no field and runs no GraphQL query. It
+still runs `gh pr view` for each waiting task with a PR, to mark a merged one
+done (`markMergedDone`). `--no-pr-check` asks GitHub nothing and gives no
+field. [observed] (tools/ledger/cli.ts, tools/ledger/write.ts)
+
+Both ask about each PR once, however many tasks name it. A PR address is
+asked anywhere. A bare PR number names a PR only in the task's own checkout,
+so a task with no checkout on this machine gets no query and no field; the
+number is never asked in another folder. [observed] (tools/ledger/git.ts)
+
+The server fills the field from its poll in `GET /tasks`, `hello` and each
+`snapshot`. It keeps the answers by PR, not by task, so two rows with the same
+slug and different PRs each get their own. The answers of a poll take effect
+only once the whole poll has ended, so `GET /tasks` never shows an answer
+that `hello` and `snapshot` do not. A failed poll of a PR keeps the answer of
+the poll before. [observed] (tools/ledger/serve.ts)
 
 ### What the server writes
 

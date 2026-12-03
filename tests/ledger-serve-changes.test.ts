@@ -120,10 +120,11 @@ function scriptedRunner() {
   return { run, calls, kinds, signals, state, running: () => running, mostAtOnce: () => mostAtOnce, count: (args: string[]) => calls.filter((call) => call.join(' ') === args.join(' ')).length };
 }
 
-/** A gh that answers from `states`, by PR, and counts what runs at once. */
+/** A gh that answers from `states`, by PR, and counts what runs at once; `holds` holds back the answer for one PR. */
 function scriptedGh() {
   const asked: string[] = [];
   const states = new Map<string, PrState | Error>();
+  const holds = new Map<string, Deferred<void>>();
   let running = 0;
   let mostAtOnce = 0;
   const state = { hold: undefined as Deferred<void> | undefined };
@@ -133,6 +134,7 @@ function scriptedGh() {
     mostAtOnce = Math.max(mostAtOnce, running);
     try {
       if (state.hold !== undefined) await state.hold.promise;
+      await holds.get(pr)?.promise;
       const answer = states.get(pr) ?? new Error(`no PR ${pr}`);
       if (answer instanceof Error) throw answer;
       return answer;
@@ -140,7 +142,7 @@ function scriptedGh() {
       running -= 1;
     }
   };
-  return { gh, asked, states, state, running: () => running, mostAtOnce: () => mostAtOnce };
+  return { gh, asked, states, holds, state, running: () => running, mostAtOnce: () => mostAtOnce };
 }
 
 type Harness = {
@@ -906,5 +908,84 @@ test('review states: hello and GET /tasks carry the review state the last poll g
   await until(() => stream.events('snapshot').length === 1, 'in-review');
   const listed: unknown = await (await fetch(`${server.url}/tasks`)).json();
   assert.deepEqual(listed, { ok: true, tasks: [{ ...row, reviewState: 'in-review' }], labelColours: {} });
+  assert.deepEqual((await helloOf(server)).tasks, [{ ...row, reviewState: 'in-review' }]);
+});
+
+const URL_OTHER = 'https://github.com/me/app/pull/8';
+const listedTasks = async (server: LedgerServer): Promise<unknown> => ((await (await fetch(`${server.url}/tasks`)).json()) as { tasks: unknown }).tasks;
+
+test('review states: a PR that two tasks name is asked once a poll, and both rows get its review state', async (t) => {
+  const rows = [task('first', { stage: 'pr', pr: URL_OPEN }), task('second', { stage: 'build', pr: URL_OPEN })];
+  const { server, github, clock } = await harness(t, (runner) => (runner.state.list = listing(rows)), NO_PULL);
+  github.states.set(URL_OPEN, reviewed(0));
+  await clock.advance(180_000);
+  assert.deepEqual(github.asked, [URL_OPEN]);
+  assert.deepEqual(await listedTasks(server), [
+    { ...rows[0], reviewState: 'in-review' },
+    { ...rows[1], reviewState: 'ready' },
+  ]);
+});
+
+test('review states: two rows with the same repo and slug but different PRs each get the review state of their own PR', async (t) => {
+  const rows = [task('twin', { stage: 'pr', pr: URL_OPEN }), task('twin', { place: 'backlog', stage: 'pr', pr: URL_OTHER })];
+  const { server, github, clock } = await harness(t, (runner) => (runner.state.list = listing(rows)), NO_PULL);
+  github.states.set(URL_OPEN, reviewed(0));
+  github.states.set(URL_OTHER, reviewed(2));
+  await clock.advance(180_000);
+  const expected = [
+    { ...rows[0], reviewState: 'in-review' },
+    { ...rows[1], reviewState: 'ready' },
+  ];
+  assert.deepEqual((await helloOf(server)).tasks, expected);
+  assert.deepEqual(await listedTasks(server), expected);
+});
+
+test('review states: a bare PR number of a task with no checkout is not asked about and gets no review state', async (t) => {
+  const row = { slug: 'numbered', repo: 'github.com/me/app', status: 'active', place: 'backlog', stage: 'pr', pr: '7' };
+  const { server, github, clock } = await harness(t, (runner) => (runner.state.list = listing([row])), NO_PULL);
+  github.states.set('7', reviewed(0));
+  await clock.advance(180_000);
+  assert.deepEqual(github.asked, []);
+  assert.deepEqual(await listedTasks(server), [row]);
+});
+
+test('review states: GET /tasks and hello agree while a poll is still waiting for one answer, and both change once it ends', async (t) => {
+  const rows = [task('first', { stage: 'pr', pr: URL_OPEN }), task('second', { stage: 'pr', pr: URL_OTHER })];
+  const { server, github, clock } = await harness(t, (runner) => (runner.state.list = listing(rows)), NO_PULL);
+  github.states.set(URL_OPEN, reviewed(1));
+  github.states.set(URL_OTHER, reviewed(1));
+  await clock.advance(180_000);
+  const ready = rows.map((row) => ({ ...row, reviewState: 'ready' }));
+  assert.deepEqual(await listedTasks(server), ready);
+
+  github.states.set(URL_OPEN, reviewed(0));
+  github.states.set(URL_OTHER, reviewed(0));
+  const held = deferred<void>();
+  github.holds.set(URL_OTHER, held);
+  await clock.advance(180_000);
+  await settle();
+  assert.deepEqual(await listedTasks(server), ready, 'the answer for the first PR waits for the poll to end');
+  assert.deepEqual((await helloOf(server)).tasks, ready);
+
+  held.resolve();
+  await settle();
+  const inReview = rows.map((row) => ({ ...row, reviewState: 'in-review' }));
+  await until(() => github.running() === 0, 'the poll');
+  await settle();
+  assert.deepEqual(await listedTasks(server), inReview);
+  assert.deepEqual((await helloOf(server)).tasks, inReview);
+});
+
+test('review states: a later poll that fails keeps the review state the poll before gave', async (t) => {
+  const { server, row, github, clock, stream, printed } = await reviewHarness(t, 'pr', reviewed(0));
+  await clock.advance(180_000);
+  await until(() => stream.events('snapshot').length === 1, 'in-review');
+
+  github.states.set(URL_OPEN, new Error('HTTP 502'));
+  await clock.advance(180_000);
+  await settle();
+  assert.match(printed.join('\n'), /HTTP 502/);
+  assert.equal(stream.events('snapshot').length, 1, 'no snapshot');
+  assert.deepEqual(await listedTasks(server), [{ ...row, reviewState: 'in-review' }]);
   assert.deepEqual((await helloOf(server)).tasks, [{ ...row, reviewState: 'in-review' }]);
 });

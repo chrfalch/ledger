@@ -331,6 +331,7 @@ test("the server's gh asks GitHub's GraphQL API for the PR's state, draft flag a
   assert.deepEqual(await gh({ pr: 'https://github.com/me/app/pull/7', main: h }, signal), { state: 'OPEN', mergedAt: null, isDraft: false, unresolvedThreads: 1 });
   await assert.rejects(gh({ pr: 'https://github.com/me/app/pull/8', main: h }, signal), /not logged in/);
   assert.equal((await gh({ pr: '9', main: h }, signal)).unresolvedThreads, 1, 'a number is asked in the checkout, whose repo gh fills in');
+  await assert.rejects(gh({ pr: '9' }, signal), /9 names a PR only in the task's own checkout, and the task has none/);
   await assert.rejects(gh({ pr: 'PR seven', main: h }, signal), /PR seven/);
 });
 

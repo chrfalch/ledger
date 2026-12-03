@@ -6,7 +6,7 @@ import path from 'node:path';
 import { clonePaths } from './clone.js';
 import { fail } from './failure.js';
 import { fileStoreRoots } from './file-store.js';
-import { parsePrFacts, prFactsArgs } from './git.js';
+import { parsePrFacts, prFactsArgs, prQuery } from './git.js';
 import { isLabel } from './labels.js';
 import { holdLock } from './lock.js';
 import { ledgerBin, ledgerPaths } from './paths.js';
@@ -126,7 +126,9 @@ export function ghRunner(env: NodeJS.ProcessEnv): GhRunner {
     new Promise((resolve, reject) => {
       const args = prFactsArgs(pr);
       if (args === undefined) return reject(new Error(`${pr} names no GitHub PR.`));
-      const cwd = /^https?:\/\//.test(pr) ? undefined : main;
+      const address = /^https?:\/\//.test(pr);
+      if (!address && main === undefined) return reject(new Error(`${pr} names a PR only in the task's own checkout, and the task has none.`));
+      const cwd = address ? undefined : main;
       execFile('gh', args, { cwd, env, signal, timeout: GH_TIMEOUT_MS }, (error, stdout, stderr) => {
         if (error) return reject(new Error(stderr.trim() || error.message));
         const facts = parsePrFacts(stdout);
@@ -283,12 +285,14 @@ function followChanges(
     after(ms, turn);
   };
 
-  /** The last answer about each polled task's PR, and whether the server has marked the task done for that PR in this run. */
-  const prStates = new Map<string, { url: string; seen: PrState; recorded: boolean }>();
+  /** The PR answers, by `prQuery` key, that the review states of the held list come from; a poll replaces them once it ends. */
+  let published = new Map<string, PrState>();
+  const prKeyOf = ({ pr, repo, main }: PolledTask): string | undefined => prQuery(pr, repo, main)?.key;
   const reviewStateOfRow = (row: unknown) => {
     const [task] = polledTasks([row]);
-    const known = task === undefined ? undefined : prStates.get(taskKey(task));
-    return task !== undefined && known?.url === task.pr ? reviewStateOf(task.kind, task.stage, known.seen) : undefined;
+    if (task === undefined) return undefined;
+    const key = prKeyOf(task);
+    return key === undefined ? undefined : reviewStateOf(task.kind, task.stage, published.get(key));
   };
   const withReviewStates = (tasks: unknown[]): unknown[] =>
     tasks.map((row) => {
@@ -405,26 +409,23 @@ function followChanges(
     return undefined;
   };
 
+  /** The last state seen of each polled task's PR, and whether the server has marked the task done for that PR in this run. */
+  const prStates = new Map<string, { url: string; state: string; recorded: boolean }>();
   const ghSlot = limiter(MAX_GH_RUNS, signal);
-  const checkPr = async (task: PolledTask): Promise<void> => {
-    const { repo, slug, pr, main } = task;
-    let seen: PrState;
-    try {
-      seen = await ghSlot(() => gh({ pr, main }, signal));
-    } catch (error) {
-      return report(`Could not read the state of PR ${pr} of ${slug}`, error);
-    }
+  /** Sends a change of the state of `task`'s PR as `pr`, and marks the task done once the PR is merged and the task waits. */
+  const settlePr = async (task: PolledTask, seen: PrState): Promise<void> => {
+    const { repo, slug, pr } = task;
     const key = taskKey(task);
     const before = prStates.get(key);
     const known = before !== undefined && before.url === pr ? before : undefined;
     // Only a waiting task is marked done, as ledger list does (markMergedDone); one that waits later is tried then.
     const merged = seen.state === 'MERGED' && known?.recorded !== true && task.waiting ? withMain(task) : undefined;
-    const latest = { url: pr, seen, recorded: known?.recorded === true };
+    const latest = { url: pr, state: seen.state, recorded: known?.recorded === true };
     prStates.set(key, latest);
     if (signal.aborted) return;
-    const changed = known !== undefined && known.seen.state !== seen.state;
+    const changed = known !== undefined && known.state !== seen.state;
     if (changed) {
-      const change: PrChange = { repo, slug, url: pr, state: seen.state, previous: known.seen.state, mergedAt: seen.mergedAt };
+      const change: PrChange = { repo, slug, url: pr, state: seen.state, previous: known.state, mergedAt: seen.mergedAt };
       broadcast('pr', change);
       try {
         onPrChange?.(change);
@@ -435,10 +436,32 @@ function followChanges(
     if (merged !== undefined) latest.recorded = await recordMerged(merged);
     if (changed || merged !== undefined) void refresh();
   };
+  /** Asks once about each PR the polled tasks name; an answer that fails keeps the one the poll before published. */
   const pollPrs = async (): Promise<void> => {
-    await Promise.all((listed?.polled ?? []).map(checkPr));
-    const polled = new Set((listed?.polled ?? []).map(taskKey));
-    for (const key of prStates.keys()) if (!polled.has(key)) prStates.delete(key);
+    const byPr = new Map<string, PolledTask[]>();
+    for (const task of listed?.polled ?? []) {
+      const key = prKeyOf(task);
+      if (key !== undefined) byPr.set(key, [...(byPr.get(key) ?? []), task]);
+    }
+    const answers = new Map(published);
+    await Promise.all(
+      [...byPr].map(async ([key, tasks]) => {
+        const { slug, pr, main } = tasks[0];
+        let seen: PrState;
+        try {
+          seen = await ghSlot(() => gh({ pr, main }, signal));
+        } catch (error) {
+          return report(`Could not read the state of PR ${pr} of ${slug}`, error);
+        }
+        answers.set(key, seen);
+        for (const task of tasks) await settlePr(task, seen);
+      }),
+    );
+    const polled = listed?.polled ?? [];
+    const tasks = new Set(polled.map(taskKey));
+    for (const key of prStates.keys()) if (!tasks.has(key)) prStates.delete(key);
+    const prs = new Set(polled.flatMap((task) => prKeyOf(task) ?? []));
+    published = new Map([...answers].filter(([key]) => prs.has(key)));
     publish();
   };
 
