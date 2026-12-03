@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import { parsePrFacts, prFactsArgs } from '../tools/ledger/git.js';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { parsePrFacts, prFacts, prFactsArgs, prQuery, type PrQuery } from '../tools/ledger/git.js';
 import { reviewStateOf } from '../tools/ledger/review-state.js';
+import { asCli, home } from './ledger-core-fixtures.js';
 
 const open = (unresolvedThreads = 0) => ({ state: 'OPEN', isDraft: false, unresolvedThreads });
 
@@ -77,4 +80,49 @@ test('the GraphQL call names the repo and number of a PR address, and the repo o
   assert.deepEqual(args?.slice(4), ['-f', 'owner=me', '-f', 'name=app', '-F', 'number=42']);
   assert.deepEqual(prFactsArgs('42')?.slice(4), ['-F', 'owner={owner}', '-F', 'name={repo}', '-F', 'number=42']);
   assert.equal(prFactsArgs('PR #42'), undefined);
+});
+
+test('the GraphQL call reads a github.com PR address also in the forms a browser gives, and no other address', () => {
+  const browserForms = [
+    'https://github.com/me/app/pull/42/',
+    'https://github.com/me/app/pull/42/files',
+    'https://github.com/me/app/pull/42/commits/0a1b2c3',
+    'http://github.com/me/app/pull/42',
+    'https://www.github.com/me/app/pull/42',
+    'https://github.com/me/app/pull/42?notification_referrer_id=1',
+    'https://github.com/me/app/pull/42#issuecomment-1',
+  ];
+  for (const pr of browserForms) assert.deepEqual(prFactsArgs(pr)?.slice(4), ['-f', 'owner=me', '-f', 'name=app', '-F', 'number=42'], pr);
+  for (const pr of ['https://github.example.com/me/app/pull/42', 'https://github.com/me/app/issues/42', 'https://github.com/me/app/pull/42x', 'github.com/me/app/pull/42']) {
+    assert.equal(prFactsArgs(pr), undefined, pr);
+  }
+});
+
+test('a PR has one key however a task names it: its address in any case or browser form, or its number in a checkout of its repo', () => {
+  for (const pr of ['https://github.com/me/app/pull/7', 'https://github.com/Me/App/pull/7', 'http://www.github.com/ME/app/pull/7/files']) {
+    assert.equal(prQuery(pr, 'github.com/someone/else', '/repos/else')?.key, 'github.com/me/app#7', pr);
+  }
+  assert.equal(prQuery('7', 'github.com/me/app', '/repos/app')?.key, 'github.com/me/app#7');
+  assert.equal(prQuery('https://github.example.com/me/app/pull/7', 'github.example.com/me/app', '/repos/app'), undefined, 'a PR the query cannot name');
+});
+
+/** gh, first on PATH, answering every call with an open PR followed by `padding` spaces, which JSON allows. */
+function paddedGh(t: TestContext, padding: number): void {
+  const h = home(t);
+  const answer = JSON.stringify({ data: { repository: { pullRequest: { state: 'OPEN', mergedAt: null, isDraft: false } } } });
+  writeFileSync(path.join(h, 'stub-bin', 'gh'), `#!/bin/sh\nprintf '%s' '${answer}'\nhead -c ${padding} /dev/zero | tr '\\0' ' '\n`);
+  asCli(t, h);
+}
+
+const addressQueries = (count: number): PrQuery[] =>
+  Array.from({ length: count }, (_, n) => prQuery(`https://github.com/me/app/pull/${n + 1}`, 'github.com/me/app', undefined) ?? assert.fail('an address names its PR'));
+
+test('the answers of one batch come back past 1 MiB in all: 3 MB, as much as about 1,200 full answers', (t) => {
+  paddedGh(t, 1_000_000);
+  assert.equal(prFacts(addressQueries(3)).size, 3);
+});
+
+test('a batch whose answers come to more than 16 MiB loses those answers and throws nothing', (t) => {
+  paddedGh(t, 1_000_000);
+  assert.deepEqual(prFacts(addressQueries(17)), new Map());
 });

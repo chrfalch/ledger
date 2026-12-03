@@ -335,6 +335,31 @@ test("the server's gh asks GitHub's GraphQL API for the PR's state, draft flag a
   await assert.rejects(gh({ pr: 'PR seven', main: h }, signal), /PR seven/);
 });
 
+test("the server's gh reads a PR address in a browser's form, and asks gh pr view for the state alone of a PR its query cannot name: an address anywhere, anything else in the checkout", async (t) => {
+  const h = home(t);
+  const stubs = path.join(h, 'stub-bin');
+  const facts = JSON.stringify({ data: { repository: { pullRequest: { state: 'OPEN', mergedAt: null, isDraft: false, reviewThreads: { totalCount: 0, nodes: [] } } } } });
+  const merged = JSON.stringify({ state: 'MERGED', mergedAt: '2026-12-02T10:00:00Z' });
+  const script = [
+    '#!/bin/sh',
+    'case "$*" in',
+    `  'api graphql -f query='*' -f owner=me -f name=app -F number=7') printf '%s\\n' '${facts}' ;;`,
+    `  'pr view https://github.example.com/me/app/pull/8 --json state,mergedAt') [ "$(pwd -P)" != '${h}' ] && printf '%s\\n' '${merged}' ;;`,
+    `  'pr view me/fix --json state,mergedAt') [ "$(pwd -P)" = '${h}' ] && printf '%s\\n' '${merged}' ;;`,
+    '  *) echo "gh: not logged in" >&2; exit 4 ;;',
+    'esac',
+    '',
+  ];
+  writeFileSync(path.join(stubs, 'gh'), script.join('\n'));
+  const gh = ghRunner({ ...process.env, PATH: `${stubs}${path.delimiter}${process.env.PATH ?? ''}` });
+  const { signal } = new AbortController();
+  assert.deepEqual(await gh({ pr: 'https://github.com/me/app/pull/7/files', main: h }, signal), { state: 'OPEN', mergedAt: null, isDraft: false, unresolvedThreads: 0 });
+  const state = { state: 'MERGED', mergedAt: '2026-12-02T10:00:00Z' };
+  assert.deepEqual(await gh({ pr: 'https://github.example.com/me/app/pull/8', main: h, stateOnly: true }, signal), state, 'an address, outside the checkout');
+  assert.deepEqual(await gh({ pr: 'me/fix', main: h, stateOnly: true }, signal), state, 'a branch, in the checkout');
+  await assert.rejects(gh({ pr: 'me/fix', stateOnly: true }, signal), /me\/fix names a PR only in the task's own checkout, and the task has none/);
+});
+
 test('ledger serve refuses a port that is not one', async (t) => {
   const h = home(t);
   for (const port of ['abc', '-1', '65536', '1.5']) {

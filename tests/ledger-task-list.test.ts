@@ -248,9 +248,10 @@ for (const storage of ['file', 'sqlite', 'git'] as const) {
 const shQuoted = (text: string): string => `'${text.replace(/'/g, `'\\''`)}'`;
 
 /**
- * A gh first on PATH that answers the GraphQL query for each PR number of github.com/me/app with that pull request,
- * or fails for 'fail', and the query for each bare number in `bare`, in whatever folder it runs, logging that folder to
- * the file `<calls>-folders`; it logs the first two words of every call to the file it gives, and fails for any other call.
+ * A gh first on PATH that answers the GraphQL query for each PR number of github.com/me/app, its owner and name in any
+ * case as GitHub reads them, with that pull request, or fails for 'fail', and the query for each bare number in `bare`,
+ * in whatever folder it runs, logging that folder to the file `<calls>-folders`; it logs the first two words of every
+ * call to the file it gives, and fails for any other call.
  */
 function stubPrFacts(h: string, answers: Record<number, object | 'fail'>, bare: Record<number, object> = {}): string {
   const calls = path.join(h, 'gh-calls');
@@ -258,7 +259,7 @@ function stubPrFacts(h: string, answers: Record<number, object | 'fail'>, bare: 
   const answer = (pullRequest: object): string => `printf '%s\\n' ${shQuoted(JSON.stringify({ data: { repository: { pullRequest } } }))}`;
   const cases = Object.entries(answers).map(([number, pullRequest]) => {
     const body = pullRequest === 'fail' ? `echo 'HTTP 502' >&2; exit 1` : answer(pullRequest);
-    return `  'api graphql -f query='*' -f owner=me -f name=app -F number=${number}') ${body} ;;`;
+    return `  'api graphql -f query='*' -f owner='[Mm][Ee]' -f name='[Aa][Pp][Pp]' -F number=${number}') ${body} ;;`;
   });
   const bareCases = Object.entries(bare).map(
     ([number, pullRequest]) => `  'api graphql -f query='*' -F owner={owner} -F name={repo} -F number=${number}') printf '%s %s\\n' ${number} "$(pwd -P)" >> ${shQuoted(`${calls}-folders`)}; ${answer(pullRequest)} ;;`,
@@ -288,10 +289,19 @@ const REVIEWED: { slug: string; pr?: number; location: string[] }[] = [
   { slug: 'no-pr', location: ['- stage: pr'] },
 ];
 
-/** `tasks` as active tasks of ~/repos/app; a PR number is the address of that PR of github.com/me/app, a string is written as it is. */
-function reviewedTasks(t: TestContext, tasks: { slug: string; pr?: number | string; location: string[] }[] = REVIEWED): { h: string; app: string; calls: string } {
+/**
+ * `tasks` as active tasks of ~/repos/app; a PR number is the address of that PR of github.com/me/app, a string is written
+ * as it is. With `onGitHub`, the origin of ~/repos/app is github.com/me/app, so a bare PR number names a PR of that repo.
+ */
+function reviewedTasks(
+  t: TestContext,
+  tasks: { slug: string; pr?: number | string; location: string[] }[] = REVIEWED,
+  { onGitHub = false } = {},
+): { h: string; app: string; calls: string } {
   const h = storageHome(t, 'file');
   const app = repository(h, path.join(h, 'repos/app'));
+  if (onGitHub) git(h, app, 'remote', 'set-url', 'origin', 'https://github.com/me/app.git');
+  const repo = onGitHub ? 'github.com/me/app' : repoKeyOf(app);
   const store = openStore(ledgerPaths(h), 'file', { backgroundSync: false });
   for (const { slug, pr, location } of tasks) {
     const worktree = worktreeOf(app, slug);
@@ -299,7 +309,7 @@ function reviewedTasks(t: TestContext, tasks: { slug: string; pr?: number | stri
     mkdirSync(path.join(worktree, '.claude'));
     const link = typeof pr === 'number' ? `https://github.com/me/app/pull/${pr}` : pr;
     const lines = [...(link === undefined ? [] : [`- pr: ${link}`]), ...location];
-    store.active.create(repoKeyOf(app), slug, ledgerText({ slug, worktree, branch: `me/${slug}` }).replace(/^(- branch: .*)$/m, `$1\n${lines.join('\n')}`));
+    store.active.create(repo, slug, ledgerText({ slug, worktree, branch: `me/${slug}` }).replace(/^(- branch: .*)$/m, `$1\n${lines.join('\n')}`));
   }
   store.close?.();
   const calls = stubPrFacts(h, {
@@ -362,6 +372,31 @@ test("list --json asks about a bare PR number only in the task's own checkout, a
   assert.equal(rows.numbered, 'in-review');
   assert.equal(rows.idea, 'none');
   assert.equal(readFileSync(`${calls}-folders`, 'utf8'), `2 ${app}\n`, 'only the number of the task with a checkout, asked there');
+});
+
+test('list --json gives a review state to a github.com PR link written as a browser gives it, and asks nothing about one on GitHub Enterprise', (t) => {
+  const { h, app, calls } = reviewedTasks(t, [
+    { slug: 'slashed', pr: 'https://github.com/me/app/pull/2/', location: ['- stage: pr'] },
+    { slug: 'tabbed', pr: 'http://www.github.com/me/app/pull/3/files', location: ['- stage: pr'] },
+    { slug: 'enterprise', pr: 'https://github.example.com/me/app/pull/2', location: ['- stage: pr'] },
+  ]);
+  assert.deepEqual(reviewStates(ok(ledger(h, app, 'list', '--json'))), { slashed: 'in-review', tabbed: 'ready', enterprise: 'none' });
+  assert.equal(readFileSync(calls, 'utf8'), 'api graphql\napi graphql\n');
+});
+
+test('list --json asks once, by its address, about a PR that a link and a bare number name, in any case, and gives every row its review state', (t) => {
+  const { h, app, calls } = reviewedTasks(
+    t,
+    [
+      { slug: 'numbered', pr: '2', location: ['- stage: pr'] },
+      { slug: 'cased', pr: 'https://github.com/Me/App/pull/2', location: ['- stage: build'] },
+      { slug: 'linked', pr: 2, location: ['- stage: pr'] },
+    ],
+    { onGitHub: true },
+  );
+  assert.deepEqual(reviewStates(ok(ledger(h, app, 'list', '--json'))), { numbered: 'in-review', cased: 'ready', linked: 'in-review' });
+  assert.equal(readFileSync(calls, 'utf8'), 'api graphql\n', 'one query');
+  assert.equal(existsSync(`${calls}-folders`), false, 'by the address, not by the number in the checkout');
 });
 
 test('list --help names the review state the JSON rows carry', (t) => {

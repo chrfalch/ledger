@@ -324,10 +324,23 @@ Promise.all(calls.map(run)).then((runs) => process.stdout.write(JSON.stringify(r
 /** How long the child process may take beyond `timeoutMs` to start and report before it counts as hung. */
 const GH_AT_ONCE_SLACK_MS = 2000;
 
+/**
+ * How much the child process may report. A full answer to the PR query, with 100 review threads, takes about 2.5 KB of
+ * the report, so 16 MiB holds about 6,500 of them, where spawnSync's default of 1 MiB held about 400. A report past it
+ * is cut off, which loses every answer of the batch.
+ */
+const GH_AT_ONCE_MAX_BUFFER = 16 * 1024 * 1024;
+
 /** Runs every gh call at once, each in its folder or else in this process's; one not done in `timeoutMs` is an error, as with gh(). */
 function ghAtOnce(calls: { folder?: string; args: string[] }[], timeoutMs: number): GhResult[] {
   if (calls.length === 0) return [];
-  const result = spawnSync(process.execPath, ['-e', GH_AT_ONCE], { input: JSON.stringify({ calls, timeoutMs }), encoding: 'utf8', timeout: timeoutMs + GH_AT_ONCE_SLACK_MS, env: runEnv() });
+  const result = spawnSync(process.execPath, ['-e', GH_AT_ONCE], {
+    input: JSON.stringify({ calls, timeoutMs }),
+    encoding: 'utf8',
+    timeout: timeoutMs + GH_AT_ONCE_SLACK_MS,
+    maxBuffer: GH_AT_ONCE_MAX_BUFFER,
+    env: runEnv(),
+  });
   let runs: unknown;
   try {
     runs = JSON.parse(result.stdout ?? '');
@@ -427,7 +440,8 @@ const PR_FACTS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) { state mergedAt isDraft reviewThreads(first: 100) { totalCount nodes { isResolved } } } }
 }`;
 
-const GITHUB_PR = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)$/;
+/** A github.com PR address, also in the forms a browser gives: over http, at www., or with a trailing slash, a tab such as /files, a query or a fragment. */
+const GITHUB_PR = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/;
 
 /** The gh call that asks GitHub about the PR `pr`: its address, or its number in the repo of the folder gh runs in; undefined for neither. */
 export function prFactsArgs(pr: string): string[] | undefined {
@@ -462,7 +476,10 @@ export function parsePrFacts(stdout: string): PrFacts | { error: string } {
   return { error: 'gh api graphql printed no PR state' };
 }
 
-/** How to ask GitHub about a task's PR: `key` names the PR the same way for every task that names it, and gh runs in `folder`. */
+/**
+ * How to ask GitHub about a task's PR: `key` names the PR the same way for every task that names it, as the key of its
+ * repo and its number, such as github.com/me/app#7, and gh runs in `folder`.
+ */
 export type PrQuery = { key: string; args: string[]; folder?: string };
 
 /**
@@ -473,13 +490,20 @@ export type PrQuery = { key: string; args: string[]; folder?: string };
 export function prQuery(pr: string, repo: string, main: string | undefined): PrQuery | undefined {
   const args = prFactsArgs(pr);
   if (args === undefined) return undefined;
-  if (GITHUB_PR.test(pr)) return { key: pr, args };
+  const [, owner, name, number] = GITHUB_PR.exec(pr) ?? [];
+  if (number !== undefined) return { key: `github.com/${owner}/${name}#${number}`.toLowerCase(), args };
   return main === undefined ? undefined : { key: `${repo}#${pr}`, args, folder: main };
 }
 
-/** What GitHub says of each PR, by its key: each is asked once, all at once, and one GitHub gives no answer for is left out. */
+/**
+ * What GitHub says of each PR, by its key: each is asked once, all at once, and one GitHub gives no answer for is left
+ * out. A PR that both an address and a number name is asked by its address, as the number names it only in the repo
+ * that gh finds for the checkout.
+ */
 export function prFacts(queries: PrQuery[]): Map<string, PrFacts> {
-  const asked = [...new Map(queries.map((query) => [query.key, query])).values()];
+  const byKey = new Map<string, PrQuery>();
+  for (const query of queries) if (!byKey.has(query.key) || query.folder === undefined) byKey.set(query.key, query);
+  const asked = [...byKey.values()];
   return new Map(
     ghAtOnce(asked, PR_STATE_TIMEOUT_MS).flatMap((result, index) => {
       const facts = result.ok ? parsePrFacts(result.stdout) : undefined;

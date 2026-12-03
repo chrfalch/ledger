@@ -71,6 +71,10 @@ The server notices changes three ways:
   gives its state, whether it is a draft, and its review threads.
   `gh pr view --json` has no review threads, so the server runs
   `gh api graphql`. [observed] (gh pr view --help, gh 2.87.3)
+  The query names a PR only by a github.com address or a bare number. For
+  any other PR, such as one on a GitHub Enterprise host, the server asks
+  `gh pr view` for its state alone, so a merged one still marks its waiting
+  task done. [observed] (tools/ledger/serve.ts)
 
 It sends an event to open pages only when the task list it reads has changed,
 or when a PR poll changes a task's review state.
@@ -93,9 +97,9 @@ not work it out itself. The rule is the one the vllp board used. [observed]
   `finished` or comes after `review` in the task's kind; a task with no kind
   is code. A skipped review counts as passed, because the stage has moved
   past it.
-- No field: the PR is a draft, closed or merged, the task has no PR, or
-  GitHub's answer is missing. The task's status, such as parked, does not
-  matter.
+- No field: the PR is a draft, closed or merged, the task has no PR, its PR
+  is neither a github.com address nor a bare number, or GitHub's answer is
+  missing. The task's status, such as parked, does not matter.
 
 GitHub gives at most 100 review threads. When none of those is unresolved
 but there are more, or when the threads are missing from the answer, the
@@ -108,17 +112,29 @@ still runs `gh pr view` for each waiting task with a PR, to mark a merged one
 done (`markMergedDone`). `--no-pr-check` asks GitHub nothing and gives no
 field. [observed] (tools/ledger/cli.ts, tools/ledger/write.ts)
 
-Both ask about each PR once, however many tasks name it. A PR address is
-asked anywhere. A bare PR number names a PR only in the task's own checkout,
-so a task with no checkout on this machine gets no query and no field; the
-number is never asked in another folder. [observed] (tools/ledger/git.ts)
+Both ask about each PR once, however many tasks name it and however they
+write it. A github.com address also counts in the forms a browser gives:
+over `http://`, at `www.`, or with a trailing slash, a tab such as `/files`,
+a query or a fragment. The ledger keeps the PR as it was written. Each PR
+has one key, its repo key and number, such as `github.com/me/app#7`, in
+lowercase because GitHub ignores the case of owner and repo. So an address
+and a bare number in a checkout of that repo share one query, which asks by
+the address: the number names the PR only in the repo that gh finds for the
+checkout. [observed] (tools/ledger/git.ts)
+
+A PR address is asked anywhere. Anything else, such as a bare PR number,
+names a PR only in the task's own checkout, so a task with no checkout on
+this machine gets no query and no field; it is never asked in another
+folder. [observed] (tools/ledger/git.ts, tools/ledger/serve.ts)
 
 The server fills the field from its poll in `GET /tasks`, `hello` and each
-`snapshot`. It keeps the answers by PR, not by task, so two rows with the same
-slug and different PRs each get their own. The answers of a poll take effect
-only once the whole poll has ended, so `GET /tasks` never shows an answer
-that `hello` and `snapshot` do not. A failed poll of a PR keeps the answer of
-the poll before. [observed] (tools/ledger/serve.ts)
+`snapshot`. Until its first poll ends, about three minutes after it starts,
+no row carries the field, so a page must not read a missing field as "not
+ready" in that window. It keeps the answers by PR, not by task, so two rows
+with the same slug and different PRs each get their own. The answers of a
+poll take effect only once the whole poll has ended, so `GET /tasks` never
+shows an answer that `hello` and `snapshot` do not. A failed poll of a PR
+keeps the answer of the poll before. [observed] (tools/ledger/serve.ts)
 
 ### What the server writes
 

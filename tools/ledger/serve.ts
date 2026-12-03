@@ -38,8 +38,12 @@ export type CliRunner = (args: string[], signal: AbortSignal, kind: CliKind) => 
 
 /** What GitHub says of a PR; a PR whose draft flag is left out gets no review state, and one whose thread count is left out is ready. */
 export type PrState = { state: string; mergedAt: string | null; isDraft?: boolean; unresolvedThreads?: number };
-/** Asks GitHub about the PR `pr`, a URL, or a number in the checkout `main`; stops once `signal` aborts. */
-export type GhRunner = (task: { pr: string; main?: string }, signal: AbortSignal) => Promise<PrState>;
+/**
+ * Asks GitHub about the PR `pr`, a URL, or else one the checkout `main` names, such as a number: with the GraphQL query
+ * of `prFactsArgs`, or with `stateOnly`, for a PR that query cannot name, with gh pr view for its state and merge time
+ * alone. Stops once `signal` aborts.
+ */
+export type GhRunner = (task: { pr: string; main?: string; stateOnly?: boolean }, signal: AbortSignal) => Promise<PrState>;
 export type PrChange = { repo: string; slug: string; url: string; state: string; previous: string; mergedAt: string | null };
 
 /** Calls `callback` once after `ms`, unless the function it gives back is called first. */
@@ -120,20 +124,33 @@ export function cliRunner({ cwd, env }: { cwd: string; env: NodeJS.ProcessEnv })
     });
 }
 
-/** Runs gh's GraphQL query `prFactsArgs` names with `env`: in the task's checkout for a PR number, which names a PR only there. */
+const isAddress = (pr: string): boolean => /^https?:\/\//.test(pr);
+
+/** The state and merge time in what `gh pr view --json state,mergedAt` printed. */
+function viewedState(stdout: string): PrState | { error: string } {
+  try {
+    const view: unknown = JSON.parse(stdout);
+    if (isRecord(view) && typeof view.state === 'string') return { state: view.state, mergedAt: typeof view.mergedAt === 'string' ? view.mergedAt : null };
+  } catch {
+    // Not JSON: the same answer as JSON without a state.
+  }
+  return { error: 'gh pr view printed no PR state' };
+}
+
+/** Runs gh with `env`: in the task's checkout for a PR that is no address, which names a PR only there. */
 export function ghRunner(env: NodeJS.ProcessEnv): GhRunner {
-  return ({ pr, main }, signal) =>
+  return ({ pr, main, stateOnly = false }, signal) =>
     new Promise((resolve, reject) => {
-      const args = prFactsArgs(pr);
+      const args = stateOnly ? ['pr', 'view', pr, '--json', 'state,mergedAt'] : prFactsArgs(pr);
       if (args === undefined) return reject(new Error(`${pr} names no GitHub PR.`));
-      const address = /^https?:\/\//.test(pr);
+      const address = isAddress(pr);
       if (!address && main === undefined) return reject(new Error(`${pr} names a PR only in the task's own checkout, and the task has none.`));
       const cwd = address ? undefined : main;
       execFile('gh', args, { cwd, env, signal, timeout: GH_TIMEOUT_MS }, (error, stdout, stderr) => {
         if (error) return reject(new Error(stderr.trim() || error.message));
-        const facts = parsePrFacts(stdout);
-        if ('error' in facts) reject(new Error(`${facts.error}.`));
-        else resolve(facts);
+        const answer = stateOnly ? viewedState(stdout) : parsePrFacts(stdout);
+        if ('error' in answer) reject(new Error(`${answer.error}.`));
+        else resolve(answer);
       });
     });
 }
@@ -436,24 +453,38 @@ function followChanges(
     if (merged !== undefined) latest.recorded = await recordMerged(merged);
     if (changed || merged !== undefined) void refresh();
   };
+  /**
+   * How a poll asks about the PR of `task`, under a key that every task naming that PR shares: with the GraphQL query
+   * when `prQuery` names the PR; else with gh pr view for its state alone, such as for a PR on GitHub Enterprise, so
+   * that a merged one still marks its waiting task done. A PR that is no address is asked only in the task's checkout,
+   * so not at all for a task with none.
+   */
+  const pollOf = (task: PolledTask): { key: string; stateOnly: boolean } | undefined => {
+    const { pr, main } = task;
+    const key = prKeyOf(task);
+    if (key !== undefined) return { key, stateOnly: false };
+    if (isAddress(pr)) return { key: `gh pr view ${pr}`, stateOnly: true };
+    return main === undefined ? undefined : { key: `gh pr view ${pr} in ${main}`, stateOnly: true };
+  };
   /** Asks once about each PR the polled tasks name; an answer that fails keeps the one the poll before published. */
   const pollPrs = async (): Promise<void> => {
-    const byPr = new Map<string, PolledTask[]>();
+    const byPr = new Map<string, { stateOnly: boolean; tasks: PolledTask[] }>();
     for (const task of listed?.polled ?? []) {
-      const key = prKeyOf(task);
-      if (key !== undefined) byPr.set(key, [...(byPr.get(key) ?? []), task]);
+      const poll = pollOf(task);
+      if (poll !== undefined) byPr.set(poll.key, { stateOnly: poll.stateOnly, tasks: [...(byPr.get(poll.key)?.tasks ?? []), task] });
     }
     const answers = new Map(published);
     await Promise.all(
-      [...byPr].map(async ([key, tasks]) => {
-        const { slug, pr, main } = tasks[0];
+      [...byPr].map(async ([key, { stateOnly, tasks }]) => {
+        // An address names the PR wherever gh runs, a number only in the repo that gh finds for the checkout.
+        const { slug, pr, main } = tasks.find((task) => isAddress(task.pr)) ?? tasks[0];
         let seen: PrState;
         try {
-          seen = await ghSlot(() => gh({ pr, main }, signal));
+          seen = await ghSlot(() => gh({ pr, main, stateOnly }, signal));
         } catch (error) {
           return report(`Could not read the state of PR ${pr} of ${slug}`, error);
         }
-        answers.set(key, seen);
+        if (!stateOnly) answers.set(key, seen);
         for (const task of tasks) await settlePr(task, seen);
       }),
     );

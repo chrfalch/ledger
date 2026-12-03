@@ -123,13 +123,16 @@ function scriptedRunner() {
 /** A gh that answers from `states`, by PR, and counts what runs at once; `holds` holds back the answer for one PR. */
 function scriptedGh() {
   const asked: string[] = [];
+  const requests: Parameters<GhRunner>[0][] = [];
   const states = new Map<string, PrState | Error>();
   const holds = new Map<string, Deferred<void>>();
   let running = 0;
   let mostAtOnce = 0;
   const state = { hold: undefined as Deferred<void> | undefined };
-  const gh: GhRunner = async ({ pr }) => {
+  const gh: GhRunner = async (request) => {
+    const { pr } = request;
     asked.push(pr);
+    requests.push(request);
     running += 1;
     mostAtOnce = Math.max(mostAtOnce, running);
     try {
@@ -142,7 +145,7 @@ function scriptedGh() {
       running -= 1;
     }
   };
-  return { gh, asked, states, holds, state, running: () => running, mostAtOnce: () => mostAtOnce };
+  return { gh, asked, requests, states, holds, state, running: () => running, mostAtOnce: () => mostAtOnce };
 }
 
 type Harness = {
@@ -988,4 +991,44 @@ test('review states: a later poll that fails keeps the review state the poll bef
   assert.equal(stream.events('snapshot').length, 1, 'no snapshot');
   assert.deepEqual(await listedTasks(server), [{ ...row, reviewState: 'in-review' }]);
   assert.deepEqual((await helloOf(server)).tasks, [{ ...row, reviewState: 'in-review' }]);
+});
+
+test('review states: a PR that a link and a bare number name, in any case, is asked once a poll, by its address, and every row gets its review state', async (t) => {
+  const cased = 'https://github.com/Me/App/pull/7';
+  const rows = [task('numbered', { stage: 'pr', pr: '7' }), task('cased', { stage: 'build', pr: cased }), task('linked', { stage: 'pr', pr: URL_OPEN })];
+  const { server, github, clock } = await harness(t, (runner) => (runner.state.list = listing(rows)), NO_PULL);
+  for (const pr of ['7', cased, URL_OPEN]) github.states.set(pr, reviewed(0));
+  await clock.advance(180_000);
+  assert.deepEqual(github.asked, [cased]);
+  assert.deepEqual(await listedTasks(server), [
+    { ...rows[0], reviewState: 'in-review' },
+    { ...rows[1], reviewState: 'ready' },
+    { ...rows[2], reviewState: 'in-review' },
+  ]);
+});
+
+test('merged PRs: a waiting task whose PR link ends in a slash, or is on GitHub Enterprise, is marked done once the PR merges; only the github.com one has a review state', async (t) => {
+  const slashed = 'https://github.com/me/app/pull/7/';
+  const enterprise = 'https://github.example.com/me/app/pull/8';
+  const rows = [task('slashed', { status: 'waiting', stage: 'pr', pr: slashed }), task('enterprise', { status: 'waiting', stage: 'pr', pr: enterprise })];
+  const { server, runner, github, clock } = await harness(t, (runner) => (runner.state.list = listing(rows)), NO_PULL);
+  github.states.set(slashed, reviewed(0));
+  github.states.set(enterprise, reviewed(0));
+  await clock.advance(180_000);
+  assert.deepEqual(github.requests, [
+    { pr: slashed, main: '/repos/app', stateOnly: false },
+    { pr: enterprise, main: '/repos/app', stateOnly: true },
+  ]);
+  assert.deepEqual(await listedTasks(server), [{ ...rows[0], reviewState: 'in-review' }, rows[1]]);
+  assert.deepEqual(writesOf(runner), [], 'nothing is written for an open PR');
+
+  github.states.set(slashed, MERGED);
+  github.states.set(enterprise, MERGED);
+  await clock.advance(180_000);
+  const writes = writesOf(runner).map((args) => args.join(' '));
+  assert.equal(writes.length, 4, writes.join('\n'));
+  for (const slug of ['slashed', 'enterprise']) {
+    const [pass, done] = [stagePass(slug), markDone(slug)].map((args) => writes.indexOf(args.join(' ')));
+    assert.ok(pass !== -1 && pass < done, `${slug}: the stage, then done\n${writes.join('\n')}`);
+  }
 });
