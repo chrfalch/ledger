@@ -169,13 +169,13 @@ test('the Plan gate asks for approval only for a task with more than one file or
 });
 
 // The finalize question's options come from `ledger task gate finalize`; tests/ledger-gates.test.ts covers them.
-test('a finished task ends with one multi-select question for retire and the next task', () => {
-  assert.match(checkpointBullet('**Resume.**'), /When every plan step is done, ask with `ledger task gate pr`\./);
+test('a finished task ends with a Retire or Keep question, then a tick list of the other options', () => {
+  assert.match(checkpointBullet('**Resume.**'), /When every plan step is done, run `ledger task gate pr` and its `autonomy\.run`, before any question\./);
   const bullet = checkpointBullet('**End of task.**');
-  assert.match(bullet, /When a task becomes done, [^]*ask the question `ledger task gate finalize` prints\. It is multi-select\./);
+  assert.match(bullet, /When a task becomes done, [^]*ask the questions `ledger task gate finalize` prints, in one widget\. Each chosen option is the operator's approval to run it; Keep retires nothing\./);
   assert.match(bullet, /Start the next task, if ticked\./);
   assert.match(bullet, /On "Finalize <parent>", ask `ledger task gate finalize <parent>` and repeat these steps for the parent\./);
-  assert.match(bullet, /A ticked option is the operator's approval to run it\./);
+  assert.match(bullet, /Each chosen option is the operator's approval to run it; Keep retires nothing\./);
 });
 
 const askingTheOperator = () => read('rules/20-writing.md').match(/### Asking the operator.*?## /)?.[0] ?? '';
@@ -234,7 +234,7 @@ test('the agent retires without --force after a dry run', () => {
   assert.match(endOfTask, /Run `\/ledger:retire <slug> --dry-run` for each ticked retire\. Stop on any problem it names/);
   assert.doesNotMatch(endOfTask, /Retire this task, then/);
   assert.match(endOfTask, /Ask before you discard any change/);
-  assert.match(endOfTask, /A ticked option is the operator's approval to run it/);
+  assert.match(endOfTask, /Each chosen option is the operator's approval to run it/);
 });
 
 test('no rule says only the operator runs a retire', () => {
@@ -312,6 +312,23 @@ test('/ledger:task and /ledger:go always pass --kind to ledger task new', () => 
   for (const text of [read('mods/ledger/commands/task.md'), newTaskSteps]) {
     assert.match(text, /`--kind[ `]/);
     for (const kind of ['docs', 'investigation', 'code']) assert.match(text, new RegExp(`\`${kind}\``));
+  }
+});
+
+test('/ledger:go asks with "I fixed it" after an exit 6 of a new task, as that label keeps the session from clearing', () => {
+  const go = read('mods/ledger/commands/go.md');
+  const newTaskSteps = go.slice(go.indexOf('If there is a `new:` line'), go.indexOf('If `ledger:` is `none`'));
+  assert.match(newTaskSteps, /exits 6[^]*"I fixed it"/);
+});
+
+test('/ledger:next and /ledger:close ask the operator with AskUserQuestion, "I fixed it" or "Stop", when the hook passes a needs-operator: line', () => {
+  for (const file of ['next.md', 'close.md']) {
+    const command = read(`mods/ledger/commands/${file}`);
+    const start = command.indexOf('`needs-operator:`');
+    assert.ok(start >= 0, `${file} has no needs-operator: section`);
+    const section = command.slice(start, command.indexOf('Otherwise', start));
+    assert.match(section, /ask the operator with AskUserQuestion/, file);
+    assert.match(section, /"I fixed it"[^]*"Stop"/, file);
   }
 });
 

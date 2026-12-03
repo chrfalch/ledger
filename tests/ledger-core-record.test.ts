@@ -296,6 +296,30 @@ test('a record round-trips through Markdown: every field set, and a record with 
   assert.deepEqual(parseRecord(renderRecord(none)), none);
 });
 
+test('an autonomy bullet reads as the autonomy field, renders after the labels, and round-trips; none is no line', () => {
+  const markdown = ledgerText({ slug: 'fix-login', main: '/repos/app' }).replace('- design refs: none\n', '- design refs: none\n- labels: sdk-59\n- autonomy: push\n');
+  const record = parseRecord(markdown);
+  assert.equal(record.autonomy, 'push');
+  assert.equal(renderRecord(record), markdown);
+  assert.deepEqual(parseRecord(renderRecord(record)), record);
+  assert.deepEqual(validateRecord(JSON.parse(JSON.stringify(record))), record);
+  assert.equal(parseRecord(TEMPLATE).autonomy, undefined);
+  assert.doesNotMatch(renderRecord({ ...record, autonomy: undefined }), /autonomy/);
+  assert.equal(parseRecord(markdown.replace('- autonomy: push', '- autonomy: yolo')).autonomy, 'yolo');
+  assert.throws(() => validateRecord({ ...JSON.parse(JSON.stringify(FULL)), autonomy: 3 }), /autonomy/);
+});
+
+test('a thread bullet reads as the thread field and round-trips; none is no line', () => {
+  const markdown = ledgerText({ slug: 'fix-login', main: '/repos/app' }).replace('- design refs: none\n', '- design refs: none\n- thread: T-1\n');
+  const record = parseRecord(markdown);
+  assert.equal(record.thread, 'T-1');
+  assert.equal(renderRecord(record), markdown);
+  assert.deepEqual(validateRecord(JSON.parse(JSON.stringify(record))), record);
+  assert.equal(parseRecord(TEMPLATE).thread, undefined);
+  assert.doesNotMatch(renderRecord({ ...record, thread: undefined }), /thread/);
+  assert.throws(() => validateRecord({ ...JSON.parse(JSON.stringify(FULL)), thread: 3 }), /thread/);
+});
+
 test('validateRecord rejects a wrong shape and names where', () => {
   const valid = JSON.parse(JSON.stringify(FULL)) as Record<string, unknown>;
   const rejects = (value: unknown, where: RegExp): void => assert.throws(() => validateRecord(value), where);

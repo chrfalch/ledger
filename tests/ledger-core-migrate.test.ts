@@ -104,8 +104,8 @@ function listed(h: string, cwd: string): Listed[] {
   return tasks.map(({ slug, repo, status, updated }) => ({ slug, repo, status, updated })).sort((a, b) => a.slug.localeCompare(b.slug));
 }
 
-function failed(ran: Ran): string {
-  assert.equal(ran.status, 1, `exit 1 expected; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
+function failed(ran: Ran, status = 1): string {
+  assert.equal(ran.status, status, `exit ${status} expected; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
   return ran.stderr;
 }
 
@@ -179,7 +179,7 @@ for (const from of ['file', 'sqlite'] as const) {
     assert.match(ok(await runInProcess(h, app, 'show', 'fix-login')), /Users cannot log in\./);
   });
 
-  test(`migrate ${from} → ${to} exits 1 and changes nothing when the target already holds a backlog ledger or archive name to copy, even an identical one`, { skip }, async (t) => {
+  test(`migrate ${from} → ${to} exits 6 and changes nothing when the target already holds a backlog ledger or archive name to copy, even an identical one`, { skip }, async (t) => {
     const { h, source, archived } = populated(t, from);
     const fixLogin = source.backlog.find(({ name }) => name === 'fix-login')?.text ?? assert.fail('no fix-login');
     withStore(h, to, (store) => {
@@ -188,7 +188,7 @@ for (const from of ['file', 'sqlite'] as const) {
     });
     const target = withStore(h, to, contents);
     const settings = readFileSync(settingsFile(h), 'utf8');
-    const stderr = failed(await runInProcess(h, h, 'store', 'migrate', '--to', to));
+    const stderr = failed(await runInProcess(h, h, 'store', 'migrate', '--to', to), 6);
     assert.match(stderr, /app\/fix-login/);
     assert.ok(stderr.includes(`app/${archived}`), stderr);
     assert.doesNotMatch(stderr, /lib\/idea/);
@@ -196,6 +196,17 @@ for (const from of ['file', 'sqlite'] as const) {
     assert.equal(readFileSync(settingsFile(h), 'utf8'), settings);
     assert.deepEqual(withStore(h, from, contents), source);
     assert.deepEqual(withStore(h, to, contents), target);
+  });
+
+  test(`migrate ${from} → ${to} exits 6 and changes nothing when the target has an alias of the source as an alias of another key`, { skip }, async (t) => {
+    const { h, source } = populated(t, from);
+    withStore(h, from, (store) => store.aliases.add('app-folder', keyOf(h, 'app')));
+    withStore(h, to, (store) => store.aliases.add('app-folder', keyOf(h, 'lib')));
+    const settings = readFileSync(settingsFile(h), 'utf8');
+    assert.match(failed(await runInProcess(h, h, 'store', 'migrate', '--to', to), 6), /app-folder is an alias of .*An alias is never changed\./);
+    assert.equal(readFileSync(settingsFile(h), 'utf8'), settings);
+    assert.deepEqual(withStore(h, from, contents), source);
+    assert.equal(withStore(h, to, (store) => store.aliases.read().get('app-folder')), keyOf(h, 'lib'));
   });
 
   test(`migrate ${from} → ${to} --dry-run prints the plan and changes nothing`, { skip }, async (t) => {
@@ -220,6 +231,17 @@ for (const from of ['file', 'sqlite'] as const) {
     assert.deepEqual(withStore(h, to, contents).backlog, source.backlog);
   });
 }
+
+test('migrate sqlite → file exits 6 and changes nothing when the target holds an alias it ignores', { skip: noSqlite }, async (t) => {
+  const { h, source } = populated(t, 'sqlite');
+  const aliases = path.join(h, '.claude/ledger-aliases.json');
+  writeFileSync(aliases, JSON.stringify({ app: 'lib' }));
+  const settings = readFileSync(settingsFile(h), 'utf8');
+  assert.match(failed(await runInProcess(h, h, 'store', 'migrate', '--to', 'file'), 6), /takes no alias\. .*Fix or remove that alias first\./);
+  assert.equal(readFileSync(settingsFile(h), 'utf8'), settings);
+  assert.deepEqual(withStore(h, 'sqlite', contents), source);
+  assert.equal(readFileSync(aliases, 'utf8'), JSON.stringify({ app: 'lib' }));
+});
 
 test('migrate with a --to that is neither file nor sqlite exits 1 and names both', async (t) => {
   const h = home(t);

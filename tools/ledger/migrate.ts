@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { redacted } from './clone.js';
-import { fail } from './failure.js';
+import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { exists, holdsAnything } from './files.js';
 import { parseLedger } from './format.js';
 import type { LabelColour } from './labels.js';
@@ -60,9 +60,10 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 /**
  * `ledger store migrate --to <storage> [--from <storage>] [--remove-source] [--dry-run]`: copies backlog and active ledgers, the
  * archive copies with their evidence, the aliases and the label colours from one storage to another, reads every copy
- * back, and only then switches the setting and, with `removeSource`, removes what was copied. Exits 1 with nothing changed when the target
- * has a name to copy, and when a copy fails or reads back different: then it removes every copy it made first. Prints
- * one line per step to `line`. When git storage changed, it then pushes, and a failed push is reported, not a failure.
+ * back, and only then switches the setting and, with `removeSource`, removes what was copied. Exits 6 with nothing changed when the target
+ * has a name to copy, and 1 when a copy fails or reads back different: then it removes every copy it made first. Prints
+ * one line per step to `line`. Exits 6 before it opens the target, so no database is made, when an alias of the source
+ * cannot be read. When git storage changed, it then pushes, and a failed push is reported, not a failure.
  * `open` is for tests.
  */
 export function migrateStorage(paths: LedgerPaths, to: Storage, options: MigrateOptions, print: (text: string) => void, open: OpenStore = openForMigrate): void {
@@ -78,6 +79,9 @@ export function migrateStorage(paths: LedgerPaths, to: Storage, options: Migrate
   const evidenceRoot = mkdtempSync(path.join(tmpdir(), 'ledger-migrate-'));
   try {
     const source = keep(openIfThere(paths, from, open, options.dryRun));
+    // Before the target opens, as opening a database makes it.
+    const unread = source?.aliases.problem();
+    if (unread !== undefined) needsOperator(`ledger store migrate stopped, and nothing changed: not every alias of the ${STORAGE_NAME[from]} can be read. ${unread}`);
     const target = keep(options.dryRun ? openIfThere(paths, to, open, true) : open(paths, to));
     migrate({ ...options, paths, from, to, setting, source, target, evidenceRoot, line });
   } finally {
@@ -116,8 +120,6 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
   const archive = everyLedger(source?.archive);
   const ledgers = { backlog, active, archive };
   const evidenceCount = archive.reduce((count, { repo, name }) => count + (source?.archive.evidenceFiles(repo, name).length ?? 0), 0);
-  const unread = source?.aliases.problem();
-  if (unread !== undefined) fail(`ledger store migrate stopped, and nothing changed: not every alias of the ${STORAGE_NAME[from]} can be read. ${unread}`);
 
   if (target !== undefined) {
     const conflict = (place: string, collection: LedgerCollection) => (ledger: StoredLedger) =>
@@ -131,20 +133,20 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
     ];
     if (conflicts.length > 0) {
       const summary = `ledger store migrate stopped, and nothing changed: the ${STORAGE_NAME[to]} already has ${plural(conflicts.length, 'name')} to copy. A ledger with identical text counts too.`;
-      fail([summary, ...conflicts].join('\n'));
+      needsOperator([summary, ...conflicts].join('\n'));
     }
     const shared = sharedWorktrees([...active, ...everyLedger(target.active)]);
     if (shared.length > 0) {
-      fail([`ledger store migrate stopped, and nothing changed: in the ${STORAGE_NAME[to]}, more than one active task would name a worktree. Retire or fix all but one of each.`, ...shared].join('\n'));
+      needsOperator([`ledger store migrate stopped, and nothing changed: in the ${STORAGE_NAME[to]}, more than one active task would name a worktree. Retire or fix all but one of each.`, ...shared].join('\n'));
     }
     const kept = target.aliases.read();
     const otherKeys = [...(source?.aliases.read() ?? [])].flatMap(([old, key]) => {
       const theirs = kept.get(old);
       return theirs === undefined || theirs === key ? [] : [`${old} is an alias of ${theirs}, not of ${key}`];
     });
-    if (otherKeys.length > 0) fail(`ledger store migrate stopped, and nothing changed: in the ${STORAGE_NAME[to]}, ${joined(otherKeys)}. An alias is never changed.`);
+    if (otherKeys.length > 0) needsOperator(`ledger store migrate stopped, and nothing changed: in the ${STORAGE_NAME[to]}, ${joined(otherKeys)}. An alias is never changed.`);
     const refused = target.aliases.problem();
-    if (refused !== undefined) fail(`ledger store migrate stopped, and nothing changed: the ${STORAGE_NAME[to]} takes no alias. ${refused} Fix or remove that alias first.`);
+    if (refused !== undefined) needsOperator(`ledger store migrate stopped, and nothing changed: the ${STORAGE_NAME[to]} takes no alias. ${refused} Fix or remove that alias first.`);
   }
 
   const act = (done: string, planned: string): string => (dryRun ? `would ${planned}` : done);
@@ -220,7 +222,8 @@ function copyChecked(
     const expected = (place: WrittenLedger['place']) => ({ repo, name, text }: StoredLedger): WrittenLedger => ({ place, repo, name, text });
     if (differs.length === 0) target.commit?.(places.flatMap((place) => planned[place].map(expected(place))));
   } catch (error) {
-    return fail(redacted(stopped(`copying to the ${planned.targetName} failed: ${messageOf(error)}.`, undo(target, written, planned.targetName))));
+    const message = redacted(stopped(`copying to the ${planned.targetName} failed: ${messageOf(error)}.`, undo(target, written, planned.targetName)));
+    return fail(message, error instanceof Failure && error.exitCode === NEEDS_OPERATOR ? NEEDS_OPERATOR : 1);
   }
   if (differs.length > 0) {
     const reason = `${plural(differs.length, 'copy', 'copies')} in the ${planned.targetName} read back different.`;

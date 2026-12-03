@@ -88,7 +88,7 @@ test('store pull rebases the commits made here onto the remote and pushes none o
   assert.match(await ledgerOkHere(b, 'show', 'here', '--repo', 'app'), /Made here\./);
 });
 
-test('a pull that cannot complete leaves the clone as it was, exits 1 and says why', async (t) => {
+test('a pull that cannot complete leaves the clone as it was, exits 6 for a person to act and says why', async (t) => {
   const { a, b } = await behind(t);
   const record = firstRecord(b);
   const other = plainClone(a);
@@ -101,10 +101,10 @@ test('a pull that cannot complete leaves the clone as it was, exits 1 and says w
 
   for (const args of [['--json'], []]) {
     const ran = await pull(b, ...args);
-    assert.equal(ran.status, 1, ran.stdout);
+    assert.equal(ran.status, 6, ran.stdout);
     const said = args.length === 0 ? ran.stderr : String(answer(ran).error);
     assert.match(said, /first\.json/, said);
-    if (args.length > 0) assert.deepEqual(Object.keys(answer(ran)).sort(), ['error', 'ok']);
+    if (args.length > 0) assert.deepEqual(Object.keys(answer(ran)).sort(), ['error', 'needsOperator', 'ok']);
     assert.equal(head(b), headBefore);
     assert.equal(readFileSync(ours, 'utf8'), textBefore);
     assert.equal(existsSync(path.join(b.clone, '.git/rebase-merge')), false);

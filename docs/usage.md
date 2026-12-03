@@ -164,8 +164,13 @@ that rejects the work. It also asks when the session grows past a set size, by
 default 150,000 tokens. It asks again after each further 150,000 tokens. The
 plugin setting `clearPointTokens` sets this size; 0 turns it off.
 
-If the session cannot be cleared, the orchestrator says so; then type `/clear`,
-then `go`.
+When `/ledger:next` or `/ledger:close` cannot read this session's ledger until
+you fix something, the session is not cleared, and nothing is saved, except
+that the task's claim may still note that this session is active. The
+orchestrator shows what to fix and asks you. Fix it, then type the command
+again; do not type `/clear` then, as the latest results are not saved yet. If
+the session cannot be cleared for another reason, the orchestrator says so;
+then type `/clear`, then `go`.
 
 When every plan step of the task is done, `/ledger:next` first shows one line
 in the fresh session on how to finish the task with the finalize question:
@@ -202,6 +207,15 @@ the goal, the worktree, what is done, and the next step. It continues with step
 When the last review passes, there is no clear point — a clear before acceptance
 saves nothing. The orchestrator reports the result and asks whether to commit or
 open a PR.
+
+You can let a task skip part of that question. Its autonomy setting is `ask`
+by default, which asks before the commit. At `commit`, the orchestrator commits
+and then asks to push and open the PR. At `push`, it commits and pushes, then
+asks to open the PR. At `pr`, it commits, pushes and opens the PR without
+asking, then records it with `ledger task pr <url>`. The setting applies only
+after verify and review have passed. A task of kind `docs` needs only a passed
+review. Ask the orchestrator to change it, such as "Set the autonomy of this
+task to push"; it runs `ledger notes autonomy push`.
 
 ## The ledger in detail
 
@@ -355,6 +369,48 @@ removes the new worktree, keeps the backlog ledger, and exits 1. Run
 prints the install's last lines, and keeps the worktree and its ledger. Fix
 the cause and run `ledger go` again: it installs again.
 
+#### Exit codes
+
+Each `ledger` command ends with one of these exit codes. `bin/deploy` uses 0, 1
+and 6 the same way.
+
+| Code | Meaning |
+|------|---------|
+| 0 | It worked. |
+| 1 | It failed for a reason no other code names. The message says why and what to do. |
+| 2 | `ledger go` found no backlog task with that slug; `ledger task claim`, `touch` or `release` got no usable session id or a task that is not active; `touch --all` or `release --all` got a slug too; or `ledger deploy --latest` got an argument other than `--json`. `claim` takes no `--all`. |
+| 3 | Another session holds the task, or the task belongs to another repo. |
+| 4 | The backlog ledger has no `- main:` line, so its repo is unknown. |
+| 5 | `ledger go` started the task, but its package install failed. |
+| 6 | A person must act first. Running it again changes nothing. |
+
+Exit 6 covers, for example: a conflict in git storage, a file in the clone
+that is not a ledger, `gh` not installed or not signed in, a retire that needs
+`--force`, `ledger task done` for a PR that is not merged, a slug that needs
+`--revive`, a `--repo` label that more than one repo has, and
+`ledger deploy --latest` on a main checkout with changes of its own. It also
+covers a slug that two live ledgers of one repo share, given to
+`ledger notes --task`, to `ledger task park`, `unpark`, `block`, `unblock`,
+`done`, `pr`, `retire`, `abandon` or `gate plan`, `pr` or `finalize`, or to a
+`ledger tree` command; `ledger show <slug>` takes the first match instead.
+`ledger task claim` takes the first active match, and exits 6 only when it sees
+two or more matches and none is active. An active task hides its backlog copy
+of the same slug. It covers a worktree that two active tasks name. It
+covers `ledger go`, `ledger task retire` and `ledger task abandon` of a task
+kept both as a record and as Markdown from before records, and
+`ledger task discard` while any backlog ledger of the repo hides such Markdown.
+On such a task, `ledger store migrate --remove-source` keeps
+that copy in the source, says so, and succeeds. It covers
+`ledger store sync init` when its folder already exists and is not a
+clone of that URL. It covers `ledger store migrate` when the alias file of the
+source cannot be read, when the target has one of the aliases as an alias of
+another repo, or when the target holds an alias it cannot use. And it covers
+`ledger store repair --remote` when moving the aliases would hide a live task
+that has the same slug as one of this repo. With `--json`, the error also
+has `"needsOperator": true`. An agent shows
+the message to you and asks what to do. It does not run the command again, and
+it does not add `--force`, `--revive` or `--take-over` on its own.
+
 #### Switching storage
 
 A change of the setting by hand hides the ledgers in the other storage. To
@@ -379,11 +435,13 @@ Switch the store type, then the new store. It shows the dry run and asks before
 it copies anything. It never removes the old copy.
 
 When the database already has a ledger of the same name, the command lists
-each one, exits 1, and changes nothing. A ledger with identical text counts
+each one, exits 6, and changes nothing. A ledger with identical text counts
 too.
 
 If a copy fails, or reads back different, the command removes the copies it
-made and exits 1. The setting and the original files stay as they were.
+made and exits 1. It exits 6 instead when git storage will not commit the
+copies until you act, as for a file in the clone that is not a ledger. The
+setting and the original files stay as they were.
 
 `ledger store migrate` copies from the storage the setting names. To copy from
 another one, add `--from file`, `--from sqlite` or `--from git`.

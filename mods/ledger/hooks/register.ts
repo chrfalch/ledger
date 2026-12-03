@@ -1,12 +1,14 @@
 import type { EngineInterface, PluginState, Register, ToolCallResult } from 'claude-code'
 
-import { ledgerBin, ledgerJson, ledgerSucceeded, ledgerText, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type NextChild, type OwnTask, type Parked, type RetirePlan, type Session, type Started } from './cli'
+import { ledgerBin, ledgerJson, ledgerOutput, ledgerText, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type NextChild, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
 import {
   claimFailedMessage,
+  claimNeedsOperatorMessage,
   CLEAR_POINT_OPTION,
   clearPointReminder,
   continueTypedArgs,
   descriptionMessage,
+  FIXED_IT_OPTION,
   formatLedgers,
   GO_FROM_SUBAGENT,
   GO_USAGE,
@@ -20,6 +22,7 @@ import {
   isGoArgs,
   isNewSlug,
   lookupFailedMessage,
+  needsOperatorLine,
   NEXT_FROM_SUBAGENT,
   nextAfterSwitchMessage,
   nextChildHint,
@@ -43,12 +46,13 @@ import {
   TAKE_OVER_OPTION,
   TAKE_OVER_UNPICKED,
   taskName,
+  touchStoppedMessage,
   typedOnlyMessage,
   type BranchFacts,
   type Switch,
   type GoFields,
 } from './ledger'
-import { renameT3Thread } from './t3'
+import { renameT3Thread, settleT3Thread, unsettleT3Thread } from './t3'
 
 type Armed = NonNullable<PluginState['ledger']['armed']>
 type GoArm = Extract<Armed, { mode: 'go' }>
@@ -63,9 +67,12 @@ const clearApproved = { plugin: 'ledger', key: 'clearApproved' } as const
 const takeOverApproved = { plugin: 'ledger', key: 'takeOverApproved' } as const
 const clearPoint = { plugin: 'ledger', key: 'clearPoint' } as const
 const touched = { plugin: 'ledger', key: 'touched' } as const
+const touchStopped = { plugin: 'ledger', key: 'touchStopped' } as const
 const heldTask = { plugin: 'ledger', key: 'heldTask' } as const
 const handover = { plugin: 'ledger', key: 'handover' } as const
 const sessionStart = { plugin: 'ledger', key: 'sessionStart' } as const
+const prOpened = { plugin: 'ledger', key: 'prOpened' } as const
+const lookupStopped = { plugin: 'ledger', key: 'lookupStopped' } as const
 
 /** `ledger go` exits 2 when no task has the slug. */
 const NO_SUCH_TASK = 2
@@ -112,8 +119,18 @@ async function typing($: EngineInterface): Promise<{ typed?: true }> {
   }
 }
 
-/** next.md takes no argument of its own, so the continue line replaces whatever was passed. */
-const withNextArgs = <E extends { args?: string }>(e: E, { typed, slug }: NextArm): E => (typed ? { ...e, args: continueTypedArgs(slug) } : e)
+/** next.md takes no argument of its own, so whatever was passed is dropped, and a needs-operator: line is only ever the mod's. */
+const withNextArgs = <E extends { args?: string }>(e: E, { typed, slug }: NextArm): E => ({ ...e, args: typed ? continueTypedArgs(slug) : '' })
+
+/**
+ * The needs-operator: line for next.md or close.md, whose session lookup exited 6. The session must not clear, so a clear
+ * armed earlier in the turn is dropped; and the turn end does not look the session up again.
+ */
+async function askOperator($: EngineInterface, error: string): Promise<string> {
+  await $.state.set(armed, null)
+  await $.state.set(lookupStopped, true)
+  return needsOperatorLine(error)
+}
 
 /** The fields go.md reads from what `ledger go` did, each task named as the operator types it in the repo at `here`. */
 function goFields({ worktree, promoted, chain, parent, children = [], unparked, marked, warnings }: Started, here: string): GoFields {
@@ -130,15 +147,16 @@ function goFields({ worktree, promoted, chain, parent, children = [], unparked, 
 
 /**
  * Everything /ledger:go does before go.md runs: read this session's ledger, let `ledger go` start the task, and arm the
- * clear. A text says why the task was not started, or where a task of another repo was started; `heldArgs` hand go.md the
- * claim of the session that holds the task. Then the clear is not armed, and a clear this turn already armed stays.
+ * clear. A text says why the task was not started, or where a task of another repo was started; `askArgs` hand go.md the
+ * claim of the session that holds the task, or why a person must act first, for go.md to ask the operator. Then the clear
+ * is not armed, and a clear this turn already armed stays.
  * The model may take over only the held task the operator picked "Take over" for, once per pick.
  */
 async function startGo(
   $: EngineInterface,
   input: string,
   by: 'operator' | 'model',
-): Promise<{ target: string; fields: GoFields; args: string; arm: GoArm } | { heldArgs: string } | { text: string }> {
+): Promise<{ target: string; fields: GoFields; args: string; arm: GoArm } | { askArgs: string } | { text: string }> {
   const given = input.trim()
   const takeOver = given === TAKE_OVER || given.endsWith(` ${TAKE_OVER}`)
   const target = takeOver ? given.slice(0, -TAKE_OVER.length).trim() : given
@@ -156,7 +174,7 @@ async function startGo(
     const { value: alreadyArmed } = await $.state.get(armed)
     if (alreadyArmed) return { text: oneSwitchPerTurnMessage(alreadyArmed, target) }
     const session = await readSession($)
-    if (!session.ok) return { text: lookupFailedMessage(session.error) }
+    if (!session.ok) return session.needsOperator ? { askArgs: goArgs(target, undefined, { needsOperator: session.error }) } : { text: lookupFailedMessage(session.error) }
     const own = ownTask(session)
     const here = session.main
     const sessionId = await $.session.id()
@@ -166,11 +184,15 @@ async function startGo(
     let fields: GoFields
     if (started.ok) {
       if (started.main !== here) return { text: startedElsewhereMessage(started) }
-      arm = { mode: 'go', slug: started.slug, sessionId, ...typed, ...(own === undefined || (own.slug === started.slug && own.main === started.main) ? {} : { previous: previousOf(own) }) }
+      await unsettleT3Thread($)
+      const same = own !== undefined && own.slug === started.slug && own.main === started.main
+      arm = { mode: 'go', slug: started.slug, sessionId, ...typed, ...(own === undefined ? {} : same ? { worktree: own.worktree } : { previous: previousOf(own) }) }
       fields = { ...goFields(started, here), ...typed }
     } else if (started.held !== undefined) {
       await recordHeld($, sessionId, target)
-      return { heldArgs: goArgs(target, own && ownName(own, here), { held: started.held }) }
+      return { askArgs: goArgs(target, own && ownName(own, here), { held: started.held }) }
+    } else if (started.needsOperator) {
+      return { askArgs: goArgs(target, own && ownName(own, here), { needsOperator: started.error }) }
     } else if (started.exitCode === NO_SUCH_TASK && isNewSlug(target) && here !== undefined) {
       arm = { mode: 'go', slug: target, sessionId, ...typed, isNew: true, main: here, ...(own === undefined ? {} : { previous: previousOf(own) }) }
       fields = { isNew: true, ...typed }
@@ -188,11 +210,11 @@ async function startGo(
 
 /**
  * Everything /ledger:next does before next.md runs: read this session's ledger and arm the clear. A text says why it
- * cannot; then nothing is armed.
+ * cannot; `askArgs` are next.md's, for a lookup that needs the operator. Then nothing is armed.
  */
-async function armNext($: EngineInterface): Promise<{ arm: NextArm } | { text: string }> {
+async function armNext($: EngineInterface): Promise<{ arm: NextArm } | { text: string } | { askArgs: string }> {
   const session = await readSession($)
-  if (!session.ok) return { text: lookupFailedMessage(session.error) }
+  if (!session.ok) return session.needsOperator ? { askArgs: await askOperator($, session.error) } : { text: lookupFailedMessage(session.error) }
   if (session.removed) return { text: removedFolderMessage(session.folder) }
   const own = ownTask(session)
   if (own === undefined) return { text: noLedgerMessage(session.folder) }
@@ -205,7 +227,7 @@ async function armNext($: EngineInterface): Promise<{ arm: NextArm } | { text: s
  * Everything a model-started /ledger:next does before next.md runs: use up the operator's pick, then arm the clear as the
  * typed command does. A text says why it did not; then nothing is armed.
  */
-async function startNext($: EngineInterface, args: string): Promise<{ arm: NextArm } | { text: string }> {
+async function startNext($: EngineInterface, args: string): Promise<{ arm: NextArm } | { text: string } | { askArgs: string }> {
   if (switchStarting !== undefined) return { text: nextAfterSwitchMessage(switchStarting) }
   switchStarting = { mode: 'next' }
   try {
@@ -269,14 +291,12 @@ async function branchFacts($: EngineInterface, slug: string): Promise<BranchFact
 /**
  * Shown after the clear, because the model may have just finished the last step. The lines are only advice, so a failed
  * lookup skips them. `namesNextChild` is false after /ledger:go: it has already marked its target started, so the
- * parent's next child would be the one after it. The build folders of a finished task are pruned first. The retire dry
- * run asks git and gh whether the branch is merged, which can take seconds.
+ * parent's next child would be the one after it. `finished` is what cleanUp found of the task, which also pruned its
+ * build folders; unknown shows nothing. The retire dry run asks git and gh whether the branch is merged, which can take
+ * seconds.
  */
-async function showRetireHint($: EngineInterface, previous: PreviousTask, namesNextChild: boolean): Promise<void> {
-  const pruned = await ledgerJson<AutoPruned>($, ['worktrees', 'auto-prune', previous.worktree])
-  if (!pruned.ok) return
-  if (pruned.message) await $.ui.log(pruned.message)
-  if (!pruned.finished) return
+async function showRetireHint($: EngineInterface, previous: PreviousTask, namesNextChild: boolean, finished: boolean | undefined): Promise<void> {
+  if (!finished) return
   await $.ui.log(retireHint(previous.slug, await branchFacts($, previous.slug)))
   const { parent, main: here } = previous
   if (!namesNextChild || parent === undefined) return
@@ -284,6 +304,202 @@ async function showRetireHint($: EngineInterface, previous: PreviousTask, namesN
   const next = await ledgerJson<NextChild>($, ['tree', 'next', `${ref.slug}@${ref.main}`])
   const child = next.ok ? next.chain.at(-1) : undefined
   if (next.ok) await $.ui.log(nextChildHint(taskName(ref, here), child && taskName(child, here)))
+}
+
+/** The worktree of the task a clear leaves, whose build folders the clean-up prunes once that task is finished. */
+function leftWorktree(arm: Armed): string | undefined {
+  if (arm.mode === 'park') return undefined
+  if (arm.mode === 'go') return arm.previous?.worktree ?? arm.worktree
+  return arm.mode === 'close' ? arm.worktree : arm.previous.worktree
+}
+
+/**
+ * At a clear point: prunes the build folders of the finished task of `worktree`, then deletes what belongs to no task,
+ * and shows one line on all that freed. Whether that task is finished; undefined when the clean-up failed. The line is
+ * only advice, so a failure shows none.
+ */
+async function cleanUp($: EngineInterface, worktree: string | undefined): Promise<boolean | undefined> {
+  try {
+    const cleaned = await ledgerJson<Cleaned>($, ['worktrees', 'auto-clean', '--session', await $.session.id(), ...(worktree === undefined ? [] : ['--worktree', worktree])], LONG_TIMEOUT_MS)
+    if (!cleaned.ok) return undefined
+    if (cleaned.message) await $.ui.log(cleaned.message)
+    return cleaned.finished
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The simple commands of a shell script, each as its words with the quotes taken off. A command ends at ;, &, |, (, ), a
+ * backquote or a newline outside quotes. A comment, the body of a here-document, and the values of an array assignment
+ * name=( … ) belong to no command. Text in double quotes stays one word, with any command substitution in it.
+ */
+function shellCommands(script: string): string[][] {
+  const commands: string[][] = [[]]
+  const bodies: { end: string; tabs: boolean }[] = []
+  let word: string | undefined
+  let delimiter: { tabs: boolean } | undefined
+  let inArray = false
+  const endWord = (): void => {
+    if (word === undefined) return
+    if (delimiter !== undefined) bodies.push({ end: word, tabs: delimiter.tabs })
+    else if (!inArray) commands[commands.length - 1].push(word)
+    word = undefined
+    delimiter = undefined
+  }
+  const endCommand = (): void => {
+    endWord()
+    delimiter = undefined
+    if (commands[commands.length - 1].length > 0) commands.push([])
+  }
+  /** Where the line after the here-document bodies that start at `at` begins. */
+  const afterBodies = (at: number): number => {
+    for (const { end, tabs } of bodies.splice(0)) {
+      while (at < script.length) {
+        const newline = script.indexOf('\n', at)
+        const stop = newline === -1 ? script.length : newline
+        const line = script.slice(at, stop)
+        at = stop + 1
+        if ((tabs ? line.replace(/^\t+/, '') : line) === end) break
+      }
+    }
+    return at
+  }
+  let at = 0
+  while (at < script.length) {
+    const char = script[at]
+    if (char === "'") {
+      const close = script.indexOf("'", at + 1)
+      const stop = close === -1 ? script.length : close
+      word = (word ?? '') + script.slice(at + 1, stop)
+      at = stop + 1
+    } else if (char === '"') {
+      let text = ''
+      for (at += 1; at < script.length && script[at] !== '"'; at += 1) {
+        if (script[at] === '\\') at += 1
+        text += script[at] ?? ''
+      }
+      word = (word ?? '') + text
+      at += 1
+    } else if (char === '\\') {
+      if (script[at + 1] !== '\n') word = (word ?? '') + (script[at + 1] ?? '')
+      at += 2
+    } else if (char === '#' && word === undefined) {
+      const newline = script.indexOf('\n', at)
+      at = newline === -1 ? script.length : newline
+    } else if (char === '(' && word !== undefined && ARRAY_ASSIGNMENT.test(word)) {
+      endWord()
+      inArray = true
+      at += 1
+    } else if (inArray && ' \t\n)'.includes(char)) {
+      endWord()
+      if (char === ')') inArray = false
+      at += 1
+    } else if (char === '\n') {
+      endCommand()
+      at = afterBodies(at + 1)
+    } else if (char === '&' && (script[at + 1] === '>' || '<>'.includes(script[at - 1] ?? ''))) {
+      // A redirect such as 2>&1, >&2 or &> file, not the end of a command.
+      endWord()
+      at += 1
+    } else if (';&|()`'.includes(char)) {
+      endCommand()
+      at += 1
+    } else if (script.startsWith('<<<', at)) {
+      endWord()
+      at += 3
+    } else if (script.startsWith('<<', at)) {
+      endWord()
+      delimiter = { tabs: script[at + 2] === '-' }
+      at += delimiter.tabs ? 3 : 2
+    } else if (' \t<>'.includes(char)) {
+      endWord()
+      at += 1
+    } else {
+      word = (word ?? '') + char
+      at += 1
+    }
+  }
+  endCommand()
+  return commands.filter(words => words.length > 0)
+}
+
+/** Words after which a command still starts: reserved words of the shell, and the builtin `command`. */
+const BEFORE_COMMAND = new Set(['!', '{', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'command'])
+
+const ASSIGNMENT = /^[A-Za-z_]\w*=/
+
+const ARRAY_ASSIGNMENT = /^[A-Za-z_]\w*\+?=$/
+
+/** The words of a simple command from the program on, past its variable assignments and the reserved words before it. */
+function programWords(words: string[]): string[] {
+  const start = words.findIndex(word => !ASSIGNMENT.test(word) && !BEFORE_COMMAND.has(word))
+  return start === -1 ? [] : words.slice(start)
+}
+
+/** Whether a simple command runs `gh pr create` without -h or --help, which would only print its help. */
+function isGhPrCreate(words: string[]): boolean {
+  const [gh, pr, create, ...rest] = programWords(words)
+  return gh === 'gh' && pr === 'pr' && create === 'create' && !rest.some(word => word === '-h' || word === '--help')
+}
+
+const runsGhPrCreate = (command: string): boolean => shellCommands(command).some(isGhPrCreate)
+
+/** Whether a simple command runs `ledger task retire` or `ledger task abandon`, by any path to bin/ledger. */
+function isLedgerRetire(words: string[]): boolean {
+  const [program = '', group, verb] = programWords(words)
+  return basename(program) === 'ledger' && group === 'task' && (verb === 'retire' || verb === 'abandon')
+}
+
+/**
+ * Whether a script is one real `ledger task retire` or `abandon`, after any `cd`. Anything else on the line could print
+ * a settle-thread line of its own, or hide the retire's exit status, so it settles nothing.
+ */
+function runsLedgerRetire(command: string): boolean {
+  const commands = shellCommands(command).filter(words => words.length > 0 && words[0] !== 'cd')
+  return commands.length === 1 && isLedgerRetire(commands[0]) && !commands[0].includes('--dry-run')
+}
+
+const SETTLE_THREAD = /^settle-thread (\S+)$/
+
+/** The lines a retire or abandon printed: its stdout, or with --json the `done` list of its result. */
+function retireLines(stdout: string): string[] {
+  try {
+    const { done } = JSON.parse(stdout) as { done?: unknown }
+    if (Array.isArray(done)) return done.filter(line => typeof line === 'string')
+  } catch {}
+  return stdout.split('\n')
+}
+
+/** Settles each T3 Code thread a retire or abandon named in its `stdout`, one `settle-thread <id>` line each. */
+async function settleRetiredThreads($: EngineInterface, stdout: string): Promise<void> {
+  for (const line of retireLines(stdout)) {
+    const thread = SETTLE_THREAD.exec(line)?.[1]
+    if (thread !== undefined) await settleT3Thread($, thread)
+  }
+}
+
+/** Whether a tool call may open a PR: `gh pr create` in Bash, or an MCP tool whose name ends in pull_request_create. */
+const opensPr = (tool: string, command: unknown): boolean => (tool === 'Bash' ? typeof command === 'string' && runsGhPrCreate(command) : tool.endsWith('pull_request_create'))
+
+/**
+ * After a turn that may have opened a PR some other way than `ledger task pr`, records it on the session's own task and
+ * sheds its worktree, as `ledger task pr` does. The mark is used once; a failure leaves the PR for `ledger task pr`, and
+ * so does a turn whose session lookup stopped for a person, which looks the session up no more.
+ */
+async function recordOpenedPr($: EngineInterface, lookupStoppedThisTurn: boolean): Promise<void> {
+  try {
+    const sessionId = await $.session.id()
+    const { value } = await $.state.get(prOpened)
+    if (value?.sessionId !== sessionId) return
+    await $.state.set(prOpened, null)
+    if (lookupStoppedThisTurn) return
+    const session = await readSession($)
+    const own = session.ok ? ownTask(session) : undefined
+    if (own === undefined) return
+    const recorded = await ledgerJson<Shown>($, ['task', 'auto-pr', own.worktree], LONG_TIMEOUT_MS)
+    if (recorded.ok && recorded.message) await $.ui.log(recorded.message)
+  } catch {}
 }
 
 /**
@@ -361,8 +577,11 @@ async function takeClearPoint($: EngineInterface): Promise<number | undefined> {
 /** The slug of a prompt that is exactly `go <slug>`, as a /ledger:go or /ledger:next sends it after the clear. */
 const goSlug = (text: string): string | undefined => /^go\s+([^\s-]\S*)$/.exec(text.trim())?.[1]
 
-/** A line for the model beside the prompt; `held` when another session holds the task, so the turn asks the operator. */
-type ClaimLine = { text: string; held: boolean }
+/**
+ * A line for the model beside the prompt; `asks` when the turn asks the operator: another session holds the task, or a
+ * person must act first.
+ */
+type ClaimLine = { text: string; asks: boolean }
 
 /** Names the task a "Take over" pick may approve. A lost record only makes that pick approve nothing. */
 async function recordHeld($: EngineInterface, sessionId: string, slug: string): Promise<void> {
@@ -372,8 +591,9 @@ async function recordHeld($: EngineInterface, sessionId: string, slug: string): 
 /**
  * Claims the task for this session and names the T3 Code thread after it; a line for the model when it could not, which
  * never stops the turn. A claim forgets a task found held before, so a later "Take over" pick cannot approve taking that
- * one over. The first go prompt after an armed /ledger:go cleared ends the hand-over; for that task, it takes the claim
- * over from the session that cleared.
+ * one over, and lets the turn ends mark the claims active again after a mark that needed a person. The first go prompt
+ * after an armed /ledger:go cleared ends the hand-over; for that task, it takes the claim over from the session that
+ * cleared.
  */
 async function claimAtGo($: EngineInterface, slug: string): Promise<ClaimLine | undefined> {
   const sessionId = await $.session.id()
@@ -383,13 +603,16 @@ async function claimAtGo($: EngineInterface, slug: string): Promise<ClaimLine | 
   const answer = await ledgerJson<Claimed>($, ['task', 'claim', slug, '--session', sessionId, ...from])
   if (answer.ok) {
     await $.state.set(heldTask, null).catch(() => undefined)
+    await $.state.set(touchStopped, null).catch(() => undefined)
     await $.state.set(claimedTask, { sessionId, slug: answer.slug }).catch(() => undefined)
+    await unsettleT3Thread($)
     await titleClaimedThread($, answer.slug)
     return undefined
   }
-  if (answer.held === undefined) return { text: claimFailedMessage(slug, answer.error), held: false }
+  if (answer.needsOperator) return { text: claimNeedsOperatorMessage(slug, answer.error, ledgerBin($), sessionId, from), asks: true }
+  if (answer.held === undefined) return { text: claimFailedMessage(slug, answer.error), asks: false }
   await recordHeld($, sessionId, slug)
-  return { text: heldMessage(slug, answer.held, ledgerBin($), sessionId), held: true }
+  return { text: heldMessage(slug, answer.held, ledgerBin($), sessionId), asks: true }
 }
 
 /** The task this session last claimed with a `go <slug>` prompt; undefined when it claimed none, or the read failed. */
@@ -405,7 +628,8 @@ async function claimedSlug($: EngineInterface): Promise<string | undefined> {
 
 /**
  * Marks every claim of this session active, so that none expires while the session works, whichever way it was taken.
- * Only a touch that succeeded counts, so a failure is tried again at the next turn end.
+ * Only a touch that succeeded counts, so a failure is tried again at the next turn end. A touch that needs a person is
+ * not: the operator is told once, and this session touches again only after a `go <slug>` prompt claims a task.
  */
 async function touchClaims($: EngineInterface): Promise<void> {
   try {
@@ -413,7 +637,15 @@ async function touchClaims($: EngineInterface): Promise<void> {
     const now = await $.clock.now()
     const { value } = await $.state.get(touched)
     if (value?.sessionId === sessionId && now - value.at < TOUCH_EVERY_MS) return
-    if (await ledgerSucceeded($, ['task', 'touch', '--all', '--session', sessionId])) await $.state.set(touched, { sessionId, at: now })
+    const { value: stopped } = await $.state.get(touchStopped)
+    if (stopped?.sessionId === sessionId) return
+    const touch = await ledgerJson<Touched>($, ['task', 'touch', '--all', '--session', sessionId])
+    if (touch.ok) await $.state.set(touched, { sessionId, at: now })
+    else if (touch.needsOperator) {
+      // Written before the log line, so that a failed write repeats the touch, never the line.
+      await $.state.set(touchStopped, { sessionId })
+      await $.ui.log(touchStoppedMessage(touch.error))
+    }
   } catch {}
 }
 
@@ -496,7 +728,10 @@ function answerOf($: EngineInterface, command: string, args: string | undefined)
     case 'ledger:worktrees':
       return ledgerText($, ['worktrees', ...given], LONG_TIMEOUT_MS)
     case 'ledger:retire':
-      return ledgerText($, ['task', 'retire', ...given], LONG_TIMEOUT_MS)
+      return ledgerOutput($, ['task', 'retire', ...given], LONG_TIMEOUT_MS).then(async ({ text, stdout }) => {
+        if (stdout !== undefined && !given.includes('--dry-run')) await settleRetiredThreads($, stdout)
+        return text
+      })
     case 'ledger:help':
       return Promise.resolve(HELP)
     case 'ledger:root': {
@@ -526,6 +761,9 @@ function operatorAnswers(asked: ToolCallResult<'AskUserQuestion'>): string[] {
 }
 
 const labelsOf = (option: string): string[] => [option, `${option} (Recommended)`]
+
+const offers = ({ questions }: { questions: readonly { options: readonly { label: string }[] }[] }, option: string): boolean =>
+  questions.some(({ options }) => options.some(({ label }) => labelsOf(option).includes(label)))
 
 /**
  * Whether the operator picked the clear-point option. A multi-select answer joins its labels with ", ", which the
@@ -593,20 +831,22 @@ export const register: Register = (on, options) => {
 
   // The markdown command writes to the ledger, so it runs only for the session's own ledger. The exception is
   // /ledger:close after the session folder was removed: told there is no ledger, it writes nothing, and its turn's end clears.
+  // A lookup that needs the operator also runs the markdown, which writes nothing and asks; with nothing armed, nothing clears.
   on('command.run', { command: ['ledger:close', 'ledger:next'] }, async ($, e, next) => {
     if (e.command === 'ledger:next') {
       const nextArmed = await armNext($)
-      return 'text' in nextArmed ? nextArmed : next(withNextArgs(e, nextArmed.arm))
+      if ('text' in nextArmed) return nextArmed
+      return next('askArgs' in nextArmed ? { ...e, args: nextArmed.askArgs } : withNextArgs(e, nextArmed.arm))
     }
     const session = await readSession($)
-    if (!session.ok) return { text: lookupFailedMessage(session.error) }
+    if (!session.ok) return session.needsOperator ? next({ ...e, args: await askOperator($, session.error) }) : { text: lookupFailedMessage(session.error) }
     if (session.removed) {
       await $.state.set(armed, { mode: 'close', slug: basename(session.folder) })
       return next({ ...e, args: 'ledger: none' })
     }
     const own = ownTask(session)
     if (own === undefined) return { text: noLedgerMessage(session.folder) }
-    await $.state.set(armed, { mode: 'close', slug: own.slug })
+    await $.state.set(armed, { mode: 'close', slug: own.slug, worktree: own.worktree })
     // Set here, so only this hook can tell close.md that there is no ledger.
     return next({ ...e, args: `ledger: ${ownName(own, session.main)}` })
   }).catch(async ($, e, next) => {
@@ -621,7 +861,7 @@ export const register: Register = (on, options) => {
     if (isGoArgs(e.args ?? '')) return next(e)
     const started = await startGo($, e.args ?? '', 'operator')
     if ('text' in started) return started
-    if ('heldArgs' in started) return next({ ...e, args: started.heldArgs })
+    if ('askArgs' in started) return next({ ...e, args: started.askArgs })
     return disarmedOnFailure($, started.arm, next({ ...e, args: started.args }))
   }).catch(async ($, e, next) => (next.called ? next(e) : { text: lookupFailedMessage(next.error.message ?? next.error.kind) }))
 
@@ -644,7 +884,7 @@ export const register: Register = (on, options) => {
     if (/^(task|ledger):/.test(e.args ?? '')) return { deny: slugExpectedMessage(e.args ?? '') }
     const started = await startGo($, e.args ?? '', 'model')
     if ('text' in started) return { deny: started.text }
-    if ('heldArgs' in started) return next({ ...e, args: started.heldArgs })
+    if ('askArgs' in started) return next({ ...e, args: started.askArgs })
     // The permission prompt runs inside next(), after `ledger go`. A started worktree stays: the next /ledger:go finds it.
     const ran = await disarmedOnFailure($, started.arm, next({ ...e, args: started.args }))
     // A person's No at the permission prompt comes back as an error result, not as a deny.
@@ -668,6 +908,7 @@ export const register: Register = (on, options) => {
     if (e.agentId !== undefined) return { deny: NEXT_FROM_SUBAGENT }
     const started = await startNext($, e.args ?? '')
     if ('text' in started) return { deny: started.text }
+    if ('askArgs' in started) return next({ ...e, args: started.askArgs })
     const ran = await disarmedOnFailure($, started.arm, next(withNextArgs(e, started.arm)))
     // A person's No at the permission prompt comes back as an error result, not as a deny.
     if (ran.isError === true || ran.deny !== undefined) await disarm($, started.arm)
@@ -677,6 +918,12 @@ export const register: Register = (on, options) => {
   // Every answer replaces the last approval, so a later "Not yet" takes back an earlier pick. A subagent's question box
   // approves nothing: the clear-point and held questions are the main session's. Nor do answers the model wrote into the call itself.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    // go.md offers "I fixed it" when the `ledger task new` or `ledger go` of a new task exits 6. The clear its /ledger:go
+    // armed would start that task in a new session without the operator, so it is dropped before the box shows.
+    if (e.agentId === undefined && offers(e, FIXED_IT_OPTION)) {
+      const { value } = await $.state.get(armed)
+      if (value?.mode === 'go' && 'isNew' in value) await $.state.set(armed, null)
+    }
     const asked = await next(e)
     const byOperator = e.agentId === undefined && e.answers === undefined
     await $.state.set(clearApproved, byOperator && picksClearPoint(asked))
@@ -710,6 +957,24 @@ export const register: Register = (on, options) => {
     const session = await readSession($)
     if (session.ok && session.title !== undefined) await titleThread($, session.title)
     return entered
+  }).catch(async ($, e, next) => next(e))
+
+  // Any tool may open a PR, so this hook has no filter. The mark is set before the call, as its result does not tell
+  // whether a PR was made; the turn end asks gh. A subagent's call counts too: its PR is the session task's.
+  on('tool.call', async ($, e, next) => {
+    if (opensPr(e.tool, 'command' in e ? e.command : undefined)) {
+      try {
+        await $.state.set(prOpened, { sessionId: await $.session.id() })
+      } catch {}
+    }
+    return next(e)
+  })
+
+  // At once, as the settle-thread lines are in this call's output; T3 itself holds a settle of the calling thread until its turn ends.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (ran.deny === undefined && ran.isError !== true && runsLedgerRetire(e.command)) await settleRetiredThreads($, ran.result?.stdout ?? '')
+    return ran
   }).catch(async ($, e, next) => next(e))
 
   // The first word names another task only when a live task of this repo has that slug; otherwise it is part of the reason. A slug of
@@ -747,9 +1012,9 @@ export const register: Register = (on, options) => {
   on('prompt.submit', async ($, e, next) => {
     if (e.command !== undefined) return next(e)
     const slug = goSlug(e.text)
-    const claim = slug === undefined ? undefined : await claimAtGo($, slug).catch((error): ClaimLine => ({ text: claimFailedMessage(slug, message(error)), held: false }))
-    // The held question has the turn to itself, so the offer waits for a later prompt.
-    const tokens = claim?.held ? undefined : await takeClearPoint($).catch(() => undefined)
+    const claim = slug === undefined ? undefined : await claimAtGo($, slug).catch((error): ClaimLine => ({ text: claimFailedMessage(slug, message(error)), asks: false }))
+    // The operator's question has the turn to itself, so the offer waits for a later prompt.
+    const tokens = claim?.asks ? undefined : await takeClearPoint($).catch(() => undefined)
     const lines = [claim?.text, tokens === undefined ? undefined : clearPointReminder(tokens)].filter(line => line !== undefined)
     return next(lines.length === 0 ? e : { ...e, context: [...(e.context ?? []), ...lines] })
   }).catch(async ($, e, next) => next(e))
@@ -761,12 +1026,15 @@ export const register: Register = (on, options) => {
     // standing or skips the turn's end; the take-over pick goes first, as it ends another session's claim.
     await $.state.set(takeOverApproved, null).catch(() => undefined)
     await $.state.set(clearApproved, false).catch(() => undefined)
+    const { value: stopped } = await $.state.get(lookupStopped)
+    await $.state.set(lookupStopped, false).catch(() => undefined)
     await touchClaims($)
+    await recordOpenedPr($, stopped === true)
     const { value } = await $.state.get(armed)
     // A turn that clears does not rename: the session is still in the old task, and the turn of `go <slug>` renames.
-    // It prunes through showRetireHint instead, so each turn prunes at most once.
+    // It prunes through cleanUp instead, so each turn prunes at most once.
     if (!value) {
-      if (e.reason === 'answer') await finishTurn($, clearPointTokens)
+      if (e.reason === 'answer' && stopped !== true) await finishTurn($, clearPointTokens)
       return next(e)
     }
     await $.state.set(armed, null)
@@ -795,7 +1063,8 @@ export const register: Register = (on, options) => {
     // A release that failed leaves that claim live; the new session's go prompt takes it over.
     if (value.mode === 'go') await $.state.set(handover, { slug: value.slug, from: value.sessionId }).catch(() => undefined)
     if ((value.mode === 'next' || value.mode === 'go') && value.queued) {
-      if (value.previous) await showRetireHint($, value.previous, value.mode === 'next')
+      const finished = await cleanUp($, leftWorktree(value))
+      if (value.previous) await showRetireHint($, value.previous, value.mode === 'next', finished)
       return next(e)
     }
     const go = `go ${value.slug}`
@@ -806,8 +1075,9 @@ export const register: Register = (on, options) => {
       await $.ui.log(`/ledger:${value.mode} could not clear the session: ${message(error)}. Run /clear${continues ? `, then say: ${go}` : ''}.`)
       return next(e)
     }
+    const finished = value.mode === 'park' ? undefined : await cleanUp($, leftWorktree(value))
+    if ((value.mode === 'next' || value.mode === 'go') && value.previous) await showRetireHint($, value.previous, value.mode === 'next', finished)
     if (value.mode === 'next' || value.mode === 'go') {
-      if (value.previous) await showRetireHint($, value.previous, value.mode === 'next')
       if (value.typed) {
         try {
           await $.ui.log(notQueuedMessage(value.mode, value.slug))

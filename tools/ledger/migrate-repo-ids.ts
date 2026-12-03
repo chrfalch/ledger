@@ -14,8 +14,8 @@ import { joined, plural } from './views.js';
 
 export const places = ['backlog', 'active', 'archive'] as const;
 export type Place = (typeof places)[number];
-/** Why a ledger stays: no key for it is sure; `noRepo` when its repo is gone or unknown. */
-type Left = { left: string; noRepo?: true };
+/** Why a ledger stays: no key for it is sure; `noRepo` when its repo is gone or unknown, `forOperator` when only a person can pick its repo among several. */
+type Left = { left: string; noRepo?: true; forOperator?: true };
 /** Where a ledger goes, or why it stays. */
 type Outcome = { to: string } | Left;
 type Moved = { repo: string; location: string };
@@ -162,14 +162,20 @@ export function conversionHint(store: LedgerStore): string | undefined {
  *
  * `store` is undefined for a database that is not there. Prints one line per step to `line`, gives `onMove` each ledger,
  * evidence folder and alias conflict, and returns how many ledgers, evidence folders and alias conflicts it left, or
- * with `dryRun` would leave, under a folder name for a person to move.
+ * with `dryRun` would leave, under a folder name for a person to move, and how many of those only a person can place,
+ * as more than one repo or checkout fits them.
  */
-export function migrateRepoIds(store: LedgerStore | undefined, { dryRun, home }: { dryRun: boolean; home?: string }, line: (text: string) => void, onMove?: OnMove): number {
+export function migrateRepoIds(
+  store: LedgerStore | undefined,
+  { dryRun, home }: { dryRun: boolean; home?: string },
+  line: (text: string) => void,
+  onMove?: OnMove,
+): { left: number; forOperator: number } {
   line(`Convert repo keys from folder names to repo addresses${dryRun ? ' · dry run, nothing changed' : ''}`);
   const report = (from: string, to: string, reason?: string, accepted = false): void =>
     onMove?.({ kind: 'repo-ids', from, to, auto: reason === undefined, ...(reason === undefined ? {} : { reason }), ...(accepted ? { accepted } : {}) });
   const act = (done: string, planned: string): string => (dryRun ? `would ${planned}` : done);
-  const nothing = (): number => (line(`${dryRun ? 'Would move' : 'Moved'} 0 ledgers; nothing uses a folder name.`), 0);
+  const nothing = () => (line(`${dryRun ? 'Would move' : 'Moved'} 0 ledgers; nothing uses a folder name.`), { left: 0, forOperator: 0 });
   if (store === undefined) return nothing();
   const filed = new Map<string, { place: Place; ledger: StoredLedger }[]>();
   for (const place of places) {
@@ -186,7 +192,7 @@ export function migrateRepoIds(store: LedgerStore | undefined, { dryRun, home }:
   if (aliasProblem !== undefined) {
     line(`Stopped before any move, as each move records an alias: ${aliasProblem}`);
     report(`folder names ${olds.join(', ')}`, 'repo addresses', aliasProblem);
-    return [...filed.values()].flat().length + orphans.length;
+    return { left: [...filed.values()].flat().length + orphans.length, forOperator: 0 };
   }
 
   const savedMain = (main: string | undefined): string | undefined => (main === undefined ? undefined : absoluteMain(main, home));
@@ -229,7 +235,7 @@ export function migrateRepoIds(store: LedgerStore | undefined, { dryRun, home }:
     }
     if (found.size === 1 && key !== undefined) return { to: key };
     if (candidates.length === 1) return noKey(candidates[0]);
-    return { left: `ambiguous: ${old} was the folder name of ${candidates.length} checkouts, ${candidates.join(', ')}` };
+    return { left: `ambiguous: ${old} was the folder name of ${candidates.length} checkouts, ${candidates.join(', ')}`, forOperator: true };
   };
   /** The relative main checkout the ledger, or the old task list entry of it, saved. */
   const relativeMain = ({ text, location }: StoredLedger): string | undefined =>
@@ -288,12 +294,12 @@ export function migrateRepoIds(store: LedgerStore | undefined, { dryRun, home }:
       const notes = 'notes of a finished task whose ledger is not in the store';
       const [owner] = owners;
       if (owner === undefined) return { left: notes, noRepo: true };
-      if (owners.length > 1) return { left: `${notes}, of one of the repos ${owners.map(shown).join(', ')}; move them by hand to the right one` };
+      if (owners.length > 1) return { left: `${notes}, of one of the repos ${owners.map(shown).join(', ')}; move them by hand to the right one`, forOperator: true };
       return { left: `${notes}, of the repo ${shown(owner)}; move them by hand to ${store.archive.evidenceLocation(owner, name)}` };
     }
-    if (found.length > 1) return { left: `ambiguous: ${found.length} repos have a copy of its name from a checkout named ${old}, ${found.map(shown).join(', ')}` };
+    if (found.length > 1) return { left: `ambiguous: ${found.length} repos have a copy of its name from a checkout named ${old}, ${found.map(shown).join(', ')}`, forOperator: true };
     const other = [...aliases].find(([folder, to]) => folder !== old && to === key)?.[0];
-    if (other !== undefined) return { left: `ambiguous: its copy in ${shown(key)} may have moved there from ${other}, an alias of that repo too` };
+    if (other !== undefined) return { left: `ambiguous: its copy in ${shown(key)} may have moved there from ${other}, an alias of that repo too`, forOperator: true };
     if (aliases.get(old) !== key) return { left: `${old} is no alias of ${shown(key)}, which has its copy; move it by hand to ${store.archive.evidenceLocation(key, name)}` };
     return { to: key };
   };
@@ -325,11 +331,12 @@ export function migrateRepoIds(store: LedgerStore | undefined, { dryRun, home }:
   const strays = orphans.map((orphan) => ({ ...orphan, outcome: strayOutcome(orphan.repo, orphan.name) }));
 
   const reserved = new Set<string>();
-  let [moved, left, kept] = [0, 0, 0];
+  let [moved, left, kept, forOperator] = [0, 0, 0, 0];
   const leave = (what: string, outcome: Left, finished: boolean): void => {
     const accepted = finished && outcome.noRepo === true;
     if (accepted) kept++;
     else left++;
+    if (outcome.forOperator) forOperator++;
     if (!accepted) line(`left ${what}: ${outcome.left}`);
     report(what, 'repo address', outcome.left, accepted);
   };
@@ -393,5 +400,5 @@ export function migrateRepoIds(store: LedgerStore | undefined, { dryRun, home }:
     line(`${act('kept', 'keep')} ${plural(kept, 'finished task')} under ${kept === 1 ? 'its' : 'their'} old repo folder name, as that folder is gone or unknown; ledger store migrate --pending names ${kept === 1 ? 'it' : 'them'}.`);
   }
   line(`${dryRun ? 'Would move' : 'Moved'} ${plural(moved, 'ledger')}; ${dryRun ? 'would leave' : 'left'} ${left} as ${left === 1 ? 'it is' : 'they are'}.`);
-  return left;
+  return { left, forOperator };
 }

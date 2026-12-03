@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ModsChanges } from '../deploy-mods-lines.js';
+import { NEEDS_OPERATOR } from './failure.js';
 import {
   changedFiles,
   checkedOutBranch,
@@ -34,10 +35,11 @@ export type DeployReport = {
 
 export type DeployRun = { code: number; stdout: string; stderr: string };
 
-type Stopped = { error: string };
+/** `needsOperator` when only a person may change the main checkout so the deploy can go on. */
+type Stopped = { error: string; needsOperator?: true };
 
 /** Stopped after the fast-forward: the main checkout moved, and bin/deploy, if it ran, may have changed mods. */
-type FailedDeploy = DeployReport & { error: string };
+type FailedDeploy = DeployReport & Stopped;
 
 type TimeLimit = { ms: number; deadline: number };
 
@@ -78,8 +80,9 @@ export async function deployLatest({ repo, json = false, timeLimitMs = TIME_LIMI
   const limit = { ms: timeLimitMs, deadline: Date.now() + timeLimitMs };
   const outcome = await inRun({ env, console: runConsole(), clock: runClock() }, () => deployed(repo, limit));
   if (!('error' in outcome)) return { code: 0, stdout: json ? jsonText({ ok: true, ...outcome }) : reportText(outcome), stderr: '' };
-  if (json) return { code: 1, stdout: jsonText({ ok: false, ...outcome }), stderr: '' };
-  return { code: 1, stdout: '', stderr: 'commit' in outcome ? failureText(outcome) : `${outcome.error}\n` };
+  const code = outcome.needsOperator ? NEEDS_OPERATOR : 1;
+  if (json) return { code, stdout: jsonText({ ok: false, ...outcome }), stderr: '' };
+  return { code, stdout: '', stderr: 'commit' in outcome ? failureText(outcome) : `${outcome.error}\n` };
 }
 
 const jsonText = (value: object): string => `${JSON.stringify(value, null, 2)}\n`;
@@ -98,7 +101,8 @@ async function deployed(repo: string, limit: TimeLimit): Promise<DeployReport | 
   if (left <= 0) return afterMove(stopped(`git fetch and git merge used up the ${durationText(limit.ms)} that ledger deploy --latest has, so bin/deploy did not start`));
   const run = await runDeploy(moved.main, left, limit);
   const report = { ...moved.commits, ...modsReport(read(run.stdout)) };
-  return run.error === undefined ? report : { error: run.error, ...report };
+  if (!('error' in run)) return report;
+  return { error: run.error, ...(run.needsOperator && { needsOperator: true }), ...report };
 }
 
 const durationText = (ms: number): string => (ms % 60_000 === 0 ? `${ms / 60_000} minutes` : `${ms / 1000} seconds`);
@@ -106,6 +110,8 @@ const durationText = (ms: number): string => (ms % 60_000 === 0 ? `${ms / 60_000
 const outOfTime = (limit: TimeLimit): string => `ran out of time; ledger deploy --latest has ${durationText(limit.ms)} in all`;
 
 const stopped = (reason: string): Stopped => ({ error: `Nothing deployed: ${reason.replace(/[.\s]+$/, '')}.` });
+
+const stoppedForOperator = (reason: string): Stopped => ({ ...stopped(reason), needsOperator: true });
 
 type Moved = { main: string; commits: Pick<DeployReport, 'commit' | 'subject' | 'from' | 'to'> };
 
@@ -121,11 +127,11 @@ function fastForwardMain(repo: string, limit: TimeLimit): Moved | Stopped {
   const unready = (): Stopped | undefined => {
     const changed = changedFiles(main);
     if (changed === undefined) return stop('git status', `git status failed in ${main}`);
-    if (changed.some((entry) => !entry.startsWith('?? '))) return stopped(`the main checkout ${main} has uncommitted changes to tracked files`);
+    if (changed.some((entry) => !entry.startsWith('?? '))) return stoppedForOperator(`the main checkout ${main} has uncommitted changes to tracked files`);
     const head = checkedOutBranch(main);
     if ('error' in head) return stop('git branch', `git branch --show-current failed in ${main}: ${oneLine(head.error)}`);
     if (head.branch === branch) return undefined;
-    return stopped(`the main checkout ${main} is on ${head.branch === undefined ? 'a detached HEAD' : `the branch ${head.branch}`}, not on the default branch ${branch}`);
+    return stoppedForOperator(`the main checkout ${main} is on ${head.branch === undefined ? 'a detached HEAD' : `the branch ${head.branch}`}, not on the default branch ${branch}`);
   };
   const before = unready();
   if (before !== undefined) return before;
@@ -135,7 +141,7 @@ function fastForwardMain(repo: string, limit: TimeLimit): Moved | Stopped {
   if (after !== undefined) return after;
   const ahead = commitsAhead(main, upstream);
   if (ahead === undefined) return stop('git rev-list', `git could not compare ${branch} with ${upstream} in ${main}`);
-  if (ahead > 0) return stopped(`${branch} in ${main} has ${ahead} ${ahead === 1 ? 'commit' : 'commits'} that ${upstream} does not have`);
+  if (ahead > 0) return stoppedForOperator(`${branch} in ${main} has ${ahead} ${ahead === 1 ? 'commit' : 'commits'} that ${upstream} does not have`);
   // All read before the merge, which moves HEAD to exactly `target`: once the checkout has moved, no git call is left to fail.
   const target = commitOf(main, upstream);
   const from = shortCommit(main, 'HEAD');
@@ -172,18 +178,19 @@ function modsReport({ reinstalled, installed, warnings }: ModsChanges): Pick<Dep
   return { reinstalled, installed, warnings, needsReload: reinstalled.length + installed.length > 0 };
 }
 
-async function runDeploy(main: string, timeoutMs: number, limit: TimeLimit): Promise<{ stdout: string; error?: string }> {
+async function runDeploy(main: string, timeoutMs: number, limit: TimeLimit): Promise<{ stdout: string } | ({ stdout: string } & Stopped)> {
   // With no terminal on stdin and no DEPLOY_PULL_CHECK, bin/deploy neither fetches nor asks to pull: the fast-forward did that.
   const env = { ...runEnv() };
   delete env.DEPLOY_PULL_CHECK;
   const run = await runInOwnGroup([path.join(main, 'bin/deploy')], { cwd: main, env, timeoutMs, graceMs: Math.min(STOP_GRACE_MS, limit.ms / 10) });
-  const failed = (how: string): { stdout: string; error: string } => {
+  const failed = (how: string): { stdout: string } & Stopped => {
     const printed = run.stderr.trim();
     return { stdout: run.stdout, error: `The deploy failed: bin/deploy ${how}.${printed === '' ? '' : `\n${printed}`}` };
   };
   if (run.timedOut) return failed(outOfTime(limit));
   if (run.spawnError !== undefined) return failed(`did not run: ${run.spawnError}`);
   if (run.signal !== null) return failed(`was stopped by ${run.signal}`);
+  if (run.code === NEEDS_OPERATOR) return { ...failed(`exited with code ${run.code}, so a person must act`), needsOperator: true };
   if (run.code !== 0) return failed(`exited with code ${run.code}`);
   return { stdout: run.stdout };
 }

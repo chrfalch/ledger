@@ -99,11 +99,11 @@ async function sessionStart(h: string, cwd: string, source = 'startup'): Promise
   return { context: additionalContext, ...(sessionTitle === undefined ? {} : { title: sessionTitle }) };
 }
 
-/** What `ledger task gate finalize [<slug>]` offers in `folder`, by label; the report's Then line must agree with it. */
-async function finalizeLabels(h: string, folder: string, slug?: string): Promise<string[]> {
+/** What `ledger task gate finalize [<slug>]` offers in `folder`, by label per question; the report's Then line must agree with it. */
+async function finalizeLabels(h: string, folder: string, slug?: string): Promise<string[][]> {
   const ran = await runInProcessWith(h, folder, { env: hookEnv(h) }, 'task', 'gate', 'finalize', ...(slug === undefined ? [] : [slug]));
   assert.equal(ran.status, 0, ran.stderr);
-  return (JSON.parse(ran.stdout) as GateQuestion).options.map(({ label }) => label);
+  return (JSON.parse(ran.stdout) as GateQuestion[]).map(({ options }) => options.map(({ label }) => label));
 }
 
 function statusline(h: string, folder: string, env: NodeJS.ProcessEnv = hookEnv(h)): string {
@@ -598,7 +598,7 @@ test('D26: Then passes over a sibling after the current task that waits for a ta
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
   assert.deepEqual(lines.slice(-3), ['Siblings: wait backlog, ready backlog', 'Next: Next step of current.', 'Then: ready (backlog)']);
-  assert.deepEqual(await finalizeLabels(h, folder), ['Retire current (Recommended)', 'Start ready', 'Close']);
+  assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current'], ['Start ready (Recommended)', 'Close']]);
 });
 
 test('D26: Then names the first startable child of a backlog sibling after the current task, as finalize does', async (t) => {
@@ -612,7 +612,7 @@ test('D26: Then names the first startable child of a backlog sibling after the c
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
   assert.equal(lines.at(-1), 'Then: deep (backlog)');
-  assert.deepEqual(await finalizeLabels(h, folder), ['Retire current (Recommended)', 'Start deep', 'Close']);
+  assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current'], ['Start deep (Recommended)', 'Close']]);
 });
 
 test('D26: when no sibling after the current task can start, Then names the siblings to retire before the parent finalizes, not calling the task the last open child', async (t) => {
@@ -625,7 +625,7 @@ test('D26: when no sibling after the current task can start, Then names the sibl
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
   assert.equal(lines.at(-1), 'Then: wait (backlog) must be retired, then the parent finalizes next');
-  assert.deepEqual(await finalizeLabels(h, folder), ['Retire current (Recommended)', 'Close']);
+  assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current']]);
 });
 
 test('D26: a current task with a child left gets that child to start next, never the parent to finalize, as finalize does', async (t) => {
@@ -638,7 +638,7 @@ test('D26: a current task with a child left gets that child to start next, never
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
   assert.equal(lines.at(-1), 'Then: leaf (backlog)');
-  assert.deepEqual(await finalizeLabels(h, folder), ['Start leaf (Recommended)', 'Close']);
+  assert.deepEqual(await finalizeLabels(h, folder), [['Start leaf (Recommended)', 'Close']]);
 });
 
 test('D26: a current task whose children have all started gets no Then line, as finalize has nothing to start or retire', async (t) => {
@@ -664,7 +664,7 @@ test('D26: a sibling line with no ledger counts as not retired, so the parent do
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
   assert.deepEqual(lines.slice(-3), ['Where: epic › **current**', 'Next: Next step of current.', 'Then: last open child: gone (missing) must be retired, then the parent finalizes next']);
-  assert.deepEqual(await finalizeLabels(h, folder), ['Retire current (Recommended)', 'Close']);
+  assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current']]);
 });
 
 test('D26: a parent that has only an archive copy gets no Then line, as finalize then has no parent to finalize', async (t) => {
@@ -676,7 +676,7 @@ test('D26: a parent that has only an archive copy gets no Then line, as finalize
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
   assert.deepEqual(lines.slice(-2), ['Where: epic › **current**', 'Next: Next step of current.']);
-  assert.deepEqual(await finalizeLabels(h, folder), ['Retire current (Recommended)', 'Close']);
+  assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current']]);
 });
 
 test('D26: under a parent that has only an archive copy, a current task with a child left gets that child to start, as finalize offers it', async (t) => {
@@ -689,7 +689,7 @@ test('D26: under a parent that has only an archive copy, a current task with a c
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
   assert.equal(lines.at(-1), 'Then: leaf (backlog)');
-  assert.deepEqual(await finalizeLabels(h, folder), ['Start leaf (Recommended)', 'Close']);
+  assert.deepEqual(await finalizeLabels(h, folder), [['Start leaf (Recommended)', 'Close']]);
   assert.equal((await sessionStart(h, main)).context, ['Open task trees in this repo:', '- epic retired — 1 open child', ASK_TREES].join('\n'));
 });
 
@@ -703,7 +703,7 @@ test('D26: a sibling line marked started whose task has no ledger anywhere count
 
   assert.deepEqual(
     { then: lines.at(-1), gate: await finalizeLabels(h, folder) },
-    { then: 'Then: last open child: gone (missing) must be retired, then the parent finalizes next', gate: ['Retire current (Recommended)', 'Close'] },
+    { then: 'Then: last open child: gone (missing) must be retired, then the parent finalizes next', gate: [['Retire current (Recommended)', 'Keep current']] },
   );
 });
 
@@ -717,7 +717,7 @@ test('D26: a sibling line marked retired whose archive copy is gone does not blo
   const gate = await finalizeLabels(h, folder);
 
   assert.deepEqual(
-    { then: lines.at(-1), finalizesEpic: gate.some((label) => label.includes('epic')) },
+    { then: lines.at(-1), finalizesEpic: gate.flat().some((label) => label.includes('epic')) },
     { then: 'Then: last child: the parent finalizes next', finalizesEpic: true },
   );
 });
@@ -744,7 +744,7 @@ test('D26: Then reads the children of the current task at the session checkout, 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
   assert.equal(lines.at(-1), 'Then: last child: the parent finalizes next');
-  assert.deepEqual(await finalizeLabels(h, folder), ['Retire current (Recommended)', 'Finalize epic', 'Close']);
+  assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current'], ['Finalize epic (Recommended)', 'Close']]);
 });
 
 test('D26: a child whose archive copy names the current task at the other checkout is still left at the session checkout, so there is no Then line, as finalize offers nothing', async (t) => {
@@ -775,7 +775,7 @@ test('D26: a done task the tree finds at a checkout of another repo gets finaliz
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
   assert.deepEqual(lines.slice(1, 3), ['Needs you:', `- Done: shipped — finalize with the question from \`ledger task gate finalize shipped@${api}\``]);
-  assert.deepEqual(await finalizeLabels(h, folder, `shipped@${api}`), ['Retire shipped (Recommended)', 'Close']);
+  assert.deepEqual(await finalizeLabels(h, folder, `shipped@${api}`), [['Retire shipped (Recommended)', 'Keep shipped']]);
 });
 
 test('D26: finalize advice for a slug that starts with a hyphen runs, as the CLI does not read the slug as an option', async (t) => {

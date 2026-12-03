@@ -37,16 +37,17 @@ async function run($: EngineInterface, args: string[], timeoutMs?: number): Prom
 
 /** `ledger <args>` as the operator would see it in a terminal: stdout, then stderr, which holds errors and warnings. */
 export async function ledgerText($: EngineInterface, args: string[], timeoutMs?: number): Promise<string> {
-  const ran = await run($, args, timeoutMs)
-  if ('error' in ran) return ran.error
-  const shown = [ran.stdout, ran.stderr].map(text => text.trimEnd()).filter(text => text !== '')
-  if (shown.length > 0) return shown.join('\n\n')
-  return ran.exitCode === 0 ? 'Done.' : `bin/ledger failed (exit ${ran.exitCode}) and printed nothing.`
+  return (await ledgerOutput($, args, timeoutMs)).text
 }
 
-export async function ledgerSucceeded($: EngineInterface, args: string[]): Promise<boolean> {
-  const ran = await run($, args)
-  return !('error' in ran) && ran.exitCode === 0
+/** What ledgerText shows, and `stdout` alone when the command exited 0. */
+export async function ledgerOutput($: EngineInterface, args: string[], timeoutMs?: number): Promise<{ text: string; stdout?: string }> {
+  const ran = await run($, args, timeoutMs)
+  if ('error' in ran) return { text: ran.error }
+  const stdout = ran.exitCode === 0 ? { stdout: ran.stdout } : {}
+  const shown = [ran.stdout, ran.stderr].map(text => text.trimEnd()).filter(text => text !== '')
+  if (shown.length > 0) return { text: shown.join('\n\n'), ...stdout }
+  return { text: ran.exitCode === 0 ? 'Done.' : `bin/ledger failed (exit ${ran.exitCode}) and printed nothing.`, ...stdout }
 }
 
 const isClaim = (value: unknown): value is Claim =>
@@ -61,9 +62,9 @@ const isClaim = (value: unknown): value is Claim =>
 
 /**
  * A `--json` answer: the fields of `{"ok":true,...}`, or the error of `{"ok":false,...}` with the exit code. `held` is the
- * live claim of another session that made the command refuse.
+ * live claim of another session that made the command refuse; `needsOperator` says a person must act before it can work.
  */
-export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string; exitCode?: number; held?: Claim }
+export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string; exitCode?: number; held?: Claim; needsOperator?: true }
 
 /** Runs `ledger <args> --json`. Its fields are pinned by tests/ledger-core-json.test.ts, so they are read as `T` without a check. */
 export async function ledgerJson<T>($: EngineInterface, args: string[], timeoutMs?: number): Promise<Answer<T>> {
@@ -78,7 +79,13 @@ export async function ledgerJson<T>($: EngineInterface, args: string[], timeoutM
   if (typeof answer !== 'object' || answer === null || !('ok' in answer)) return { ok: false, error: `bin/ledger ${args[0]} printed no JSON object.`, exitCode: ran.exitCode }
   if (answer.ok === true) return answer as Answer<T>
   const error = 'error' in answer ? String(answer.error) : 'unknown error'
-  return { ok: false, error, exitCode: ran.exitCode, ...('held' in answer && isClaim(answer.held) ? { held: answer.held } : {}) }
+  return {
+    ok: false,
+    error,
+    exitCode: ran.exitCode,
+    ...('held' in answer && isClaim(answer.held) ? { held: answer.held } : {}),
+    ...('needsOperator' in answer && answer.needsOperator === true ? { needsOperator: true } : {}),
+  }
 }
 
 type Ref = { slug: string; main: string }
@@ -115,6 +122,12 @@ export type Started = {
 
 export type AutoPruned = { finished: boolean; message?: string }
 
+/** What `ledger task auto-pr` did, as the line to show, when there is one. */
+export type Shown = { message?: string }
+
+/** What `ledger worktrees auto-clean` freed, as one line, and whether the task of the worktree it was given is finished. */
+export type Cleaned = { finished?: boolean; message?: string }
+
 export type RetirePlan = { worktree?: { merged: boolean; openPr?: number }; blocked: boolean; blockers: { reason: string }[] }
 
 export type NextChild = { chain: Ref[] }
@@ -122,3 +135,5 @@ export type NextChild = { chain: Ref[] }
 export type Parked = { parked: { date: string; reason: string } }
 
 export type Claimed = { slug: string; claim: Claim }
+
+export type Touched = { touched: string[] }

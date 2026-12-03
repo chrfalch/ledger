@@ -429,6 +429,17 @@ test('store repair --remote re-points no alias while a conflict keeps tasks unde
   assert.equal(aliases.get(key), undefined);
 });
 
+test('store repair of a slug that two active records of the repo share exits 6 for a person to pick, and repairs neither', async (t) => {
+  const { h, app, key } = setup(t);
+  const store = fileStore(ledgerPaths(h));
+  const worktree = path.join(app, '.claude/worktrees/twin');
+  for (const name of ['twin', 'twin-copy']) store.active.write(key, name, ledgerText({ slug: 'twin', main: app, worktree, branch: 'me/twin' }));
+  const ran = await runInProcess(h, app, 'store', 'repair', 'twin', '--lost');
+  assert.equal(ran.status, 6, `${ran.stdout}${ran.stderr}`);
+  assert.match(ran.stderr, /2 active records of .* have the slug twin/);
+  for (const name of ['twin', 'twin-copy']) assert.equal(parseLedger(store.active.read(key, name)?.text ?? '').location.lost, undefined, name);
+});
+
 test('store repair --remote fails for a key that has no task', async (t) => {
   const { h, app } = setup(t);
   fails(await runInProcess(h, app, 'store', 'repair', '--remote', 'github.com/nobody/nothing'), 'github.com/nobody/nothing');
@@ -686,7 +697,7 @@ test('store repair --remote leaves a task whose main checkout is gone or has a t
   assert.equal(fileStore(ledgerPaths(h)).aliases.read().get(key), undefined);
 });
 
-test('git store: store repair --remote exits 1 and says to run ledger store sync when the store commit fails, keeps the alias, and so does a rerun while the commit still fails', async (t) => {
+test('git store: store repair --remote exits 6, as the commit of git storage does for a file in the clone that is not a ledger, says to run ledger store sync, keeps the alias, and so does a rerun while the commit still fails', async (t) => {
   const m = machine(t, remote(t));
   await setUpHere(m);
   const repair: Run = (cwd, ...args) => runHere(m, args, { cwd });
@@ -704,14 +715,15 @@ test('git store: store repair --remote exits 1 and says to run ledger store sync
   };
 
   const ran = await repair(m.app, 'store', 'repair', '--remote', APP_KEY);
-  assert.equal(ran.status, 1, ran.stdout);
+  assert.equal(ran.status, 6, ran.stdout);
   assert.match(ran.stderr, /store commit failed/i);
   assert.ok(ran.stderr.includes(APP_KEY), ran.stderr);
   assert.match(ran.stderr, /Fix the problem below, then run ledger store sync\./);
+  assert.match(ran.stderr, /stray\.txt/);
   assert.doesNotMatch(ran.stdout, /^Moved /m);
   assert.deepEqual(aliases(), { [APP_KEY]: newKey });
   const again = await repair(m.app, 'store', 'repair', '--remote', APP_KEY);
-  assert.equal(again.status, 1, `${again.stdout}${again.stderr}`);
+  assert.equal(again.status, 6, `${again.stdout}${again.stderr}`);
   assert.ok(again.stdout.includes(`Nothing is left under ${APP_KEY} to move.`), again.stdout);
   assert.match(again.stderr, /Fix the problem below, then run ledger store sync\./);
 });
@@ -1182,7 +1194,7 @@ for (const storage of ['file', 'sqlite'] as const) {
   });
 }
 
-test('store repair --remote refuses, moving nothing, when an alias of the old key files a task whose slug the current key has', async (t) => {
+test('store repair --remote refuses, moving nothing, when an alias of the old key files a task whose slug the current key has, and exits 6 for a person to retire or rename one', async (t) => {
   const { h, app, key, newKey, repair } = await renamedRemote(t);
   await start(repair, app, 'fix');
   const store = fileStore(ledgerPaths(h));
@@ -1194,7 +1206,7 @@ test('store repair --remote refuses, moving nothing, when an alias of the old ke
 
   for (const args of [['--dry-run'], []]) {
     const ran = await repair(app, 'store', 'repair', '--remote', key, ...args);
-    assert.equal(ran.status, 1, `${ran.stdout}${ran.stderr}`);
+    assert.equal(ran.status, 6, `${ran.stdout}${ran.stderr}`);
     assert.match(ran.stderr, /app-folder/);
     assert.match(ran.stderr, /\bfix\b/);
     assert.match(ran.stderr, /nothing was moved/);

@@ -1,6 +1,6 @@
 // @ref LLP 0000#the-store — what each store keeps, and how the storage setting picks one.
 import { realpathSync } from 'node:fs';
-import { fail, Failure } from './failure.js';
+import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
 import { holdsAnything } from './files.js';
 import type { LabelColour, LabelRegistry } from './labels.js';
 import { isRepoKey } from './repo-key.js';
@@ -45,6 +45,11 @@ export interface LedgerCollection {
   repoLocation(repo?: string): string;
   /** The keys of the repos that have ledgers. */
   repos(): string[];
+  /**
+   * Fails when the repos cannot be known, as for a folder of them that is there but cannot be read, of which `repos`
+   * gives none. A store that always knows them has no such check.
+   */
+  checkRepos?(): void;
   /** The ledgers of one repo, in the order of their file names; none for an unknown repo. */
   list(repo: string): StoredLedger[];
   /**
@@ -72,7 +77,11 @@ export interface LedgerCollection {
 }
 
 /** What `remove` throws, removing nothing, while a ledger's record hides Markdown from before records. */
-export class HiddenMarkdown extends Failure {}
+export class HiddenMarkdown extends Failure {
+  constructor(message: string) {
+    super(message, NEEDS_OPERATOR);
+  }
+}
 
 /** Throws HiddenMarkdown for the ledger at `location`. */
 export function refuseHiddenMarkdown(location: string): never {
@@ -141,7 +150,11 @@ export function resolvedWorktree(folder: string): string | undefined {
 }
 
 /** What `findWorktree` throws when two active records name one folder. */
-export class SharedWorktree extends Failure {}
+export class SharedWorktree extends Failure {
+  constructor(message: string) {
+    super(message, NEEDS_OPERATOR);
+  }
+}
 
 export function findWorktree(folder: string, resolved: string | undefined, candidates: Iterable<ActiveKey & { worktree: string }>): ActiveKey | undefined {
   let found: ActiveKey | undefined;

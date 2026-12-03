@@ -31,7 +31,7 @@ function retireOthers(tasks: Task[], { task, ref }: Linked, parent: Ref | undefi
   return [{ label: 'Retire the other done tasks', description }];
 }
 
-const start = ({ slug }: Ref): GateAction => ({ label: `Start ${slug}`, description: `Start ${slug} with \`/ledger:go ${slug}\`, after any ticked retire.` });
+const start = ({ slug }: Ref): GateAction => ({ label: `Start ${slug}`, description: `Start ${slug} with \`/ledger:go ${slug}\`, after any retire that runs.` });
 
 /**
  * What comes next in the tree of a finished task: `child` while it has a child left, with the one to start if one can;
@@ -70,7 +70,7 @@ function upTheTree(next: NextInTree | undefined, slug: string): GateAction[] {
       return next.ref === undefined ? [] : [start(next.ref)];
     case 'parent': {
       const parent = next.ref.slug;
-      return [{ label: `Finalize ${parent}`, description: `With ${slug} retired, ${parent} has no child left. This question is then asked again for ${parent}.` }];
+      return [{ label: `Finalize ${parent}`, description: `Only when ${slug} is retired: ${parent} then has no child left, and this question is asked again for ${parent}.` }];
     }
     case 'wait':
     case undefined:
@@ -78,31 +78,56 @@ function upTheTree(next: NextInTree | undefined, slug: string): GateAction[] {
   }
 }
 
+const keep = (slug: string): GateAction => ({
+  label: `Keep ${slug}`,
+  description: `The task stays done. Its worktree, branch and record stay; retire it later with /ledger:retire ${slug}.`,
+});
+
 /**
- * The finalize question for the task `slug`, by default the task of the worktree `context.cwd` is in: retire it, retire
- * the other done tasks of its repo, and start or finalize what comes next in its tree. It runs no dry run itself.
+ * The finalize questions for the task `slug`, by default the task of the worktree `context.cwd` is in. While the task can
+ * be retired, the first question asks to retire it or keep it, one or the other, and a second asks what else should happen
+ * (D60). Otherwise one question asks it all. The other actions retire the other done tasks of its repo, and start or
+ * finalize what comes next in its tree. It runs no dry run itself.
  */
-export function finalizeQuestion(context: Context, slug?: string): GateQuestion {
+export function finalizeQuestion(context: Context, slug?: string): GateQuestion[] {
   const { task, ref, tasks } = gateTask(context, FINALIZE_GATE, slug);
   const linked = { task, ref };
   const parent = parentRef(linked);
   const next = nextInTree(tasks, linked, repoKey);
   const waitsForChildren = next?.kind === 'child';
-  const actions = [
-    ...(task.status === 'retired' || waitsForChildren ? [] : [retire(context, task)]),
-    ...retireOthers(tasks, linked, parent),
-    ...upTheTree(next, task.slug),
-  ];
-  if (actions.length === 0) fail(`${task.slug} has nothing left to finalize. No task is ready to retire or to start.`);
-  return buildGate(
+  const others = [...retireOthers(tasks, linked, parent), ...upTheTree(next, task.slug)];
+  const topOfTree = parent === undefined && !waitsForChildren ? ' It is the top of its tree, so retiring it finishes the tree.' : '';
+  if (task.status === 'retired' || waitsForChildren) {
+    if (others.length === 0) fail(`${task.slug} has nothing left to finalize. No task is ready to retire or to start.`);
+    return [
+      buildGate(
+        { name: FINALIZE_GATE, header: 'Finalize', question: (subject) => `${subject} is finished.${topOfTree} What should happen next?`, multiSelect: true, actions: others },
+        task.slug,
+      ),
+    ];
+  }
+  const retireOrKeep = buildGate(
     {
       name: FINALIZE_GATE,
       header: 'Finalize',
-      question: (subject) =>
-        parent === undefined && !waitsForChildren ? `${subject} is finished. It is the top of its tree, so retiring it finishes the tree. What should happen next?` : `${subject} is finished. What should happen next?`,
-      multiSelect: true,
-      actions,
+      question: (subject) => `${subject} is finished.${topOfTree} Retire it or keep it?`,
+      multiSelect: false,
+      actions: [retire(context, task), keep(task.slug)],
+      close: false,
     },
     task.slug,
   );
+  if (others.length === 0) return [retireOrKeep];
+  const after = buildGate(
+    {
+      name: FINALIZE_GATE,
+      header: 'Next',
+      question: (subject) => `What else should happen after ${subject}?`,
+      multiSelect: true,
+      actions: others,
+      close: 'Nothing more from this list. The answer to the first question still runs.',
+    },
+    task.slug,
+  );
+  return [retireOrKeep, after];
 }

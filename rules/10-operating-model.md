@@ -80,6 +80,9 @@ the Claude verdict first. Where two reviews disagree, you decide.
   effort and tell the operator. The third blocks the task: ask the operator.
 - If a subagent fails, times out or returns an empty report, tell the operator
   what failed and ask what to do with the question widget; do not retry it.
+- A `ledger` command that exits 6 needs the operator. Show its message and
+  ask what to do with the question widget. Never run it again on your own.
+  Never add `--force`, `--revive` or `--take-over` on your own.
 - A merge conflict sends the task back to build with `fail --back build`.
   Resolve it there; then verify and review run again.
 - To drop a task, show the question `ledger task gate abandon` prints in the
@@ -135,8 +138,8 @@ The **task ledger** records the task. See `ledger --help`.
   backlog task has no worktree: run `/ledger:go <slug>` yourself. If the task
   has a parent or children, show its tree with `/ledger:parent <parent>`. Do not re-read
   files or rerun tests to re-establish state. When every plan step is done,
-  ask with `ledger task gate pr`. A task with no PR asks
-  `ledger task gate goal` instead.
+  run `ledger task gate pr` and its `autonomy.run`, before any question. A
+  task with no PR asks `ledger task gate goal` instead.
 - **Merge.** When the PR check says a task's checks and review passed, ask
   the question `ledger task gate merge` prints. Merge only on "Merge now":
   merge the PR, run `ledger task done <slug>`, then follow End of task.
@@ -150,8 +153,9 @@ The **task ledger** records the task. See `ledger --help`.
   `ledger task gate retro --lesson "<label> — <description>"` prints, with at
   most three lessons. Saving nothing is a normal result. Save each ticked
   lesson to auto memory, or to a rule file; never to the ledger.
-  In every case, then ask the question `ledger task gate finalize` prints. It is
-  multi-select. A ticked option is the operator's approval to run it.
+  Then always ask the questions `ledger task gate finalize` prints, in one
+  widget. Each chosen option is the operator's approval to run it; Keep
+  retires nothing.
   1. Run `/ledger:retire <slug> --dry-run` for each ticked retire. Stop on any
      problem it names, and say what is missing. Ask before you discard any
      change.

@@ -272,26 +272,36 @@ export function deleteBranchAt(main: string, branch: string, commit: string): 'd
   return commitOf(main, `refs/heads/${branch}`) === commit ? { error: result.stderr || 'git update-ref failed' } : 'moved';
 }
 
-type GhResult = { ok: boolean; stdout: string; error: string };
+/** Why gh cannot answer until a person installs it or signs in with gh auth login. */
+export type GhUnusable = 'not installed' | 'not signed in';
 
-/** How one gh process ended; `spawnError` says why it did not run. */
-type GhRun = { status: number | null; stdout: string; stderr: string; timedOut: boolean; spawnError?: string };
+type GhResult = { ok: boolean; stdout: string; error: string; unusable?: GhUnusable };
+
+/** How one gh process ended; `spawnError` says why it did not run, and `missing` that no gh was found to run. */
+type GhRun = { status: number | null; stdout: string; stderr: string; timedOut: boolean; spawnError?: string; missing?: boolean };
 
 const ghTimedOut = (timeoutMs: number): GhResult => ({ ok: false, stdout: '', error: `gh did not answer in ${timeoutMs / 1000} s` });
 
-function ghResult(args: string[], { status, stdout, stderr, timedOut, spawnError }: GhRun, timeoutMs = 0): GhResult {
+function ghResult(args: string[], { status, stdout, stderr, timedOut, spawnError, missing }: GhRun, timeoutMs = 0): GhResult {
   if (timedOut) return ghTimedOut(timeoutMs);
-  if (spawnError !== undefined) return { ok: false, stdout: '', error: `gh did not run: ${spawnError}` };
+  if (spawnError !== undefined) return { ok: false, stdout: '', error: `gh did not run: ${spawnError}`, ...(missing ? { unusable: 'not installed' } : {}) };
   // One line without a closing period, as callers put it inside their own sentence; gh may name a token.
   const shown = redacted(stderr.replace(/\s+/g, ' ').replace(/[.\s]+$/, '').trim());
-  return { ok: status === 0, stdout, error: `gh ${args.slice(0, 2).join(' ')} failed (exit ${status ?? 'none'})${shown ? `: ${shown}` : ''}` };
+  const error = `gh ${args.slice(0, 2).join(' ')} failed (exit ${status ?? 'none'})${shown ? `: ${shown}` : ''}`;
+  // gh's documented exit code for a missing gh auth login.
+  return { ok: status === 0, stdout, error, ...(status === 4 ? { unusable: 'not signed in' } : {}) };
 }
 
 /** gh in `folder`; with `timeoutMs`, it is stopped then, and that is an error too. */
 export function gh(folder: string, args: string[], { timeoutMs }: { timeoutMs?: number } = {}): GhResult {
   const result = spawnSync('gh', args, { cwd: folder, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, env: runEnv() });
-  const timedOut = (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
-  return ghResult(args, { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '', timedOut, spawnError: timedOut ? undefined : result.error?.message }, timeoutMs);
+  const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
+  const timedOut = code === 'ETIMEDOUT';
+  return ghResult(
+    args,
+    { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '', timedOut, spawnError: timedOut ? undefined : result.error?.message, missing: code === 'ENOENT' },
+    timeoutMs,
+  );
 }
 
 // The hooks are synchronous, so the gh calls run at once in a child Node process, which prints how each one ended.
@@ -305,6 +315,7 @@ const run = ({ folder, args }) => new Promise((resolve) => {
     stderr,
     timedOut: Boolean(error && error.killed),
     spawnError: error && typeof error.code === 'string' ? error.message : undefined,
+    missing: Boolean(error && error.code === 'ENOENT'),
   }));
 });
 Promise.all(calls.map(run)).then((runs) => process.stdout.write(JSON.stringify(runs)));
@@ -330,9 +341,9 @@ function ghAtOnce(calls: { folder: string; args: string[] }[], timeoutMs: number
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 
-/** The default branch of the GitHub repo of `folder`, such as main, as gh names it. */
-export function ghDefaultBranch(folder: string): string | { error: string } {
-  const result = gh(folder, ['repo', 'view', '--json', 'defaultBranchRef']);
+/** The default branch of the GitHub repo of `folder`, or of `repo` as owner/name, such as main, as gh names it. */
+export function ghDefaultBranch(folder: string, repo?: string): string | { error: string } {
+  const result = gh(folder, ['repo', 'view', ...(repo === undefined ? [] : [repo]), '--json', 'defaultBranchRef']);
   if (!result.ok) return { error: result.error };
   try {
     const parsed: unknown = JSON.parse(result.stdout);
@@ -345,9 +356,12 @@ export function ghDefaultBranch(folder: string): string | { error: string } {
   return { error: 'gh repo view printed no default branch' };
 }
 
-/** The PRs gh lists from the branch `branch`, as records; an error when gh fails or prints no JSON list. */
-function listPrs(folder: string, branch: string, state: string, fields: string, limit?: number): Record<string, unknown>[] | { error: string } {
-  const result = gh(folder, ['pr', 'list', '--head', branch, '--state', state, '--json', fields, ...(limit === undefined ? [] : ['--limit', String(limit)])]);
+/**
+ * The PRs gh lists from the branch `branch` of the repo of `folder`, or of `repo` as owner/name, as records; an error
+ * when gh fails or prints no JSON list.
+ */
+function listPrs(folder: string, branch: string, state: string, fields: string, { limit, repo }: { limit?: number; repo?: string } = {}): Record<string, unknown>[] | { error: string } {
+  const result = gh(folder, ['pr', 'list', '--head', branch, '--state', state, '--json', fields, ...(limit === undefined ? [] : ['--limit', String(limit)]), ...(repo === undefined ? [] : ['--repo', repo])]);
   if (!result.ok) return { error: result.error };
   try {
     const parsed: unknown = JSON.parse(result.stdout);
@@ -361,10 +375,13 @@ function listPrs(folder: string, branch: string, state: string, fields: string, 
 /** `ledger list` and `ledger show` ask it, so a gh that hangs must not hang them. */
 const PR_STATE_TIMEOUT_MS = 10_000;
 
-/** Whether gh says the PR `pr`, a number or URL, is merged; unknown when gh does not run, fails or prints no state. */
-export function prState(folder: string, pr: string): 'merged' | 'not merged' | 'unknown' {
+/**
+ * Whether gh says the PR `pr`, a number or URL, is merged; why gh cannot answer until a person sets it up, and unknown
+ * when gh fails otherwise or prints no state.
+ */
+export function prState(folder: string, pr: string): 'merged' | 'not merged' | 'unknown' | { unusable: GhUnusable } {
   const result = gh(folder, ['pr', 'view', pr, '--json', 'state'], { timeoutMs: PR_STATE_TIMEOUT_MS });
-  if (!result.ok) return 'unknown';
+  if (!result.ok) return result.unusable === undefined ? 'unknown' : { unusable: result.unusable };
   try {
     const parsed: unknown = JSON.parse(result.stdout);
     const state = isRecord(parsed) ? parsed.state : undefined;
@@ -407,7 +424,7 @@ const MERGED_PR_LIMIT = 1000;
 
 /** The head commit of each merged PR from the branch. */
 export function mergedPrHeads(folder: string, branch: string): string[] | { error: string } {
-  const prs = listPrs(folder, branch, 'merged', 'number,headRefOid', MERGED_PR_LIMIT);
+  const prs = listPrs(folder, branch, 'merged', 'number,headRefOid', { limit: MERGED_PR_LIMIT });
   return 'error' in prs ? prs : prs.flatMap(({ headRefOid }) => (typeof headRefOid === 'string' ? [headRefOid] : []));
 }
 
@@ -417,4 +434,19 @@ export type PullRequest = { state: string; number: number };
 export function branchPrs(folder: string, branch: string): PullRequest[] | { error: string } {
   const prs = listPrs(folder, branch, 'all', 'state,number');
   return 'error' in prs ? prs : prs.flatMap(({ state, number }) => (typeof state === 'string' && typeof number === 'number' ? [{ state, number }] : []));
+}
+
+/** Past gh's 30, as forks with a branch of the same name list their open PRs too, and a second own one must still be seen. */
+const OPEN_PR_LIMIT = 100;
+
+/**
+ * The address of the one open PR from `branch` of the GitHub repo `repo`, as owner/name, itself; undefined when gh
+ * fails, or lists none or more than one that it says comes from the same repo rather than a fork, whose branch only
+ * shares the name.
+ */
+export function ownOpenPr(folder: string, repo: string, branch: string): string | undefined {
+  const prs = listPrs(folder, branch, 'open', 'state,url,isCrossRepository', { repo, limit: OPEN_PR_LIMIT });
+  if ('error' in prs) return undefined;
+  const own = prs.filter(({ state, isCrossRepository }) => state === 'OPEN' && isCrossRepository === false);
+  return own.length === 1 && typeof own[0].url === 'string' ? own[0].url : undefined;
 }

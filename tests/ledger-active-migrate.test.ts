@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { FORMAT } from '../tools/ledger/clone.js';
+import { FORMAT, SyncProblem } from '../tools/ledger/clone.js';
+import { Failure } from '../tools/ledger/failure.js';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { limitLockWaits } from '../tools/ledger/lock.js';
 import { migrateActive } from '../tools/ledger/migrate-active.js';
@@ -101,7 +102,7 @@ for (const storage of ['file', 'sqlite', 'git'] as const) {
     assert.deepEqual(read((store) => store.active.list(key)), []);
   });
 
-  test(`${storage} store: migrate --active leaves a ledger whose slug or worktree is taken, names why, and exits 1, also in a dry run`, { skip }, (t) => {
+  test(`${storage} store: migrate --active leaves a ledger whose slug or worktree is taken, names why, and exits 6, also in a dry run, as a person must merge the two`, { skip }, (t) => {
     const { h, app, key, read } = setup(t, storage);
     const sameSlug = legacyWorktree(h, app, 'same-slug');
     const sameWorktree = legacyWorktree(h, app, 'same-worktree');
@@ -115,7 +116,7 @@ for (const storage of ['file', 'sqlite', 'git'] as const) {
 
     for (const args of [['--dry-run'], []]) {
       const ran = migrate(h, app, ...args);
-      assert.equal(ran.status, 1, `${args.join(' ')}\n${ran.stdout}\n${ran.stderr}`);
+      assert.equal(ran.status, 6, `${args.join(' ')}\n${ran.stdout}\n${ran.stderr}`);
       assert.match(lineWith(ran.stdout, sameSlug.file), /^left .*: the active task same-slug exists already/);
       assert.match(lineWith(ran.stdout, sameWorktree.file), /^left .*: the active task other names this worktree already/);
       assert.match(lineWith(ran.stdout, inBacklog.file), /^left .*: a backlog task in-backlog exists already/);
@@ -214,13 +215,13 @@ test("migrate --active never moves a main checkout's own .claude/ledger.md, thou
   assert.equal(existsSync(own), true);
 });
 
-test('migrate --active leaves a ledger whose heading names no slug', (t) => {
+test('migrate --active leaves a ledger whose heading names no slug, and exits 6, as a person must name its task', (t) => {
   const { h, app } = setup(t, 'file');
   const { file } = legacyWorktree(h, app, 'nameless', '## Goal\nA goal.\n');
 
   const ran = migrate(h, app);
 
-  assert.equal(ran.status, 1, ran.stderr);
+  assert.equal(ran.status, 6, ran.stderr);
   assert.match(lineWith(ran.stdout, file), /^left .*: its heading names no task slug/);
   assert.equal(existsSync(file), true);
 });
@@ -238,20 +239,20 @@ test('ledger store migrate --help shows the --active example', (t) => {
   assert.match(ok(ledger(home(t), REPO, 'store', 'migrate', '--help')), /ledger store migrate --active --dry-run +\S/);
 });
 
-/** Runs migrateActive in this process on the file store of `h`, changed by `change`; gives its lines and how many it left. */
+/** Runs migrateActive in this process on the file store of `h`, changed by `change`; gives its lines, how many it left, and how many of those wait for a person. */
 function migrateWith(t: TestContext, h: string, cwd: string, change: (store: LedgerStore) => LedgerStore) {
   asCli(t, h);
   const lines: string[] = [];
-  const left = migrateActive(change(fileStore(ledgerPaths(h))), { dryRun: false, cwd, home: h }, (text) => lines.push(text));
-  return { left, out: lines.join('\n') };
+  const { left, forOperator } = migrateActive(change(fileStore(ledgerPaths(h))), { dryRun: false, cwd, home: h }, (text) => lines.push(text));
+  return { left, forOperator, out: lines.join('\n') };
 }
 
-test('migrate --active keeps a .claude/ledger.md that changed after its record was written, and says so', (t) => {
+test('migrate --active keeps a .claude/ledger.md that changed after its record was written, says so, and leaves it for a person to merge', (t) => {
   const { h, app, key, read } = setup(t, 'file');
   const { file } = legacyWorktree(h, app, 'task');
   const edited = `${readFileSync(file, 'utf8')}- An edit made while the move ran.\n`;
 
-  const { left, out } = migrateWith(t, h, app, (store) => ({
+  const { left, forOperator, out } = migrateWith(t, h, app, (store) => ({
     ...store,
     active: {
       ...store.active,
@@ -264,9 +265,35 @@ test('migrate --active keeps a .claude/ledger.md that changed after its record w
   }));
 
   assert.equal(left, 1, out);
+  assert.equal(forOperator, 1, out);
   assert.match(lineWith(out, file), /^left /);
   assert.equal(readFileSync(file, 'utf8'), edited);
   assert.ok(read((store) => store.active.has(key, 'task')));
+});
+
+test('migrate --active stops with exit 6 when the active record does not read back as written, for a person to compare by hand', (t) => {
+  const { h, app } = setup(t, 'file');
+  const { file, markdown } = legacyWorktree(h, app, 'task');
+
+  assert.throws(
+    () =>
+      migrateWith(t, h, app, (store) => {
+        let created = false;
+        return {
+          ...store,
+          active: {
+            ...store.active,
+            create: (repo, slug, text) => (created = store.active.create(repo, slug, text)),
+            read: (repo, slug) => {
+              const stored = store.active.read(repo, slug);
+              return created && stored !== undefined ? { ...stored, text: 'another text' } : stored;
+            },
+          },
+        };
+      }),
+    (error) => error instanceof Failure && error.exitCode === 6 && /Compare the two by hand\./.test(error.message),
+  );
+  assert.equal(readFileSync(file, 'utf8'), markdown);
 });
 
 test('migrate --active keeps a .claude/ledger.md whose lock a writer holds after its record is committed, and says so', (t) => {
@@ -277,12 +304,13 @@ test('migrate --active keeps a .claude/ledger.md whose lock a writer holds after
   limitLockWaits(Date.now() + 2_000);
   t.after(() => limitLockWaits(Infinity));
 
-  const { left, out } = migrateWith(t, h, app, (store) => ({
+  const { left, forOperator, out } = migrateWith(t, h, app, (store) => ({
     ...store,
     commit: () => heldByWriter(),
   }));
 
   assert.equal(left, 1, out);
+  assert.equal(forOperator, 0, 'a lock clears by itself');
   assert.match(lineWith(out, file), /^left .*lock/);
   assert.equal(readFileSync(file, 'utf8'), markdown);
   assert.ok(read((store) => store.active.has(key, 'task')));
@@ -292,7 +320,7 @@ test('migrate --active keeps a .claude/ledger.md whose record the store could no
   const { h, app, key, read } = setup(t, 'file');
   const { file, markdown } = legacyWorktree(h, app, 'task');
 
-  const { left, out } = migrateWith(t, h, app, (store) => ({
+  const { left, forOperator, out } = migrateWith(t, h, app, (store) => ({
     ...store,
     commit: () => {
       throw new Error('the commit failed in the test');
@@ -300,7 +328,26 @@ test('migrate --active keeps a .claude/ledger.md whose record the store could no
   }));
 
   assert.equal(left, 1, out);
+  assert.equal(forOperator, 0, 'a rerun may commit it');
   assert.match(lineWith(out, file), /^left .*the commit failed in the test/);
+  assert.equal(readFileSync(file, 'utf8'), markdown);
+  assert.ok(read((store) => store.active.has(key, 'task')));
+});
+
+test('migrate --active keeps a .claude/ledger.md whose record the store refuses to commit until a person clears the clone, and leaves it for that person', (t) => {
+  const { h, app, key, read } = setup(t, 'file');
+  const { file, markdown } = legacyWorktree(h, app, 'task');
+
+  const { left, forOperator, out } = migrateWith(t, h, app, (store) => ({
+    ...store,
+    commit: () => {
+      throw new SyncProblem('allowlist', 'notes.txt in the clone is not a ledger.');
+    },
+  }));
+
+  assert.equal(left, 1, out);
+  assert.equal(forOperator, 1, out);
+  assert.match(lineWith(out, file), /^left .*notes\.txt in the clone is not a ledger\./);
   assert.equal(readFileSync(file, 'utf8'), markdown);
   assert.ok(read((store) => store.active.has(key, 'task')));
 });
@@ -336,7 +383,7 @@ test('migrate --active --dry-run reports the second of two ledgers with one slug
   const real = migrate(h, h);
 
   for (const ran of [dry, real]) {
-    assert.equal(ran.status, 1, ran.stdout);
+    assert.equal(ran.status, 6, ran.stdout);
     assert.match(ran.stdout, /^Left 1 ledger in \.claude\/ledger\.md/m);
   }
 });

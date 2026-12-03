@@ -1,11 +1,12 @@
 // @ref LLP 0001#54-claims — D5, D17: a session claims the active task it works on; a claim with no activity expires.
-import { withClaim, withoutClaim } from './edit.js';
+import { setLocationBullet, withClaim, withoutClaim } from './edit.js';
 import { fail, Failure } from './failure.js';
 import { claimText, parseLedger, type Claim } from './format.js';
 import { checkoutRoot, mainCheckout } from './git.js';
 import { repoKey } from './repo-key.js';
 import { runClock, runEnv } from './run-io.js';
 import { readClaimExpiryMinutes } from './settings.js';
+import type { LedgerStore } from './store.js';
 import { activeTasks, activeTask as worktreeTask, findNamed, findTasks, notOnThisMachine, taskRef, theTask, type Task } from './tasks.js';
 import { updateActive, type Context } from './write.js';
 
@@ -22,6 +23,22 @@ export const claimClock = (home: string): ClaimClock => ({ now: runClock().now()
 
 const liveClaim = (claim: Claim | undefined, { now: at, expiryMinutes }: ClaimClock): Claim | undefined =>
   claim !== undefined && minutesSince(claim.active, at) < expiryMinutes ? claim : undefined;
+
+/**
+ * The sessions that hold a live claim on an active task of any repo, read from the store alone; undefined when an active
+ * record, or the folder of them, cannot be read, as a claim it holds is then not known.
+ */
+export function liveClaimSessions(store: LedgerStore, clock: ClaimClock): Set<string> | undefined {
+  const repos = store.active.repos();
+  try {
+    store.active.checkRepos?.();
+    if (repos.some((repo) => store.active.unreadable(repo).length > 0)) return undefined;
+  } catch {
+    return undefined;
+  }
+  const records = repos.flatMap((repo) => store.active.list(repo));
+  return new Set(records.flatMap(({ text }) => liveClaim(parseLedger(text).location.claim, clock)?.session ?? []));
+}
 
 /** The live claim of a session other than `session`; with no session known, any live claim. */
 export function otherClaim(claim: Claim | undefined, session: string | undefined, clock: ClaimClock): Claim | undefined {
@@ -111,6 +128,12 @@ function changedInRepo(context: Context, verb: string, work: (state: ClaimState)
 
 const claimed = (task: ClaimedLedger, text: string, claim: Claim): string => withClaim(text, claim) ?? fail(`${task.file} has no ## Location section to hold the claim.`);
 
+/** `text` with the T3 Code thread this command runs in as its `- thread:` bullet, for a retire to settle; outside T3, as it is. */
+function inThread(text: string): string {
+  const thread = runEnv().T3CODE_THREAD_ID;
+  return thread !== undefined && /^\S+$/.test(thread) ? (setLocationBullet(text, 'thread', thread) ?? text) : text;
+}
+
 export type ClaimResult = { slug: string; ledger: string; claim: Claim; tookOverFrom?: Claim };
 
 /** `from` names the session this one continues, such as the one before a /clear: its claim passes over with no take-over. */
@@ -123,7 +146,7 @@ export function claimLedger(context: Context, task: ClaimedLedger, session: stri
     if (other !== undefined && !takeOver) throw new Held(other);
     const time = stamp(at);
     const claim = { session, since: live?.session === session ? live.since : time, active: time };
-    return { result: { slug: task.slug, ledger: task.file, claim, ...(other === undefined ? {} : { tookOverFrom: other }) }, text: claimed(task, text, claim) };
+    return { result: { slug: task.slug, ledger: task.file, claim, ...(other === undefined ? {} : { tookOverFrom: other }) }, text: inThread(claimed(task, text, claim)) };
   });
 }
 

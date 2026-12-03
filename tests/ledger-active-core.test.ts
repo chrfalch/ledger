@@ -279,7 +279,7 @@ test('git storage with a stray file in a clone of format 1: a read works, and a 
   ok(ledger(h, app, 'list'));
   const ran = ledger(h, app, 'task', 'new', 'idea', '--goal', 'An idea.');
 
-  assert.equal(ran.status, 1, ran.stderr);
+  assert.equal(ran.status, 6, ran.stderr);
   assert.match(ran.stderr, /notes\.txt/);
   assert.deepEqual(formatOf(clone), { format: 1 });
   assert.equal(existsSync(path.join(clone, 'backlog', encodeURIComponent(key), 'idea.json')), false);
@@ -291,7 +291,7 @@ test('git storage refuses a clone of a format newer than 2', (t) => {
 
   const ran = ledger(h, app, 'list');
 
-  assert.equal(ran.status, 1, ran.stderr);
+  assert.equal(ran.status, 6, ran.stderr);
   assert.match(ran.stderr, /names a format this ledger does not know/);
 });
 
@@ -382,7 +382,7 @@ test('ledger task retire of an active task whose worktree is not on this machine
   const { text } = store().active.read(key, 'far') ?? assert.fail('no active record');
 
   const refused = await runInProcess(h, app, 'task', 'retire', 'far');
-  assert.equal(refused.status, 1, refused.stderr);
+  assert.equal(refused.status, 6, refused.stderr);
   assert.match(refused.stderr, /may be live on another machine/);
   assert.match(refused.stderr, /--force/);
   assert.ok(store().active.has(key, 'far'));
@@ -402,7 +402,7 @@ test('two active records naming one worktree are both listed, and only the looku
   assert.deepEqual(tasks.map(({ slug }) => slug).sort(), ['a', 'b']);
 
   const ran = await runInProcess(h, worktreeOf(app, 'a'), 'show');
-  assert.equal(ran.status, 1, ran.stderr);
+  assert.equal(ran.status, 6, ran.stderr);
   assert.match(ran.stderr, /\ba\b.*\bb\b|\bb\b.*\ba\b/);
 });
 
@@ -581,14 +581,14 @@ test('an active record whose worktree path is a checkout of a repo with another 
   assert.ok(existsSync(folder), 'retire removed the checkout of the other repo');
 });
 
-test('ledger task retire with no slug, in a folder two active records name, refuses, names both slugs, and removes nothing', async (t) => {
+test('ledger task retire with no slug, in a folder two active records name, refuses with exit 6 for a person to pick one, names both slugs, and removes nothing', async (t) => {
   const { h, app, key, store, addTask } = setup(t);
   addTask({ slug: 'a' });
   store().active.write(key, 'b', ledgerText({ slug: 'b', main: app, worktree: worktreeOf(app, 'a') }));
 
   for (const flags of [[], ['--force']]) {
     const ran = await runInProcess(h, worktreeOf(app, 'a'), 'task', 'retire', ...flags);
-    assert.equal(ran.status, 1, ran.stdout);
+    assert.equal(ran.status, 6, ran.stdout);
     assert.match(ran.stderr, /\ba\b.*\bb\b|\bb\b.*\ba\b/, flags.join(' '));
   }
   assert.ok(existsSync(worktreeOf(app, 'a')));
@@ -684,7 +684,7 @@ test('store migrate --to sqlite stops, and changes nothing, when an active slug 
 
     const ran = await runInProcess(h, h, 'store', 'migrate', '--to', 'sqlite');
 
-    assert.equal(ran.status, 1, `${clash}: ${ran.stdout}`);
+    assert.equal(ran.status, 6, `${clash}: ${ran.stdout}`);
     assert.match(ran.stderr, /stopped, and nothing changed/, clash);
     assert.ok(ran.stderr.includes(clash === 'backlog' ? 'x' : worktreeOf(app, 'x')), ran.stderr);
     assert.equal(existsSync(path.join(h, '.claude/ledger-settings.json')), false, `${clash}: the setting was switched`);

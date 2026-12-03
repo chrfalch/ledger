@@ -71,7 +71,8 @@ The agent:
    types a command that the agent already knows. The widget is for questions
    with fixed answers. In an open discussion the agent asks in plain text.
 4. **Stop is always one choice away.** Every widget at a gate has a Close
-   option.
+   option. The finalize gate's Retire or Keep question has Keep instead,
+   which stops just as Close does (D60).
 5. **Small context.** The ledger stays under about 4k tokens. Subagent output
    goes into the ledger as a short report, not a transcript. Frequent clear
    points keep each session small
@@ -321,6 +322,18 @@ on a tie, so no person has to merge it. Reason: with one file a label, two
 machines only ever meet on a label both first used, and choosing one whole
 entry is a merge with no text to join.
 
+### 5.6 Autonomy
+
+**Decision D59 (2026-12-02):** a task may carry an autonomy level. It is a
+line under `## Location`, `- autonomy: <level>`, set with
+`ledger notes autonomy <level>`. The levels are `ask`, `commit`, `push` and
+`pr`. A task without the line is at `ask`, so setting `ask` removes the line.
+`ledger notes check` names any other value. The level applies only at stage
+`pr`, and only when the last line of verify and of review is a pass, or of
+review alone for a docs task. A skipped stage does not count. An investigation task has no `pr` stage, so its level never applies.
+An agent changes the level only when the operator asks, as with labels.
+Section 11 says what the pr gate does with it.
+
 ## 6. When a task is required
 
 A task is required before the agent edits files, unless the operator says the
@@ -376,8 +389,11 @@ Every widget also has **Close**.
 5. **Clear point.** After each review verdict with work left, and when the
    session grows large, the agent offers a clear point (see
    [Sessions and clear points](#sessions-and-clear-points)).
-6. **PR.** Widget: *Commit, push and open the PR / Not yet / Close*. The agent
-   records the PR link with `ledger task pr <url>` (D19). The task moves to waiting.
+6. **PR.** Widget: *Commit, push and open the PR / Not yet / Close*. The
+   task's autonomy level can run some of these actions first; the widget then
+   asks only about the rest. When level `pr` applies, the gate prints no
+   question, and the agent asks nothing (D59). The agent records the PR link
+   with `ledger task pr <url>` (D19). The task moves to waiting.
 7. **Waiting.** At each session start, the tool checks the PR of every waiting
    task in the tree and reports what changed (D20). In a main checkout, it
    checks every waiting task of the repo. It asks gh about all PRs at once and
@@ -398,10 +414,15 @@ Every widget also has **Close**.
    default branch after the parent merges. Stacked PRs merge bottom-up.
 8. **Finalize.** Triggered when the task becomes done. The tool lists the
    valid actions: retire this task, retire other done tasks, start the next
-   child, or, when every child is done, finalize the parent. Widget
-   (multi-select): those actions + *Close*. `ledger task gate finalize`
-   prints it, with the other done tasks as one action, so the widget keeps to
-   three actions plus *Close* (D49). Other done tasks whose worktree is on
+   child, or, when every child is done, finalize the parent.
+   `ledger task gate finalize` prints one or two questions for one widget.
+   When this task can be retired, the first is single-select:
+   *Retire <slug> / Keep <slug>*. Keep leaves the task done, with its
+   worktree, branch and record. The second, when other actions remain, is
+   multi-select: those actions + *Close* (D60). When this task cannot be
+   retired, one multi-select question holds the actions + *Close*. The other
+   done tasks are one action, so a question keeps to three actions plus
+   *Close* (D49). Other done tasks whose worktree is on
    another machine are left out, as they cannot be retired here. Before each
    ticked retire, the agent runs a retire dry run, as the operating-model rule
    says, and stops on any problem. When the session is inside the worktree it
@@ -529,6 +550,7 @@ The agent changes a task only through `ledger` commands. **Decision D30
 | | `note "<text>"` | General notes (D29) |
 | | `next "<text>"` | Next step |
 | | `label add <label…>` / `label remove <label…>` | Labels of the task and its live descendants, and the colour of a label first used (D53, D54) |
+| | `autonomy <level>` | How far the agent goes at the pr gate without asking (D59) |
 | | `check` | Structure and size check |
 | `ledger tree` | `show [<slug>]`, `add`, `remove`, `start`, `order`, `depends`, `next` | Parents, children, order, dependencies; `add` copies the parent's labels (D16, D54) |
 | `ledger store` | `migrate`, `repair`, `check`, `sync` | The store (D1, D9) |
@@ -567,7 +589,8 @@ version is gone: with no worktree copy, nothing can drift.)
 
 - The tool prints the valid actions for the current gate as JSON. The agent
   turns them into a widget. The first option is the recommendation.
-- Each widget at a gate includes Close.
+- Each widget at a gate includes Close. The finalize gate's Retire or Keep
+  question has Keep instead (D60).
 - At most four questions per widget and four options per question. More
   choices are split across widgets.
 - A subagent cannot show a widget. It returns the options as text, and the
@@ -575,8 +598,12 @@ version is gone: with no worktree copy, nothing can drift.)
 - A question with an open answer (a name, a value) is asked as text and
   starts with ❓ (D37).
 - A gate gives at most three actions; Close is the fourth option (D33).
+  The finalize gate's Retire or Keep question has two options and no Close
+  (D60).
 - In a multi-select widget, Close ticked with other actions runs those
   actions, then closes. Close ticked alone runs nothing and closes (D34).
+  In the finalize gate's second question, Close does not undo the answer to
+  the first (D60).
 - The widget can hide the text above it. Each action in the tool's JSON has a
   label and a one-line description in plain words of what it changes. Each
   question makes sense alone. The recommended label ends with
@@ -585,6 +612,13 @@ version is gone: with no worktree copy, nothing can drift.)
   proposes the lessons, at most three, as a tick list. Close saves only the
   ticked lessons, then goes on to the finalize question instead of stopping
   (D56).
+- The pr gate follows the task's autonomy level. The question ends with the
+  level, such as "Autonomy: ask.". Before the level applies, it also says
+  why it is not used, and asks as at `ask`. Once it applies, the JSON has
+  `autonomy.run`: the actions the agent runs first, in order. At `commit`
+  the question then asks to push and open the PR. At `push` it asks to open
+  the PR. At `pr` the JSON holds no question, and the agent asks nothing
+  (D59).
 - Every plan starts with a plain summary of at most two sentences, stored
   in the ledger. The plan gate's question carries that summary and the step
   count, and the gate refuses a plan with no summary or no steps. The full
@@ -984,6 +1018,58 @@ Decided 2026-12-02:
   check and the answers to recommended options stay as D50 says. Reason:
   the operator had to type the command again after each retire, so a fleet
   stood still until a person came back.
+- **D58** Cleanup runs at fixed moments, not only on a warning. A turn that
+  opens a PR with `gh pr create` or `pull_request_create` records the open PR
+  and sheds, as `ledger task pr` does (`ledger task auto-pr`). Each clear
+  point (`/ledger:next`, `go`, `/ledger:close`) makes one
+  `ledger worktrees auto-clean` call: it prunes the finished task's build
+  folders and orphan build folders in every repo the store knows with a
+  checkout here, and starts a background clean of Claude session scratch
+  folders untouched for 7 days that are not the current session's, hold no
+  live claim and belong to this user. What that background clean frees is
+  reported at the next clear point. Each retire deletes orphan build folders.
+  Each run prints at most one line saying what it freed. Automatic cleanup touches only the
+  session's own task or folders that belong to no task. The warning level
+  default becomes 10% of the disk (D55's 20 GB was silent on a 927 GB disk
+  at 95% used). Simulator data and package caches stay manual.
+  Reason: measured 2026-12-02, a MacBook had 50 GB free, 23 GB of it held by
+  orphan build folders of another repo.
+- **D59** A task's autonomy level lets the agent commit, push or open the PR
+  without asking. The levels are `ask`, the default, `commit`, `push` and
+  `pr`. Each level runs the actions before it too. The level applies only
+  once verify and review have passed, at stage `pr`. A docs task has no
+  verify stage, so it needs only a passed review. The last pass, skip or
+  fail line of each check in the notes decides, and only a pass unlocks the
+  level. A check with no line does not unlock it either. Only the task's
+  own notes count, not a section copied from a child task. An archived
+  task gets no grant. The pr
+  gate prints the actions to run first, and asks only what is left. Action
+  `pr` means: open the pull request, then record it with `ledger task pr
+  <url>`. Once a PR is recorded, the gate runs nothing again. The operator
+  sets the level; an agent never changes it unasked.
+  Reason: on a trusted task, the approval question for the commit and push
+  only adds a wait (sections 5.6 and 11).
+- **D60** Retire <slug> and Keep <slug> are one single-select question of
+  the finalize gate, so the operator cannot pick both. Keep leaves the task
+  done, with its worktree, branch and record; `/ledger:retire <slug>` retires
+  it later. The other finalize actions form a second, multi-select question
+  with Close. When Retire is not offered, the finalize question is unchanged.
+  Other gates keep Close unchanged. Reason: decided 2026-12-02, the operator
+  could not tell Close from not retiring, and could tick Retire and Close
+  together.
+- **D61** A retire or an abandon settles the T3 Code thread that worked on
+  the task. A claim in T3 records its thread as `- thread: <id>` under
+  ## Location, from `$T3CODE_THREAD_ID`; a later claim from another thread
+  replaces it. Once it has deleted the active ledger, and before any hint or
+  fleet wake, the retire prints `settle-thread <id>`, and the ledger hooks
+  settle that thread with `t3_thread_organize`. It settles
+  none when another active task of the repo records the same thread, or when
+  the task's host is another machine. A task claimed in the thread later
+  unsettles it. Subagent threads are not settled on their own. Reason:
+  decided by the operator on 2026-12-02. Settle, not archive, because a
+  settled thread stays findable and `unsettle` undoes it. A thread on
+  another machine is skipped because nothing maps a host to its T3
+  environment.
 
 ## 15. From today to this spec
 
@@ -994,9 +1080,9 @@ Decided 2026-12-02:
 | Child order (D16) | `ledger tree order` and `ledger tree depends` set the order and dependency fields; a dependency may name a task in another repo as `<slug>@<address>`; `ledger tree next` and `ledger go <parent>` pick the first child in order whose dependencies are retired or done (`firstToStart` in `tools/ledger/write.ts`) | none |
 | Fleet (D50, D57) | `ledger tree ready <parent> [--json]` lists every ready backlog child in order and each running child (`changeParent` and `startable` in `tools/ledger/write.ts`); `/ledger:fleet` in `mods/ledger/commands/fleet.md` starts, watches and answers T3 threads; a retire of a child prints the line that wakes the thread of the parent's latest `fleet thread <id>` note (`wake-fleet` in `tools/ledger/retire.ts`) | none |
 | Ledger writes (D38) | `ledger notes` writes each item; the PreToolUse hook denies Edit, Write and MultiEdit of a store path and shell commands that write one: a redirect, tee, sed -i, cp, mv, rm, rmdir, touch, truncate, mkdir, ln, sqlite3 without -readonly on the database, git commands in the clone other than reads, and a git clone, a log, show, diff, diff-tree, diff-index or archive --output, or an archive -o into the store; a `--help` or `--version` before the first operand of cp, mv, rm, rmdir, touch, truncate, mkdir, ln or tee, with only options before it, counts as no write, and one after an operand as a file name, as the BSD tools of macOS read it; rm, rmdir and an mv source also count when they name a folder above the store, and a glob counts when it could match a store path; `ledger` itself is allowed unless it redirects into the store (`storeWriteReason` in `tools/ledger/hooks.ts`). The operator resolves a sync conflict in a terminal; the hook's reason and the sync's conflict messages tell an agent to ask them. The hook catches habit, not an adversary, so it misses interpreters, bash -c, eval, dd, rsync, install, chmod, find -delete, xargs from stdin, GIT_DIR=, variables other than HOME, pushd, where `cd -` leads, a command after a `case` pattern's `)`, symlinks through missing folders, git init with an explicit destination, git clone with no destination run inside the clone, `git config --file` on the clone's config, a target that starts with a command substitution (one that ends in `.claude/ledger.md` is still denied), cp -R of a folder's contents (`<src>/.`) over the store's parent, sqlite3 `file:` URIs with `mode=rw`, a `#` inside `$(...)`, which it reads as a comment as bash does, cp with a process substitution `<(...)` as a source, the arguments after a process substitution (`tee < <(printf x) .claude/ledger.md`), `git clone --separate-git-dir` into the store, and sqlite3 dot-commands that name another file (`.backup`, `.save`, `.output`); it counts a `cd` behind `&&` or `||` as run (`false && cd /tmp`), and of the cds in the branches of an `if` it counts the last in the text (`if true; then cd .claude; else cd /tmp; fi`), and it counts a cd inside a function definition as run even when the function is never called (`f() { cd ..; }`); it expands each brace group of a word without a cap on the words that makes, as habit commands hold few; it reads a shortened git apply long option (`--cach`, `--ind`, `--app`) as no option and does not count the file that `git apply --stat --build-fake-ancestor=<file>` writes; it does not unquote a quoted redirect target such as `>> $'ledger.md'`; it does not read `git archive -o<file>`, with the file attached to `-o`, as an output, counts every `-o` of a git archive, so one that names a store path denies even when a later `-o` wins, and counts an `-o` after `--` as an output; it does not check git `--output` targets outside the store root, such as the legacy .claude/ledger.md (`git diff --output=.claude/ledger.md HEAD`); it reads an option value of `--` as the end of options, so it does not see a `--dry-run` after it (`git fetch --server-option -- --dry-run`), and it reads a `--list` or `-l` after `git branch --format` or `--sort` as list mode, though git takes it as that option's value and creates the branch named after it (`git branch --format --list <name>`, `git branch --sort -l <name>`); it denies `git branch -a <name>` and `git branch -r <name>` in the clone, though git rejects both and creates nothing; it resolves a redirect on a `cd` command in the folder the cd leads to, though bash makes it in the folder it starts in (`cd .claude >ledger.md`); it matches a bracket class in a glob as the C locale does, and an unknown class (`[[:foo:]]`) as any one character; it keeps the folder unchanged after a cd to a path that is no folder, or that does not exist when the hook runs, so it denies a write that a failed cd skips (`cd /dev/null && printf x >> ledger.md`) and one into a folder an earlier command makes (`mkdir x && cd x`); it reads a `--help` after touch -d, -r or -t, truncate -s or -r, or mkdir -m as that option's value, so it denies the command though the tool rejects the value, and when it looks for that `--help` it does not skip the value of a long form (`--date`, `--reference`, `--size`, `--mode`); it reads a `{` after a process substitution as opening a group (`echo <(true) {`); it decodes a `$'...'` here-document delimiter one character per escape, so a delimiter of non-ASCII byte escapes (`$'\xC3\xA9'`) does not match the line bash ends on; and it does not join a here-document body that holds a command substitution with a line after it that ends in `&&` | none |
-| Gates and widgets (D3, D33–D37, D52) | `ledger task gate plan`, `pr`, `merge`, `goal`, `abandon` and `finalize` print the question as JSON: at most three actions, each with a label and a one-line description, the first ending in "(Recommended)", then Close (`buildGate` in `tools/ledger/gates.ts`); the plan question carries the plan summary and step count and is refused without them (`planQuestion` in `tools/ledger/gates.ts`, `setPlanSummary` in `tools/ledger/notes.ts`); the plan-approval condition is in `rules/10-operating-model.md`, and the multi-select Close rule, the ❓ rule and the walkthrough exception are in `rules/20-writing.md` | none |
+| Gates and widgets (D3, D33–D37, D52, D59, D60) | `ledger task gate plan`, `pr`, `merge`, `goal`, `abandon` and `finalize` print the question as JSON (`finalize` prints a list of one or two, see the Finalize row): at most three actions, each with a label and a one-line description, the first ending in "(Recommended)", then Close (`buildGate` in `tools/ledger/gates.ts`); the plan question carries the plan summary and step count and is refused without them (`planQuestion` in `tools/ledger/gates.ts`, `setPlanSummary` in `tools/ledger/notes.ts`); the pr question ends with the task's autonomy level and, once that applies, has `autonomy.run` and asks only what is left (`prQuestion` in `tools/ledger/gates.ts`, `setAutonomy` in `tools/ledger/notes.ts`, D59); the plan-approval condition is in `rules/10-operating-model.md`, and the multi-select Close rule, the ❓ rule and the walkthrough exception are in `rules/20-writing.md` | none |
 | Awareness (D26–D28) | the session start in a folder that owns a task gives a report of at most 20 lines in a fixed order: the task with its state, stage and kind; what needs the operator, in this order (what the PR check found, done tasks of its tree and of the task's own descendants, a merged PR named as such only when the task has one, open questions, blocked tasks of its path and siblings, tasks another session holds), at most 5 items; the path from the root; up to 8 siblings with their state; the Next step; and, for a task its parent lists, what the finalize question offers next in the tree, from the one decision function the report and the gate share (`nextInTree` in `tools/ledger/finalize.ts`; `sessionReport` in `tools/ledger/awareness.ts` maps its result to the line): the report asks it about the session's task at the session's checkout, as the gate does, with a `repoOf` that reads the store alone, so two checkouts whose repo key the store does not know are not one task; while the task has a child not retired, a child line with no ledger included, the child to start, else no line; otherwise, unless the parent has only an archive copy, which finalize does not count as a parent, the task to start next, else the siblings not yet retired, a child line with no ledger included, up to 8 and then how many more, that must be retired before the parent finalizes, else that the parent finalizes next; a bare child line marked started names a child even when no ledger has its slug, so it is such a line, not prose, while a bare line marked retired with no ledger left is a child whose archive copy was deleted and blocks nothing (`namedChildren` in `tools/ledger/tasks.ts`); a child counts as open by its ledger, not by the mark on its line under Children, as finalize counts it; the walk down a tree resolves each child line against the main its parent was resolved at, as finalize does, never against the main a child's record names, which may be relative, and a parent or root is walked at the main it was found at; a main checkout, or a folder that owns no task, gets what the PR check found, then the open trees of its repo, at most 12 and fewer when the PR lines need the room, each live task under a tree its parent lists it in or else heading its own, with lost children not counted as open, and the question to ask the operator, a new task or quick work alone when no tree is open (`openTreesReport`); the report reads every task from the store alone, with no git call per task (`storedTasks`), and finds a task in another repo by the main its record names, never by git there, so one the store cannot place counts as not found (`storedRepoOf`); a done task's line points to `ledger task gate finalize <slug>`, with `--` before a slug that starts with `-`, and for a task of another repo with `@<main>` only when the store knows a checkout of its repo: the checkout the walk down the tree found the task at, not the main its record names, which may be stale; for a task of another repo whose checkout the store does not know, the line says to ask that gate, with the slug alone, from a checkout of its repo (`finalizeAdvice` in `tools/ledger/awareness.ts`, which names the gate with `gateCommand` in `tools/ledger/write.ts`); hook failures, the sync notice and migration hints stay outside the report; `ledger statusline <folder>` prints `<slug> · <stage>`, with the state when it is parked, blocked, waiting or done, from the store alone: no pull, no gh (`statusLineText`), and `hooks/statusline.sh` shows it after the branch | `ledger session --tree` and the refresh at prompt submit (section 12) are not built; the session start gives the report itself |
-| Finalize (D21, D49) | `ledger task gate finalize [<slug>]` prints the finalize question as JSON: retire the task when it has no child left, the other done tasks of the repo as one action, except those on another machine, then start the next child of its parent, or finalize the parent when every other child is retired; a parent with a child left offers to start that child instead; the retire says the session leaves the worktree first when it runs inside it (`finalizeQuestion` in `tools/ledger/finalize.ts`, `nextToStart` in `tools/ledger/write.ts`, `buildGate` in `tools/ledger/gates.ts`); the dry run before each retire and the repeat for the parent are in `rules/10-operating-model.md`; retire updates the parent and points to the parent's finalize question when no child is left (`parentActions` in `tools/ledger/retire.ts`) | none |
+| Finalize (D21, D49, D60) | `ledger task gate finalize [<slug>]` prints a JSON list of one or two questions: when the task has no child left, a single-select Retire or Keep with no Close, then a multi-select question of the other actions plus Close; else one multi-select question. The other actions are the other done tasks of the repo as one action, except those on another machine, then start the next child of its parent, or finalize the parent when every other child is retired; a parent with a child left offers to start that child instead; the retire says the session leaves the worktree first when it runs inside it (`finalizeQuestion` in `tools/ledger/finalize.ts`, `nextToStart` in `tools/ledger/write.ts`, `buildGate` in `tools/ledger/gates.ts`); the dry run before each retire and the repeat for the parent are in `rules/10-operating-model.md`; retire updates the parent and points to the parent's finalize question when no child is left (`parentActions` in `tools/ledger/retire.ts`) | none |
 | Retro (D56) | `ledger task gate retro [<slug>] --lesson "<label> — <description>"` prints the retro question as JSON: a multi-select tick list of at most three lessons, the first recommended, and a Close that saves only the ticked lessons and goes on to finalize; a lesson on two lines, a label used twice or a label named Close is refused (`retroQuestion` in `tools/ledger/gates.ts`, the `--lesson` option in `tools/ledger/cli.ts`); when to ask it, before the finalize question, and where ticked lessons go are in the End of task bullet of `rules/10-operating-model.md` | none |
 | PR waiting (D19, D20, D39) | not tracked | `ledger task pr`; waiting state refused without a PR link; GitHub check at session start |
 | Proof (D40–D42) | unit tests (see [LLP 0000, Checks](0000-ledger-architecture.explainer.md#checks)); the rule in `rules/10-operating-model.md` that a run of zero tests is not a pass | scripted agent runs: full lifecycle, failed review, Close-then-resume; run on demand and before release |
@@ -1012,6 +1098,7 @@ Decided 2026-12-02:
 | Deploy migration (D48) | `ledger store migrate --pending` lists the one-time moves from their own dry runs (`tools/ledger/pending.ts`); `bin/deploy` offers them after Deploy, has a Migrate menu entry, and runs them with `--migrate` (`tools/deploy.ts`, `tools/wizard.ts`) | none |
 | Task kinds (D14) | none; every task is treated as code | `--kind`; stages per kind |
 | Claims (D5, D17) | `ledger task claim` with expiry; `ledger go` claims on start | none |
+| Thread settle (D61) | a claim in T3 records `- thread: <id>` (`inThread` in `tools/ledger/claims.ts`); a retire or abandon prints `settle-thread <id>` after it deletes the active ledger, before any hint or fleet wake (`settle-thread` in `tools/ledger/retire.ts`); the hooks settle each such thread after `/ledger:retire` and after a successful Bash call whose only command, after any `cd`, is `ledger task retire` or `abandon` without `--dry-run`, and unsettle the calling thread when a `go <slug>` prompt or `/ledger:go` claims a task (`settleT3Thread` and `unsettleT3Thread` in `mods/ledger/hooks/t3.ts`) | none |
 | Clear points (D13) | rule text; operator types `/ledger:next` | offer after review and on size; agent starts `/ledger:next` after the widget choice |
 | Start step (D18) | `ledger go` installs packages, claims the task, and files its active record under the repo's key, naming its worktree (`promote` in `tools/ledger/write.ts`) | none |
 | Session start list | can be out of date when another session changes tasks | read the tree from the store at session start (D8, D9) |

@@ -44,7 +44,7 @@ import {
   unsafeEntries,
   withCloneLock,
 } from './clone.js';
-import { fail, Failure } from './failure.js';
+import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { isFolder, isTaken, writeAtomic } from './files.js';
 import { gh } from './git.js';
 import { earlier, labelColourJson, parseLabelColour, type LabelColour } from './labels.js';
@@ -85,10 +85,19 @@ export function limitGhWaitForTests(ms: number): void {
   ghWaitMs = ms;
 }
 
-/** The `fields` gh gives for `repo`, or why gh gave none, as the end of a sentence, redacted. */
-function viewRepo(paths: LedgerPaths, repo: string, fields: string): { view: RepoView } | { reason: string } {
+/**
+ * Why gh does not confirm that a repository is private, as the end of a sentence, redacted, and the exit code: a gh that
+ * failed for a reason a retry may clear exits 1, anything else needs the operator.
+ */
+type NotPrivate = { reason: string; exitCode: number };
+
+/** The `fields` gh gives for `repo`, or why gh gave none. */
+function viewRepo(paths: LedgerPaths, repo: string, fields: string): { view: RepoView } | NotPrivate {
   const answer = gh(paths.home, ['repo', 'view', repo, '--json', fields], { timeoutMs: ghWaitMs });
-  if (!answer.ok) return { reason: redacted(`it asks gh whether ${repo} is private, and ${answer.error}. Install gh and run gh auth login, then try again.`) };
+  if (!answer.ok) {
+    const reason = redacted(`it asks gh whether ${repo} is private, and ${answer.error}. Install gh and run gh auth login, then try again.`);
+    return { reason, exitCode: answer.unusable === undefined ? 1 : NEEDS_OPERATOR };
+  }
   try {
     const view: unknown = JSON.parse(answer.stdout);
     return { view: typeof view === 'object' && view !== null ? view : {} };
@@ -98,17 +107,17 @@ function viewRepo(paths: LedgerPaths, repo: string, fields: string): { view: Rep
   }
 }
 
-/** Why `visibility` is not that of a private repository, as the end of a sentence, redacted; undefined when it is. */
-function notPrivateBecause(repo: string, { visibility }: RepoView): string | undefined {
+/** Why `visibility` is not that of a private repository; undefined when it is. */
+function notPrivateBecause(repo: string, { visibility }: RepoView): NotPrivate | undefined {
   if (visibility === 'PRIVATE') return undefined;
   const is = typeof visibility === 'string' ? visibility : 'of a visibility gh did not name';
-  return redacted(`${repo} is ${is}, not PRIVATE. Ledgers hold notes about your work, so git storage pushes only to a private repository.`);
+  return { reason: redacted(`${repo} is ${is}, not PRIVATE. Ledgers hold notes about your work, so git storage pushes only to a private repository.`), exitCode: NEEDS_OPERATOR };
 }
 
-/** Why gh does not confirm that `repo` is private, as the end of a sentence; undefined when it does. */
-function notPrivate(paths: LedgerPaths, repo: string): string | undefined {
+/** Why gh does not confirm that `repo` is private; undefined when it does. */
+function notPrivate(paths: LedgerPaths, repo: string): NotPrivate | undefined {
   const answer = viewRepo(paths, repo, 'visibility');
-  return 'reason' in answer ? answer.reason : notPrivateBecause(repo, answer.view);
+  return 'reason' in answer ? answer : notPrivateBecause(repo, answer.view);
 }
 
 /** Kept in the clone's own git config: when gh last said which repository is private. */
@@ -134,8 +143,8 @@ function checkPrivate(paths: LedgerPaths, clone: string, repo: string, daily: bo
       redacted(`Nothing was pulled or pushed: ledger could not write ${paths.tilde(marker)}, which keeps later syncs from pushing should gh say ${repo} is not private, so it did not ask gh: ${(error as Error).message}`),
     );
   }
-  const reason = notPrivate(paths, repo);
-  if (reason === undefined) {
+  const unconfirmed = notPrivate(paths, repo);
+  if (unconfirmed === undefined) {
     return withCloneLock(clone, () => {
       must(cloneGit(clone, ['config', CHECKED, `${runClock().now().getTime()} ${repo}`]));
       // Another text is from a check that started later, whose answer this older one must not undo.
@@ -156,7 +165,7 @@ function checkPrivate(paths: LedgerPaths, clone: string, repo: string, daily: bo
     forgot = forget();
   }
   const kept = cloneGit(clone, ['config', '--get-all', CHECKED]).ok ? `\nGit could not remove the earlier check that it is private from the git config of ${paths.tilde(clone)}: ${forgot.stderr}` : '';
-  throw new SyncProblem('private', `Nothing was pulled or pushed: ${reason}${kept}`);
+  throw new SyncProblem('private', `Nothing was pulled or pushed: ${unconfirmed.reason}${kept}`, unconfirmed.exitCode);
 }
 
 /** Writes the not-private marker with a text no other check writes, and gives that text. */
@@ -242,8 +251,8 @@ export function initSync(paths: LedgerPaths, url: string, line: Line): void {
 
 function initLocked(paths: LedgerPaths, url: string, repo: string, line: Line): void {
   const answer = viewRepo(paths, repo, 'visibility,isEmpty');
-  const reason = 'reason' in answer ? answer.reason : notPrivateBecause(repo, answer.view);
-  if (reason !== undefined) fail(`${STOPPED}: ${reason}`);
+  const unconfirmed = 'reason' in answer ? answer : notPrivateBecause(repo, answer.view);
+  if (unconfirmed !== undefined) fail(`${STOPPED}: ${unconfirmed.reason}`, unconfirmed.exitCode);
   const { isEmpty } = 'view' in answer ? answer.view : {};
   if (typeof isEmpty !== 'boolean') fail(`${STOPPED}: gh did not say whether ${redacted(repo)} is empty. Update gh, then try again.`);
   const { clone } = clonePaths(paths);
@@ -283,7 +292,7 @@ function initLocked(paths: LedgerPaths, url: string, repo: string, line: Line): 
   try {
     syncLedgers(paths, () => {}, { daily: true });
   } catch (error) {
-    fail(`Set up git storage in ${where}, but its first push to ${shown} failed: ${(error as Error).message}\nRun ledger store sync to push it.`);
+    fail(`Set up git storage in ${where}, but its first push to ${shown} failed: ${(error as Error).message}\nRun ledger store sync to push it.`, error instanceof Failure ? error.exitCode : 1);
   }
   cloneGit(clone, ['branch', '--quiet', '--set-upstream-to=origin/main']);
   line(`Set up git storage in ${where} and pushed its layout to ${shown}.`);
@@ -320,7 +329,7 @@ function checkOut(clone: string, shown: string): void {
   const noMarker = `${STOPPED} on the remote: ${shown} has commits but no ${MARKER} file at the root of its default branch, so it holds no ledgers. Use an empty private repository, or one that ledger store sync init set up.`;
   if (!refExists(clone, `HEAD:${MARKER}`)) fail(noMarker);
   const unsafe = unique([...unsafeEntries(clone, 'HEAD'), ...unsafeChanges(clone, ['HEAD'])]);
-  if (unsafe.length > 0) fail(`${STOPPED}: the history of ${shown} holds ${shownPaths(unsafe)}. Ledger checks out only ledgers and its marker, as plain files: no symbolic link, executable file or other path.`);
+  if (unsafe.length > 0) needsOperator(`${STOPPED}: the history of ${shown} holds ${shownPaths(unsafe)}. Ledger checks out only ledgers and its marker, as plain files: no symbolic link, executable file or other path.`);
   must(cloneGit(clone, ['reset', '--quiet', '--hard', 'HEAD']));
   if (!isKnownFormat(markerFormat(clone))) fail(`${STOPPED} on the remote: the ${MARKER} file of ${shown} names a format this ledger does not know. Update ledger, then try again.`);
   for (const folder of ['backlog', 'active', 'archive']) mkdirSync(path.join(clone, folder), { recursive: true });
@@ -330,11 +339,18 @@ function checkOut(clone: string, shown: string): void {
 function checkExisting(paths: LedgerPaths, url: string, line: Line): void {
   const { clone } = clonePaths(paths);
   const [where, shown] = [paths.tilde(clone), redacted(url)];
-  const isClone = isFolder(path.join(clone, '.git')) && cloneGit(clone, ['rev-parse', '--show-toplevel']).stdout.trim() === realPath(clone);
-  const configured = isClone ? cloneGit(clone, ['config', '--get', 'remote.origin.url']).stdout.trim() : '';
+  const top = isFolder(path.join(clone, '.git')) ? cloneGit(clone, ['rev-parse', '--show-toplevel']) : undefined;
+  if (top !== undefined && !top.ok) fail(`${STOPPED}: git could not read ${where}: ${top.stderr || 'no error text'}`);
+  const isClone = top?.stdout.trim() === realPath(clone);
+  const origin = isClone ? cloneGit(clone, ['config', '--get', 'remote.origin.url']) : undefined;
+  // git config --get exits 1, silently, for a key that is not set; it exits 1 with an error, or another code, when it
+  // cannot read the config.
+  const unset = origin?.status === 1 && origin.stderr.trim() === '';
+  if (origin !== undefined && !origin.ok && !unset) fail(`${STOPPED}: git could not read the origin of ${where}: ${origin.stderr || 'no error text'}`);
+  const configured = origin?.ok ? origin.stdout.trim() : '';
   if (configured !== url) {
     const what = configured === '' ? 'is not a clone of it' : `is a clone of ${redacted(configured)}`;
-    fail(`${STOPPED}: ${where} already exists and ${what}, not of ${shown}. Move ${where} away, or run ledger store sync init with the URL it was set up with.`);
+    needsOperator(`${STOPPED}: ${where} already exists and ${what}, not of ${shown}. Move ${where} away, or run ledger store sync init with the URL it was set up with.`);
   }
   const problem = cloneProblem(clone);
   if (problem !== undefined) fail(`${STOPPED}: ${where} is a clone of ${shown}, but ${problem}.`);
@@ -584,11 +600,20 @@ function rebaseOnto({ clone, where, remote }: Sync, { upstream, incoming }: { up
   cloneGit(clone, ['rebase', '--abort'], { deadline });
   clearLeftoverRebase(clone, deadline);
   if (rebased.timedOut || isTimeout(stopped)) throw undoneInTime(remote);
-  if (stopped !== undefined) {
-    throw new SyncProblem('conflict', `The pull from ${remote.shown} stopped while it settled a conflict, so it was undone and nothing was pushed.\n${messageOf(stopped)}\n${ASK_THE_OPERATOR}`);
-  }
-  if (conflicted.length === 0) throw new SyncProblem('conflict', `The pull from ${remote.shown} failed, so nothing was pushed.\n${rebased.stderr.trimEnd()}\n${ASK_THE_OPERATOR}`);
+  // Had the abort left a rebase behind, clearLeftoverRebase would have thrown for a person: the pull is undone, so a retry may work.
+  if (stopped !== undefined) throw stoppedSettling(remote, stopped);
+  if (conflicted.length === 0) throw new SyncProblem('git', `The pull from ${remote.shown} failed, so it was undone and nothing was pushed; the next sync pulls again.\n${rebased.stderr.trimEnd()}`);
   throw handMerge({ where, remote }, upstream, { conflicted, deletions, stale: staleRecords(clone, before, { before, incoming }, deadline) });
+}
+
+/**
+ * The problem of a pull that `stopped`, the error thrown while it settled a conflict, after the pull was undone: for a
+ * person only when that error was, as a retry may otherwise work.
+ */
+export function stoppedSettling({ shown }: Pick<Remote, 'shown'>, stopped: unknown): SyncProblem {
+  const undone = `The pull from ${shown} stopped while it settled a conflict, so it was undone and nothing was pushed`;
+  if (stopped instanceof Failure && stopped.exitCode === NEEDS_OPERATOR) return new SyncProblem('conflict', `${undone}.\n${messageOf(stopped)}\n${ASK_THE_OPERATOR}`);
+  return new SyncProblem('git', `${undone}; the next sync pulls again.\n${messageOf(stopped)}`);
 }
 
 /**
@@ -800,7 +825,7 @@ function keepRemoteMoves(sync: Pick<Sync, 'clone' | 'where' | 'remote'>, pulled:
     if (isTimeout(error)) throw undoneInTime(remote);
     // A conflict is the steps to merge by hand for the stale records; git itself fails with another problem.
     if (error instanceof SyncProblem && error.problem === 'conflict') throw error;
-    throw new SyncProblem('conflict', `The pull from ${remote.shown} was undone, as keeping the remote's archive copies and deletions failed, so nothing was pushed.\n${messageOf(error)}\n${ASK_THE_OPERATOR}`);
+    throw new SyncProblem('git', `The pull from ${remote.shown} was undone, as keeping the remote's archive copies and deletions failed, so nothing was pushed; the next sync pulls again.\n${messageOf(error)}`);
   }
 }
 

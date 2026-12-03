@@ -35,11 +35,16 @@ function setup(t: TestContext) {
   return { h, app, file, fake, worktree: worktreeOf(app, 'fix-login') };
 }
 
-type Env = { now: string; session?: string; input?: string };
+type Env = { now: string; session?: string; thread?: string; input?: string };
 
-/** `ledger` at the time `now`, in the session `session`; neither comes from the environment the tests run in. */
-const run = (h: string, cwd: string, { now, session, input }: Env, ...args: string[]): Promise<Ran> =>
-  runInProcessWith(h, cwd, { clock: fakeClock(now), env: session === undefined ? {} : { CLAUDE_CODE_SESSION_ID: session }, input }, ...args);
+/** `ledger` at the time `now`, in the session `session` of the T3 thread `thread`; none of them comes from the environment the tests run in. */
+const run = (h: string, cwd: string, { now, session, thread, input }: Env, ...args: string[]): Promise<Ran> =>
+  runInProcessWith(
+    h,
+    cwd,
+    { clock: fakeClock(now), env: { ...(session === undefined ? {} : { CLAUDE_CODE_SESSION_ID: session }), ...(thread === undefined ? {} : { T3CODE_THREAD_ID: thread }) }, input },
+    ...args,
+  );
 
 function exits(ran: Ran, status: number): Ran {
   assert.equal(ran.status, status, `exit ${status} expected; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
@@ -447,6 +452,40 @@ test('claim --from with no claim claims the task as claim does', async (t) => {
   const { h, app, file } = setup(t);
   exits(await run(h, app, { now: T0 }, 'task', 'claim', 'fix-login', '--session', 'new', '--from', 'old'), 0);
   assert.equal(claimOf(file), claimLine('new', T0, T0));
+});
+
+const THREAD_LINES = /^- thread: .*$/gm;
+const threadsOf = (file: string): string[] => readLedgerFile(file).match(THREAD_LINES) ?? [];
+
+test('a claim in a T3 thread records the thread under ## Location, and a claim from another thread replaces it', async (t) => {
+  const { h, app, file } = setup(t);
+  exits(await run(h, app, { now: T0, thread: 'T-1' }, 'task', 'claim', 'fix-login', '--session', 's1'), 0);
+  assert.deepEqual(threadsOf(file), ['- thread: T-1']);
+  assert.match(readLedgerFile(file), /## Location\n(?:- .*\n)*- thread: T-1\n/);
+  exits(await run(h, app, { now: later(1), thread: 'T-2' }, 'task', 'claim', 'fix-login', '--session', 's2', '--take-over'), 0);
+  assert.deepEqual(threadsOf(file), ['- thread: T-2']);
+});
+
+test('a claim with no T3 thread, or an empty one, writes no thread and keeps the one recorded', async (t) => {
+  const { h, app, file } = setup(t);
+  exits(await run(h, app, { now: T0 }, 'task', 'claim', 'fix-login', '--session', 's1'), 0);
+  assert.deepEqual(threadsOf(file), []);
+  exits(await run(h, app, { now: T0, thread: 'T-1' }, 'task', 'claim', 'fix-login', '--session', 's1'), 0);
+  for (const thread of [undefined, '']) {
+    exits(await run(h, app, { now: T0, thread }, 'task', 'claim', 'fix-login', '--session', 's1'), 0);
+    assert.deepEqual(threadsOf(file), ['- thread: T-1']);
+  }
+});
+
+test('go records the T3 thread of the session it claims for, also for a backlog task it starts; with no session known it records none', async (t) => {
+  const { h, app, file } = setup(t);
+  backlogTask(h, app, { slug: 'next-up' });
+  exits(await run(h, app, { now: T0, thread: 'T-1' }, 'go', 'fix-login'), 0);
+  assert.deepEqual(threadsOf(file), []);
+  exits(await run(h, app, { now: T0, session: 's1', thread: 'T-1' }, 'go', 'fix-login'), 0);
+  assert.deepEqual(threadsOf(file), ['- thread: T-1']);
+  exits(await run(h, app, { now: T0, session: 's1', thread: 'T-2' }, 'go', 'next-up'), 0);
+  assert.deepEqual(threadsOf(activeFile(h, app, 'next-up')), ['- thread: T-2']);
 });
 
 test('the hook input gives the session id', () => {

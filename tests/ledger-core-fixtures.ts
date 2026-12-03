@@ -114,8 +114,14 @@ export function commandEnv(home: string): NodeJS.ProcessEnv {
     GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'),
     // Off, so that the free space of the machine never changes what a command prints.
     LEDGER_DISK_WARN_GB: '0',
+    // Inside the fake HOME, so that no test cleans the session folders of the real /tmp/claude-<uid>.
+    LEDGER_SCRATCH_ROOT: path.join(home, 'tmp-claude'),
+    // So that no clean-up of the scratch runs on after its test, in a HOME the test removes; a test runs clean-scratch itself.
+    LEDGER_TEST_NO_BACKGROUND_CLEAN: '1',
   };
   delete env.CLAUDE_CODE_SESSION_ID;
+  // A test run inside a T3 Code thread would otherwise record that thread on every claim.
+  delete env.T3CODE_THREAD_ID;
   return env;
 }
 
@@ -329,7 +335,7 @@ export function worktreeTask(h: string, main: string, fields: Omit<Fields, 'work
   const worktree = worktreeOf(main, fields.slug);
   git(h, main, 'worktree', 'add', '--quiet', '-b', `me/${fields.slug}`, worktree, 'main');
   const short = git(h, main, 'rev-parse', '--short', 'main');
-  mkdirSync(path.join(worktree, '.claude'));
+  mkdirSync(path.join(worktree, '.claude'), { recursive: true });
   return putActive(h, main, fields.slug, ledgerText({ ...fields, worktree, branch: `me/${fields.slug}`, base: `origin/main @ ${short}` }));
 }
 

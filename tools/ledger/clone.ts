@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, lstatSync, readdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { fail, Failure } from './failure.js';
+import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { folderOf, readFileAliases } from './file-store.js';
 import { folderEntries, isReadableFile, isTaken, readText, treeEntries, writeAtomic } from './files.js';
 import { withLock, type LockOptions } from './lock.js';
@@ -124,13 +124,20 @@ export function redacted(text: string): string {
 
 export type Problem = 'allowlist' | 'conflict' | 'secret' | 'network' | 'push' | 'git' | 'incoming' | 'private' | 'timeout';
 
-/** A sync that stopped for a reason a person must act on. The first line of the message says what, in one sentence. */
+/** The problems a retry cannot clear, as each needs a person to change the clone, the remote, or the gh login. */
+const NEEDS_A_PERSON: ReadonlySet<Problem> = new Set(['allowlist', 'conflict', 'secret', 'incoming', 'private']);
+
+/**
+ * A sync that stopped for a reason a person must act on. The first line of the message says what, in one sentence. It
+ * exits NEEDS_OPERATOR for a problem a retry cannot clear: by its kind, or as `exitCode` says for one a kind leaves open.
+ */
 export class SyncProblem extends Failure {
   constructor(
     readonly problem: Problem,
     message: string,
+    exitCode = NEEDS_A_PERSON.has(problem) ? NEEDS_OPERATOR : 1,
   ) {
-    super(message);
+    super(message, exitCode);
   }
 }
 
@@ -223,7 +230,8 @@ export const linkedGenerated = (clone: string): string[] => GENERATED.filter((na
 /**
  * What keeps `clone` from being git storage, or undefined when it is set up. Its .git is a folder of its own, not a
  * link or a file that points elsewhere, and git names the clone as its top folder, so no core.worktree sends a commit
- * to other files; the hooks folder is no link either, as the pre-push hook is written there. One git call, by `deadline`.
+ * to other files; the hooks folder is no link either, as the pre-push hook is written there. One git call, by `deadline`;
+ * when that git does not finish, which says nothing of the clone, this throws a failure a rerun may clear.
  */
 export function cloneProblem(clone: string, deadline?: number): string | undefined {
   const dotGit = lstatSync(path.join(clone, '.git'), { throwIfNoEntry: false });
@@ -235,7 +243,9 @@ export function cloneProblem(clone: string, deadline?: number): string | undefin
   if (!isKnownFormat(format)) return `its ${MARKER} file names a format this ledger does not know`;
   const linked = linkedGenerated(clone);
   if (linked.length > 0) return `${linked.join(', ')} is a symbolic link`;
-  const top = cloneGit(clone, ['rev-parse', '--show-toplevel'], { deadline }).stdout.trim();
+  const ran = cloneGit(clone, ['rev-parse', '--show-toplevel'], { deadline });
+  if (ran.status === null) fail(`git could not check the clone ${clone}: ${ran.stderr || 'it did not finish'}. Run the command again.`);
+  const top = ran.stdout.trim();
   return top !== '' && nativeRealPath(top) === nativeRealPath(clone) ? undefined : `git names ${top || 'no folder'} as its top folder, not the clone`;
 }
 
@@ -252,7 +262,7 @@ const nativeRealPath = (file: string): string | undefined => {
 export function setUpClone(paths: LedgerPaths): string {
   const { clone } = clonePaths(paths);
   const problem = cloneProblem(clone);
-  if (problem !== undefined) fail(`Git storage is not set up in ${paths.tilde(clone)}: ${problem}. Run ledger store sync init <url> with the URL of a private GitHub repository.`);
+  if (problem !== undefined) needsOperator(`Git storage is not set up in ${paths.tilde(clone)}: ${problem}. Run ledger store sync init <url> with the URL of a private GitHub repository.`);
   return clone;
 }
 
@@ -432,14 +442,15 @@ function gitLocks(real: string): GitLock[] {
   });
 }
 
-type Unknown = { unknown: string };
+/** Why lsof could not say; `timedOut` when the time ran out first, which says nothing of the locks. */
+type Unknown = { unknown: string; timedOut?: true };
 
 /** The names lsof prints (-Fn) for `args`, or why it could not say. */
 function lsofNames(args: string[], deadline?: number): string[] | Unknown {
   const timeout = Math.min(LSOF_TIMEOUT_MS, Math.min(deadline ?? Infinity, lastDeadline) - Date.now());
-  if (timeout <= 0) return { unknown: 'the time for it was up' };
+  if (timeout <= 0) return { unknown: 'the time for it was up', timedOut: true };
   const result = spawnSync('lsof', ['-w', '-Fn', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: runEnv(), timeout });
-  if (result.error) return { unknown: redacted(result.error.message) };
+  if (result.error) return { unknown: redacted(result.error.message), ...((result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT' ? { timedOut: true } : {}) };
   const stderr = result.stderr.trim();
   // Exit 1 with no error text is lsof's answer when no process has a file it was given open, or none matches.
   if ((result.status !== 0 && result.status !== 1) || stderr !== '') return { unknown: redacted(stderr || `lsof exited with ${result.status}`) };
@@ -483,21 +494,24 @@ export function clearStaleGitLocks(clone: string, deadline?: number, warn = warn
   if (locks.length === 0) return;
   const where = shownClone(clone);
   const names = locks.map(({ name }) => name).join(', ');
-  const kept = (why: string[], advice = 'Wait for that git to finish, then run ledger store sync.'): SyncProblem =>
-    new SyncProblem('git', [`${names} in ${where} ${locks.length === 1 ? 'was' : 'were'} not removed, so nothing was committed or pushed.`, ...why, advice].join('\n'));
+  const kept = (exitCode: number, why: string[], advice = 'Wait for that git to finish, then run ledger store sync.'): SyncProblem =>
+    new SyncProblem('git', [`${names} in ${where} ${locks.length === 1 ? 'was' : 'were'} not removed, so nothing was committed or pushed.`, ...why, advice].join('\n'), exitCode);
   // An mtime is on the file system's clock, so the age is taken on real time, not on the run's clock.
   const now = Date.now();
   const young = locks.filter(({ mtimeMs }) => now - mtimeMs <= STALE_GIT_LOCK_MS);
-  if (young.length > 0) throw kept(young.map(({ name, mtimeMs }) => `${name} is ${ageText(Math.max(0, now - mtimeMs))} old: the git that took it may still be running.`));
+  // A lock that a running git or program may still hold, young or in use, clears once that program ends, so waiting and a
+  // retry may work. Only a lock whose use ledger cannot check needs a person; one it ran out of time to check does not.
+  if (young.length > 0) throw kept(1, young.map(({ name, mtimeMs }) => `${name} is ${ageText(Math.max(0, now - mtimeMs))} old: the git that took it may still be running.`));
   const users = lockUsers(real, locks, deadline);
+  if ('unknown' in users && users.timedOut) throw kept(1, ['Ledger ran out of time while it checked for a running git.'], 'Run ledger store sync to check again.');
   if ('unknown' in users) {
-    throw kept([`Ledger could not check for a running git: ${users.unknown}.`], `Once no git runs in ${where}, ${names} may be removed there by hand; then run ledger store sync.\n${ASK_THE_OPERATOR}`);
+    throw kept(NEEDS_OPERATOR, [`Ledger could not check for a running git: ${users.unknown}.`], `Once no git runs in ${where}, ${names} may be removed there by hand; then run ledger store sync.\n${ASK_THE_OPERATOR}`);
   }
   const inUse = locks.flatMap(({ file, name }) => {
     if (users.open.includes(file)) return [`${name} is open in a running program.`];
     return users.gitRuns ? [`${name} may still be in use, as a git is running in ${where}.`] : [];
   });
-  if (inUse.length > 0) throw kept(inUse);
+  if (inUse.length > 0) throw kept(1, inUse);
   for (const { file, name, mtimeMs, ino } of locks) {
     // A lock removed by someone else since the check may have been taken again by a new git, which this must not break.
     const current = lstatSync(file, { throwIfNoEntry: false });
@@ -825,11 +839,14 @@ export const notLedgers = (files: string[]): string => {
 
 export const countOf = (clone: string, revs: string[]): number => Number(must(cloneGit(clone, ['rev-list', '--count', ...revs])).trim());
 
-/** The branch the clone has checked out; a detached HEAD stops a sync. */
+/** The branch the clone has checked out; a detached HEAD stops a sync for a person, and a git that fails stops it for a retry. */
 export function branchOf(clone: string, deadline?: number): string {
-  const branch = cloneGit(clone, ['symbolic-ref', '--quiet', '--short', 'HEAD'], { deadline }).stdout.trim();
-  if (branch === '') throw new SyncProblem('push', `${clone} has no branch checked out. Check one out, then run ledger store sync again.`);
-  return branch;
+  const ran = cloneGit(clone, ['symbolic-ref', '--quiet', '--short', 'HEAD'], { deadline });
+  const branch = ran.stdout.trim();
+  if (ran.ok && branch !== '') return branch;
+  // With --quiet, git says HEAD is no symbolic ref, a detached HEAD, by exit 1 alone.
+  if (ran.status === 1 && branch === '') throw new SyncProblem('push', `${clone} has no branch checked out. Check one out, then run ledger store sync again.`, NEEDS_OPERATOR);
+  throw new SyncProblem('push', `git could not read the branch checked out in ${clone}${ran.stderr ? `: ${ran.stderr}` : ''}. Run ledger store sync again.`);
 }
 
 export const isAncestor = (clone: string, ancestor: string, of: string, deadline?: number): boolean => cloneGit(clone, ['merge-base', '--is-ancestor', ancestor, of], { deadline }).ok;

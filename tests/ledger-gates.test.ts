@@ -22,6 +22,8 @@ const pick: GateDefinition = {
 
 const labels = ({ options }: GateQuestion): string[] => options.map(({ label }) => label);
 
+const withSuffix = (question: GateQuestion, suffix: string): GateQuestion => ({ ...question, question: `${question.question}${suffix}` });
+
 function assertQuestionShape(question: GateQuestion): void {
   assert.deepEqual(Object.keys(question).sort(), ['header', 'multiSelect', 'options', 'question']);
   assert.equal(typeof question.question, 'string');
@@ -90,6 +92,16 @@ test('the multi-select Close says ticked options run first, and alone it only st
   assert.match(close, /save where the task stands and stop/i);
   assert.match(close, /other ticked options run first/i);
   assert.match(close, /ticked alone, nothing else runs/i);
+});
+
+test('a gate with Close set to false has no Close option, only its actions', () => {
+  const question = buildGate({ ...pick, close: false }, 'fix-login');
+  assertQuestionShape(question);
+  assert.deepEqual(labels(question), ['First (Recommended)', 'Second']);
+});
+
+test('a gate with Close set to false and one action is refused, as the question would have one option', () => {
+  assert.throws(() => buildGate({ ...pick, close: false, actions: [pick.actions[0]] }), /at least two actions when it has no Close/);
 });
 
 test('a gate with more than three actions, or none, is refused', () => {
@@ -203,14 +215,174 @@ test('ledger task gate takes the slug of the worktree it runs in', async (t) => 
   const task = tree(t);
   worktreeTask(task, { slug: 'fix-login' });
   const question = JSON.parse(ok(await gate(task, worktreeOf(task.app, 'fix-login'), 'pr'))) as GateQuestion;
-  assert.deepEqual(question, gateQuestion('pr', 'fix-login'));
+  assert.deepEqual(question, withSuffix(gateQuestion('pr', 'fix-login'), ' Autonomy: ask.'));
 });
 
 test('ledger task gate in an untitled worktree ledger takes the folder slug', async (t) => {
   const task = tree(t);
   worktreeTask(task, { slug: 'fix-login' }, (text) => text.replace('# Task ledger — fix-login', '# Task ledger — <slug>'));
   const question = JSON.parse(ok(await gate(task, worktreeOf(task.app, 'fix-login'), 'pr'))) as GateQuestion;
-  assert.deepEqual(question, gateQuestion('pr', 'fix-login'));
+  assert.deepEqual(question, withSuffix(gateQuestion('pr', 'fix-login'), ' Autonomy: ask.'));
+});
+
+/** A worktree task `fix-login` with `location` as extra bullets under ## Location, and `notes` under ## Notes; gives the pr gate's JSON for it. */
+async function prGate(t: TestContext, location: Record<string, string>, notes: string[] = []): Promise<Record<string, unknown>> {
+  const task = tree(t);
+  const bullets = Object.entries(location).map(([key, value]) => `- ${key}: ${value}`);
+  const notesSection = notes.length === 0 ? '' : ['## Notes', ...notes, ''].join('\n');
+  worktreeTask(task, { slug: 'fix-login' }, (text) => text.replace('- design refs: none\n', ['- design refs: none', ...bullets, ''].join('\n')) + notesSection);
+  const printed = JSON.parse(ok(await gate(task, worktreeOf(task.app, 'fix-login'), 'pr'))) as Record<string, unknown>;
+  assert.deepEqual(JSON.parse(ok(await gate(task, task.app, 'pr', 'fix-login'))), printed);
+  return printed;
+}
+
+const ASK_TODAY = gateQuestion('pr', 'fix-login');
+
+test('the pr gate of a task with no autonomy, or autonomy ask, asks as before and says Autonomy: ask', async (t) => {
+  for (const location of [{}, { stage: 'pr' }, { autonomy: 'ask', stage: 'pr' }] as Record<string, string>[]) {
+    const question = (await prGate(t, location)) as GateQuestion;
+    assertQuestionShape(question);
+    assert.deepEqual(question, withSuffix(ASK_TODAY, ' Autonomy: ask.'), JSON.stringify(location));
+  }
+});
+
+test('the pr gate before verify and review have both passed asks as before and says the autonomy is not used', async (t) => {
+  for (const autonomy of ['commit', 'push', 'pr']) {
+    for (const stage of ['plan', 'build', 'review']) {
+      const question = (await prGate(t, { autonomy, stage })) as GateQuestion;
+      assertQuestionShape(question);
+      assert.deepEqual(question, withSuffix(ASK_TODAY, ` Autonomy: ${autonomy}, not used: verify and review have not both passed.`), `${autonomy} at ${stage}`);
+    }
+  }
+  assert.deepEqual(await prGate(t, { autonomy: 'pr' }), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: verify and review have not both passed.'));
+});
+
+test('the pr gate of a docs task before review passed, and of a task past its pr stage, says why the autonomy is not used', async (t) => {
+  assert.deepEqual(await prGate(t, { kind: 'docs', autonomy: 'push', stage: 'review' }), withSuffix(ASK_TODAY, ' Autonomy: push, not used: review has not passed.'));
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'finished' }), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: the task is past its pr stage.'));
+});
+
+test('the pr gate of an investigation task never uses the autonomy, as the task has no PR stage', async (t) => {
+  for (const stage of ['review', 'finished']) {
+    assert.deepEqual(await prGate(t, { kind: 'investigation', autonomy: 'pr', stage }), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: the task has no PR stage.'));
+  }
+});
+
+/** The notes lines `ledger notes stage` writes, as tests/ledger-notes.test.ts pins them. */
+const stageLines = (...lines: string[]): string[] => lines.map((line) => `2026-11-20 stage ${line}`);
+const CHECKED = stageLines('plan pass', 'red pass', 'build pass', 'verify pass', 'review pass');
+
+test('the pr gate at stage pr does not use the autonomy when verify or review has no recorded pass', async (t) => {
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'pr' }), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: verify and review have no recorded pass.'));
+  const noReview = stageLines('plan pass', 'red pass', 'build pass', 'verify pass');
+  assert.deepEqual(await prGate(t, { autonomy: 'push', stage: 'pr' }, noReview), withSuffix(ASK_TODAY, ' Autonomy: push, not used: review has no recorded pass.'));
+});
+
+test('the pr gate at stage pr does not use the autonomy when verify or review was skipped, and says which', async (t) => {
+  const verifySkipped = stageLines('plan pass', 'red pass', 'build pass', 'verify skipped: no device', 'review pass');
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'pr' }, verifySkipped), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: verify was skipped.'));
+  const reviewSkipped = stageLines('plan pass', 'red pass', 'build pass', 'verify pass', 'review skipped: trivial');
+  assert.deepEqual(await prGate(t, { autonomy: 'commit', stage: 'pr' }, reviewSkipped), withSuffix(ASK_TODAY, ' Autonomy: commit, not used: review was skipped.'));
+  const bothSkipped = stageLines('plan pass', 'red pass', 'build pass', 'verify skipped: no device', 'review skipped: trivial');
+  assert.deepEqual(await prGate(t, { autonomy: 'push', stage: 'pr' }, bothSkipped), withSuffix(ASK_TODAY, ' Autonomy: push, not used: verify and review were skipped.'));
+  const docsReviewSkipped = stageLines('plan pass', 'build pass', 'review skipped: a typo');
+  assert.deepEqual(await prGate(t, { kind: 'docs', autonomy: 'pr', stage: 'pr' }, docsReviewSkipped), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: review was skipped.'));
+});
+
+test('the pr gate at stage pr does not use the autonomy when the last line of verify or review is a fail, even after a pass', async (t) => {
+  const reviewFailed = stageLines('plan pass', 'red pass', 'build pass', 'verify pass', 'review pass', 'review fail, back to build');
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'pr' }, reviewFailed), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: review failed.'));
+  const verifyFailed = stageLines('plan pass', 'red pass', 'build pass', 'verify pass', 'review pass', 'verify fail');
+  assert.deepEqual(await prGate(t, { autonomy: 'push', stage: 'pr' }, verifyFailed), withSuffix(ASK_TODAY, ' Autonomy: push, not used: verify failed.'));
+  const bothFailed = stageLines('plan pass', 'red pass', 'build pass', 'verify pass', 'review pass', 'verify fail', 'review fail, back to build');
+  assert.deepEqual(await prGate(t, { autonomy: 'commit', stage: 'pr' }, bothFailed), withSuffix(ASK_TODAY, ' Autonomy: commit, not used: verify and review failed.'));
+  const failedOverSkipped = stageLines('plan pass', 'red pass', 'build pass', 'verify skipped: no device', 'review fail');
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'pr' }, failedOverSkipped), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: review failed.'));
+  const docsReviewFailed = stageLines('plan pass', 'build pass', 'review pass', 'review fail, back to build');
+  assert.deepEqual(await prGate(t, { kind: 'docs', autonomy: 'pr', stage: 'pr' }, docsReviewFailed), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: review failed.'));
+});
+
+test('the pr gate goes by the last pass, skip or fail of each check: a pass after a skip and a fail back clears it, a skip after a pass does not', async (t) => {
+  const passedAfterSkip = stageLines('build pass', 'verify skipped: no device', 'review fail, back to build', 'build pass', 'verify pass', 'review pass');
+  assert.deepEqual((await prGate(t, { autonomy: 'pr', stage: 'pr' }, passedAfterSkip)).autonomy, { level: 'pr', run: ['commit', 'push', 'pr'] });
+  const skippedAfterPass = stageLines('build pass', 'verify pass', 'review fail, back to build', 'build pass', 'verify skipped: no device', 'review pass');
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'pr' }, skippedAfterPass), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: verify was skipped.'));
+});
+
+test('the pr gate of a task whose PR is recorded runs nothing again and says the PR is already open', async (t) => {
+  for (const stage of ['pr', 'finished']) {
+    const pr = 'https://github.com/me/app/pull/7';
+    assert.deepEqual(await prGate(t, { autonomy: 'pr', stage, pr }, CHECKED), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: the PR is already open.'), stage);
+  }
+});
+
+test('the pr gate reads the stage lines of the task own notes only, not those of a section copied into them', async (t) => {
+  const reviewSkipped = stageLines('plan pass', 'red pass', 'build pass', 'verify pass', 'review skipped: trivial');
+  const copiedPass = ['## Child reports', ...stageLines('verify pass', 'review pass')];
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'pr' }, [...reviewSkipped, ...copiedPass]), withSuffix(ASK_TODAY, ' Autonomy: pr, not used: review was skipped.'));
+  const noReview = stageLines('plan pass', 'red pass', 'build pass', 'verify pass');
+  assert.deepEqual(await prGate(t, { autonomy: 'push', stage: 'pr' }, [...noReview, ...copiedPass]), withSuffix(ASK_TODAY, ' Autonomy: push, not used: review has no recorded pass.'));
+});
+
+test('the pr gate refuses an archived task, so its autonomy runs nothing, and prints nothing', async (t) => {
+  const task = tree(t);
+  const fields = { slug: 'fix-login', worktree: worktreeOf(task.app, 'fix-login'), branch: 'me/fix-login', base: 'origin/main @ 1234567' };
+  const text = ledgerText(fields).replace('- design refs: none\n', '- design refs: none\n- autonomy: pr\n- stage: pr\n') + ['## Notes', ...CHECKED, ''].join('\n');
+  task.store.archive.write(repoKeyOf(task.app), '2026-11-20-fix-login', text);
+  const ran = await gate(task, task.app, 'pr', 'fix-login');
+  assert.equal(ran.status, 1);
+  assert.equal(ran.stdout, '');
+  assert.match(ran.stderr, /fix-login is retired: only its archive copy is left/);
+});
+
+test('at autonomy commit, once verify and review passed, the pr gate runs the commit and asks to push and open the PR', async (t) => {
+  const printed = await prGate(t, { autonomy: 'commit', stage: 'pr' }, CHECKED);
+  const { autonomy, ...question } = printed;
+  assert.deepEqual(autonomy, { level: 'commit', run: ['commit'] });
+  assertQuestionShape(question as GateQuestion);
+  assert.deepEqual(question, {
+    question: 'The changes of fix-login are committed. Push the branch and open its pull request? Autonomy: commit.',
+    header: 'Pull request',
+    multiSelect: false,
+    options: [
+      { label: 'Push and open the PR (Recommended)', description: 'Push the branch and open a pull request for review.' },
+      { label: 'Not yet', description: 'Nothing is pushed. The session waits for what you say next.' },
+      SINGLE_SELECT_CLOSE,
+    ],
+  });
+});
+
+test('at autonomy push, once verify and review passed, the pr gate runs the commit and push and asks to open the PR', async (t) => {
+  const printed = await prGate(t, { autonomy: 'push', stage: 'pr' }, CHECKED);
+  const { autonomy, ...question } = printed;
+  assert.deepEqual(autonomy, { level: 'push', run: ['commit', 'push'] });
+  assertQuestionShape(question as GateQuestion);
+  assert.deepEqual(question, {
+    question: 'The changes of fix-login are committed and pushed. Open its pull request? Autonomy: push.',
+    header: 'Pull request',
+    multiSelect: false,
+    options: [
+      { label: 'Open the PR (Recommended)', description: 'Open a pull request for review.' },
+      { label: 'Not yet', description: 'No pull request is opened. The session waits for what you say next.' },
+      SINGLE_SELECT_CLOSE,
+    ],
+  });
+  assert.deepEqual((await prGate(t, { kind: 'docs', autonomy: 'push', stage: 'pr' }, stageLines('plan pass', 'build pass', 'review pass'))).autonomy, { level: 'push', run: ['commit', 'push'] });
+});
+
+test('at autonomy pr, once verify and review passed, the pr gate runs the commit, push and PR, and asks nothing', async (t) => {
+  assert.deepEqual(await prGate(t, { autonomy: 'pr', stage: 'pr' }, CHECKED), { autonomy: { level: 'pr', run: ['commit', 'push', 'pr'] } });
+});
+
+test('the pr gate refuses an autonomy that is not a level, names the levels, and prints nothing', async (t) => {
+  const task = tree(t);
+  worktreeTask(task, { slug: 'fix-login' }, (text) => text.replace('- design refs: none\n', '- design refs: none\n- autonomy: yolo\n- stage: pr\n'));
+  const ran = await gate(task, worktreeOf(task.app, 'fix-login'), 'pr');
+  assert.equal(ran.status, 1);
+  assert.equal(ran.stdout, '');
+  assert.match(ran.stderr, /yolo/);
+  assert.match(ran.stderr, /ask, commit, push, pr/);
+  assert.match(ran.stderr, /ledger notes autonomy <level>/);
 });
 
 /** A HOME with no repo, whose ledgers are in a memory store. */
@@ -233,13 +405,13 @@ test('ledger task gate plan outside a task, with no slug, says to name one', asy
   assert.match(ran.stderr, /ledger task gate plan <slug>/);
 });
 
-/** The finalize question `ledger task gate finalize [slug]` prints, run in `cwd`. */
-async function finalize(task: Tree, cwd: string, ...slug: string[]): Promise<GateQuestion> {
-  const question = JSON.parse(ok(await gate(task, cwd, 'finalize', ...slug))) as GateQuestion;
-  assertQuestionShape(question);
-  assert.equal(question.header, 'Finalize');
-  assert.equal(question.multiSelect, true);
-  return question;
+/** The finalize questions `ledger task gate finalize [slug]` prints, run in `cwd`. */
+async function finalize(task: Tree, cwd: string, ...slug: string[]): Promise<GateQuestion[]> {
+  const questions = JSON.parse(ok(await gate(task, cwd, 'finalize', ...slug))) as GateQuestion[];
+  assert.ok(Array.isArray(questions) && questions.length >= 1 && questions.length <= 2, `${questions.length} questions`);
+  for (const question of questions) assertQuestionShape(question);
+  assert.equal(questions[0].header, 'Finalize');
+  return questions;
 }
 
 const description = (question: GateQuestion, label: string): string =>
@@ -247,28 +419,48 @@ const description = (question: GateQuestion, label: string): string =>
 
 const done = (text: string): string => text.replace('- design refs: none', '- design refs: none\n- status: done 2026-11-20');
 
-test('the finalize gate of a child with a sibling in the backlog offers to retire it, then to start the sibling', async (t) => {
+/** Asserts the first question of a finalize gate is the single-select Retire or Keep of `slug`, with no Close. */
+function assertRetireOrKeep(question: GateQuestion, slug: string): void {
+  assert.equal(question.multiSelect, false);
+  assert.deepEqual(labels(question), [`Retire ${slug} (Recommended)`, `Keep ${slug}`]);
+  assert.equal(description(question, `Keep ${slug}`), `The task stays done. Its worktree, branch and record stay; retire it later with /ledger:retire ${slug}.`);
+}
+
+/** Asserts `question` is the second, multi-select question of a finalize gate for `slug`, with Close last. */
+function assertNext(question: GateQuestion, slug: string): void {
+  assert.equal(question.multiSelect, true);
+  assert.equal(question.header, 'Next');
+  assert.equal(question.question, `What else should happen after ${slug}?`);
+  assert.equal(description(question, 'Close'), 'Nothing more from this list. The answer to the first question still runs.');
+}
+
+test('the finalize gate of a child with a sibling in the backlog asks to retire or keep it, then offers to start the sibling', async (t) => {
   const task = tree(t);
   const { h, app, store } = task;
   backlogTask(h, app, { slug: 'epic', children: ['- part (started 2026-11-01)', '- next-part'] }, { store });
   worktreeTask(task, { slug: 'part', parent: 'epic' });
   backlogTask(h, app, { slug: 'next-part', parent: 'epic' }, { store });
-  const question = await finalize(task, app, 'part');
-  assert.deepEqual(labels(question), ['Retire part (Recommended)', 'Start next-part', 'Close']);
-  assert.equal(question.question, 'part is finished. What should happen next?');
-  assert.match(description(question, 'Retire part'), /archive.*ledger.*worktree and branch.*dry run finds no problem/i);
-  assert.match(description(question, 'Start next-part'), /`\/ledger:go next-part`.*after.*ticked retire/i);
+  const [retireOrKeep, next, ...more] = await finalize(task, app, 'part');
+  assert.equal(more.length, 0);
+  assertRetireOrKeep(retireOrKeep, 'part');
+  assert.equal(retireOrKeep.question, 'part is finished. Retire it or keep it?');
+  assert.match(description(retireOrKeep, 'Retire part'), /archive.*ledger.*worktree and branch.*dry run finds no problem/i);
+  assertNext(next, 'part');
+  assert.deepEqual(labels(next), ['Start next-part (Recommended)', 'Close']);
+  assert.match(description(next, 'Start next-part'), /`\/ledger:go next-part`.*after any retire that runs/i);
 });
 
-test('the finalize gate of the last child offers to retire it, then to finalize the parent', async (t) => {
+test('the finalize gate of the last child asks to retire or keep it, then offers to finalize the parent', async (t) => {
   const task = tree(t);
   const { h, app, store } = task;
   backlogTask(h, app, { slug: 'epic', children: ['- part (started 2026-11-01)', '- old-part (retired 2026-11-02)'] }, { store });
   worktreeTask(task, { slug: 'part', parent: 'epic' });
   archivedTask(h, app, '2026-11-02', { slug: 'old-part', parent: 'epic' }, 'old-part', { store });
-  const question = await finalize(task, app, 'part');
-  assert.deepEqual(labels(question), ['Retire part (Recommended)', 'Finalize epic', 'Close']);
-  assert.match(description(question, 'Finalize epic'), /epic has no child left.*asked again for epic/i);
+  const [retireOrKeep, next] = await finalize(task, app, 'part');
+  assertRetireOrKeep(retireOrKeep, 'part');
+  assertNext(next, 'part');
+  assert.deepEqual(labels(next), ['Finalize epic (Recommended)', 'Close']);
+  assert.match(description(next, 'Finalize epic'), /only when part is retired.*epic then has no child left.*asked again for epic/i);
 });
 
 test('the finalize gate groups the other done tasks of the repo into one action that names each', async (t) => {
@@ -277,10 +469,13 @@ test('the finalize gate groups the other done tasks of the repo into one action 
   worktreeTask(task, { slug: 'fix-logout' }, done);
   worktreeTask(task, { slug: 'fix-signup' }, done);
   worktreeTask(task, { slug: 'busy' });
-  const question = await finalize(task, task.app, 'fix-login');
-  assert.deepEqual(labels(question), ['Retire fix-login (Recommended)', 'Retire the other done tasks', 'Close']);
-  assert.equal(description(question, 'Retire the other done tasks'), 'Retire fix-logout and fix-signup, each after a dry run finds no problem.');
-  assert.doesNotMatch(JSON.stringify(question), /busy/);
+  const questions = await finalize(task, task.app, 'fix-login');
+  const [retireOrKeep, next] = questions;
+  assertRetireOrKeep(retireOrKeep, 'fix-login');
+  assertNext(next, 'fix-login');
+  assert.deepEqual(labels(next), ['Retire the other done tasks (Recommended)', 'Close']);
+  assert.equal(description(next, 'Retire the other done tasks'), 'Retire fix-logout and fix-signup, each after a dry run finds no problem.');
+  assert.doesNotMatch(JSON.stringify(questions), /busy/);
 });
 
 test('the finalize gate leaves out a done task whose worktree is on another machine, as it cannot be retired here', async (t) => {
@@ -290,9 +485,9 @@ test('the finalize gate leaves out a done task whose worktree is on another mach
   worktreeTask(task, { slug: 'fix-signup' }, done);
   const remote = ledgerText({ slug: 'fix-logout', main: app, worktree: worktreeOf(app, 'fix-logout'), branch: 'me/fix-logout' });
   putActive(task, 'fix-logout', remote.replace('- design refs: none', '- design refs: none\n- host: other-mac\n- status: done 2026-11-20'));
-  const question = await finalize(task, app, 'fix-login');
-  assert.equal(description(question, 'Retire the other done tasks'), 'Retire fix-signup after a dry run finds no problem.');
-  assert.doesNotMatch(JSON.stringify(question), /fix-logout/);
+  const questions = await finalize(task, app, 'fix-login');
+  assert.equal(description(questions[1], 'Retire the other done tasks'), 'Retire fix-signup after a dry run finds no problem.');
+  assert.doesNotMatch(JSON.stringify(questions), /fix-logout/);
 });
 
 test('the finalize gate leaves out the other done tasks when there are none, and never offers this task or its parent as one', async (t) => {
@@ -300,40 +495,53 @@ test('the finalize gate leaves out the other done tasks when there are none, and
   worktreeTask(task, { slug: 'epic', children: ['- part (started 2026-11-01)'] }, done);
   worktreeTask(task, { slug: 'part', parent: 'epic' }, done);
   worktreeTask(task, { slug: 'busy' });
-  assert.deepEqual(labels(await finalize(task, task.app, 'part')), ['Retire part (Recommended)', 'Finalize epic', 'Close']);
+  const [retireOrKeep, next] = await finalize(task, task.app, 'part');
+  assertRetireOrKeep(retireOrKeep, 'part');
+  assert.deepEqual(labels(next), ['Finalize epic (Recommended)', 'Close']);
 });
 
-test('the finalize gate of a task with no parent says it is the top of its tree, and offers nothing up the tree', async (t) => {
+test('the finalize gate of a task with no parent and nothing else to do asks only to retire or keep it, as the top of its tree', async (t) => {
   const task = tree(t);
   worktreeTask(task, { slug: 'fix-login' });
-  const question = await finalize(task, task.app, 'fix-login');
-  assert.deepEqual(labels(question), ['Retire fix-login (Recommended)', 'Close']);
-  assert.match(question.question, /^fix-login is finished\. .*top of its tree.*retiring it finishes the tree\. What should happen next\?$/i);
+  const questions = await finalize(task, task.app, 'fix-login');
+  assert.equal(questions.length, 1);
+  const [retireOrKeep] = questions;
+  assertRetireOrKeep(retireOrKeep, 'fix-login');
+  assert.equal(retireOrKeep.question, 'fix-login is finished. It is the top of its tree, so retiring it finishes the tree. Retire it or keep it?');
+  assert.doesNotMatch(JSON.stringify(questions), /"Close"/);
 });
 
 test('the finalize gate says the session leaves the worktree first only when it runs inside the worktree it retires', async (t) => {
   const task = tree(t);
   worktreeTask(task, { slug: 'fix-login' });
-  const inside = await finalize(task, worktreeOf(task.app, 'fix-login'));
+  const [inside] = await finalize(task, worktreeOf(task.app, 'fix-login'));
   assert.match(inside.question, /^fix-login is finished\./);
   assert.match(description(inside, 'Retire fix-login'), /session leaves the worktree first/i);
-  assert.doesNotMatch(description(await finalize(task, task.app, 'fix-login'), 'Retire fix-login'), /leaves the worktree/i);
+  const [outside] = await finalize(task, task.app, 'fix-login');
+  assert.doesNotMatch(description(outside, 'Retire fix-login'), /leaves the worktree/i);
 });
 
 test('the finalize gate of a backlog task says retiring it archives the ledger, with no worktree to remove', async (t) => {
   const task = tree(t);
   backlogTask(task.h, task.app, { slug: 'idea' }, { store: task.store });
-  const retire = description(await finalize(task, task.app, 'idea'), 'Retire idea');
+  const [retireOrKeep] = await finalize(task, task.app, 'idea');
+  const retire = description(retireOrKeep, 'Retire idea');
   assert.match(retire, /archive.*ledger/i);
   assert.doesNotMatch(retire, /worktree|branch/i);
 });
 
-test('the finalize gate of a parent with a child not retired offers no retire, and starts its next child', async (t) => {
+test('the finalize gate of a parent with a child not retired offers no retire or keep, only one tick list that starts its next child', async (t) => {
   const task = tree(t);
   worktreeTask(task, { slug: 'epic', children: ['- part (started 2026-11-01)', '- later'] });
   worktreeTask(task, { slug: 'part', parent: 'epic' });
   backlogTask(task.h, task.app, { slug: 'later', parent: 'epic' }, { store: task.store });
-  assert.deepEqual(labels(await finalize(task, task.app, 'epic')), ['Start later (Recommended)', 'Close']);
+  const questions = await finalize(task, task.app, 'epic');
+  assert.equal(questions.length, 1);
+  const [question] = questions;
+  assert.equal(question.multiSelect, true);
+  assert.equal(question.question, 'epic is finished. What should happen next?');
+  assert.deepEqual(labels(question), ['Start later (Recommended)', 'Close']);
+  assert.match(description(question, 'Close'), /other ticked options run first/i);
 });
 
 test('ledger task gate finalize with nothing to offer exits 1 with a plain message', async (t) => {

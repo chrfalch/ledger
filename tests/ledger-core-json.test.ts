@@ -64,7 +64,8 @@ function done(ran: Ran): Json {
 function refused(ran: Ran, pattern: RegExp, status = 1): void {
   const object = parsed(ran);
   assert.equal(ran.status, status, ran.stdout);
-  assert.deepEqual(Object.keys(object).sort(), ['error', 'ok']);
+  assert.deepEqual(Object.keys(object).sort(), status === 6 ? ['error', 'needsOperator', 'ok'] : ['error', 'ok']);
+  if (status === 6) assert.equal(object.needsOperator, true);
   assert.match(String(object.error), pattern);
 }
 
@@ -261,6 +262,19 @@ test('with --no-pr-check, list and show ask gh nothing and write nothing: a wait
   assert.equal((done(await json(h, app, 'list')).tasks as Record<string, unknown>[])[0].status, 'done', 'without the flag, the same gh marks it done');
 });
 
+test('notes autonomy --json reports the level it set, show --json gives it under ## Location, and an unknown level is a JSON error', async (t) => {
+  const { h, app, addTask } = setup(t);
+  addTask({ slug: 'ship' });
+  const set = done(await json(h, app, 'notes', 'autonomy', 'push', '--task', 'ship'));
+  assert.equal(set.autonomy, 'push');
+  assert.equal(set.slug, 'ship');
+  assert.deepEqual(set.warnings, []);
+  assert.match(String(done(await json(h, app, 'show', 'ship')).text), /^## Location\n(?:- .*\n)*- autonomy: push\n/m);
+  refused(await json(h, app, 'notes', 'autonomy', 'always', '--task', 'ship'), /"always".*ask, commit, push, pr/);
+  done(await json(h, app, 'notes', 'autonomy', 'ask', '--task', 'ship'));
+  assert.doesNotMatch(String(done(await json(h, app, 'show', 'ship')).text), /autonomy/);
+});
+
 test('a merged PR whose done mark cannot be written fails neither list nor show: one warning line, and the task stays waiting', async (t) => {
   const lockWaitMs = limitLockWaitForTests(200);
   t.after(() => limitLockWaitForTests(lockWaitMs));
@@ -294,6 +308,25 @@ test('a waiting task whose PR is open, or for which gh fails, stays waiting and 
     }
   }
   assert.match(read(calls), /^pr view 42 --json state$/m);
+});
+
+test('with --json, a refusal only a person can resolve exits 6 and says needsOperator: true', async (t) => {
+  const { h, app, addTask } = setup(t);
+  stubGh(h, path.join(h, 'gh-calls'), prState('OPEN'));
+  locatedTask(addTask, 'review', '- status: waiting 2026-11-20', '- pr: 42');
+  const ran = await json(h, app, 'task', 'done', 'review');
+  const object = parsed(ran);
+  assert.equal(ran.status, 6, ran.stdout);
+  assert.deepEqual(Object.keys(object).sort(), ['error', 'needsOperator', 'ok']);
+  assert.equal(object.needsOperator, true);
+  assert.match(String(object.error), /not merged/);
+});
+
+test('with --json, a slug that two backlog ledgers of one repo share exits 6 for a person to pick, and says needsOperator: true', async (t) => {
+  const { h, app } = setup(t);
+  const first = backlogTask(h, app, { slug: 'twin' });
+  writeFileSync(path.join(path.dirname(first), 'twin-copy.md'), ledgerText({ slug: 'twin', main: app, branch: 'twin' }));
+  refused(await json(h, app, 'task', 'park', 'twin', '--reason', 'Later.'), /2 ledgers in the repo at .* have the slug twin/, 6);
 });
 
 test('gh is asked about no task that is not waiting with a PR: active, blocked, parked or done with one, waiting without one, a waiting backlog task', async (t) => {
@@ -619,7 +652,7 @@ test('retire --dry-run --json gives the plan and its blockers; retire --json lis
   assert.equal(existsSync(archive), true);
   assert.match(String(retired.hint), /Parent epic has no active children left/);
   refused(await json(h, app, 'task', 'retire', 'ghost'), /ghost/);
-  refused(await json(h, app, 'task', 'retire', 'epic'), /uncommitted change/);
+  refused(await json(h, app, 'task', 'retire', 'epic'), /uncommitted change/, 6);
 });
 
 test('worktrees --json gives each linked worktree with its ledger; prune --json gives the folders per worktree', async (t) => {

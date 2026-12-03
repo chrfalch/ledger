@@ -3,9 +3,11 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { Failure } from '../tools/ledger/failure.js';
+import { stoppedSettling } from '../tools/ledger/sync.js';
 import type { Ran } from './ledger-core-fixtures.js';
 import { git, ok } from './ledger-core-fixtures.js';
-import { answerGh, APP, failed, gitRan, hookContext, ledgerOk, machine, plainClone, pushFrom, remote, remoteFiles, remoteHead, remoteLedger, remoteText, run, setUp, today, type Machine } from './ledger-git-fixtures.js';
+import { answerGh, APP, failed, gitRan, hookContext, ledgerOk, machine, needsOperator, plainClone, pushFrom, remote, remoteFiles, remoteHead, remoteLedger, remoteText, run, setUp, today, type Machine } from './ledger-git-fixtures.js';
 
 /**
  * Machine B cloned the remote, then A pushed the ledger `later`. B fetched it, as a pull that was stopped after its
@@ -81,7 +83,7 @@ const ASKS_THE_OPERATOR = /An agent does not run these git steps: it asks the op
  * does not say to abort it. Only a rebase that got partway has something git rebase --continue would finish.
  */
 function assertRefused(s: Behind, ran: Ran, { partway, state = rebaseMerge(s.b) }: { partway: boolean; state?: string }): string {
-  const output = failed(ran);
+  const output = needsOperator(ran);
   assert.ok(existsSync(state), 'the leftover rebase was removed');
   assert.equal(remoteHead(s.b.bare), s.origin, 'the sync pushed');
   assert.match(output, ASKS_THE_OPERATOR);
@@ -422,7 +424,7 @@ test('ledger store sync still pushes an edit to a backlog ledger no other machin
  * and the steps to merge by hand. Gives the output.
  */
 function assertAborted(a: Machine, ran: Ran, pushed: string, head: string, conflicted: string): string {
-  const output = failed(ran);
+  const output = needsOperator(ran);
   assert.match(output, /has a conflict with the ledger commits made here/);
   assert.ok(output.includes(conflicted), `the message does not name ${conflicted}:\n${output}`);
   assert.match(output, ASKS_THE_OPERATOR);
@@ -517,7 +519,15 @@ const failingGit = (m: Machine, ...failOn: string[]): void => stubGit(m, failOn,
 /** Each git command whose arguments contain `stallOn` creates `ran`, then runs until it is stopped, as a git that hangs does. */
 const stallingGit = (m: Machine, stallOn: string, ran: string): void => stubGit(m, [stallOn], `touch ${JSON.stringify(ran)}; exec sleep 60`);
 
-test('ledger store sync aborts the rebase when git fails while it settles a conflict, and keeps the commits made here', (t) => {
+/** A sync that git failed while it settled a conflict, after it undid the pull: exit 1, as the next sync pulls again, and no question for the operator. */
+function assertPullUndone(ran: Ran): void {
+  const output = failed(ran);
+  assert.match(output, /injected failure/);
+  assert.match(output, /undone.*the next sync pulls again/);
+  assert.doesNotMatch(output, ASKS_THE_OPERATOR);
+}
+
+test('ledger store sync aborts the rebase when git fails while it settles a conflict, keeps the commits made here, and exits 1', (t) => {
   const { a, b, bare } = parentAndChild(t);
   startOnB(b, { rewrite: true });
   ledgerOk(b, 'task', 'retire', 'kid', '--force');
@@ -527,16 +537,15 @@ test('ledger store sync aborts the rebase when git fails while it settles a conf
   const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
   failingGit(a, ' rm --quiet --force ');
 
-  const output = failed(run(a, ['store', 'sync']));
+  assertPullUndone(run(a, ['store', 'sync']));
 
-  assert.match(output, /injected failure/);
   assert.equal(remoteHead(bare), pushed, 'the sync pushed');
   assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), head, 'the commits made here moved');
   assert.equal(existsSync(path.join(a.clone, '.git/rebase-merge')), false, 'the rebase was left half done');
   assert.equal(git(a.h, a.clone, 'status', '--porcelain'), '');
 });
 
-test('ledger store sync leaves the branch whole and pushes nothing when git fails while it puts back an archive copy', (t) => {
+test('ledger store sync leaves the branch whole, pushes nothing and exits 1 when git fails while it puts back an archive copy, and the next sync pushes', (t) => {
   const { a, b, bare } = parentAndChild(t);
   ledgerOk(a, 'task', 'retire', 'kid');
   ledgerOk(a, 'store', 'sync');
@@ -551,6 +560,7 @@ test('ledger store sync leaves the branch whole and pushes nothing when git fail
   const output = failed(run(a, ['store', 'sync']));
 
   assert.match(output, /injected failure/);
+  assert.doesNotMatch(output, ASKS_THE_OPERATOR);
   assert.equal(remoteHead(bare), pushed, 'the sync pushed');
   assert.equal(git(a.h, a.clone, 'status', '--porcelain'), '', 'the put-back was left half done');
   assert.equal(existsSync(path.join(a.clone, '.git/rebase-merge')), false);
@@ -881,7 +891,7 @@ test('ledger store sync stops when another machine discarded a revived Markdown 
   assertKeepDeletion(output, /Worth keeping\./);
 });
 
-test('ledger store sync aborts the rebase, and takes no side, when git fails to read one side of a label conflict', (t) => {
+test('ledger store sync aborts the rebase, and takes no side, when git fails to read one side of a label conflict, and exits 1', (t) => {
   const { a, b, bare } = parentAndChild(t);
   ledgerOk(a, 'task', 'new', 'on-a', '--goal', 'On A.', '--label', 'shared');
   ledgerOk(b, 'task', 'new', 'on-b', '--goal', 'On B.', '--label', 'shared');
@@ -890,18 +900,41 @@ test('ledger store sync aborts the rebase, and takes no side, when git fails to 
   const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
   failingGit(a, 'show :3:labels/');
 
-  assert.match(failed(run(a, ['store', 'sync'])), /injected failure/);
+  assertPullUndone(run(a, ['store', 'sync']));
 
   assertUndone(a, pushed, head);
 });
 
-test('ledger store sync aborts the rebase when git fails to tell whether a settled commit still changes anything', (t) => {
+test('ledger store sync aborts the rebase when git fails to tell whether a settled commit still changes anything, and exits 1', (t) => {
   const { a, pushed, head } = staleEditOnA(t);
   failingGit(a, 'diff --cached --quiet');
 
-  assert.match(failed(run(a, ['store', 'sync'])), /injected failure/);
+  assertPullUndone(run(a, ['store', 'sync']));
 
   assertUndone(a, pushed, head);
+});
+
+test('ledger store sync aborts the rebase when git rebase --continue or --skip fails after a conflict was settled, and exits 1', (t) => {
+  const { a, pushed, head } = staleEditOnA(t);
+  failingGit(a, 'rebase --continue', 'rebase --skip');
+
+  assertPullUndone(run(a, ['store', 'sync']));
+
+  assertUndone(a, pushed, head);
+});
+
+test('a pull undone after settling a conflict stopped asks the operator only when what stopped it needs a person', () => {
+  const remote = { shown: 'github.com/me/ledgers' };
+
+  const forPerson = stoppedSettling(remote, new Failure('Two machines wrote one label.', 6));
+  const forRetry = stoppedSettling(remote, new Failure('git failed in the clone: injected failure'));
+
+  assert.equal(forPerson.exitCode, 6);
+  assert.match(forPerson.message, /undone[\s\S]*Two machines wrote one label\./);
+  assert.match(forPerson.message, ASKS_THE_OPERATOR);
+  assert.equal(forRetry.exitCode, 1);
+  assert.match(forRetry.message, /undone.*the next sync pulls again[\s\S]*injected failure/);
+  assert.doesNotMatch(forRetry.message, ASKS_THE_OPERATOR);
 });
 
 test('the session-start pull keeps the time to abort the rebase when settling a conflict runs out of time', (t) => {
@@ -922,7 +955,7 @@ test('ledger store sync gives the rebase of the hand-merge steps with -X no-rena
   ledgerOk(b, 'store', 'sync');
   ledgerOk(a, 'task', 'park', 'kid', '--reason', 'parked on A');
 
-  assert.match(failed(run(a, ['store', 'sync'])), /; git rebase -X no-renames origin\/main; /);
+  assert.match(needsOperator(run(a, ['store', 'sync'])), /; git rebase -X no-renames origin\/main; /);
 });
 
 /** A retired kid and synced; B then pushed a new task, and A changed kid's archive copy in a commit of its own. */
@@ -946,12 +979,14 @@ const PUT_BACK_STEPS: [step: string, failOn: (incoming: string) => string][] = [
 ];
 
 for (const [step, failOn] of PUT_BACK_STEPS) {
-  test(`ledger store sync goes back to the commits made here, and pushes nothing, when git fails as it ${step}`, (t) => {
+  test(`ledger store sync goes back to the commits made here, pushes nothing, and exits 1 for a retry, when git fails as it ${step}`, (t) => {
     const { a, pushed, head } = archiveChangedOnA(t);
     failingGit(a, failOn(pushed));
 
-    assert.match(failed(run(a, ['store', 'sync'])), /injected failure/);
+    const output = failed(run(a, ['store', 'sync']));
 
+    assert.match(output, /injected failure/);
+    assert.doesNotMatch(output, ASKS_THE_OPERATOR);
     assertUndone(a, pushed, head);
   });
 }
@@ -960,7 +995,7 @@ test('ledger store sync names the reset to run by hand when it can neither put b
   const { a, pushed, head } = archiveChangedOnA(t);
   failingGit(a, 'Keep the archive copies', `reset --quiet --hard ${head}`);
 
-  const output = failed(run(a, ['store', 'sync']));
+  const output = needsOperator(run(a, ['store', 'sync']));
 
   assert.ok(output.includes(`git reset --hard ${head}`), `the message names no reset to ${head}:\n${output}`);
   assert.match(output, ASKS_THE_OPERATOR);

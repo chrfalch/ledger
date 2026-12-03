@@ -436,10 +436,10 @@ test('nonterminal deploy refuses to replace an owned file', (t) => {
 
   const refused = run(home, DEPLOY);
   assert.ok(
-    refused.status !== 0 &&
+    refused.status === 6 &&
       refused.stderr.includes('--force') &&
       readFileSync(owned, 'utf8') === 'MINE\n',
-    'refuses to replace a file of your own without a terminal',
+    'refuses to replace a file of your own without a terminal, with exit 6',
   );
 });
 
@@ -760,7 +760,7 @@ test('--migrate --dry-run prints the pending moves and changes nothing', (t) => 
   assert.deepEqual(snapshot(home), before);
 });
 
-test('--migrate exits 0 when every task it can move moved, names each task that stays and why, and never runs a move with nothing it can do', (t) => {
+test('--migrate moves every task it can, names each task that stays and why, exits 6 as the move left one for a person, and never runs a move with nothing it can do', (t) => {
   const { home, app, file } = homeWithUnmovedLedger(t);
   const stuck = worktreeOf(app, 'stuck');
   git(home, app, 'worktree', 'add', '--quiet', '-b', 'me/stuck', stuck);
@@ -769,7 +769,7 @@ test('--migrate exits 0 when every task it can move moved, names each task that 
 
   const migrated = runWithoutClaude(home, DEPLOY, '--migrate');
 
-  assert.equal(migrated.status, 0, migrated.stdout);
+  assert.equal(migrated.status, 6, migrated.stdout);
   assert.equal(existsSync(file), false);
   assert.match(migrated.stdout, /^ledgers +moved .* to active app task/m);
   assert.match(migrated.stdout, /^moves +active +.*stuck.* stays: its heading names no task slug/m);
@@ -816,12 +816,12 @@ for (const dry of [false, true]) {
   });
 }
 
-test('--migrate names the tasks that need a person apart from the finished tasks that stay, and exits 0', (t) => {
+test('--migrate names the tasks that need a person apart from the finished tasks that stay, and exits 6 as it can move none', (t) => {
   const { home, gone } = homeWithFinishedLeftovers(t, { stuck: true });
 
   const migrated = runWithoutClaude(home, DEPLOY, '--migrate');
 
-  assert.equal(migrated.status, 0, migrated.stdout);
+  assert.equal(migrated.status, 6, migrated.stdout);
   assert.deepEqual(migrated.stdout.trimEnd().split('\n'), [
     'moves    1 task needs a person to move it:',
     `moves    repo-ids backlog react-native-netinfo/later stays: its repo folder ${gone} is gone`,
@@ -830,16 +830,35 @@ test('--migrate names the tasks that need a person apart from the finished tasks
   ]);
 });
 
-test('--migrate that moves a task names each task that stays once, under one line for the finished ones, and exits 0', (t) => {
+test('--migrate --dry-run names the tasks that need a person and exits 0, as it moves nothing anyway', (t) => {
+  const { home } = homeWithFinishedLeftovers(t, { stuck: true });
+
+  const migrated = runWithoutClaude(home, DEPLOY, '--migrate', '--dry-run');
+
+  assert.equal(migrated.status, 0, migrated.stdout);
+  assert.match(migrated.stdout, /^moves {4}1 task needs a person to move it:$/m);
+});
+
+test('--migrate that moves a task names each task that stays once, under one line for the finished ones, and exits 6 as one still needs a person', (t) => {
   const { home } = homeWithFinishedLeftovers(t, { movable: true, stuck: true });
 
   const migrated = runWithoutClaude(home, DEPLOY, '--migrate');
 
-  assert.equal(migrated.status, 0, migrated.stdout);
+  assert.equal(migrated.status, 6, migrated.stdout);
   const lines = migrated.stdout.split('\n');
   assert.match(migrated.stdout, /^ledgers +moved backlog app\/next to /m);
   for (const name of [...FINISHED, 'react-native-netinfo/later']) assert.equal(lines.filter((line) => line.includes(name)).length, 1, `${name}:\n${migrated.stdout}`);
   assert.equal(lines.filter((line) => /\d+ finished tasks? /.test(line)).length, 1, migrated.stdout);
+});
+
+test('runMoves, as the wizard runs it, exits 6 as --migrate does when a task its last check names still needs a person', (t) => {
+  const { home } = homeWithFinishedLeftovers(t, { movable: true, stuck: true });
+  const deployModule = JSON.stringify(path.join(REPO, 'tools/deploy.ts'));
+
+  const ran = runWithoutClaude(home, [process.execPath, '--import', 'tsx', '--input-type=module', '-e', `const { runMoves } = await import(${deployModule}); process.exitCode = runMoves(process.env.HOME);`]);
+
+  assert.equal(ran.status, 6, ran.stdout + ran.stderr);
+  assert.match(ran.stdout, /^ledgers +moved backlog app\/next to /m);
 });
 
 test('--migrate words its leftovers as ledger store migrate --pending does', (t) => {
@@ -899,13 +918,60 @@ function migrateWithStubLedger(t: TestContext, status: number, { sticky = false,
     ].join('\n'),
     { mode: 0o755 },
   );
+  const ran = deployMigrate(t, repo);
+  return { ...ran, moved: /^ledgers +ran store migrate --records$/m.test(ran.stdout) };
+}
+
+/** Runs deploy --migrate with the bin/ledger of `repo`. */
+function deployMigrate(t: TestContext, repo: string) {
   const deployModule = JSON.stringify(path.join(REPO, 'tools/deploy.ts'));
-  const ran = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `const { main } = await import(${deployModule}); main(['--migrate']);`], {
+  return spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `const { main } = await import(${deployModule}); main(['--migrate']);`], {
     cwd: REPO,
     env: { ...process.env, HOME: freshHome(t), DEPLOY_REPO: repo },
     encoding: 'utf8',
   });
-  return { ...ran, moved: /^ledgers +ran store migrate --records$/m.test(ran.stdout) };
+}
+
+/** What `ledger store migrate --pending --json` prints, and the code it exits with. */
+type Check = { status: number; stdout: string };
+
+const refusal = (status: number): Check => ({ status, stdout: JSON.stringify({ ok: false, error: 'the check stopped', ...(status === 6 ? { needsOperator: true } : {}) }) });
+
+/**
+ * A stub bin/ledger for deploy --migrate: --pending lists a move of each kind in `pending` that has not run, or answers
+ * `check` when it is set; each move exits with its kind's status in `exits`, 0 by default, and from then on --pending
+ * answers `checkAfterMove` when that is set. Gives deploy's run and the kinds whose move it ran, in order.
+ */
+function migrateWithScriptedLedger(t: TestContext, script: { pending: string[]; exits?: Record<string, number>; check?: Check; checkAfterMove?: Check }) {
+  const repo = mkdtempSync(path.join(tmpdir(), 'ledger-stub-repo-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(path.join(repo, 'bin'));
+  writeFileSync(path.join(repo, 'bin/script.json'), JSON.stringify({ exits: {}, ...script }));
+  writeFileSync(
+    path.join(repo, 'bin/stub.cjs'),
+    [
+      "const fs = require('node:fs');",
+      "const file = require('node:path').join(__dirname, 'script.json');",
+      "const script = JSON.parse(fs.readFileSync(file, 'utf8'));",
+      'const args = process.argv.slice(2);',
+      "if (args.includes('--pending')) {",
+      "  const check = script.check ?? { status: 0, stdout: JSON.stringify({ moves: script.pending.map((kind) => ({ kind, from: `${kind} task`, to: 'its new place', auto: true })) }) };",
+      '  process.stdout.write(check.stdout);',
+      '  process.exitCode = check.status;',
+      '} else {',
+      '  const kind = args[args.length - 1].slice(2);',
+      "  console.log(`ran ${args.join(' ')}`);",
+      '  script.pending = script.pending.filter((each) => each !== kind);',
+      '  if (script.checkAfterMove) script.check = script.checkAfterMove;',
+      '  fs.writeFileSync(file, JSON.stringify(script));',
+      '  process.exitCode = script.exits[kind] ?? 0;',
+      '}',
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(path.join(repo, 'bin/ledger'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$(dirname "$0")/stub.cjs" "$@"\n`, { mode: 0o755 });
+  const ran = deployMigrate(t, repo);
+  return { ...ran, moved: [...ran.stdout.matchAll(/^ledgers +ran store migrate --(\S+)$/gm)].map(([, kind]) => kind) };
 }
 
 test('--migrate exits 0 when a move exits 1 and leaves nothing it could move', (t) => {
@@ -919,6 +985,46 @@ test('--migrate exits 1 when a move exits above 1, and says so', (t) => {
   assert.equal(ran.status, 1, ran.stdout);
   assert.ok(ran.moved, ran.stdout);
   assert.match(ran.stdout, /ledger store migrate --records exited 2/);
+});
+
+test('--migrate exits 6 when a move exits 6, as a task it left needs a person, and calls no move failed', (t) => {
+  const ran = migrateWithStubLedger(t, 6);
+  assert.equal(ran.status, 6, ran.stdout);
+  assert.ok(ran.moved, ran.stdout);
+  assert.doesNotMatch(ran.stdout, /exited 6/);
+});
+
+test('--migrate exits 6, and runs no move, when the check for moves exits 6, as a person must act first', (t) => {
+  const ran = migrateWithScriptedLedger(t, { pending: ['records'], check: refusal(6) });
+  assert.equal(ran.status, 6, ran.stdout);
+  assert.deepEqual(ran.moved, []);
+  assert.match(ran.stdout, /could not check for moves: the check stopped/);
+});
+
+test('--migrate exits 1, not 0, when the check for moves fails another way or exits 0 with no list', (t) => {
+  for (const check of [refusal(1), refusal(2), { status: 0, stdout: 'no JSON' }]) {
+    const ran = migrateWithScriptedLedger(t, { pending: ['records'], check });
+    assert.equal(ran.status, 1, `${JSON.stringify(check)}\n${ran.stdout}`);
+    assert.deepEqual(ran.moved, []);
+  }
+});
+
+test('--migrate exits 6 when a move exits 6 and a check after it fails, before the next kind or at the end', (t) => {
+  for (const kind of ['repo-ids', 'records']) {
+    const ran = migrateWithScriptedLedger(t, { pending: [kind], exits: { [kind]: 6 }, checkAfterMove: refusal(1) });
+    assert.equal(ran.status, 6, `${kind}\n${ran.stdout}`);
+    assert.deepEqual(ran.moved, [kind]);
+    assert.match(ran.stdout, /could not check for moves: the check stopped/);
+  }
+});
+
+test('--migrate exits 6 when one move exits 6 and another breaks, in either order, and names the one that broke', (t) => {
+  for (const exits of [{ 'repo-ids': 6, records: 2 }, { 'repo-ids': 2, records: 6 }]) {
+    const ran = migrateWithScriptedLedger(t, { pending: ['repo-ids', 'records'], exits });
+    assert.equal(ran.status, 6, `${JSON.stringify(exits)}\n${ran.stdout}`);
+    assert.deepEqual(ran.moved, ['repo-ids', 'records']);
+    assert.match(ran.stdout, new RegExp(`ledger store migrate --${exits['repo-ids'] === 2 ? 'repo-ids' : 'records'} exited 2`));
+  }
 });
 
 test('--migrate exits 1 when a move it ran is still to do after the run', (t) => {

@@ -2,7 +2,7 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { setLocationBullet, setLostMark } from './edit.js';
-import { fail } from './failure.js';
+import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { folderEntries, isFolder } from './files.js';
 import { lostText, parseLedger } from './format.js';
 import { checkoutRoot, currentBranch, mainCheckout, repairWorktree } from './git.js';
@@ -226,7 +226,7 @@ function activeNamed(context: Context, name: string): Task {
   const key = resolved(store.aliases.read(), repoKey(ref.main));
   const found = activeTasks(store, key).filter(({ slug }) => slug === ref.slug);
   if (found.length === 0) fail(`${ref.slug} is not an active task of ${shown(key)}, so it was not repaired.`);
-  if (found.length > 1) fail(`${found.length} active records of ${shown(key)} have the slug ${ref.slug}: ${found.map(({ file }) => file).join(', ')}`);
+  if (found.length > 1) needsOperator(`${found.length} active records of ${shown(key)} have the slug ${ref.slug}: ${found.map(({ file }) => file).join(', ')}`);
   const [task] = found;
   // updateActive refuses it too, but only once the store is open to write.
   const refused = otherMachineRecord(store, task.name, readLedger(context, task));
@@ -368,7 +368,7 @@ function refileRemote({ store, cwd, paths }: Context, writable: () => LedgerStor
   // The tasks of an alias stay filed under it, so a clash cannot be left under old as a move is: it refuses them all.
   const clashes = pointing.flatMap((alias) => liveSlugsOf(alias).filter((slug) => liveSlugs.has(slug)).map((slug) => `${slug} of the alias ${alias}`));
   if (clashes.length > 0) {
-    fail(`${shown(key)} has a live task with the slug of ${clashes.join(', ')}: re-pointing the aliases of ${old} would hide one task of each slug, so nothing was moved. Retire or rename one of each, then run this again.`);
+    needsOperator(`${shown(key)} has a live task with the slug of ${clashes.join(', ')}: re-pointing the aliases of ${old} would hide one task of each slug, so nothing was moved. Retire or rename one of each, then run this again.`);
   }
   /** Why the ledger stays under `old`, decided before anything moves; the store's own checks come at the move. */
   const conflict = (place: Place, ledger: { name: string; text: string }): string | undefined => {
@@ -429,7 +429,10 @@ function refileRemote({ store, cwd, paths }: Context, writable: () => LedgerStor
   } catch (error) {
     // An alias is never committed, so it stays: once the problem is fixed, the next sync commits the moves.
     const alias = aliasesFirst || saved !== undefined ? ` ${old} is recorded as an alias of ${shown(key)} here.` : '';
-    fail(`The store commit failed, so the tasks moved from ${old} to ${key} are on this machine only; other machines still find them under ${old}.${alias} Fix the problem below, then run ledger store sync.\n${messageOf(error)}`);
+    fail(
+      `The store commit failed, so the tasks moved from ${old} to ${key} are on this machine only; other machines still find them under ${old}.${alias} Fix the problem below, then run ledger store sync.\n${messageOf(error)}`,
+      error instanceof Failure && error.exitCode === NEEDS_OPERATOR ? NEEDS_OPERATOR : 1,
+    );
   }
   if (left > 0) {
     if (aliasesFirst) target().aliases.replace(added, removed);

@@ -115,7 +115,7 @@ export function ownXcodeFolders(folder: string): string[] {
   return own === undefined || own.keptBecause !== undefined ? [] : [own.path];
 }
 
-const TRASH_PREFIX = '.cc-trash-';
+export const TRASH_PREFIX = '.cc-trash-';
 
 /**
  * Moves the folders into one new trash folder in `trashParent`, which is instant on one disk, then deletes the trash in a
@@ -279,7 +279,7 @@ export function below(base: string, file: string): string[] | undefined {
 }
 
 /** Why `folder` must not be deleted from `base`, judged on where it really lands rather than how it is spelled; undefined when it may. */
-function deletionProblem(folder: string, base: string, isAllowed: (inside: string[]) => boolean): string | undefined {
+export function deletionProblem(folder: string, base: string, isAllowed: (inside: string[]) => boolean): string | undefined {
   const spelled = below(base, folder);
   if (folder !== path.resolve(folder) || spelled === undefined || !isAllowed(spelled)) return 'it is not a build folder of this worktree.';
   if (lstatSync(folder, { throwIfNoEntry: false })?.isSymbolicLink()) return 'it is a symbolic link.';
@@ -461,6 +461,8 @@ export type AutoPruneResult = {
   failures?: string[];
   error?: string;
   message?: string;
+  /** What failed, as a line of its own for auto-clean; a folder a safety rule kept is no failure. */
+  problem?: string;
 };
 
 const isLinkedWorktree = (folder: string): boolean => {
@@ -507,9 +509,10 @@ export function autoPrune({ paths, store }: Context, worktree: string): AutoPrun
     trash.empty();
   }
   const date = today();
+  const notPruned = 'error' in pruned ? `Did not prune ${name}. ${pruned.error}` : undefined;
   const result: AutoPruneResult =
     'error' in pruned
-      ? { ...facts, outcome: 'failed', error: pruned.error, message: `Did not prune ${name}. ${pruned.error}` }
+      ? { ...facts, outcome: 'failed', error: pruned.error, message: notPruned, problem: notPruned }
       : { ...facts, outcome: 'pruned', ...prunedOf(pruned, name) };
   const note =
     result.outcome === 'failed'
@@ -518,21 +521,23 @@ export function autoPrune({ paths, store }: Context, worktree: string): AutoPrun
   try {
     writeAtomic(marker, note);
   } catch (error) {
-    result.message = `${result.message} Could not write ${marker}: ${error instanceof Error ? error.message : String(error)}. The next run tries ${name} again.`;
+    const unmarked = `Could not write ${marker}: ${error instanceof Error ? error.message : String(error)}. The next run tries ${name} again.`;
+    result.message = `${result.message} ${unmarked}`;
+    result.problem = result.problem === undefined ? unmarked : `${result.problem} ${unmarked}`;
   }
   return result;
 }
 
-function prunedOf(pruned: Exclude<Pruned, { error: string }>, name: string): Pick<AutoPruneResult, 'folders' | 'failures' | 'message'> {
+function prunedOf(pruned: Exclude<Pruned, { error: string }>, name: string): Pick<AutoPruneResult, 'folders' | 'failures' | 'message' | 'problem'> {
   if ('planned' in pruned) return { folders: [], failures: [], message: `The task is finished, and ${name} has no build folders to prune.` };
   const line = `Pruned the build folders of ${name}, because its task is finished: ${freed(pruned.deleted)}.`;
   const failures = [...pruned.skipped, ...pruned.failures];
   const left = failures.length;
-  return {
-    folders: pruned.deleted,
-    failures,
-    message: left === 0 ? line : `${line} ${left === 1 ? '1 folder was' : `${left} folders were`} not deleted; run \`ledger worktrees prune ${name}\` to see why.`,
-  };
+  if (left === 0) return { folders: pruned.deleted, failures, message: line };
+  const seeWhy = `run \`ledger worktrees prune ${name}\` to see why.`;
+  const message = `${line} ${left === 1 ? '1 folder was' : `${left} folders were`} not deleted; ${seeWhy}`;
+  const failed = pruned.failures.length;
+  return { folders: pruned.deleted, failures, message, ...(failed === 0 ? {} : { problem: `${plural(failed, 'build folder')} of ${name} could not be deleted; ${seeWhy}` }) };
 }
 
 /** The linked worktree `name` of the repo that holds `cwd`; without a name, the checkout `cwd` is in. */
@@ -598,7 +603,33 @@ const ORPHAN_NOTE = 'An orphan is the build folder of a worktree that git no lon
 
 /** `ledger worktrees prune-orphans [--dry-run]`: deletes the Xcode build folders that no checkout of the repo is named for. */
 export function pruneOrphans({ paths, cwd }: Context, dryRun: boolean): PruneReport {
-  const { main } = repoOf(cwd);
+  const { root, pruned } = orphansOf(paths, repoOf(cwd).main, dryRun);
+  if ('error' in pruned) return report(pruned.error, true);
+  const title = `orphans in ${paths.tilde(root)}`;
+  if ('planned' in pruned) {
+    if (pruned.planned.length === 0) return report(`Nothing to prune: no ${title}.`);
+    return report([heading(`Prune ${title}`, 'dry run', `${totalGb(pruned.planned)} GB in ${folderCount(pruned.planned)}`), '', ...folderTable(pruned.planned), '', ORPHAN_NOTE, 'Run ledger worktrees prune-orphans to delete them.']);
+  }
+  return report(prunedLines(`Pruned ${title}`, pruned), hasFailed(pruned));
+}
+
+/**
+ * prune-orphans in the repo at `main`, with each delete left to one background process, so a clear point does not wait
+ * for it; the size of what it deleted, in GB, or undefined when it deleted nothing.
+ */
+export function pruneOrphansInBackground(paths: LedgerPaths, main: string): number | undefined {
+  const trash = trashCan();
+  try {
+    const { pruned } = orphansOf(paths, main, false, (folder) => trash.move(folder, path.dirname(folder)));
+    if (!('deleted' in pruned) || pruned.deleted.length === 0) return undefined;
+    return pruned.deleted.reduce((sum, { sizeGb: size }) => sum + (size ?? 0), 0);
+  } finally {
+    trash.empty();
+  }
+}
+
+/** The orphans in the build root of the repo at `main`: planned on a dry run or when there are none, else deleted with `remove`. */
+function orphansOf(paths: LedgerPaths, main: string, dryRun: boolean, remove = removeNow): { root: string; pruned: Pruned } {
   const root = buildRootOf(real(main) ?? main);
   // Every worktree git lists counts, also one whose folder is gone for now. Lower case, because
   // APFS matches names regardless of case. Undefined when git lists nothing, not even the main
@@ -607,24 +638,26 @@ export function pruneOrphans({ paths, cwd }: Context, dryRun: boolean): PruneRep
     const listed = worktrees(main);
     return listed.length === 0 ? undefined : new Set(listed.slice(1).map((worktree) => nameOf(worktree).toLowerCase()));
   };
-  const isOrphan = (name: string, linked: Set<string>): boolean => name !== MAIN_BUILD_FOLDER && !name.startsWith(TRASH_PREFIX) && !linked.has(name.toLowerCase());
+  const isOrphan = (name: string, linked: Set<string>): boolean => name.toLowerCase() !== MAIN_BUILD_FOLDER && !name.startsWith(TRASH_PREFIX) && !linked.has(name.toLowerCase());
   const link = linkAboveBuildFolders(root);
-  if (link !== undefined) return report(`${paths.tilde(link)} is a symbolic link, so nothing was pruned.`, true);
+  if (link !== undefined) return { root, pruned: { error: `${paths.tilde(link)} is a symbolic link, so nothing was pruned.` } };
   const linked = linkedNames();
-  if (linked === undefined) return report(`Could not list the worktrees of ${paths.tilde(main)}, so nothing was pruned.`, true);
+  if (linked === undefined) return { root, pruned: { error: `Could not list the worktrees of ${paths.tilde(main)}, so nothing was pruned.` } };
   const orphans = folderEntries(root)
     .map(({ name }) => name)
     .filter((name) => isFolder(path.join(root, name)) && isOrphan(name, linked))
     .map((name) => sized(path.join(root, name), name));
-  const title = `orphans in ${paths.tilde(root)}`;
-  if (orphans.length === 0) return report(`Nothing to prune: no ${title}.`);
-  if (dryRun) return report([heading(`Prune ${title}`, 'dry run', `${totalGb(orphans)} GB in ${folderCount(orphans)}`), '', ...folderTable(orphans), '', ORPHAN_NOTE, 'Run ledger worktrees prune-orphans to delete them.']);
-  const pruned = deleteFolders(orphans, ({ path: folder }) => {
-    const linkNow = linkAboveBuildFolders(root);
-    if (linkNow !== undefined) return { stop: `${paths.tilde(linkNow)} is a symbolic link, so ${folder} and the folders after it were not pruned.` };
-    const linkedNow = linkedNames();
-    if (linkedNow === undefined) return { stop: `Could not list the worktrees of ${paths.tilde(main)} again, so ${folder} and the folders after it were not pruned.` };
-    return deletionProblem(folder, root, (inside) => inside.length === 1) ?? (isOrphan(path.basename(folder), linkedNow) ? undefined : 'it is no longer an orphan.');
-  });
-  return report(prunedLines(`Pruned ${title}`, pruned), hasFailed(pruned));
+  if (orphans.length === 0 || dryRun) return { root, pruned: { planned: orphans } };
+  const pruned = deleteFolders(
+    orphans,
+    ({ path: folder }) => {
+      const linkNow = linkAboveBuildFolders(root);
+      if (linkNow !== undefined) return { stop: `${paths.tilde(linkNow)} is a symbolic link, so ${folder} and the folders after it were not pruned.` };
+      const linkedNow = linkedNames();
+      if (linkedNow === undefined) return { stop: `Could not list the worktrees of ${paths.tilde(main)} again, so ${folder} and the folders after it were not pruned.` };
+      return deletionProblem(folder, root, (inside) => inside.length === 1) ?? (isOrphan(path.basename(folder), linkedNow) ? undefined : 'it is no longer an orphan.');
+    },
+    remove,
+  );
+  return { root, pruned };
 }

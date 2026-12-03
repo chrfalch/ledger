@@ -1,8 +1,10 @@
+import { AUTONOMY_LEVEL_NAMES, AUTONOMY_RUNS, DEFAULT_AUTONOMY, isAutonomy, type AutonomyAction } from './autonomy.js';
 import { fail } from './failure.js';
 import type { TaskRef } from './format.js';
-import { parseRecord } from './record.js';
+import { FINISHED, isKind, STAGES } from './kinds.js';
+import { ownNotes, parseRecord, type TaskRecord } from './record.js';
 import { findTasks, taskRef, theTask, type Task } from './tasks.js';
-import { currentTask, readLedger, type Context } from './write.js';
+import { currentTask, liveTask, readLedger, type Context } from './write.js';
 
 // @ref LLP 0001#11-questions-to-the-operator — the widget rules, D33–D35.
 
@@ -17,10 +19,10 @@ export type GateDefinition = {
   /** The question about `task`: the task's slug, or "this task" when none is known. */
   question: (task: string) => string;
   multiSelect: boolean;
-  /** One to three actions, the recommended one first. Close is added after them. */
+  /** One to three actions, the recommended one first. Close is added after them, unless `close` is false. */
   actions: GateAction[];
-  /** What Close does, when it is not the default of saving where the task stands. */
-  close?: string;
+  /** What Close does, when it is not the default of saving where the task stands; false leaves Close out. */
+  close?: string | false;
 };
 
 export type GateQuestion = { question: string; header: string; multiSelect: boolean; options: GateAction[] };
@@ -38,6 +40,7 @@ export function buildGate(gate: GateDefinition, slug?: string): GateQuestion {
   };
   if (gate.header.length === 0 || gate.header.length > MAX_HEADER) refuse(`needs a header of 1 to ${MAX_HEADER} characters, not "${gate.header}".`);
   if (gate.actions.length === 0) refuse('needs at least one action.');
+  if (gate.close === false && gate.actions.length < 2) refuse('needs at least two actions when it has no Close.');
   if (gate.actions.length > MAX_ACTIONS) refuse(`has ${gate.actions.length} actions; a gate gives at most three actions, plus Close.`);
   for (const { label, description } of gate.actions) {
     if (label.trim() === '') refuse('has an action with an empty label.');
@@ -52,22 +55,48 @@ export function buildGate(gate: GateDefinition, slug?: string): GateQuestion {
     options: [
       { label: `${recommended.label} (Recommended)`, description: recommended.description },
       ...others.map(({ label, description }) => ({ label, description })),
-      { label: 'Close', description: gate.close ?? (gate.multiSelect ? MULTI_SELECT_CLOSE : CLOSE) },
+      ...(gate.close === false ? [] : [{ label: 'Close', description: gate.close ?? (gate.multiSelect ? MULTI_SELECT_CLOSE : CLOSE) }]),
     ],
   };
 }
 
-const GATES: readonly GateDefinition[] = [
-  {
-    name: 'pr',
-    header: 'Pull request',
-    question: (task) => `Every step of ${task} is done. Open its pull request?`,
-    multiSelect: false,
+/** The gate that approves the commit, push and pull request, which `prQuestion` narrows by the task's autonomy (D59). */
+export const PR_GATE = 'pr';
+
+const PR: GateDefinition = {
+  name: PR_GATE,
+  header: 'Pull request',
+  question: (task) => `Every step of ${task} is done. Open its pull request?`,
+  multiSelect: false,
+  actions: [
+    { label: 'Commit, push and open the PR', description: 'Commit the changes, push the branch and open a pull request for review.' },
+    { label: 'Not yet', description: 'Nothing is committed or pushed. The session waits for what you say next.' },
+  ],
+};
+
+/** What is left to ask once a level's actions have run; level pr leaves nothing. */
+const LEFT_TO_ASK: Readonly<Record<keyof typeof AUTONOMY_RUNS, GateDefinition | undefined>> = {
+  commit: {
+    ...PR,
+    question: (task) => `The changes of ${task} are committed. Push the branch and open its pull request?`,
     actions: [
-      { label: 'Commit, push and open the PR', description: 'Commit the changes, push the branch and open a pull request for review.' },
-      { label: 'Not yet', description: 'Nothing is committed or pushed. The session waits for what you say next.' },
+      { label: 'Push and open the PR', description: 'Push the branch and open a pull request for review.' },
+      { label: 'Not yet', description: 'Nothing is pushed. The session waits for what you say next.' },
     ],
   },
+  push: {
+    ...PR,
+    question: (task) => `The changes of ${task} are committed and pushed. Open its pull request?`,
+    actions: [
+      { label: 'Open the PR', description: 'Open a pull request for review.' },
+      { label: 'Not yet', description: 'No pull request is opened. The session waits for what you say next.' },
+    ],
+  },
+  pr: undefined,
+};
+
+const GATES: readonly GateDefinition[] = [
+  PR,
   {
     name: 'merge',
     header: 'Merge',
@@ -143,6 +172,81 @@ export function planQuestion(context: Context, slug?: string): GateQuestion {
     },
     task.slug,
   );
+}
+
+/** The actions the agent runs, in order, before it asks the question that comes with them, if any. */
+export type AutonomyRun = { level: keyof typeof AUTONOMY_RUNS; run: AutonomyAction[] };
+
+/** The pr gate of a task: its question, with the actions to run first when its autonomy applies; at level pr, no question. */
+export type PrGate = (GateQuestion & { autonomy?: AutonomyRun }) | { autonomy: AutonomyRun };
+
+const PR_STAGE = 'pr';
+
+/** A line that `ledger notes stage` adds to the notes: the stage, then `pass`, `skipped: <reason>`, `fail` or `fail, back to <stage>`. */
+const STAGE_LINE = /^\d{4}-\d{2}-\d{2} stage (\S+) (pass$|skipped:|fail$|fail, back to )/;
+
+type Outcome = 'passed' | 'skipped' | 'failed';
+
+const outcomeOf = (written: string): Outcome => (written === 'pass' ? 'passed' : written === 'skipped:' ? 'skipped' : 'failed');
+
+/**
+ * The last outcome of each check in `notes`; a check with no line is missing. Only the last counts: a task that failed
+ * back past a check reaches its pr stage again only by passing or skipping that check again, which adds a later line.
+ */
+function lastOutcomes(checks: readonly string[], notes: readonly string[]): Map<string, Outcome> {
+  const outcomes = new Map<string, Outcome>();
+  for (const line of notes) {
+    const [, stage, written] = STAGE_LINE.exec(line) ?? [];
+    if (stage !== undefined && checks.includes(stage)) outcomes.set(stage, outcomeOf(written));
+  }
+  return outcomes;
+}
+
+const listed = (checks: readonly string[], one: string, many: string): string =>
+  checks.length === 1 ? `${checks[0]} ${one}` : `${checks.join(' and ')} ${many}`;
+
+/**
+ * Why the autonomy of `record` does not apply yet, or never will; undefined at stage pr once its checks have passed, and
+ * before its PR is recorded. Only the task's own notes count: a section copied from a child holds the child's stage lines.
+ */
+function autonomyUnused(record: TaskRecord): string | undefined {
+  const { kind = 'code', stage, pr } = record;
+  const stages = isKind(kind) ? STAGES[kind] : [];
+  const at = stages.indexOf(PR_STAGE);
+  if (at === -1) return 'the task has no PR stage';
+  if (pr !== undefined) return 'the PR is already open';
+  if (stage === FINISHED) return 'the task is past its pr stage';
+  const checks = stages.slice(stages.indexOf('build') + 1, at);
+  if (stage !== PR_STAGE) return checks.length === 1 ? `${checks[0]} has not passed` : `${checks.join(' and ')} have not both passed`;
+  const outcomes = lastOutcomes(checks, ownNotes(record));
+  const failed = checks.filter((check) => outcomes.get(check) === 'failed');
+  if (failed.length > 0) return listed(failed, 'failed', 'failed');
+  const skipped = checks.filter((check) => outcomes.get(check) === 'skipped');
+  if (skipped.length > 0) return listed(skipped, 'was skipped', 'were skipped');
+  const unrecorded = checks.filter((check) => !outcomes.has(check));
+  if (unrecorded.length > 0) return listed(unrecorded, 'has no recorded pass', 'have no recorded pass');
+  return undefined;
+}
+
+/**
+ * The pr question for the task `slug`, by default the task of the worktree `context.cwd` is in; outside any task, the
+ * question of `gateQuestion`. The question ends with the task's autonomy, and once that applies it asks only what is left.
+ */
+export function prQuestion(context: Context, slug?: string): PrGate {
+  const name = slug ?? currentTask(context.store, context.cwd)?.slug;
+  if (name === undefined) return gateQuestion(PR_GATE);
+  // A live task only: an archive copy at stage pr would otherwise run its autonomy again.
+  const { task } = liveTask(context, name);
+  const record = parseRecord(readLedger(context, task));
+  const level = record.autonomy ?? DEFAULT_AUTONOMY;
+  if (!isAutonomy(level)) return fail(`The autonomy of ${task.slug} is ${level}, which is not one of ${AUTONOMY_LEVEL_NAMES}. Set it again: ledger notes autonomy <level>`);
+  const asking = (gate: GateDefinition, note: string): GateQuestion => buildGate({ ...gate, question: (subject) => `${gate.question(subject)} Autonomy: ${note}.` }, task.slug);
+  if (level === DEFAULT_AUTONOMY) return asking(PR, level);
+  const unused = autonomyUnused(record);
+  if (unused !== undefined) return asking(PR, `${level}, not used: ${unused}`);
+  const autonomy: AutonomyRun = { level, run: [...AUTONOMY_RUNS[level]] };
+  const left = LEFT_TO_ASK[level];
+  return left === undefined ? { autonomy } : { autonomy, ...asking(left, level) };
 }
 
 /** The widget question of the gate `name` for the task `slug`; fails for a name no gate has. */

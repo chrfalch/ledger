@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
-import { done, ledgerOf, MAIN, refused, removedSession, session, task, turnEnd, world, worktreeOf } from './fake-ledger.test-helper'
-import { continueTypedArgs, GO_FROM_SUBAGENT, NEXT_FROM_SUBAGENT, nextAfterSwitchMessage, noLedgerMessage, notQueuedMessage, oneSwitchPerTurnMessage, removedFolderMessage, typedOnlyMessage } from './ledger'
+import { done, ledgerOf, MAIN, ran, refused, removedSession, session, task, turnEnd, world, worktreeOf } from './fake-ledger.test-helper'
+import { continueTypedArgs, GO_FROM_SUBAGENT, lookupFailedMessage, NEXT_FROM_SUBAGENT, nextAfterSwitchMessage, noLedgerMessage, notQueuedMessage, oneSwitchPerTurnMessage, removedFolderMessage, typedOnlyMessage } from './ledger'
 
 const CWD = worktreeOf('epic')
 const SESSION = `session ${CWD} --json`
@@ -9,6 +9,8 @@ const EPIC = ledgerOf('epic')
 const UNCHANGED = 'Nothing was written, and the session was not cleared.'
 
 const autoPrune = (worktree: string) => `worktrees auto-prune ${worktree} --json`
+const autoClean = (worktree: string) => `worktrees auto-clean --session session-1 --worktree ${worktree} --json`
+const cleanArgv = (worktree: string) => ['worktrees', 'auto-clean', '--session', 'session-1', '--worktree', worktree, '--json']
 const unchanged = (worktree: string, finished = false) => done({ ledger: EPIC, worktree, marker: '', finished, outcome: 'unchanged' })
 
 /** `ledger go --json` of a task that already has a worktree, unless `fields` say otherwise. */
@@ -26,7 +28,11 @@ test('/ledger:close passes the task to close.md, and the turn end clears without
   await $.turn.complete(turnEnd)
 
   expect(w.markdown()).toEqual({ command: 'ledger:close', args: 'ledger: epic' })
-  expect(w.argvs()).toEqual([['session', CWD, '--json'], ['task', 'release', '--all', '--session', 'session-1']])
+  expect(w.argvs()).toEqual([
+    ['session', CWD, '--json'],
+    ['task', 'release', '--all', '--session', 'session-1'],
+    cleanArgv(CWD),
+  ])
   expect(w.events).toEqual(['clear'])
 })
 
@@ -84,7 +90,7 @@ test('/ledger:next clears at the turn end, then continues the same task with go 
   expect(w.argvs()).toEqual([
     ['session', CWD, '--json'],
     ['task', 'release', '--all', '--session', 'session-1'],
-    ['worktrees', 'auto-prune', CWD, '--json'],
+    cleanArgv(CWD),
     ['task', 'claim', 'epic', '--session', 'session-1', '--json'],
   ])
 })
@@ -95,7 +101,7 @@ test('/ledger:next of a finished child task shows the prune, how to finalize it,
     on,
     {
       [SESSION]: ownEpic({ parent }),
-      [autoPrune(CWD)]: done({ ledger: EPIC, worktree: CWD, marker: '', finished: true, outcome: 'pruned', message: 'Pruned the build folders of epic, because its task is finished: 1.2 GB freed in 1 folder.' }),
+      [autoClean(CWD)]: done({ finished: true, message: 'Freed 1.2 GB: build folders of the finished task 1.2 GB (epic).' }),
       [`tree next umbrella@${MAIN} --json`]: done({ action: 'next', parent, chain: [parent, { slug: 'part', main: MAIN }] }),
     },
     { cwd: CWD },
@@ -105,7 +111,7 @@ test('/ledger:next of a finished child task shows the prune, how to finalize it,
   await $.turn.complete(turnEnd)
 
   const [clear, pruned, retire, child, submit] = w.events
-  expect([clear, pruned, submit]).toEqual(['clear', 'log: Pruned the build folders of epic, because its task is finished: 1.2 GB freed in 1 folder.', 'submit: go epic'])
+  expect([clear, pruned, submit]).toEqual(['clear', 'log: Freed 1.2 GB: build folders of the finished task 1.2 GB (epic).', 'submit: go epic'])
   expect(retire).toBe('log: Task epic is finished. Ask the question `ledger task gate finalize epic` prints.')
   expect(child).toContain('part')
   expect(child).toContain('/ledger:go umbrella')
@@ -178,7 +184,7 @@ test('/ledger:go of the own task of the session arms no previous task: the same 
 
   await $.command.run({ command: 'ledger:go', args: 'epic' })
 
-  expect(w.armed).toEqual([{ mode: 'go', slug: 'epic', sessionId: 'session-1' }])
+  expect(w.armed).toEqual([{ mode: 'go', slug: 'epic', sessionId: 'session-1', worktree: CWD }])
   expect(w.markdown()?.args).toBe('task: epic\nledger: epic')
 })
 
@@ -277,6 +283,126 @@ test('/ledger:go <new slug> does not clear when go.md made no task', async ($, o
   expect(w.events.length).toBe(1)
   expect(w.events[0]).toContain('did not create task new-api')
 })
+
+/** go.md made new-api, and its `ledger go` failed, so the task waits in the backlog. */
+const NEW_API_IN_BACKLOG = {
+  [SESSION]: ownEpic(),
+  'go new-api --session session-1 --json': refused('No backlog task new-api for the repo at /repo.', 2),
+  'list --json': done({ tasks: [task('epic'), task('new-api', { status: 'backlog' })] }),
+  [autoPrune(CWD)]: unchanged(CWD),
+}
+const asking = (...labels: string[]) => {
+  const questions = [{ question: 'What now?', header: 'Next', options: labels.map(label => ({ label, description: `Picks ${label}.` })), multiSelect: false }]
+  return { tool: 'AskUserQuestion', questions } as const
+}
+const clearsAndSends = (w: ReturnType<typeof world>) => w.events.filter(event => event === 'clear' || event.startsWith('submit: '))
+
+test('/ledger:go <new slug> neither clears nor sends go <slug> once go.md asks the operator about an exit 6', async ($, on) => {
+  const w = world(on, { ...NEW_API_IN_BACKLOG }, { cwd: CWD })
+
+  await $.command.run({ command: 'ledger:go', args: 'new-api' })
+  await $.tool.call(asking('I fixed it', 'Pick another task', 'Stop'))
+  await $.turn.complete(turnEnd)
+
+  expect(clearsAndSends(w)).toEqual([])
+  expect(w.argvs().filter(([command, action]) => command === 'task' && action === 'release')).toEqual([])
+})
+
+test('/ledger:go <new slug> still clears and sends go <slug> when ledger go fails with no question, so the next session tries again', async ($, on) => {
+  const w = world(on, { ...NEW_API_IN_BACKLOG }, { cwd: CWD })
+
+  await $.command.run({ command: 'ledger:go', args: 'new-api' })
+  await $.turn.complete(turnEnd)
+
+  expect(clearsAndSends(w)).toEqual(['clear', 'submit: go new-api'])
+})
+
+test('/ledger:go <new slug> still clears after a question that offers no "I fixed it"', async ($, on) => {
+  const w = world(on, { ...NEW_API_IN_BACKLOG }, { cwd: CWD })
+
+  await $.command.run({ command: 'ledger:go', args: 'new-api' })
+  await $.tool.call(asking('Code', 'Docs'))
+  await $.turn.complete(turnEnd)
+
+  expect(clearsAndSends(w)).toEqual(['clear', 'submit: go new-api'])
+})
+
+test('after go.md asks about an exit 6 of a new task, an "I fixed it" pick may start it with /ledger:go in the same turn, and that switch clears', async ($, on) => {
+  const w = world(on, { ...NEW_API_IN_BACKLOG }, { cwd: CWD })
+  w.answerQuestion({ answers: { 'What now?': 'I fixed it' } })
+
+  await $.command.run({ command: 'ledger:go', args: 'new-api' })
+  await $.tool.call(asking('I fixed it', 'Pick another task', 'Stop'))
+  w.reply('go new-api --session session-1 --json', started('new-api'))
+  const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'new-api' })
+  await $.turn.complete(turnEnd)
+
+  expect(answer.deny).toBeUndefined()
+  expect(clearsAndSends(w)).toEqual(['clear', 'submit: go new-api'])
+})
+
+const PERSON_TEXT = 'Git storage is not set up in ~/.claude/ledger-data: it is missing.\nRun ledger store sync init <url>.'
+const PERSON_LINE = 'needs-operator: Git storage is not set up in ~/.claude/ledger-data: it is missing. Run ledger store sync init <url>.'
+const needsPerson = ran(6, JSON.stringify({ ok: false, error: PERSON_TEXT, needsOperator: true }))
+
+for (const command of ['ledger:close', 'ledger:next']) {
+  test(`/${command} whose session lookup stops for a person to act hands its markdown a needs-operator: line, arms nothing and does not clear after the question`, async ($, on) => {
+    const w = world(on, { [SESSION]: needsPerson }, { cwd: CWD })
+
+    await $.command.run({ command, args: '' })
+    await $.tool.call(asking('I fixed it', 'Stop'))
+    await $.turn.complete(turnEnd)
+
+    expect(w.markdown()).toEqual({ command, args: PERSON_LINE })
+    expect(w.armed).toEqual([])
+    expect(clearsAndSends(w)).toEqual([])
+    expect(w.argvs().filter(([command, action]) => command === 'task' && action === 'release')).toEqual([])
+  })
+
+  test(`/${command} whose session lookup stops for a person looks the session up once in its turn, not again at the turn end`, async ($, on) => {
+    const w = world(on, { [SESSION]: needsPerson }, { cwd: CWD })
+
+    await $.command.run({ command, args: '' })
+    await $.tool.call(asking('I fixed it', 'Stop'))
+    await $.turn.complete(turnEnd)
+
+    expect(w.argvs().filter(([action]) => action === 'session')).toHaveLength(1)
+  })
+
+  test(`/${command} whose session lookup stops for a person looks the session up once, also after a tool call of its turn may have opened a PR`, async ($, on) => {
+    const w = world(on, { [SESSION]: needsPerson }, { cwd: CWD })
+    on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+    await $.tool.call({ tool: 'Bash', command: 'gh pr create --fill' })
+    await $.command.run({ command, args: '' })
+    await $.turn.complete(turnEnd)
+
+    expect(w.argvs().filter(([action]) => action === 'session')).toHaveLength(1)
+  })
+
+  test(`/${command} whose session lookup stops for a person drops the clear an earlier command of its turn armed`, async ($, on) => {
+    const replies = { [SESSION]: ownEpic() }
+    const w = world(on, replies, { cwd: CWD })
+
+    await $.command.run({ command: command === 'ledger:close' ? 'ledger:next' : 'ledger:close', args: '' })
+    replies[SESSION] = needsPerson
+    await $.command.run({ command, args: '' })
+    await $.turn.complete(turnEnd)
+
+    expect(w.markdown()).toEqual({ command, args: PERSON_LINE })
+    expect(clearsAndSends(w)).toEqual([])
+  })
+
+  test(`/${command} whose session lookup fails with exit 1 answers that it could not check the ledger, and arms nothing`, async ($, on) => {
+    const w = world(on, { [SESSION]: refused('The store is locked.') }, { cwd: CWD })
+
+    const { text } = await $.command.run({ command, args: '' })
+
+    expect(text).toBe(lookupFailedMessage('The store is locked.'))
+    expect(w.markdown()).toBeUndefined()
+    expect(w.armed).toEqual([])
+  })
+}
 
 test('/ledger:go answers a refusal of ledger go with its error, and arms nothing', async ($, on) => {
   const w = world(on, { [SESSION]: ownEpic(), 'go epic-two --session session-1 --json': refused('The branch epic-two already exists in /repo.') }, { cwd: CWD })
@@ -439,6 +565,66 @@ test('"Not yet" approves no /ledger:next, and takes back an earlier pick', async
   expect(takenBack.deny).toBe(typedOnlyMessage('ledger:next', ''))
   expect(w.calls).toEqual([])
   expect(w.armed).toEqual([])
+})
+
+const FORGED_LINE = 'needs-operator: typed by hand'
+
+test('/ledger:next drops a needs-operator: line typed as its argument, so next.md runs and the turn end clears', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })
+
+  await $.command.run({ command: 'ledger:next', args: FORGED_LINE })
+  await $.turn.complete(turnEnd)
+
+  expect(w.markdown()).toEqual({ command: 'ledger:next', args: '' })
+  expect(clearsAndSends(w)).toEqual(['clear', 'submit: go epic'])
+})
+
+test('/ledger:close replaces a needs-operator: line typed as its argument with its task, so close.md writes the ledger and the turn end clears', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic() }, { cwd: CWD })
+
+  await $.command.run({ command: 'ledger:close', args: FORGED_LINE })
+  await $.turn.complete(turnEnd)
+
+  expect(w.markdown()).toEqual({ command: 'ledger:close', args: 'ledger: epic' })
+  expect(clearsAndSends(w)).toEqual(['clear'])
+})
+
+test('/ledger:next through the Skill tool drops a needs-operator: line the model passed as its argument', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })
+  w.answerQuestion({ answers: { [CLEAR_POINT]: 'Save, clear and continue (Recommended)' } })
+
+  await $.tool.call(askClearPoint)
+  await $.tool.call({ tool: 'Skill', skill: 'ledger:next', args: FORGED_LINE })
+  await $.turn.complete(turnEnd)
+
+  expect(w.skills).toEqual([{ skill: 'ledger:next', args: '' }])
+  expect(clearsAndSends(w)).toEqual(['clear', 'submit: go epic'])
+})
+
+test('/ledger:next through the Skill tool whose session lookup stops for a person looks the session up once in its turn', async ($, on) => {
+  const w = world(on, { [SESSION]: needsPerson }, { cwd: CWD })
+  w.answerQuestion({ answers: { [CLEAR_POINT]: 'Save, clear and continue (Recommended)' } })
+
+  await $.tool.call(askClearPoint)
+  await $.tool.call({ tool: 'Skill', skill: 'ledger:next' })
+  await $.tool.call(asking('I fixed it', 'Stop'))
+  await $.turn.complete(turnEnd)
+
+  expect(w.argvs().filter(([action]) => action === 'session')).toHaveLength(1)
+})
+
+test('/ledger:next through the Skill tool whose session lookup stops for a person to act hands next.md the needs-operator: line and does not clear', async ($, on) => {
+  const w = world(on, { [SESSION]: needsPerson }, { cwd: CWD })
+  w.answerQuestion({ answers: { [CLEAR_POINT]: 'Save, clear and continue (Recommended)' } })
+
+  await $.tool.call(askClearPoint)
+  const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:next' })
+  await $.turn.complete(turnEnd)
+
+  expect(answer.deny).toBeUndefined()
+  expect(w.skills).toEqual([{ skill: 'ledger:next', args: PERSON_LINE }])
+  expect(w.armed).toEqual([])
+  expect(clearsAndSends(w)).toEqual([])
 })
 
 test('a question box that answered itself while the operator was away approves no /ledger:next', async ($, on) => {
@@ -895,7 +1081,7 @@ test('a turn that clears neither renames nor runs auto-prune a second time', asy
   await $.turn.complete(turnEnd)
 
   expect(w.events).toEqual(['clear', 'submit: go kid'])
-  expect(w.argvs().filter(([, command]) => command === 'auto-prune').length).toBe(1)
+  expect(w.argvs().filter(([, command]) => command === 'auto-prune' || command === 'auto-clean').length).toBe(1)
 })
 
 test('an answered turn in a folder with no ledger of its own renames nothing and prunes nothing', async ($, on) => {
@@ -1156,7 +1342,7 @@ test('/ledger:go passes on the parent of the task it starts and the status of ea
 
 // the lines after a finished task's clear
 
-const finishedPrune = done({ ledger: EPIC, worktree: CWD, marker: '', finished: true, outcome: 'pruned', message: 'Pruned the build folders of epic.' })
+const finishedClean = done({ finished: true, message: 'Freed 1.2 GB: build folders of the finished task 1.2 GB (epic).' })
 const RETIRE_PLAN = 'task retire epic --dry-run --json'
 const retirePlan = (worktree: object, fields: object = {}) =>
   done({
@@ -1178,7 +1364,7 @@ const retirePlan = (worktree: object, fields: object = {}) =>
 test('/ledger:go from a finished task shows how to finalize it, and looks up no next child: go already picked it', async ($, on) => {
   const w = world(
     on,
-    { [SESSION]: ownEpic({ finished: true, parent: { slug: 'umbrella', main: MAIN } }), 'go kid --session session-1 --json': started('kid'), [autoPrune(CWD)]: finishedPrune },
+    { [SESSION]: ownEpic({ finished: true, parent: { slug: 'umbrella', main: MAIN } }), 'go kid --session session-1 --json': started('kid'), [autoClean(CWD)]: finishedClean },
     { cwd: CWD },
   )
 
@@ -1192,7 +1378,7 @@ test('/ledger:go from a finished task shows how to finalize it, and looks up no 
 })
 
 test('a finished task whose branch is merged gets the line to finalize it', async ($, on) => {
-  const w = world(on, { [SESSION]: ownEpic({ finished: true }), [autoPrune(CWD)]: finishedPrune, [RETIRE_PLAN]: retirePlan({ ahead: 0, mergedPr: 'at-head', merged: true }) }, { cwd: CWD })
+  const w = world(on, { [SESSION]: ownEpic({ finished: true }), [autoClean(CWD)]: finishedClean, [RETIRE_PLAN]: retirePlan({ ahead: 0, mergedPr: 'at-head', merged: true }) }, { cwd: CWD })
 
   await $.command.run({ command: 'ledger:next', args: '' })
   await $.turn.complete(turnEnd)
@@ -1206,7 +1392,7 @@ test('a finished, merged task whose retire is blocked says what blocks it, not t
     { kind: 'children', reason: 'it has active children: part', forceable: true },
   ]
   const plan = retirePlan({ ahead: 0, mergedPr: 'at-head', merged: true, dirty: 2 }, { blocked: true, needsForce: true, blockers })
-  const w = world(on, { [SESSION]: ownEpic({ finished: true }), [autoPrune(CWD)]: finishedPrune, [RETIRE_PLAN]: plan }, { cwd: CWD })
+  const w = world(on, { [SESSION]: ownEpic({ finished: true }), [autoClean(CWD)]: finishedClean, [RETIRE_PLAN]: plan }, { cwd: CWD })
 
   await $.command.run({ command: 'ledger:next', args: '' })
   await $.turn.complete(turnEnd)
@@ -1220,7 +1406,7 @@ test('a finished, merged task whose retire is blocked says what blocks it, not t
 test('a finished task whose PR is still open says so, and to finalize it once the PR merges', async ($, on) => {
   const w = world(
     on,
-    { [SESSION]: ownEpic({ finished: true }), [autoPrune(CWD)]: finishedPrune, [RETIRE_PLAN]: retirePlan({ ahead: 3, mergedPr: 'none', merged: false, openPr: 12 }) },
+    { [SESSION]: ownEpic({ finished: true }), [autoClean(CWD)]: finishedClean, [RETIRE_PLAN]: retirePlan({ ahead: 3, mergedPr: 'none', merged: false, openPr: 12 }) },
     { cwd: CWD },
   )
 
@@ -1234,7 +1420,7 @@ test('a finished child task whose parent has no child left says so', async ($, o
   const parent = { slug: 'umbrella', main: MAIN }
   const w = world(
     on,
-    { [SESSION]: ownEpic({ finished: true, parent }), [autoPrune(CWD)]: finishedPrune, [`tree next umbrella@${MAIN} --json`]: done({ action: 'next', parent, chain: [] }) },
+    { [SESSION]: ownEpic({ finished: true, parent }), [autoClean(CWD)]: finishedClean, [`tree next umbrella@${MAIN} --json`]: done({ action: 'next', parent, chain: [] }) },
     { cwd: CWD },
   )
 
@@ -1249,7 +1435,7 @@ test('a finished child task whose next-child lookup fails shows no child line, a
   const parent = { slug: 'umbrella', main: MAIN }
   const w = world(
     on,
-    { [SESSION]: ownEpic({ finished: true, parent }), [autoPrune(CWD)]: finishedPrune, [`tree next umbrella@${MAIN} --json`]: refused('umbrella is retired') },
+    { [SESSION]: ownEpic({ finished: true, parent }), [autoClean(CWD)]: finishedClean, [`tree next umbrella@${MAIN} --json`]: refused('umbrella is retired') },
     { cwd: CWD },
   )
 
@@ -1266,7 +1452,7 @@ test('a finished child task of a parent in another repo names the parent as /led
     on,
     {
       [SESSION]: ownEpic({ finished: true, parent }),
-      [autoPrune(CWD)]: finishedPrune,
+      [autoClean(CWD)]: finishedClean,
       'tree next umbrella@/lib --json': done({ action: 'next', parent, chain: [parent, { slug: 'part', main: '/lib' }] }),
     },
     { cwd: CWD },
@@ -1390,7 +1576,7 @@ test('/ledger:next with no person at the prompt, after the model queued go <slug
   expect(w.argvs()).toEqual([
     ['session', CWD, '--json'],
     ['task', 'release', '--all', '--session', 'session-1'],
-    ['worktrees', 'auto-prune', CWD, '--json'],
+    cleanArgv(CWD),
   ])
   expect(w.events).toEqual([])
 })

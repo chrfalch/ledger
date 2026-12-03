@@ -16,7 +16,17 @@ number of at least 1. When the file or the key is missing, or the value is
 anything else, the limit is 2; say so once when the value is invalid.
 
 Run every `ledger` command in this file one at a time, never in parallel:
-they write the shared task list.
+they write the shared task list. Never run one again on your own after it
+fails, and never add `--force` or `--take-over` to one.
+
+When one exits 6, a person must act first: ask the operator with
+AskUserQuestion, with the command and its error in the question, and two
+options, none marked "(Recommended)":
+- "I fixed it": the operator did what the error asks. Run the command again.
+- "Stop": start no more children. Report as section 5 says, then stop this
+  run of the command. A later run picks up the threads already started.
+
+Step 2 of section 2 asks its own question for `ledger go`.
 
 ## 1. Find the threads
 
@@ -52,9 +62,21 @@ step is below the limit, take the next chain in `ready`, in order:
    the new one names the same files or the same part of the code as one in
    the list, do not start it. Tell the operator both slugs and what they
    share, once per run of this command, and go to the next chain.
-2. Run `ledger go <slug> --repo <main> --json`. When it exits non-zero,
-   start nothing for this child: tell the operator the slug and the error,
-   and go to the next chain. Never pass `--take-over`.
+2. Run `ledger go <slug> --repo <main> --json`. Never pass `--take-over` or
+   `--force`, and never run it again on your own.
+   When it exits non-zero, start nothing for this child. Exit 6 means a
+   person must act first: ask the operator with AskUserQuestion, with the
+   slug and the error in the question, and three options, none marked
+   "(Recommended)":
+   - "I fixed it": the operator did what the error asks. Run this step
+     again for this child.
+   - "Skip <slug>": start nothing for it in this run of the command. Go to
+     the next chain.
+   - "Stop": start no more children in this run of the command. Go on
+     with section 3 for the threads already in the list.
+
+   For any other exit, tell the operator the slug and the error, and go to
+   the next chain.
 3. Read `worktree` from its output. Run
    `ledger task release <slug>@<main> --session $CLAUDE_CODE_SESSION_ID`, so
    the new thread can claim the task itself.
@@ -99,9 +121,13 @@ is set aside for a permission prompt or ten rounds in a row changed nothing.
 A request holds one or more questions. `read` gives each question its
 `id`, its options and whether it is multi-select.
 
-- Answer by yourself only when each question has a recommended option: one
-  whose label ends with "(Recommended)". A single-select question takes
-  that one label. A multi-select question takes every recommended label,
+- First read that thread's newest items with `t3_thread_read`, back to the
+  last answer you gave it. When one shows a command that exited 6, or says a
+  person must act first, ask the operator, as the third point says, even
+  when every question has a recommended option.
+- Otherwise, answer by yourself only when each question has a recommended
+  option: one whose label ends with "(Recommended)". A single-select
+  question takes that one label. A multi-select question takes every recommended label,
   joined with ", ". Call `t3_pending_request` with `action: "respond"` and
   `answers` mapping each question's `id` to its value.
 - Otherwise, ask the operator with AskUserQuestion. Put the child slug and

@@ -1,4 +1,4 @@
-import { fail } from './failure.js';
+import { fail, needsOperator } from './failure.js';
 import { mainCheckout } from './git.js';
 import { parseArchiveName } from './paths.js';
 import { withHint } from './migrate-repo-ids.js';
@@ -37,7 +37,7 @@ export function namedRepos(store: LedgerStore, named: string, main: string | und
   const keys = [...new Set([...store.backlog.repos(), ...store.active.repos(), ...store.archive.repos(), ...aliases.values(), ...(main === undefined ? [] : [repoKey(main)])])];
   const labelled = (): string => {
     const found = keys.filter((key) => repoLabel(key) === named);
-    if (found.length > 1) fail(`--repo ${named} names ${found.length} repos: ${found.join(', ')}. Pass the one you mean.`);
+    if (found.length > 1) needsOperator(`--repo ${named} names ${found.length} repos: ${found.join(', ')}. Pass the one you mean.`);
     return found[0] ?? named;
   };
   const key = keys.includes(named) || aliases.has(named) ? named : labelled();

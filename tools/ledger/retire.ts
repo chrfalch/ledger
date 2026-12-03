@@ -1,7 +1,8 @@
 import { accessSync, constants, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { cleanOrphans, freedLine } from './cleanup.js';
 import { markRetired, putChildReport, withoutClaim } from './edit.js';
-import { fail } from './failure.js';
+import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { folderEntries, holdsAnything, isTaken, treeEntries } from './files.js';
 import { isReadableSlug, parseLedger, serializeLedger, type Child } from './format.js';
 import {
@@ -74,6 +75,8 @@ export type RetireFacts = {
   repoOf: RepoOf;
   /** Whether a copy or an evidence folder already uses the archive name. */
   archiveNameTaken: (name: string) => boolean;
+  /** Whether the ledger's `- host:` may name another machine, whose T3 Code threads this one cannot reach. */
+  otherHost: boolean;
   /**
    * A retire that stopped after git removed the worktree folder: the record names a host of this machine, the folder is
    * gone, and the archive holds the ledger. A rerun then finishes without --force; any other missing worktree needs it.
@@ -171,6 +174,8 @@ export type RetireAction =
   | { kind: 'keep-branch'; branch: string; reason: string }
   | { kind: 'delete-build-folders'; folders: string[] }
   | { kind: 'hint'; text: string }
+  /** What the hooks settle: the T3 Code thread that worked on the task, which no other active task of the repo names. */
+  | { kind: 'settle-thread'; thread: string }
   /** What the agent sends the T3 thread that runs `/ledger:fleet` of the parent, so that it starts the next child. */
   | { kind: 'wake-fleet'; thread: string; text: string };
 
@@ -262,6 +267,23 @@ function parentActions({ task, ref, tasks, repoOf, command }: RetireFacts, warni
 }
 
 /**
+ * Whether `text` names a host that is none of this machine's. With no host label of its own, this machine can match none,
+ * so any host counts; unlike the write guard, which then lets the record through.
+ */
+function namesOtherHost({ host, ownHosts }: LedgerStore, text: string): boolean {
+  const named = parseLedger(text).location.host;
+  return named !== undefined && (host === undefined || (named !== host && !(ownHosts?.has(named) ?? false)));
+}
+
+/** The T3 Code thread the task records, unless its host is another machine or another active task of the repo works in it. */
+function threadToSettle({ task, ref, tasks, repoOf, otherHost }: RetireFacts): string | undefined {
+  const { thread } = task.ledger.location;
+  if (thread === undefined || otherHost) return undefined;
+  const shared = tasks.some((other) => other.place === 'active' && other.file !== task.file && other.ledger.location.thread === thread && inRepo(other, ref.main, repoOf));
+  return shared ? undefined : thread;
+}
+
+/**
  * What retiring would check and do, in order, from facts alone; it reads and writes nothing. An abandon (D25) is not
  * stopped by an unmerged branch, which it keeps; on a detached HEAD no branch keeps the commits, so they stop it too.
  * Its first step adds its note to the live ledger, which is archived with it.
@@ -348,6 +370,8 @@ export function planRetire(facts: RetireFacts, { force }: { force: boolean }): R
   if (buildFolders.length > 0) actions.push({ kind: 'delete-build-folders', folders: buildFolders });
   // Last, so a retire that stops before it leaves the task for a plain rerun to find and finish.
   if (task.place === 'active') actions.push({ kind: 'remove-active', ...removal });
+  const thread = threadToSettle(facts);
+  if (thread !== undefined) actions.push({ kind: 'settle-thread', thread });
   actions.push(...parent.filter(isLast));
 
   const blocked = blockers.some((blocker) => !isForceable(blocker) || !force);
@@ -369,9 +393,14 @@ function stateFacts(folder: string, main: string, warnings: string[], verb: Verb
   return branchState(folder, main, currentBranch(folder), commitOf(folder, 'HEAD'), changes.length, warnings, verb);
 }
 
-/** The ignored files and folders of `folder` that `git worktree remove` deletes without --force and that do not come back on their own. */
+/** Retire archives this folder before it removes the worktree. */
+const EVIDENCE_ENTRY = '.claude/evidence/';
+
+/** The ignored files and folders of `folder` that `git worktree remove` deletes without --force, that do not come back on their own and that retire does not archive. */
 const lostIgnored = (folder: string): string[] =>
-  (allIgnoredPaths(folder) ?? fail(`Could not read the ignored files of ${folder}: git status failed.`)).filter((entry) => !comesBack(entry));
+  (allIgnoredPaths(folder) ?? fail(`Could not read the ignored files of ${folder}: git status failed.`)).filter(
+    (entry) => !comesBack(entry) && !entry.startsWith(EVIDENCE_ENTRY),
+  );
 
 /** The state of `branch`, checked out at `head`, read in `folder`, a checkout of the repo at `main`, with `dirty` uncommitted changes. */
 function branchState(folder: string, main: string, branch: string | undefined, head: string | undefined, dirty: number, warnings: string[], verb: Verb): BranchState {
@@ -403,7 +432,7 @@ function findTarget(tasks: Task[], cwd: string, main: string, slug: string | und
     const root = checkoutRoot(cwd);
     // A lost task's old path may hold another task's worktree now.
     const own = root === undefined ? [] : tasks.filter(({ worktree, status }) => status !== 'lost' && worktree !== undefined && samePath(worktree, root));
-    if (own.length > 1) fail(`${own.length} active tasks name the worktree ${root}: ${own.map(({ slug }) => slug).join(', ')}. ${nothing} Give the slug of the one to ${command.verb}: ${commandLine(command, SLUG_PLACEHOLDER)}.`);
+    if (own.length > 1) needsOperator(`${own.length} active tasks name the worktree ${root}: ${own.map(({ slug }) => slug).join(', ')}. ${nothing} Give the slug of the one to ${command.verb}: ${commandLine(command, SLUG_PLACEHOLDER)}.`);
     return own[0] ?? fail(`No task ledger in or above ${cwd}. Give a slug: ${commandLine(command, SLUG_PLACEHOLDER)}.`);
   }
   const named = findNamed(tasks, { slug, main });
@@ -411,7 +440,7 @@ function findTarget(tasks: Task[], cwd: string, main: string, slug: string | und
   const live = named.filter(({ place }) => place !== 'archive');
   const inWorktrees = live.filter(({ place }) => place === 'active');
   const found = inWorktrees.length > 0 ? inWorktrees : live;
-  if (found.length > 1) fail(`Several task ledgers are named "${slug}": ${found.map(({ file }) => file).join(', ')}. ${nothing} Give each task its own slug in its ledger's title.`);
+  if (found.length > 1) needsOperator(`Several task ledgers are named "${slug}": ${found.map(({ file }) => file).join(', ')}. ${nothing} Give each task its own slug in its ledger's title.`);
   if (found.length === 0) {
     const known = tasks.filter((task) => task.place !== 'archive' && inRepo(task, main)).map((task) => task.slug);
     fail(`No task ledger is named "${slug}" in the repo at ${main}. ${nothing} Task ledgers: ${known.join(', ') || 'none'}.`);
@@ -538,7 +567,7 @@ export function readRetire(context: Context, slug: string | undefined, command: 
   let evidence: string | undefined;
   if (task.worktree !== undefined && !task.elsewhere) {
     const folder = task.worktree;
-    if (samePath(folder, main)) fail(`${folder} is the main checkout, not a linked worktree. ledger task ${command.verb} removes only linked worktrees.`);
+    if (samePath(folder, main)) needsOperator(`${folder} is the main checkout, not a linked worktree. ledger task ${command.verb} removes only linked worktrees.`);
     evidence = path.join(folder, '.claude', 'evidence');
     const problem = evidenceProblem(evidence);
     const xcode = xcodeFolderOf(folder);
@@ -554,6 +583,7 @@ export function readRetire(context: Context, slug: string | undefined, command: 
   }
   const text = withoutClaim(serializeLedger(task.ledger));
   const archive = archiveFacts(store, repoKey(main), text, evidence);
+  const otherHost = namesOtherHost(store, text);
   const retiredCopy = leftoverCopy(store, command, task, archive);
   const removedWorktree = archive.alreadyArchived === undefined ? undefined : removedWorktreeOf(context, task, main, warnings, command.verb);
   return {
@@ -564,6 +594,7 @@ export function readRetire(context: Context, slug: string | undefined, command: 
     tasks,
     repoOf: repoKey,
     ...archive,
+    otherHost,
     ...(retiredCopy === undefined ? {} : { retiredCopy }),
     ...(removedWorktree === undefined ? {} : { removedWorktree }),
     today: today(),
@@ -587,9 +618,9 @@ function readRetireIn({ store }: Context, named: string, slug: string | undefine
   const found = ofRepo.filter((task) => task.slug === slug);
   const live = found.filter(({ place }) => place !== 'archive');
   if (live.some(({ place }) => place === 'active')) {
-    fail(`${slug} is an active task of ${label}, and --repo retires only a backlog task. ${nothing} If its worktree is gone, mark it lost from a checkout of its repo with ledger store repair ${shellWord(slug)} --lost.`);
+    needsOperator(`${slug} is an active task of ${label}, and --repo retires only a backlog task. ${nothing} If its worktree is gone, mark it lost from a checkout of its repo with ledger store repair ${shellWord(slug)} --lost.`);
   }
-  if (live.length > 1) fail(`Several task ledgers are named "${slug}": ${live.map(({ file }) => file).join(', ')}. ${nothing} Give each task its own slug in its ledger's title.`);
+  if (live.length > 1) needsOperator(`Several task ledgers are named "${slug}": ${live.map(({ file }) => file).join(', ')}. ${nothing} Give each task its own slug in its ledger's title.`);
   const [task] = live;
   if (task === undefined) {
     if (found.length > 0) fail(`${slug} is retired already: ${found[0].file}`);
@@ -601,6 +632,7 @@ function readRetireIn({ store }: Context, named: string, slug: string | undefine
   const main = task.main ?? mainNamedByParent(tasks, task) ?? archiveRepo;
   const text = withoutClaim(serializeLedger(task.ledger));
   const archive = archiveFacts(store, archiveRepo, text, undefined);
+  const otherHost = namesOtherHost(store, text);
   const retiredCopy = leftoverCopy(store, command, task, archive);
   return {
     task,
@@ -609,6 +641,7 @@ function readRetireIn({ store }: Context, named: string, slug: string | undefine
     tasks,
     repoOf: storedRepoOf(tasks, { main, key: archiveRepo }),
     ...archive,
+    otherHost,
     ...(retiredCopy === undefined ? {} : { retiredCopy }),
     today: today(),
     warnings: [],
@@ -776,6 +809,8 @@ function stepText(action: RetireAction): string | string[] | undefined {
       return `keep the branch ${action.branch}, because ${action.reason}`;
     case 'delete-build-folders':
       return `delete ${plural(action.folders.length, 'build folder')}: ${action.folders.join(', ')}`;
+    case 'settle-thread':
+      return `settle the T3 thread ${action.thread}`;
     case 'hint':
     case 'wake-fleet':
       return undefined;
@@ -961,7 +996,8 @@ export function executeRetire(context: Context, plan: RetirePlan, out: Output = 
         try {
           removed = store.backlog.remove(action.repo, action.name, text);
         } catch (error) {
-          fail(`Could not delete the backlog ledger ${action.location}: ${sentence(message(error))} Its archive copy is written. Fix the cause, then run ${again} again.`);
+          const forPerson = error instanceof Failure && error.exitCode === NEEDS_OPERATOR;
+          fail(`Could not delete the backlog ledger ${action.location}: ${sentence(message(error))} Its archive copy is written. Fix the cause, then run ${again} again.`, forPerson ? NEEDS_OPERATOR : undefined);
         }
         if (!removed) stopBefore(removal, [`the ledger ${plan.task.file}`], copy, again);
         out.line(`removed  ${action.location}`);
@@ -1017,6 +1053,10 @@ export function executeRetire(context: Context, plan: RetirePlan, out: Output = 
         break;
       case 'wake-fleet':
         if (runEnv().T3CODE_THREAD_ID !== action.thread) out.line(action.text);
+        break;
+      case 'settle-thread':
+        // For the hooks, which settle it through T3's MCP server; the CLI cannot reach it.
+        out.line(`settle-thread ${action.thread}`);
         break;
     }
   }
@@ -1100,8 +1140,10 @@ function settle(context: Context, slug: string | undefined, { dryRun, force }: R
   const relink = plan.actions.flatMap((action) => (action.kind === 'remove-worktree' ? (installedLinksWarning(context, action, command.verb) ?? []) : []));
   for (const warning of [...plan.warnings, ...relink]) recorded.warn(warning);
   if (!dryRun) {
-    if (plan.blocked) fail(refusal(plan, force));
+    if (plan.blocked) needsOperator(refusal(plan, force));
     executeRetire(context, plan, recorded);
+    const freed = freedLine({ orphans: cleanOrphans(context) });
+    if (freed !== undefined) recorded.line(freed);
   }
   const { task, worktree } = plan;
   const archive = plan.actions.flatMap((action) => (action.kind === 'archive' || action.kind === 'already-archived' ? [action.location] : [])).at(0);
