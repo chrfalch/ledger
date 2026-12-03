@@ -120,6 +120,8 @@ export function commandEnv(home: string): NodeJS.ProcessEnv {
     LEDGER_TEST_NO_BACKGROUND_CLEAN: '1',
   };
   delete env.CLAUDE_CODE_SESSION_ID;
+  // A test run inside a T3 Code thread would otherwise record that thread on every claim.
+  delete env.T3CODE_THREAD_ID;
   return env;
 }
 

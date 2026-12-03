@@ -758,8 +758,9 @@ task the store holds.
   `go.md`, `retire.md` and `update.md`.
 - `mods/ledger/hooks/`: TypeScript that the plugin engine loads through
   `hooks.json`. `register.ts` registers the `/ledger` command and handlers for
-  session start, command runs, `Skill` and T3 `t3_thread_send` tool calls and
-  turn end.
+  session start, command runs, `Skill`, T3 `t3_thread_send` and Bash tool
+  calls, and turn end. The Bash handler watches for `ledger task retire` and
+  `ledger task abandon`, so that it can settle the task's T3 thread.
 
 The plugin does not keep task state. `mods/ledger/hooks/cli.ts` runs
 `bin/ledger` from this checkout and reads its `--json` output.
@@ -973,7 +974,9 @@ because its turn end does not clear the session.
   into a task's worktree. A thread rename is recorded only when it succeeds, so
   a failed one is tried again at the next of these points or turn end. /rename
   stays at the turn end, because the engine refuses a command while a turn runs.
-  Each prompt also gets the low-disk line of `session-start` as context, when
+  A `go <slug>` prompt or `/ledger:go` that claims a task also unsettles the
+  calling T3 thread, so a thread that a retire settled becomes active again
+  (LLP 0001 D61). Each prompt also gets the low-disk line of `session-start` as context, when
   the free space is under `LEDGER_DISK_WARN_GB`.
 - `pre-compact`: tells the compaction to keep the task's slug, worktree path
   and next step.
@@ -1126,6 +1129,11 @@ Then it does these steps:
 4. Deletes the merged branch and the worktree's Xcode build folders.
 5. Removes the active record. It comes after every other change to the task, so a retire that stops early
    leaves the task for a plain rerun to find and finish.
+6. Prints `settle-thread <id>` when the ledger's `- thread:` bullet names a T3
+   thread. A claim made inside T3 writes that bullet from `T3CODE_THREAD_ID`.
+   The line is printed only when the task belongs to this machine and no other
+   active task of the repo names the same thread. The CLI cannot reach T3, so
+   the plugin's hooks read the line and settle the thread (LLP 0001 D61).
 
 The task list is a query over the task records, so removing the active
 record, or the backlog ledger, also takes the task off the list. No step

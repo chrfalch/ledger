@@ -51,6 +51,7 @@ export type Location = {
   mainLine?: number;
   parent?: TaskRef & { line: number };
   claim?: Claim;
+  thread?: string;
   pr?: string;
   status?: Status;
   order?: number;
@@ -328,7 +329,7 @@ function parseLocation(plain: string[], range: number[], home: string | undefine
       Object.assign(location, mainPath(value, home));
     }
     else if (name === 'worktree') location.worktree ??= unquoted(value);
-    else if (name === 'host' || name === 'branch' || name === 'pr') location[name] ??= value;
+    else if (name === 'host' || name === 'branch' || name === 'pr' || name === 'thread') location[name] ??= value;
     else if (name === 'base' && location.base === undefined) {
       const [ref, commit] = value.split(/[ \t]+@[ \t]+/);
       location.base = commit === undefined ? { ref } : { ref, commit };
