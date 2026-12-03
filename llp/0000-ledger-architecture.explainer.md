@@ -1514,7 +1514,8 @@ of `<name>.json`, as a writer from before records locks only the Markdown.
 When a task has both, as after an older machine wrote one, the record is read
 and the Markdown is hidden; no write removes it. `go`, `task retire` and
 `task abandon` of such a task fail with exit 6, as the Markdown would be read
-again without the record; `task discard` fails with exit 1, and
+again without the record; `task discard` fails with exit 6 while any
+backlog ledger of the repo hides Markdown, and
 `store migrate --remove-source` keeps it in the source, says so, and succeeds.
 A move takes both along. `ledger store migrate --records` converts all Markdown at once, and
 names each task kept both ways as a conflict for a person to merge, with exit 6. Its dry

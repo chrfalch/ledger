@@ -1515,6 +1515,17 @@ test('store migrate --to sqlite stops with exit 6, for a person to fix it, also 
   assert.equal(after.backlog.has(OTHER, 'x'), false);
 });
 
+test('store migrate --to sqlite stops with exit 6 before it makes the database, when the alias file it copies from is damaged', { skip: noSqlite }, (t) => {
+  const h = home(t);
+  fileStore(ledgerPaths(h)).backlog.write(OTHER, 'x', 'x\n');
+  writeFileSync(path.join(h, '.claude/ledger-aliases.json'), '{ "app": ');
+
+  const out = needsOperatorWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite'));
+
+  assert.match(lineWith(out, 'stopped'), /alias/);
+  assert.equal(existsSync(sqliteFile(h)), false, 'an empty database was left behind');
+});
+
 // --- 46. SQLite evidence checks the folders it writes into, by the platform's own path rules ---
 
 test('sqlite store: an evidence link whose name holds a backslash is restored beside a link, not refused as under it', { skip: noSqlite || process.platform === 'win32' }, (t) => {

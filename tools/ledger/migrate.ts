@@ -60,9 +60,10 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 /**
  * `ledger store migrate --to <storage> [--from <storage>] [--remove-source] [--dry-run]`: copies backlog and active ledgers, the
  * archive copies with their evidence, the aliases and the label colours from one storage to another, reads every copy
- * back, and only then switches the setting and, with `removeSource`, removes what was copied. Exits 1 with nothing changed when the target
- * has a name to copy, and when a copy fails or reads back different: then it removes every copy it made first. Prints
- * one line per step to `line`. When git storage changed, it then pushes, and a failed push is reported, not a failure.
+ * back, and only then switches the setting and, with `removeSource`, removes what was copied. Exits 6 with nothing changed when the target
+ * has a name to copy, and 1 when a copy fails or reads back different: then it removes every copy it made first. Prints
+ * one line per step to `line`. Exits 6 before it opens the target, so no database is made, when an alias of the source
+ * cannot be read. When git storage changed, it then pushes, and a failed push is reported, not a failure.
  * `open` is for tests.
  */
 export function migrateStorage(paths: LedgerPaths, to: Storage, options: MigrateOptions, print: (text: string) => void, open: OpenStore = openForMigrate): void {
@@ -78,6 +79,9 @@ export function migrateStorage(paths: LedgerPaths, to: Storage, options: Migrate
   const evidenceRoot = mkdtempSync(path.join(tmpdir(), 'ledger-migrate-'));
   try {
     const source = keep(openIfThere(paths, from, open, options.dryRun));
+    // Before the target opens, as opening a database makes it.
+    const unread = source?.aliases.problem();
+    if (unread !== undefined) needsOperator(`ledger store migrate stopped, and nothing changed: not every alias of the ${STORAGE_NAME[from]} can be read. ${unread}`);
     const target = keep(options.dryRun ? openIfThere(paths, to, open, true) : open(paths, to));
     migrate({ ...options, paths, from, to, setting, source, target, evidenceRoot, line });
   } finally {
@@ -116,8 +120,6 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
   const archive = everyLedger(source?.archive);
   const ledgers = { backlog, active, archive };
   const evidenceCount = archive.reduce((count, { repo, name }) => count + (source?.archive.evidenceFiles(repo, name).length ?? 0), 0);
-  const unread = source?.aliases.problem();
-  if (unread !== undefined) needsOperator(`ledger store migrate stopped, and nothing changed: not every alias of the ${STORAGE_NAME[from]} can be read. ${unread}`);
 
   if (target !== undefined) {
     const conflict = (place: string, collection: LedgerCollection) => (ledger: StoredLedger) =>
