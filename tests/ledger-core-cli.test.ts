@@ -267,6 +267,39 @@ test('a backlog parent of another machine counts its children that run on that m
   assert.deepEqual((await listJson(h, app)).find(({ slug }) => slug === 'plan')?.progress, { state: 'in-progress', started: 2, open: 3 });
 });
 
+test('ledger list nests a child under its parent when the parent is named at another machine\'s checkout of the repo', async (t) => {
+  const h = home(t);
+  const { addRepo, addTask } = repoFixtures(t, h);
+  const app = addRepo(path.join(h, 'repos/app'));
+  const laptop = path.join(h, 'laptop/app');
+  storedLedger(h, app, 'backlog', { slug: 'plan', main: laptop, children: ['- here', `- idea @ ${laptop}`] });
+  addTask(app, { slug: 'here', parent: `plan @ ${laptop}` });
+  storedLedger(h, app, 'backlog', { slug: 'idea', main: laptop, parent: `plan @ ${laptop}` });
+
+  const stdout = ok(await runInProcess(h, app, 'list'));
+  assert.match(stdout, /^app\s+↳ here\s/m);
+  assert.match(stdout, /^app\s+↳ idea\s/m);
+});
+
+test('ledger list --archived nests a retired child under its retired parent in a repo with no live task', async (t) => {
+  const h = home(t);
+  const { addRepo } = repoFixtures(t, h);
+  const app = addRepo(path.join(h, 'repos/app'));
+  archivedTask(h, app, '2026-10-01', { slug: 'plan', children: ['- step'] });
+  archivedTask(h, app, '2026-10-02', { slug: 'step', parent: `plan @ ${app}` });
+  assert.match(ok(await runInProcess(h, app, 'list', '--archived')), /^app\s+↳ step\s/m);
+});
+
+test('ledger list --archived nests a live child under its retired parent in another repo with no live task', async (t) => {
+  const h = home(t);
+  const { addRepo, addTask } = repoFixtures(t, h);
+  const app = addRepo(path.join(h, 'repos/app'));
+  const lib = addRepo(path.join(h, 'repos/lib'));
+  archivedTask(h, app, '2026-10-01', { slug: 'plan', children: [`- step @ ${lib}`] });
+  addTask(lib, { slug: 'step', parent: `plan @ ${app}` });
+  assert.match(ok(await runInProcess(h, app, 'list', '--archived')), /^lib\s+↳ step\s/m);
+});
+
 test('list finds the repos of the stored ledgers from any folder, and writes no ~/.claude/ledgers.json', async (t) => {
   const { h } = world(t);
   assert.deepEqual((await listJson(h, h)).map(({ slug }) => slug), ['epic', 'live-child', 'parked-child', 'idea', 'lib-part']);

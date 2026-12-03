@@ -2,7 +2,7 @@ import stringWidth from 'string-width';
 import { plainLine } from './format.js';
 import { withLabels, type PaintLabels } from './labels.js';
 import { repoKey, repoLabel } from './repo-key.js';
-import { inRepo, parentProgress, type ChildView, type ParentProgress, type Task } from './tasks.js';
+import { inRepo, parentProgress, storedRepoOf, type ChildView, type RepoOf, type ParentProgress, type Task } from './tasks.js';
 
 const TEXT_WIDTH = 80;
 
@@ -47,11 +47,11 @@ function parentCell(task: Task): string {
 }
 
 /** The listed task that `task` names as its parent: a live one before an archive copy. */
-function listedParent(task: Task, tasks: Task[]): Task | undefined {
+function listedParent(task: Task, tasks: Task[], repoOf: RepoOf): Task | undefined {
   const parent = task.ledger.location.parent;
   if (parent === undefined) return undefined;
   const main = parent.main ?? task.main;
-  const named = tasks.filter((other) => other !== task && other.slug === parent.slug && (main === undefined ? other.repo === task.repo : inRepo(other, main)));
+  const named = tasks.filter((other) => other !== task && other.slug === parent.slug && (main === undefined ? other.repo === task.repo : inRepo(other, main, repoOf)));
   return named.find(({ place }) => place !== 'archive') ?? named[0];
 }
 
@@ -59,8 +59,8 @@ function listedParent(task: Task, tasks: Task[]): Task | undefined {
  * `tasks` with each child task right after its parent, active children first, and `depth` levels below the top. A task
  * whose parent is not listed stays at the top, in the order of `tasks`; so does a task in a cycle.
  */
-function familyOrder(tasks: Task[]): { task: Task; depth: number }[] {
-  const parents = new Map(tasks.map((task) => [task, listedParent(task, tasks)]));
+function familyOrder(tasks: Task[], repoOf: RepoOf): { task: Task; depth: number }[] {
+  const parents = new Map(tasks.map((task) => [task, listedParent(task, tasks, repoOf)]));
   const isActive = (task: Task): number => Number(task.status === 'active');
   const rows: { task: Task; depth: number }[] = [];
   const placed = new Set<Task>();
@@ -101,7 +101,9 @@ export function listView(tasks: Task[], all: Task[], paint: PaintLabels, copies:
     const shown = found === undefined ? task.status : progressText(found);
     return task.host !== undefined ? `${shown} on ${task.host}` : isGone(task) ? `${shown}*` : copies.has(task) ? `${shown}†` : shown;
   };
-  const rows = familyOrder(tasks).map(({ task, depth }) => [repoLabel(task.repo), withLabels(nestedName(task.slug, depth), task.ledger.location.labels, paint), status(task), parentCell(task), localDate(task.mtimeMs), truncate(task.ledger.next)]);
+  // The store knows the mains of other machines; git still knows a main here that only retired tasks name.
+  const stored = storedRepoOf(all);
+  const rows = familyOrder(tasks, (main) => stored(main) ?? repoKey(main)).map(({ task, depth }) => [repoLabel(task.repo), withLabels(nestedName(task.slug, depth), task.ledger.location.labels, paint), status(task), parentCell(task), localDate(task.mtimeMs), truncate(task.ledger.next)]);
   const leftovers = tasks.flatMap((task) => {
     const copy = copies.get(task);
     return copy === undefined ? [] : [`† ${task.slug} is a leftover copy of the retired task ${copy.name}. Delete it with: ledger task discard ${task.slug}`];
