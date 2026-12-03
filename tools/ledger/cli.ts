@@ -100,7 +100,7 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, childrenOf, dependenciesOf, findTasks, namedChildren, orderedChildren, retiredCopies, taskRef, theTask, type Task } from './tasks.js';
+import { archivedTasks, childrenOf, dependenciesOf, findTasks, namedChildren, orderedChildren, parentProgress, retiredCopies, taskRef, theTask, type Task } from './tasks.js';
 import { archiveView, listView, parentView, writtenBranch, type ArchiveRow } from './views.js';
 import {
   blockTask,
@@ -269,7 +269,7 @@ function parent(context: Context, name: string) {
   const { main } = ref;
   const tasks = findTasks(context.store);
   const task = theTask(tasks, ref);
-  return { task, main, children: childrenOf(task, main, tasks) };
+  return { task, main, children: childrenOf(task, main, tasks), progress: parentProgress(task, main, tasks) };
 }
 
 /**
@@ -480,12 +480,13 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         if (json) {
           const prs = prCheck ? reviewedPrs(tasks) : new Map<Task, PrFacts>();
           const rows = tasks.map((task) => {
-            const row = { ...listed(task, copies.get(task)?.name), ...childrenField(task, all) };
+            const progress = parentProgress(task, task.main, all);
+            const row = { ...listed(task, copies.get(task)?.name), ...childrenField(task, all), ...(progress === undefined ? {} : { progress }) };
             const reviewState = reviewStateOf(row.kind, row.stage, prs.get(task));
             return reviewState === undefined ? row : { ...row, reviewState };
           });
           printJson({ tasks: realMains(rows), labelColours: labelColours(context.store.labels.read(), shown) });
-        } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, painter(), copies));
+        } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, all, painter(), copies));
       });
   const showCommand = (command: Command): Command =>
     command
@@ -890,10 +891,10 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .option('--json', JSON_HELP)
     .action((slug: string, { label = [] }: LabelOption) => {
       const labels = labelsOf(label);
-      const { task, main: repo, children } = parent(context, slug);
+      const { task, main: repo, children, progress } = parent(context, slug);
       const shown = children.filter((child) => hasLabels(child.labels, labels));
-      if (json) printJson({ slug: task.slug, main: repo, goal: task.ledger.goal, children: shown });
-      else console.log(shown.length === 0 && labels.length > 0 ? noneCarry(labels, `child task of ${task.slug}`) : parentView(task, repo, shown, painter()));
+      if (json) printJson({ slug: task.slug, main: repo, goal: task.ledger.goal, ...(progress === undefined ? {} : { progress }), children: shown });
+      else console.log(shown.length === 0 && labels.length > 0 ? noneCarry(labels, `child task of ${task.slug}`) : parentView(task, repo, shown, painter(), progress));
     });
   const childChanges = [
     ['add', 'Make <child> a child task of <slug>, in the ledgers of both. <child> gets each label of <slug> it lacks, after its own.'],

@@ -401,6 +401,22 @@ export function listedChildren(parent: Task, parentMain: string, tasks: Task[], 
   });
 }
 
+/** How far a backlog parent is: `started` of its `open` children, those neither retired nor lost, are past the backlog. */
+export type ParentProgress = { state: 'in-progress'; started: number; open: number };
+
+/**
+ * The progress of `parent`, at `parentMain`, when it is in the backlog and an open child has started; else undefined. A
+ * parent stays in the backlog by design, as it has no worktree, so this is for display only and changes no status.
+ * Repos are told by the store, not by git: a parent or child may name the checkout of another machine.
+ */
+export function parentProgress(parent: Task, parentMain: string | undefined, tasks: Task[]): ParentProgress | undefined {
+  if (parent.status !== 'backlog' || parentMain === undefined || parent.ledger.children.length === 0) return undefined;
+  const repoOf = storedRepoOf(tasks, { main: parentMain, key: keyOf(parent) });
+  const open = listedChildren(parent, parentMain, tasks, repoOf).flatMap(({ task }) => (task === undefined || task.place === 'archive' || task.status === 'lost' ? [] : [task]));
+  const started = open.filter(({ status }) => status !== 'backlog').length;
+  return started === 0 ? undefined : { state: 'in-progress', started, open: open.length };
+}
+
 /** listedChildren by the order of each child: its own `- order:`, or what `orderOf` gives, for an order `tasks` predates. */
 export const orderedChildren = (
   parent: Task,
