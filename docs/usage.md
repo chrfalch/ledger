@@ -498,6 +498,12 @@ that failed. At session start, the hook pulls the changes of your other
 machines. The whole hook has five seconds: the pull uses at most the first
 four, its undo included, and a pull that runs out of time is undone. When the undo itself
 fails, the next session start says so.
+When `ledger go <slug>` finds no task with that slug, it pulls once, with a
+15-second limit, and looks again. It does not pull when another repo has a
+live task with that slug, or when this repo has an archived one. Only then does it say that the task is not
+found or offer a new task. So a task that another machine pushed after the
+session started is found. `ledger task claim`, `ledger task touch` and
+`ledger task release` also pull once when they find no task with the slug.
 `ledger store sync` does all of it by hand: it commits, pulls with a rebase, checks
 the commits, and pushes.
 

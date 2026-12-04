@@ -9,6 +9,7 @@ import { repoKey } from './repo-key.js';
 import { runClock, runEnv } from './run-io.js';
 import { readClaimExpiryMinutes } from './settings.js';
 import type { LedgerStore } from './store.js';
+import { pullAfterMiss } from './sync.js';
 import { activeTasks, activeTask as worktreeTask, findNamed, findTasks, notOnThisMachine, taskRef, theTask, type Task } from './tasks.js';
 import { updateActive, type Context } from './write.js';
 
@@ -77,7 +78,11 @@ function activeTask(context: Context, name: string | undefined): Task {
 
 function namedTask(context: Context, name: string): Task {
   const ref = taskRef(context.cwd, name);
-  const tasks = findTasks(context.store);
+  let tasks = findTasks(context.store);
+  if (findNamed(tasks, ref).length === 0) {
+    pullAfterMiss(context.paths);
+    tasks = findTasks(context.store);
+  }
   const task = findNamed(tasks, ref).find(({ place }) => place === 'active') ?? theTask(tasks, ref);
   if (task.place === 'active') return task;
   return fail(`${task.slug} is not active: ${task.place === 'backlog' ? `it is in the backlog. ledger go ${task.slug} starts it.` : 'it is retired.'}`, 2);
