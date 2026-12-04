@@ -134,7 +134,8 @@ each:
   its clone. `pull` only pulls: it never pushes, and the only commit it can
   make is one that the rebase it shares with `sync` may add to put archived
   ledgers back as the repository has them. It does nothing for file and
-  SQLite storage.
+  SQLite storage. With git storage, a slug lookup that finds no task also
+  pulls once before it says so (`pullAfterMiss` in `tools/ledger/sync.ts`).
 - `worktrees`: shows the linked worktrees. `prune` and `prune-orphans` delete
   their build folders. `shed` frees a linked worktree while its PR waits. It
   deletes what `prune` deletes, and the git-ignored package folders that come
@@ -404,6 +405,19 @@ break starts a line, as it does in Markdown. `ledger store pull`
 (`pullLedgers`) fetches and rebases the same way, but pushes nothing and
 commits no ledger changed here. After a rebase it may add one commit that puts
 archived ledgers back as the repository has them.
+
+A slug lookup that misses pulls the store once and looks again. It does so only
+with git storage (`pullAfterMiss` in `tools/ledger/sync.ts`). The pull is the
+one the session start runs (`pullForSession`), with a 15-second limit. It
+prints only a stale-lock warning, to stderr, and never fails the command. Like
+the session start, it commits uncommitted ledger changes in the clone before
+the rebase. `ledger go` (`goTask` in
+`tools/ledger/write.ts`) pulls when no live task of any repo has the slug and
+no task of this repo has it, archived ones included. Only then does it report
+the task as not found. `ledger task claim`, `ledger task touch` and
+`ledger task release` find their task with `namedTask` in
+`tools/ledger/claims.ts`, so they also pull on a miss. A lookup that finds the
+task pulls nothing.
 
 The rebase runs with `-X no-renames`. With rename detection on, git carried an
 edit to a stale backlog ledger into the active or archive file that the other

@@ -930,6 +930,18 @@ export function pullForSession(paths: LedgerPaths, deadline: number): void {
   }
 }
 
+// Longer than the session start's few seconds, as a miss is worth the wait, but bounded so a slow remote cannot hang the command.
+const PULL_AFTER_MISS_MS = 15_000;
+
+/**
+ * For a command that found no task with the slug it was given: pulls git storage as pullForSession does, so a task
+ * another machine pushed since the session started can be found on a second look. Never throws; prints only
+ * pullForSession's stale-lock line, to stderr.
+ */
+export function pullAfterMiss(paths: LedgerPaths): void {
+  pullForSession(paths, Date.now() + PULL_AFTER_MISS_MS);
+}
+
 /**
  * `ledger store pull`: fetches and rebases the clone's branch, as pullForSession does, but pushes nothing and commits
  * no ledger written here, so one not committed yet stays so; the only commit it may add is keepRemoteMoves' commit that

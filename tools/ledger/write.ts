@@ -54,6 +54,7 @@ import { prunedFields, shedWorktree } from './worktrees.js';
 import { hostProblem, noteOwnHost } from './settings.js';
 import { checkPrLink, checkTransition, stateOf } from './states.js';
 import { keyAndAliases, type Change, type LedgerStore } from './store.js';
+import { pullAfterMiss } from './sync.js';
 import { pauseForTest } from './wait.js';
 import {
   activeTask,
@@ -497,7 +498,12 @@ export function goTask(context: Context, slug: string, repo: string | undefined,
   const { cwd } = context;
   if (!isReadableSlug(slug)) fail(notASlug(slug));
   const named = { slug, main: repoOf(cwd, repo === undefined ? cwd : path.resolve(cwd, repo)) };
-  const tasks = findTasks(context.store);
+  let tasks = findTasks(context.store);
+  // A live task of another repo, or a retired one of this repo, is refused as found, with no pull.
+  if (!tasks.some((task) => task.slug === slug && task.place !== 'archive') && findNamed(tasks, named).length === 0) {
+    pullAfterMiss(context.paths);
+    tasks = findTasks(context.store);
+  }
   const task = liveLedger(tasks, named);
   if (task?.elsewhere) fail(notOnThisMachine(task));
   let chain: Ref[] = [];
