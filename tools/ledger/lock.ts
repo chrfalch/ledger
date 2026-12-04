@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, rmSync } from 'node:fs';
-import { fail } from './failure.js';
+import { Failure } from './failure.js';
 import { createFile, moveAside, putBack } from './files.js';
 import { runClock } from './run-io.js';
 import { pauseForTest, sleep } from './wait.js';
+
+/** A lock another process held past the wait: the work did not run, and a later try may. */
+export class LockWait extends Failure {}
 
 const WAIT_MS = 5_000;
 /** No ledger write holds a lock this long, so an older one was left by a process that hung or whose pid was reused. */
@@ -161,7 +164,7 @@ export function withLock<T>(target: string, work: () => T, options: LockOptions 
   const taken = take(lock, options);
   if (typeof taken !== 'string') {
     const by = taken.holder === undefined ? '' : ` held by process ${taken.holder.pid} since ${taken.holder.since}`;
-    fail(`Gave up waiting for the lock ${lock}${by}: another ledger command is writing ${target}. Try again. If no ledger command is running, delete the lock and ${lock}.reclaim, if it is there.`);
+    throw new LockWait(`Gave up waiting for the lock ${lock}${by}: another ledger command is writing ${target}. Try again. If no ledger command is running, delete the lock and ${lock}.reclaim, if it is there.`);
   }
   return holding(lock, taken, work);
 }

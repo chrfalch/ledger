@@ -5,6 +5,7 @@ import { redacted } from './clone.js';
 import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { exists, holdsAnything } from './files.js';
 import { parseLedger } from './format.js';
+import { hostRecordJson, hostRecordToWrite, type HostRecord } from './hosts.js';
 import type { LabelColour } from './labels.js';
 import { openStore } from './open-store.js';
 import type { LedgerPaths } from './paths.js';
@@ -59,7 +60,7 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 
 /**
  * `ledger store migrate --to <storage> [--from <storage>] [--remove-source] [--dry-run]`: copies backlog and active ledgers, the
- * archive copies with their evidence, the aliases and the label colours from one storage to another, reads every copy
+ * archive copies with their evidence, the aliases, the label colours and the host records from one storage to another, reads every copy
  * back, and only then switches the setting and, with `removeSource`, removes what was copied. Exits 6 with nothing changed when the target
  * has a name to copy, and 1 when a copy fails or reads back different: then it removes every copy it made first. Prints
  * one line per step to `line`. Exits 6 before it opens the target, so no database is made, when an alias of the source
@@ -153,6 +154,8 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
   const writing = !dryRun && source !== undefined && target !== undefined;
   line(`Migrate from ${STORAGE_NAME[from]} to ${STORAGE_NAME[to]}${dryRun ? ' · dry run, nothing changed' : ''}`);
 
+  const hosts = source === undefined ? [] : hostsToCopy(source, target);
+  if (dryRun) screenHosts(hosts, STORAGE_NAME[to]);
   if (writing) {
     const stopped = (reason: string, undone: string): string =>
       `ledger store migrate stopped: ${reason} ${undone} The setting stays "${setting}", and nothing was removed from the ${STORAGE_NAME[from]}.`;
@@ -160,11 +163,12 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
     const aliases = [...source.aliases.read()].filter(([old]) => !kept.has(old));
     const registered = target.labels.read();
     const labels = [...source.labels.read()].filter(([label]) => !registered.has(label));
-    copyChecked(source, target, { ...ledgers, aliases, labels, evidenceRoot, targetName: STORAGE_NAME[to] }, stopped);
+    copyChecked(source, target, { ...ledgers, aliases, labels, hosts, evidenceRoot, targetName: STORAGE_NAME[to] }, stopped);
   }
   line(`${act('copied', 'copy')} ${plural(backlog.length, 'backlog ledger')}`);
   line(`${act('copied', 'copy')} ${plural(active.length, 'active ledger')}`);
   line(`${act('copied', 'copy')} ${plural(archive.length, 'archive copy', 'archive copies')} with ${plural(evidenceCount, 'evidence file')}`);
+  line(`${act('copied', 'copy')} ${plural(hosts.length, 'host record')}`);
   line(`${act('checked', 'check')} that every copy reads back the same, evidence bytes included`);
 
   const settings = shownSettingsFile(paths.home);
@@ -177,7 +181,7 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
   let removed = 'nothing';
   if (!removeSource) line(`kept the ${STORAGE_NAME[from]} as it was; --remove-source removes what was copied`);
   else {
-    removed = removedText(writing ? remove(source, { ...ledgers, evidenceRoot }, line) : { backlog: backlog.length, active: active.length, archive: archive.length });
+    removed = removedText(writing ? remove(source, { ...ledgers, hosts, evidenceRoot }, line) : { backlog: backlog.length, active: active.length, archive: archive.length, hosts: hosts.length });
     line(`${act('removed', 'remove')} ${removed} from the ${STORAGE_NAME[from]}`);
   }
 
@@ -186,6 +190,7 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
     plural(active.length, 'active ledger'),
     plural(archive.length, 'archive copy', 'archive copies'),
     plural(evidenceCount, 'evidence file'),
+    plural(hosts.length, 'host record'),
   ]);
   line(`${dryRun ? 'Would copy' : 'Copied'} ${copied}; ${dryRun ? 'would remove' : 'removed'} ${removed}.`);
 }
@@ -194,17 +199,32 @@ const slugPlaces = ['backlog', 'active'] as const;
 const places = [...slugPlaces, 'archive'] as const;
 type Copied = Record<WrittenLedger['place'], StoredLedger[]>;
 
-/** What a copy wrote to the target, so a copy that stops can take it back: aliases, by old key and key, too. */
-type Written = Copied & { aliases: [string, string][] };
+/** What a copy wrote to the target, so a copy that stops can take it back: aliases, by old key and key, and host records too. */
+type Written = Copied & { aliases: [string, string][]; hosts: HostRecord[] };
 
-/** `labels` are the label colours the target lacks; one it has keeps its own colour. */
+/** `labels` are the label colours the target lacks; one it has keeps its own colour. `hosts` are the host records it lacks, likewise. */
 type Planned = Written & { labels: [string, LabelColour][]; evidenceRoot: string };
+
+/** The host records of `source` that `target` lacks; one it has keeps its own, and so does the source. */
+function hostsToCopy(source: LedgerStore, target: LedgerStore | undefined): HostRecord[] {
+  const there = new Set(target?.hosts.list().map(({ host }) => host));
+  return source.hosts.list().filter(({ host }) => !there.has(host));
+}
+
+/** Refuses, as the copy would, a host record no store may hold, so a dry run passes only where the real run would. */
+function screenHosts(hosts: HostRecord[], targetName: string): void {
+  try {
+    for (const record of hosts) hostRecordToWrite(record);
+  } catch (error) {
+    fail(redacted(`ledger store migrate stopped: copying to the ${targetName} would fail: ${messageOf(error)}. Nothing changed.`));
+  }
+}
 
 const evidenceFolder = (evidenceRoot: string, index: number): string => path.join(evidenceRoot, String(index));
 
 /**
  * Copies `planned` into `target`, reads it all back, and commits it where the target commits. When any of that throws
- * or reads back different, it removes each ledger and alias it wrote, and fails.
+ * or reads back different, it removes each ledger, alias and host record it wrote, and fails.
  */
 function copyChecked(
   source: LedgerStore,
@@ -212,7 +232,7 @@ function copyChecked(
   planned: Planned & { targetName: string },
   stopped: (reason: string, undone: string) => string,
 ): void {
-  const written: Written = { backlog: [], active: [], archive: [], aliases: [] };
+  const written: Written = { backlog: [], active: [], archive: [], aliases: [], hosts: [] };
   let differs: string[];
   try {
     copy(source, target, planned, written);
@@ -263,7 +283,11 @@ function copy(source: LedgerStore, target: LedgerStore, planned: Planned, writte
     written.archive.push(ledger);
     target.archive.setModified?.(repo, name, mtimeMs);
   });
-  // After the ledgers, so a ledger copy that fails leaves no label colour behind: undo takes back none.
+  for (const record of planned.hosts) {
+    target.hosts.write(record);
+    written.hosts.push(record);
+  }
+  // Last, so a copy that fails leaves no label colour behind: undo takes back none.
   target.labels.copy(planned.labels);
 }
 
@@ -282,7 +306,7 @@ function removal(remove: () => boolean): Removal {
 const KEPT_BECAUSE: Record<Exclude<Removal, 'removed'>, string> = { changed: 'it changed after the copy', hidden: 'its record hides Markdown from before records' };
 
 /**
- * Removes from `target` each ledger and alias in `written`. A backlog or active ledger another command changed since the
+ * Removes from `target` each ledger, alias and host record in `written`. A backlog or active ledger another command changed since the
  * copy stays, and so does a copy whose record hides Markdown. Says what it did, as a sentence.
  */
 function undo(target: LedgerStore, written: Written, targetName: string): string {
@@ -296,6 +320,7 @@ function undo(target: LedgerStore, written: Written, targetName: string): string
     const kept = (outcome: Removal): string[] => outcomes.flatMap(([what, done]) => (done === outcome ? [what] : []));
     const [changed, hidden] = [kept('changed'), kept('hidden')];
     for (const [old, key] of written.aliases) target.aliases.remove(old, key);
+    for (const { host } of written.hosts) target.hosts.remove(host);
     const except = [
       ...(changed.length > 0 ? [`${joined(changed)}, which another command changed after the copy`] : []),
       ...hidden.map((what) => `${what}, whose record hides Markdown from before records`),
@@ -319,6 +344,10 @@ function check(source: LedgerStore, target: LedgerStore, planned: Planned): stri
     const copied = registered.get(label);
     if (copied?.colour !== colour || copied.firstUsed !== firstUsed) differs.push(`label ${label}`);
   }
+  for (const record of planned.hosts) {
+    const copied = target.hosts.read(record.host);
+    if (copied === undefined || hostRecordJson(copied) !== hostRecordJson(record)) differs.push(`host ${record.host}`);
+  }
   archive.forEach((ledger, index) => {
     const { repo, name } = ledger;
     const folder = evidenceFolder(evidenceRoot, index);
@@ -339,12 +368,15 @@ function check(source: LedgerStore, target: LedgerStore, planned: Planned): stri
   return differs;
 }
 
-type Removed = { backlog: number; active: number; archive: number };
+type Removed = { backlog: number; active: number; archive: number; hosts: number };
 
-/** Removes from `source` what was copied and checked. A ledger or archive copy that changed since the copy stays, evidence included. */
-function remove(source: LedgerStore, planned: Copied & { evidenceRoot: string }, line: (text: string) => void): Removed {
+/**
+ * Removes from `source` the ledgers, archive copies and host records that were copied and checked. A ledger or archive
+ * copy that changed since the copy stays, evidence included.
+ */
+function remove(source: LedgerStore, planned: Copied & { hosts: HostRecord[]; evidenceRoot: string }, line: (text: string) => void): Removed {
   const { archive, evidenceRoot } = planned;
-  const removed = { backlog: 0, active: 0, archive: 0 };
+  const removed = { backlog: 0, active: 0, archive: 0, hosts: 0 };
   for (const place of slugPlaces) {
     for (const ledger of planned[place]) {
       // Another session may have written to it since the copy; that text is in no copy, so it stays.
@@ -364,8 +396,12 @@ function remove(source: LedgerStore, planned: Copied & { evidenceRoot: string },
     if (done === 'removed') removed.archive++;
     else line(`kept archive ${shortName(copy)} in the source: ${KEPT_BECAUSE[done]}`);
   });
+  for (const { host } of planned.hosts) {
+    source.hosts.remove(host);
+    removed.hosts++;
+  }
   return removed;
 }
 
-const removedText = ({ backlog, active, archive }: Removed): string =>
-  joined([plural(backlog, 'backlog ledger'), plural(active, 'active ledger'), plural(archive, 'archive copy', 'archive copies')]);
+const removedText = ({ backlog, active, archive, hosts }: Removed): string =>
+  joined([plural(backlog, 'backlog ledger'), plural(active, 'active ledger'), plural(archive, 'archive copy', 'archive copies'), plural(hosts, 'host record')]);

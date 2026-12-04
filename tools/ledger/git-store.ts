@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
-import { aliasMoves, checkCommitted, cloneEnv, cloneGit, clonePaths, commitChanges, hiddenMoveRemovals, LABELS, otherOwner, recordProblem, removeLegacyCopies, repairHook, setUpClone, shownPaths, SyncProblem, uncommittedMoves, upgradeFormat, withCloneLock } from './clone.js';
+import { aliasMoves, checkCommitted, clearsByItself, cloneEnv, cloneGit, clonePaths, commitChanges, hiddenMoveRemovals, HOSTS, LABELS, otherOwner, recordProblem, removeLegacyCopies, repairHook, setUpClone, shownPaths, SyncProblem, uncommittedMoves, upgradeFormat, withCloneLock } from './clone.js';
 import { fail, Failure } from './failure.js';
+import { LockWait } from './lock.js';
 import { fileStoreAt, keptCreated } from './file-store.js';
 import { folderEntries } from './files.js';
 import { ledgerBin, type LedgerPaths } from './paths.js';
@@ -60,7 +61,7 @@ export function gitStore(paths: LedgerPaths, { backgroundSync, readOnly = false 
   const clone = setUpClone(paths);
   if (!readOnly) repairHook(clone);
   const { evidence, registry, aliases } = clonePaths(paths);
-  const files = fileStoreAt({ backlog: path.join(clone, 'backlog'), active: path.join(clone, 'active'), archive: path.join(clone, 'archive'), evidence, registry, aliases, labels: path.join(clone, LABELS) });
+  const files = fileStoreAt({ backlog: path.join(clone, 'backlog'), active: path.join(clone, 'active'), archive: path.join(clone, 'archive'), evidence, registry, aliases, labels: path.join(clone, LABELS), hosts: path.join(clone, HOSTS) });
   /** The clone paths of the record of a ledger and of the Markdown it replaces, both of which a write changes. */
   const ledgerFiles = (collection: WrittenLedger['place'], repo: string, name: string): string[] => {
     const record = path.relative(clone, files[collection].location(repo, name)).replace(/\.(md|json)$/, '');
@@ -158,13 +159,18 @@ export function gitStore(paths: LedgerPaths, { backgroundSync, readOnly = false 
     const entries = folderEntries(files.active.repoLocation(repo));
     return entries.some((entry) => entry.isFile() && entry.name.endsWith('.json')) || !entries.some((entry) => entry.isDirectory());
   };
-  const writeLabels = (write: () => void): void =>
-    withCloneLock(clone, () => {
-      const folder = path.join(clone, LABELS);
-      if (lstatSync(folder, { throwIfNoEntry: false })?.isSymbolicLink()) fail(`${folder} is a symbolic link, so git storage writes no label colour through it. Replace it with a folder.`);
-      write();
-      wrote = true;
-    });
+  /** Runs `write` under the clone lock; refuses it when the clone's folder is a symbolic link. */
+  const writeInFolder =
+    (folderName: string, itemName: string) =>
+    (write: () => void): void =>
+      withCloneLock(clone, () => {
+        const folder = path.join(clone, folderName);
+        if (lstatSync(folder, { throwIfNoEntry: false })?.isSymbolicLink()) fail(`${folder} is a symbolic link, so git storage writes no ${itemName} through it. Replace it with a folder.`);
+        write();
+        wrote = true;
+      });
+  const writeLabels = writeInFolder(LABELS, 'label colour');
+  const writeHosts = writeInFolder(HOSTS, 'host record');
   return {
     host,
     ownHosts: hosts,
@@ -183,6 +189,11 @@ export function gitStore(paths: LedgerPaths, { backgroundSync, readOnly = false 
       read: files.labels.read,
       register: (labels, firstUsed) => writeLabels(() => files.labels.register(labels, firstUsed)),
       copy: (entries) => writeLabels(() => files.labels.copy(entries)),
+    },
+    hosts: {
+      ...files.hosts,
+      write: (record) => writeHosts(() => files.hosts.write(record)),
+      remove: (host) => writeHosts(() => files.hosts.remove(host)),
     },
     sharesFolder: files.sharesFolder,
     commit,
@@ -203,7 +214,7 @@ export function gitStore(paths: LedgerPaths, { backgroundSync, readOnly = false 
       } catch (error) {
         // The ledgers are written; only the commit is missing, and the next command or sync commits it.
         const problem = error instanceof SyncProblem ? error : new SyncProblem('git', `Could not commit in ${paths.tilde(clone)}: ${(error as Error).message}`);
-        recordProblem(paths, problem);
+        if (!clearsByItself(problem) && !(error instanceof LockWait)) recordProblem(paths, problem);
         runConsole().error(`warning: the change is written but not committed. ${problem.message.split('\n')[0]}`);
         return;
       }

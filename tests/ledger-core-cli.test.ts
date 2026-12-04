@@ -77,6 +77,7 @@ test('each command has --help with its arguments and options', async (t) => {
   const h = home(t);
   const expected: Record<string, RegExp[]> = {
     list: [/--json/],
+    hosts: [/--json/],
     'task archive': [/\[term\]/, /--all/],
     'tree show': [/<slug>/, /--json/],
   };
@@ -542,7 +543,7 @@ const listedIn = (command: string): RegExp => new RegExp(`^\\s+${command}\\b`, '
 test('ledger --help, ledger task --help and ledger worktrees --help list their commands and hide the ones only Claude Code or a hook runs', async (t) => {
   const h = home(t);
   const cases: { group: string[]; lists: string[]; hides: string[] }[] = [
-    { group: [], lists: ['task', 'tree', 'store', 'worktrees', 'go', 'list', 'show', 'deploy'], hides: ['hook', 'session', 'auto-prune', 'park', 'unpark', 'retire', 'archive', 'parent', 'migrate'] },
+    { group: [], lists: ['task', 'tree', 'store', 'worktrees', 'go', 'list', 'show', 'hosts', 'deploy'], hides: ['hook', 'session', 'auto-prune', 'park', 'unpark', 'retire', 'archive', 'parent', 'migrate'] },
     { group: ['task'], lists: ['new', 'go', 'claim', 'touch', 'release', 'park', 'unpark', 'retire', 'show', 'list', 'archive'], hides: [] },
   ];
   for (const { group, lists, hides } of cases) {

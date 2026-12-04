@@ -355,6 +355,15 @@ as `ownHosts`. So after `"host"` changes, the records a machine stamped earlier
 are still its own. `updateActive` in `tools/ledger/write.ts` stamps the current
 label on such a record at its next write.
 
+The store also keeps a record of each machine (D63 in LLP 0001): `hosts`, the
+`Hosts` interface in `tools/ledger/store.ts`, one record per host label, with
+its T3 environment, free disk space, live claims and repos. It is not
+`~/.claude/ledger-hosts.json`: that file lists one machine's own labels and
+stays on it, while a host record lives in the store, and git storage pushes
+it as `hosts/<host>.json`. `noteThisHost` in `tools/ledger/this-host.ts`
+writes this machine's record at session start, only when it changed, and
+`ledger hosts` lists every record.
+
 Three stores implement the interfaces:
 
 - `fileStore` in `tools/ledger/file-store.ts` keeps files under `~/.claude`.
@@ -1417,6 +1426,7 @@ the operator approves it.
 | Old task list, read-only | `~/.claude/ledgers.json` | `~/.claude/ledgers.db`, table `registry`, only in a database an older version made | `~/.claude/ledgers-git.json`, never committed |
 | Repo aliases | `~/.claude/ledger-aliases.json` | `~/.claude/ledgers.db` | `~/.claude/ledger-aliases-git.json`, never committed |
 | Label colours (D53), `{"colour": <palette index>, "firstUsed": <ISO time>}` a label | `~/.claude/ledger-labels/<label>.json` | `~/.claude/ledgers.db`, table `labels` | `~/.claude/ledger-data/labels/<label>.json`, committed |
+| Host records (D63), one a machine, as `ledger hosts` lists them | `~/.claude/ledger-host-records/<host>.json` | `~/.claude/ledgers.db`, table `hosts` | `~/.claude/ledger-data/hosts/<host>.json`, committed |
 | Active ledger | `~/.claude/ledger-active/<repo key>/<slug>.json` | `~/.claude/ledgers.db`, table `records` | `~/.claude/ledger-data/active/<repo key>/<slug>.json`, committed |
 | Store setting | `~/.claude/ledger-settings.json` | the same file | the same file |
 
