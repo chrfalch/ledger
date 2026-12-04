@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { get, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage } from 'node:http';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -686,4 +686,54 @@ test('a labels POST with any other Host gives 403 and runs no command', async (t
   assertRefused(sent, 403, 'foreign Host');
   assert.match(String(sent.body.error), /evil\.example/);
   assert.deepEqual(run.calls, []);
+});
+
+const PAGE = '<!doctype html>\n<html lang="en">\n  <body>\n    <div id="root"></div>\n  </body>\n</html>\n';
+
+/** A server whose `webDist` holds a built page, as vite build leaves it, without running Vite. */
+async function servingPage(t: TestContext, run: CliRunner = stubRunner()): Promise<LedgerServer> {
+  const webDist = path.join(home(t), 'web-dist');
+  mkdirSync(webDist);
+  writeFileSync(path.join(webDist, 'index.html'), PAGE);
+  const server = await startServer({ port: 0, lockPath: lockIn(t), run, webDist });
+  t.after(() => server.close());
+  return server;
+}
+
+/** GET / with exactly the Host header given, and the body as text. */
+function pageWithHost(server: LedgerServer, host: string): Promise<{ status: number | undefined; type: string | undefined; text: string }> {
+  return new Promise((resolve, reject) => {
+    get({ host: '127.0.0.1', port: server.address.port, path: '/', headers: { Host: host }, setHost: false }, (response) => {
+      let text = '';
+      response.setEncoding('utf8').on('data', (chunk: string) => (text += chunk));
+      response.on('end', () => resolve({ status: response.statusCode, type: response.headers['content-type'], text }));
+    }).on('error', reject);
+  });
+}
+
+test('GET / gives the built page as HTML, and runs no command', async (t) => {
+  const run = stubRunner();
+  const server = await servingPage(t, run);
+  const response = await fetch(`${server.url}/`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
+  assert.equal(await response.text(), PAGE);
+  assert.deepEqual(run.calls, []);
+});
+
+test('the page is served to localhost and 127.0.0.1 on the bound port only; any other Host gives 403', async (t) => {
+  const server = await servingPage(t);
+  const { port } = server.address;
+  for (const host of [`127.0.0.1:${port}`, `localhost:${port}`]) {
+    const { status, type, text } = await pageWithHost(server, host);
+    assert.equal(status, 200, host);
+    assert.match(type ?? '', /^text\/html/, host);
+    assert.equal(text, PAGE, host);
+  }
+  for (const host of [`evil.example:${port}`, `127.0.0.1:${port + 1}`]) {
+    const { status, type, text } = await pageWithHost(server, host);
+    assert.equal(status, 403, host);
+    assert.match(type ?? '', /^application\/json/, host);
+    assert.equal((JSON.parse(text) as { ok: unknown }).ok, false, host);
+  }
 });

@@ -9,8 +9,9 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 const [major, minor] = process.versions.node.split('.').map(Number);
-if (major < 20 || (major === 20 && minor < 12)) {
-  console.error('ledger: Node.js >=20.12 is required');
+// package.json engines, which Vite's own requirement sets for ledger serve.
+if (!((major === 20 && minor >= 19) || (major === 22 && minor >= 12) || major > 22)) {
+  console.error('ledger: Node.js >=20.19 <21 || >=22.12 is required');
   process.exit(1);
 }
 

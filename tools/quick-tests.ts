@@ -21,14 +21,18 @@ if (missing.length > 0) {
   process.exit(1);
 }
 
-const quick = readdirSync('tests')
-  .filter((name) => name.endsWith('.test.ts'))
-  .map((name) => `tests/${name}`)
+const TEST_FOLDERS = ['tests', 'web/src'];
+
+const quick = TEST_FOLDERS.flatMap((folder) =>
+  readdirSync(folder)
+    .filter((name) => name.endsWith('.test.ts'))
+    .map((name) => `${folder}/${name}`),
+)
   .filter((file) => !FULL_RUN_ONLY.includes(file))
   .sort();
 
 if (quick.length === 0) {
-  console.error('tools/quick-tests.ts found no quick test files in tests/');
+  console.error(`tools/quick-tests.ts found no quick test files in ${TEST_FOLDERS.join(' or ')}`);
   process.exit(1);
 }
 

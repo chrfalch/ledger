@@ -82,6 +82,11 @@ test('the GraphQL call names the repo and number of a PR address, and the repo o
   assert.equal(prFactsArgs('PR #42'), undefined);
 });
 
+test('a bare number written with # is the same PR of the same repo as the number alone', () => {
+  assert.deepEqual(prFactsArgs('#42'), prFactsArgs('42'));
+  assert.deepEqual(prQuery('#7', 'github.com/me/app', '/repos/app'), prQuery('7', 'github.com/me/app', '/repos/app'));
+});
+
 test('the GraphQL call reads a github.com PR address also in the forms a browser gives, and no other address', () => {
   const browserForms = [
     'https://github.com/me/app/pull/42/',

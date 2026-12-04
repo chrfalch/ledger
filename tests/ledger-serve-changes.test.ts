@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { buildBoards, type BoardRow, type RepoSources } from '../tools/ledger/board.js';
 import {
   startServer,
   storePaths,
@@ -1031,4 +1032,92 @@ test('merged PRs: a waiting task whose PR link ends in a slash, or is on GitHub 
     const [pass, done] = [stagePass(slug), markDone(slug)].map((args) => writes.indexOf(args.join(' ')));
     assert.ok(pass !== -1 && pass < done, `${slug}: the stage, then done\n${writes.join('\n')}`);
   }
+});
+
+test('boards: hello and each later snapshot carry, beside the tasks, the task board of each repo the tasks are in', async (t) => {
+  const APP = 'github.com/me/app';
+  const LIB = 'github.com/me/lib';
+  const boardRow = (slug: string, more: Partial<BoardRow> = {}): BoardRow & { place: string } => ({
+    ...task(slug),
+    branch: '',
+    labels: [],
+    updated: '2026-11-24T10:00:00.000Z',
+    goal: `Ship ${slug}.`,
+    next: '',
+    current: null,
+    ...more,
+  });
+  const sources: Record<string, RepoSources> = { [APP]: { defaultBranch: 'main' }, [LIB]: { defaultBranch: 'trunk' } };
+  const asked: string[] = [];
+  const first = [boardRow('fix-login'), boardRow('add-cache', { repo: LIB, main: '/repos/lib' })];
+  const { server, runner, clock, watcher } = await harness(t, (runner) => (runner.state.list = listing(first)), {
+    ...NO_PULL,
+    boardSources: async (repo: string) => {
+      asked.push(repo);
+      return sources[repo];
+    },
+  });
+  const stream = await openEvents(server);
+  t.after(() => stream.close());
+  await until(() => stream.events('hello').length === 1, 'hello');
+  const hello = stream.events('hello')[0] as Record<string, unknown>;
+  assert.deepEqual(hello.tasks, first);
+  assert.deepEqual(hello.boards, buildBoards({ tasks: first, labelColours: {}, repos: sources }));
+  assert.deepEqual([...new Set(asked)].sort(), [APP, LIB]);
+
+  const second = [...first, boardRow('add-search', { updated: '2026-11-25T10:00:00.000Z' })];
+  runner.state.list = listing(second);
+  watcher.change('/store', 'active/app/add-search.md');
+  await clock.advance(500);
+  await until(() => stream.events('snapshot').length === 1, 'the second version');
+  assert.deepEqual(stream.events('snapshot')[0], { version: 2, tasks: second, boards: buildBoards({ tasks: second, labelColours: {}, repos: sources }) });
+});
+
+test('boards: the GitHub PR list of each repo is refreshed on the PR timer only, not on a store change', async (t) => {
+  const rows = [{ ...task('fix-login'), branch: '', labels: [], updated: '2026-11-24T10:00:00.000Z', goal: 'Ship it.', next: '', current: null }];
+  const refreshes: boolean[] = [];
+  const { runner, clock, watcher } = await harness(t, (runner) => (runner.state.list = listing(rows)), {
+    ...NO_PULL,
+    boardSources: async (_repo, _rows, { refreshPrList }) => {
+      refreshes.push(refreshPrList);
+      return { defaultBranch: 'main' };
+    },
+  });
+  await until(() => refreshes.length === 1, 'the first read');
+  runner.state.list = listing([...rows]);
+  watcher.change('/store', 'active/app/fix-login.md');
+  await clock.advance(500);
+  await until(() => refreshes.length === 2, 'the read after the store change');
+  await clock.advance(180_000);
+  await until(() => refreshes.length === 3, 'the read on the PR timer');
+  assert.deepEqual(refreshes, [false, false, true]);
+});
+
+const LIB = 'github.com/me/lib';
+const prRow = (slug: string, more: Record<string, unknown>) => ({ ...task(slug, more), branch: '', labels: [], updated: '2026-11-24T10:00:00.000Z', goal: 'Ship it.', next: '', current: null });
+type PrCards = Record<string, { tasks: { slug: string; pr: { number: number; state: string | null } | null }[] }>;
+const prCardsOf = (boards: PrCards, repo: string) => boards[repo]?.tasks.map(({ slug, pr }) => ({ slug, pr: pr && { number: pr.number, state: pr.state } }));
+
+test('boards: two repos that both record PR 7 each show the state the poll gave for their own PR', async (t) => {
+  const rows = [prRow('fix-login', { pr: '7' }), prRow('add-cache', { repo: LIB, main: '/repos/lib', pr: '7' })];
+  const { server, clock } = await harness(t, (runner) => (runner.state.list = listing(rows)), {
+    ...NO_PULL,
+    boardSources: async () => ({ defaultBranch: 'main' }),
+    gh: async ({ main }) => (main === '/repos/lib' ? MERGED : reviewed(0)),
+  });
+  await clock.advance(180_000);
+  await settle();
+  const boards = (await helloOf(server)).boards as PrCards;
+  assert.deepEqual(prCardsOf(boards, 'github.com/me/app'), [{ slug: 'fix-login', pr: { number: 7, state: 'OPEN' } }]);
+  assert.deepEqual(prCardsOf(boards, LIB), [{ slug: 'add-cache', pr: { number: 7, state: 'MERGED' } }]);
+});
+
+test('boards: a PR recorded as #7 is asked by the poll like 7, and its board shows the state the poll gave', async (t) => {
+  const rows = [prRow('fix-login', { pr: '#7' })];
+  const { server, github, clock } = await harness(t, (runner) => (runner.state.list = listing(rows)), { ...NO_PULL, boardSources: async () => ({ defaultBranch: 'main' }) });
+  github.states.set('#7', MERGED);
+  await clock.advance(180_000);
+  await settle();
+  assert.deepEqual(github.requests, [{ pr: '#7', main: '/repos/app', stateOnly: false }]);
+  assert.deepEqual(prCardsOf((await helloOf(server)).boards as PrCards, 'github.com/me/app'), [{ slug: 'fix-login', pr: { number: 7, state: 'MERGED' } }]);
 });

@@ -192,13 +192,16 @@ only when a ledger command, `ledger store sync` or a session start runs. Push wi
 ### The task server
 
 `ledger serve` is one process that serves every task as JSON over HTTP, so
-pages such as a task board need not collect tasks on their own. It has no user
-interface. Start it by hand in a terminal; Ctrl-C stops it.
+pages such as a task board need not collect tasks on their own. Start it by
+hand in a terminal; Ctrl-C stops it.
 
 ```sh
 ledger serve              # http://127.0.0.1:7420
 ledger serve --port 8080
 ```
+
+Open http://127.0.0.1:7420/ for the task board. The first open builds the page,
+which needs Node 20.19+ or 22.12+.
 
 It listens on 127.0.0.1 only. A request whose `Host` header is not
 `127.0.0.1:<port>` or `localhost:<port>` gets 403. This stops a web page that
@@ -241,7 +244,10 @@ folder with git storage, the database file with SQLite storage, and the
 backlog, active, archive and label folders with file storage. It
 runs `ledger store pull` every minute. It asks `gh` every 3 minutes about the
 PR of each task on this machine that has one and is not done. It sends a `snapshot` event only
-when the task list has changed.
+when the task list or a task board has changed. A board can change while no task
+does, such as when a worktree gains a commit or a PR is opened. The server reads
+the worktrees and LLP documents again at each store change, pull and PR check,
+and the list of the repo's PRs at each PR check.
 
 The server writes on its own only when `gh` says the PR of a waiting task is
 merged. Then it runs `ledger notes stage pr pass` if the task is still at its pr stage, and
