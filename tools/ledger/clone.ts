@@ -60,6 +60,9 @@ export const LABELS = 'labels';
 /** Whether a path of the clone is the registry entry of a label, which a sync merges itself when two machines wrote it. */
 export const isLabelFile = (file: string): boolean => file.startsWith(`${LABELS}/`) && isAllowed(file);
 
+/** The folder of the clone that holds the record of each machine (D63), one `<host>.json` a host, pushed with the ledgers. */
+export const HOSTS = 'hosts';
+
 /** Git ignores everything but the allowlist, so `git status` shows no lock or temporary file. */
 export const GITIGNORE = [
   '# Written by ledger store sync init. Only the ledgers and these setup files are pushed.',
@@ -79,13 +82,17 @@ export const GITIGNORE = [
   '!/archive/*/*.json',
   `!/${LABELS}/`,
   `!/${LABELS}/*.json`,
+  `!/${HOSTS}/`,
+  `!/${HOSTS}/*.json`,
   '',
 ].join('\n');
 
 // A repo folder, a ledger name and a label file name are never . or .., which would make a path that leaves its folder,
 // and hold no / or \, as in the file store, and no line break, which would split a name where git or the hook prints one
-// per line. The pre-push hook checks the same rule in bash.
-const ALLOWED = /^(\.ledger-data|\.gitignore|(backlog|active|archive)\/(?!\.\.?\/)[^/\\\n]+\/(?!\.\.?\.(md|json)$)[^/\\\n]+\.(md|json)|labels\/(?!\.\.?\.json$)[^/\\\n]+\.json)$/;
+// per line. A host record's name is a host label. The pre-push hook checks the same rule in bash.
+const ALLOWED = new RegExp(
+  String.raw`^(\.ledger-data|\.gitignore|(backlog|active|archive)\/(?!\.\.?\/)[^/\\\n]+\/(?!\.\.?\.(md|json)$)[^/\\\n]+\.(md|json)|labels\/(?!\.\.?\.json$)[^/\\\n]+\.json|hosts\/${HOST_LABEL}\.json)$`,
+);
 
 /**
  * A copy of a worktree ledger as git storage kept it before active records, active/<host>/<repo>/<slug>.md. Reads skip
@@ -140,6 +147,9 @@ export class SyncProblem extends Failure {
     super(message, exitCode);
   }
 }
+
+/** A sync problem the next sync clears by itself, as only the time or the network ran out; it is not recorded. */
+export const clearsByItself = ({ problem }: SyncProblem): boolean => problem === 'network' || problem === 'timeout';
 
 const NETWORK_TIMEOUT_MS = 120_000;
 

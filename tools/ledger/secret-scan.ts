@@ -68,6 +68,9 @@ const recordText = (line: string): string =>
 /** What a scan reads of a line `file` adds: the line, and for a task record each line its JSON text holds, as a secret after an escaped line break starts a line there. */
 const scannedTexts = (file: string, line: string): string[] => (file.endsWith('.json') ? [line, ...recordText(line).split('\n')] : [line]);
 
+/** Whether a push scan would find secret-like text in the file `file` of the clone, were it added holding `text`: in its path, or in a line. */
+export const holdsSecret = (file: string, text: string): boolean => isSecretLike(file) || text.split('\n').some((line) => scannedTexts(file, line).some(isSecretLike));
+
 /** What a backslash escape stands for in a path git quotes, when it is not three octal digits. */
 const C_ESCAPES: Readonly<Record<string, string>> = { a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r' };
 
@@ -207,12 +210,14 @@ export function prePushHook(): string {
     '',
     '# The allowlist of ledger store sync: a repo folder, a ledger name and a label file name are never . or .., and hold no',
     '# / or \\ or line break. A copy of a worktree ledger from before active records, active/<host>/<repo>/<slug>.md, passes',
-    '# so it can be removed.',
+    '# so it can be removed. A host record is hosts/<host label>.json.',
     "ledger_path='^(backlog|active|archive)/([^/\\]+)/([^/\\]+)\\.(md|json)$'",
     `legacy_copy='^active/${HOST_LABEL}/([^/\\]+)/([^/\\]+)\\.md$'`,
     "label_path='^labels/([^/\\]+)\\.json$'",
+    `host_path='^hosts/${HOST_LABEL}\\.json$'`,
     'is_ledger() {',
     '  case $1 in .ledger-data | .gitignore) return 0 ;; *$\'\\n\'*) return 1 ;; esac',
+    '  [[ $1 =~ $host_path ]] && return 0',
     '  if [[ $1 =~ $label_path ]]; then',
     '    case ${BASH_REMATCH[1]} in . | ..) return 1 ;; esac',
     '    return 0',

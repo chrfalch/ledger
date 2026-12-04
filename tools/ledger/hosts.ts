@@ -1,0 +1,109 @@
+// @ref LLP 0001#4-storage — D63: each machine keeps a record of itself in the store, one file a host.
+import path from 'node:path';
+import { byCodeUnit } from './store.js';
+import { fail } from './failure.js';
+import { holdsSecret } from './secret-scan.js';
+import { isHostLabel } from './settings.js';
+import { plural } from './views.js';
+
+/** What a machine says of itself in the store (D63), so that every machine sees what each is doing and where. */
+export type HostRecord = {
+  host: string;
+  /** The T3 environment of the machine, which a link to one of its threads needs. */
+  environment?: string;
+  /** The free space of the disk that holds ~/.claude, in whole GB. */
+  freeGb?: number;
+  /** The slug of each active task of the machine that a session holds a live claim on. */
+  claims: string[];
+  /** The main checkout of each repo the machine works in, by repo key. */
+  repos: Record<string, string>;
+  writtenAt: string;
+};
+
+/** `host`, which names the place of its record; fails for one that is no host label, as that could name a place outside them. */
+export const checkedHost = (host: string): string =>
+  isHostLabel(host) ? host : fail(`"${host}" is no host label, so it names no host record. A host label is lowercase letters, digits and hyphens.`);
+
+/** `record` with its keys in one order, its claims and repos sorted, and no key for what it lacks, so two equal records are equal JSON. */
+function normalized({ host, environment, freeGb, claims, repos, writtenAt }: HostRecord): HostRecord {
+  return {
+    host,
+    ...(environment === undefined ? {} : { environment }),
+    ...(freeGb === undefined ? {} : { freeGb }),
+    claims: [...claims].sort(byCodeUnit),
+    repos: Object.fromEntries(Object.entries(repos).sort(([a], [b]) => byCodeUnit(a, b))),
+    writtenAt,
+  };
+}
+
+export const hostRecordJson = (record: HostRecord): string => `${JSON.stringify(normalized(record), null, 2)}\n`;
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isWord = (value: unknown): value is string => typeof value === 'string' && /^\S+$/.test(value);
+const isTime = (value: unknown): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value;
+const isPaths = (value: unknown): value is Record<string, string> =>
+  isObject(value) && Object.entries(value).every(([key, main]) => key !== '' && typeof main === 'string' && path.isAbsolute(main));
+
+/** The record `text` holds; undefined for anything else, which a reader skips. */
+export function parseHostRecord(text: string): HostRecord | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!isObject(value)) return undefined;
+  const { host, environment, freeGb, claims, repos, writtenAt } = value;
+  if (typeof host !== 'string' || !isHostLabel(host) || !isTime(writtenAt) || !isPaths(repos)) return undefined;
+  if (!Array.isArray(claims) || !claims.every(isWord)) return undefined;
+  if (environment !== undefined && !isWord(environment)) return undefined;
+  if (freeGb !== undefined && !(typeof freeGb === 'number' && Number.isInteger(freeGb) && freeGb >= 0)) return undefined;
+  return normalized({ host, environment, freeGb, claims, repos, writtenAt });
+}
+
+/**
+ * The text a store keeps for `record`. Fails before the store changes anything for a record in which a push scan of
+ * git storage would find a secret, at its path in the clone or in its text, with a message that names none of it, and
+ * for one that would not read back, so no store holds either.
+ */
+export function hostRecordToWrite(record: HostRecord): string {
+  const text = hostRecordJson(record);
+  if (holdsSecret(`hosts/${record.host}.json`, text)) {
+    fail('a host record looks like it holds a secret, such as a token in a repo path or the T3 environment, which git storage would refuse to push');
+  }
+  const host = checkedHost(record.host);
+  return parseHostRecord(text) === undefined ? fail(`the record of host ${host} would not read back: one of its fields breaks the rules of a host record`) : text;
+}
+
+/** A record as `ledger hosts` lists it: with the whole seconds since it was written. */
+export type ListedHost = HostRecord & { ageSeconds: number };
+
+export const listedHosts = (records: readonly HostRecord[], now: Date): ListedHost[] =>
+  records.map((record) => ({ ...record, ageSeconds: Math.max(0, Math.floor((now.getTime() - Date.parse(record.writtenAt)) / 1000)) }));
+
+const MISSING = '—';
+
+function ageText(seconds: number): string {
+  if (seconds < 60) return 'just now';
+  if (seconds < 3_600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h ago`;
+  return `${Math.floor(seconds / 86_400)}d ago`;
+}
+
+const shortId = (id: string): string => (id.length > 4 ? `${id.slice(0, 4)}…` : id);
+
+/** One line a record, in aligned columns, with the line of `thisHost` marked. */
+export function hostsText(hosts: readonly ListedHost[], thisHost: string | undefined): string {
+  if (hosts.length === 0) return 'No machine has written a record yet. Each machine writes its own when a session starts.';
+  const rows = hosts.map(({ host, environment, freeGb, claims, repos, ageSeconds }) => [
+    host,
+    `env ${environment === undefined ? MISSING : shortId(environment)}`,
+    `${freeGb ?? MISSING} GB free`,
+    plural(claims.length, 'claim'),
+    plural(Object.keys(repos).length, 'repo'),
+    `written ${ageText(ageSeconds)}`,
+    host === thisHost ? '(this machine)' : '',
+  ]);
+  const widths = rows[0].map((_, column) => Math.max(...rows.map((row) => row[column].length)));
+  return rows.map((row) => row.map((cell, column) => cell.padEnd(widths[column])).join('  ').trimEnd()).join('\n');
+}

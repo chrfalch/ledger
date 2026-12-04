@@ -21,6 +21,7 @@ import { checkoutRoot, limitGitCalls, mainCheckout, prFacts, prQuery, resetGitLi
 import { logHookFailure, oneLine } from './hook-failures.js';
 import { answerHook, HOOK_EVENTS, sessionLedgers, sessionTitle, type HookContext, type HookEvent } from './hooks.js';
 import { KINDS, STAGES } from './kinds.js';
+import { hostsText, listedHosts } from './hosts.js';
 import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type PaintLabels } from './labels.js';
 import { limitLockWaits } from './lock.js';
 import { ledgerBin, ledgerPaths, realPath, type LedgerPaths } from './paths.js';
@@ -1200,6 +1201,20 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   goCommand(program.command('go'));
   listCommand(program.command('list'));
   showCommand(program.command('show'));
+  program
+    .command('hosts')
+    .description(
+      "List what each machine last recorded of itself, one line a machine: its T3 environment, free disk space, live claims, repos, and how long ago it wrote. A machine writes its record when a Claude Code session starts there, and only when one of those changed, free space by 5 GB or more, or a day passed. With git storage the list holds every machine whose record the last pull brought; other storage holds only this machine's.",
+    )
+    .option('--json', 'print one JSON object: {"ok":true,"hosts":[...]}, each record with "ageSeconds", the whole seconds since it was written')
+    .action(() => {
+      const reading = openToRead(paths, readStorage(paths.home));
+      try {
+        show({ hosts: listedHosts(reading?.hosts.list() ?? [], runClock().now()) }, ({ hosts }) => hostsText(hosts, reading?.host));
+      } finally {
+        reading?.close?.();
+      }
+    });
   program
     .command('serve')
     .description(

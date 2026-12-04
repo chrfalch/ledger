@@ -23,7 +23,7 @@ export type ClaimClock = { now: Date; expiryMinutes: number };
 
 export const claimClock = (home: string): ClaimClock => ({ now: runClock().now(), expiryMinutes: readClaimExpiryMinutes(home) });
 
-const liveClaim = (claim: Claim | undefined, { now: at, expiryMinutes }: ClaimClock): Claim | undefined =>
+export const liveClaim = (claim: Claim | undefined, { now: at, expiryMinutes }: ClaimClock): Claim | undefined =>
   claim !== undefined && minutesSince(claim.active, at) < expiryMinutes ? claim : undefined;
 
 /**
@@ -131,7 +131,7 @@ function changedInRepo(context: Context, verb: string, work: (state: ClaimState)
 const claimed = (task: ClaimedLedger, text: string, claim: Claim): string => withClaim(text, claim) ?? fail(`${task.file} has no ## Location section to hold the claim.`);
 
 /** The id T3 Code keeps in `$T3CODE_HOME/userdata/environment-id`, which a link to one of its threads names; undefined when it cannot be read. */
-function t3Environment(): string | undefined {
+export function t3Environment(): string | undefined {
   const home = runEnv().T3CODE_HOME;
   if (!home) return undefined;
   try {

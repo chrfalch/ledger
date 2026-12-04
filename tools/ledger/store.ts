@@ -2,6 +2,7 @@
 import { realpathSync } from 'node:fs';
 import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
 import { holdsAnything } from './files.js';
+import type { HostRecord } from './hosts.js';
 import type { LabelColour, LabelRegistry } from './labels.js';
 import { isRepoKey } from './repo-key.js';
 
@@ -282,6 +283,21 @@ export interface Labels {
   copy(entries: Iterable<readonly [string, LabelColour]>): void;
 }
 
+/** The record each machine keeps of itself (D63), one a host, in the store so that git storage shares it. */
+export interface Hosts {
+  /** Each record that can be read, sorted by host; one that cannot, or that is kept under another host than its own, is left out. */
+  list(): HostRecord[];
+  /** The record of `host`; undefined when there is none that can be read. Throws for a host that is no host label. */
+  read(host: string): HostRecord | undefined;
+  /**
+   * Writes `record` in place of the record of its host. Throws, and changes nothing, for a record that would not read back,
+   * as one whose host is no host label, and for one in which a push scan would find a secret (`hostRecordToWrite`).
+   */
+  write(record: HostRecord): void;
+  /** Removes the record of `host`, if there is one, so a storage switch can take back what it copied, or empty its source. Throws for a host that is no host label. */
+  remove(host: string): void;
+}
+
 /** An old repo key and the key that replaced it. */
 export type Alias = readonly [old: string, key: string];
 
@@ -320,13 +336,14 @@ export function needsAlias(entries: Iterable<readonly [string, unknown]>, old: s
   return current === undefined;
 }
 
-/** Stores backlog and active records, archive copies, aliases and label colours. */
+/** Stores backlog and active records, archive copies, aliases, label colours and host records. */
 export interface LedgerStore {
   backlog: Backlog;
   active: Active;
   archive: Archive;
   aliases: Aliases;
   labels: Labels;
+  hosts: Hosts;
   /** The text of the task list older versions kept, undefined when there is none; only the one-time moves read it. */
   oldTaskList(): string | undefined;
   /**

@@ -12,6 +12,7 @@ import {
   clonePaths,
   cloneGit,
   cloneProblem,
+  clearsByItself,
   commitChanges,
   committingGit,
   conflictedFiles,
@@ -925,7 +926,7 @@ export function pullForSession(paths: LedgerPaths, deadline: number): void {
       { waitMs: left() },
     );
   } catch (error) {
-    if (number !== undefined && error instanceof SyncProblem && error.problem !== 'network' && error.problem !== 'timeout') recordProblem(paths, error, number, { waitMs: left() });
+    if (number !== undefined && error instanceof SyncProblem && !clearsByItself(error)) recordProblem(paths, error, number, { waitMs: left() });
   }
 }
 

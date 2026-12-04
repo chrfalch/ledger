@@ -17,12 +17,13 @@ import { CITATION_ADVICE, realPath, samePath, SESSION_CITATION, type LedgerPaths
 import { prCheckLines, type CheckedLine } from './pr-check.js';
 import { repoKey, repoLabel } from './repo-key.js';
 import { logRootAction, markRootActionsReported, rootLogFiles, rootMarker, rootState, unreportedRootActions } from './root.js';
-import { runClock } from './run-io.js';
+import { runClock, runEnv } from './run-io.js';
 import { holdsUnmovedLedger, keepsUnmovedLedger } from './unmoved.js';
 import { sqliteFile } from './sqlite-store.js';
 import { pullForSession, syncNotice } from './sync.js';
 import { keyAndAliases, type LedgerStore } from './store.js';
 import { activeTask, activeTasks, archivedTasks, inRepo, storedTasks, type Task } from './tasks.js';
+import { noteThisHost } from './this-host.js';
 import { plural } from './views.js';
 import type { Context } from './write.js';
 
@@ -183,6 +184,9 @@ function sessionLedgerContext(input: HookInput, context: HookContext, deadline: 
   const found = sessionLedgers(context.store, cwd, (checkout) => (stored = storedTasks(context.store, checkout)));
   const main = mainCheckout(cwd);
   const tasks = stored ?? storedTasks(context.store, main);
+  // storedTasks read every active record and found the key of `main`, so the record costs no read or git call of its own;
+  // closing the store commits it and pushes it.
+  noteHost(context, tasks, main);
   // Last, so a worktree listing that hangs costs the hint and not the ledgers.
   const hint = [conversion, unmovedHint(context.store, cwd)].filter((part) => part !== undefined).join('\n') || undefined;
   // After the ledgers, so gh's own time limit never eats into git's.
@@ -191,6 +195,19 @@ function sessionLedgerContext(input: HookInput, context: HookContext, deadline: 
   const ledgers = awarenessText(input, context, now.found, main, now.tasks, checked);
   if (ledgers === undefined) return { hint, text: notice };
   return { hint, text: notice === undefined ? ledgers : `${notice}\n${ledgers}`, title: sessionTitle(now.found) };
+}
+
+/**
+ * Writes this machine's record (D63) when it changed. A failure goes to the hook failure log and stops nothing else.
+ * LEDGER_TEST_NO_HOST_RECORD turns it off, so a test of the pull sees only the commits it made.
+ */
+function noteHost(context: HookContext, tasks: readonly Task[], main: string | undefined): void {
+  if (runEnv().LEDGER_TEST_NO_HOST_RECORD) return;
+  try {
+    noteThisHost(context.store, context.paths.home, tasks, main === undefined ? undefined : [repoKey(main), main]);
+  } catch (error) {
+    logHookFailure(context.paths.home, 'ledger hook session-start', `The record of this machine was not written: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 /**
@@ -1458,9 +1475,9 @@ function ledgerWriteReason(input: HookInput, context: HookContext): string | und
 
 /** Each file and folder of the ledger store, under each storage, with the files beside git storage's clone. */
 function storePaths(paths: LedgerPaths): string[] {
-  const { backlog, active, archive, registry, aliases, labels } = fileStoreRoots(paths);
+  const { backlog, active, archive, registry, aliases, labels, hosts } = fileStoreRoots(paths);
   const database = sqliteFile(paths.home);
-  return [backlog, active, archive, registry, aliases, labels, ...Object.values(clonePaths(paths)), ...['', '-wal', '-shm', '-journal'].map((suffix) => `${database}${suffix}`)];
+  return [backlog, active, archive, registry, aliases, labels, hosts, ...Object.values(clonePaths(paths)), ...['', '-wal', '-shm', '-journal'].map((suffix) => `${database}${suffix}`)];
 }
 
 /** As bash matches a path segment: a glob by its pattern, with a leading dot matched only by a leading dot. */

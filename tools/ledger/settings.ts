@@ -63,7 +63,7 @@ export function readClaimExpiryMinutes(home: string): number {
  */
 export const HOST_LABEL = '[a-z0-9-]+';
 
-const isHostLabel = (text: string): boolean => new RegExp(`^${HOST_LABEL}$`).test(text);
+export const isHostLabel = (text: string): boolean => new RegExp(`^${HOST_LABEL}$`).test(text);
 
 /** A host name as a host label: up to its first dot, in lowercase, with each character outside a-z, 0-9 and - as -, and no - at either end. */
 export const hostLabel = (raw: string): string =>

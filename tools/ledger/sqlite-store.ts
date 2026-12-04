@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { fail } from './failure.js';
 import { holdsAnything, treeEntries } from './files.js';
+import { checkedHost, hostRecordToWrite, parseHostRecord, type HostRecord } from './hosts.js';
 import { asLabelColour, isLabel, newLabelColours, type LabelColour } from './labels.js';
 import { ownHosts, shownSettingsFile, validHost } from './settings.js';
 import { parseRecord, readRecordJson, recordJson, recordToWrite, renderRecord, type TaskRecord } from './record.js';
@@ -54,6 +55,10 @@ const SCHEMA = `
     label TEXT PRIMARY KEY,
     colour INTEGER NOT NULL,
     first_used TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS hosts (
+    host TEXT PRIMARY KEY,
+    record TEXT NOT NULL
   ) STRICT;
 `;
 
@@ -420,6 +425,14 @@ export function sqliteStore({ home }: { home: string }, { readOnly = false } = {
           }),
     );
 
+  const storedHosts = (): HostRecord[] =>
+    one(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hosts'`) === undefined
+      ? []
+      : all<{ host: string; record: string }>('SELECT host, record FROM hosts ORDER BY host').flatMap(({ host, record }) => {
+          const parsed = parseHostRecord(record);
+          return parsed?.host === host ? [parsed] : [];
+        });
+
   function writable(place: 'backlog' | 'active'): Backlog {
     const ledgers = collection(place);
     const existing = (repo: string, slug: string): string => (ledgers.read(repo, slug) ?? fail(`${ledgers.location(repo, slug)} does not exist.`)).text;
@@ -540,6 +553,18 @@ export function sqliteStore({ home }: { home: string }, { readOnly = false } = {
           const kept = storedLabels();
           for (const [label, { colour, firstUsed }] of entries) if (!kept.has(label)) run('INSERT OR REPLACE INTO labels VALUES (?, ?, ?)', label, colour, firstUsed);
         }),
+    },
+    hosts: {
+      list: storedHosts,
+      read: (host) => {
+        const wanted = checkedHost(host);
+        return storedHosts().find((record) => record.host === wanted);
+      },
+      write: (record) => {
+        const text = hostRecordToWrite(record);
+        run('INSERT OR REPLACE INTO hosts VALUES (?, ?)', record.host, text);
+      },
+      remove: (host) => void run('DELETE FROM hosts WHERE host = ?', checkedHost(host)),
     },
     close: () => db.close(),
   };

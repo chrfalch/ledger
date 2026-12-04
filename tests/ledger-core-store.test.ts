@@ -1424,6 +1424,12 @@ function recording(inner: LedgerStore): { store: LedgerStore; calls: string[] } 
       register: (labels, firstUsed) => (note('labels.register'), inner.labels.register(labels, firstUsed)),
       copy: (entries) => (note('labels.copy'), inner.labels.copy(entries)),
     },
+    hosts: {
+      list: () => (note('hosts.list'), inner.hosts.list()),
+      read: (host) => (note('hosts.read', host), inner.hosts.read(host)),
+      write: (record) => (note('hosts.write', record.host), inner.hosts.write(record)),
+      remove: (host) => (note('hosts.remove', host), inner.hosts.remove(host)),
+    },
   };
   return { store, calls };
 }
