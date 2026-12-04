@@ -15,9 +15,9 @@ ask GitHub for PR states and watch folders. Each copy can lag or disagree.
 
 `ledger serve` is one long-running process on one machine that does this job
 for every page. It serves every task as JSON over HTTP, pushes changes to
-open pages with Server-Sent Events, and makes a small set of writes. It has no
-user interface. vllp stays the viewer and keeps its own outside access
-(vllp LLP 0008); its collector later reads from this server.
+open pages with Server-Sent Events, and makes a small set of writes. It also
+hosts the task graph, the board, graph and tree views that vllp showed before.
+vllp is no longer the viewer, and the server stays local only.
 
 ## Decisions
 
@@ -77,7 +77,14 @@ The server notices changes three ways:
   task done. [observed] (tools/ledger/serve.ts)
 
 It sends an event to open pages only when the task list it reads has changed,
-or when a PR poll changes a task's review state.
+when a PR poll changes a task's review state, or when a task board alone has
+changed. The server reads the worktrees and LLP documents again at each store
+change, each pull and each PR poll, so a change to a worktree or a document
+reaches open pages at the next of these, even when no task changed. It runs
+`gh pr list` again only at each PR poll, every 3 minutes; a store change or a
+pull builds the boards again from the last list it read, so a change to the
+repo's PR list reaches open pages at the next PR poll. [observed]
+(tools/ledger/serve.ts)
 A page needs only `/events`: the `hello` event carries the task list that
 each later `snapshot` is compared with, read first if the server has none
 yet. A page that read `GET /tasks` and then opened `/events` could miss a
@@ -177,8 +184,9 @@ asked for it already has the answer.
 It listens on 127.0.0.1 only. A request whose `Host` header is not
 `127.0.0.1:<port>` or `localhost:<port>` gets 403, so a site that points its
 own name at 127.0.0.1 (DNS rebinding) cannot read the tasks from the
-operator's browser. Outside access goes through vllp's tunnel.
-[observed] (operator chose to drop Tailscale, 2026-12-02)
+operator's browser. There is no outside access: no tunnel and no password.
+[observed] (operator chose to drop Tailscale, 2026-12-02; operator chose
+local only when the task graph moved here, 2026-12-04)
 
 Listening on the Tailscale address was planned and dropped. The plan let in a
 device only when `tailscale whois` named the same Tailscale user as this
@@ -193,6 +201,37 @@ A page from another site cannot send that header without the server's
 permission, which it never gives, so such a page cannot change labels in the
 operator's browser. A label edit whose `Origin` header is not
 `http://127.0.0.1:<port>` or `http://localhost:<port>` also gets 403.
+
+### The task graph
+
+The server builds the task board of each repo with a live task in-process.
+Its sources are the rows of `ledger list --json`, the server's own PR poll,
+one `gh pr list` per GitHub repo, the changes in each live task's worktree,
+and the LLP documents in the repo's checkouts. The `gh pr list` runs once at
+start, even when it fails, and then only on the 3-minute PR timer; a store
+change reuses it but reads the worktrees and documents again. A refresh of the
+`gh pr list` that fails keeps the last list that was read. A source that
+fails is left out of that repo's board. [observed]
+(tools/ledger/board-sources.ts)
+
+Two limits are accepted. A PR found only by the task's branch, not recorded
+on the task, can move the task to Ready for review but never to In review,
+because the server's poll reads review state only for recorded PRs. A store change sends
+the new task list only once every board's sources are read, so a slow `git`
+delays it. [observed] (tools/ledger/board.ts, tools/ledger/serve.ts)
+
+`hello` and `snapshot` carry `boards`, each repo's board by its key, beside
+`tasks`. [observed] (tools/ledger/serve.ts)
+
+`GET /` serves the page. The first request builds it with the checkout's own
+Vite into `~/.cache/ledger/web/<hash>/`. The hash covers `web/`,
+`vite.config.ts` and `package-lock.json`, so a change to any of them builds
+again. A build of the newest sources removes the older pages and the
+unfinished builds of processes that are gone. A build that fails gives 500 with a
+one-line reason. Vite needs Node 20.19+ or 22.12+, so the package's `engines`
+range is raised to match for the whole CLI: one supported Node range is simpler
+than a CLI that installs but whose page cannot build. [observed]
+(tools/ledger/web-build.ts)
 
 ### Started by hand
 

@@ -154,9 +154,12 @@ each:
   `--minutes`, from 1 to 240; run again, it sets a new end time.
 - `serve`: a local HTTP server on 127.0.0.1 that serves every task as JSON
   and pushes changes as Server-Sent Events (`tools/ledger/serve.ts`). It reads
-  only through the CLI, and its reads never ask GitHub. It writes label edits a page
+  tasks only through the CLI, and those reads never ask GitHub. It writes label edits a page
   asks for, and on its own only the stage and done status of a task whose PR
-  merged. [LLP 0003](0003-task-server.decision.md) records the design.
+  merged. It also serves the task board page at `GET /`. Vite builds the page
+  from `web/` into a cache outside the repo, `~/.cache/ledger/web/`. To build
+  each repo's board, serve runs `git` in the task worktrees and `gh pr list`.
+  [LLP 0003](0003-task-server.decision.md) records the design.
 
 Two commands are for Claude Code and stay out of the help. `session` prints
 the ledgers a session in a folder works on. `hook` answers a Claude Code hook

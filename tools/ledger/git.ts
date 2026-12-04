@@ -455,17 +455,21 @@ const GITHUB_PR = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/pull
 const GITHUB_ORIGIN = /^https?:\/\/(?:www\.)?github\.com\//i;
 
 /** The owner, repo and number of a github.com PR address, whose scheme and host may be in any case, as in a browser. */
-function githubPr(pr: string): { owner: string; name: string; number: string } | undefined {
+export function githubPr(pr: string): { owner: string; name: string; number: string } | undefined {
   const [, owner, name, number] = GITHUB_PR.exec(pr.replace(GITHUB_ORIGIN, (origin) => origin.toLowerCase())) ?? [];
   return number === undefined ? undefined : { owner, name, number };
 }
+
+/** The number of a PR recorded as a bare number, with or without #, such as "7" or "#7", which names a PR of the task's own repo. */
+export const barePrNumber = (pr: string): string | undefined => /^#?(\d+)$/.exec(pr)?.[1];
 
 /** The gh call that asks GitHub about the PR `pr`: its address, or its number in the repo of the folder gh runs in; undefined for neither. */
 export function prFactsArgs(pr: string): string[] | undefined {
   const address = githubPr(pr);
   // -f keeps owner and name strings, where -F would turn an all-digit name into a number; only -F fills in {owner} and {repo}.
   if (address !== undefined) return [...PR_FACTS_CALL, '-f', `owner=${address.owner}`, '-f', `name=${address.name}`, '-F', `number=${address.number}`];
-  if (/^\d+$/.test(pr)) return [...PR_FACTS_CALL, '-F', 'owner={owner}', '-F', 'name={repo}', '-F', `number=${pr}`];
+  const number = barePrNumber(pr);
+  if (number !== undefined) return [...PR_FACTS_CALL, '-F', 'owner={owner}', '-F', 'name={repo}', '-F', `number=${number}`];
   return undefined;
 }
 
@@ -515,7 +519,8 @@ export function prQuery(pr: string, repo: string, main: string | undefined): PrQ
   if (args === undefined) return undefined;
   const address = githubPr(pr);
   if (address !== undefined) return { key: `github.com/${address.owner}/${address.name}#${address.number}`.toLowerCase(), args };
-  return main === undefined ? undefined : { key: `${repo}#${pr}`, args, folder: main };
+  const number = barePrNumber(pr);
+  return main === undefined || number === undefined ? undefined : { key: `${repo}#${number}`, args, folder: main };
 }
 
 /**

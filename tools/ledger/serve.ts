@@ -1,8 +1,11 @@
 import { execFile, spawn } from 'node:child_process';
 import { mkdirSync, watch } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
+import { boardRows, buildBoards, liveRepos, repoKeyOf, type RepoSources, type TaskBoard } from './board.js';
+import { localBoardSources, type BoardSources } from './board-sources.js';
 import { clonePaths } from './clone.js';
 import { fail } from './failure.js';
 import { fileStoreRoots } from './file-store.js';
@@ -14,6 +17,7 @@ import { reviewStateOf } from './review-state.js';
 import { readStorage } from './settings.js';
 import { sqliteFile } from './sqlite-store.js';
 import { byCodeUnit } from './store.js';
+import { pageBuilder, pageCache, type PageBuild } from './web-build.js';
 
 export const DEFAULT_PORT = 7420;
 const HOST = '127.0.0.1';
@@ -63,6 +67,11 @@ export type ChangeOptions = {
   debounceMs?: number;
   watchPath?: PathWatcher;
   schedule?: Schedule;
+  /**
+   * Reads what the board of a repo is built from, for each repo with a live task, at each load of the list and each PR poll.
+   * With it, hello and snapshot carry `boards`, the task board of each of those repos by its key, beside `tasks`.
+   */
+  boardSources?: BoardSources;
 };
 
 export type LedgerServer = {
@@ -87,6 +96,8 @@ export type ServerOptions = {
    * only answers requests.
    */
   changes?: ChangeOptions;
+  /** The folder of the built page that GET / gives, or what builds it and gives that folder; without it, / is no route. */
+  webDist?: string | PageBuild;
 };
 
 export const serverLockPath = (home: string): string => path.join(home, '.claude', 'ledger-server.lock');
@@ -198,8 +209,13 @@ function exitText(args: string[], { code, stdout, stderr }: CliRun): string {
   return `${commandOf(args)} exited ${code}${reason === '' ? '.' : `: ${reason}`}`;
 }
 
-/** The tasks of what `ledger list --json` printed; throws why there are none. */
-function tasksOf(ran: CliRun): unknown[] {
+type Listing = { tasks: unknown[]; labelColours: Record<string, { hex: string }> };
+
+const hexColours = (colours: unknown): Listing['labelColours'] =>
+  isRecord(colours) ? Object.fromEntries(Object.entries(colours).flatMap(([label, colour]) => (isRecord(colour) && typeof colour.hex === 'string' ? [[label, { hex: colour.hex }]] : []))) : {};
+
+/** The tasks and label colours of what `ledger list --json` printed; throws why there are no tasks. */
+function listingOf(ran: CliRun): Listing {
   if (ran.code !== 0) throw new Error(exitText(LIST_ARGS, ran));
   let listing: unknown;
   try {
@@ -208,8 +224,10 @@ function tasksOf(ran: CliRun): unknown[] {
     throw new Error(`${commandOf(LIST_ARGS)} printed no JSON.`);
   }
   if (!isRecord(listing) || !Array.isArray(listing.tasks)) throw new Error(`${commandOf(LIST_ARGS)} printed no task list.`);
-  return listing.tasks as unknown[];
+  return { tasks: listing.tasks as unknown[], labelColours: hexColours(listing.labelColours) };
 }
+
+const tasksOf = (ran: CliRun): unknown[] => listingOf(ran).tasks;
 
 type PolledTask = { repo: string; slug: string; pr: string; waiting: boolean; main?: string; kind?: string; stage?: string };
 
@@ -241,9 +259,10 @@ function mergedWrites({ slug, main, stage }: PolledTask & { main: string }): str
 
 type Background = { cli: (args: string[], kind: CliKind) => Promise<CliRun>; broadcast: (event: string, data: unknown) => void; signal: AbortSignal };
 
-type Snapshot = { version: number; tasks: unknown[] };
+type Shown = { tasks: unknown[]; boards?: Record<string, TaskBoard> };
+type Snapshot = Shown & { version: number };
 type Followed = {
-  /** The task list held now, which each later `snapshot` is compared with; undefined while no load has worked. */
+  /** The task list held now, with the boards when there are board sources, which each later `snapshot` is compared with; undefined while no load has worked. */
   snapshot: () => Snapshot | undefined;
   /** Resolves at once while a list is held; else once a load has run, which may fail. */
   loaded: () => Promise<void>;
@@ -260,7 +279,7 @@ const unfollowed: Followed = { snapshot: () => undefined, loaded: () => Promise.
  * until done goes through, and sends each try as `write`. Stops every timer, watcher and write once `signal` aborts.
  */
 function followChanges(
-  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, debounceMs = DEBOUNCE_MS, watchPath = watchRecursively, schedule = scheduleTimeout }: ChangeOptions,
+  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, debounceMs = DEBOUNCE_MS, watchPath = watchRecursively, schedule = scheduleTimeout, boardSources }: ChangeOptions,
   { cli, broadcast, signal }: Background,
 ): Followed {
   const timers = new Set<() => void>();
@@ -317,26 +336,72 @@ function followChanges(
       return reviewState === undefined || !isRecord(row) ? row : { ...row, reviewState };
     });
 
-  let listed: { tasks: unknown[]; polled: PolledTask[] } | undefined;
-  let held: (Snapshot & { text: string }) | undefined;
-  /** Sends the listed tasks, with their review states, as `snapshot` when they differ from those held. */
+  let listed: (Listing & { polled: PolledTask[] }) | undefined;
+
+  let sources: Record<string, RepoSources> = {};
+  /** Reads the board sources of each repo with a live task; a repo whose read fails keeps the sources it had. */
+  const readSources = async (refreshPrList: boolean): Promise<void> => {
+    if (boardSources === undefined || listed === undefined) return;
+    const rows = boardRows(listed.tasks);
+    const read = await Promise.all(
+      liveRepos(rows).map(async (repo) => {
+        try {
+          return [repo, await boardSources(repo, rows.filter((row) => repoKeyOf(row) === repo), { signal, refreshPrList })] as const;
+        } catch (error) {
+          report(`Could not read the board sources of ${repo}`, error);
+          return [repo, sources[repo] ?? { defaultBranch: 'main' }] as const;
+        }
+      }),
+    );
+    sources = Object.fromEntries(read);
+  };
+  let reading = Promise.resolve();
+  /** One read at a time, each of the list held when it starts, so that an older read cannot end last. */
+  const collectSources = (refreshPrList: boolean): Promise<void> => (reading = reading.then(() => readSources(refreshPrList)));
+  /** What the PR poll last heard of each polled task's PR, by the PR as the task records it. */
+  const polledPrs = (polled: PolledTask[]): Record<string, PrState> =>
+    Object.fromEntries(
+      polled.flatMap((task) => {
+        const key = prKeyOf(task);
+        const answer = key === undefined ? undefined : published.get(key);
+        return answer === undefined ? [] : [[task.pr, answer]];
+      }),
+    );
+  /** The board of each repo, each built with the poll's answers for its own tasks alone, as "7" in two repos is two PRs. */
+  const boardsOf = (tasks: unknown[], { labelColours, polled }: Listing & { polled: PolledTask[] }): Record<string, TaskBoard> => {
+    const rows = boardRows(tasks);
+    return Object.fromEntries(
+      liveRepos(rows).flatMap((repo) => {
+        const repoSources = sources[repo];
+        if (repoSources === undefined) return [];
+        const theirs = new Set(rows.filter((row) => repoKeyOf(row) === repo).map(taskKey));
+        const prs = polledPrs(polled.filter((task) => theirs.has(taskKey(task))));
+        return Object.entries(buildBoards({ tasks: rows, labelColours, repos: { [repo]: repoSources }, prs }));
+      }),
+    );
+  };
+
+  let held: { version: number; shown: Shown; text: string } | undefined;
+  /** Sends the listed tasks, with their review states, and the boards built of them, as `snapshot` when they differ from those held. */
   const publish = (): void => {
     if (listed === undefined || signal.aborted) return;
     const tasks = withReviewStates(listed.tasks);
-    const text = canonical(tasks);
+    const shown: Shown = boardSources === undefined ? { tasks } : { tasks, boards: boardsOf(tasks, listed) };
+    const text = canonical(shown);
     if (held?.text === text) return;
-    held = { version: (held?.version ?? 0) + 1, tasks, text };
-    broadcast('snapshot', { version: held.version, tasks });
+    held = { version: (held?.version ?? 0) + 1, shown, text };
+    broadcast('snapshot', { version: held.version, ...shown });
   };
   const load = async (): Promise<void> => {
-    let tasks: unknown[];
+    let listing: Listing;
     try {
-      tasks = tasksOf(await cli(LIST_ARGS, 'read'));
+      listing = listingOf(await cli(LIST_ARGS, 'read'));
     } catch (error) {
       return report('Could not read the task list', error);
     }
     if (signal.aborted) return;
-    listed = { tasks, polled: polledTasks(tasks) };
+    listed = { ...listing, polled: polledTasks(listing.tasks) };
+    if (boardSources !== undefined) await collectSources(false);
     publish();
   };
 
@@ -493,6 +558,7 @@ function followChanges(
     for (const key of prStates.keys()) if (!tasks.has(key)) prStates.delete(key);
     const prs = new Set(polled.flatMap((task) => prKeyOf(task) ?? []));
     published = new Map([...answers].filter(([key]) => prs.has(key)));
+    if (boardSources !== undefined) await collectSources(true);
     publish();
   };
 
@@ -500,7 +566,7 @@ function followChanges(
   every(pullEveryMs, pull);
   every(prEveryMs, pollPrs);
   return {
-    snapshot: () => held && { version: held.version, tasks: held.tasks },
+    snapshot: () => held && { version: held.version, ...held.shown },
     loaded: () => (held === undefined ? (refreshing ?? refresh()) : Promise.resolve()),
     withReviewStates,
   };
@@ -622,11 +688,32 @@ function jsonError(stdout: string): string | undefined {
 
 const eventText = (event: string, data: unknown): string => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 
+/** Whether a request path names the page; the path is only compared, never joined to a folder. */
+function isPagePath(url = '/'): boolean {
+  try {
+    const { pathname } = new URL(url, `http://${HOST}`);
+    return pathname === '/' || pathname === '/index.html';
+  } catch {
+    return false;
+  }
+}
+
+async function sendPage(response: ServerResponse, page: PageBuild): Promise<void> {
+  let html: string;
+  try {
+    html = await readFile(path.join(await page(), 'index.html'), 'utf8');
+  } catch (error) {
+    const reason = messageOf(error).split('\n')[0];
+    return void response.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).end(`${reason}\n`);
+  }
+  response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }).end(html);
+}
+
 /**
  * Takes the lock at `lockPath` and serves the tasks over HTTP on 127.0.0.1, each read through `run`, at most four at once.
  * Fails, with the lock left as it was, while another live process holds it.
  */
-export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIVE_MS, changes }: ServerOptions): Promise<LedgerServer> {
+export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIVE_MS, changes, webDist }: ServerOptions): Promise<LedgerServer> {
   mkdirSync(path.dirname(lockPath), { recursive: true });
   const lock = holdLock(lockPath);
   if (!('release' in lock)) {
@@ -760,10 +847,16 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
     response.write(eventText('hello', { pid: process.pid, startedAt, version: 0, ...followed.snapshot() }));
   };
 
+  const page: PageBuild | undefined = typeof webDist === 'string' ? () => Promise.resolve(webDist) : webDist;
+
   let own = 0;
   const server = createServer({ requireHostHeader: false }, (request, response) => {
     if (!isOwnHost(request.headers.host, own)) {
       return sendJson(response, 403, { ok: false, error: `Host ${request.headers.host ?? '(none)'} is not served; only ${HOST}:${own} or localhost:${own} is.` });
+    }
+    if (page !== undefined && isPagePath(request.url)) {
+      if (request.method !== 'GET') return sendJson(response, 405, { ok: false, error: `${request.url} takes GET only.` }, { Allow: 'GET' });
+      return void sendPage(response, page).catch(() => response.destroy());
     }
     const segments = segmentsOf(request.url);
     const labelled = segments && labelsRoute(segments);
@@ -832,7 +925,8 @@ export async function serve({ port, home, cwd, env, print }: { port: number; hom
       port,
       lockPath: serverLockPath(home),
       run: cliRunner({ cwd, env }),
-      changes: { storePaths: storePaths(home), print, gh: ghRunner(env) },
+      changes: { storePaths: storePaths(home), print, gh: ghRunner(env), boardSources: localBoardSources(env) },
+      webDist: pageBuilder({ cache: pageCache(home), print, env }),
     });
     print(`Serving the tasks on ${server.url}. Press Ctrl-C to stop.`);
     await stopped;

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Ledger tasks</title>
+    <!-- sets the theme before the first paint, the address's over the kept one, so a reload never flashes the other one -->
+    <script>
+      try {
+        const named = new URLSearchParams(location.search).get('theme');
+        const theme = named === 'light' || named === 'dark' ? named : localStorage.getItem('ledger-theme');
+        if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./src/main.tsx"></script>
+  </body>
+</html>
