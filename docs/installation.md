@@ -294,6 +294,10 @@ Deploy installs the mod through the `claude` CLI, at user scope:
 - It adds this repo as a folder marketplace named `ledger`.
 - It installs the plugin `ledger@ledger`. The part before `@` is the plugin
   name. The part after `@` is the name of the plugin source, the marketplace.
+- Where the `t3` feature is on, it also installs `ledger-t3@ledger`, from
+  `mods/ledger-t3`. That plugin adds the T3 Code behaviour to the ledger mod
+  and the `/ledger-t3:fleet` command. Where the feature is off, deploy
+  uninstalls it.
 
 Deploy skips each step that is already done. The plugin loads from this repo,
 so an edit to the repo reaches a running session after `/reload-plugins`. It

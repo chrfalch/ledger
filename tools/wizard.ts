@@ -6,6 +6,7 @@ import { format } from 'node:util';
 import { cancel, type CANCEL_SYMBOL, confirm, intro, isCancel, log, multiselect, note, outro, select } from '@clack/prompts';
 import pc from 'picocolors';
 import { ALL_AGENTS, CODEX_AGENTS, deploy, DeployError, detectT3, MIGRATE_HINT, MODELS, moveText, NEEDS_OPERATOR, parseDeployArguments, pendingMoves, printedLines, runLedger, runMoves, type PendingMove } from './deploy.js';
+import { t3Home } from './t3-home.js';
 
 const COMPONENTS = [
   { value: 'codex', label: 'Codex', flag: '--no-codex' },
@@ -34,6 +35,8 @@ interface Environment {
   stacks: boolean;
   claude: boolean;
   hooksPath: string;
+  /** T3CODE_HOME, when it was set at detection. */
+  T3CODE_HOME?: string;
 }
 
 class Cancelled extends Error {}
@@ -74,10 +77,11 @@ export function detectEnvironment(): Environment {
     codex: existsSync(path.join(homedir(), '.codex/config.toml')),
     argent: output('sh', ['-c', 'command -v argent']) !== undefined,
     t3: detectT3(process.env, homedir()),
-    antigravity: existsSync(path.join(homedir(), '.t3/tools/antigravity-acp')),
+    antigravity: existsSync(path.join(t3Home(process.env, homedir()), 'tools/antigravity-acp')),
     stacks: output('gh', ['extension', 'list'])?.includes('stack') ?? false,
     claude: output('sh', ['-c', 'command -v claude']) !== undefined,
     hooksPath: output('git', ['config', '--global', 'core.hooksPath']) ?? '',
+    ...(process.env.T3CODE_HOME ? { T3CODE_HOME: process.env.T3CODE_HOME } : {}),
   };
 }
 
@@ -148,17 +152,22 @@ export function detectedComponents(env: Environment): Components {
   };
 }
 
-async function askDeployAnswers(env: Environment): Promise<Answers> {
-  const found = detectedComponents(env);
-  const missing: Record<Component, string> = {
+/** Why each component counts as not found, for the hint beside it. */
+export function missingReasons(env: Environment): Record<Component, string> {
+  return {
     codex: 'no ~/.codex/config.toml',
     argent: 'argent is not on PATH',
     t3: 'no ~/.t3 folder and no T3CODE_HOME',
-    antigravity: 'no ~/.t3/tools/antigravity-acp',
+    antigravity: `no ${path.join(t3Home(env, '~'), 'tools/antigravity-acp')}`,
     stacks: 'gh stack extension not installed',
     githooks: `core.hooksPath is ${env.hooksPath}`,
     mods: 'no claude CLI on PATH',
   };
+}
+
+async function askDeployAnswers(env: Environment): Promise<Answers> {
+  const found = detectedComponents(env);
+  const missing = missingReasons(env);
   const selected = await ask(multiselect<Component>({
     message: 'Which components should deploy install?',
     options: COMPONENTS.map(({ value, label }) => ({ value, label, hint: found[value] ? undefined : missing[value] })),

@@ -845,12 +845,34 @@ task the store holds.
   `go.md`, `retire.md` and `update.md`.
 - `mods/ledger/hooks/`: TypeScript that the plugin engine loads through
   `hooks.json`. `register.ts` registers the `/ledger` command and handlers for
-  session start, command runs, `Skill`, T3 `t3_thread_send` and Bash tool
-  calls, and turn end. The Bash handler watches for `ledger task retire` and
-  `ledger task abandon`, so that it can settle the task's T3 thread.
+  session start, command runs, `Skill` and Bash tool calls, and turn end.
 
 The plugin does not keep task state. `mods/ledger/hooks/cli.ts` runs
 `bin/ledger` from this checkout and reads its `--json` output.
+
+**The T3 add-on.** T3 Code is optional, so its behaviour lives in a second
+plugin, `mods/ledger-t3/`, and the core plugin holds no T3 names. Deploy
+installs it only when the `t3` feature is on, and uninstalls it when the
+feature is off (see Rules and agents). Its manifest lists `ledger` under
+`dependencies`, not as optional, so the engine loads the core first and the
+add-on's hooks wrap the core's: the add-on is the outer layer. It adds
+`/ledger-t3:fleet` and:
+
+- Renames the T3 thread and unsettles it. It watches the core's state key
+  `ledger.claimedTask` (a `go <slug>` prompt that claimed a task) and
+  `EnterWorktree`. At each turn end that does not clear, it reads
+  `ledger.titled`, the title the core last gave the session, and gives the
+  thread that title again when the thread has another or its rename failed.
+  The core writes `ledger.titled` only when the title changes, so watching
+  the write alone would leave a thread a `go <slug>` prompt renamed.
+- Settles the T3 threads a retire or abandon names, from the Bash tool call
+  and from the `ledger` run of `/ledger:retire`.
+- Adds T3 instructions to the prompts of `/ledger:go`, `/ledger:next` and
+  `/ledger:deploy` with a `skill.prompt` handler.
+- Takes over the hand-off below through `ledger.armed`.
+
+The contract it reads is the `ArmCompletion` type in
+`mods/ledger/types/index.d.ts`.
 
 **Clearing the session.** `/ledger:next`, `/ledger:close` and `/ledger:go` end
 a session. When one of them runs, `register.ts` arms a clear in the plugin's
@@ -861,21 +883,32 @@ the other task. After `/ledger:close`, nothing starts. In a session with no
 person at the prompt, such as one an Agent SDK host like T3 Code drives, the
 plugin clears but does not send `go <slug>`: such a host cuts that turn off
 at once. The hook passes the command a `continue: typed` line and, under it,
-an instruction line that names the slug and the steps to queue the new
-session. In T3 Code, the agent follows it and queues the new session itself.
-As its last tool call, it sends `go <slug>` to its own thread with `t3_thread_send`, in mode
-`queue` and with `freshContext`. T3 starts that message in a fresh session
-once the turn ends. A `tool.call` handler in `register.ts` marks the armed
-clear `queued` when that call goes through and matches the armed slug. The
-plugin does not detect T3 any other way: the tool call is the signal. At the
-end of a queued turn, the plugin releases the claims and writes the
-`handover` (see Claims), then shows the retire hint. That this finishes
-before T3 starts the queued run is not yet checked in T3 [inferred]. It
-neither clears nor sends `go <slug>`. When the tool is missing or
-the call fails, the agent's last line asks the operator to type `go <slug>`.
-When the turn ends with nothing queued, the plugin clears the session and
-logs a line that tells the operator to type `go <slug>`. Whether T3 shows
-that log line is not yet checked [inferred].
+a line that tells the agent to end by asking the operator to type
+`go <slug>`. At the turn end, the core clears the session and logs
+`… Type: go <slug>`.
+
+In T3 Code, the add-on's `skill.prompt` handler puts an instruction line
+under `continue: typed` that names the slug and the steps to queue the new
+session. The agent follows it. As its last tool call, it sends `go <slug>` to
+its own thread with `t3_thread_send`, in mode `queue` and with
+`freshContext`. T3 starts that message in a fresh session once the turn ends.
+The add-on's `tool.call` handler records the slug in its own state when that
+call goes through and matches the armed slug. The add-on does not detect T3
+any other way: the tool call is the signal. When the tool is missing or the
+call fails, the agent's last line asks the operator to type `go <slug>`.
+
+The hand-off is a state write. At the turn end, `completeArm` in the core's
+`register.ts` writes `ledger.armed` once more with `phase: 'complete'` and
+reads it back. The add-on's `state.set` handler on that key adds
+`continuedElsewhere: true` when it recorded a queued send for the same slug.
+It goes through the core's write because a plugin cannot write another
+plugin's state, and a `state.set` hook that rewrites the value is the
+engine's way to change it. For an arm continued elsewhere, the core releases
+the claims and writes the `handover` (see Claims), then shows the retire
+hint. It neither clears nor sends `go <slug>`. That this finishes before T3
+starts the queued run is not yet checked in T3 [inferred]. When the turn ends
+with nothing queued, the core clears and logs the `Type: go <slug>` line.
+Whether T3 shows that log line is not yet checked [inferred].
 
 For `/ledger:go`, `startGo` in `register.ts` runs
 `ledger go <slug> --session <id>` before the prompt expands. It arms the clear
@@ -1055,9 +1088,11 @@ because its turn end does not clear the session.
   (`tools/ledger/disk.ts`). It still comes when the ledger part fails.
 - `prompt-submit`: titles the session when the prompt's first paragraph is
   `go <slug>` alone, after dropping a first line
-  `[T3 Code: … sent this message, not the user.]` (D62). The title is the plain slug (`taskTitle` in
+  `[<host>: the agent in … sent this message, not the user.]` (D62). The
+  pattern names no host, so it needs `the agent in` to tell a relay line from
+  any other bracketed note. The title is the plain slug (`taskTitle` in
   `tools/ledger/awareness.ts`, D43), and the plugin renames the session at a
-  turn end whenever that title changes. The T3 thread is renamed sooner: when a
+  turn end whenever that title changes. In T3, the add-on renames the thread sooner: when a
   `go <slug>` prompt claims a task, and when EnterWorktree moves the session
   into a task's worktree. A thread rename is recorded only when it succeeds, so
   a failed one is tried again at the next of these points or turn end. /rename
@@ -1367,9 +1402,10 @@ A deploy does these steps:
    into `~/.claude/settings.json` and keeps the operator's other settings,
    hooks and allowed commands. When `~/.codex/config.toml` exists, it sets the
    keys of `codex/policy.toml` there in the same way.
-7. Adds this repo as the plugin marketplace `ledger` and installs the plugin
-   at user scope. It reinstalls the plugin when the installed copy differs
-   from `mods/ledger/`, and passes back its saved settings. It installs
+7. Adds this repo as the plugin marketplace `ledger` and installs the plugins
+   at user scope. It installs `ledger-t3` only when the `t3` feature is on.
+   It reinstalls a plugin when the installed copy differs
+   from its folder under `mods/`, and passes back its saved settings. It installs
    nothing while the marketplace points at another folder.
 8. Runs `ledger store migrate --active`.
 
@@ -1448,8 +1484,8 @@ SIGINT, SIGTERM or SIGHUP that ledger gets goes to the whole group too. So a
 plugin install that `bin/deploy` waits for stops with it.
 
 `/ledger:deploy` is a model turn, not answered by a hook. It runs
-`ledger deploy --latest --json` and reports in plain words. When
-`needsReload` is true, it sends `/reload-plugins` to each open Claude
+`ledger deploy --latest --json` and reports in plain words. In T3, the
+add-on puts the T3 steps in its prompt: when `needsReload` is true, it sends `/reload-plugins` to each open Claude
 thread in T3, this thread too, without asking. It sends in queue mode, so a
 thread in a turn reloads when the turn ends, and no turn is interrupted. It
 gives one line per thread: reloaded, reloads after its turn, or failed.
@@ -1463,8 +1499,11 @@ the operator approves it.
 - `npm run llp` checks the names and header fields of the LLP documents, and
   that each `@ref LLP` comment in the source names an LLP and one of its
   headings (`tools/llp-refs.ts`).
-- `npm test` runs `tests/*.test.ts`. The plugin's own tests, in
-  `mods/ledger/hooks/`, run with `claude plugin test`.
+- `npm test` runs `tests/*.test.ts`. Each plugin's own tests, in
+  `mods/<name>/hooks/`, run with `claude plugin test mods/<name>`. The test
+  kit cannot import across mod folders, so the add-on's tests load a stub of
+  the ledger plugin (`mods/ledger-t3/hooks/fake-ledger.test-helper.ts`) that
+  writes the core's state keys the way the core does.
 - `runLedger` in `tools/ledger/cli.ts` runs a command line inside the test
   process.
   - Inputs: the home folder, working folder, environment, store and stdin.

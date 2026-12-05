@@ -1041,7 +1041,7 @@ test('ledger retire marks a child retired in a parent in another repo, and copie
 });
 
 const wakeLine = (thread: string, child: string, parent: string): string =>
-  `Wake the fleet of ${parent}: call t3_thread_send with threadId "${thread}", mode "queue" and message "Child ${child} of ${parent} was retired. Run /ledger:fleet ${parent}."`;
+  `Wake the fleet of ${parent}: call t3_thread_send with threadId "${thread}", mode "queue" and message "Child ${child} of ${parent} was retired. Run /ledger-t3:fleet ${parent}."`;
 
 function fleetChild(t: TestContext, ...threads: string[]) {
   const { h, app } = setup(t);

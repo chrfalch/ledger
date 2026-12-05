@@ -183,7 +183,7 @@ export type RetireAction =
   | { kind: 'hint'; text: string }
   /** What the hooks settle: the T3 Code thread that worked on the task, which no other active task of the repo names. */
   | { kind: 'settle-thread'; thread: string }
-  /** What the agent sends the T3 thread that runs `/ledger:fleet` of the parent, so that it starts the next child. */
+  /** What the agent sends the T3 thread that runs `/ledger-t3:fleet` of the parent, so that it starts the next child. */
   | { kind: 'wake-fleet'; thread: string; text: string };
 
 export type RetirePlan = {
@@ -228,14 +228,14 @@ function archiveName(facts: RetireFacts): string {
 
 const FLEET_THREAD = /^fleet thread (\S+)$/;
 
-/** The T3 thread of the latest `fleet thread <id>` note, which `/ledger:fleet` adds to the parent when it starts. */
+/** The T3 thread of the latest `fleet thread <id>` note, which `/ledger-t3:fleet` adds to the parent when it starts. */
 const fleetThreadOf = (parent: Task): string | undefined =>
   ownNotes(parseRecord(serializeLedger(parent.ledger)))
     .flatMap((note) => FLEET_THREAD.exec(note)?.[1] ?? [])
     .at(-1);
 
 const wakeText = (thread: string, childName: string, parent: string): string =>
-  `Wake the fleet of ${parent}: call t3_thread_send with threadId "${thread}", mode "queue" and message "Child ${childName} of ${parent} was retired. Run /ledger:fleet ${parent}."`;
+  `Wake the fleet of ${parent}: call t3_thread_send with threadId "${thread}", mode "queue" and message "Child ${childName} of ${parent} was retired. Run /ledger-t3:fleet ${parent}."`;
 
 /** The parent's ## Children line, report copy, fleet wake and hint; warnings for what cannot be done. */
 function parentActions({ task, ref, tasks, repoOf, mainHere, parent: parentRef, command }: RetireFacts, warnings: string[]): RetireAction[] {
