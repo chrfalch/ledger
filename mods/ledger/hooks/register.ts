@@ -1,6 +1,6 @@
 import type { EngineInterface, PluginState, Register, ToolCallResult } from 'claude-code'
 
-import { ledgerBin, ledgerJson, ledgerOutput, ledgerText, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type NextChild, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
+import { ledgerAnswer, ledgerBin, ledgerJson, ledgerOutput, ledgerText, type Answered, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type NextChild, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
 import {
   claimFailedMessage,
   claimNeedsOperatorMessage,
@@ -720,34 +720,36 @@ function treeArgs(given: string[]): string[] {
 // The hook sees the model's raw input: the name may be missing, or carry a leading slash the Skill tool strips later.
 const skillName = (skill: string | undefined): string => (skill ?? '').trim().replace(/^\//, '')
 
+const answered = (text: string): Promise<Answered> => Promise.resolve({ text, ok: true })
+
 /**
- * The text of a command answered by text alone, with no markdown turn after it; `undefined` for every other command.
+ * The answer of a command answered by text alone, with no markdown turn after it; `undefined` for every other command.
  * Not async, so that the Skill hook passes a /ledger:go call on without a wait, and /ledger:go reserves its turn's switch
  * before an overlapping call can.
  */
-function answerOf($: EngineInterface, command: string, args: string | undefined): Promise<string> | undefined {
+function answerOf($: EngineInterface, command: string, args: string | undefined): Promise<Answered> | undefined {
   const given = words(args)
   switch (command) {
     case 'ledger:all': {
-      const list = ledgerText($, ['list', '--archived', ...withoutLabels(given).labels])
-      return given.includes('--scan') ? list.then(text => `${SCAN_DROPPED}\n\n${text}`) : list
+      const list = ledgerAnswer($, ['list', '--archived', ...withoutLabels(given).labels])
+      return given.includes('--scan') ? list.then(({ text, ok }) => ({ text: `${SCAN_DROPPED}\n\n${text}`, ok })) : list
     }
     case 'ledger:archive':
-      return ledgerText($, archiveArgs(given))
+      return ledgerAnswer($, archiveArgs(given))
     case 'ledger:parent':
-      return withoutLabels(given).rest.every(word => word.startsWith('-')) ? Promise.resolve(PARENT_USAGE) : ledgerText($, treeArgs(given))
+      return withoutLabels(given).rest.every(word => word.startsWith('-')) ? answered(PARENT_USAGE) : ledgerAnswer($, treeArgs(given))
     case 'ledger:worktrees':
-      return ledgerText($, ['worktrees', ...given], LONG_TIMEOUT_MS)
+      return ledgerAnswer($, ['worktrees', ...given], LONG_TIMEOUT_MS)
     case 'ledger:retire':
       return ledgerOutput($, ['task', 'retire', ...given], LONG_TIMEOUT_MS).then(async ({ text, stdout }) => {
         if (stdout !== undefined && !given.includes('--dry-run')) await settleRetiredThreads($, stdout)
-        return text
+        return { text, ok: stdout !== undefined }
       })
     case 'ledger:help':
-      return Promise.resolve(HELP)
+      return answered(HELP)
     case 'ledger:root': {
       const args = rootArgs(given)
-      return args === undefined ? Promise.resolve(ROOT_USAGE) : ledgerText($, args)
+      return args === undefined ? answered(ROOT_USAGE) : ledgerAnswer($, args)
     }
   }
   return undefined
@@ -876,14 +878,17 @@ export const register: Register = (on, options) => {
     return disarmedOnFailure($, started.arm, next({ ...e, args: started.args }))
   }).catch(async ($, e, next) => (next.called ? next(e) : { text: lookupFailedMessage(next.error.message ?? next.error.kind) }))
 
-  // The other commands raise no command.run through the Skill tool either. A deny answers without running the tool, so the
-  // model gets this text instead of the command's markdown, which is only the fallback for a hook that did not answer.
+  // The other commands raise no command.run through the Skill tool either. The hook answers without running the tool, so
+  // the model gets this text instead of the command's markdown, which is only the fallback for a hook that did not answer.
+  // A success comes back as a result with the text as context; only a failure is a deny, which the model reads as an error.
   // Registered before the /ledger:go hook, so that an error thrown in this hook reaches this .catch, not the /ledger:go hook's.
   on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
     const command = skillName(e.skill)
     if (isTypedOnly(command, e.args)) return { deny: typedOnlyMessage(command, e.args ?? '') }
     const answer = answerOf($, command, e.args)
-    return answer === undefined ? next(e) : { deny: await answer }
+    if (answer === undefined) return next(e)
+    const { text, ok } = await answer
+    return ok ? { result: { success: true, commandName: command, status: 'inline' as const }, context: [text] } : { deny: text }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: skillFailedMessage(skillName(e.skill), next.error.message ?? next.error.kind) }))
 
   // The model starts /ledger:go through the Skill tool, which raises no command.run: the Skill tool expands go.md itself.
@@ -1015,7 +1020,7 @@ export const register: Register = (on, options) => {
 
   for (const command of ['ledger:all', 'ledger:archive', 'ledger:parent', 'ledger:worktrees', 'ledger:retire', 'ledger:help', 'ledger:root']) {
     // Typed as always a string, but `claude plugin test` leaves it undefined when the caller omits it.
-    on('command.run', { command }, async ($, e) => ({ text: (await answerOf($, command, e.args)) ?? '' }))
+    on('command.run', { command }, async ($, e) => ({ text: (await answerOf($, command, e.args))?.text ?? '' }))
   }
 
   // The claim line and the offer reach the model as context beside the prompt, which the operator does not see. A slash
