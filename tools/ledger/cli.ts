@@ -26,6 +26,7 @@ import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type Paint
 import { limitLockWaits } from './lock.js';
 import { ledgerBin, ledgerPaths, realPath, type LedgerPaths } from './paths.js';
 import { forgetRepoKeys, isRepoKey, repoKey, repoLabel } from './repo-key.js';
+import { checkoutForGo } from './repo-clone.js';
 import { migrateStorage } from './migrate.js';
 import { migrateActive } from './migrate-active.js';
 import { migrateRecords } from './migrate-records.js';
@@ -269,17 +270,20 @@ const archiveFields = ({ repo, term, folder, rows }: ArchiveList) => ({
 /**
  * The repo `go <slug> --repo <repo>` names: the checkout that holds the folder `repo`, else this machine's checkout of
  * the repo whose key, alias or label it is, with that repo's key. The `- main:` of the ledger of `slug` in that repo is
- * the stored path checkoutHere tries first.
+ * the stored path checkoutHere tries first. With no checkout here of a repo that has the task, it is cloned.
  */
-function goRepo({ cwd, store }: Context, slug: string, repo: string): GoRepo {
+function goRepo({ cwd, paths, store }: Context, slug: string, repo: string): GoRepo {
   const main = mainCheckout(path.resolve(cwd, repo));
   if (main !== undefined) return { main };
   const [key] = isRepoKey(repo) ? namedRepos(store, repo, mainCheckout(cwd)) : [];
   if (key !== undefined) {
     const tasks = findTasks(store);
-    const stored = tasks.find((task) => task.slug === slug && task.place !== 'archive' && task.repoKeys.includes(key))?.main;
-    const checkout = checkoutHere(store, storedRepo(store, tasks, key), stored, checkoutsOf(cwd));
+    const task = tasks.find((candidate) => candidate.slug === slug && candidate.place !== 'archive' && candidate.repoKeys.includes(key));
+    const stored = storedRepo(store, tasks, key);
+    const checkout = checkoutHere(store, stored, task?.main, checkoutsOf(cwd));
     if (checkout !== undefined) return { main: checkout, key };
+    const clone = task === undefined || task.elsewhere ? undefined : checkoutForGo(store, paths.home, slug, stored);
+    if (clone !== undefined) return clone;
   }
   return fail(`--repo ${repo} is no folder in a git repository, and this machine has no known checkout of a repo with that key, alias or label. Pass the path of its checkout.`, 3);
 }
@@ -465,7 +469,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const goCommand = (command: Command): Command =>
     command
       .description(
-        "Start a task: a backlog task gets its worktree, and a branch from the ledger's \"- base:\" or the default branch; a parent starts its first backlog child. Claims the task for this session in this repo only; a live claim of another session exits 3 unless --take-over. Restores missing packages: on macOS it clones node_modules and ios/Pods from the main checkout when the lockfile there is the same, else it installs node_modules; a failed install exits 5 and keeps the worktree. Exits 6 when a person must act first, such as when git storage is not set up.",
+        "Start a task: a backlog task gets its worktree, and a branch from the ledger's \"- base:\" or the default branch; a parent starts its first backlog child. Claims the task for this session in this repo only; a live claim of another session exits 3 unless --take-over. Restores missing packages: on macOS it clones node_modules and ios/Pods from the main checkout when the lockfile there is the same, else it installs node_modules; a failed install exits 5 and keeps the worktree. With no checkout here of the task's repo, it clones the repo into <reposFolder>/<repo label> (<owner>/<name>, or the last folder of a path key); \"reposFolder\" in ~/.claude/ledger-settings.json, ~/repos without it. A repo with no remote, or a key whose folder would fall outside reposFolder, exits 3. Exits 6 when a person must act first, such as when git storage is not set up, a clone failed, or tasks of several repos share the slug (rerun with --repo).",
       )
       .argument('<slug>', 'the task')
       .option('--repo <repo>', "start the task of another repo: the path of a folder in its checkout, or its key, alias or label, which names this machine's checkout of it")

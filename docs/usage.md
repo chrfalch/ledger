@@ -379,7 +379,7 @@ and 6 the same way.
 | 0 | It worked. |
 | 1 | It failed for a reason no other code names. The message says why and what to do. |
 | 2 | `ledger go` found no backlog task with that slug; `ledger task claim`, `touch` or `release` got no usable session id or a task that is not active; `touch --all` or `release --all` got a slug too; or `ledger deploy --latest` got an argument other than `--json`. `claim` takes no `--all`. |
-| 3 | Another session holds the task, or the task belongs to another repo. `ledger go` also exits 3 when this machine has no known checkout of the task's repo, or of the repo that `--repo` names. |
+| 3 | Another session holds the task, or the task belongs to another repo. `ledger go` also exits 3 when this machine has no known checkout of the task's repo and cannot clone it: the repo has no remote, the folder to clone into holds something else, or the key gives a folder outside the repos folder. |
 | 4 | The backlog ledger has no `- main:` line, so its repo is unknown. |
 | 5 | `ledger go` started the task, but its package install failed. |
 | 6 | A person must act first. Running it again changes nothing. |
@@ -389,7 +389,9 @@ that is not a ledger, `gh` not installed or not signed in, a retire that needs
 `--force`, `ledger task done` for a PR that is not merged, a slug that needs
 `--revive`, a `--repo` label that more than one repo has, a slug that two
 repos with no remote and the same folder name both have, a `<slug>@<path>`
-whose path maps to no checkout of its repo on this machine, and
+whose path maps to no checkout of its repo on this machine, a clone of the
+task's repo that `ledger go` could not make, a slug that tasks of more than one
+repo with no checkout here share when `ledger go` would clone, and
 `ledger deploy --latest` on a main checkout with changes of its own. It also
 covers a slug that two live ledgers of one repo share, given to
 `ledger notes --task`, to `ledger task park`, `unpark`, `block`, `unblock`,
@@ -690,10 +692,41 @@ the path:
 - When two repositories with no remote and the same folder name have the slug,
   the command stops with exit code 6. Name the one you mean by its key:
   `ledger go <slug> --repo <key>`.
-- When this machine has no known checkout of the repository, `ledger go` stops
-  with exit code 3 and asks for `--repo`. This also holds when `--repo` names
-  a key, alias or label and this machine has no known checkout of that
-  repository.
+- When this machine has no known checkout of the repository, `ledger go`
+  clones it. This also holds when `--repo` names a key, alias or label of a
+  repository with a live task of that slug. It clones into
+  `<reposFolder>/<repo label>`, and prints `cloned   <address> to <path>`.
+  A key such as `github.com/me/app` gives the label `me/app`. A key that is a
+  path gives its last folder name.
+  Then it starts the task as usual, and this machine's host record names the
+  new checkout.
+- `"reposFolder"` in `~/.claude/ledger-settings.json`, such as
+  `{"reposFolder": "~/src"}`, sets the folder to clone into. Without it, the
+  folder is `~/repos`. It must be an absolute path, or one that starts with
+  `~`.
+- The address comes from the repository's key. A key such as
+  `github.com/me/app` gives `https://github.com/me/app.git`. A key that is a
+  path gives that path. To clone over ssh, map the https address with git's
+  `url.<base>.insteadOf` setting. git does not ask for a password: a clone
+  that needs one fails.
+- When a checkout of the same repository is already at that folder,
+  `ledger go` uses it and clones nothing. When the folder holds something
+  else, `ledger go` stops with exit code 3 and names the folder.
+- When git cannot clone, `ledger go` stops with exit code 6 and prints the end
+  of git's error. Clone the repository by hand, then run
+  `ledger go <slug> --repo <path of its checkout>`.
+- When tasks of more than one repository with no checkout here have the slug,
+  `ledger go` clones nothing and stops with exit code 6. It names each
+  repository's key. Run `ledger go <slug> --repo <key>`.
+- When the key would give a folder outside the repos folder, such as the path
+  key `/`, `ledger go` makes no folder and stops with exit code 3.
+- A repository with no remote cannot be cloned. `ledger go` stops with exit
+  code 3 and names the machines whose host record has a checkout of it. Copy a
+  checkout to this machine, then use `--repo` with its path.
+- `ledger go` clones nothing when the task is active on another machine, when
+  the repository's key is a bare folder name from before repo keys, or when
+  `--repo` names a key that no live task of that slug has. It then stops as
+  it did before.
 
 ### Parent tasks
 

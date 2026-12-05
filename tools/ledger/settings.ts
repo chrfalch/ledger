@@ -56,6 +56,14 @@ export function readClaimExpiryMinutes(home: string): number {
   return fail(`"claimExpiryMinutes" in ${shownSettingsFile(home)} must be a whole number of minutes above 0, such as 120, not ${JSON.stringify(minutes)}.`);
 }
 
+/** Where `ledger go` clones a repo this machine has no checkout of: "reposFolder" in ~/.claude/ledger-settings.json, ~/repos without it. A leading ~ is `home`. */
+export function readReposFolder(home: string): string {
+  const { reposFolder = '~/repos' } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
+  const folder = typeof reposFolder === 'string' ? reposFolder.replace(/^~(?=\/|$)/, () => home) : '';
+  if (path.isAbsolute(folder)) return path.normalize(folder);
+  return fail(`"reposFolder" in ${shownSettingsFile(home)} must be an absolute path or one under ~, such as "~/repos", not ${JSON.stringify(reposFolder)}.`);
+}
+
 /**
  * A host label, the name of a machine that an active record names, as a pattern that is both a JavaScript regular
  * expression and a POSIX extended one: the allowlist and the pre-push hook take the host folder of a copy from before

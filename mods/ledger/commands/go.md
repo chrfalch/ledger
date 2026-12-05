@@ -68,6 +68,13 @@ operator's place:
 3. "Stop", described as changing nothing. If picked, say that nothing
    changed.
 
+A clone that failed is such a cause. When this machine has no checkout of the
+task's repo, `ledger go` clones it, and exits 6 when git cannot clone. The
+line then holds the end of git's error. Do not clone it yourself, and do not
+retry: ask the operator as above. When the repo cannot be cloned at all, the
+exit is 3, not 6: the repo has no remote, or the folder to clone into holds
+something else. Its message says what to do.
+
 If there is a `new:` line, make the task in this turn with these new-task
 steps, before anything else. Its ledger is not this session's ledger, so the
 ledger steps below still apply.
