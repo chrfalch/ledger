@@ -55,7 +55,7 @@ test('bin/deploy links into the repository by the path it was called through', (
   const first = run(home, deploy);
   assert.equal(first.status, 0, first.stderr);
   const manifest = readFileSync(path.join(home, '.claude/.ledger-manifest'), 'utf8').trim().split('\n');
-  const intoRepo = manifest.map((file) => readlinkSync(file)).filter((target) => !target.startsWith(home));
+  const intoRepo = manifest.filter((file) => lstatSync(file).isSymbolicLink()).map((file) => readlinkSync(file)).filter((target) => !target.startsWith(home));
   assert.ok(intoRepo.length > 0);
   for (const target of intoRepo) assert.ok(target.startsWith(`${repo}/`), target);
   const second = run(home, deploy, '--dry-run');

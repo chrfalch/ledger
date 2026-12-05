@@ -5,7 +5,7 @@ import test, { type TestContext } from 'node:test';
 import { freshHome, run } from './helpers.js';
 
 const BUILD_RULES = [process.execPath, '--import', 'tsx', 'tools/build-rules.ts'] as const;
-const VOCABULARY = 'antigravity argent astra-implementer astra-reviewer codex codex-runner fable-5.2 fable-implementer gemini-4-neon gh-stack gpt-6-luna gpt-6.2-astra gpt-6.2-sol haiku-5.5 opus-5.5 opus-implementer researcher reviewer runner sol-implementer sonnet-5.5 ui-runner\n';
+const VOCABULARY = 'antigravity argent astra-implementer astra-reviewer codex codex-runner fable-5.2 fable-implementer gemini-4-neon gh-stack gpt-6-luna gpt-6.2-astra gpt-6.2-sol haiku-5.5 opus-5.5 opus-implementer researcher reviewer runner sol-implementer sonnet-5.5 t3 ui-runner\n';
 
 function fixture(t: TestContext, files: Record<string, string> = {}) {
   const home = freshHome(t);
@@ -71,16 +71,43 @@ test('build-rules requires codex for every codex-only model', (t) => {
   assert.equal(readdirSync(out).length, 3);
 });
 
-test('build-rules requires antigravity for gemini-4-neon', (t) => {
+test('build-rules requires antigravity and t3 for gemini-4-neon', (t) => {
   const { build, out } = fixture(t, { 'neon.md': '---\nneeds: gemini-4-neon\n---\nNeon\n' });
-  const absent = build('--features', 'gemini-4-neon');
-  assert.equal(absent.status, 0, absent.stderr);
-  assert.equal(absent.stdout, 'rules    not written: neon.md\n');
-  assert.deepEqual(readdirSync(out), []);
-  const present = build('--features', 'gemini-4-neon,antigravity');
+  for (const features of ['gemini-4-neon', 'gemini-4-neon,t3', 'gemini-4-neon,antigravity']) {
+    const absent = build('--features', features);
+    assert.equal(absent.status, 0, absent.stderr);
+    assert.equal(absent.stdout, 'rules    not written: neon.md\n', features);
+    assert.deepEqual(readdirSync(out), []);
+  }
+  const present = build('--features', 'gemini-4-neon,antigravity,t3');
   assert.equal(present.status, 0, present.stderr);
   assert.equal(present.stdout, '');
   assert.equal(readFileSync(path.join(out, 'neon.md'), 'utf8'), '---\nneeds: gemini-4-neon\n---\nNeon\n');
+});
+
+test('build-rules drops antigravity and gemini-4-neon blocks without t3, and keeps them with t3 and antigravity', (t) => {
+  const source = [
+    'Always',
+    '<!-- needs: antigravity -->',
+    'Antigravity',
+    '<!-- /needs -->',
+    '<!-- needs: gemini-4-neon -->',
+    'Neon',
+    '<!-- /needs -->',
+    '<!-- needs: t3 -->',
+    'T3',
+    '<!-- /needs -->',
+    '',
+  ].join('\n');
+  const { build, out } = fixture(t, { 'rule.md': source });
+  const rendered = (features: string): string => {
+    const result = build('--features', features);
+    assert.equal(result.status, 0, result.stderr);
+    return readFileSync(path.join(out, 'rule.md'), 'utf8');
+  };
+  assert.equal(rendered('antigravity,gemini-4-neon'), 'Always\n');
+  assert.equal(rendered('antigravity,gemini-4-neon,t3'), 'Always\nAntigravity\nNeon\nT3\n');
+  assert.equal(rendered('gemini-4-neon,t3'), 'Always\nT3\n');
 });
 
 test('build-rules replaces output symlinks without changing their sources', (t) => {

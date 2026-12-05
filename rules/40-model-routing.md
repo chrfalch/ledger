@@ -18,7 +18,7 @@ design, copy. Rationale and benchmarks: `~/.claude/notes/model-routing-rationale
 <!-- needs: sonnet-5.5 -->
 | sonnet-5.5  | 7    | 7            | 7     |                                        |
 <!-- /needs -->
-<!-- needs: gemini-4-neon -->
+<!-- needs: gemini-4-neon, t3 -->
 | gemini-4-neon | 5  | 8            | 8     | T3 Antigravity provider, operator's subscription; opt-in per task |
 <!-- /needs -->
 <!-- needs: opus-5.5 -->
@@ -129,7 +129,7 @@ Rules:
 - Never use Haiku 4.5. Never use Haiku 5.5 for code, review, verdicts or
   untrusted input.
 
-<!-- needs: gemini-4-neon, opus-implementer, opus-5.5 -->
+<!-- needs: gemini-4-neon, opus-implementer, opus-5.5, t3 -->
 ### Opus → Neon switch
 
 Switch only when the operator asks for it on a task, such as "use Neon instead

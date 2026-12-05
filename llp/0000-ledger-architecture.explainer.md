@@ -1258,9 +1258,13 @@ refused before anything is read. The `--json` output of both commands has a
 ### Rules and agents
 
 `rules/*.md` are the orchestrator contract. `agents/*.md` are the subagents.
-`bin/deploy` links both into `~/.claude/`. With flags such as `--no-codex`,
-`tools/build-rules.ts` filters the rules by their `needs:` markers, and deploy
-writes the result instead of links.
+`bin/deploy` links the agents into `~/.claude/`. It never links the rules.
+`tools/build-rules.ts` filters them by their `needs:` markers, and deploy
+copies the result into `~/.claude/rules/`, so a rule edit is live only after
+the next deploy. Flags such as `--no-codex` filter out more. The `t3` feature
+keeps the T3 Code parts, Gemini included. Deploy turns it on when
+`detectT3` finds T3 Code: `~/.t3` is a folder, or `T3CODE_HOME` is set.
+`--t3` and `--no-t3` override that.
 
 After the files, deploy handles the one-time moves of stored task data. Every
 deploy, from the wizard or not, runs `ledger store migrate --active` without
@@ -1345,12 +1349,15 @@ runs deploy.
 
 A deploy does these steps:
 
-1. Links the rules, agents, `hooks/*.sh`, the ledger template and
-   `notes/model-routing-rationale.md` into `~/.claude`. With a filter flag, it
-   copies generated rules instead (see [Rules and agents](#rules-and-agents)).
-   It asks before it replaces a file of the operator's own, and backs that
-   file up in `~/.claude/backups/deploy-<time>/`. With no terminal, it
-   refuses unless `--force`.
+1. Copies the generated rules into `~/.claude/rules/` (see
+   [Rules and agents](#rules-and-agents)). It deletes the file in each place
+   first, so a rule link from an older deploy is replaced, not written
+   through. Links the agents, `hooks/*.sh`, the ledger template and
+   `notes/model-routing-rationale.md` into `~/.claude`. It asks before a copy
+   or a link replaces a file of the operator's own that the manifest does not
+   name, and backs that file up in
+   `~/.claude/backups/deploy-<time>/`. With no terminal, it refuses unless
+   `--force`.
 2. Links `bin/ledger` to `~/.local/bin/ledger` and `~/.claude/bin/ledger`. The
    settings hooks run the second path, so they need no `PATH`.
 3. Sets up the git hook chain (see below).
