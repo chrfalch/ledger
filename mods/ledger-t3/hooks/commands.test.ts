@@ -28,6 +28,16 @@ test('/ledger:help says that /ledger-t3:fleet may start a child task on another 
   expect(fleetLine(text)).toContain('another machine')
 })
 
+test('/ledger:help lists /ledger-t3:status, which only reads', plugins, async ($, on) => {
+  world(on, {}, { cwd: CWD })
+
+  const { text } = await $.command.run({ command: 'ledger:help' })
+
+  const line = (text ?? '').split('\n').find(each => each.startsWith('- `/ledger-t3:status`'))
+  expect(line).toContain('every machine')
+  expect(line).toContain('changes nothing')
+})
+
 test('/ledger:help says what /ledger:deploy does in T3 Code', plugins, async ($, on) => {
   world(on, {}, { cwd: CWD })
 

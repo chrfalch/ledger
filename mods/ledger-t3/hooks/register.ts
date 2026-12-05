@@ -14,9 +14,10 @@ import {
   takeGoToken,
   type GoRun,
 } from './dispatch'
-import { CONTINUE_TYPED, DEPLOY_IN_T3, DISPATCH_FIELD, DISPATCH_IN_T3, goCheckFailedMessage, HELP_IN_T3, LAUNCH_FROM_SUBAGENT, launchUnpickedMessage, queueInstruction } from './instructions'
+import { CONTINUE_TYPED, DEPLOY_IN_T3, DISPATCH_FIELD, DISPATCH_IN_T3, goCheckFailedMessage, HELP_IN_T3, LAUNCH_FROM_SUBAGENT, launchUnpickedMessage, queueInstruction, statusFailedMessage } from './instructions'
 import { readSession, type Session } from './session'
 import { dispatchPickSlug, isLedgerRetire, runsDispatchPick, runsLedgerRetire } from './shell'
+import { statusText } from './status'
 import { currentT3ThreadId, liveFileFresh, readLiveMachines, renameT3Thread, settleT3Thread, unsettleT3Thread } from './t3'
 
 const threadTitle = { plugin: 'ledger-t3', key: 'threadTitle' } as const
@@ -251,6 +252,16 @@ export const register: Register = on => {
     const run = goRun?.target === e.value.target ? goRun : undefined
     return next({ ...e, value: await takeGoStart($, e.value, run) })
   })
+
+  // The hook answers /ledger-t3:status itself, so that code, not the model, builds the list; status.md is its fallback.
+  on('command.run', { command: 'ledger-t3:status' }, async $ => ({ text: await statusText($) })).catch(async ($, e, next) => ({
+    text: statusFailedMessage(next.error.message ?? next.error.kind),
+  }))
+
+  on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
+    if (skillName(e.skill) !== 'ledger-t3:status') return next(e)
+    return { result: { success: true, commandName: 'ledger-t3:status', status: 'inline' as const }, context: [await statusText($)] }
+  }).catch(async ($, e, next) => (next.called ? next(e) : { deny: statusFailedMessage(next.error.message ?? next.error.kind) }))
 
   // fleet.md picks a machine for each child with `ledger dispatch pick`, which reads the live file these refresh.
   on('command.run', { command: 'ledger-t3:fleet' }, async ($, e, next) => {

@@ -121,8 +121,11 @@ export const offerChangedMessage = (target: string): string =>
 export const launchUnpickedMessage = (slug: string): string =>
   `A thread that runs /ledger:go ${slug} --here starts ${slug} on its machine, and the operator did not pick that machine for ${slug}, or the machine offered for ${slug} changed after the pick. Nothing was launched. Run ledger dispatch pick for ${slug} again and ask the operator where to start it.`
 
+export const statusFailedMessage = (error: string): string => `Could not list the T3 threads. ${sentence(error)}`
+
 /** The lines /ledger:help gains in T3 Code. */
 export const HELP_IN_T3 = [
+  '- `/ledger-t3:status` — In T3, list the threads on every machine linked in T3 that answers, with what needs you first: a question, a permission prompt, a failure or a thread gone quiet. Each thread shows its ledger task. It only reads, and changes nothing.',
   "- `/ledger-t3:fleet <parent>` — In T3, work through the child tasks of a parent task: start each child task that can start in its own thread, up to `fleetParallel` in `~/.claude/ledger-settings.json` at a time (2 by default), on another machine when `ledger dispatch pick` picks one. Questions in those threads that have a recommended option are answered with it and logged in the parent ledger; the others come to you. The agent starts it when you ask for a fleet on a parent task, and again in the same thread each time a child task is retired.",
   '- In T3, `/ledger:deploy` also reloads the open Claude threads in T3, and `/ledger:deploy --machine <name>` starts the deploy on another machine linked in T3, where the operator approves it.',
 ].join('\n')
