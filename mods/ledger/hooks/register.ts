@@ -1,6 +1,6 @@
 import type { EngineInterface, PluginState, Register, ToolCallResult } from 'claude-code'
 
-import { ledgerBin, ledgerJson, ledgerOutput, ledgerText, LONG_TIMEOUT_MS, message, ownTask, readSession, type Answer, type AutoPruned, type Claimed, type Cleaned, type DispatchPick, type NextChild, type OwnTask, type Parked, type Picked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
+import { ledgerAnswer, ledgerBin, ledgerJson, ledgerText, type Answered, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type NextChild, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
 import {
   claimFailedMessage,
   claimNeedsOperatorMessage,
@@ -8,8 +8,6 @@ import {
   clearPointReminder,
   continueTypedArgs,
   descriptionMessage,
-  DISPATCH_UNPICKED,
-  dispatchLine,
   FIXED_IT_OPTION,
   formatLedgers,
   GO_FROM_SUBAGENT,
@@ -20,10 +18,6 @@ import {
   heldMessage,
   HELP,
   installFailedMessage,
-  launchedMessage,
-  launchFailedMessage,
-  launchUnpickedMessage,
-  LAUNCH_FROM_SUBAGENT,
   isDescription,
   isGoArgs,
   isNewSlug,
@@ -32,18 +26,15 @@ import {
   NEXT_FROM_SUBAGENT,
   nextAfterSwitchMessage,
   nextChildHint,
-  noDispatchOfferMessage,
   noLedgerMessage,
   notCheckedMessage,
   notCreatedMessage,
   notQueuedMessage,
-  offerChangedMessage,
   oneSwitchPerTurnMessage,
   PARENT_USAGE,
   PARK_USAGE,
   parkArgs,
   parkFailedMessage,
-  relayedHereMessage,
   removedFolderMessage,
   retireHint,
   ROOT_USAGE,
@@ -51,9 +42,7 @@ import {
   skillFailedMessage,
   slugExpectedMessage,
   startedElsewhereMessage,
-  START_HERE_OPTION,
   startFailedMessage,
-  startOnOption,
   TAKE_OVER_OPTION,
   TAKE_OVER_UNPICKED,
   taskName,
@@ -63,17 +52,14 @@ import {
   type Switch,
   type GoFields,
 } from './ledger'
-import { launchT3Thread, liveFileFresh, readLiveMachines, renameT3Thread, settleT3Thread, unsettleT3Thread } from './t3'
 
 type Armed = NonNullable<PluginState['ledger']['armed']>
 type GoArm = Extract<Armed, { mode: 'go' }>
 type NextArm = Extract<Armed, { mode: 'next' }>
 type PreviousTask = NonNullable<GoArm['previous']>
-type Offer = NonNullable<PluginState['ledger']['dispatchOffer']>
 
 const armed = { plugin: 'ledger', key: 'armed' } as const
 const titled = { plugin: 'ledger', key: 'titled' } as const
-const threadTitled = { plugin: 'ledger', key: 'threadTitled' } as const
 const claimedTask = { plugin: 'ledger', key: 'claimedTask' } as const
 const clearApproved = { plugin: 'ledger', key: 'clearApproved' } as const
 const takeOverApproved = { plugin: 'ledger', key: 'takeOverApproved' } as const
@@ -85,9 +71,6 @@ const handover = { plugin: 'ledger', key: 'handover' } as const
 const sessionStart = { plugin: 'ledger', key: 'sessionStart' } as const
 const prOpened = { plugin: 'ledger', key: 'prOpened' } as const
 const lookupStopped = { plugin: 'ledger', key: 'lookupStopped' } as const
-const dispatchOffer = { plugin: 'ledger', key: 'dispatchOffer' } as const
-const dispatchApproved = { plugin: 'ledger', key: 'dispatchApproved' } as const
-const hereNeedsOperator = { plugin: 'ledger', key: 'hereNeedsOperator' } as const
 
 /** `ledger go` exits 2 when no task has the slug. */
 const NO_SUCH_TASK = 2
@@ -96,16 +79,6 @@ const NO_SUCH_TASK = 2
 const INSTALL_FAILED = 5
 
 const TAKE_OVER = '--take-over'
-const DISPATCH = '--dispatch'
-const HERE = '--here'
-type GoToken = typeof TAKE_OVER | typeof DISPATCH | typeof HERE
-const GO_TOKENS: readonly GoToken[] = [TAKE_OVER, DISPATCH, HERE]
-
-/** The task /ledger:go names, and the token after it that answers a question go.md asked. */
-function goToken(given: string): { target: string; token?: GoToken } {
-  const token = GO_TOKENS.find(each => given === each || given.endsWith(` ${each}`))
-  return token === undefined ? { target: given } : { target: given.slice(0, -token.length).trim(), token }
-}
 
 /** bin/ledger writes a claim's activity at most this often, so a touch sooner would change nothing. */
 const TOUCH_EVERY_MS = 15 * 60_000
@@ -175,20 +148,16 @@ function goFields({ worktree, promoted, chain, parent, children = [], unparked, 
  * clear. A text says why the task was not started, or where a task of another repo was started; `askArgs` hand go.md the
  * claim of the session that holds the task, or why a person must act first, for go.md to ask the operator. Then the clear
  * is not armed, and a clear this turn already armed stays.
- * The model may take over only the held task the operator picked "Take over" for, once per pick. Before `ledger go`, the
- * live file is refreshed from T3, and a backlog task may be picked for another machine: then go.md asks the operator
- * where to start it, or with dispatch.auto it starts there at once. The model may answer that question only with the
- * token of the option the operator picked, once per pick.
+ * The model may take over only the held task the operator picked "Take over" for, once per pick.
  */
 async function startGo(
   $: EngineInterface,
   input: string,
   by: 'operator' | 'model',
 ): Promise<{ target: string; fields: GoFields; args: string; arm: GoArm } | { askArgs: string } | { text: string }> {
-  const { target, token } = goToken(input.trim())
-  const takeOver = token === TAKE_OVER
-  // "I fixed it" answers the latest run only, so the stop of an earlier run approves nothing.
-  await $.state.set(hereNeedsOperator, null)
+  const given = input.trim()
+  const takeOver = given === TAKE_OVER || given.endsWith(` ${TAKE_OVER}`)
+  const target = takeOver ? given.slice(0, -TAKE_OVER.length).trim() : given
   if (target === '') return { text: GO_USAGE }
   if (isDescription(target)) return { text: descriptionMessage(target) }
   if (switchStarting !== undefined) return { text: oneSwitchPerTurnMessage(switchStarting, target) }
@@ -200,39 +169,19 @@ async function startGo(
       await $.state.set(takeOverApproved, null)
       await $.state.set(heldTask, null)
     }
-    let approvedEnvironment: string | undefined
-    if ((token === DISPATCH || token === HERE) && by === 'model') {
-      const { value: approved } = await $.state.get(dispatchApproved)
-      if (approved?.slug !== target || approved.token !== token) return { text: DISPATCH_UNPICKED }
-      await $.state.set(dispatchApproved, null)
-      if (approved.token === DISPATCH) approvedEnvironment = approved.environmentId
-    }
     const { value: alreadyArmed } = await $.state.get(armed)
     if (alreadyArmed) return { text: oneSwitchPerTurnMessage(alreadyArmed, target) }
-    const sessionId = await $.session.id()
-    if (token === DISPATCH) {
-      const offer = await takeOffer($, sessionId, target)
-      if (offer === undefined) return { text: noDispatchOfferMessage(target) }
-      if (by === 'model' && offer.pick.environmentId !== approvedEnvironment) return { text: offerChangedMessage(target) }
-      return { text: await launchOn($, offer.pick, target) }
-    }
     const session = await readSession($)
-    if (!session.ok) return session.needsOperator ? await needsOperatorArgs($, sessionId, target, token, undefined, session.error) : { text: lookupFailedMessage(session.error) }
+    if (!session.ok) return session.needsOperator ? { askArgs: goArgs(target, undefined, { needsOperator: session.error }) } : { text: lookupFailedMessage(session.error) }
     const own = ownTask(session)
     const here = session.main
-    const live = takeOver || (own !== undefined && ownName(own, here) === target) ? undefined : await readLiveMachines($)
-    if (token === HERE) await takeOffer($, sessionId, target)
-    else if (token === undefined && live !== undefined) {
-      const dispatched = await dispatchGo($, sessionId, target, own && ownName(own, here))
-      if (dispatched !== undefined) return dispatched
-    }
+    const sessionId = await $.session.id()
     const typed = await typing($)
     const started = await ledgerJson<Started>($, [...goCommand(target), '--session', sessionId, ...(takeOver ? [TAKE_OVER] : [])], LONG_TIMEOUT_MS)
     let arm: GoArm
     let fields: GoFields
     if (started.ok) {
       if (started.main !== here) return { text: startedElsewhereMessage(started) }
-      await unsettleT3Thread($)
       const same = own !== undefined && own.slug === started.slug && own.main === started.main
       arm = { mode: 'go', slug: started.slug, sessionId, ...typed, ...(own === undefined ? {} : same ? { worktree: own.worktree } : { previous: previousOf(own) }) }
       fields = { ...goFields(started, here), ...typed }
@@ -240,7 +189,7 @@ async function startGo(
       await recordHeld($, sessionId, target)
       return { askArgs: goArgs(target, own && ownName(own, here), { held: started.held }) }
     } else if (started.needsOperator) {
-      return await needsOperatorArgs($, sessionId, target, token, own && ownName(own, here), started.error)
+      return { askArgs: goArgs(target, own && ownName(own, here), { needsOperator: started.error }) }
     } else if (started.exitCode === NO_SUCH_TASK && isNewSlug(target) && here !== undefined) {
       arm = { mode: 'go', slug: target, sessionId, ...typed, isNew: true, main: here, ...(own === undefined ? {} : { previous: previousOf(own) }) }
       fields = { isNew: true, ...typed }
@@ -254,81 +203,6 @@ async function startGo(
   } finally {
     switchStarting = undefined
   }
-}
-
-/** go.md's question for a cause only a person can clear. After a --here run, its "I fixed it" lets the model run it again. */
-async function needsOperatorArgs(
-  $: EngineInterface,
-  sessionId: string,
-  target: string,
-  token: GoToken | undefined,
-  ledger: string | undefined,
-  error: string,
-): Promise<{ askArgs: string }> {
-  if (token !== HERE) return { askArgs: goArgs(target, ledger, { needsOperator: error }) }
-  await $.state.set(hereNeedsOperator, { sessionId, slug: target })
-  return { askArgs: goArgs(target, ledger, { needsOperator: error, retry: `/ledger:go ${target} ${HERE}` }) }
-}
-
-/** The bare slug of a /ledger:go target, which is all that travels to another machine. */
-const slugOf = (target: string): string => goCommand(target)[1]
-
-/** Starts the task in a new T3 thread on the picked machine, which claims it there; nothing here is claimed or armed. */
-async function launchOn($: EngineInterface, pick: DispatchPick, target: string): Promise<string> {
-  const slug = slugOf(target)
-  const launched = await launchT3Thread($, pick, slug)
-  return 'error' in launched ? launchFailedMessage(slug, pick.host, launched.error) : launchedMessage(slug, pick.host, launched.thread)
-}
-
-/** Uses up the machine this session offered for `target`; undefined when it offered none. */
-async function takeOffer($: EngineInterface, sessionId: string, target: string): Promise<{ pick: DispatchPick } | undefined> {
-  const { value: offer } = await $.state.get(dispatchOffer)
-  if (offer?.sessionId !== sessionId || offer.slug !== target) return undefined
-  await $.state.set(dispatchOffer, null)
-  return offer
-}
-
-/** The offer a `ledger dispatch pick --json` run in Bash printed: its pick of another machine, or none for any other output. */
-function pickedOffer(sessionId: string, slug: string, stdout: string): Offer | null {
-  try {
-    const picked = JSON.parse(stdout) as Answer<Picked>
-    if (!picked.ok || picked.pick === null || picked.pick.here) return null
-    return { sessionId, slug, pick: picked.pick, fleet: true, ...(picked.ask === false ? { auto: true as const } : {}) }
-  } catch {
-    return null
-  }
-}
-
-/**
- * Uses up the approval of a model's T3 launch of `slug` on the machine `environmentId`: the operator's "Start on <host>"
- * pick of that machine, or with dispatch.auto this session's offer of it. False, using up nothing, when there is neither.
- */
-async function takeDispatch($: EngineInterface, slug: string, environmentId: unknown): Promise<boolean> {
-  const sessionId = await $.session.id()
-  const { value: approved } = await $.state.get(dispatchApproved)
-  const { value: offer } = await $.state.get(dispatchOffer)
-  const picked = approved?.token === DISPATCH && approved.slug === slug && approved.environmentId === environmentId
-  const auto = offer?.auto === true && offer.sessionId === sessionId && offer.slug === slug && offer.pick.environmentId === environmentId
-  if (!picked && !auto) return false
-  await $.state.set(dispatchApproved, null)
-  await takeOffer($, sessionId, slug)
-  return true
-}
-
-/**
- * Asks `ledger dispatch pick` where to start `target`. Undefined, for today's start here, when the task is not in the
- * backlog, the pick is this machine, or the pick failed; else go.md's question, or with no question the launch's text.
- */
-async function dispatchGo($: EngineInterface, sessionId: string, target: string, ledger: string | undefined): Promise<{ askArgs: string } | { text: string } | undefined> {
-  const [, slug, ...repo] = goCommand(target)
-  const picked = await ledgerJson<Picked>($, ['dispatch', 'pick', slug, ...repo])
-  if (!picked.ok || picked.pick === null || picked.pick.here) return undefined
-  const pick = picked.pick
-  if (picked.ask === false) return { text: await launchOn($, pick, target) }
-  await $.state.set(dispatchOffer, { sessionId, slug: target, pick })
-  const local = picked.candidates.find(candidate => candidate.here)
-  const remote = picked.candidates.find(candidate => candidate.host === pick.host)
-  return { askArgs: goArgs(target, ledger, { dispatch: dispatchLine(pick.host, remote?.busy ?? null, local?.busy) }) }
 }
 
 /**
@@ -428,6 +302,21 @@ async function showRetireHint($: EngineInterface, previous: PreviousTask, namesN
   const child = next.ok ? next.chain.at(-1) : undefined
   if (next.ok) await $.ui.log(nextChildHint(taskName(ref, here), child && taskName(child, here)))
 }
+
+/**
+ * Rewrites the arm with `phase: 'complete'`, which lets another mod mark it continued elsewhere, and gives back the arm as
+ * it was written. A failed write or read leaves the arm as it was armed.
+ */
+async function completeArm($: EngineInterface, arm: Armed): Promise<Armed> {
+  try {
+    await $.state.set(armed, { ...arm, phase: 'complete' })
+    return (await $.state.get(armed)).value ?? arm
+  } catch {
+    return arm
+  }
+}
+
+const continuesElsewhere = (arm: Armed): boolean => (arm.mode === 'next' || arm.mode === 'go') && arm.continuedElsewhere === true
 
 /** The worktree of the task a clear leaves, whose build folders the clean-up prunes once that task is finished. */
 function leftWorktree(arm: Armed): string | undefined {
@@ -568,54 +457,6 @@ function isGhPrCreate(words: string[]): boolean {
 
 const runsGhPrCreate = (command: string): boolean => shellCommands(command).some(isGhPrCreate)
 
-/** Whether a simple command runs `ledger task retire` or `ledger task abandon`, by any path to bin/ledger. */
-function isLedgerRetire(words: string[]): boolean {
-  const [program = '', group, verb] = programWords(words)
-  return basename(program) === 'ledger' && group === 'task' && (verb === 'retire' || verb === 'abandon')
-}
-
-/**
- * Whether a script is one real `ledger task retire` or `abandon`, after any `cd`. Anything else on the line could print
- * a settle-thread line of its own, or hide the retire's exit status, so it settles nothing.
- */
-function runsLedgerRetire(command: string): boolean {
-  const commands = shellCommands(command).filter(words => words.length > 0 && words[0] !== 'cd')
-  return commands.length === 1 && isLedgerRetire(commands[0]) && !commands[0].includes('--dry-run')
-}
-
-/** Whether a simple command runs `ledger dispatch pick`, by any path to bin/ledger. */
-function isDispatchPick(words: string[]): boolean {
-  const [program = '', group, verb] = programWords(words)
-  return basename(program) === 'ledger' && group === 'dispatch' && verb === 'pick'
-}
-
-/** The task of a script that is one `ledger dispatch pick` after any `cd`, as fleet.md runs it; undefined for any other script. */
-function dispatchPickSlug(command: string): string | undefined {
-  const commands = shellCommands(command).filter(words => words[0] !== 'cd')
-  if (commands.length !== 1 || !isDispatchPick(commands[0])) return undefined
-  const [, , , ...rest] = programWords(commands[0])
-  return rest.find((word, index) => !word.startsWith('-') && rest[index - 1] !== '--repo')
-}
-
-const SETTLE_THREAD = /^settle-thread (\S+)$/
-
-/** The lines a retire or abandon printed: its stdout, or with --json the `done` list of its result. */
-function retireLines(stdout: string): string[] {
-  try {
-    const { done } = JSON.parse(stdout) as { done?: unknown }
-    if (Array.isArray(done)) return done.filter(line => typeof line === 'string')
-  } catch {}
-  return stdout.split('\n')
-}
-
-/** Settles each T3 Code thread a retire or abandon named in its `stdout`, one `settle-thread <id>` line each. */
-async function settleRetiredThreads($: EngineInterface, stdout: string): Promise<void> {
-  for (const line of retireLines(stdout)) {
-    const thread = SETTLE_THREAD.exec(line)?.[1]
-    if (thread !== undefined) await settleT3Thread($, thread)
-  }
-}
-
 /** Whether a tool call may open a PR: `gh pr create` in Bash, or an MCP tool whose name ends in pull_request_create. */
 const opensPr = (tool: string, command: unknown): boolean => (tool === 'Bash' ? typeof command === 'string' && runsGhPrCreate(command) : tool.endsWith('pull_request_create'))
 
@@ -640,9 +481,9 @@ async function recordOpenedPr($: EngineInterface, lookupStoppedThisTurn: boolean
 }
 
 /**
- * Names the session after its task with /rename, because a hook's sessionTitle does not reach Remote Control in VS Code,
- * and renames its T3 Code thread. Only a new title runs /rename: a new task, which replaces a title the operator gave too.
- * A failed /rename or thread rename is tried again next turn; neither is worth a line in the transcript.
+ * Names the session after its task with /rename, because a hook's sessionTitle does not reach Remote Control in VS Code.
+ * Only a new title runs /rename: a new task, which replaces a title the operator gave too. A failed /rename is tried again
+ * next turn; it is not worth a line in the transcript.
  */
 async function titleSession($: EngineInterface, title: string): Promise<void> {
   try {
@@ -653,37 +494,7 @@ async function titleSession($: EngineInterface, title: string): Promise<void> {
       await $.command.run({ command: 'rename', args: title })
       await $.state.set(titled, { sessionId, title })
     }
-    await titleThread($, title)
   } catch {}
-}
-
-/**
- * Renames the session's T3 Code thread, once per session and title; a rename that fails, or a session outside T3 Code,
- * leaves it to the next call. Unlike /rename, it may run while a turn waits on a hook, so it can follow the task as soon
- * as the session takes one.
- */
-async function titleThread($: EngineInterface, title: string): Promise<void> {
-  try {
-    const sessionId = await $.session.id()
-    const { value: last } = await $.state.get(threadTitled)
-    if (last?.sessionId === sessionId && last.title === title) return
-    if (await renameT3Thread($, title)) await $.state.set(threadTitled, { sessionId, title })
-  } catch {}
-}
-
-/**
- * A linked worktree's session lists only its own task, so a task claimed from there is looked up in the main checkout.
- * The thread gets the bare slug when neither lists it.
- */
-async function titleClaimedThread($: EngineInterface, slug: string): Promise<void> {
-  const listed = (session: Session) => session.ledgers.find(ledger => ledger.slug === slug)?.title
-  const here = await readSession($).catch(() => undefined)
-  let title = here?.ok ? listed(here) : undefined
-  if (title === undefined && here?.ok && here.main !== undefined && here.main !== here.folder) {
-    const main = await ledgerJson<Session>($, ['session', here.main]).catch(() => undefined)
-    title = main?.ok ? listed(main) : undefined
-  }
-  await titleThread($, title ?? slug)
 }
 
 /**
@@ -711,49 +522,23 @@ async function takeClearPoint($: EngineInterface): Promise<number | undefined> {
   return value.pending
 }
 
-/** The first line T3 Code puts on a message another thread's agent sent, as t3_thread_launch and t3_thread_send do. */
-const T3_RELAY = /^\[T3 Code: .* sent this message, not the user\.\]$/
+/** The first line a host puts on a message that another session's agent sent, such as `[<host>: the agent in … sent this message, not the user.]`. */
+const AGENT_RELAY = /^\[[^\]:]+: the agent in .* sent this message, not the user\.\]$/
 
-/** A prompt's text after the relay line, and whether another T3 thread's agent sent it. */
+/** A prompt's text after the relay line, and whether another session's agent sent it. */
 function relayBody(text: string): { body: string; relayed: boolean } {
   const [first = '', ...rest] = text.trim().split(/\r?\n/)
-  const relayed = T3_RELAY.test(first)
+  const relayed = AGENT_RELAY.test(first)
   return { body: (relayed ? rest.join('\n') : text).trim(), relayed }
 }
 
 /**
  * The slug of a prompt whose first paragraph is exactly `go <slug>`, as a /ledger:go or /ledger:next sends it after the
- * clear, or an agent sends another T3 thread, where a relay line comes first and the instructions follow.
+ * clear, or an agent sends another session, where a relay line comes first and the instructions follow.
  */
 function goSlug(text: string): string | undefined {
   const [paragraph = ''] = relayBody(text).body.split(/\r?\n[ \t]*\r?\n/)
   return /^go\s+([^\s-]\S*)$/.exec(paragraph.trim())?.[1]
-}
-
-/**
- * The message launchT3Thread sends. The slug follows READABLE_SLUG in tools/ledger/format.ts, less a leading hyphen,
- * which would read as an option; with no `@`, it names no other repo.
- */
-const RELAYED_HERE = /^\/ledger:go ([A-Za-z0-9_][A-Za-z0-9._-]*) --here$/
-
-/**
- * The slug of a prompt that is a relay line and then exactly `/ledger:go <slug> --here`, as launchT3Thread sends it to the
- * machine it picked; any more text, which the pick did not approve, gives none. T3 delivers it as a plain prompt, so only
- * the model can run the command.
- */
-function relayedHereSlug(text: string): string | undefined {
-  const { body, relayed } = relayBody(text)
-  return relayed ? RELAYED_HERE.exec(body)?.[1] : undefined
-}
-
-/** The relayed `--here` stands for the operator's pick on the other machine; a lost approval only leaves the run denied. */
-async function approveRelayedHere($: EngineInterface, slug: string): Promise<string | undefined> {
-  try {
-    await $.state.set(dispatchApproved, { slug, token: HERE })
-    return relayedHereMessage(slug)
-  } catch {
-    return undefined
-  }
 }
 
 /**
@@ -768,11 +553,10 @@ async function recordHeld($: EngineInterface, sessionId: string, slug: string): 
 }
 
 /**
- * Claims the task for this session and names the T3 Code thread after it; a line for the model when it could not, which
- * never stops the turn. A claim forgets a task found held before, so a later "Take over" pick cannot approve taking that
- * one over, and lets the turn ends mark the claims active again after a mark that needed a person. The first go prompt
- * after an armed /ledger:go cleared ends the hand-over; for that task, it takes the claim over from the session that
- * cleared.
+ * Claims the task for this session; a line for the model when it could not, which never stops the turn. A claim forgets
+ * a task found held before, so a later "Take over" pick cannot approve taking that one over, and lets the turn ends mark
+ * the claims active again after a mark that needed a person. The first go prompt after an armed /ledger:go cleared ends
+ * the hand-over; for that task, it takes the claim over from the session that cleared.
  */
 async function claimAtGo($: EngineInterface, slug: string): Promise<ClaimLine | undefined> {
   const sessionId = await $.session.id()
@@ -784,8 +568,6 @@ async function claimAtGo($: EngineInterface, slug: string): Promise<ClaimLine | 
     await $.state.set(heldTask, null).catch(() => undefined)
     await $.state.set(touchStopped, null).catch(() => undefined)
     await $.state.set(claimedTask, { sessionId, slug: answer.slug }).catch(() => undefined)
-    await unsettleT3Thread($)
-    await titleClaimedThread($, answer.slug)
     return undefined
   }
   if (answer.needsOperator) return { text: claimNeedsOperatorMessage(slug, answer.error, ledgerBin($), sessionId, from), asks: true }
@@ -888,34 +670,33 @@ function treeArgs(given: string[]): string[] {
 // The hook sees the model's raw input: the name may be missing, or carry a leading slash the Skill tool strips later.
 const skillName = (skill: string | undefined): string => (skill ?? '').trim().replace(/^\//, '')
 
+const answered = (text: string): Promise<Answered> => Promise.resolve({ text, ok: true })
+
 /**
- * The text of a command answered by text alone, with no markdown turn after it; `undefined` for every other command.
+ * The answer of a command answered by text alone, with no markdown turn after it; `undefined` for every other command.
  * Not async, so that the Skill hook passes a /ledger:go call on without a wait, and /ledger:go reserves its turn's switch
  * before an overlapping call can.
  */
-function answerOf($: EngineInterface, command: string, args: string | undefined): Promise<string> | undefined {
+function answerOf($: EngineInterface, command: string, args: string | undefined): Promise<Answered> | undefined {
   const given = words(args)
   switch (command) {
     case 'ledger:all': {
-      const list = ledgerText($, ['list', '--archived', ...withoutLabels(given).labels])
-      return given.includes('--scan') ? list.then(text => `${SCAN_DROPPED}\n\n${text}`) : list
+      const list = ledgerAnswer($, ['list', '--archived', ...withoutLabels(given).labels])
+      return given.includes('--scan') ? list.then(({ text, ok }) => ({ text: `${SCAN_DROPPED}\n\n${text}`, ok })) : list
     }
     case 'ledger:archive':
-      return ledgerText($, archiveArgs(given))
+      return ledgerAnswer($, archiveArgs(given))
     case 'ledger:parent':
-      return withoutLabels(given).rest.every(word => word.startsWith('-')) ? Promise.resolve(PARENT_USAGE) : ledgerText($, treeArgs(given))
+      return withoutLabels(given).rest.every(word => word.startsWith('-')) ? answered(PARENT_USAGE) : ledgerAnswer($, treeArgs(given))
     case 'ledger:worktrees':
-      return ledgerText($, ['worktrees', ...given], LONG_TIMEOUT_MS)
+      return ledgerAnswer($, ['worktrees', ...given], LONG_TIMEOUT_MS)
     case 'ledger:retire':
-      return ledgerOutput($, ['task', 'retire', ...given], LONG_TIMEOUT_MS).then(async ({ text, stdout }) => {
-        if (stdout !== undefined && !given.includes('--dry-run')) await settleRetiredThreads($, stdout)
-        return text
-      })
+      return ledgerAnswer($, ['task', 'retire', ...given], LONG_TIMEOUT_MS)
     case 'ledger:help':
-      return Promise.resolve(HELP)
+      return answered(HELP)
     case 'ledger:root': {
       const args = rootArgs(given)
-      return args === undefined ? Promise.resolve(ROOT_USAGE) : ledgerText($, args)
+      return args === undefined ? answered(ROOT_USAGE) : ledgerAnswer($, args)
     }
   }
   return undefined
@@ -958,37 +739,6 @@ const picksClearPoint = (asked: ToolCallResult<'AskUserQuestion'>): boolean =>
 const picksTakeOver = (asked: ToolCallResult<'AskUserQuestion'>): boolean => {
   const answers = operatorAnswers(asked)
   return answers.length === 1 && labelsOf(TAKE_OVER_OPTION).includes(answers[0])
-}
-
-/**
- * The token the operator's whole answer picks for `shown`, the machine this session offered when the question box was
- * called: "Start on <host>", or "Start here" when /ledger:go offered it. None for any other answer, or when a new offer
- * replaced it before the answer.
- */
-async function dispatchPicked(
-  $: EngineInterface,
-  asked: ToolCallResult<'AskUserQuestion'>,
-  shown: Offer | null | undefined,
-): Promise<PluginState['ledger']['dispatchApproved']> {
-  const answers = operatorAnswers(asked)
-  if (answers.length !== 1 || !shown || shown.sessionId !== (await $.session.id())) return null
-  const { value: offer } = await $.state.get(dispatchOffer)
-  if (offer?.sessionId !== shown.sessionId || offer.slug !== shown.slug || offer.pick.environmentId !== shown.pick.environmentId) return null
-  if (labelsOf(startOnOption(shown.pick.host)).includes(answers[0])) return { slug: shown.slug, token: DISPATCH, environmentId: shown.pick.environmentId }
-  return !shown.fleet && labelsOf(START_HERE_OPTION).includes(answers[0]) ? { slug: shown.slug, token: HERE } : null
-}
-
-/**
- * --here for the task whose /ledger:go --here this session stopped for the operator, when the operator's whole answer is
- * "I fixed it"; none for any other answer. The first question box the operator answers uses the stop up.
- */
-async function fixedHere($: EngineInterface, asked: ToolCallResult<'AskUserQuestion'>): Promise<PluginState['ledger']['dispatchApproved']> {
-  const { value: stopped } = await $.state.get(hereNeedsOperator)
-  if (!stopped) return null
-  await $.state.set(hereNeedsOperator, null)
-  const answers = operatorAnswers(asked)
-  const fixed = answers.length === 1 && labelsOf(FIXED_IT_OPTION).includes(answers[0])
-  return fixed && stopped.sessionId === (await $.session.id()) ? { slug: stopped.slug, token: HERE } : null
 }
 
 /** The held task a "Take over" pick approves the take-over of; none when this session found none held. */
@@ -1075,14 +825,17 @@ export const register: Register = (on, options) => {
     return disarmedOnFailure($, started.arm, next({ ...e, args: started.args }))
   }).catch(async ($, e, next) => (next.called ? next(e) : { text: lookupFailedMessage(next.error.message ?? next.error.kind) }))
 
-  // The other commands raise no command.run through the Skill tool either. A deny answers without running the tool, so the
-  // model gets this text instead of the command's markdown, which is only the fallback for a hook that did not answer.
+  // The other commands raise no command.run through the Skill tool either. The hook answers without running the tool, so
+  // the model gets this text instead of the command's markdown, which is only the fallback for a hook that did not answer.
+  // A success comes back as a result with the text as context; only a failure is a deny, which the model reads as an error.
   // Registered before the /ledger:go hook, so that an error thrown in this hook reaches this .catch, not the /ledger:go hook's.
   on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
     const command = skillName(e.skill)
     if (isTypedOnly(command, e.args)) return { deny: typedOnlyMessage(command, e.args ?? '') }
     const answer = answerOf($, command, e.args)
-    return answer === undefined ? next(e) : { deny: await answer }
+    if (answer === undefined) return next(e)
+    const { text, ok } = await answer
+    return ok ? { result: { success: true, commandName: command, status: 'inline' as const }, context: [text] } : { deny: text }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: skillFailedMessage(skillName(e.skill), next.error.message ?? next.error.kind) }))
 
   // The model starts /ledger:go through the Skill tool, which raises no command.run: the Skill tool expands go.md itself.
@@ -1111,28 +864,6 @@ export const register: Register = (on, options) => {
     return { ...ran, deny: goDeniedMessage(started.target, started.fields, ran.deny) }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: lookupFailedMessage(next.error.message ?? next.error.kind) }))
 
-  // fleet.md picks a machine for each child with `ledger dispatch pick`, which reads the live file these refresh.
-  on('command.run', { command: 'ledger:fleet' }, async ($, e, next) => {
-    await readLiveMachines($)
-    return next(e)
-  }).catch(async ($, e, next) => next(e))
-
-  on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
-    if (skillName(e.skill) === 'ledger:fleet') await readLiveMachines($)
-    return next(e)
-  }).catch(async ($, e, next) => next(e))
-
-  // A fleet run picks again in later rounds, by then often more than five minutes after its start wrote the live file.
-  // Its pick replaces this session's offer, as the pick of /ledger:go does, so that an answer approves that machine only.
-  // A subagent's pick offers nothing: the operator answers the main session's question about the main session's pick.
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    if (shellCommands(e.command).some(isDispatchPick) && !(await liveFileFresh($))) await readLiveMachines($)
-    const ran = await next(e)
-    const slug = e.agentId === undefined ? dispatchPickSlug(e.command) : undefined
-    if (slug !== undefined) await $.state.set(dispatchOffer, pickedOffer(await $.session.id(), slug, ran.result?.stdout ?? ''))
-    return ran
-  }).catch(async ($, e, next) => next(e))
-
   // The model may start /ledger:next only right after the operator picked the clear-point option, and once per pick.
   on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
     if (skillName(e.skill) !== 'ledger:next') return next(e)
@@ -1156,53 +887,18 @@ export const register: Register = (on, options) => {
       const { value } = await $.state.get(armed)
       if (value?.mode === 'go' && 'isNew' in value) await $.state.set(armed, null)
     }
-    const { value: shown } = await $.state.get(dispatchOffer)
     const asked = await next(e)
     const byOperator = e.agentId === undefined && e.answers === undefined
     await $.state.set(clearApproved, byOperator && picksClearPoint(asked))
     await $.state.set(takeOverApproved, byOperator && picksTakeOver(asked) ? await heldSlug($) : null)
-    await $.state.set(dispatchApproved, byOperator ? ((await fixedHere($, asked)) ?? (await dispatchPicked($, asked, shown))) : null)
     return asked
   }).catch(async ($, e, next) => {
     // The operator's answer is handed back, never asked again; a pick that was not written approves nothing.
     const asked = await next(e)
     await $.state.set(clearApproved, false).catch(() => undefined)
     await $.state.set(takeOverApproved, null).catch(() => undefined)
-    await $.state.set(dispatchApproved, null).catch(() => undefined)
     return asked
   })
-
-  // T3 starts a message queued with fresh context as a new run of the thread once this turn ends; that run is the cleared
-  // session. A send T3 refused queues nothing, so the turn end clears as before and the operator types `go <slug>`.
-  on('tool.call', { tool: 'mcp__t3-code__t3_thread_send' }, async ($, e, next) => {
-    const sent = await next(e)
-    if (e.agentId !== undefined || sent.deny !== undefined || sent.isError === true) return sent
-    const { value } = await $.state.get(armed)
-    const continues = value?.mode === 'next' || value?.mode === 'go'
-    if (continues && value.typed && e.mode === 'queue' && e.freshContext === true && typeof e.message === 'string' && e.message.trim() === `go ${value.slug}`) {
-      await $.state.set(armed, { ...value, queued: true })
-    }
-    return sent
-  }).catch(async ($, e, next) => next(e))
-
-  // fleet.md launches a child on another machine itself. The receiving machine runs that message's /ledger:go --here with
-  // no pick of its own, so the launch may go only to the machine the operator picked, or with dispatch.auto the one picked.
-  on('tool.call', { tool: 'mcp__t3-code__t3_thread_launch' }, async ($, e, next) => {
-    const slug = typeof e.message === 'string' ? RELAYED_HERE.exec(e.message.trim())?.[1] : undefined
-    if (slug === undefined) return next(e)
-    // Before the approval is checked, so that a subagent cannot use up the main session's pick.
-    if (e.agentId !== undefined) return { deny: LAUNCH_FROM_SUBAGENT }
-    return (await takeDispatch($, slug, e.environmentId)) ? next(e) : { deny: launchUnpickedMessage(slug) }
-  }).catch(async ($, e, next) => (next.called ? next(e) : { deny: lookupFailedMessage(next.error.message ?? next.error.kind) }))
-
-  // /rename must wait for the turn end, but the T3 thread can take the new worktree's task as soon as the session enters it.
-  on('tool.call', { tool: 'EnterWorktree' }, async ($, e, next) => {
-    const entered = await next(e)
-    if (e.agentId !== undefined || entered.deny !== undefined || entered.isError === true) return entered
-    const session = await readSession($)
-    if (session.ok && session.title !== undefined) await titleThread($, session.title)
-    return entered
-  }).catch(async ($, e, next) => next(e))
 
   // Any tool may open a PR, so this hook has no filter. The mark is set before the call, as its result does not tell
   // whether a PR was made; the turn end asks gh. A subagent's call counts too: its PR is the session task's.
@@ -1214,13 +910,6 @@ export const register: Register = (on, options) => {
     }
     return next(e)
   })
-
-  // At once, as the settle-thread lines are in this call's output; T3 itself holds a settle of the calling thread until its turn ends.
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const ran = await next(e)
-    if (ran.deny === undefined && ran.isError !== true && runsLedgerRetire(e.command)) await settleRetiredThreads($, ran.result?.stdout ?? '')
-    return ran
-  }).catch(async ($, e, next) => next(e))
 
   // The first word names another task only when a live task of this repo has that slug; otherwise it is part of the reason. A slug of
   // another task with no reason is a mistake, not this task's reason.
@@ -1249,20 +938,18 @@ export const register: Register = (on, options) => {
 
   for (const command of ['ledger:all', 'ledger:archive', 'ledger:parent', 'ledger:worktrees', 'ledger:retire', 'ledger:help', 'ledger:root']) {
     // Typed as always a string, but `claude plugin test` leaves it undefined when the caller omits it.
-    on('command.run', { command }, async ($, e) => ({ text: (await answerOf($, command, e.args)) ?? '' }))
+    on('command.run', { command }, async ($, e) => ({ text: (await answerOf($, command, e.args))?.text ?? '' }))
   }
 
   // The claim line and the offer reach the model as context beside the prompt, which the operator does not see. A slash
   // command's turn has its own instructions, so the offer waits for the next plain prompt.
   on('prompt.submit', async ($, e, next) => {
     if (e.command !== undefined) return next(e)
-    const relayedSlug = relayedHereSlug(e.text)
-    const relayedLine = relayedSlug === undefined ? undefined : await approveRelayedHere($, relayedSlug)
     const slug = goSlug(e.text)
     const claim = slug === undefined ? undefined : await claimAtGo($, slug).catch((error): ClaimLine => ({ text: claimFailedMessage(slug, message(error)), asks: false }))
     // The operator's question has the turn to itself, so the offer waits for a later prompt.
     const tokens = claim?.asks ? undefined : await takeClearPoint($).catch(() => undefined)
-    const lines = [relayedLine, claim?.text, tokens === undefined ? undefined : clearPointReminder(tokens)].filter(line => line !== undefined)
+    const lines = [claim?.text, tokens === undefined ? undefined : clearPointReminder(tokens)].filter(line => line !== undefined)
     return next(lines.length === 0 ? e : { ...e, context: [...(e.context ?? []), ...lines] })
   }).catch(async ($, e, next) => next(e))
 
@@ -1272,31 +959,29 @@ export const register: Register = (on, options) => {
     // A pick answers the question of this turn only. Each reset is its own try, so neither failure leaves the other pick
     // standing or skips the turn's end; the take-over pick goes first, as it ends another session's claim.
     await $.state.set(takeOverApproved, null).catch(() => undefined)
-    await $.state.set(dispatchApproved, null).catch(() => undefined)
-    await $.state.set(dispatchOffer, null).catch(() => undefined)
-    await $.state.set(hereNeedsOperator, null).catch(() => undefined)
     await $.state.set(clearApproved, false).catch(() => undefined)
     const { value: stopped } = await $.state.get(lookupStopped)
     await $.state.set(lookupStopped, false).catch(() => undefined)
     await touchClaims($)
     await recordOpenedPr($, stopped === true)
-    const { value } = await $.state.get(armed)
+    const { value: current } = await $.state.get(armed)
     // A turn that clears does not rename: the session is still in the old task, and the turn of `go <slug>` renames.
     // It prunes through cleanUp instead, so each turn prunes at most once.
-    if (!value) {
+    if (!current) {
       if (e.reason === 'answer' && stopped !== true) await finishTurn($, clearPointTokens)
       return next(e)
     }
+    const value = await completeArm($, current)
     await $.state.set(armed, null)
-    // T3 starts a queued run even after a turn cut short, and that run needs the claims released.
-    const queued = (value.mode === 'next' || value.mode === 'go') && value.queued === true
-    if (e.reason !== 'answer' && !queued) return next(e)
+    // The run that continues the task elsewhere starts even after a turn cut short, and it needs the claims released.
+    const elsewhere = continuesElsewhere(value)
+    if (e.reason !== 'answer' && !elsewhere) return next(e)
     // go.md creates the task only when the conversation shows what it is; without a ledger, `go <slug>` would find nothing.
     if (value.mode === 'go' && 'isNew' in value) {
       const made = await hasTask($, value.slug, value.main)
       if (made !== true) {
         const why = made === false ? notCreatedMessage(value.slug) : notCheckedMessage(value.slug, made.error)
-        await $.ui.log(queued ? `${why} The queued "go ${value.slug}" still runs; stop it in T3.` : why)
+        await $.ui.log(elsewhere ? `${why} The run set to continue with "go ${value.slug}" still starts; stop it there.` : why)
         return next(e)
       }
     }
@@ -1312,7 +997,7 @@ export const register: Register = (on, options) => {
     await releaseClaims($)
     // A release that failed leaves that claim live; the new session's go prompt takes it over.
     if (value.mode === 'go') await $.state.set(handover, { slug: value.slug, from: value.sessionId }).catch(() => undefined)
-    if ((value.mode === 'next' || value.mode === 'go') && value.queued) {
+    if (elsewhere && (value.mode === 'next' || value.mode === 'go')) {
       const finished = await cleanUp($, leftWorktree(value))
       if (value.previous) await showRetireHint($, value.previous, value.mode === 'next', finished)
       return next(e)

@@ -787,7 +787,7 @@ names the running threads there and here:
 - "Close" starts nothing.
 
 With `"auto": true`, it starts the task on the other machine without asking.
-`/ledger:fleet` picks a machine for each child task the same way. Its
+`/ledger-t3:fleet` picks a machine for each child task the same way. Its
 question offers "Skip `<slug>`" in place of "Close". A child started on
 another machine counts toward `fleetParallel`, and the parent ledger gets the
 note `fleet dispatched <slug> to <host> in thread <id>`. Fleet does not watch
@@ -799,7 +799,7 @@ anything. `pick` names the machine, `ask` says whether go asks first,
 threads and free space, and `excluded` gives the reason for each machine
 that cannot. Without `--json`, it prints `Pick: <host>` and one line for each
 machine left out. For a task that is not in the backlog, `pick` is `null`.
-The command only reads the live file, which `/ledger:go` and `/ledger:fleet`
+The command only reads the live file, which `/ledger:go` and `/ledger-t3:fleet`
 write. When that file is missing or more than 5 minutes old, it picks this
 machine.
 

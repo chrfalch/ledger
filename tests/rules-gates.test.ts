@@ -333,7 +333,7 @@ test('rule 60 gives the Antigravity delegation only with antigravity', (t) => {
   assert.doesNotMatch(withoutAntigravity, /antigravity|delegate_task|Gemini/i);
 });
 
-const T3_TEXT = ['send_to_user', 'fleet wake', 'delegate_task', 'T3', 'gemini-4-neon', 'Antigravity'];
+const T3_TEXT = ['delegate_task', 'T3', 'gemini-4-neon', 'Antigravity'];
 
 /** Every rule file deploy would write for these features, joined, with each run of whitespace as one space. */
 function renderedBlob(t: TestContext, features: string[]): string {
@@ -351,19 +351,23 @@ test('the rules deploy renders without t3 hold no T3 Code text, and hold all of 
   assert.deepEqual(T3_TEXT.filter((phrase) => !withT3.includes(phrase)), []);
 });
 
-test('the T3-only lines of rule 10 leave the plan gate paragraph and the end-of-task steps whole', (t) => {
+test('rule 10 reads the same with and without t3, names no T3 tool, and keeps the plan gate paragraph and the end-of-task steps whole', (t) => {
   const without = render(t, deployFeatures({ t3: false })).get('10-operating-model.md') ?? '';
-  assert.match(without, /the text above it, so show the full plan before the widget\.\nThen ask with `ledger task gate plan`/);
-  assert.match(without, /^ {2}3\. Retire each ticked task, this task first\.\n {2}4\. Start the next task, if ticked\.$/m);
-
   const withT3 = render(t, deployFeatures({})).get('10-operating-model.md') ?? '';
-  assert.match(withT3, /so show the full plan before the widget\.\nIn T3 Code, you can send it with send_to_user instead\.\nThen ask with/);
-  assert.match(withT3, /^ {2}3\. Retire each ticked task, this task first\.\n {5}Send any printed fleet wake line\.\n {2}4\. Start the next task, if ticked\.$/m);
-
-  for (const text of [without, withT3]) {
-    const steps = section(text, '### Checkpoint gate').match(/^ {2}\d+\. /gm)?.map((step) => step.trim());
-    assert.deepEqual(steps, ['1.', '2.', '3.', '4.']);
-  }
+  assert.equal(withT3, without);
+  assert.doesNotMatch(without, /send_to_user|fleet wake/);
+  assert.ok(without.includes([
+    'the text above it, so show the full plan before the widget.',
+    'If the host has a tool that shows a message in full, you can send the plan with it instead.',
+    'Then ask with `ledger task gate plan`',
+  ].join('\n')));
+  assert.ok(without.includes([
+    '  3. Retire each ticked task, this task first.',
+    '     Send any printed wake line.',
+    '  4. Start the next task, if ticked.',
+  ].join('\n')));
+  const steps = section(without, '### Checkpoint gate').match(/^ {2}\d+\. /gm)?.map((step) => step.trim());
+  assert.deepEqual(steps, ['1.', '2.', '3.', '4.']);
 });
 
 const PIPELINE = 'Pipeline: investigate → resolve ambiguity → plan → ledger → red tests → implement (effort stated) → verify (runner) → review (reviewer) → clear point if more remains → you accept.';

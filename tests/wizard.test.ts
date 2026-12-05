@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { ALL_AGENTS, CODEX_AGENTS, DeployError, MODELS, parseDeployArguments, shouldRunWizard } from '../tools/deploy.js';
-import { answersToArgs, detectedComponents, detectEnvironment, type Components } from '../tools/wizard.js';
+import { answersToArgs, detectedComponents, detectEnvironment, missingReasons, type Components } from '../tools/wizard.js';
 
 const allModels = MODELS.split(',');
 const allOn: Components = { codex: true, argent: true, t3: true, antigravity: true, stacks: true, githooks: true, mods: true };
@@ -149,6 +149,32 @@ test('the T3 Code component is found by T3CODE_HOME alone, and ticked as found',
 
   assert.equal(detectedComponents({ ...nothingFound, t3: true, hooksPath: '' }).t3, true);
   assert.equal(detectedComponents({ ...nothingFound, hooksPath: '' }).t3, false);
+});
+
+test('Antigravity is found in the T3CODE_HOME folder, with no ~/.t3', (t) => {
+  const home = mkdtempSync(path.join(tmpdir(), 'ledger-wizard-'));
+  const t3Home = mkdtempSync(path.join(tmpdir(), 'ledger-wizard-t3-'));
+  t.after(() => {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(t3Home, { recursive: true, force: true });
+  });
+  mkdirSync(path.join(t3Home, 'tools/antigravity-acp'), { recursive: true });
+  setEnv(t, { HOME: home, T3CODE_HOME: t3Home });
+
+  assert.equal(detectEnvironment().antigravity, true);
+});
+
+test('Antigravity not found names the folder it looked in: under T3CODE_HOME when set, else under ~/.t3', (t) => {
+  const t3Home = path.join(tmpdir(), 'elsewhere-t3');
+  setEnv(t, { T3CODE_HOME: t3Home });
+  const env = detectEnvironment();
+  const named = missingReasons(env).antigravity;
+  assert.ok(named.includes(path.join(t3Home, 'tools/antigravity-acp')), named);
+  assert.ok(!named.includes('~/.t3'), named);
+
+  process.env.T3CODE_HOME = path.join(tmpdir(), 'changed-since-detection');
+  assert.equal(missingReasons(env).antigravity, named);
+  assert.ok(missingReasons({ ...nothingFound, hooksPath: '' }).antigravity.includes('~/.t3/tools/antigravity-acp'));
 });
 
 test('the git hook guard counts as detected when core.hooksPath names its directory in any spelling', (t) => {

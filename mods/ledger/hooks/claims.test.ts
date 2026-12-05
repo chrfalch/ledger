@@ -31,7 +31,7 @@ test('a go <slug> prompt claims the task for this session and passes the prompt 
 
   await $.prompt.submit({ text: '  go epic\n' })
 
-  expect(w.argvs()).toEqual([claimArgv('epic'), ['session', CWD, '--json']])
+  expect(w.argvs()).toEqual([claimArgv('epic')])
   expect(w.events).toEqual(['submit:   go epic\n'])
   expect(w.reminders).toEqual([])
 })
@@ -75,7 +75,7 @@ test('a go <slug> prompt with more than one space before the slug claims the tas
   await $.prompt.submit({ text: 'go   epic' })
   await $.prompt.submit({ text: 'go\tepic' })
 
-  expect(w.argvs()).toEqual([claimArgv('epic'), ['session', CWD, '--json'], claimArgv('epic'), ['session', CWD, '--json']])
+  expect(w.argvs()).toEqual([claimArgv('epic'), claimArgv('epic')])
 })
 
 test('a held answer whose claim is malformed is a plain claim failure', async ($, on) => {
@@ -134,7 +134,7 @@ for (const text of [`${RELAYED}\n\ngo epic\n\nTest rule: while you work, run onl
 
     await $.prompt.submit({ text })
 
-    expect(w.argvs()).toEqual([claimArgv('epic'), ['session', CWD, '--json']])
+    expect(w.argvs()).toEqual([claimArgv('epic')])
   })
 }
 

@@ -1,8 +1,6 @@
-import type { EngineInterface, PluginState } from 'claude-code'
+import type { EngineInterface } from 'claude-code'
 
 import type { Claim, ListedTask } from './ledger'
-
-export type DispatchPick = NonNullable<PluginState['ledger']['dispatchOffer']>['pick']
 
 /** The longest `$.process.run` allows. A retire or prune of a big worktree outlasts the default, and a kill midway skips steps. */
 export const LONG_TIMEOUT_MS = 600_000
@@ -40,6 +38,14 @@ async function run($: EngineInterface, args: string[], timeoutMs?: number): Prom
 /** `ledger <args>` as the operator would see it in a terminal: stdout, then stderr, which holds errors and warnings. */
 export async function ledgerText($: EngineInterface, args: string[], timeoutMs?: number): Promise<string> {
   return (await ledgerOutput($, args, timeoutMs)).text
+}
+
+export type Answered = { text: string; ok: boolean }
+
+/** What ledgerText shows, and whether the command exited 0. */
+export async function ledgerAnswer($: EngineInterface, args: string[], timeoutMs?: number): Promise<Answered> {
+  const { text, stdout } = await ledgerOutput($, args, timeoutMs)
+  return { text, ok: stdout !== undefined }
 }
 
 /** What ledgerText shows, and `stdout` alone when the command exited 0. */
@@ -137,10 +143,5 @@ export type NextChild = { chain: Ref[] }
 export type Parked = { parked: { date: string; reason: string } }
 
 export type Claimed = { slug: string; claim: Claim }
-
-/** `ledger dispatch pick --json`: no pick for a task not in the backlog; else the machine, and each candidate's running threads. */
-export type Picked =
-  | { pick: null }
-  | { pick: DispatchPick | { host: string; here: true }; ask: boolean; candidates: { host: string; here: boolean; busy: number | null }[] }
 
 export type Touched = { touched: string[] }

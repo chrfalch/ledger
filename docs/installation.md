@@ -18,7 +18,7 @@ parts that depend on it:
 |---|---|---|
 | Codex CLI | `sol-implementer`, `astra-implementer`, `astra-reviewer`, `codex-runner`, and the second-opinion path in `reviewer` | `--no-codex` |
 | argent MCP server | `ui-runner`, and the UI automation rule | `--no-argent` |
-| T3 Code | the plan sent with `send_to_user`, the fleet wake line, and the Antigravity provider below; deploy keeps them only where it finds T3 Code | `--no-t3` |
+| T3 Code | the Antigravity provider below; deploy keeps it only where it finds T3 Code | `--no-t3` |
 | T3 Code's Antigravity provider | the `gemini-4-neon` row and the opt-in Opus → Neon switch | `--no-antigravity` |
 | `gh stack` extension | the stacked-PR rule | `--no-stacks` |
 
@@ -294,6 +294,10 @@ Deploy installs the mod through the `claude` CLI, at user scope:
 - It adds this repo as a folder marketplace named `ledger`.
 - It installs the plugin `ledger@ledger`. The part before `@` is the plugin
   name. The part after `@` is the name of the plugin source, the marketplace.
+- Where the `t3` feature is on, it also installs `ledger-t3@ledger`, from
+  `mods/ledger-t3`. That plugin adds the T3 Code behaviour to the ledger mod
+  and the `/ledger-t3:fleet` command. Where the feature is off, deploy
+  uninstalls it.
 
 Deploy skips each step that is already done. The plugin loads from this repo,
 so an edit to the repo reaches a running session after `/reload-plugins`. It

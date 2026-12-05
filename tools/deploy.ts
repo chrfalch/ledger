@@ -110,9 +110,10 @@ function command(program: string, args: string[], allowFailure = false): string 
 }
 
 const MARKETPLACE = 'ledger';
-const MODS = ['ledger'];
+/** Each mod and the feature it needs, in install order: ledger-t3 needs the ledger mod. */
+const MODS: { name: string; feature?: string }[] = [{ name: 'ledger' }, { name: 'ledger-t3', feature: 't3' }];
 const modId = (name: string): string => `${name}@${MARKETPLACE}`;
-const MOD_COMMANDS = MODS.map((name) => `/${name}`).join(', ');
+const MOD_COMMANDS = MODS.map(({ name }) => `/${name}`).join(', ');
 
 function runClaude(args: string[]): string {
   const result = spawnSync('claude', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
@@ -142,7 +143,7 @@ function samePath(first: string, second: string): boolean {
   return real(first) === real(second);
 }
 
-const PAST = { add: 'added', install: 'installed' } as const;
+const PAST = { add: 'added', install: 'installed', uninstall: 'uninstalled' } as const;
 
 function filesUnder(root: string): Map<string, Buffer> {
   const files = new Map<string, Buffer>();
@@ -176,9 +177,9 @@ function savedConfigArgs(mod: string): string[] {
 }
 
 // Installed from this repo as a folder marketplace. Claude Code runs a cached copy of each mod, so deploy
-// reinstalls a mod whose copy differs from mods/<name>. --revert leaves both in place: they live in Claude
-// Code's own plugin state, which deploy does not own.
-function deployMods(opts: DeployOptions): void {
+// reinstalls a mod whose copy differs from mods/<name>, and uninstalls a mod whose feature is off. --revert
+// leaves both in place: they live in Claude Code's own plugin state, which deploy does not own.
+function deployMods(opts: DeployOptions, features: string[]): void {
   if (opts.noMods) {
     console.log('mods     skipped (--no-mods)');
     return;
@@ -201,10 +202,11 @@ function deployMods(opts: DeployOptions): void {
     const location = found?.path ?? found?.installLocation;
     return found && { location, fromRepo: Boolean(location && samePath(location, REPO)) };
   };
+  const wanted = MODS.filter(({ feature }) => !feature || features.includes(feature));
   const marketplace = located(MARKETPLACE);
   if (marketplace && !marketplace.fromRepo) {
     console.log(modsLines.marketplaceElsewhere(MARKETPLACE, marketplace.location ?? 'an unknown source'));
-    console.log(modsLines.skippedInstall(MODS.map((name) => modId(name))));
+    console.log(modsLines.skippedInstall(wanted.map(({ name }) => modId(name))));
     return;
   }
   let plugins: { id: string; scope?: string; installPath?: string }[] | undefined;
@@ -213,10 +215,12 @@ function deployMods(opts: DeployOptions): void {
   const installedByDeploy = (mod: string) => listPlugins().find(({ id, scope }) => id === mod && scope === 'user');
   if (marketplace) console.log(`mods     marketplace ${MARKETPLACE} already added`);
   else change('add', ['plugin', 'marketplace', 'add', REPO], `marketplace ${MARKETPLACE} (this repo)`);
-  for (const name of MODS) {
+  for (const { name, feature } of MODS) {
     const mod = modId(name);
     const installed = installedByDeploy(mod);
-    if (!installed) change('install', ['plugin', 'install', mod], `${mod} (/${name})`, modsLines.installed(mod, name));
+    if (feature && !features.includes(feature)) {
+      if (installed) change('uninstall', ['plugin', 'uninstall', mod], `${mod} (the ${feature} feature is off)`);
+    } else if (!installed) change('install', ['plugin', 'install', mod], `${mod} (/${name})`, modsLines.installed(mod, name));
     else if (installed.installPath && sameTree(installed.installPath, path.join(REPO, 'mods', name))) console.log(`mods     ${mod} already installed`);
     else if (opts.dry) console.log(`mods     would reinstall ${mod} (installed copy differs from mods/${name})`);
     else reinstall(mod, name);
@@ -526,7 +530,7 @@ export function deploy(opts: DeployOptions): number {
     }
     console.log(`mods     revert leaves the mods installed (${MOD_COMMANDS}); they are Claude Code plugin state, not files`);
     console.log('         to remove them:');
-    for (const name of MODS) console.log(`           claude plugin uninstall ${name}`);
+    for (const { name } of [...MODS].reverse()) console.log(`           claude plugin uninstall ${name}`);
     console.log(`           claude plugin marketplace remove ${MARKETPLACE}`);
     const backups = path.join(claude, 'backups');
     const newest = existsSync(backups) ? readdirSync(backups).filter((name) => name.startsWith('deploy-')).sort().at(-1) : undefined;
@@ -742,7 +746,7 @@ export function deploy(opts: DeployOptions): number {
   if (policy.error) throw policy.error;
   const status = policy.status ?? 1;
   if (status !== 0) return status;
-  deployMods(opts);
+  deployMods(opts, features);
   if (opts.dry) listMovesStillToDo(home);
   else moveAfterDeploy(home, !opts.asksAboutMoves);
   if (opts.dry) console.log('\nDRY RUN -- nothing was written.');

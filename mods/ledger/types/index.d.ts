@@ -8,26 +8,34 @@ export type PreviousTask = { slug: string; worktree: string; main?: string; pare
  * create the task in the repo at `main`, so the clear waits until a ledger of that repo has its slug. `sessionId` is the
  * session that ran `ledger go`, whose claim the new session takes over. `typed` means no person was at the prompt when the
  * session started, as under the Agent SDK, whose host cuts the turn of a submitted prompt: the operator types `go <slug>`.
- * `queued` means the model asked T3 to run `go <slug>` in a fresh run of its own thread once this turn ends, so the turn
- * end releases the claims and hands the task over, but neither clears nor sends `go <slug>`. A /ledger:close names the
- * `worktree` of its task, whose build folders the turn end prunes, as after /ledger:next and /ledger:go. So does a
- * /ledger:go of the session's own task, which has no `previous` task.
+ * A /ledger:close names the `worktree` of its task, whose build folders the turn end prunes, as after /ledger:next and
+ * /ledger:go. So does a /ledger:go of the session's own task, which has no `previous` task.
  */
-export type LedgerArmed =
+export type LedgerArmed = (
   | { mode: 'close'; slug: string; worktree?: string }
-  | { mode: 'next'; slug: string; previous: PreviousTask; typed?: true; queued?: true }
-  | { mode: 'go'; slug: string; sessionId: string; previous?: PreviousTask; worktree?: string; typed?: true; queued?: true }
-  | { mode: 'go'; slug: string; sessionId: string; previous?: PreviousTask; worktree?: string; typed?: true; queued?: true; isNew: true; main: string }
+  | { mode: 'next'; slug: string; previous: PreviousTask; typed?: true }
+  | { mode: 'go'; slug: string; sessionId: string; previous?: PreviousTask; worktree?: string; typed?: true }
+  | { mode: 'go'; slug: string; sessionId: string; previous?: PreviousTask; worktree?: string; typed?: true; isNew: true; main: string }
   | { mode: 'park'; slug: string; reason: string }
+) &
+  ArmCompletion
 
-/** Another machine `ledger dispatch pick` chose for a backlog task: its T3 environment and project, and the thread's settings. */
-export type DispatchPick = { host: string; here: false; environmentId: string; projectId: string; runtimeMode: string; model: string; provider: string }
+/**
+ * The add-on contract: how another mod's `state.set` hook on `ledger.armed` takes over the continuation of a switch.
+ * Add-ons also read `ledger.titled` at a turn end, the title the mod last gave the session, which it writes only when the
+ * title changes; and they watch `ledger.claimedTask`, to learn which task a session took on.
+ */
+export type ArmCompletion = {
+  /** Set by the turn end, which writes the arm once more with it, then acts on the arm as the hooks handed that write on. */
+  phase?: 'complete'
+  /** Set by a mod on the completed arm of a /ledger:next or /ledger:go whose task it continues in a run of its own: the turn end, even of a turn cut short, releases the claims and hands the task over, but neither clears nor sends `go <slug>`. */
+  continuedElsewhere?: boolean
+}
 
 declare module 'claude-code' {
   interface PluginState {
     /**
-     * `titled`: the title the mod last gave session `sessionId` with /rename. `threadTitled`: the title the mod last gave
-     * the T3 Code thread of session `sessionId`. `claimedTask`: the task session
+     * `titled`: the title the mod last gave session `sessionId` with /rename. `claimedTask`: the task session
      * `sessionId` last claimed with a `go <slug>` prompt, which names the session in a folder with no ledger of its own. `clearApproved`: the operator's last answer in a
      * question box picked "Save, clear and continue", so the model may start /ledger:next once. `clearPoint`: for session
      * `sessionId`, the context size in tokens that marks the next clear-point offer, and `pending`, the size at a marked
@@ -40,22 +48,12 @@ declare module 'claude-code' {
      * task an armed /ledger:go cleared the session for, and the session `from` that claimed it, for the next `go <slug>`
      * prompt. `sessionStart`: whether a person was at the prompt when session `sessionId` started. `prOpened`: a tool
      * call of session `sessionId` may have opened a PR, which its turn end records on the task. `lookupStopped`: the session
-     * lookup of /ledger:next or /ledger:close exited 6 in this turn, so its turn end does not look the session up again.
-     * `dispatchOffer`: the machine /ledger:go of session `sessionId`, or its latest `ledger dispatch pick --json` in Bash,
-     * offered in this turn to start task `slug` on; `auto` when dispatch.auto starts it there without asking, and `fleet`
-     * for the pick in Bash, whose "Start here" approves no /ledger:go --here, as fleet.md starts that child in a new thread.
-     * `dispatchApproved`: the token of the option the operator's last answer in a question box picked for that offer, as
-     * it stood when the box was called, so the model may start /ledger:go <slug> <token> once; for --dispatch, only while
-     * the offer still names the machine `environmentId`, or launch a T3 thread there whose message is /ledger:go <slug> --here.
-     * `hereNeedsOperator`: the task whose /ledger:go <slug> --here in session `sessionId` stopped in this turn on a cause only
-     * a person can clear, when it is the latest /ledger:go; the operator's "I fixed it" in the next question box approves
-     * --here for it once more.
-     * A StateRead gives undefined when the value was never written.
+     * lookup of /ledger:next or /ledger:close exited 6 in this turn, so its turn end does not look the session up again. A StateRead gives
+     * undefined when the value was never written.
      */
     ledger: {
       armed: LedgerArmed | null
       titled: { sessionId: string; title: string } | null
-      threadTitled: { sessionId: string; title: string } | null
       claimedTask: { sessionId: string; slug: string } | null
       clearApproved: boolean
       heldTask: { sessionId: string; slug: string } | null
@@ -67,9 +65,6 @@ declare module 'claude-code' {
       sessionStart: { sessionId: string; interactive: boolean }
       prOpened: { sessionId: string } | null
       lookupStopped: boolean
-      dispatchOffer: { sessionId: string; slug: string; pick: DispatchPick; auto?: true; fleet?: true } | null
-      dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string } | { slug: string; token: '--here' } | null
-      hereNeedsOperator: { sessionId: string; slug: string } | null
     }
   }
 }

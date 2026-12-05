@@ -7,6 +7,11 @@
       "name": "ledger",
       "source": "./mods/ledger",
       "description": "/ledger prints each task ledger's goal, current step and next step; /ledger:task, /ledger:update, /ledger:next, /ledger:close and /ledger:go start, write and switch tasks; /ledger:worktrees prints each linked git worktree; /ledger:retire archives a task's ledger and removes its worktree; /ledger:park marks a task parked; /ledger:archive searches archived ledgers; /ledger:all lists every task ledger on this machine; /ledger:deploy deploys the latest main of the ledger repo; /ledger:help lists every command"
+    },
+    {
+      "name": "ledger-t3",
+      "source": "./mods/ledger-t3",
+      "description": "The parts of the ledger mod that only T3 Code uses; it needs the ledger mod, and deploy installs it only where T3 Code is found"
     }
   ]
 }
