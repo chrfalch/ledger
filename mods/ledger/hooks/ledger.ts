@@ -131,6 +131,27 @@ export const FIXED_IT_OPTION = 'I fixed it'
 
 export const TAKE_OVER_UNPICKED = `/ledger:go --take-over ends another session's claim, so the model may run it only right after the operator picks "${TAKE_OVER_OPTION}". Nothing was started. First ask the operator with AskUserQuestion, with the options "${TAKE_OVER_OPTION}", "Pick another task" and "Stop".`
 
+/** The options of go.md's question for a `dispatch:` line; a pick lets the model start /ledger:go <slug> --dispatch or --here once. */
+export const startOnOption = (host: string): string => `Start on ${host}`
+export const START_HERE_OPTION = 'Start here'
+
+export const DISPATCH_UNPICKED = `/ledger:go --dispatch and --here answer the operator's pick of the machine for a task, so the model may run one only right after the operator picks it, for that task. Nothing was started. First ask the operator with AskUserQuestion, with the options "Start on <machine> (Recommended)", "${START_HERE_OPTION}" and "Close".`
+
+const busyText = (busy: number | null | undefined): string => (busy === null || busy === undefined ? 'unknown' : String(busy))
+
+/** The `dispatch:` value: the picked machine, and how many threads run there and on this machine. */
+export const dispatchLine = (host: string, there: number | null, here: number | null | undefined): string =>
+  `${host} (running threads: ${busyText(there)} there, ${busyText(here)} here)`
+
+export const launchedMessage = (slug: string, host: string, thread: string): string =>
+  `Started ${slug} on ${host}: a new T3 thread there runs go ${slug}: ${thread}. This session and its task are unchanged, and nothing was claimed here.`
+
+export const launchFailedMessage = (slug: string, host: string, error: string): string =>
+  `Could not start ${slug} on ${host}. ${sentence(error)} Nothing changed.`
+
+export const noDispatchOfferMessage = (target: string): string =>
+  `This session offered no other machine for ${target}, so nothing was started. Run /ledger:go ${target} to pick one.`
+
 const shellQuoted = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`
 
 export function heldMessage(slug: string, { session, since, active }: Claim, bin: string, own: string): string {
@@ -168,6 +189,8 @@ export type GoFields = {
   held?: Claim
   /** Why `ledger go` stopped until a person acts, which go.md asks the operator about. */
   needsOperator?: string
+  /** The other machine a backlog task was picked for, which go.md asks the operator about: dispatchLine. */
+  dispatch?: string
   unparked?: { date: string; reason: string }
   parent?: string
   /** Each child task of the started task, with its status: `fix-login (active)`. */
@@ -199,13 +222,14 @@ export const notQueuedMessage = (mode: 'next' | 'go', slug: string): string =>
 
 // One field per line, because a path can hold spaces. go.md reads this format. `ledger` names the session's own task as
 // `ledger notes --task` takes it.
-export function goArgs(target: string, ledger: string | undefined, { isNew, held, needsOperator, unparked, parent, children = [], promoted, picked, marked, warnings = [], typed }: GoFields): string {
+export function goArgs(target: string, ledger: string | undefined, { isNew, held, needsOperator, dispatch, unparked, parent, children = [], promoted, picked, marked, warnings = [], typed }: GoFields): string {
   return [
     `task: ${target}`,
     `ledger: ${ledger ?? 'none'}`,
     ...(isNew ? ['new: yes'] : []),
     ...(held ? [`held: ${claimText(held)}`] : []),
     ...(needsOperator ? [needsOperatorLine(needsOperator)] : []),
+    ...(dispatch ? [`dispatch: ${dispatch}`] : []),
     ...(unparked ? [`parked: ${unparked.date} — ${unparked.reason}`] : []),
     ...(parent ? [`parent: ${parent}`] : []),
     ...(children.length > 0 ? [`children: ${children.join(', ')}`] : []),

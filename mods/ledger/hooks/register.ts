@@ -1,6 +1,6 @@
 import type { EngineInterface, PluginState, Register, ToolCallResult } from 'claude-code'
 
-import { ledgerBin, ledgerJson, ledgerOutput, ledgerText, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type NextChild, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
+import { ledgerBin, ledgerJson, ledgerOutput, ledgerText, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type DispatchPick, type NextChild, type OwnTask, type Parked, type Picked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
 import {
   claimFailedMessage,
   claimNeedsOperatorMessage,
@@ -8,6 +8,8 @@ import {
   clearPointReminder,
   continueTypedArgs,
   descriptionMessage,
+  DISPATCH_UNPICKED,
+  dispatchLine,
   FIXED_IT_OPTION,
   formatLedgers,
   GO_FROM_SUBAGENT,
@@ -18,6 +20,8 @@ import {
   heldMessage,
   HELP,
   installFailedMessage,
+  launchedMessage,
+  launchFailedMessage,
   isDescription,
   isGoArgs,
   isNewSlug,
@@ -26,6 +30,7 @@ import {
   NEXT_FROM_SUBAGENT,
   nextAfterSwitchMessage,
   nextChildHint,
+  noDispatchOfferMessage,
   noLedgerMessage,
   notCheckedMessage,
   notCreatedMessage,
@@ -42,7 +47,9 @@ import {
   skillFailedMessage,
   slugExpectedMessage,
   startedElsewhereMessage,
+  START_HERE_OPTION,
   startFailedMessage,
+  startOnOption,
   TAKE_OVER_OPTION,
   TAKE_OVER_UNPICKED,
   taskName,
@@ -52,7 +59,7 @@ import {
   type Switch,
   type GoFields,
 } from './ledger'
-import { renameT3Thread, settleT3Thread, unsettleT3Thread } from './t3'
+import { launchT3Thread, readLiveMachines, renameT3Thread, settleT3Thread, unsettleT3Thread } from './t3'
 
 type Armed = NonNullable<PluginState['ledger']['armed']>
 type GoArm = Extract<Armed, { mode: 'go' }>
@@ -73,6 +80,8 @@ const handover = { plugin: 'ledger', key: 'handover' } as const
 const sessionStart = { plugin: 'ledger', key: 'sessionStart' } as const
 const prOpened = { plugin: 'ledger', key: 'prOpened' } as const
 const lookupStopped = { plugin: 'ledger', key: 'lookupStopped' } as const
+const dispatchOffer = { plugin: 'ledger', key: 'dispatchOffer' } as const
+const dispatchApproved = { plugin: 'ledger', key: 'dispatchApproved' } as const
 
 /** `ledger go` exits 2 when no task has the slug. */
 const NO_SUCH_TASK = 2
@@ -81,6 +90,16 @@ const NO_SUCH_TASK = 2
 const INSTALL_FAILED = 5
 
 const TAKE_OVER = '--take-over'
+const DISPATCH = '--dispatch'
+const HERE = '--here'
+type GoToken = typeof TAKE_OVER | typeof DISPATCH | typeof HERE
+const GO_TOKENS: readonly GoToken[] = [TAKE_OVER, DISPATCH, HERE]
+
+/** The task /ledger:go names, and the token after it that answers a question go.md asked. */
+function goToken(given: string): { target: string; token?: GoToken } {
+  const token = GO_TOKENS.find(each => given === each || given.endsWith(` ${each}`))
+  return token === undefined ? { target: given } : { target: given.slice(0, -token.length).trim(), token }
+}
 
 /** bin/ledger writes a claim's activity at most this often, so a touch sooner would change nothing. */
 const TOUCH_EVERY_MS = 15 * 60_000
@@ -150,16 +169,18 @@ function goFields({ worktree, promoted, chain, parent, children = [], unparked, 
  * clear. A text says why the task was not started, or where a task of another repo was started; `askArgs` hand go.md the
  * claim of the session that holds the task, or why a person must act first, for go.md to ask the operator. Then the clear
  * is not armed, and a clear this turn already armed stays.
- * The model may take over only the held task the operator picked "Take over" for, once per pick.
+ * The model may take over only the held task the operator picked "Take over" for, once per pick. Before `ledger go`, the
+ * live file is refreshed from T3, and a backlog task may be picked for another machine: then go.md asks the operator
+ * where to start it, or with dispatch.auto it starts there at once. The model may answer that question only with the
+ * token of the option the operator picked, once per pick.
  */
 async function startGo(
   $: EngineInterface,
   input: string,
   by: 'operator' | 'model',
 ): Promise<{ target: string; fields: GoFields; args: string; arm: GoArm } | { askArgs: string } | { text: string }> {
-  const given = input.trim()
-  const takeOver = given === TAKE_OVER || given.endsWith(` ${TAKE_OVER}`)
-  const target = takeOver ? given.slice(0, -TAKE_OVER.length).trim() : given
+  const { target, token } = goToken(input.trim())
+  const takeOver = token === TAKE_OVER
   if (target === '') return { text: GO_USAGE }
   if (isDescription(target)) return { text: descriptionMessage(target) }
   if (switchStarting !== undefined) return { text: oneSwitchPerTurnMessage(switchStarting, target) }
@@ -171,13 +192,28 @@ async function startGo(
       await $.state.set(takeOverApproved, null)
       await $.state.set(heldTask, null)
     }
+    if ((token === DISPATCH || token === HERE) && by === 'model') {
+      const { value: approved } = await $.state.get(dispatchApproved)
+      if (approved?.slug !== target || approved.token !== token) return { text: DISPATCH_UNPICKED }
+      await $.state.set(dispatchApproved, null)
+    }
     const { value: alreadyArmed } = await $.state.get(armed)
     if (alreadyArmed) return { text: oneSwitchPerTurnMessage(alreadyArmed, target) }
+    const sessionId = await $.session.id()
+    if (token === DISPATCH) {
+      const offer = await takeOffer($, sessionId, target)
+      return { text: offer === undefined ? noDispatchOfferMessage(target) : await launchOn($, offer.pick, target) }
+    }
     const session = await readSession($)
     if (!session.ok) return session.needsOperator ? { askArgs: goArgs(target, undefined, { needsOperator: session.error }) } : { text: lookupFailedMessage(session.error) }
     const own = ownTask(session)
     const here = session.main
-    const sessionId = await $.session.id()
+    const live = takeOver || (own !== undefined && ownName(own, here) === target) ? undefined : await readLiveMachines($)
+    if (token === HERE) await takeOffer($, sessionId, target)
+    else if (token === undefined && live !== undefined) {
+      const dispatched = await dispatchGo($, sessionId, target, own && ownName(own, here))
+      if (dispatched !== undefined) return dispatched
+    }
     const typed = await typing($)
     const started = await ledgerJson<Started>($, [...goCommand(target), '--session', sessionId, ...(takeOver ? [TAKE_OVER] : [])], LONG_TIMEOUT_MS)
     let arm: GoArm
@@ -206,6 +242,40 @@ async function startGo(
   } finally {
     switchStarting = undefined
   }
+}
+
+/** The bare slug of a /ledger:go target, which is all that travels to another machine. */
+const slugOf = (target: string): string => goCommand(target)[1]
+
+/** Starts the task in a new T3 thread on the picked machine, which claims it there; nothing here is claimed or armed. */
+async function launchOn($: EngineInterface, pick: DispatchPick, target: string): Promise<string> {
+  const slug = slugOf(target)
+  const launched = await launchT3Thread($, pick, slug)
+  return 'error' in launched ? launchFailedMessage(slug, pick.host, launched.error) : launchedMessage(slug, pick.host, launched.thread)
+}
+
+/** Uses up the machine this session offered for `target`; undefined when it offered none. */
+async function takeOffer($: EngineInterface, sessionId: string, target: string): Promise<{ pick: DispatchPick } | undefined> {
+  const { value: offer } = await $.state.get(dispatchOffer)
+  if (offer?.sessionId !== sessionId || offer.slug !== target) return undefined
+  await $.state.set(dispatchOffer, null)
+  return offer
+}
+
+/**
+ * Asks `ledger dispatch pick` where to start `target`. Undefined, for today's start here, when the task is not in the
+ * backlog, the pick is this machine, or the pick failed; else go.md's question, or with no question the launch's text.
+ */
+async function dispatchGo($: EngineInterface, sessionId: string, target: string, ledger: string | undefined): Promise<{ askArgs: string } | { text: string } | undefined> {
+  const [, slug, ...repo] = goCommand(target)
+  const picked = await ledgerJson<Picked>($, ['dispatch', 'pick', slug, ...repo])
+  if (!picked.ok || picked.pick === null || picked.pick.here) return undefined
+  const pick = picked.pick
+  if (!picked.ask) return { text: await launchOn($, pick, target) }
+  await $.state.set(dispatchOffer, { sessionId, slug: target, pick })
+  const local = picked.candidates.find(candidate => candidate.here)
+  const remote = picked.candidates.find(candidate => candidate.host === pick.host)
+  return { askArgs: goArgs(target, ledger, { dispatch: dispatchLine(pick.host, remote?.busy ?? null, local?.busy) }) }
 }
 
 /**
@@ -792,6 +862,19 @@ const picksTakeOver = (asked: ToolCallResult<'AskUserQuestion'>): boolean => {
   return answers.length === 1 && labelsOf(TAKE_OVER_OPTION).includes(answers[0])
 }
 
+/**
+ * The token the operator's whole answer picks for the machine this session last offered: "Start on <host>" or "Start
+ * here"; none for any other answer.
+ */
+async function dispatchPicked($: EngineInterface, asked: ToolCallResult<'AskUserQuestion'>): Promise<PluginState['ledger']['dispatchApproved']> {
+  const answers = operatorAnswers(asked)
+  if (answers.length !== 1) return null
+  const { value: offer } = await $.state.get(dispatchOffer)
+  if (!offer || offer.sessionId !== (await $.session.id())) return null
+  if (labelsOf(startOnOption(offer.pick.host)).includes(answers[0])) return { slug: offer.slug, token: DISPATCH }
+  return labelsOf(START_HERE_OPTION).includes(answers[0]) ? { slug: offer.slug, token: HERE } : null
+}
+
 /** The held task a "Take over" pick approves the take-over of; none when this session found none held. */
 async function heldSlug($: EngineInterface): Promise<string | null> {
   const { value } = await $.state.get(heldTask)
@@ -939,12 +1022,14 @@ export const register: Register = (on, options) => {
     const byOperator = e.agentId === undefined && e.answers === undefined
     await $.state.set(clearApproved, byOperator && picksClearPoint(asked))
     await $.state.set(takeOverApproved, byOperator && picksTakeOver(asked) ? await heldSlug($) : null)
+    await $.state.set(dispatchApproved, byOperator ? await dispatchPicked($, asked) : null)
     return asked
   }).catch(async ($, e, next) => {
     // The operator's answer is handed back, never asked again; a pick that was not written approves nothing.
     const asked = await next(e)
     await $.state.set(clearApproved, false).catch(() => undefined)
     await $.state.set(takeOverApproved, null).catch(() => undefined)
+    await $.state.set(dispatchApproved, null).catch(() => undefined)
     return asked
   })
 
@@ -1036,6 +1121,8 @@ export const register: Register = (on, options) => {
     // A pick answers the question of this turn only. Each reset is its own try, so neither failure leaves the other pick
     // standing or skips the turn's end; the take-over pick goes first, as it ends another session's claim.
     await $.state.set(takeOverApproved, null).catch(() => undefined)
+    await $.state.set(dispatchApproved, null).catch(() => undefined)
+    await $.state.set(dispatchOffer, null).catch(() => undefined)
     await $.state.set(clearApproved, false).catch(() => undefined)
     const { value: stopped } = await $.state.get(lookupStopped)
     await $.state.set(lookupStopped, false).catch(() => undefined)

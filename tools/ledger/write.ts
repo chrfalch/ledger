@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { claimLedger, refuseIfHeld } from './claims.js';
+import { hostOfflineMessage, offlineHosts, readLiveData } from './dispatch.js';
 import {
   addChild,
   addDecision,
@@ -538,6 +539,13 @@ const checkoutToStart = (store: LedgerStore, found: Task, named: string): string
  */
 export type GoRepo = { main: string; key?: string; cloned?: string };
 
+/** Why go refuses an elsewhere task: its machine is offline when a fresh live T3 snapshot says so. */
+function notGoneHere({ paths, store }: Context, task: Task): string {
+  const { host } = task;
+  if (host !== undefined && offlineHosts(store.hosts.list(), readLiveData(paths.home, runClock().now())).has(host)) return hostOfflineMessage(task.slug, host);
+  return notOnThisMachine(task);
+}
+
 /**
  * Starts a task, as /ledger:go does: a parent with a child still in the backlog starts that child instead, a backlog
  * task gets its worktree, a task with a worktree is only gone to. Then its parked status is removed and its parent marks
@@ -560,7 +568,7 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
     tasks = findTasks(store);
   }
   const task = liveLedger(tasks, named, repo?.key === undefined ? repoKey : standInRepoOf(named.main, repo.key));
-  if (task?.elsewhere) fail(notOnThisMachine(task));
+  if (task?.elsewhere) fail(notGoneHere(context, task));
   // A task found by folder name or by the key --repo gave is filed under a key that is not its checkout's, and so are its children without a path.
   const repoOfNamed = task === undefined ? repoKey : standInRepoOf(named.main, keyOf(task));
   let chain: Ref[] = [];
@@ -584,7 +592,7 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
     return chain.length === 0 ? started : { ...started, chain };
   }
   const found = live ?? refuseMissing(store, tasks, picked);
-  if (found.elsewhere) fail(notOnThisMachine(found));
+  if (found.elsewhere) fail(notGoneHere(context, found));
   const target = repo === undefined && found.place === 'backlog' ? { slug: picked.slug, main: checkoutToStart(store, found, picked.main) } : picked;
   if (found.place === 'active' && (found.main === undefined || !samePath(found.main, target.main))) fail(takenText(target.slug, found.worktree, found.file));
   const place =

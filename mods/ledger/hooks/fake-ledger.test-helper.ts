@@ -61,15 +61,22 @@ export type Breakable = 'markdown' | 'skill' | 'clear' | 'rename' | 'submit' | '
  * reply, are refused, so a test fails on a call it did not expect. `missing` are folders fs.stat does not find.
  * `events` records, in order, each /clear, /rename, prompt submit and ui.log line that went through, and each T3 thread
  * rename as `t3: <title>`. `organized` records each T3 settle or unsettle, as `settle <threadId>`, or the bare action for
- * the calling thread. With no `t3`, the session runs outside T3 Code: there is no t3-code server to call.
+ * the calling thread. With no `t3`, the session runs outside T3 Code: there is no t3-code server to call. `machines` gives
+ * the linked T3 environments the t3-code server answers with; `t3Calls` records those calls and `launches` each launch.
  */
-export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, missing = [], t3 }: { cwd: string; missing?: string[]; t3?: 'renames' | 'fails' }) {
+export function world(
+  on: On,
+  replies: Record<string, Reply>,
+  { cwd: startCwd, missing = [], t3, machines }: { cwd: string; missing?: string[]; t3?: 'renames' | 'fails'; machines?: FakeMachines },
+) {
   let cwd = startCwd
   const calls: Call[] = []
   const callsBeforeClear: number[] = []
   const others: string[][] = []
   const events: string[] = []
   const organized: string[] = []
+  const t3Calls: { tool: string; args: Record<string, unknown> }[] = []
+  const launches: Record<string, unknown>[] = []
   const armed: unknown[] = []
   const skills: { skill: string; args?: string }[] = []
   const asked: string[] = []
@@ -165,7 +172,12 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
     return { text: '' }
   })
   on('mcp.call', async (_, e) => {
-    if (t3 === undefined || e.server !== 't3-code') return { deny: `no MCP server ${e.server}` }
+    if ((t3 === undefined && machines === undefined) || e.server !== 't3-code') return { deny: `no MCP server ${e.server}` }
+    if (machines !== undefined && MACHINE_TOOLS.has(e.tool)) {
+      t3Calls.push({ tool: e.tool, args: e.args })
+      if (e.tool === 't3_thread_launch') launches.push(e.args)
+      return { value: machineAnswer(machines, e.tool, e.args) }
+    }
     if (e.tool === 't3_thread_organize' && (e.args.action === 'settle' || e.args.action === 'unsettle')) {
       organized.push(e.args.threadId === undefined ? e.args.action : `${e.args.action} ${e.args.threadId}`)
       return { value: { content: [], isError: t3 === 'fails' } }
@@ -190,6 +202,8 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
     others,
     events,
     organized,
+    t3Calls,
+    launches,
     armed,
     skills,
     /** Each question box the operator saw, as its questions joined by " | ". */
@@ -233,6 +247,43 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
     reply: (args: string, reply: Reply) => {
       replies[args] = reply
     },
+  }
+}
+
+export type FakeProject = { id: string; repositoryIdentity: { canonicalKey: string } | null }
+
+/**
+ * What the t3-code server knows of the machines: this one's environment `here`, the `links` to the others, and per
+ * environment id the threads running there and its projects. `launch` is what a thread launch answers; an error by default.
+ */
+export type FakeMachines = {
+  here: string
+  links: { environmentId: string; label: string; status: string }[]
+  busy: Record<string, number>
+  projects: Record<string, FakeProject[]>
+  launch?: { threadId: string; link: string } | { error: string }
+}
+
+const MACHINE_TOOLS = new Set(['t3_environment_links', 't3_thread_list', 't3_project_list', 't3_thread_launch'])
+const BUSY_STATUSES = ['running', 'starting', 'preparing', 'queued']
+
+function machineAnswer(machines: FakeMachines, tool: string, args: Record<string, unknown>): { content: { type: 'text'; text: string }[]; isError: boolean } {
+  const answer = (value: object, isError = false) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], isError })
+  const environment = typeof args.environmentId === 'string' ? args.environmentId : machines.here
+  switch (tool) {
+    case 't3_environment_links':
+      return answer({ environmentId: machines.here, links: machines.links, notListed: 'Link it in T3 settings.' })
+    case 't3_thread_list': {
+      const busyQuery = args.allProjects === true && args.limit === 1 && JSON.stringify(args.statuses) === JSON.stringify(BUSY_STATUSES)
+      if (!busyQuery || !(environment in machines.busy)) return answer({ code: 'invalid_request', message: `unexpected thread list: ${JSON.stringify(args)}` }, true)
+      return answer({ projectId: null, currentThreadId: null, threads: [], nextCursor: null, total: machines.busy[environment] })
+    }
+    case 't3_project_list':
+      return answer({ projects: machines.projects[environment] ?? [], nextCursor: null })
+    default: {
+      const launch = machines.launch ?? { error: 'no launch in this test' }
+      return 'error' in launch ? answer({ code: 'orchestration_error', message: launch.error }, true) : answer({ ...launch, projectId: args.projectId, runId: null, status: null })
+    }
   }
 }
 

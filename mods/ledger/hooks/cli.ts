@@ -1,6 +1,8 @@
-import type { EngineInterface } from 'claude-code'
+import type { EngineInterface, PluginState } from 'claude-code'
 
 import type { Claim, ListedTask } from './ledger'
+
+export type DispatchPick = NonNullable<PluginState['ledger']['dispatchOffer']>['pick']
 
 /** The longest `$.process.run` allows. A retire or prune of a big worktree outlasts the default, and a kill midway skips steps. */
 export const LONG_TIMEOUT_MS = 600_000
@@ -135,5 +137,10 @@ export type NextChild = { chain: Ref[] }
 export type Parked = { parked: { date: string; reason: string } }
 
 export type Claimed = { slug: string; claim: Claim }
+
+/** `ledger dispatch pick --json`: no pick for a task not in the backlog; else the machine, and each candidate's running threads. */
+export type Picked =
+  | { pick: null }
+  | { pick: DispatchPick | { host: string; here: true }; ask: boolean; candidates: { host: string; here: boolean; busy: number | null }[] }
 
 export type Touched = { touched: string[] }

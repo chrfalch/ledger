@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fail } from './failure.js';
+import { writeAtomic } from './files.js';
 import type { HostRecord } from './hosts.js';
 import type { DispatchSettings, RuntimeMode } from './settings.js';
 import { byCodeUnit } from './store.js';
@@ -107,13 +109,39 @@ export function parseLiveData(text: string, now: Date): LiveData | undefined {
   return value as LiveData;
 }
 
+const liveFile = (home: string): string => path.join(home, '.claude', 'ledger-live.json');
+
 export function readLiveData(home: string, now: Date): LiveData | undefined {
   try {
-    return parseLiveData(readFileSync(path.join(home, '.claude', 'ledger-live.json'), 'utf8'), now);
+    return parseLiveData(readFileSync(liveFile(home), 'utf8'), now);
   } catch {
     return undefined;
   }
 }
+
+/** Writes `snapshot`, the JSON of `{here, environments}` that the go hook read from T3, as the live file written `now`. */
+export function writeLiveData(home: string, snapshot: string, now: Date): string {
+  let value: unknown;
+  try {
+    value = JSON.parse(snapshot);
+  } catch {
+    fail('The live T3 snapshot is not JSON.');
+  }
+  const text = JSON.stringify({ ...(isObject(value) ? value : {}), writtenAt: now.toISOString() });
+  const live = parseLiveData(text, now) ?? fail('The live T3 snapshot needs "here", an environment id, and "environments", each with reachable, busy and projects.');
+  const file = liveFile(home);
+  writeAtomic(file, `${JSON.stringify({ writtenAt: live.writtenAt, here: live.here, environments: live.environments }, null, 2)}\n`);
+  return file;
+}
+
+/** The hosts whose T3 environment a fresh live snapshot lists as not reachable. */
+export function offlineHosts(records: readonly HostRecord[], live: LiveData | undefined): ReadonlySet<string> {
+  if (live === undefined) return new Set();
+  return new Set(records.filter(({ environment }) => environment !== undefined && own(live.environments, environment)?.reachable === false).map(({ host }) => host));
+}
+
+export const hostOfflineMessage = (slug: string, host: string): string =>
+  `${slug} is active on ${host}, and ${host} is offline: its T3 environment does not answer. Nothing changed, and the task stays on ${host}. Continue it there once ${host} is back.`;
 
 function compareCandidates(left: MachineCandidate, right: MachineCandidate): number {
   const disk = Number(left.lowDisk) - Number(right.lowDisk);

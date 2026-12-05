@@ -20,6 +20,9 @@ export type LedgerArmed =
   | { mode: 'go'; slug: string; sessionId: string; previous?: PreviousTask; worktree?: string; typed?: true; queued?: true; isNew: true; main: string }
   | { mode: 'park'; slug: string; reason: string }
 
+/** Another machine `ledger dispatch pick` chose for a backlog task: its T3 environment and project, and the thread's settings. */
+export type DispatchPick = { host: string; here: false; environmentId: string; projectId: string; runtimeMode: string; model: string; provider: string }
+
 declare module 'claude-code' {
   interface PluginState {
     /**
@@ -37,8 +40,10 @@ declare module 'claude-code' {
      * task an armed /ledger:go cleared the session for, and the session `from` that claimed it, for the next `go <slug>`
      * prompt. `sessionStart`: whether a person was at the prompt when session `sessionId` started. `prOpened`: a tool
      * call of session `sessionId` may have opened a PR, which its turn end records on the task. `lookupStopped`: the session
-     * lookup of /ledger:next or /ledger:close exited 6 in this turn, so its turn end does not look the session up again. A StateRead gives
-     * undefined when the value was never written.
+     * lookup of /ledger:next or /ledger:close exited 6 in this turn, so its turn end does not look the session up again.
+     * `dispatchOffer`: the machine /ledger:go of session `sessionId` offered in this turn to start task `slug` on. `dispatchApproved`:
+     * the token of the option the operator's last answer in a question box picked for that offer, so the model may start
+     * /ledger:go <slug> <token> once. A StateRead gives undefined when the value was never written.
      */
     ledger: {
       armed: LedgerArmed | null
@@ -55,6 +60,8 @@ declare module 'claude-code' {
       sessionStart: { sessionId: string; interactive: boolean }
       prOpened: { sessionId: string } | null
       lookupStopped: boolean
+      dispatchOffer: { sessionId: string; slug: string; pick: DispatchPick } | null
+      dispatchApproved: { slug: string; token: '--dispatch' | '--here' } | null
     }
   }
 }

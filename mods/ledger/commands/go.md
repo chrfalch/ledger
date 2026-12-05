@@ -18,6 +18,10 @@ $ARGUMENTS
   the session does not clear.
 - `needs-operator:`, when present, is why `ledger go` stopped until a person
   acts; it exited 6. Nothing was started, and the session does not clear.
+- `dispatch:`, when present, names another machine that suits the backlog
+  task better than this one, with how many threads run there and here:
+  `<machine> (running threads: <n> there, <n> here)`. Nothing was started,
+  and the session does not clear.
 - `new:`, when present, means no task has the `task:` slug yet. Make it first,
   as the next section says.
 - `parked:`, when present, is the date and reason the task was parked. The
@@ -74,6 +78,24 @@ line then holds the end of git's error. Do not clone it yourself, and do not
 retry: ask the operator as above. When the repo cannot be cloned at all, the
 exit is 3, not 6: the repo has no remote, or the folder to clone into holds
 something else. Its message says what to do.
+
+If there is a `dispatch:` line, change no files and skip the rest of this
+command. Ask the operator with AskUserQuestion where to start the task. Name
+the task, the machine, and the running threads there and here. Give three
+options, where `<machine>` is the machine the line names and `<task>` is the
+`task:` value:
+
+1. "Start on <machine> (Recommended)", described as starting the task in a
+   new T3 thread on that machine, while this session stays as it is. If
+   picked, run `/ledger:go <task> --dispatch`, and give the reply's link to
+   the new thread.
+2. "Start here", described as starting the task in this session as usual. If
+   picked, run `/ledger:go <task> --here`.
+3. "Close", described as starting nothing. If picked, say that nothing
+   changed, and stop.
+
+Run `--dispatch` or `--here` only for the option the operator picked: the
+hook refuses any other.
 
 If there is a `new:` line, make the task in this turn with these new-task
 steps, before anything else. Its ledger is not this session's ledger, so the
