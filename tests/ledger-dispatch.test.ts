@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { HostRecord } from '../tools/ledger/hosts.js';
@@ -7,7 +7,8 @@ import { openStore } from '../tools/ledger/open-store.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { remoteKey } from '../tools/ledger/repo-key.js';
 import * as settings from '../tools/ledger/settings.js';
-import { archivedTask, backlogTask, fakeClock, home, ok, repoFixtures, repoKeyOf, runInProcessWith } from './ledger-core-fixtures.js';
+import { archivedTask, backlogTask, fakeClock, git, home, ledgerText, ok, repoFixtures, repoKeyOf, repository, runInProcess, runInProcessWith } from './ledger-core-fixtures.js';
+import { REPO } from './helpers.js';
 
 const now = new Date('2026-12-03T10:00:00.000Z');
 const repoKey = 'github.com/chrfalch/ledger';
@@ -170,6 +171,53 @@ test('dispatch pick of a backlog parent picks for its first ready child, in the 
   backlogTask(h, lib, { slug: 'lib-part', parent: `epic @ ${app}` });
   const result = await pick('epic', lib);
   assert.equal(result.pick?.host, 'mini', JSON.stringify(result));
+});
+
+test('dispatch pick --json names the task it picked for: a backlog task itself, a parent the child ledger go would start', async (t) => {
+  const { h, app, fixtures, pick } = withMini(t);
+  const lib = fixtures.addRepo(path.join(h, 'repos/lib'));
+  backlogTask(h, app, { slug: 'idea' });
+  backlogTask(h, app, { slug: 'epic', children: [`- lib-part @ ${lib}`] });
+  backlogTask(h, lib, { slug: 'lib-part', parent: `epic @ ${app}` });
+
+  assert.deepEqual((await pick('idea', app)).task, { slug: 'idea', main: app, key: repoKeyOf(app) });
+  assert.deepEqual((await pick('epic', lib)).task, { slug: 'lib-part', main: lib, key: repoKeyOf(lib) });
+});
+
+const LIB_KEY = 'github.com/me/lib';
+
+test('dispatch pick <slug>@<key> picks for the task of the repo of that key, not of a folder here named like the key', async (t) => {
+  const h = home(t);
+  copyFileSync(path.join(REPO, 'ledger.template.md'), path.join(h, '.claude/ledger.template.md'));
+  const app = repository(h, path.join(h, 'repo'));
+  const lib = repository(h, path.join(h, 'repos', 'lib'));
+  git(h, lib, 'remote', 'set-url', 'origin', `https://${LIB_KEY}.git`);
+  ok(await runInProcess(h, app, 'task', 'new', 'kid', '--goal', 'In app.'));
+  ok(await runInProcess(h, lib, 'task', 'new', 'kid', '--goal', 'In lib.'));
+  mkdirSync(path.join(h, path.dirname(LIB_KEY)), { recursive: true });
+  symlinkSync(app, path.join(h, LIB_KEY));
+
+  const picked = JSON.parse(ok(await runInProcess(h, h, 'dispatch', 'pick', `kid@${LIB_KEY}`, '--json')));
+
+  assert.deepEqual(picked.task, { slug: 'kid', main: lib, key: LIB_KEY });
+});
+
+// The remote stands in for the key's address, so a pick that cloned would succeed here, as it would on a real machine.
+test('dispatch pick <slug>@<key> of a repo with no checkout here clones nothing, names no checkout in the host record, and fails', async (t) => {
+  const h = home(t);
+  const origin = path.join(h, 'remotes', 'lib.git');
+  mkdirSync(origin, { recursive: true });
+  git(h, origin, 'init', '--quiet', '--bare', '-b', 'main');
+  appendFileSync(path.join(h, '.gitconfig'), `[url "${origin}"]\n\tinsteadOf = https://${LIB_KEY}.git\n`);
+  const store = openStore(ledgerPaths(h), 'file');
+  store.backlog.write(LIB_KEY, 'kid', ledgerText({ slug: 'kid', main: '/elsewhere/lib', branch: 'kid' }));
+  store.close?.();
+
+  const ran = await runInProcess(h, h, 'dispatch', 'pick', `kid@${LIB_KEY}`, '--json');
+
+  assert.notEqual(ran.status, 0, ran.stdout);
+  assert.equal(existsSync(path.join(h, 'repos')), false, 'the pick made a folder to clone into');
+  assert.deepEqual(openStore(ledgerPaths(h), 'file').hosts.list().filter(({ repos }) => Object.hasOwn(repos, LIB_KEY)), []);
 });
 
 test('dispatch pick of an active parent with a backlog child picks for the child', async (t) => {

@@ -1,6 +1,6 @@
 import type { EngineInterface, PluginState, ToolCallResult } from 'claude-code'
 
-import { ledgerJson, message, type Answer, type DispatchPick, type Picked } from './cli'
+import { launchTarget, ledgerJson, message, type Answer, type DispatchPick, type DispatchTask, type Picked } from './cli'
 import {
   DISPATCH_UNPICKED,
   dispatchFailedMessage,
@@ -11,6 +11,8 @@ import {
   launchFailedMessage,
   noDispatchOfferMessage,
   offerChangedMessage,
+  offeredTaskChangedMessage,
+  pickWithoutTaskMessage,
   relayedHereMessage,
   START_HERE_OPTION,
   startOnOption,
@@ -48,9 +50,16 @@ const GO_TOKENS: readonly GoToken[] = [DISPATCH, HERE]
 
 /**
  * A /ledger:go whose token answers the question where to start its task, from this mod's hook until the ledger mod
- * returned. `environmentId` is the machine the operator's pick approved for a model's --dispatch.
+ * returned. `environmentId` and `task` are the machine and the task the operator's pick approved for a model's --dispatch.
  */
-export type GoRun = { target: string; token: GoToken; by: 'operator' | 'model'; environmentId?: string }
+export type GoRun = { target: string; token: GoToken; by: 'operator' | 'model'; environmentId?: string; task?: DispatchTask }
+
+/** Whether `task` is a task a pick resolved; state saved before a pick named its task holds none. */
+function isTask(task: unknown): task is DispatchTask {
+  return typeof task === 'object' && task !== null && 'slug' in task && 'main' in task && 'key' in task && [task.slug, task.main, task.key].every(field => typeof field === 'string')
+}
+
+const targetOf = (task: unknown): string | undefined => (isTask(task) ? launchTarget(task) : undefined)
 
 /** The task /ledger:go names, and the token after it that answers the question where to start it. */
 function goToken(given: string): { target: string; token?: GoToken } {
@@ -71,7 +80,8 @@ export async function takeGoToken($: EngineInterface, args: string, by: GoRun['b
   if (by === 'operator') return { args: target, run: { target, token, by } }
   const { value: approved } = await $.state.get(dispatchApproved)
   if (approved?.slug !== target || approved.token !== token) return { text: DISPATCH_UNPICKED }
-  return { args: target, run: { target, token, by, ...(approved.token === DISPATCH ? { environmentId: approved.environmentId } : {}) } }
+  if (approved.token === HERE) return { args: target, run: { target, token, by } }
+  return isTask(approved.task) ? { args: target, run: { target, token, by, environmentId: approved.environmentId, task: approved.task } } : { text: DISPATCH_UNPICKED }
 }
 
 /**
@@ -109,17 +119,10 @@ async function usePick($: EngineInterface): Promise<string | undefined> {
   }
 }
 
-/** A /ledger:go target as `ledger dispatch pick` takes it: the slug, then `--repo <path>` for `<slug>@<path>`. */
-function taskWords(target: string): string[] {
-  const at = target.indexOf('@')
-  return at === -1 ? [target] : [target.slice(0, at), '--repo', target.slice(at + 1)]
-}
-
-/** Starts the task in a new T3 thread on the picked machine, which claims it there; nothing here is claimed or armed. */
-async function launchOn($: EngineInterface, pick: DispatchPick, target: string): Promise<string> {
-  const [slug = target] = taskWords(target)
-  const launched = await launchT3Thread($, pick, slug)
-  return 'error' in launched ? launchFailedMessage(slug, pick.host, launched.error) : launchedMessage(slug, pick.host, launched.thread)
+/** Starts the pick's task in a new T3 thread on the picked machine, which claims it there; nothing here is claimed or armed. */
+async function launchOn($: EngineInterface, pick: DispatchPick, task: DispatchTask): Promise<string> {
+  const launched = await launchT3Thread($, pick, task)
+  return 'error' in launched ? launchFailedMessage(task.slug, pick.host, launched.error) : launchedMessage(task, pick.host, launched.thread)
 }
 
 /** Uses up the machine this session offered for `target`; undefined when it offered none. */
@@ -130,39 +133,68 @@ async function takeOffer($: EngineInterface, sessionId: string, target: string):
   return offer
 }
 
-/** Starts the task on the machine this session offered for it; a model's run, only while that is the machine the operator picked. */
+/** Starts the task on the machine this session offered for it; a model's run, only while that offer is the machine and the task the operator picked. */
 async function launchOffered($: EngineInterface, { sessionId, target }: GoStart, goRun: GoRun): Promise<string> {
   const offer = await takeOffer($, sessionId, target)
-  if (offer === undefined) return noDispatchOfferMessage(target)
+  if (offer === undefined || !isTask(offer.task)) return noDispatchOfferMessage(target)
   if (goRun.by === 'model' && offer.pick.environmentId !== goRun.environmentId) return offerChangedMessage(target)
-  return launchOn($, offer.pick, target)
+  if (goRun.by === 'model' && targetOf(goRun.task) !== launchTarget(offer.task)) return offeredTaskChangedMessage(target)
+  return launchOn($, offer.pick, offer.task)
 }
 
 /**
- * Asks `ledger dispatch pick` where to start the task. Undefined, for a start here, when the task is not in the backlog,
- * the pick is this machine, or the pick failed; else the `dispatch:` line for go.md's question, or with dispatch.auto the
- * launch's text.
+ * Asks `ledger dispatch pick` where to start the task, with the target as ledger go gets it, so that the pick resolves
+ * `<slug>@<key>` by its key as go does. Undefined, for a start here, when the task is not in the backlog, the pick is this machine, or the
+ * pick failed; else the `dispatch:` line for go.md's question, or with dispatch.auto the launch's text, or why nothing
+ * starts when the pick of another machine names no task to start there. The last two drop this session's offer, and the
+ * launch the operator's pick too, so that no earlier answer starts a thread for the task.
  */
 async function offerMachine($: EngineInterface, { sessionId, target }: GoStart): Promise<Stop | undefined> {
-  const picked = await ledgerJson<Picked>($, ['dispatch', 'pick', ...taskWords(target)])
+  const picked = await ledgerJson<Picked>($, ['dispatch', 'pick', target])
   if (!picked.ok || picked.pick === null || picked.pick.here) return undefined
-  const pick = picked.pick
-  if (picked.ask === false) return { text: await launchOn($, pick, target) }
-  await writeOffer($, { sessionId, slug: target, pick })
+  const { pick, task } = picked
+  if (!isTask(task)) {
+    await writeOffer($, null)
+    return { text: pickWithoutTaskMessage(target, pick.host) }
+  }
+  if (picked.ask === false) {
+    await $.state.set(dispatchApproved, null)
+    await writeOffer($, null)
+    return { text: await launchOn($, pick, task) }
+  }
+  await writeOffer($, { sessionId, slug: target, pick, task })
   const local = picked.candidates.find(candidate => candidate.here)
   const remote = picked.candidates.find(candidate => candidate.host === pick.host)
   return { lines: [dispatchLine(pick.host, remote?.busy ?? null, local?.busy)] }
 }
 
-/** The offer a `ledger dispatch pick --json` run in Bash printed: its pick of another machine, or none for any other output. */
-function pickedOffer(sessionId: string, slug: string, stdout: string): Offer | null {
-  try {
-    const picked = JSON.parse(stdout) as Answer<Picked>
-    if (!picked.ok || picked.pick === null || picked.pick.here) return null
-    return { sessionId, slug, pick: picked.pick, fleet: true, ...(picked.ask === false ? { auto: true as const } : {}) }
-  } catch {
-    return null
+/**
+ * The one JSON object a command in Bash printed, from a line that starts with { after any indent to a line that ends with
+ * }, as bin/ledger prints one, among lines of stderr that 2>&1 mixed in; none when it printed none or several, as a
+ * stderr line may be an object too.
+ */
+function printedObject(stdout: string): unknown {
+  const lines = stdout.split('\n')
+  const objects: unknown[] = []
+  for (let start = 0; start < lines.length; start++) {
+    if (!(lines[start] ?? '').trimStart().startsWith('{')) continue
+    for (let end = start; end < lines.length; end++) {
+      if (!(lines[end] ?? '').trimEnd().endsWith('}')) continue
+      try {
+        objects.push(JSON.parse(lines.slice(start, end + 1).join('\n')))
+        start = end
+        break
+      } catch {}
+    }
   }
+  return objects.length === 1 ? objects[0] : undefined
+}
+
+/** The offer a `ledger dispatch pick --json` run in Bash printed: its pick of another machine and the task to start there, or none for any other output. */
+function pickedOffer(sessionId: string, slug: string, stdout: string): Offer | null {
+  const picked = printedObject(stdout) as Answer<Picked> | undefined
+  if (!picked?.ok || !picked.pick || picked.pick.here || !isTask(picked.task)) return null
+  return { sessionId, slug, pick: picked.pick, task: picked.task, fleet: true, ...(picked.ask === false ? { auto: true as const } : {}) }
 }
 
 /** Makes what a fleet's `ledger dispatch pick` of `slug` printed this session's offer, as the pick of /ledger:go does. */
@@ -171,18 +203,21 @@ export async function offerFleetPick($: EngineInterface, slug: string, stdout: s
 }
 
 /**
- * Uses up the approval of a model's T3 launch of `slug` on the machine `environmentId`: the operator's "Start on <host>"
- * pick of that machine, or with dispatch.auto this session's offer of it. False, using up nothing, when there is neither.
+ * Uses up the approval of a model's T3 launch of /ledger:go `target` --here on the machine `environmentId`: the operator's
+ * "Start on <host>" pick of that machine, or with dispatch.auto this session's offer of it, for the task the pick resolved.
+ * Either holds only while this session's latest offer is of that task, as a newer pick of another task, or of none, ends
+ * the pick. False, using up nothing, when there is neither.
  */
-export async function takeDispatch($: EngineInterface, slug: string, environmentId: unknown): Promise<boolean> {
+export async function takeDispatch($: EngineInterface, target: string, environmentId: unknown): Promise<boolean> {
   const sessionId = await $.session.id()
   const { value: approved } = await $.state.get(dispatchApproved)
   const { value: offer } = await $.state.get(dispatchOffer)
-  const picked = approved?.token === DISPATCH && approved.slug === slug && approved.environmentId === environmentId
-  const auto = offer?.auto === true && offer.sessionId === sessionId && offer.slug === slug && offer.pick.environmentId === environmentId
+  const offered = offer?.sessionId === sessionId && targetOf(offer.task) === target
+  const picked = offered && approved?.token === DISPATCH && targetOf(approved.task) === target && approved.environmentId === environmentId
+  const auto = offered && offer.auto === true && offer.pick.environmentId === environmentId
   if (!picked && !auto) return false
   await $.state.set(dispatchApproved, null)
-  await takeOffer($, sessionId, slug)
+  await writeOffer($, null)
   return true
 }
 
@@ -190,50 +225,77 @@ export async function takeDispatch($: EngineInterface, slug: string, environment
 const T3_RELAY = /^\[T3 Code: .* sent this message, not the user\.\]$/
 
 /**
- * The message launchT3Thread sends. The slug follows READABLE_SLUG in tools/ledger/format.ts, less a leading hyphen,
- * which would read as an option; with no `@`, it names no other repo.
+ * The message launchT3Thread sends: `/ledger:go <slug>@<key> --here`. The slug follows READABLE_SLUG in
+ * tools/ledger/format.ts, less a leading hyphen, which would read as an option; `<key>` is the key of its repo, which has a
+ * slash, as github.com/me/app or the path of a repo with no remote does, and which `ledger go --repo` maps to this
+ * machine's checkout of that repo. The key is optional here only so that a launch of a bare slug is caught, and refused.
  */
-export const RELAYED_HERE = /^\/ledger:go ([A-Za-z0-9_][A-Za-z0-9._-]*) --here$/
+export const RELAYED_HERE = /^\/ledger:go ([A-Za-z0-9_][A-Za-z0-9._-]*(?:@[^\s/]*\/\S*)?) --here$/
 
 /**
- * The slug of a prompt that is a relay line and then exactly `/ledger:go <slug> --here`, as launchT3Thread sends it to the
- * machine it picked; any more text, which the pick did not approve, gives none. T3 delivers it as a plain prompt, so only
- * the model can run the command.
+ * The target of a prompt that is a relay line and then exactly `/ledger:go <slug>@<key> --here`, as launchT3Thread sends
+ * it to the machine it picked; any more text, which the pick did not approve, or a bare slug, which names no repo, gives
+ * none. T3 delivers it as a plain prompt, so only the model can run the command.
  */
-export function relayedHereSlug(text: string): string | undefined {
+export function relayedHereTarget(text: string): string | undefined {
   const [first = '', ...rest] = text.trim().split(/\r?\n/)
-  return T3_RELAY.test(first) ? RELAYED_HERE.exec(rest.join('\n').trim())?.[1] : undefined
+  const target = T3_RELAY.test(first) ? RELAYED_HERE.exec(rest.join('\n').trim())?.[1] : undefined
+  return target?.includes('@') ? target : undefined
 }
 
 /** The relayed `--here` stands for the operator's pick on the other machine; a lost approval only leaves the run denied. */
-export async function approveRelayedHere($: EngineInterface, slug: string): Promise<string | undefined> {
+export async function approveRelayedHere($: EngineInterface, target: string): Promise<string | undefined> {
   try {
-    await $.state.set(dispatchApproved, { slug, token: HERE })
-    return relayedHereMessage(slug)
+    await $.state.set(dispatchApproved, { slug: target, token: HERE })
+    return relayedHereMessage(target)
   } catch {
     return undefined
   }
 }
 
-/** The operator's answers in a question box. An answer the box gave itself after the operator was away is not the operator's. */
-function operatorAnswers(asked: ToolCallResult<'AskUserQuestion'>): string[] {
-  if (asked.deny !== undefined || asked.isError === true || asked.result.afkTimeoutMs !== undefined) return []
-  return Object.values<unknown>(asked.result.answers).filter(answer => typeof answer === 'string')
+/**
+ * The operator's one answer in a question box, with its question; none for no answer or several. An answer the box gave
+ * itself after the operator was away is not the operator's.
+ */
+function operatorAnswer(asked: ToolCallResult<'AskUserQuestion'>): { question: string; answer: string } | undefined {
+  if (asked.deny !== undefined || asked.isError === true || asked.result.afkTimeoutMs !== undefined) return undefined
+  const answers = Object.entries<unknown>(asked.result.answers).flatMap(([question, answer]) => (typeof answer === 'string' ? [{ question, answer }] : []))
+  return answers.length === 1 ? answers[0] : undefined
 }
 
 const labelsOf = (option: string): string[] => [option, `${option} (Recommended)`]
 
+/** Marks that may close a `<slug>@<repo>` in a sentence, such as a backtick or a question mark; they are no part of its repo. */
+const CLOSING_MARKS = /[`'")\].,:;!?]+$/
+
 /**
- * The token the operator's whole answer picks for `shown`: "Start on <host>", or "Start here" when /ledger:go offered it.
- * None for any other answer, or when a new offer replaced it before the answer.
+ * Whether `question` names the task of `offer` by its slug, with no slug character on either side: "Start <slug> on
+ * <host>?". A `<slug>@<repo>` names the task of that repo, so each one must be the offer's target, as go.md's question
+ * names it, or the task the offer starts.
+ */
+function namesTask(question: string, { slug: target, task }: Offer): boolean {
+  const [slug = target] = target.split('@', 1)
+  const mentions = [...question.matchAll(new RegExp(`(?<![A-Za-z0-9._-])${slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9._-])(?:@(\\S*))?`, 'g'))]
+  return mentions.length > 0 && mentions.every(([, repo]) => repo === undefined || [target, launchTarget(task)].includes(`${slug}@${repo.replace(CLOSING_MARKS, '')}`))
+}
+
+/**
+ * The token the operator's whole answer to a question that names the task of `shown` picks for it: "Start on <host>", or
+ * "Start here" when /ledger:go offered it. None for any other answer, an answer to a question about another task, as a
+ * fleet's question about the child it picked before, or when a new offer replaced `shown` before the answer.
  */
 async function dispatchPicked($: EngineInterface, asked: ToolCallResult<'AskUserQuestion'>, shown: Offer | null | undefined): Promise<Approval> {
-  const answers = operatorAnswers(asked)
-  if (answers.length !== 1 || !shown || shown.sessionId !== (await $.session.id())) return null
+  const picked = operatorAnswer(asked)
+  if (!picked || !shown || shown.sessionId !== (await $.session.id()) || !namesTask(picked.question, shown)) return null
   const offer = latestOffer
-  if (offer?.sessionId !== shown.sessionId || offer.slug !== shown.slug || offer.pick.environmentId !== shown.pick.environmentId) return null
-  if (labelsOf(startOnOption(shown.pick.host)).includes(answers[0])) return { slug: shown.slug, token: DISPATCH, environmentId: shown.pick.environmentId }
-  return !shown.fleet && labelsOf(START_HERE_OPTION).includes(answers[0]) ? { slug: shown.slug, token: HERE } : null
+  const replaced =
+    offer?.sessionId !== shown.sessionId ||
+    offer.slug !== shown.slug ||
+    offer.pick.environmentId !== shown.pick.environmentId ||
+    launchTarget(offer.task) !== launchTarget(shown.task)
+  if (replaced) return null
+  if (labelsOf(startOnOption(shown.pick.host)).includes(picked.answer)) return { slug: shown.slug, token: DISPATCH, environmentId: shown.pick.environmentId, task: shown.task }
+  return !shown.fleet && labelsOf(START_HERE_OPTION).includes(picked.answer) ? { slug: shown.slug, token: HERE } : null
 }
 
 /**
@@ -244,8 +306,8 @@ async function fixedHere($: EngineInterface, asked: ToolCallResult<'AskUserQuest
   const { value: stopped } = await $.state.get(hereNeedsOperator)
   if (!stopped) return null
   await $.state.set(hereNeedsOperator, null)
-  const answers = operatorAnswers(asked)
-  const fixed = answers.length === 1 && labelsOf(FIXED_IT_OPTION).includes(answers[0])
+  const answer = operatorAnswer(asked)?.answer
+  const fixed = answer !== undefined && labelsOf(FIXED_IT_OPTION).includes(answer)
   return fixed && stopped.sessionId === (await $.session.id()) ? { slug: stopped.slug, token: HERE } : null
 }
 

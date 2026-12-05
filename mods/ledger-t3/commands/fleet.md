@@ -45,12 +45,33 @@ The parent ledger records each thread this command started, as a note
 `ledger show <parent>` and make a list: child slug, its repo's main
 checkout, thread id. Leave out each child whose `children[].status` in
 `ledger tree show <parent> --json` is `retired`. A later run of this command
-picks the same threads up this way. Notes `fleet dispatched <child> ...`
+picks the same threads up this way.
+
+Notes `fleet dispatched <child>@<key> to <host> in thread <thread id>`
 name threads on other machines. Leave them out of the list, as this command
 does not watch them. Keep each such child that is not retired in a second
-list, the dispatched list, with the `main` of its chain in
-`ledger tree ready <parent> --json`. It still runs, so section 2 checks new
-children against it for overlap.
+list, the dispatched list, with the repo `<key>` its note names. It still runs,
+so section 2 checks new children against it for overlap. A note
+`fleet dispatched <child> to <host> in thread <thread id>`, with no
+`@<key>`, as an earlier version of this command wrote it, counts as
+dispatched too for that child of this parent; its overlap check reads the
+child in the `main` that `ledger tree show <parent> --json` gives it.
+
+`ledger tree show <parent> --json` lists only the parent's own children, not
+theirs, and no `ledger tree` command lists those. A note can name a
+grandchild, as a chain in section 2 can end below a child. For a child of a
+note that `children[]` does not list, this section cannot tell whether it is
+retired, or read its `main`: keep it in its list, and tell the operator once
+which children those are, and that this run does not check them.
+
+A note `fleet dispatching <child>@<key> to <host>` is written just before
+the launch. When `fleet dispatching <child>@<key> to <host>` is the latest
+note for that child, put that child in the dispatched list, and never
+launch it again on your own. A thread may have started on `<host>` or not,
+so tell the operator once that its launch result is unknown, with the
+child and `<host>`. When they say it does not run there, record
+`ledger notes note --task <parent> 'fleet dispatch failed <child>@<key> on <host>'`,
+so that a later run starts it.
 
 ## 2. Start what can start
 
@@ -67,8 +88,9 @@ limit, take the next chain in `ready`, in order. Skip a chain whose child is
 in the dispatched list: do not start it again.
 
 1. Read the goal of the new child task with `ledger show <slug>`, run in its
-   `main`, and the goal of each child task in the list and in the
-   dispatched list the same way. When the new one names the same files or
+   `main`, and the goal of each child task in the list the same way. Read
+   the goal of each child in the dispatched list with
+   `ledger show <slug> --repo <key>`, with the key its note names. When the new one names the same files or
    the same part of the code as one of them, do not start it. Tell the
    operator both slugs and what they share, once per run of this command,
    and go to the next chain.
@@ -79,7 +101,8 @@ in the dispatched list: do not start it again.
      with step 3 here.
    - When `ask` is false, start the child on `pick.host`, as the next
      paragraph says.
-   - Otherwise, ask the operator with AskUserQuestion:
+   - Otherwise, ask the operator with AskUserQuestion, with the slug in the
+     question, as the hook takes only an answer to a question that names it:
      `Start <slug> on <host>? Running threads: <n> there, <m> here.` `<n>`
      is `busy` of the entry in `candidates` whose `host` is `pick.host`.
      `<m>` is `busy` of the entry whose `here` is true. Offer three options:
@@ -90,19 +113,32 @@ in the dispatched list: do not start it again.
        the next chain.
 
    To start the child on `pick.host`, do not run `ledger go` or
-   `ledger task release`. Call `t3_thread_launch` with these arguments, from
-   the pick:
+   `ledger task release`. Here `<slug>` and `<key>` are `task.slug` and
+   `task.key` of the pick: the task it picked the machine for, and the key
+   of its repo, which names the repo on every machine. First record
+   the launch on one line:
+   `ledger notes note --task <parent> 'fleet dispatching <slug>@<key> to <host>'`
+   When that fails, launch nothing for this child, and go to the next chain.
+   Then call `t3_thread_launch` with these arguments, from the pick:
    `{environmentId: pick.environmentId, projectId: pick.projectId,
    title: <slug>, modelSelection: {instanceId: pick.provider, model:
    pick.model}, runtimeMode: pick.runtimeMode,
-   message: "/ledger:go <slug> --here"}`. The `--here` keeps that machine
-   from picking a machine again. The plugin hook refuses this launch unless
-   the operator picked "Start on <host>" for this pick, or `ask` was false,
-   so launch right after that answer, or right after the pick.
-   When the launch fails or is refused, tell the operator the slug, the host
-   and the error, start nothing for it, and go to the next chain. Otherwise record
-   it on one line:
-   `ledger notes note --task <parent> 'fleet dispatched <slug> to <host> in thread <thread id>'`
+   message: "/ledger:go <slug>@<key> --here"}`. The `--here` keeps that
+   machine from picking a machine again, and `@<key>` makes it start the
+   task of this repo, not one of another repo with the same slug. The plugin
+   hook refuses this launch unless the operator picked "Start on <host>" for
+   this pick, or `ask` was false, so launch right after that answer, or
+   right after the note.
+   When the plugin hook refuses the launch, no thread started: record
+   `ledger notes note --task <parent> 'fleet dispatch failed <slug>@<key> on <host>'`,
+   tell the operator the slug, the host and the refusal, and go to the next
+   chain. When `t3_thread_launch` returns any other error, such as a timeout
+   or a lost connection, write no note: a thread may have started there.
+   The `fleet dispatching` note stays the latest, so the child is in the
+   dispatched list and is never launched again on its own. Tell the
+   operator the slug, the host, the error and "launch result unknown", and
+   go to the next chain. When the launch succeeds, record it on one line:
+   `ledger notes note --task <parent> 'fleet dispatched <slug>@<key> to <host> in thread <thread id>'`
    It counts toward the limit. Add it to the dispatched list, not to the
    list: this command does not watch threads on other machines, but the
    child still runs, so step 1 checks later children against it. Go to the
@@ -130,8 +166,8 @@ in the dispatched list: do not start it again.
 6. Add the thread to the list, and record it on one line:
    `ledger notes note --task <parent> 'fleet started <slug> in thread <thread id>'`
 
-A running child task with no thread in the list and no `fleet dispatched`
-note was started by hand. Do not watch it; name it once in the first report.
+A running child task with no thread in the list, and not in the dispatched
+list, was started by hand. Do not watch it; name it once in the first report.
 
 ## 3. Wait in rounds
 
@@ -198,7 +234,8 @@ and thread link. Mark a finished child with 🟢, a child that waits for the
 operator with 🟡, and a child whose thread failed with 🔴. A child still
 working gets the word `running` and no mark. A dispatched child gets one
 line in each report, with `dispatched on <host>`, its thread link and no
-mark.
+mark. A child whose latest note is `fleet dispatching` gets 🟡 and
+`launch result unknown on <host>`.
 
 Stop when no thread is left to watch, or every thread waits for a person.
 When children are still waiting, say which, and what for: a set-aside

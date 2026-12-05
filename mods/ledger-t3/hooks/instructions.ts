@@ -1,3 +1,5 @@
+import { launchTarget, type DispatchTask } from './cli'
+
 /** The line the ledger mod puts in the arguments of go.md and next.md when nothing starts the new session by itself. */
 export const CONTINUE_TYPED = 'continue: typed'
 
@@ -66,9 +68,11 @@ export const DISPATCH_FIELD = 'dispatch:'
 export const DISPATCH_IN_T3 = `This session runs in T3 Code, which the ledger-t3 mod serves. The arguments below hold a \`dispatch:\` line. It names another machine that suits the backlog task better than this one, with how many threads run there and here: \`<machine> (running threads: <n> there, <n> here)\`. Nothing was started, and the session does not clear.
 
 Change no files, and follow none of the steps below. Ask the operator with
-AskUserQuestion where to start the task. Name the task, the machine, and the
-running threads there and here. Give three options, where \`<machine>\` is the
-machine the line names and \`<task>\` is the \`task:\` value:
+AskUserQuestion where to start the task. Name the task by its \`task:\`
+value, the machine, and the running threads there and here: the hook takes
+an answer only to a question that names the task. Give three options, where
+\`<machine>\` is the machine the line names and \`<task>\` is the \`task:\`
+value:
 
 1. "${startOnOption('<machine>')} (Recommended)", described as starting the task in a
    new T3 thread on that machine, while this session stays as it is. If
@@ -88,11 +92,11 @@ const sentence = (text: string): string => text.replace(/[.\s]*$/, '.')
 export const DISPATCH_UNPICKED = `/ledger:go --dispatch and --here answer the operator's pick of the machine for a task, so the model may run one only right after the operator picks it, for that task. Nothing was started. First ask the operator with AskUserQuestion, with the options "${startOnOption('<machine>')} (Recommended)", "${START_HERE_OPTION}" and "Close".`
 
 export const LAUNCH_FROM_SUBAGENT =
-  "Only the main session can launch a T3 thread that runs /ledger:go <slug> --here, as only it holds the operator's pick of the machine. Nothing was launched."
+  "Only the main session can launch a T3 thread that runs /ledger:go <slug>@<key> --here, as only it holds the operator's pick of the machine. Nothing was launched."
 
 /** Beside a prompt in which another machine's T3 thread starts a task here; the model may run its /ledger:go --here this turn. */
-export const relayedHereMessage = (slug: string): string =>
-  `Another machine picked this machine for ${slug} and started this thread for it. Run /ledger:go ${slug} --here now with the Skill tool, before anything else.`
+export const relayedHereMessage = (target: string): string =>
+  `Another machine picked this machine for ${target} and started this thread for it. Run /ledger:go ${target} --here now with the Skill tool, before anything else.`
 
 const busyText = (busy: number | null | undefined): string => (busy === null || busy === undefined ? 'unknown' : String(busy))
 
@@ -100,8 +104,8 @@ const busyText = (busy: number | null | undefined): string => (busy === null || 
 export const dispatchLine = (host: string, there: number | null, here: number | null | undefined): string =>
   `${DISPATCH_FIELD} ${host} (running threads: ${busyText(there)} there, ${busyText(here)} here)`
 
-export const launchedMessage = (slug: string, host: string, thread: string): string =>
-  `Started ${slug} on ${host}: a new T3 thread there runs /ledger:go ${slug} --here: ${thread}. This session and its task are unchanged, and nothing was claimed here.`
+export const launchedMessage = (task: DispatchTask, host: string, thread: string): string =>
+  `Started ${task.slug} on ${host}: a new T3 thread there runs /ledger:go ${launchTarget(task)} --here: ${thread}. This session and its task are unchanged, and nothing was claimed here.`
 
 export const launchFailedMessage = (slug: string, host: string, error: string): string =>
   `Could not start ${slug} on ${host}. ${sentence(error)} Nothing changed.`
@@ -118,8 +122,14 @@ export const noDispatchOfferMessage = (target: string): string =>
 export const offerChangedMessage = (target: string): string =>
   `The machine offered for ${target} changed after the operator picked one, so nothing was started. Run /ledger:go ${target} again and ask the operator where to start it.`
 
-export const launchUnpickedMessage = (slug: string): string =>
-  `A thread that runs /ledger:go ${slug} --here starts ${slug} on its machine, and the operator did not pick that machine for ${slug}, or the machine offered for ${slug} changed after the pick. Nothing was launched. Run ledger dispatch pick for ${slug} again and ask the operator where to start it.`
+export const offeredTaskChangedMessage = (target: string): string =>
+  `The offer for ${target} now starts another task for ${target} than the one the operator picked a machine for, so nothing was started. Run /ledger:go ${target} again and ask the operator where to start it.`
+
+export const pickWithoutTaskMessage = (target: string, host: string): string =>
+  `ledger dispatch pick picked ${host} for ${target} but named no task to start there, so nothing was started here or there.`
+
+export const launchUnpickedMessage = (target: string): string =>
+  `A thread that runs /ledger:go ${target} --here starts ${target} on its machine, and the operator did not pick that machine for ${target}, or the machine offered for it changed after the pick. Nothing was launched. Run ledger dispatch pick for it again and ask the operator where to start it. The launch's message names the task as <task.slug>@<task.key> from the pick.`
 
 /** The lines /ledger:help gains in T3 Code. */
 export const HELP_IN_T3 = [

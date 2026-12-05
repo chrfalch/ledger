@@ -670,7 +670,7 @@ The agent changes a task only through `ledger` commands. **Decision D30
 | `ledger store` | `migrate`, `repair`, `check`, `sync` | The store (D1, D9) |
 | `ledger worktrees` | as today | Worktree and build folders |
 | `ledger hosts` | `[--json]` | Reads the record each machine keeps of itself (D63) |
-| `ledger dispatch` | `pick <slug> [--repo <path>] [--json]` | Picks the machine to start a backlog task on (D68) |
+| `ledger dispatch` | `pick <slug>[@<key>] [--repo <path>] [--json]` | Picks the machine to start a backlog task on; `<slug>@<key>` finds the task by its key as `ledger go` does, but neither pulls nor clones, and fails with no checkout of the repo here when the key has a live task of that slug not active on another machine, else tries a folder of that name (D68) |
 
 `ledger go`, `ledger list` and `ledger show` stay as short forms of the `task`
 commands. `hook` and `session` are for Claude Code and stay out of the normal
@@ -1056,9 +1056,19 @@ Decided 2026-11-24:
   thread it starts is a note `fleet started <child> in thread <id>` in the
   parent ledger, so a later run picks the threads up. Reason: a watch loop
   that never ends would hold the session while children wait for a merge.
-  Since D68, fleet may start a child on another machine, recorded as
-  `fleet dispatched <child> to <host> in thread <id>`. It does not watch
-  that thread.
+  Since D68, fleet may start a child on another machine. It records
+  `fleet dispatching <child>@<key> to <host>` before the launch, then
+  `fleet dispatched <child>@<key> to <host> in thread <id>`, or
+  `fleet dispatch failed <child>@<key> on <host>`, with the key of the
+  child's repo. It writes `fleet dispatch failed` only when the hook
+  refused the launch, as a refusal proves that no thread started. After
+  any other `t3_thread_launch` error, such as a timeout, it writes no note.
+  A child whose latest
+  note is `fleet dispatching` is never launched again on fleet's own: the
+  launch may have started a thread, so fleet reports its launch result as
+  unknown to the operator. It does not watch that thread. A note
+  `fleet dispatched <child> to <host> in thread <id>` without `@<key>`, as
+  #225 wrote it, counts as dispatched too.
 
 Decided 2026-11-26:
 
@@ -1270,27 +1280,48 @@ Decided 2026-12-02:
   to the first host label. When the pick is another machine, go asks the
   operator: "Start on <host> (Recommended)", "Start here", "Close"; fleet
   offers "Skip <slug>" in place of "Close". With `dispatch.auto` true, it
-  starts there without asking. It starts there with `t3_thread_launch`,
+  starts there without asking, and drops the session's earlier offer and
+  answer, so an earlier "Start on <host>" answer starts no second thread,
+  also after a new offer of that host. It starts
+  there with `t3_thread_launch`,
   using the pick's environment and project, `dispatch.provider` and
   `dispatch.model`, the host's `runtimeMode` from `dispatch.hosts`, and the
-  message `/ledger:go <slug> --here`, so the new thread does not pick a
-  machine again. Only the slug travels; this machine claims nothing, and
-  the new thread claims the task there. T3 delivers the message as a plain
-  prompt after its relay line, so the receiving machine accepts the relayed
-  `/ledger:go <slug> --here` as the pick for that slug for that turn. The
+  message `/ledger:go <slug>@<key> --here`, so the new thread does not
+  pick a machine again. `<slug>@<key>` is the `task` of the pick, the
+  child for a parent, with the key of its repo: a key names the repo on
+  every machine, where the path of a checkout differs between machines.
+  The receiving machine's `ledger go <slug>@<key>` finds its own checkout of
+  that repo as `--repo <key>` does, pulling the store first when it finds
+  none. It looks the key up before a folder of that name and never takes it
+  as another repo's label, so it starts or clones no task of the same slug
+  in another repo.
+  Every machine must run this ledger-t3 version: an older receiving machine
+  refuses `/ledger:go <slug>@<key> --here`, as its relay check reads no key,
+  and this version refuses a relayed `/ledger:go <slug> --here`, which names
+  no repo. A pick that names no task offers nothing and starts nothing,
+  here or there, and drops the session's earlier offer.
+  `<slug>@<path>` keeps working, a path that is no checkout there mapped
+  through the ledgers that name it (D65). This machine claims nothing, and the new thread claims the
+  task there. T3 delivers the message as a plain prompt after its relay
+  line, so the receiving machine accepts the relayed
+  `/ledger:go <slug>@<key> --here` as the pick for that task for that turn. The
   model may answer the question only with the option the operator picked,
   and an offer ends with the turn. A "Start on <host>" answer approves that
-  host's environment only: when a newer offer for the same task names
-  another environment, the start is refused and the operator is asked
-  again. An answer approves the offer as it stood when the question box
+  host's environment, for the task the pick resolved, only: when a newer
+  offer for the same task names another environment or resolves to another
+  task, or the saved approval names no task, the start is refused and the
+  operator is asked again. An answer approves the offer as it stood when the question box
   was called, so a new offer before the answer leaves it approving
-  nothing. The hook refuses a `t3_thread_launch` of
-  `/ledger:go <slug> --here` that the model calls, as fleet does, unless it
-  goes to the environment the operator approved for that slug, or with
+  nothing, and so does an answer to a question that does not name the
+  offer's slug, or names it as `<slug>@<repo>` that is neither the target
+  the pick got nor the `<slug>@<key>` it launches. The hook refuses a `t3_thread_launch` of
+  `/ledger:go <slug>@<key> --here` that the model calls, as fleet does,
+  unless it names the task of the pick and goes to the environment the
+  operator approved for it, or with
   `dispatch.auto` the one the latest `ledger dispatch pick --json` names,
   and each such launch uses that approval up. A subagent's pick in Bash
   changes no offer, and the hook refuses a subagent's launch of
-  `/ledger:go <slug> --here` without using up the main session's approval.
+  `/ledger:go <slug>@<key> --here` without using up the main session's approval.
   A pick in Bash starts without asking only when it printed `ask` as
   exactly false; a missing or other `ask` asks the operator. Fleet never answers a
   child thread's question that offers "Start on <host>" or "Start here",

@@ -780,25 +780,38 @@ When another machine wins, `/ledger:go` asks where to start the task, and
 names the running threads there and here:
 
 - "Start on `<host>` (Recommended)" starts a new T3 thread on that machine
-  with the message `/ledger:go <slug> --here`. That thread claims the task,
-  and `--here` keeps it from picking a machine again. This session
-  stays as it is, and this machine claims nothing.
+  with the message `/ledger:go <slug>@<key> --here`, where `<key>` is the
+  key of the task's repo, such as `github.com/me/app`. That thread claims the
+  task in its own checkout of that repo, wherever it is on that machine, and `--here` keeps it from picking a machine again. This session
+  stays as it is, and this machine claims nothing. Every machine must run
+  the same ledger-t3 version: an older one refuses
+  `/ledger:go <slug>@<key> --here`, and this one refuses a relayed
+  `/ledger:go <slug> --here`, which names no repo. If the pick names no task
+  to start there, nothing starts, here or there.
 - "Start here" starts the task in this session, as usual.
 - "Close" starts nothing.
 
 With `"auto": true`, it starts the task on the other machine without asking.
+An earlier "Start on `<host>`" answer for that task then starts nothing.
 `/ledger-t3:fleet` picks a machine for each child task the same way. Its
-question offers "Skip `<slug>`" in place of "Close". A child started on
-another machine counts toward `fleetParallel`, and the parent ledger gets the
-note `fleet dispatched <slug> to <host> in thread <id>`. Fleet does not watch
-that thread; each report names it as `dispatched on <host>`.
+question offers "Skip `<slug>`" in place of "Close". Fleet offers a machine
+only when the pick's output holds exactly one JSON object. A child started on
+another machine counts toward `fleetParallel`. The parent ledger gets the note
+`fleet dispatching <slug>@<key> to <host>` before the launch, and
+`fleet dispatched <slug>@<key> to <host> in thread <id>` after it. Fleet does
+not watch that thread; each report names it as `dispatched on <host>`. When
+T3 Code refuses the launch, fleet records
+`fleet dispatch failed <slug>@<key> on <host>`. When the launch returns another
+error, such as a timeout, fleet does not start that child again, and reports
+its launch result as unknown, so that you check the other machine.
 
 `ledger dispatch pick <slug> --json` shows the choice without starting
 anything. `pick` names the machine, `ask` says whether go asks first,
 `candidates` lists each machine that can take the task with its running
-threads and free space, and `excluded` gives the reason for each machine
-that cannot. Without `--json`, it prints `Pick: <host>` and one line for each
-machine left out. For a task that is not in the backlog, `pick` is `null`.
+threads and free space, `excluded` gives the reason for each machine
+that cannot, and `task` names the task a start there would start, with
+`slug`, `main` and the repo `key`: for a parent, its child. Without
+`--json`, it prints `Pick: <host>` and one line for each machine left out. For a task that is not in the backlog, `pick` is `null`.
 The command only reads the live file, which `/ledger:go` and `/ledger-t3:fleet`
 write. When that file is missing or more than 5 minutes old, it picks this
 machine.
@@ -1002,7 +1015,14 @@ a space or another whitespace character.
 To make the child task in the other repository, run `ledger task new` with
 `--repo <path>`. It makes the backlog task as if you ran it in that repository.
 `ledger go` also takes `--repo`. `--repo` does not work with `--here` or
-`--stack`, because both build on the current worktree.
+`--stack`, because both build on the current worktree. `ledger go
+<slug>@<repo>` names the repo by its key, or by its path for a repo with no
+remote. Unlike `--repo <repo>`, it looks up the key before a folder of that
+name, and never takes it as a label. When go finds no checkout here
+of the repo named, it pulls the store first and looks again. A path that is
+no checkout on this machine may be another machine's: go then starts the task
+in this machine's checkout of the repo whose ledger of the task names that
+path.
 
 `/ledger:go <parent>` can pick a child task in another repository. It then
 starts that task there, with `ledger go <child> --repo <main checkout>`, marks

@@ -38,13 +38,15 @@ test('/ledger:help says what /ledger:deploy does in T3 Code', plugins, async ($,
   expect(deploy.join('\n')).toContain('--machine <name>')
 })
 
-test('/ledger:help through the Skill tool answers with the same list', plugins, async ($, on) => {
+test('/ledger:help through the Skill tool answers with the same list, /ledger-t3:fleet included, as context of its result', plugins, async ($, on) => {
   world(on, {}, { cwd: CWD })
 
   const typed = await $.command.run({ command: 'ledger:help' })
   const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:help' })
 
-  expect(answer.deny).toBe(typed.text)
+  expect(answer.deny).toBeUndefined()
+  expect(fleetLine(answer.context?.join('\n'))).toContain('retire')
+  expect(answer.context?.join('\n')).toBe(typed.text)
 })
 
 // /ledger:deploy

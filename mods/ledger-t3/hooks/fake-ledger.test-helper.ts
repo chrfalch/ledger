@@ -139,7 +139,8 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
     }))
     on('command.run', { command: 'ledger:help' }, async () => ({ text: CORE_HELP }))
     on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
-      if (e.skill === 'ledger:help') return { deny: CORE_HELP }
+      // As the ledger mod answers a command it answers by text alone: a result, with the text as context.
+      if (e.skill === 'ledger:help') return { result: { success: true, commandName: 'ledger:help', status: 'inline' as const }, context: [CORE_HELP] }
       if (e.skill === 'ledger:retire') return { deny: shown(await $.process.run([BIN, 'task', 'retire', ...words(e.args)], {}).catch(() => NOT_RUN)) }
       if (e.skill !== 'ledger:go') return next(e)
       if (e.agentId !== undefined) return { deny: 'Only the main session can switch tasks with /ledger:go.' }
@@ -204,7 +205,8 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
  * hands it on. With no `t3`, the session runs outside T3 Code: there is no t3-code server to call. In T3, t3_thread_list
  * names `thread`, THREAD unless given, as the calling thread, and answers with an error where `t3` fails. `machines` gives
  * the linked T3 environments the t3-code server answers with; `t3Calls` records those calls and `launches` each launch.
- * `files` are the files fs.read finds, by path. `missing` are folders fs.stat does not find, where no process starts.
+ * `files` are the files fs.read finds, by path, which fs.stat calls files. `missing` are folders fs.stat does not find,
+ * where no process starts.
  */
 export function world(
   on: On,
@@ -251,7 +253,9 @@ export function world(
     return next(e)
   })
   on('fs.stat', async (_, e) =>
-    missing.includes(e.path) ? { deny: `ENOENT: no such file or directory, stat '${e.path}'` } : { value: { kind: 'directory', size: 0, mtimeMs: 0, isLink: false } },
+    missing.includes(e.path)
+      ? { deny: `ENOENT: no such file or directory, stat '${e.path}'` }
+      : { value: { kind: e.path in files ? 'file' : 'directory', size: 0, mtimeMs: 0, isLink: false } },
   )
   on('fs.read', async (_, e) => {
     const text = files[e.path]

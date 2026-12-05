@@ -405,20 +405,26 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    at the session lookup, launches nothing and keeps the pick.
    A `--here` run uses the offer up and starts here. A `--dispatch` run
    stops with the text of the launch: `launchT3Thread` in `t3.ts` calls
-   `t3_thread_launch` with `/ledger:go <slug> --here`, so the machine that
-   gets the task does not pick again. With `dispatch.auto`, the hook
+   `t3_thread_launch` with `/ledger:go <slug>@<key> --here`, where
+   `<slug>@<key>` is the `task` the pick printed, with the key of its repo, so the machine that gets
+   the task does not pick again, and starts that task of that repo. With `dispatch.auto`, the hook
    launches at once. Fleet runs the same pick in Bash, from
    `mods/ledger-t3/commands/fleet.md`. The add-on's `Bash` hook stores
-   what it printed as the `dispatchOffer` too, marked `fleet`. The
+   what it printed as the `dispatchOffer` too, marked `fleet`, only when the
+   output holds exactly one JSON object and its pick names a task. The
    operator's "Start on <host>" answer then sets `dispatchApproved`; "Start
    here" approves nothing for such an offer. Fleet calls `t3_thread_launch`
    itself, and the `t3_thread_launch` hook refuses a launch of
-   `/ledger:go <slug> --here` unless it goes to the environment the
-   operator approved, or with `dispatch.auto` to the one the pick named.
+   `/ledger:go <slug> --here` unless it names the pick's task as
+   `<slug>@<key>` and goes to the environment the operator approved, or
+   with `dispatch.auto` to the one the pick named. Either holds only while
+   the session's latest offer is of that task: a newer pick of another
+   task, or one that names no task, ends it. An answer approves an
+   offer only when its question names the offer's slug.
    Each launch it allows uses that approval or offer up. Only the main
    session takes part: the `Bash` hook stores no offer for a subagent's
    pick, and the `t3_thread_launch` hook refuses a subagent's launch of
-   `/ledger:go <slug> --here` before it checks the approval, so the main
+   `/ledger:go <slug>@<key> --here` before it checks the approval, so the main
    session's approval stays.
 
 The add-on's `AskUserQuestion` hook compares the offer shown with the offer
@@ -428,10 +434,15 @@ again, even after a hook of a nested event wrote a newer one; the plugin
 tests show this [observed].
 
 On the machine that gets the task, the prompt is T3's relay line followed by
-exactly `/ledger:go <slug> --here`. `relayedHereSlug` in `dispatch.ts` reads
-that slug, and `approveRelayedHere` sets `dispatchApproved` to `--here` for
-it, so the model there may run the command once in that turn. A prompt with
-any other text approves nothing. When a `--here` run stops on a cause only a
+exactly `/ledger:go <slug>@<key> --here`. `relayedHereTarget` in
+`dispatch.ts` reads `<slug>@<key>`, and `approveRelayedHere` sets
+`dispatchApproved` to `--here` for it, so the model there may run the
+command once in that turn. The core passes `<slug>@<key>` to `ledger go`,
+and `goRepo` in `cli.ts` finds this machine's checkout of the repo of
+that key (`repoHere`) before any folder of that name, pulling the store
+first when it finds none; it never takes the key as another repo's label.
+A prompt with any other text approves nothing, and so does a bare
+`/ledger:go <slug> --here`, which names no repo. When a `--here` run stops on a cause only a
 person can clear, as when `ledger go` or the session lookup exits 6, the
 core's `needsOperatorArgs` writes `ledger.goStart` with phase `stopped`.
 `takeGoStart` stores the stop as `ledger-t3.hereNeedsOperator` and names

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { Failure } from '../tools/ledger/failure.js';
@@ -313,6 +313,33 @@ for (const { form, repo } of [
     assert.ok(existsSync(path.join(hub, '.claude/worktrees/hub-task')), `not started in hub:\n${output(ran)}`);
   });
 }
+
+test('ledger go <slug>@<key> starts the task of the repo with that key, not of a checkout in a folder of that name here', async (t) => {
+  const a = await machineA(t);
+  const hub = hubOf(a);
+  ok(await runHere(a, ['task', 'new', 'hub-task', '--goal', 'In hub.'], { cwd: hub }));
+  ok(await runHere(a, ['task', 'new', 'hub-task', '--goal', 'In app.'], { cwd: a.app }));
+  mkdirSync(path.join(a.h, path.dirname(HUB_KEY)), { recursive: true });
+  symlinkSync(a.app, path.join(a.h, HUB_KEY));
+
+  const ran = await runHere(a, ['go', `hub-task@${HUB_KEY}`], { cwd: a.h });
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.ok(existsSync(path.join(hub, '.claude/worktrees/hub-task')), `not started in hub:\n${output(ran)}`);
+  assert.equal(existsSync(worktreeOf(a, 'hub-task')), false, 'started in the checkout the folder of that name holds');
+});
+
+test('ledger go <slug>@<key> never starts the task of another repo whose label is that key', async (t) => {
+  const a = await machineA(t);
+  const mirror = hubOf(a);
+  git(a.h, mirror, 'remote', 'set-url', 'origin', `https://mirror.example/${HUB_KEY}.git`);
+  ok(await runHere(a, ['task', 'new', 'hub-task', '--goal', 'In the mirror.'], { cwd: mirror }));
+
+  const ran = await runHere(a, ['go', `hub-task@${HUB_KEY}`], { cwd: a.h });
+
+  assert.notEqual(ran.status, 0, output(ran));
+  assert.equal(existsSync(path.join(mirror, '.claude/worktrees/hub-task')), false, `started in the repo labelled ${HUB_KEY}:\n${output(ran)}`);
+});
 
 test('ledger go --repo <label> that two repos with no remote of A have exits 6 and names neither by the path of its checkout on A', async (t) => {
   const a = await machineA(t, withoutRemote);
