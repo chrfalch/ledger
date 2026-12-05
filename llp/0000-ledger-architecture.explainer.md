@@ -366,7 +366,41 @@ its T3 environment, free disk space, live claims and repos. It is not
 stays on it, while a host record lives in the store, and git storage pushes
 it as `hosts/<host>.json`. `noteThisHost` in `tools/ledger/this-host.ts`
 writes this machine's record at session start, only when it changed, and
-`ledger hosts` lists every record.
+`ledger hosts` lists every record. The record also holds `diskWarnGb`, the
+machine's own low-disk level (`diskWarnLevel` in `tools/ledger/disk.ts`), so
+another machine can tell whether it is low on space.
+
+Dispatch (D67 in LLP 0001) starts a backlog task on the machine with the most
+room. The data flows in three steps:
+
+1. Before `ledger go`, and when `/ledger:fleet` runs, `readLiveMachines` in
+   `mods/ledger/hooks/t3.ts` asks T3 Code for the environment links, and for
+   the busy threads and the projects of this machine and of each reachable
+   linked one. It passes the result to the hidden `ledger dispatch live`
+   command, and `writeLiveData` in `tools/ledger/dispatch.ts` writes the live
+   file, `~/.claude/ledger-live.json`:
+   `{writtenAt, here, environments: {<id>: {reachable, busy, projects: [{id,
+   repoKey}]}}}`. `readLiveData` returns it only for 5 minutes after
+   `writtenAt`. Outside T3, nothing is written and go starts the task here.
+2. `ledger dispatch pick` calls `pickMachine` in `tools/ledger/dispatch.ts`
+   with the host records, `readDispatchSettings` in
+   `tools/ledger/settings.ts` (the `dispatch` key: `auto`, `model`,
+   `provider`, and `hosts`, the allow list with a `runtimeMode` for each host)
+   and the live file. It returns `{pick, ask, candidates, excluded}`.
+3. `startGo` in `mods/ledger/hooks/register.ts` runs the pick through
+   `dispatchGo`. A pick of another machine is stored as the session's
+   `dispatchOffer`, and go.md asks the operator. The operator's answer sets
+   `dispatchApproved`, which lets the model run `/ledger:go <slug>
+   --dispatch` or `--here` once. `launchT3Thread` in `t3.ts` then calls
+   `t3_thread_launch` with `go <slug>`. With `dispatch.auto`, the hook
+   launches at once. The turn's end clears both state keys. Fleet follows the
+   same pick in `mods/ledger/commands/fleet.md`, with no hook state.
+
+`offlineHosts` in `dispatch.ts` gives the hosts whose environment a fresh live
+file lists as not reachable. `listView` in `tools/ledger/views.ts` and
+`ledger show` mark their tasks `host offline`, and `notGoneHere` in
+`tools/ledger/write.ts` makes `ledger go` refuse such a task with
+`hostOfflineMessage`.
 
 Three stores implement the interfaces:
 

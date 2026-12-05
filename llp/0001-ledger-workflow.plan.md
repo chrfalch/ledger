@@ -228,14 +228,14 @@ progress. Every rule in this spec must work the same with each store.
 **Decision D63 (2026-12-04):** each machine keeps a record of itself in the
 store, one per host: `hosts/<host>.json` in the git clone. The record holds
 the host label, the T3 environment or why it has none (D64), the free disk
-space in whole GB, the slug of each of its active tasks that a session holds
-a live claim on, the main checkout of each repo it works in by repo key, and
+space in whole GB, its own low-disk warning level in GB, the slug of each of
+its active tasks that a session holds a live claim on, the main checkout of each repo it works in by repo key, and
 when it was written. The session start writes the record after its pull, so
 the record costs the pull no time. It runs no extra git call for it. Closing
 the store commits the record, and the push takes it to every machine. It
 writes only when there is no record yet, when the host, environment, reason
-for no environment, claims or repos changed, when free space moved by 5 GB
-or more or came or went, or when the record is more than a day old. The
+for no environment, warning level, claims or repos changed, when free space
+moved by 5 GB or more or came or went, or when the record is more than a day old. The
 time of writing alone is never a change. `ledger hosts` lists
 every record with its age, and only reads the store. No store writes a record
 in which the pre-push scan would find a secret, or one that would not read
@@ -244,8 +244,9 @@ write that fails goes to the hook failure log, with no part of the record in
 it, and never stops the session start. Reason: every write is a commit with git
 storage, so a record written at every session start would fill the history
 with noise. File and SQLite storage keep the record too, but only git
-storage shares it between machines. Nothing acts on a record yet: it only
-tells what each machine is doing. A ledger from before D63 refuses a pull
+storage shares it between machines. `ledger dispatch pick` reads the records
+to choose a machine for a backlog task (D67). A ledger from before D63
+refuses a pull
 that holds `hosts/`, as that is outside its allowlist. So every machine must
 run a ledger with D63 before any machine pushes a record: deploy them
 together.
@@ -669,6 +670,7 @@ The agent changes a task only through `ledger` commands. **Decision D30
 | `ledger store` | `migrate`, `repair`, `check`, `sync` | The store (D1, D9) |
 | `ledger worktrees` | as today | Worktree and build folders |
 | `ledger hosts` | `[--json]` | Reads the record each machine keeps of itself (D63) |
+| `ledger dispatch` | `pick <slug> [--repo <path>] [--json]` | Picks the machine to start a backlog task on (D67) |
 
 `ledger go`, `ledger list` and `ledger show` stay as short forms of the `task`
 commands. `hook` and `session` are for Claude Code and stay out of the normal
@@ -1053,6 +1055,9 @@ Decided 2026-11-24:
   thread it starts is a note `fleet started <child> in thread <id>` in the
   parent ledger, so a later run picks the threads up. Reason: a watch loop
   that never ends would hold the session while children wait for a merge.
+  Since D67, fleet may start a child on another machine, recorded as
+  `fleet dispatched <child> to <host> in thread <id>`. It does not watch
+  that thread.
 
 Decided 2026-11-26:
 
@@ -1230,6 +1235,49 @@ Decided 2026-12-02:
   exits 3; a failed clone, or a slug of several such repos, exits 6.
   Decided on 2026-12-05. Reason: the store keeps only the repo key, git's
   `insteadOf` can map https to ssh, and only a person can fix a failed clone.
+- **D67** `/ledger:go` and `/ledger:fleet` may start a backlog task on
+  another machine. In T3, the plugin hook first asks T3 Code what runs on
+  this machine and on each linked one: `t3_environment_links`, then
+  `t3_thread_list` and `t3_project_list` for each environment that answers.
+  It writes the result to `~/.claude/ledger-live.json`, the live file:
+  `{writtenAt, here, environments: {<id>: {reachable, busy, projects:
+  [{id, repoKey}]}}}`. `busy` counts threads that are running, starting,
+  preparing or queued; a waiting thread waits on a person and does not
+  count. The link status `reachable` marks a machine reachable, and
+  `unreachable` marks it not reachable; any other status leaves its
+  environment out. The live file counts for 5
+  minutes after `writtenAt`. Go does not refresh it when the target is this
+  session's own task or carries `--take-over`.
+  `ledger dispatch pick <slug> --json` reads the host records (D63), the
+  `dispatch` setting and the live file, and picks for a backlog task only.
+  This machine is always a candidate. Another machine is one only when its
+  record has a T3 environment, `dispatch.hosts` in this machine's
+  `~/.claude/ledger-settings.json` names it, the live file is fresh and
+  lists its environment as reachable, it has a T3 project whose repo key is
+  the task's key or an alias, and its record's free space is above its own
+  warning level, `diskWarnGb`. Each machine left out gets a reason. The pick
+  is the candidate that is not low on disk, then with the fewest busy
+  threads, where an unknown count goes last; a tie goes to this machine, then
+  to the first host label. When the pick is another machine, go asks the
+  operator: "Start on <host> (Recommended)", "Start here", "Close"; fleet
+  offers "Skip <slug>" in place of "Close". With `dispatch.auto` true, it
+  starts there without asking. It starts there with `t3_thread_launch`,
+  using the pick's environment and project, `dispatch.provider` and
+  `dispatch.model`, the host's `runtimeMode` from `dispatch.hosts`, and the
+  message `go <slug>`. Only the slug travels; this machine claims nothing,
+  and the new thread claims the task there. The model may answer the
+  question only with the option the operator picked, and an offer ends with
+  the turn. A task active on a host whose environment a fresh live file lists
+  as not reachable shows `host offline` in `ledger list` and `ledger show`;
+  `ledger go` refuses it and never moves it. No machine clones a repo for a
+  task started from another machine: a machine with no T3 project for the
+  repo is no candidate. Decided on 2026-12-05. Reason: the operator works on
+  several machines, and a task should start on the one with the most room.
+  The allow list stays on each machine and is not synced, because which
+  machines may start work here, and with what runtime mode, is this
+  machine's choice. A task never moves off an offline host, because its
+  worktree and claim are there. Cloning on a remote machine waits for its
+  own task.
 
 ## 15. From today to this spec
 
