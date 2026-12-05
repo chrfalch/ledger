@@ -267,3 +267,49 @@ for (const [kind, reply] of [
     expect(w.launches).toEqual([])
   })
 }
+
+const fleetCommand = { command: 'ledger:fleet', args: 'epic' } as const
+const fleetSkill = { tool: 'Skill', skill: 'ledger:fleet', args: 'epic' } as const
+
+test('a typed /ledger:fleet writes what T3 knows of each linked machine to the live file, then runs fleet.md', async ($, on) => {
+  const w = world(on, { [LIVE]: wroteLive }, { cwd: CWD, machines: machines() })
+
+  await $.command.run(fleetCommand)
+
+  expect(w.argvs()).toEqual([liveArgv])
+  expect(w.markdown()).toEqual(fleetCommand)
+})
+
+test('/ledger:fleet through the Skill tool writes the live file, then runs fleet.md', async ($, on) => {
+  const w = world(on, { [LIVE]: wroteLive }, { cwd: CWD, machines: machines() })
+
+  const answer = await $.tool.call(fleetSkill)
+
+  expect(answer.deny).toBeUndefined()
+  expect(w.argvs()).toEqual([liveArgv])
+  expect(w.skills).toEqual([{ skill: 'ledger:fleet', args: 'epic' }])
+})
+
+test('/ledger:fleet outside T3 writes no live file and runs fleet.md as before', async ($, on) => {
+  const w = world(on, {}, { cwd: CWD })
+
+  await $.command.run(fleetCommand)
+  const answer = await $.tool.call(fleetSkill)
+
+  expect(w.argvs()).toEqual([])
+  expect(w.markdown()).toEqual(fleetCommand)
+  expect(answer.deny).toBeUndefined()
+  expect(w.skills).toEqual([{ skill: 'ledger:fleet', args: 'epic' }])
+})
+
+test('/ledger:fleet runs fleet.md when the live file cannot be written', async ($, on) => {
+  const w = world(on, {}, { cwd: CWD, machines: machines() })
+
+  await $.command.run(fleetCommand)
+  const answer = await $.tool.call(fleetSkill)
+
+  expect(w.argvs()).toEqual([liveArgv, liveArgv])
+  expect(w.markdown()).toEqual(fleetCommand)
+  expect(answer.deny).toBeUndefined()
+  expect(w.skills).toEqual([{ skill: 'ledger:fleet', args: 'epic' }])
+})

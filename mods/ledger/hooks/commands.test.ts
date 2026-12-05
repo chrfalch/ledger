@@ -209,6 +209,12 @@ test('/ledger:help says that an agent may start /ledger:fleet, and that a retire
   expect(fleet).toContain('retire')
 })
 
+test('/ledger:help says that /ledger:fleet may start a child task on another machine', () => {
+  const fleet = HELP.split('\n').find(line => line.startsWith('- `/ledger:fleet'))
+
+  expect(fleet).toContain('another machine')
+})
+
 test('/ledger shows the goal, current step and next step of each ledger the session works on', async ($, on) => {
   const parked = task('fix-login', { status: 'parked', parked: { date: '2026-11-10', reason: 'waits for review' } })
   const w = world(on, { [`session ${MAIN} --json`]: session(MAIN, undefined, [task('epic', { parent: { slug: 'umbrella', main: MAIN } }), parked]) }, { cwd: MAIN })

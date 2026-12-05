@@ -995,6 +995,17 @@ export const register: Register = (on, options) => {
     return { ...ran, deny: goDeniedMessage(started.target, started.fields, ran.deny) }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: lookupFailedMessage(next.error.message ?? next.error.kind) }))
 
+  // fleet.md picks a machine for each child with `ledger dispatch pick`, which reads the live file these refresh.
+  on('command.run', { command: 'ledger:fleet' }, async ($, e, next) => {
+    await readLiveMachines($)
+    return next(e)
+  }).catch(async ($, e, next) => next(e))
+
+  on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
+    if (skillName(e.skill) === 'ledger:fleet') await readLiveMachines($)
+    return next(e)
+  }).catch(async ($, e, next) => next(e))
+
   // The model may start /ledger:next only right after the operator picked the clear-point option, and once per pick.
   on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
     if (skillName(e.skill) !== 'ledger:next') return next(e)

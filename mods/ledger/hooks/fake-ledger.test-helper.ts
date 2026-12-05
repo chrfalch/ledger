@@ -128,7 +128,7 @@ export function world(
     if (e.plugin === 'ledger' && e.key === 'armed' && e.value !== null) armed.push(e.value)
     return next(e)
   })
-  for (const command of ['ledger:go', 'ledger:next', 'ledger:close', 'ledger:park']) {
+  for (const command of ['ledger:go', 'ledger:next', 'ledger:close', 'ledger:park', 'ledger:fleet']) {
     on('command.run', { command }, async (_, e) => {
       breakIfBroken('markdown')
       markdown = { command, args: e.args }
