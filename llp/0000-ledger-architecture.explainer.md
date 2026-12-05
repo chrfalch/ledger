@@ -438,6 +438,39 @@ conflicted file:
   or retired there. Only the fetched commit counts, not the commits made here
   that the rebase replayed already. A hand merge that kept such a file is what
   brought a retired task back as a backlog copy.
+- A task record, `backlog/` or `active/`, that both sides changed, as when
+  each machine retired a different child of one parent and copied its report:
+  `mergeRecords` in `tools/ledger/record-merge.ts` merges it field by field,
+  and the merge is staged only when it is a valid record. A field one side
+  changed takes that change. A field both sides changed differently follows
+  its rule. Children are matched by slug and main checkout, and a child entry
+  both changed keeps the higher mark: retired, then started, then none.
+  `notes`, `report` and `childNotes` keep the remote's text, then each block
+  added here that the remote did not add too. A block is a `### ` heading with the lines
+  under it, or a single line. Decisions, constraints and step reports merge
+  the same way, item by item. A question both changed keeps the one with
+  `resolved` when that is the only difference. Labels merge as sets. A plan
+  step's status moves forward: todo, red, green, reviewed, done.
+  `reviewRounds` takes the higher count, and `created` the earlier time.
+  Where the order differs, the remote's comes first, then what was added here.
+
+A record merge still stops the sync when both sides changed the same field
+and no rule combines the two. Every case below is about a field both sides
+changed; a field only one side changed takes that side's value as it is. Examples are `goal`, `next`, `stage`, `status`
+or `claim`, or a step's text. Notes and the other appended lists combine when
+this machine only added entries after all the earlier ones, and the remote
+still holds each earlier entry, in the same order, with new entries anywhere
+between them. That is the case when the sync replays a second commit made here
+after the remote's additions. The sync stops when a side changed or removed an
+earlier entry, when this machine added an entry amid the earlier ones (appending
+it would move it under another heading), or when both added the same heading
+with different text. Other cases are one child
+with the same mark on two dates, a child removed on one side and changed on the
+other, a side that lists one child, question or step twice, and a merge that
+would leave no label. The hand-merge message names those fields, one line per
+record: `<path>: <field>, <field> changed on both machines`. A merge that is
+not a valid record stops the sync too, with the line
+`<path>: the merged record is not valid: <reason>`.
 
 The rebase then continues, and a commit that changes nothing is skipped. After
 a rebase, `keepArchiveCopies` restores, in a commit of its own, any archive

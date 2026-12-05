@@ -1,0 +1,310 @@
+{
+  "version": 1,
+  "slug": "expo-swiftpm-default",
+  "kind": "code",
+  "labels": [
+    "expo-sdk"
+  ],
+  "parent": {
+    "slug": "expo-swift-manifests"
+  },
+  "order": 44,
+  "main": "/repos/machine-a/expo",
+  "goal": "Goal 1.",
+  "plan": {
+    "steps": []
+  },
+  "decisions": [
+    {
+      "text": "Decision 2.",
+      "reason": "Reason 3.",
+      "tag": "observed",
+      "date": "2026-11-30"
+    }
+  ],
+  "constraints": [],
+  "questions": [],
+  "stepReports": [],
+  "report": [],
+  "children": [
+    {
+      "slug": "expo-swiftpm-flag-schema",
+      "suffix": "(retired 2026-11-27)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-11-27"
+      }
+    },
+    {
+      "slug": "expo-swiftpm-blocking-modules",
+      "suffix": "(retired 2026-11-27)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-11-27"
+      }
+    },
+    {
+      "slug": "expo-swiftpm-podfile-plugins-audit",
+      "main": "/repos/machine-a/expo",
+      "suffix": "(retired 2026-11-30)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "slug": "expo-new-projects-swiftpm",
+      "main": "/repos/machine-a/expo",
+      "suffix": ""
+    },
+    {
+      "slug": "spm-camera-barcode-companion-sync",
+      "main": "/repos/machine-a/expo",
+      "suffix": "(retired 2026-12-02)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-12-02"
+      }
+    },
+    {
+      "slug": "spm-podfile-compile-switches",
+      "main": "/repos/machine-a/expo",
+      "suffix": "(started 2026-11-30)",
+      "mark": {
+        "kind": "started",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "slug": "spm-sqlite-build-variants",
+      "main": "/repos/machine-a/expo",
+      "suffix": "(retired 2026-11-30)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "slug": "spm-podfile-dependency-switches",
+      "main": "/repos/machine-a/expo",
+      "suffix": "(retired 2026-11-30)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "slug": "spm-app-target-build-settings",
+      "main": "/repos/machine-a/expo",
+      "suffix": "(retired 2026-12-03)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-12-03"
+      }
+    },
+    {
+      "slug": "spm-sqlite-api-armor-parity",
+      "suffix": "(retired 2026-11-30)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "slug": "spm-sqlite-c-settings-channel",
+      "suffix": "(retired 2026-11-30)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "slug": "spm-sqlite-checked-in-manifest",
+      "suffix": "(retired 2026-11-30)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "slug": "spm-sqlite-auto-source-fallback",
+      "suffix": "(retired 2026-11-30)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "slug": "spm-sqlite-vec-ios-binary",
+      "suffix": "(retired 2026-11-30)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "slug": "spm-sqlite-settings-header",
+      "suffix": "(retired 2026-11-30)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "slug": "spm-sqlite-vec-binary",
+      "suffix": "(retired 2026-11-30)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "slug": "spm-sqlite-source-package",
+      "main": "/repos/machine-a/expo",
+      "suffix": "(started 2026-11-30)",
+      "mark": {
+        "kind": "started",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "slug": "spm-sqlite-config-header",
+      "main": "/repos/machine-a/expo",
+      "suffix": "(started 2026-11-30)",
+      "mark": {
+        "kind": "started",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "slug": "spm-expo-dependents-module",
+      "suffix": ""
+    },
+    {
+      "slug": "spm-warn-podfile-only-keys",
+      "main": "/repos/machine-b/expo",
+      "suffix": "(retired 2026-12-03)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-12-03"
+      }
+    },
+    {
+      "slug": "spm-libdav1d-dependency-gate",
+      "main": "/repos/machine-b/expo",
+      "suffix": "(started 2026-12-01)",
+      "mark": {
+        "kind": "started",
+        "date": "2026-12-01"
+      }
+    },
+    {
+      "slug": "spm-app-package-dependencies",
+      "main": "/repos/machine-b/expo",
+      "suffix": "(retired 2026-12-03)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-12-03"
+      }
+    },
+    {
+      "slug": "spm-sqlite-manifest",
+      "suffix": "(retired 2026-11-30)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-11-30"
+      }
+    },
+    {
+      "slug": "cocoapods-precompiled-libdav1d-gate",
+      "main": "/repos/machine-b/expo",
+      "suffix": "(started 2026-12-01)",
+      "mark": {
+        "kind": "started",
+        "date": "2026-12-01"
+      }
+    },
+    {
+      "slug": "spm-sqlite-vec-framework",
+      "main": "/repos/machine-b/expo",
+      "suffix": "(started 2026-12-01)",
+      "mark": {
+        "kind": "started",
+        "date": "2026-12-01"
+      }
+    },
+    {
+      "slug": "spm-transitive-fallback",
+      "main": "/repos/machine-b/expo",
+      "suffix": "(retired 2026-12-03)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-12-03"
+      }
+    },
+    {
+      "slug": "spm-pod-vs-product-name",
+      "main": "/repos/machine-b/expo",
+      "suffix": "(retired 2026-12-03)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-12-03"
+      }
+    },
+    {
+      "slug": "spm-consumer-floor-direct-providers",
+      "main": "/repos/machine-b/expo",
+      "suffix": "(started 2026-12-01)",
+      "mark": {
+        "kind": "started",
+        "date": "2026-12-01"
+      }
+    },
+    {
+      "slug": "spm-sqlite-vec-cocoapods",
+      "main": "/repos/machine-b/expo",
+      "suffix": "(retired 2026-12-03)",
+      "mark": {
+        "kind": "retired",
+        "date": "2026-12-03"
+      }
+    }
+  ],
+  "notes": [
+    "Text 4.",
+    "Text 5.",
+    "## Child reports",
+    "### expo-swiftpm-podfile-plugins-audit",
+    "Text 6.",
+    "",
+    "### spm-podfile-dependency-switches",
+    "Text 7.",
+    "",
+    "### spm-sqlite-build-variants",
+    "Text 8.",
+    "",
+    "### spm-camera-barcode-companion-sync",
+    "Text 9.",
+    "Text 10.",
+    "Text 11.",
+    "",
+    "### spm-transitive-fallback",
+    "Text 12.",
+    "",
+    "### spm-pod-vs-product-name",
+    "Text 13.",
+    "",
+    "### spm-warn-podfile-only-keys",
+    "Text 14.",
+    "",
+    "### spm-sqlite-vec-cocoapods",
+    "Text 15.",
+    "",
+    "### spm-app-package-dependencies",
+    "Text 16.",
+    "",
+    "### spm-app-target-build-settings",
+    "Text 17."
+  ],
+  "next": ""
+}
