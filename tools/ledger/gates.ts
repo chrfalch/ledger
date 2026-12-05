@@ -147,7 +147,7 @@ export const ALL_GATE_NAMES: readonly string[] = [PLAN_GATE, ...GATE_NAMES, RETR
 /** The task the gate `gate` asks about: `slug`, by default the task of the worktree `context.cwd` is in. */
 export function gateTask(context: Context, gate: string, slug?: string): { task: Task; ref: Required<TaskRef>; tasks: Task[] } {
   const name = slug ?? currentTask(context.store, context.cwd)?.slug ?? fail(`No task has the worktree you are in, so name one: ledger task gate ${gate} <slug>`);
-  const ref = taskRef(context.cwd, name);
+  const ref = taskRef(context.cwd, name, context.store);
   const tasks = findTasks(context.store);
   return { task: theTask(tasks, ref), ref, tasks };
 }

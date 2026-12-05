@@ -379,7 +379,7 @@ and 6 the same way.
 | 0 | It worked. |
 | 1 | It failed for a reason no other code names. The message says why and what to do. |
 | 2 | `ledger go` found no backlog task with that slug; `ledger task claim`, `touch` or `release` got no usable session id or a task that is not active; `touch --all` or `release --all` got a slug too; or `ledger deploy --latest` got an argument other than `--json`. `claim` takes no `--all`. |
-| 3 | Another session holds the task, or the task belongs to another repo. |
+| 3 | Another session holds the task, or the task belongs to another repo. `ledger go` also exits 3 when this machine has no known checkout of the task's repo, or of the repo that `--repo` names. |
 | 4 | The backlog ledger has no `- main:` line, so its repo is unknown. |
 | 5 | `ledger go` started the task, but its package install failed. |
 | 6 | A person must act first. Running it again changes nothing. |
@@ -387,7 +387,9 @@ and 6 the same way.
 Exit 6 covers, for example: a conflict in git storage, a file in the clone
 that is not a ledger, `gh` not installed or not signed in, a retire that needs
 `--force`, `ledger task done` for a PR that is not merged, a slug that needs
-`--revive`, a `--repo` label that more than one repo has, and
+`--revive`, a `--repo` label that more than one repo has, a slug that two
+repos with no remote and the same folder name both have, a `<slug>@<path>`
+whose path maps to no checkout of its repo on this machine, and
 `ledger deploy --latest` on a main checkout with changes of its own. It also
 covers a slug that two live ledgers of one repo share, given to
 `ledger notes --task`, to `ledger task park`, `unpark`, `block`, `unblock`,
@@ -659,10 +661,39 @@ names it, and `git -C ~/.claude/ledger-data branch --show-current` prints it.
 When git cannot check whether commits were lost, the sync says so and stops.
 It does not report lost commits in that case.
 
-A ledger names its repository by its full path, in `- main:`. A command such
-as `ledger park <slug>` finds a task of another machine only when the
-repository is at the same path on both machines. `ledger show <slug> --repo
-<name>` finds it anyway.
+A ledger names its repository by its full path, in `- main:`. That path can
+differ on another machine. A command finds the task by its repository, not by
+the path:
+
+- A repository with a remote is the same repository on each machine.
+- A repository with no remote matches a checkout here that also has no remote
+  and has the same folder name, when its stored path holds no checkout here.
+- When the stored path is not a checkout of that repository on this machine,
+  the command uses this machine's checkout: the one in this machine's host
+  record, the one you run the command in, or the one `--repo` names.
+- `ledger go`, `ledger task retire` and the `ledger tree` commands read the
+  paths in parent lines and child lines the same way. When this machine has no
+  known checkout of a child's repository, `ledger tree show` lists the child
+  as missing.
+- A `<slug>@<path>` whose path maps to no checkout here stops the command with
+  exit code 6. So does a path in a parent or child line that the ledgers of
+  two repositories name. `ledger go` and `ledger task retire` only warn when
+  it is the parent line. Retire still updates a parent whose ledger the
+  store keeps under exactly that path.
+- `ledger go <slug> --repo <repo>` takes a path, or the key, alias or label of
+  the repository, such as `me/app`.
+- When `ledger go` starts such a task, the task's ledger and its parent's
+  child line get this machine's paths.
+- When `ledger task retire` archives such a task, the `- main:` line and the
+  parent line of the archive copy get this machine's paths, when this machine
+  has a checkout of each repository.
+- When two repositories with no remote and the same folder name have the slug,
+  the command stops with exit code 6. Name the one you mean by its key:
+  `ledger go <slug> --repo <key>`.
+- When this machine has no known checkout of the repository, `ledger go` stops
+  with exit code 3 and asks for `--repo`. This also holds when `--repo` names
+  a key, alias or label and this machine has no known checkout of that
+  repository.
 
 ### Parent tasks
 

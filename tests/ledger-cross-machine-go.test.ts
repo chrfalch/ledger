@@ -1,0 +1,648 @@
+import assert from 'node:assert/strict';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { git, ok, repository } from './ledger-core-fixtures.js';
+import { answerGh, APP_ORIGIN, hookContextHere, ledgerOkHere, machine, needsOperator, quietEnv, remote, runHere, setUpHere, type Machine } from './ledger-git-fixtures.js';
+
+// Machine A writes the tasks and pushes them; machine B, whose checkout of the same repo sits at another path, works on them.
+
+const worktreeOf = (m: Machine, slug: string): string => path.join(m.app, '.claude/worktrees', slug);
+
+const output = ({ stdout, stderr }: { stdout: string; stderr: string }): string => `stdout:\n${stdout}\nstderr:\n${stderr}`;
+
+/** The repo app of `m` with no remote, so its store key is the path of its checkout. */
+const withoutRemote = (m: Machine): void => {
+  git(m.h, m.app, 'remote', 'remove', 'origin');
+};
+
+/** A repo of `m` at `main` with no remote. */
+function localRepo(m: Machine, main: string): string {
+  repository(m.h, main);
+  git(m.h, main, 'remote', 'remove', 'origin');
+  return main;
+}
+
+/** Machine B, set up after A pushed; A's checkout is then removed, as B's disk does not hold it. */
+async function machineB(t: TestContext, a: Machine, prepare: (b: Machine) => void = () => {}): Promise<Machine> {
+  await ledgerOkHere(a, 'store', 'sync');
+  const b = machine(t, a.bare);
+  prepare(b);
+  answerGh(b.h, { visibility: 'PRIVATE', isEmpty: false });
+  await setUpHere(b);
+  rmSync(a.app, { recursive: true, force: true });
+  return b;
+}
+
+async function machineA(t: TestContext, prepare: (a: Machine) => void = () => {}): Promise<Machine> {
+  const a = machine(t, remote(t));
+  prepare(a);
+  await setUpHere(a);
+  return a;
+}
+
+/** A with a backlog task `slug` of app, and B synced after it. */
+async function backlogOnA(t: TestContext, slug = 'fix-login'): Promise<{ a: Machine; b: Machine }> {
+  const a = await machineA(t);
+  await ledgerOkHere(a, 'task', 'new', slug, '--goal', 'Users cannot log in.');
+  const b = await machineB(t, a);
+  return { a, b };
+}
+
+/** A with a backlog parent `epic` and its backlog child `kid`, both of app, and B synced after it. */
+async function treeOnA(t: TestContext): Promise<{ a: Machine; b: Machine }> {
+  const a = await machineA(t);
+  await ledgerOkHere(a, 'task', 'new', 'epic', '--goal', 'The parent.');
+  await ledgerOkHere(a, 'task', 'new', 'kid', '--goal', 'The child.');
+  await ledgerOkHere(a, 'tree', 'add', 'epic', 'kid');
+  const b = await machineB(t, a);
+  return { a, b };
+}
+
+/** The checkout hub of `m`, whose origin is one address on every machine, so its key is the same on each. */
+function hubOf(m: Machine): string {
+  const hub = repository(m.h, path.join(m.h, 'repos', 'hub'));
+  git(m.h, hub, 'remote', 'set-url', 'origin', 'https://github.com/me/hub.git');
+  return hub;
+}
+
+/**
+ * A with a backlog parent `epic` of hub and its backlog child `kid` of app, so the child's parent line and the parent's
+ * child line hold A's paths; B, with checkouts of both, synced after it.
+ */
+async function crossRepoTreeOnA(t: TestContext, { hubOnB = true } = {}): Promise<{ a: Machine; b: Machine; hubA: string; hubB: string }> {
+  const a = await machineA(t);
+  const hubA = hubOf(a);
+  ok(await runHere(a, ['task', 'new', 'epic', '--goal', 'The parent.'], { cwd: hubA }));
+  await ledgerOkHere(a, 'task', 'new', 'kid', '--goal', 'The child.');
+  await ledgerOkHere(a, 'tree', 'add', `epic@${hubA}`, 'kid');
+  assert.match(await ledgerOkHere(a, 'show', 'kid'), new RegExp(`parent: epic @ ${hubA}`), 'the fixture expects A to store its path in the parent line');
+  let hubB = '';
+  const b = await machineB(t, a, (m) => {
+    if (hubOnB) hubB = hubOf(m);
+  });
+  rmSync(hubA, { recursive: true, force: true });
+  return { a, b, hubA, hubB };
+}
+
+// ------------------------------------------------------------------------------------------ (a) a repo keyed by its remote
+
+test('ledger task park and unpark from B find a backlog task A wrote, by its slug', async (t) => {
+  const { b } = await backlogOnA(t);
+
+  const parked = await runHere(b, ['task', 'park', 'fix-login', '--reason', 'Waits for design.']);
+  assert.equal(parked.status, 0, output(parked));
+  assert.match(await ledgerOkHere(b, 'show', 'fix-login'), /parked .* Waits for design\./);
+
+  const unparked = await runHere(b, ['task', 'unpark', 'fix-login']);
+  assert.equal(unparked.status, 0, output(unparked));
+  assert.doesNotMatch(await ledgerOkHere(b, 'show', 'fix-login'), /Waits for design\./);
+});
+
+test('ledger show from B prints a backlog task A wrote', async (t) => {
+  const { b } = await backlogOnA(t);
+
+  const shown = await runHere(b, ['show', 'fix-login']);
+
+  assert.equal(shown.status, 0, output(shown));
+  assert.match(shown.stdout, /Users cannot log in\./);
+});
+
+test('ledger tree show from B shows a parent A wrote with its child, which B finds', async (t) => {
+  const { b } = await treeOnA(t);
+
+  const ran = await runHere(b, ['tree', 'show', 'epic', '--json']);
+
+  assert.equal(ran.status, 0, output(ran));
+  const { children } = JSON.parse(ran.stdout) as { children: { slug: string; status: string }[] };
+  assert.deepEqual(
+    children.map(({ slug, status }) => ({ slug, status })),
+    [{ slug: 'kid', status: 'backlog' }],
+  );
+});
+
+// B finds the task, but its worktree is on A, so B refuses the claim.
+test('ledger task claim from B finds a task A started, by its slug', async (t) => {
+  const a = await machineA(t);
+  await ledgerOkHere(a, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
+  await ledgerOkHere(a, 'go', 'fix-login');
+  const b = await machineB(t, a);
+
+  const ran = await runHere(b, ['task', 'claim', 'fix-login', '--session', 's1', '--json']);
+
+  assert.doesNotMatch(`${ran.stdout}${ran.stderr}`, /No task ledger has the slug|No task fix-login/, output(ran));
+  assert.match(`${ran.stdout}${ran.stderr}`, /fix-login/);
+  assert.equal(ran.status, 1, output(ran));
+  assert.match(`${ran.stdout}${ran.stderr}`, /not on this machine/);
+});
+
+test('ledger task retire --dry-run from B finds a backlog task A wrote, by its slug', async (t) => {
+  const { b } = await backlogOnA(t);
+
+  const ran = await runHere(b, ['task', 'retire', 'fix-login', '--dry-run']);
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.match(ran.stdout, /fix-login/);
+});
+
+// ------------------------------------------------------------------------------------ (b) a parent and child written on A
+
+const childLine = (parent: string, slug: string): string => parent.split('\n').find((line) => line.startsWith(`- ${slug}`)) ?? assert.fail(`no line for ${slug}:\n${parent}`);
+
+test('ledger go of a child A wrote in the repo of its parent starts it under B, and the child and its line name B, not A', async (t) => {
+  const { a, b } = await treeOnA(t);
+
+  const ran = await runHere(b, ['go', 'kid']);
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.doesNotMatch(ran.stderr, /is not marked started/);
+  assert.ok(existsSync(worktreeOf(b, 'kid')), 'no worktree for kid under B');
+  const child = await ledgerOkHere(b, 'show', 'kid');
+  const line = childLine(await ledgerOkHere(b, 'show', 'epic'), 'kid');
+  assert.ok(!child.includes(a.h), `the child still names A:\n${child}`);
+  assert.ok(!line.includes(a.h), `the parent's line still names A: ${line}`);
+});
+
+test('ledger go of a child A wrote under a parent of another repo starts it under B, and both links then hold B\'s paths', async (t) => {
+  const { a, b, hubB } = await crossRepoTreeOnA(t);
+  // B has worked in its checkout of hub before, so its host record names it.
+  const env = { ...quietEnv(b), LEDGER_TEST_NO_HOST_RECORD: '' };
+  await hookContextHere(b, hubB, env);
+
+  const ran = await runHere(b, ['go', 'kid'], { env });
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.doesNotMatch(ran.stderr, /is not marked started/);
+  assert.ok(existsSync(worktreeOf(b, 'kid')), 'no worktree for kid under B');
+  const child = await ledgerOkHere(b, 'show', 'kid');
+  const line = childLine(ok(await runHere(b, ['show', 'epic'], { cwd: hubB })), 'kid');
+  assert.match(child, new RegExp(`parent: epic @ ${hubB}`));
+  assert.ok(!child.includes(a.h), `the child still names A:\n${child}`);
+  assert.match(line, new RegExp(`kid @ ${b.app}`));
+});
+
+/** The environment of B once its host record names its checkout of app, as after B worked there. */
+async function appRecordedOn(b: Machine): Promise<NodeJS.ProcessEnv> {
+  const env = { ...quietEnv(b), LEDGER_TEST_NO_HOST_RECORD: '' };
+  await hookContextHere(b, b.app, env);
+  return env;
+}
+
+test('ledger go of a parent A wrote in hub, from B\'s hub, starts its child in app under B', async (t) => {
+  const { a, b, hubB } = await crossRepoTreeOnA(t);
+  const env = await appRecordedOn(b);
+
+  const ran = await runHere(b, ['go', 'epic', '--json'], { cwd: hubB, env });
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.ok(existsSync(worktreeOf(b, 'kid')), 'no worktree for kid under B');
+  const { children } = JSON.parse(ran.stdout) as { children: { slug: string; main: string; status: string }[] };
+  assert.ok(children.every(({ main }) => !main.startsWith(a.h)), `go lists a child by A's path:\n${ran.stdout}`);
+  assert.ok(children.every(({ status }) => status !== 'missing'), `go lists a child as missing:\n${ran.stdout}`);
+});
+
+test('ledger tree order from B\'s hub orders the child in app that A wrote', async (t) => {
+  const { b, hubB } = await crossRepoTreeOnA(t);
+  const env = await appRecordedOn(b);
+
+  const ran = await runHere(b, ['tree', 'order', 'epic', `kid@${b.app}`], { cwd: hubB, env });
+
+  assert.equal(ran.status, 0, output(ran));
+});
+
+test('ledger tree show from B\'s hub lists the child in app that A wrote, by B\'s checkout and not as missing', async (t) => {
+  const { a, b, hubB } = await crossRepoTreeOnA(t);
+  const env = await appRecordedOn(b);
+
+  const ran = await runHere(b, ['tree', 'show', 'epic', '--json'], { cwd: hubB, env });
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.ok(!ran.stdout.includes(a.h), `the listing names A's home ${a.h}:\n${ran.stdout}`);
+  const { children } = JSON.parse(ran.stdout) as { children: { slug: string; main: string; status: string }[] };
+  assert.deepEqual(
+    children.map(({ slug, status }) => ({ slug, status })),
+    [{ slug: 'kid', status: 'backlog' }],
+  );
+});
+
+test('ledger tree next from B\'s hub names the child in app that A wrote', async (t) => {
+  const { a, b, hubB } = await crossRepoTreeOnA(t);
+  const env = await appRecordedOn(b);
+
+  const ran = await runHere(b, ['tree', 'next', 'epic'], { cwd: hubB, env });
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.match(ran.stdout, /\bkid\b/);
+  assert.ok(!ran.stdout.includes(a.h), `the answer names A's home ${a.h}:\n${ran.stdout}`);
+});
+
+test('when B knows no checkout of the repo of a child line, ledger tree show still lists that child, as missing', async (t) => {
+  const { b, hubB } = await crossRepoTreeOnA(t);
+
+  const ran = await runHere(b, ['tree', 'show', 'epic', '--json'], { cwd: hubB });
+
+  assert.equal(ran.status, 0, output(ran));
+  const { children } = JSON.parse(ran.stdout) as { children: { slug: string; status: string }[] };
+  assert.deepEqual(
+    children.map(({ slug, status }) => ({ slug, status })),
+    [{ slug: 'kid', status: 'missing' }],
+  );
+});
+
+// ---------------------------------------------------------------------------------------------------------- (c) --repo
+
+test('ledger go --repo <label> from outside any checkout on B starts the task in B\'s checkout', async (t) => {
+  const { b } = await backlogOnA(t);
+  // B has worked in its checkout before, so its host record names it.
+  const env = { ...quietEnv(b), LEDGER_TEST_NO_HOST_RECORD: '' };
+  await hookContextHere(b, b.app, env);
+
+  const ran = await runHere(b, ['go', 'fix-login', '--repo', 'app'], { cwd: b.h, env });
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.ok(existsSync(worktreeOf(b, 'fix-login')), 'no worktree for fix-login under B');
+});
+
+test('ledger go --repo <label> exits 3 when this machine knows no checkout of that repo', async (t) => {
+  const { b } = await backlogOnA(t);
+
+  const ran = await runHere(b, ['go', 'fix-login', '--repo', 'app'], { cwd: b.h });
+
+  assert.equal(ran.status, 3, output(ran));
+  assert.equal(existsSync(worktreeOf(b, 'fix-login')), false, 'a worktree was made');
+});
+
+test('ledger go --repo <path> from outside any checkout on B still starts the task in B\'s checkout', async (t) => {
+  const { b } = await backlogOnA(t);
+
+  const ran = await runHere(b, ['go', 'fix-login', '--repo', b.app], { cwd: b.h });
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.ok(existsSync(worktreeOf(b, 'fix-login')), 'no worktree for fix-login under B');
+});
+
+const HUB_KEY = 'github.com/me/hub';
+const OLD_HUB_KEY = 'github.com/me/old-hub';
+
+for (const { form, repo } of [
+  { form: 'key', repo: HUB_KEY },
+  { form: 'alias', repo: OLD_HUB_KEY },
+  { form: 'label', repo: 'me/hub' },
+]) {
+  test(`ledger go --repo <${form}> from outside any checkout starts the task in the checkout its ledger names, which no host record names`, async (t) => {
+    const a = await machineA(t);
+    const hub = hubOf(a);
+    ok(await runHere(a, ['task', 'new', 'hub-task', '--goal', 'In hub.'], { cwd: hub }));
+    writeFileSync(path.join(a.h, '.claude/ledger-aliases-git.json'), JSON.stringify({ [OLD_HUB_KEY]: HUB_KEY }));
+
+    const ran = await runHere(a, ['go', 'hub-task', '--repo', repo], { cwd: a.h });
+
+    assert.equal(ran.status, 0, output(ran));
+    assert.ok(existsSync(path.join(hub, '.claude/worktrees/hub-task')), `not started in hub:\n${output(ran)}`);
+  });
+}
+
+test('ledger go --repo <label> that two repos with no remote of A have exits 6 and names neither by the path of its checkout on A', async (t) => {
+  const a = await machineA(t, withoutRemote);
+  await ledgerOkHere(a, 'task', 'new', 'twin', '--goal', 'In the first app.');
+  const other = localRepo(a, path.join(a.h, 'work', 'app'));
+  ok(await runHere(a, ['task', 'new', 'twin', '--goal', 'In the second app.'], { cwd: other }));
+  const b = await machineB(t, a, withoutRemote);
+  rmSync(other, { recursive: true, force: true });
+
+  const text = needsOperator(await runHere(b, ['go', 'twin', '--repo', 'app'], { cwd: b.h }));
+
+  assert.match(text, /--repo/);
+  assert.ok(!text.includes(a.h), `the message names A's home ${a.h}:\n${text}`);
+});
+
+// ------------------------------------------------------------------------------------------------ (d) a repo with no remote
+
+test('with no remote on either machine, ledger go from B\'s checkout of app starts the task A wrote in its own app', async (t) => {
+  const a = await machineA(t, withoutRemote);
+  await ledgerOkHere(a, 'task', 'new', 'solo', '--goal', 'No remote.');
+  const b = await machineB(t, a, withoutRemote);
+
+  const ran = await runHere(b, ['go', 'solo']);
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.ok(existsSync(worktreeOf(b, 'solo')), 'no worktree for solo under B');
+  assert.match(await ledgerOkHere(b, 'show', 'solo'), /No remote\./);
+});
+
+test('a checkout with a remote does not take the task of a checkout with no remote, even with the same folder name', async (t) => {
+  const a = await machineA(t, withoutRemote);
+  await ledgerOkHere(a, 'task', 'new', 'solo', '--goal', 'No remote.');
+  const b = await machineB(t, a);
+
+  const ran = await runHere(b, ['go', 'solo']);
+
+  assert.equal(ran.status, 3, output(ran));
+  assert.match(output(ran), /--repo/);
+  assert.ok(!output(ran).includes(a.h), output(ran));
+  assert.equal(existsSync(worktreeOf(b, 'solo')), false, 'a worktree was made');
+});
+
+test('when two repos with no remote and the folder name app both have the slug, ledger go from B exits 6 and names --repo', async (t) => {
+  const a = await machineA(t, withoutRemote);
+  await ledgerOkHere(a, 'task', 'new', 'twin', '--goal', 'In the first app.');
+  const other = localRepo(a, path.join(a.h, 'work', 'app'));
+  ok(await runHere(a, ['task', 'new', 'twin', '--goal', 'In the second app.'], { cwd: other }));
+  const b = await machineB(t, a, withoutRemote);
+  rmSync(other, { recursive: true, force: true });
+
+  const text = needsOperator(await runHere(b, ['go', 'twin']));
+
+  assert.match(text, /--repo/);
+  assert.equal(existsSync(worktreeOf(b, 'twin')), false, 'a worktree was made');
+});
+
+// -------------------------------------------------------------------------------------------- (e) no checkout of the repo
+
+test('when B has no checkout of the repo of A\'s task, ledger go names --repo and not the path of A\'s home', async (t) => {
+  const a = await machineA(t);
+  const lib = repository(a.h, path.join(a.h, 'repos', 'lib'));
+  git(a.h, lib, 'remote', 'set-url', 'origin', 'https://github.com/me/lib.git');
+  ok(await runHere(a, ['task', 'new', 'lib-task', '--goal', 'In lib.'], { cwd: lib }));
+  const b = await machineB(t, a);
+  rmSync(lib, { recursive: true, force: true });
+
+  const ran = await runHere(b, ['go', 'lib-task']);
+
+  assert.notEqual(ran.status, 0, output(ran));
+  const text = `${ran.stdout}${ran.stderr}`;
+  assert.match(text, /--repo/);
+  assert.ok(!text.includes(a.h), `the message names A's home ${a.h}:\n${text}`);
+});
+
+test('a <slug>@<path> of A\'s, whose repo B has no checkout of, names the slug and --repo, and not the path of A\'s home', async (t) => {
+  const { a, b, hubA } = await crossRepoTreeOnA(t, { hubOnB: false });
+
+  const ran = await runHere(b, ['tree', 'show', `epic@${hubA}`]);
+
+  assert.notEqual(ran.status, 0, output(ran));
+  assert.match(ran.stderr, /\bepic\b/);
+  assert.match(ran.stderr, /--repo/);
+  assert.ok(!ran.stderr.includes(a.h), `the message names A's home ${a.h}:\n${ran.stderr}`);
+});
+
+test('ledger go of a child whose parent\'s repo B has no checkout of warns with --repo, and not the path of A\'s home', async (t) => {
+  const { a, b } = await crossRepoTreeOnA(t, { hubOnB: false });
+
+  const ran = await runHere(b, ['go', 'kid']);
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.match(ran.stderr, /kid is not marked started in epic/);
+  assert.match(ran.stderr, /--repo/);
+  assert.ok(!ran.stderr.includes(a.h), `the warning names A's home ${a.h}:\n${ran.stderr}`);
+});
+
+// ------------------------------------------------------------------------------------- (f) which repo a stored path names
+
+/** The checkout of `m` at `main`, whose origin is `url`, so its key is the same on each machine. */
+function checkoutAt(m: Machine, main: string, url: string): string {
+  repository(m.h, main);
+  git(m.h, main, 'remote', 'set-url', 'origin', url);
+  return main;
+}
+
+const LIB_URL = 'https://github.com/me/lib.git';
+
+const childLines = (parent: string, slug: string): string[] => parent.split('\n').filter((line) => line.startsWith(`- ${slug}`));
+
+test('a checkout with no remote on B does not take a task whose repo has a path as its remote, though the folder names match', async (t) => {
+  // The origin of app is a folder, so its key is a path, as a file:// remote gives.
+  const a = await machineA(t);
+  await ledgerOkHere(a, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
+  const b = await machineB(t, a, withoutRemote);
+
+  const ran = await runHere(b, ['go', 'fix-login']);
+
+  assert.equal(ran.status, 3, output(ran));
+  assert.ok(!output(ran).includes(a.h), output(ran));
+  assert.equal(existsSync(worktreeOf(b, 'fix-login')), false, 'a worktree was made');
+});
+
+test(
+  'a checkout with no remote on B does not take a task whose repo had two remotes and no origin, though the folder names match',
+  { todo: 'no stored field tells a repo with no remote from one whose key is its path for another reason; the fix waits for a decision' },
+  async (t) => {
+    // With two remotes and neither named origin, the key of app is the path of its checkout, as with no remote (D10).
+    const a = await machineA(t, (m) => {
+      git(m.h, m.app, 'remote', 'rename', 'origin', 'upstream');
+      git(m.h, m.app, 'remote', 'add', 'fork', 'https://github.com/me/fork.git');
+    });
+    await ledgerOkHere(a, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
+    const b = await machineB(t, a, withoutRemote);
+
+    const ran = await runHere(b, ['go', 'fix-login']);
+
+    assert.ok(ran.status === 3 || ran.status === 6, output(ran));
+    assert.match(output(ran), /--repo/);
+    assert.ok(!output(ran).includes(a.h), output(ran));
+    assert.equal(existsSync(worktreeOf(b, 'fix-login')), false, 'a worktree was made');
+  },
+);
+
+test('ledger go from an unrelated repo that B keeps at the path A\'s ledger names exits 3 and names --repo, as the task is of another repo', async (t) => {
+  const { a, b } = await backlogOnA(t);
+  const unrelated = checkoutAt(b, a.app, 'https://github.com/other/app.git');
+
+  const ran = await runHere(b, ['go', 'fix-login'], { cwd: unrelated });
+
+  assert.equal(ran.status, 3, output(ran));
+  assert.match(ran.stderr, /--repo/);
+  assert.equal(existsSync(path.join(unrelated, '.claude/worktrees/fix-login')), false, 'started in the unrelated repo');
+});
+
+test('ledger go of A\'s parent does not start the task of that slug that an unrelated repo at the path of A\'s child line has on B', async (t) => {
+  const a = await machineA(t);
+  const hubA = hubOf(a);
+  const libA = checkoutAt(a, path.join(a.h, 'repos', 'lib'), LIB_URL);
+  ok(await runHere(a, ['task', 'new', 'epic', '--goal', 'The parent.'], { cwd: hubA }));
+  ok(await runHere(a, ['task', 'new', 'kid', '--goal', 'The child.'], { cwd: libA }));
+  ok(await runHere(a, ['tree', 'add', 'epic', `kid@${libA}`], { cwd: hubA }));
+  let hubB = '';
+  const b = await machineB(t, a, (m) => {
+    hubB = hubOf(m);
+  });
+  rmSync(hubA, { recursive: true, force: true });
+  rmSync(libA, { recursive: true, force: true });
+  checkoutAt(b, libA, 'https://github.com/other/lib.git');
+  ok(await runHere(b, ['task', 'new', 'kid', '--goal', 'Unrelated.'], { cwd: libA }));
+
+  const ran = await runHere(b, ['go', 'epic'], { cwd: hubB });
+
+  assert.equal(existsSync(path.join(libA, '.claude/worktrees/kid')), false, `the unrelated kid was started:\n${output(ran)}`);
+  assert.match(needsOperator(ran), /--repo/);
+});
+
+test('ledger go of one of two children with one slug in two repos rewrites only its own line in the parent', async (t) => {
+  const a = await machineA(t);
+  const hubA = hubOf(a);
+  const libA = checkoutAt(a, path.join(a.h, 'repos', 'lib'), LIB_URL);
+  ok(await runHere(a, ['task', 'new', 'epic', '--goal', 'The parent.'], { cwd: hubA }));
+  await ledgerOkHere(a, 'task', 'new', 'kid', '--goal', 'The child in app.');
+  ok(await runHere(a, ['task', 'new', 'kid', '--goal', 'The child in lib.'], { cwd: libA }));
+  await ledgerOkHere(a, 'tree', 'add', `epic@${hubA}`, 'kid');
+  ok(await runHere(a, ['tree', 'add', `epic@${hubA}`, 'kid'], { cwd: libA }));
+  let hubB = '';
+  let libB = '';
+  const b = await machineB(t, a, (m) => {
+    hubB = hubOf(m);
+    libB = checkoutAt(m, path.join(m.h, 'repos', 'lib'), LIB_URL);
+  });
+  rmSync(hubA, { recursive: true, force: true });
+  rmSync(libA, { recursive: true, force: true });
+  const env = { ...quietEnv(b), LEDGER_TEST_NO_HOST_RECORD: '' };
+  await hookContextHere(b, hubB, env);
+
+  const ran = await runHere(b, ['go', 'kid'], { cwd: libB, env });
+
+  assert.equal(ran.status, 0, output(ran));
+  const lines = childLines(ok(await runHere(b, ['show', 'epic'], { cwd: hubB })), 'kid');
+  assert.equal(lines.length, 2, lines.join('\n'));
+  assert.ok(lines.some((line) => line.includes(a.app)), `the line of the child in app was rewritten:\n${lines.join('\n')}`);
+  assert.ok(lines.some((line) => line.includes(libB)), `no line names B's lib:\n${lines.join('\n')}`);
+  assert.ok(!lines.some((line) => line.includes(libA)), `the line of the child in lib still names A's lib:\n${lines.join('\n')}`);
+});
+
+test('ledger tree add from B refuses to make A\'s parent in another repo a child of its own child', async (t) => {
+  const { b, hubB } = await crossRepoTreeOnA(t);
+
+  const ran = await runHere(b, ['tree', 'add', 'kid', `epic@${hubB}`]);
+
+  assert.equal(ran.status, 1, output(ran));
+  assert.match(ran.stderr, /cycle/);
+});
+
+test('ledger tree remove from B unlinks A\'s child from its parent in another repo, whose links hold A\'s paths', async (t) => {
+  const { b, hubB } = await crossRepoTreeOnA(t);
+
+  const ran = await runHere(b, ['tree', 'remove', `epic@${hubB}`, 'kid']);
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.doesNotMatch(await ledgerOkHere(b, 'show', 'kid'), /parent:/);
+  assert.deepEqual(childLines(ok(await runHere(b, ['show', 'epic'], { cwd: hubB })), 'kid'), []);
+});
+
+test('a <slug>@<path> of A\'s that maps to no checkout on B exits 6', async (t) => {
+  const { b, hubA } = await crossRepoTreeOnA(t, { hubOnB: false });
+
+  const ran = await runHere(b, ['tree', 'show', `epic@${hubA}`]);
+
+  assert.match(needsOperator(ran), /--repo/);
+});
+
+test('ledger go from B\'s checkout starts A\'s task in the checkout B\'s host record names, as A\'s path is no checkout on B', async (t) => {
+  const { b } = await backlogOnA(t);
+  const recorded = path.join(b.h, 'work', 'app');
+  git(b.h, b.h, 'clone', '--quiet', APP_ORIGIN, recorded);
+  writeFileSync(path.join(recorded, '.git/info/exclude'), '.claude/\n');
+  await hookContextHere(b, recorded, { ...quietEnv(b), LEDGER_TEST_NO_HOST_RECORD: '' });
+
+  const ran = await runHere(b, ['go', 'fix-login']);
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.ok(existsSync(path.join(recorded, '.claude/worktrees/fix-login')), `not started in the recorded checkout:\n${output(ran)}`);
+  assert.equal(existsSync(worktreeOf(b, 'fix-login')), false, 'started in the checkout the command ran in');
+});
+
+test('with no remote on either machine, ledger show from B\'s checkout of app prints the task A wrote in its own app', async (t) => {
+  const a = await machineA(t, withoutRemote);
+  await ledgerOkHere(a, 'task', 'new', 'solo', '--goal', 'No remote.');
+  const b = await machineB(t, a, withoutRemote);
+
+  const ran = await runHere(b, ['show', 'solo']);
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.match(ran.stdout, /No remote\./);
+});
+
+test('with no remote on either machine, ledger go of A\'s parent from B\'s app starts its child in the same repo', async (t) => {
+  const a = await machineA(t, withoutRemote);
+  await ledgerOkHere(a, 'task', 'new', 'epic', '--goal', 'The parent.');
+  await ledgerOkHere(a, 'task', 'new', 'kid', '--goal', 'The child.');
+  await ledgerOkHere(a, 'tree', 'add', 'epic', 'kid');
+  const b = await machineB(t, a, withoutRemote);
+
+  const ran = await runHere(b, ['go', 'epic']);
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.ok(existsSync(worktreeOf(b, 'kid')), 'no worktree for kid under B');
+});
+
+/** A, with no remote, has twin active in app and in the backlog of a second app; B, with no remote, synced after it. */
+async function twinsOnA(t: TestContext): Promise<{ a: Machine; b: Machine }> {
+  const a = await machineA(t, withoutRemote);
+  await ledgerOkHere(a, 'task', 'new', 'twin', '--goal', 'In the first app.');
+  await ledgerOkHere(a, 'go', 'twin');
+  const other = localRepo(a, path.join(a.h, 'work', 'app'));
+  ok(await runHere(a, ['task', 'new', 'twin', '--goal', 'In the second app.'], { cwd: other }));
+  const b = await machineB(t, a, withoutRemote);
+  rmSync(other, { recursive: true, force: true });
+  return { a, b };
+}
+
+test('ledger task claim from B exits 6 and names --repo when two repos with no remote and the folder name app have the slug, one active', async (t) => {
+  const { a, b } = await twinsOnA(t);
+
+  const text = needsOperator(await runHere(b, ['task', 'claim', 'twin', '--session', 's1']));
+
+  assert.match(text, /--repo/);
+  assert.ok(!text.includes(a.h), text);
+});
+
+test('ledger task retire --force from B exits 6 and retires nothing when two repos with no remote and the folder name app have the slug', async (t) => {
+  const { b } = await twinsOnA(t);
+
+  const ran = await runHere(b, ['task', 'retire', 'twin', '--force']);
+
+  assert.match(needsOperator(ran), /--repo/);
+  assert.doesNotMatch(ran.stdout, /archived/);
+});
+
+test('ledger task retire from B of A\'s child in another repo marks the parent\'s line, and names no path of A\'s', async (t) => {
+  const { a, b, hubB } = await crossRepoTreeOnA(t);
+  const env = { ...quietEnv(b), LEDGER_TEST_NO_HOST_RECORD: '' };
+  await hookContextHere(b, hubB, env);
+
+  const ran = await runHere(b, ['task', 'retire', 'kid'], { env });
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.ok(!output(ran).includes(a.h), `the retire names A's home ${a.h}:\n${output(ran)}`);
+  assert.match(childLine(ok(await runHere(b, ['show', 'epic'], { cwd: hubB })), 'kid'), /\(retired /);
+  const archived = await ledgerOkHere(b, 'show', 'kid');
+  assert.ok(!archived.includes(a.h), `the archive copy names A's home ${a.h}:\n${archived}`);
+});
+
+test('ledger task retire of a child whose parent is in a repo with no remote, whose checkout is gone, marks the parent\'s line and copies the report', async (t) => {
+  const a = await machineA(t);
+  const hub = localRepo(a, path.join(a.h, 'repos', 'hub'));
+  ok(await runHere(a, ['task', 'new', 'epic', '--goal', 'The parent.'], { cwd: hub }));
+  await ledgerOkHere(a, 'task', 'new', 'kid', '--goal', 'The child.');
+  await ledgerOkHere(a, 'tree', 'add', `epic@${hub}`, 'kid');
+  await ledgerOkHere(a, 'notes', 'report', '--parent', 'The child is done.', '--task', 'kid');
+  rmSync(hub, { recursive: true, force: true });
+
+  await ledgerOkHere(a, 'task', 'retire', 'kid');
+
+  const parent = await ledgerOkHere(a, 'show', 'epic', '--repo', hub);
+  assert.match(childLine(parent, 'kid'), /\(retired /);
+  assert.match(parent, /The child is done\./);
+});
+
+test('ledger go --repo <key> settles which of two repos with no remote and the folder name app that share the slug is meant', async (t) => {
+  const a = await machineA(t, withoutRemote);
+  await ledgerOkHere(a, 'task', 'new', 'twin', '--goal', 'In the first app.');
+  const other = localRepo(a, path.join(a.h, 'work', 'app'));
+  ok(await runHere(a, ['task', 'new', 'twin', '--goal', 'In the second app.'], { cwd: other }));
+  const b = await machineB(t, a, withoutRemote);
+  rmSync(other, { recursive: true, force: true });
+
+  const ran = await runHere(b, ['go', 'twin', '--repo', other]);
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.ok(existsSync(worktreeOf(b, 'twin')), 'no worktree for twin under B');
+  assert.match(await ledgerOkHere(b, 'show', 'twin'), /In the second app\./);
+});

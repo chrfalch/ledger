@@ -21,7 +21,7 @@ type Outcome = { to: string } | Left;
 type Moved = { repo: string; location: string };
 
 /** A key from before D10: the folder name of a main checkout. Every D10 key, an address or a path, holds a slash. */
-const isFolderName = (repo: string): boolean => !repo.includes('/');
+export const isFolderName = (repo: string): boolean => !repo.includes('/');
 
 /** The main checkout a ledger names: its `- main:` line, ~ in `home`, else the repo of its worktree under .claude/worktrees. */
 export function namedMain(text: string, home?: string): string | undefined {

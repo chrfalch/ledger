@@ -1,10 +1,12 @@
+import path from 'node:path';
 import { fail, needsOperator } from './failure.js';
+import { isFolder } from './files.js';
 import { mainCheckout } from './git.js';
 import { parseArchiveName } from './paths.js';
 import { withHint } from './migrate-repo-ids.js';
 import { isRepoKey, repoKey, repoLabel } from './repo-key.js';
 import { keyAndAliases, type Archive, type LedgerStore, type StoredLedger } from './store.js';
-import { asActiveTask } from './tasks.js';
+import { asActiveTask, findNamedOfOneRepo, findTasks } from './tasks.js';
 import { currentTask, markMergedDone, type Context, type MergedCheck } from './write.js';
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -27,6 +29,18 @@ function newestCopy(archive: Archive, repos: string[], slug: string): StoredLedg
 const isPlainName = (name: string): boolean => name !== '' && !/\.\.|[/\\]/.test(name);
 
 /**
+ * Why `--repo <named>` is unclear: it is the label of each repo of `keys`. A key that is a path no folder here holds may
+ * be a checkout of another machine, which no message prints (LLP 0001 D65), so such keys are only counted.
+ */
+function ambiguousLabel(named: string, keys: readonly string[]): string {
+  const shown = keys.filter((key) => !path.isAbsolute(key) || isFolder(key));
+  const hidden = keys.length - shown.length;
+  if (hidden === 0) return `--repo ${named} names ${keys.length} repos: ${shown.join(', ')}. Pass the one you mean.`;
+  const listed = shown.length === 0 ? ', none of them on this machine' : `: ${shown.join(', ')}, and ${hidden} not on this machine`;
+  return `--repo ${named} names ${keys.length} repos${listed}. Pass the key of the one you mean.`;
+}
+
+/**
  * The repo `named` means, the key it is an alias of or the key itself, else the one key with that label, of the store,
  * its active tasks of other machines included, or of the clone `main`; with its old keys, so a ledger the conversion left
  * under one is found too. The key comes first.
@@ -37,7 +51,7 @@ export function namedRepos(store: LedgerStore, named: string, main: string | und
   const keys = [...new Set([...store.backlog.repos(), ...store.active.repos(), ...store.archive.repos(), ...aliases.values(), ...(main === undefined ? [] : [repoKey(main)])])];
   const labelled = (): string => {
     const found = keys.filter((key) => repoLabel(key) === named);
-    if (found.length > 1) needsOperator(`--repo ${named} names ${found.length} repos: ${found.join(', ')}. Pass the one you mean.`);
+    if (found.length > 1) needsOperator(ambiguousLabel(named, found));
     return found[0] ?? named;
   };
   const key = keys.includes(named) || aliases.has(named) ? named : labelled();
@@ -71,8 +85,8 @@ function shownActive(context: Context, entry: StoredLedger, prCheck: boolean): S
 /**
  * The ledger `ledger show <slug>` prints from the repo `repo`, or by default the repo that holds the folder you are in:
  * the archive copy named `slug`, else the active ledger of `slug`, else the backlog ledger of `slug`, else the newest
- * archive copy of `slug`. The store is searched under the repo's key and its old keys together. With `archived`, the
- * active and backlog ledgers are skipped.
+ * archive copy of `slug`. The store is searched under the repo's key and its old keys together; a slug the repo you are
+ * in lacks is then looked for by folder name, as findNamed does. With `archived`, the active and backlog ledgers are skipped.
  */
 export function shownLedger(
   context: Context,
@@ -90,12 +104,20 @@ export function shownLedger(
     named === undefined
       ? keyAndAliases(store.aliases.read(), main === undefined ? fail(`Could not tell which repo ${cwd} is in. It is not inside a git repository. Pass --repo <repo>.`) : repoKey(main))
       : namedRepos(store, named, main);
-  const firstIn = (read: (repo: string) => StoredLedger | undefined): StoredLedger | undefined => repos.map(read).find((found) => found !== undefined);
-  const found =
-    (parseArchiveName(slug) === undefined ? undefined : firstIn((repo) => store.archive.read(repo, slug))) ??
-    (archived ? undefined : firstIn(active)) ??
-    (archived ? undefined : firstIn((repo) => store.backlog.read(repo, slug))) ??
-    newestCopy(store.archive, repos, slug);
+  const ledgerIn = (keys: readonly string[]): StoredLedger | undefined => {
+    const firstIn = (read: (repo: string) => StoredLedger | undefined): StoredLedger | undefined => keys.map(read).find((found) => found !== undefined);
+    return (
+      (parseArchiveName(slug) === undefined ? undefined : firstIn((repo) => store.archive.read(repo, slug))) ??
+      (archived ? undefined : firstIn(active)) ??
+      (archived ? undefined : firstIn((repo) => store.backlog.read(repo, slug))) ??
+      newestCopy(store.archive, [...keys], slug)
+    );
+  };
+  const byFolderName = (): StoredLedger | undefined => {
+    const [task] = named === undefined && main !== undefined ? findNamedOfOneRepo(findTasks(store), { slug, main }) : [];
+    return task && ledgerIn(task.repoKeys);
+  };
+  const found = ledgerIn(repos) ?? byFolderName();
   if (found !== undefined) return found;
   const [repo] = repos;
   if (archived && repos.some((each) => store.backlog.has(each, slug))) fail(`${slug} has no archived copy in the repo ${repoLabel(repo)}. It is only in the backlog.`);

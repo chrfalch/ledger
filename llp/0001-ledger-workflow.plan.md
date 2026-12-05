@@ -152,6 +152,51 @@ main checkout against the folder it runs in: a relative one, such as `.`,
 names no checkout, and the task stays with a reason that says so. A saved main
 under `~` is read against the home the command runs with.
 
+**Decision D65 (2026-12-04):** a path that a ledger stores, such as a
+`- main:`, a parent line or a child line, may come from another machine. The
+repo of such a path is that of the live ledgers of its slug that name it as
+their main. A `<slug>@<path>`, and a parent or child line that `ledger go`,
+`ledger task retire` or a `ledger tree` command reads, keep a path that is a
+checkout of that repo here; a path that no such ledger names keeps a checkout
+that holds it. Any other path is mapped to this machine's checkout of the
+repo. When the ledgers of several repos name the path, the command exits 6.
+The command tries these in order:
+
+1. The stored path, if it is a checkout of the repo here.
+2. The checkout that this machine's host record (D63) names for the repo.
+3. The checkout the command runs in, or the one `--repo` names, if it is a
+   checkout of the repo.
+4. For a repo with no remote only: the checkout the command runs in, or the
+   one `--repo` names, if it also has no remote and has the same folder name.
+
+A child line that maps to no checkout keeps its path, and its child shows as
+missing. A `<slug>@<path>` that maps to none exits 6; `ledger go` and
+`ledger task retire` only warn for a parent line. Retire still updates a parent
+whose ledger the store keeps under exactly the stored path. No disk is searched and no
+alias is written. `ledger go` without `--repo` starts a backlog task whose
+`- main:` is no checkout of its repo here in the checkout of step 2, when the
+host record names one. `ledger task retire` writes this machine's paths in the
+`- main:` and parent lines of the archive copy, where they map to a checkout
+here.
+
+The tool takes a repo to have had no remote when a ledger of it names its key
+as its main checkout. This is a heuristic, not proof: by D10 a repo with two
+remotes and no origin gets the same key, so a checkout with the same folder
+name can take its task. Recording the fact in each ledger is deferred to task
+cross-machine-same-slug-edges. A key that is a path proves nothing alone: a remote that is a folder or a
+file:// URL gives one too. A checkout with no remote that files no task of a
+slug finds the tasks of other repos with no remote and its folder name, if
+their paths hold no git checkout here. A deleted checkout with no remote on this machine also matches:
+a new checkout here with the same folder name finds its tasks. When several
+such repos have the slug, a command that acts on one task exits 6 and asks for
+`--repo`; `ledger go --repo <key>` picks the repo of that key. When
+`ledger go` finds no checkout of the task's repo, or of the repo
+that `--repo` names, it exits 3. The messages of `ledger go` and of a
+`<slug>@<path>` that maps to no checkout name the repo by its label or the
+slug, and do not print the stored path. When `ledger go` starts such a task,
+the task's ledger and its parent's child line get this machine's paths.
+Reason: the same repo often sits at different paths on different machines.
+
 **Decision D1 (2026-11-19):** the store is a technical setting, outside this
 spec. The tool supports Markdown files and SQLite, and GitHub support is in
 progress. Every rule in this spec must work the same with each store.
@@ -1149,6 +1194,11 @@ Decided 2026-12-02:
   sessions often run with `T3CODE_HOME` unset, so every machine listed
   `env —`, and the list did not tell a machine without T3 from a broken id
   file.
+- **D65** A path that a ledger stores maps to this machine's checkout of the
+  same repo: the path itself, the host record, the current or `--repo`
+  checkout, and for a repo with no remote, the folder name (section 4).
+  Decided on 2026-12-04. Reason: one repo can sit at different paths on
+  different machines.
 
 ## 15. From today to this spec
 

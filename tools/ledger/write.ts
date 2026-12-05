@@ -42,11 +42,11 @@ import {
 } from './git.js';
 import { withLock } from './lock.js';
 import { samePath, taskWorktree, type LedgerPaths } from './paths.js';
-import { withHint } from './migrate-repo-ids.js';
+import { isFolderName, withHint } from './migrate-repo-ids.js';
 import { hasStage, isKind, KINDS, type Kind } from './kinds.js';
 import { labelsOf } from './labels.js';
 import { parseRecord, renderRecord, storedText } from './record.js';
-import { githubRepo, remoteKey, repoKey } from './repo-key.js';
+import { githubRepo, remoteKey, repoKey, repoLabel } from './repo-key.js';
 import { runClock, runConsole } from './run-io.js';
 import { holdsUnmovedLedger } from './unmoved.js';
 import { plural } from './views.js';
@@ -59,12 +59,22 @@ import { pauseForTest } from './wait.js';
 import {
   activeTask,
   archiveCopiesOf,
+  asWritten,
+  checkoutHere,
+  checkoutsOf,
   childrenOf,
   dependenciesOf,
   dependencyTask,
   findTasks,
   findNamed,
+  findNamedOfOneRepo,
   inRepo,
+  isCheckoutOf,
+  keyOf,
+  mainsHere,
+  recordedCheckout,
+  standInRepoOf,
+  storedMainHere,
   isDone,
   listedChildren,
   locateChild,
@@ -79,6 +89,7 @@ import {
   wasChildOf,
   type ChildStatus,
   type ListedChild,
+  type MainHere,
   type Place,
   type RepoOf,
   type Task,
@@ -462,14 +473,18 @@ export type GoResult = {
  * 1 for a retired task or a worktree folder in the way, else 2, as /ledger:go makes a new task only on 2.
  */
 function refuseMissing(store: LedgerStore, tasks: Task[], { slug, main }: Ref): never {
-  // A ledger that names this checkout but is filed under another key, an old folder name or the origin this path had, is
-  // no task of another checkout: --repo would lead back here.
-  const namesThis = (task: Task): boolean => task.main !== undefined && samePath(task.main, main);
-  const elsewhere = tasks.find((task) => task.slug === slug && task.place !== 'archive' && !inRepo(task, main) && !namesThis(task));
+  // A ledger the conversion to repo keys left under a folder name is this checkout's when it names it: --repo would lead
+  // back here. One under a repo key is another repo's whatever path it names, as that path may hold an unrelated repo.
+  const unconverted = (task: Task): boolean => isFolderName(task.repo) && task.main !== undefined && samePath(task.main, main);
+  const elsewhere = tasks.find((task) => task.slug === slug && task.place !== 'archive' && !inRepo(task, main) && !unconverted(task));
   if (elsewhere !== undefined) {
-    const owner = elsewhere.main ?? `named ${elsewhere.repo}`;
-    const start = elsewhere.main === undefined ? '' : ` Run: ledger go ${slug} --repo ${shellWord(elsewhere.main)}`;
-    fail(withHint(store, `No task ${slug} in the repo at ${main}: it is a task of the repo at ${owner}.${start}`), 3);
+    // A path another machine wrote is no help here, so only a checkout on this machine is named.
+    const checkout = checkoutHere(store, { keys: elsewhere.repoKeys, noRemote: false }, elsewhere.main, []);
+    const owner =
+      checkout === undefined
+        ? `it is a task of the repo ${repoLabel(elsewhere.currentRepo ?? elsewhere.repo)}, and this machine has no known checkout of it. Run: ledger go ${slug} --repo <path of its checkout>`
+        : `it is a task of the repo at ${checkout}. Run: ledger go ${slug} --repo ${shellWord(checkout)}`;
+    fail(withHint(store, `No task ${slug} in the repo at ${main}: ${owner}`), 3);
   }
   const archived = findNamed(tasks, { slug, main }).find(({ place }) => place === 'archive');
   if (archived !== undefined) fail(`${slug} is retired: only its archive copy is left, ${archived.file}.`);
@@ -479,10 +494,21 @@ function refuseMissing(store: LedgerStore, tasks: Task[], { slug, main }: Ref): 
 }
 
 /** The live ledger of `ref`: an active task beats a backlog ledger. */
-const liveLedger = (tasks: Task[], ref: Ref): Task | undefined => {
-  const live = findNamed(tasks, ref).filter(({ place }) => place !== 'archive');
+const liveLedger = (tasks: Task[], ref: Ref, repoOf: RepoOf = repoKey): Task | undefined => {
+  const live = findNamedOfOneRepo(tasks, ref, repoOf).filter(({ place }) => place !== 'archive');
   return live.find(({ place }) => place === 'active') ?? live[0];
 };
+
+/**
+ * The checkout to start the backlog task `found` in, named from the checkout `named`: `named`, unless the main the
+ * ledger names is no checkout of its repo here, as when another machine wrote it. Then the checkout this machine's host
+ * record names for the repo comes first (D65).
+ */
+const checkoutToStart = (store: LedgerStore, found: Task, named: string): string =>
+  found.main === undefined || isCheckoutOf(found.main, found.repoKeys) ? named : (recordedCheckout(store, found.repoKeys) ?? named);
+
+/** The checkout `ledger go --repo` names, and the key it named the repo by, if any, which picks the repo when the checkout stands in for several. */
+export type GoRepo = { main: string; key?: string };
 
 /**
  * Starts a task, as /ledger:go does: a parent with a child still in the backlog starts that child instead, a backlog
@@ -494,22 +520,24 @@ const liveLedger = (tasks: Task[], ref: Ref): Task | undefined => {
  * packages are installed when it needs it; a failed install exits INSTALL_FAILED and keeps the started task, claim
  * included, so the same start installs again.
  */
-export function goTask(context: Context, slug: string, repo: string | undefined, { session, takeOver = false }: { session?: string; takeOver?: boolean } = {}): GoResult {
-  const { cwd } = context;
+export function goTask(context: Context, slug: string, repo: GoRepo | undefined, { session, takeOver = false }: { session?: string; takeOver?: boolean } = {}): GoResult {
+  const { cwd, store } = context;
   if (!isReadableSlug(slug)) fail(notASlug(slug));
-  const named = { slug, main: repoOf(cwd, repo === undefined ? cwd : path.resolve(cwd, repo)) };
-  let tasks = findTasks(context.store);
+  const named = { slug, main: repo?.main ?? repoOf(cwd) };
+  let tasks = findTasks(store);
   // A live task of another repo, or a retired one of this repo, is refused as found, with no pull.
   if (!tasks.some((task) => task.slug === slug && task.place !== 'archive') && findNamed(tasks, named).length === 0) {
     pullAfterMiss(context.paths);
-    tasks = findTasks(context.store);
+    tasks = findTasks(store);
   }
-  const task = liveLedger(tasks, named);
+  const task = liveLedger(tasks, named, repo?.key === undefined ? repoKey : standInRepoOf(named.main, repo.key));
   if (task?.elsewhere) fail(notOnThisMachine(task));
+  // A task found by folder name or by the key --repo gave is filed under a key that is not its checkout's, and so are its children without a path.
+  const repoOfNamed = task === undefined ? repoKey : standInRepoOf(named.main, keyOf(task));
   let chain: Ref[] = [];
   if (task !== undefined && namedChildren(task, tasks).length > 0) {
     const blocked: Blocked[] = [];
-    chain = firstToStart(tasks, { task, ref: named }, blocked) ?? [];
+    chain = firstToStart(tasks, { task, ref: named }, blocked, [named], repoOfNamed, mainsHere(store, tasks, [named.main])) ?? [];
     if (chain.length === 0 && task.place === 'backlog') {
       fail(
         blocked.length > 0
@@ -518,10 +546,11 @@ export function goTask(context: Context, slug: string, repo: string | undefined,
       );
     }
   }
-  const target = chain.at(-1) ?? named;
-  if (!isReadableSlug(target.slug)) fail(notASlug(target.slug));
-  const found = (chain.length === 0 ? task : liveLedger(tasks, target)) ?? refuseMissing(context.store, tasks, target);
+  const picked = chain.at(-1) ?? named;
+  if (!isReadableSlug(picked.slug)) fail(notASlug(picked.slug));
+  const found = (chain.length === 0 ? task : liveLedger(tasks, picked, repoOfNamed)) ?? refuseMissing(store, tasks, picked);
   if (found.elsewhere) fail(notOnThisMachine(found));
+  const target = repo === undefined && found.place === 'backlog' ? { slug: picked.slug, main: checkoutToStart(store, found, picked.main) } : picked;
   if (found.place === 'active' && (found.main === undefined || !samePath(found.main, target.main))) fail(takenText(target.slug, found.worktree, found.file));
   const place =
     found.place === 'active' && found.worktree !== undefined
@@ -542,17 +571,24 @@ export function goTask(context: Context, slug: string, repo: string | undefined,
   if (parked !== undefined) updateActive(context, record, unpark);
   const warnings: string[] = [];
   let marked: GoResult['marked'];
-  const parent = location.parent && { slug: location.parent.slug, main: location.parent.main ?? target.main };
-  if (parent !== undefined) {
+  const parentLine = location.parent;
+  let parent: Ref | undefined;
+  if (parentLine !== undefined) {
+    parent = { slug: parentLine.slug, main: parentLine.main ?? target.main };
     try {
-      if (place.promoted) nameChildClone(context, parent, target);
-      const change = changeParent(context, `${parent.slug}@${parent.main}`, 'start', `${target.slug}@${target.main}`);
-      if (change.action === 'start' && change.marked) marked = { parent, ledger: change.ledger };
+      const here = parentLine.main === undefined ? parent : { slug: parentLine.slug, main: storedMainHere(store, tasks, parent, [target.main]) };
+      parent = here;
+      if (parentLine.main !== undefined && !samePath(parentLine.main, here.main)) {
+        updateActive(context, record, (text) => setLocationBullet(text, 'parent', linkFrom(target.main, here)));
+      }
+      if (place.promoted) nameChildClone(context, here, target, found.main);
+      const change = changeParent(context, `${here.slug}@${here.main}`, 'start', `${target.slug}@${target.main}`);
+      if (change.action === 'start' && change.marked) marked = { parent: here, ledger: change.ledger };
     } catch (error) {
-      warnings.push(`${target.slug} is not marked started in ${parent.slug}: ${error instanceof Error ? error.message : String(error)}`);
+      warnings.push(`${target.slug} is not marked started in ${parentLine.slug}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  const children = childrenOf(found, target.main, tasks).map(({ slug: child, main, status }) => ({ slug: child, main, status }));
+  const children = childrenOf(found, target.main, tasks, repoOfNamed, mainsHere(store, tasks, [target.main])).map(({ slug: child, main, status }) => ({ slug: child, main, status }));
   const again = inCwdRepo ? `ledger go ${target.slug}` : `ledger go ${target.slug} --repo ${shellWord(target.main)}`;
   const { warnings: installWarnings, ...packages } = installPackages(place.worktree, again);
   return {
@@ -587,7 +623,7 @@ export function goText(context: Context, { ledger, worktree, branch, base, chain
 }
 
 export function liveTask(context: Context, name: string): Linked & { tasks: Task[] } {
-  const ref = taskRef(context.cwd, name);
+  const ref = taskRef(context.cwd, name, context.store);
   const tasks = findTasks(context.store);
   return { task: theTask(tasks, ref, { live: true }), ref, tasks };
 }
@@ -919,29 +955,33 @@ export function changeParent(context: Context, parentName: string, action: Paren
     if (childName !== undefined) fail(`ledger tree ${action} <parent> takes no child.`);
     const { task, ref, tasks } = liveTask(context, parentName);
     const walk: Walk = { blocked: [], running: [] };
+    const mainHere = mainsHere(context.store, tasks, checkoutsOf(context.cwd, ref.main));
     if (action === 'ready') {
-      const ready = [...startable(tasks, { task, ref }, walk)];
+      const ready = [...startable(tasks, { task, ref }, walk, [ref], repoKey, mainHere)];
       return { action, parent: ref, ready, running: walk.running, blocked: walk.blocked };
     }
-    const chain = firstToStart(tasks, { task, ref }, walk.blocked) ?? [];
+    const chain = firstToStart(tasks, { task, ref }, walk.blocked, [ref], repoKey, mainHere) ?? [];
     return { action, parent: ref, chain, ...(chain.length === 0 && walk.blocked.length > 0 ? { blocked: walk.blocked } : {}) };
   }
   if (childName === undefined) return fail(`ledger tree ${action} <parent> needs a child: ledger tree ${action} ${parentName} <child>`);
-  const parentRef = taskRef(context.cwd, parentName);
-  const childRef = taskRef(context.cwd, childName);
+  const parentRef = taskRef(context.cwd, parentName, context.store);
+  const childRef = taskRef(context.cwd, childName, context.store);
   const tasks = findTasks(context.store);
   const parent = theTask(tasks, parentRef, { live: true });
   const change = { add: addChildTask, remove: removeChildTask, start: startChildTask }[action];
-  const output = change(context, tasks, { task: parent, ref: parentRef }, childRef);
-  return output;
+  const mainHere = mainsHere(context.store, tasks, checkoutsOf(context.cwd, parentRef.main, childRef.main));
+  return change(context, tasks, { task: parent, ref: parentRef }, childRef, mainHere);
 }
 
 export type Linked = { task: Task; ref: Ref };
 type ParentLine = NonNullable<Location['parent']>;
 
+/** The ref a parent or child line names, in `ownMain`, the repo of the ledger it is in, unless it names another. */
+const linkRef = ({ slug, main }: { slug: string; main?: string }, ownMain: string, mainHere: MainHere): Ref => ({ slug, main: main === undefined ? ownMain : mainHere({ slug, main }) });
+
 /** The lines under the parent's ## Children that name `child`: in the parent as it was read, or else in `text`. */
-const linesOf = ({ task, ref }: Linked, child: Ref, text?: string): Child[] =>
-  (text === undefined ? task.ledger : parseLedger(text)).children.filter((line) => sameTask({ slug: line.slug, main: line.main ?? ref.main }, child));
+const linesOf = ({ task, ref }: Linked, child: Ref, text?: string, mainHere = asWritten): Child[] =>
+  (text === undefined ? task.ledger : parseLedger(text)).children.filter((line) => sameTask(linkRef(line, ref.main, mainHere), child));
 
 /**
  * Every clone of a repo shares a backlog parent, and a worktree child is in one of them only, so the child's line in
@@ -951,10 +991,11 @@ const namesClone = (parent: Task, place: Place): boolean => parent.place === 'ba
 
 /**
  * After `go` put the backlog child `child` in a worktree, its line in a backlog parent names the clone it is in. A line
- * that names a clone with a worktree task of that slug is that task's, so it stays. A line that names a folder that is
- * no main checkout any more names a clone that is gone, of a repo no one can tell, so it is taken for this child's.
+ * that names a clone with a worktree task of that slug is that task's, so it stays. A line that names `stored`, the main
+ * the child's backlog ledger named, is the child's. Else a line that names a folder that is no main checkout any more
+ * names a clone that is gone, of a repo no one can tell, so it is taken for this child's.
  */
-function nameChildClone(context: Context, parentRef: Ref, child: Ref): void {
+function nameChildClone(context: Context, parentRef: Ref, child: Ref, stored: string | undefined): void {
   if (/\s/.test(child.main)) return;
   const tasks = findTasks(context.store);
   const parent = liveLedger(tasks, parentRef);
@@ -966,8 +1007,10 @@ function nameChildClone(context: Context, parentRef: Ref, child: Ref): void {
   };
   const namesChild = ({ slug, main }: Child): boolean =>
     main === undefined ? sameTask({ slug, main: parentRef.main }, child) : slug === child.slug && (isGone(main) || (sameTask({ slug, main }, child) && !hasWorktreeTask(main)));
+  const namesStored = ({ slug, main }: Child): boolean => stored !== undefined && slug === child.slug && main !== undefined && samePath(main, stored);
   updateLedger(context, parent, (text) => {
-    const line = parseLedger(text).children.find(namesChild);
+    const lines = parseLedger(text).children;
+    const line = lines.find(namesStored) ?? lines.find(namesChild);
     return line && withChildMain(text, line, child.main);
   });
 }
@@ -977,39 +1020,39 @@ const childLine = (parent: Linked, child: Ref, place: Place): string =>
   namesClone(parent.task, place) ? `- ${child.slug} @ ${child.main}` : `- ${linkFrom(parent.ref.main, child)}`;
 
 /** Whether the `- parent:` line of a child in `childMain` names `parent`. */
-const namesParent = (bullet: ParentLine | undefined, childMain: string, parent: Linked): bullet is ParentLine =>
-  bullet !== undefined && sameTask({ slug: bullet.slug, main: bullet.main ?? childMain }, parent.ref);
+const namesParent = (bullet: ParentLine | undefined, childMain: string, parent: Linked, mainHere: MainHere): bullet is ParentLine =>
+  bullet !== undefined && sameTask(linkRef(bullet, childMain, mainHere), parent.ref);
 
 /** The parent a ledger's Location names, in the task's own repo unless the line names another. */
-function parentOf(task: Task, main: string): Ref | undefined {
+function parentOf(task: Task, main: string, mainHere = asWritten): Ref | undefined {
   const parent = task.ledger.location.parent;
-  return parent && { slug: parent.slug, main: parent.main ?? main };
+  return parent && linkRef(parent, main, mainHere);
 }
 
 /** The parent of a task, its parent, and so on, up to a task with no live ledger or one seen before. */
-function ancestors(tasks: Task[], { task, ref }: Linked): Ref[] {
+function ancestors(tasks: Task[], { task, ref }: Linked, mainHere: MainHere): Ref[] {
   const seen: Ref[] = [];
-  let next = parentOf(task, ref.main);
+  let next = parentOf(task, ref.main, mainHere);
   while (next !== undefined) {
     const ancestor = next;
     const found = findNamed(tasks, ancestor).find(({ place }) => place !== 'archive');
     if (seen.some((known) => sameTask(known, ancestor))) break;
     seen.push(ancestor);
-    next = found && parentOf(found, ancestor.main);
+    next = found && parentOf(found, ancestor.main, mainHere);
   }
   return seen;
 }
 
-function addChildTask(context: Context, tasks: Task[], parent: Linked, childRef: Ref): ParentChange {
+function addChildTask(context: Context, tasks: Task[], parent: Linked, childRef: Ref, mainHere: MainHere): ParentChange {
   const name = nameFrom(context.cwd);
   if (sameTask(parent.ref, childRef)) fail(`${name(childRef)} cannot be its own parent.`);
   const child = theTask(tasks, childRef, { live: true });
   if (wasChildOf(tasks, childRef, parent.ref)) fail(`${name(childRef)} is a retired child of ${name(parent.ref)}. Give the new task another slug.`);
-  const current = parentOf(child, childRef.main);
+  const current = parentOf(child, childRef.main, mainHere);
   if (current !== undefined && !sameTask(current, parent.ref)) {
     fail(`${name(childRef)} already has the parent ${name(current)}. First run: ledger tree remove ${name(current)} ${name(childRef)}`);
   }
-  if (ancestors(tasks, parent).some((ancestor) => sameTask(ancestor, childRef))) {
+  if (ancestors(tasks, parent, mainHere).some((ancestor) => sameTask(ancestor, childRef))) {
     fail(`${name(childRef)} is already a parent of ${name(parent.ref)}, or of one of its parents. Making it a child of ${name(parent.ref)} would make a cycle.`);
   }
   const spaced = samePath(parent.ref.main, childRef.main) ? undefined : [parent.ref.main, childRef.main].find((main) => /\s/.test(main));
@@ -1022,7 +1065,7 @@ function addChildTask(context: Context, tasks: Task[], parent: Linked, childRef:
   // A child already listed keeps its place, and so does one linked before with an order: adding it again changes no
   // order. Any other goes after every sibling, so live siblings without an order are numbered first, in the order of
   // their lines; without that they would sort after it.
-  const isListed = linesOf(parent, childRef).length > 0;
+  const isListed = linesOf(parent, childRef, undefined, mainHere).length > 0;
   const keepsPlace = isListed || (current !== undefined && child.ledger.location.order !== undefined);
   const numbered = keepsPlace ? undefined : numberSiblings(tasks, parent, child);
   const orders = new Map(numbered ?? []);
@@ -1045,7 +1088,7 @@ function addChildTask(context: Context, tasks: Task[], parent: Linked, childRef:
   });
   registerLabels(context.store, added);
   updateLedger(context, parent.task, (text) => {
-    const listed = linesOf(parent, childRef, text).length > 0 ? text : addChild(text, childLine(parent, childRef, child.place));
+    const listed = linesOf(parent, childRef, text, mainHere).length > 0 ? text : addChild(text, childLine(parent, childRef, child.place));
     const sorted = sortChildLines(listed, parent, tasks, orders);
     return sorted === text ? undefined : sorted;
   });
@@ -1152,30 +1195,30 @@ function sortChildLines(text: string, parent: Linked, tasks: Task[], orders: Rea
   return placeChildren(text, children.flatMap((listed) => (namesAnotherParent(tasks, parent, listed) ? [] : [listed.line])));
 }
 
-function removeChildTask(context: Context, tasks: Task[], parent: Linked, childRef: Ref): ParentChange {
+function removeChildTask(context: Context, tasks: Task[], parent: Linked, childRef: Ref, mainHere: MainHere): ParentChange {
   const name = nameFrom(context.cwd);
   const child = theTask(tasks, childRef, { live: true });
-  if (!namesParent(child.ledger.location.parent, childRef.main, parent)) fail(`${name(childRef)} is not a child of ${name(parent.ref)}.`);
+  if (!namesParent(child.ledger.location.parent, childRef.main, parent, mainHere)) fail(`${name(childRef)} is not a child of ${name(parent.ref)}.`);
   refuseElsewhere(parent.task, child);
   // The parent first: until the child's line is gone, running the same remove again still finds the pair.
   updateLedger(context, parent.task, (text) => {
-    const listed = linesOf(parent, childRef, text);
+    const listed = linesOf(parent, childRef, text, mainHere);
     return listed.length === 0 ? undefined : removeChildren(text, listed.map(({ line }) => line));
   });
   // The order only places a task among the children of its parent, so it goes with the parent line.
   updateLedger(context, child, (text) => {
     const bullet = parseLedger(text).location.parent;
-    return namesParent(bullet, childRef.main, parent) ? setLocationBullet(removeLine(text, bullet.line), 'order', undefined) : undefined;
+    return namesParent(bullet, childRef.main, parent, mainHere) ? setLocationBullet(removeLine(text, bullet.line), 'order', undefined) : undefined;
   });
   return { action: 'remove', parent: parent.ref, child: childRef };
 }
 
 /** The Children mark is only a hint, so a marked line and a retired child are both left as they are. */
-function startChildTask(context: Context, tasks: Task[], parent: Linked, childRef: Ref): ParentChange {
+function startChildTask(context: Context, tasks: Task[], parent: Linked, childRef: Ref, mainHere: MainHere): ParentChange {
   const name = nameFrom(context.cwd);
   const notListed = (): never => fail(`${name(childRef)} is not listed under ## Children of ${name(parent.ref)}. Add it with: ledger tree add ${name(parent.ref)} ${name(childRef)}`);
   const child = locateChild(tasks, childRef, parent.ref);
-  const [line] = linesOf(parent, childRef);
+  const [line] = linesOf(parent, childRef, undefined, mainHere);
   if (line === undefined) {
     if (child === undefined) fail(`${name(childRef)} is not listed under ## Children of ${name(parent.ref)}, and no task ledger has the slug ${childRef.slug}.`);
     notListed();
@@ -1186,7 +1229,7 @@ function startChildTask(context: Context, tasks: Task[], parent: Linked, childRe
   if (child?.status === 'retired') return { ...started, marked: false, reason: 'retired' };
   let mark: ChildMark['kind'] | undefined;
   updateLedger(context, parent.task, (text) => {
-    const [now] = linesOf(parent, childRef, text);
+    const [now] = linesOf(parent, childRef, text, mainHere);
     if (now === undefined) return notListed();
     mark = now.mark?.kind;
     return mark === undefined ? markStarted(text, now, today()) : undefined;
@@ -1202,21 +1245,21 @@ type Walk = { blocked: Blocked[]; running: Ref[][] };
  * that is not done. A child with children of its own is not started itself: the walk goes on into its children. A task
  * already on the chain is a cycle and is skipped. Each child passed over is added to `walk`, up to the last chain taken.
  */
-function* startable(tasks: Task[], parent: Linked, walk: Walk, chain: Ref[] = [parent.ref], repoOf: RepoOf = repoKey): Generator<Ref[]> {
-  for (const { ref: child, task: found } of orderedChildren(parent.task, parent.ref.main, tasks, undefined, repoOf)) {
+function* startable(tasks: Task[], parent: Linked, walk: Walk, chain: Ref[] = [parent.ref], repoOf: RepoOf = repoKey, mainHere?: MainHere): Generator<Ref[]> {
+  for (const { ref: child, task: found } of orderedChildren(parent.task, parent.ref.main, tasks, undefined, repoOf, mainHere)) {
     if (chain.some((ref) => sameTask(ref, child, repoOf))) continue;
     if (found?.place === 'active') walk.running.push([...chain, child]);
     if (found?.place !== 'backlog') continue;
     const waiting = dependenciesOf(found).filter((dependency) => !isDone(dependencyTask(tasks, dependency)));
     if (waiting.length > 0) walk.blocked.push({ child, dependencies: waiting });
     else if (namedChildren(found, tasks).length === 0) yield [...chain, child];
-    else yield* startable(tasks, { task: found, ref: child }, walk, [...chain, child], repoOf);
+    else yield* startable(tasks, { task: found, ref: child }, walk, [...chain, child], repoOf, mainHere);
   }
 }
 
 /** The first chain `startable` gives; each child passed over for what it waits for is added to `blocked`. */
-function firstToStart(tasks: Task[], parent: Linked, blocked: Blocked[], chain: Ref[] = [parent.ref], repoOf: RepoOf = repoKey): Ref[] | undefined {
-  const [first] = startable(tasks, parent, { blocked, running: [] }, chain, repoOf);
+function firstToStart(tasks: Task[], parent: Linked, blocked: Blocked[], chain: Ref[] = [parent.ref], repoOf: RepoOf = repoKey, mainHere?: MainHere): Ref[] | undefined {
+  const [first] = startable(tasks, parent, { blocked, running: [] }, chain, repoOf, mainHere);
   return first;
 }
 
@@ -1239,14 +1282,15 @@ const isLive = (child: ListedChild): child is LiveChild => child.task !== undefi
  */
 export function orderChildren(context: Context, parentName: string, childNames: string[]): OrderResult {
   const { cwd } = context;
-  const parentRef = taskRef(cwd, parentName);
-  const named = childNames.map((childName) => taskRef(cwd, childName));
+  const parentRef = taskRef(cwd, parentName, context.store);
+  const named = childNames.map((childName) => taskRef(cwd, childName, context.store));
   const tasks = findTasks(context.store);
   const parent = { task: theTask(tasks, parentRef, { live: true }), ref: parentRef };
-  const current = listedChildren(parent.task, parentRef.main, tasks).filter(isLive);
+  const mainHere = mainsHere(context.store, tasks, checkoutsOf(cwd, parentRef.main));
+  const current = listedChildren(parent.task, parentRef.main, tasks, repoKey, mainHere).filter(isLive);
   const name = nameFrom(cwd);
   const elsewhere = current.flatMap(({ ref, task }) => {
-    const named = parentOf(task, ref.main);
+    const named = parentOf(task, ref.main, mainHere);
     return named === undefined || sameTask(named, parentRef) ? [] : [`${name(ref)} (parent ${name(named)})`];
   });
   if (elsewhere.length > 0) {
@@ -1360,7 +1404,7 @@ function dependencyPath(tasks: Task[], start: Required<Dependency>, isEnd: (depe
  */
 export function setDependencies(context: Context, childName: string, names: string[]): DependsResult {
   const { cwd } = context;
-  const childRef = taskRef(cwd, childName);
+  const childRef = taskRef(cwd, childName, context.store);
   const key = repoKey(childRef.main);
   const given = names.map((each) => dependencyFrom(cwd, key, each));
   const aliases = context.store.aliases.read();
