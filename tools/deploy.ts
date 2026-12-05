@@ -1,4 +1,5 @@
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -20,6 +21,8 @@ interface DeployOptions {
   force?: boolean;
   revert?: boolean;
   noArgent?: boolean;
+  t3?: boolean;
+  noT3?: boolean;
   noAntigravity?: boolean;
   noStacks?: boolean;
   noGithooks?: boolean;
@@ -45,6 +48,8 @@ const NOT_WITH_MIGRATE: [keyof DeployOptions, string][] = [
   ['revert', '--revert'],
   ['force', '--force'],
   ['noArgent', '--no-argent'],
+  ['t3', '--t3'],
+  ['noT3', '--no-t3'],
   ['noAntigravity', '--no-antigravity'],
   ['noStacks', '--no-stacks'],
   ['noGithooks', '--no-githooks'],
@@ -65,6 +70,8 @@ export function parseDeployArguments(argv: string[]): { options: DeployOptions; 
       case '--force': opts.force = true; break;
       case '--revert': opts.revert = true; break;
       case '--no-argent': opts.noArgent = true; break;
+      case '--t3': opts.t3 = true; break;
+      case '--no-t3': opts.noT3 = true; break;
       case '--no-antigravity': opts.noAntigravity = true; break;
       case '--no-stacks': opts.noStacks = true; break;
       case '--no-githooks': opts.noGithooks = true; break;
@@ -90,6 +97,7 @@ export function parseDeployArguments(argv: string[]): { options: DeployOptions; 
   }
   const conflict = opts.migrate ? NOT_WITH_MIGRATE.find(([key]) => opts[key] !== undefined) : undefined;
   if (conflict) throw new DeployError(`--migrate only moves stored task data and deploys no files, so it cannot go with ${conflict[1]}`);
+  if (opts.t3 && opts.noT3) throw new DeployError('--t3 and --no-t3 cannot go together');
   return { options: opts, help: false };
 }
 
@@ -411,11 +419,38 @@ function listMovesStillToDo(home: string): void {
   printMoves(moves);
 }
 
+/** T3 Code is on this machine when ~/.t3 is a folder or T3CODE_HOME is not empty. */
+export function detectT3(env: { T3CODE_HOME?: string }, home: string): boolean {
+  return Boolean(env.T3CODE_HOME) || statSync(path.join(home, '.t3'), { throwIfNoEntry: false })?.isDirectory() === true;
+}
+
 const isFile = (filename: string): boolean => existsSync(filename) && statSync(filename).isFile();
+
+/** Whether file, with its symlinks followed, is directory or lies inside it. Compared by device and inode, as a case-insensitive volume spells one folder more than one way. */
+function isWithin(file: string, directory: string): boolean {
+  const { dev, ino } = statSync(directory, { bigint: true });
+  for (let at = realpathSync(file); ; at = path.dirname(at)) {
+    const stat = statSync(at, { bigint: true });
+    if (stat.dev === dev && stat.ino === ino) return true;
+    if (at === path.dirname(at)) return false;
+  }
+}
 
 function manifestLines(filename: string): string[] {
   if (!isFile(filename)) return [];
   return readFileSync(filename, 'utf8').split('\n').slice(0, -1).filter(Boolean);
+}
+
+const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
+
+/** The hash of each file a `shasum -a 256` listing names, by path. */
+function hashLines(filename: string): Map<string, string> {
+  const hashes = new Map<string, string>();
+  for (const line of manifestLines(filename)) {
+    const match = /^([0-9a-f]{64}) {2}(.+)$/.exec(line);
+    if (match) hashes.set(match[2], match[1]);
+  }
+  return hashes;
 }
 
 function markdownFiles(directory: string): string[] {
@@ -452,6 +487,8 @@ export function deploy(opts: DeployOptions): number {
   const rules = path.join(claude, 'rules');
   const hooks = path.join(claude, 'hooks');
   const manifest = path.join(claude, '.ledger-manifest');
+  // The hash of each rule copy, which tells a copy edited since from deploy's own. Beside the manifest, not in it: older deploys read each manifest line as a path.
+  const hashFile = `${manifest}.sha256`;
   const backup = path.join(claude, 'backups', `deploy-${command('date', ['+%Y-%m-%d-%H%M%S'])}`);
   const githooks = path.join(home, '.config/git/hooks');
   // path.join drops the slash a HOME like /x/ ends in, so match on HOME without it.
@@ -459,6 +496,7 @@ export function deploy(opts: DeployOptions): number {
   const short = (filename: string): string => filename.startsWith(homePrefix) ? `~${filename.slice(homePrefix.length)}` : filename;
   const note = (text: string): void => console.log(`${opts.dry ? 'would ' : ''}${text}`);
   const oldWrote = manifestLines(manifest);
+  const copyHashes = hashLines(hashFile);
   let agents: string[];
   if (opts.agents) {
     const firstLine = opts.agents.split('\n')[0];
@@ -479,7 +517,7 @@ export function deploy(opts: DeployOptions): number {
       if (!opts.dry) command('rm', ['-f', filename]);
       console.log(`${opts.dry ? 'remove  ' : 'removed '} ${short(filename)}`);
     }
-    if (!opts.dry && isFile(manifest)) command('rm', ['-f', manifest]);
+    if (!opts.dry) for (const file of [manifest, hashFile].filter(isFile)) command('rm', ['-f', file]);
     if (!found) console.log('nothing from this repo is in place');
     if (command('git', ['config', '--global', 'core.hooksPath'], true) === githooks) {
       console.log(`hooks    core.hooksPath still points at ${short(githooks)}`);
@@ -512,133 +550,189 @@ export function deploy(opts: DeployOptions): number {
     return 0;
   }
 
+  if (existsSync(rules) && isWithin(rules, path.join(REPO, 'rules'))) {
+    throw new DeployError(`deploy: ${short(rules)} resolves to ${realpathSync(rules)}, this repo's own rules.\nDeploy writes its rule copies there, so it would overwrite the sources.\nMake ${short(rules)} a folder of its own, then deploy again.`);
+  }
+
   const wrote: string[] = [];
+  const declined = new Set<string>();
   const realRepo = realpathSync(REPO);
-  const link = (src: string, dst: string): void => {
+  const replaceOwnNote = '(a file of your own: deploy would ask, then back it up)';
+  /** Why the file at dst is the operator's own: a real file, or a link out of this repo the last deploy did not make. */
+  const ownership = (dst: string): string | undefined => {
+    const stat = lstatSync(dst, { throwIfNoEntry: false });
+    if (!stat) return undefined;
+    if (!stat.isSymbolicLink()) return ', not a symlink';
+    const target = path.resolve(path.dirname(dst), readlinkSync(dst));
+    const intoRepo = existsSync(target)
+      ? realpathSync(target).startsWith(`${realRepo}/`)
+      : target.startsWith(`${REPO}/`) || target.startsWith(`${realRepo}/`);
+    return intoRepo || oldWrote.includes(dst) ? undefined : ' (a symlink outside this repo)';
+  };
+  /** Whether dst is a rule copy changed since deploy wrote it, which replacing would lose: a file that holds neither the copy recorded then nor the one written now. */
+  const editedCopy = (dst: string, hash: string): boolean =>
+    lstatSync(dst, { throwIfNoEntry: false })?.isFile() === true && ![copyHashes.get(dst), hash].includes(sha256(readFileSync(dst)));
+  /** Copies dst, a link as a link, into this deploy's backup folder under its path from HOME, and gives where. */
+  const backUp = (dst: string): string => {
+    const saved = path.join(backup, path.relative(home, dst));
+    mkdirSync(path.dirname(saved), { recursive: true });
+    command('cp', ['-pP', dst, saved]);
+    return saved;
+  };
+  /** Asks, unless --force, before a file of the operator's own is replaced, then backs it up. False when the operator declines. */
+  const replaceOwn = (dst: string, kind: string, replacement: string): boolean => {
     const label = short(dst);
-    const symlink = lstatSync(dst, { throwIfNoEntry: false })?.isSymbolicLink();
-    const target = symlink ? readlinkSync(dst) : undefined;
+    if (!opts.force) {
+      if (!process.stdin.isTTY) {
+        throw new DeployError(`\n${label} is a file of your own${kind}.\nDeploy would back it up and replace it with ${replacement}.\nRun bin/deploy --dry-run to see every change, then --force to proceed.`, NEEDS_OPERATOR);
+      }
+      process.stdout.write(`${label} is a file of your own${kind}. Back it up and replace it with ${replacement}? [y/N] `);
+      if (!['y', 'Y', 'yes', 'YES'].includes(readReply())) {
+        console.log(`skipped  ${label}`);
+        return false;
+      }
+    }
+    backUp(dst);
+    return true;
+  };
+  /** A link at dst to src, planned from what dst holds now: the target it links to, and why it is a file of your own, if it is. */
+  const planLink = (src: string, dst: string) => {
+    const target = lstatSync(dst, { throwIfNoEntry: false })?.isSymbolicLink() ? readlinkSync(dst) : undefined;
+    return { src, dst, target, kind: target === src ? undefined : ownership(dst) };
+  };
+  const link = ({ src, dst, target, kind }: ReturnType<typeof planLink>): void => {
+    const label = short(dst);
     if (target === src) {
       wrote.push(dst);
       return;
     }
-    const resolvedTarget = target === undefined ? undefined : path.resolve(path.dirname(dst), target);
-    const foreignLink = resolvedTarget !== undefined
-      && !(existsSync(resolvedTarget)
-        ? realpathSync(resolvedTarget).startsWith(`${realRepo}/`)
-        : resolvedTarget.startsWith(`${REPO}/`) || resolvedTarget.startsWith(`${realRepo}/`))
-      && !oldWrote.includes(dst);
-    const ownedRule = dst.startsWith(`${rules}/`) && oldWrote.includes(dst);
     if (opts.dry) {
-      if (foreignLink) console.log(`REPLACE  ${label}   (a file of your own: deploy would ask, then back it up)`);
-      else if (symlink) console.log(`relink   ${label}   (now points at ${target})`);
-      else if (existsSync(dst) && ownedRule) console.log(`relink   ${label}   (replaces a copy an earlier deploy generated)`);
-      else if (existsSync(dst)) console.log(`REPLACE  ${label}   (a file of your own: deploy would ask, then back it up)`);
+      if (kind) console.log(`REPLACE  ${label}   ${replaceOwnNote}`);
+      else if (target !== undefined) console.log(`relink   ${label}   (now points at ${target})`);
       else console.log(`link     ${label}`);
       wrote.push(dst);
       return;
     }
-    if (foreignLink || (existsSync(dst) && !symlink)) {
-      if (ownedRule) command('rm', ['-f', dst]);
-      else {
-        if (!opts.force) {
-          const kind = foreignLink ? ' (a symlink outside this repo)' : ', not a symlink';
-          if (!process.stdin.isTTY) {
-            throw new DeployError(`\n${label} is a file of your own${kind}.\nDeploy would back it up and replace it with a symlink into this repo.\nRun bin/deploy --dry-run to see every change, then --force to proceed.`, NEEDS_OPERATOR);
-          }
-          process.stdout.write(`${label} is a file of your own${kind}. Back it up and replace it with a symlink? [y/N] `);
-          if (!['y', 'Y', 'yes', 'YES'].includes(readReply())) {
-            console.log(`skipped  ${label}`);
-            return;
-          }
-        }
-        const saved = path.join(backup, path.relative(home, dst));
-        mkdirSync(path.dirname(saved), { recursive: true });
-        command('cp', ['-pP', dst, saved]);
-      }
-    }
+    if (declined.has(dst)) return;
     mkdirSync(path.dirname(dst), { recursive: true });
     command('ln', ['-sfn', src, dst]);
     wrote.push(dst);
     console.log(`linked   ${label}`);
   };
 
-  const old = path.join(claude, 'CLAUDE.md');
-  if (lstatSync(old, { throwIfNoEntry: false })?.isSymbolicLink() && readlinkSync(old).startsWith(`${REPO}/`)) {
-    note(`retire   ${short(old)}   (the contract now ships as rules)`);
-    if (!opts.dry) command('rm', [old]);
-  }
-  const filtered = opts.agents || opts.models || opts.noCodex || opts.noArgent || opts.noAntigravity || opts.noStacks;
-  if (!filtered) {
-    for (const file of markdownFiles(path.join(REPO, 'rules'))) link(file, path.join(rules, path.basename(file)));
-  } else {
-    // A separate output directory prevents older, wider selections from being redeployed.
-    const out = mkdtempSync(path.join(tmpdir(), 'ledger-rules-'));
+  // --models takes any feature name, t3 included, and --no-t3 must still win.
+  const models = (opts.models || MODELS).split(',').map((name) => name.trim()).filter((name) => !opts.noT3 || name !== 't3');
+  const features = [...agents, ...models];
+  if (!opts.noCodex) features.push('codex');
+  if (!opts.noArgent) features.push('argent');
+  if (opts.t3 || (!opts.noT3 && detectT3(process.env, home))) features.push('t3');
+  if (!opts.noAntigravity) features.push('antigravity');
+  if (!opts.noStacks) features.push('gh-stack');
+  const links = [
+    planLink(path.join(REPO, 'ledger.template.md'), path.join(claude, 'ledger.template.md')),
+    planLink(path.join(REPO, 'bin/ledger'), path.join(home, '.local/bin/ledger')),
+    planLink(path.join(REPO, 'bin/codex-run'), path.join(home, '.local/bin/codex-run')),
+    // The settings hooks run it by this path, so they need neither ~/.local/bin nor PATH.
+    planLink(path.join(REPO, 'bin/ledger'), path.join(claude, 'bin/ledger')),
+    ...readdirSync(path.join(REPO, 'hooks')).filter((f) => f.endsWith('.sh')).sort().map((hook) => planLink(path.join(REPO, 'hooks', hook), path.join(claude, 'hooks', hook))),
+    planLink(path.join(REPO, 'notes/model-routing-rationale.md'), path.join(claude, 'notes/model-routing-rationale.md')),
+    ...agents.map((agent) => planLink(path.join(REPO, 'agents', `${agent}.md`), path.join(claude, 'agents', `${agent}.md`))),
+    ...(opts.noGithooks ? [] : [
+      planLink(path.join(REPO, 'githooks/_chain'), path.join(githooks, '_chain')),
+      ...HOOKS.map((hook) => planLink(path.join(githooks, '_chain'), path.join(githooks, hook))),
+    ]),
+  ];
+  const record = (files: string[]): void => {
+    writeFileSync(manifest, `${files.join('\n')}\n`);
+    writeFileSync(hashFile, files.filter((file) => copyHashes.has(file)).map((file) => `${copyHashes.get(file)}  ${file}\n`).join(''));
+  };
+  // A separate output directory prevents older, wider selections from being redeployed.
+  const out = mkdtempSync(path.join(tmpdir(), 'ledger-rules-'));
+  try {
+    const status = buildRules({ src: path.join(REPO, 'rules'), out, features: features.join(',') });
+    if (status !== 0) return status;
+    const copies = markdownFiles(out).map((file) => {
+      const dst = path.join(rules, path.basename(file));
+      const hash = sha256(readFileSync(file));
+      // A rule the last deploy wrote is replaced without asking, a copy or a link alike.
+      const ours = oldWrote.includes(dst);
+      return { file, dst, hash, kind: ours ? undefined : ownership(dst), edited: ours && editedCopy(dst, hash) };
+    });
+    if (!opts.dry) {
+      // Every question comes before the first write: a copy written before a refusal misses the manifest, and the next deploy takes it for a file of your own.
+      for (const { dst, kind } of copies) if (kind && !replaceOwn(dst, kind, 'a copy deploy generates')) declined.add(dst);
+      for (const { dst, kind } of links) if (kind && !replaceOwn(dst, kind, 'a symlink into this repo')) declined.add(dst);
+    }
     try {
-      const features = [...agents, opts.models || MODELS];
-      if (!opts.noCodex) features.push('codex');
-      if (!opts.noArgent) features.push('argent');
-      if (!opts.noAntigravity) features.push('antigravity');
-      if (!opts.noStacks) features.push('gh-stack');
-      const status = buildRules({ src: path.join(REPO, 'rules'), out, features: features.join(',') });
-      if (status !== 0) return status;
-      if (!opts.dry) mkdirSync(rules, { recursive: true });
-      for (const file of markdownFiles(out)) {
-        const dst = path.join(rules, path.basename(file));
-        wrote.push(dst);
-        if (!opts.dry) {
-          // Generated files must replace symlinks without writing through into the repo.
+      const old = path.join(claude, 'CLAUDE.md');
+      if (lstatSync(old, { throwIfNoEntry: false })?.isSymbolicLink() && readlinkSync(old).startsWith(`${REPO}/`)) {
+        note(`retire   ${short(old)}   (the contract now ships as rules)`);
+        if (!opts.dry) command('rm', [old]);
+      }
+      if (opts.dry) {
+        for (const { dst, kind, edited } of copies) {
+          if (kind) console.log(`REPLACE  ${short(dst)}   ${replaceOwnNote}`);
+          else if (edited) console.log(`REPLACE  ${short(dst)}   (it may hold edits of your own: deploy would back it up)`);
+          else console.log(`generate ${short(dst)}`);
+          wrote.push(dst);
+        }
+      } else {
+        mkdirSync(rules, { recursive: true });
+        for (const { file, dst, hash, edited } of copies) {
+          if (declined.has(dst)) continue;
+          if (edited) console.log(`backed up ${short(dst)} to ${short(backUp(dst))}   (it may hold edits of your own)`);
+          // Rules an older deploy linked must be replaced without writing through into the repo.
           command('rm', ['-f', dst]);
           command('cp', [file, dst]);
+          copyHashes.set(dst, hash);
+          console.log(`generated ${short(dst)}`);
+          wrote.push(dst);
         }
-        console.log(`${opts.dry ? 'generate' : 'generated'} ${short(dst)}`);
       }
-    } finally {
-      rmSync(out, { recursive: true, force: true });
-    }
-    console.log('rules    generated, not linked: edits in the repo need another deploy');
-  }
-  link(path.join(REPO, 'ledger.template.md'), path.join(claude, 'ledger.template.md'));
-  link(path.join(REPO, 'bin/ledger'), path.join(home, '.local/bin/ledger'));
-  link(path.join(REPO, 'bin/codex-run'), path.join(home, '.local/bin/codex-run'));
-  // The settings hooks run it by this path, so they need neither ~/.local/bin nor PATH.
-  link(path.join(REPO, 'bin/ledger'), path.join(claude, 'bin/ledger'));
-  const onPath = (process.env.PATH ?? '').split(':').some((entry) => entry.replace(/\/+$/, '') === path.join(home, '.local/bin'));
-  if (!onPath) {
-    console.log('path     ~/.local/bin is not on PATH; add to your shell profile: export PATH="$HOME/.local/bin:$PATH"');
-  }
-  for (const hook of readdirSync(path.join(REPO, 'hooks')).filter((f) => f.endsWith('.sh')).sort()) link(path.join(REPO, 'hooks', hook), path.join(claude, 'hooks', hook));
-  link(path.join(REPO, 'notes/model-routing-rationale.md'), path.join(claude, 'notes/model-routing-rationale.md'));
-  for (const agent of agents) link(path.join(REPO, 'agents', `${agent}.md`), path.join(claude, 'agents', `${agent}.md`));
+      console.log('rules    generated, not linked: edits in the repo need another deploy');
+      if (!opts.noT3 && !features.includes('t3')) console.log('rules    T3 Code not found, so its parts are left out; --t3 keeps them');
+      for (const planned of links) link(planned);
+      const onPath = (process.env.PATH ?? '').split(':').some((entry) => entry.replace(/\/+$/, '') === path.join(home, '.local/bin'));
+      if (!onPath) {
+        console.log('path     ~/.local/bin is not on PATH; add to your shell profile: export PATH="$HOME/.local/bin:$PATH"');
+      }
 
-  if (!opts.noGithooks) {
-    link(path.join(REPO, 'githooks/_chain'), path.join(githooks, '_chain'));
-    for (const hook of HOOKS) link(path.join(githooks, '_chain'), path.join(githooks, hook));
-    const current = command('git', ['config', '--global', 'core.hooksPath'], true);
-    if (!current) {
-      note(`set      core.hooksPath -> ${short(githooks)}`);
-      if (!opts.dry) command('git', ['config', '--global', 'core.hooksPath', githooks]);
-    } else if (current !== githooks) {
-      console.log(`hooks    core.hooksPath is ${current} -- left alone, so the guard is not active`);
-      console.log(`         to use it: git config --global core.hooksPath ${short(githooks)}`);
+      if (!opts.noGithooks) {
+        const current = command('git', ['config', '--global', 'core.hooksPath'], true);
+        if (!current) {
+          note(`set      core.hooksPath -> ${short(githooks)}`);
+          if (!opts.dry) command('git', ['config', '--global', 'core.hooksPath', githooks]);
+        } else if (current !== githooks) {
+          console.log(`hooks    core.hooksPath is ${current} -- left alone, so the guard is not active`);
+          console.log(`         to use it: git config --global core.hooksPath ${short(githooks)}`);
+        }
+      }
+      const skipped = ALL_AGENTS.filter((agent) => !agents.includes(agent));
+      if (skipped.length) console.log(`agents   not deployed: ${skipped.join(' ')}`);
+      for (const filename of oldWrote) {
+        if (wrote.includes(filename)) continue;
+        const rule = filename.startsWith(`${rules}/`);
+        // Deploy writes hooks only as links into the repo; a file or a link of your own in their place is left alone.
+        const hookLink = filename.startsWith(`${hooks}/`)
+          && lstatSync(filename, { throwIfNoEntry: false })?.isSymbolicLink()
+          && readlinkSync(filename).startsWith(path.join(REPO, 'hooks/'));
+        if (!rule && !hookLink) continue;
+        const edited = rule && editedCopy(filename, copyHashes.get(filename) ?? '');
+        if (!opts.dry) {
+          if (edited) console.log(`backed up ${short(filename)} to ${short(backUp(filename))}   (it may hold edits of your own)`);
+          command('rm', ['-f', filename]);
+        }
+        console.log(opts.dry ? `remove   ${short(filename)}   (${rule ? 'no longer selected' : 'no longer in the repo'}${edited ? '; deploy would back it up' : ''})` : `removed  ${short(filename)}`);
+      }
+    } catch (error) {
+      // A failed write leaves in place what this deploy wrote and what the last one wrote: the next deploy must know all of it as its own.
+      if (!opts.dry) record([...wrote, ...oldWrote.filter((file) => !wrote.includes(file) && !declined.has(file))]);
+      throw error;
     }
+  } finally {
+    rmSync(out, { recursive: true, force: true });
   }
-  const skipped = ALL_AGENTS.filter((agent) => !agents.includes(agent));
-  if (skipped.length) console.log(`agents   not deployed: ${skipped.join(' ')}`);
-  for (const filename of oldWrote) {
-    if (wrote.includes(filename)) continue;
-    const rule = filename.startsWith(`${rules}/`);
-    // Deploy writes hooks only as links into the repo; a file or a link of your own in their place is left alone.
-    const hookLink = filename.startsWith(`${hooks}/`)
-      && lstatSync(filename, { throwIfNoEntry: false })?.isSymbolicLink()
-      && readlinkSync(filename).startsWith(path.join(REPO, 'hooks/'));
-    if (!rule && !hookLink) continue;
-    if (!opts.dry) command('rm', ['-f', filename]);
-    console.log(opts.dry ? `remove   ${short(filename)}   (${rule ? 'no longer selected' : 'no longer in the repo'})` : `removed  ${short(filename)}`);
-  }
-  if (!opts.dry) {
-    writeFileSync(manifest, `${wrote.join('\n')}\n`);
-  }
+  if (!opts.dry) record(wrote);
   // Policy parse failures must retain the standalone CLI's diagnostics and stack.
   const policyArgs = ['--backup-dir', backup];
   if (opts.dry) policyArgs.push('--dry-run');
@@ -689,6 +783,8 @@ Deploy links the ledger and codex-run commands into ~/.local/bin.
   bin/deploy --no-codex       skip Codex, and the four agents that drive it
   bin/deploy --codex          require Codex; fail if ~/.codex/config.toml is missing
   bin/deploy --no-argent      skip ui-runner and the UI automation rule
+  bin/deploy --t3             keep the T3 Code parts of the rules where T3 Code is not found
+  bin/deploy --no-t3          leave out the T3 Code parts, Gemini included, where it is found
   bin/deploy --no-antigravity skip Gemini through T3 Code's Antigravity provider
   bin/deploy --no-stacks      skip the stacked-PR rule (needs the gh stack extension)
   bin/deploy --no-githooks    skip the git hook guard; leave core.hooksPath alone
@@ -719,11 +815,10 @@ safely is left as it is and named with the reason, after the wizard's Deploy too
 exits 0.
 
 The contract ships as rule files in ~/.claude/rules/, which Claude Code loads
-for every project. Your own ~/.claude/CLAUDE.md is never touched.
-
-NOTE for Cowork users: a Cowork session on the desktop skips a symlinked
-~/.claude/rules/ file that points outside the session's working directory, so
-these rules do not load there. Claude Code in the terminal is unaffected.
+for every project. Deploy writes them as copies made for this machine, so an
+edit to a rule in the repo takes effect at the next deploy. T3 Code counts as
+found when ~/.t3 is a folder or T3CODE_HOME is set. Your own
+~/.claude/CLAUDE.md is never touched.
 
 Deploy also installs a chaining git hook dispatcher in ~/.config/git/hooks and
 points core.hooksPath at it. Each hook strips AI attribution trailers from the

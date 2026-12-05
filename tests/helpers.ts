@@ -200,7 +200,8 @@ function spawn(home: string, searchPath: string, command: readonly [string, ...s
   const [executable, ...prefix] = command;
   const result = spawnSync(executable, [...prefix, ...args], {
     cwd: REPO,
-    env: { ...process.env, HOME: home, PATH: searchPath, GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig') },
+    // Deploy detects T3 Code from HOME or T3CODE_HOME; a test home decides alone.
+    env: { ...process.env, HOME: home, PATH: searchPath, GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'), T3CODE_HOME: undefined },
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf8',
   });

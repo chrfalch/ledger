@@ -11,10 +11,10 @@ import { REPO } from './helpers.js';
 const LIST_GATED_RULES = ['40-model-routing.md', '60-subagent-mechanics.md'];
 const GATED_RULES = ['10-operating-model.md', '20-writing.md', ...LIST_GATED_RULES];
 
-// Mirrors the feature list deploy() passes to buildRules for a filtered deploy.
-function deployFeatures({ agents, noCodex = false }: { agents?: string[]; noCodex?: boolean }): string[] {
+// Mirrors the feature list deploy() passes to buildRules; t3 stands for T3 Code found or --t3.
+function deployFeatures({ agents, noCodex = false, t3 = true }: { agents?: string[]; noCodex?: boolean; t3?: boolean }): string[] {
   const deployed = agents ?? ALL_AGENTS.filter((agent) => !(noCodex && CODEX_AGENTS.includes(agent)));
-  return [...deployed, MODELS, ...(noCodex ? [] : ['codex']), 'argent', 'gh-stack', 'antigravity'];
+  return [...deployed, MODELS, ...(noCodex ? [] : ['codex']), 'argent', 'gh-stack', 'antigravity', ...(t3 ? ['t3'] : [])];
 }
 
 const SELECTIONS: [string, string[]][] = [
@@ -106,7 +106,8 @@ const OLD_CLEAR_POINT = 'Clear point. Ledger updated.';
 
 test('the ledger sections of rule 10 state policy in 300 to 720 words and point to ledger --help', () => {
   const text = ruleSource('10-operating-model.md');
-  const sections = ['### Checkpoint gate', '### Archiving a ledger', '## Compact Instructions'].map((heading) => section(text, heading)).join('\n');
+  const sections = ['### Checkpoint gate', '### Archiving a ledger', '## Compact Instructions'].map((heading) => section(text, heading)).join('\n')
+    .replace(/^<!--.*-->$/gm, '');
   const words = sections.split(/\s+/).filter(Boolean).length;
   assert.ok(words >= 300 && words <= 720, `the three sections hold ${words} words`);
   assert.match(sections, /`ledger --help`/);
@@ -330,6 +331,39 @@ test('rule 60 gives the Antigravity delegation only with antigravity', (t) => {
   }
   const withoutAntigravity = render(t, deployFeatures({}).filter((feature) => feature !== 'antigravity')).get('60-subagent-mechanics.md') ?? '';
   assert.doesNotMatch(withoutAntigravity, /antigravity|delegate_task|Gemini/i);
+});
+
+const T3_TEXT = ['send_to_user', 'fleet wake', 'delegate_task', 'T3', 'gemini-4-neon', 'Antigravity'];
+
+/** Every rule file deploy would write for these features, joined, with each run of whitespace as one space. */
+function renderedBlob(t: TestContext, features: string[]): string {
+  const out = mkdtempSync(path.join(tmpdir(), 'ledger-rules-gates-'));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  t.mock.method(console, 'log', () => {});
+  assert.equal(buildRules({ src: RULES, out, features: features.join(',') }), 0);
+  return readdirSync(out).sort().map((name) => readFileSync(path.join(out, name), 'utf8')).join('\n').replace(/\s+/g, ' ');
+}
+
+test('the rules deploy renders without t3 hold no T3 Code text, and hold all of it with t3', (t) => {
+  const withoutT3 = renderedBlob(t, deployFeatures({ t3: false }));
+  assert.deepEqual(T3_TEXT.filter((phrase) => withoutT3.includes(phrase)), []);
+  const withT3 = renderedBlob(t, deployFeatures({}));
+  assert.deepEqual(T3_TEXT.filter((phrase) => !withT3.includes(phrase)), []);
+});
+
+test('the T3-only lines of rule 10 leave the plan gate paragraph and the end-of-task steps whole', (t) => {
+  const without = render(t, deployFeatures({ t3: false })).get('10-operating-model.md') ?? '';
+  assert.match(without, /the text above it, so show the full plan before the widget\.\nThen ask with `ledger task gate plan`/);
+  assert.match(without, /^ {2}3\. Retire each ticked task, this task first\.\n {2}4\. Start the next task, if ticked\.$/m);
+
+  const withT3 = render(t, deployFeatures({})).get('10-operating-model.md') ?? '';
+  assert.match(withT3, /so show the full plan before the widget\.\nIn T3 Code, you can send it with send_to_user instead\.\nThen ask with/);
+  assert.match(withT3, /^ {2}3\. Retire each ticked task, this task first\.\n {5}Send any printed fleet wake line\.\n {2}4\. Start the next task, if ticked\.$/m);
+
+  for (const text of [without, withT3]) {
+    const steps = section(text, '### Checkpoint gate').match(/^ {2}\d+\. /gm)?.map((step) => step.trim());
+    assert.deepEqual(steps, ['1.', '2.', '3.', '4.']);
+  }
 });
 
 const PIPELINE = 'Pipeline: investigate → resolve ambiguity → plan → ledger → red tests → implement (effort stated) → verify (runner) → review (reviewer) → clear point if more remains → you accept.';

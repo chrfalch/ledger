@@ -18,8 +18,11 @@ task that touches more than one file or includes a design choice. Other tasks go
 from the plan straight to red tests. Write the steps with `ledger notes plan
 add`. Every plan starts with a plain summary of
 at most two sentences: `ledger notes plan summary "<text>"`. The widget can hide
-the text above it, so send the full plan with send_to_user, or show it in full,
-before the widget. Then ask with `ledger task gate plan`; its question carries
+the text above it, so show the full plan before the widget.
+<!-- needs: t3 -->
+In T3 Code, you can send it with send_to_user instead.
+<!-- /needs -->
+Then ask with `ledger task gate plan`; its question carries
 the summary and the step count. State assumptions.
 **Ambiguity is yours**: a spec is ready when a Codex model could
 run it without filling a gap you did not authorise. Ambiguity about *intent* →
@@ -160,8 +163,10 @@ The **task ledger** records the task. See `ledger --help`.
      problem it names, and say what is missing. Ask before you discard any
      change.
   2. `ExitWorktree` with `keep`, if a retire removes this session's worktree.
-  3. Retire each ticked task, this task first. Send any printed fleet wake
-     line.
+  3. Retire each ticked task, this task first.
+<!-- needs: t3 -->
+     Send any printed fleet wake line.
+<!-- /needs -->
   4. Start the next task, if ticked.
 
   On "Finalize <parent>", ask `ledger task gate finalize <parent>` and repeat

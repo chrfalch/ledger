@@ -18,6 +18,7 @@ parts that depend on it:
 |---|---|---|
 | Codex CLI | `sol-implementer`, `astra-implementer`, `astra-reviewer`, `codex-runner`, and the second-opinion path in `reviewer` | `--no-codex` |
 | argent MCP server | `ui-runner`, and the UI automation rule | `--no-argent` |
+| T3 Code | the plan sent with `send_to_user`, the fleet wake line, and the Antigravity provider below; deploy keeps them only where it finds T3 Code | `--no-t3` |
 | T3 Code's Antigravity provider | the `gemini-4-neon` row and the opt-in Opus → Neon switch | `--no-antigravity` |
 | `gh stack` extension | the stacked-PR rule | `--no-stacks` |
 
@@ -86,13 +87,15 @@ through. `ledger --help` lists its commands: `deploy`, and the read-only
 | `--no-codex` | Skip Codex, and the four agents that drive it. |
 | `--codex` | Require Codex; fail if its config is missing. |
 | `--no-argent` | Skip `ui-runner` and the UI automation rule. |
+| `--t3` | Keep the T3 Code parts of the rules where T3 Code is not found. |
+| `--no-t3` | Leave out the T3 Code parts of the rules, Gemini included, where T3 Code is found. |
 | `--no-antigravity` | Skip Gemini through T3 Code's Antigravity provider. |
 | `--no-stacks` | Skip the stacked-PR rule. |
 | `--no-mods` | Skip the ledger mod (`/ledger` and its `/ledger:` commands). |
 | `--agents a,b,c` | Deploy only the agents named. |
 | `--models a,b` | Keep only these models in the routing rules. |
 | `--force` | Replace a file of your own without asking. |
-| `--revert` | Remove this repo's symlinks and restore the newest backup. |
+| `--revert` | Remove the links and rule copies the last deploy made, and restore the newest backup. |
 | `--migrate` | Run the pending moves of stored task data, and deploy no files. With `--dry-run`, only list them. |
 | `--help` | Print the flag list. |
 
@@ -203,11 +206,13 @@ later turn.
 
 ## What deploy owns
 
-Owned outright, and symlinked into `~/.claude/`. Editing the repo deploys them:
+Owned outright, and placed in `~/.claude/`. The rules are copies made for this
+machine: edit a rule in the repo, then deploy again. The rest are
+symlinks, so an edit to them in the repo is live at once:
 
-| Path | Live location |
+| Path | Location |
 |---|---|
-| `rules/*.md` | `~/.claude/rules/` |
+| `rules/*.md` | `~/.claude/rules/` (copies) |
 | `ledger.template.md` | `~/.claude/ledger.template.md` |
 | `notes/model-routing-rationale.md` | `~/.claude/notes/` |
 | `agents/*.md` | `~/.claude/agents/` |
@@ -337,15 +342,18 @@ load at the start of every session.
 Two of those files, and parts of others, are gated on tools and models you may
 not have. See [customizing.md](customizing.md) for how gating works.
 
-With no selection flags, the rule files are symlinked, so an edit in the repo is
-live at once. With `--models`, `--agents`, `--no-codex`, `--no-argent`,
-`--no-antigravity` or `--no-stacks`, deploy writes filtered copies instead, and says so; after that,
-repo edits need another deploy.
+Deploy writes the rule files as filtered copies, never as links, so a rule
+edit in the repo takes effect at the next deploy. The flags above filter out
+more. The T3 Code parts stay only where deploy finds T3 Code: `~/.t3` is a
+folder, or `T3CODE_HOME` is set. Deploy asks before it replaces a rule file
+of your own, as it does for every other file it places. A copy deploy wrote
+that you edit in `~/.claude/rules/` is backed up, without a question, before
+the next deploy replaces it or removes it as no longer selected. `--revert`
+removes it without a backup. Make lasting changes in the repo instead.
 
-> **Cowork.** A Cowork session on the desktop skips a symlinked
-> `~/.claude/rules/` file whose target is outside the session's working
-> directory, so these rules do not load there. Claude Code in the terminal is
-> unaffected.
+> **Cowork.** A Cowork session on the desktop skipped the rule links that
+> older deploys made. It is expected to load the copies, but this is not
+> tested yet.
 
 ## The hooks
 
@@ -397,7 +405,8 @@ bin/deploy --revert --dry-run
 bin/deploy --revert
 ```
 
-Revert removes only symlinks that point into this repo, then restores the newest
+Revert removes each file the last deploy recorded in `~/.claude/.ledger-manifest`:
+the symlinks into this repo and the rule copies. Then it restores the newest
 backup directory. It restores each file as it was at that deploy, so local edits
 made since are lost. Older backups stay in `~/.claude/backups/`.
 

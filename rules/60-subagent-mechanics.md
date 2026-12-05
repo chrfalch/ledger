@@ -54,7 +54,7 @@
   Codex thread metadata (`model` / `reasoningEffort`) until the plan allowance is
   confirmed.
 <!-- /needs -->
-<!-- needs: antigravity, gemini-4-neon -->
+<!-- needs: antigravity, gemini-4-neon, t3 -->
 - Gemini runs only through T3's `delegate_task`, never a CLI from Bash.
 - Always pass `providerInstanceId: "antigravity"` and `model: "gemini-4-neon"`.
   Never rely on a default model.

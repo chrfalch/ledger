@@ -164,7 +164,7 @@ test('the Plan gate asks for approval only for a task with more than one file or
   assert.match(gate, /Other tasks go from the plan straight to red tests\./);
   assert.match(gate, /Then ask with `ledger task gate plan`; its question carries\s+the summary and the step count\./);
   assert.match(gate, /Every plan starts with a plain summary of\s+at most two sentences: `ledger notes plan summary "<text>"`\./);
-  assert.match(gate, /send the full plan with send_to_user, or show it in full,\s+before the widget\./);
+  assert.match(gate, /so show the full plan before the widget\. <!-- needs: t3 --> In T3 Code, you can send it with send_to_user instead\. <!-- \/needs --> Then ask/);
   assert.doesNotMatch(gate, /approval before multi-file or architectural work/);
 });
 
@@ -221,9 +221,9 @@ test('ticked options run in a fixed order: dry runs, leave the worktree, retires
   assert.deepEqual([...order].sort((a, b) => a - b), order);
 });
 
-test('an end-of-task retire sends the fleet wake line it prints', () => {
+test('an end-of-task retire sends the fleet wake line it prints, in T3 Code only', () => {
   const bullet = checkpointBullet('**End of task.**').replace(/\s+/g, ' ');
-  assert.match(bullet, /3\. Retire each ticked task, this task first\. Send any printed fleet wake line\./);
+  assert.match(bullet, /3\. Retire each ticked task, this task first\. <!-- needs: t3 --> Send any printed fleet wake line\. <!-- \/needs --> 4\./);
 });
 
 test('the agent retires without --force after a dry run', () => {
