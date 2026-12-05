@@ -520,6 +520,13 @@ test('a claim in a T3 thread records the T3 environment beside the thread, and a
   assert.deepEqual(environmentsOf(file), ['- environment: E-2']);
 });
 
+test('a claim in a T3 thread with no T3CODE_HOME records the environment of ~/.t3, the folder T3 Code uses when it is not set', async (t) => {
+  const { h, app, file } = setup(t);
+  t3Folder(h, '.t3', 'E-home\n');
+  exits(await run(h, app, { now: T0, thread: 'T-1' }, 'task', 'claim', 'fix-login', '--session', 's1'), 0);
+  assert.deepEqual(environmentsOf(file), ['- environment: E-home']);
+});
+
 test('a claim in a T3 thread whose environment cannot be read drops the environment an earlier claim recorded', async (t) => {
   const { h, app, file } = setup(t);
   exits(await run(h, app, { now: T0, thread: 'T-1', t3Home: t3Folder(h, 't3-a', 'E-1\n') }, 'task', 'claim', 'fix-login', '--session', 's1'), 0);
