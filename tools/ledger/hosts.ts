@@ -11,6 +11,8 @@ export type HostRecord = {
   host: string;
   /** The T3 environment of the machine, which a link to one of its threads needs. */
   environment?: string;
+  /** Why the record has no `environment`; never beside one. Records from before it have neither. */
+  environmentMissing?: EnvironmentMissing;
   /** The free space of the disk that holds ~/.claude, in whole GB. */
   freeGb?: number;
   /** The slug of each active task of the machine that a session holds a live claim on. */
@@ -20,15 +22,23 @@ export type HostRecord = {
   writtenAt: string;
 };
 
+/** Why no T3 environment is known: `no-t3` when there is no environment-id file, `unreadable` when it cannot be read or holds no single word. */
+export type EnvironmentMissing = 'no-t3' | 'unreadable';
+
+const MISSING_TEXT: Record<EnvironmentMissing, string> = { 'no-t3': 'no T3', unreadable: 'id unreadable' };
+
+const isEnvironmentMissing = (value: unknown): value is EnvironmentMissing => typeof value === 'string' && Object.hasOwn(MISSING_TEXT, value);
+
 /** `host`, which names the place of its record; fails for one that is no host label, as that could name a place outside them. */
 export const checkedHost = (host: string): string =>
   isHostLabel(host) ? host : fail(`"${host}" is no host label, so it names no host record. A host label is lowercase letters, digits and hyphens.`);
 
 /** `record` with its keys in one order, its claims and repos sorted, and no key for what it lacks, so two equal records are equal JSON. */
-function normalized({ host, environment, freeGb, claims, repos, writtenAt }: HostRecord): HostRecord {
+function normalized({ host, environment, environmentMissing, freeGb, claims, repos, writtenAt }: HostRecord): HostRecord {
   return {
     host,
     ...(environment === undefined ? {} : { environment }),
+    ...(environmentMissing === undefined ? {} : { environmentMissing }),
     ...(freeGb === undefined ? {} : { freeGb }),
     claims: [...claims].sort(byCodeUnit),
     repos: Object.fromEntries(Object.entries(repos).sort(([a], [b]) => byCodeUnit(a, b))),
@@ -53,12 +63,13 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     return undefined;
   }
   if (!isObject(value)) return undefined;
-  const { host, environment, freeGb, claims, repos, writtenAt } = value;
+  const { host, environment, environmentMissing, freeGb, claims, repos, writtenAt } = value;
   if (typeof host !== 'string' || !isHostLabel(host) || !isTime(writtenAt) || !isPaths(repos)) return undefined;
   if (!Array.isArray(claims) || !claims.every(isWord)) return undefined;
   if (environment !== undefined && !isWord(environment)) return undefined;
+  if (environmentMissing !== undefined && (environment !== undefined || !isEnvironmentMissing(environmentMissing))) return undefined;
   if (freeGb !== undefined && !(typeof freeGb === 'number' && Number.isInteger(freeGb) && freeGb >= 0)) return undefined;
-  return normalized({ host, environment, freeGb, claims, repos, writtenAt });
+  return normalized({ host, environment, environmentMissing, freeGb, claims, repos, writtenAt });
 }
 
 /**
@@ -92,12 +103,17 @@ function ageText(seconds: number): string {
 
 const shortId = (id: string): string => (id.length > 4 ? `${id.slice(0, 4)}…` : id);
 
+function environmentText({ environment, environmentMissing }: Pick<HostRecord, 'environment' | 'environmentMissing'>): string {
+  if (environment !== undefined) return shortId(environment);
+  return environmentMissing === undefined ? MISSING : `${MISSING} (${MISSING_TEXT[environmentMissing]})`;
+}
+
 /** One line a record, in aligned columns, with the line of `thisHost` marked. */
 export function hostsText(hosts: readonly ListedHost[], thisHost: string | undefined): string {
   if (hosts.length === 0) return 'No machine has written a record yet. Each machine writes its own when a session starts.';
-  const rows = hosts.map(({ host, environment, freeGb, claims, repos, ageSeconds }) => [
+  const rows = hosts.map(({ host, environment, environmentMissing, freeGb, claims, repos, ageSeconds }) => [
     host,
-    `env ${environment === undefined ? MISSING : shortId(environment)}`,
+    `env ${environmentText({ environment, environmentMissing })}`,
     `${freeGb ?? MISSING} GB free`,
     plural(claims.length, 'claim'),
     plural(Object.keys(repos).length, 'repo'),

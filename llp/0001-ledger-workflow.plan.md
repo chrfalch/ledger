@@ -158,15 +158,16 @@ progress. Every rule in this spec must work the same with each store.
 
 **Decision D63 (2026-12-04):** each machine keeps a record of itself in the
 store, one per host: `hosts/<host>.json` in the git clone. The record holds
-the host label, the T3 environment, the free disk space in whole GB, the
-slug of each of its active tasks that a session holds a live claim on, the
-main checkout of each repo it works in by repo key, and when it was written.
-The session start writes the record after its pull, so the record costs the
-pull no time. It runs no extra git call for it. Closing the store commits the
-record, and the push takes it to every machine. It writes only when there is no
-record yet, when the host, environment, claims or repos changed, when free
-space moved by 5 GB or more or came or went, or when the record is more than
-a day old. The time of writing alone is never a change. `ledger hosts` lists
+the host label, the T3 environment or why it has none (D64), the free disk
+space in whole GB, the slug of each of its active tasks that a session holds
+a live claim on, the main checkout of each repo it works in by repo key, and
+when it was written. The session start writes the record after its pull, so
+the record costs the pull no time. It runs no extra git call for it. Closing
+the store commits the record, and the push takes it to every machine. It
+writes only when there is no record yet, when the host, environment, reason
+for no environment, claims or repos changed, when free space moved by 5 GB
+or more or came or went, or when the record is more than a day old. The
+time of writing alone is never a change. `ledger hosts` lists
 every record with its age, and only reads the store. No store writes a record
 in which the pre-push scan would find a secret, or one that would not read
 back, so the earlier record stays, and a migration that meets one stops. A
@@ -1134,6 +1135,20 @@ Decided 2026-12-02:
   session start only when it changed, and `ledger hosts` lists them
   (section 4). Decided on 2026-12-04. Reason: a record written at every
   session start would make a git storage commit each time.
+- **D64** The T3 environment id is read from
+  `$T3CODE_HOME/userdata/environment-id` when `T3CODE_HOME` is set and not
+  empty, with no fallback. Otherwise it is read from
+  `~/.t3/userdata/environment-id`, the folder T3 Code uses when
+  `T3CODE_HOME` is not set. This holds for claims (D62) and host records
+  (D63). A host record with no environment says why in
+  `environmentMissing`: `no-t3` when there is no environment-id file, and
+  `unreadable` when the file cannot be read or does not hold one word. A
+  record never has both fields; a record from before D64 has neither.
+  `ledger hosts` shows `env — (no T3)`, `env — (id unreadable)`, or `env —`
+  for a record with neither field. Decided on 2026-12-05. Reason: T3
+  sessions often run with `T3CODE_HOME` unset, so every machine listed
+  `env —`, and the list did not tell a machine without T3 from a broken id
+  file.
 
 ## 15. From today to this spec
 
@@ -1163,8 +1178,8 @@ Decided 2026-12-02:
 | Task kinds (D14) | none; every task is treated as code | `--kind`; stages per kind |
 | Claims (D5, D17) | `ledger task claim` with expiry; `ledger go` claims on start | none |
 | Thread settle (D61) | a claim in T3 records `- thread: <id>` (`inThread` in `tools/ledger/claims.ts`); a retire or abandon prints `settle-thread <id>` after it deletes the active ledger, before any hint or fleet wake (`settle-thread` in `tools/ledger/retire.ts`); the hooks settle each such thread after `/ledger:retire` and after a successful Bash call whose only command, after any `cd`, is `ledger task retire` or `abandon` without `--dry-run`, and unsettle the calling thread when a `go <slug>` prompt or `/ledger:go` claims a task (`settleT3Thread` and `unsettleT3Thread` in `mods/ledger/hooks/t3.ts`) | none |
-| Thread links (D62) | a claim in T3 records `- environment: <id>` from `$T3CODE_HOME/userdata/environment-id` beside `- thread:`, and drops it when the file cannot be read (`t3Environment` and `inThread` in `tools/ledger/claims.ts`); `ledger list --json` rows carry `thread` and `environment` (`listed` in `tools/ledger/cli.ts`); a go prompt is the first paragraph after an optional T3 relay line (`goSlug` in `mods/ledger/hooks/register.ts`) | none |
-| Host records (D63) | the `Hosts` interface in `tools/ledger/store.ts`, kept as `~/.claude/ledger-host-records/<host>.json`, the `hosts` table of `~/.claude/ledgers.db`, or `hosts/<host>.json` in the git clone (`tools/ledger/hosts.ts`); each store refuses a record that would not read back or in which the pre-push scan would find a secret (`hostRecordToWrite` in `tools/ledger/hosts.ts`, `holdsSecret` in `tools/ledger/secret-scan.ts`); the session start writes this machine's record after its pull when `needsWrite` says so, and closing the store commits it (`noteThisHost` in `tools/ledger/this-host.ts`, `noteHost` in `tools/ledger/hooks.ts`), with only a warning and no recorded sync problem when that commit runs out of time, hits a network error or waits too long for the clone lock (`close` in `tools/ledger/git-store.ts`, `clearsByItself` in `tools/ledger/clone.ts`); `ledger store migrate` copies the records the target lacks and, with `--remove-source`, removes them from the source (`tools/ledger/migrate.ts`); `ledger hosts` lists them (`tools/ledger/cli.ts`) | none |
+| Thread links (D62, D64) | a claim in T3 records `- environment: <id>` from `userdata/environment-id` of `$T3CODE_HOME`, else of `~/.t3`, beside `- thread:`, and drops it when there is no id (`readT3Environment`, `t3Environment` and `inThread` in `tools/ledger/claims.ts`); `ledger list --json` rows carry `thread` and `environment` (`listed` in `tools/ledger/cli.ts`); a go prompt is the first paragraph after an optional T3 relay line (`goSlug` in `mods/ledger/hooks/register.ts`) | none |
+| Host records (D63, D64) | the `Hosts` interface in `tools/ledger/store.ts`, kept as `~/.claude/ledger-host-records/<host>.json`, the `hosts` table of `~/.claude/ledgers.db`, or `hosts/<host>.json` in the git clone (`tools/ledger/hosts.ts`); each store refuses a record that would not read back or in which the pre-push scan would find a secret (`hostRecordToWrite` in `tools/ledger/hosts.ts`, `holdsSecret` in `tools/ledger/secret-scan.ts`); the session start writes this machine's record after its pull when `needsWrite` says so, and closing the store commits it (`noteThisHost` in `tools/ledger/this-host.ts`, `noteHost` in `tools/ledger/hooks.ts`), with only a warning and no recorded sync problem when that commit runs out of time, hits a network error or waits too long for the clone lock (`close` in `tools/ledger/git-store.ts`, `clearsByItself` in `tools/ledger/clone.ts`); `ledger store migrate` copies the records the target lacks and, with `--remove-source`, removes them from the source (`tools/ledger/migrate.ts`); a record with no environment keeps why in `environmentMissing`, `no-t3` or `unreadable` (`readT3Environment` in `tools/ledger/claims.ts`, `parseHostRecord` in `tools/ledger/hosts.ts`); `ledger hosts` lists them, with the reason in the env column (`hostsText` in `tools/ledger/hosts.ts`, `tools/ledger/cli.ts`) | none |
 | Clear points (D13) | rule text; operator types `/ledger:next` | offer after review and on size; agent starts `/ledger:next` after the widget choice |
 | Start step (D18) | `ledger go` installs packages, claims the task, and files its active record under the repo's key, naming its worktree (`promote` in `tools/ledger/write.ts`) | none |
 | Session start list | can be out of date when another session changes tasks | read the tree from the store at session start (D8, D9) |

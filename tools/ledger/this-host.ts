@@ -1,6 +1,6 @@
 // @ref LLP 0001#4-storage — D63: the session start writes this machine's record only when it changed, as each write is a commit with git storage.
 import path from 'node:path';
-import { claimClock, liveClaim, t3Environment } from './claims.js';
+import { claimClock, liveClaim, readT3Environment } from './claims.js';
 import { freeBytes } from './disk.js';
 import type { HostRecord } from './hosts.js';
 import { absoluteMain } from './paths.js';
@@ -43,11 +43,10 @@ function thisHostRecord(store: LedgerStore, home: string, loaded: readonly Task[
     }),
   );
   if (sessionRepo !== undefined) repos.set(...sessionRepo);
-  const environment = t3Environment();
   const free = recordedFreeBytes(home);
   return {
     host: store.host,
-    ...(environment === undefined ? {} : { environment }),
+    ...readT3Environment(),
     ...(free === undefined ? {} : { freeGb: Math.floor(free / GB) }),
     claims: tasks.filter((task) => liveClaim(task.ledger.location.claim, clock) !== undefined).map(({ slug }) => slug),
     repos: Object.fromEntries(repos),
@@ -55,7 +54,8 @@ function thisHostRecord(store: LedgerStore, home: string, loaded: readonly Task[
   };
 }
 
-const facts = ({ host, environment, claims, repos }: HostRecord): string => JSON.stringify([host, environment ?? null, [...claims].sort(), Object.entries(repos).sort()]);
+const facts = ({ host, environment, environmentMissing, claims, repos }: HostRecord): string =>
+  JSON.stringify([host, environment ?? null, environmentMissing ?? null, [...claims].sort(), Object.entries(repos).sort()]);
 
 const freeMoved = (stored: number | undefined, now: number | undefined): boolean =>
   stored === undefined || now === undefined ? stored !== now : Math.abs(stored - now) >= FREE_GB_STEP;

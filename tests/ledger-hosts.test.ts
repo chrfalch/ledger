@@ -8,7 +8,7 @@ import { FORMAT, GITIGNORE, isAllowed, limitCloneGitCalls } from '../tools/ledge
 import { Failure } from '../tools/ledger/failure.js';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { gitStore, onBackgroundSyncForTests } from '../tools/ledger/git-store.js';
-import { hostRecordJson, parseHostRecord, type HostRecord } from '../tools/ledger/hosts.js';
+import { hostRecordJson, parseHostRecord, type HostRecord, type ListedHost } from '../tools/ledger/hosts.js';
 import { limitLockWaits } from '../tools/ledger/lock.js';
 import { migrateStorage } from '../tools/ledger/migrate.js';
 import { openStore } from '../tools/ledger/open-store.js';
@@ -272,7 +272,7 @@ test('outside T3 and outside a repo the record has no environment, and only the 
   const m = thisMachine(t);
   m.addTask(m.app, { slug: 'zeta' });
   ok(await sessionStart(m.h, m.h, fakeClock(T0), { LEDGER_TEST_FREE_BYTES: '0' }));
-  assert.deepEqual(storedRecord(m.h), { host: 'mini-m4', freeGb: 0, claims: [], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: T0 });
+  assert.deepEqual(storedRecord(m.h), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 0, claims: [], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: T0 });
 });
 
 test('the session start writes the record again only when free space moved by 5 GB or more, or the claims changed', async (t) => {
@@ -290,15 +290,15 @@ test('the session start writes the record again only when free space moved by 5 
 
   assert.equal((await start('412000000000'))?.writtenAt, T0);
   clock.advance(step);
-  assert.deepEqual(await start('416999999999'), { host: 'mini-m4', freeGb: 412, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: T0 }, 'written for 4 GB more');
+  assert.deepEqual(await start('416999999999'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: T0 }, 'written for 4 GB more');
   clock.advance(step);
-  assert.deepEqual(await start('417000000000'), { host: 'mini-m4', freeGb: 417, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(2 * step) });
+  assert.deepEqual(await start('417000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 417, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(2 * step) });
   clock.advance(step);
-  assert.deepEqual(await start('412000000000'), { host: 'mini-m4', freeGb: 412, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(3 * step) });
+  assert.deepEqual(await start('412000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(3 * step) });
 
   clock.advance(step);
   ok(await runInProcessWith(m.h, m.app, { clock }, 'task', 'release', 'zeta', '--session', 's1'));
-  assert.deepEqual(await start('412000000000'), { host: 'mini-m4', freeGb: 412, claims: [], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(4 * step) });
+  assert.deepEqual(await start('412000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, claims: [], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(4 * step) });
 });
 
 test('the session start writes the record again once it is a day old, or when free space or the environment comes or goes', async (t) => {
@@ -327,6 +327,52 @@ test('the session start writes the record again once it is a day old, or when fr
   withStore(m.h, 'file', (store) => store.hosts.write(withoutFree));
   clock.advance(60_000);
   assert.deepEqual(await start(), { ...withoutFree, freeGb: 100, writtenAt: clock.now().toISOString() });
+});
+
+/** The environment-id file of ~/.t3 in the HOME `h`, the folder T3 Code uses when T3CODE_HOME is not set. */
+function defaultT3Id(h: string): string {
+  mkdirSync(path.join(h, '.t3/userdata'), { recursive: true });
+  return path.join(h, '.t3/userdata/environment-id');
+}
+
+const environmentFields = (record: HostRecord | undefined) => ({ environment: record?.environment, environmentMissing: record?.environmentMissing });
+
+test('with no T3CODE_HOME, or an empty one, the session start takes the T3 environment from ~/.t3; a T3CODE_HOME that is set has no fallback', async (t) => {
+  const m = thisMachine(t);
+  writeFileSync(defaultT3Id(m.h), '7b2e-default\n');
+  const clock = fakeClock(T0);
+  const start = async (env: NodeJS.ProcessEnv): Promise<HostRecord | undefined> => {
+    clock.advance(60_000);
+    ok(await sessionStart(m.h, m.h, clock, { LEDGER_TEST_FREE_BYTES: '0', ...env }));
+    return storedRecord(m.h);
+  };
+
+  assert.deepEqual(environmentFields(await start({})), { environment: '7b2e-default', environmentMissing: undefined });
+  assert.deepEqual(environmentFields(await start({ T3CODE_HOME: m.t3 })), { environment: '3ce6a1f0-env', environmentMissing: undefined });
+  assert.deepEqual(environmentFields(await start({ T3CODE_HOME: '' })), { environment: '7b2e-default', environmentMissing: undefined });
+  assert.deepEqual(environmentFields(await start({ T3CODE_HOME: path.join(m.h, 't3-nowhere') })), { environment: undefined, environmentMissing: 'no-t3' });
+});
+
+test('the session start records why it has no T3 environment: no-t3 with no environment-id file, unreadable for one that holds no single word or cannot be read', async (t) => {
+  const m = thisMachine(t);
+  const file = defaultT3Id(m.h);
+  const clock = fakeClock(T0);
+  const start = async (): Promise<HostRecord | undefined> => {
+    clock.advance(60_000);
+    ok(await sessionStart(m.h, m.h, clock, { LEDGER_TEST_FREE_BYTES: '0' }));
+    return storedRecord(m.h);
+  };
+
+  assert.deepEqual(environmentFields(await start()), { environment: undefined, environmentMissing: 'no-t3' });
+  writeFileSync(file, 'two words\n');
+  const unreadable = await start();
+  assert.deepEqual(environmentFields(unreadable), { environment: undefined, environmentMissing: 'unreadable' });
+  assert.equal(unreadable?.writtenAt, clock.now().toISOString(), 'a new reason was not written');
+  writeFileSync(file, ' \n');
+  assert.equal((await start())?.environmentMissing, 'unreadable');
+  rmSync(file);
+  mkdirSync(file);
+  assert.equal((await start())?.environmentMissing, 'unreadable');
 });
 
 test('a record that cannot be written is logged as a hook failure, and the session start still reports the ledgers', async (t) => {
@@ -452,6 +498,45 @@ test('ledger hosts --json gives each record with its age in seconds, sorted by h
       { ...record('studio'), writtenAt: at(-90_500), ageSeconds: 90 },
     ],
   });
+});
+
+test('ledger hosts says why a record has no T3 environment, in the aligned env column, and --json gives the reason as stored', async (t) => {
+  const h = storageHome(t, 'file');
+  withStore(h, 'file', (store) => {
+    store.hosts.write(record('air', { environmentMissing: 'no-t3', writtenAt: at(-30_000) }));
+    store.hosts.write({ ...full, writtenAt: at(-3 * HOUR) });
+    store.hosts.write(record('studio', { environmentMissing: 'unreadable', writtenAt: at(-30_000) }));
+    store.hosts.write(record('zed', { writtenAt: at(-30_000) }));
+  });
+  const stdout = ok(await runInProcessWith(h, h, { clock: fakeClock(T0) }, 'hosts'));
+  assert.equal(
+    stdout,
+    [
+      'air      env — (no T3)          — GB free    0 claims  0 repos  written just now',
+      'mini-m4  env 3ce6…              412 GB free  2 claims  2 repos  written 3h ago    (this machine)',
+      'studio   env — (id unreadable)  — GB free    0 claims  0 repos  written just now',
+      'zed      env —                  — GB free    0 claims  0 repos  written just now',
+      '',
+    ].join('\n'),
+  );
+  const listed = JSON.parse(ok(await runInProcessWith(h, h, { clock: fakeClock(T0) }, 'hosts', '--json'))) as { hosts: ListedHost[] };
+  assert.deepEqual(
+    listed.hosts.map(({ host, environmentMissing }) => ({ host, environmentMissing })),
+    [
+      { host: 'air', environmentMissing: 'no-t3' },
+      { host: 'mini-m4', environmentMissing: undefined },
+      { host: 'studio', environmentMissing: 'unreadable' },
+      { host: 'zed', environmentMissing: undefined },
+    ],
+  );
+});
+
+test('a host record with both an environment and a reason it is missing, or with a reason of no known kind, is no record', () => {
+  assert.equal(parseHostRecord(JSON.stringify({ ...full, environmentMissing: 'no-t3' })), undefined);
+  for (const reason of ['gone', '', 1, null]) assert.equal(parseHostRecord(JSON.stringify({ ...record('air'), environmentMissing: reason })), undefined, JSON.stringify(reason));
+  assert.deepEqual(parseHostRecord(JSON.stringify(record('air'))), record('air'), 'a record from before the reason no longer reads');
+  const shuffled = { writtenAt: at(0), repos: {}, claims: [], freeGb: 1, environmentMissing: 'unreadable', host: 'air' };
+  assert.deepEqual(Object.keys(parseHostRecord(JSON.stringify(shuffled)) ?? {}), ['host', 'environmentMissing', 'freeGb', 'claims', 'repos', 'writtenAt']);
 });
 
 test('ledger hosts says so when no machine has written a record yet', async (t) => {

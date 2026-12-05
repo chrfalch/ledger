@@ -1,10 +1,12 @@
 // @ref LLP 0001#54-claims — D5, D17: a session claims the active task it works on; a claim with no activity expires.
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { setLocationBullet, withClaim, withoutClaim } from './edit.js';
 import { fail, Failure } from './failure.js';
-import { readText } from './files.js';
+import { exists, readText } from './files.js';
 import { claimText, parseLedger, type Claim } from './format.js';
 import { checkoutRoot, mainCheckout } from './git.js';
+import type { EnvironmentMissing } from './hosts.js';
 import { repoKey } from './repo-key.js';
 import { runClock, runEnv } from './run-io.js';
 import { readClaimExpiryMinutes } from './settings.js';
@@ -135,16 +137,27 @@ function changedInRepo(context: Context, verb: string, work: (state: ClaimState)
 
 const claimed = (task: ClaimedLedger, text: string, claim: Claim): string => withClaim(text, claim) ?? fail(`${task.file} has no ## Location section to hold the claim.`);
 
-/** The id T3 Code keeps in `$T3CODE_HOME/userdata/environment-id`, which a link to one of its threads names; undefined when it cannot be read. */
-export function t3Environment(): string | undefined {
-  const home = runEnv().T3CODE_HOME;
-  if (!home) return undefined;
+/** The folder T3 Code keeps its data in: $T3CODE_HOME, else ~/.t3, which T3 Code uses when that is not set. */
+function t3Home(): string {
+  const env = runEnv();
+  return env.T3CODE_HOME || path.join(env.HOME || homedir(), '.t3');
+}
+
+/** The id T3 Code keeps in `userdata/environment-id` of its home, which a link to one of its threads names, or why there is none. */
+export function readT3Environment(): { environment: string } | { environmentMissing: EnvironmentMissing } {
+  const file = path.join(t3Home(), 'userdata/environment-id');
+  if (!exists(file)) return { environmentMissing: 'no-t3' };
   try {
-    const id = readText(path.join(home, 'userdata/environment-id')).trim();
-    return /^\S+$/.test(id) ? id : undefined;
+    const id = readText(file).trim();
+    return /^\S+$/.test(id) ? { environment: id } : { environmentMissing: 'unreadable' };
   } catch {
-    return undefined;
+    return { environmentMissing: 'unreadable' };
   }
+}
+
+export function t3Environment(): string | undefined {
+  const found = readT3Environment();
+  return 'environment' in found ? found.environment : undefined;
 }
 
 /**
