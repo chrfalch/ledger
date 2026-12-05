@@ -561,7 +561,7 @@ test('git storage: a commit made here that held only a label entry the other mac
   assert.equal(existsSync(b.status), false, 'a sync problem was recorded');
 });
 
-test('git storage: a pull whose rebase stops on a label file and a ledger too is aborted, keeps the commit made here, and names both files', async (t) => {
+test('git storage: a pull whose rebase settles a label file but stops on a ledger is aborted whole, keeps the commits made here, and names the ledger field', async (t) => {
   const bare = remote(t);
   const a = machine(t, bare);
   await setUpHere(a);
@@ -572,16 +572,49 @@ test('git storage: a pull whose rebase stops on a label file and a ledger too is
   await setUpHere(b);
 
   await ledgerOkHere(a, 'notes', 'label', 'add', 'shared', '--task', 'fix-login');
+  await ledgerOkHere(a, 'notes', 'next', 'Next from A.', '--task', 'fix-login');
   await ledgerOkHere(a, 'store', 'sync');
   // A ledger names its repo by absolute path, so B works in a checkout at the same path, as on a machine with the same layout.
   ok(await runHere(b, ['notes', 'label', 'add', 'shared', 'on-b', '--task', 'fix-login'], { cwd: a.app }));
+  ok(await runHere(b, ['notes', 'next', 'Next from B.', '--task', 'fix-login'], { cwd: a.app }));
   const local = git(b.h, b.clone, 'rev-parse', 'HEAD');
   const ownEntry = readFileSync(path.join(b.clone, 'labels/shared.json'), 'utf8');
 
   const output = needsOperator(await runHere(b, ['store', 'sync']));
 
-  assert.match(output, /labels\/shared\.json/);
-  assert.match(output, new RegExp(String.raw`backlog\/${APP_PATTERN}\/fix-login\.json`));
+  assert.match(output, new RegExp(String.raw`backlog\/${APP_PATTERN}\/fix-login\.json: next changed on both machines`));
+  assert.equal(git(b.h, b.clone, 'rev-parse', 'HEAD'), local);
+  assert.equal(readFileSync(path.join(b.clone, 'labels/shared.json'), 'utf8'), ownEntry);
+  assert.equal(git(b.h, b.clone, 'status', '--porcelain'), '');
+  for (const folder of ['rebase-merge', 'rebase-apply']) assert.equal(existsSync(path.join(b.clone, '.git', folder)), false, `${folder} is left`);
+  assert.equal(JSON.parse(readFileSync(b.status, 'utf8')).problem, 'conflict');
+});
+
+test('git storage: a pull whose rebase stops on one commit that changed both a label file it settles and a ledger is aborted whole, and names both', async (t) => {
+  const bare = remote(t);
+  const a = machine(t, bare);
+  await setUpHere(a);
+  await ledgerOkHere(a, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
+  await ledgerOkHere(a, 'store', 'sync');
+  const b = machine(t, bare);
+  answerGh(b.h, { visibility: 'PRIVATE', isEmpty: false });
+  await setUpHere(b);
+
+  await ledgerOkHere(a, 'notes', 'label', 'add', 'shared', '--task', 'fix-login');
+  await ledgerOkHere(a, 'notes', 'next', 'Next from A.', '--task', 'fix-login');
+  await ledgerOkHere(a, 'store', 'sync');
+  const before = git(b.h, b.clone, 'rev-parse', 'HEAD');
+  ok(await runHere(b, ['notes', 'label', 'add', 'shared', 'on-b', '--task', 'fix-login'], { cwd: a.app }));
+  ok(await runHere(b, ['notes', 'next', 'Next from B.', '--task', 'fix-login'], { cwd: a.app }));
+  git(b.h, b.clone, 'reset', '--quiet', '--soft', before);
+  git(b.h, b.clone, 'commit', '--quiet', '-m', 'Label fix-login and set its next step');
+  const local = git(b.h, b.clone, 'rev-parse', 'HEAD');
+  const ownEntry = readFileSync(path.join(b.clone, 'labels/shared.json'), 'utf8');
+
+  const output = needsOperator(await runHere(b, ['store', 'sync']));
+
+  assert.ok(output.includes('labels/shared.json'), `the message does not name the label file:\n${output}`);
+  assert.match(output, new RegExp(String.raw`backlog\/${APP_PATTERN}\/fix-login\.json: next changed on both machines`));
   assert.equal(git(b.h, b.clone, 'rev-parse', 'HEAD'), local);
   assert.equal(readFileSync(path.join(b.clone, 'labels/shared.json'), 'utf8'), ownEntry);
   assert.equal(git(b.h, b.clone, 'status', '--porcelain'), '');

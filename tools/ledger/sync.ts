@@ -51,7 +51,8 @@ import { gh } from './git.js';
 import { earlier, labelColourJson, parseLabelColour, type LabelColour } from './labels.js';
 import { withLockIfFree } from './lock.js';
 import { realPath, type LedgerPaths } from './paths.js';
-import { parseRecord, readRecordJson, renderRecord, type TaskRecord } from './record.js';
+import { mergeCreated, mergeRecords } from './record-merge.js';
+import { parseRecord, readRecordJson, readStoredRecord, recordJson, renderRecord, validateRecord, type TaskRecord } from './record.js';
 import { runClock } from './run-io.js';
 import { ADDED_LINES_LOG, CHANGED_PATHS_LOG, MESSAGES_LOG, messageLocations, secretLocations } from './secret-scan.js';
 import { ownHosts, readStorage, validHost } from './settings.js';
@@ -585,6 +586,7 @@ function rebaseOnto({ clone, where, remote }: Sync, { upstream, incoming }: { up
   let rebased = committingGit(clone, ['rebase', '--quiet', '--merge', '-X', 'no-renames', '--no-autostash', incoming], rebaseDeadline);
   let conflicted: string[] = [];
   let deletions: string[] = [];
+  let clashes: string[] = [];
   let stopped: unknown;
   try {
     conflicted = conflictsOf(rebased);
@@ -593,7 +595,10 @@ function rebaseOnto({ clone, where, remote }: Sync, { upstream, incoming }: { up
       rebased = committingGit(clone, ['rebase', holdsStagedChanges(clone, rebaseDeadline) ? '--continue' : '--skip'], rebaseDeadline);
       conflicted = conflictsOf(rebased);
     }
-    if (!rebased.ok && !rebased.timedOut) deletions = deletionSteps(clone, conflicted, rebaseDeadline);
+    if (!rebased.ok && !rebased.timedOut) {
+      deletions = deletionSteps(clone, conflicted, rebaseDeadline);
+      clashes = recordClashes(clone, conflicted, rebaseDeadline);
+    }
   } catch (error) {
     stopped = error;
   }
@@ -604,7 +609,7 @@ function rebaseOnto({ clone, where, remote }: Sync, { upstream, incoming }: { up
   // Had the abort left a rebase behind, clearLeftoverRebase would have thrown for a person: the pull is undone, so a retry may work.
   if (stopped !== undefined) throw stoppedSettling(remote, stopped);
   if (conflicted.length === 0) throw new SyncProblem('git', `The pull from ${remote.shown} failed, so it was undone and nothing was pushed; the next sync pulls again.\n${rebased.stderr.trimEnd()}`);
-  throw handMerge({ where, remote }, upstream, { conflicted, deletions, stale: staleRecords(clone, before, { before, incoming }, deadline) });
+  throw handMerge({ where, remote }, upstream, { conflicted, deletions, clashes, stale: staleRecords(clone, before, { before, incoming }, deadline) });
 }
 
 /**
@@ -619,9 +624,10 @@ export function stoppedSettling({ shown }: Pick<Remote, 'shown'>, stopped: unkno
 
 /**
  * What stops a pull for a person: `conflicted`, the files the rebase stopped on, with `deletions`, the steps for those
- * one side deleted; and `stale`, the records the rebase replays with no conflict that would bring back a deleted ledger.
+ * one side deleted, and `clashes`, the lines that name the fields of a task record both sides changed; and `stale`, the
+ * records the rebase replays with no conflict that would bring back a deleted ledger.
  */
-type Stop = { conflicted?: string[]; deletions?: string[]; stale: StaleRecords };
+type Stop = { conflicted?: string[]; deletions?: string[]; clashes?: string[]; stale: StaleRecords };
 
 /**
  * The problem of a pull that stopped for a person: nothing pushed, and the steps to merge by hand. The deletions of stale
@@ -629,7 +635,7 @@ type Stop = { conflicted?: string[]; deletions?: string[]; stale: StaleRecords }
  * and stops; one after that rebase pushes what the person chose. The rebase reapplies cherry-picks, as git would skip
  * the commit of a deletion the remote made as well, yet replay the earlier commit that added the record.
  */
-function handMerge({ where, remote }: Pick<Sync, 'where' | 'remote'>, upstream: string, { conflicted = [], deletions = [], stale }: Stop): SyncProblem {
+function handMerge({ where, remote }: Pick<Sync, 'where' | 'remote'>, upstream: string, { conflicted = [], deletions = [], clashes = [], stale }: Stop): SyncProblem {
   const onto = upstream.replace(/^refs\/remotes\//, '');
   const steps = [
     `cd ${where}`,
@@ -642,6 +648,7 @@ function handMerge({ where, remote }: Pick<Sync, 'where' | 'remote'>, upstream: 
     'conflict',
     [
       `The pull from ${remote.shown} has a conflict with the ledger commits made here, in ${shownPaths([...conflicted, ...stale.files])}, so nothing was pushed.`,
+      ...clashes,
       `The commits made here stay in ${where}. To merge by hand: ${steps.join('; ')}. Then run ledger store sync.`,
       ...deletions,
       ...stale.steps,
@@ -680,6 +687,8 @@ function unmergedStages(clone: string, deadline?: number): Map<string, Map<strin
  * - A backlog ledger edited here that `onto`, the remote's commit, deleted because the task moved on there (movedOnRemote)
  *   stays deleted, and the edit made here is dropped: the task was started or retired there, so the edit came from a
  *   stale copy. A hand merge that kept the file is what brought a retired task back as a backlog copy.
+ * - A task record both sides changed is merged field by field (recordResolution), unless both changed a field in ways no
+ *   rule of mergeRecords settles.
  * A git call that fails throws, so no file is settled by a side git could not read.
  */
 function resolveConflicts(clone: string, conflicted: string[], onto: string, deadline?: number): boolean {
@@ -687,7 +696,8 @@ function resolveConflicts(clone: string, conflicted: string[], onto: string, dea
   const stages = unmergedStages(clone, deadline);
   const steps: (() => void)[] = [];
   for (const file of conflicted) {
-    const step = resolution(clone, file, stages.get(file) ?? new Map(), onto, deadline);
+    const sides = stages.get(file) ?? new Map<string, string>();
+    const step = resolution(clone, file, sides, onto, deadline) ?? recordResolution(clone, file, sides, deadline);
     if (step === undefined) return false;
     steps.push(step);
   }
@@ -719,6 +729,47 @@ function resolution(clone: string, file: string, stages: ReadonlyMap<string, str
   const notes = recordIn(git(['show', `:3:${file}`]), file)?.notes;
   if (notes === undefined || !movedOnRemote(clone, onto, { file, repo, slug, notes }, deadline)) return undefined;
   return () => void git(['rm', '--quiet', '--force', '--', file]);
+}
+
+const TASK_RECORD = /^(?:backlog|active)\/.+\.json$/;
+
+/**
+ * The task record `file` as both sides changed it, merged (mergeRecords) to the JSON to stage, or the problem that keeps
+ * it from merging: the fields both changed in ways no rule settles, or a merge that is no valid record. Undefined for any
+ * other file, and for a record of which a side is no valid record.
+ */
+function mergedRecord(clone: string, file: string, stages: ReadonlyMap<string, string>, deadline?: number): { json: string } | { problem: string } | undefined {
+  if (!TASK_RECORD.test(file) || !['1', '2', '3'].every((stage) => stages.has(stage))) return undefined;
+  const texts = ['1', '2', '3'].map((stage) => must(cloneGit(clone, ['show', `:${stage}:${file}`], { env: LITERAL_PATHS, deadline })));
+  const [base, remote, local] = texts.map((json) => readable(() => readStoredRecord(json, file)));
+  if (base === undefined || remote === undefined || local === undefined) return undefined;
+  const merged = mergeRecords(base.record, remote.record, local.record);
+  if (!merged.ok) return { problem: `${merged.fields.join(', ')} changed on both machines` };
+  try {
+    return { json: recordJson(validateRecord(merged.record), mergeCreated(base.created, remote.created, local.created)) };
+  } catch (error) {
+    if (!(error instanceof Failure)) throw error;
+    return { problem: `the merged record is not valid: ${error.message.split('\n')[0]}` };
+  }
+}
+
+/** Stages the merge of the task record `file` both sides changed, when it has one (mergedRecord). */
+function recordResolution(clone: string, file: string, stages: ReadonlyMap<string, string>, deadline?: number): (() => void) | undefined {
+  const merged = mergedRecord(clone, file, stages, deadline);
+  if (merged === undefined || !('json' in merged)) return undefined;
+  return () => {
+    writeAtomic(path.join(clone, file), merged.json);
+    must(cloneGit(clone, ['add', '--', file], { env: LITERAL_PATHS, deadline }));
+  };
+}
+
+/** A line for each of `conflicted`, the paths a rebase stopped on, that is a task record both sides changed and that does not merge, saying why. */
+function recordClashes(clone: string, conflicted: string[], deadline?: number): string[] {
+  const stages = unmergedStages(clone, deadline);
+  return conflicted.flatMap((file) => {
+    const merged = mergedRecord(clone, file, stages.get(file) ?? new Map(), deadline);
+    return merged !== undefined && 'problem' in merged ? [`${file}: ${merged.problem}`] : [];
+  });
 }
 
 /** The record in `text`, the content of the ledger file `file`; undefined when it cannot be read. */
