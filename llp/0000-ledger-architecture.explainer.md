@@ -371,10 +371,12 @@ machine's own low-disk level (`diskWarnLevel` in `tools/ledger/disk.ts`), so
 another machine can tell whether it is low on space.
 
 Dispatch (D68 in LLP 0001) starts a backlog task on the machine with the most
-room. The data flows in three steps:
+room. Only the T3 add-on, `mods/ledger-t3/`, runs it. The core plugin names
+no T3 tool and runs no pick: it hands each `/ledger:go` to the add-on through
+the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
 
-1. Before `ledger go`, and when `/ledger:fleet` runs, `readLiveMachines` in
-   `mods/ledger/hooks/t3.ts` asks T3 Code for the environment links, and for
+1. Before `ledger go`, and when `/ledger-t3:fleet` runs, `readLiveMachines` in
+   `mods/ledger-t3/hooks/t3.ts` asks T3 Code for the environment links, and for
    the busy threads and the projects of this machine and of each reachable
    linked one. It passes the result to the hidden `ledger dispatch live`
    command, and `writeLiveData` in `tools/ledger/dispatch.ts` writes the live
@@ -387,15 +389,24 @@ room. The data flows in three steps:
    `tools/ledger/settings.ts` (the `dispatch` key: `auto`, `model`,
    `provider`, and `hosts`, the allow list with a `runtimeMode` for each host)
    and the live file. It returns `{pick, ask, candidates, excluded}`.
-3. `startGo` in `mods/ledger/hooks/register.ts` runs the pick through
-   `dispatchGo`. A pick of another machine is stored as the session's
-   `dispatchOffer`, and go.md asks the operator. The operator's answer sets
-   `dispatchApproved`, which lets the model run `/ledger:go <slug>
-   --dispatch` or `--here` once. `launchT3Thread` in `t3.ts` then calls
+3. `startGo` in `mods/ledger/hooks/register.ts` writes `ledger.goStart`
+   with phase `start` after its checks. The add-on's `state.set` hook on
+   that key calls `takeGoStart` in `mods/ledger-t3/hooks/dispatch.ts`, which
+   runs the pick. A pick of another machine is stored as the session's
+   `ledger-t3.dispatchOffer`, and the hook adds a stop with a `dispatch:`
+   line, so `ledger go` does not run. The add-on's `skill.prompt` handler
+   puts the question where to start the task (`DISPATCH_IN_T3`) before
+   go.md, and the model asks the operator. The answer sets
+   `ledger-t3.dispatchApproved`, which lets the model run `/ledger:go <slug>
+   --dispatch` or `--here` once. The core knows neither token: the add-on's
+   `command.run` and `Skill` hooks on `ledger:go` take it off
+   (`takeGoToken`), and the next `start` write carries it to `takeGoStart`.
+   A `--here` run uses the offer up and starts here. A `--dispatch` run
+   stops with the text of the launch: `launchT3Thread` in `t3.ts` calls
    `t3_thread_launch` with `/ledger:go <slug> --here`, so the machine that
    gets the task does not pick again. With `dispatch.auto`, the hook
    launches at once. Fleet runs the same pick in Bash, from
-   `mods/ledger/commands/fleet.md`. The `Bash` hook in `register.ts` stores
+   `mods/ledger-t3/commands/fleet.md`. The add-on's `Bash` hook stores
    what it printed as the `dispatchOffer` too, marked `fleet`. The
    operator's "Start on <host>" answer then sets `dispatchApproved`; "Start
    here" approves nothing for such an offer. Fleet calls `t3_thread_launch`
@@ -408,21 +419,29 @@ room. The data flows in three steps:
    `/ledger:go <slug> --here` before it checks the approval, so the main
    session's approval stays.
 
+The add-on's `AskUserQuestion` hook compares the offer shown with the offer
+the add-on wrote last, which `dispatch.ts` keeps in memory (`latestOffer`).
+Within one event, the engine gives a hook the first value it read of a key
+again, even after a hook of a nested event wrote a newer one; the plugin
+tests show this [observed].
+
 On the machine that gets the task, the prompt is T3's relay line followed by
-exactly `/ledger:go <slug> --here`. `relayedHereSlug` in `register.ts` reads
+exactly `/ledger:go <slug> --here`. `relayedHereSlug` in `dispatch.ts` reads
 that slug, and `approveRelayedHere` sets `dispatchApproved` to `--here` for
 it, so the model there may run the command once in that turn. A prompt with
 any other text approves nothing. When a `--here` run stops on a cause only a
-person can clear, as when `ledger go` or the session lookup exits 6,
-`needsOperatorArgs` stores the stop as `hereNeedsOperator`, and go.md's
-arguments get a `retry: /ledger:go <slug> --here` line. The operator's
-"I fixed it" answer in the next question box approves that retry once
-(`fixedHere`). Each `/ledger:go` run first clears `hereNeedsOperator`, so
-only the stop of the latest run counts. At the end of each turn of the main
-session, the hook clears `dispatchOffer`, `dispatchApproved` and
-`hereNeedsOperator`, with the other picks and marks of the turn:
-`takeOverApproved`, `clearApproved`, `lookupStopped`, the session's
-`prOpened` mark, and an `armed` switch, which it then runs.
+person can clear, as when `ledger go` or the session lookup exits 6, the
+core's `needsOperatorArgs` writes `ledger.goStart` with phase `stopped`.
+`takeGoStart` stores the stop as `ledger-t3.hereNeedsOperator` and names
+the retry, so go.md's arguments get a `retry: /ledger:go <slug> --here`
+line. The operator's "I fixed it" answer in the next question box approves
+that retry once (`fixedHere`). Each `/ledger:go` run first clears
+`hereNeedsOperator`, so only the stop of the latest run counts. At the end
+of each turn of the main session, the add-on clears `dispatchOffer`,
+`dispatchApproved` and `hereNeedsOperator` (`forgetPicks`). The core then
+clears the other picks and marks of the turn: `takeOverApproved`,
+`clearApproved`, `lookupStopped`, the session's `prOpened` mark, and an
+`armed` switch, which it then runs.
 
 `offlineHosts` in `dispatch.ts` gives the hosts whose environment a fresh live
 file lists as not reachable. `listView` in `tools/ledger/views.ts` and
@@ -932,8 +951,10 @@ add-on's hooks wrap the core's: the add-on is the outer layer. It adds
 - Adds T3 instructions to the prompts of `/ledger:go`, `/ledger:next` and
   `/ledger:deploy` with a `skill.prompt` handler.
 - Takes over the hand-off below through `ledger.armed`.
+- Picks the machine for a backlog task through `ledger.goStart`, and may
+  start the task on another machine (Dispatch, above).
 
-The contract it reads is the `ArmCompletion` type in
+The contracts it reads are the `ArmCompletion` and `GoStart` types in
 `mods/ledger/types/index.d.ts`.
 
 **Clearing the session.** `/ledger:next`, `/ledger:close` and `/ledger:go` end
@@ -983,6 +1004,16 @@ operator with a question that offers "I fixed it" (`FIXED_IT_OPTION` in
 `register.ts` drops the clear armed for the new task, so no new session
 starts the task before the operator answers. Any other failure of that
 `ledger go` still clears, and the next session tries again.
+
+Before `ledger go`, `startGo` writes `ledger.goStart` with phase `start`
+and reads it back, as `completeArm` does with `ledger.armed`. Another mod's
+`state.set` hook may add a `stop`: `lines`, which go.md gets after the
+`task:` and `ledger:` lines, or a `text`, which the run answers with. Then
+`ledger go` does not run, and nothing is armed. When the session lookup or
+`ledger go` exits 6, `needsOperatorArgs` writes phase `stopped`, and a mod
+may add a `retry` command, which go.md's `retry:` line gets. Without such a
+mod, both writes change nothing, and a write or read that fails leaves the
+run as it was.
 
 `/ledger:park <reason>` arms a clear too. At the end of its turn, the plugin
 runs `ledger task park <slug> --reason <reason>` for the session's task, then

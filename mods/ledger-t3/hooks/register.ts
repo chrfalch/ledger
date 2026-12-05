@@ -1,9 +1,23 @@
 import type { EngineInterface, PluginState, Register } from 'claude-code'
 
-import { CONTINUE_TYPED, DEPLOY_IN_T3, HELP_IN_T3, queueInstruction } from './instructions'
+import {
+  approveAnswer,
+  approveRelayedHere,
+  dropApproval,
+  forgetPicks,
+  offerFleetPick,
+  offerWritten,
+  RELAYED_HERE,
+  relayedHereSlug,
+  takeDispatch,
+  takeGoStart,
+  takeGoToken,
+  type GoRun,
+} from './dispatch'
+import { CONTINUE_TYPED, DEPLOY_IN_T3, DISPATCH_FIELD, DISPATCH_IN_T3, goCheckFailedMessage, HELP_IN_T3, LAUNCH_FROM_SUBAGENT, launchUnpickedMessage, queueInstruction } from './instructions'
 import { readSession, type Session } from './session'
-import { isLedgerRetire, runsLedgerRetire } from './shell'
-import { currentT3ThreadId, renameT3Thread, settleT3Thread, unsettleT3Thread } from './t3'
+import { dispatchPickSlug, isLedgerRetire, runsDispatchPick, runsLedgerRetire } from './shell'
+import { currentT3ThreadId, liveFileFresh, readLiveMachines, renameT3Thread, settleT3Thread, unsettleT3Thread } from './t3'
 
 const threadTitle = { plugin: 'ledger-t3', key: 'threadTitle' } as const
 const queued = { plugin: 'ledger-t3', key: 'queued' } as const
@@ -85,6 +99,15 @@ const withT3Help = (help: string): string => `${help}\n${HELP_IN_T3}`
 // The hook sees the model's raw input: the name may be missing, or carry a leading slash the Skill tool strips later.
 const skillName = (skill: string | undefined): string => (skill ?? '').trim().replace(/^\//, '')
 
+/** The `task:` and `ledger:` lines the ledger mod writes for go.md, which it passes on or refuses as they are. */
+const isGoFields = (args: string | undefined): boolean => /^(task|ledger):/.test(args ?? '')
+
+/**
+ * The /ledger:go whose token this mod took off, while the ledger mod runs it. It assumes the hooks module is loaded once
+ * per session, as the ledger mod's own reservation of a switch does.
+ */
+let goRun: GoRun | undefined
+
 export const register: Register = on => {
   // A claim at a `go <slug>` prompt, before the prompt goes on: a thread settled by a retire becomes active again, and
   // takes the claimed task's title.
@@ -160,8 +183,10 @@ export const register: Register = on => {
     return ran
   })
 
-  // The ledger mod names the session at a turn end that does not clear, and the thread takes the same title then.
+  // The ledger mod names the session at a turn end that does not clear, and the thread takes the same title then. The
+  // main session's picks of a machine end with every turn, also one that this hook leaves to the ledger mod.
   on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined) await forgetPicks($)
     if (e.agentId !== undefined || e.reason !== 'answer' || (await armed($))) return next(e)
     const completed = await next(e)
     await followSessionTitle($)
@@ -173,6 +198,7 @@ export const register: Register = on => {
     if (e.skill === 'ledger:deploy') return { ...prompt, text: `${DEPLOY_IN_T3}\n\n${prompt.text}` }
     if (e.skill !== 'ledger:go' && e.skill !== 'ledger:next') return prompt
     const lines = prompt.text.split('\n')
+    if (e.skill === 'ledger:go' && lines.some(line => line.startsWith(`${DISPATCH_FIELD} `))) return { ...prompt, text: `${DISPATCH_IN_T3}\n\n${prompt.text}` }
     const marker = lines.indexOf(CONTINUE_TYPED)
     const arm = marker === -1 ? undefined : await armed($)
     if (!typedSwitch(arm)) return prompt
@@ -190,4 +216,92 @@ export const register: Register = on => {
     const answer = await next(e)
     return skillName(e.skill) === 'ledger:help' && answer.deny !== undefined ? { ...answer, deny: withT3Help(answer.deny) } : answer
   })
+
+  // The ledger mod's /ledger:go knows no --dispatch or --here: this hook takes the token off and holds its run while the
+  // mod runs, so that the mod's `ledger.goStart` reaches takeGoStart with it.
+  on('command.run', { command: 'ledger:go' }, async ($, e, next) => {
+    if (isGoFields(e.args)) return next(e)
+    const taken = await takeGoToken($, e.args ?? '', 'operator')
+    if ('text' in taken) return taken
+    goRun = taken.run
+    try {
+      return await next({ ...e, args: taken.args })
+    } finally {
+      goRun = undefined
+    }
+  }).catch(async ($, e, next) => (next.called ? next(e) : { text: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
+
+  on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
+    // The ledger mod refuses a subagent's /ledger:go only after this hook, so a subagent's call goes on before any pick is
+    // used up: the operator's pick belongs to the main session.
+    if (skillName(e.skill) !== 'ledger:go' || e.agentId !== undefined || isGoFields(e.args)) return next(e)
+    const taken = await takeGoToken($, e.args ?? '', 'model')
+    if ('text' in taken) return { deny: taken.text }
+    goRun = taken.run
+    try {
+      return await next({ ...e, args: taken.args })
+    } finally {
+      goRun = undefined
+    }
+  }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
+
+  // A hook that throws here is skipped and the write lands as the ledger mod made it, which starts the task here.
+  on('state.set', { plugin: 'ledger', key: 'goStart' }, async ($, e, next) => {
+    if (!e.value) return next(e)
+    const run = goRun?.target === e.value.target ? goRun : undefined
+    return next({ ...e, value: await takeGoStart($, e.value, run) })
+  })
+
+  // fleet.md picks a machine for each child with `ledger dispatch pick`, which reads the live file these refresh.
+  on('command.run', { command: 'ledger-t3:fleet' }, async ($, e, next) => {
+    await readLiveMachines($)
+    return next(e)
+  }).catch(async ($, e, next) => next(e))
+
+  on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
+    if (skillName(e.skill) === 'ledger-t3:fleet') await readLiveMachines($)
+    return next(e)
+  }).catch(async ($, e, next) => next(e))
+
+  // A fleet run picks again in later rounds, by then often more than five minutes after its start wrote the live file.
+  // Its pick replaces this session's offer, as the pick of /ledger:go does, so that an answer approves that machine only.
+  // A subagent's pick offers nothing: the operator answers the main session's question about the main session's pick.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    if (runsDispatchPick(e.command) && !(await liveFileFresh($))) await readLiveMachines($)
+    const ran = await next(e)
+    const slug = e.agentId === undefined ? dispatchPickSlug(e.command) : undefined
+    if (slug !== undefined) await offerFleetPick($, slug, ran.result?.stdout ?? '')
+    return ran
+  }).catch(async ($, e, next) => next(e))
+
+  // fleet.md launches a child on another machine itself. The receiving machine runs that message's /ledger:go --here with
+  // no pick of its own, so the launch may go only to the machine the operator picked, or with dispatch.auto the one picked.
+  on('tool.call', { tool: 'mcp__t3-code__t3_thread_launch' }, async ($, e, next) => {
+    const slug = typeof e.message === 'string' ? RELAYED_HERE.exec(e.message.trim())?.[1] : undefined
+    if (slug === undefined) return next(e)
+    // Before the approval is checked, so that a subagent cannot use up the main session's pick.
+    if (e.agentId !== undefined) return { deny: LAUNCH_FROM_SUBAGENT }
+    return (await takeDispatch($, slug, e.environmentId)) ? next(e) : { deny: launchUnpickedMessage(slug) }
+  }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
+
+  // The offer is taken before the box shows, so that an answer approves the machine the operator saw.
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    const shown = offerWritten()
+    const asked = await next(e)
+    await approveAnswer($, asked, shown, e.agentId === undefined && e.answers === undefined)
+    return asked
+  }).catch(async ($, e, next) => {
+    // The operator's answer is handed back, never asked again; a pick that was not written approves nothing.
+    const asked = await next(e)
+    await dropApproval($)
+    return asked
+  })
+
+  // T3 delivers a launch on another machine as a plain prompt after its relay line, which only the model can act on.
+  on('prompt.submit', async ($, e, next) => {
+    if (e.command !== undefined) return next(e)
+    const slug = relayedHereSlug(e.text)
+    const line = slug === undefined ? undefined : await approveRelayedHere($, slug)
+    return next(line === undefined ? e : { ...e, context: [...(e.context ?? []), line] })
+  }).catch(async ($, e, next) => next(e))
 }

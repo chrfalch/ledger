@@ -1244,9 +1244,10 @@ Decided 2026-12-02:
   split, a machine without T3 Code still read T3 tool names in its rules,
   and T3 Code already shows its own tools to the agent.
 - **D68** `/ledger:go` and `/ledger-t3:fleet` may start a backlog task on
-  another machine. In T3, the plugin hook first asks T3 Code what runs on
-  this machine and on each linked one: `t3_environment_links`, then
-  `t3_thread_list` and `t3_project_list` for each environment that answers.
+  another machine. In T3, the ledger-t3 add-on's hook first asks T3 Code
+  what runs on this machine and on each linked one: `t3_environment_links`,
+  then `t3_thread_list` and `t3_project_list` for each environment that
+  answers.
   It writes the result to `~/.claude/ledger-live.json`, the live file:
   `{writtenAt, here, environments: {<id>: {reachable, busy, projects:
   [{id, repoKey}]}}}`. `busy` counts threads that are running, starting,
@@ -1305,8 +1306,17 @@ Decided 2026-12-02:
   `host offline` in `ledger list` and `ledger show`;
   `ledger go` refuses it and never moves it. No machine clones a repo for a
   task started from another machine: a machine with no T3 project for the
-  repo is no candidate. Decided on 2026-12-05. Reason: the operator works on
+  repo is no candidate. The core plugin runs no pick and knows neither
+  `--dispatch` nor `--here`. It hands each `/ledger:go` to the add-on in the
+  state key `ledger.goStart` (the `GoStart` type): once after its checks,
+  before `ledger go`, where the add-on may stop the run with go.md lines or
+  a text; and once after a stop for a person, where the add-on may name the
+  retry command. The add-on takes the token off before the core reads the
+  arguments, and keeps the offer, the approval and the stop in its own keys.
+  Decided on 2026-12-05. Reason: the operator works on
   several machines, and a task should start on the one with the most room.
+  Everything that names T3 lives in the add-on (D67), and a plugin cannot
+  write another plugin's state, so the core hands the run over in its own key.
   The allow list stays on each machine and is not synced, because which
   machines this machine may start work on, and with what runtime mode, is
   this machine's choice. A task never moves off an offline host, because its
