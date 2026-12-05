@@ -18,7 +18,7 @@ parts that depend on it:
 |---|---|---|
 | Codex CLI | `sol-implementer`, `astra-implementer`, `astra-reviewer`, `codex-runner`, and the second-opinion path in `reviewer` | `--no-codex` |
 | argent MCP server | `ui-runner`, and the UI automation rule | `--no-argent` |
-| T3 Code | the plan sent with `send_to_user`, the fleet wake line, and the Antigravity provider below; deploy keeps them only where it finds T3 Code | `--no-t3` |
+| T3 Code | the Antigravity provider below; deploy keeps it only where it finds T3 Code | `--no-t3` |
 | T3 Code's Antigravity provider | the `gemini-4-neon` row and the opt-in Opus → Neon switch | `--no-antigravity` |
 | `gh stack` extension | the stacked-PR rule | `--no-stacks` |
 

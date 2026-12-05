@@ -736,7 +736,8 @@ version is gone: with no worktree copy, nothing can drift.)
 - Every plan starts with a plain summary of at most two sentences, stored
   in the ledger. The plan gate's question carries that summary and the step
   count, and the gate refuses a plan with no summary or no steps. The full
-  plan is sent with send_to_user, or shown in full, before the widget (D52).
+  plan is sent with a host tool that shows a message in full, or shown in
+  full, before the widget (D52, D67).
 - During an operator walkthrough of a document, questions are plain text, one
   point at a time. The widget returns at the next gate (D36).
 - `/ledger-t3:fleet <parent>` runs a parent's children in T3 threads. A question
@@ -1213,8 +1214,8 @@ Decided 2026-12-02:
   `environmentMissing`: `no-t3` when there is no environment-id file, and
   `unreadable` when the file cannot be read or does not hold one word. A
   record never has both fields; a record from before D64 has neither.
-  `ledger hosts` shows `env — (no T3)`, `env — (id unreadable)`, or `env —`
-  for a record with neither field. Decided on 2026-12-05. Reason: T3
+  `ledger hosts` shows `env — (id unreadable)`, and `env —` for any other
+  record with no environment (D67). Decided on 2026-12-05. Reason: T3
   sessions often run with `T3CODE_HOME` unset, so every machine listed
   `env —`, and the list did not tell a machine without T3 from a broken id
   file.
@@ -1230,6 +1231,13 @@ Decided 2026-12-02:
   exits 3; a failed clone, or a slug of several such repos, exits 6.
   Decided on 2026-12-05. Reason: the store keeps only the repo key, git's
   `insteadOf` can map https to ssh, and only a person can fix a failed clone.
+- **D67** The core rules, commands and `ledger` output name no T3 tool.
+  The plan goes to the operator with any tool the host has
+  that shows a message in full, and a retire's printed wake line is sent
+  by any host. Everything that names T3 lives in the ledger-t3
+  add-on and its docs. Decided on 2026-12-05. Reason: after the add-on
+  split, a machine without T3 Code still read T3 tool names in its rules,
+  and T3 Code already shows its own tools to the agent.
 
 ## 15. From today to this spec
 

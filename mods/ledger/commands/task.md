@@ -99,7 +99,7 @@ parent task.
    the normal pipeline. When the task changes more than one file or involves
    a design choice, write the plan into the ledger with
    `ledger notes plan add`, one step per command, and its summary with
-   `ledger notes plan summary`. Send the full plan with send_to_user, or
-   show it in full, then
+   `ledger notes plan summary`. Show the full plan, through a tool that
+   shows a message in full if the host has one, then
    get it approved with the widget question that `ledger task gate plan`
    prints. Then run `ledger notes plan approve`.

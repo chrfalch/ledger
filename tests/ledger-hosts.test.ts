@@ -500,7 +500,7 @@ test('ledger hosts --json gives each record with its age in seconds, sorted by h
   });
 });
 
-test('ledger hosts says why a record has no T3 environment, in the aligned env column, and --json gives the reason as stored', async (t) => {
+test('ledger hosts says when an environment id is unreadable, shows only the missing mark when there is none, and --json gives the reason as stored', async (t) => {
   const h = storageHome(t, 'file');
   withStore(h, 'file', (store) => {
     store.hosts.write(record('air', { environmentMissing: 'no-t3', writtenAt: at(-30_000) }));
@@ -512,7 +512,7 @@ test('ledger hosts says why a record has no T3 environment, in the aligned env c
   assert.equal(
     stdout,
     [
-      'air      env — (no T3)          — GB free    0 claims  0 repos  written just now',
+      'air      env —                  — GB free    0 claims  0 repos  written just now',
       'mini-m4  env 3ce6…              412 GB free  2 claims  2 repos  written 3h ago    (this machine)',
       'studio   env — (id unreadable)  — GB free    0 claims  0 repos  written just now',
       'zed      env —                  — GB free    0 claims  0 repos  written just now',
