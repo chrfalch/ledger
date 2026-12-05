@@ -25,9 +25,9 @@ export type HostRecord = {
 /** Why no T3 environment is known: `no-t3` when there is no environment-id file, `unreadable` when it cannot be read or holds no single word. */
 export type EnvironmentMissing = 'no-t3' | 'unreadable';
 
-const MISSING_TEXT: Record<EnvironmentMissing, string> = { 'no-t3': 'no T3', unreadable: 'id unreadable' };
+const ENVIRONMENT_MISSING: Record<EnvironmentMissing, true> = { 'no-t3': true, unreadable: true };
 
-const isEnvironmentMissing = (value: unknown): value is EnvironmentMissing => typeof value === 'string' && Object.hasOwn(MISSING_TEXT, value);
+const isEnvironmentMissing = (value: unknown): value is EnvironmentMissing => typeof value === 'string' && Object.hasOwn(ENVIRONMENT_MISSING, value);
 
 /** `host`, which names the place of its record; fails for one that is no host label, as that could name a place outside them. */
 export const checkedHost = (host: string): string =>
@@ -105,7 +105,7 @@ const shortId = (id: string): string => (id.length > 4 ? `${id.slice(0, 4)}…` 
 
 function environmentText({ environment, environmentMissing }: Pick<HostRecord, 'environment' | 'environmentMissing'>): string {
   if (environment !== undefined) return shortId(environment);
-  return environmentMissing === undefined ? MISSING : `${MISSING} (${MISSING_TEXT[environmentMissing]})`;
+  return environmentMissing === 'unreadable' ? `${MISSING} (id unreadable)` : MISSING;
 }
 
 /** One line a record, in aligned columns, with the line of `thisHost` marked. */

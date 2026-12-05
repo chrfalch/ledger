@@ -281,7 +281,7 @@ test('a filtered --dry-run that fails removes its temporary rules directory', (t
   assert.deepEqual(readdirSync(temp).filter((name) => name.startsWith('ledger-')), []);
 });
 
-const T3_TEXT = ['send_to_user', 'fleet wake', 'delegate_task', 'T3', 'gemini-4-neon', 'Antigravity'];
+const T3_TEXT = ['delegate_task', 'T3', 'gemini-4-neon', 'Antigravity'];
 
 /** The T3-only phrases found in the deployed rules, with line breaks read as spaces. */
 function t3TextIn(home: string): string[] {
@@ -389,16 +389,15 @@ test('--no-t3 wins over --models naming t3 or gemini-4-neon', (t) => {
   assert.deepEqual(t3TextIn(home), []);
 });
 
-test('deploy says it left the T3 parts out exactly when the rules it wrote lack them, --models t3 included', (t) => {
-  for (const args of [[], ['--t3'], ['--models', 'opus-5.5,t3'], ['--models', 'opus-5.5, t3']]) {
+// With --models opus-5.5,t3 the rules hold no T3 text at all, as only the Antigravity models carry it.
+test('deploy says it left the T3 parts out only when T3 Code is off, and the rules it wrote then lack them, --models t3 included', (t) => {
+  for (const [args, t3On] of [[[], false], [['--t3'], true], [['--models', 'opus-5.5,t3'], true], [['--models', 'opus-5.5, t3'], true]] as const) {
     const home = freshHome(t);
     const result = run(home, DEPLOY, ...args);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(
-      result.stdout.includes('T3 Code not found'),
-      t3TextIn(home).length === 0,
-      `${args.join(' ') || 'no flags'}: T3 text found: ${JSON.stringify(t3TextIn(home))}`,
-    );
+    assert.equal(result.stdout.includes('T3 Code not found'), !t3On, args.join(' ') || 'no flags');
+    if (!t3On) assert.deepEqual(t3TextIn(home), [], 'no flags');
+    else if (args[0] === '--t3') assert.deepEqual(t3TextIn(home), T3_TEXT, '--t3');
   }
 });
 
