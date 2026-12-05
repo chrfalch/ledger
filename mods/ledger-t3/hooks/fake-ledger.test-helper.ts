@@ -203,7 +203,8 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
  * thread. `armed` records each arm the ledger mod writes, and `completed` each arm it completes at a turn end, as ledger-t3
  * hands it on. With no `t3`, the session runs outside T3 Code: there is no t3-code server to call. In T3, t3_thread_list
  * names `thread`, THREAD unless given, as the calling thread, and answers with an error where `t3` fails. `machines` gives
- * the linked T3 environments the t3-code server answers with; `t3Calls` records those calls and `launches` each launch.
+ * the linked T3 environments the t3-code server answers with; `t3Calls` records those calls, `mcpCalls` every MCP call, to
+ * any server, answered or denied, and `launches` each launch.
  * `files` are the files fs.read finds, by path. `missing` are folders fs.stat does not find, where no process starts.
  */
 export function world(
@@ -222,11 +223,13 @@ export function world(
   let cwd = startCwd
   let sessionId = 'session-1'
   const calls: string[][] = []
+  const runs: string[][] = []
   const events: string[] = []
   const organized: string[] = []
   const armed: unknown[] = []
   const completed: unknown[] = []
   const t3Calls: { tool: string; args: Record<string, unknown> }[] = []
+  const mcpCalls: { server: string; tool: string; args: Record<string, unknown> }[] = []
   const launches: Record<string, unknown>[] = []
   const skills: { skill: string; args?: string }[] = []
   const reminders: string[] = []
@@ -240,6 +243,7 @@ export function world(
   on('session.start', async (_, e) => ({ cwd: e.cwd }))
   on('process.run', async (_, e) => {
     const [program = '', ...args] = e.argv
+    runs.push(e.argv)
     if (!program.endsWith('/bin/ledger')) return { deny: `not bin/ledger: ${JSON.stringify(e.argv)}` }
     const folder = e.init?.cwd
     if (folder !== undefined && missing.includes(folder)) return { deny: `ENOENT: no such file or directory, posix_spawn '${folder}'` }
@@ -295,6 +299,7 @@ export function world(
   })
   on('skill.prompt', async (_, e) => ({ text: e.text }))
   on('mcp.call', async (_, e) => {
+    mcpCalls.push({ server: e.server, tool: e.tool, args: e.args })
     if ((t3 === undefined && machines === undefined) || e.server !== 't3-code') return { deny: `no MCP server ${e.server}` }
     if (machines !== undefined && MACHINE_TOOLS.has(e.tool)) {
       t3Calls.push({ tool: e.tool, args: e.args })
@@ -323,11 +328,14 @@ export function world(
   return {
     /** Each bin/ledger call, as the argument list after bin/ledger. */
     calls,
+    /** Each process the hook asked to run, bin/ledger or not, as its full argv. */
+    runs,
     events,
     organized,
     armed,
     completed,
     t3Calls,
+    mcpCalls,
     launches,
     skills,
     /** Each context block a prompt submit carried for the model. */
@@ -359,12 +367,19 @@ export function world(
 
 export type FakeProject = { id: string; repositoryIdentity: { canonicalKey: string } | null }
 export type FakeProjectPage = { projects: FakeProject[]; nextCursor: number | null } | { error: string }
+export type FakeThread = { threadId: string; title?: string; status: string; updatedAt: string; blockedOnThreadWait?: boolean; relationshipToParent?: string }
+
+export const threadLink = (environment: string, { threadId, title = threadId }: FakeThread): string => `[${title}](t3-thread://v2/${environment}/${threadId})`
 
 /**
  * What the t3-code server knows of the machines: this one's environment `here`, the `links` to the others, and per
  * environment id the threads running there and its projects. `projectPages` lists an environment's projects in pages
  * instead, keyed by the integer cursor that asks for each, as real T3 takes it; the first page, asked with no cursor, is
- * under 0. `launch` is what a thread launch answers; an error by default.
+ * under 0. `launch` is what a thread launch answers; an error by default. `linksError` makes t3_environment_links fail.
+ * `threads` are the threads a full, unsettled list of an environment pages through, at most `threadPageSize` a page, with
+ * `currentThread` as the calling thread. `threadListFails` makes an environment's list fail from the page that starts at
+ * `atCursor`, 0 being the first. `pending` is, by environment id, then thread id, what t3_pending_request `list` answers
+ * and what `read` answers by request id, or the error `list` fails with; a thread with none lists `{requestIds: []}`.
  */
 export type FakeMachines = {
   here: string
@@ -373,9 +388,15 @@ export type FakeMachines = {
   projects: Record<string, FakeProject[]>
   projectPages?: Record<string, Record<number, FakeProjectPage>>
   launch?: { threadId: string; link: string } | { error: string }
+  linksError?: string
+  threads?: Record<string, FakeThread[]>
+  threadPageSize?: number
+  threadListFails?: Record<string, { atCursor: number; message: string }>
+  currentThread?: string
+  pending?: Record<string, Record<string, { list: object; read?: Record<string, object> } | { listError: string }>>
 }
 
-const MACHINE_TOOLS = new Set(['t3_environment_links', 't3_thread_list', 't3_project_list', 't3_thread_launch'])
+const MACHINE_TOOLS = new Set(['t3_environment_links', 't3_thread_list', 't3_project_list', 't3_thread_launch', 't3_pending_request'])
 const BUSY_STATUSES = ['running', 'starting', 'preparing', 'queued']
 
 function machineAnswer(machines: FakeMachines, tool: string, args: Record<string, unknown>): { content: { type: 'text'; text: string }[]; isError: boolean } {
@@ -383,11 +404,42 @@ function machineAnswer(machines: FakeMachines, tool: string, args: Record<string
   const environment = typeof args.environmentId === 'string' ? args.environmentId : machines.here
   switch (tool) {
     case 't3_environment_links':
+      if (machines.linksError !== undefined) return answer({ code: 'unavailable', message: machines.linksError }, true)
       return answer({ environmentId: machines.here, links: machines.links, notListed: 'Link it in T3 settings.' })
     case 't3_thread_list': {
+      const threads = machines.threads?.[environment]
+      const fullQuery = args.allProjects === true && args.includeSubagents === false && args.settled === false && args.statuses === undefined
+      const start = typeof args.cursor === 'number' ? args.cursor : 0
+      const fails = machines.threadListFails?.[environment]
+      if (fails !== undefined && fullQuery && start >= fails.atCursor) return answer({ code: 'internal_error', message: fails.message }, true)
+      if (threads !== undefined && fullQuery) {
+        const end = start + Math.min(Number(args.limit), machines.threadPageSize ?? Infinity)
+        const page = threads.slice(start, end).map(thread => ({
+          projectId: 'p',
+          title: thread.title ?? thread.threadId,
+          link: threadLink(environment, thread),
+          createdAt: thread.updatedAt,
+          settled: false,
+          snoozed: false,
+          parentThreadId: thread.relationshipToParent === undefined ? null : 'parent',
+          pullRequests: [],
+          linkedPullRequest: null,
+          blockedOnThreadWait: false,
+          relationshipToParent: null,
+          ...thread,
+        }))
+        return answer({ projectId: null, currentThreadId: machines.currentThread ?? null, threads: page, nextCursor: end < threads.length ? end : null, total: threads.length })
+      }
       const busyQuery = args.allProjects === true && args.limit === 1 && JSON.stringify(args.statuses) === JSON.stringify(BUSY_STATUSES)
       if (!busyQuery || !(environment in machines.busy)) return answer({ code: 'invalid_request', message: `unexpected thread list: ${JSON.stringify(args)}` }, true)
       return answer({ projectId: null, currentThreadId: null, threads: [], nextCursor: null, total: machines.busy[environment] })
+    }
+    case 't3_pending_request': {
+      const pending = typeof args.threadId === 'string' ? machines.pending?.[environment]?.[args.threadId] : undefined
+      if (pending !== undefined && 'listError' in pending) return answer({ code: 'internal_error', message: pending.listError }, true)
+      if (args.action === 'list') return answer(pending?.list ?? { requestIds: [] })
+      const read = args.action === 'read' && typeof args.requestId === 'string' ? pending?.read?.[args.requestId] : undefined
+      return read === undefined ? answer({ code: 'invalid_request', message: `unexpected pending request: ${JSON.stringify(args)}` }, true) : answer(read)
     }
     case 't3_project_list': {
       const pages = machines.projectPages?.[environment]

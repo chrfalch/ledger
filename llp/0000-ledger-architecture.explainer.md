@@ -955,6 +955,10 @@ add-on's hooks wrap the core's: the add-on is the outer layer. It adds
 - Takes over the hand-off below through `ledger.armed`.
 - Picks the machine for a backlog task through `ledger.goStart`, and may
   start the task on another machine (Dispatch, above).
+- Answers `/ledger-t3:status` with the T3 threads of this machine and of
+  each reachable linked one, those that need the operator first, each with
+  its ledger task. `statusText` in `mods/ledger-t3/hooks/status.ts` builds
+  the list, and it only reads (D51 in LLP 0001).
 
 The contracts it reads are the `ArmCompletion` and `GoStart` types in
 `mods/ledger/types/index.d.ts`.
@@ -1106,7 +1110,8 @@ Decisions that names it, and the reply is the command that starts it.
 `/ledger:parent`, `/ledger:worktrees` and `/ledger:retire` with their own
 commands. `/ledger:help` answers with its help text. The output is the answer,
 with no model turn. When the agent starts one through the `Skill` tool, it
-gets the same text (`answerOf` in `register.ts`).
+gets the same text (`answerOf` in `register.ts`). The T3 add-on answers
+`/ledger-t3:status` the same way, from `mods/ledger-t3/hooks/register.ts`.
 
 **Claims.** A claim marks the one session that works on a task
 (`tools/ledger/claims.ts`, [LLP 0001
