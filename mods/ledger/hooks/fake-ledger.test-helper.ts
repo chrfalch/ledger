@@ -61,7 +61,9 @@ export type Breakable = 'markdown' | 'skill' | 'clear' | 'rename' | 'submit' | '
  * reply, are refused, so a test fails on a call it did not expect. `missing` are folders fs.stat does not find.
  * `events` records, in order, each /clear, /rename, prompt submit and ui.log line that went through, and each T3 thread
  * rename as `t3: <title>`. `organized` records each T3 settle or unsettle, as `settle <threadId>`, or the bare action for
- * the calling thread. With no `t3`, the session runs outside T3 Code: there is no t3-code server to call.
+ * the calling thread. `mcp` records every MCP call as `<server>/<tool>`, answered or not. `armed` records each arm, and
+ * `completed` each rewrite of the arm with `phase: 'complete'` at a turn end. With no `t3`, the session runs outside T3
+ * Code: there is no t3-code server to call.
  */
 export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, missing = [], t3 }: { cwd: string; missing?: string[]; t3?: 'renames' | 'fails' }) {
   let cwd = startCwd
@@ -70,7 +72,9 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
   const others: string[][] = []
   const events: string[] = []
   const organized: string[] = []
+  const mcp: string[] = []
   const armed: unknown[] = []
+  const completed: unknown[] = []
   const skills: { skill: string; args?: string }[] = []
   const asked: string[] = []
   const broken = new Map<Breakable, number>()
@@ -118,7 +122,7 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
     if (e.plugin === 'ledger' && e.key === 'clearApproved' && takeBreak('approval')) return { deny: 'approval broke' }
     if (e.plugin === 'ledger' && e.key === 'takeOverApproved' && takeBreak('takeOver')) return { deny: 'take-over broke' }
     if (e.plugin === 'ledger' && e.key === 'clearPoint' && takeBreak('offer')) return { deny: 'offer broke' }
-    if (e.plugin === 'ledger' && e.key === 'armed' && e.value !== null) armed.push(e.value)
+    if (e.plugin === 'ledger' && e.key === 'armed' && e.value !== null) (isComplete(e.value) ? completed : armed).push(e.value)
     return next(e)
   })
   for (const command of ['ledger:go', 'ledger:next', 'ledger:close', 'ledger:park']) {
@@ -165,6 +169,7 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
     return { text: '' }
   })
   on('mcp.call', async (_, e) => {
+    mcp.push(`${e.server}/${e.tool}`)
     if (t3 === undefined || e.server !== 't3-code') return { deny: `no MCP server ${e.server}` }
     if (e.tool === 't3_thread_organize' && (e.args.action === 'settle' || e.args.action === 'unsettle')) {
       organized.push(e.args.threadId === undefined ? e.args.action : `${e.args.action} ${e.args.threadId}`)
@@ -190,7 +195,9 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
     others,
     events,
     organized,
+    mcp,
     armed,
+    completed,
     skills,
     /** Each question box the operator saw, as its questions joined by " | ". */
     asked,
@@ -235,6 +242,8 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
     },
   }
 }
+
+const isComplete = (value: object): boolean => 'phase' in value && value.phase === 'complete'
 
 const agentWith = (status: AgentStatus, index: number): AgentInfo => ({
   id: `agent-${index}`,

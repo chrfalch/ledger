@@ -1,6 +1,6 @@
 // @ref LLP 0001#54-claims — D5, D17: a session claims the active task it works on; a claim with no activity expires.
-import { homedir } from 'node:os';
 import path from 'node:path';
+import { t3Home } from '../t3-home.js';
 import { setLocationBullet, withClaim, withoutClaim } from './edit.js';
 import { fail, Failure } from './failure.js';
 import { exists, readText } from './files.js';
@@ -137,15 +137,9 @@ function changedInRepo(context: Context, verb: string, work: (state: ClaimState)
 
 const claimed = (task: ClaimedLedger, text: string, claim: Claim): string => withClaim(text, claim) ?? fail(`${task.file} has no ## Location section to hold the claim.`);
 
-/** The folder T3 Code keeps its data in: $T3CODE_HOME, else ~/.t3, which T3 Code uses when that is not set. */
-function t3Home(): string {
-  const env = runEnv();
-  return env.T3CODE_HOME || path.join(env.HOME || homedir(), '.t3');
-}
-
 /** The id T3 Code keeps in `userdata/environment-id` of its home, which a link to one of its threads names, or why there is none. */
 export function readT3Environment(): { environment: string } | { environmentMissing: EnvironmentMissing } {
-  const file = path.join(t3Home(), 'userdata/environment-id');
+  const file = path.join(t3Home(runEnv()), 'userdata/environment-id');
   if (!exists(file)) return { environmentMissing: 'no-t3' };
   try {
     const id = readText(file).trim();

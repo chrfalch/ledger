@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -16,12 +16,12 @@ const INSTALL_LEDGER = 'plugin install ledger@ledger --scope user';
 
 const changesState = (call: string): boolean => / (add|install|uninstall) /.test(call);
 
-test('the repo ships a marketplace that lists only the ledger mod', () => {
+test('the repo ships a marketplace that lists the ledger mod and the ledger-t3 mod', () => {
   const marketplace = JSON.parse(readFileSync(path.join(REPO, '.claude-plugin/marketplace.json'), 'utf8'));
   assert.equal(marketplace.name, 'ledger');
   assert.deepEqual(
     marketplace.plugins.map(({ name, source }: { name: string; source: string }) => ({ name, source })),
-    [{ name: 'ledger', source: './mods/ledger' }],
+    [{ name: 'ledger', source: './mods/ledger' }, { name: 'ledger-t3', source: './mods/ledger-t3' }],
   );
 });
 
@@ -118,6 +118,64 @@ test('deploy reports the ledger mod as already installed', (t) => {
   assert.deepEqual(claudeCalls(home), [LIST_MARKETPLACES, LIST_PLUGINS]);
   assert.match(result.stdout, /^mods {5}ledger@ledger already installed$/m);
 });
+
+// The ledger-t3 mod follows the t3 feature: --t3, --no-t3, or T3 Code found by ~/.t3 or T3CODE_HOME.
+const INSTALL_LEDGER_T3 = 'plugin install ledger-t3@ledger --scope user';
+const UNINSTALL_LEDGER_T3 = 'plugin uninstall ledger-t3@ledger --scope user';
+const LEDGER_T3_AT_USER = { id: 'ledger-t3@ledger', scope: 'user', installPath: path.join(REPO, 'mods/ledger-t3') };
+
+const withT3Found: [string, (t: TestContext) => { home: string; args: string[] }][] = [
+  ['--t3', (t) => ({ home: freshHome(t), args: ['--t3'] })],
+  [
+    'a ~/.t3 folder',
+    (t) => {
+      const home = freshHome(t);
+      mkdirSync(path.join(home, '.t3'));
+      return { home, args: [] };
+    },
+  ],
+];
+
+for (const [how, setUp] of withT3Found) {
+  test(`with T3 Code on by ${how}, deploy installs the ledger mod, then the ledger-t3 mod`, (t) => {
+    const { home, args } = setUp(t);
+
+    const result = run(home, DEPLOY, ...args);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(claudeCalls(home), [LIST_MARKETPLACES, ADD, LIST_PLUGINS, INSTALL_LEDGER, INSTALL_LEDGER_T3]);
+  });
+}
+
+for (const [how, args] of [['not found', []], ['turned off by --no-t3', ['--no-t3']]] as const) {
+  test(`with T3 Code ${how}, deploy uninstalls the ledger-t3 mod it installed and keeps the ledger mod`, (t) => {
+    const home = freshHome(t);
+    if (args.length > 0) mkdirSync(path.join(home, '.t3'));
+    claudeLists(home, { marketplaces: registeredAt(REPO_ARGUMENT), plugins: installed(LEDGER_AT_USER, LEDGER_T3_AT_USER) });
+
+    const result = run(home, DEPLOY, ...args);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(claudeCalls(home), [LIST_MARKETPLACES, LIST_PLUGINS, UNINSTALL_LEDGER_T3]);
+  });
+}
+
+const otherLedgerT3Installs: [string, { id: string; scope: string }[]][] = [
+  ['not installed', []],
+  ['installed only at project scope', [{ id: 'ledger-t3@ledger', scope: 'project' }]],
+];
+
+for (const [how, plugins] of otherLedgerT3Installs) {
+  test(`with T3 Code not found and the ledger-t3 mod ${how}, deploy uninstalls nothing`, (t) => {
+    const home = freshHome(t);
+    claudeLists(home, { marketplaces: registeredAt(REPO_ARGUMENT), plugins: installed(LEDGER_AT_USER, ...plugins) });
+
+    const result = run(home, DEPLOY);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(claudeCalls(home), [LIST_MARKETPLACES, LIST_PLUGINS]);
+  });
+}
 
 test('deploy installs the ledger mod when the marketplace is already registered', (t) => {
   const home = freshHome(t);

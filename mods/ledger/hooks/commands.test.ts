@@ -202,12 +202,15 @@ test('/ledger:help lists no dashboard', () => {
   expect(HELP).not.toContain('dashboard')
 })
 
-test('/ledger:help says that an agent may start /ledger:fleet, and that a retired child wakes it', () => {
-  const fleet = HELP.split('\n').find(line => line.startsWith('- `/ledger:fleet'))
-
-  expect(fleet).not.toContain('Only the operator')
-  expect(fleet).toContain('retire')
+test('/ledger:help lists no /ledger:fleet, which the ledger-t3 mod brings', () => {
+  expect(HELP.split('\n').filter(line => line.startsWith('- `/ledger:fleet'))).toEqual([])
 })
+
+for (const word of ['T3', 't3_thread', 't3-code']) {
+  test(`/ledger:help never says ${word}`, () => {
+    expect(HELP).not.toContain(word)
+  })
+}
 
 test('/ledger shows the goal, current step and next step of each ledger the session works on', async ($, on) => {
   const parked = task('fix-login', { status: 'parked', parked: { date: '2026-11-10', reason: 'waits for review' } })

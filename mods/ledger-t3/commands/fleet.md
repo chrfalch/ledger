@@ -4,11 +4,11 @@ argument-hint: <parent>
 ---
 
 The parent task: `$ARGUMENTS`. With no argument, ask
-`❓ Which parent task should /ledger:fleet run?` and stop.
+`❓ Which parent task should /ledger-t3:fleet run?` and stop.
 
 This command needs the T3 tools `t3_thread_launch`, `t3_thread_wait`,
 `t3_thread_read` and `t3_pending_request`. Load them with ToolSearch. When
-one is missing, say in one line that `/ledger:fleet` runs only in T3, and
+one is missing, say in one line that `/ledger-t3:fleet` runs only in T3, and
 stop.
 
 The limit is `fleetParallel` in `~/.claude/ledger-settings.json`: a whole

@@ -14,21 +14,25 @@ test('/ledger:help lists the base /ledger and every markdown command of the ledg
   assert.deepEqual([...listed].sort(), expected.sort());
 });
 
-test('/ledger:deploy deploys the latest main and tells the operator what to reload, here and on other machines', () => {
+test('/ledger:deploy deploys the latest main and tells the operator what to reload', () => {
   const file = path.join(REPO, 'mods/ledger/commands/deploy.md');
   assert.ok(existsSync(file), 'mods/ledger/commands/deploy.md exists');
   const body = readFileSync(file, 'utf8');
-  for (const expected of ['ledger deploy --latest --json', 't3_thread_list', '/reload-plugins', 't3_environment_links', '--machine']) {
+  for (const expected of ['ledger deploy --latest --json', '/reload-plugins']) {
     assert.ok(body.includes(expected), `deploy.md mentions ${expected}`);
   }
 });
 
-test('/ledger:deploy reloads the open Claude threads itself, queued behind a running turn, never interrupting one', () => {
-  const body = readFileSync(path.join(REPO, 'mods/ledger/commands/deploy.md'), 'utf8');
-  for (const expected of ['t3_thread_send', '`queue`', 'claudeAgent', 'settled', 'archived']) {
-    assert.ok(body.includes(expected), `deploy.md mentions ${expected}`);
-  }
-  assert.doesNotMatch(body, /`(steer|restart|auto)`/, 'deploy.md sends no reload that could steer or interrupt a turn');
+// The ledger-t3 mod brings everything T3 Code does; the core mod must read the same where T3 Code is not installed.
+for (const command of ['go', 'next', 'deploy']) {
+  test(`/ledger:${command} never mentions T3 Code or its tools`, () => {
+    const body = readFileSync(path.join(REPO, `mods/ledger/commands/${command}.md`), 'utf8');
+    for (const word of ['T3', 't3_thread', 't3-code']) assert.ok(!body.includes(word), `${command}.md mentions ${word}`);
+  });
+}
+
+test('the core mod has no /ledger:fleet, which runs only in T3 Code', () => {
+  assert.ok(!existsSync(path.join(REPO, 'mods/ledger/commands/fleet.md')), 'mods/ledger/commands/fleet.md exists');
 });
 
 test('/ledger:root has a command file with its arguments, and the help names it', () => {
