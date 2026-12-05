@@ -74,3 +74,14 @@ export function noteThisHost(store: LedgerStore, home: string, tasks: readonly T
   store.hosts.write(next);
   return true;
 }
+
+/** Like noteThisHost, but keeps the repos the stored record already names, so that a checkout the session start found is not dropped. */
+export function addRepoToThisHost(store: LedgerStore, home: string, tasks: readonly Task[], repo: RepoAt): boolean {
+  const built = thisHostRecord(store, home, tasks, repo);
+  if (built === undefined) return false;
+  const stored = store.hosts.read(built.host);
+  const next = { ...built, repos: { ...stored?.repos, ...built.repos } };
+  if (!needsWrite(stored, next)) return false;
+  store.hosts.write(next);
+  return true;
+}

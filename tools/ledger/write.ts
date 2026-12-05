@@ -54,6 +54,7 @@ import { prunedFields, shedWorktree } from './worktrees.js';
 import { hostProblem, noteOwnHost } from './settings.js';
 import { checkPrLink, checkTransition, stateOf } from './states.js';
 import { keyAndAliases, type Change, type LedgerStore } from './store.js';
+import { checkoutForGo } from './repo-clone.js';
 import { pullAfterMiss } from './sync.js';
 import { pauseForTest } from './wait.js';
 import {
@@ -75,6 +76,7 @@ import {
   recordedCheckout,
   standInRepoOf,
   storedMainHere,
+  storedRepo,
   isDone,
   listedChildren,
   locateChild,
@@ -448,6 +450,7 @@ function promote(context: Context, slug: string, main: string, repo: string): St
  * that now marks the task started; `unparked` the parked status it removed. `packages` names the package folders it cloned
  * from the main checkout, and the install command it ran.
  * `tookOverFrom` is the live claim of another session it took over; `unclaimed` says why the session given was not claimed.
+ * `cloned` is the address it cloned the repo from, as this machine had no checkout of it.
  */
 export type GoResult = {
   slug: string;
@@ -463,23 +466,45 @@ export type GoResult = {
   unparked?: { date: string; reason: string };
   marked?: { parent: Ref; ledger: string };
   packages: PackagesRestored;
+  cloned?: string;
   tookOverFrom?: Claim;
   unclaimed?: string;
   warnings: string[];
 };
+
+/** The live tasks with the slug of `ref` of repos other than that of `ref`. */
+function tasksOfOtherRepos(tasks: Task[], { slug, main }: Ref): Task[] {
+  // A ledger the conversion to repo keys left under a folder name is this checkout's when it names it: --repo would lead
+  // back here. One under a repo key is another repo's whatever path it names, as that path may hold an unrelated repo.
+  const unconverted = (task: Task): boolean => isFolderName(task.repo) && task.main !== undefined && samePath(task.main, main);
+  return tasks.filter((task) => task.slug === slug && task.place !== 'archive' && !inRepo(task, main) && !unconverted(task));
+}
+
+// A path another machine wrote is no help here, so only a checkout on this machine counts.
+const knownCheckout = (store: LedgerStore, task: Task): string | undefined => checkoutHere(store, { keys: task.repoKeys, noRemote: false }, task.main, []);
+
+/**
+ * The checkout to start `ref` in when no live ledger of its repo has its slug, but a task of one other repo that this
+ * machine has no checkout of does: a clone of that repo (D66). Exit 6 when tasks of more than one other repo have the slug.
+ */
+function cloneOfAnotherRepo({ paths, store }: Context, tasks: Task[], ref: Ref): GoRepo | undefined {
+  const others = tasksOfOtherRepos(tasks, ref);
+  const [other] = others;
+  // A task active elsewhere or with a checkout here leaves the refusal of refuseMissing as it was before cloning.
+  if (other === undefined || others.some((task) => task.elsewhere || knownCheckout(store, task) !== undefined)) return undefined;
+  const keys = [...new Set(others.map(keyOf))];
+  if (keys.length > 1) needsOperator(`${ref.slug} is a task of ${keys.length} other repos: ${keys.join(', ')}. Say which one: ledger go ${ref.slug} --repo <key>`);
+  return checkoutForGo(store, paths.home, ref.slug, storedRepo(store, tasks, keyOf(other)));
+}
 
 /**
  * Why no live ledger of this repo has the slug of `ref`, with the exit codes of promote: 3 for a task of another repo,
  * 1 for a retired task or a worktree folder in the way, else 2, as /ledger:go makes a new task only on 2.
  */
 function refuseMissing(store: LedgerStore, tasks: Task[], { slug, main }: Ref): never {
-  // A ledger the conversion to repo keys left under a folder name is this checkout's when it names it: --repo would lead
-  // back here. One under a repo key is another repo's whatever path it names, as that path may hold an unrelated repo.
-  const unconverted = (task: Task): boolean => isFolderName(task.repo) && task.main !== undefined && samePath(task.main, main);
-  const elsewhere = tasks.find((task) => task.slug === slug && task.place !== 'archive' && !inRepo(task, main) && !unconverted(task));
+  const [elsewhere] = tasksOfOtherRepos(tasks, { slug, main });
   if (elsewhere !== undefined) {
-    // A path another machine wrote is no help here, so only a checkout on this machine is named.
-    const checkout = checkoutHere(store, { keys: elsewhere.repoKeys, noRemote: false }, elsewhere.main, []);
+    const checkout = knownCheckout(store, elsewhere);
     const owner =
       checkout === undefined
         ? `it is a task of the repo ${repoLabel(elsewhere.currentRepo ?? elsewhere.repo)}, and this machine has no known checkout of it. Run: ledger go ${slug} --repo <path of its checkout>`
@@ -507,8 +532,11 @@ const liveLedger = (tasks: Task[], ref: Ref, repoOf: RepoOf = repoKey): Task | u
 const checkoutToStart = (store: LedgerStore, found: Task, named: string): string =>
   found.main === undefined || isCheckoutOf(found.main, found.repoKeys) ? named : (recordedCheckout(store, found.repoKeys) ?? named);
 
-/** The checkout `ledger go --repo` names, and the key it named the repo by, if any, which picks the repo when the checkout stands in for several. */
-export type GoRepo = { main: string; key?: string };
+/**
+ * The checkout `ledger go --repo` names, and the key it named the repo by, if any, which picks the repo when the checkout
+ * stands in for several. `cloned` is the address ledger go cloned it from.
+ */
+export type GoRepo = { main: string; key?: string; cloned?: string };
 
 /**
  * Starts a task, as /ledger:go does: a parent with a child still in the backlog starts that child instead, a backlog
@@ -516,7 +544,8 @@ export type GoRepo = { main: string; key?: string };
  * it started; a parent that cannot be marked is a warning, not a failure. A parent in the backlog with no child left
  * there fails, as there is nothing to start. The slug names a ledger that exists, so the reading rule applies. The task is
  * claimed for `session`; a task with a worktree that another session holds live is refused with Held, unless `takeOver`.
- * With no session known, or for a task of another repo than the one it runs in, nothing is claimed. Last, the worktree's
+ * With no session known, or for a task of another repo than the one it runs in, nothing is claimed. A task of a repo
+ * this machine knows no checkout of starts in the checkout checkoutForGo finds or clones. Last, the worktree's
  * packages are installed when it needs it; a failed install exits INSTALL_FAILED and keeps the started task, claim
  * included, so the same start installs again.
  */
@@ -548,7 +577,13 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
   }
   const picked = chain.at(-1) ?? named;
   if (!isReadableSlug(picked.slug)) fail(notASlug(picked.slug));
-  const found = (chain.length === 0 ? task : liveLedger(tasks, picked, repoOfNamed)) ?? refuseMissing(store, tasks, picked);
+  const live = chain.length === 0 ? task : liveLedger(tasks, picked, repoOfNamed);
+  const clone = live === undefined && repo === undefined ? cloneOfAnotherRepo(context, tasks, picked) : undefined;
+  if (clone !== undefined) {
+    const started = goTask(context, picked.slug, clone, { session, takeOver });
+    return chain.length === 0 ? started : { ...started, chain };
+  }
+  const found = live ?? refuseMissing(store, tasks, picked);
   if (found.elsewhere) fail(notOnThisMachine(found));
   const target = repo === undefined && found.place === 'backlog' ? { slug: picked.slug, main: checkoutToStart(store, found, picked.main) } : picked;
   if (found.place === 'active' && (found.main === undefined || !samePath(found.main, target.main))) fail(takenText(target.slug, found.worktree, found.file));
@@ -600,17 +635,19 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
     ...(parked === undefined ? {} : { unparked: parked }),
     ...(marked === undefined ? {} : { marked }),
     packages,
+    ...(repo?.cloned === undefined ? {} : { cloned: repo.cloned }),
     ...(tookOverFrom === undefined ? {} : { tookOverFrom }),
     ...(unclaimed === undefined ? {} : { unclaimed }),
     warnings: [...warnings, ...installWarnings],
   };
 }
 
-export function goText(context: Context, { ledger, worktree, branch, base, chain, unparked, marked, packages, tookOverFrom, unclaimed }: GoResult): string {
+export function goText(context: Context, { main, cloned: clonedFrom, ledger, worktree, branch, base, chain, unparked, marked, packages, tookOverFrom, unclaimed }: GoResult): string {
   const { installed } = packages;
   const cloned = clonedText(packages);
   const name = nameFrom(context.cwd);
   return [
+    ...(clonedFrom === undefined ? [] : [`cloned   ${clonedFrom} to ${main}`]),
     ...(base === undefined ? [`worktree ${worktree}`, ...(branch === undefined ? [] : [`branch   ${branch}`]), `ledger   ${ledger}`] : startedLines({ worktree, branch: branch ?? '', base, ledger })),
     ...(chain.length === 0 ? [] : [`chain    ${chain.map(name).join(' ')}`]),
     ...(unparked === undefined ? [] : [`unparked ${unparked.date} — ${unparked.reason}`]),

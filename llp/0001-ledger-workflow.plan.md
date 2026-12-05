@@ -191,11 +191,35 @@ a new checkout here with the same folder name finds its tasks. When several
 such repos have the slug, a command that acts on one task exits 6 and asks for
 `--repo`; `ledger go --repo <key>` picks the repo of that key. When
 `ledger go` finds no checkout of the task's repo, or of the repo
-that `--repo` names, it exits 3. The messages of `ledger go` and of a
+that `--repo` names, it clones the repo (D66), or exits 3 when it cannot. The messages of `ledger go` and of a
 `<slug>@<path>` that maps to no checkout name the repo by its label or the
 slug, and do not print the stored path. When `ledger go` starts such a task,
 the task's ledger and its parent's child line get this machine's paths.
 Reason: the same repo often sits at different paths on different machines.
+
+**Decision D66 (2026-12-05):** when `ledger go <slug>` finds no checkout of
+the task's repo on this machine by the steps of D65, it clones the repo. This
+holds too for `--repo` with a key, alias or label of a repo that has a live
+task of that slug. The clone goes to `<reposFolder>/<repo label>`, under the
+`reposFolder` setting, `~/repos` by default. A `host/owner/name` key gives
+the label `<owner>/<name>`, and a key that is a path its last folder name. The
+address comes from the repo key (D10): a key that is a path is cloned from
+that path, and a `host/owner/name` key from `https://<key>.git`. git runs with
+no password prompt. A folder already at the target is used when it is a
+checkout of the same repo, and exits 3 otherwise. A key whose folder would
+fall outside `reposFolder`, such as the path key `/`, exits 3 and makes no
+folder. When tasks of more than one such repo share the slug, nothing is
+cloned and it exits 6, asking for `--repo <key>`. A failed clone exits 6 with
+the end of git's error and removes the folders it made. The host record (D63) then names the new checkout,
+and `ledger go` goes on as usual. A repo with no remote exits 3, and the
+message names the hosts whose record has a checkout of it. There is no clone
+for a task active on another machine, for a key that is a bare folder name
+from before D10, or for a `--repo` key that no live task of that slug has.
+Reason: the store keeps no remote URL, only the key, so the address is built
+from the key. https needs no key on the machine, and git's
+`url.<base>.insteadOf` maps it to ssh where that is wanted. A clone fails for
+reasons only a person can fix, such as access or the network, so it exits 6
+and is never retried.
 
 **Decision D1 (2026-11-19):** the store is a technical setting, outside this
 spec. The tool supports Markdown files and SQLite, and GitHub support is in
@@ -1199,6 +1223,13 @@ Decided 2026-12-02:
   checkout, and for a repo with no remote, the folder name (section 4).
   Decided on 2026-12-04. Reason: one repo can sit at different paths on
   different machines.
+- **D66** `ledger go` clones a repo this machine has no checkout of into
+  `<reposFolder>/<repo label>`, from the address its key gives: https for a
+  remote key, the path for a path key (section 4). A repo with no remote, a
+  folder there that holds another repo, or a folder outside `reposFolder`
+  exits 3; a failed clone, or a slug of several such repos, exits 6.
+  Decided on 2026-12-05. Reason: the store keeps only the repo key, git's
+  `insteadOf` can map https to ssh, and only a person can fix a failed clone.
 
 ## 15. From today to this spec
 
