@@ -69,6 +69,9 @@ export const GO_FROM_SUBAGENT = `Only the main session can switch tasks with /le
 
 export const NEXT_FROM_SUBAGENT = `Only the main session can clear and continue with /ledger:next. ${UNCHANGED}`
 
+export const LAUNCH_FROM_SUBAGENT =
+  "Only the main session can launch a T3 thread that runs /ledger:go <slug> --here, as only it holds the operator's pick of the machine. Nothing was launched."
+
 export function slugExpectedMessage(args: string): string {
   const slug = /^task: (.*)/.exec(args)?.[1] ?? '<slug>'
   return `/ledger:go takes a task slug, such as ${slug}, not the task: and ledger: lines it writes itself. ${UNCHANGED}`
@@ -137,6 +140,10 @@ export const START_HERE_OPTION = 'Start here'
 
 export const DISPATCH_UNPICKED = `/ledger:go --dispatch and --here answer the operator's pick of the machine for a task, so the model may run one only right after the operator picks it, for that task. Nothing was started. First ask the operator with AskUserQuestion, with the options "Start on <machine> (Recommended)", "${START_HERE_OPTION}" and "Close".`
 
+/** Beside a prompt in which another machine's T3 thread starts a task here; the model may run its /ledger:go --here this turn. */
+export const relayedHereMessage = (slug: string): string =>
+  `Another machine picked this machine for ${slug} and started this thread for it. Run /ledger:go ${slug} --here now with the Skill tool, before anything else.`
+
 const busyText = (busy: number | null | undefined): string => (busy === null || busy === undefined ? 'unknown' : String(busy))
 
 /** The `dispatch:` value: the picked machine, and how many threads run there and on this machine. */
@@ -144,13 +151,19 @@ export const dispatchLine = (host: string, there: number | null, here: number | 
   `${host} (running threads: ${busyText(there)} there, ${busyText(here)} here)`
 
 export const launchedMessage = (slug: string, host: string, thread: string): string =>
-  `Started ${slug} on ${host}: a new T3 thread there runs go ${slug}: ${thread}. This session and its task are unchanged, and nothing was claimed here.`
+  `Started ${slug} on ${host}: a new T3 thread there runs /ledger:go ${slug} --here: ${thread}. This session and its task are unchanged, and nothing was claimed here.`
 
 export const launchFailedMessage = (slug: string, host: string, error: string): string =>
   `Could not start ${slug} on ${host}. ${sentence(error)} Nothing changed.`
 
 export const noDispatchOfferMessage = (target: string): string =>
   `This session offered no other machine for ${target}, so nothing was started. Run /ledger:go ${target} to pick one.`
+
+export const offerChangedMessage = (target: string): string =>
+  `The machine offered for ${target} changed after the operator picked one, so nothing was started. Run /ledger:go ${target} again and ask the operator where to start it.`
+
+export const launchUnpickedMessage = (slug: string): string =>
+  `A thread that runs /ledger:go ${slug} --here starts ${slug} on its machine, and the operator did not pick that machine for ${slug}, or the machine offered for ${slug} changed after the pick. Nothing was launched. Run ledger dispatch pick for ${slug} again and ask the operator where to start it.`
 
 const shellQuoted = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`
 
@@ -189,6 +202,8 @@ export type GoFields = {
   held?: Claim
   /** Why `ledger go` stopped until a person acts, which go.md asks the operator about. */
   needsOperator?: string
+  /** The /ledger:go that "I fixed it" runs again, when it is not the plain `/ledger:go <task>`. */
+  retry?: string
   /** The other machine a backlog task was picked for, which go.md asks the operator about: dispatchLine. */
   dispatch?: string
   unparked?: { date: string; reason: string }
@@ -222,13 +237,14 @@ export const notQueuedMessage = (mode: 'next' | 'go', slug: string): string =>
 
 // One field per line, because a path can hold spaces. go.md reads this format. `ledger` names the session's own task as
 // `ledger notes --task` takes it.
-export function goArgs(target: string, ledger: string | undefined, { isNew, held, needsOperator, dispatch, unparked, parent, children = [], promoted, picked, marked, warnings = [], typed }: GoFields): string {
+export function goArgs(target: string, ledger: string | undefined, { isNew, held, needsOperator, retry, dispatch, unparked, parent, children = [], promoted, picked, marked, warnings = [], typed }: GoFields): string {
   return [
     `task: ${target}`,
     `ledger: ${ledger ?? 'none'}`,
     ...(isNew ? ['new: yes'] : []),
     ...(held ? [`held: ${claimText(held)}`] : []),
     ...(needsOperator ? [needsOperatorLine(needsOperator)] : []),
+    ...(retry ? [`retry: ${retry}`] : []),
     ...(dispatch ? [`dispatch: ${dispatch}`] : []),
     ...(unparked ? [`parked: ${unparked.date} — ${unparked.reason}`] : []),
     ...(parent ? [`parent: ${parent}`] : []),

@@ -50,17 +50,38 @@ function liveProject(project: unknown): LiveProject[] {
   return [{ id: project.id, repoKey: key }]
 }
 
+/** Bounds the pages read, so that a server whose next cursor never ends cannot keep the hook waiting. */
+const MAX_PROJECT_PAGES = 20
+
+/**
+ * Every project T3 lists for `target`, page by page; a page that fails ends the list with the projects before it. T3's
+ * cursor is a whole number of 0 or more, and its next cursor is null or missing on the last page.
+ */
+async function liveProjects($: EngineInterface, target: { environmentId?: string }): Promise<LiveProject[]> {
+  const projects: LiveProject[] = []
+  let cursor: number | undefined
+  for (let page = 0; page < MAX_PROJECT_PAGES; page++) {
+    const answer = await callT3($, 't3_project_list', { ...target, limit: 100, ...(cursor === undefined ? {} : { cursor }) })
+    if ('error' in answer || !Array.isArray(answer.value.projects)) break
+    projects.push(...answer.value.projects.flatMap(liveProject))
+    const next = answer.value.nextCursor
+    if (typeof next !== 'number' || !Number.isInteger(next) || next < 0) break
+    cursor = next
+  }
+  return projects
+}
+
 /** `target` names a linked environment; none is this machine's. A call that fails leaves its busy count unknown or its projects out. */
 async function liveEnvironment($: EngineInterface, target: { environmentId?: string }): Promise<LiveEnvironment> {
   const [threads, projects] = await Promise.all([
     callT3($, 't3_thread_list', { ...target, allProjects: true, statuses: BUSY_STATUSES, limit: 1 }),
-    callT3($, 't3_project_list', { ...target, limit: 100 }),
+    liveProjects($, target),
   ])
   const total = 'value' in threads ? threads.value.total : undefined
   return {
     reachable: true,
     busy: typeof total === 'number' && Number.isInteger(total) && total >= 0 ? total : null,
-    projects: 'value' in projects && Array.isArray(projects.value.projects) ? projects.value.projects.flatMap(liveProject) : [],
+    projects,
   }
 }
 
@@ -87,7 +108,30 @@ export async function readLiveMachines($: EngineInterface): Promise<LiveMachines
   return wrote.ok ? machines : undefined
 }
 
-/** Starts `go <slug>` in a new T3 Code thread on the picked machine; the thread's link, or why it did not start. */
+/** Under the five minutes after which `ledger dispatch pick` ignores the live file, so that a pick never reads one about to expire. */
+const LIVE_REFRESH_AFTER_MS = 4 * 60_000
+
+/**
+ * Whether the live file, ~/.claude/ledger-live.json as dispatch.ts in bin/ledger names it, was written at most
+ * LIVE_REFRESH_AFTER_MS ago by its `writtenAt`; a file that is missing or unreadable is not.
+ */
+export async function liveFileFresh($: EngineInterface): Promise<boolean> {
+  try {
+    const home = await $.env.get('HOME')
+    if (home === undefined) return false
+    const live = parsed(await $.fs.read(`${home}/.claude/ledger-live.json`))
+    const writtenAt = isRecord(live) && typeof live.writtenAt === 'string' ? Date.parse(live.writtenAt) : NaN
+    const age = (await $.clock.now()) - writtenAt
+    return age >= 0 && age <= LIVE_REFRESH_AFTER_MS
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Starts `/ledger:go <slug> --here` in a new T3 Code thread on the picked machine; the thread's link, or why it did not
+ * start. A bare `go <slug>` would make the model there run /ledger:go, which picks a machine again and can send the task on.
+ */
 export async function launchT3Thread($: EngineInterface, pick: DispatchPick, slug: string): Promise<{ thread: string } | { error: string }> {
   const launched = await callT3($, 't3_thread_launch', {
     environmentId: pick.environmentId,
@@ -95,7 +139,7 @@ export async function launchT3Thread($: EngineInterface, pick: DispatchPick, slu
     title: slug,
     modelSelection: { instanceId: pick.provider, model: pick.model },
     runtimeMode: pick.runtimeMode,
-    message: `go ${slug}`,
+    message: `/ledger:go ${slug} --here`,
   })
   if ('error' in launched) return launched
   const { link, threadId } = launched.value

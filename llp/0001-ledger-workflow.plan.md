@@ -1264,18 +1264,44 @@ Decided 2026-12-02:
   starts there without asking. It starts there with `t3_thread_launch`,
   using the pick's environment and project, `dispatch.provider` and
   `dispatch.model`, the host's `runtimeMode` from `dispatch.hosts`, and the
-  message `go <slug>`. Only the slug travels; this machine claims nothing,
-  and the new thread claims the task there. The model may answer the
-  question only with the option the operator picked, and an offer ends with
-  the turn. A task active on a host whose environment a fresh live file lists
-  as not reachable shows `host offline` in `ledger list` and `ledger show`;
+  message `/ledger:go <slug> --here`, so the new thread does not pick a
+  machine again. Only the slug travels; this machine claims nothing, and
+  the new thread claims the task there. T3 delivers the message as a plain
+  prompt after its relay line, so the receiving machine accepts the relayed
+  `/ledger:go <slug> --here` as the pick for that slug for that turn. The
+  model may answer the question only with the option the operator picked,
+  and an offer ends with the turn. A "Start on <host>" answer approves that
+  host's environment only: when a newer offer for the same task names
+  another environment, the start is refused and the operator is asked
+  again. An answer approves the offer as it stood when the question box
+  was called, so a new offer before the answer leaves it approving
+  nothing. The hook refuses a `t3_thread_launch` of
+  `/ledger:go <slug> --here` that the model calls, as fleet does, unless it
+  goes to the environment the operator approved for that slug, or with
+  `dispatch.auto` the one the latest `ledger dispatch pick --json` names,
+  and each such launch uses that approval up. A subagent's pick in Bash
+  changes no offer, and the hook refuses a subagent's launch of
+  `/ledger:go <slug> --here` without using up the main session's approval.
+  A pick in Bash starts without asking only when it printed `ask` as
+  exactly false; a missing or other `ask` asks the operator. Fleet never answers a
+  child thread's question that offers "Start on <host>" or "Start here",
+  and passes it to the operator, because the child's hook cannot tell an
+  answer sent with `t3_pending_request` from the operator's.
+  A live file dated later than now is not fresh. When a
+  `/ledger:go <slug> --here` run stops for the
+  operator, an "I fixed it" answer approves that same `--here` run once
+  more. Only the stop of the latest `/ledger:go` counts: a later run
+  replaces or clears it, and the stop of a `--here` run names its exact
+  retry command, `--here` included. A task active on a host whose
+  environment a fresh live file lists as not reachable shows
+  `host offline` in `ledger list` and `ledger show`;
   `ledger go` refuses it and never moves it. No machine clones a repo for a
   task started from another machine: a machine with no T3 project for the
   repo is no candidate. Decided on 2026-12-05. Reason: the operator works on
   several machines, and a task should start on the one with the most room.
   The allow list stays on each machine and is not synced, because which
-  machines may start work here, and with what runtime mode, is this
-  machine's choice. A task never moves off an offline host, because its
+  machines this machine may start work on, and with what runtime mode, is
+  this machine's choice. A task never moves off an offline host, because its
   worktree and claim are there. Cloning on a remote machine waits for its
   own task.
 

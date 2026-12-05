@@ -18,6 +18,8 @@ $ARGUMENTS
   the session does not clear.
 - `needs-operator:`, when present, is why `ledger go` stopped until a person
   acts; it exited 6. Nothing was started, and the session does not clear.
+- `retry:`, when present, is the exact command that runs this `/ledger:go`
+  again after a `needs-operator:` stop.
 - `dispatch:`, when present, names another machine that suits the backlog
   task better than this one, with how many threads run there and here:
   `<machine> (running threads: <n> there, <n> here)`. Nothing was started,
@@ -65,8 +67,8 @@ none of them marked "(Recommended)", so that no one answers in the
 operator's place:
 
 1. "I fixed it", described as the operator having done what the text asks.
-   If picked, run `/ledger:go <task>` once, where `<task>` is the `task:`
-   value.
+   If picked, run the `retry:` command once. With no `retry:` line, run
+   `/ledger:go <task>` once, where `<task>` is the `task:` value.
 2. "Pick another task". If picked, list this repo's tasks, ask which one to
    continue, and run `/ledger:go` with the slug the operator picks.
 3. "Stop", described as changing nothing. If picked, say that nothing

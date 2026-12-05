@@ -780,7 +780,8 @@ When another machine wins, `/ledger:go` asks where to start the task, and
 names the running threads there and here:
 
 - "Start on `<host>` (Recommended)" starts a new T3 thread on that machine
-  with the message `go <slug>`. That thread claims the task. This session
+  with the message `/ledger:go <slug> --here`. That thread claims the task,
+  and `--here` keeps it from picking a machine again. This session
   stays as it is, and this machine claims nothing.
 - "Start here" starts the task in this session, as usual.
 - "Close" starts nothing.

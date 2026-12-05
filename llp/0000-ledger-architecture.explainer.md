@@ -392,9 +392,37 @@ room. The data flows in three steps:
    `dispatchOffer`, and go.md asks the operator. The operator's answer sets
    `dispatchApproved`, which lets the model run `/ledger:go <slug>
    --dispatch` or `--here` once. `launchT3Thread` in `t3.ts` then calls
-   `t3_thread_launch` with `go <slug>`. With `dispatch.auto`, the hook
-   launches at once. The turn's end clears both state keys. Fleet follows the
-   same pick in `mods/ledger/commands/fleet.md`, with no hook state.
+   `t3_thread_launch` with `/ledger:go <slug> --here`, so the machine that
+   gets the task does not pick again. With `dispatch.auto`, the hook
+   launches at once. Fleet runs the same pick in Bash, from
+   `mods/ledger/commands/fleet.md`. The `Bash` hook in `register.ts` stores
+   what it printed as the `dispatchOffer` too, marked `fleet`. The
+   operator's "Start on <host>" answer then sets `dispatchApproved`; "Start
+   here" approves nothing for such an offer. Fleet calls `t3_thread_launch`
+   itself, and the `t3_thread_launch` hook refuses a launch of
+   `/ledger:go <slug> --here` unless it goes to the environment the
+   operator approved, or with `dispatch.auto` to the one the pick named.
+   Each launch it allows uses that approval or offer up. Only the main
+   session takes part: the `Bash` hook stores no offer for a subagent's
+   pick, and the `t3_thread_launch` hook refuses a subagent's launch of
+   `/ledger:go <slug> --here` before it checks the approval, so the main
+   session's approval stays.
+
+On the machine that gets the task, the prompt is T3's relay line followed by
+exactly `/ledger:go <slug> --here`. `relayedHereSlug` in `register.ts` reads
+that slug, and `approveRelayedHere` sets `dispatchApproved` to `--here` for
+it, so the model there may run the command once in that turn. A prompt with
+any other text approves nothing. When a `--here` run stops on a cause only a
+person can clear, as when `ledger go` or the session lookup exits 6,
+`needsOperatorArgs` stores the stop as `hereNeedsOperator`, and go.md's
+arguments get a `retry: /ledger:go <slug> --here` line. The operator's
+"I fixed it" answer in the next question box approves that retry once
+(`fixedHere`). Each `/ledger:go` run first clears `hereNeedsOperator`, so
+only the stop of the latest run counts. At the end of each turn of the main
+session, the hook clears `dispatchOffer`, `dispatchApproved` and
+`hereNeedsOperator`, with the other picks and marks of the turn:
+`takeOverApproved`, `clearApproved`, `lookupStopped`, the session's
+`prOpened` mark, and an `armed` switch, which it then runs.
 
 `offlineHosts` in `dispatch.ts` gives the hosts whose environment a fresh live
 file lists as not reachable. `listView` in `tools/ledger/views.ts` and

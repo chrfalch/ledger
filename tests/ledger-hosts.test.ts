@@ -838,3 +838,19 @@ test('session start rounds the local disk warning level and rewrites a changed l
   assert.equal(changed?.diskWarnGb, 10.7);
   assert.equal(changed?.writtenAt, at(1000));
 });
+
+test('session start rewrites the record when free space crosses the disk warning level, though it moved less than 5 GB', async (t) => {
+  const m = thisMachine(t);
+  const clock = fakeClock(T0);
+  const start = async (freeGb: number) => {
+    clock.advance(1000);
+    ok(await sessionStart(m.h, m.app, clock, { LEDGER_TEST_TOTAL_BYTES: '1000000000000', LEDGER_TEST_FREE_BYTES: String(freeGb * 1e9), LEDGER_DISK_WARN_GB: '100' }));
+    const record = storedRecord(m.h);
+    return [record?.freeGb, record?.writtenAt];
+  };
+  assert.deepEqual(await start(102), [102, at(1000)]);
+  assert.deepEqual(await start(99), [99, at(2000)], 'written when it drops below the level');
+  assert.deepEqual(await start(102), [102, at(3000)], 'written when it rises above the level');
+  assert.deepEqual(await start(101), [102, at(3000)], 'not written for a move that stays above the level');
+  assert.deepEqual(await start(100), [100, at(5000)], 'written at the level, which the picker counts as low disk');
+});

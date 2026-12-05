@@ -79,8 +79,8 @@ const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d
 
 function isFresh(writtenAt: unknown, now: Date): writtenAt is string {
   if (typeof writtenAt !== 'string' || !ISO_DATE_TIME.test(writtenAt)) return false;
-  const time = Date.parse(writtenAt);
-  return !Number.isNaN(time) && Math.abs(now.getTime() - time) <= 300_000;
+  const age = now.getTime() - Date.parse(writtenAt);
+  return age >= 0 && age <= 300_000;
 }
 
 function liveProject(value: unknown): value is LiveProject {

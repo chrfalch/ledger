@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import type { HostRecord } from '../tools/ledger/hosts.js';
 import { openStore } from '../tools/ledger/open-store.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
@@ -106,6 +106,13 @@ test('missing, malformed and stale live snapshots leave only this machine', asyn
   assert.deepEqual(parseLiveData(JSON.stringify(boundary), now), boundary);
 });
 
+test('a live snapshot dated in the future is not fresh', async () => {
+  const { parseLiveData } = await import('../tools/ledger/dispatch.js');
+  const snapshot = live({ mini: environment(0) });
+  assert.equal(parseLiveData(JSON.stringify({ ...snapshot, writtenAt: new Date(+now + 60_000).toISOString() }), now), undefined);
+  assert.deepEqual(parseLiveData(JSON.stringify(snapshot), now), snapshot);
+});
+
 test('dispatch pick CLI gathers remote settings, live projects and host records for a backlog task', async (t) => {
   const h = home(t);
   const app = repoFixtures(t, h).addRepo(path.join(h, 'repo'));
@@ -138,4 +145,37 @@ test('dispatch pick CLI returns the exact retired result and a JSON failure for 
   const error = JSON.parse(missing.stdout);
   assert.equal(error.ok, false);
   assert.match(error.error, /missing/);
+});
+
+/** A home where mini is in dispatch.hosts; `pick` runs `dispatch pick <slug> --json` with a T3 project on mini for `projectRepo` alone. */
+function withMini(t: TestContext) {
+  const h = home(t);
+  const fixtures = repoFixtures(t, h);
+  const app = fixtures.addRepo(path.join(h, 'repo'));
+  writeSettings(h, { auto: true, hosts: { mini: config } });
+  const store = openStore(ledgerPaths(h), 'file');
+  store.hosts.write(record('mini'));
+  store.close?.();
+  const pick = async (slug: string, projectRepo: string) => {
+    writeFileSync(path.join(h, '.claude/ledger-live.json'), JSON.stringify(live({ mini: environment(0, repoKeyOf(projectRepo)) })));
+    return JSON.parse(ok(await runInProcessWith(h, app, { clock: fakeClock(now.toISOString()) }, 'dispatch', 'pick', slug, '--json')));
+  };
+  return { h, app, fixtures, pick };
+}
+
+test('dispatch pick of a backlog parent picks for its first ready child, in the repo of that child', async (t) => {
+  const { h, app, fixtures, pick } = withMini(t);
+  const lib = fixtures.addRepo(path.join(h, 'repos/lib'));
+  backlogTask(h, app, { slug: 'epic', children: [`- lib-part @ ${lib}`] });
+  backlogTask(h, lib, { slug: 'lib-part', parent: `epic @ ${app}` });
+  const result = await pick('epic', lib);
+  assert.equal(result.pick?.host, 'mini', JSON.stringify(result));
+});
+
+test('dispatch pick of an active parent with a backlog child picks for the child', async (t) => {
+  const { h, app, fixtures, pick } = withMini(t);
+  fixtures.addTask(app, { slug: 'epic', children: ['- part'] });
+  backlogTask(h, app, { slug: 'part', parent: 'epic' });
+  const result = await pick('epic', app);
+  assert.equal(result.pick?.host, 'mini', JSON.stringify(result));
 });

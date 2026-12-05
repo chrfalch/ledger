@@ -54,8 +54,14 @@ function thisHostRecord(store: LedgerStore, home: string, loaded: readonly Task[
   };
 }
 
-const facts = ({ host, environment, environmentMissing, diskWarnGb, claims, repos }: HostRecord): string =>
-  JSON.stringify([host, environment ?? null, environmentMissing ?? null, diskWarnGb ?? null, [...claims].sort(), Object.entries(repos).sort()]);
+/** Low on disk as the picker in dispatch.ts counts it, so that a crossing of the level is written however little free space moved. */
+const lowDisk = ({ freeGb, diskWarnGb }: HostRecord): boolean | null =>
+  freeGb === undefined || diskWarnGb === undefined ? null : freeGb <= diskWarnGb;
+
+const facts = (record: HostRecord): string => {
+  const { host, environment, environmentMissing, diskWarnGb, claims, repos } = record;
+  return JSON.stringify([host, environment ?? null, environmentMissing ?? null, diskWarnGb ?? null, lowDisk(record), [...claims].sort(), Object.entries(repos).sort()]);
+};
 
 const freeMoved = (stored: number | undefined, now: number | undefined): boolean =>
   stored === undefined || now === undefined ? stored !== now : Math.abs(stored - now) >= FREE_GB_STEP;

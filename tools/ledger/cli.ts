@@ -115,6 +115,7 @@ import {
   dependsText,
   doneTask,
   doneText,
+  goTarget,
   goTask,
   goText,
   markMergedDone,
@@ -1249,14 +1250,17 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   dispatch
     .command('pick')
     .description('Pick a machine using its disk space and live T3 activity.')
-    .argument('<slug>', 'the task')
+    .argument('<slug>', 'the task; for a parent, the child task that ledger go would start')
     .option('--repo <path>', 'a folder in the checkout of the task')
     .option('--json', JSON_HELP)
     .action((slug: string, { repo }: { repo?: string }) => {
       store ??= openToRead(paths, readStorage(home));
       if (!store) fail(`No task ledger has the slug ${slug}.`);
       const ref = taskRef(repo === undefined ? cwd : path.resolve(cwd, repo), slug, store);
-      const task = theTask(findTasks(store), ref);
+      const tasks = findTasks(store);
+      const { picked, live } = goTarget({ paths, cwd, store }, tasks, ref, undefined);
+      // A retired task has no live ledger, so its archive copy answers with its status; a missing one fails here.
+      const task = live ?? theTask(tasks, picked);
       if (task.status !== 'backlog') {
         const reason = `${task.slug} is ${task.status}, not in the backlog`;
         if (json) console.log(JSON.stringify({ ok: true, pick: null, reason }));

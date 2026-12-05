@@ -546,6 +546,37 @@ function notGoneHere({ paths, store }: Context, task: Task): string {
   return notOnThisMachine(task);
 }
 
+/** The task goTarget picked, the chain of tasks down to it from the one named, and its live ledger, if it has one. */
+type GoTarget = { chain: Ref[]; picked: Ref; live: Task | undefined; repoOfNamed: RepoOf };
+
+/**
+ * The task `ledger go` starts for `named`, out of `tasks`: a parent with a child still in the backlog gives that child.
+ * A backlog parent with no such child fails, and so does a task active on another machine. `key` is the repo key that
+ * --repo named the repo by, if any.
+ */
+export function goTarget(context: Context, tasks: Task[], named: Ref, key: string | undefined): GoTarget {
+  const { cwd, store } = context;
+  const task = liveLedger(tasks, named, key === undefined ? repoKey : standInRepoOf(named.main, key));
+  if (task?.elsewhere) fail(notGoneHere(context, task));
+  // A task found by folder name or by the key --repo gave is filed under a key that is not its checkout's, and so are its children without a path.
+  const repoOfNamed = task === undefined ? repoKey : standInRepoOf(named.main, keyOf(task));
+  let chain: Ref[] = [];
+  if (task !== undefined && namedChildren(task, tasks).length > 0) {
+    const blocked: Blocked[] = [];
+    chain = firstToStart(tasks, { task, ref: named }, blocked, [named], repoOfNamed, mainsHere(store, tasks, [named.main])) ?? [];
+    if (chain.length === 0 && task.place === 'backlog') {
+      fail(
+        blocked.length > 0
+          ? `No child task of ${named.slug} can start yet: ${waitingLines(cwd, blocked).join(' ')}`
+          : `No child task of ${named.slug} is left in the backlog, so there is nothing to start. ledger tree show ${named.slug} shows its children.`,
+      );
+    }
+  }
+  const picked = chain.at(-1) ?? named;
+  if (!isReadableSlug(picked.slug)) fail(notASlug(picked.slug));
+  return { chain, picked, live: chain.length === 0 ? task : liveLedger(tasks, picked, repoOfNamed), repoOfNamed };
+}
+
 /**
  * Starts a task, as /ledger:go does: a parent with a child still in the backlog starts that child instead, a backlog
  * task gets its worktree, a task with a worktree is only gone to. Then its parked status is removed and its parent marks
@@ -567,25 +598,7 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
     pullAfterMiss(context.paths);
     tasks = findTasks(store);
   }
-  const task = liveLedger(tasks, named, repo?.key === undefined ? repoKey : standInRepoOf(named.main, repo.key));
-  if (task?.elsewhere) fail(notGoneHere(context, task));
-  // A task found by folder name or by the key --repo gave is filed under a key that is not its checkout's, and so are its children without a path.
-  const repoOfNamed = task === undefined ? repoKey : standInRepoOf(named.main, keyOf(task));
-  let chain: Ref[] = [];
-  if (task !== undefined && namedChildren(task, tasks).length > 0) {
-    const blocked: Blocked[] = [];
-    chain = firstToStart(tasks, { task, ref: named }, blocked, [named], repoOfNamed, mainsHere(store, tasks, [named.main])) ?? [];
-    if (chain.length === 0 && task.place === 'backlog') {
-      fail(
-        blocked.length > 0
-          ? `No child task of ${slug} can start yet: ${waitingLines(cwd, blocked).join(' ')}`
-          : `No child task of ${slug} is left in the backlog, so there is nothing to start. ledger tree show ${slug} shows its children.`,
-      );
-    }
-  }
-  const picked = chain.at(-1) ?? named;
-  if (!isReadableSlug(picked.slug)) fail(notASlug(picked.slug));
-  const live = chain.length === 0 ? task : liveLedger(tasks, picked, repoOfNamed);
+  const { chain, picked, live, repoOfNamed } = goTarget(context, tasks, named, repo?.key);
   const clone = live === undefined && repo === undefined ? cloneOfAnotherRepo(context, tasks, picked) : undefined;
   if (clone !== undefined) {
     const started = goTask(context, picked.slug, clone, { session, takeOver });

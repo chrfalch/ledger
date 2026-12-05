@@ -41,9 +41,16 @@ declare module 'claude-code' {
      * prompt. `sessionStart`: whether a person was at the prompt when session `sessionId` started. `prOpened`: a tool
      * call of session `sessionId` may have opened a PR, which its turn end records on the task. `lookupStopped`: the session
      * lookup of /ledger:next or /ledger:close exited 6 in this turn, so its turn end does not look the session up again.
-     * `dispatchOffer`: the machine /ledger:go of session `sessionId` offered in this turn to start task `slug` on. `dispatchApproved`:
-     * the token of the option the operator's last answer in a question box picked for that offer, so the model may start
-     * /ledger:go <slug> <token> once. A StateRead gives undefined when the value was never written.
+     * `dispatchOffer`: the machine /ledger:go of session `sessionId`, or its latest `ledger dispatch pick --json` in Bash,
+     * offered in this turn to start task `slug` on; `auto` when dispatch.auto starts it there without asking, and `fleet`
+     * for the pick in Bash, whose "Start here" approves no /ledger:go --here, as fleet.md starts that child in a new thread.
+     * `dispatchApproved`: the token of the option the operator's last answer in a question box picked for that offer, as
+     * it stood when the box was called, so the model may start /ledger:go <slug> <token> once; for --dispatch, only while
+     * the offer still names the machine `environmentId`, or launch a T3 thread there whose message is /ledger:go <slug> --here.
+     * `hereNeedsOperator`: the task whose /ledger:go <slug> --here in session `sessionId` stopped in this turn on a cause only
+     * a person can clear, when it is the latest /ledger:go; the operator's "I fixed it" in the next question box approves
+     * --here for it once more.
+     * A StateRead gives undefined when the value was never written.
      */
     ledger: {
       armed: LedgerArmed | null
@@ -60,8 +67,9 @@ declare module 'claude-code' {
       sessionStart: { sessionId: string; interactive: boolean }
       prOpened: { sessionId: string } | null
       lookupStopped: boolean
-      dispatchOffer: { sessionId: string; slug: string; pick: DispatchPick } | null
-      dispatchApproved: { slug: string; token: '--dispatch' | '--here' } | null
+      dispatchOffer: { sessionId: string; slug: string; pick: DispatchPick; auto?: true; fleet?: true } | null
+      dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string } | { slug: string; token: '--here' } | null
+      hereNeedsOperator: { sessionId: string; slug: string } | null
     }
   }
 }

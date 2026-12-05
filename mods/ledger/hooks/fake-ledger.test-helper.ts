@@ -63,11 +63,12 @@ export type Breakable = 'markdown' | 'skill' | 'clear' | 'rename' | 'submit' | '
  * rename as `t3: <title>`. `organized` records each T3 settle or unsettle, as `settle <threadId>`, or the bare action for
  * the calling thread. With no `t3`, the session runs outside T3 Code: there is no t3-code server to call. `machines` gives
  * the linked T3 environments the t3-code server answers with; `t3Calls` records those calls and `launches` each launch.
+ * `files` are the files fs.read finds, by path.
  */
 export function world(
   on: On,
   replies: Record<string, Reply>,
-  { cwd: startCwd, missing = [], t3, machines }: { cwd: string; missing?: string[]; t3?: 'renames' | 'fails'; machines?: FakeMachines },
+  { cwd: startCwd, missing = [], t3, machines, files = {} }: { cwd: string; missing?: string[]; t3?: 'renames' | 'fails'; machines?: FakeMachines; files?: Record<string, string> },
 ) {
   let cwd = startCwd
   const calls: Call[] = []
@@ -85,6 +86,7 @@ export function world(
   let skillAnswer: { deny?: string; isError?: true; text?: string } = {}
   let worktreeAnswer: { deny?: string; isError?: true } = {}
   let questionAnswer: { answers: Record<string, string>; afkTimeoutMs?: number } = { answers: {} }
+  let beforeAnswer: (() => Promise<void>) | undefined
   const reminders: string[] = []
   let contextTokens: number | undefined = 0
   let sessionId = 'session-1'
@@ -111,6 +113,10 @@ export function world(
   })
   on('agent.list', async () => ({ value: agentStatuses.map(agentWith) }))
   on('fs.stat', async (_, e) => (missing.includes(e.path) ? { deny: `ENOENT: no such file or directory, stat '${e.path}'` } : { value: { kind: 'directory', size: 0, mtimeMs: 0, isLink: false } }))
+  on('fs.read', async (_, e) => {
+    const text = files[e.path]
+    return text === undefined ? { deny: `ENOENT: no such file or directory, open '${e.path}'` } : { value: text }
+  })
   on('process.run', async (_, e: { argv: string[]; init?: { cwd?: string; timeoutMs?: number } }) => {
     const [program = '', ...args] = e.argv
     if (!program.endsWith('/bin/ledger')) {
@@ -151,6 +157,9 @@ export function world(
   })
   on('tool.call', { tool: 'AskUserQuestion' }, async function operatorAnswers(_, e) {
     asked.push(e.questions.map(({ question }) => question).join(' | '))
+    const act = beforeAnswer
+    beforeAnswer = undefined
+    await act?.()
     return { result: { questions: e.questions, ...questionAnswer } }
   })
   on('command.run', { command: 'clear' }, async () => {
@@ -218,6 +227,10 @@ export function world(
     answerQuestion: (answer: typeof questionAnswer) => {
       questionAnswer = answer
     },
+    /** Runs `act` while the next question box is open, before the operator answers it. */
+    beforeAnswer: (act: () => Promise<void>) => {
+      beforeAnswer = act
+    },
     /** Each context block a prompt submit carried for the model. */
     reminders,
     /** Sets the context size `$.session.usage()` reports; undefined before the first response. */
@@ -251,16 +264,20 @@ export function world(
 }
 
 export type FakeProject = { id: string; repositoryIdentity: { canonicalKey: string } | null }
+export type FakeProjectPage = { projects: FakeProject[]; nextCursor: number | null } | { error: string }
 
 /**
  * What the t3-code server knows of the machines: this one's environment `here`, the `links` to the others, and per
- * environment id the threads running there and its projects. `launch` is what a thread launch answers; an error by default.
+ * environment id the threads running there and its projects. `projectPages` lists an environment's projects in pages
+ * instead, keyed by the integer cursor that asks for each, as real T3 takes it; the first page, asked with no cursor, is
+ * under 0. `launch` is what a thread launch answers; an error by default.
  */
 export type FakeMachines = {
   here: string
   links: { environmentId: string; label: string; status: string }[]
   busy: Record<string, number>
   projects: Record<string, FakeProject[]>
+  projectPages?: Record<string, Record<number, FakeProjectPage>>
   launch?: { threadId: string; link: string } | { error: string }
 }
 
@@ -278,8 +295,13 @@ function machineAnswer(machines: FakeMachines, tool: string, args: Record<string
       if (!busyQuery || !(environment in machines.busy)) return answer({ code: 'invalid_request', message: `unexpected thread list: ${JSON.stringify(args)}` }, true)
       return answer({ projectId: null, currentThreadId: null, threads: [], nextCursor: null, total: machines.busy[environment] })
     }
-    case 't3_project_list':
-      return answer({ projects: machines.projects[environment] ?? [], nextCursor: null })
+    case 't3_project_list': {
+      const pages = machines.projectPages?.[environment]
+      if (pages === undefined) return answer({ projects: machines.projects[environment] ?? [], nextCursor: null })
+      const cursor = args.cursor ?? 0
+      const page = (typeof cursor === 'number' ? pages[cursor] : undefined) ?? { error: `no page for ${JSON.stringify(args)}` }
+      return 'error' in page ? answer({ code: 'internal_error', message: page.error }, true) : answer(page)
+    }
     default: {
       const launch = machines.launch ?? { error: 'no launch in this test' }
       return 'error' in launch ? answer({ code: 'orchestration_error', message: launch.error }, true) : answer({ ...launch, projectId: args.projectId, runId: null, status: null })
