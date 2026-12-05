@@ -25,7 +25,7 @@ import { hostsText, listedHosts } from './hosts.js';
 import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type PaintLabels } from './labels.js';
 import { limitLockWaits } from './lock.js';
 import { ledgerBin, ledgerPaths, realPath, type LedgerPaths } from './paths.js';
-import { forgetRepoKeys, repoKey, repoLabel } from './repo-key.js';
+import { forgetRepoKeys, isRepoKey, repoKey, repoLabel } from './repo-key.js';
 import { migrateStorage } from './migrate.js';
 import { migrateActive } from './migrate-active.js';
 import { migrateRecords } from './migrate-records.js';
@@ -82,7 +82,7 @@ import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
 import { readStorage, STORAGES, type Storage } from './settings.js';
-import { ownLedger, shownLedger } from './show.js';
+import { namedRepos, ownLedger, shownLedger } from './show.js';
 import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runClock, runConsole, runEnv } from './run-io.js';
 import { DEFAULT_PORT, serve } from './serve.js';
@@ -101,7 +101,7 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, childrenOf, dependenciesOf, findTasks, namedChildren, orderedChildren, parentProgress, retiredCopies, taskRef, theTask, type Task } from './tasks.js';
+import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findTasks, mainsHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedRepo, taskRef, theTask, type Task } from './tasks.js';
 import { archiveView, listView, parentView, writtenBranch, type ArchiveRow } from './views.js';
 import {
   blockTask,
@@ -134,6 +134,7 @@ import {
   waitingLines,
   type Blocked,
   type Context,
+  type GoRepo,
   type ParentAction,
   type TaskOptions,
 } from './write.js';
@@ -265,12 +266,31 @@ const archiveFields = ({ repo, term, folder, rows }: ArchiveList) => ({
   })),
 });
 
+/**
+ * The repo `go <slug> --repo <repo>` names: the checkout that holds the folder `repo`, else this machine's checkout of
+ * the repo whose key, alias or label it is, with that repo's key. The `- main:` of the ledger of `slug` in that repo is
+ * the stored path checkoutHere tries first.
+ */
+function goRepo({ cwd, store }: Context, slug: string, repo: string): GoRepo {
+  const main = mainCheckout(path.resolve(cwd, repo));
+  if (main !== undefined) return { main };
+  const [key] = isRepoKey(repo) ? namedRepos(store, repo, mainCheckout(cwd)) : [];
+  if (key !== undefined) {
+    const tasks = findTasks(store);
+    const stored = tasks.find((task) => task.slug === slug && task.place !== 'archive' && task.repoKeys.includes(key))?.main;
+    const checkout = checkoutHere(store, storedRepo(store, tasks, key), stored, checkoutsOf(cwd));
+    if (checkout !== undefined) return { main: checkout, key };
+  }
+  return fail(`--repo ${repo} is no folder in a git repository, and this machine has no known checkout of a repo with that key, alias or label. Pass the path of its checkout.`, 3);
+}
+
 function parent(context: Context, name: string) {
-  const ref = taskRef(context.cwd, name);
+  const ref = taskRef(context.cwd, name, context.store);
   const { main } = ref;
   const tasks = findTasks(context.store);
   const task = theTask(tasks, ref);
-  return { task, main, children: childrenOf(task, main, tasks), progress: parentProgress(task, main, tasks) };
+  const children = childrenOf(task, main, tasks, repoKey, mainsHere(context.store, tasks, checkoutsOf(context.cwd, main)));
+  return { task, main, children, progress: parentProgress(task, main, tasks) };
 }
 
 /**
@@ -448,12 +468,12 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         "Start a task: a backlog task gets its worktree, and a branch from the ledger's \"- base:\" or the default branch; a parent starts its first backlog child. Claims the task for this session in this repo only; a live claim of another session exits 3 unless --take-over. Restores missing packages: on macOS it clones node_modules and ios/Pods from the main checkout when the lockfile there is the same, else it installs node_modules; a failed install exits 5 and keeps the worktree. Exits 6 when a person must act first, such as when git storage is not set up.",
       )
       .argument('<slug>', 'the task')
-      .option('--repo <path>', 'start the task of the repo that holds <path>')
+      .option('--repo <repo>', "start the task of another repo: the path of a folder in its checkout, or its key, alias or label, which names this machine's checkout of it")
       .addOption(sessionOption())
       .option('--take-over', "take the claim over from the session that holds it live, and go on")
       .option('--json', JSON_HELP)
       .action((slug: string, { repo, session, takeOver = false }: { repo?: string; session?: string; takeOver?: boolean }) => {
-        const started = goTask(context, slug, repo, { session: knownSession(session), takeOver });
+        const started = goTask(context, slug, repo === undefined ? undefined : goRepo(context, slug, repo), { session: knownSession(session), takeOver });
         warn(started.warnings);
         if (json) printJson(realMains(started));
         else print(goText(context, started));

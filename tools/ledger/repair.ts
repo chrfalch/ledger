@@ -222,7 +222,7 @@ function report(context: Context, search: string[] | undefined, print: Print): n
 
 function activeNamed(context: Context, name: string): Task {
   const { store, cwd } = context;
-  const ref = taskRef(cwd, name);
+  const ref = taskRef(cwd, name, store);
   const key = resolved(store.aliases.read(), repoKey(ref.main));
   const found = activeTasks(store, key).filter(({ slug }) => slug === ref.slug);
   if (found.length === 0) fail(`${ref.slug} is not an active task of ${shown(key)}, so it was not repaired.`);

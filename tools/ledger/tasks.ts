@@ -2,7 +2,7 @@ import path from 'node:path';
 import { fail, needsOperator } from './failure.js';
 import { exists, isFolder, type TimedText } from './files.js';
 import { isReadableSlug, parseLedger, serializeLedger, type Child, type Dependency, type Ledger, type StatusValue, type TaskRef } from './format.js';
-import { mainCheckout, worktrees, type Worktree } from './git.js';
+import { mainCheckout, remoteUrls, worktrees, type Worktree } from './git.js';
 import { mainOfTaskWorktree, parseArchiveName, samePath } from './paths.js';
 import { parseRecord } from './record.js';
 import { repoKey } from './repo-key.js';
@@ -333,21 +333,136 @@ export const wasChildOf = (tasks: Task[], child: Required<TaskRef>, parent: Requ
 
 export const notASlug = (slug: string): string => `"${slug}" is not a slug. A slug has only letters, digits, dots, underscores and hyphens. It does not start with a dot.`;
 
-/** `<slug>`, a task in the repo that holds `cwd`, or `<slug>@<path>`, a task in the repo that holds `<path>`. */
-export function taskRef(cwd: string, name: string): Required<TaskRef> {
+/** Whether the checkout `main` has no remote, by git; not when git does not answer. */
+const hasNoRemote = (main: string): boolean => remoteUrls(main)?.size === 0;
+
+/**
+ * Whether the repo of `task` had no remote on the machine that wrote its ledger: the ledger names the path that is its key
+ * as its main checkout, and only a repo with no remote has its path as its key (D10). A key that is a path proves nothing
+ * alone, as a remote that is a folder or a file:// URL gives one too.
+ */
+const hadNoRemote = (task: Task): boolean => task.main !== undefined && samePath(task.main, keyOf(task));
+
+/** Whether the checkout `main` has no remote and the folder name of `key`, the path of a checkout with no remote. */
+const sharesFolderName = (main: string, key: string): boolean => !samePath(main, key) && path.basename(main) === path.basename(key) && hasNoRemote(main);
+
+/** Whether `main` is the main checkout here of a repo whose keys are `keys`. */
+export const isCheckoutOf = (main: string | undefined, keys: readonly string[]): main is string =>
+  main !== undefined && isFolder(main) && samePath(mainCheckout(main) ?? '', main) && keys.includes(repoKey(main));
+
+/** A repo as the store knows it: its keys, and whether it had no remote where its ledgers were written, so that its key is the path of its checkout there. */
+export type StoredRepo = { keys: readonly string[]; noRemote: boolean };
+
+/** The repo whose key or old key is `key`, by the live ledgers of `tasks`. */
+export function storedRepo(store: LedgerStore, tasks: Task[], key: string): StoredRepo {
+  const aliases = store.aliases.read();
+  const keys = keyAndAliases(aliases, aliases.get(key) ?? key);
+  return { keys, noRemote: tasks.some((task) => task.place !== 'archive' && keys.includes(keyOf(task)) && hadNoRemote(task)) };
+}
+
+/** The checkout this machine's host record (D63) names for the repo whose keys are `keys`, when it is a checkout of it. */
+export function recordedCheckout(store: LedgerStore, keys: readonly string[]): string | undefined {
+  const recorded = store.host === undefined ? undefined : store.hosts.read(store.host)?.repos;
+  return keys.map((key) => recorded?.[key]).find((main) => isCheckoutOf(main, keys));
+}
+
+/**
+ * This machine's main checkout of `repo`, which a ledger names by `stored`, a path on the machine that wrote it (LLP 0001
+ * D65). In order: `stored`, when it is a checkout of the repo here; the checkout this machine's host record names for the
+ * repo; one of `local`, the checkouts the command runs in or names, that is a checkout of the repo; and, for a repo with
+ * no remote, one of `local` with no remote and the folder name of the repo's path. No disk is searched.
+ */
+export function checkoutHere(store: LedgerStore, { keys, noRemote }: StoredRepo, stored: string | undefined, local: readonly string[]): string | undefined {
+  const known = (isCheckoutOf(stored, keys) ? stored : undefined) ?? recordedCheckout(store, keys) ?? local.find((main) => isCheckoutOf(main, keys));
+  if (known !== undefined || !noRemote) return known;
+  return local.find((main) => keys.some((key) => sharesFolderName(main, key)));
+}
+
+/** The main checkouts that hold `folders`, each once. */
+export const checkoutsOf = (...folders: string[]): string[] => [...new Set(folders.flatMap((folder) => mainCheckout(folder) ?? []))];
+
+/** Whether the ledger of `task` names `main` as its main checkout, or its parent's line for it does. */
+function namesMain(tasks: Task[], task: Task, main: string): boolean {
+  const named = task.main ?? mainNamedByParent(tasks, task);
+  return named !== undefined && samePath(named, main);
+}
+
+/** How to name the repo of `slug` when a path given for it is no help here. */
+const nameTheRepo = (slug: string): string => `Name a checkout here, ${slug}@<path>, or the repo: ledger go ${slug} --repo <repo>.`;
+
+/**
+ * This machine's checkout of the repo of the task `slug` that a ledger names by `stored`, a path that may be another
+ * machine's (D65). The repo is that of the live ledgers of `slug` whose main is `stored`, and checkoutHere finds its
+ * checkout, with `local` the checkouts the command runs in or names. With no such ledger, a checkout at `stored` stays.
+ * Undefined when this machine knows no checkout of the repo; exit 6 when ledgers of several repos name `stored`.
+ */
+function storedCheckout(store: LedgerStore, tasks: Task[], { slug, main: stored }: Required<TaskRef>, local: readonly string[]): string | undefined {
+  const keys = new Set(tasks.filter((task) => task.place !== 'archive' && task.slug === slug && namesMain(tasks, task, stored)).map(keyOf));
+  if (keys.size > 1) needsOperator(`${keys.size} repos have a task ${slug} whose ledger names the path given for it, so which one is meant is unclear. ${nameTheRepo(slug)}`);
+  const [key] = keys;
+  return key === undefined ? mainCheckout(stored) : checkoutHere(store, storedRepo(store, tasks, key), stored, local);
+}
+
+/** storedCheckout, with exit 6 when this machine knows no checkout of the repo. The path is not repeated: it may be another machine's. */
+export const storedMainHere = (store: LedgerStore, tasks: Task[], ref: Required<TaskRef>, local: readonly string[]): string =>
+  storedCheckout(store, tasks, ref, local) ??
+  needsOperator(`The path given for ${ref.slug} is no checkout of its repo on this machine, and this machine has no known checkout of that repo. ${nameTheRepo(ref.slug)}`);
+
+/**
+ * `<slug>`, a task in the repo that holds `cwd`, or `<slug>@<path>`, a task in the repo that holds `<path>`. With `store`,
+ * the path names this machine's checkout of its repo, as storedMainHere finds it.
+ */
+export function taskRef(cwd: string, name: string, store?: LedgerStore): Required<TaskRef> {
   const at = name.indexOf('@');
   const slug = at === -1 ? name : name.slice(0, at);
   if (!isReadableSlug(slug)) fail(notASlug(slug));
-  const folder = at === -1 ? cwd : path.resolve(cwd, name.slice(at + 1));
-  const main =
-    mainCheckout(folder) ??
-    fail(at === -1 ? `${cwd} is not inside a git repository. Name the repo of the task: ${slug}@<path>` : `${folder} is not inside a git repository.`);
-  return { slug, main };
+  if (at === -1) return { slug, main: mainCheckout(cwd) ?? fail(`${cwd} is not inside a git repository. Name the repo of the task: ${slug}@<path>`) };
+  const folder = path.resolve(cwd, name.slice(at + 1));
+  if (store === undefined) return { slug, main: mainCheckout(folder) ?? fail(`${folder} is not inside a git repository.`) };
+  return { slug, main: storedMainHere(store, findTasks(store), { slug, main: folder }, checkoutsOf(cwd)) };
+}
+
+/** The checkout this machine has for the path of a parent or child line, which may be another machine's. */
+export type MainHere = (link: Required<TaskRef>) => string;
+
+export const asWritten: MainHere = ({ main }) => main;
+
+/** The MainHere of storedCheckout, with `local` as its local checkouts; a path that maps to no checkout stays, so its task shows as missing. */
+export function mainsHere(store: LedgerStore, tasks: Task[], local: readonly string[]): MainHere {
+  const known = new Map<string, string>();
+  return (link) => {
+    const id = `${link.slug}\n${link.main}`;
+    let main = known.get(id);
+    if (main === undefined) {
+      main = storedCheckout(store, tasks, link, local) ?? link.main;
+      known.set(id, main);
+    }
+    return main;
+  };
+}
+
+/** repoKey, but `key` for the checkout `main`, which stands in for the repo of that key here (D65). */
+export const standInRepoOf =
+  (main: string, key: string): RepoOf =>
+  (other) =>
+    samePath(other, main) ? key : repoKey(other);
+
+/**
+ * findNamed for a command that acts on one task. Exit 6 when the ledgers were found by folder name and are of several
+ * repos with no remote: which one is meant is unclear.
+ */
+export function findNamedOfOneRepo(tasks: Task[], ref: Required<TaskRef>, repoOf: RepoOf = repoKey): Task[] {
+  const { named, byFolderName } = namedTasks(tasks, ref, repoOf);
+  const repos = new Set(named.map(keyOf)).size;
+  if (byFolderName && repos > 1) {
+    needsOperator(`${repos} repos with no remote and the folder name ${path.basename(ref.main)} have a task ${ref.slug}. Name the one you mean by its key: ledger go ${ref.slug} --repo <key>.`);
+  }
+  return liveOrNewest(named);
 }
 
 /** The one ledger of `ref`; with `live`, an archive copy does not count. */
 export function theTask(tasks: Task[], ref: Required<TaskRef>, { live = false } = {}): Task {
-  const named = findNamed(tasks, ref);
+  const named = findNamedOfOneRepo(tasks, ref);
   const found = live ? named.filter(({ place }) => place !== 'archive') : named;
   if (found.length > 1) needsOperator(`${found.length} ledgers in the repo at ${ref.main} have the slug ${ref.slug}: ${found.map(({ file }) => file).join(', ')}`);
   if (found.length === 0) fail(named.length > 0 ? `${ref.slug} is retired: only its archive copy is left, ${named[0].file}.` : `No task ledger has the slug ${ref.slug} in the repo at ${ref.main}.`);
@@ -365,12 +480,27 @@ export function sameTask(a: Required<TaskRef>, b: Required<TaskRef>, repoOf: Rep
   return key !== undefined && key === repoOf(b.main);
 }
 
-/** The live ledgers of `ref` (active or backlog), else its newest archive copy. */
-export function findNamed(tasks: Task[], { slug, main }: Required<TaskRef>, repoOf: RepoOf = repoKey): Task[] {
-  const named = tasks.filter((task) => task.slug === slug && inRepo(task, main, repoOf));
+/**
+ * The ledgers of `ref`. A checkout with no remote that files no ledger of the slug under its key finds, by folder name,
+ * those of each repo that had no remote and has its folder name, whose path is no checkout here: another machine's.
+ */
+function namedTasks(tasks: Task[], { slug, main }: Required<TaskRef>, repoOf: RepoOf): { named: Task[]; byFolderName: boolean } {
+  const ofSlug = tasks.filter((task) => task.slug === slug);
+  const own = ofSlug.filter((task) => inRepo(task, main, repoOf));
+  if (own.length > 0 || repoOf(main) !== main) return { named: own, byFolderName: false };
+  return { named: ofSlug.filter((task) => hadNoRemote(task) && !exists(path.join(keyOf(task), '.git')) && sharesFolderName(main, keyOf(task))), byFolderName: true };
+}
+
+function liveOrNewest(named: Task[]): Task[] {
   const live = named.filter((task) => task.place !== 'archive');
   return live.length > 0 ? live : named.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 1);
 }
+
+/**
+ * The live ledgers of `ref` (active or backlog), else its newest archive copy, as namedTasks finds them. Ledgers of
+ * several repos found by folder name are all returned; findNamedOfOneRepo refuses them.
+ */
+export const findNamed = (tasks: Task[], ref: Required<TaskRef>, repoOf: RepoOf = repoKey): Task[] => liveOrNewest(namedTasks(tasks, ref, repoOf).named);
 
 /**
  * The ## Children bullets that name a child: `<slug>@<path>`, a slug marked started, as only a child's line gets one, or
@@ -393,10 +523,13 @@ export function inOrder<T>(items: readonly T[], orderOf: (item: T) => number | u
 /** A ## Children line that names a task, with the task by disk; `task` is undefined for a child no ledger has. */
 export type ListedChild = { line: Child; ref: Required<TaskRef>; task?: Task };
 
-/** The children `parent` names, in the order of their lines. A line without a main is in the parent's repo, `parentMain`. */
-export function listedChildren(parent: Task, parentMain: string, tasks: Task[], repoOf: RepoOf = repoKey): ListedChild[] {
+/**
+ * The children `parent` names, in the order of their lines. A line without a main is in the parent's repo, `parentMain`;
+ * a line with one is in the checkout `mainHere` gives for it.
+ */
+export function listedChildren(parent: Task, parentMain: string, tasks: Task[], repoOf: RepoOf = repoKey, mainHere = asWritten): ListedChild[] {
   return namedChildren(parent, tasks).map((line) => {
-    const ref = { slug: line.slug, main: line.main ?? parentMain };
+    const ref = { slug: line.slug, main: line.main === undefined ? parentMain : mainHere({ slug: line.slug, main: line.main }) };
     return { line, ref, task: locateChild(tasks, ref, { slug: parent.slug, main: parentMain }, repoOf) };
   });
 }
@@ -424,11 +557,12 @@ export const orderedChildren = (
   tasks: Task[],
   orderOf = (task: Task): number | undefined => task.ledger.location.order,
   repoOf: RepoOf = repoKey,
-): ListedChild[] => inOrder(listedChildren(parent, parentMain, tasks, repoOf), ({ task }) => task && orderOf(task));
+  mainHere = asWritten,
+): ListedChild[] => inOrder(listedChildren(parent, parentMain, tasks, repoOf, mainHere), ({ task }) => task && orderOf(task));
 
 /** The children `parent` lists, each with its status from disk, by order. */
-export function childrenOf(parent: Task, parentMain: string, tasks: Task[], repoOf: RepoOf = repoKey): ChildView[] {
-  return orderedChildren(parent, parentMain, tasks, undefined, repoOf).map(({ ref, task }) => ({
+export function childrenOf(parent: Task, parentMain: string, tasks: Task[], repoOf: RepoOf = repoKey, mainHere = asWritten): ChildView[] {
+  return orderedChildren(parent, parentMain, tasks, undefined, repoOf, mainHere).map(({ ref, task }) => ({
     slug: ref.slug,
     main: ref.main,
     status: task?.status ?? 'missing',
@@ -439,7 +573,7 @@ export function childrenOf(parent: Task, parentMain: string, tasks: Task[], repo
 }
 
 /** The key of the repo of `task`, with an old key it is still filed under resolved. */
-const keyOf = (task: Task): string => task.currentRepo ?? task.repo;
+export const keyOf = (task: Task): string => task.currentRepo ?? task.repo;
 
 /** The tasks `task` waits for, each with the key of its repo. */
 export const dependenciesOf = (task: Task): Required<Dependency>[] => (task.ledger.location.dependencies ?? []).map(({ slug, repo }) => ({ slug, repo: repo ?? keyOf(task) }));

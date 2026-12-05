@@ -1,7 +1,7 @@
 import { accessSync, constants, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { cleanOrphans, freedLine } from './cleanup.js';
-import { markRetired, putChildReport, withoutClaim } from './edit.js';
+import { markRetired, putChildReport, setLocationBullet, withoutClaim } from './edit.js';
 import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { folderEntries, holdsAnything, isTaken, treeEntries } from './files.js';
 import { isReadableSlug, parseLedger, serializeLedger, type Child } from './format.js';
@@ -28,7 +28,7 @@ import { repoKey, repoLabel } from './repo-key.js';
 import { runConsole, runEnv } from './run-io.js';
 import { keyAndAliases, type Archive, type LedgerStore } from './store.js';
 import { namedRepos } from './show.js';
-import { findNamed, findTasks, inRepo, locateChild, mainNamedByParent, namedChildren, retiredCopyOf, sameTask, storedRepoOf, storedTasks, type RepoOf, type Task } from './tasks.js';
+import { asWritten, findNamed, findNamedOfOneRepo, findTasks, inRepo, isCheckoutOf, locateChild, mainNamedByParent, mainsHere, namedChildren, retiredCopyOf, sameTask, storedMainHere, storedRepoOf, storedTasks, type MainHere, type RepoOf, type Task } from './tasks.js';
 import { plural } from './views.js';
 import { below, comesBack, deleteInBackground, linkAboveBuildFolders, removedWorktreeXcodeFolder, xcodeFolderOf } from './worktrees.js';
 import { readLedger, shellWord, today, updateLedger, type Context } from './write.js';
@@ -73,6 +73,12 @@ export type RetireFacts = {
   archiveRepo: string;
   /** The repo key of a main checkout, by which the parent and children are found. */
   repoOf: RepoOf;
+  /** The checkout here for the path of a child line, which may be another machine's. */
+  mainHere: MainHere;
+  /** The parent the ledger names, at this machine's checkout of its repo; undefined for none, or for one whose repo has no known checkout here, which a warning names. */
+  parent?: Ref;
+  /** A text of the ledger as it is archived, with this machine's paths in it; `text` is so already. */
+  localize: (text: string) => string;
   /** Whether a copy or an evidence folder already uses the archive name. */
   archiveNameTaken: (name: string) => boolean;
   /** Whether the ledger's `- host:` may name another machine, whose T3 Code threads this one cannot reach. */
@@ -168,7 +174,8 @@ export type RetireAction =
   | { kind: 'prune-worktrees'; main: string; folder: string }
   | { kind: 'remove-active'; repo: string; name: string; location: string }
   | { kind: 'remove-backlog'; repo: string; name: string; location: string }
-  | { kind: 'mark-parent'; parent: Task; parentRef: Ref; child: Ref; childName: string }
+  /** `line` is the child's line under ## Children as the parent stores it. */
+  | { kind: 'mark-parent'; parent: Task; parentRef: Ref; child: Ref; childName: string; line: Pick<Child, 'slug' | 'main'> }
   | { kind: 'copy-report'; parent: Task; parentRef: Ref; heading: string; report: readonly string[]; childName: string }
   | { kind: 'delete-branch'; main: string; branch: string; head: string }
   | { kind: 'keep-branch'; branch: string; reason: string }
@@ -189,14 +196,15 @@ export type RetirePlan = {
   actions: RetireAction[];
   command: RetireCommand;
   repoOf: RepoOf;
+  localize: (text: string) => string;
 };
 
-/** A child line names a task in the parent's repo unless it names another. */
-const lineRef = (line: Child, parentMain: string): Ref => ({ slug: line.slug, main: line.main ?? parentMain });
+/** A child line names a task in the parent's repo unless it names another, at the checkout `mainHere` gives for it. */
+const lineRef = (line: Child, parentMain: string, mainHere: MainHere): Ref => ({ slug: line.slug, main: line.main === undefined ? parentMain : mainHere({ slug: line.slug, main: line.main }) });
 
 /** By disk alone: a child with no ledger anywhere is missing, whatever its line's mark says. */
-function childStatus(tasks: Task[], line: Child, parent: Ref, repoOf: RepoOf): 'retired' | 'missing' | 'live' {
-  const found = locateChild(tasks, lineRef(line, parent.main), parent, repoOf);
+function childStatus(tasks: Task[], line: Child, parent: Ref, repoOf: RepoOf, mainHere: MainHere): 'retired' | 'missing' | 'live' {
+  const found = locateChild(tasks, lineRef(line, parent.main, mainHere), parent, repoOf);
   return found === undefined ? 'missing' : found.status === 'retired' ? 'retired' : 'live';
 }
 
@@ -230,10 +238,8 @@ const wakeText = (thread: string, childName: string, parent: string): string =>
   `Wake the fleet of ${parent}: call t3_thread_send with threadId "${thread}", mode "queue" and message "Child ${childName} of ${parent} was retired. Run /ledger:fleet ${parent}."`;
 
 /** The parent's ## Children line, report copy, fleet wake and hint; warnings for what cannot be done. */
-function parentActions({ task, ref, tasks, repoOf, command }: RetireFacts, warnings: string[]): RetireAction[] {
-  const named = task.ledger.location.parent;
-  if (named === undefined) return [];
-  const parentRef = { slug: named.slug, main: named.main ?? ref.main };
+function parentActions({ task, ref, tasks, repoOf, mainHere, parent: parentRef, command }: RetireFacts, warnings: string[]): RetireAction[] {
+  if (parentRef === undefined) return [];
   const shown = linkFrom(ref.main, parentRef);
   const live = findNamed(tasks, parentRef, repoOf).filter(({ place }) => place !== 'archive');
   if (live.length !== 1) {
@@ -248,15 +254,15 @@ function parentActions({ task, ref, tasks, repoOf, command }: RetireFacts, warni
   }
   const childName = linkFrom(parentRef.main, ref);
   const actions: RetireAction[] = [];
-  const line = parent.ledger.children.find((child) => sameTask(lineRef(child, parentRef.main), ref, repoOf));
+  const line = parent.ledger.children.find((child) => sameTask(lineRef(child, parentRef.main, mainHere), ref, repoOf));
   if (line === undefined) warnings.push(`${childName} is not listed under ## Children of ${parentRef.slug} in ${parent.file}, so no line is marked retired.`);
-  else if (line.mark?.kind !== 'retired') actions.push({ kind: 'mark-parent', parent, parentRef, child: ref, childName });
+  else if (line.mark?.kind !== 'retired') actions.push({ kind: 'mark-parent', parent, parentRef, child: ref, childName, line: { slug: line.slug, main: line.main } });
   const { report } = task.ledger;
   if (report.length === 0) warnings.push(`${task.file} has no report under ## Report, so none is copied to ${shown}.`);
   else actions.push({ kind: 'copy-report', parent, parentRef, heading: samePath(parentRef.main, ref.main) ? ref.slug : `${ref.slug}@${ref.main}`, report, childName });
   const thread = command.verb === 'retire' ? fleetThreadOf(parent) : undefined;
   if (thread !== undefined) actions.push({ kind: 'wake-fleet', thread, text: wakeText(thread, childName, parentRef.slug) });
-  const siblingsActive = namedChildren(parent, tasks).some((child) => !sameTask(lineRef(child, parentRef.main), ref, repoOf) && childStatus(tasks, child, parentRef, repoOf) !== 'retired');
+  const siblingsActive = namedChildren(parent, tasks).some((child) => !sameTask(lineRef(child, parentRef.main, mainHere), ref, repoOf) && childStatus(tasks, child, parentRef, repoOf, mainHere) !== 'retired');
   if (line !== undefined && !siblingsActive) {
     const text = samePath(parentRef.main, ref.main)
       ? `Parent ${parentRef.slug} has no active children left. Finalize it with the question from \`ledger task gate finalize ${parentRef.slug}\`.`
@@ -289,13 +295,13 @@ function threadToSettle({ task, ref, tasks, repoOf, otherHost }: RetireFacts): s
  * Its first step adds its note to the live ledger, which is archived with it.
  */
 export function planRetire(facts: RetireFacts, { force }: { force: boolean }): RetirePlan {
-  const { task, ref, text, worktree, tasks, repoOf } = facts;
+  const { task, ref, text, worktree, tasks, repoOf, mainHere } = facts;
   const warnings = [...facts.warnings];
   const blockers: Blocker[] = [];
   const named = (status: ReturnType<typeof childStatus>): string[] =>
     namedChildren(task, tasks)
-      .filter((line) => childStatus(tasks, line, ref, repoOf) === status)
-      .map((line) => linkFrom(ref.main, lineRef(line, ref.main)));
+      .filter((line) => childStatus(tasks, line, ref, repoOf, mainHere) === status)
+      .map((line) => linkFrom(ref.main, lineRef(line, ref.main, mainHere)));
   const active = named('live');
   if (active.length > 0) blockers.push({ kind: 'children', names: active });
   for (const name of named('missing')) blockers.push({ kind: 'missing-child', name });
@@ -375,7 +381,7 @@ export function planRetire(facts: RetireFacts, { force }: { force: boolean }): R
   actions.push(...parent.filter(isLast));
 
   const blocked = blockers.some((blocker) => !isForceable(blocker) || !force);
-  return { task, ...(worktree === undefined ? {} : { worktree }), blockers, blocked, warnings, actions, command: facts.command, repoOf };
+  return { task, ...(worktree === undefined ? {} : { worktree }), blockers, blocked, warnings, actions, command: facts.command, repoOf, localize: facts.localize };
 }
 
 /** The local origin/HEAD first, then what gh says; main, with a warning, when neither knows. */
@@ -435,7 +441,7 @@ function findTarget(tasks: Task[], cwd: string, main: string, slug: string | und
     if (own.length > 1) needsOperator(`${own.length} active tasks name the worktree ${root}: ${own.map(({ slug }) => slug).join(', ')}. ${nothing} Give the slug of the one to ${command.verb}: ${commandLine(command, SLUG_PLACEHOLDER)}.`);
     return own[0] ?? fail(`No task ledger in or above ${cwd}. Give a slug: ${commandLine(command, SLUG_PLACEHOLDER)}.`);
   }
-  const named = findNamed(tasks, { slug, main });
+  const named = findNamedOfOneRepo(tasks, { slug, main });
   if (named.length === 1 && named[0].place === 'archive') fail(`${slug} is retired already: ${named[0].file}`);
   const live = named.filter(({ place }) => place !== 'archive');
   const inWorktrees = live.filter(({ place }) => place === 'active');
@@ -548,6 +554,37 @@ function removedWorktreeOf({ store }: Context, task: Task, main: string, warning
 }
 
 /**
+ * The parent the ledger of `task`, in `main`, names, at this machine's checkout of its repo, as its parent line may hold
+ * the path of the machine that wrote it (D65). With no such checkout, the path as written when the store keeps a live
+ * ledger of the parent under it, as for a repo with no remote whose checkout is gone: only that ledger is updated.
+ * Otherwise undefined, and a warning says why.
+ */
+function parentHere(store: LedgerStore, tasks: Task[], task: Task, main: string, warnings: string[]): Ref | undefined {
+  const named = task.ledger.location.parent;
+  if (named?.main === undefined) return named && { slug: named.slug, main };
+  const stored = { slug: named.slug, main: named.main };
+  try {
+    return { slug: named.slug, main: storedMainHere(store, tasks, stored, [main]) };
+  } catch (error) {
+    if (!(error instanceof Failure)) throw error;
+    if (tasks.some((other) => other.place !== 'archive' && other.slug === stored.slug && inRepo(other, stored.main))) return stored;
+    warnings.push(`no ## Children line of the parent ${named.slug} is marked and the report is not copied: ${error.message}`);
+    return undefined;
+  }
+}
+
+/**
+ * `text`, the ledger of `task`, with this machine's paths in its `- main:` and parent lines: `main`, and that of
+ * `parent`, where a line names a path that is no checkout of the repo here, as another machine wrote it (D65).
+ */
+function localized(text: string, task: Task, main: string, parent: Ref | undefined): string {
+  const { location } = parseLedger(text);
+  const withMain = location.main === undefined || isCheckoutOf(location.main, task.repoKeys) ? text : (setLocationBullet(text, 'main', main) ?? text);
+  const parentMain = location.parent?.main;
+  return parent === undefined || parentMain === undefined || samePath(parentMain, parent.main) ? withMain : (setLocationBullet(withMain, 'parent', linkFrom(main, parent)) ?? withMain);
+}
+
+/**
  * The facts for `command` on `slug`. `text` is the live ledger without its claim, also for an abandon, whose plan adds its
  * note. It is the text the task and its children were read from, not a second read: one that differed would let the plan
  * check one ledger and archive another.
@@ -581,7 +618,9 @@ export function readRetire(context: Context, slug: string | undefined, command: 
       buildFolders: xcode === undefined || xcode.keptBecause !== undefined ? [] : [xcode.path],
     };
   }
-  const text = withoutClaim(serializeLedger(task.ledger));
+  const parent = parentHere(store, tasks, task, main, warnings);
+  const localize = (stored: string): string => localized(stored, task, main, parent);
+  const text = localize(withoutClaim(serializeLedger(task.ledger)));
   const archive = archiveFacts(store, repoKey(main), text, evidence);
   const otherHost = namesOtherHost(store, text);
   const retiredCopy = leftoverCopy(store, command, task, archive);
@@ -593,6 +632,9 @@ export function readRetire(context: Context, slug: string | undefined, command: 
     ...(worktree === undefined ? {} : { worktree }),
     tasks,
     repoOf: repoKey,
+    mainHere: mainsHere(store, tasks, [main]),
+    ...(parent === undefined ? {} : { parent }),
+    localize,
     ...archive,
     otherHost,
     ...(retiredCopy === undefined ? {} : { retiredCopy }),
@@ -634,12 +676,16 @@ function readRetireIn({ store }: Context, named: string, slug: string | undefine
   const archive = archiveFacts(store, archiveRepo, text, undefined);
   const otherHost = namesOtherHost(store, text);
   const retiredCopy = leftoverCopy(store, command, task, archive);
+  const parent = task.ledger.location.parent;
   return {
     task,
     ref: { slug: task.slug, main },
     text,
     tasks,
     repoOf: storedRepoOf(tasks, { main, key: archiveRepo }),
+    mainHere: asWritten,
+    ...(parent === undefined ? {} : { parent: { slug: parent.slug, main: parent.main ?? main } }),
+    localize: (stored) => stored,
     ...archive,
     otherHost,
     ...(retiredCopy === undefined ? {} : { retiredCopy }),
@@ -902,7 +948,7 @@ function stopIfChanged(context: Context, plan: RetirePlan, copy: ArchiveCopy, re
   }
   const archived = archive.read(copy.repo, copy.name)?.text;
   const changed = [
-    ...(text === undefined || archived === undefined || !holds(archived, text) ? [`the ledger ${plan.task.file}`] : []),
+    ...(text === undefined || archived === undefined || !holds(archived, plan.localize(text)) ? [`the ledger ${plan.task.file}`] : []),
     ...(losesEvidence(archive, copy.repo, copy.name, evidence) ? [`the evidence ${evidence}/`] : []),
   ];
   if (text === undefined || changed.length > 0) stopBefore(removal, changed, copy, rerunLine(plan.command, plan.task.slug));
@@ -1006,7 +1052,7 @@ export function executeRetire(context: Context, plan: RetirePlan, out: Output = 
       case 'mark-parent':
         try {
           const marked = updateLedger(context, action.parent, (text) => {
-            const line = parseLedger(text).children.find((child) => sameTask(lineRef(child, action.parentRef.main), action.child, plan.repoOf));
+            const line = parseLedger(text).children.find((child) => child.slug === action.line.slug && child.main === action.line.main);
             return line === undefined || line.mark?.kind === 'retired' ? undefined : markRetired(text, line, today());
           });
           if (marked) out.line(`retired ${action.childName} in ${action.parent.file}`);
@@ -1148,7 +1194,7 @@ function settle(context: Context, slug: string | undefined, { dryRun, force }: R
   const { task, worktree } = plan;
   const archive = plan.actions.flatMap((action) => (action.kind === 'archive' || action.kind === 'already-archived' ? [action.location] : [])).at(0);
   const hint = plan.actions.flatMap((action) => (action.kind === 'hint' && (dryRun || done.includes(action.text)) ? [action.text] : []))[0];
-  const parent = task.ledger.location.parent;
+  const { parent } = facts;
   return {
     verb: command.verb,
     slug: task.slug,
@@ -1177,7 +1223,7 @@ function settle(context: Context, slug: string | undefined, { dryRun, force }: R
             ...(worktree.state.openPr === undefined ? {} : { openPr: worktree.state.openPr }),
           },
         }),
-    ...(parent === undefined ? {} : { parent: { slug: parent.slug, main: parent.main ?? facts.ref.main } }),
+    ...(parent === undefined ? {} : { parent }),
     ...(hint === undefined ? {} : { hint }),
   };
 }
