@@ -1313,6 +1313,10 @@ Decided 2026-12-02:
   a text; and once after a stop for a person, where the add-on may name the
   retry command. The add-on takes the token off before the core reads the
   arguments, and keeps the offer, the approval and the stop in its own keys.
+  So `--dispatch` and `--here` run only after the core's own checks and its
+  session lookup, and the pick is used up only at the start of the run: a
+  run the core refuses or stops before then launches nothing and keeps the
+  pick, and a stop for a person asks the operator.
   Decided on 2026-12-05. Reason: the operator works on
   several machines, and a task should start on the one with the most room.
   Everything that names T3 lives in the add-on (D67), and a plugin cannot

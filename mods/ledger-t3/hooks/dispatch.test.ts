@@ -518,6 +518,38 @@ for (const [kind, replies, ledger] of [
   })
 }
 
+test('a /ledger:go kid --dispatch whose session lookup stops for the operator launches nothing and asks the operator', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  w.reply(SESSION, needsPerson)
+  const stopped = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(stopped.deny).toBeUndefined()
+  expect(w.skills.at(-1)).toEqual({ skill: 'ledger:go', args: 'task: kid\nledger: none\nneeds-operator: Fix it.' })
+  expect(w.launches).toEqual([])
+  expect(goCalls(w)).toEqual([])
+})
+
+test('a model\'s /ledger:go kid --here that the ledger mod stops before its start uses up no "Start here" pick', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true), [GO]: started('kid') }, { cwd: CWD, machines: machines() })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start here' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  w.reply(SESSION, needsPerson)
+  await $.tool.call(goKid('kid --here'))
+  w.reply(SESSION, session(CWD, task('epic')))
+  const retried = await $.tool.call(goKid('kid --here'))
+  const again = await $.tool.call(goKid('kid --here'))
+
+  expect(retried.deny).toBeUndefined()
+  expect(again.deny).toMatch(UNPICKED)
+  expect(goCalls(w)).toEqual([['go', 'kid', '--session', 'session-1', '--json']])
+})
+
 test('/ledger:go kid --dispatch with no machine offered for kid launches nothing', plugins, async ($, on) => {
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive }, { cwd: CWD, machines: machines({ launch: launched }) })
 

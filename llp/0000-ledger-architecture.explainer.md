@@ -400,7 +400,9 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    `ledger-t3.dispatchApproved`, which lets the model run `/ledger:go <slug>
    --dispatch` or `--here` once. The core knows neither token: the add-on's
    `command.run` and `Skill` hooks on `ledger:go` take it off
-   (`takeGoToken`), and the next `start` write carries it to `takeGoStart`.
+   (`takeGoToken`), and the next `start` write carries it to `takeGoStart`,
+   which uses the model's pick up. A run the core stops before that, such as
+   at the session lookup, launches nothing and keeps the pick.
    A `--here` run uses the offer up and starts here. A `--dispatch` run
    stops with the text of the launch: `launchT3Thread` in `t3.ts` calls
    `t3_thread_launch` with `/ledger:go <slug> --here`, so the machine that

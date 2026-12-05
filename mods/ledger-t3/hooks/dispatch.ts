@@ -6,6 +6,7 @@ import {
   dispatchFailedMessage,
   dispatchLine,
   FIXED_IT_OPTION,
+  goCheckFailedMessage,
   launchedMessage,
   launchFailedMessage,
   noDispatchOfferMessage,
@@ -59,7 +60,8 @@ function goToken(given: string): { target: string; token?: GoToken } {
 
 /**
  * The arguments the ledger mod's /ledger:go gets, less the token, and the run that token stands for. The model may run a
- * token only right after the operator picked its option, for that task, once per pick; else the text says so.
+ * token only right after the operator picked its option, for that task, once per pick; else the text says so. The pick is
+ * used up only at the start of the run, so a run the ledger mod stops before then keeps it.
  */
 export async function takeGoToken($: EngineInterface, args: string, by: GoRun['by']): Promise<{ args: string; run?: GoRun } | { text: string }> {
   // "I fixed it" answers the latest run only, so the stop of an earlier run approves nothing.
@@ -69,7 +71,6 @@ export async function takeGoToken($: EngineInterface, args: string, by: GoRun['b
   if (by === 'operator') return { args: target, run: { target, token, by } }
   const { value: approved } = await $.state.get(dispatchApproved)
   if (approved?.slug !== target || approved.token !== token) return { text: DISPATCH_UNPICKED }
-  await $.state.set(dispatchApproved, null)
   return { args: target, run: { target, token, by, ...(approved.token === DISPATCH ? { environmentId: approved.environmentId } : {}) } }
 }
 
@@ -85,6 +86,8 @@ export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun
     await $.state.set(hereNeedsOperator, { sessionId: run.sessionId, slug: run.target })
     return { ...run, retry: `/ledger:go ${run.target} ${HERE}` }
   }
+  const unused = goRun?.by === 'model' ? await usePick($) : undefined
+  if (unused !== undefined) return { ...run, stop: { text: unused } }
   // The ledger mod would start the task here if this hook threw, which is not what the operator picked.
   if (goRun?.token === DISPATCH) return { ...run, stop: { text: await launchOffered($, run, goRun).catch(error => dispatchFailedMessage(run.target, message(error))) } }
   const live = run.ownTask || run.takeOver ? undefined : await readLiveMachines($)
@@ -94,6 +97,16 @@ export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun
   }
   const stop = live === undefined ? undefined : await offerMachine($, run)
   return stop === undefined ? run : { ...run, stop }
+}
+
+/** Uses up the operator's pick that a model's run answers; why not, when the write fails, as the run may not go on then. */
+async function usePick($: EngineInterface): Promise<string | undefined> {
+  try {
+    await $.state.set(dispatchApproved, null)
+    return undefined
+  } catch (error) {
+    return goCheckFailedMessage(message(error))
+  }
 }
 
 /** A /ledger:go target as `ledger dispatch pick` takes it: the slug, then `--repo <path>` for `<slug>@<path>`. */
