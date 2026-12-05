@@ -57,6 +57,7 @@ type Armed = NonNullable<PluginState['ledger']['armed']>
 type GoArm = Extract<Armed, { mode: 'go' }>
 type NextArm = Extract<Armed, { mode: 'next' }>
 type PreviousTask = NonNullable<GoArm['previous']>
+type GoStart = NonNullable<PluginState['ledger']['goStart']>
 
 const armed = { plugin: 'ledger', key: 'armed' } as const
 const titled = { plugin: 'ledger', key: 'titled' } as const
@@ -71,6 +72,7 @@ const handover = { plugin: 'ledger', key: 'handover' } as const
 const sessionStart = { plugin: 'ledger', key: 'sessionStart' } as const
 const prOpened = { plugin: 'ledger', key: 'prOpened' } as const
 const lookupStopped = { plugin: 'ledger', key: 'lookupStopped' } as const
+const goStart = { plugin: 'ledger', key: 'goStart' } as const
 
 /** `ledger go` exits 2 when no task has the slug. */
 const NO_SUCH_TASK = 2
@@ -148,7 +150,8 @@ function goFields({ worktree, promoted, chain, parent, children = [], unparked, 
  * clear. A text says why the task was not started, or where a task of another repo was started; `askArgs` hand go.md the
  * claim of the session that holds the task, or why a person must act first, for go.md to ask the operator. Then the clear
  * is not armed, and a clear this turn already armed stays.
- * The model may take over only the held task the operator picked "Take over" for, once per pick.
+ * The model may take over only the held task the operator picked "Take over" for, once per pick. Another mod may stop the
+ * run before `ledger go`, or name its retry after a stop for a person, through `ledger.goStart`.
  */
 async function startGo(
   $: EngineInterface,
@@ -171,11 +174,15 @@ async function startGo(
     }
     const { value: alreadyArmed } = await $.state.get(armed)
     if (alreadyArmed) return { text: oneSwitchPerTurnMessage(alreadyArmed, target) }
+    const sessionId = await $.session.id()
     const session = await readSession($)
-    if (!session.ok) return session.needsOperator ? { askArgs: goArgs(target, undefined, { needsOperator: session.error }) } : { text: lookupFailedMessage(session.error) }
+    if (!session.ok) return session.needsOperator ? await needsOperatorArgs($, sessionId, target, undefined, session.error) : { text: lookupFailedMessage(session.error) }
     const own = ownTask(session)
     const here = session.main
-    const sessionId = await $.session.id()
+    const ledger = own && ownName(own, here)
+    const start = await handGoStart($, { phase: 'start', sessionId, target, ownTask: ledger === target, takeOver })
+    const stop = start.phase === 'start' ? start.stop : undefined
+    if (stop !== undefined) return 'text' in stop ? stop : { askArgs: [goArgs(target, ledger, {}), ...stop.lines].join('\n') }
     const typed = await typing($)
     const started = await ledgerJson<Started>($, [...goCommand(target), '--session', sessionId, ...(takeOver ? [TAKE_OVER] : [])], LONG_TIMEOUT_MS)
     let arm: GoArm
@@ -187,9 +194,9 @@ async function startGo(
       fields = { ...goFields(started, here), ...typed }
     } else if (started.held !== undefined) {
       await recordHeld($, sessionId, target)
-      return { askArgs: goArgs(target, own && ownName(own, here), { held: started.held }) }
+      return { askArgs: goArgs(target, ledger, { held: started.held }) }
     } else if (started.needsOperator) {
-      return { askArgs: goArgs(target, own && ownName(own, here), { needsOperator: started.error }) }
+      return await needsOperatorArgs($, sessionId, target, ledger, started.error)
     } else if (started.exitCode === NO_SUCH_TASK && isNewSlug(target) && here !== undefined) {
       arm = { mode: 'go', slug: target, sessionId, ...typed, isNew: true, main: here, ...(own === undefined ? {} : { previous: previousOf(own) }) }
       fields = { isNew: true, ...typed }
@@ -199,10 +206,26 @@ async function startGo(
       return { text: startFailedMessage(target, started.error) }
     }
     await $.state.set(armed, arm)
-    return { target: arm.slug, fields, args: goArgs(arm.slug, own && ownName(own, here), fields), arm }
+    return { target: arm.slug, fields, args: goArgs(arm.slug, ledger, fields), arm }
   } finally {
     switchStarting = undefined
   }
+}
+
+/** Writes `ledger.goStart` and reads it back, so that another mod's `state.set` hook can change it: GoStart in the types. */
+async function handGoStart($: EngineInterface, run: GoStart): Promise<GoStart> {
+  try {
+    await $.state.set(goStart, run)
+    return (await $.state.get(goStart)).value ?? run
+  } catch {
+    return run
+  }
+}
+
+/** go.md's question for a cause only a person can clear, with the retry another mod named for this run. */
+async function needsOperatorArgs($: EngineInterface, sessionId: string, target: string, ledger: string | undefined, error: string): Promise<{ askArgs: string }> {
+  const stopped = await handGoStart($, { phase: 'stopped', sessionId, target })
+  return { askArgs: goArgs(target, ledger, { needsOperator: error, retry: stopped.phase === 'stopped' ? stopped.retry : undefined }) }
 }
 
 /**
