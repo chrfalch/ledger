@@ -51,6 +51,9 @@ export const lookupFailedMessage = (error: string): string => `Could not check t
 
 export const startFailedMessage = (target: string, error: string): string => `Could not start task ${target}. ${sentence(error)} ${UNCHANGED}`
 
+export const goStartUnreadMessage = (target: string, error: string): string =>
+  `Could not read back how the other plugins took /ledger:go ${target}. ${sentence(error)} One may already have started ${target} elsewhere, such as on another machine, so it was not started here, and the session was not cleared. Check where ${target} runs before you try again.`
+
 export const installFailedMessage = (target: string, error: string): string =>
   `Task ${target} started, but its packages did not install. ${sentence(error)} Its worktree and ledger are kept, and the session was not cleared. Fix the cause, then retry with /ledger:go ${target}.`
 

@@ -204,7 +204,7 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
  * hands it on. With no `t3`, the session runs outside T3 Code: there is no t3-code server to call. In T3, t3_thread_list
  * names `thread`, THREAD unless given, as the calling thread, and answers with an error where `t3` fails. `machines` gives
  * the linked T3 environments the t3-code server answers with; `t3Calls` records those calls and `launches` each launch.
- * `files` are the files fs.read finds, by path.
+ * `files` are the files fs.read finds, by path. `missing` are folders fs.stat does not find, where no process starts.
  */
 export function world(
   on: On,
@@ -216,7 +216,8 @@ export function world(
     listedAs,
     machines,
     files = {},
-  }: { cwd: string; t3?: 'renames' | 'fails'; thread?: string | null; listedAs?: 'text'; machines?: FakeMachines; files?: Record<string, string> },
+    missing = [],
+  }: { cwd: string; t3?: 'renames' | 'fails'; thread?: string | null; listedAs?: 'text'; machines?: FakeMachines; files?: Record<string, string>; missing?: string[] },
 ) {
   let cwd = startCwd
   let sessionId = 'session-1'
@@ -240,6 +241,8 @@ export function world(
   on('process.run', async (_, e) => {
     const [program = '', ...args] = e.argv
     if (!program.endsWith('/bin/ledger')) return { deny: `not bin/ledger: ${JSON.stringify(e.argv)}` }
+    const folder = e.init?.cwd
+    if (folder !== undefined && missing.includes(folder)) return { deny: `ENOENT: no such file or directory, posix_spawn '${folder}'` }
     calls.push(args)
     return replies[args.join(' ')] ?? { deny: `no reply for: ledger ${args.join(' ')}` }
   })
@@ -247,6 +250,9 @@ export function world(
     if (e.plugin === 'ledger' && e.key === 'armed' && e.value !== null) ('phase' in e.value ? completed : armed).push(e.value)
     return next(e)
   })
+  on('fs.stat', async (_, e) =>
+    missing.includes(e.path) ? { deny: `ENOENT: no such file or directory, stat '${e.path}'` } : { value: { kind: 'directory', size: 0, mtimeMs: 0, isLink: false } },
+  )
   on('fs.read', async (_, e) => {
     const text = files[e.path]
     return text === undefined ? { deny: `ENOENT: no such file or directory, open '${e.path}'` } : { value: text }

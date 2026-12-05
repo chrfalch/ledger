@@ -144,6 +144,15 @@ test('/ledger:go of a backlog task picked for another machine asks where to star
   expect(w.events).not.toContain('clear')
 })
 
+test('/ledger:go in a session whose folder was removed, as after a retire, still picks a machine from the nearest folder above it', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true), [GO]: started('kid') }, { cwd: CWD, machines: machines(), missing: [CWD] })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(w.calls).toEqual([['session', CWD, '--json'], liveArgv, pickArgv])
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: `task: kid\nledger: epic\n${DISPATCH_LINE}` })
+})
+
 /** The body of go.md as the engine expands it, with the ledger mod's arguments in its block. */
 const goBody = (args: string | undefined) => `The ledger hook passed:\n\n\`\`\`\n${args ?? ''}\n\`\`\`\n\n1. Write the ledger.`
 

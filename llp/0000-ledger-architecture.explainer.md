@@ -1014,8 +1014,10 @@ and reads it back, as `completeArm` does with `ledger.armed`. Another mod's
 `ledger go` does not run, and nothing is armed. When the session lookup or
 `ledger go` exits 6, `needsOperatorArgs` writes phase `stopped`, and a mod
 may add a `retry` command, which go.md's `retry:` line gets. Without such a
-mod, both writes change nothing, and a write or read that fails leaves the
-run as it was.
+mod, both writes change nothing. A write that fails leaves the run as it
+was. A read that fails after the write ends a start with an error, without
+`ledger go`, because a mod may already have started the task on another
+machine; a stop for a person then gets no retry.
 
 `/ledger:park <reason>` arms a clear too. At the end of its turn, the plugin
 runs `ledger task park <slug> --reason <reason>` for the session's task, then

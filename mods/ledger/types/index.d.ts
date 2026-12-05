@@ -35,8 +35,9 @@ export type ArmCompletion = {
 /**
  * The add-on contract for /ledger:go: the mod writes `ledger.goStart` for a run, then reads it back and acts on it as the
  * hooks handed that write on, so another mod's `state.set` hook on the key can stop the run or name its retry. `target` is
- * the task as /ledger:go names it: a slug, or `<slug>@<path>`. A write or read that fails leaves the run as the mod alone
- * would go on with it.
+ * the task as /ledger:go names it: a slug, or `<slug>@<path>`. A write that fails leaves the run as the mod alone would go
+ * on with it. A read that fails after the write ends a start with an error, as a mod may already have acted on it, and
+ * leaves a stop for a person with no retry.
  */
 export type GoStart =
   | {

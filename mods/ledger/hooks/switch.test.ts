@@ -1948,6 +1948,43 @@ test('a /ledger:go whose ledger.goStart write fails starts the task as with no m
   expect(w.armed).toEqual([GO_KID_ARM])
 })
 
+const goStartUnreadable = (on: Parameters<typeof world>[0]) =>
+  on('state.get', { plugin: 'ledger', key: 'goStart' }, async () => ({ deny: 'state store unreadable' }))
+const MAY_HAVE_STARTED = /may already have started kid elsewhere.*not started here/
+
+test('a typed /ledger:go whose ledger.goStart was written but cannot be read back starts nothing here, as a mod may have started it elsewhere', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [GO_KID]: started('kid') }, { cwd: CWD })
+  goStartUnreadable(on)
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(text).toMatch(MAY_HAVE_STARTED)
+  expect(text).toContain('state store unreadable')
+  expect(w.argvs()).toEqual([['session', CWD, '--json']])
+  expect(w.markdown()).toBeUndefined()
+  expect(w.armed).toEqual([])
+})
+
+test('a /ledger:go through the Skill tool whose ledger.goStart was written but cannot be read back is denied, and starts nothing here', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [GO_KID]: started('kid') }, { cwd: CWD })
+  goStartUnreadable(on)
+
+  const { deny } = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid' })
+
+  expect(deny).toMatch(MAY_HAVE_STARTED)
+  expect(w.argvs()).toEqual([['session', CWD, '--json']])
+  expect(w.armed).toEqual([])
+})
+
+test('a /ledger:go stopped for a person whose ledger.goStart cannot be read back gives go.md no retry: line, as nothing was started', async ($, on) => {
+  const w = world(on, { [SESSION]: needsPerson }, { cwd: CWD })
+  goStartUnreadable(on)
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: `task: kid\nledger: none\n${PERSON_LINE}` })
+})
+
 for (const [kind, replies, ledger] of [
   ['ledger go', { [SESSION]: ownEpic(), [GO_KID]: needsPerson }, 'epic'],
   ['session lookup', { [SESSION]: needsPerson }, 'none'],

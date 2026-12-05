@@ -43,6 +43,7 @@ import {
   slugExpectedMessage,
   startedElsewhereMessage,
   startFailedMessage,
+  goStartUnreadMessage,
   TAKE_OVER_OPTION,
   TAKE_OVER_UNPICKED,
   taskName,
@@ -181,6 +182,7 @@ async function startGo(
     const here = session.main
     const ledger = own && ownName(own, here)
     const start = await handGoStart($, { phase: 'start', sessionId, target, ownTask: ledger === target, takeOver })
+    if ('unread' in start) return { text: goStartUnreadMessage(target, start.unread) }
     const stop = start.phase === 'start' ? start.stop : undefined
     if (stop !== undefined) return 'text' in stop ? stop : { askArgs: [goArgs(target, ledger, {}), ...stop.lines].join('\n') }
     const typed = await typing($)
@@ -212,20 +214,27 @@ async function startGo(
   }
 }
 
-/** Writes `ledger.goStart` and reads it back, so that another mod's `state.set` hook can change it: GoStart in the types. */
-async function handGoStart($: EngineInterface, run: GoStart): Promise<GoStart> {
+/**
+ * Writes `ledger.goStart` and reads it back, so that another mod's `state.set` hook can change it: GoStart in the types.
+ * A write that fails reached no mod. A read that fails after the write leaves `unread`, as a mod may have acted on it.
+ */
+async function handGoStart($: EngineInterface, run: GoStart): Promise<GoStart | { unread: string }> {
   try {
     await $.state.set(goStart, run)
-    return (await $.state.get(goStart)).value ?? run
   } catch {
     return run
+  }
+  try {
+    return (await $.state.get(goStart)).value ?? run
+  } catch (error) {
+    return { unread: message(error) }
   }
 }
 
 /** go.md's question for a cause only a person can clear, with the retry another mod named for this run. */
 async function needsOperatorArgs($: EngineInterface, sessionId: string, target: string, ledger: string | undefined, error: string): Promise<{ askArgs: string }> {
   const stopped = await handGoStart($, { phase: 'stopped', sessionId, target })
-  return { askArgs: goArgs(target, ledger, { needsOperator: error, retry: stopped.phase === 'stopped' ? stopped.retry : undefined }) }
+  return { askArgs: goArgs(target, ledger, { needsOperator: error, retry: 'phase' in stopped && stopped.phase === 'stopped' ? stopped.retry : undefined }) }
 }
 
 /**
