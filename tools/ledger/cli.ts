@@ -12,6 +12,7 @@ import { claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask
 import { limitCloneGitCalls } from './clone.js';
 import { systemClock, type Clock } from './clock.js';
 import { deployLatest } from './deploy-latest.js';
+import { pickMachine, readLiveData } from './dispatch.js';
 import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
@@ -82,7 +83,7 @@ import { openStore, openToRead } from './open-store.js';
 import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
-import { readStorage, STORAGES, type Storage } from './settings.js';
+import { readDispatchSettings, readHost, readStorage, STORAGES, type Storage } from './settings.js';
 import { namedRepos, ownLedger, shownLedger } from './show.js';
 import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runClock, runConsole, runEnv } from './run-io.js';
@@ -102,7 +103,7 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findTasks, mainsHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedRepo, taskRef, theTask, type Task } from './tasks.js';
+import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findTasks, keyOf, mainsHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedRepo, taskRef, theTask, type Task } from './tasks.js';
 import { archiveView, listView, parentView, writtenBranch, type ArchiveRow } from './views.js';
 import {
   blockTask,
@@ -1225,6 +1226,36 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   goCommand(program.command('go'));
   listCommand(program.command('list'));
   showCommand(program.command('show'));
+  const dispatch = program.command('dispatch').description('Choose a machine for a backlog task.');
+  dispatch
+    .command('pick')
+    .description('Pick a machine using its disk space and live T3 activity.')
+    .argument('<slug>', 'the task')
+    .option('--repo <path>', 'a folder in the checkout of the task')
+    .option('--json', JSON_HELP)
+    .action((slug: string, { repo }: { repo?: string }) => {
+      store ??= openToRead(paths, readStorage(home));
+      if (!store) fail(`No task ledger has the slug ${slug}.`);
+      const ref = taskRef(repo === undefined ? cwd : path.resolve(cwd, repo), slug, store);
+      const task = theTask(findTasks(store), ref);
+      if (task.status !== 'backlog') {
+        const reason = `${task.slug} is ${task.status}, not in the backlog`;
+        if (json) console.log(JSON.stringify({ ok: true, pick: null, reason }));
+        else print(reason);
+        return;
+      }
+      const now = runClock().now();
+      const result = pickMachine({
+        thisHost: store.host ?? readHost(home),
+        repoKey: keyOf(task),
+        aliases: task.repoKeys,
+        records: store.hosts.list(),
+        settings: readDispatchSettings(home),
+        live: readLiveData(home, now),
+        now,
+      });
+      show(result, ({ pick, excluded }) => [`Pick: ${pick.host}`, ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'));
+    });
   program
     .command('hosts')
     .description(
@@ -1341,7 +1372,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       return error.exitCode;
     }
     if (error instanceof Failure) {
-      if (json) printJson(error instanceof Held ? { held: error.held } : error.exitCode === NEEDS_OPERATOR ? { needsOperator: true } : {}, error.message);
+      if (json) printJson(error instanceof Held ? { held: error.held } : error.exitCode === NEEDS_OPERATOR ?{ needsOperator: true } : {}, error.message);
       else console.error(error.message);
       return error.exitCode;
     }

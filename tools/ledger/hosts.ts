@@ -15,6 +15,8 @@ export type HostRecord = {
   environmentMissing?: EnvironmentMissing;
   /** The free space of the disk that holds ~/.claude, in whole GB. */
   freeGb?: number;
+  /** The machine's own low-disk warning level in GB, so another machine can tell whether this one is low on space. */
+  diskWarnGb?: number;
   /** The slug of each active task of the machine that a session holds a live claim on. */
   claims: string[];
   /** The main checkout of each repo the machine works in, by repo key. */
@@ -34,12 +36,13 @@ export const checkedHost = (host: string): string =>
   isHostLabel(host) ? host : fail(`"${host}" is no host label, so it names no host record. A host label is lowercase letters, digits and hyphens.`);
 
 /** `record` with its keys in one order, its claims and repos sorted, and no key for what it lacks, so two equal records are equal JSON. */
-function normalized({ host, environment, environmentMissing, freeGb, claims, repos, writtenAt }: HostRecord): HostRecord {
+function normalized({ host, environment, environmentMissing, freeGb, diskWarnGb, claims, repos, writtenAt }: HostRecord): HostRecord {
   return {
     host,
     ...(environment === undefined ? {} : { environment }),
     ...(environmentMissing === undefined ? {} : { environmentMissing }),
     ...(freeGb === undefined ? {} : { freeGb }),
+    ...(diskWarnGb === undefined ? {} : { diskWarnGb }),
     claims: [...claims].sort(byCodeUnit),
     repos: Object.fromEntries(Object.entries(repos).sort(([a], [b]) => byCodeUnit(a, b))),
     writtenAt,
@@ -63,13 +66,14 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     return undefined;
   }
   if (!isObject(value)) return undefined;
-  const { host, environment, environmentMissing, freeGb, claims, repos, writtenAt } = value;
+  const { host, environment, environmentMissing, freeGb, diskWarnGb, claims, repos, writtenAt } = value;
   if (typeof host !== 'string' || !isHostLabel(host) || !isTime(writtenAt) || !isPaths(repos)) return undefined;
   if (!Array.isArray(claims) || !claims.every(isWord)) return undefined;
   if (environment !== undefined && !isWord(environment)) return undefined;
   if (environmentMissing !== undefined && (environment !== undefined || !isEnvironmentMissing(environmentMissing))) return undefined;
   if (freeGb !== undefined && !(typeof freeGb === 'number' && Number.isInteger(freeGb) && freeGb >= 0)) return undefined;
-  return normalized({ host, environment, environmentMissing, freeGb, claims, repos, writtenAt });
+  const level = typeof diskWarnGb === 'number' && Number.isFinite(diskWarnGb) && diskWarnGb >= 0 ? diskWarnGb : undefined;
+  return normalized({ host, environment, environmentMissing, freeGb, diskWarnGb: level, claims, repos, writtenAt });
 }
 
 /**
