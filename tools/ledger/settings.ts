@@ -47,6 +47,37 @@ export function readStorage(home: string): Storage {
   return fail(`Unknown storage ${JSON.stringify(storage)} in ${shownSettingsFile(home)}. Use ${ALLOWED}.`);
 }
 
+const RUNTIME_MODES = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'] as const;
+export type RuntimeMode = (typeof RUNTIME_MODES)[number];
+export type DispatchSettings = {
+  auto: boolean;
+  model: string;
+  provider: string;
+  hosts: Record<string, { runtimeMode: RuntimeMode }>;
+};
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+export function readDispatchSettings(home: string): DispatchSettings {
+  const { dispatch = {} } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
+  const invalid = (key: string, allowed: string): never => fail(`"${key}" in ${shownSettingsFile(home)} must be ${allowed}.`);
+  if (!isObject(dispatch)) return invalid('dispatch', 'a JSON object');
+  const { auto = false, model = 'claude-opus-5-5', provider = 'claudeAgent', hosts = {} } = dispatch;
+  if (typeof auto !== 'boolean') return invalid('dispatch.auto', 'true or false');
+  if (typeof model !== 'string' || !model.trim()) return invalid('dispatch.model', 'a nonempty string');
+  if (typeof provider !== 'string' || !provider.trim()) return invalid('dispatch.provider', 'a nonempty string');
+  if (!isObject(hosts)) return invalid('dispatch.hosts', 'a JSON object keyed by host label');
+  const entries = Object.entries(hosts).map(([host, config]) => {
+    const key = `dispatch.hosts.${host}`;
+    if (!isHostLabel(host)) return invalid(key, SET_HOST);
+    if (!isObject(config)) return invalid(key, 'a JSON object with a runtimeMode');
+    const runtimeMode = RUNTIME_MODES.find(mode => mode === config.runtimeMode);
+    if (runtimeMode === undefined) return invalid(`${key}.runtimeMode`, RUNTIME_MODES.map(mode => JSON.stringify(mode)).join(' or '));
+    return [host, { runtimeMode }] as const;
+  });
+  return { auto, model, provider, hosts: Object.fromEntries(entries) };
+}
+
 /** How long a claim lasts with no activity: "claimExpiryMinutes" in ~/.claude/ledger-settings.json, two hours without it. */
 export function readClaimExpiryMinutes(home: string): number {
   const settings = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};

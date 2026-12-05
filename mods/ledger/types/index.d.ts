@@ -32,6 +32,39 @@ export type ArmCompletion = {
   continuedElsewhere?: boolean
 }
 
+/**
+ * The add-on contract for /ledger:go: the mod writes `ledger.goStart` for a run, then reads it back and acts on it as the
+ * hooks handed that write on, so another mod's `state.set` hook on the key can stop the run or name its retry. `target` is
+ * the task as /ledger:go names it: a slug, or `<slug>@<path>`. A write that fails leaves the run as the mod alone would go
+ * on with it. A read that fails after the write ends a start with an error, as a mod may already have acted on it, and
+ * leaves a stop for a person with no retry.
+ */
+export type GoStart =
+  | {
+      /** After the mod's checks, before `ledger go` runs. */
+      phase: 'start'
+      sessionId: string
+      target: string
+      /** The target is the task this session already works on. */
+      ownTask: boolean
+      /** The run ends another session's claim with --take-over. */
+      takeOver: boolean
+      /**
+       * Set by a mod that takes the run over; then `ledger go` does not run, and nothing is armed. With `lines`, go.md gets
+       * the mod's `task:` and `ledger:` fields, then these lines, which that mod's own instructions explain. With `text`,
+       * the run answers with it, as when the mod started the task elsewhere.
+       */
+      stop?: { lines: string[] } | { text: string }
+    }
+  | {
+      /** The session lookup or `ledger go` exited 6: a person must act first, and go.md asks the operator. */
+      phase: 'stopped'
+      sessionId: string
+      target: string
+      /** Set by a mod: the command go.md's "I fixed it" runs, in place of `/ledger:go <task>`. */
+      retry?: string
+    }
+
 declare module 'claude-code' {
   interface PluginState {
     /**
@@ -48,7 +81,8 @@ declare module 'claude-code' {
      * task an armed /ledger:go cleared the session for, and the session `from` that claimed it, for the next `go <slug>`
      * prompt. `sessionStart`: whether a person was at the prompt when session `sessionId` started. `prOpened`: a tool
      * call of session `sessionId` may have opened a PR, which its turn end records on the task. `lookupStopped`: the session
-     * lookup of /ledger:next or /ledger:close exited 6 in this turn, so its turn end does not look the session up again. A StateRead gives
+     * lookup of /ledger:next or /ledger:close exited 6 in this turn, so its turn end does not look the session up again.
+     * `goStart`: the latest /ledger:go run as the add-on contract GoStart hands it to other mods. A StateRead gives
      * undefined when the value was never written.
      */
     ledger: {
@@ -65,6 +99,7 @@ declare module 'claude-code' {
       sessionStart: { sessionId: string; interactive: boolean }
       prOpened: { sessionId: string } | null
       lookupStopped: boolean
+      goStart: GoStart | null
     }
   }
 }

@@ -26,7 +26,7 @@ options, none marked "(Recommended)":
 - "Stop": start no more children. Report as section 5 says, then stop this
   run of the command. A later run picks up the threads already started.
 
-Step 2 of section 2 asks its own question for `ledger go`.
+Steps 2 and 3 of section 2 ask their own questions.
 
 ## 1. Find the threads
 
@@ -43,9 +43,14 @@ Retiring a child task then prints a line that wakes this thread.
 The parent ledger records each thread this command started, as a note
 `fleet started <child> in thread <thread id>`. Read them with
 `ledger show <parent>` and make a list: child slug, its repo's main
-checkout, thread id. Leave out each child whose `mark.kind` in
+checkout, thread id. Leave out each child whose `children[].status` in
 `ledger tree show <parent> --json` is `retired`. A later run of this command
-picks the same threads up this way.
+picks the same threads up this way. Notes `fleet dispatched <child> ...`
+name threads on other machines. Leave them out of the list, as this command
+does not watch them. Keep each such child that is not retired in a second
+list, the dispatched list, with the `main` of its chain in
+`ledger tree ready <parent> --json`. It still runs, so section 2 checks new
+children against it for overlap.
 
 ## 2. Start what can start
 
@@ -54,15 +59,55 @@ parent down to one child task that can start now; its last entry is the
 child, with `slug` and `main`. Each chain in `running` names a child task
 already started. `blocked` names each child task that waits for another.
 
-While the number of chains in `running` plus the children started in this
-step is below the limit, take the next chain in `ready`, in order:
+Before you choose what to start, count toward the limit each chain in
+`running`, and each child in the dispatched list that no chain in `running`
+names: that child runs or is starting on another machine. Then, while that
+count plus the children started or dispatched in this step is below the
+limit, take the next chain in `ready`, in order. Skip a chain whose child is
+in the dispatched list: do not start it again.
 
 1. Read the goal of the new child task with `ledger show <slug>`, run in its
-   `main`, and the goal of each child task in the list the same way. When
-   the new one names the same files or the same part of the code as one in
-   the list, do not start it. Tell the operator both slugs and what they
-   share, once per run of this command, and go to the next chain.
-2. Run `ledger go <slug> --repo <main> --json`. Never pass `--take-over` or
+   `main`, and the goal of each child task in the list and in the
+   dispatched list the same way. When the new one names the same files or
+   the same part of the code as one of them, do not start it. Tell the
+   operator both slugs and what they share, once per run of this command,
+   and go to the next chain.
+2. Run `ledger dispatch pick <slug> --repo <main> --json` on its own, not
+   in a pipe: the plugin hook reads its output. It picks the machine to
+   start the child on.
+   - When it exits non-zero, `pick` is null, or `pick.here` is true, go on
+     with step 3 here.
+   - When `ask` is false, start the child on `pick.host`, as the next
+     paragraph says.
+   - Otherwise, ask the operator with AskUserQuestion:
+     `Start <slug> on <host>? Running threads: <n> there, <m> here.` `<n>`
+     is `busy` of the entry in `candidates` whose `host` is `pick.host`.
+     `<m>` is `busy` of the entry whose `here` is true. Offer three options:
+     - "Start on <host> (Recommended)": start the child on `pick.host`, as
+       the next paragraph says.
+     - "Start here": go on with step 3 here.
+     - "Skip <slug>": start nothing for it in this run of the command. Go to
+       the next chain.
+
+   To start the child on `pick.host`, do not run `ledger go` or
+   `ledger task release`. Call `t3_thread_launch` with these arguments, from
+   the pick:
+   `{environmentId: pick.environmentId, projectId: pick.projectId,
+   title: <slug>, modelSelection: {instanceId: pick.provider, model:
+   pick.model}, runtimeMode: pick.runtimeMode,
+   message: "/ledger:go <slug> --here"}`. The `--here` keeps that machine
+   from picking a machine again. The plugin hook refuses this launch unless
+   the operator picked "Start on <host>" for this pick, or `ask` was false,
+   so launch right after that answer, or right after the pick.
+   When the launch fails or is refused, tell the operator the slug, the host
+   and the error, start nothing for it, and go to the next chain. Otherwise record
+   it on one line:
+   `ledger notes note --task <parent> 'fleet dispatched <slug> to <host> in thread <thread id>'`
+   It counts toward the limit. Add it to the dispatched list, not to the
+   list: this command does not watch threads on other machines, but the
+   child still runs, so step 1 checks later children against it. Go to the
+   next chain.
+3. Run `ledger go <slug> --repo <main> --json`. Never pass `--take-over` or
    `--force`, and never run it again on your own.
    When it exits non-zero, start nothing for this child. Exit 6 means a
    person must act first: ask the operator with AskUserQuestion, with the
@@ -77,16 +122,16 @@ step is below the limit, take the next chain in `ready`, in order:
 
    For any other exit, tell the operator the slug and the error, and go to
    the next chain.
-3. Read `worktree` from its output. Run
+4. Read `worktree` from its output. Run
    `ledger task release <slug>@<main> --session $CLAUDE_CODE_SESSION_ID`, so
    the new thread can claim the task itself.
-4. Call `t3_thread_launch` with `title` the slug, `message` `go <slug>`, and
+5. Call `t3_thread_launch` with `title` the slug, `message` `go <slug>`, and
    `workspaceStrategy` `{type: "existing_worktree", worktreePath: <worktree>}`.
-5. Add the thread to the list, and record it on one line:
-   `ledger notes note --task <parent> "fleet started <slug> in thread <thread id>"`
+6. Add the thread to the list, and record it on one line:
+   `ledger notes note --task <parent> 'fleet started <slug> in thread <thread id>'`
 
-A running child task with no thread in the list was started by hand. Do not
-watch it; name it once in the first report.
+A running child task with no thread in the list and no `fleet dispatched`
+note was started by hand. Do not watch it; name it once in the first report.
 
 ## 3. Wait in rounds
 
@@ -103,7 +148,7 @@ other thread in the list that is not set aside:
 3. Call `t3_thread_read` with `limit` 1, and note the position of its newest
    item.
 4. When the run has ended and no question is pending: if this child's
-   `mark.kind` in `ledger tree show <parent> --json` is `retired`, drop the
+   `children[].status` in `ledger tree show <parent> --json` is `retired`, drop the
    thread from the list, run section 2 again, as a child task that waited
    for it may start now, and go on with the rounds. Otherwise the thread waits for a
    person, such as a review or a merge: set it aside and tell the operator,
@@ -124,7 +169,11 @@ A request holds one or more questions. `read` gives each question its
 - First read that thread's newest items with `t3_thread_read`, back to the
   last answer you gave it. When one shows a command that exited 6, or says a
   person must act first, ask the operator, as the third point says, even
-  when every question has a recommended option.
+  when every question has a recommended option. Do the same for a question
+  with an option "Start here", or one whose label starts with "Start on ":
+  it asks where to start a task, and the hook in that thread takes any
+  answer to it as the operator's pick of the machine, so never answer it
+  yourself.
 - Otherwise, answer by yourself only when each question has a recommended
   option: one whose label ends with "(Recommended)". A single-select
   question takes that one label. A multi-select question takes every recommended label,
@@ -138,7 +187,8 @@ A request holds one or more questions. `read` gives each question its
   thread did not ask.
 - Log each answer on one line, with the question cut to its first sentence,
   ending ` (operator)` when the operator chose:
-  `ledger notes note --task <parent> "fleet answered <child>: <question> -> <value>"`
+  `ledger notes note --task <parent> 'fleet answered <child>: <question> -> <value>'`
+  Write each single quote in the question or the value as `'\''`.
 
 ## 5. Report and stop
 
@@ -146,11 +196,13 @@ After each round in which something changed, and before you stop, write the
 operator one short report: for each child task, one line with its status
 and thread link. Mark a finished child with 🟢, a child that waits for the
 operator with 🟡, and a child whose thread failed with 🔴. A child still
-working gets the word `running` and no mark.
+working gets the word `running` and no mark. A dispatched child gets one
+line in each report, with `dispatched on <host>`, its thread link and no
+mark.
 
 Stop when no thread is left to watch, or every thread waits for a person.
 When children are still waiting, say which, and what for: a set-aside
 thread, a task in `blocked`, or a child held back because it overlaps
-another. End with
+another that runs, here or on another machine. End with
 one line: retiring a child task wakes this thread, which then starts what
 can start next.

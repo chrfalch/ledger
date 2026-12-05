@@ -124,3 +124,20 @@ export function runsLedgerRetire(command: string): boolean {
   const commands = shellCommands(command).filter(words => words.length > 0 && words[0] !== 'cd')
   return commands.length === 1 && isLedgerRetire(commands[0] ?? [])
 }
+
+/** Whether a simple command runs `ledger dispatch pick`, by any path to bin/ledger. */
+function isDispatchPick(words: readonly string[]): boolean {
+  const [program = '', group, verb] = programWords(words)
+  return basename(program) === 'ledger' && group === 'dispatch' && verb === 'pick'
+}
+
+/** Whether any command of a script runs `ledger dispatch pick`. */
+export const runsDispatchPick = (command: string): boolean => shellCommands(command).some(isDispatchPick)
+
+/** The task of a script that is one `ledger dispatch pick` after any `cd`, as fleet.md runs it; undefined for any other script. */
+export function dispatchPickSlug(command: string): string | undefined {
+  const commands = shellCommands(command).filter(words => words[0] !== 'cd')
+  if (commands.length !== 1 || !isDispatchPick(commands[0] ?? [])) return undefined
+  const [, , , ...rest] = programWords(commands[0] ?? [])
+  return rest.find((word, index) => !word.startsWith('-') && rest[index - 1] !== '--repo')
+}

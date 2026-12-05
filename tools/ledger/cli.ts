@@ -12,6 +12,7 @@ import { claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask
 import { limitCloneGitCalls } from './clone.js';
 import { systemClock, type Clock } from './clock.js';
 import { deployLatest } from './deploy-latest.js';
+import { offlineHosts, pickMachine, readLiveData, writeLiveData } from './dispatch.js';
 import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
@@ -82,7 +83,7 @@ import { openStore, openToRead } from './open-store.js';
 import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
-import { readStorage, STORAGES, type Storage } from './settings.js';
+import { readDispatchSettings, readHost, readStorage, STORAGES, type Storage } from './settings.js';
 import { namedRepos, ownLedger, shownLedger } from './show.js';
 import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runClock, runConsole, runEnv } from './run-io.js';
@@ -102,7 +103,7 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findTasks, mainsHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedRepo, taskRef, theTask, type Task } from './tasks.js';
+import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findTasks, keyOf, mainsHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedRepo, taskRef, theTask, type Task } from './tasks.js';
 import { archiveView, listView, parentView, writtenBranch, type ArchiveRow } from './views.js';
 import {
   blockTask,
@@ -114,6 +115,7 @@ import {
   dependsText,
   doneTask,
   doneText,
+  goTarget,
   goTask,
   goText,
   markMergedDone,
@@ -442,6 +444,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     if (text !== '') console.log(text);
   };
   const printJson = (fields: object, error?: string): void => console.log(JSON.stringify(error === undefined ? { ok: true, ...fields } : { ok: false, error, ...fields }, null, 2));
+  const offline = (): ReadonlySet<string> => offlineHosts(context.store.hosts.list(), readLiveData(home, runClock().now()));
   /** The result as JSON with --json, else as the text `view` makes of it. */
   const show = <T extends object>(result: T, view: (result: T) => string): void => (json ? printJson(result) : print(view(result)));
   const warn = (warnings: string[]): void => {
@@ -502,16 +505,22 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         const tasks = listedTasks.filter((task) => hasLabels(task.ledger.location.labels, labels));
         for (const { notice } of checks) if (notice !== undefined) console.error(notice);
         const shown = tasks.flatMap((task) => task.ledger.location.labels ?? []);
+        const offlineNow = offline();
         if (json) {
           const prs = prCheck ? reviewedPrs(tasks) : new Map<Task, PrFacts>();
           const rows = tasks.map((task) => {
             const progress = parentProgress(task, task.main, all);
-            const row = { ...listed(task, copies.get(task)?.name), ...childrenField(task, all), ...(progress === undefined ? {} : { progress }) };
+            const row = {
+              ...listed(task, copies.get(task)?.name),
+              ...(task.host !== undefined && offlineNow.has(task.host) ? { hostOffline: true } : {}),
+              ...childrenField(task, all),
+              ...(progress === undefined ? {} : { progress }),
+            };
             const reviewState = reviewStateOf(row.kind, row.stage, prs.get(task));
             return reviewState === undefined ? row : { ...row, reviewState };
           });
           printJson({ tasks: realMains(rows), labelColours: labelColours(context.store.labels.read(), shown) });
-        } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, all, painter(), copies));
+        } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, all, painter(), copies, offlineNow));
       });
   const showCommand = (command: Command): Command =>
     command
@@ -532,12 +541,24 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
           else if (evidence !== undefined) {
             const bytes = context.store.archive.readEvidence(found.repo, found.name, evidence) ?? fail(`${evidence} is not an evidence file of ${slug}, archived as ${found.name} in the repo ${repoLabel(found.repo)}.`);
             stdout.write(bytes);
-          } else if (json) {
-            const { status } = parseLedger(found.text).location;
-            printJson({ repo: found.repo, name: found.name, location: found.location, ...(found.host === undefined ? {} : { host: found.host }), ...(status === undefined ? {} : { status }), text: found.text });
           } else {
-            if (found.host !== undefined) console.log(`${found.name} is in a worktree on ${found.host}. This is a read-only copy of its ledger:`);
-            stdout.write(found.text);
+            const hostOffline = found.host !== undefined && offline().has(found.host);
+            if (json) {
+              const { status } = parseLedger(found.text).location;
+              printJson({
+                repo: found.repo,
+                name: found.name,
+                location: found.location,
+                ...(found.host === undefined ? {} : { host: found.host }),
+                ...(hostOffline ? { hostOffline } : {}),
+                ...(status === undefined ? {} : { status }),
+                text: found.text,
+              });
+            } else {
+              const offlineNote = hostOffline ? ' — host offline' : '';
+              if (found.host !== undefined) console.log(`${found.name} is in a worktree on ${found.host}${offlineNote}. This is a read-only copy of its ledger:`);
+              stdout.write(found.text);
+            }
           }
         } catch (error) {
           if (!(error instanceof Failure) || (json && error.exitCode === NEEDS_OPERATOR)) throw error;
@@ -1225,6 +1246,48 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   goCommand(program.command('go'));
   listCommand(program.command('list'));
   showCommand(program.command('show'));
+  const dispatch = program.command('dispatch').description('Choose a machine for a backlog task.');
+  dispatch
+    .command('pick')
+    .description('Pick a machine using its disk space and live T3 activity.')
+    .argument('<slug>', 'the task; for a parent, the child task that ledger go would start')
+    .option('--repo <path>', 'a folder in the checkout of the task')
+    .option('--json', JSON_HELP)
+    .action((slug: string, { repo }: { repo?: string }) => {
+      store ??= openToRead(paths, readStorage(home));
+      if (!store) fail(`No task ledger has the slug ${slug}.`);
+      const ref = taskRef(repo === undefined ? cwd : path.resolve(cwd, repo), slug, store);
+      const tasks = findTasks(store);
+      const { picked, live } = goTarget({ paths, cwd, store }, tasks, ref, undefined);
+      // A retired task has no live ledger, so its archive copy answers with its status; a missing one fails here.
+      const task = live ?? theTask(tasks, picked);
+      if (task.status !== 'backlog') {
+        const reason = `${task.slug} is ${task.status}, not in the backlog`;
+        if (json) console.log(JSON.stringify({ ok: true, pick: null, reason }));
+        else print(reason);
+        return;
+      }
+      const now = runClock().now();
+      const result = pickMachine({
+        thisHost: store.host ?? readHost(home),
+        repoKey: keyOf(task),
+        aliases: task.repoKeys,
+        records: store.hosts.list(),
+        settings: readDispatchSettings(home),
+        live: readLiveData(home, now),
+        now,
+      });
+      show(result, ({ pick, excluded }) => [`Pick: ${pick.host}`, ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'));
+    });
+  dispatch
+    .command('live', { hidden: true })
+    .description('Write ~/.claude/ledger-live.json from what T3 knows of the linked machines. The go hook runs it before each /ledger:go.')
+    .argument('<snapshot>', 'JSON {"here":<environment id>,"environments":{<id>:{"reachable":...,"busy":...,"projects":[{"id":...,"repoKey":...}]}}}')
+    .option('--json', JSON_HELP)
+    .action((snapshot: string) => {
+      const file = writeLiveData(home, snapshot, runClock().now());
+      show({ file }, () => `Wrote ${file}`);
+    });
   program
     .command('hosts')
     .description(
@@ -1341,7 +1404,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       return error.exitCode;
     }
     if (error instanceof Failure) {
-      if (json) printJson(error instanceof Held ? { held: error.held } : error.exitCode === NEEDS_OPERATOR ? { needsOperator: true } : {}, error.message);
+      if (json) printJson(error instanceof Held ? { held: error.held } : error.exitCode === NEEDS_OPERATOR ?{ needsOperator: true } : {}, error.message);
       else console.error(error.message);
       return error.exitCode;
     }

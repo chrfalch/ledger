@@ -62,6 +62,7 @@ const record = (host: string, fields: Partial<HostRecord> = {}): HostRecord => (
 const full = record('mini-m4', {
   environment: '3ce6a1f0-9b1d-4c1e-8a7f-0d2b5e6c7a8b',
   freeGb: 412,
+  diskWarnGb: 99.5,
   claims: ['alpha', 'zeta'],
   repos: { 'github.com/me/app': '/Users/me/repos/app', 'github.com/me/lib': '/Users/me/repos/lib' },
 });
@@ -260,6 +261,7 @@ test('the session start writes the record of this machine: host, T3 environment,
     host: 'mini-m4',
     environment: '3ce6a1f0-env',
     freeGb: 412,
+    diskWarnGb: 0,
     claims: ['alpha', 'zeta'],
     repos: { [repoKeyOf(m.app)]: m.app, [repoKeyOf(m.lib)]: m.lib, [repoKeyOf(m.web)]: m.web },
     writtenAt: T0,
@@ -272,7 +274,7 @@ test('outside T3 and outside a repo the record has no environment, and only the 
   const m = thisMachine(t);
   m.addTask(m.app, { slug: 'zeta' });
   ok(await sessionStart(m.h, m.h, fakeClock(T0), { LEDGER_TEST_FREE_BYTES: '0' }));
-  assert.deepEqual(storedRecord(m.h), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 0, claims: [], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: T0 });
+  assert.deepEqual(storedRecord(m.h), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 0, diskWarnGb: 0, claims: [], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: T0 });
 });
 
 test('the session start writes the record again only when free space moved by 5 GB or more, or the claims changed', async (t) => {
@@ -290,15 +292,15 @@ test('the session start writes the record again only when free space moved by 5 
 
   assert.equal((await start('412000000000'))?.writtenAt, T0);
   clock.advance(step);
-  assert.deepEqual(await start('416999999999'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: T0 }, 'written for 4 GB more');
+  assert.deepEqual(await start('416999999999'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, diskWarnGb: 0, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: T0 }, 'written for 4 GB more');
   clock.advance(step);
-  assert.deepEqual(await start('417000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 417, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(2 * step) });
+  assert.deepEqual(await start('417000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 417, diskWarnGb: 0, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(2 * step) });
   clock.advance(step);
-  assert.deepEqual(await start('412000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(3 * step) });
+  assert.deepEqual(await start('412000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, diskWarnGb: 0, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(3 * step) });
 
   clock.advance(step);
   ok(await runInProcessWith(m.h, m.app, { clock }, 'task', 'release', 'zeta', '--session', 's1'));
-  assert.deepEqual(await start('412000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, claims: [], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(4 * step) });
+  assert.deepEqual(await start('412000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, diskWarnGb: 0, claims: [], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(4 * step) });
 });
 
 test('the session start writes the record again once it is a day old, or when free space or the environment comes or goes', async (t) => {
@@ -810,4 +812,45 @@ test('closing git storage still records a commit that fails for another reason',
   store.hosts.write(full);
   store.close?.();
   assert.match(syncStatus(h) ?? '', /allowlist/);
+});
+
+test('a host record keeps a nonnegative disk warning level and ignores an invalid level', () => {
+  const base = record('studio');
+  for (const diskWarnGb of [0, 99.5]) {
+    const valid = { ...base, diskWarnGb };
+    assert.deepEqual(parseHostRecord(hostRecordJson(valid)), valid);
+  }
+  for (const diskWarnGb of [-1, '99.5', null]) {
+    assert.deepEqual(parseHostRecord(JSON.stringify({ ...base, diskWarnGb })), base);
+  }
+});
+
+test('session start rounds the local disk warning level and rewrites a changed level', async (t) => {
+  const m = thisMachine(t);
+  const clock = fakeClock(T0);
+  const start = async (level: string) => {
+    ok(await sessionStart(m.h, m.app, clock, { LEDGER_TEST_TOTAL_BYTES: '995400000000', LEDGER_TEST_FREE_BYTES: '200000000000', LEDGER_DISK_WARN_GB: level }));
+    return storedRecord(m.h);
+  };
+  assert.equal((await start(''))?.diskWarnGb, 99.5);
+  clock.advance(1000);
+  const changed = await start('10.67');
+  assert.equal(changed?.diskWarnGb, 10.7);
+  assert.equal(changed?.writtenAt, at(1000));
+});
+
+test('session start rewrites the record when free space crosses the disk warning level, though it moved less than 5 GB', async (t) => {
+  const m = thisMachine(t);
+  const clock = fakeClock(T0);
+  const start = async (freeGb: number) => {
+    clock.advance(1000);
+    ok(await sessionStart(m.h, m.app, clock, { LEDGER_TEST_TOTAL_BYTES: '1000000000000', LEDGER_TEST_FREE_BYTES: String(freeGb * 1e9), LEDGER_DISK_WARN_GB: '100' }));
+    const record = storedRecord(m.h);
+    return [record?.freeGb, record?.writtenAt];
+  };
+  assert.deepEqual(await start(102), [102, at(1000)]);
+  assert.deepEqual(await start(99), [99, at(2000)], 'written when it drops below the level');
+  assert.deepEqual(await start(102), [102, at(3000)], 'written when it rises above the level');
+  assert.deepEqual(await start(101), [102, at(3000)], 'not written for a move that stays above the level');
+  assert.deepEqual(await start(100), [100, at(5000)], 'written at the level, which the picker counts as low disk');
 });

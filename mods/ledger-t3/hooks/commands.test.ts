@@ -20,6 +20,14 @@ test('/ledger:help lists the ledger mod\'s commands, then /ledger-t3:fleet, whic
   expect(fleetLine(text)).not.toContain('Only the operator')
 })
 
+test('/ledger:help says that /ledger-t3:fleet may start a child task on another machine', plugins, async ($, on) => {
+  world(on, {}, { cwd: CWD })
+
+  const { text } = await $.command.run({ command: 'ledger:help' })
+
+  expect(fleetLine(text)).toContain('another machine')
+})
+
 test('/ledger:help says what /ledger:deploy does in T3 Code', plugins, async ($, on) => {
   world(on, {}, { cwd: CWD })
 

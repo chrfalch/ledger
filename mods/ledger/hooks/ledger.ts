@@ -51,6 +51,9 @@ export const lookupFailedMessage = (error: string): string => `Could not check t
 
 export const startFailedMessage = (target: string, error: string): string => `Could not start task ${target}. ${sentence(error)} ${UNCHANGED}`
 
+export const goStartUnreadMessage = (target: string, error: string): string =>
+  `Could not read back how the other plugins took /ledger:go ${target}. ${sentence(error)} One may already have started ${target} elsewhere, such as on another machine, so it was not started here, and the session was not cleared. Check where ${target} runs before you try again.`
+
 export const installFailedMessage = (target: string, error: string): string =>
   `Task ${target} started, but its packages did not install. ${sentence(error)} Its worktree and ledger are kept, and the session was not cleared. Fix the cause, then retry with /ledger:go ${target}.`
 
@@ -168,6 +171,8 @@ export type GoFields = {
   held?: Claim
   /** Why `ledger go` stopped until a person acts, which go.md asks the operator about. */
   needsOperator?: string
+  /** The /ledger:go that "I fixed it" runs again, when it is not the plain `/ledger:go <task>`. */
+  retry?: string
   unparked?: { date: string; reason: string }
   parent?: string
   /** Each child task of the started task, with its status: `fix-login (active)`. */
@@ -199,13 +204,14 @@ export const notQueuedMessage = (mode: 'next' | 'go', slug: string): string =>
 
 // One field per line, because a path can hold spaces. go.md reads this format. `ledger` names the session's own task as
 // `ledger notes --task` takes it.
-export function goArgs(target: string, ledger: string | undefined, { isNew, held, needsOperator, unparked, parent, children = [], promoted, picked, marked, warnings = [], typed }: GoFields): string {
+export function goArgs(target: string, ledger: string | undefined, { isNew, held, needsOperator, retry, unparked, parent, children = [], promoted, picked, marked, warnings = [], typed }: GoFields): string {
   return [
     `task: ${target}`,
     `ledger: ${ledger ?? 'none'}`,
     ...(isNew ? ['new: yes'] : []),
     ...(held ? [`held: ${claimText(held)}`] : []),
     ...(needsOperator ? [needsOperatorLine(needsOperator)] : []),
+    ...(retry ? [`retry: ${retry}`] : []),
     ...(unparked ? [`parked: ${unparked.date} — ${unparked.reason}`] : []),
     ...(parent ? [`parent: ${parent}`] : []),
     ...(children.length > 0 ? [`children: ${children.join(', ')}`] : []),

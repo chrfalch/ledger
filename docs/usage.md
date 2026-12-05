@@ -728,6 +728,90 @@ the path:
   `--repo` names a key that no live task of that slug has. It then stops as
   it did before.
 
+#### Starting a task on another machine
+
+In T3 Code, `/ledger:go` can start a backlog task on another of your
+machines when that machine has more room. Before it starts the task, the hook
+asks T3 Code how many threads run on this machine and on each linked one, and
+which projects each one has. It writes the answer to
+`~/.claude/ledger-live.json`. The answer counts for 5 minutes.
+
+A machine can take the task only when all of these hold:
+
+- Its host record has a T3 environment id.
+- `"dispatch"` in this machine's `~/.claude/ledger-settings.json` names it
+  under `"hosts"`.
+- T3 Code reaches it.
+- It has a T3 project for the task's repository. No machine clones a
+  repository for a task started from another machine yet.
+- Its free disk space is above its own low-disk warning level, which is 10%
+  of its disk unless `LEDGER_DISK_WARN_GB` sets it.
+
+This machine can always take the task. Of the machines that can, a machine
+that is not low on disk comes before one that is. Next, the one with the
+fewest running threads wins. Running, starting, preparing and queued threads
+count; a thread that waits for you does not. A tie goes to this machine.
+
+The `"dispatch"` setting stays on this machine; git storage does not push it.
+Each machine decides which machines it may start work on:
+
+```json
+{
+  "dispatch": {
+    "auto": false,
+    "model": "claude-opus-5-5",
+    "provider": "claudeAgent",
+    "hosts": {
+      "mac-mini": { "runtimeMode": "full-access" }
+    }
+  }
+}
+```
+
+- `"hosts"` maps a host label to the T3 runtime mode of the new thread:
+  `"approval-required"`, `"auto-accept-edits"`, `"auto"` or `"full-access"`.
+  A machine not listed is never picked. Without `"hosts"`, every task starts
+  here.
+- `"model"` and `"provider"` choose the model of the new thread. The defaults
+  are `"claude-opus-5-5"` and `"claudeAgent"`.
+- `"auto"`, `false` by default, makes `/ledger:go` ask first.
+
+When another machine wins, `/ledger:go` asks where to start the task, and
+names the running threads there and here:
+
+- "Start on `<host>` (Recommended)" starts a new T3 thread on that machine
+  with the message `/ledger:go <slug> --here`. That thread claims the task,
+  and `--here` keeps it from picking a machine again. This session
+  stays as it is, and this machine claims nothing.
+- "Start here" starts the task in this session, as usual.
+- "Close" starts nothing.
+
+With `"auto": true`, it starts the task on the other machine without asking.
+`/ledger-t3:fleet` picks a machine for each child task the same way. Its
+question offers "Skip `<slug>`" in place of "Close". A child started on
+another machine counts toward `fleetParallel`, and the parent ledger gets the
+note `fleet dispatched <slug> to <host> in thread <id>`. Fleet does not watch
+that thread; each report names it as `dispatched on <host>`.
+
+`ledger dispatch pick <slug> --json` shows the choice without starting
+anything. `pick` names the machine, `ask` says whether go asks first,
+`candidates` lists each machine that can take the task with its running
+threads and free space, and `excluded` gives the reason for each machine
+that cannot. Without `--json`, it prints `Pick: <host>` and one line for each
+machine left out. For a task that is not in the backlog, `pick` is `null`.
+The command only reads the live file, which `/ledger:go` and `/ledger-t3:fleet`
+write. When that file is missing or more than 5 minutes old, it picks this
+machine.
+
+A machine can go offline while it has an active task. When a fresh live file
+says T3 Code cannot reach a host, `ledger list` shows its tasks as
+`active on <host> — host offline (<host>)`, and `ledger show` adds
+`— host offline` to its read-only line. With `--json`, both add
+`"hostOffline": true`. `ledger go` refuses such a task and leaves it on its
+host: its worktree and claim are there. Continue it there once the machine is
+back. A link status other than reachable or unreachable, such as an expired
+link, says nothing about the machine, so its tasks show no mark.
+
 ### Parent tasks
 
 A parent task ties together two or more tasks that ship separately: one

@@ -52,8 +52,77 @@ export const DEPLOY_IN_T3 = `This session may run in T3 Code, which the ledger-t
     machines, are not reached. Outside T3 they need \`/reload-plugins\` by
     hand; a deploy on another machine, with \`--machine\`, reloads its threads.`
 
+/** The ledger mod's option in go.md's question for a stop that only a person can clear. */
+export const FIXED_IT_OPTION = 'I fixed it'
+
+/** The options of the question where to start a backlog task; a pick lets the model run /ledger:go <slug> --dispatch or --here once. */
+export const startOnOption = (host: string): string => `Start on ${host}`
+export const START_HERE_OPTION = 'Start here'
+
+/** The field go.md gets for another machine picked for a backlog task. */
+export const DISPATCH_FIELD = 'dispatch:'
+
+/** What T3 Code adds before go.md when its arguments hold a `dispatch:` line. */
+export const DISPATCH_IN_T3 = `This session runs in T3 Code, which the ledger-t3 mod serves. The arguments below hold a \`dispatch:\` line. It names another machine that suits the backlog task better than this one, with how many threads run there and here: \`<machine> (running threads: <n> there, <n> here)\`. Nothing was started, and the session does not clear.
+
+Change no files, and follow none of the steps below. Ask the operator with
+AskUserQuestion where to start the task. Name the task, the machine, and the
+running threads there and here. Give three options, where \`<machine>\` is the
+machine the line names and \`<task>\` is the \`task:\` value:
+
+1. "${startOnOption('<machine>')} (Recommended)", described as starting the task in a
+   new T3 thread on that machine, while this session stays as it is. If
+   picked, run \`/ledger:go <task> --dispatch\`, and give the reply's link to
+   the new thread.
+2. "${START_HERE_OPTION}", described as starting the task in this session as usual. If
+   picked, run \`/ledger:go <task> --here\`.
+3. "Close", described as starting nothing. If picked, say that nothing
+   changed, and stop.
+
+Run \`--dispatch\` or \`--here\` only for the option the operator picked: the
+hook refuses any other.`
+
+// bin/ledger and T3 errors may end without a period.
+const sentence = (text: string): string => text.replace(/[.\s]*$/, '.')
+
+export const DISPATCH_UNPICKED = `/ledger:go --dispatch and --here answer the operator's pick of the machine for a task, so the model may run one only right after the operator picks it, for that task. Nothing was started. First ask the operator with AskUserQuestion, with the options "${startOnOption('<machine>')} (Recommended)", "${START_HERE_OPTION}" and "Close".`
+
+export const LAUNCH_FROM_SUBAGENT =
+  "Only the main session can launch a T3 thread that runs /ledger:go <slug> --here, as only it holds the operator's pick of the machine. Nothing was launched."
+
+/** Beside a prompt in which another machine's T3 thread starts a task here; the model may run its /ledger:go --here this turn. */
+export const relayedHereMessage = (slug: string): string =>
+  `Another machine picked this machine for ${slug} and started this thread for it. Run /ledger:go ${slug} --here now with the Skill tool, before anything else.`
+
+const busyText = (busy: number | null | undefined): string => (busy === null || busy === undefined ? 'unknown' : String(busy))
+
+/** The `dispatch:` line: the picked machine, and how many threads run there and on this machine. */
+export const dispatchLine = (host: string, there: number | null, here: number | null | undefined): string =>
+  `${DISPATCH_FIELD} ${host} (running threads: ${busyText(there)} there, ${busyText(here)} here)`
+
+export const launchedMessage = (slug: string, host: string, thread: string): string =>
+  `Started ${slug} on ${host}: a new T3 thread there runs /ledger:go ${slug} --here: ${thread}. This session and its task are unchanged, and nothing was claimed here.`
+
+export const launchFailedMessage = (slug: string, host: string, error: string): string =>
+  `Could not start ${slug} on ${host}. ${sentence(error)} Nothing changed.`
+
+export const dispatchFailedMessage = (target: string, error: string): string =>
+  `Could not start ${target} on the machine offered for it. ${sentence(error)} Nothing was started.`
+
+export const goCheckFailedMessage = (error: string): string =>
+  `Could not check this session's pick of a machine for /ledger:go. ${sentence(error)} Nothing was started.`
+
+export const noDispatchOfferMessage = (target: string): string =>
+  `This session offered no other machine for ${target}, so nothing was started. Run /ledger:go ${target} to pick one.`
+
+export const offerChangedMessage = (target: string): string =>
+  `The machine offered for ${target} changed after the operator picked one, so nothing was started. Run /ledger:go ${target} again and ask the operator where to start it.`
+
+export const launchUnpickedMessage = (slug: string): string =>
+  `A thread that runs /ledger:go ${slug} --here starts ${slug} on its machine, and the operator did not pick that machine for ${slug}, or the machine offered for ${slug} changed after the pick. Nothing was launched. Run ledger dispatch pick for ${slug} again and ask the operator where to start it.`
+
 /** The lines /ledger:help gains in T3 Code. */
 export const HELP_IN_T3 = [
-  "- `/ledger-t3:fleet <parent>` — In T3, work through the child tasks of a parent task: start each child task that can start in its own thread, up to `fleetParallel` in `~/.claude/ledger-settings.json` at a time (2 by default). Questions in those threads that have a recommended option are answered with it and logged in the parent ledger; the others come to you. The agent starts it when you ask for a fleet on a parent task, and again in the same thread each time a child task is retired.",
+  "- `/ledger-t3:fleet <parent>` — In T3, work through the child tasks of a parent task: start each child task that can start in its own thread, up to `fleetParallel` in `~/.claude/ledger-settings.json` at a time (2 by default), on another machine when `ledger dispatch pick` picks one. Questions in those threads that have a recommended option are answered with it and logged in the parent ledger; the others come to you. The agent starts it when you ask for a fleet on a parent task, and again in the same thread each time a child task is retired.",
   '- In T3, `/ledger:deploy` also reloads the open Claude threads in T3, and `/ledger:deploy --machine <name>` starts the deploy on another machine linked in T3, where the operator approves it.',
 ].join('\n')
