@@ -280,6 +280,150 @@ test('the launch a picked /ledger:go kid --dispatch makes passes its own t3_thre
   expect(w.launches).toEqual([LAUNCH])
 })
 
+const OFFER_KEPT = /kept for this turn[\s\S]*same question again[\s\S]*"Start on mini"[\s\S]*No retry runs without that answer/
+const SELF_LAUNCH = { plugin: 'ledger-t3', key: 'selfLaunch' } as const
+
+const LAUNCH_FAILURES = [
+  ['T3 refuses', 'mini refused the runtime mode'],
+  ['throws', 'state store unwritable'],
+] as const
+type LaunchFailure = (typeof LAUNCH_FAILURES)[number][0]
+
+/**
+ * A session whose operator answers "Start on mini" for kid, and whose first launch there fails as `failure` says: T3
+ * refuses it, or it throws before it reaches T3. `fix` makes every later launch succeed.
+ */
+function failingLaunchWorld(on: On, failure: LaunchFailure) {
+  const t3 = machines({ launch: failure === 'T3 refuses' ? { error: 'mini refused the runtime mode' } : launched })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: t3 })
+  let throwsOnce = failure === 'throws'
+  on('state.set', SELF_LAUNCH, async (_, e, next) => {
+    if (e.value === null || !throwsOnce) return next(e)
+    throwsOnce = false
+    return { deny: 'state store unwritable' }
+  })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+  return {
+    w,
+    fix: () => {
+      t3.launch = launched
+    },
+  }
+}
+
+for (const [failure, error] of LAUNCH_FAILURES) {
+  test(`when the launch of the operator's "Start on mini" pick ${failure}, the text says why and that the operator must answer the same question again`, plugins, async ($, on) => {
+    failingLaunchWorld(on, failure)
+
+    await $.tool.call(goKid())
+    await $.tool.call(askDispatch)
+    const failed = await $.tool.call(goKid('kid --dispatch'))
+
+    expect(failed.deny).toContain(error)
+    expect(failed.deny).toMatch(OFFER_KEPT)
+  })
+
+  test(`when the launch of the operator's "Start on mini" pick ${failure}, a new "Start on mini" answer to the same question lets the model run /ledger:go kid --dispatch once more`, plugins, async ($, on) => {
+    const { w, fix } = failingLaunchWorld(on, failure)
+
+    await $.tool.call(goKid())
+    await $.tool.call(askDispatch)
+    const failed = await $.tool.call(goKid('kid --dispatch'))
+    fix()
+    const launchesBefore = w.launches.length
+    await $.tool.call(askDispatch)
+    const retried = await $.tool.call(goKid('kid --dispatch'))
+    const again = await $.tool.call(goKid('kid --dispatch'))
+
+    expect(failed.deny).toContain(error)
+    expect(retried.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+    expect(w.launches).toEqual([...Array(launchesBefore).fill(LAUNCH), LAUNCH])
+    expect(again.deny).toMatch(UNPICKED)
+    expect(goCalls(w)).toEqual([])
+  })
+
+  test(`when the launch of the operator's "Start on mini" pick ${failure}, the model may not run /ledger:go kid --dispatch again without a new answer`, plugins, async ($, on) => {
+    const { w, fix } = failingLaunchWorld(on, failure)
+
+    await $.tool.call(goKid())
+    await $.tool.call(askDispatch)
+    await $.tool.call(goKid('kid --dispatch'))
+    fix()
+    const launchesBefore = w.launches.length
+    const retried = await $.tool.call(goKid('kid --dispatch'))
+
+    expect(retried.deny).toMatch(UNPICKED)
+    expect(w.launches).toHaveLength(launchesBefore)
+  })
+
+  for (const [by, ask] of [
+    ['a subagent', { ...askDispatch, agentId: 'a1' }],
+    ['the model, written into the call', { ...askDispatch, answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } }],
+  ] as const) {
+    test(`when the launch of the operator's "Start on mini" pick ${failure}, a "Start on mini" answer by ${by} lets the model start nothing`, plugins, async ($, on) => {
+      const { w, fix } = failingLaunchWorld(on, failure)
+
+      await $.tool.call(goKid())
+      await $.tool.call(askDispatch)
+      await $.tool.call(goKid('kid --dispatch'))
+      fix()
+      const launchesBefore = w.launches.length
+      await $.tool.call(ask)
+      const retried = await $.tool.call(goKid('kid --dispatch'))
+
+      expect(retried.deny).toMatch(UNPICKED)
+      expect(w.launches).toHaveLength(launchesBefore)
+    })
+  }
+}
+
+test('after a launch of the operator\'s "Start on mini" pick that started kid, a new answer to the same question starts nothing more', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  await $.tool.call(goKid('kid --dispatch'))
+  await $.tool.call(askDispatch)
+  const again = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(again.deny).toMatch(UNPICKED)
+  expect(w.launches).toEqual([LAUNCH])
+})
+
+test('after a launch of the operator\'s "Start on mini" pick that started kid but then failed to clear its pass, a new answer to the same question starts nothing more', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  let throwsOnce = true
+  on('state.set', SELF_LAUNCH, async (_, e, next) => {
+    if (e.value !== null || w.launches.length === 0 || !throwsOnce) return next(e)
+    throwsOnce = false
+    return { deny: 'state store unwritable' }
+  })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const failed = await $.tool.call(goKid('kid --dispatch'))
+  await $.tool.call(askDispatch)
+  const again = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(failed.deny).toMatch(/^Started kid on mini in a new T3 thread, but clearing the launch pass afterwards failed\. .*state store unwritable.* Do not start kid again\.$/)
+  expect(failed.deny).not.toMatch(OFFER_KEPT)
+  expect(again.deny).toMatch(UNPICKED)
+  expect(w.launches).toEqual([LAUNCH])
+})
+
+test('a failed launch with dispatch.auto keeps no offer, and its text asks the operator nothing', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(false) }, { cwd: CWD, machines: machines({ launch: { error: 'mini refused the runtime mode' } }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+  const dispatched = await $.command.run({ command: 'ledger:go', args: 'kid --dispatch' })
+
+  expect(text).not.toMatch(OFFER_KEPT)
+  expect(dispatched.text).toContain('offered no other machine for kid')
+  expect(w.launches).toEqual([LAUNCH])
+})
+
 test('after the operator picks "Start here", the model may run /ledger:go kid --here, which skips the pick and starts the task here', plugins, async ($, on) => {
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true), [GO]: started('kid') }, { cwd: CWD, machines: machines() })
   w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start here' } })

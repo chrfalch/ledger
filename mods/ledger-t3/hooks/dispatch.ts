@@ -12,10 +12,12 @@ import {
   machineCheckFailedMessage,
   noDispatchOfferMessage,
   offerChangedMessage,
+  offerKeptMessage,
   offeredTaskChangedMessage,
   pickWithoutTaskMessage,
   relayedHereMessage,
   START_HERE_OPTION,
+  startedCleanupFailedMessage,
   startOnOption,
 } from './instructions'
 import { launchT3Thread, readLiveMachines } from './t3'
@@ -124,12 +126,15 @@ async function usePick($: EngineInterface): Promise<string | undefined> {
 
 /**
  * Starts the pick's task in a new T3 thread on the picked machine, which claims it there; nothing here is claimed or armed.
- * The pick is used up by now, so a pass lets this launch by the t3_thread_launch hook, which the engine runs for it.
+ * The pick and the offer are used up by now, so a pass lets this launch by the t3_thread_launch hook, which the engine runs
+ * for it. `outcome.launched` turns true once T3 started the thread, so that a caller knows a thread runs even when the
+ * cleanup after it throws.
  */
-async function launchOn($: EngineInterface, pick: DispatchPick, task: DispatchTask): Promise<string> {
+async function launchOn($: EngineInterface, pick: DispatchPick, task: DispatchTask, outcome = { launched: false }): Promise<string> {
   await $.state.set(selfLaunch, { sessionId: await $.session.id(), target: launchTarget(task), environmentId: pick.environmentId })
   try {
     const launched = await launchT3Thread($, pick, task)
+    outcome.launched = !('error' in launched)
     return 'error' in launched ? launchFailedMessage(task.slug, pick.host, launched.error) : launchedMessage(task, pick.host, launched.thread)
   } finally {
     await $.state.set(selfLaunch, null)
@@ -152,13 +157,23 @@ async function takeOffer($: EngineInterface, sessionId: string, target: string):
   return offer
 }
 
-/** Starts the task on the machine this session offered for it; a model's run, only while that offer is the machine and the task the operator picked. */
+/**
+ * Starts the task on the machine this session offered for it; a model's run, only while that offer is the machine and the
+ * task the operator picked. A launch that fails puts the same offer back for the rest of the turn, but not the pick, so
+ * that only the operator's new answer to the same question starts it again.
+ */
 async function launchOffered($: EngineInterface, { sessionId, target }: GoStart, goRun: GoRun): Promise<string> {
   const offer = await takeOffer($, sessionId, target)
   if (offer === undefined || !isTask(offer.task)) return noDispatchOfferMessage(target)
   if (goRun.by === 'model' && offer.pick.environmentId !== goRun.environmentId) return offerChangedMessage(target)
   if (goRun.by === 'model' && targetOf(goRun.task) !== launchTarget(offer.task)) return offeredTaskChangedMessage(target)
-  return launchOn($, offer.pick, offer.task)
+  const outcome = { launched: false }
+  const text = await launchOn($, offer.pick, offer.task, outcome).catch((error: unknown) =>
+    outcome.launched ? startedCleanupFailedMessage(target, offer.pick.host, message(error)) : dispatchFailedMessage(target, message(error)),
+  )
+  if (outcome.launched) return text
+  const kept = await writeOffer($, offer).then(() => true, () => false)
+  return kept ? offerKeptMessage(text, offer.pick.host) : text
 }
 
 /**
