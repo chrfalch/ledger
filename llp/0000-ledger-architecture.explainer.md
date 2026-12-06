@@ -290,6 +290,17 @@ output says to ask the operator. A backlog task is not blocked, as only an
 active task can be, and the output does not say it is. The stage still moves
 as `--back` says.
 
+Each pass or fail of the review stage also adds one event to the record's
+`reviews`: the time as `toISOString` writes it, the verdict (`approve` or
+`changes-required`), `runs` and `split`. `--runs <n>` is the number of
+implementer runs since the review before, 1 by default. `--split` says that
+those runs were planned parts of a split, not retries. Both are refused on
+any other stage and with `--skip`, and a skipped review adds no event. The
+events are one line under `## Location`, oldest first, joined by `; `:
+`- reviews: 2026-12-06T10:15:00.123Z changes-required, 3 runs, split; 2026-12-06T12:00:00.000Z approve, 1 run`.
+A record with none has no line. A value with an event that does not read, or
+would not render back as written, such as `1 runs`, stays in the notes.
+
 Each command acts on the task `--task` names, or else on the task of the
 worktree the command runs in. An archived task is refused. A write changes the
 record in the store, through `store.backlog.update` or `store.active.update`,
@@ -551,7 +562,9 @@ conflicted file:
   the same way, item by item. A question both changed keeps the one with
   `resolved` when that is the only difference. Labels merge as sets. A plan
   step's status moves forward: todo, red, green, reviewed, done.
-  `reviewRounds` takes the higher count, and `created` the earlier time.
+  `reviews` merges as decisions do, and a side with none counts as an
+  empty list. `reviewRounds` takes the higher count, and `created` the
+  earlier time.
   Where the order differs, the remote's comes first, then what was added here.
 
 A record merge still stops the sync when both sides changed the same field

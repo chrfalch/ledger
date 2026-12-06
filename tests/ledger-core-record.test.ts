@@ -331,6 +331,57 @@ test('an environment bullet reads as the environment field and round-trips; none
   assert.throws(() => validateRecord({ ...JSON.parse(JSON.stringify(FULL)), environment: 3 }), /environment/);
 });
 
+const REVIEWS_LINE = '- reviews: 2026-12-01T09:00:00.000Z changes-required, 3 runs, split; 2026-12-02T09:30:00.250Z changes-required, 1 run; 2026-12-03T10:00:00.000Z approve, 1 run, split';
+const withReviews = (value: string): string => ledgerText({ slug: 'fix-login', main: '/repos/app' }).replace('- design refs: none\n', `- design refs: none\n- reviews: ${value}\n`);
+
+test('a reviews bullet reads as the review events and renders back byte for byte; none is no line', () => {
+  const markdown = withReviews(REVIEWS_LINE.slice('- reviews: '.length));
+  const record = parseRecord(markdown);
+  assert.deepEqual(record.reviews, [
+    { at: '2026-12-01T09:00:00.000Z', verdict: 'changes-required', runs: 3, split: true },
+    { at: '2026-12-02T09:30:00.250Z', verdict: 'changes-required', runs: 1, split: false },
+    { at: '2026-12-03T10:00:00.000Z', verdict: 'approve', runs: 1, split: true },
+  ]);
+  assert.equal(renderRecord(record), markdown);
+  assert.deepEqual(validateRecord(JSON.parse(JSON.stringify(record))), record);
+  assert.equal(parseRecord(TEMPLATE).reviews, undefined);
+  assert.doesNotMatch(renderRecord({ ...record, reviews: undefined }), /reviews/);
+});
+
+test('validateRecord rejects a review event with a time without milliseconds, an unknown verdict, no runs or a split that is no boolean', () => {
+  const valid = JSON.parse(JSON.stringify(FULL)) as Record<string, unknown>;
+  const event = { at: '2026-12-01T09:00:00.000Z', verdict: 'approve', runs: 1, split: false };
+  const rejects = (change: object, where: RegExp): void => assert.throws(() => validateRecord({ ...valid, reviews: [{ ...event, ...change }] }), where);
+  rejects({ at: '2026-12-01T09:00:00Z' }, /reviews\[0\]\.at is not a time/);
+  rejects({ verdict: 'reject' }, /reviews\[0\]\.verdict/);
+  rejects({ runs: 0 }, /reviews\[0\]\.runs/);
+  rejects({ split: 'yes' }, /reviews\[0\]\.split/);
+});
+
+test('a reviews bullet with any event that does not read stays unread, in the notes, under ## Location', () => {
+  for (const value of [
+    '2026-12-01T09:00:00Z approve, 1 run',
+    'yesterday approve, 1 run',
+    '2026-12-01T09:00:00.000Z maybe, 1 run',
+    '2026-12-01T09:00:00.000Z approve, 0 runs',
+    '2026-12-01T09:00:00.000Z approve',
+    '2026-12-01T09:00:00.000Z approve, 1 run; later',
+    '2026-12-01T09:00:00.000Z approve, 1 run, split, twice',
+  ]) {
+    const record = parseRecord(withReviews(value));
+    assert.equal(record.reviews, undefined, value);
+    assert.deepEqual(record.notes.slice(-2), ['## Location', `- reviews: ${value}`], value);
+  }
+});
+
+test('a reviews bullet reads 1 run and n runs only, so an event renders back as it was written', () => {
+  for (const value of ['2026-12-01T09:00:00.000Z approve, 1 runs', '2026-12-01T09:00:00.000Z approve, 3 run, split']) {
+    const record = parseRecord(withReviews(value));
+    assert.equal(record.reviews, undefined, value);
+    assert.deepEqual(record.notes.slice(-2), ['## Location', `- reviews: ${value}`], value);
+  }
+});
+
 test('validateRecord rejects a wrong shape and names where', () => {
   const valid = JSON.parse(JSON.stringify(FULL)) as Record<string, unknown>;
   const rejects = (value: unknown, where: RegExp): void => assert.throws(() => validateRecord(value), where);

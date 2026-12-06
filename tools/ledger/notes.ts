@@ -10,6 +10,7 @@ import { FINISHED, isKind, KINDS, STAGES } from './kinds.js';
 import { labelsOf } from './labels.js';
 import { CITATION_ADVICE, realPath, SESSION_CITATION } from './paths.js';
 import { addOwnNotes, parseRecord, renderRecord, validateRecord, type Constraint, type Decision, type Question, type Step, type TaskRecord } from './record.js';
+import { runClock } from './run-io.js';
 import { checkTransition, stateOf } from './states.js';
 import { notOnThisMachine, type Task } from './tasks.js';
 import { cascadeText, currentTask, liveTask, readLedger, registerLabels, relabelDescendants, today, updateLedger, withLabels, type Context, type Linked } from './write.js';
@@ -387,7 +388,7 @@ export function removeItemText({ slug, kind, n, dryRun, removed }: ReturnType<ty
   return `${dryRun ? 'Would remove' : 'Removed'} ${kind} ${n} of ${slug}: ${text}${/[.?!]$/.test(text) ? '' : '.'}`;
 }
 
-export type StageCall = {outcome?: string; back?: string; skip?: string; step?: number };
+export type StageCall = { outcome?: string; back?: string; skip?: string; step?: number; runs?: number; split?: boolean };
 
 const STEP_STATUS_AFTER: Readonly<Record<string, string>> = { red: 'red', build: 'green', review: 'reviewed' };
 
@@ -398,7 +399,7 @@ const BLOCKING_ROUNDS = 3;
  * Records the outcome of the stage the task is at, which must be `stage`, and moves the task on: to the next stage on
  * pass or skip, to `back` on fail with it. A record with no kind is code; one with no stage is at the first.
  */
-export function recordStage(context: Context, name: string | undefined, stage: string, { outcome, back, skip, step }: StageCall) {
+export function recordStage(context: Context, name: string | undefined, stage: string, { outcome, back, skip, step, runs, split }: StageCall) {
   let worktree: string | undefined;
   const recorded = write(context, name, (record, task) => {
     worktree = task.worktree;
@@ -414,6 +415,9 @@ export function recordStage(context: Context, name: string | undefined, stage: s
     if (outcome !== undefined && outcome !== 'pass' && outcome !== 'fail') refuse(`The outcome is pass or fail, not "${outcome}".`);
     if (back !== undefined && outcome !== 'fail') refuse('--back goes only with fail.');
     if (step !== undefined && outcome === 'fail') refuse('--step goes only with pass or --skip.');
+    const reviewCounts = runs !== undefined || split === true;
+    if (reviewCounts && stage !== 'review') refuse('--runs and --split go only with the review stage.');
+    if (reviewCounts && skip !== undefined) refuse('--runs and --split go only with pass or fail, as a skipped review is not logged.');
     const reason = skip?.trim();
     if (reason === '') refuse('The reason for --skip is empty.');
     if (reason?.includes('\n')) refuse('The reason for --skip must be one line.');
@@ -435,6 +439,10 @@ export function recordStage(context: Context, name: string | undefined, stage: s
     record.stage = next;
     const note = reason !== undefined ? `skipped: ${reason}` : back !== undefined ? `fail, back to ${back}` : outcome;
     addOwnNotes(record, [`${today()} stage ${stage} ${note}`]);
+    if (stage === 'review' && result !== 'skipped') {
+      const verdict = result === 'passed' ? 'approve' : 'changes-required';
+      record.reviews = [...(record.reviews ?? []), { at: runClock().now().toISOString(), verdict, runs: runs ?? 1, split: split ?? false }];
+    }
     if (stage !== 'review' || result !== 'failed') return { stage, result, next };
 
     const reviewRounds = (record.reviewRounds ?? 0) + 1;

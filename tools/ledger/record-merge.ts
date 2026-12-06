@@ -177,6 +177,7 @@ const mergedLabels: Rule<string[] | undefined> = (sides, clash, field) => {
 const RECORD_RULES: Rules<TaskRecord> = {
   labels: mergedLabels,
   reviewRounds: ({ remote, local }) => Math.max(remote ?? 0, local ?? 0),
+  reviews: ({ base = [], remote = [], local = [] }, clash, field) => appendedItems({ base, remote, local }, clash, field),
   plan: (sides, clash, field) => mergeObject(sides, { steps: keyed((step) => step.n, mergedStep) }, clash, field),
   decisions: appendedItems,
   constraints: appendedItems,
