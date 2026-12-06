@@ -396,7 +396,7 @@ const nameTheRepo = (slug: string): string => `Name a checkout here, ${slug}@<pa
  * checkout, with `local` the checkouts the command runs in or names. With no such ledger, a checkout at `stored` stays.
  * Undefined when this machine knows no checkout of the repo; exit 6 when ledgers of several repos name `stored`.
  */
-function storedCheckout(store: LedgerStore, tasks: Task[], { slug, main: stored }: Required<TaskRef>, local: readonly string[]): string | undefined {
+export function storedCheckout(store: LedgerStore, tasks: Task[], { slug, main: stored }: Required<TaskRef>, local: readonly string[]): string | undefined {
   const keys = new Set(tasks.filter((task) => task.place !== 'archive' && task.slug === slug && namesMain(tasks, task, stored)).map(keyOf));
   if (keys.size > 1) needsOperator(`${keys.size} repos have a task ${slug} whose ledger names the path given for it, so which one is meant is unclear. ${nameTheRepo(slug)}`);
   const [key] = keys;

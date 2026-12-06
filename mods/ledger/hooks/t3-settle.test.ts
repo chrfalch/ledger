@@ -205,7 +205,7 @@ test('/ledger:go, whose ledger go claims the task, calls no T3 tool', async ($, 
 
 for (const [target, command] of [
   ['kid', 'go kid --session session-1 --json'],
-  ['kid@/lib', 'go kid --repo /lib --session session-1 --json'],
+  ['kid@/lib', 'go kid@/lib --session session-1 --json'],
 ]) {
   test(`/ledger:go ${target} whose package install failed unsettles nothing, as its output does not say which repo the task is in`, async ($, on) => {
     const failedInstall = ran(5, JSON.stringify({ ok: false, error: 'npm install failed' }))

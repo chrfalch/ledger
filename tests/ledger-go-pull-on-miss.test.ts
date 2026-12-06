@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { git, ok, repository } from './ledger-core-fixtures.js';
-import { answerGh, ledgerOkHere, machine, remote, runHere, setUpHere, type Machine } from './ledger-git-fixtures.js';
+import { answerGh, APP_KEY, ledgerOkHere, machine, remote, runHere, setUpHere, type Machine } from './ledger-git-fixtures.js';
 
 /** Machine b set up after a pushed the task `first`; then a pushed `later`, which b has not pulled. */
 async function behind(t: TestContext): Promise<{ a: Machine; b: Machine }> {
@@ -103,4 +103,74 @@ test('ledger go of a missing slug in local storage still exits 2 with the not-fo
   assert.equal(ran.stdout, '');
   assert.match(ran.stderr, /No backlog task nowhere for the repo at /);
   assert.equal(existsSync(m.clone), false, 'local storage made a clone');
+});
+
+/**
+ * A pushed a backlog task `kid` of lib, which B has no checkout of, then B was set up; then A pushed a task `kid` of app,
+ * which B has not pulled. B's git sends lib's address to A's origin of it, so a clone of lib would succeed. A's checkouts
+ * are then removed, as B's disk does not hold them.
+ */
+async function kidOfTwoRepos(t: TestContext): Promise<{ a: Machine; b: Machine }> {
+  const bare = remote(t);
+  const a = machine(t, bare);
+  await setUpHere(a);
+  const lib = repository(a.h, path.join(a.h, 'repos', 'lib'));
+  git(a.h, lib, 'remote', 'set-url', 'origin', 'https://github.com/me/lib.git');
+  ok(await runHere(a, ['task', 'new', 'kid', '--goal', 'In lib.'], { cwd: lib }));
+  await ledgerOkHere(a, 'store', 'sync');
+  const b = machine(t, bare);
+  answerGh(b.h, { visibility: 'PRIVATE', isEmpty: false });
+  await setUpHere(b);
+  appendFileSync(path.join(b.h, '.gitconfig'), `[url "${path.join(a.h, 'remotes', 'lib.git')}"]\n\tinsteadOf = https://github.com/me/lib.git\n`);
+  await ledgerOkHere(a, 'task', 'new', 'kid', '--goal', 'In app.');
+  await ledgerOkHere(a, 'store', 'sync');
+  for (const checkout of [lib, a.app]) rmSync(checkout, { recursive: true, force: true });
+  return { a, b };
+}
+
+const output = ({ stdout, stderr }: { stdout: string; stderr: string }): string => `stdout:\n${stdout}\nstderr:\n${stderr}`;
+
+// B's checkout of app is at another path than A's, which B's disk does not hold.
+for (const [form, args, where] of [
+  ['<slug>@<repo key>, as another machine relays it', () => ['go', `kid@${APP_KEY}`], 'app'],
+  ['<slug>@<repo key> from outside any checkout', () => ['go', `kid@${APP_KEY}`], 'home'],
+  ['<slug>@<path of A\'s checkout>', (a: Machine) => ['go', `kid@${a.app}`], 'app'],
+  ['<slug> --repo <path of B\'s checkout>', (_: Machine, b: Machine) => ['go', 'kid', '--repo', b.app], 'app'],
+] as const) {
+  test(`ledger go ${form} pulls the task of that repo and starts it, and clones no other repo whose live task has the slug`, async (t) => {
+    const { a, b } = await kidOfTwoRepos(t);
+    assert.notEqual(a.app, b.app);
+
+    const ran = await runHere(b, args(a, b), { cwd: where === 'app' ? b.app : b.h });
+
+    assert.equal(ran.status, 0, output(ran));
+    assert.ok(existsSync(path.join(b.app, '.claude/worktrees/kid')), `kid did not start in B's app:\n${output(ran)}`);
+    assert.match(await ledgerOkHere(b, 'show', 'kid'), /In app\./);
+    assert.equal(existsSync(path.join(b.h, 'repos', 'me', 'lib')), false, 'lib was cloned');
+  });
+}
+
+const LIB_KEY = 'github.com/me/lib';
+
+test('ledger go <slug>@<key> pulls before it takes a folder of that name here, and starts the task another machine pushed in the repo of that key', async (t) => {
+  const bare = remote(t);
+  const a = machine(t, bare);
+  await setUpHere(a);
+  const lib = repository(a.h, path.join(a.h, 'repos', 'lib'));
+  git(a.h, lib, 'remote', 'set-url', 'origin', `https://${LIB_KEY}.git`);
+  const b = machine(t, bare);
+  answerGh(b.h, { visibility: 'PRIVATE', isEmpty: false });
+  await setUpHere(b);
+  appendFileSync(path.join(b.h, '.gitconfig'), `[url "${path.join(a.h, 'remotes', 'lib.git')}"]\n\tinsteadOf = https://${LIB_KEY}.git\n`);
+  ok(await runHere(a, ['task', 'new', 'kid', '--goal', 'In lib.'], { cwd: lib }));
+  await ledgerOkHere(a, 'store', 'sync');
+  rmSync(lib, { recursive: true, force: true });
+  mkdirSync(path.join(b.h, path.dirname(LIB_KEY)), { recursive: true });
+  symlinkSync(b.app, path.join(b.h, LIB_KEY));
+
+  const ran = await runHere(b, ['go', `kid@${LIB_KEY}`], { cwd: b.h });
+
+  assert.equal(ran.status, 0, output(ran));
+  assert.ok(existsSync(path.join(b.h, 'repos/me/lib/.claude/worktrees/kid')), `kid did not start in B's clone of lib:\n${output(ran)}`);
+  assert.equal(existsSync(path.join(b.app, '.claude/worktrees/kid')), false, 'started in the checkout the folder of that name holds');
 });

@@ -98,6 +98,50 @@ for (const [name, reply] of [['held', heldBeta], ['failed', refused('no task bet
   })
 }
 
+test('a go <slug> prompt in a session whose folder is gone still looks the session up, from the nearest folder above it', plugins, async ($, on) => {
+  const w = world(on, { [sessionAt('/')]: session('/', undefined, [task('beta', 'Beta task')]), [claimBeta]: claimed('beta') }, { cwd: MAIN, t3: 'renames', missing: [MAIN] })
+
+  await $.prompt.submit({ text: 'go beta' })
+
+  expect(w.events).toEqual(['t3: Beta task', 'submit: go beta'])
+})
+
+const WORKTREES = `${MAIN}/.claude/worktrees`
+
+test('a go <slug> prompt in a removed worktree looks up the nearest folder above it, not the removed one', plugins, async ($, on) => {
+  const w = world(on, { [sessionAt(WORKTREES)]: session(WORKTREES, undefined, [task('beta', 'Beta task')]), [claimBeta]: claimed('beta') }, { cwd: A, t3: 'renames', missing: [A] })
+
+  await $.prompt.submit({ text: 'go beta' })
+
+  expect(w.calls).toContainEqual(['session', WORKTREES, '--json'])
+  expect(w.calls).not.toContainEqual(['session', A, '--json'])
+  expect(w.events).toEqual(['t3: Beta task', 'submit: go beta'])
+})
+
+test('a go <slug> prompt in a session whose folder is a regular file looks up the folder that holds it', plugins, async ($, on) => {
+  const file = `${MAIN}/notes.txt`
+  const w = world(on, { ...inMain, [sessionAt(file)]: session(file, undefined, [task('beta', 'Beta task')]), [claimBeta]: claimed('beta') }, { cwd: file, t3: 'renames', files: { [file]: '' } })
+
+  await $.prompt.submit({ text: 'go beta' })
+
+  expect(w.calls).not.toContainEqual(['session', file, '--json'])
+  expect(w.events).toEqual(['t3: beta', 'submit: go beta'])
+})
+
+test('a go <slug> prompt whose session folder is a file with no folder above it to be found looks nothing up, and names the thread with the bare slug', plugins, async ($, on) => {
+  const file = `${MAIN}/notes.txt`
+  const w = world(
+    on,
+    { [sessionAt(file)]: session(file, undefined, [task('beta', 'Beta task')]), [claimBeta]: claimed('beta') },
+    { cwd: file, t3: 'renames', files: { [file]: '' }, missing: [MAIN, '/'] },
+  )
+
+  await $.prompt.submit({ text: 'go beta' })
+
+  expect(w.calls).not.toContainEqual(['session', file, '--json'])
+  expect(w.events).toEqual(['t3: beta', 'submit: go beta'])
+})
+
 test('a go <slug> prompt in another task\'s worktree takes the claimed task\'s title from the main checkout', plugins, async ($, on) => {
   const w = world(on, { [sessionAt(A)]: session(A, task('alpha')), ...inMain, [claimBeta]: claimed('beta') }, { cwd: A, t3: 'renames' })
 

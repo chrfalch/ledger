@@ -1,6 +1,12 @@
 /** Another machine `ledger dispatch pick` chose for a backlog task: its T3 environment and project, and the thread's settings. */
 export type DispatchPick = { host: string; here: false; environmentId: string; projectId: string; runtimeMode: string; model: string; provider: string }
 
+/**
+ * The task a launch on the picked machine starts, as `ledger dispatch pick` resolved it: for a parent, its child. `main`
+ * is its main checkout on this machine, `key` the key of its repo, which names the repo on every machine.
+ */
+export type DispatchTask = { slug: string; main: string; key: string }
+
 declare module 'claude-code' {
   interface PluginState {
     /**
@@ -8,11 +14,13 @@ declare module 'claude-code' {
      * the rename went through. `queued`: the slug of the `go <slug>` the model queued in a fresh run of this thread for the
      * ledger mod's current arm, which the turn end marks continued elsewhere.
      * `dispatchOffer`: the machine /ledger:go of session `sessionId`, or its latest `ledger dispatch pick --json` in Bash,
-     * offered in this turn to start task `slug` on; `auto` when dispatch.auto starts it there without asking, and `fleet`
-     * for the pick in Bash, whose "Start here" approves no /ledger:go --here, as fleet.md starts that child in a new thread.
+     * offered in this turn to start task `slug` on, which a launch there starts as `task`; `auto` when dispatch.auto starts
+     * it there without asking, and `fleet` for the pick in Bash, whose "Start here" approves no /ledger:go --here, as
+     * fleet.md starts that child in a new thread.
      * `dispatchApproved`: the token of the option the operator's last answer in a question box picked for that offer, as
      * it stood when the box was called, so the model may start /ledger:go <slug> <token> once; for --dispatch, only while
-     * the offer still names the machine `environmentId`, or launch a T3 thread there whose message is /ledger:go <slug> --here.
+     * the offer still names the machine `environmentId`, or launch a T3 thread there whose message is
+     * /ledger:go <task.slug>@<task.key> --here.
      * `hereNeedsOperator`: the task whose /ledger:go <slug> --here in session `sessionId` stopped in this turn on a cause only
      * a person can clear, when it is the latest /ledger:go; the operator's "I fixed it" in the next question box approves
      * --here for it once more.
@@ -20,8 +28,8 @@ declare module 'claude-code' {
     'ledger-t3': {
       threadTitle: { sessionId: string; title: string; renamed: boolean } | null
       queued: string | null
-      dispatchOffer: { sessionId: string; slug: string; pick: DispatchPick; auto?: true; fleet?: true } | null
-      dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string } | { slug: string; token: '--here' } | null
+      dispatchOffer: { sessionId: string; slug: string; pick: DispatchPick; task: DispatchTask; auto?: true; fleet?: true } | null
+      dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string; task: DispatchTask } | { slug: string; token: '--here' } | null
       hereNeedsOperator: { sessionId: string; slug: string } | null
     }
   }

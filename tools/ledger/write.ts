@@ -593,8 +593,9 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
   if (!isReadableSlug(slug)) fail(notASlug(slug));
   const named = { slug, main: repo?.main ?? repoOf(cwd) };
   let tasks = findTasks(store);
-  // A live task of another repo, or a retired one of this repo, is refused as found, with no pull.
-  if (!tasks.some((task) => task.slug === slug && task.place !== 'archive') && findNamed(tasks, named).length === 0) {
+  // A live task of another repo, or a retired one of this repo, is refused as found, with no pull. A repo named with
+  // --repo is the one meant, so a live task of another repo does not stand in for a pull.
+  if (findNamed(tasks, named).length === 0 && (repo !== undefined || !tasks.some((task) => task.slug === slug && task.place !== 'archive'))) {
     pullAfterMiss(context.paths);
     tasks = findTasks(store);
   }

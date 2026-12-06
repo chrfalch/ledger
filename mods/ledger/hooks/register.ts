@@ -13,7 +13,6 @@ import {
   GO_FROM_SUBAGENT,
   GO_USAGE,
   goArgs,
-  goCommand,
   goDeniedMessage,
   heldMessage,
   HELP,
@@ -186,7 +185,7 @@ async function startGo(
     const stop = start.phase === 'start' ? start.stop : undefined
     if (stop !== undefined) return 'text' in stop ? stop : { askArgs: [goArgs(target, ledger, {}), ...stop.lines].join('\n') }
     const typed = await typing($)
-    const started = await ledgerJson<Started>($, [...goCommand(target), '--session', sessionId, ...(takeOver ? [TAKE_OVER] : [])], LONG_TIMEOUT_MS)
+    const started = await ledgerJson<Started>($, ['go', target, '--session', sessionId, ...(takeOver ? [TAKE_OVER] : [])], LONG_TIMEOUT_MS)
     let arm: GoArm
     let fields: GoFields
     if (started.ok) {
@@ -375,8 +374,9 @@ async function cleanUp($: EngineInterface, worktree: string | undefined): Promis
 
 /**
  * The simple commands of a shell script, each as its words with the quotes taken off. A command ends at ;, &, |, (, ), a
- * backquote or a newline outside quotes. A comment, the body of a here-document, and the values of an array assignment
- * name=( … ) belong to no command. Text in double quotes stays one word, with any command substitution in it.
+ * backquote or a newline outside quotes. A comment, the body of a here-document, the values of an array assignment
+ * name=( … ), and a redirect's target and file descriptor number, as in 2>/dev/null or 2>&1, belong to no command. Text in
+ * double quotes stays one word, with any command substitution in it.
  */
 function shellCommands(script: string): string[][] {
   const commands: string[][] = [[]]
@@ -384,9 +384,11 @@ function shellCommands(script: string): string[][] {
   let word: string | undefined
   let delimiter: { tabs: boolean } | undefined
   let inArray = false
+  let redirectTarget = false
   const endWord = (): void => {
     if (word === undefined) return
     if (delimiter !== undefined) bodies.push({ end: word, tabs: delimiter.tabs })
+    else if (redirectTarget) redirectTarget = false
     else if (!inArray) commands[commands.length - 1].push(word)
     word = undefined
     delimiter = undefined
@@ -394,6 +396,7 @@ function shellCommands(script: string): string[][] {
   const endCommand = (): void => {
     endWord()
     delimiter = undefined
+    redirectTarget = false
     if (commands[commands.length - 1].length > 0) commands.push([])
   }
   /** Where the line after the here-document bodies that start at `at` begins. */
@@ -456,7 +459,12 @@ function shellCommands(script: string): string[][] {
       endWord()
       delimiter = { tabs: script[at + 2] === '-' }
       at += delimiter.tabs ? 3 : 2
-    } else if (' \t<>'.includes(char)) {
+    } else if ('<>'.includes(char)) {
+      if (word !== undefined && /^\d+$/.test(word)) word = undefined
+      endWord()
+      redirectTarget = true
+      at += 1
+    } else if (' \t'.includes(char)) {
       endWord()
       at += 1
     } else {

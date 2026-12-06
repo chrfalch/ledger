@@ -1236,22 +1236,36 @@ test('/ledger:go through the Skill tool with a leading slash on its name starts 
 
 // go: tasks in other repos, and slugs that name no new task
 
-test('/ledger:go <slug>@<path> starts the task in that repo with --repo, and the session stays here', async ($, on) => {
+test('/ledger:go <slug>@<path> starts the task in that repo with ledger go <slug>@<path>, and the session stays here', async ($, on) => {
   const lib = '/lib'
   const w = world(
     on,
-    { [SESSION]: ownEpic(), 'go part --repo /lib --session session-1 --json': started('part', { main: lib, ledger: ledgerOf('part', lib), worktree: worktreeOf('part', lib), promoted: true }) },
+    { [SESSION]: ownEpic(), 'go part@/lib --session session-1 --json': started('part', { main: lib, ledger: ledgerOf('part', lib), worktree: worktreeOf('part', lib), promoted: true }) },
     { cwd: CWD },
   )
 
   const { text } = await $.command.run({ command: 'ledger:go', args: 'part@/lib' })
 
-  expect(w.argvs()).toEqual([['session', CWD, '--json'], ['go', 'part', '--repo', '/lib', '--session', 'session-1', '--json']])
+  expect(w.argvs()).toEqual([['session', CWD, '--json'], ['go', 'part@/lib', '--session', 'session-1', '--json']])
   expect(text).toContain(`Task part belongs to the repo at ${lib}`)
   expect(text).toContain(worktreeOf('part', lib))
   expect(text).toContain('The session was not cleared')
   expect(w.armed).toEqual([])
   expect(w.markdown()).toBeUndefined()
+})
+
+test('/ledger:go <slug>@<key>, as another machine relays it, hands ledger go the target unchanged, so ledger go reads the key as a key', async ($, on) => {
+  const lib = '/lib'
+  const w = world(
+    on,
+    { [SESSION]: ownEpic(), 'go part@github.com/me/lib --session session-1 --json': started('part', { main: lib, ledger: ledgerOf('part', lib), worktree: worktreeOf('part', lib), promoted: true }) },
+    { cwd: CWD },
+  )
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'part@github.com/me/lib' })
+
+  expect(w.argvs()).toEqual([['session', CWD, '--json'], ['go', 'part@github.com/me/lib', '--session', 'session-1', '--json']])
+  expect(text).toContain(`Task part belongs to the repo at ${lib}`)
 })
 
 test('/ledger:go of a task that ledger go refuses as one of another repo makes no new task', async ($, on) => {

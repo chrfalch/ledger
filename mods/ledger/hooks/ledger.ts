@@ -92,12 +92,6 @@ export const notCreatedMessage = (slug: string): string =>
 export const notCheckedMessage = (slug: string, error: string): string =>
   `/ledger:go could not check whether task ${slug} was made: ${sentence(error)} The session was not cleared. Run /ledger:go ${slug} again.`
 
-/** The `ledger go` arguments for a target as /ledger:go takes it: `<slug>`, or `<slug>@<path>` for the repo that holds <path>. */
-export function goCommand(target: string): string[] {
-  const at = target.indexOf('@')
-  return at === -1 ? ['go', target] : ['go', target.slice(0, at), '--repo', target.slice(at + 1)]
-}
-
 const continues = (task: string) => `ends with /ledger:next, which clears the session and continues ${task}`
 
 const armedTurn = {

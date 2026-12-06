@@ -2,8 +2,9 @@
 
 /**
  * The simple commands of a shell script, each as its words with the quotes taken off. A command ends at ;, &, |, (, ), a
- * backquote or a newline outside quotes. A comment, the body of a here-document, and the values of an array assignment
- * name=( … ) belong to no command. Text in double quotes stays one word, with any command substitution in it.
+ * backquote or a newline outside quotes. A comment, the body of a here-document, the values of an array assignment
+ * name=( … ), and a redirect's target and file descriptor number, as in 2>/dev/null or 2>&1, belong to no command. Text in
+ * double quotes stays one word, with any command substitution in it.
  */
 function shellCommands(script: string): string[][] {
   const commands: string[][] = [[]]
@@ -11,9 +12,11 @@ function shellCommands(script: string): string[][] {
   let word: string | undefined
   let delimiter: { tabs: boolean } | undefined
   let inArray = false
+  let redirectTarget = false
   const endWord = (): void => {
     if (word === undefined) return
     if (delimiter !== undefined) bodies.push({ end: word, tabs: delimiter.tabs })
+    else if (redirectTarget) redirectTarget = false
     else if (!inArray) commands[commands.length - 1].push(word)
     word = undefined
     delimiter = undefined
@@ -21,6 +24,7 @@ function shellCommands(script: string): string[][] {
   const endCommand = (): void => {
     endWord()
     delimiter = undefined
+    redirectTarget = false
     if (commands[commands.length - 1].length > 0) commands.push([])
   }
   /** Where the line after the here-document bodies that start at `at` begins. */
@@ -83,7 +87,12 @@ function shellCommands(script: string): string[][] {
       endWord()
       delimiter = { tabs: script[at + 2] === '-' }
       at += delimiter.tabs ? 3 : 2
-    } else if (' \t<>'.includes(char)) {
+    } else if ('<>'.includes(char)) {
+      if (word !== undefined && /^\d+$/.test(word)) word = undefined
+      endWord()
+      redirectTarget = true
+      at += 1
+    } else if (' \t'.includes(char)) {
       endWord()
       at += 1
     } else {

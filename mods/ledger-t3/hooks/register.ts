@@ -8,7 +8,7 @@ import {
   offerFleetPick,
   offerWritten,
   RELAYED_HERE,
-  relayedHereSlug,
+  relayedHereTarget,
   takeDispatch,
   takeGoStart,
   takeGoToken,
@@ -213,9 +213,11 @@ export const register: Register = on => {
     return { ...answer, text: withT3Help(answer.text ?? '') }
   })
 
+  // The ledger mod answers /ledger:help through the Skill tool with a result whose context holds the list; its deny is an
+  // error, which no help line belongs under.
   on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
     const answer = await next(e)
-    return skillName(e.skill) === 'ledger:help' && answer.deny !== undefined ? { ...answer, deny: withT3Help(answer.deny) } : answer
+    return skillName(e.skill) === 'ledger:help' && answer.deny === undefined ? { ...answer, context: [...(answer.context ?? []), HELP_IN_T3] } : answer
   })
 
   // The ledger mod's /ledger:go knows no --dispatch or --here: this hook takes the token off and holds its run while the
@@ -288,11 +290,11 @@ export const register: Register = on => {
   // fleet.md launches a child on another machine itself. The receiving machine runs that message's /ledger:go --here with
   // no pick of its own, so the launch may go only to the machine the operator picked, or with dispatch.auto the one picked.
   on('tool.call', { tool: 'mcp__t3-code__t3_thread_launch' }, async ($, e, next) => {
-    const slug = typeof e.message === 'string' ? RELAYED_HERE.exec(e.message.trim())?.[1] : undefined
-    if (slug === undefined) return next(e)
+    const target = typeof e.message === 'string' ? RELAYED_HERE.exec(e.message.trim())?.[1] : undefined
+    if (target === undefined) return next(e)
     // Before the approval is checked, so that a subagent cannot use up the main session's pick.
     if (e.agentId !== undefined) return { deny: LAUNCH_FROM_SUBAGENT }
-    return (await takeDispatch($, slug, e.environmentId)) ? next(e) : { deny: launchUnpickedMessage(slug) }
+    return (await takeDispatch($, target, e.environmentId)) ? next(e) : { deny: launchUnpickedMessage(target) }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
 
   // The offer is taken before the box shows, so that an answer approves the machine the operator saw.
@@ -311,8 +313,8 @@ export const register: Register = on => {
   // T3 delivers a launch on another machine as a plain prompt after its relay line, which only the model can act on.
   on('prompt.submit', async ($, e, next) => {
     if (e.command !== undefined) return next(e)
-    const slug = relayedHereSlug(e.text)
-    const line = slug === undefined ? undefined : await approveRelayedHere($, slug)
+    const target = relayedHereTarget(e.text)
+    const line = target === undefined ? undefined : await approveRelayedHere($, target)
     return next(line === undefined ? e : { ...e, context: [...(e.context ?? []), line] })
   }).catch(async ($, e, next) => next(e))
 }

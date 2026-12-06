@@ -95,6 +95,9 @@ for (const command of [
   'if gh pr create --fill; then echo opened; fi',
   'gh pr create --fill # not --help',
   `cat <<'EOF' | gh pr create --title x --body-file -\nRun it with --help first.\nEOF`,
+  '2>/dev/null gh pr create --fill',
+  '>pr.log 2>&1 gh pr create --fill',
+  'gh pr create --fill 2>-h',
 ]) {
   test(`a turn that runs ${JSON.stringify(command)} records the PR`, async ($, on) => {
     const w = world(on, { ...OWN_EPIC, [AUTO_PR]: done({ recorded: false }) }, { cwd: CWD })
