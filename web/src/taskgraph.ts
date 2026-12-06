@@ -74,6 +74,9 @@ export interface GraphProblems {
   implied: ImpliedWait[];
 }
 
+/** A scroll or two-finger pan moves the graph; with Command held it zooms. A trackpad pinch still zooms. */
+export const SCROLL = { panOnScroll: true, zoomActivationKeyCode: 'Meta' } as const;
+
 export const CARD_WIDTH = 260;
 /** Every task card's height, on the board and in the graph: the fullest card, a parked parent with two rows of tags, fits whole. */
 export const CARD_HEIGHT = 190;
