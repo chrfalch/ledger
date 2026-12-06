@@ -23,7 +23,7 @@ const parentFolder = (folder: string): string => folder.slice(0, folder.lastInde
  */
 export async function runFolder($: EngineInterface, cwd: string): Promise<string | undefined> {
   for (let folder = cwd; ; folder = parentFolder(folder)) {
-    if (await $.fs.stat(folder).then(stat => stat.kind === 'directory', () => false)) return folder
+    if (await $.fs.stat(folder).then(stat => stat.kind !== 'file', () => false)) return folder
     if (folder === '/') return undefined
   }
 }

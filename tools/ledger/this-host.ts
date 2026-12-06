@@ -5,6 +5,7 @@ import { diskSpace, diskWarnLevel } from './disk.js';
 import type { HostRecord } from './hosts.js';
 import { absoluteMain } from './paths.js';
 import { runEnv } from './run-io.js';
+import { readMachineKind } from './settings.js';
 import type { LedgerStore } from './store.js';
 import type { Task } from './tasks.js';
 
@@ -43,8 +44,10 @@ function thisHostRecord(store: LedgerStore, home: string, loaded: readonly Task[
   const env = runEnv();
   const free = testBytes(env.LEDGER_TEST_FREE_BYTES) ?? space?.freeBytes;
   const total = testBytes(env.LEDGER_TEST_TOTAL_BYTES) ?? space?.totalBytes;
+  const kind = readMachineKind(home);
   return {
     host: store.host,
+    ...(kind === undefined ? {} : { kind }),
     ...readT3Environment(),
     ...(free === undefined ? {} : { freeGb: Math.floor(free / GB) }),
     ...(total === undefined ? {} : { diskWarnGb: Math.round(diskWarnLevel(total, env).bytes / GB * 10) / 10 }),
@@ -59,8 +62,8 @@ const lowDisk = ({ freeGb, diskWarnGb }: HostRecord): boolean | null =>
   freeGb === undefined || diskWarnGb === undefined ? null : freeGb <= diskWarnGb;
 
 const facts = (record: HostRecord): string => {
-  const { host, environment, environmentMissing, diskWarnGb, claims, repos } = record;
-  return JSON.stringify([host, environment ?? null, environmentMissing ?? null, diskWarnGb ?? null, lowDisk(record), [...claims].sort(), Object.entries(repos).sort()]);
+  const { host, kind, environment, environmentMissing, diskWarnGb, claims, repos } = record;
+  return JSON.stringify([host, kind ?? null, environment ?? null, environmentMissing ?? null, diskWarnGb ?? null, lowDisk(record), [...claims].sort(), Object.entries(repos).sort()]);
 };
 
 const freeMoved = (stored: number | undefined, now: number | undefined): boolean =>

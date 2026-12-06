@@ -7,11 +7,14 @@ import {
   COMPACT_WIDTH,
   fitKey,
   fitKeyOf,
+  fittedColumns,
   hoverAfter,
   impliedWaits,
   layoutOf,
   liveFocus,
   problemsLabel,
+  SCROLL,
+  controlScrollFor,
   searchFocus,
   taskGraph,
   toggleSelection,
@@ -1207,5 +1210,78 @@ describe('taskGraph with the previous layout', () => {
   test('a refresh with nothing changed moves nothing', () => {
     const fresh = laidOut(board);
     assert.deepEqual(laidOut(board, fresh), fresh);
+  });
+});
+
+describe('taskGraph with a row width', () => {
+  const none: GraphFilters = { status: new Set(), labels: new Set(), onlyParent: undefined };
+  const waiters = Array.from({ length: 10 }, (_, i) => task(`w${i}`, { dependsOn: [awaits('root')] }));
+  // the sink waits for every waiter, so without a width they stack in one column above it
+  const levelOne = [task('root'), ...waiters, task('sink', { dependsOn: waiters.map((w) => awaits(w.slug)) })];
+  const unlinked = (count: number) => Array.from({ length: count }, (_, i) => task(`u${i}`));
+  /** How many of `slugs` sit on each line, top to bottom. */
+  const lines = (graph: TaskGraph<GraphTask>, slugs: string[]) => {
+    const perY = new Map<number, number>();
+    for (const slug of slugs) perY.set(nodeOf(graph, slug).position.y, (perY.get(nodeOf(graph, slug).position.y) ?? 0) + 1);
+    return [...perY].sort(([a], [b]) => a - b).map(([, n]) => n);
+  };
+  const slugs = (tasks: GraphTask[]) => tasks.map((t) => t.slug);
+
+  test('a level row longer than the width wraps into lines of at most that many cards', () => {
+    assert.deepEqual(lines(taskGraph(levelOne, none, { columns: 3 }), slugs(waiters)), [3, 3, 3, 1]);
+  });
+
+  test('a wrapped level row keeps the left-to-right order it has on one line', () => {
+    const order = (columns: number) => readingOrder(taskGraph(levelOne, none, { columns }).nodes.filter((n) => n.id.startsWith('w')));
+    assert.deepEqual(order(3), order(12));
+  });
+
+  test('a level row no longer than the width is one line, even past eight cards', () => {
+    assert.deepEqual(lines(taskGraph(levelOne, none, { columns: 12 }), slugs(waiters)), [10]);
+  });
+
+  test('the Not linked grid has exactly as many columns as the width, below the usual minimum', () => {
+    const graph = taskGraph(unlinked(5), none, { columns: 2 });
+    assert.deepEqual(lines(graph, slugs(unlinked(5))), [2, 2, 1]);
+  });
+
+  test('a width below one is a width of one', () => {
+    assert.deepEqual(lines(taskGraph(unlinked(3), none, { columns: 0 }), slugs(unlinked(3))), [1, 1, 1]);
+  });
+});
+
+describe('fittedColumns', () => {
+  const none: GraphFilters = { status: new Set(), labels: new Set(), onlyParent: undefined };
+  const tasks = [task('root'), ...Array.from({ length: 10 }, (_, i) => task(`w${i}`, { dependsOn: [awaits('root')] })), ...Array.from({ length: 12 }, (_, i) => task(`u${i}`))];
+
+  test('a wide pane gets a wider row than a tall one', () => {
+    assert.ok(fittedColumns(tasks, none, {}, 4) > fittedColumns(tasks, none, {}, 0.25));
+  });
+
+  test('a graph with no cards gets a width of one', () => {
+    assert.equal(fittedColumns([], none, {}, 2), 1);
+  });
+});
+
+// These check the React Flow settings: no test here runs in a browser to scroll for real
+describe('Scroll settings of the graph', () => {
+  test('React Flow pans on scroll', () => {
+    assert.equal(SCROLL.panOnScroll, true);
+  });
+
+  test('React Flow watches no zoom key: a held key reaches it only while the page has keyboard focus', () => {
+    assert.equal(SCROLL.zoomActivationKeyCode, null);
+  });
+
+  test('A scroll with Command held becomes the same scroll with Control held, which React Flow zooms', () => {
+    const scroll = { deltaX: 3, deltaY: -40, deltaMode: 0, clientX: 120, clientY: 80, shiftKey: true, altKey: false };
+    assert.deepEqual(controlScrollFor({ ...scroll, metaKey: true, ctrlKey: false }), { ...scroll, metaKey: false, ctrlKey: true });
+  });
+
+  test('A scroll without Command, or with Control already held, stays as it is', () => {
+    const scroll = { deltaX: 0, deltaY: 40, deltaMode: 0, clientX: 0, clientY: 0, shiftKey: false, altKey: false };
+    assert.equal(controlScrollFor({ ...scroll, metaKey: false, ctrlKey: false }), undefined);
+    assert.equal(controlScrollFor({ ...scroll, metaKey: false, ctrlKey: true }), undefined);
+    assert.equal(controlScrollFor({ ...scroll, metaKey: true, ctrlKey: true }), undefined);
   });
 });

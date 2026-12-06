@@ -135,17 +135,22 @@ test('dispatch pick CLI gathers remote settings, live projects and host records 
   assert.match(lines[1], /other.*not in dispatch\.hosts/);
 });
 
-test('dispatch pick CLI returns the exact retired result and a JSON failure for a missing task', async (t) => {
+test('dispatch pick CLI picks no machine, with the reason, for a retired task and for a slug no task has', async (t) => {
   const h = home(t);
   const app = repoFixtures(t, h).addRepo(path.join(h, 'repo'));
   archivedTask(h, app, '2026-12-01', { slug: 'finished' });
-  const run = (slug: string) => runInProcessWith(h, app, {}, 'dispatch', 'pick', slug, '--json');
-  assert.deepEqual(JSON.parse(ok(await run('finished'))), { ok: true, pick: null, reason: 'finished is retired, not in the backlog' });
-  const missing = await run('missing');
-  assert.notEqual(missing.status, 0);
-  const error = JSON.parse(missing.stdout);
-  assert.equal(error.ok, false);
-  assert.match(error.error, /missing/);
+  const run = (slug: string, ...args: string[]) => runInProcessWith(h, app, {}, 'dispatch', 'pick', slug, ...args);
+  assert.deepEqual(JSON.parse(ok(await run('finished', '--json'))), { ok: true, pick: null, reason: 'finished is retired, not in the backlog' });
+  assert.deepEqual(JSON.parse(ok(await run('missing', '--json'))), { ok: true, pick: null, reason: 'No task ledger has the slug missing.' });
+  assert.equal(ok(await run('missing')).trim(), 'No task ledger has the slug missing.');
+});
+
+test('dispatch pick CLI picks no machine, with the reason, on a machine with no task ledgers at all', async (t) => {
+  const h = home(t);
+  const app = repoFixtures(t, h).addRepo(path.join(h, 'repo'));
+  const run = (...args: string[]) => runInProcessWith(h, app, {}, 'dispatch', 'pick', 'missing', ...args);
+  assert.deepEqual(JSON.parse(ok(await run('--json'))), { ok: true, pick: null, reason: 'No task ledger has the slug missing.' });
+  assert.equal(ok(await run()).trim(), 'No task ledger has the slug missing.');
 });
 
 /** A home where mini is in dispatch.hosts; `pick` runs `dispatch pick <slug> --json` with a T3 project on mini for `projectRepo` alone. */
@@ -203,7 +208,7 @@ test('dispatch pick <slug>@<key> picks for the task of the repo of that key, not
 });
 
 // The remote stands in for the key's address, so a pick that cloned would succeed here, as it would on a real machine.
-test('dispatch pick <slug>@<key> of a repo with no checkout here clones nothing, names no checkout in the host record, and fails', async (t) => {
+test('dispatch pick <slug>@<key> of a repo with no checkout here clones nothing, names no checkout in the host record, and picks no machine, with the reason', async (t) => {
   const h = home(t);
   const origin = path.join(h, 'remotes', 'lib.git');
   mkdirSync(origin, { recursive: true });
@@ -215,7 +220,7 @@ test('dispatch pick <slug>@<key> of a repo with no checkout here clones nothing,
 
   const ran = await runInProcess(h, h, 'dispatch', 'pick', `kid@${LIB_KEY}`, '--json');
 
-  assert.notEqual(ran.status, 0, ran.stdout);
+  assert.deepEqual(JSON.parse(ok(ran)), { ok: true, pick: null, reason: `kid is a task of the repo ${LIB_KEY}, which has no checkout on this machine. ledger go kid@${LIB_KEY} clones it.` });
   assert.equal(existsSync(path.join(h, 'repos')), false, 'the pick made a folder to clone into');
   assert.deepEqual(openStore(ledgerPaths(h), 'file').hosts.list().filter(({ repos }) => Object.hasOwn(repos, LIB_KEY)), []);
 });

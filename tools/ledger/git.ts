@@ -150,6 +150,9 @@ export function remoteUrls(folder: string): Map<string, string> | undefined {
   return new Map(fetched);
 }
 
+/** The upstream of the branch checked out in `folder`, such as origin/main; undefined without one or without its ref. */
+export const upstream = (folder: string): string | undefined => line(folder, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}');
+
 /** The remote default branch, such as origin/main. */
 export const originHead = (main: string): string | undefined => line(main, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD');
 

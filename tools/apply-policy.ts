@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { parse as parseToml } from 'smol-toml';
 import { isMain, parseArguments } from './cli.js';
+import { isMachineKind, MACHINE_KINDS, type MachineKind } from './machine-kind.js';
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const HOME = os.homedir();
@@ -69,36 +70,51 @@ const RETIRED_HOOK_COMMANDS = new Set([
   '"$HOME"/.claude/hooks/usage-pace.sh',
 ]);
 
-const isRetiredHook = (hook: unknown): boolean => isObject(hook) && typeof hook.command === 'string' && RETIRED_HOOK_COMMANDS.has(hook.command);
+const isRetiredHook = (hook: unknown, retired: ReadonlySet<string>): boolean => isObject(hook) && typeof hook.command === 'string' && retired.has(hook.command);
 
 /** `entry` without its retired hooks; undefined when none is left. */
-function withoutRetiredHooks(entry: unknown): unknown {
-  if (!isObject(entry) || !Array.isArray(entry.hooks) || !entry.hooks.some(isRetiredHook)) return entry;
-  const hooks = entry.hooks.filter((hook) => !isRetiredHook(hook));
+function withoutRetiredHooks(entry: unknown, retired: ReadonlySet<string>): unknown {
+  if (!isObject(entry) || !Array.isArray(entry.hooks) || !entry.hooks.some((hook) => isRetiredHook(hook, retired))) return entry;
+  const hooks = entry.hooks.filter((hook) => !isRetiredHook(hook, retired));
   return hooks.length === 0 ? undefined : { ...entry, hooks };
 }
 
-const mergeHookEvent: MergeChild = (event, liveEntries, policyEntries) => {
+/** `entries` without their retired hooks; undefined when none is left. */
+function withoutRetiredEntries(entries: unknown, retired: ReadonlySet<string>): unknown {
+  if (!Array.isArray(entries)) return entries;
+  const cleaned = entries.map((entry) => withoutRetiredHooks(entry, retired));
+  if (cleaned.every((entry, index) => entry === entries[index])) return entries;
+  const kept = cleaned.filter((entry) => entry !== undefined);
+  return kept.length === 0 ? undefined : kept;
+}
+
+const mergeHookEvent = (retired: ReadonlySet<string>): MergeChild => (event, liveEntries, policyEntries) => {
   if (ASSERTED_HOOK_EVENTS.has(event) || !Array.isArray(liveEntries) || !Array.isArray(policyEntries)) {
     return policyEntries;
   }
   const isOwned = (entry: unknown): boolean => policyEntries.some((ownedEntry) => isDeepStrictEqual(entry, ownedEntry));
-  const kept = liveEntries.map(withoutRetiredHooks).filter((entry) => entry !== undefined && !isOwned(entry));
+  const kept = liveEntries.map((entry) => withoutRetiredHooks(entry, retired)).filter((entry) => entry !== undefined && !isOwned(entry));
   return [...kept, ...policyEntries];
 };
 
-const mergePermission: MergeChild = (key, liveRules, policyRules) => {
+// Allow rules an earlier policy granted and this one no longer does; they are removed from your allow rules too.
+export const RETIRED_ALLOW_RULES: ReadonlySet<string> = new Set();
+
+const mergePermission = (retired: ReadonlySet<string>): MergeChild => (key, liveRules, policyRules) => {
   if (key !== 'allow' || !Array.isArray(liveRules) || !Array.isArray(policyRules)) return policyRules;
-  const added = policyRules.filter((rule) => !liveRules.some((liveRule) => isDeepStrictEqual(liveRule, rule)));
-  return [...liveRules, ...added];
+  const kept = liveRules.filter((rule) => !(typeof rule === 'string' && retired.has(rule)));
+  const added = policyRules.filter((rule) => !kept.some((liveRule) => isDeepStrictEqual(liveRule, rule)));
+  return [...kept, ...added];
 };
 
-const MERGE_CHILD: Record<string, MergeChild> = { hooks: mergeHookEvent, permissions: mergePermission };
+/** A live child the policy does not set, as the merge keeps it; undefined drops it. */
+type KeepChild = (key: string, liveValue: unknown) => unknown;
 
 function mergeKey(
   liveValue: unknown,
   policyValue: unknown,
   mergeChild = takePolicy,
+  keepChild: KeepChild = (_key, value) => value,
 ): [unknown, string[], string[]] {
   if (!(isObject(liveValue) && isObject(policyValue))) {
     return [policyValue, isDeepStrictEqual(liveValue ?? null, policyValue) ? [] : [''], []];
@@ -110,8 +126,61 @@ function mergeKey(
     if (!isDeepStrictEqual(merged.get(key) ?? null, mergedValue)) changed.push(key);
     merged.set(key, mergedValue);
   }
-  const kept = Object.keys(liveValue).filter((key) => !Object.hasOwn(policyValue, key));
+  const kept: string[] = [];
+  for (const key of Object.keys(liveValue).filter((key) => !Object.hasOwn(policyValue, key))) {
+    const keptValue = keepChild(key, liveValue[key]);
+    if (keptValue === liveValue[key]) kept.push(key);
+    else {
+      changed.push(key);
+      if (keptValue === undefined) merged.delete(key);
+      else merged.set(key, keptValue);
+    }
+  }
   return [Object.fromEntries(merged), changed, kept];
+}
+
+/** `overlay` over `base`: objects merge key by key, arrays gain the overlay's new items after their own, and any other overlay value wins. */
+function overlaid(base: unknown, overlay: unknown): unknown {
+  if (Array.isArray(base) && Array.isArray(overlay)) {
+    return [...base, ...overlay.filter((item) => !base.some((baseItem) => isDeepStrictEqual(baseItem, item)))];
+  }
+  if (!(isObject(base) && isObject(overlay))) return overlay;
+  const merged: JsonObject = { ...base };
+  for (const [key, value] of Object.entries(overlay)) merged[key] = Object.hasOwn(base, key) ? overlaid(base[key], value) : value;
+  return merged;
+}
+
+export const readJsonPolicy = (policyPath: string): JsonObject => requireObject(JSON.parse(readText(policyPath)));
+
+export const basePolicyFile = (repo = REPO): string => path.join(repo, 'settings.policy.json');
+export const agentPolicyFile = (repo = REPO): string => path.join(repo, 'settings.policy.agent.json');
+
+/** The Claude policy a Mac of `kind` gets from `repo`: the base policy, with the agent overlay over it on an agent Mac. */
+export function claudePolicy(repo: string, kind: MachineKind | undefined): JsonObject {
+  const base = readJsonPolicy(basePolicyFile(repo));
+  return kind === 'agent' ? requireObject(overlaid(base, readJsonPolicy(agentPolicyFile(repo)))) : base;
+}
+
+export function hookCommands(policy: JsonObject): { event: string; matcher?: string; command: string }[] {
+  if (!isObject(policy.hooks)) return [];
+  return Object.entries(policy.hooks).flatMap(([event, entries]) =>
+    (Array.isArray(entries) ? entries : []).flatMap((entry) =>
+      isObject(entry) && Array.isArray(entry.hooks)
+        ? entry.hooks.flatMap((hook) =>
+          isObject(hook) && typeof hook.command === 'string'
+            ? [{ event, ...(typeof entry.matcher === 'string' ? { matcher: entry.matcher } : {}), command: hook.command }]
+            : [])
+        : [],
+    ),
+  );
+}
+
+export interface JsonPolicyOptions {
+  /** A policy merged over the one at `policyPath`: its hook entries and allow rules follow the base ones. */
+  overlayPath?: string;
+  /** Hook commands removed from your hooks, besides RETIRED_HOOK_COMMANDS. */
+  retiredHookCommands?: Iterable<string>;
+  retiredAllowRules?: ReadonlySet<string>;
 }
 
 export function applyJson(
@@ -119,8 +188,10 @@ export function applyJson(
   target: string,
   backupDir: string,
   dry = false,
+  { overlayPath, retiredHookCommands = [], retiredAllowRules = RETIRED_ALLOW_RULES }: JsonPolicyOptions = {},
 ): [string[], string[]] {
-  const policy = requireObject(JSON.parse(readText(policyPath)));
+  const base = readJsonPolicy(policyPath);
+  const policy = overlayPath === undefined ? base : requireObject(overlaid(base, readJsonPolicy(overlayPath)));
   if (!existsSync(target)) {
     if (!dry) {
       mkdirSync(path.dirname(target), { recursive: true });
@@ -128,6 +199,14 @@ export function applyJson(
     }
     return [Object.keys(policy).sort(), []];
   }
+  const retiredHooks = new Set([...RETIRED_HOOK_COMMANDS, ...retiredHookCommands]);
+  const mergeChild: Record<string, MergeChild> = {
+    hooks: mergeHookEvent(retiredHooks),
+    permissions: mergePermission(retiredAllowRules),
+  };
+  const keepChild: Record<string, KeepChild> = {
+    hooks: (_event, entries) => withoutRetiredEntries(entries, retiredHooks),
+  };
   const live = requireObject(JSON.parse(readText(target)));
   const merged = new Map(Object.entries(live));
   const changed: string[] = [];
@@ -136,7 +215,8 @@ export function applyJson(
     const [newValue, subChanged, subKept] = mergeKey(
       Object.hasOwn(live, key) ? live[key] : undefined,
       value,
-      Object.hasOwn(MERGE_CHILD, key) ? MERGE_CHILD[key] : takePolicy,
+      Object.hasOwn(mergeChild, key) ? mergeChild[key] : takePolicy,
+      Object.hasOwn(keepChild, key) ? keepChild[key] : undefined,
     );
     merged.set(key, newValue);
     changed.push(...subChanged.map((subkey) => (subkey === '' ? key : `${key}.${subkey}`)));
@@ -213,14 +293,16 @@ export function applyToml(
   return [changed, tables];
 }
 
-function applyPolicy({ backupDir, dry = false, noCodex = false, codex = false }: { backupDir: string; dry?: boolean; noCodex?: boolean; codex?: boolean }): number {
+function applyPolicy({ backupDir, dry = false, noCodex = false, codex = false, kind }: { backupDir: string; dry?: boolean; noCodex?: boolean; codex?: boolean; kind?: MachineKind }): number {
   const verb = dry ? 'would apply' : 'applied';
-  const [changed, untouched] = applyJson(
-    path.join(REPO, 'settings.policy.json'),
-    path.join(HOME, '.claude/settings.json'),
-    backupDir,
-    dry,
-  );
+  // A human Mac loses the agent hooks an earlier setup wired. A Mac of no known kind keeps them, so a deploy before
+  // anyone sets the kind does not strip the gate off an agent Mac.
+  const agent: JsonPolicyOptions = kind === 'agent'
+    ? { overlayPath: agentPolicyFile() }
+    : kind === 'human'
+      ? { retiredHookCommands: hookCommands(readJsonPolicy(agentPolicyFile())).map(({ command }) => command) }
+      : {};
+  const [changed, untouched] = applyJson(basePolicyFile(), path.join(HOME, '.claude/settings.json'), backupDir, dry, agent);
   console.log(`claude   policy keys ${verb}: ${changed.length > 0 ? changed.join(', ') : 'already current'}`);
   if (untouched.length > 0) console.log(`         left alone: ${untouched.join(', ')}`);
 
@@ -251,10 +333,17 @@ function main(): number {
     { name: '--no-codex' },
     { name: '--codex', help: 'fail if Codex is absent' },
     { name: '--dry-run', help: 'report changes, write nothing' },
+    { name: '--kind', value: 'KIND', help: `${MACHINE_KINDS.join(' or ')}; only agent gets the agent overlay` },
   ]);
   const backupDir = args['--backup-dir'];
   if (typeof backupDir !== 'string') throw new TypeError('--backup-dir must be a string');
+  const kind = args['--kind'];
+  if (kind !== undefined && !isMachineKind(kind)) {
+    console.error(`apply-policy: --kind takes ${MACHINE_KINDS.join(' or ')}, not ${String(kind)}`);
+    return 2;
+  }
   return applyPolicy({
+    kind,
     backupDir,
     dry: args['--dry-run'] === true,
     noCodex: args['--no-codex'] === true,

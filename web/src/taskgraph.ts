@@ -74,6 +74,19 @@ export interface GraphProblems {
   implied: ImpliedWait[];
 }
 
+/** A scroll or two-finger pan moves the graph; with Control held, or Command through `controlScrollFor`, it zooms, as a trackpad pinch does. */
+// No zoom key: React Flow sees a held key only from key presses, which miss the page while it lacks keyboard focus
+export const SCROLL = { panOnScroll: true, zoomActivationKeyCode: null } as const;
+
+type ScrollFields = Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'clientX' | 'clientY' | 'shiftKey' | 'altKey' | 'metaKey' | 'ctrlKey'>;
+
+/** The same scroll with Control held in place of Command, for a scroll with only Command held; React Flow zooms on a Control scroll. */
+export function controlScrollFor(scroll: ScrollFields): ScrollFields | undefined {
+  if (!scroll.metaKey || scroll.ctrlKey) return undefined;
+  const { deltaX, deltaY, deltaMode, clientX, clientY, shiftKey, altKey } = scroll;
+  return { deltaX, deltaY, deltaMode, clientX, clientY, shiftKey, altKey, metaKey: false, ctrlKey: true };
+}
+
 export const CARD_WIDTH = 260;
 /** Every task card's height, on the board and in the graph: the fullest card, a parked parent with two rows of tags, fits whole. */
 export const CARD_HEIGHT = 190;
@@ -459,7 +472,8 @@ function stacks(columns: Sized[][], gap: number) {
 
 const STACK_GAP = 10;
 
-function layoutLevels<M extends Placed & { card: boolean; band: GraphBand }>(members: M[], edges: GraphEdge[]) {
+// with `columns`, every row is a plain grid that wraps after that many nodes, so the graph's shape can follow the pane's
+function layoutLevels<M extends Placed & { card: boolean; band: GraphBand }>(members: M[], edges: GraphEdge[], columns?: number) {
   const level = dependencyLevels(
     members.map((m) => m.id),
     edges,
@@ -494,7 +508,10 @@ function layoutLevels<M extends Placed & { card: boolean; band: GraphBand }>(mem
         .sort((a, b) => level.get(a)! - level.get(b)! || slot.get(a)! - slot.get(b)!)[0] ?? id;
     const groups = new Map<string, M[]>();
     for (const m of row) groups.set(nearestWaiter(m.id), [...(groups.get(nearestWaiter(m.id)) ?? []), m]);
-    const laid = row.length <= LEVEL_ROW_MAX ? grid(row, row.length, NODE_GAP) : stacks([...groups.values()], NODE_GAP);
+    const laid =
+      columns ? grid(row, columns, NODE_GAP)
+      : row.length <= LEVEL_ROW_MAX ? grid(row, row.length, NODE_GAP)
+      : stacks([...groups.values()], NODE_GAP);
     const cards = row.filter((m) => m.card);
     const heading: AreaHeading = {
       root: `level:${n}`,
@@ -549,11 +566,20 @@ const bySlug = (a: { slug: string }, b: { slug: string }) => a.slug.localeCompar
 const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
 const byUnblocks = (a: { unblocks: number }, b: { unblocks: number }) => b.unblocks - a.unblocks;
 
+export interface LayoutOptions {
+  foldDone?: boolean;
+  collapsed?: ReadonlySet<string>;
+  previous?: PreviousLayout;
+  /** The most nodes on one line of a level row or of the Not linked grid; below 1 counts as 1. Nodes inside an open nest keep their own layout. */
+  columns?: number;
+}
+
 /**
  * The tasks the board shows, as cards in a row for each dependency level, with an edge for each task one waits for.
  * Parent links are left to `withSelection`.
  */
-export function taskGraph<T extends GraphTask>(tasks: readonly T[], { status, state = new Set(), labels, onlyParent }: GraphFilters, { foldDone = false, collapsed = new Set<string>(), previous }: { foldDone?: boolean; collapsed?: ReadonlySet<string>; previous?: PreviousLayout } = {}): TaskGraph<T> {
+export function taskGraph<T extends GraphTask>(tasks: readonly T[], { status, state = new Set(), labels, onlyParent }: GraphFilters, { foldDone = false, collapsed = new Set<string>(), previous, columns: asked }: LayoutOptions = {}): TaskGraph<T> {
+  const perLine = asked === undefined ? undefined : Math.max(1, Math.floor(asked));
   const sorted = [...tasks].sort(bySlug);
   const onBoard = new Map(sorted.map((t) => [t.slug, t]));
   const filtered = viewTasks(sorted, 'board', onlyParent).filter((t) => taskShown(t, status, labels) && stateShown(t, state));
@@ -679,11 +705,12 @@ export function taskGraph<T extends GraphTask>(tasks: readonly T[], { status, st
   const laidOut = layoutLevels(
     layoutMembers.filter((m) => layoutLinked.has(m.id)),
     layoutEdges,
+    perLine,
   ).filter((b) => b.position.size > 0);
 
   // a card with no arrow tells nothing about order, so it waits in a compact grid below the levels, split by band
   const unlinkedCards = layoutMembers.filter((m) => !layoutLinked.has(m.id));
-  const columns = gridColumns(Math.max(0, ...laidOut.map((b) => b.width)), GRID_GAP);
+  const columns = perLine ?? gridColumns(Math.max(0, ...laidOut.map((b) => b.width)), GRID_GAP);
   const groups = BANDS.map(({ band, title }) => {
     const inGroup = unlinkedCards.filter((m) => m.band === band);
     return { band, title, count: inGroup.length, ...grid(inGroup, columns, GRID_GAP) };
@@ -739,6 +766,24 @@ export function taskGraph<T extends GraphTask>(tasks: readonly T[], { status, st
   // React Flow needs a parent node before its children.
   const nodes = [...taskNodes, ...ghostNodes].sort((a, b) => depth(a.id) - depth(b.id) || bandRank(a) - bandRank(b) || a.id.localeCompare(b.id));
   return { nodes, edges: drawnEdges, bands, unlinked, width, implied: problems.implied.length, folded: filtered.length - shown.length, problems };
+}
+
+/** The box the view fits: the level rows and the Not linked section, with the padding of their headings. */
+const drawnShape = ({ width, bands, unlinked }: TaskGraph<GraphTask>) => (width + 2 * BAND_PADDING) / (unlinked?.bottom ?? bands.at(-1)!.bottom);
+
+/** The `columns` for `taskGraph` that makes the graph's width over its height nearest `aspect`, the narrower on a tie; 1 for an empty graph. */
+export function fittedColumns(tasks: readonly GraphTask[], filters: GraphFilters, options: Omit<LayoutOptions, 'columns'>, aspect: number): number {
+  const { nodes, bands, unlinked } = taskGraph(tasks, filters, options);
+  if (!nodes.length) return 1;
+  const topLevel = nodes.filter((n) => !n.parentId);
+  const longestRow = Math.max(1, unlinked?.count ?? 0, ...bands.map(({ top, bottom }) => topLevel.filter((n) => n.position.y > top && n.position.y < bottom).length));
+  let best = 1;
+  let bestMiss = Infinity;
+  for (let columns = 1; columns <= longestRow; columns++) {
+    const miss = Math.abs(Math.log(drawnShape(taskGraph(tasks, filters, { ...options, columns }))) - Math.log(aspect));
+    if (miss < bestMiss) [best, bestMiss] = [columns, miss];
+  }
+  return best;
 }
 
 // a second tap on the selected card clears the selection

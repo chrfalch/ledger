@@ -24,7 +24,7 @@ function childWorld(
 ) {
   on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? (thread ?? undefined) : undefined }))
   const session = done({ folder: CWD, removed: false, main: MAIN, repo: 'repo', own, ...(own ? { title: 'part' } : {}), ledgers: [ledger] })
-  return world(on, { [sessionAt(CWD)]: session }, { cwd: CWD, t3, machines, sendHangs })
+  return world(on, { [sessionAt(CWD)]: session }, { cwd: CWD, t3, machines, sendHangs, send: t3 === 'fails' ? 'errors' : 'queues' })
 }
 
 test('a question in a child session wakes the fleet thread its parent records, and is asked as before', plugins, async ($, on) => {

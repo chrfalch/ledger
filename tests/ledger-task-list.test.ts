@@ -399,6 +399,27 @@ test("list --json asks about a bare PR number only in the task's own checkout, a
   assert.equal(readFileSync(`${calls}-folders`, 'utf8'), `2 ${app}\n`, 'only the number of the task with a checkout, asked there');
 });
 
+test('list --json gives a task elsewhere a review state by its github.com PR link, and none by a bare PR number, which this machine cannot ask about', (t) => {
+  const { h, app, calls } = reviewedTasks(t, []);
+  const store = openStore(ledgerPaths(h), 'file', { backgroundSync: false });
+  for (const [slug, pr] of [
+    ['linked', 'https://github.com/me/app/pull/2'],
+    ['numbered', '3'],
+  ]) {
+    const text = ledgerText({ slug, worktree: path.join(h, 'gone', slug), branch: `me/${slug}` }).replace(/^(- branch: .*)$/m, `$1\n- pr: ${pr}\n- stage: pr`);
+    store.active.create(repoKeyOf(app), slug, text);
+  }
+  store.close?.();
+
+  const listed = JSON.parse(ok(ledger(h, app, 'list', '--json'))) as { tasks: { slug: string; elsewhere?: boolean }[] };
+  assert.deepEqual(listed.tasks.map(({ slug, elsewhere }) => ({ slug, elsewhere })).sort((a, b) => a.slug.localeCompare(b.slug)), [
+    { slug: 'linked', elsewhere: true },
+    { slug: 'numbered', elsewhere: true },
+  ]);
+  assert.deepEqual(reviewStates(ok(ledger(h, app, 'list', '--json'))), { linked: 'in-review', numbered: 'none' });
+  assert.equal(existsSync(`${calls}-folders`), false, 'the bare number is asked nowhere');
+});
+
 test('list --json gives a review state to a github.com PR link written as a browser gives it, and asks nothing about one on GitHub Enterprise', (t) => {
   const { h, app, calls } = reviewedTasks(t, [
     { slug: 'slashed', pr: 'https://github.com/me/app/pull/2/', location: ['- stage: pr'] },

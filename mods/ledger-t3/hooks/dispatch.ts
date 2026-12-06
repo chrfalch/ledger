@@ -9,6 +9,7 @@ import {
   goCheckFailedMessage,
   launchedMessage,
   launchFailedMessage,
+  machineCheckFailedMessage,
   noDispatchOfferMessage,
   offerChangedMessage,
   offeredTaskChangedMessage,
@@ -27,6 +28,7 @@ type Approval = PluginState['ledger-t3']['dispatchApproved']
 const dispatchOffer = { plugin: 'ledger-t3', key: 'dispatchOffer' } as const
 const dispatchApproved = { plugin: 'ledger-t3', key: 'dispatchApproved' } as const
 const hereNeedsOperator = { plugin: 'ledger-t3', key: 'hereNeedsOperator' } as const
+const selfLaunch = { plugin: 'ledger-t3', key: 'selfLaunch' } as const
 
 /**
  * The offer this module last wrote. Within one event, the engine gives a hook the first value it read of a state key
@@ -105,6 +107,7 @@ export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun
     await takeOffer($, run.sessionId, run.target)
     return run
   }
+  if (live !== undefined && 'error' in live) return { ...run, stop: { text: machineCheckFailedMessage(run.target, live.error) } }
   const stop = live === undefined ? undefined : await offerMachine($, run)
   return stop === undefined ? run : { ...run, stop }
 }
@@ -119,10 +122,26 @@ async function usePick($: EngineInterface): Promise<string | undefined> {
   }
 }
 
-/** Starts the pick's task in a new T3 thread on the picked machine, which claims it there; nothing here is claimed or armed. */
+/**
+ * Starts the pick's task in a new T3 thread on the picked machine, which claims it there; nothing here is claimed or armed.
+ * The pick is used up by now, so a pass lets this launch by the t3_thread_launch hook, which the engine runs for it.
+ */
 async function launchOn($: EngineInterface, pick: DispatchPick, task: DispatchTask): Promise<string> {
-  const launched = await launchT3Thread($, pick, task)
-  return 'error' in launched ? launchFailedMessage(task.slug, pick.host, launched.error) : launchedMessage(task, pick.host, launched.thread)
+  await $.state.set(selfLaunch, { sessionId: await $.session.id(), target: launchTarget(task), environmentId: pick.environmentId })
+  try {
+    const launched = await launchT3Thread($, pick, task)
+    return 'error' in launched ? launchFailedMessage(task.slug, pick.host, launched.error) : launchedMessage(task, pick.host, launched.thread)
+  } finally {
+    await $.state.set(selfLaunch, null)
+  }
+}
+
+/** Uses up the pass launchOn wrote for this session's own launch of /ledger:go `target` --here on `environmentId`; false, using up nothing, for any other launch. */
+export async function takeSelfLaunch($: EngineInterface, target: string, environmentId: unknown): Promise<boolean> {
+  const { value: pass } = await $.state.get(selfLaunch)
+  if (pass?.sessionId !== (await $.session.id()) || pass.target !== target || pass.environmentId !== environmentId) return false
+  await $.state.set(selfLaunch, null)
+  return true
 }
 
 /** Uses up the machine this session offered for `target`; undefined when it offered none. */
@@ -144,14 +163,15 @@ async function launchOffered($: EngineInterface, { sessionId, target }: GoStart,
 
 /**
  * Asks `ledger dispatch pick` where to start the task, with the target as ledger go gets it, so that the pick resolves
- * `<slug>@<key>` by its key as go does. Undefined, for a start here, when the task is not in the backlog, the pick is this machine, or the
- * pick failed; else the `dispatch:` line for go.md's question, or with dispatch.auto the launch's text, or why nothing
- * starts when the pick of another machine names no task to start there. The last two drop this session's offer, and the
+ * `<slug>@<key>` by its key as go does. Undefined, for a start here, when the task is not in the backlog or the pick is this
+ * machine; else why nothing starts when the pick failed, the `dispatch:` line for go.md's question, or with dispatch.auto
+ * the launch's text, or why nothing starts when the pick of another machine names no task to start there. The last two drop this session's offer, and the
  * launch the operator's pick too, so that no earlier answer starts a thread for the task.
  */
 async function offerMachine($: EngineInterface, { sessionId, target }: GoStart): Promise<Stop | undefined> {
   const picked = await ledgerJson<Picked>($, ['dispatch', 'pick', target])
-  if (!picked.ok || picked.pick === null || picked.pick.here) return undefined
+  if (!picked.ok) return { text: machineCheckFailedMessage(target, picked.error) }
+  if (picked.pick === null || picked.pick.here) return undefined
   const { pick, task } = picked
   if (!isTask(task)) {
     await writeOffer($, null)
@@ -326,4 +346,5 @@ export async function forgetPicks($: EngineInterface): Promise<void> {
   await $.state.set(dispatchApproved, null).catch(() => undefined)
   await writeOffer($, null).catch(() => undefined)
   await $.state.set(hereNeedsOperator, null).catch(() => undefined)
+  await $.state.set(selfLaunch, null).catch(() => undefined)
 }

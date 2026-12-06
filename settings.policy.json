@@ -113,7 +113,22 @@
       "Bash(ledger task gate:*)",
       "Bash(ledger tree show:*)",
       "Bash(ledger tree next:*)",
-      "Bash(ledger tree ready:*)"
+      "Bash(ledger tree ready:*)",
+      "Bash(ledger --help)",
+      "Bash(ledger task --help)",
+      "Bash(ledger tree --help)",
+      "mcp__t3-code__t3_thread_read",
+      "mcp__t3-code__t3_thread_wait",
+      "mcp__t3-code__t3_thread_list",
+      "mcp__t3-code__t3_thread_search",
+      "mcp__t3-code__t3_environment_links",
+      "mcp__t3-code__t3_environment_read",
+      "mcp__t3-code__pull_request_read",
+      "mcp__t3-code__ci_logs",
+      "mcp__argent"
     ]
+  },
+  "enabledPlugins": {
+    "ledger@ledger": true
   }
 }

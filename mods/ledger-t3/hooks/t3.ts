@@ -95,9 +95,9 @@ export async function environmentLinks($: EngineInterface): Promise<{ here: stri
 
 /**
  * Asks T3 Code what runs on this machine and each linked one, and has `ledger dispatch live` write it to the live file.
- * Undefined, with nothing written, outside T3, when links are off, or when the write fails.
+ * Undefined, with nothing written, outside T3 or when links are off; bin/ledger's error when the write fails.
  */
-export async function readLiveMachines($: EngineInterface): Promise<LiveMachines | undefined> {
+export async function readLiveMachines($: EngineInterface): Promise<LiveMachines | { error: string } | undefined> {
   const links = await environmentLinks($)
   if (links === undefined) return undefined
   const { here, linked } = links
@@ -112,7 +112,7 @@ export async function readLiveMachines($: EngineInterface): Promise<LiveMachines
   ])
   const machines = { here, environments: Object.fromEntries(entries) }
   const wrote = await ledgerJson<{ file: string }>($, ['dispatch', 'live', JSON.stringify(machines)])
-  return wrote.ok ? machines : undefined
+  return wrote.ok ? machines : { error: wrote.error }
 }
 
 /** Under the five minutes after which `ledger dispatch pick` ignores the live file, so that a pick never reads one about to expire. */
@@ -197,6 +197,19 @@ export async function currentT3ThreadId($: EngineInterface): Promise<string | un
     return typeof thread === 'string' ? thread : undefined
   } catch {
     return undefined
+  }
+}
+
+/**
+ * Queues `message` in a fresh run of the T3 Code thread `threadId`, which T3 starts once the thread's turn ends; false
+ * outside T3 or on a failure.
+ */
+export async function queueInFreshT3Run($: EngineInterface, threadId: string, message: string): Promise<boolean> {
+  try {
+    const { isError } = await $.mcp.call('t3-code', 't3_thread_send', { threadId, message, mode: 'queue', freshContext: true })
+    return !isError
+  } catch {
+    return false
   }
 }
 

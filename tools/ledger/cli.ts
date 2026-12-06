@@ -14,6 +14,7 @@ import { limitCloneGitCalls } from './clone.js';
 import { systemClock, type Clock } from './clock.js';
 import { deployLatest } from './deploy-latest.js';
 import { offlineHosts, pickMachine, readLiveData, writeLiveData } from './dispatch.js';
+import { driftLines } from './drift.js';
 import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
@@ -104,7 +105,7 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findTasks, keyOf, mainsHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedCheckout, storedRepo, taskRef, theTask, type Task } from './tasks.js';
+import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, keyOf, mainsHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedCheckout, storedRepo, taskRef, theTask, type Task } from './tasks.js';
 import { archiveView, listView, parentView, writtenBranch, type ArchiveRow } from './views.js';
 import {
   blockTask,
@@ -183,13 +184,14 @@ function listed(task: Task, retiredCopyOf?: string) {
 }
 
 /**
- * What GitHub says of the PR of each task that can have a review state: one with a PR that is neither done, retired nor
- * elsewhere, the tasks ledger serve polls. Each PR is asked once, all at once; a task GitHub gives no answer for is left out.
+ * What GitHub says of the PR of each task that can have a review state: one with a PR that is neither done nor retired,
+ * the tasks ledger serve polls, an elsewhere one too. Each PR is asked once, all at once; a task GitHub gives no answer
+ * for is left out.
  */
 function reviewedPrs(tasks: Task[]): Map<Task, PrFacts> {
   const asked = tasks.flatMap((task) => {
     const { pr } = task.ledger.location;
-    const query = pr === undefined || task.status === 'done' || task.place === 'archive' || task.elsewhere ? undefined : prQuery(pr, task.repo, task.main);
+    const query = pr === undefined || task.status === 'done' || task.place === 'archive' ? undefined : prQuery(pr, task.repo, task.main);
     return query === undefined ? [] : [{ task, query }];
   });
   const facts = prFacts(asked.map(({ query }) => query));
@@ -303,6 +305,9 @@ function goRepo(context: Context, slug: string, repo: string, { asKey, readOnly 
   );
 }
 
+/** The readOnly failure of repoHere: the task's repo has no checkout on this machine, and only `ledger go` clones it. */
+class NoCheckoutHere extends Failure {}
+
 /**
  * This machine's checkout of the repo whose key, alias or label `repo` is, with that repo's key; the `- main:` of the
  * ledger of `slug` in that repo is the stored path checkoutHere tries first, and with no checkout here of a repo that has
@@ -318,7 +323,7 @@ function repoHere({ cwd, paths, store }: Context, slug: string, repo: string, { 
     const checkout = checkoutHere(store, stored, task?.main, checkoutsOf(cwd));
     if (checkout !== undefined) return { main: checkout, key };
     if (task !== undefined && !task.elsewhere) {
-      if (readOnly) fail(`${slug} is a task of the repo ${key}, which has no checkout on this machine. ledger go ${slug}@${key} clones it.`, 3);
+      if (readOnly) throw new NoCheckoutHere(`${slug} is a task of the repo ${key}, which has no checkout on this machine. ledger go ${slug}@${key} clones it.`, 3);
       const clone = checkoutForGo(store, paths.home, slug, stored);
       if (clone !== undefined) return clone;
     }
@@ -552,7 +557,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .option('--no-pr-check', 'do not ask GitHub about PRs, and so never mark a task done or give one a reviewState')
       .option(
         '--json',
-        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task that recorded the T3 Code thread it last ran in has "thread" and, when known, "environment", the T3 environment of that thread. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task has no reviewState when it is done, retired or elsewhere, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
+        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task that recorded the T3 Code thread it last ran in has "thread" and, when known, "environment", the T3 environment of that thread. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task elsewhere, on another machine, gets one too. A task has no reviewState when it is done or retired, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
       )
       .action(({ archived = false, label = [], prCheck }: { archived?: boolean; prCheck: boolean } & LabelOption) => {
         const labels = labelsOf(label);
@@ -1307,25 +1312,29 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   dispatch
     .command('pick')
     .description('Pick a machine using its disk space and live T3 activity.')
-    .argument('<slug>', 'the task, or <slug>@<key> to name its repo by its key as ledger go does, with no pull or clone: with no checkout here, it fails when the key has a live task of that slug not active on another machine, else tries a folder of that name; for a parent, the child task that ledger go would start')
+    .argument('<slug>', 'the task, or <slug>@<key> to name its repo by its key as ledger go does, with no pull or clone: with no checkout here, it picks no machine when the key has a live task of that slug not active on another machine, else tries a folder of that name; for a parent, the child task that ledger go would start')
     .option('--repo <path>', 'a folder in the checkout of the task')
     .option('--json', JSON_HELP)
     .action((name: string, { repo }: { repo?: string }) => {
+      const noPick = (reason: string) => (json ? console.log(JSON.stringify({ ok: true, pick: null, reason })) : print(reason));
       const { slug, atRepo } = slugAndRepo(name, repo);
+      const unknown = `No task ledger has the slug ${slug}.`;
       store ??= openToRead(paths, readStorage(home));
-      if (!store) fail(`No task ledger has the slug ${slug}.`);
-      const named = atRepo === undefined ? undefined : goRepo({ paths, cwd, store }, slug, atRepo, { asKey: true, readOnly: true });
+      if (!store) return noPick(unknown);
+      let named: GoRepo | undefined;
+      try {
+        named = atRepo === undefined ? undefined : goRepo({ paths, cwd, store }, slug, atRepo, { asKey: true, readOnly: true });
+      } catch (error) {
+        if (error instanceof NoCheckoutHere) return noPick(error.message);
+        throw error;
+      }
       const ref = named === undefined ? taskRef(repo === undefined ? cwd : path.resolve(cwd, repo), slug, store) : { slug, main: named.main };
       const tasks = findTasks(store);
       const { picked, live } = goTarget({ paths, cwd, store }, tasks, ref, named?.key);
-      // A retired task has no live ledger, so its archive copy answers with its status; a missing one fails here.
+      if (live === undefined && findNamedOfOneRepo(tasks, picked).length === 0) return noPick(unknown);
+      // A retired task has no live ledger, so its archive copy answers with its status.
       const task = live ?? theTask(tasks, picked);
-      if (task.status !== 'backlog') {
-        const reason = `${task.slug} is ${task.status}, not in the backlog`;
-        if (json) console.log(JSON.stringify({ ok: true, pick: null, reason }));
-        else print(reason);
-        return;
-      }
+      if (task.status !== 'backlog') return noPick(`${task.slug} is ${task.status}, not in the backlog`);
       const now = runClock().now();
       const result = pickMachine({
         thisHost: store.host ?? readHost(home),
@@ -1364,9 +1373,17 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       }
     });
   program
+    .command('drift')
+    .description(
+      "Print where this Mac differs from the Claude policy of this checkout, one issue a line, and nothing when it does not: allow rules and hooks missing from ~/.claude/settings.json, policy keys not applied, a machine kind not set, agent hooks not linked on an agent Mac or still run on another, a permission mode set here, local allow rules the policy could hold, and how far this checkout is behind the origin ref it last fetched. It never fetches and always exits 0; when it cannot check, it prints one line that starts with drift check failed:.",
+    )
+    .action(() => {
+      for (const line of driftLines(paths.home, LEDGER_REPO)) runConsole().log(line);
+    });
+  program
     .command('serve')
     .description(
-      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: / and /index.html, the task page, built with Vite on the first request, /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port> gets 403. /events opens with a hello event that carries the task list and boards, the task board of each repo, then sends a snapshot event each time either changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh every 3 minutes about each PR of a task that is not done, retired or on another machine. From that answer each task row of /tasks, hello and snapshot gets the reviewState that ledger list --json gives, and a change of it is a snapshot. No row carries reviewState until the first PR poll ends, about 3 minutes after the server starts. On its own it writes only for the merged PR of a waiting task: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1.',
+      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: / and /index.html, the task page, built with Vite on the first request, /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port> gets 403. /events opens with a hello event that carries the task list and boards, the task board of each repo, then sends a snapshot event each time either changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh about each PR of a task that is neither done nor retired, a task on another machine too: first once the first task list loads, then every 3 minutes. From that answer each task row of /tasks, hello and snapshot gets the reviewState that ledger list --json gives, and a change of it is a snapshot. On its own it writes only for the merged PR of a waiting task on this machine: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1.',
     )
     .option('--port <n>', 'the port to listen on', String(DEFAULT_PORT))
     .action(async ({ port }: { port: string }) => {

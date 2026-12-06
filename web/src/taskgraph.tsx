@@ -1,4 +1,4 @@
-import { Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Node, type NodeProps } from '@xyflow/react';
+import { Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow, useViewportStore, type Node, type NodeProps } from '@xyflow/react';
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useReducer, useState, type ComponentProps } from 'react';
 import type { BoardTask, TaskBoard } from '../../tools/ledger/board.ts';
 import { cardState, type CardState, type StateFilter } from './cardstate.ts';
@@ -10,11 +10,14 @@ import {
   blockedBy,
   fitKey,
   fitKeyOf,
+  fittedColumns,
   GROUP_HEADING_HEIGHT,
   hoverAfter,
   layoutOf,
   liveFocus,
   problemsLabel,
+  SCROLL,
+  controlScrollFor,
   searchFocus,
   taskGraph,
   toggleSelection,
@@ -86,6 +89,20 @@ const STATE_WORD: Record<CardState, string> = {
   ready: 'Ready',
 };
 const SHARED_START_MIN = 5;
+
+// A native listener, not onWheelCapture: React's wheel listeners are passive and cannot cancel the scroll
+function zoomOnCommandScroll(flow: HTMLDivElement | null) {
+  if (!flow) return;
+  const onWheel = (event: WheelEvent) => {
+    const control = controlScrollFor(event);
+    if (!control || !event.target) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.target.dispatchEvent(new WheelEvent('wheel', { ...control, bubbles: true, cancelable: true }));
+  };
+  flow.addEventListener('wheel', onWheel, { capture: true, passive: false });
+  return () => flow.removeEventListener('wheel', onWheel, { capture: true });
+}
 
 const sharedStarts = new WeakMap<TaskBoard, Set<string>>();
 /** Name starts, such as "spm", that at least SHARED_START_MIN tasks of the board share. */
@@ -243,6 +260,17 @@ function ZoomToActiveButton({ ids, zoomed, onClick }: { ids: readonly string[]; 
   );
 }
 
+/** Hands the flow pane's width over its height to `onRelayout`. */
+function RelayoutButton({ onRelayout }: { onRelayout: (aspect: number) => void }) {
+  const width = useViewportStore((s) => s.width);
+  const height = useViewportStore((s) => s.height);
+  return (
+    <button className="status-chip" disabled={!width || !height} title="Lay the graph out again to fit the window" onClick={() => onRelayout(width / height)}>
+      Re-layout
+    </button>
+  );
+}
+
 // Enter in the search fits the view to what it finds, as Zoom to active does
 /** The board's filter bar, inside the flow, so Enter in its search box can fit the view to the `found` nodes. */
 function GraphFilterBar({ found, onFit, ...props }: ComponentProps<typeof BoardFilterBar> & { found: readonly string[]; onFit: () => void }) {
@@ -369,15 +397,26 @@ export function TaskGraphView({ board, selected, onSelect, onlyParent, onOnlyPar
       if (!next.delete(slug)) next.add(slug);
       return next;
     });
-  const fitOn = fitKeyOf({ status: filter, state: stateFilter, labels: labelFilter, onlyParent }, showDone);
-  const layOut = (previous?: PreviousLayout) =>
-    taskGraph(board.tasks, { status: filter, state: stateFilter, labels: labelFilter, onlyParent }, { foldDone: !showDone, collapsed: collapsedNests, previous });
-  // a refresh lays the graph out from where its cards were, and they glide there; a new filter starts afresh
-  const [laid, setLaid] = useState(() => ({ board, fitOn, collapsedNests, graph: layOut(), glide: false }));
+  const filters = { status: filter, state: stateFilter, labels: labelFilter, onlyParent };
+  const options = { foldDone: !showDone, collapsed: collapsedNests };
+  const fitOn = fitKeyOf(filters, showDone);
+  // Re-layout's row width holds until the filters change; a resize alone lays nothing out again
+  const [fitted, setFitted] = useState<{ fitOn: string; columns: number }>();
+  const [relayouts, setRelayouts] = useState(0);
+  // dropped, not just ignored, so going back to the earlier filters does not bring the old width back
+  if (fitted && fitted.fitOn !== fitOn) setFitted(undefined);
+  const columns = fitted?.fitOn === fitOn ? fitted.columns : undefined;
+  const relayout = (aspect: number) => {
+    setFitted({ fitOn, columns: fittedColumns(board.tasks, filters, options, aspect) });
+    setRelayouts((n) => n + 1);
+  };
+  const layOut = (previous?: PreviousLayout) => taskGraph(board.tasks, filters, { ...options, previous, columns });
+  // a refresh lays the graph out from where its cards were, and they glide there; a new filter or row width starts afresh
+  const [laid, setLaid] = useState(() => ({ board, fitOn, collapsedNests, columns, relayouts, graph: layOut(), glide: false }));
   let current = laid;
-  if (laid.board !== board || laid.fitOn !== fitOn || laid.collapsedNests !== collapsedNests) {
-    const sameView = laid.fitOn === fitOn;
-    current = { board, fitOn, collapsedNests, graph: layOut(sameView ? layoutOf(laid.graph) : undefined), glide: sameView && laid.board !== board };
+  if (laid.board !== board || laid.fitOn !== fitOn || laid.collapsedNests !== collapsedNests || laid.columns !== columns || laid.relayouts !== relayouts) {
+    const sameView = laid.fitOn === fitOn && laid.columns === columns && laid.relayouts === relayouts;
+    current = { board, fitOn, collapsedNests, columns, relayouts, graph: layOut(sameView ? layoutOf(laid.graph) : undefined), glide: sameView && laid.board !== board };
     setLaid(current);
   }
   const { graph, glide } = current;
@@ -458,6 +497,7 @@ export function TaskGraphView({ board, selected, onSelect, onlyParent, onOnlyPar
               dispatchZoom({ type: 'click', ids: live });
             }}
           />
+          {graph.nodes.length > 0 && <RelayoutButton onRelayout={relayout} />}
           {(graph.folded > 0 || showDone) && (
             <button className="status-chip" aria-pressed={showDone} onClick={() => setShowDone(!showDone)}>
               {showDone ? 'Fold done tasks' : `${graph.folded} done folded · show`}
@@ -466,7 +506,7 @@ export function TaskGraphView({ board, selected, onSelect, onlyParent, onOnlyPar
           <ProblemsChip problems={graph.problems} open={problemsOpen} onToggle={() => setProblemsOpen(!problemsOpen)} />
         </GraphFilterBar>
         {problemsOpen && <ProblemsPanel problems={graph.problems} nodes={graph.nodes} onSelect={onSelect} onClose={closeProblems} />}
-        <div className={glide ? 'task-graph-flow gliding' : 'task-graph-flow'}>
+        <div className={glide ? 'task-graph-flow gliding' : 'task-graph-flow'} ref={zoomOnCommandScroll}>
           {graph.nodes.length === 0 ? (
             <p className="muted small board-empty">{board.tasks.length ? 'No task matches the chosen filters.' : 'This repo has no Ledger tasks yet.'}</p>
           ) : (
@@ -486,9 +526,10 @@ export function TaskGraphView({ board, selected, onSelect, onlyParent, onOnlyPar
                 edgesFocusable={false}
                 elementsSelectable={false}
                 minZoom={0.1}
+                {...SCROLL}
                 proOptions={{ hideAttribution: true }}
               >
-                <FitWhenLaidOut fitOn={fitOn} onFit={onFit} />
+                <FitWhenLaidOut fitOn={`${fitOn} ${relayouts}`} onFit={onFit} />
                 <Background gap={20} size={1} />
                 {/* These buttons move the view without a user event, so React Flow sends them no onMoveStart. */}
                 <Controls showInteractive={false} onFitView={onFit} onZoomIn={onFit} onZoomOut={onFit} />

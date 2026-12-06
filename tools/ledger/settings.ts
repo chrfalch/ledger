@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isMachineKind, type MachineKind } from '../machine-kind.js';
 import { fail, Failure } from './failure.js';
 import { exists, writeAtomic } from './files.js';
 import { withLock } from './lock.js';
@@ -127,6 +128,12 @@ export function readHost(home: string): string {
   }
   if (typeof host === 'string' && isHostLabel(host)) return host;
   return fail(`"host" in ${shown} is ${JSON.stringify(host)}. Set "host" there to ${SET_HOST}.`);
+}
+
+/** What this Mac is for: "machineKind" in ~/.claude/ledger-settings.json; undefined without it or for a value of no known kind. */
+export function readMachineKind(home: string): MachineKind | undefined {
+  const { machineKind } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
+  return isMachineKind(machineKind) ? machineKind : undefined;
 }
 
 /** Why readHost fails; undefined when it gives a host label. */
