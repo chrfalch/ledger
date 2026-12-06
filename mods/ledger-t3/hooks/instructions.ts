@@ -108,10 +108,17 @@ export const launchedMessage = (task: DispatchTask, host: string, thread: string
   `Started ${task.slug} on ${host}: a new T3 thread there runs /ledger:go ${launchTarget(task)} --here: ${thread}. This session and its task are unchanged, and nothing was claimed here.`
 
 export const launchFailedMessage = (slug: string, host: string, error: string): string =>
-  `Could not start ${slug} on ${host}. ${sentence(error)} Nothing changed.`
+  `Could not start ${slug} on ${host}. ${sentence(error)} Nothing was started.`
 
 export const dispatchFailedMessage = (target: string, error: string): string =>
   `Could not start ${target} on the machine offered for it. ${sentence(error)} Nothing was started.`
+
+export const startedCleanupFailedMessage = (target: string, host: string, error: string): string =>
+  `Started ${target} on ${host} in a new T3 thread, but clearing the launch pass afterwards failed. ${sentence(error)} The thread runs the task. Do not start ${target} again.`
+
+/** A failed launch of the operator's pick of `host`, whose offer stays for the rest of the turn. */
+export const offerKeptMessage = (failure: string, host: string): string =>
+  `${failure} The offer of ${host} is kept for this turn, but the operator's pick is used up. Once the cause is fixed, ask the operator the same question again, with the option "${startOnOption(host)}". No retry runs without that answer.`
 
 export const machineCheckFailedMessage = (target: string, error: string): string =>
   `Could not check which machine should start ${target}. ${sentence(error)} Nothing was started. Type /ledger:go ${target} to try again, or /ledger:go ${target} --here to start it on this machine.`

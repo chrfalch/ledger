@@ -410,7 +410,10 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    stops with the text of the launch: `launchT3Thread` in `t3.ts` calls
    `t3_thread_launch` with `/ledger:go <slug>@<key> --here`, where
    `<slug>@<key>` is the `task` the pick printed, with the key of its repo, so the machine that gets
-   the task does not pick again, and starts that task of that repo. With `dispatch.auto`, the hook
+   the task does not pick again, and starts that task of that repo. A
+   launch that T3 refuses, or that throws, puts the offer back for the rest
+   of the turn, but not the approval: the operator's new "Start on <host>"
+   answer to the same question allows one retry. With `dispatch.auto`, the hook
    launches at once. Fleet runs the same pick in Bash, from
    `mods/ledger-t3/commands/fleet.md`. The add-on's `Bash` hook stores
    what it printed as the `dispatchOffer` too, marked `fleet`, only when the
