@@ -1,25 +1,56 @@
 import type { EngineInterface, PluginState, Register } from 'claude-code'
 
+import { message } from './cli'
 import {
   approveAnswer,
   approveRelayedHere,
   dropApproval,
   forgetPicks,
-  offerFleetPick,
+  isRunOf,
   offerWritten,
   RELAYED_HERE,
-  relayedHereTarget,
+  relayedHere,
   takeDispatch,
   takeGoStart,
   takeGoToken,
   takeSelfLaunch,
   type GoRun,
 } from './dispatch'
-import { CONTINUE_TYPED, DEPLOY_IN_T3, DISPATCH_FIELD, DISPATCH_IN_T3, goCheckFailedMessage, HELP_IN_T3, LAUNCH_FROM_SUBAGENT, launchUnpickedMessage, prWatchInstruction, queueInstruction, statusFailedMessage } from './instructions'
+import {
+  askedParentMessage,
+  childQuestionMessage,
+  CONTINUE_TYPED,
+  DEPLOY_IN_T3,
+  DISPATCH_FIELD,
+  DISPATCH_IN_T3,
+  goCheckFailedMessage,
+  HELP_IN_T3,
+  instructionLeftOutMessage,
+  LAUNCH_FROM_SUBAGENT,
+  launchUnpickedMessage,
+  newTaskNotQueuedMessage,
+  notQueuedInT3Message,
+  PARENT_RUN_FIELD,
+  parentRunInT3,
+  prWatchInstruction,
+  queueInstruction,
+  statusFailedMessage,
+} from './instructions'
 import { readSession, type Session } from './session'
-import { dispatchPickSlug, isLedgerRetire, runsDispatchPick, runsLedgerRetire, runsLedgerTaskPr } from './shell'
+import { isLedgerRetire, runsDispatchPick, runsLedgerRetire, runsLedgerTaskPr } from './shell'
 import { statusText } from './status'
-import { callT3, currentT3ThreadId, environmentLinks, liveFileFresh, queueInFreshT3Run, readLiveMachines, renameT3Thread, settleT3Thread, unsettleT3Thread } from './t3'
+import {
+  currentT3ThreadId,
+  environmentLinks,
+  findCurrentT3Thread,
+  liveFileFresh,
+  queueInFreshT3Run,
+  readLiveMachines,
+  renameT3Thread,
+  sendToT3Thread,
+  settleT3Thread,
+  unsettleT3Thread,
+} from './t3'
 
 const threadTitle = { plugin: 'ledger-t3', key: 'threadTitle' } as const
 const queued = { plugin: 'ledger-t3', key: 'queued' } as const
@@ -37,10 +68,29 @@ async function armed($: EngineInterface): Promise<Arm | undefined> {
   return (await $.state.get(ledgerArmed)).value
 }
 
-/** Queues `go <slug>` in a fresh run of the calling T3 Code thread, as the model is told to; false outside a thread or on a failure. */
-async function queueGo($: EngineInterface, slug: string): Promise<boolean> {
-  const thread = await currentT3ThreadId($)
-  return thread !== undefined && (await queueInFreshT3Run($, thread, `go ${slug}`))
+/** Queues `go <slug>` in a fresh run of the calling T3 Code thread, as the model is told to; the log line why not, outside a thread or on a failure. */
+async function queueGo($: EngineInterface, slug: string): Promise<string | undefined> {
+  const found = await findCurrentT3Thread($)
+  if ('error' in found) return notQueuedInT3Message(slug, found.error)
+  const sent = await queueInFreshT3Run($, found.thread, `go ${slug}`)
+  return 'error' in sent ? notQueuedInT3Message(slug, sent.error, found.thread) : undefined
+}
+
+/**
+ * Queues `go <slug>` for a typed /ledger:go of an existing task; whether it did. A typed go it does not queue gets a log
+ * line why, as nothing else would show that the session waits for someone to type it.
+ */
+async function continueTypedGo($: EngineInterface, arm: Arm): Promise<boolean> {
+  if (!typedSwitch(arm) || arm.mode !== 'go') return false
+  const why = 'isNew' in arm ? newTaskNotQueuedMessage(arm.slug) : await queueGo($, arm.slug)
+  if (why !== undefined) await log($, why)
+  return why === undefined
+}
+
+async function log($: EngineInterface, line: string): Promise<void> {
+  try {
+    await $.ui.log(line)
+  } catch {}
 }
 
 /**
@@ -80,37 +130,41 @@ async function titleClaimedThread($: EngineInterface, slug: string): Promise<voi
   await titleThread($, title ?? slug)
 }
 
+type Questions = Parameters<typeof childQuestionMessage>[3]
+
 /**
- * Queues a message to the T3 thread of the parent of the session's own task, so that the parent learns its child waits
- * on the operator; retire wakes it only once the child is done. A wake that fails is dropped.
+ * Sends the questions of the question box of the session's own task to the T3 thread of the parent's run that started the
+ * task, which answers them for the operator. That thread, or undefined when the box is the operator's: the task was not
+ * started so, the send failed, or `limit` aborted before the send, as the box shows by then.
  */
-async function wakeParentOnQuestion($: EngineInterface): Promise<void> {
+async function askParent($: EngineInterface, questions: Questions, limit: AbortSignal): Promise<string | undefined> {
   try {
     const thisThread = await $.env.get('T3CODE_THREAD_ID')
-    if (thisThread === undefined || thisThread === '') return
+    if (thisThread === undefined || thisThread === '') return undefined
     const session = await readSession($, await $.session.cwd())
     const task = session?.own === true && session.ledgers.length === 1 ? session.ledgers[0] : undefined
-    const parent = task?.parent
-    if (task === undefined || parent?.thread === undefined || parent.thread.thread === thisThread) return
-    const { thread, environment } = parent.thread
+    const startedBy = task?.startedBy
+    if (task === undefined || startedBy === undefined || startedBy.thread === thisThread) return undefined
+    const here = (await environmentLinks($))?.here
     // Unknown links leave the environment in: a send to this machine by its id beats one to the wrong machine.
-    const elsewhere = environment !== undefined && environment !== (await environmentLinks($))?.here
-    await callT3($, 't3_thread_send', {
-      threadId: thread,
-      ...(elsewhere ? { environmentId: environment } : {}),
-      mode: 'queue',
-      message: `Child ${task.slug} of ${parent.slug} asks a question.`,
-    })
-  } catch {}
+    const elsewhere = startedBy.environment !== here ? startedBy.environment : undefined
+    if (limit.aborted) return undefined
+    const sent = await sendToT3Thread($, startedBy.thread, childQuestionMessage(task.slug, thisThread, here, questions), elsewhere)
+    return sent ? startedBy.thread : undefined
+  } catch {
+    return undefined
+  }
 }
 
-/** The longest a question waits on its parent wake; a wake still running then goes on without it. */
-const PARENT_WAKE_LIMIT_MS = 3000
+/** The longest a question waits on its send to the parent's thread; the operator gets the box after that. */
+const PARENT_ASK_LIMIT_MS = 3000
 
-async function wakeParentWithin($: EngineInterface): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined
+async function askParentWithin($: EngineInterface, questions: Questions): Promise<string | undefined> {
+  const limit = new AbortController()
+  const expired = new Promise<undefined>(resolve => limit.signal.addEventListener('abort', () => resolve(undefined)))
+  const timer = setTimeout(() => limit.abort(), PARENT_ASK_LIMIT_MS)
   try {
-    await Promise.race([wakeParentOnQuestion($), new Promise<void>(resolve => (timer = setTimeout(resolve, PARENT_WAKE_LIMIT_MS)))])
+    return await Promise.race([askParent($, questions, limit.signal), expired])
   } finally {
     clearTimeout(timer)
   }
@@ -182,15 +236,15 @@ export const register: Register = on => {
   // the run T3 starts, so the ledger mod must not clear the session or send `go <slug>` itself.
   // A typed /ledger:go of an existing task whose model queued nothing has the go queued here. A new task is left out, as
   // go.md may not make it. The ledger mod reads the completed arm back before it decides to clear, so this send lands first.
-  // A queued record that cannot be read or cleared marks nothing, as a record left behind would mark a later arm of the
-  // same task. The session then clears, though T3 may still start the queued run.
+  // A queued record that cannot be read leaves the go to queue here: it may hide the model's own send, but a second queued
+  // go beats a session that nothing continues. A record that cannot be cleared marks nothing, as a record left behind
+  // would mark a later arm of the same task. The session then clears, though T3 may still start the queued run.
   on('state.set', { plugin: 'ledger', key: 'armed' }, async ($, e, next) => {
     const arm = e.value
     const forgetQueued = () => $.state.set(queued, null).then(() => true, () => false)
     if (arm?.phase === 'complete') {
       const recorded = await $.state.get(queued).then(({ value }) => value ?? null, () => undefined)
-      const continued =
-        recorded === arm.slug || (recorded === null && typedSwitch(arm) && arm.mode === 'go' && !('isNew' in arm) && (await queueGo($, arm.slug)))
+      const continued = recorded === arm.slug || ((recorded ?? null) === null && (await continueTypedGo($, arm)))
       const forgotten = await forgetQueued()
       return next(forgotten && continued ? { ...e, value: { ...arm, continuedElsewhere: true } } : e)
     }
@@ -271,10 +325,19 @@ export const register: Register = on => {
     if (e.skill !== 'ledger:go' && e.skill !== 'ledger:next') return prompt
     const lines = prompt.text.split('\n')
     if (e.skill === 'ledger:go' && lines.some(line => line.startsWith(`${DISPATCH_FIELD} `))) return { ...prompt, text: `${DISPATCH_IN_T3}\n\n${prompt.text}` }
+    const parent = e.skill === 'ledger:go' ? lines.find(line => line.startsWith(`${PARENT_RUN_FIELD} `))?.slice(PARENT_RUN_FIELD.length + 1) : undefined
+    if (parent !== undefined) return { ...prompt, text: `${parentRunInT3(parent)}\n\n${prompt.text}` }
     const marker = lines.indexOf(CONTINUE_TYPED)
-    const arm = marker === -1 ? undefined : await armed($)
-    if (!typedSwitch(arm)) return prompt
-    lines.splice(marker + 1, 0, queueInstruction(arm.slug))
+    if (marker === -1) return prompt
+    const read = await armed($).then(
+      arm => ({ arm }),
+      (error: unknown) => ({ error: `The ledger mod's arm could not be read: ${message(error)}` }),
+    )
+    if ('error' in read || !typedSwitch(read.arm)) {
+      await log($, instructionLeftOutMessage(e.skill, 'error' in read ? read.error : 'No typed /ledger:go or /ledger:next is armed.'))
+      return prompt
+    }
+    lines.splice(marker + 1, 0, queueInstruction(read.arm.slug))
     return { ...prompt, text: lines.join('\n') }
   })
 
@@ -322,7 +385,7 @@ export const register: Register = on => {
   // A hook that throws here is skipped and the write lands as the ledger mod made it, which starts the task here.
   on('state.set', { plugin: 'ledger', key: 'goStart' }, async ($, e, next) => {
     if (!e.value) return next(e)
-    const run = goRun?.target === e.value.target ? goRun : undefined
+    const run = goRun !== undefined && isRunOf(goRun, e.value.target) ? goRun : undefined
     return next({ ...e, value: await takeGoStart($, e.value, run) })
   })
 
@@ -336,30 +399,14 @@ export const register: Register = on => {
     return { result: { success: true, commandName: 'ledger-t3:status', status: 'inline' as const }, context: [await statusText($)] }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: statusFailedMessage(next.error.message ?? next.error.kind) }))
 
-  // fleet.md picks a machine for each child with `ledger dispatch pick`, which reads the live file these refresh.
-  on('command.run', { command: 'ledger-t3:fleet' }, async ($, e, next) => {
-    await readLiveMachines($)
-    return next(e)
-  }).catch(async ($, e, next) => next(e))
-
-  on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
-    if (skillName(e.skill) === 'ledger-t3:fleet') await readLiveMachines($)
-    return next(e)
-  }).catch(async ($, e, next) => next(e))
-
-  // A fleet run picks again in later rounds, by then often more than five minutes after its start wrote the live file.
-  // Its pick replaces this session's offer, as the pick of /ledger:go does, so that an answer approves that machine only.
-  // A subagent's pick offers nothing: the operator answers the main session's question about the main session's pick.
+  // `ledger dispatch pick` ignores a live file more than five minutes old.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     if (runsDispatchPick(e.command) && !(await liveFileFresh($))) await readLiveMachines($)
-    const ran = await next(e)
-    const slug = e.agentId === undefined ? dispatchPickSlug(e.command) : undefined
-    if (slug !== undefined) await offerFleetPick($, slug, ran.result?.stdout ?? '')
-    return ran
+    return next(e)
   }).catch(async ($, e, next) => next(e))
 
-  // fleet.md launches a child on another machine itself. The receiving machine runs that message's /ledger:go --here with
-  // no pick of its own, so the launch may go only to the machine the operator picked, or with dispatch.auto the one picked.
+  // The receiving machine runs a launch's /ledger:go --here with no pick of its own, so only this mod's own launch passes,
+  // or a launch to the machine the operator picked.
   on('tool.call', { tool: 'mcp__t3-code__t3_thread_launch' }, async ($, e, next) => {
     const target = typeof e.message === 'string' ? RELAYED_HERE.exec(e.message.trim())?.[1] : undefined
     if (target === undefined) return next(e)
@@ -369,9 +416,10 @@ export const register: Register = on => {
     return (await takeDispatch($, target, e.environmentId)) ? next(e) : { deny: launchUnpickedMessage(target) }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
 
+  // A child task its parent's thread started asks that thread, which answers for the operator, and waits for its reply.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
-    if (e.agentId === undefined) await wakeParentWithin($)
-    return next(e)
+    const parent = e.agentId === undefined && e.answers === undefined ? await askParentWithin($, e.questions) : undefined
+    return parent === undefined ? next(e) : { deny: askedParentMessage(parent) }
   }).catch(async ($, e, next) => next(e))
 
   // The offer is taken before the box shows, so that an answer approves the machine the operator saw.
@@ -390,8 +438,8 @@ export const register: Register = on => {
   // T3 delivers a launch on another machine as a plain prompt after its relay line, which only the model can act on.
   on('prompt.submit', async ($, e, next) => {
     if (e.command !== undefined) return next(e)
-    const target = relayedHereTarget(e.text)
-    const line = target === undefined ? undefined : await approveRelayedHere($, target)
+    const relayed = relayedHere(e.text)
+    const line = relayed === undefined ? undefined : await approveRelayedHere($, relayed)
     return next(line === undefined ? e : { ...e, context: [...(e.context ?? []), line] })
   }).catch(async ($, e, next) => next(e))
 }

@@ -8,24 +8,13 @@ const plugins = { plugins: [LEDGER] }
 
 // /ledger:help
 
-const fleetLine = (help: string | undefined) => (help ?? '').split('\n').find(line => line.startsWith('- `/ledger-t3:fleet <parent>`'))
-
-test('/ledger:help lists the ledger mod\'s commands, then /ledger-t3:fleet, which an agent may start and a retired child wakes', plugins, async ($, on) => {
+test('/ledger:help lists the ledger mod\'s commands first, and no /ledger-t3:fleet', plugins, async ($, on) => {
   world(on, {}, { cwd: CWD })
 
   const { text } = await $.command.run({ command: 'ledger:help' })
 
   expect(text).toStartWith(`${CORE_HELP}\n`)
-  expect(fleetLine(text)).toContain('retire')
-  expect(fleetLine(text)).not.toContain('Only the operator')
-})
-
-test('/ledger:help says that /ledger-t3:fleet may start a child task on another machine', plugins, async ($, on) => {
-  world(on, {}, { cwd: CWD })
-
-  const { text } = await $.command.run({ command: 'ledger:help' })
-
-  expect(fleetLine(text)).toContain('another machine')
+  expect(text).not.toContain('/ledger-t3:fleet')
 })
 
 test('/ledger:help lists /ledger-t3:status, which only reads', plugins, async ($, on) => {
@@ -48,14 +37,14 @@ test('/ledger:help says what /ledger:deploy does in T3 Code', plugins, async ($,
   expect(deploy.join('\n')).toContain('--machine <name>')
 })
 
-test('/ledger:help through the Skill tool answers with the same list, /ledger-t3:fleet included, as context of its result', plugins, async ($, on) => {
+test('/ledger:help through the Skill tool answers with the same list, /ledger-t3:status included, as context of its result', plugins, async ($, on) => {
   world(on, {}, { cwd: CWD })
 
   const typed = await $.command.run({ command: 'ledger:help' })
   const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:help' })
 
   expect(answer.deny).toBeUndefined()
-  expect(fleetLine(answer.context?.join('\n'))).toContain('retire')
+  expect(answer.context?.join('\n')).toContain('/ledger-t3:status')
   expect(answer.context?.join('\n')).toBe(typed.text)
 })
 

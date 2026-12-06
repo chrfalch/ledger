@@ -230,6 +230,7 @@ export const MCP_TOOL_HOOKS: { name: string; tier: 'user'; register: Register } 
  * `sendHangs`.
  * `files` are the files fs.read finds, by path, which fs.stat calls files. `missing` are folders fs.stat does not find,
  * where no process starts. `folderKind` is the kind fs.stat answers for any other path; 'directory' unless given.
+ * `failState` names the ledger-t3 state keys whose write of a value, not of null, is refused.
  */
 export function world(
   on: On,
@@ -245,6 +246,7 @@ export function world(
     missing = [],
     folderKind = 'directory',
     sendHangs = false,
+    failState = [],
   }: {
     cwd: string
     t3?: 'renames' | 'fails'
@@ -256,6 +258,7 @@ export function world(
     missing?: string[]
     folderKind?: string
     sendHangs?: boolean
+    failState?: string[]
   },
 ) {
   let cwd = startCwd
@@ -290,6 +293,7 @@ export function world(
     return replies[args.join(' ')] ?? { deny: `no reply for: ledger ${args.join(' ')}` }
   })
   on('state.set', async (_, e, next) => {
+    if (e.plugin === 'ledger-t3' && failState.includes(e.key) && e.value !== null) return { deny: `state ${e.key} is down` }
     if (e.plugin === 'ledger' && e.key === 'armed' && e.value !== null) ('phase' in e.value ? completed : armed).push(e.value)
     return next(e)
   })
@@ -302,7 +306,7 @@ export function world(
     const text = files[e.path]
     return text === undefined ? { deny: `ENOENT: no such file or directory, open '${e.path}'` } : { value: text }
   })
-  for (const command of ['ledger:go', 'ledger:next', 'ledger-t3:fleet']) {
+  for (const command of ['ledger:go', 'ledger:next']) {
     on('command.run', { command }, async (_, e) => {
       markdown = { command, args: e.args }
       return { text: '' }

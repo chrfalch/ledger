@@ -284,7 +284,7 @@ test('a queued go is matched against the arm it was sent under, not one that rep
   await $.turn.complete(turnEnd)
 
   expect(w.completed).toEqual([{ mode: 'go', slug: 'kid', sessionId: 'session-1', typed: true, phase: 'complete' }])
-  expect(w.events).toEqual(['clear'])
+  expect(w.events.filter(event => !event.startsWith('log: '))).toEqual(['clear'])
 })
 
 const unknownThread = {
@@ -358,8 +358,13 @@ test('a typed /ledger:go whose model already queued go <slug> gets no second sen
   expect(w.events).toEqual([])
 })
 
-for (const [what, send] of [['refuses', undefined], ['answers with an error', 'errors']] as const) {
-  test(`a go the add-on queues that T3 ${what} continues nothing, so the session clears as before`, engine, async ($, on) => {
+const logs = (w: ReturnType<typeof world>) => w.events.filter(event => event.startsWith('log: '))
+
+for (const [what, send, why] of [
+  ['refuses', undefined, /no reply|refus|denied|unexpected T3 call/i],
+  ['answers with an error', 'errors', /error|fail/i],
+] as const) {
+  test(`a go the add-on queues that T3 ${what} continues nothing, so the session clears, and a log line says why and how to queue it`, engine, async ($, on) => {
     const w = world(on, GO_KID, { ...inT3, send })
 
     await $.session.start(sdkStart)
@@ -368,18 +373,22 @@ for (const [what, send] of [['refuses', undefined], ['answers with an error', 'e
 
     expect(sends(w)).toEqual([SEND_GO_KID])
     expect(w.completed).toEqual([{ ...GO_ARM, phase: 'complete' }])
-    expect(w.events).toEqual(['clear'])
+    expect(w.events.at(-1)).toBe('clear')
+    expect(logs(w)).toHaveLength(1)
+    const [line = ''] = logs(w)
+    expect(line).toMatch(why)
+    for (const part of ['t3_thread_send', '"go kid"', '"queue"', 'freshContext true']) expect(line).toContain(part)
   })
 }
 
 const noThread = {
-  'outside T3, where there is no t3-code server': { cwd: CWD },
-  'when t3_thread_list answers with an error': { cwd: CWD, t3: 'fails' },
-  'when t3_thread_list names no calling thread': { ...inT3, thread: null },
+  'outside T3, where there is no t3-code server': [{ cwd: CWD }, /t3-code/],
+  'when t3_thread_list answers with an error': [{ cwd: CWD, t3: 'fails' }, /t3_thread_list/],
+  'when t3_thread_list names no calling thread': [{ ...inT3, thread: null }, /no calling thread/i],
 } as const
 
-for (const [what, where] of Object.entries(noThread)) {
-  test(`a typed /ledger:go ${what} has the add-on queue nothing: the session clears`, engine, async ($, on) => {
+for (const [what, [where, why]] of Object.entries(noThread)) {
+  test(`a typed /ledger:go ${what} has the add-on queue nothing: the session clears, and a log line says why`, engine, async ($, on) => {
     const w = world(on, GO_KID, { ...where, send: 'queues' })
 
     await $.session.start(sdkStart)
@@ -388,9 +397,46 @@ for (const [what, where] of Object.entries(noThread)) {
 
     expect(sends(w)).toEqual([])
     expect(w.completed).toEqual([{ ...GO_ARM, phase: 'complete' }])
-    expect(w.events).toEqual(['clear'])
+    expect(w.events.at(-1)).toBe('clear')
+    expect(logs(w)).toHaveLength(1)
+    expect(logs(w)[0]).toContain('go kid')
+    expect(logs(w)[0]).toMatch(why)
   })
 }
+
+test('a typed /ledger:go whose queued record cannot be read still has the add-on queue go <slug>, so the session does not clear', engine, async ($, on) => {
+  const w = world(on, GO_KID, { ...inT3, send: 'queues' })
+  failQueued(on, 'get')
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+
+  expect(sends(w)).toEqual([SEND_GO_KID])
+  expect(w.completed).toEqual([{ ...GO_ARM, phase: 'complete', continuedElsewhere: true }])
+  expect(w.events).toEqual([])
+})
+
+test('a continue: typed line in go.md with no typed arm behind it writes a log line saying the queue instruction was left out', plugins, async ($, on) => {
+  const w = world(on, {}, { cwd: CWD })
+
+  await $.skill.prompt({ skill: 'ledger:go', text: body('task: kid\nledger: epic\ncontinue: typed') })
+
+  expect(logs(w)).toHaveLength(1)
+  expect(logs(w)[0]).toContain('/ledger:go')
+  expect(logs(w)[0]).toMatch(/no typed/i)
+})
+
+test('a continue: typed line in go.md whose arm cannot be read writes a log line saying why the queue instruction was left out', plugins, async ($, on) => {
+  const w = world(on, {}, { cwd: CWD })
+  on('state.get', { plugin: 'ledger', key: 'armed' }, async () => ({ deny: 'state store unreadable' }))
+
+  const { text } = await $.skill.prompt({ skill: 'ledger:go', text: body('task: kid\nledger: epic\ncontinue: typed') })
+
+  expect(text).toBe(body('task: kid\nledger: epic\ncontinue: typed'))
+  expect(logs(w)).toHaveLength(1)
+  expect(logs(w)[0]).toContain('state store unreadable')
+})
 
 test('a /ledger:go with a person at the prompt has the add-on queue nothing: the session clears', engine, async ($, on) => {
   const w = world(on, GO_KID, { ...inT3, send: 'queues' })
@@ -403,7 +449,7 @@ test('a /ledger:go with a person at the prompt has the add-on queue nothing: the
   expect(w.events).toEqual(['clear'])
 })
 
-test('a typed /ledger:go that makes a new task has the add-on queue nothing, as go.md may not make it: the session clears', engine, async ($, on) => {
+test('a typed /ledger:go that makes a new task has the add-on queue nothing, as go.md may not make it: the session clears, and a log line says why', engine, async ($, on) => {
   const w = world(on, { 'go kid --session session-1 --json': ran(2, JSON.stringify({ ok: false, error: 'no task kid' })) }, { ...inT3, send: 'queues' })
 
   await $.session.start(sdkStart)
@@ -411,7 +457,9 @@ test('a typed /ledger:go that makes a new task has the add-on queue nothing, as 
   await $.turn.complete(turnEnd)
 
   expect(sends(w)).toEqual([])
-  expect(w.events).toEqual(['clear'])
+  expect(w.events.at(-1)).toBe('clear')
+  expect(logs(w)).toHaveLength(1)
+  expect(logs(w)[0]).toMatch(/new task/)
 })
 
 test('a typed /ledger:next has the add-on queue nothing, as only a typed /ledger:go is continued by the add-on', engine, async ($, on) => {

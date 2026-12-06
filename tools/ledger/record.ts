@@ -71,6 +71,8 @@ export type TaskRecord = {
   thread?: string;
   /** The T3 Code environment of that thread, which a link to the thread names. */
   environment?: string;
+  /** `<thread>@<environment>`: the T3 thread that started the task with `ledger go --from`, as a parent's run does. */
+  startedBy?: string;
   pr?: string;
   repo?: string;
   worktree?: string;
@@ -118,6 +120,7 @@ const FIELDS = [
   'claim',
   'thread',
   'environment',
+  'startedBy',
   'pr',
   'repo',
   'worktree',
@@ -182,7 +185,7 @@ function tidy(lines: readonly string[]): string[] {
   return kept;
 }
 
-type LocationKey = 'main' | 'worktree' | 'host' | 'branch' | 'base' | 'designRefs' | 'parent' | 'title' | 'kind' | 'labels' | 'autonomy' | 'state' | 'stage' | 'reviewRounds' | 'order' | 'dependencies' | 'claim' | 'thread' | 'environment' | 'pr' | 'repo' | 'status' | 'lost';
+type LocationKey = 'main' | 'worktree' | 'host' | 'branch' | 'base' | 'designRefs' | 'parent' | 'title' | 'kind' | 'labels' | 'autonomy' | 'state' | 'stage' | 'reviewRounds' | 'order' | 'dependencies' | 'claim' | 'thread' | 'environment' | 'startedBy' | 'pr' | 'repo' | 'status' | 'lost';
 
 /**
  * A `- <name>: <value>` bullet under ## Location. `template` is the value ledger.template.md gives it, which reads as
@@ -269,6 +272,7 @@ const BULLETS: Bullet[] = [
   bullet('claim', 'claim', parseClaim, claimText),
   bullet('thread', 'thread', asText, asText),
   bullet('environment', 'environment', asText, asText),
+  bullet('started by', 'startedBy', asText, asText),
   bullet('pr', 'pr', asText, asText),
   bullet('repo', 'repo', asText, asText),
 ];
@@ -468,22 +472,6 @@ export function ownNotes(record: TaskRecord): string[] {
   return record.notes.slice(0, copied);
 }
 
-/** The T3 thread that runs `/ledger-t3:fleet` of a parent, and the T3 environment of the machine it runs on when known. */
-export type FleetThread = { thread: string; environment?: string };
-
-const FLEET_THREAD = /^fleet thread (\S+)(?: environment (\S+))?$/;
-
-/** The fleet thread of the latest own `fleet thread <id> [environment <id>]` note, which `/ledger-t3:fleet` adds when it starts. */
-export function fleetThreadOf(record: TaskRecord): FleetThread | undefined {
-  const latest = ownNotes(record)
-    .map((note) => FLEET_THREAD.exec(note))
-    .filter((match) => match !== null)
-    .at(-1);
-  if (latest === undefined) return undefined;
-  const [, thread, environment] = latest;
-  return environment === undefined ? { thread } : { thread, environment };
-}
-
 /** Adds `notes` as the last lines of the record's own ## Notes, before any section copied into the notes. */
 export const addOwnNotes = (record: TaskRecord, notes: readonly string[]): void => void record.notes.splice(ownNotes(record).length, 0, ...notes);
 
@@ -655,7 +643,7 @@ const isRecord = shape(
     next: isText,
   },
   {
-    ...Object.fromEntries((['title', 'kind', 'autonomy', 'state', 'stage', 'pr', 'repo', 'worktree', 'host', 'branch', 'main', 'thread', 'environment'] as const).map((key) => [key, isText])),
+    ...Object.fromEntries((['title', 'kind', 'autonomy', 'state', 'stage', 'pr', 'repo', 'worktree', 'host', 'branch', 'main', 'thread', 'environment', 'startedBy'] as const).map((key) => [key, isText])),
     claim: shape({ session: isText, since: isClaimStamp, active: isClaimStamp }),
     parent: isRef,
     order: isWhole,

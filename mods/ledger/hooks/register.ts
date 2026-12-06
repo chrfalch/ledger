@@ -82,6 +82,15 @@ const INSTALL_FAILED = 5
 
 const TAKE_OVER = '--take-over'
 
+/** `--from <thread>@<environment>`: the T3 thread of the parent task that launched this child, which `ledger go` records. */
+const FROM_OPTION = /(?:^|\s+)--from\s+(\S+)/
+
+function withoutFrom(given: string): { rest: string; from?: string } {
+  const found = FROM_OPTION.exec(given)
+  if (found === null) return { rest: given }
+  return { rest: `${given.slice(0, found.index)}${given.slice(found.index + found[0].length)}`.trim(), from: found[1] }
+}
+
 /** bin/ledger writes a claim's activity at most this often, so a touch sooner would change nothing. */
 const TOUCH_EVERY_MS = 15 * 60_000
 
@@ -158,7 +167,7 @@ async function startGo(
   input: string,
   by: 'operator' | 'model',
 ): Promise<{ target: string; fields: GoFields; args: string; arm: GoArm } | { askArgs: string } | { text: string }> {
-  const given = input.trim()
+  const { rest: given, from: named } = withoutFrom(input.trim())
   const takeOver = given === TAKE_OVER || given.endsWith(` ${TAKE_OVER}`)
   const target = takeOver ? given.slice(0, -TAKE_OVER.length).trim() : given
   if (target === '') return { text: GO_USAGE }
@@ -166,6 +175,7 @@ async function startGo(
   if (switchStarting !== undefined) return { text: oneSwitchPerTurnMessage(switchStarting, target) }
   switchStarting = { mode: 'go', slug: target }
   try {
+    const from = named ?? (takeOver ? await heldFrom($, target) : undefined)
     if (takeOver && by === 'model') {
       const { value: approved } = await $.state.get(takeOverApproved)
       if (approved !== target) return { text: TAKE_OVER_UNPICKED }
@@ -185,16 +195,17 @@ async function startGo(
     const stop = start.phase === 'start' ? start.stop : undefined
     if (stop !== undefined) return 'text' in stop ? stop : { askArgs: [goArgs(target, ledger, {}), ...stop.lines].join('\n') }
     const typed = await typing($)
-    const started = await ledgerJson<Started>($, ['go', target, '--session', sessionId, ...(takeOver ? [TAKE_OVER] : [])], LONG_TIMEOUT_MS)
+    const started = await ledgerJson<Started>($, ['go', target, ...(from === undefined ? [] : ['--from', from]), '--session', sessionId, ...(takeOver ? [TAKE_OVER] : [])], LONG_TIMEOUT_MS)
     let arm: GoArm
     let fields: GoFields
     if (started.ok) {
-      if (started.main !== here) return { text: startedElsewhereMessage(started) }
+      // A parent's thread launched this session for the child alone, so it follows the child into its repo.
+      if (started.main !== here && from === undefined) return { text: startedElsewhereMessage(started) }
       const same = own !== undefined && own.slug === started.slug && own.main === started.main
       arm = { mode: 'go', slug: started.slug, sessionId, ...typed, ...(own === undefined ? {} : same ? { worktree: own.worktree } : { previous: previousOf(own) }) }
       fields = { ...goFields(started, here), ...typed }
     } else if (started.held !== undefined) {
-      await recordHeld($, sessionId, target)
+      await recordHeld($, sessionId, target, from)
       return { askArgs: goArgs(target, ledger, { held: started.held }) }
     } else if (started.needsOperator) {
       return await needsOperatorArgs($, sessionId, target, ledger, started.error)
@@ -583,9 +594,21 @@ function goSlug(text: string): string | undefined {
  */
 type ClaimLine = { text: string; asks: boolean }
 
-/** Names the task a "Take over" pick may approve. A lost record only makes that pick approve nothing. */
-async function recordHeld($: EngineInterface, sessionId: string, slug: string): Promise<void> {
-  await $.state.set(heldTask, { sessionId, slug }).catch(() => undefined)
+/**
+ * Names the task a "Take over" pick may approve, and the `--from` its take-over keeps. A lost record only makes that pick
+ * approve nothing.
+ */
+async function recordHeld($: EngineInterface, sessionId: string, slug: string, from?: string): Promise<void> {
+  await $.state.set(heldTask, { sessionId, slug, ...(from === undefined ? {} : { from }) }).catch(() => undefined)
+}
+
+/**
+ * The `--from` of this session's /ledger:go that found `slug` held, as go.md's "Take over" names the task alone. None
+ * when the record is lost or unread, as the take-over can go on without it.
+ */
+async function heldFrom($: EngineInterface, slug: string): Promise<string | undefined> {
+  const { value } = await $.state.get(heldTask).catch(() => ({ value: null }))
+  return value?.slug === slug && value.sessionId === (await $.session.id()) ? value.from : undefined
 }
 
 /**

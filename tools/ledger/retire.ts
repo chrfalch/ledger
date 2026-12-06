@@ -23,7 +23,7 @@ import {
   removeLinkedWorktree,
 } from './git.js';
 import { ledgerBin, realPath, samePath } from './paths.js';
-import { parentThread, type ParentThread } from './parent-thread.js';
+import { parentThread, type T3Thread } from './parent-thread.js';
 import { addOwnNotes, ownNotes, parseRecord, renderRecord, storedText } from './record.js';
 import { repoKey, repoLabel } from './repo-key.js';
 import { runConsole, runEnv } from './run-io.js';
@@ -79,7 +79,7 @@ export type RetireFacts = {
   /** The parent the ledger names, at this machine's checkout of its repo; undefined for none, or for one whose repo has no known checkout here, which a warning names. */
   parent?: Ref;
   /** The T3 thread of the parent, which a retire wakes, also when the parent is another machine's task. */
-  parentThread?: ParentThread;
+  parentThread?: T3Thread;
   /** A text of the ledger as it is archived, with this machine's paths in it; `text` is so already. */
   localize: (text: string) => string;
   /** Whether a copy or an evidence folder already uses the archive name. */
@@ -229,9 +229,8 @@ function archiveName(facts: RetireFacts): string {
   return name;
 }
 
-function wakeText({ thread, environment, fleet }: ParentThread, childName: string, parent: string): string {
-  const next = fleet ? `Run /ledger-t3:fleet ${parent}.` : `Continue ${parent} from its ledger.`;
-  return `Wake the thread of ${parent}: call t3_thread_send with threadId "${thread}", ${environment === undefined ? '' : `environmentId "${environment}", `}mode "queue" and message "Child ${childName} of ${parent} was retired. ${next}"`;
+function wakeText({ thread, environment }: T3Thread, childName: string, parent: string): string {
+  return `Wake the thread of ${parent}: call t3_thread_send with threadId "${thread}", ${environment === undefined ? '' : `environmentId "${environment}", `}mode "queue" and message "Child ${childName} of ${parent} was retired. Run /ledger:go ${parent}."`;
 }
 
 /**

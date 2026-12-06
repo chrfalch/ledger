@@ -88,6 +88,14 @@ test('local low disk ranks after an eligible remote even when local has fewer bu
   assert.deepEqual(result.candidates.map(({ host, lowDisk }) => [host, lowDisk]), [['mini', false], ['desk', true]]);
 });
 
+test('a local pick carries the runtimeMode of dispatch.hosts for this host, and none when that is unset', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const pick = (hosts: Record<string, typeof config | { runtimeMode: 'full-access' }>) =>
+    pickMachine({ ...input, records: [record('desk')], settings: { ...defaults, hosts }, live: live({ desk: environment(0) }) }).pick;
+  assert.deepEqual(pick({ desk: { runtimeMode: 'full-access' }, mini: config }), { host: 'desk', here: true, runtimeMode: 'full-access', model: defaults.model, provider: defaults.provider });
+  assert.deepEqual(pick({ mini: config }), { host: 'desk', here: true, model: defaults.model, provider: defaults.provider });
+});
+
 test('missing, malformed and stale live snapshots leave only this machine', async (t) => {
   const { pickMachine, readLiveData, parseLiveData } = await import('../tools/ledger/dispatch.js');
   const h = home(t);

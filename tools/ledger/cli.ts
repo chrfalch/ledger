@@ -27,7 +27,7 @@ import { hostsText, listedHosts } from './hosts.js';
 import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type PaintLabels } from './labels.js';
 import { limitLockWaits } from './lock.js';
 import { ledgerBin, ledgerPaths, realPath, type LedgerPaths } from './paths.js';
-import { parentThread, type ParentThread, type T3Thread } from './parent-thread.js';
+import { parentThread, parseThreadAt, type T3Thread } from './parent-thread.js';
 import { forgetRepoKeys, isRepoKey, repoKey, repoLabel } from './repo-key.js';
 import { checkoutForGo } from './repo-clone.js';
 import { migrateStorage } from './migrate.js';
@@ -132,6 +132,7 @@ import {
   recordOpenedPr,
   runningLines,
   setDependencies,
+  treeRun,
   unblockTask,
   unblockText,
   unparkTask,
@@ -341,9 +342,8 @@ function parent(context: Context, name: string) {
   return { task, main, children, progress: parentProgress(task, main, tasks) };
 }
 
-function withParentThread(row: ReturnType<typeof listed>, found: ParentThread | undefined): ReturnType<typeof listed> & { parent?: { thread?: T3Thread } } {
-  if (found === undefined || row.parent === undefined) return row;
-  const { fleet: _fleet, ...thread } = found;
+function withParentThread(row: ReturnType<typeof listed>, thread: T3Thread | undefined): ReturnType<typeof listed> & { parent?: { thread?: T3Thread } } {
+  if (thread === undefined || row.parent === undefined) return row;
   return { ...row, parent: { ...row.parent, thread } };
 }
 
@@ -362,14 +362,19 @@ function session(store: LedgerStore, folder: string) {
     ...(main === undefined ? {} : { main, repo: repoKey(main) }),
     own: found.own,
     ...(title === undefined ? {} : { title }),
-    ledgers: found.tasks.map((task) => ({
-      ...withParentThread(listed(task), found.own ? parentThread(store, task) : undefined),
-      children: task.ledger.children.map(({ slug, main, mark }) => ({
-        slug,
-        ...((main ?? task.main) === undefined ? {} : { main: main ?? task.main }),
-        ...(mark === undefined ? {} : { mark }),
-      })),
-    })),
+    ledgers: found.tasks.map((task) => {
+      const { startedBy: by } = task.ledger.location;
+      const startedBy = by === undefined ? undefined : parseThreadAt(by);
+      return {
+        ...withParentThread(listed(task), found.own ? parentThread(store, task) : undefined),
+        ...(startedBy === undefined ? {} : { startedBy }),
+        children: task.ledger.children.map(({ slug, main, mark }) => ({
+          slug,
+          ...((main ?? task.main) === undefined ? {} : { main: main ?? task.main }),
+          ...(mark === undefined ? {} : { mark }),
+        })),
+      };
+    }),
   };
 }
 
@@ -526,11 +531,13 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .option('--repo <repo>', "start the task of another repo: the path of a folder in its checkout, or its key, alias or label, which names this machine's checkout of it; a path that is no checkout here may be another machine's, which a ledger of the task names")
       .addOption(sessionOption())
       .option('--take-over', "take the claim over from the session that holds it live, and go on")
+      .option('--from <thread>@<environment>', 'the T3 thread, and its T3 environment, that starts the task, as a parent does; recorded as "- started by:" in its ledger; a go without it drops that bullet')
       .option('--json', JSON_HELP)
-      .action((name: string, { repo, session, takeOver = false }: { repo?: string; session?: string; takeOver?: boolean }) => {
+      .action((name: string, { repo, session, takeOver = false, from }: { repo?: string; session?: string; takeOver?: boolean; from?: string }) => {
+        const startedBy = from === undefined ? undefined : (parseThreadAt(from) ?? fail(`--from ${from} is not <thread>@<environment>, such as --from T1@E1: a T3 thread id and its environment id, joined by @.`, 2));
         const { slug, atRepo } = slugAndRepo(name, repo);
         const named = atRepo ?? repo;
-        const started = goTask(context, slug, named === undefined ? undefined : goRepo(context, slug, named, { asKey: atRepo !== undefined }), { session: knownSession(session), takeOver });
+        const started = goTask(context, slug, named === undefined ? undefined : goRepo(context, slug, named, { asKey: atRepo !== undefined }), { session: knownSession(session), takeOver, startedBy });
         warn(started.warnings);
         if (json) printJson(realMains(started));
         else print(goText(context, started));
@@ -974,6 +981,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         '  ledger tree depends fix-login         fix-login waits for no task',
         '  ledger tree next epic                 print the chain from epic to the child task that starts next',
         '  ledger tree ready epic                print the chain from epic to each child task that can start now',
+        '  ledger tree run epic --json           record this T3 thread on epic, and give the child tasks to start now',
         '',
         'A child task added with add goes after the others. The child that starts next is the first, in that order,',
         'that is still in the backlog and waits for no task that is not retired yet.',
@@ -1036,6 +1044,18 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .argument('<slug>', parentSlug)
     .option('--json', JSON_HELP)
     .action((slug: string) => changeChildren(slug, 'ready'));
+  treeGroup
+    .command('run')
+    .description(
+      'Run the child tasks of <slug> from this thread. In a T3 thread it records the thread, its T3 environment and the main checkout under ## Location of <slug>, so that a retired child wakes this thread. It prints the children running, those started and not done, and the ready children to start, as tree ready finds them, by order: as many as "fleetParallel" in ~/.claude/ledger-settings.json leaves room for beside those running, 2 without it. A task with no child task fails with the code not-a-parent, and a slug that names no task fails with the code no-such-task.',
+    )
+    .argument('<slug>', parentSlug)
+    .option('--json', JSON_HELP)
+    .action((slug: string) =>
+      show(realMains(treeRun(context, slug)), ({ limit, running, start }) =>
+        [`running ${running.length === 0 ? 'none' : running.join(' ')} (limit ${limit})`, ...start.map(({ slug: child, key }) => `start   ${child}@${key}`)].join('\n'),
+      ),
+    );
 
   const storeGroup = program.command('store').description('Change where the ledgers are kept, in files, in SQLite or in a private git repository, and sync that repository.');
   storeGroup
@@ -1470,7 +1490,10 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       return error.exitCode;
     }
     if (error instanceof Failure) {
-      if (json) printJson(error instanceof Held ? { held: error.held } : error.exitCode === NEEDS_OPERATOR ?{ needsOperator: true } : {}, error.message);
+      if (json) {
+        const fields = error instanceof Held ? { held: error.held } : error.exitCode === NEEDS_OPERATOR ? { needsOperator: true } : {};
+        printJson(error.code === undefined ? fields : { code: error.code, ...fields }, error.message);
+      }
       else console.error(error.message);
       return error.exitCode;
     }

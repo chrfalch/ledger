@@ -504,7 +504,7 @@ llp/                      design documents, checked by npm run llp
 settings.policy.json      Claude Code keys this repo asserts
 codex/policy.toml         Codex keys this repo asserts
 mods/ledger/              the /ledger command and its /ledger: commands, /ledger:worktrees included (a Claude Code plugin)
-mods/ledger-t3/           the T3 Code add-on to the ledger mod, /ledger-t3:fleet included (a Claude Code plugin)
+mods/ledger-t3/           the T3 Code add-on to the ledger mod (a Claude Code plugin)
 .claude-plugin/           marketplace.json, which lists the plugins in mods/ for Claude Code
 hooks/                    the hook scripts and status line that deploy installs
 githooks/                 the git hook dispatcher that deploy installs

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { claimLedger, refuseIfHeld } from './claims.js';
+import { claimLedger, inThread, refuseIfHeld } from './claims.js';
 import { hostOfflineMessage, offlineHosts, readLiveData } from './dispatch.js';
 import {
   addChild,
@@ -22,7 +22,7 @@ import {
 import { fail, Failure, needsOperator } from './failure.js';
 import { exists, isFolder, readText, writeAtomic } from './files.js';
 import { clonedText, installPackages, type PackagesRestored } from './install.js';
-import { findSection, isNewSlug, isReadableSlug, isRepoKeyShape, parseDependencies, parseLedger, showDependencies, type Child, type ChildMark, type Claim, type Dependency, type Location, type Status, type StatusValue, type TaskRef } from './format.js';
+import { findSection, isNewSlug, isReadableSlug, isRepoKeyShape, parseDependencies, parseLedger, serializeLedger, showDependencies, type Child, type ChildMark, type Claim, type Dependency, type Location, type Status, type StatusValue, type TaskRef } from './format.js';
 import {
   addWorktree,
   branchExists,
@@ -46,18 +46,19 @@ import { samePath, taskWorktree, type LedgerPaths } from './paths.js';
 import { isFolderName, withHint } from './migrate-repo-ids.js';
 import { hasStage, isKind, KINDS, type Kind } from './kinds.js';
 import { labelsOf } from './labels.js';
-import { parseRecord, renderRecord, storedText } from './record.js';
+import { ownNotes, parseRecord, renderRecord, storedText } from './record.js';
 import { githubRepo, remoteKey, repoKey, repoLabel } from './repo-key.js';
-import { runClock, runConsole } from './run-io.js';
+import { runClock, runConsole, runEnv } from './run-io.js';
 import { holdsUnmovedLedger } from './unmoved.js';
 import { plural } from './views.js';
 import { prunedFields, shedWorktree } from './worktrees.js';
-import { hostProblem, noteOwnHost } from './settings.js';
+import { hostProblem, noteOwnHost, readFleetParallel } from './settings.js';
 import { checkPrLink, checkTransition, stateOf } from './states.js';
 import { keyAndAliases, type Change, type LedgerStore } from './store.js';
 import { checkoutForGo } from './repo-clone.js';
 import { pullAfterMiss } from './sync.js';
 import { pauseForTest } from './wait.js';
+import { parseThreadAt, type T3Thread } from './parent-thread.js';
 import {
   activeTask,
   archiveCopiesOf,
@@ -546,6 +547,8 @@ function notGoneHere({ paths, store }: Context, task: Task): string {
   return notOnThisMachine(task);
 }
 
+type GoOptions = { session?: string; takeOver?: boolean; startedBy?: Required<T3Thread> };
+
 /** The task goTarget picked, the chain of tasks down to it from the one named, and its live ledger, if it has one. */
 type GoTarget = { chain: Ref[]; picked: Ref; live: Task | undefined; repoOfNamed: RepoOf };
 
@@ -586,9 +589,11 @@ export function goTarget(context: Context, tasks: Task[], named: Ref, key: strin
  * With no session known, or for a task of another repo than the one it runs in, nothing is claimed. A task of a repo
  * this machine knows no checkout of starts in the checkout checkoutForGo finds or clones. Last, the worktree's
  * packages are installed when it needs it; a failed install exits INSTALL_FAILED and keeps the started task, claim
- * included, so the same start installs again.
+ * included, so the same start installs again. `startedBy`, the T3 thread that starts the task, goes in its
+ * `- started by:` Location bullet; a go without it drops that bullet, so a task the operator takes over no longer sends
+ * its questions to the thread that started it.
  */
-export function goTask(context: Context, slug: string, repo: GoRepo | undefined, { session, takeOver = false }: { session?: string; takeOver?: boolean } = {}): GoResult {
+export function goTask(context: Context, slug: string, repo: GoRepo | undefined, { session, takeOver = false, startedBy }: GoOptions = {}): GoResult {
   const { cwd, store } = context;
   if (!isReadableSlug(slug)) fail(notASlug(slug));
   const named = { slug, main: repo?.main ?? repoOf(cwd) };
@@ -602,7 +607,7 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
   const { chain, picked, live, repoOfNamed } = goTarget(context, tasks, named, repo?.key);
   const clone = live === undefined && repo === undefined ? cloneOfAnotherRepo(context, tasks, picked) : undefined;
   if (clone !== undefined) {
-    const started = goTask(context, picked.slug, clone, { session, takeOver });
+    const started = goTask(context, picked.slug, clone, { session, takeOver, startedBy });
     return chain.length === 0 ? started : { ...started, chain };
   }
   const found = live ?? refuseMissing(store, tasks, picked);
@@ -626,6 +631,10 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
   const { location } = parseLedger(active.read(record.repo, record.name)?.text ?? fail(`The ledger ${place.ledger} is gone.`));
   const parked = parkedOf(location);
   if (parked !== undefined) updateActive(context, record, unpark);
+  updateActive(context, record, (text) => {
+    const recorded = setLocationBullet(text, 'started by', startedBy === undefined ? undefined : `${startedBy.thread}@${startedBy.environment}`);
+    return recorded === text ? undefined : recorded;
+  });
   const warnings: string[] = [];
   let marked: GoResult['marked'];
   const parentLine = location.parent;
@@ -1327,6 +1336,78 @@ function firstToStart(tasks: Task[], parent: Linked, blocked: Blocked[], chain: 
  * unless the caller must read the store alone.
  */
 export const nextToStart = (tasks: Task[], parent: Linked, repoOf: RepoOf = repoKey): Ref | undefined => firstToStart(tasks, parent, [], [parent.ref], repoOf)?.at(-1);
+
+/** A child task that `ledger tree run` gives to start: `ledger go <slug>@<key>` starts it, in the checkout `main`. */
+export type RunStart = { slug: string; key: string; main: string };
+
+/** What `ledger tree run` gives: how many child tasks may run at once, those running, and those to start now, by order. */
+export type TreeRun = { parent: string; limit: number; running: string[]; start: RunStart[] };
+
+const LAUNCHED = /^launched (\S+) in thread (\S+) at (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)$/;
+
+/** How long a launched child counts as running before it claims its task: a launch that never claims stops holding a place. */
+const LAUNCH_HOLDS_MS = 60 * 60_000;
+
+/**
+ * The children that `launched <child> in thread <thread>@<environment> at <UTC time>` notes of `parent` name, which the
+ * hook writes on a launch, launched less than LAUNCH_HOLDS_MS before `now`.
+ */
+function launchedChildren(parent: Task, now: Date): Set<string> {
+  const notes = ownNotes(parseRecord(serializeLedger(parent.ledger)));
+  return new Set(
+    notes.flatMap((note) => {
+      const [, child, thread, at] = LAUNCHED.exec(note) ?? [];
+      if (child === undefined || thread === undefined || at === undefined || parseThreadAt(thread) === undefined) return [];
+      const launchedAt = Date.parse(at);
+      return Number.isFinite(launchedAt) && now.getTime() - launchedAt < LAUNCH_HOLDS_MS ? [child] : [];
+    }),
+  );
+}
+
+/**
+ * `ledger tree run <parent>`. Run in a T3 thread, it records that thread, its environment and the main checkout in the
+ * parent's Location, so that a retired child wakes this thread. Its running children, by order, are those started and
+ * not done, and the ready ones a launched note of the last hour names, which run before they claim their task; it gives
+ * the other ready children, as `ledger tree ready` finds them, that "fleetParallel" leaves room for beside those. A task
+ * with no child is no parent, and fails with the code not-a-parent; a slug no ledger of the repo has fails with the code
+ * no-such-task, so that a caller can tell a new task from one that is no parent.
+ */
+export function treeRun(context: Context, parentName: string): TreeRun {
+  const ref = taskRef(context.cwd, parentName, context.store);
+  const tasks = findTasks(context.store);
+  if (findNamed(tasks, ref).length === 0) throw new Failure(`No task ledger has the slug ${ref.slug} in the repo at ${ref.main}.`, 1, 'no-such-task');
+  const task = theTask(tasks, ref, { live: true });
+  if (namedChildren(task, tasks).length === 0) throw new Failure(`${nameFrom(context.cwd)(ref)} has no child tasks, so it is not a parent.`, 1, 'not-a-parent');
+  if (runEnv().T3CODE_THREAD_ID !== undefined) {
+    updateLedger(context, task, (text) => {
+      const recorded = setLocationBullet(inThread(text), 'main', ref.main);
+      return recorded === text ? undefined : recorded;
+    });
+  }
+  const childOf = (chain: Ref[]): Task | undefined => locateChild(tasks, chain[chain.length - 1], chain[chain.length - 2]);
+  const launched = launchedChildren(task, runClock().now());
+  const walk: Walk = { blocked: [], running: [] };
+  const running: string[] = [];
+  const ready: Ref[][] = [];
+  // The walk adds a started child to walk.running before it yields a later ready one, so taking them as it goes keeps the order.
+  const takeStarted = (): void => {
+    for (const chain of walk.running.splice(0)) if (!isDone(childOf(chain))) running.push(chain[chain.length - 1].slug);
+  };
+  for (const chain of startable(tasks, { task, ref }, walk, [ref], repoKey, mainsHere(context.store, tasks, checkoutsOf(context.cwd, ref.main)))) {
+    takeStarted();
+    const { slug } = chain[chain.length - 1];
+    if (launched.has(slug)) running.push(slug);
+    else ready.push(chain);
+  }
+  takeStarted();
+  const limit = readFleetParallel(context.paths.home);
+  const start = ready.slice(0, Math.max(0, limit - running.length)).map((chain) => {
+    const { slug, main } = chain[chain.length - 1];
+    const child = childOf(chain);
+    return { slug, key: child === undefined ? repoKey(main) : keyOf(child), main };
+  });
+  return { parent: task.slug, limit, running, start };
+}
 
 /** What `ledger tree order` set: the children of `parent`, first to last. */
 export type OrderResult = { action: 'order'; parent: Ref; children: Ref[] };

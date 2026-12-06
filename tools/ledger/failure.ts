@@ -1,8 +1,15 @@
-/** An error for the person at the terminal: printed to stderr, and the command exits with `exitCode`. */
+/** The code a JSON failure carries, for a caller that acts on one failure in particular. */
+export type FailureCode = 'not-a-parent' | 'no-such-task';
+
+/**
+ * An error for the person at the terminal: printed to stderr, and the command exits with `exitCode`. With --json, its
+ * `code`, when it has one, goes in the JSON beside the message.
+ */
 export class Failure extends Error {
   constructor(
     message: string,
     readonly exitCode = 1,
+    readonly code?: FailureCode,
   ) {
     super(message);
   }

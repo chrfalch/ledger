@@ -53,6 +53,7 @@ export type Location = {
   claim?: Claim;
   thread?: string;
   environment?: string;
+  startedBy?: string;
   pr?: string;
   status?: Status;
   order?: number;
@@ -331,6 +332,7 @@ function parseLocation(plain: string[], range: number[], home: string | undefine
     }
     else if (name === 'worktree') location.worktree ??= unquoted(value);
     else if (name === 'host' || name === 'branch' || name === 'pr' || name === 'thread' || name === 'environment') location[name] ??= value;
+    else if (name === 'started by') location.startedBy ??= value;
     else if (name === 'base' && location.base === undefined) {
       const [ref, commit] = value.split(/[ \t]+@[ \t]+/);
       location.base = commit === undefined ? { ref } : { ref, commit };
