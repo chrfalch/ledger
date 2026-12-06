@@ -74,8 +74,18 @@ export interface GraphProblems {
   implied: ImpliedWait[];
 }
 
-/** A scroll or two-finger pan moves the graph; with Command held it zooms. A trackpad pinch still zooms. */
-export const SCROLL = { panOnScroll: true, zoomActivationKeyCode: 'Meta' } as const;
+/** A scroll or two-finger pan moves the graph; with Control held, or Command through `controlScrollFor`, it zooms, as a trackpad pinch does. */
+// No zoom key: React Flow sees a held key only from key presses, which miss the page while it lacks keyboard focus
+export const SCROLL = { panOnScroll: true, zoomActivationKeyCode: null } as const;
+
+type ScrollFields = Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode' | 'clientX' | 'clientY' | 'shiftKey' | 'altKey' | 'metaKey' | 'ctrlKey'>;
+
+/** The same scroll with Control held in place of Command, for a scroll with only Command held; React Flow zooms on a Control scroll. */
+export function controlScrollFor(scroll: ScrollFields): ScrollFields | undefined {
+  if (!scroll.metaKey || scroll.ctrlKey) return undefined;
+  const { deltaX, deltaY, deltaMode, clientX, clientY, shiftKey, altKey } = scroll;
+  return { deltaX, deltaY, deltaMode, clientX, clientY, shiftKey, altKey, metaKey: false, ctrlKey: true };
+}
 
 export const CARD_WIDTH = 260;
 /** Every task card's height, on the board and in the graph: the fullest card, a parked parent with two rows of tags, fits whole. */
