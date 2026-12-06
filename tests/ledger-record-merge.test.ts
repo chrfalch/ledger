@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { readRecordJson, validateRecord, type ChildLine, type Step, type TaskRecord } from '../tools/ledger/record.js';
+import { readRecordJson, validateRecord, type ChildLine, type ReviewEvent, type Step, type TaskRecord } from '../tools/ledger/record.js';
 import { mergeCreated, mergeRecords } from '../tools/ledger/record-merge.js';
 
 const record = (fields: Partial<TaskRecord> = {}): TaskRecord => ({
@@ -238,6 +238,19 @@ test('mergeRecords stops on a plan summary both sides changed', () => {
 
 test('mergeRecords keeps the most review rounds either side counted', () => {
   assert.equal(merged(record({ reviewRounds: 1 }), record({ reviewRounds: 2 }), record({ reviewRounds: 3 })).reviewRounds, 3);
+});
+
+test('mergeRecords keeps the review events each side added, the remote ones first, from no events or some', () => {
+  const review = (at: string, verdict: 'approve' | 'changes-required'): ReviewEvent => ({ at, verdict, runs: 1, split: false });
+  const [first, remoteOne, localOne] = [
+    review('2026-12-01T09:00:00.000Z', 'changes-required'),
+    review('2026-12-02T09:00:00.000Z', 'approve'),
+    review('2026-12-02T10:00:00.000Z', 'changes-required'),
+  ];
+  assert.deepEqual(merged(record(), record({ reviews: [remoteOne] }), record({ reviews: [localOne] })).reviews, [remoteOne, localOne]);
+  const base = record({ reviews: [first] });
+  assert.deepEqual(merged(base, record({ reviews: [first, remoteOne] }), record({ reviews: [first, localOne] })).reviews, [first, remoteOne, localOne]);
+  assert.deepEqual(merged(base, record({ reviews: [first, remoteOne] }), record({ reviews: [first, remoteOne, localOne] })).reviews, [first, remoteOne, localOne]);
 });
 
 test('mergeCreated takes the created time one side changed, and the earlier when both changed it', () => {

@@ -36,6 +36,7 @@ import { migrateRecords } from './migrate-records.js';
 import { migrateRepoIds } from './migrate-repo-ids.js';
 import { pendingMoves, pendingText } from './pending.js';
 import { repairStore, SEARCH_DEPTH, type RepairContext } from './repair.js';
+import { readPace, reportText, reportWindow, routingReport } from './report.js';
 import { reviewStateOf } from './review-state.js';
 import {
   addConstraint,
@@ -935,8 +936,20 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .option('--back <stage>', 'with fail, the earlier stage to go back to')
     .option('--skip <reason>', 'in place of an outcome: pass the stage without doing its work, and why')
     .option('--step <n>', 'with pass or --skip, the plan step to mark: red after red, green after build, reviewed after review, done after any other stage')
-    .action((stage: string, outcome: string | undefined, { back, skip, step, task }: TaskOption & { back?: string; skip?: string; step?: string }) =>
-      written(recordStage(context, task, stage, { outcome, back, skip, step: step === undefined ? undefined : positive(step, '--step') }), recordStageText),
+    .option('--runs <n>', 'with review pass or fail, how many implementer runs led to this review since the one before; 1 by default. Each review pass or fail is logged with its time, its verdict and this count')
+    .option('--split', 'with review pass or fail, those runs were planned parts of a split task, not retries')
+    .action((stage: string, outcome: string | undefined, { back, skip, step, runs, split, task }: TaskOption & { back?: string; skip?: string; step?: string; runs?: string; split?: boolean }) =>
+      written(
+        recordStage(context, task, stage, {
+          outcome,
+          back,
+          skip,
+          step: step === undefined ? undefined : positive(step, '--step'),
+          runs: runs === undefined ? undefined : positive(runs, '--runs'),
+          split,
+        }),
+        recordStageText,
+      ),
     );
   notesCommand(
     notesGroup,
@@ -1405,6 +1418,28 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     )
     .action(() => {
       for (const line of driftLines(paths.home, LEDGER_REPO)) runConsole().log(line);
+    });
+  program
+    .command('report')
+    .description(
+      "Measure how work was routed over a window of time, by default the last 7 days: subagent runs and cached re-read tokens per agent and model, cached re-read tokens per accepted step, review rejection rates, and the usage pace. Each number names its source: this machine's ledger review events when the window holds any, else the subagent transcripts under ~/.claude/projects.",
+    )
+    .option('--since <date>', 'the first day of the window, YYYY-MM-DD, local time; by default 7 days before its end. A subagent run is in the window when its .meta.json file was modified in it, a review event when its time is')
+    .option('--until <date>', 'the last day of the window, YYYY-MM-DD, local time, included; by default the window ends now')
+    .option(
+      '--json',
+      'print one JSON object: {"ok":true,"window":{...},"agents":[...],"cachedReadsPerAcceptedStep":{...},"rejections":{...},"pace":{...}}. An accepted step is an approval after implementer work. "rejections" holds overall, single, split, retry and singleOver100Turns, each with its "source"; retry is null from transcripts, and singleOver100Turns always comes from transcripts. "pace" is what hooks/usage-pace.sh --json prints, or null when it cannot run',
+    )
+    .action(({ since, until }: { since?: string; until?: string }) => {
+      const window = reportWindow(runClock().now(), since, until);
+      const pace = readPace(runEnv().LEDGER_USAGE_PACE_SCRIPT ?? path.join(LEDGER_REPO, 'hooks/usage-pace.sh'), runEnv());
+      const reading = openToRead(paths, readStorage(paths.home));
+      try {
+        const ownHosts = reading?.ownHosts ?? new Set(reading?.host === undefined ? [] : [reading.host]);
+        show(routingReport({ projects: path.join(paths.home, '.claude/projects'), store: reading, ownHosts, window, pace }), reportText);
+      } finally {
+        reading?.close?.();
+      }
     });
   const serveCommand = program
     .command('serve')

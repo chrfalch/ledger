@@ -79,6 +79,9 @@ the Claude verdict first. Where two reviews disagree, you decide.
   or `--back investigate` for an investigation task, which has no build stage;
   the tool counts the rounds. After the second, run the next round at higher
   effort and tell the operator. The third blocks the task: ask the operator.
+- Record every review verdict, a pass too, with `--runs <n>`: the
+  implementer runs since the last review. Add `--split` when those runs were
+  planned parts of the plan; more than one run without it is a retry.
 - If a subagent fails, times out or returns an empty report, tell the operator
   what failed and ask what to do with the question widget; do not retry it.
 - A `ledger` command that exits 6 needs the operator. Show its message and
