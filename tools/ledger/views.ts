@@ -2,7 +2,8 @@ import stringWidth from 'string-width';
 import { plainLine } from './format.js';
 import { withLabels, type PaintLabels } from './labels.js';
 import { repoKey, repoLabel } from './repo-key.js';
-import { inRepo, parentProgress, storedRepoOf, type ChildView, type RepoOf, type ParentProgress, type Task } from './tasks.js';
+import { plainName, type TaskNamer } from './task-link.js';
+import { inRepo, keyOf, parentProgress, storedRepoOf, type ChildView, type RepoOf, type ParentProgress, type Task } from './tasks.js';
 
 const TEXT_WIDTH = 80;
 
@@ -40,10 +41,12 @@ const localDate = (ms: number): string => {
 };
 
 /** A parent in another repo is named with that repo's label. */
-function parentCell(task: Task): string {
+function parentCell(task: Task, name: TaskNamer): string {
   const parent = task.ledger.location.parent;
   if (parent === undefined) return '';
-  return parent.main === undefined ? parent.slug : `${parent.slug} (${repoLabel(repoKey(parent.main))})`;
+  if (parent.main === undefined) return name(parent.slug, keyOf(task));
+  const key = repoKey(parent.main);
+  return `${name(parent.slug, key)} (${repoLabel(key)})`;
 }
 
 /** The listed task that `task` names as its parent: a live one before an archive copy. */
@@ -83,7 +86,7 @@ const nestedName = (slug: string, depth: number): string => (depth === 0 ? slug 
  * gives the archive copy of each backlog task that is a leftover copy of a retired task. A task on one of the
  * `offlineHosts` adds host offline to its status.
  */
-export function listView(tasks: Task[], all: Task[], paint: PaintLabels, copies: ReadonlyMap<Task, Task> = new Map(), offlineHosts: ReadonlySet<string> = new Set()): string {
+export function listView(tasks: Task[], all: Task[], paint: PaintLabels, copies: ReadonlyMap<Task, Task> = new Map(), offlineHosts: ReadonlySet<string> = new Set(), name: TaskNamer = plainName): string {
   if (tasks.length === 0) return 'No live tasks. Retired tasks are listed by: ledger task archive';
   const progress = new Map(
     tasks.flatMap((task) => {
@@ -105,10 +108,10 @@ export function listView(tasks: Task[], all: Task[], paint: PaintLabels, copies:
   };
   // The store knows the mains of other machines; git still knows a main here that only retired tasks name.
   const stored = storedRepoOf(all);
-  const rows = familyOrder(tasks, (main) => stored(main) ?? repoKey(main)).map(({ task, depth }) => [repoLabel(task.repo), withLabels(nestedName(task.slug, depth), task.ledger.location.labels, paint), status(task), parentCell(task), localDate(task.mtimeMs), truncate(task.ledger.next)]);
+  const rows = familyOrder(tasks, (main) => stored(main) ?? repoKey(main)).map(({ task, depth }) => [repoLabel(task.repo), withLabels(nestedName(name(task.slug, keyOf(task)), depth), task.ledger.location.labels, paint), status(task), parentCell(task, name), localDate(task.mtimeMs), truncate(task.ledger.next)]);
   const leftovers = tasks.flatMap((task) => {
     const copy = copies.get(task);
-    return copy === undefined ? [] : [`† ${task.slug} is a leftover copy of the retired task ${copy.name}. Delete it with: ledger task discard ${task.slug}`];
+    return copy === undefined ? [] : [`† ${name(task.slug, keyOf(task))} is a leftover copy of the retired task ${copy.name}. Delete it with: ledger task discard ${task.slug}`];
   });
   const note = [...(tasks.some(isGone) ? ['* its worktree is not on this machine'] : []), ...leftovers];
   return [heading('Task ledgers', `${plural(tasks.length, 'task')}: ${counts.join(', ')}`), '', ...table(['repo', 'task', 'status', 'parent', 'updated', 'next'], rows), ...(note.length === 0 ? [] : ['', ...note])].join('\n');

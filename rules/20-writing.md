@@ -29,6 +29,13 @@ replies, tables, reports and questions. A bare `#184` or a branch name alone is 
 enough. Take the owner and repository from the PR's own URL, not from the current
 repository: a task can name a PR in another repository.
 
+In replies to the operator, write every task you name as the link that
+`ledger link <slug>` prints. Use `<slug>@<path>` for a task in another repo.
+The link opens the task graph page on that task. When `ledger link` exits 3,
+no link address is set: write the bare name. Never put a task link in a PR
+description, commit message or issue. Other people read those, and they cannot
+open the page.
+
 ### Asking the operator
 
 Ask every question that has fixed answers with the question widget (the
