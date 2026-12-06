@@ -964,6 +964,14 @@ add-on's hooks wrap the core's: the add-on is the outer layer. It adds
   the write alone would leave a thread a `go <slug>` prompt renamed.
 - Settles the T3 threads a retire or abandon names, from the Bash tool call
   and from the `ledger` run of `/ledger:retire`.
+- Has a child task watch its own PR. After a Bash call that ran
+  `ledger task pr` in the main session, it reads the task from
+  `ledger session --json`. When it is the session's own task and has a
+  parent, it adds an
+  instruction to the tool result: call T3's `watch_pull_request` with until
+  `merged`, end the turn, and act on the PR when the watch wakes the
+  session. The core stays as it is: the waiting task and the session-start
+  check do not change.
 - Adds T3 instructions to the prompts of `/ledger:go`, `/ledger:next` and
   `/ledger:deploy` with a `skill.prompt` handler.
 - Takes over the hand-off below through `ledger.armed`.

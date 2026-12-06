@@ -526,6 +526,16 @@ Every widget also has **Close**.
    
    A child whose PR is stacked on its parent's branch is rebased onto the
    default branch after the parent merges. Stacked PRs merge bottom-up.
+
+   In T3 Code, a child task does not wait for a session start. When it
+   records its PR, the ledger-t3 add-on tells the agent to watch the PR with
+   T3's `watch_pull_request` until it merges, and to end the turn. T3 wakes
+   the thread when the PR changes. A failed check, a review that asks for
+   changes or a merge conflict sends the task back to build; the agent fixes
+   it and pushes, and the watch stays on. Checks and review passed: the
+   *Merge now* widget. Merged by someone else: the task becomes done and
+   step 8 runs. Questions go through the widget as usual and reach the
+   parent thread. The session-start check stays as the fallback.
 8. **Finalize.** Triggered when the task becomes done. The tool lists the
    valid actions: retire this task, retire other done tasks, start the next
    child, or, when every child is done, finalize the parent.

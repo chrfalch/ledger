@@ -134,6 +134,14 @@ export function runsLedgerRetire(command: string): boolean {
   return commands.length === 1 && isLedgerRetire(commands[0] ?? [])
 }
 
+/** Whether a script is one `ledger task pr`, by any path to bin/ledger, after any `cd`, so that its output is the command's own. */
+export function runsLedgerTaskPr(command: string): boolean {
+  const commands = shellCommands(command).filter(words => words[0] !== 'cd')
+  if (commands.length !== 1) return false
+  const [program = '', group, verb] = programWords(commands[0] ?? [])
+  return basename(program) === 'ledger' && group === 'task' && verb === 'pr'
+}
+
 /** Whether a simple command runs `ledger dispatch pick`, by any path to bin/ledger. */
 function isDispatchPick(words: readonly string[]): boolean {
   const [program = '', group, verb] = programWords(words)
