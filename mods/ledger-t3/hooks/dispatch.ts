@@ -2,6 +2,7 @@ import type { EngineInterface, PluginState, ToolCallResult } from 'claude-code'
 
 import { launchTarget, ledgerJson, message, type Answer, type DispatchPick, type DispatchTask, type Picked } from './cli'
 import {
+  askHereMessage,
   DISPATCH_UNPICKED,
   dispatchFailedMessage,
   dispatchLine,
@@ -179,14 +180,15 @@ async function launchOffered($: EngineInterface, { sessionId, target }: GoStart,
 /**
  * Asks `ledger dispatch pick` where to start the task, with the target as ledger go gets it, so that the pick resolves
  * `<slug>@<key>` by its key as go does. Undefined, for a start here, when the task is not in the backlog or the pick is this
- * machine; else why nothing starts when the pick failed, the `dispatch:` line for go.md's question, or with dispatch.auto
- * the launch's text, or why nothing starts when the pick of another machine names no task to start there. The last two drop this session's offer, and the
+ * machine with no reason to ask. Else why nothing starts, when the pick of this machine has a reason to ask or the pick
+ * failed; the `dispatch:` line for go.md's question; or with dispatch.auto the launch's text, or why nothing starts when the pick of another machine names no task to start there. The last two drop this session's offer, and the
  * launch the operator's pick too, so that no earlier answer starts a thread for the task.
  */
 async function offerMachine($: EngineInterface, { sessionId, target }: GoStart): Promise<Stop | undefined> {
   const picked = await ledgerJson<Picked>($, ['dispatch', 'pick', target])
   if (!picked.ok) return { text: machineCheckFailedMessage(target, picked.error) }
-  if (picked.pick === null || picked.pick.here) return undefined
+  if (picked.pick === null) return undefined
+  if (picked.pick.here) return picked.ask && picked.askReason !== undefined ? { text: askHereMessage(target, picked.askReason) } : undefined
   const { pick, task } = picked
   if (!isTask(task)) {
     await writeOffer($, null)
@@ -200,7 +202,7 @@ async function offerMachine($: EngineInterface, { sessionId, target }: GoStart):
   await writeOffer($, { sessionId, slug: target, pick, task })
   const local = picked.candidates.find(candidate => candidate.here)
   const remote = picked.candidates.find(candidate => candidate.host === pick.host)
-  return { lines: [dispatchLine(pick.host, remote?.busy ?? null, local?.busy)] }
+  return { lines: [dispatchLine(pick.host, remote, local)] }
 }
 
 /**

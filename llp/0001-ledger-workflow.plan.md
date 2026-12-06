@@ -229,16 +229,21 @@ progress. Every rule in this spec must work the same with each store.
 **Decision D63 (2026-12-04):** each machine keeps a record of itself in the
 store, one per host: `hosts/<host>.json` in the git clone. The record holds
 the host label, the T3 environment or why it has none (D64), the free disk
-space in whole GB, its own low-disk warning level in GB, the slug of each of
+space in whole GB, its own low-disk warning level in GB, its chip, its
+performance cores and its memory in GB, the slug of each of
 its active tasks that a session holds a live claim on, the main checkout of each repo it works in by repo key, and
-when it was written. The session start writes the record after its pull, so
+when it was written. A hardware field that cannot be measured is left out.
+The session start writes the record after its pull, so
 the record costs the pull no time. It runs no extra git call for it. Closing
 the store commits the record, and the push takes it to every machine. It
 writes only when there is no record yet, when the host, environment, reason
-for no environment, warning level, claims or repos changed, when free space
+for no environment, warning level, hardware, claims or repos changed, when free space
 moved by 5 GB or more or came or went, or when the record is more than a day old. The
 time of writing alone is never a change. `ledger hosts` lists
-every record with its age, and only reads the store. No store writes a record
+every record with its age, and only reads the store. `ledger hosts remove
+<name>` removes the record of a machine that is gone. It refuses a host
+label of this machine, as the next session start would write that record
+again, and a name with no record. No store writes a record
 in which the pre-push scan would find a secret, or one that would not read
 back, so the earlier record stays, and a migration that meets one stops. A
 write that fails goes to the hook failure log, with no part of the record in
@@ -686,7 +691,7 @@ The agent changes a task only through `ledger` commands. **Decision D30
 | `ledger tree` | `show [<slug>]`, `add`, `remove`, `start`, `order`, `depends`, `next` | Parents, children, order, dependencies; `add` copies the parent's labels (D16, D54) |
 | `ledger store` | `migrate`, `repair`, `check`, `sync` | The store (D1, D9) |
 | `ledger worktrees` | as today | Worktree and build folders |
-| `ledger hosts` | `[--json]` | Reads the record each machine keeps of itself (D63) |
+| `ledger hosts` | `[--json]`, `remove <name> [--json]` | Reads the record each machine keeps of itself; `remove` removes the record of another machine (D63) |
 | `ledger dispatch` | `pick <slug>[@<key>] [--repo <path>] [--json]` | Picks the machine to start a backlog task on; `<slug>@<key>` finds the task by its key as `ledger go` does, but neither pulls nor clones, else tries a folder of that name (D68). A slug no task has, or a `<slug>@<key>` whose repo has no checkout here, picks no machine and gives the reason |
 
 `ledger go`, `ledger list` and `ledger show` stay as short forms of the `task`
@@ -1246,9 +1251,10 @@ Decided 2026-12-02:
   by a blank line and more text claims the task. A link to
   a thread, `t3-thread://v2/<environment>/<thread>`, needs both ids; the
   environment is recorded at claim, so no setting maps a host to it.
-- **D63** Each machine keeps a record of itself in the store, written at
-  session start only when it changed, and `ledger hosts` lists them
-  (section 4). Decided on 2026-12-04. Reason: a record written at every
+- **D63** Each machine keeps a record of itself in the store, with its
+  hardware, written at session start only when it changed. `ledger hosts`
+  lists them, and `ledger hosts remove` removes the record of a machine
+  that is gone (section 4). Decided on 2026-12-04. Reason: a record written at every
   session start would make a git storage commit each time.
 - **D64** The T3 environment id is read from
   `$T3CODE_HOME/userdata/environment-id` when `T3CODE_HOME` is set and not
@@ -1299,15 +1305,35 @@ Decided 2026-12-02:
   session's own task or carries `--take-over`.
   `ledger dispatch pick <slug> --json` reads the host records (D63), the
   `dispatch` setting and the live file, and picks for a backlog task only.
-  This machine is always a candidate. Another machine is one only when its
-  record has a T3 environment, `dispatch.hosts` in this machine's
-  `~/.claude/ledger-settings.json` names it, the live file is fresh and
-  lists its environment as reachable, it has a T3 project whose repo key is
-  the task's key or an alias, and its record's free space is above its own
-  warning level, `diskWarnGb`. Each machine left out gets a reason. The pick
-  is the candidate that is not low on disk, then with the fewest busy
-  threads, where an unknown count goes last; a tie goes to this machine, then
-  to the first host label. When the pick is another machine, go asks the
+  This machine is always a candidate. Another machine must pass each of
+  these checks, in this order:
+  1. Its record is at most 48 hours old. A running machine writes it again
+     at half that age. An older record passes when the live file lists the
+     machine's environment as reachable.
+  2. Its record has a T3 environment.
+  3. `dispatch.hosts` in this machine's `~/.claude/ledger-settings.json`
+     names it with a `runtimeMode`.
+  4. The live file is fresh and lists its environment as reachable.
+  5. It has a T3 project whose repo key is the task's key or an alias.
+  6. Its record's free space is above its own warning level, `diskWarnGb`.
+  7. For a heavy task, its record has at least `dispatch.heavyMinMemoryGb`
+     of memory. The default is 32 GB.
+
+  Each machine left out gets the reason of the first check it fails. A task is heavy when its repo key or an alias is in
+  `dispatch.heavyRepos`, in any case, or when its main checkout here has an
+  `ios/*.xcworkspace`, an `ios/*.xcodeproj` or a `*.xcodeproj` at its root.
+  Each candidate has a capacity: its `capacity` in `dispatch.hosts`, else
+  half its performance cores or one thread per 8 GB of memory, whichever is
+  less, and at least 1. A record without both counts 1. Its load is its busy
+  threads over its capacity. The pick is the candidate that is not low on
+  disk, then with the lowest load, where an unknown count goes last, then
+  with the most free space, where an unknown amount goes last; a tie goes
+  to this machine, then to the first host label. For a heavy task, this
+  machine without the memory ranks after every candidate that has it. When
+  no machine has it, this machine is the pick, and the pick asks, even with
+  `dispatch.auto` true, with the reason in `askReason`. In T3, go then
+  starts nothing and shows that reason. The operator may then type
+  `/ledger:go <slug> --here`. When the pick is another machine, go asks the
   operator: "Start on <host> (Recommended)", "Start here", "Close"; fleet
   offers "Skip <slug>" in place of "Close". With `dispatch.auto` true, it
   starts there without asking, and drops the session's earlier offer and

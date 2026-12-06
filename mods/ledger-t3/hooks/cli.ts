@@ -43,10 +43,13 @@ export async function ledgerJson<T>($: EngineInterface, args: string[]): Promise
   }
 }
 
+/** A machine `ledger dispatch pick` ranked: its running threads, and the threads it runs at full load. */
+export type DispatchCandidate = { host: string; here: boolean; busy: number | null; capacity: number }
+
 /**
- * `ledger dispatch pick --json`: no pick for a task not in the backlog; else the machine, each candidate's running
- * threads, and the task a launch there starts.
+ * `ledger dispatch pick --json`: no pick for a task not in the backlog; else the machine, why the pick asks though
+ * dispatch.auto is on, each candidate's load, and the task a launch there starts.
  */
 export type Picked =
   | { pick: null }
-  | { pick: DispatchPick | { host: string; here: true }; ask: boolean; candidates: { host: string; here: boolean; busy: number | null }[]; task: DispatchTask }
+  | { pick: DispatchPick | { host: string; here: true }; ask: boolean; askReason?: string; candidates: DispatchCandidate[]; task: DispatchTask }

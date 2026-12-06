@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fail } from './failure.js';
 import { writeAtomic } from './files.js';
@@ -27,6 +27,10 @@ export type MachineCandidate = {
   host: string;
   here: boolean;
   busy: number | null;
+  /** The threads the machine runs at full load: see capacityOf. */
+  capacity: number;
+  /** `busy` over `capacity`; null when `busy` is unknown. */
+  load: number | null;
   freeGb: number | null;
   lowDisk: boolean;
 };
@@ -58,6 +62,8 @@ export type MachineExclusion = {
 export type PickMachineResult = {
   pick: MachinePick;
   ask: boolean;
+  /** Why the pick asks though dispatch.auto is on: no machine has the memory for a heavy task. */
+  askReason?: string;
   candidates: MachineCandidate[];
   excluded: MachineExclusion[];
 };
@@ -70,6 +76,7 @@ type PickMachineInput = {
   records: readonly HostRecord[];
   settings: DispatchSettings;
   live?: LiveData;
+  heavy: boolean;
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -143,17 +150,61 @@ export function offlineHosts(records: readonly HostRecord[], live: LiveData | un
 export const hostOfflineMessage = (slug: string, host: string): string =>
   `${slug} is active on ${host}, and ${host} is offline: its T3 environment does not answer. Nothing changed, and the task stays on ${host}. Continue it there once ${host} is back.`;
 
+/** The threads a machine runs at full load: `override`, else half its performance cores or one per 8 GB of memory, whichever is less, and at least 1; 1 when either is unknown. */
+export function capacityOf(record: Pick<HostRecord, 'perfCores' | 'memoryGb'> | undefined, override?: number): number {
+  if (override !== undefined) return override;
+  if (record?.perfCores === undefined || record.memoryGb === undefined) return 1;
+  return Math.max(1, Math.min(Math.floor(record.perfCores / 2), Math.floor(record.memoryGb / 8)));
+}
+
+const XCODE = /\.(?:xcworkspace|xcodeproj)$/;
+
+const folderNames = (folder: string): string[] => {
+  try {
+    return readdirSync(folder);
+  } catch {
+    return [];
+  }
+};
+
+/** Whether a task needs a large machine: one of its repo keys is in `heavyRepos`, or `main` has an Xcode workspace or project in ios/, or a project at its root. */
+export function isHeavyTask(repoKeys: readonly string[], heavyRepos: readonly string[], main: string | undefined): boolean {
+  const heavy = new Set(heavyRepos.map((key) => key.toLowerCase()));
+  if (repoKeys.some((key) => heavy.has(key.toLowerCase()))) return true;
+  if (main === undefined) return false;
+  return folderNames(path.join(main, 'ios')).some((name) => XCODE.test(name)) || folderNames(main).some((name) => name.endsWith('.xcodeproj'));
+}
+
+/**
+ * Twice the age at which this-host.ts writes a record again with nothing changed, so a record this old is of a machine
+ * that stopped, unless the live snapshot shows its T3 environment reachable.
+ */
+const STALE_AFTER_MS = 48 * 3_600_000;
+
+/** Why a machine with `memoryGb` cannot take a heavy task that needs `neededGb`; undefined when it can. */
+function heavyProblem(memoryGb: number | undefined, neededGb: number): string | undefined {
+  if (memoryGb === undefined) return 'no memory size in its record, needed for a heavy task';
+  return memoryGb < neededGb ? `too little memory for a heavy task: ${memoryGb} GB, needs ${neededGb} GB` : undefined;
+}
+
+const loaded = (busy: number | null, capacity: number) => ({ busy, capacity, load: busy === null ? null : busy / capacity });
+
+const ascending = (left: number, right: number): number => (left === right ? 0 : left < right ? -1 : 1);
+
 function compareCandidates(left: MachineCandidate, right: MachineCandidate): number {
-  const disk = Number(left.lowDisk) - Number(right.lowDisk);
-  if (disk !== 0) return disk;
-  const busy = left.busy === null && right.busy === null ? 0 : (left.busy ?? Infinity) - (right.busy ?? Infinity);
-  if (busy !== 0) return busy;
-  const here = Number(right.here) - Number(left.here);
-  return here !== 0 ? here : byCodeUnit(left.host, right.host);
+  return (
+    Number(left.lowDisk) - Number(right.lowDisk) ||
+    ascending(left.load ?? Infinity, right.load ?? Infinity) ||
+    ascending(right.freeGb ?? -Infinity, left.freeGb ?? -Infinity) ||
+    Number(right.here) - Number(left.here) ||
+    byCodeUnit(left.host, right.host)
+  );
 }
 
 type Selection = { candidate: MachineCandidate; pick: MachinePick };
 type RemoteResult = Selection | { excluded: MachineExclusion };
+
+const bySelection = (left: Selection, right: Selection): number => compareCandidates(left.candidate, right.candidate);
 
 function remoteSelection(
   record: HostRecord,
@@ -161,10 +212,17 @@ function remoteSelection(
   repoKeys: ReadonlySet<string>,
   settings: DispatchSettings,
   live: LiveData | undefined,
+  now: Date,
+  heavy: boolean,
 ): RemoteResult {
+  const age = now.getTime() - Date.parse(record.writtenAt);
+  const reachable = live !== undefined && record.environment !== undefined && own(live.environments, record.environment)?.reachable === true;
+  if (age > STALE_AFTER_MS && !reachable) return { excluded: { host: record.host, reason: `stale record: written ${Math.floor(age / 3_600_000)} h ago` } };
   if (record.environment === undefined) return { excluded: { host: record.host, reason: 'no T3 environment id' } };
   const hostSettings = own(settings.hosts, record.host);
   if (hostSettings === undefined) return { excluded: { host: record.host, reason: 'not in dispatch.hosts' } };
+  const { runtimeMode } = hostSettings;
+  if (runtimeMode === undefined) return { excluded: { host: record.host, reason: 'no runtimeMode in dispatch.hosts' } };
   if (live === undefined) return { excluded: { host: record.host, reason: 'no live T3 data' } };
   const environment = own(live.environments, record.environment);
   if (environment === undefined || !environment.reachable) return { excluded: { host: record.host, reason: 'T3 link not reachable' } };
@@ -174,21 +232,28 @@ function remoteSelection(
   if (record.freeGb <= record.diskWarnGb) {
     return { excluded: { host: record.host, reason: `low disk: ${record.freeGb} GB free, warning level ${record.diskWarnGb} GB` } };
   }
+  const tooSmall = heavy ? heavyProblem(record.memoryGb, settings.heavyMinMemoryGb) : undefined;
+  if (tooSmall !== undefined) return { excluded: { host: record.host, reason: tooSmall } };
   return {
-    candidate: { host: record.host, here: false, busy: environment.busy, freeGb: record.freeGb, lowDisk: false },
+    candidate: { host: record.host, here: false, ...loaded(environment.busy, capacityOf(record, hostSettings.capacity)), freeGb: record.freeGb, lowDisk: false },
     pick: {
       host: record.host,
       here: false,
       environmentId: record.environment,
       projectId: project.id,
-      runtimeMode: hostSettings.runtimeMode,
+      runtimeMode,
       model: settings.model,
       provider: settings.provider,
     },
   };
 }
 
-export function pickMachine({ thisHost, repoKey, aliases, records, settings, live, now }: PickMachineInput): PickMachineResult {
+/**
+ * The machine for a new task: the eligible one with the lowest load, as compareCandidates orders them. For a `heavy`
+ * task, this machine without the memory ranks after each one that has it, and is the pick, with a question, only when
+ * none has.
+ */
+export function pickMachine({ thisHost, repoKey, aliases, records, settings, live, now, heavy }: PickMachineInput): PickMachineResult {
   const currentLive = live !== undefined && isFresh(live.writtenAt, now) ? live : undefined;
   const localRecord = records.find((record) => record.host === thisHost);
   const localEnvironment = currentLive === undefined ? undefined : own(currentLive.environments, currentLive.here);
@@ -197,7 +262,7 @@ export function pickMachine({ thisHost, repoKey, aliases, records, settings, liv
   const local: MachineCandidate = {
     host: thisHost,
     here: true,
-    busy: localEnvironment?.busy ?? null,
+    ...loaded(localEnvironment?.busy ?? null, capacityOf(localRecord, own(settings.hosts, thisHost)?.capacity)),
     freeGb: localFree,
     lowDisk: localFree !== null && localWarning !== undefined && localFree <= localWarning,
   };
@@ -211,11 +276,20 @@ export function pickMachine({ thisHost, repoKey, aliases, records, settings, liv
 
   for (const record of records) {
     if (record.host === thisHost) continue;
-    const result = remoteSelection(record, repoKey, repoKeys, settings, currentLive);
+    const result = remoteSelection(record, repoKey, repoKeys, settings, currentLive, now, heavy);
     if ('excluded' in result) excluded.push(result.excluded);
     else eligible.push(result);
   }
 
-  const selections = [localSelection, ...eligible].sort((left, right) => compareCandidates(left.candidate, right.candidate));
-  return { pick: selections[0].pick, ask: !settings.auto, candidates: selections.map(({ candidate }) => candidate), excluded };
+  const localTooSmall = heavy && heavyProblem(localRecord?.memoryGb, settings.heavyMinMemoryGb) !== undefined;
+  const selections = localTooSmall ? [...eligible.sort(bySelection), localSelection] : [localSelection, ...eligible].sort(bySelection);
+  const fallback = localTooSmall && eligible.length === 0;
+  const memory = localRecord?.memoryGb === undefined ? 'the record of this machine has no memory size' : `this machine has ${localRecord.memoryGb} GB`;
+  return {
+    pick: selections[0].pick,
+    ask: fallback || !settings.auto,
+    ...(fallback ? { askReason: `A heavy task needs ${settings.heavyMinMemoryGb} GB of memory, and no machine that can take it has that much: ${memory}.` } : {}),
+    candidates: selections.map(({ candidate }) => candidate),
+    excluded,
+  };
 }

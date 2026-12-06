@@ -12,7 +12,7 @@ import { claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask
 import { limitCloneGitCalls } from './clone.js';
 import { systemClock, type Clock } from './clock.js';
 import { deployLatest } from './deploy-latest.js';
-import { offlineHosts, pickMachine, readLiveData, writeLiveData } from './dispatch.js';
+import { isHeavyTask, offlineHosts, pickMachine, readLiveData, writeLiveData } from './dispatch.js';
 import { driftLines } from './drift.js';
 import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
 import { exists } from './files.js';
@@ -85,7 +85,7 @@ import { openStore, openToRead } from './open-store.js';
 import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
-import { readDispatchSettings, readHost, readLinkBase, readLinkBaseOrNone, readStorage, shownSettingsFile, STORAGES, type Storage } from './settings.js';
+import { ownHosts, readDispatchSettings, readHost, readLinkBase, readLinkBaseOrNone, readStorage, shownSettingsFile, STORAGES, type Storage } from './settings.js';
 import { linkedLedger, linkTarget, namedRepos, ownLedger, shownLedger } from './show.js';
 import { launchctl, installServeAgent, pause, serveAgentStatus, uninstallServeAgent, type ServeAgentHost } from './serve-agent.js';
 import { markdownTaskLink, taskLink, taskNamer } from './task-link.js';
@@ -1348,17 +1348,19 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       const task = live ?? theTask(tasks, picked);
       if (task.status !== 'backlog') return noPick(`${task.slug} is ${task.status}, not in the backlog`);
       const now = runClock().now();
+      const settings = readDispatchSettings(home);
       const result = pickMachine({
         thisHost: store.host ?? readHost(home),
         repoKey: keyOf(task),
         aliases: task.repoKeys,
         records: store.hosts.list(),
-        settings: readDispatchSettings(home),
+        settings,
         live: readLiveData(home, now),
         now,
+        heavy: isHeavyTask([keyOf(task), ...task.repoKeys], settings.heavyRepos, picked.main),
       });
-      show({ ...result, task: { slug: picked.slug, main: picked.main, key: keyOf(task) } }, ({ pick, excluded }) =>
-        [`Pick: ${pick.host}`, ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'),
+      show({ ...result, task: { slug: picked.slug, main: picked.main, key: keyOf(task) } }, ({ pick, askReason, excluded }) =>
+        [`Pick: ${pick.host}`, ...(askReason === undefined ? [] : [askReason]), ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'),
       );
     });
   dispatch
@@ -1370,10 +1372,10 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       const file = writeLiveData(home, snapshot, runClock().now());
       show({ file }, () => `Wrote ${file}`);
     });
-  program
+  const hosts = program
     .command('hosts')
     .description(
-      "List what each machine last recorded of itself, one line a machine: its T3 environment, free disk space, live claims, repos, and how long ago it wrote. A machine writes its record when a Claude Code session starts there, and only when one of those changed, free space by 5 GB or more, or a day passed. With git storage the list holds every machine whose record the last pull brought; other storage holds only this machine's.",
+      "List what each machine last recorded of itself, one line a machine: its chip, performance cores and memory, its T3 environment, free disk space, live claims, repos, and how long ago it wrote. A machine writes its record when a Claude Code session starts there, and only when one of those changed, free space by 5 GB or more, or a day passed. With git storage the list holds every machine whose record the last pull brought; other storage holds only this machine's. ledger hosts remove <name> removes the record of a machine that is gone.",
     )
     .option('--json', 'print one JSON object: {"ok":true,"hosts":[...]}, each record with "ageSeconds", the whole seconds since it was written')
     .action(() => {
@@ -1383,6 +1385,18 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       } finally {
         reading?.close?.();
       }
+    });
+  hosts
+    .command('remove')
+    .description("Remove the record of another machine, such as one that is retired or renamed. A host label of this machine is refused: its next session start would write the record again.")
+    .argument('<name>', 'the host label, as ledger hosts lists it')
+    .option('--json', 'print one JSON object: {"ok":true,"removed":"<name>"} or {"ok":false,"error":"..."}')
+    .action((name: string) => {
+      if (ownHosts(home).has(name)) fail(`${name} is a host label of this machine, and its next session start would write the record again. Remove only the record of another machine.`);
+      const { hosts: records } = context.store;
+      if (records.read(name) === undefined) fail(`There is no record of the host ${name}. ledger hosts lists each host with a record.`);
+      records.remove(name);
+      show({ removed: name }, () => `Removed the record of the host ${name}.`);
     });
   program
     .command('drift')

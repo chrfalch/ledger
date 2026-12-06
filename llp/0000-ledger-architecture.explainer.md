@@ -366,9 +366,17 @@ its T3 environment, free disk space, live claims and repos. It is not
 stays on it, while a host record lives in the store, and git storage pushes
 it as `hosts/<host>.json`. `noteThisHost` in `tools/ledger/this-host.ts`
 writes this machine's record at session start, only when it changed, and
-`ledger hosts` lists every record. The record also holds `diskWarnGb`, the
-machine's own low-disk level (`diskWarnLevel` in `tools/ledger/disk.ts`), so
-another machine can tell whether it is low on space.
+`ledger hosts` lists every record. `ledger hosts remove <name>` removes the
+record of another machine; it refuses a label among `ownHosts`. The record also
+holds `diskWarnGb`, the machine's own low-disk level (`diskWarnLevel` in
+`tools/ledger/disk.ts`), so another machine can tell whether it is low on
+space. It holds the hardware too: `chip`, `perfCores` and `memoryGb`, measured
+by `thisHostRecord`. On a Mac, sysctl gives the chip and the performance cores,
+or all physical cores where there are no performance cores. Elsewhere,
+`os.cpus()` gives them. `os.totalmem()` gives the memory, in whole GB of 2^30
+bytes. A measurement that fails leaves its field out. The test variables
+`LEDGER_TEST_CHIP`, `LEDGER_TEST_PERF_CORES` and `LEDGER_TEST_MEMORY_GB` stand
+in for a measurement when they are set, and an empty one leaves the field out.
 
 Dispatch (D68 in LLP 0001) starts a backlog task on the machine with the most
 room. Only the T3 add-on, `mods/ledger-t3/`, runs it. The core plugin names
@@ -387,12 +395,23 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
 2. `ledger dispatch pick` calls `pickMachine` in `tools/ledger/dispatch.ts`
    with the host records, `readDispatchSettings` in
    `tools/ledger/settings.ts` (the `dispatch` key: `auto`, `model`,
-   `provider`, and `hosts`, the allow list with a `runtimeMode` for each host)
-   and the live file. It returns `{pick, ask, candidates, excluded}`.
+   `provider`, `hosts`, `heavyRepos` and `heavyMinMemoryGb`) and the live
+   file. A host in `hosts` with a `runtimeMode` can take tasks. A host's
+   `capacity` overrides `capacityOf`, which gives half the performance cores
+   or one thread per 8 GB of memory, whichever is less, and at least 1. A
+   record without both counts 1. A remote record older than 48 h is left
+   out as stale, unless the live file lists its environment as reachable.
+   `isHeavyTask` decides whether the task needs
+   a large machine. The pick returns `{pick, ask, askReason?, candidates,
+   excluded}`, and each candidate has `busy`, `capacity` and `load`, which
+   is busy over capacity.
 3. `startGo` in `mods/ledger/hooks/register.ts` writes `ledger.goStart`
    with phase `start` after its checks. The add-on's `state.set` hook on
    that key calls `takeGoStart` in `mods/ledger-t3/hooks/dispatch.ts`, which
-   runs the pick. A pick of another machine is stored as the session's
+   runs the pick. A pick of this machine with an `askReason`, as for a heavy
+   task that no machine has the memory for, stops /ledger:go with that
+   reason. Nothing starts; only the operator can type `/ledger:go <slug>
+   --here`. A pick of another machine is stored as the session's
    `ledger-t3.dispatchOffer`, and the hook adds a stop with a `dispatch:`
    line, so `ledger go` does not run. The add-on's `skill.prompt` handler
    puts the question where to start the task (`DISPATCH_IN_T3`) before

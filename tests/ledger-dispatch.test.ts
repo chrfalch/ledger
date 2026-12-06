@@ -13,14 +13,14 @@ import { REPO } from './helpers.js';
 const now = new Date('2026-12-03T10:00:00.000Z');
 const repoKey = 'github.com/chrfalch/ledger';
 const oldKey = 'github.com/chrfalch/old';
-const defaults = { auto: false, model: 'claude-opus-5-5', provider: 'claudeAgent', hosts: {} };
+const defaults = { auto: false, model: 'claude-opus-5-5', provider: 'claudeAgent', hosts: {}, heavyRepos: [], heavyMinMemoryGb: 32 };
 const config = { runtimeMode: 'approval-required' } as const;
 const record = (host: string, fields: Partial<HostRecord> = {}): HostRecord =>
   ({ host, environment: host, claims: [], repos: {}, freeGb: 120, diskWarnGb: 99.5, writtenAt: now.toISOString(), ...fields });
 const environment = (busy: number | null, key: string | null = repoKey) =>
   ({ reachable: true, busy, projects: [{ id: 'project', repoKey: key }] });
 const live = (environments: Record<string, ReturnType<typeof environment>>) => ({ writtenAt: now.toISOString(), here: 'desk', environments });
-const input = { thisHost: 'desk', repoKey, aliases: [oldKey], now };
+const input = { thisHost: 'desk', repoKey, aliases: [oldKey], now, heavy: false };
 const writeSettings = (h: string, dispatch: unknown) =>
   writeFileSync(settings.settingsFile(h), JSON.stringify({ host: 'desk', dispatch }));
 
@@ -75,7 +75,7 @@ test('known busy counts, local ties, names and unknown busy counts order eligibl
     unknown: environment(null), zed: environment(1), desk: environment(1, null), alpha: environment(1), idle: environment(0, oldKey),
   }) });
   assert.deepEqual(result.candidates.map(({ host }) => host), ['idle', 'desk', 'alpha', 'zed', 'unknown']);
-  assert.deepEqual(result.candidates[0], { host: 'idle', here: false, busy: 0, freeGb: 120, lowDisk: false });
+  assert.deepEqual(result.candidates[0], { host: 'idle', here: false, busy: 0, capacity: 1, load: 0, freeGb: 120, lowDisk: false });
   assert.deepEqual(result.pick, { host: 'idle', here: false, environmentId: 'idle', projectId: 'project', runtimeMode: config.runtimeMode, model: settings.model, provider: settings.provider });
   assert.equal(result.ask, false);
   assert.equal(remoteKey('git@GitHub.com:ChrFalch/Ledger.git', '/tmp'), repoKey);
@@ -98,7 +98,7 @@ test('missing, malformed and stale live snapshots leave only this machine', asyn
     const data = readLiveData(h, now);
     assert.equal(data, undefined);
     const result = pickMachine({ ...input, records: [record('mini'), record('unlisted')], live: data, settings: { ...defaults, hosts: { mini: config } } });
-    assert.deepEqual(result.candidates, [{ host: 'desk', here: true, busy: null, freeGb: null, lowDisk: false }]);
+    assert.deepEqual(result.candidates, [{ host: 'desk', here: true, busy: null, capacity: 1, load: null, freeGb: null, lowDisk: false }]);
     assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'no live T3 data' }, { host: 'unlisted', reason: 'not in dispatch.hosts' }]);
     assert.equal(result.pick.here, true);
     assert.ok(!('projectId' in result.pick) && !('runtimeMode' in result.pick));
@@ -231,4 +231,171 @@ test('dispatch pick of an active parent with a backlog child picks for the child
   backlogTask(h, app, { slug: 'part', parent: 'epic' });
   const result = await pick('epic', app);
   assert.equal(result.pick?.host, 'mini', JSON.stringify(result));
+});
+
+// --- Capacity, stale records and heavy tasks ---
+
+test('dispatch settings accept a capacity per host, heavy repos in any case, and a heavy memory level', (t) => {
+  const h = home(t);
+  const hosts = { mini: { capacity: 2 }, max: { runtimeMode: 'auto', capacity: 6 }, air: { runtimeMode: 'auto' } };
+  writeSettings(h, { hosts, heavyRepos: ['GitHub.com/Me/App'], heavyMinMemoryGb: 48 });
+  assert.deepEqual(settings.readDispatchSettings(h), { ...defaults, hosts, heavyRepos: ['github.com/me/app'], heavyMinMemoryGb: 48 });
+  for (const [dispatch, message] of [
+    [{ hosts: { mini: {} } }, /dispatch\.hosts\.mini.*runtimeMode.*capacity/i],
+    [{ hosts: { mini: { capacity: 0 } } }, /dispatch\.hosts\.mini\.capacity.*whole number/i],
+    [{ hosts: { mini: { capacity: 1.5 } } }, /dispatch\.hosts\.mini\.capacity.*whole number/i],
+    [{ hosts: { mini: { capacity: '2' } } }, /dispatch\.hosts\.mini\.capacity.*whole number/i],
+    [{ heavyRepos: 'github.com/me/app' }, /dispatch\.heavyRepos.*array/i],
+    [{ heavyRepos: [''] }, /dispatch\.heavyRepos.*array/i],
+    [{ heavyMinMemoryGb: 0 }, /dispatch\.heavyMinMemoryGb.*above 0/i],
+    [{ heavyMinMemoryGb: '32' }, /dispatch\.heavyMinMemoryGb.*above 0/i],
+  ] as const) {
+    writeSettings(h, dispatch);
+    assert.throws(() => settings.readDispatchSettings(h), message, JSON.stringify(dispatch));
+  }
+});
+
+test('capacity is the override, else half the performance cores or one per 8 GB of memory, whichever is less, at least 1', async () => {
+  const { capacityOf } = await import('../tools/ledger/dispatch.js');
+  assert.equal(capacityOf(undefined), 1);
+  assert.equal(capacityOf(record('mini', { perfCores: 4, memoryGb: 16 })), 2);
+  assert.equal(capacityOf(record('max', { perfCores: 12, memoryGb: 64 })), 6);
+  assert.equal(capacityOf(record('studio', { perfCores: 16, memoryGb: 32 })), 4);
+  assert.equal(capacityOf(record('tiny', { perfCores: 1, memoryGb: 4 })), 1);
+  assert.equal(capacityOf(record('half', { perfCores: 12 })), 1);
+  assert.equal(capacityOf(record('half', { memoryGb: 64 })), 1);
+  assert.equal(capacityOf(record('max', { perfCores: 12, memoryGb: 64 }), 3), 3);
+  assert.equal(capacityOf(undefined, 5), 5);
+});
+
+test('a host with only a capacity in dispatch.hosts is no remote candidate', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const result = pickMachine({ ...input, records: [record('mini')], settings: { ...defaults, hosts: { mini: { capacity: 4 } } }, live: live({ mini: environment(0) }) });
+  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'no runtimeMode in dispatch.hosts' }]);
+  assert.deepEqual(result.candidates.map(({ host }) => host), ['desk']);
+});
+
+test('machines order by load, busy threads over capacity, before free disk', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const records = [
+    record('desk', { perfCores: 2, memoryGb: 8 }),
+    record('mini', { perfCores: 4, memoryGb: 16 }),
+    record('max', { perfCores: 12, memoryGb: 64, freeGb: 200 }),
+  ];
+  const busy = live({ desk: environment(1), mini: environment(1), max: environment(2) });
+  const result = pickMachine({ ...input, records, settings: { ...defaults, hosts: { mini: config, max: config } }, live: busy });
+  assert.deepEqual(result.candidates.map(({ host, busy, capacity, load }) => [host, busy, capacity, load]), [['max', 2, 6, 2 / 6], ['mini', 1, 2, 0.5], ['desk', 1, 1, 1]]);
+  assert.equal(result.pick.host, 'max');
+
+  const overridden = pickMachine({ ...input, records, settings: { ...defaults, hosts: { mini: { ...config, capacity: 8 }, max: config, desk: { capacity: 4 } } }, live: busy });
+  assert.deepEqual(overridden.candidates.map(({ host, capacity }) => [host, capacity]), [['mini', 8], ['desk', 4], ['max', 6]]);
+});
+
+test('at equal load more free disk wins, an unknown free disk ranks last, and then this machine', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const records = [record('desk', { freeGb: undefined }), record('roomy', { freeGb: 300 }), record('tight', { freeGb: 110 }), record('same', { freeGb: 110 })];
+  const result = pickMachine({ ...input, records, settings: { ...defaults, hosts: { roomy: config, tight: config, same: config } },
+    live: live({ desk: environment(0), roomy: environment(0), tight: environment(0), same: environment(0) }) });
+  assert.deepEqual(result.candidates.map(({ host }) => host), ['roomy', 'same', 'tight', 'desk']);
+  const local = pickMachine({ ...input, records: [record('desk', { freeGb: 110 }), record('tight', { freeGb: 110 })], settings: { ...defaults, hosts: { tight: config } },
+    live: live({ desk: environment(0), tight: environment(0) }) });
+  assert.deepEqual(local.candidates.map(({ host }) => host), ['desk', 'tight']);
+});
+
+test('a remote record older than 48 hours is stale and excluded; the record of this machine never is', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const old = (ms: number) => new Date(+now - ms).toISOString();
+  const records = [record('desk', { writtenAt: old(30 * 86_400_000) }), record('gone', { writtenAt: old(48 * 3_600_000 + 1000) }), record('edge', { writtenAt: old(48 * 3_600_000) })];
+  const result = pickMachine({ ...input, records, settings: { ...defaults, hosts: { gone: config, edge: config } },
+    live: live({ desk: environment(5), edge: environment(1) }) });
+  assert.deepEqual(result.excluded.map(({ host }) => host), ['gone']);
+  assert.match(result.excluded[0].reason, /^stale/);
+  assert.deepEqual(result.candidates.map(({ host }) => host), ['edge', 'desk']);
+});
+
+test('a stale remote record is no reason to exclude a machine that the live snapshot lists as reachable', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const old = new Date(+now - 30 * 86_400_000).toISOString();
+  const records = [record('desk'), record('quiet', { writtenAt: old }), record('down', { writtenAt: old })];
+  const result = pickMachine({ ...input, records, settings: { ...defaults, hosts: { quiet: config, down: config } },
+    live: live({ desk: environment(5), quiet: environment(0), down: { ...environment(0), reachable: false } }) });
+  assert.deepEqual(result.candidates.map(({ host }) => host), ['quiet', 'desk']);
+  assert.deepEqual(result.excluded.map(({ host }) => host), ['down']);
+  assert.match(result.excluded[0].reason, /^stale/);
+});
+
+test('a task is heavy when a repo key or alias is in dispatch.heavyRepos, or when its main checkout has an Xcode project', async (t) => {
+  const { isHeavyTask } = await import('../tools/ledger/dispatch.js');
+  assert.equal(isHeavyTask([repoKey, oldKey], ['github.com/chrfalch/old'], undefined), true);
+  assert.equal(isHeavyTask([repoKey], ['github.com/chrfalch/old'], undefined), false);
+  const h = home(t);
+  const checkout = (name: string, ...folders: string[]) => {
+    const main = path.join(h, name);
+    mkdirSync(main, { recursive: true });
+    for (const folder of folders) mkdirSync(path.join(main, folder), { recursive: true });
+    return main;
+  };
+  assert.equal(isHeavyTask([repoKey], [], checkout('workspace', 'ios/App.xcworkspace')), true);
+  assert.equal(isHeavyTask([repoKey], [], checkout('project', 'ios/App.xcodeproj')), true);
+  assert.equal(isHeavyTask([repoKey], [], checkout('mac', 'App.xcodeproj')), true);
+  assert.equal(isHeavyTask([repoKey], [], checkout('web', 'src', 'ios/notes')), false);
+  assert.equal(isHeavyTask([repoKey], [], checkout('deep', 'apps/ios/App.xcodeproj')), false);
+  assert.equal(isHeavyTask([repoKey], [], path.join(h, 'missing')), false);
+});
+
+test('a heavy task excludes remote machines with too little or unknown memory, and ranks a small machine here after one that qualifies', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const records = [record('desk', { memoryGb: 16, perfCores: 8 }), record('mini', { memoryGb: 16 }), record('blank'), record('max', { memoryGb: 64, perfCores: 12 })];
+  const result = pickMachine({ ...input, heavy: true, records, settings: { ...defaults, auto: true, hosts: { mini: config, blank: config, max: config } },
+    live: live({ desk: environment(0), mini: environment(0), blank: environment(0), max: environment(3) }) });
+  assert.deepEqual(Object.fromEntries(result.excluded.map(({ host, reason }) => [host, reason])), {
+    mini: 'too little memory for a heavy task: 16 GB, needs 32 GB',
+    blank: 'no memory size in its record, needed for a heavy task',
+  });
+  assert.deepEqual(result.candidates.map(({ host }) => host), ['max', 'desk']);
+  assert.equal(result.pick.host, 'max');
+  assert.equal(result.ask, false);
+  assert.equal(result.askReason, undefined);
+});
+
+test('a heavy task stays here when this machine has the memory', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const records = [record('desk', { memoryGb: 32, perfCores: 12 }), record('max', { memoryGb: 64, perfCores: 12 })];
+  const result = pickMachine({ ...input, heavy: true, records, settings: { ...defaults, auto: true, hosts: { max: config } },
+    live: live({ desk: environment(0), max: environment(1) }) });
+  assert.deepEqual(result.candidates.map(({ host }) => host), ['desk', 'max']);
+  assert.equal(result.pick.here, true);
+  assert.equal(result.ask, false);
+});
+
+test('when no machine has the memory for a heavy task, this machine is the pick, and the pick asks with a reason', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const records = [record('desk', { memoryGb: 16 }), record('mini', { memoryGb: 24 })];
+  const result = pickMachine({ ...input, heavy: true, records, settings: { ...defaults, auto: true, heavyMinMemoryGb: 48, hosts: { mini: config } },
+    live: live({ desk: environment(4), mini: environment(0) }) });
+  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'too little memory for a heavy task: 24 GB, needs 48 GB' }]);
+  assert.equal(result.pick.here, true);
+  assert.equal(result.ask, true);
+  assert.match(result.askReason ?? '', /heavy task.*48 GB/);
+});
+
+test('dispatch pick CLI counts a task heavy for an Xcode project in its checkout, or for its repo in dispatch.heavyRepos', async (t) => {
+  const { h, app, pick } = withMini(t);
+  backlogTask(h, app, { slug: 'idea' });
+  assert.equal((await pick('idea', app)).pick.host, 'mini');
+
+  writeSettings(h, { auto: true, hosts: { mini: config }, heavyRepos: [repoKeyOf(app).toUpperCase()] });
+  const listed = await pick('idea', app);
+  assert.deepEqual(listed.excluded, [{ host: 'mini', reason: 'no memory size in its record, needed for a heavy task' }]);
+  assert.equal(listed.pick.here, true);
+  assert.equal(listed.ask, true);
+  assert.equal(typeof listed.askReason, 'string');
+
+  writeSettings(h, { auto: true, hosts: { mini: config } });
+  mkdirSync(path.join(app, 'ios/App.xcworkspace'), { recursive: true });
+  const xcode = await pick('idea', app);
+  assert.equal(xcode.pick.here, true);
+  assert.equal(xcode.ask, true);
+  const text = ok(await runInProcessWith(h, app, { clock: fakeClock(now.toISOString()) }, 'dispatch', 'pick', 'idea'));
+  assert.ok(text.includes(xcode.askReason), text);
 });

@@ -1,4 +1,6 @@
 // @ref LLP 0001#4-storage — D63: the session start writes this machine's record only when it changed, as each write is a commit with git storage.
+import { execFileSync } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 import { claimClock, liveClaim, readT3Environment } from './claims.js';
 import { diskSpace, diskWarnLevel } from './disk.js';
@@ -10,6 +12,7 @@ import type { LedgerStore } from './store.js';
 import type { Task } from './tasks.js';
 
 const GB = 1e9;
+const GIB = 2 ** 30;
 /** Free space that moved less than this is not worth a commit. */
 const FREE_GB_STEP = 5;
 /** A record this old is written again with nothing changed, so that its age tells the machine still runs. */
@@ -22,6 +25,43 @@ export type RepoAt = readonly [key: string, main: string];
 function testBytes(value: string | undefined): number | undefined {
   const bytes = value?.trim() ? Number(value) : NaN;
   return Number.isFinite(bytes) && bytes >= 0 ? bytes : undefined;
+}
+
+const wholeAbove0 = (value: number): number | undefined => (Number.isInteger(value) && value > 0 ? value : undefined);
+const countIn = (text: string | undefined): number | undefined => (text?.trim() ? wholeAbove0(Number(text)) : undefined);
+const nonempty = (text: string | undefined): string | undefined => text?.trim() || undefined;
+
+function sysctl(key: string): string | undefined {
+  try {
+    return nonempty(execFileSync('/usr/sbin/sysctl', ['-n', key], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2_000 }));
+  } catch {
+    return undefined;
+  }
+}
+
+/** `measure`, unless the test variable `name` is set, even to nothing: then `parse` of it, so that a test never depends on the machine it runs on. */
+function measured<T>(env: NodeJS.ProcessEnv, name: string, parse: (text: string) => T | undefined, measure: () => T | undefined): T | undefined {
+  const value = env[name];
+  if (value !== undefined) return parse(value);
+  try {
+    return measure();
+  } catch {
+    return undefined;
+  }
+}
+
+function hardware(env: NodeJS.ProcessEnv): Pick<HostRecord, 'chip' | 'perfCores' | 'memoryGb'> {
+  const mac = process.platform === 'darwin';
+  const chip = measured(env, 'LEDGER_TEST_CHIP', nonempty, () => nonempty(mac ? sysctl('machdep.cpu.brand_string') : os.cpus()[0]?.model));
+  const perfCores = measured(env, 'LEDGER_TEST_PERF_CORES', countIn, () =>
+    mac ? countIn(sysctl('hw.perflevel0.physicalcpu') ?? sysctl('hw.physicalcpu')) : wholeAbove0(os.cpus().length),
+  );
+  const memoryGb = measured(env, 'LEDGER_TEST_MEMORY_GB', countIn, () => wholeAbove0(Math.round(os.totalmem() / GIB)));
+  return {
+    ...(chip === undefined ? {} : { chip }),
+    ...(perfCores === undefined ? {} : { perfCores }),
+    ...(memoryGb === undefined ? {} : { memoryGb }),
+  };
 }
 
 /**
@@ -51,6 +91,7 @@ function thisHostRecord(store: LedgerStore, home: string, loaded: readonly Task[
     ...readT3Environment(),
     ...(free === undefined ? {} : { freeGb: Math.floor(free / GB) }),
     ...(total === undefined ? {} : { diskWarnGb: Math.round(diskWarnLevel(total, env).bytes / GB * 10) / 10 }),
+    ...hardware(env),
     claims: tasks.filter((task) => liveClaim(task.ledger.location.claim, clock) !== undefined).map(({ slug }) => slug),
     repos: Object.fromEntries(repos),
     writtenAt: clock.now.toISOString(),
@@ -62,8 +103,20 @@ const lowDisk = ({ freeGb, diskWarnGb }: HostRecord): boolean | null =>
   freeGb === undefined || diskWarnGb === undefined ? null : freeGb <= diskWarnGb;
 
 const facts = (record: HostRecord): string => {
-  const { host, kind, environment, environmentMissing, diskWarnGb, claims, repos } = record;
-  return JSON.stringify([host, kind ?? null, environment ?? null, environmentMissing ?? null, diskWarnGb ?? null, lowDisk(record), [...claims].sort(), Object.entries(repos).sort()]);
+  const { host, kind, environment, environmentMissing, diskWarnGb, chip, perfCores, memoryGb, claims, repos } = record;
+  return JSON.stringify([
+    host,
+    kind ?? null,
+    environment ?? null,
+    environmentMissing ?? null,
+    diskWarnGb ?? null,
+    lowDisk(record),
+    chip ?? null,
+    perfCores ?? null,
+    memoryGb ?? null,
+    [...claims].sort(),
+    Object.entries(repos).sort(),
+  ]);
 };
 
 const freeMoved = (stored: number | undefined, now: number | undefined): boolean =>

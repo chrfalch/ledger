@@ -20,6 +20,12 @@ export type HostRecord = {
   freeGb?: number;
   /** The machine's own low-disk warning level in GB, so another machine can tell whether this one is low on space. */
   diskWarnGb?: number;
+  /** The CPU model, such as "Apple M4 Pro". */
+  chip?: string;
+  /** The performance cores of a Mac, or all its physical cores on one without core kinds; elsewhere, the logical CPUs. */
+  perfCores?: number;
+  /** The memory in whole GB of 2^30 bytes, as a Mac is sold with. */
+  memoryGb?: number;
   /** The slug of each active task of the machine that a session holds a live claim on. */
   claims: string[];
   /** The main checkout of each repo the machine works in, by repo key. */
@@ -39,7 +45,7 @@ export const checkedHost = (host: string): string =>
   isHostLabel(host) ? host : fail(`"${host}" is no host label, so it names no host record. A host label is lowercase letters, digits and hyphens.`);
 
 /** `record` with its keys in one order, its claims and repos sorted, and no key for what it lacks, so two equal records are equal JSON. */
-function normalized({ host, kind, environment, environmentMissing, freeGb, diskWarnGb, claims, repos, writtenAt }: HostRecord): HostRecord {
+function normalized({ host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, writtenAt }: HostRecord): HostRecord {
   return {
     host,
     ...(kind === undefined ? {} : { kind }),
@@ -47,6 +53,9 @@ function normalized({ host, kind, environment, environmentMissing, freeGb, diskW
     ...(environmentMissing === undefined ? {} : { environmentMissing }),
     ...(freeGb === undefined ? {} : { freeGb }),
     ...(diskWarnGb === undefined ? {} : { diskWarnGb }),
+    ...(chip === undefined ? {} : { chip }),
+    ...(perfCores === undefined ? {} : { perfCores }),
+    ...(memoryGb === undefined ? {} : { memoryGb }),
     claims: [...claims].sort(byCodeUnit),
     repos: Object.fromEntries(Object.entries(repos).sort(([a], [b]) => byCodeUnit(a, b))),
     writtenAt,
@@ -60,6 +69,10 @@ const isWord = (value: unknown): value is string => typeof value === 'string' &&
 const isTime = (value: unknown): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value;
 const isPaths = (value: unknown): value is Record<string, string> =>
   isObject(value) && Object.entries(value).every(([key, main]) => key !== '' && typeof main === 'string' && path.isAbsolute(main));
+const positiveInteger = (value: unknown): number | undefined => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined);
+const nonemptyText = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
+
+const HARDWARE = ['chip', 'perfCores', 'memoryGb'] as const;
 
 /** The record `text` holds; undefined for anything else, which a reader skips. */
 export function parseHostRecord(text: string): HostRecord | undefined {
@@ -70,7 +83,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     return undefined;
   }
   if (!isObject(value)) return undefined;
-  const { host, kind, environment, environmentMissing, freeGb, diskWarnGb, claims, repos, writtenAt } = value;
+  const { host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, writtenAt } = value;
   if (typeof host !== 'string' || !isHostLabel(host) || !isTime(writtenAt) || !isPaths(repos)) return undefined;
   if (kind !== undefined && !isMachineKind(kind)) return undefined;
   if (!Array.isArray(claims) || !claims.every(isWord)) return undefined;
@@ -78,7 +91,20 @@ export function parseHostRecord(text: string): HostRecord | undefined {
   if (environmentMissing !== undefined && (environment !== undefined || !isEnvironmentMissing(environmentMissing))) return undefined;
   if (freeGb !== undefined && !(typeof freeGb === 'number' && Number.isInteger(freeGb) && freeGb >= 0)) return undefined;
   const level = typeof diskWarnGb === 'number' && Number.isFinite(diskWarnGb) && diskWarnGb >= 0 ? diskWarnGb : undefined;
-  return normalized({ host, kind, environment, environmentMissing, freeGb, diskWarnGb: level, claims, repos, writtenAt });
+  return normalized({
+    host,
+    kind,
+    environment,
+    environmentMissing,
+    freeGb,
+    diskWarnGb: level,
+    chip: nonemptyText(chip),
+    perfCores: positiveInteger(perfCores),
+    memoryGb: positiveInteger(memoryGb),
+    claims,
+    repos,
+    writtenAt,
+  });
 }
 
 /**
@@ -92,7 +118,9 @@ export function hostRecordToWrite(record: HostRecord): string {
     fail('a host record looks like it holds a secret, such as a token in a repo path or the T3 environment, which git storage would refuse to push');
   }
   const host = checkedHost(record.host);
-  return parseHostRecord(text) === undefined ? fail(`the record of host ${host} would not read back: one of its fields breaks the rules of a host record`) : text;
+  const read = parseHostRecord(text);
+  const lost = read === undefined || HARDWARE.some((key) => read[key] !== record[key]);
+  return lost ? fail(`the record of host ${host} would not read back: one of its fields breaks the rules of a host record`) : text;
 }
 
 /** A record as `ledger hosts` lists it: with the whole seconds since it was written. */
@@ -117,13 +145,15 @@ function environmentText({ environment, environmentMissing }: Pick<HostRecord, '
   return environmentMissing === 'unreadable' ? `${MISSING} (id unreadable)` : MISSING;
 }
 
-/** One line a record, in aligned columns, with the line of `thisHost` marked; a kind column only once a record has a kind. */
+/** One line a record, in aligned columns, with the line of `thisHost` marked; a kind column only once a record has a kind, and hardware columns only once one has hardware. */
 export function hostsText(hosts: readonly ListedHost[], thisHost: string | undefined): string {
   if (hosts.length === 0) return 'No machine has written a record yet. Each machine writes its own when a session starts.';
   const showKind = hosts.some(({ kind }) => kind !== undefined);
-  const rows = hosts.map(({ host, kind, environment, environmentMissing, freeGb, claims, repos, ageSeconds }) => [
+  const showHardware = hosts.some((record) => HARDWARE.some((key) => record[key] !== undefined));
+  const rows = hosts.map(({ host, kind, chip, perfCores, memoryGb, environment, environmentMissing, freeGb, claims, repos, ageSeconds }) => [
     host,
     ...(showKind ? [kind ?? MISSING] : []),
+    ...(showHardware ? [chip ?? MISSING, `${perfCores ?? MISSING} perf cores`, `${memoryGb ?? MISSING} GB memory`] : []),
     `env ${environmentText({ environment, environmentMissing })}`,
     `${freeGb ?? MISSING} GB free`,
     plural(claims.length, 'claim'),

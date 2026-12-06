@@ -91,6 +91,13 @@ for (const storage of STORAGES) {
     });
   });
 
+  test(`${storage} store: a host record with its chip, performance cores and memory reads back as written`, { skip }, (t) => {
+    const h = storageHome(t, storage);
+    const measured = { ...full, chip: 'Apple M4 Pro', perfCores: 10, memoryGb: 48 };
+    withStore(h, storage, (store) => store.hosts.write(measured));
+    withStore(h, storage, (store) => assert.deepEqual(store.hosts.read('mini-m4'), measured));
+  });
+
   test(`${storage} store: a host record whose host is no host label is refused, and nothing is written`, { skip }, (t) => {
     const h = storageHome(t, storage);
     withStore(h, storage, (store) => {
@@ -590,6 +597,119 @@ test('ledger hosts shows the machine kind after the host, and — for a record w
       '',
     ].join('\n'),
   );
+});
+
+// --- The hardware ---
+
+test('a host record keeps its hardware after the disk level, and ignores a chip, core count or memory that is not valid', () => {
+  const hardware = { chip: 'Apple M4', perfCores: 4, memoryGb: 16 };
+  const shuffled = { memoryGb: 16, writtenAt: at(0), repos: {}, claims: [], chip: 'Apple M4', perfCores: 4, diskWarnGb: 1, host: 'air' };
+  assert.deepEqual(Object.keys(parseHostRecord(JSON.stringify(shuffled)) ?? {}), ['host', 'diskWarnGb', 'chip', 'perfCores', 'memoryGb', 'claims', 'repos', 'writtenAt']);
+  for (const bad of [{ chip: '' }, { chip: 4 }, { perfCores: 0 }, { perfCores: 2.5 }, { perfCores: '4' }, { memoryGb: -16 }, { memoryGb: 15.5 }, { memoryGb: null }]) {
+    const [key] = Object.keys(bad);
+    const { [key as keyof typeof hardware]: _, ...rest } = hardware;
+    assert.deepEqual(parseHostRecord(JSON.stringify({ ...record('air'), ...hardware, ...bad })), record('air', rest), JSON.stringify(bad));
+  }
+});
+
+test('a host record whose chip, core count or memory would not read back is refused, and the record there stays', (t) => {
+  const h = storageHome(t, 'file');
+  withStore(h, 'file', (store) => {
+    store.hosts.write(full);
+    for (const bad of [{ chip: ' ' }, { perfCores: 2.5 }, { memoryGb: 0 }]) assert.throws(() => store.hosts.write({ ...full, ...bad }), Failure, JSON.stringify(bad));
+  });
+  withStore(h, 'file', (store) => assert.deepEqual(store.hosts.read('mini-m4'), full));
+});
+
+test('the session start records the chip, performance cores and memory, and writes the record again when one changes', async (t) => {
+  const m = thisMachine(t);
+  const clock = fakeClock(T0);
+  const start = async (hardware: NodeJS.ProcessEnv): Promise<HostRecord | undefined> => {
+    ok(await sessionStart(m.h, m.h, clock, { LEDGER_TEST_FREE_BYTES: '0', ...hardware }));
+    clock.advance(60_000);
+    return storedRecord(m.h);
+  };
+  const m4 = { LEDGER_TEST_CHIP: 'Apple M4 Pro', LEDGER_TEST_PERF_CORES: '10', LEDGER_TEST_MEMORY_GB: '48' };
+  assert.deepEqual(await start(m4), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 0, diskWarnGb: 0, chip: 'Apple M4 Pro', perfCores: 10, memoryGb: 48, claims: [], repos: {}, writtenAt: T0 });
+  assert.equal((await start(m4))?.writtenAt, T0, 'written again with nothing changed');
+  assert.equal((await start({ ...m4, LEDGER_TEST_MEMORY_GB: '64' }))?.writtenAt, at(2 * 60_000));
+  assert.equal((await start({ ...m4, LEDGER_TEST_MEMORY_GB: '64', LEDGER_TEST_PERF_CORES: '12' }))?.writtenAt, at(3 * 60_000));
+  assert.equal((await start({ ...m4, LEDGER_TEST_MEMORY_GB: '64', LEDGER_TEST_PERF_CORES: '12', LEDGER_TEST_CHIP: 'Apple M5 Pro' }))?.chip, 'Apple M5 Pro');
+  const unknown = await start({});
+  assert.deepEqual([unknown?.chip, unknown?.perfCores, unknown?.memoryGb, unknown?.writtenAt], [undefined, undefined, undefined, at(5 * 60_000)]);
+});
+
+test('with no test values the session start measures the hardware of this machine', async (t) => {
+  const m = thisMachine(t);
+  ok(await sessionStart(m.h, m.h, fakeClock(T0), { LEDGER_TEST_FREE_BYTES: '0', LEDGER_TEST_CHIP: undefined, LEDGER_TEST_PERF_CORES: undefined, LEDGER_TEST_MEMORY_GB: undefined }));
+  const written = storedRecord(m.h);
+  assert.ok(typeof written?.chip === 'string' && written.chip.length > 0, JSON.stringify(written));
+  assert.ok(Number.isInteger(written?.perfCores) && (written?.perfCores ?? 0) > 0, JSON.stringify(written));
+  assert.ok(Number.isInteger(written?.memoryGb) && (written?.memoryGb ?? 0) > 0, JSON.stringify(written));
+});
+
+test('ledger hosts shows the chip, performance cores and memory once a record has them, and — for what a record lacks', async (t) => {
+  const h = storageHome(t, 'file');
+  withStore(h, 'file', (store) => {
+    store.hosts.write(record('air', { writtenAt: at(-30_000) }));
+    store.hosts.write({ ...full, chip: 'Apple M4 Pro', perfCores: 10, memoryGb: 48, writtenAt: at(-3 * HOUR) });
+    store.hosts.write(record('zed', { memoryGb: 16, writtenAt: at(-30_000) }));
+  });
+  assert.equal(
+    ok(await runInProcessWith(h, h, { clock: fakeClock(T0) }, 'hosts')),
+    [
+      'air      —             — perf cores   — GB memory   env —      — GB free    0 claims  0 repos  written just now',
+      'mini-m4  Apple M4 Pro  10 perf cores  48 GB memory  env 3ce6…  412 GB free  2 claims  2 repos  written 3h ago    (this machine)',
+      'zed      —             — perf cores   16 GB memory  env —      — GB free    0 claims  0 repos  written just now',
+      '',
+    ].join('\n'),
+  );
+});
+
+test('ledger hosts remove removes the record of another machine, and --json names it', async (t) => {
+  const h = storageHome(t, 'file');
+  withStore(h, 'file', (store) => {
+    store.hosts.write(full);
+    store.hosts.write(record('old-mini'));
+    store.hosts.write(record('studio'));
+  });
+  assert.match(ok(await runInProcessWith(h, h, {}, 'hosts', 'remove', 'old-mini')), /old-mini/);
+  assert.deepEqual(JSON.parse(ok(await runInProcessWith(h, h, {}, 'hosts', 'remove', 'studio', '--json'))), { ok: true, removed: 'studio' });
+  withStore(h, 'file', (store) => assert.deepEqual(store.hosts.list(), [full]));
+  assert.match(ok(await runInProcessWith(h, h, { clock: fakeClock(T0) }, 'hosts')), /^mini-m4 .*\(this machine\)\n$/);
+});
+
+test('ledger hosts remove with git storage removes the record of another machine from the clone and commits the removal', async (t) => {
+  const h = storageHome(t, 'git');
+  withStore(h, 'git', (store) => {
+    store.hosts.write(full);
+    store.hosts.write(record('old-mini'));
+  });
+  const clone = path.join(h, '.claude/ledger-data');
+  assert.equal(existsSync(path.join(clone, 'hosts/old-mini.json')), true, 'the record is not in the clone');
+
+  assert.deepEqual(JSON.parse(ok(await runInProcessWith(h, h, { env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '1' } }, 'hosts', 'remove', 'old-mini', '--json'))), { ok: true, removed: 'old-mini' });
+
+  withStore(h, 'git', (store) => assert.deepEqual(store.hosts.list(), [full]));
+  assert.equal(existsSync(path.join(clone, 'hosts/old-mini.json')), false, 'the record is still in the clone');
+  assert.equal(git(h, clone, 'status', '--porcelain'), '', 'the removal is not committed');
+});
+
+test('ledger hosts remove refuses a host label of this machine and a name no record has, and removes nothing', async (t) => {
+  const h = storageHome(t, 'file');
+  writeFileSync(path.join(h, '.claude/ledger-hosts.json'), JSON.stringify(['old-label']));
+  withStore(h, 'file', (store) => {
+    store.hosts.write(full);
+    store.hosts.write(record('old-label'));
+  });
+  for (const [host, message] of [['mini-m4', /this machine/], ['old-label', /this machine/], ['nowhere', /no record.*nowhere|nowhere.*no record/i]] as const) {
+    const ran = await runInProcessWith(h, h, {}, 'hosts', 'remove', host, '--json');
+    assert.equal(ran.status, 1, host);
+    const answer = JSON.parse(ran.stdout) as { ok: boolean; error: string };
+    assert.equal(answer.ok, false);
+    assert.match(answer.error, message);
+  }
+  withStore(h, 'file', (store) => assert.deepEqual(store.hosts.list().map(({ host }) => host), ['mini-m4', 'old-label']));
 });
 
 // --- storage migration ---
