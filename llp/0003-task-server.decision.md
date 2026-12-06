@@ -239,7 +239,43 @@ fresh and fits the view to it. The width stays through data refreshes. A
 filter change or a page reload drops it. A resize alone changes nothing.
 [observed] (web/src/taskgraph.ts, web/src/taskgraph.tsx)
 
-### Started by hand
+### Kept running by launchd
 
-The operator starts it with `ledger serve`. A launchd job is a later option.
-[observed] (operator, 2026-12-02)
+`ledger serve install` writes `~/Library/LaunchAgents/ledger.serve.plist` and
+loads it, so launchd starts the server at login and starts it again when it
+stops. The plist runs the main checkout's `bin/ledger serve` in that folder,
+with the `PATH` of the install, so retiring a worktree never breaks the job.
+When the agent was loaded, install boots it out and retries the bootstrap once
+after a pause, as launchd can refuse a bootstrap that comes too soon.
+`ledger serve uninstall` removes it, and `ledger serve status` says whether it
+is loaded. `ledger serve` by hand still works. [observed]
+(tools/ledger/serve-agent.ts, 2026-12-06)
+
+Each Mac that wants task links installs its own server. One hub Mac is not
+enough, because the server answers only on 127.0.0.1. Each server already
+shows the tasks of every Mac through the git store. [observed] (operator
+approved the task-links plan, 2026-12-06)
+
+### Task links
+
+A task link is `<linkBase>/?repo=<repo key>&tab=graph&task=<slug>`. The page
+opens on that task in that repo. The link always carries the repo key, because
+a slug is unique only within its repo. `linkBase` is a key in
+`~/.claude/ledger-settings.json`. `ledger serve install` sets it to
+`http://localhost:<port>` when it is empty. [observed]
+(tools/ledger/task-link.ts, web/src/tasklink.test.ts)
+
+With `linkBase` set, `ledger link <slug>` prints the link as Markdown.
+`ledger list`, `ledger show` and the session-start report then write task names
+as links, and `--json` gains a `link` field. Without `linkBase`, the output does
+not change. A `linkBase` that is not a valid address makes `ledger list`,
+`ledger show` and the session-start report fall back to plain names, so a bad
+setting cannot break `ledger serve`. The session-start report also logs the
+problem. `ledger link` fails on it with exit 1; a missing `linkBase` gives
+exit 3. [observed] (tests/ledger-link.test.ts)
+
+Links do not open on other devices, such as a phone that uses T3. That needs
+the server to answer beyond 127.0.0.1, which "Who can reach it" rules out.
+Two facts are not known yet: whether T3 on iOS opens `http` links in chat,
+and whether T3 can reach a port on the Mac. When remote access is decided,
+`linkBase` is the one setting to change. [inferred]

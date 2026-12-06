@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fail, needsOperator } from './failure.js';
 import { isFolder } from './files.js';
+import { parseLedger } from './format.js';
 import { mainCheckout } from './git.js';
 import { parseArchiveName } from './paths.js';
 import { withHint } from './migrate-repo-ids.js';
@@ -123,4 +124,23 @@ export function shownLedger(
   if (archived && repos.some((each) => store.backlog.has(each, slug))) fail(`${slug} has no archived copy in the repo ${repoLabel(repo)}. It is only in the backlog.`);
   const searched = archived ? 'the backlog or the archive' : 'the active tasks, the backlog or the archive';
   return fail(withHint(store, `No ledger named ${slug} is in ${searched} of the repo ${repoLabel(repo)}.`));
+}
+
+/**
+ * The ledger `ledger link <name>` names, as shownLedger finds it, without asking gh: `<slug>` in the repo you are in,
+ * `<slug>@<path>` in the checkout that holds the folder <path>, else `<slug>@<repo>` as --repo <repo> names it.
+ */
+export function linkedLedger(context: Context, name: string): ShownLedger {
+  const at = name.indexOf('@');
+  if (at === -1) return shownLedger(context, name, { prCheck: false });
+  const slug = name.slice(0, at);
+  const named = name.slice(at + 1);
+  const folder = path.resolve(context.cwd, named);
+  if (named !== '' && isFolder(folder) && mainCheckout(folder) !== undefined) return shownLedger({ paths: context.paths, store: context.store, cwd: folder }, slug, { prCheck: false });
+  return shownLedger(context, slug, { repo: named, prCheck: false });
+}
+
+/** The slug of `found` and the key its repo is listed under now, which the task page names it by. */
+export function linkTarget(store: LedgerStore, found: StoredLedger): { slug: string; repo: string } {
+  return { slug: parseLedger(found.text).slug ?? found.name, repo: store.aliases.read().get(found.repo) ?? found.repo };
 }

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isMachineKind, type MachineKind } from '../machine-kind.js';
@@ -193,4 +193,48 @@ export function writeStorage(home: string, storage: Storage): void {
   const file = settingsFile(home);
   const settings: object = exists(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
   writeAtomic(file, `${JSON.stringify({ ...settings, storage }, null, 2)}\n`);
+}
+
+/** A parenthesis would end or unbalance the Markdown link a task name is written as. */
+const isLinkBase = (text: string): boolean => {
+  if (!/^https?:\/\/[^\s?#()]+$/i.test(text)) return false;
+  try {
+    return new URL(text).hostname !== '';
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The address `ledger serve` is reached at, which task names link to: "linkBase" in ~/.claude/ledger-settings.json, an
+ * absolute http or https URL with no query, hash or parenthesis, without one trailing slash; undefined without it.
+ */
+export function readLinkBase(home: string): string | undefined {
+  const settings = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
+  if (!('linkBase' in settings)) return undefined;
+  const { linkBase } = settings;
+  if (typeof linkBase === 'string' && isLinkBase(linkBase)) return linkBase.replace(/\/$/, '');
+  return fail(`"linkBase" in ${shownSettingsFile(home)} must be an absolute http or https address with no query, hash or parenthesis, such as "http://localhost:7420", not ${JSON.stringify(linkBase)}.`);
+}
+
+/** readLinkBase, but undefined where it fails: a broken setting costs a reader only its links. */
+export function readLinkBaseOrNone(home: string): string | undefined {
+  try {
+    return readLinkBase(home);
+  } catch (error) {
+    if (error instanceof Failure) return undefined;
+    throw error;
+  }
+}
+
+/** Sets "linkBase" in the settings file to `linkBase` unless it holds one; true when it wrote. Reads under the lock, so that a value another command writes meanwhile stays. */
+export function setLinkBaseIfUnset(home: string, linkBase: string): boolean {
+  const file = settingsFile(home);
+  mkdirSync(path.dirname(file), { recursive: true });
+  return withLock(file, () => {
+    const settings = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
+    if ('linkBase' in settings) return false;
+    writeAtomic(file, `${JSON.stringify({ ...settings, linkBase }, null, 2)}\n`);
+    return true;
+  });
 }

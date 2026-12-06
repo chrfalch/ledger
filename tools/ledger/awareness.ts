@@ -1,6 +1,6 @@
 // @ref LLP 0001#9-awareness — D26 the report in a task folder, D27 the open trees outside one, D28 the status line.
 import { nextInTree, type NextInTree } from './finalize.js';
-import { isStatusValue, serializeLedger, type Claim } from './format.js';
+import { isStatusValue, serializeLedger, type Claim, type TaskRef } from './format.js';
 import type { SessionLedgers } from './hooks.js';
 import { isKind, STAGES } from './kinds.js';
 import { labelPainter, withLabels, type PaintLabels } from './labels.js';
@@ -8,7 +8,8 @@ import { samePath } from './paths.js';
 import type { CheckedLine } from './pr-check.js';
 import { parseRecord, type TaskRecord } from './record.js';
 import { repoKey } from './repo-key.js';
-import { findNamed, inRepo, orderedChildren, parentProgress, retiredCopies, storedRepoOf, type ListedChild, type RepoOf, type Task } from './tasks.js';
+import { plainName, type TaskNamer } from './task-link.js';
+import { findNamed, inRepo, keyOf, orderedChildren, parentProgress, retiredCopies, storedRepoOf, type ListedChild, type RepoOf, type Task } from './tasks.js';
 import { plural, progressText } from './views.js';
 import { gateCommand } from './write.js';
 
@@ -64,14 +65,18 @@ const openChildren = (parent: Task, main: string | undefined, { tasks, repoOf }:
  * The Then line of `task`: the child `next` names, which the finalize question offers to start; none while its children
  * have all started; else, for a child task, that it hands back to its parent, whether or not the parent is found.
  */
-function thenLine(task: Task, next: NextInTree | undefined, { tasks, repoOf }: Known): string | undefined {
+function thenLine(task: Task, next: NextInTree | undefined, { tasks, repoOf }: Known, name: TaskNamer): string | undefined {
+  const nameAt = ({ slug, main }: TaskRef): string => {
+    const key = main === undefined ? keyOf(task) : repoOf(main);
+    return key === undefined ? slug : name(slug, key);
+  };
   if (next !== undefined) {
     if (next.ref === undefined) return undefined;
     const status = findNamed(tasks, next.ref, repoOf).at(0)?.status ?? 'missing';
-    return `Then: ${next.ref.slug} (${status})`;
+    return `Then: ${nameAt(next.ref)} (${status})`;
   }
   const parent = task.ledger.location.parent;
-  return parent === undefined ? undefined : `Then: hand back to ${parent.slug}.`;
+  return parent === undefined ? undefined : `Then: hand back to ${nameAt(parent)}.`;
 }
 
 /**
@@ -130,10 +135,10 @@ const checkedItem = ({ text }: CheckedLine): string => item(text);
 /** The Needs you heading over the first `cap` of `items`; nothing for no item. */
 const needsSection = (items: readonly string[], cap: number): string[] => (items.length === 0 ? [] : ['Needs you:', ...capped(items, cap)]);
 
-function header(task: Task, record: TaskRecord, paint: PaintLabels): string {
+function header(task: Task, record: TaskRecord, paint: PaintLabels, name: TaskNamer): string {
   const { kind, stage } = stageOf(record);
   const where = task.worktree === undefined ? '' : ` in ${task.worktree}`;
-  return `Task ${withLabels(task.slug, record.labels, paint)}${where} — ${task.status}, stage ${stage} (${kind}). Details: \`ledger show\`. Write with \`ledger notes\`, never by editing a file.`;
+  return `Task ${withLabels(name(task.slug, keyOf(task)), record.labels, paint)}${where} — ${task.status}, stage ${stage} (${kind}). Details: \`ledger show\`. Write with \`ledger notes\`, never by editing a file.`;
 }
 
 /** Each label after the square its name gives it, for a caller that passes no registry. */
@@ -142,7 +147,7 @@ const SQUARES: PaintLabels = labelPainter(new Map(), 'square');
 const nextLine = (task: Task): string => `Next: ${task.ledger.next || 'none written'}`;
 
 /** The report for the one task a folder owns: what needs the operator, where the task is in its tree, and what comes next. */
-function taskReport(task: Task, tasks: Task[], heldElsewhere: HeldElsewhere, checked: readonly CheckedLine[], paint: PaintLabels): string[] {
+function taskReport(task: Task, tasks: Task[], heldElsewhere: HeldElsewhere, checked: readonly CheckedLine[], paint: PaintLabels, name: TaskNamer): string[] {
   const record = recordOf(task);
   const repo = task.currentRepo ?? task.repo;
   const known: Known = { tasks, repoOf: storedRepoOf(tasks, task.main === undefined ? undefined : { main: task.main, key: repo }) };
@@ -174,16 +179,16 @@ function taskReport(task: Task, tasks: Task[], heldElsewhere: HeldElsewhere, che
   });
   const needs = [...checked.map(checkedItem), ...done, ...questions, ...blocked, ...held];
 
-  const path = [...ancestors.map(({ slug }) => slug).reverse(), `**${task.slug}**`].join(' › ');
+  const path = [...ancestors.map(({ slug, found }) => (found === undefined ? slug : name(slug, keyOf(found.task)))).reverse(), `**${name(task.slug, repo)}**`].join(' › ');
   const siblingStates = capped(
-    siblings.map(({ slug, status }) => `${slug} ${status}`),
+    siblings.map((sibling) => `${name(sibling.slug, keyOf(sibling))} ${sibling.status}`),
     SIBLING_CAP,
     (count) => `+${count} more`,
   );
   const next = task.ledger.location.parent === undefined || task.main === undefined ? undefined : nextInTree(tasks, { task, ref: { slug: task.slug, main: task.main } }, known.repoOf);
-  const then = thenLine(task, next, known);
+  const then = thenLine(task, next, known, name);
   const report = [
-    header(task, record, paint),
+    header(task, record, paint, name),
     ...(needs.length === 0 ? ['Needs you: nothing.'] : needsSection(needs, ITEM_CAP)),
     ancestors.length === 0 ? `Where: ${path} (no parent)` : `Where: ${path}`,
     ...(siblings.length === 0 ? [] : [`Siblings: ${siblingStates.join(', ')}`]),
@@ -203,21 +208,21 @@ function leftoverLines(copies: ReadonlyMap<Task, Task>, room: number): string[] 
 }
 
 /** Each task of a folder that owns several, with its Next step; the operator picks one. */
-function choiceReport(ledgers: Task[], checked: readonly CheckedLine[], paint: PaintLabels): string[] {
+function choiceReport(ledgers: Task[], checked: readonly CheckedLine[], paint: PaintLabels, name: TaskNamer): string[] {
   const needs = needsSection(checked.map(checkedItem), ITEM_CAP);
   // Two lines a task, and room for the line that says how many more and the question.
   const fits = Math.floor((REPORT_LINES - needs.length - 2) / 2);
   const more = ledgers.length > fits ? [`+${ledgers.length - fits} more`] : [];
-  return [...needs, ...ledgers.slice(0, fits).flatMap((task) => [header(task, recordOf(task), paint), nextLine(task)]), ...more, 'Ask the operator which task to continue.'];
+  return [...needs, ...ledgers.slice(0, fits).flatMap((task) => [header(task, recordOf(task), paint, name), nextLine(task)]), ...more, 'Ask the operator which task to continue.'];
 }
 
 /**
  * The SessionStart report for the ledgers a folder owns (D26). `tasks` are all known tasks, for the tree; `heldElsewhere`
  * gives the live claim of another session; `checked` is what the PR check of the session start found, a line each;
- * `paint` shows a task's labels after its slug.
+ * `paint` shows a task's labels after its slug; `name` writes the slug.
  */
-export function sessionReport({ tasks: ledgers }: SessionLedgers, tasks: Task[], heldElsewhere: HeldElsewhere, checked: readonly CheckedLine[] = [], paint = SQUARES): string {
-  return (ledgers.length === 1 ? taskReport(ledgers[0], tasks, heldElsewhere, checked, paint) : choiceReport(ledgers, checked, paint)).join('\n');
+export function sessionReport({ tasks: ledgers }: SessionLedgers, tasks: Task[], heldElsewhere: HeldElsewhere, checked: readonly CheckedLine[] = [], paint = SQUARES, name = plainName): string {
+  return (ledgers.length === 1 ? taskReport(ledgers[0], tasks, heldElsewhere, checked, paint, name) : choiceReport(ledgers, checked, paint, name)).join('\n');
 }
 
 const PLACE_ORDER: Task['place'][] = ['active', 'backlog', 'archive'];
@@ -230,9 +235,10 @@ const TREES_NEEDS_CAP = REPORT_LINES - 6;
  * The open trees of the repo at `main`, for a session outside any task (D27), under what the PR check found (`checked`):
  * each root task that is live or has a live task below it; a lost task is not live. A task heads a tree unless its parent
  * in this repo lists it as a child, so a live task under a missing, lost or forgetful parent is never hidden. An active
- * task lives only in a linked worktree, so a record that names the main checkout is none. `paint` shows a root's labels.
+ * task lives only in a linked worktree, so a record that names the main checkout is none. `paint` shows a root's labels;
+ * `name` writes its slug.
  */
-export function openTreesReport(tasks: Task[], main: string, checked: readonly CheckedLine[] = [], paint = SQUARES): string {
+export function openTreesReport(tasks: Task[], main: string, checked: readonly CheckedLine[] = [], paint = SQUARES, name = plainName): string {
   const known: Known = { tasks, repoOf: storedRepoOf(tasks, { main, key: repoKey(main) }) };
   const here = tasks.filter((task) => inRepo(task, main, known.repoOf) && !(task.place === 'active' && task.worktree !== undefined && samePath(task.worktree, main)));
   // Every task of `here` is of the repo at `main`, so each walk below starts at `main`, never at a main a record names, which may be relative.
@@ -262,11 +268,11 @@ export function openTreesReport(tasks: Task[], main: string, checked: readonly C
   const lines = heads
     .sort((a, b) => rank(a) - rank(b) || a.slug.localeCompare(b.slug))
     .map((head) => {
-      const name = `- ${withLabels(head.slug, head.ledger.location.labels, paint)}`;
+      const item = `- ${withLabels(name(head.slug, keyOf(head)), head.ledger.location.labels, paint)}`;
       const progress = parentProgress(head, main, tasks);
-      if (progress !== undefined) return `${name} ${progressText(progress)}`;
+      if (progress !== undefined) return `${item} ${progressText(progress)}`;
       const children = openChildren(head, main, known).filter((child) => isLive(child.task)).length;
-      return `${name} ${head.status}${children === 0 ? '' : ` — ${plural(children, 'open child', 'open children')}`}`;
+      return `${item} ${head.status}${children === 0 ? '' : ` — ${plural(children, 'open child', 'open children')}`}`;
     });
   // Below the heading and above the question: the trees first, and the rest, at least one line, for the leftover copies.
   const room = REPORT_LINES - needs.length - 2;
