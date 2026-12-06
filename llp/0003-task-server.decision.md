@@ -235,8 +235,10 @@ than a CLI that installs but whose page cannot build. [observed]
 
 The graph's Re-layout button tries each row width and picks the one whose
 graph shape is nearest the shape of the pane. It then lays the graph out
-fresh and fits the view to it. The width stays through data refreshes. A
-filter change or a page reload drops it. A resize alone changes nothing.
+fresh and fits the view to it. The width also wraps the rows inside open
+nests: the sibling nests and the cards in each level row. The width stays
+through data refreshes. A filter change or a page reload drops it. A resize
+alone changes nothing.
 [observed] (web/src/taskgraph.ts, web/src/taskgraph.tsx)
 
 ### Kept running by launchd
