@@ -828,90 +828,46 @@ for (const [kind, reply] of [
   })
 }
 
-const fleetCommand = { command: 'ledger-t3:fleet', args: 'epic' } as const
-const fleetSkill = { tool: 'Skill', skill: 'ledger-t3:fleet', args: 'epic' } as const
-
-test('a typed /ledger-t3:fleet writes what T3 knows of each linked machine to the live file, then runs fleet.md', plugins, async ($, on) => {
-  const w = world(on, { [LIVE]: wroteLive }, { cwd: CWD, machines: machines() })
-
-  await $.command.run(fleetCommand)
-
-  expect(w.calls).toEqual([liveArgv])
-  expect(w.markdown()).toEqual(fleetCommand)
-})
-
-test('/ledger-t3:fleet through the Skill tool writes the live file, then runs fleet.md', plugins, async ($, on) => {
-  const w = world(on, { [LIVE]: wroteLive }, { cwd: CWD, machines: machines() })
-
-  const answer = await $.tool.call(fleetSkill)
-
-  expect(answer.deny).toBeUndefined()
-  expect(w.calls).toEqual([liveArgv])
-  expect(w.skills).toEqual([{ skill: 'ledger-t3:fleet', args: 'epic' }])
-})
-
-test('/ledger-t3:fleet outside T3 writes no live file and runs fleet.md as before', plugins, async ($, on) => {
-  const w = world(on, {}, { cwd: CWD })
-
-  await $.command.run(fleetCommand)
-  const answer = await $.tool.call(fleetSkill)
-
-  expect(w.calls).toEqual([])
-  expect(w.markdown()).toEqual(fleetCommand)
-  expect(answer.deny).toBeUndefined()
-  expect(w.skills).toEqual([{ skill: 'ledger-t3:fleet', args: 'epic' }])
-})
-
 const miniProjects = machines().projects['env-mini']
 const miniProjectCursors = (w: ReturnType<typeof world>) =>
   w.t3Calls.filter(({ tool, args }) => tool === 't3_project_list' && args.environmentId === 'env-mini').map(({ args }) => args.cursor)
 
+/** The replies /ledger:go kid needs around its write of the live file, which `live` answers. */
+const goKidAround = (live: Record<string, Reply>): Record<string, Reply> => ({ [SESSION]: session(CWD, task('epic')), [PICK]: pickedHere, [GO]: started('kid'), ...live })
+
 test('the live file lists every project of a machine whose T3 lists them on more than one page', plugins, async ($, on) => {
   const projectPages = { 'env-mini': { 0: { projects: [miniProjects[0]], nextCursor: 100 }, 100: { projects: [miniProjects[1]], nextCursor: null } } }
-  const w = world(on, { [LIVE]: wroteLive }, { cwd: CWD, machines: machines({ projectPages }) })
+  const w = world(on, goKidAround({ [LIVE]: wroteLive }), { cwd: CWD, machines: machines({ projectPages }) })
 
-  await $.command.run(fleetCommand)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
 
   expect(miniProjectCursors(w)).toEqual([undefined, 100])
-  expect(w.calls).toEqual([liveArgv])
+  expect(w.calls).toContainEqual(liveArgv)
 })
 
 test('a later page of projects that fails keeps the projects of the pages before it', plugins, async ($, on) => {
   const projectPages = { 'env-mini': { 0: { projects: [miniProjects[0]], nextCursor: 100 }, 100: { error: 'T3 timed out' } } }
   const firstPageOnly = { ...snapshot, environments: { ...snapshot.environments, 'env-mini': { ...snapshot.environments['env-mini'], projects: [{ id: 'p-mini', repoKey: REPO_KEY }] } } }
   const live = ['dispatch', 'live', JSON.stringify(firstPageOnly), '--json']
-  const w = world(on, { [live.join(' ')]: wroteLive }, { cwd: CWD, machines: machines({ projectPages }) })
+  const w = world(on, goKidAround({ [live.join(' ')]: wroteLive }), { cwd: CWD, machines: machines({ projectPages }) })
 
-  await $.command.run(fleetCommand)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
 
-  expect(w.calls).toEqual([live])
+  expect(w.calls).toContainEqual(live)
 })
 
 test('a T3 that never stops giving a next page is asked for 20 pages of projects at most', plugins, async ($, on) => {
   const projectPages = { 'env-mini': { 0: { projects: [miniProjects[0]], nextCursor: 100 }, 100: { projects: [miniProjects[1]], nextCursor: 100 } } }
-  const w = world(on, { [LIVE]: wroteLive }, { cwd: CWD, machines: machines({ projectPages }) })
+  const w = world(on, goKidAround({ [LIVE]: wroteLive }), { cwd: CWD, machines: machines({ projectPages }) })
 
-  await $.command.run(fleetCommand)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
 
   expect(miniProjectCursors(w)).toHaveLength(20)
-  expect(w.markdown()).toEqual(fleetCommand)
-})
-
-test('/ledger-t3:fleet runs fleet.md when the live file cannot be written', plugins, async ($, on) => {
-  const w = world(on, {}, { cwd: CWD, machines: machines() })
-
-  await $.command.run(fleetCommand)
-  const answer = await $.tool.call(fleetSkill)
-
-  expect(w.calls).toEqual([liveArgv, liveArgv])
-  expect(w.markdown()).toEqual(fleetCommand)
-  expect(answer.deny).toBeUndefined()
-  expect(w.skills).toEqual([{ skill: 'ledger-t3:fleet', args: 'epic' }])
 })
 
 const LIVE_FILE = '/home/.claude/ledger-live.json'
 const MINUTE = 60_000
-const fleetPick = { tool: 'Bash', command: 'cd /repo && bin/ledger dispatch pick kid --repo /repo --json' } as const
+const bashPick = { tool: 'Bash', command: 'cd /repo && bin/ledger dispatch pick kid --repo /repo --json' } as const
 
 /** A world in which the live file was written `age` ms ago, or is missing, and the Bash tool records the T3 calls made before it ran. */
 function bashWorld(on: On, age: number | undefined, replies: Record<string, Reply> = { [LIVE]: wroteLive }) {
@@ -935,7 +891,7 @@ for (const [kind, age] of [
   test(`a Bash call of ledger dispatch pick first refreshes a live file that is ${kind}`, plugins, async ($, on) => {
     const { w, beforeBash } = bashWorld(on, age)
 
-    await $.tool.call(fleetPick)
+    await $.tool.call(bashPick)
 
     expect(beforeBash).toHaveLength(1)
     expect(beforeBash[0]).toContain('t3_environment_links')
@@ -946,7 +902,7 @@ for (const [kind, age] of [
 test('a Bash call of ledger dispatch pick with a live file at most 4 minutes old asks T3 nothing', plugins, async ($, on) => {
   const { w, beforeBash } = bashWorld(on, 4 * MINUTE)
 
-  await $.tool.call(fleetPick)
+  await $.tool.call(bashPick)
 
   expect(beforeBash).toEqual([[]])
   expect(w.calls).toEqual([])
@@ -964,7 +920,7 @@ test('a Bash call that does not run ledger dispatch pick leaves a missing live f
 test('a refresh of the live file that fails still runs the Bash call', plugins, async ($, on) => {
   const { w, beforeBash } = bashWorld(on, undefined, {})
 
-  const answer = await $.tool.call(fleetPick)
+  const answer = await $.tool.call(bashPick)
 
   expect(answer.deny).toBeUndefined()
   expect(beforeBash).toHaveLength(1)
@@ -973,135 +929,20 @@ test('a refresh of the live file that fails still runs the Bash call', plugins, 
 
 const T3_LAUNCH = 'mcp__t3-code__t3_thread_launch'
 const studio = { ...remote, host: 'studio', environmentId: 'env-studio', projectId: 'p-studio' }
-const pickPrinted = (pick: object, ask = true): string => JSON.stringify({ ok: true, pick, ask, candidates, excluded: [], task: KID })
-const FLEET_QUESTION = 'Start kid on mini? Running threads: 0 there, 2 here.'
-const askFleet = {
-  tool: 'AskUserQuestion',
-  questions: [
-    {
-      question: FLEET_QUESTION,
-      header: 'Machine',
-      options: [
-        { label: 'Start on mini (Recommended)', description: 'Starts kid in a new T3 thread on mini.' },
-        { label: 'Start here', description: 'Starts kid on this machine.' },
-        { label: 'Skip kid', description: 'Starts nothing for kid in this run.' },
-      ],
-      multiSelect: false,
-    },
-  ],
-} as const
 const launchKid = (environmentId: string, message = '/ledger:go kid@github.com/me/repo --here') =>
   ({ tool: T3_LAUNCH, environmentId, projectId: 'p-mini', title: 'kid', modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus-5-5' }, runtimeMode: 'full-access', message }) as const
 const LAUNCH_UNPICKED = /Nothing was launched/
 
-/**
- * A /ledger-t3:fleet session in T3 with the bin/ledger `replies`: each Bash call prints the text `prints` last gave, and
- * `launched` names the environment of each T3 launch that ran.
- */
-function fleetWorld(on: On, replies: Record<string, Reply> = {}) {
-  const w = world(on, { [LIVE]: wroteLive, ...replies }, { cwd: CWD, machines: machines() })
-  let stdout = ''
-  on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout, stderr: '', interrupted: false } }))
+/** A session in T3 whose T3 launches only record the environment each would start in, as `launched`. */
+function launchWorld(on: On) {
+  world(on, { [LIVE]: wroteLive }, { cwd: CWD, machines: machines() })
   const launched: unknown[] = []
   on('tool.call', { tool: T3_LAUNCH }, async (_, e) => {
     launched.push(e.environmentId ?? 'here')
     return { result: {} }
   })
-  return {
-    w,
-    launched,
-    prints: (text: string) => {
-      stdout = text
-    },
-  }
+  return { launched }
 }
-
-test('/ledger-t3:fleet may launch /ledger:go kid --here once on the machine the operator picked for kid, and not on the one a newer pick named', plugins, async ($, on) => {
-  const f = fleetWorld(on)
-  f.w.answerQuestion({ answers: { [FLEET_QUESTION]: 'Start on mini (Recommended)' } })
-
-  f.prints(pickPrinted(remote))
-  await $.tool.call(fleetPick)
-  await $.tool.call(askFleet)
-  f.prints(pickPrinted(studio))
-  await $.tool.call(fleetPick)
-  const onNewer = await $.tool.call(launchKid('env-studio'))
-  const onPicked = await $.tool.call(launchKid('env-mini'))
-  const again = await $.tool.call(launchKid('env-mini'))
-
-  expect(onNewer.deny).toMatch(LAUNCH_UNPICKED)
-  expect(onPicked.deny).toBeUndefined()
-  expect(again.deny).toMatch(LAUNCH_UNPICKED)
-  expect(f.launched).toEqual(['env-mini'])
-})
-
-for (const [kind, slug, printed] of [
-  ['offered another task', 'other', JSON.stringify({ ok: true, pick: remote, ask: true, candidates, excluded: [], task: { ...KID, slug: 'other' } })],
-  ['of kid named no task', 'kid', JSON.stringify({ ok: true, pick: remote, ask: true, candidates, excluded: [] })],
-] as const) {
-  test(`a "Start on mini" answer for kid lets /ledger-t3:fleet launch nothing for kid once a newer pick ${kind}`, plugins, async ($, on) => {
-    const f = fleetWorld(on)
-    f.w.answerQuestion({ answers: { [FLEET_QUESTION]: 'Start on mini (Recommended)' } })
-
-    f.prints(pickPrinted(remote))
-    await $.tool.call(fleetPick)
-    await $.tool.call(askFleet)
-    f.prints(printed)
-    await $.tool.call({ tool: 'Bash', command: `cd /repo && bin/ledger dispatch pick ${slug} --repo /repo --json` })
-    const answer = await $.tool.call(launchKid('env-mini'))
-
-    expect(answer.deny).toMatch(LAUNCH_UNPICKED)
-    expect(f.launched).toEqual([])
-  })
-}
-
-test('a "Start here" answer to the pick /ledger-t3:fleet ran in Bash does not let the model run /ledger:go kid --here', plugins, async ($, on) => {
-  const f = fleetWorld(on, { [SESSION]: session(CWD, task('epic')), [GO]: started('kid') })
-  f.w.answerQuestion({ answers: { [FLEET_QUESTION]: 'Start here' } })
-
-  f.prints(pickPrinted(remote))
-  await $.tool.call(fleetPick)
-  await $.tool.call(askFleet)
-  const answer = await $.tool.call(goKid('kid --here'))
-
-  expect(answer.deny).toMatch(UNPICKED)
-  expect(goCalls(f.w)).toEqual([])
-})
-
-for (const message of ['/ledger:go kid@github.com/me/repo --here', '\n/ledger:go kid@github.com/me/repo --here\n', '/ledger:go kid --here', '/ledger:go kid@/repo --here']) {
-  test(`a T3 launch whose message is ${JSON.stringify(message)} is refused when the operator picked no machine for kid`, plugins, async ($, on) => {
-    const f = fleetWorld(on)
-
-    f.prints(pickPrinted(remote))
-    await $.tool.call(fleetPick)
-    const answer = await $.tool.call(launchKid('env-mini', message))
-
-    expect(answer.deny).toMatch(LAUNCH_UNPICKED)
-    expect(f.launched).toEqual([])
-  })
-}
-
-test('with dispatch.auto, /ledger-t3:fleet may launch /ledger:go kid --here on the machine the pick named for kid', plugins, async ($, on) => {
-  const f = fleetWorld(on)
-
-  f.prints(pickPrinted(remote, false))
-  await $.tool.call(fleetPick)
-  const answer = await $.tool.call(launchKid('env-mini'))
-
-  expect(answer.deny).toBeUndefined()
-  expect(f.launched).toEqual(['env-mini'])
-})
-
-test('with dispatch.auto, a launch of /ledger:go kid --here on a machine the pick did not name is refused', plugins, async ($, on) => {
-  const f = fleetWorld(on)
-
-  f.prints(pickPrinted(remote, false))
-  await $.tool.call(fleetPick)
-  const answer = await $.tool.call(launchKid('env-studio'))
-
-  expect(answer.deny).toMatch(LAUNCH_UNPICKED)
-  expect(f.launched).toEqual([])
-})
 
 test('/ledger:go kid with dispatch.auto drops the offer an earlier "Start on mini" answer approved, so /ledger:go kid --dispatch typed after it starts no second thread', plugins, async ($, on) => {
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
@@ -1139,71 +980,8 @@ for (const [later, refused] of [
   })
 }
 
-const printedWithoutAsk = JSON.stringify({ ok: true, pick: remote, candidates, excluded: [], task: KID })
-
-for (const [kind, printed] of [
-  ['no ask field', printedWithoutAsk],
-  ['an ask of null', JSON.stringify({ ok: true, pick: remote, ask: null, candidates, excluded: [], task: KID })],
-] as const) {
-  test(`a pick in Bash with ${kind} starts nothing without the operator: a launch of /ledger:go kid --here on its machine is refused`, plugins, async ($, on) => {
-    const f = fleetWorld(on)
-
-    f.prints(printed)
-    await $.tool.call(fleetPick)
-    const answer = await $.tool.call(launchKid('env-mini'))
-
-    expect(answer.deny).toMatch(LAUNCH_UNPICKED)
-    expect(f.launched).toEqual([])
-  })
-}
-
-test('after a pick in Bash with no ask field, the operator\'s "Start on mini" answer lets /ledger-t3:fleet launch on mini', plugins, async ($, on) => {
-  const f = fleetWorld(on)
-  f.w.answerQuestion({ answers: { [FLEET_QUESTION]: 'Start on mini (Recommended)' } })
-
-  f.prints(printedWithoutAsk)
-  await $.tool.call(fleetPick)
-  await $.tool.call(askFleet)
-  const answer = await $.tool.call(launchKid('env-mini'))
-
-  expect(answer.deny).toBeUndefined()
-  expect(f.launched).toEqual(['env-mini'])
-})
-
-test('a pick a subagent runs in Bash leaves the offer of the main session as it was', plugins, async ($, on) => {
-  const f = fleetWorld(on)
-  f.w.answerQuestion({ answers: { [FLEET_QUESTION]: 'Start on mini (Recommended)' } })
-
-  f.prints(pickPrinted(remote))
-  await $.tool.call(fleetPick)
-  f.prints(pickPrinted(studio))
-  await $.tool.call({ ...fleetPick, agentId: 'a1' })
-  await $.tool.call(askFleet)
-  const answer = await $.tool.call(launchKid('env-mini'))
-
-  expect(answer.deny).toBeUndefined()
-  expect(f.launched).toEqual(['env-mini'])
-})
-
-const LAUNCH_FROM_SUBAGENT = /Only the main session can launch/
-
-test('a subagent may not launch /ledger:go kid --here, and leaves the operator\'s pick to the main session', plugins, async ($, on) => {
-  const f = fleetWorld(on)
-  f.w.answerQuestion({ answers: { [FLEET_QUESTION]: 'Start on mini (Recommended)' } })
-
-  f.prints(pickPrinted(remote))
-  await $.tool.call(fleetPick)
-  await $.tool.call(askFleet)
-  const bySubagent = await $.tool.call({ ...launchKid('env-mini'), agentId: 'a1' })
-  const byMain = await $.tool.call(launchKid('env-mini'))
-
-  expect(bySubagent.deny).toMatch(LAUNCH_FROM_SUBAGENT)
-  expect(byMain.deny).toBeUndefined()
-  expect(f.launched).toEqual(['env-mini'])
-})
-
 test('a subagent may launch a T3 thread whose message is no /ledger:go --here', plugins, async ($, on) => {
-  const f = fleetWorld(on)
+  const f = launchWorld(on)
 
   const answer = await $.tool.call({ tool: T3_LAUNCH, title: 'kid', message: 'go kid', agentId: 'a1' })
 
@@ -1211,8 +989,8 @@ test('a subagent may launch a T3 thread whose message is no /ledger:go --here', 
   expect(f.launched).toEqual(['here'])
 })
 
-test('a T3 launch whose message is no /ledger:go --here, as fleet.md starts a child here, needs no pick', plugins, async ($, on) => {
-  const f = fleetWorld(on)
+test('a T3 launch whose message is no /ledger:go --here needs no pick', plugins, async ($, on) => {
+  const f = launchWorld(on)
 
   const answer = await $.tool.call({ tool: T3_LAUNCH, title: 'kid', message: 'go kid', workspaceStrategy: { type: 'existing_worktree', worktreePath: worktreeOf('kid') } })
 
@@ -1236,7 +1014,7 @@ function autoWorld(on: On) {
 }
 
 test('a model\'s T3 launch of /ledger:go kid@<key> --here, with no pick and no pass, is refused', plugins, async ($, on) => {
-  const f = fleetWorld(on)
+  const f = launchWorld(on)
 
   const answer = await $.tool.call(launchKid('env-mini'))
 
@@ -1343,40 +1121,7 @@ test('a /ledger:go kid@<key> --here relay does not let the model run /ledger:go 
   expect(goCalls(w)).toEqual([])
 })
 
-for (const [kind, message] of [
-  ['names no repo', '/ledger:go kid --here'],
-  ['names the repo by this machine\'s path of it, not its key', '/ledger:go kid@/repo --here'],
-] as const) {
-  test(`a T3 launch of ${message}, which ${kind}, is refused after the operator picked mini for kid`, plugins, async ($, on) => {
-    const f = fleetWorld(on)
-    f.w.answerQuestion({ answers: { [FLEET_QUESTION]: 'Start on mini (Recommended)' } })
-
-    f.prints(pickPrinted(remote))
-    await $.tool.call(fleetPick)
-    await $.tool.call(askFleet)
-    const answer = await $.tool.call(launchKid('env-mini', message))
-
-    expect(answer.deny).toMatch(LAUNCH_UNPICKED)
-    expect(f.launched).toEqual([])
-  })
-}
-
 // An answer counts for the offer only when its question names the offer's task
-
-const OTHER_FLEET_QUESTION = 'Start other on mini? Running threads: 0 there, 2 here.'
-
-test('a "Start on mini" answer to a question that names another task does not let /ledger-t3:fleet launch the task it picked', plugins, async ($, on) => {
-  const f = fleetWorld(on)
-  f.w.answerQuestion({ answers: { [OTHER_FLEET_QUESTION]: 'Start on mini (Recommended)' } })
-
-  f.prints(pickPrinted(remote))
-  await $.tool.call(fleetPick)
-  await $.tool.call({ ...askFleet, questions: [{ ...askFleet.questions[0], question: OTHER_FLEET_QUESTION }] })
-  const answer = await $.tool.call(launchKid('env-mini'))
-
-  expect(answer.deny).toMatch(LAUNCH_UNPICKED)
-  expect(f.launched).toEqual([])
-})
 
 for (const named of ['other', 'kiddo', 'my-kid']) {
   test(`a "Start on mini" answer to a question that names ${named} does not let the model run /ledger:go kid --dispatch`, plugins, async ($, on) => {
@@ -1389,45 +1134,6 @@ for (const named of ['other', 'kiddo', 'my-kid']) {
 
     expect(answer.deny).toMatch(UNPICKED)
     expect(w.launches).toEqual([])
-  })
-}
-
-// A pick whose stderr 2>&1 mixed into what Bash printed
-
-const prettyPick = JSON.stringify(JSON.parse(pickPrinted(remote, false)), null, 2)
-
-for (const [where, printed] of [
-  ['before', `warning: the store was not pulled\n${prettyPick}\n`],
-  ['after', `${prettyPick}\nwarning: the store was not pulled\n`],
-] as const) {
-  test(`a pick in Bash with a stderr line ${where} its JSON, as 2>&1 prints it, still offers its machine`, plugins, async ($, on) => {
-    const f = fleetWorld(on)
-
-    f.prints(printed)
-    await $.tool.call({ tool: 'Bash', command: 'bin/ledger dispatch pick kid --repo /repo --json 2>&1' })
-    const answer = await $.tool.call(launchKid('env-mini'))
-
-    expect(answer.deny).toBeUndefined()
-    expect(f.launched).toEqual(['env-mini'])
-  })
-}
-
-const twoObjects = (first: string) => `${first}\n${prettyPick}\n`
-
-for (const [kind, printed] of [
-  ['two picks', twoObjects(pickPrinted(studio, false))],
-  ['a stderr line that is a JSON object', twoObjects('{"ok":true,"note":"the store was not pulled"}')],
-  ['an indented stderr line that is a JSON object', twoObjects('  {"ok":true,"note":"the store was not pulled"}')],
-] as const) {
-  test(`a pick in Bash whose output holds ${kind} offers nothing: a launch of /ledger:go kid --here on mini is refused`, plugins, async ($, on) => {
-    const f = fleetWorld(on)
-
-    f.prints(printed)
-    await $.tool.call({ tool: 'Bash', command: 'bin/ledger dispatch pick kid --repo /repo --json 2>&1' })
-    const answer = await $.tool.call(launchKid('env-mini'))
-
-    expect(answer.deny).toMatch(LAUNCH_UNPICKED)
-    expect(f.launched).toEqual([])
   })
 }
 
@@ -1462,17 +1168,6 @@ test('/ledger:go kid whose new pick of mini names no task drops the offer an ear
   expect(text).toMatch(/offered no other machine for kid/)
   expect(w.launches).toEqual([])
   expect(goCalls(w)).toEqual([])
-})
-
-test('a pick in Bash that names no task offers nothing: with dispatch.auto, a launch of /ledger:go kid --here on its machine is refused', plugins, async ($, on) => {
-  const f = fleetWorld(on)
-
-  f.prints(JSON.stringify({ ok: true, pick: remote, ask: false, candidates, excluded: [] }))
-  await $.tool.call(fleetPick)
-  const answer = await $.tool.call(launchKid('env-mini'))
-
-  expect(answer.deny).toMatch(LAUNCH_UNPICKED)
-  expect(f.launched).toEqual([])
 })
 
 // An approval holds for the task the pick resolved when the operator answered, never for state saved without it
@@ -1519,32 +1214,6 @@ test('a --dispatch approval saved without the task its pick resolved lets the mo
 
   expect(answer.deny).toMatch(UNPICKED)
   expect(w.launches).toEqual([])
-})
-
-test('a --dispatch approval saved without the task its pick resolved lets /ledger-t3:fleet launch nothing', plugins, async ($, on) => {
-  const f = fleetWorld(on)
-  savedWithoutTask(on)
-  f.w.answerQuestion({ answers: { [FLEET_QUESTION]: 'Start on mini (Recommended)' } })
-
-  f.prints(pickPrinted(remote))
-  await $.tool.call(fleetPick)
-  await $.tool.call(askFleet)
-  const answer = await $.tool.call(launchKid('env-mini'))
-
-  expect(answer.deny).toMatch(LAUNCH_UNPICKED)
-  expect(f.launched).toEqual([])
-})
-
-test('a dispatch.auto offer saved without the task its pick resolved lets /ledger-t3:fleet launch nothing', plugins, async ($, on) => {
-  const f = fleetWorld(on)
-  savedWithoutTask(on)
-
-  f.prints(pickPrinted(remote, false))
-  await $.tool.call(fleetPick)
-  const answer = await $.tool.call(launchKid('env-mini'))
-
-  expect(answer.deny).toMatch(LAUNCH_UNPICKED)
-  expect(f.launched).toEqual([])
 })
 
 // A relay names the repo of its task: by its key, or by its path for a repo with no remote
@@ -1619,17 +1288,3 @@ for (const [target, question] of [
     expect(w.launches).toEqual([{ ...LAUNCH, message: '/ledger:go kid@github.com/me/lib --here' }])
   })
 }
-
-test('a "Start on mini" answer to a question that names kid of another repo does not let /ledger-t3:fleet launch the kid it picked', plugins, async ($, on) => {
-  const f = fleetWorld(on)
-  const question = 'Start kid@github.com/me/app on mini? Running threads: 0 there, 2 here.'
-  f.w.answerQuestion({ answers: { [question]: 'Start on mini (Recommended)' } })
-
-  f.prints(pickPrinted(remote))
-  await $.tool.call(fleetPick)
-  await $.tool.call({ ...askFleet, questions: [{ ...askFleet.questions[0], question }] })
-  const answer = await $.tool.call(launchKid('env-mini'))
-
-  expect(answer.deny).toMatch(LAUNCH_UNPICKED)
-  expect(f.launched).toEqual([])
-})

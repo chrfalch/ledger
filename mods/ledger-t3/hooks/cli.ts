@@ -10,10 +10,13 @@ export type DispatchTask = Offer['task']
  */
 export const launchTarget = ({ slug, key }: DispatchTask): string => `${slug}@${key}`
 
+/** The message a launch sends; `from` is the parent's thread, `<thread>@<environment>`, that the child asks its questions. */
+export const relayedGo = (task: DispatchTask, from?: string): string => `/ledger:go ${launchTarget(task)} --here${from === undefined ? '' : ` --from ${from}`}`
+
 export const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-/** A `--json` answer of bin/ledger: the fields of `{"ok":true,...}`, or the error of `{"ok":false,...}`. */
-export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string }
+/** A `--json` answer of bin/ledger: the fields of `{"ok":true,...}`, or the error of `{"ok":false,...}` with its code when it names one. */
+export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string; code?: string }
 
 const parentFolder = (folder: string): string => folder.slice(0, folder.lastIndexOf('/')) || '/'
 
@@ -37,7 +40,9 @@ export async function ledgerJson<T>($: EngineInterface, args: string[]): Promise
     const { stdout } = await $.process.run([`${$.plugin.root}/../../bin/ledger`, ...args, '--json'], { cwd: here })
     const answer: unknown = JSON.parse(stdout)
     if (typeof answer !== 'object' || answer === null || !('ok' in answer)) return { ok: false, error: `bin/ledger ${args[0]} printed no JSON object.` }
-    return answer.ok === true ? (answer as Answer<T>) : { ok: false, error: 'error' in answer ? String(answer.error) : 'unknown error' }
+    if (answer.ok === true) return answer as Answer<T>
+    const error = 'error' in answer ? String(answer.error) : 'unknown error'
+    return 'code' in answer && typeof answer.code === 'string' ? { ok: false, error, code: answer.code } : { ok: false, error }
   } catch (error) {
     return { ok: false, error: message(error) }
   }
@@ -52,4 +57,14 @@ export type DispatchCandidate = { host: string; here: boolean; busy: number | nu
  */
 export type Picked =
   | { pick: null }
-  | { pick: DispatchPick | { host: string; here: true }; ask: boolean; askReason?: string; candidates: DispatchCandidate[]; task: DispatchTask }
+  | { pick: DispatchPick | LocalPick; ask: boolean; askReason?: string; candidates: DispatchCandidate[]; task: DispatchTask }
+
+/** This machine, as `ledger dispatch pick` picks it, with the thread's settings; `runtimeMode` when its host has one set. */
+export type LocalPick = { host: string; here: true; model: string; provider: string; runtimeMode?: string }
+
+/**
+ * `ledger tree run <parent> --json`: the children of `parent` that run, and those to start now, up to `limit` at a time.
+ * It exits non-zero for a task that is no parent, with the code `not-a-parent`, and for a slug no task has, with the code
+ * `no-such-task`.
+ */
+export type TreeRun = { parent: string; limit: number; running: string[]; start: DispatchTask[] }

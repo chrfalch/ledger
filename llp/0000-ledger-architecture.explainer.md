@@ -394,7 +394,7 @@ room. Only the T3 add-on, `mods/ledger-t3/`, runs it. The core plugin names
 no T3 tool and runs no pick: it hands each `/ledger:go` to the add-on through
 the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
 
-1. Before `ledger go`, and when `/ledger-t3:fleet` runs, `readLiveMachines` in
+1. Before `ledger go`, `readLiveMachines` in
    `mods/ledger-t3/hooks/t3.ts` asks T3 Code for the environment links, and for
    the busy threads and the projects of this machine and of each reachable
    linked one. It passes the result to the hidden `ledger dispatch live`
@@ -444,22 +444,15 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    launch that T3 refuses, or that throws, puts the offer back for the rest
    of the turn, but not the approval: the operator's new "Start on <host>"
    answer to the same question allows one retry. With `dispatch.auto`, the hook
-   launches at once. Fleet runs the same pick in Bash, from
-   `mods/ledger-t3/commands/fleet.md`. The add-on's `Bash` hook stores
-   what it printed as the `dispatchOffer` too, marked `fleet`, only when the
-   output holds exactly one JSON object and its pick names a task. The
-   operator's "Start on <host>" answer then sets `dispatchApproved`; "Start
-   here" approves nothing for such an offer. Fleet calls `t3_thread_launch`
-   itself, and the `t3_thread_launch` hook refuses a launch of
+   launches at once. A `t3_thread_launch` that the model calls itself goes
+   through the `t3_thread_launch` hook. It refuses a launch of
    `/ledger:go <slug> --here` unless it names the pick's task as
-   `<slug>@<key>` and goes to the environment the operator approved, or
-   with `dispatch.auto` to the one the pick named. Either holds only while
-   the session's latest offer is of that task: a newer pick of another
-   task, or one that names no task, ends it. An answer approves an
+   `<slug>@<key>` and goes to the environment the operator approved. That
+   holds only while the session's latest offer is of that task: a newer pick
+   of another task, or one that names no task, ends it. An answer approves an
    offer only when its question names the offer's slug.
    Each launch it allows uses that approval or offer up. Only the main
-   session takes part: the `Bash` hook stores no offer for a subagent's
-   pick, and the `t3_thread_launch` hook refuses a subagent's launch of
+   session takes part: the `t3_thread_launch` hook refuses a subagent's launch of
    `/ledger:go <slug>@<key> --here` before it checks the approval, so the main
    session's approval stays.
 
@@ -470,8 +463,9 @@ again, even after a hook of a nested event wrote a newer one; the plugin
 tests show this [observed].
 
 On the machine that gets the task, the prompt is T3's relay line followed by
-exactly `/ledger:go <slug>@<key> --here`. `relayedHereTarget` in
-`dispatch.ts` reads `<slug>@<key>`, and `approveRelayedHere` sets
+exactly `/ledger:go <slug>@<key> --here`, with `--from <thread>@<environment>`
+after it for a child a parent run started. `relayedHere` in
+`dispatch.ts` reads `<slug>@<key>` and the `--from`, and `approveRelayedHere` sets
 `dispatchApproved` to `--here` for it, so the model there may run the
 command once in that turn. The core passes `<slug>@<key>` to `ledger go`,
 and `goRepo` in `cli.ts` finds this machine's checkout of the repo of
@@ -491,6 +485,45 @@ of each turn of the main session, the add-on clears `dispatchOffer`,
 clears the other picks and marks of the turn: `takeOverApproved`,
 `clearApproved`, `lookupStopped`, the session's `prOpened` mark, and an
 `armed` switch, which it then runs.
+
+**A parent run.** In a T3 thread, `takeGoStart` hands a `/ledger:go` of a
+parent to `runParent` in `dispatch.ts`. It runs `ledger tree run <parent>
+--json`. `treeRun` in `tools/ledger/write.ts` records the thread, its
+environment and the main checkout in the parent's Location, also for a
+backlog parent. It returns the ready children to start, at most
+`fleetParallel` (`readFleetParallel` in `tools/ledger/settings.ts`, default
+2) minus those running. A child runs when it is started, or when a parent
+note `launched <child> in thread <thread>@<environment> at <ISO time>` from
+the last 60 minutes names it (`launchedChildren`). After that, a child that
+has not claimed its task is ready to start again. A note in the old format,
+with no `at` time, is not counted. `treeRun` fails with the code
+`not-a-parent` for a task with no children and `no-such-task` for a slug
+that names no task (`FailureCode` in `tools/ledger/failure.ts`). On either
+code `runParent` steps aside and `/ledger:go` goes on as for any task: a
+single task starts as before, and a new slug reaches the new-task flow.
+`startChild` runs `ledger dispatch pick` for each child. A pick that needs no
+answer launches the thread with `/ledger:go <child>@<key> --here --from
+<thread>@<environment>`, and `withLaunchNote` writes the `launched` note. A
+pick that asks stores the session's offer with the parent and the `--from`,
+one child per run; the operator's "Start on <host>" answer launches it as
+above. A text answer runs no model turn, so `runParent` stops the go with
+lines for go.md: `parent-run: <parent>`, a `child:` line for each child it
+tried and a `running:` line for the children already running
+(`parentRunLines` in `instructions.ts`). The add-on's `skill.prompt`
+handler puts `parentRunInT3` before go.md, typed or through the Skill tool,
+so the agent asks any machine question in that turn and keeps the rules for
+the children's questions. A run that fails, or has no child to start and
+none running, answers with text alone. `ledger go --from` records
+`- started by:` in the child's Location, and `ledger session --json` gives
+it as `startedBy`. A `ledger go` without
+`--from` removes that bullet, so a task the operator takes over no longer
+sends its questions to the thread that started it. The "Take over" retry
+of a held child keeps the `--from` of the go that found it held, in the
+same session (`heldTask.from` in `mods/ledger/hooks/register.ts`). The add-on's
+`AskUserQuestion` hook in such a child sends the questions to that thread
+with `t3_thread_send` and denies the box; when the send fails, or the child
+has no `startedBy`, the box shows. The parent's agent answers as D71 in LLP
+0001 says. A retired child's wake line ends `Run /ledger:go <parent>.`
 
 `offlineHosts` in `dispatch.ts` gives the hosts whose environment a fresh live
 file lists as not reachable. `listView` in `tools/ledger/views.ts` and
@@ -987,8 +1020,7 @@ plugin, `mods/ledger-t3/`, and the core plugin holds no T3 names. Deploy
 installs it only when the `t3` feature is on, and uninstalls it when the
 feature is off (see Rules and agents). Its manifest lists `ledger` under
 `dependencies`, not as optional, so the engine loads the core first and the
-add-on's hooks wrap the core's: the add-on is the outer layer. It adds
-`/ledger-t3:fleet` and:
+add-on's hooks wrap the core's: the add-on is the outer layer. It:
 
 - Renames the T3 thread and unsettles it. It watches the core's state key
   `ledger.claimedTask` (a `go <slug>` prompt that claimed a task) and

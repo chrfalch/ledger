@@ -48,6 +48,8 @@ export type RemoteMachinePick = {
 export type LocalMachinePick = {
   host: string;
   here: true;
+  /** The runtimeMode of dispatch.hosts for this machine; absent when that is unset. */
+  runtimeMode?: RuntimeMode;
   model: string;
   provider: string;
 };
@@ -266,9 +268,10 @@ export function pickMachine({ thisHost, repoKey, aliases, records, settings, liv
     freeGb: localFree,
     lowDisk: localFree !== null && localWarning !== undefined && localFree <= localWarning,
   };
+  const localRuntimeMode = own(settings.hosts, thisHost)?.runtimeMode;
   const localSelection: Selection = {
     candidate: local,
-    pick: { host: thisHost, here: true, model: settings.model, provider: settings.provider },
+    pick: { host: thisHost, here: true, ...(localRuntimeMode === undefined ? {} : { runtimeMode: localRuntimeMode }), model: settings.model, provider: settings.provider },
   };
   const eligible: Selection[] = [];
   const excluded: MachineExclusion[] = [];

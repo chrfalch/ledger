@@ -801,16 +801,6 @@ for (const [command, args] of [
   })
 }
 
-test('/ledger-t3:fleet through the Skill tool runs: an agent may start a fleet', async ($, on) => {
-  const w = world(on, { [SESSION]: ownEpic() }, { cwd: CWD })
-
-  const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger-t3:fleet', args: 'umbrella' })
-
-  expect(answer.deny).toBeUndefined()
-  expect(w.skills).toEqual([{ skill: 'ledger-t3:fleet', args: 'umbrella' }])
-  expect(w.armed).toEqual([])
-})
-
 test('/ledger:next through the Skill tool after /ledger:go in the same turn is refused, and the go stays armed', async ($, on) => {
   const w = world(on, { [SESSION]: ownEpic(), 'go kid --session session-1 --json': started('kid'), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })
   w.answerQuestion({ answers: { [CLEAR_POINT]: 'Save, clear and continue (Recommended)' } })

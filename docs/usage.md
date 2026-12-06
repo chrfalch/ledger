@@ -793,17 +793,10 @@ names the running threads there and here:
 
 With `"auto": true`, it starts the task on the other machine without asking.
 An earlier "Start on `<host>`" answer for that task then starts nothing.
-`/ledger-t3:fleet` picks a machine for each child task the same way. Its
-question offers "Skip `<slug>`" in place of "Close". Fleet offers a machine
-only when the pick's output holds exactly one JSON object. A child started on
-another machine counts toward `fleetParallel`. The parent ledger gets the note
-`fleet dispatching <slug>@<key> to <host>` before the launch, and
-`fleet dispatched <slug>@<key> to <host> in thread <id>` after it. Fleet does
-not watch that thread; each report names it as `dispatched on <host>`. When
-T3 Code refuses the launch, fleet records
-`fleet dispatch failed <slug>@<key> on <host>`. When the launch returns another
-error, such as a timeout, fleet does not start that child again, and reports
-its launch result as unknown, so that you check the other machine.
+`/ledger:go <parent>` picks a machine for each child task the same way. See
+[A parent task in T3 Code](#a-parent-task-in-t3-code). It asks you about one
+child task at a time. A second child task that needs your answer waits for the
+next `/ledger:go <parent>`.
 
 `ledger dispatch pick <slug> --json` shows the choice without starting
 anything. `pick` names the machine, `ask` says whether go asks first,
@@ -812,8 +805,7 @@ threads and free space, `excluded` gives the reason for each machine
 that cannot, and `task` names the task a start there would start, with
 `slug`, `main` and the repo `key`: for a parent, its child. Without
 `--json`, it prints `Pick: <host>` and one line for each machine left out. For a task that is not in the backlog, `pick` is `null`.
-The command only reads the live file, which `/ledger:go` and `/ledger-t3:fleet`
-write. When that file is missing or more than 5 minutes old, it picks this
+The command only reads the live file, which `/ledger:go` writes. When that file is missing or more than 5 minutes old, it picks this
 machine.
 
 A machine can go offline while it has an active task. When a fresh live file
@@ -884,7 +876,9 @@ the first child task, in order, that is in the backlog and waits for no task
 that is not done yet. When that child task has child tasks of its own, it picks
 one of those the same way. A child task with none left to start is passed over.
 The reply names the picked child task and the parent task. See
-[Order and dependencies](#order-and-dependencies).
+[Order and dependencies](#order-and-dependencies). In T3 Code, it starts the
+child tasks in threads of their own instead. See
+[A parent task in T3 Code](#a-parent-task-in-t3-code).
 
 When no child task is left to start, the command continues in the parent task
 if the parent task has a worktree. A parent task in the backlog stays there:
@@ -905,7 +899,7 @@ The other commands show the relation too:
 |---|---|---|
 | `/ledger` | Nothing about its child tasks. It shows only the ledgers of this session | `- **Parent:** <parent>` under its goal, step and next step |
 | `/ledger:all` | Its child tasks follow it as `↳ <child>`, one indent deeper for each level. Active child tasks come first | Its parent task in the `parent` column. A parent in another repo shows that repo's short name, as `<parent> (<owner>/<repo>)` |
-| `/ledger:go <name>` | Starts its first child task not yet started, and names it. With none left, a line that lists its child tasks with their status | A line that names its parent task; marks the child task started |
+| `/ledger:go <name>` | Starts its first child task not yet started, and names it. In T3 Code, starts each child task that can start in a thread of its own. With none left, a line that lists its child tasks with their status | A line that names its parent task; marks the child task started |
 | `/ledger:worktrees`, ledger column | `parent of <n>`, where n counts the child tasks not retired | `child of <parent>` |
 | Session start | `Child task: <child> (<status>).` or `Child task: <child> (retired YYYY-MM-DD).`, one line per child task | `Parent task: <parent> (<status>).` |
 
@@ -929,6 +923,71 @@ in the `parent of <n>` count.
 
 The parent task can be in a worktree or in the backlog of this repo. Either
 way, its line for the child task is marked retired.
+
+#### A parent task in T3 Code
+
+In a T3 Code thread, `/ledger:go <parent>` runs the child tasks of the parent.
+Each child task gets a T3 thread of its own. The session stays on the parent
+task.
+
+First, the command records this thread in the parent ledger, under
+`## Location`, as `- thread:`, `- environment:` and `- main:`. It does this for
+a parent task in the backlog too. A retired child task wakes this thread.
+
+Then it starts the child tasks that can start, in order. At most
+`fleetParallel` child tasks run at a time. Set it in
+`~/.claude/ledger-settings.json`; the default is 2. A child task runs when it
+is started, or for an hour after the parent ledger got the note
+`launched <child> in thread <thread>@<environment> at <time>`. The time is in
+UTC, such as `2026-12-06T09:30:00.000Z`.
+
+For each child task, the command picks a machine, as in
+[Starting a task on another machine](#starting-a-task-on-another-machine). It
+starts a new T3 thread there with the message
+`/ledger:go <child>@<key> --here --from <thread>@<environment>`. Here
+`<thread>@<environment>` names the parent's thread. Then it writes the
+`launched` note.
+
+When the pick of a machine needs your answer, the command first launches the
+other child tasks. Then you get the "Start on `<host>`" question for that one
+child task. Only one such question is asked at a time. After you answer and
+that child task launches, the parent's agent runs `/ledger:go <parent>` again.
+That run asks about the next child task that waits for your pick.
+
+When `ledger tree run` fails for a parent task, the command shows you why and
+starts nothing. A task with no child tasks starts as usual.
+
+The child task records the parent's thread as
+`- started by: <thread>@<environment>` under `## Location`.
+`ledger session --json` shows it as `startedBy`.
+
+Such a child task sends each question to the parent's thread, not to you. The
+message names the child task, its thread, the question and its options. The
+child thread then waits for the answer. When the send fails, or takes longer
+than 3 seconds, the child task shows you the question box instead. A send that
+has not started by then does not start later. A child task you started yourself
+shows you the box as usual.
+
+The parent's agent answers a question that has a "(Recommended)" option with
+that option. It logs the answer in the parent ledger. These questions always
+come to you:
+
+- a merge;
+- the machine to start a task on;
+- a command that exited 6;
+- a question with no recommended option.
+
+The agent sends your answer to the child's thread. Each answer is one line,
+`Answer to "<question>": <label>`, so that a child that asked several questions
+at once knows which one each answer is for.
+
+When a child task is retired, its retire wakes the parent's thread with
+`Child <child> of <parent> was retired. Run /ledger:go <parent>.` That run
+starts the next child tasks that can start. When none can start, it says so
+and starts nothing.
+
+The add-on does this through `ledger tree run <parent> --json`. That command
+records the thread and lists the child tasks to start.
 
 #### Order and dependencies
 

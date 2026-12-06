@@ -1,0 +1,444 @@
+import type { On } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
+
+import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, ran, session, started, world, type FakeMachines, type Reply } from './fake-ledger.test-helper'
+import { childAskHereMessage, childPickMessage, launchedMessage, launchFailedMessage, launchUnpickedMessage, parentRunFailedMessage } from './instructions'
+
+// /ledger:go of a parent in T3 starts each child that `ledger tree run` names in a T3 thread of its own, which asks this
+// thread, not the operator, its questions; the session stays on the parent.
+
+const plugins = { plugins: [LEDGER, MCP_TOOL_HOOKS] }
+const SESSION = `session ${MAIN} --json`
+const REPO_KEY = 'github.com/me/repo'
+const PARENT_THREAD = 'T-epic'
+const HERE = 'env-desk'
+const FROM = `${PARENT_THREAD}@${HERE}`
+
+const MACHINES: FakeMachines = {
+  here: HERE,
+  links: [{ environmentId: 'env-mini', label: 'mini', status: 'reachable' }],
+  busy: { 'env-desk': 2, 'env-mini': 0 },
+  projects: {
+    'env-desk': [{ id: 'p-desk', repositoryIdentity: { canonicalKey: REPO_KEY } }],
+    'env-mini': [{ id: 'p-mini', repositoryIdentity: { canonicalKey: REPO_KEY } }],
+  },
+  currentThread: PARENT_THREAD,
+  launch: { threadId: 'thread-9', link: 't3://env-mini/thread-9' },
+}
+const snapshot = {
+  here: HERE,
+  environments: {
+    'env-desk': { reachable: true, busy: 2, projects: [{ id: 'p-desk', repoKey: REPO_KEY }] },
+    'env-mini': { reachable: true, busy: 0, projects: [{ id: 'p-mini', repoKey: REPO_KEY }] },
+  },
+}
+const LIVE = ['dispatch', 'live', JSON.stringify(snapshot), '--json'].join(' ')
+
+const remote = { host: 'mini', here: false, environmentId: 'env-mini', projectId: 'p-mini', runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
+const candidates = [
+  { host: 'mini', here: false, busy: 0, capacity: 4, freeGb: 120, lowDisk: false },
+  { host: 'desk', here: true, busy: 2, capacity: 2, freeGb: 300, lowDisk: false },
+]
+const child = (slug: string) => ({ slug, key: REPO_KEY, main: MAIN })
+const picked = (slug: string, ask: boolean): Reply => done({ pick: remote, ask, candidates, excluded: [], task: child(slug) })
+
+/** The replies of `ledger dispatch pick` for `slug`, named by its slug alone or with the key of its repo. */
+const picks = (slug: string, ask: boolean): Record<string, Reply> => ({
+  [`dispatch pick ${slug} --json`]: picked(slug, ask),
+  [`dispatch pick ${slug}@${REPO_KEY} --json`]: picked(slug, ask),
+})
+
+const treeRun = (start: string[], running: string[] = []): Record<string, Reply> => ({
+  'tree run epic --json': done({ parent: 'epic', limit: 2, running, start: start.map(child) }),
+})
+
+const relayedGo = (slug: string) => `/ledger:go ${slug}@${REPO_KEY} --here --from ${FROM}`
+
+const NOW = '2026-12-06T09:30:00.000Z'
+
+/** A parent session in the main checkout, in the T3 thread PARENT_THREAD on this machine, env-desk, at NOW. */
+function parentWorld(on: On, replies: Record<string, Reply>) {
+  mock.clock(on, { now: Date.parse(NOW) })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  return world(on, { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...replies }, { cwd: MAIN, machines: MACHINES })
+}
+
+const goCalls = (w: ReturnType<typeof world>) => w.calls.filter(([command]) => command === 'go')
+
+// The parent ledger records each launch, so that `ledger tree run` counts the child as running before its thread claims it.
+
+const launchNote = (slug: string, environment: string) => ['notes', 'note', '--task', 'epic', `launched ${slug} in thread thread-9@${environment} at ${NOW}`, '--json']
+const noted = (...notes: string[][]): Record<string, Reply> => Object.fromEntries(notes.map(note => [note.join(' '), done({ warnings: [] })]))
+const noteCalls = (w: ReturnType<typeof world>) => w.calls.filter(([command, action]) => command === 'notes' && action === 'note')
+
+/** The body of go.md as the engine expands it, with the ledger mod's arguments in its block. */
+const body = (args: string | undefined) => `The ledger hook passed:\n\n\`\`\`\n${args ?? ''}\n\`\`\`\n\n4. End your reply.`
+
+type Path = 'typed' | 'Skill'
+
+/** The arguments of go.md, when the typed command or the Skill tool expanded it. */
+const goMdArgs = (w: ReturnType<typeof world>, path: Path): string | undefined =>
+  path === 'typed' ? w.markdown()?.args : w.skills.find(({ skill }) => skill === 'ledger:go')?.args
+
+/**
+ * Runs /ledger:go epic typed or through the Skill tool. `shown` reaches the operator alone: a typed command's text runs no
+ * model turn, and the model reads the Skill tool's deny as a refusal. `prompt` is what the model acts on: go.md as the hooks
+ * expand it, when it runs, and the context of an allowed Skill result.
+ */
+async function goEpic($: Parameters<Parameters<typeof test>[2]>[0], w: ReturnType<typeof world>, path: Path): Promise<{ shown: string; prompt: string }> {
+  const prompt: string[] = []
+  let shown: string
+  if (path === 'typed') {
+    shown = (await $.command.run({ command: 'ledger:go', args: 'epic' })).text ?? ''
+  } else {
+    const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'epic' })
+    shown = answer.deny ?? ''
+    prompt.push(...(answer.context ?? []))
+  }
+  const args = goMdArgs(w, path)
+  if (args !== undefined) prompt.push((await $.skill.prompt({ skill: 'ledger:go', text: body(args) })).text)
+  return { shown, prompt: prompt.join('\n') }
+}
+
+for (const path of ['typed', 'Skill'] as const) {
+  test(`/ledger:go of a parent ${path} launches each child tree run names in a T3 thread that runs /ledger:go <child>@<key> --here --from this thread`, plugins, async ($, on) => {
+    const w = parentWorld(on, { ...treeRun(['c1', 'c2']), ...picks('c1', false), ...picks('c2', false) })
+
+    await goEpic($, w, path)
+
+    expect(w.launches.map(({ message }) => message)).toEqual([relayedGo('c1'), relayedGo('c2')])
+    expect(w.launches.map(({ environmentId }) => environmentId)).toEqual(['env-mini', 'env-mini'])
+    expect(w.calls.filter(([command, action]) => command === 'tree' && action === 'run')).toEqual([['tree', 'run', 'epic', '--json']])
+  })
+
+  test(`/ledger:go of a parent ${path} keeps the session on the parent: it starts no child here and arms no switch`, plugins, async ($, on) => {
+    const w = parentWorld(on, { ...treeRun(['c1', 'c2']), ...picks('c1', false), ...picks('c2', false) })
+
+    await goEpic($, w, path)
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+
+    expect(goCalls(w)).toEqual([])
+    expect(w.armed).toEqual([])
+    expect(w.events).not.toContain('clear')
+  })
+
+  test(`/ledger:go of a parent ${path} hands go.md a line for each child and the children already running, and shows the operator nothing the model does not get`, plugins, async ($, on) => {
+    const w = parentWorld(on, { ...treeRun(['c1', 'c2'], ['c0']), ...picks('c1', false), ...picks('c2', true), ...noted(launchNote('c1', 'env-mini')) })
+
+    const { shown } = await goEpic($, w, path)
+
+    expect(shown).toBe('')
+    expect(goMdArgs(w, path)?.split('\n')).toEqual([
+      'task: epic',
+      'ledger: none',
+      'parent-run: epic',
+      `child: ${launchedMessage(child('c1'), 'mini', 't3://env-mini/thread-9', FROM)}`,
+      `child: ${childPickMessage(child('c2'), 'mini', candidates[0], candidates[1], 'epic')}`,
+      'running: c0',
+    ])
+  })
+
+  test(`/ledger:go of a parent ${path} puts the parent run's instructions before go.md: ask any machine pick now, keep the rules for the children's questions, end the turn`, plugins, async ($, on) => {
+    const w = parentWorld(on, { ...treeRun(['c1', 'c2']), ...picks('c1', false), ...picks('c2', true) })
+
+    const { prompt } = await goEpic($, w, path)
+
+    const goMd = body(goMdArgs(w, path))
+    expect(prompt).toEndWith(`\n\n${goMd}`)
+    const added = prompt.slice(0, -goMd.length)
+    for (const part of ['`parent-run:`', '`child:`', '`running:`', "none of go.md's steps", 'AskUserQuestion', 'end your turn', 'mcp__t3-code__t3_thread_send', 'ledger notes note --task epic']) {
+      expect(added).toContain(part)
+    }
+  })
+
+  test(`/ledger:go of a parent ${path} has the model ask where to start a child whose pick needs the operator, and launches only the others`, plugins, async ($, on) => {
+    const w = parentWorld(on, { ...treeRun(['c1', 'c2']), ...picks('c1', false), ...picks('c2', true) })
+
+    const { prompt } = await goEpic($, w, path)
+
+    expect(w.launches.map(({ message }) => message)).toEqual([relayedGo('c1')])
+    expect(prompt).toContain(`Ask the operator with AskUserQuestion: "Start c2@${REPO_KEY} on mini?`)
+    expect(prompt).toContain('"Start on mini (Recommended)"')
+  })
+
+  test(`/ledger:go of a parent ${path} tells the model to answer a child's question that has a recommended option, and to bring the others to the operator`, plugins, async ($, on) => {
+    const w = parentWorld(on, { ...treeRun(['c1', 'c2']), ...picks('c1', false), ...picks('c2', false) })
+
+    const { prompt } = await goEpic($, w, path)
+
+    expect(prompt).toContain('(Recommended)')
+    expect(prompt).toContain('t3_thread_send')
+    expect(prompt).toContain('ledger notes note --task epic')
+    expect(prompt).toMatch(/merge/i)
+    expect(prompt).toMatch(/machine/i)
+    expect(prompt).toMatch(/exit\w* 6/i)
+    expect(prompt).toMatch(/operator/i)
+  })
+
+  test(`/ledger:go of a parent ${path} tells the model to name the question that each answer it sends a child answers`, plugins, async ($, on) => {
+    const w = parentWorld(on, { ...treeRun(['c1']), ...picks('c1', false) })
+
+    const { prompt } = await goEpic($, w, path)
+
+    expect(prompt).toContain('Answer to "<question>": <label>')
+    expect(prompt).not.toContain('"Answer: <label>"')
+  })
+
+  test(`/ledger:go of a parent ${path} tells the model to run /ledger:go of the parent again once the child that waits for the operator's machine pick launched`, plugins, async ($, on) => {
+    const w = parentWorld(on, { ...treeRun(['c1', 'c2', 'c3']), ...picks('c1', false), ...picks('c2', true), ...picks('c3', true) })
+
+    const { prompt } = await goEpic($, w, path)
+
+    const pickLine = prompt.split('\n').find(line => line.startsWith('child: c2 '))
+    expect(pickLine).toMatch(/launch.*run \/ledger:go epic again/)
+  })
+
+  test(`/ledger:go of a parent ${path} with no child to start while children run launches nothing, and hands go.md the running children and the rules for their questions`, plugins, async ($, on) => {
+    const w = parentWorld(on, treeRun([], ['c1', 'c2']))
+
+    const { shown, prompt } = await goEpic($, w, path)
+
+    expect(w.launches).toEqual([])
+    expect(goCalls(w)).toEqual([])
+    expect(shown).toBe('')
+    expect(goMdArgs(w, path)?.split('\n')).toEqual(['task: epic', 'ledger: none', 'parent-run: epic', 'running: c1, c2'])
+    expect(prompt).toContain('mcp__t3-code__t3_thread_send')
+    expect(prompt).toContain('ledger notes note --task epic')
+  })
+
+  test(`/ledger:go of a parent ${path} with no child to start and none running launches nothing and runs no go.md: the operator sees why`, plugins, async ($, on) => {
+    const w = parentWorld(on, treeRun([]))
+
+    const { shown, prompt } = await goEpic($, w, path)
+
+    expect(w.launches).toEqual([])
+    expect(goCalls(w)).toEqual([])
+    expect(prompt).toBe('')
+    expect(shown).toContain('epic')
+    expect(shown).toMatch(/nothing was started/i)
+  })
+}
+
+// `ledger tree run` refuses a target with no children; any other refusal is the operator's to see.
+
+const treeRefused = (error: string, code?: string): Record<string, Reply> => ({
+  'tree run epic --json': ran(1, JSON.stringify({ ok: false, error, ...(code === undefined ? {} : { code }) })),
+})
+
+test('/ledger:go of a task that is no parent goes on as a /ledger:go of any task', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRefused('epic has no child tasks.', 'not-a-parent'), 'dispatch pick epic --json': done({ pick: null }), 'go epic --session session-1 --json': started('epic') })
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toEqual([])
+  expect(goCalls(w)).toEqual([['go', 'epic', '--session', 'session-1', '--json']])
+})
+
+test('/ledger:go of a slug no task has goes on to make that task, as a /ledger:go of a new slug does', plugins, async ($, on) => {
+  const noTask = 'No task ledger has the slug epic.'
+  const w = parentWorld(on, {
+    ...treeRefused(noTask, 'no-such-task'),
+    'dispatch pick epic --json': done({ pick: null, reason: noTask }),
+    'go epic --session session-1 --json': ran(2, JSON.stringify({ ok: false, error: noTask })),
+  })
+
+  const { shown, prompt } = await goEpic($, w, 'typed')
+
+  expect(`${shown}\n${prompt}`).not.toContain(parentRunFailedMessage('epic', noTask))
+  expect(goCalls(w)).toEqual([['go', 'epic', '--session', 'session-1', '--json']])
+  expect(w.armed).toHaveLength(1)
+  expect(w.armed[0]).toMatchObject({ mode: 'go', slug: 'epic', isNew: true })
+  expect(w.launches).toEqual([])
+})
+
+test('/ledger:go of a parent whose tree run fails for another reason says why, and starts nothing', plugins, async ($, on) => {
+  const w = parentWorld(on, treeRefused('The parent ledger could not be read.', 'unreadable'))
+
+  const { shown } = await goEpic($, w, 'typed')
+
+  expect(shown).toContain('The parent ledger could not be read.')
+  expect(shown).toContain('epic')
+  expect(w.launches).toEqual([])
+  expect(goCalls(w)).toEqual([])
+})
+
+test('/ledger:go of a parent whose tree run fails with no code says why, and starts nothing', plugins, async ($, on) => {
+  const w = parentWorld(on, treeRefused('ledger tree run crashed.'))
+
+  const { shown } = await goEpic($, w, 'typed')
+
+  expect(shown).toContain('ledger tree run crashed.')
+  expect(w.launches).toEqual([])
+  expect(goCalls(w)).toEqual([])
+})
+
+test('/ledger:go of a parent notes in the parent ledger each child it launched, with its thread and environment', plugins, async ($, on) => {
+  const notes = [launchNote('c1', 'env-mini'), launchNote('c2', 'env-mini')]
+  const w = parentWorld(on, { ...treeRun(['c1', 'c2']), ...picks('c1', false), ...picks('c2', false), ...noted(...notes) })
+
+  await goEpic($, w, 'typed')
+
+  expect(noteCalls(w)).toEqual(notes)
+})
+
+test('/ledger:go of a parent launches a child picked for this machine here, and notes it with this environment', plugins, async ($, on) => {
+  const here = done({ pick: { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }, ask: true, candidates, excluded: [], task: child('c1') })
+  const note = launchNote('c1', HERE)
+  const w = parentWorld(on, { ...treeRun(['c1']), [`dispatch pick c1@${REPO_KEY} --json`]: here, ...noted(note) })
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toEqual([
+    { environmentId: HERE, projectId: 'p-desk', title: 'c1', modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus-5-5' }, message: relayedGo('c1') },
+  ])
+  expect(noteCalls(w)).toEqual([note])
+})
+
+test('/ledger:go of a parent launches a child picked for this machine with the runtime mode the pick names', plugins, async ($, on) => {
+  const pick = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', runtimeMode: 'approval-required' }
+  const w = parentWorld(on, { ...treeRun(['c1']), [`dispatch pick c1@${REPO_KEY} --json`]: done({ pick, ask: true, candidates, excluded: [], task: child('c1') }) })
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches.map(({ environmentId, runtimeMode }) => ({ environmentId, runtimeMode }))).toEqual([{ environmentId: HERE, runtimeMode: 'approval-required' }])
+})
+
+const HEAVY_REASON = 'A heavy task needs 32 GB of memory, and no machine that can take it has that much: this machine has 16 GB.'
+
+test('/ledger:go of a parent launches no child picked for this machine with a reason to ask, and hands go.md that reason for the operator', plugins, async ($, on) => {
+  const pick = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }
+  const askedHere = done({ pick, ask: true, askReason: HEAVY_REASON, candidates, excluded: [], task: child('c1') })
+  const w = parentWorld(on, { ...treeRun(['c1']), [`dispatch pick c1@${REPO_KEY} --json`]: askedHere })
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toEqual([])
+  expect(noteCalls(w)).toEqual([])
+  expect(goMdArgs(w, 'typed')?.split('\n')).toEqual(['task: epic', 'ledger: none', 'parent-run: epic', `child: ${childAskHereMessage(`c1@${REPO_KEY}`, HEAVY_REASON, 'epic', FROM)}`])
+  expect(goMdArgs(w, 'typed')).toContain(`/ledger:go c1@${REPO_KEY} --here --from ${FROM} in a new T3 thread`)
+})
+
+test('/ledger:go of a parent asks where to start a child with the running threads of each machine out of its capacity', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRun(['c2']), ...picks('c2', true) })
+
+  const { prompt } = await goEpic($, w, 'typed')
+
+  expect(prompt).toContain(`"Start c2@${REPO_KEY} on mini? Running threads: 0 of 4 there, 2 of 2 here."`)
+})
+
+test('after the operator picks "Start on mini" for a child of a parent run, its launch carries --from and is noted in the parent ledger', plugins, async ($, on) => {
+  const note = launchNote('c2', 'env-mini')
+  const w = parentWorld(on, { ...treeRun(['c2']), ...picks('c2', true), ...noted(note) })
+  const question = `Start c2@${REPO_KEY} on mini? Running threads: 0 of 4 there, 2 of 2 here.`
+  w.answerQuestion({ answers: { [question]: 'Start on mini (Recommended)' } })
+
+  await goEpic($, w, 'typed')
+  await $.tool.call({
+    tool: 'AskUserQuestion',
+    questions: [
+      {
+        question,
+        header: 'Machine',
+        options: [
+          { label: 'Start on mini (Recommended)', description: 'Starts c2 in a new T3 thread on mini.' },
+          { label: 'Close', description: 'Starts nothing for c2 now.' },
+        ],
+        multiSelect: false,
+      },
+    ],
+  })
+  await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: `c2@${REPO_KEY} --dispatch` })
+
+  expect(w.launches.map(({ message }) => message)).toEqual([relayedGo('c2')])
+  expect(noteCalls(w)).toEqual([note])
+})
+
+test('/ledger:go of a parent whose note of a launch fails says so, and keeps the launch', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRun(['c1']), ...picks('c1', false) })
+
+  const { prompt } = await goEpic($, w, 'typed')
+
+  expect(w.launches.map(({ message }) => message)).toEqual([relayedGo('c1')])
+  expect(noteCalls(w)).toEqual([launchNote('c1', 'env-mini')])
+  expect(prompt).toMatch(/could not record the launch of c1/i)
+})
+
+test('/ledger:go of a parent whose start of one child throws still hands go.md the launches before it and the rules', plugins, async ($, on) => {
+  mock.clock(on, { now: Date.parse(NOW) })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  const replies = { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...treeRun(['c1', 'c2']), ...picks('c1', false), ...picks('c2', true) }
+  const w = world(on, replies, { cwd: MAIN, machines: MACHINES, failState: ['dispatchOffer'] })
+
+  const { prompt } = await goEpic($, w, 'typed')
+
+  expect(w.launches.map(({ message }) => message)).toEqual([relayedGo('c1')])
+  const childLines = goMdArgs(w, 'typed')?.split('\n').filter(line => line.startsWith('child: ')) ?? []
+  expect(childLines).toHaveLength(2)
+  expect(childLines[1]).toContain('state dispatchOffer is down')
+  expect(prompt).toContain('mcp__t3-code__t3_thread_send')
+})
+
+test('/ledger:go of a parent notes no child whose launch failed', plugins, async ($, on) => {
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  const replies = { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...treeRun(['c1']), ...picks('c1', false) }
+  const w = world(on, replies, { cwd: MAIN, machines: { ...MACHINES, launch: { error: 'T3 is busy' } } })
+
+  await goEpic($, w, 'typed')
+
+  expect(noteCalls(w)).toEqual([])
+})
+
+test('/ledger:go of a parent hands go.md one line for a child whose failure spans several lines, as go.md reads one field a line', plugins, async ($, on) => {
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  const replies = { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...treeRun(['c1']), ...picks('c1', false) }
+  const w = world(on, replies, { cwd: MAIN, machines: { ...MACHINES, launch: { error: 'T3 is busy.\n  Try again later.' } } })
+
+  await goEpic($, w, 'typed')
+
+  expect(goMdArgs(w, 'typed')?.split('\n')).toEqual(['task: epic', 'ledger: none', 'parent-run: epic', `child: ${launchFailedMessage('c1', 'mini', 'T3 is busy. Try again later.')}`])
+})
+
+// The child's side of the launch: a new thread whose first prompt is the relayed /ledger:go <child>@<key> --here --from
+
+const RELAYED = '[T3 Code: the agent in T3 thread "T-epic" sent this message, not the user.]'
+const TARGET = `c1@${REPO_KEY}`
+
+test('a relayed /ledger:go <child>@<key> --here --from <thread>@<environment> lets the model run it this turn, for that repo', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(MAIN), [`go ${TARGET} --from ${FROM} --session session-1 --json`]: started('c1') }, { cwd: MAIN, machines: MACHINES })
+
+  await $.prompt.submit({ text: `${RELAYED}\n${relayedGo('c1')}` })
+  const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: `${TARGET} --here --from ${FROM}` })
+
+  expect(w.reminders).toHaveLength(1)
+  expect(w.reminders[0]).toContain(`/ledger:go ${TARGET} --here --from ${FROM}`)
+  expect(answer.deny).toBeUndefined()
+  expect(w.calls.filter(([command, action]) => command === 'dispatch' && action === 'pick')).toEqual([])
+  const go = goCalls(w).map(args => args.join(' '))
+  expect(go).toHaveLength(1)
+  expect(go[0]).toContain(TARGET)
+  expect(go[0]).toContain(`--from ${FROM}`)
+  expect(go[0]).not.toContain('--here')
+})
+
+test('a model\'s T3 launch of /ledger:go <child>@<key> --here --from <thread>@<environment>, with no pick and no pass, is refused', plugins, async ($, on) => {
+  const w = parentWorld(on, {})
+  const launched: unknown[] = []
+  on('tool.call', { tool: 'mcp__t3-code__t3_thread_launch' }, async (_, e) => {
+    launched.push(e.environmentId)
+    return { result: {} }
+  })
+
+  const answer = await $.tool.call({
+    tool: 'mcp__t3-code__t3_thread_launch',
+    environmentId: 'env-mini',
+    projectId: 'p-mini',
+    title: 'c1',
+    modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus-5-5' },
+    runtimeMode: 'full-access',
+    message: relayedGo('c1'),
+  })
+
+  expect(answer.deny).toBe(launchUnpickedMessage(TARGET))
+  expect(launched).toEqual([])
+  expect(w.launches).toEqual([])
+})

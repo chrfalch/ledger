@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { launchTarget, ledgerJson, message, type DispatchPick, type DispatchTask } from './cli'
+import { ledgerJson, message, relayedGo, type DispatchPick, type DispatchTask } from './cli'
 
 type T3Answer = { value: Record<string, unknown> } | { error: string }
 
@@ -135,23 +135,32 @@ export async function liveFileFresh($: EngineInterface): Promise<boolean> {
   }
 }
 
+/** Where launchT3Thread starts a thread: a picked machine, or this one, where with no runtime mode set T3 uses its default. */
+export type LaunchSite = Omit<DispatchPick, 'here' | 'runtimeMode'> & { runtimeMode?: string }
+
 /**
- * Starts `/ledger:go <slug>@<key> --here` in a new T3 Code thread on the picked machine; the thread's link, or why it did
- * not start. A bare `go <slug>` would make the model there run /ledger:go, which picks a machine again and can send the
- * task on; a slug without its repo could start a task of the same slug in another repo there.
+ * Starts `/ledger:go <slug>@<key> --here` in a new T3 Code thread on the picked machine; the thread's link and its id when
+ * T3 gives one, or why it did not start. A bare `go <slug>` would make the model there run /ledger:go, which picks a
+ * machine again and can send the task on; a slug without its repo could start a task of the same slug in another repo there.
  */
-export async function launchT3Thread($: EngineInterface, pick: DispatchPick, task: DispatchTask): Promise<{ thread: string } | { error: string }> {
+export async function launchT3Thread(
+  $: EngineInterface,
+  site: LaunchSite,
+  task: DispatchTask,
+  from?: string,
+): Promise<{ thread: string; threadId?: string } | { error: string }> {
   const launched = await callT3($, 't3_thread_launch', {
-    environmentId: pick.environmentId,
-    projectId: pick.projectId,
+    environmentId: site.environmentId,
+    projectId: site.projectId,
     title: task.slug,
-    modelSelection: { instanceId: pick.provider, model: pick.model },
-    runtimeMode: pick.runtimeMode,
-    message: `/ledger:go ${launchTarget(task)} --here`,
+    modelSelection: { instanceId: site.provider, model: site.model },
+    ...(site.runtimeMode === undefined ? {} : { runtimeMode: site.runtimeMode }),
+    message: relayedGo(task, from),
   })
   if ('error' in launched) return launched
   const { link, threadId } = launched.value
-  return { thread: typeof link === 'string' ? link : typeof threadId === 'string' ? threadId : 'a new thread' }
+  const id = typeof threadId === 'string' ? { threadId } : {}
+  return { thread: typeof link === 'string' ? link : (id.threadId ?? 'a new thread'), ...id }
 }
 
 /** Renames the calling T3 Code thread, whose title /rename leaves as it was; false outside T3 or on a failure. */
@@ -187,26 +196,43 @@ function jsonText(content: unknown): unknown {
   }
 }
 
-/** The id of the calling T3 Code thread, from t3_thread_list; undefined outside T3, outside a thread, or on a failure. */
-export async function currentT3ThreadId($: EngineInterface): Promise<string | undefined> {
+/** The id of the calling T3 Code thread, from t3_thread_list; why there is none outside T3, outside a thread, or on a failure. */
+export async function findCurrentT3Thread($: EngineInterface): Promise<{ thread: string } | { error: string }> {
   try {
     const listed: { isError?: boolean; structuredContent?: unknown; content?: unknown } = await $.mcp.call('t3-code', 't3_thread_list', { limit: 1 })
+    if (listed.isError) return { error: 't3_thread_list answered with an error' }
     // A client may drop structuredContent; T3 also sends the same result as a JSON text block.
     const list = listed.structuredContent ?? jsonText(listed.content)
-    const thread = !listed.isError && typeof list === 'object' && list !== null && 'currentThreadId' in list ? list.currentThreadId : undefined
-    return typeof thread === 'string' ? thread : undefined
-  } catch {
-    return undefined
+    const thread = typeof list === 'object' && list !== null && 'currentThreadId' in list ? list.currentThreadId : undefined
+    return typeof thread === 'string' ? { thread } : { error: 't3_thread_list names no calling thread' }
+  } catch (error) {
+    return { error: `t3-code could not list the threads: ${message(error)}` }
   }
 }
 
+/** The id of the calling T3 Code thread, from t3_thread_list; undefined outside T3, outside a thread, or on a failure. */
+export async function currentT3ThreadId($: EngineInterface): Promise<string | undefined> {
+  const found = await findCurrentT3Thread($)
+  return 'thread' in found ? found.thread : undefined
+}
+
 /**
- * Queues `message` in a fresh run of the T3 Code thread `threadId`, which T3 starts once the thread's turn ends; false
+ * Queues `text` in a fresh run of the T3 Code thread `threadId`, which T3 starts once the thread's turn ends; why not,
  * outside T3 or on a failure.
  */
-export async function queueInFreshT3Run($: EngineInterface, threadId: string, message: string): Promise<boolean> {
+export async function queueInFreshT3Run($: EngineInterface, threadId: string, text: string): Promise<{ queued: true } | { error: string }> {
   try {
-    const { isError } = await $.mcp.call('t3-code', 't3_thread_send', { threadId, message, mode: 'queue', freshContext: true })
+    const { isError } = await $.mcp.call('t3-code', 't3_thread_send', { threadId, message: text, mode: 'queue', freshContext: true })
+    return isError ? { error: 't3_thread_send answered with an error' } : { queued: true }
+  } catch (error) {
+    return { error: message(error) }
+  }
+}
+
+/** Queues `message` in the T3 Code thread `threadId`, on the machine `environmentId` when given; false outside T3 or on a failure. */
+export async function sendToT3Thread($: EngineInterface, threadId: string, message: string, environmentId?: string): Promise<boolean> {
+  try {
+    const { isError } = await $.mcp.call('t3-code', 't3_thread_send', { threadId, ...(environmentId === undefined ? {} : { environmentId }), mode: 'queue', message })
     return !isError
   } catch {
     return false

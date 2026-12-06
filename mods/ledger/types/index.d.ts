@@ -76,7 +76,8 @@ declare module 'claude-code' {
      * marked its claims active. `touchStopped`: session `sessionId`, whose mark exited 6 as a person must act first; its
      * turn ends mark nothing until a `go <slug>` prompt claims a task.
      * `heldTask`: the task another session held when a `go <slug>` prompt or /ledger:go of
-     * session `sessionId` last found one held. `takeOverApproved`: that task's slug, when the operator's last answer in a
+     * session `sessionId` last found one held, with the `--from` that /ledger:go passed on, which a take-over of the task
+     * keeps. `takeOverApproved`: that task's slug, when the operator's last answer in a
      * question box picked "Take over", so the model may start /ledger:go <slug> --take-over for it once. `handover`: the
      * task an armed /ledger:go cleared the session for, and the session `from` that claimed it, for the next `go <slug>`
      * prompt. `sessionStart`: whether a person was at the prompt when session `sessionId` started. `prOpened`: a tool
@@ -90,7 +91,7 @@ declare module 'claude-code' {
       titled: { sessionId: string; title: string } | null
       claimedTask: { sessionId: string; slug: string } | null
       clearApproved: boolean
-      heldTask: { sessionId: string; slug: string } | null
+      heldTask: { sessionId: string; slug: string; from?: string } | null
       takeOverApproved: string | null
       handover: { slug: string; from: string } | null
       clearPoint: { sessionId: string; threshold: number; pending: number | null }

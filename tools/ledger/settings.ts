@@ -100,6 +100,12 @@ export function readClaimExpiryMinutes(home: string): number {
   return fail(`"claimExpiryMinutes" in ${shownSettingsFile(home)} must be a whole number of minutes above 0, such as 120, not ${JSON.stringify(minutes)}.`);
 }
 
+/** How many child tasks of a parent `ledger tree run` lets run at once: "fleetParallel" in ~/.claude/ledger-settings.json, a whole number of 1 or more; 2 without it or for any other value. */
+export function readFleetParallel(home: string): number {
+  const { fleetParallel } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
+  return typeof fleetParallel === 'number' && Number.isInteger(fleetParallel) && fleetParallel >= 1 ? fleetParallel : 2;
+}
+
 /** Where `ledger go` clones a repo this machine has no checkout of: "reposFolder" in ~/.claude/ledger-settings.json, ~/repos without it. A leading ~ is `home`. */
 export function readReposFolder(home: string): string {
   const { reposFolder = '~/repos' } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};

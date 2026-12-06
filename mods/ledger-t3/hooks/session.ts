@@ -2,17 +2,20 @@ import type { EngineInterface } from 'claude-code'
 
 import { runFolder } from './cli'
 
+type T3Thread = { thread: string; environment?: string }
+
 /**
  * `ledger session <folder> --json`, as far as this mod reads it: `main` is the main checkout of the repo that holds the
  * folder; `own` says whether its one ledger is the folder's own task. A parent's `thread` is the T3 thread the parent task
- * runs in, and the T3 environment of that thread's machine when the parent records one.
+ * runs in, and the T3 environment of that thread's machine when the parent records one. `startedBy` is the T3 thread of
+ * the parent's run that launched the task, which asks that thread its questions.
  */
 export type Session = {
   folder: string
   main?: string
   own?: boolean
   title?: string
-  ledgers: { slug: string; title?: string; parent?: { slug: string; main?: string; thread?: { thread: string; environment?: string } } }[]
+  ledgers: { slug: string; title?: string; parent?: { slug: string; main?: string; thread?: T3Thread }; startedBy?: T3Thread }[]
 }
 
 const isSession = (answer: unknown): answer is Session =>

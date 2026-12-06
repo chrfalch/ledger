@@ -1681,8 +1681,8 @@ back to the parent and names no other child. A child task that still has a
 child of its own starts that child first, as a parent does.
 
 **The retire wakes the parent's thread.** It reads the thread from the parent
-ledger's Location, as the question hook does (`parentThread` in
-`tools/ledger/parent-thread.ts`). The fleet thread note stays a fallback until
-the fleet command is removed. It wakes the thread also when the parent runs on
+ledger's Location (`parentThread` in `tools/ledger/parent-thread.ts`). The wake
+tells the parent to run `/ledger:go <parent>`, which starts the next children
+in T3. It wakes the thread also when the parent runs on
 another machine, where this machine has only a read-only copy of its ledger.
 With no thread, the retire says to continue the parent in its own session.

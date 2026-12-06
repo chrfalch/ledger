@@ -13,10 +13,10 @@ declare module 'claude-code' {
      * `threadTitle`: the title the mod last gave, or tried to give, the T3 Code thread of session `sessionId`, and whether
      * the rename went through. `queued`: the slug of the `go <slug>` the model queued in a fresh run of this thread for the
      * ledger mod's current arm, which the turn end marks continued elsewhere.
-     * `dispatchOffer`: the machine /ledger:go of session `sessionId`, or its latest `ledger dispatch pick --json` in Bash,
-     * offered in this turn to start task `slug` on, which a launch there starts as `task`; `auto` when dispatch.auto starts
-     * it there without asking, and `fleet` for the pick in Bash, whose "Start here" approves no /ledger:go --here, as
-     * fleet.md starts that child in a new thread.
+     * `dispatchOffer`: the machine /ledger:go of session `sessionId` offered in this turn to start task `slug` on, which a
+     * launch there starts as `task`; `from` and `parent` for a child of a parent run, whose launch tells the child which
+     * thread started it, `<thread>@<environment>`, and is noted in the ledger of `parent`, and whose "Start here" approves
+     * no /ledger:go --here, as the session stays on the parent.
      * `dispatchApproved`: the token of the option the operator's last answer in a question box picked for that offer, as
      * it stood when the box was called, so the model may start /ledger:go <slug> <token> once; for --dispatch, only while
      * the offer still names the machine `environmentId`, or launch a T3 thread there whose message is
@@ -31,7 +31,7 @@ declare module 'claude-code' {
     'ledger-t3': {
       threadTitle: { sessionId: string; title: string; renamed: boolean } | null
       queued: string | null
-      dispatchOffer: { sessionId: string; slug: string; pick: DispatchPick; task: DispatchTask; auto?: true; fleet?: true } | null
+      dispatchOffer: { sessionId: string; slug: string; pick: DispatchPick; task: DispatchTask; from?: string; parent?: string } | null
       dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string; task: DispatchTask } | { slug: string; token: '--here' } | null
       hereNeedsOperator: { sessionId: string; slug: string } | null
       selfLaunch: { sessionId: string; target: string; environmentId: string } | null

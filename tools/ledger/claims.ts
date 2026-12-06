@@ -158,7 +158,7 @@ export function t3Environment(): string | undefined {
  * `text` with the T3 Code thread this command runs in as its `- thread:` bullet, for a retire to settle, and the T3
  * environment as its `- environment:` bullet, which a link to the thread needs; outside T3, as it is.
  */
-function inThread(text: string): string {
+export function inThread(text: string): string {
   const thread = runEnv().T3CODE_THREAD_ID;
   if (thread === undefined || !/^\S+$/.test(thread)) return text;
   const withThread = setLocationBullet(text, 'thread', thread) ?? text;

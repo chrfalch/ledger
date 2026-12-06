@@ -809,11 +809,46 @@ test("session --json gives the T3 thread of a task's parent from the parent's Lo
   assert.deepEqual(await parentOf(), { slug: 'umbrella', main: app, thread: { thread: 'T-1', environment: 'E-1' } });
 });
 
-test("session --json falls back to the parent's latest fleet thread note when its Location names no thread", async (t) => {
+test('session --json gives no thread for a parent whose only thread is in a fleet thread note', async (t) => {
   const { app, umbrella, parentOf } = parentAndChild(t);
 
   withParentFields(umbrella, { notes: ['fleet thread T-1', 'fleet thread T-2 environment E-2'] });
-  assert.deepEqual(await parentOf(), { slug: 'umbrella', main: app, thread: { thread: 'T-2', environment: 'E-2' } });
+  assert.deepEqual(await parentOf(), { slug: 'umbrella', main: app });
+});
+
+test('session --json gives the thread and environment of a backlog parent whose Location names no main checkout', async (t) => {
+  const { h, app, addTask } = setup(t);
+  const umbrella = backlogTask(h, app, { slug: 'umbrella', children: ['- epic'] });
+  writeLedgerFile(umbrella, readLedgerFile(umbrella).replace(`- main: ${app}\n`, '').replace('- design refs: none', '- design refs: none\n- thread: T-1\n- environment: E-1'));
+  addTask({ slug: 'epic', parent: 'umbrella' });
+
+  const [epic] = (await json(h, worktreeOf(app, 'epic'), 'session').then(done)).ledgers as { parent: unknown }[];
+
+  assert.deepEqual(epic.parent, { slug: 'umbrella', main: app, thread: { thread: 'T-1', environment: 'E-1' } });
+});
+
+test('session --json gives the thread of a parent on another machine whose Location names no main checkout', async (t) => {
+  const { h, app, addTask } = setup(t);
+  const far = path.join(h, 'far-machine/lib');
+  const parent = ledgerText({ slug: 'umbrella', worktree: worktreeOf(far, 'umbrella'), children: [`- epic @ ${app}`] });
+  putActive(h, far, 'umbrella', parent.replace('- design refs: none', '- design refs: none\n- host: far-machine\n- thread: T-far\n- environment: E-far'), 'github.com/me/lib');
+  addTask({ slug: 'epic', parent: `umbrella @ ${far}` });
+
+  const [epic] = (await json(h, worktreeOf(app, 'epic'), 'session').then(done)).ledgers as { parent: unknown }[];
+
+  assert.deepEqual(epic.parent, { slug: 'umbrella', main: far, thread: { thread: 'T-far', environment: 'E-far' } });
+});
+
+test('session --json gives the thread of the live copy of the parent that records one, when an earlier copy records none', async (t) => {
+  const { h, app, addTask } = setup(t);
+  putActive(h, app, 'umbrella', ledgerText({ slug: 'umbrella', worktree: worktreeOf(app, 'umbrella'), children: ['- epic'] }));
+  const backlog = backlogTask(h, app, { slug: 'umbrella', children: ['- epic'] });
+  writeLedgerFile(backlog, readLedgerFile(backlog).replace('- design refs: none', '- design refs: none\n- thread: T-1\n- environment: E-1'));
+  addTask({ slug: 'epic', parent: 'umbrella' });
+
+  const [epic] = (await json(h, worktreeOf(app, 'epic'), 'session').then(done)).ledgers as { parent: unknown }[];
+
+  assert.deepEqual(epic.parent, { slug: 'umbrella', main: app, thread: { thread: 'T-1', environment: 'E-1' } });
 });
 
 test('session --json gives no thread for a parent that names none, and the Location thread over a fleet note', async (t) => {

@@ -1,4 +1,4 @@
-import { launchTarget, type DispatchCandidate, type DispatchTask } from './cli'
+import { launchTarget, relayedGo, type DispatchCandidate, type DispatchTask } from './cli'
 
 /** The line the ledger mod puts in the arguments of go.md and next.md when nothing starts the new session by itself. */
 export const CONTINUE_TYPED = 'continue: typed'
@@ -6,6 +6,17 @@ export const CONTINUE_TYPED = 'continue: typed'
 /** What T3 Code adds under the continue line: queue `go <slug>` in a fresh run of this thread, which T3 starts once the turn ends. */
 export const queueInstruction = (slug: string): string =>
   `This session runs in T3 Code, which can start the new session by itself: call mcp__t3-code__t3_thread_list and take its currentThreadId; then, as the last tool call of this turn, call mcp__t3-code__t3_thread_send with that threadId, message exactly "go ${slug}", mode "queue" and freshContext true. When both calls succeed, your last line says the task continues in a fresh session of this thread by itself, so the operator types nothing. If either tool is missing or a call fails, your last line tells the operator to type: go ${slug}`
+
+/** The log line when the add-on could not queue `go <slug>` for a typed /ledger:go; `thread` is the calling thread, when known. */
+export const notQueuedInT3Message = (slug: string, why: string, thread?: string): string =>
+  `ledger-t3 did not queue "go ${slug}" in a fresh run of this T3 thread. ${sentence(why)} To continue without typing, call mcp__t3-code__t3_thread_send with threadId ${thread ?? 'the currentThreadId of mcp__t3-code__t3_thread_list'}, message "go ${slug}", mode "queue" and freshContext true.`
+
+export const newTaskNotQueuedMessage = (slug: string): string =>
+  `ledger-t3 did not queue "go ${slug}" in a fresh run of this T3 thread: ${slug} is a new task, which go.md may not have made.`
+
+/** The log line when go.md or next.md asks for the queue instruction and the add-on cannot give it. */
+export const instructionLeftOutMessage = (skill: string, why: string): string =>
+  `ledger-t3 left the instruction to queue "go <slug>" out of /${skill}. ${sentence(why)}`
 
 /** What T3 Code adds before the steps of deploy.md: `--machine`, and a reload of every open Claude thread. */
 export const DEPLOY_IN_T3 = `This session may run in T3 Code, which the ledger-t3 mod serves. It changes the steps below in two ways.
@@ -94,9 +105,9 @@ export const DISPATCH_UNPICKED = `/ledger:go --dispatch and --here answer the op
 export const LAUNCH_FROM_SUBAGENT =
   "Only the main session can launch a T3 thread that runs /ledger:go <slug>@<key> --here, as only it holds the operator's pick of the machine. Nothing was launched."
 
-/** Beside a prompt in which another machine's T3 thread starts a task here; the model may run its /ledger:go --here this turn. */
-export const relayedHereMessage = (target: string): string =>
-  `Another machine picked this machine for ${target} and started this thread for it. Run /ledger:go ${target} --here now with the Skill tool, before anything else.`
+/** Beside a prompt in which a T3 thread starts a task here; the model may run its /ledger:go --here this turn. */
+export const relayedHereMessage = (target: string, from?: string): string =>
+  `${from === undefined ? 'Another machine picked this machine' : 'The T3 thread of its parent task picked this machine'} for ${target} and started this thread for it. Run /ledger:go ${target} --here${from === undefined ? '' : ` --from ${from}`} now with the Skill tool, before anything else.`
 
 const loadText = (candidate: DispatchCandidate | undefined): string =>
   candidate === undefined || candidate.busy === null ? 'unknown' : `${candidate.busy} of ${candidate.capacity}`
@@ -109,8 +120,15 @@ export const dispatchLine = (host: string, there: DispatchCandidate | undefined,
 export const askHereMessage = (target: string, reason: string): string =>
   `${sentence(reason)} Nothing was started. Tell the operator this reason. Only the operator can start it here: the operator may type /ledger:go ${target} --here to start it here.`
 
-export const launchedMessage = (task: DispatchTask, host: string, thread: string): string =>
-  `Started ${task.slug} on ${host}: a new T3 thread there runs /ledger:go ${launchTarget(task)} --here: ${thread}. This session and its task are unchanged, and nothing was claimed here.`
+/**
+ * A pick of this machine for a child of a parent run that asks the operator first. The operator's /ledger:go --here in
+ * this thread would move this session off the parent, so it belongs in a new thread.
+ */
+export const childAskHereMessage = (target: string, reason: string, parent: string, from?: string): string =>
+  `${sentence(reason)} Nothing was started for ${target}. Tell the operator this reason. Only the operator can start it on this machine: the operator may type /ledger:go ${target} --here${from === undefined ? '' : ` --from ${from}`} in a new T3 thread on this machine, not in this thread, which stays on ${parent}.`
+
+export const launchedMessage = (task: DispatchTask, host: string, thread: string, from?: string): string =>
+  `Started ${task.slug} on ${host}: a new T3 thread there runs ${relayedGo(task, from)}: ${thread}. This session and its task are unchanged, and nothing was claimed here.`
 
 export const launchFailedMessage = (slug: string, host: string, error: string): string =>
   `Could not start ${slug} on ${host}. ${sentence(error)} Nothing was started.`
@@ -156,11 +174,92 @@ When the watch wakes this session, load pull_request_read with ToolSearch and re
 
 Ask any question with AskUserQuestion as usual. It reaches the parent thread.`
 
+/** /ledger:go of a parent with no child to start now and none running. */
+export const nothingToStartMessage = (parent: string): string => `No child task of ${parent} can start now, and none runs. Nothing was started.`
+
+export const parentRunFailedMessage = (parent: string, error: string): string => `Could not start the child tasks of ${parent}. ${sentence(error)} Nothing was started.`
+
+export const noLocalProjectMessage = (task: DispatchTask, host: string): string =>
+  `Could not start ${task.slug} on ${host}: T3 has no project there for ${task.key}. Nothing was started for it.`
+
+export const launchNotRecordedMessage = (slug: string, parent: string, error: string): string =>
+  `Could not record the launch of ${slug} in ${parent}. ${sentence(error)} The thread still runs it, but a /ledger:go ${parent} before ${slug} claims its task may launch it again.`
+
+export const childPickFailedMessage = (target: string, error: string): string =>
+  `Could not check which machine should start ${target}. ${sentence(error)} Nothing was started for it.`
+
+export const notInBacklogMessage = (target: string): string => `ledger dispatch pick found no backlog task ${target}, so nothing was started for it.`
+
+/**
+ * The question where to start a child of a parent run, which the operator answers in this turn, after the other children
+ * of the run launched.
+ */
+export const childPickMessage = (task: DispatchTask, host: string, there: DispatchCandidate | undefined, here: DispatchCandidate | undefined, parent: string): string => {
+  const target = launchTarget(task)
+  return `${task.slug} waits for the operator's pick of a machine. Ask the operator with AskUserQuestion: "Start ${target} on ${host}? Running threads: ${loadText(there)} there, ${loadText(here)} here." The hook takes an answer only to a question that names ${target}. Give two options: "${startOnOption(host)} (Recommended)", described as starting ${task.slug} in a new T3 thread on ${host} that sends this thread its questions, and "Close", described as starting nothing for ${task.slug} now. If the operator picks "${startOnOption(host)}", run /ledger:go ${target} --dispatch and give the reply's link. Once that launched ${task.slug}, run /ledger:go ${parent} again to start the children still waiting; do not wait for a retire.`
+}
+
+export const childStartFailedMessage = (target: string, error: string): string =>
+  `Could not start ${target}. ${sentence(error)} Nothing was started for it.`
+
+export const childPickLaterMessage = (task: DispatchTask, host: string, parent: string): string =>
+  `${task.slug} also waits for the operator's pick of a machine, ${host}. Only one pick is asked at a time, so it is asked at the next /ledger:go ${parent}. Nothing was started for it.`
+
+/** What the parent's agent does while its children run, each in a T3 thread that sends this thread its questions. */
+const parentRunInstructions = (parent: string): string => `Each child thread sends its questions to this thread, not to the operator. A question arrives as a message that names the child task, its T3 thread and the question with its options. Do not start a child here, and do not launch a child thread by any route other than /ledger:go <child> --dispatch after the operator's pick of a machine: the hook refuses it.
+
+When a child asks:
+- A question about a merge, about the machine to start a task on, or about a command that exited 6 goes to the operator, even when an option is marked "(Recommended)".
+- Any other question with an option marked "(Recommended)": answer it with that option yourself. Call mcp__t3-code__t3_thread_send with the child's threadId, the environmentId when the message names one, mode "queue", and one line for each question the message asks: Answer to "<question>": <label>. Then log it with \`ledger notes note --task ${parent} "<child> asked: <question> Answered: <label>"\`.
+- Any other question goes to the operator: ask it with AskUserQuestion, naming the child, with the child's options. Send the operator's answer to the child's thread the same way.
+- When one message asks several questions and any of them goes to the operator, ask the operator first, then send every answer in one message.
+
+When a retired child wakes this thread, run /ledger:go ${parent} again to start the children that can start then. Otherwise end your turn: a child's question or a retire wakes this thread.`
+
+/** The field go.md gets for /ledger:go of a parent in T3 with children to start or running: the parent's slug. */
+export const PARENT_RUN_FIELD = 'parent-run:'
+
+/**
+ * go.md's lines for /ledger:go of `parent` in T3: a `child:` line for each child it started or could not start, and the
+ * children already running. An error from T3 or bin/ledger may span lines, and go.md reads one field a line.
+ */
+export const parentRunLines = (parent: string, lines: string[], running: string[]): string[] => [
+  `${PARENT_RUN_FIELD} ${parent}`,
+  ...lines.map(line => `child: ${line.replace(/\s*\n\s*/g, ' ')}`),
+  ...(running.length === 0 ? [] : [`running: ${running.join(', ')}`]),
+]
+
+/** What T3 Code adds before go.md when its arguments hold a `parent-run:` line. */
+export const parentRunInT3 = (parent: string): string => `This session runs in T3 Code, which the ledger-t3 mod serves. The arguments below hold a \`parent-run:\` line: /ledger:go ${parent} starts its child tasks, each in a T3 thread of its own. Each \`child:\` line says what became of one child task. When there is no \`child:\` line, no child task can start now. A \`running:\` line names the child tasks that were already running. This session stays on ${parent}: nothing was claimed here, and the session does not clear.
+
+Follow none of go.md's steps further below. In your reply, say what became of each child task, as its \`child:\` line says, with the link of each new thread. When a \`child:\` line says to ask the operator with AskUserQuestion, ask now, and act on the answer as that line says. Then end your turn. The rules below hold for the rest of this session.
+
+${parentRunInstructions(parent)}`
+
+/** The message to the parent's thread for the question box of child task `slug`, which runs in thread `thread` on `environment`. */
+export const childQuestionMessage = (
+  slug: string,
+  thread: string,
+  environment: string | undefined,
+  questions: readonly { question: string; options: readonly { label: string; description?: string }[]; multiSelect?: boolean }[],
+): string =>
+  [
+    `Child task ${slug} asks a question in T3 thread ${thread}${environment === undefined ? '' : `, environmentId ${environment}`}. It waits for the answer.`,
+    ...questions.flatMap(({ question, options, multiSelect }) => [
+      '',
+      `${question}${multiSelect === true ? ' (pick one or more)' : ''}`,
+      ...options.map(({ label, description }) => `- ${label}${description === undefined ? '' : `: ${description}`}`),
+    ]),
+  ].join('\n')
+
+/** The deny of a child's question box whose question went to the parent's thread. */
+export const askedParentMessage = (thread: string): string =>
+  `This question went to the T3 thread ${thread} of the parent task, which answers it for the operator. Do not ask it again. End your turn now and wait: the parent's answer arrives as the next message in this thread.`
+
 export const statusFailedMessage = (error: string): string => `Could not list the T3 threads. ${sentence(error)}`
 
 /** The lines /ledger:help gains in T3 Code. */
 export const HELP_IN_T3 = [
   '- `/ledger-t3:status` — In T3, list the threads on every machine linked in T3 that answers, with what needs you first: a question, a permission prompt, a failure or a thread gone quiet. Each thread shows its ledger task. It only reads, and changes nothing.',
-  "- `/ledger-t3:fleet <parent>` — In T3, work through the child tasks of a parent task: start each child task that can start in its own thread, up to `fleetParallel` in `~/.claude/ledger-settings.json` at a time (2 by default), on another machine when `ledger dispatch pick` picks one. Questions in those threads that have a recommended option are answered with it and logged in the parent ledger; the others come to you. The agent starts it when you ask for a fleet on a parent task, and again in the same thread each time a child task is retired.",
   '- In T3, `/ledger:deploy` also reloads the open Claude threads in T3, and `/ledger:deploy --machine <name>` starts the deploy on another machine linked in T3, where the operator approves it.',
 ].join('\n')

@@ -1,52 +1,59 @@
 import { parseLedger, type Ledger } from './format.js';
 import { samePath } from './paths.js';
-import { fleetThreadOf, parseRecord } from './record.js';
 import { repoKey } from './repo-key.js';
-import { keyAndAliases, type LedgerStore, type StoredLedger } from './store.js';
+import { keyAndAliases, type LedgerStore } from './store.js';
 import type { RepoOf, Task } from './tasks.js';
 
 /** A T3 thread, with the T3 environment of the machine it runs on when known. */
 export type T3Thread = { thread: string; environment?: string };
 
-/** The T3 thread of a parent task; `fleet` when only its fleet thread note names it, which `/ledger-t3:fleet` runs in. */
-export type ParentThread = T3Thread & { fleet?: true };
+const THREAD_AT = /^([^\s@]+)@([^\s@]+)$/;
+
+/** `<thread>@<environment>`, as `ledger go --from` takes it and a `- started by:` bullet keeps it; undefined for any other text. */
+export function parseThreadAt(text: string): Required<T3Thread> | undefined {
+  const [, thread, environment] = THREAD_AT.exec(text) ?? [];
+  return thread === undefined || environment === undefined ? undefined : { thread, environment };
+}
 
 /**
- * The live ledger of the parent of `task`, active, also as the read-only copy of another machine's task, else backlog,
- * as `ledger show` finds it: in the repo of the parent's line, else, for a main in that line that is another machine's
- * path, the ledger of that slug whose own main it is (D65). The session hook runs this on every question, so it reads no
- * git per task and no archive; `repoOf` tells the repo of the parent's main, and a caller that must run no git at all
+ * The live ledgers of the parent of `task`, active, also as the read-only copy of another machine's task, then backlog,
+ * as `ledger show` finds them: in the repo of the parent's line, else in any repo. A copy counts only when it is this
+ * task's parent: the line names no main, or the copy's own main is that one, or its ## Children lists `task`; so a task
+ * of the same slug in another repo never stands in for it (D65). The session hook runs this on every question, so it reads
+ * no git per task and no archive; `repoOf` tells the repo of the parent's main, and a caller that must run no git at all
  * passes one that reads the store alone.
  */
-function parentLedger(store: LedgerStore, task: Task, repoOf: RepoOf): { stored: StoredLedger; ledger: Ledger } | undefined {
+function parentLedgers(store: LedgerStore, task: Task, repoOf: RepoOf): Ledger[] {
   const parent = task.ledger.location.parent;
-  if (parent === undefined) return undefined;
-  const live = (repos: readonly string[]) =>
+  if (parent === undefined) return [];
+  const listsTask = (ledger: Ledger): boolean =>
+    ledger.children.some(({ slug, main }) => slug === task.slug && (main === undefined || task.main === undefined || samePath(main, task.main)));
+  const isParent = (ledger: Ledger): boolean =>
+    parent.main === undefined || (ledger.location.main !== undefined && samePath(ledger.location.main, parent.main)) || listsTask(ledger);
+  const live = (repos: readonly string[]): Ledger[] =>
     [store.active, store.backlog].flatMap((place) =>
       repos.flatMap((each) =>
         place
           .list(each)
           .filter((stored) => stored.name === parent.slug || stored.text.includes(parent.slug))
-          .map((stored) => ({ stored, ledger: parseLedger(stored.text) })),
+          .flatMap((stored) => {
+            const ledger = parseLedger(stored.text);
+            return (ledger.slug ?? stored.name) === parent.slug && isParent(ledger) ? [ledger] : [];
+          }),
       ),
     );
-  const named = ({ stored, ledger }: { stored: StoredLedger; ledger: Ledger }): boolean => (ledger.slug ?? stored.name) === parent.slug;
   const aliases = store.aliases.read();
   const repo = parent.main === undefined ? task.repo : repoOf(parent.main);
-  const inRepo = repo === undefined ? undefined : live(keyAndAliases(aliases, aliases.get(repo) ?? repo)).find(named);
-  if (inRepo !== undefined || parent.main === undefined) return inRepo;
-  const { main } = parent;
-  return live([...new Set([...store.active.repos(), ...store.backlog.repos()])]).find((entry) => named(entry) && entry.ledger.location.main !== undefined && samePath(entry.ledger.location.main, main));
+  const inRepo = repo === undefined ? [] : live(keyAndAliases(aliases, aliases.get(repo) ?? repo));
+  if (inRepo.length > 0 || parent.main === undefined) return inRepo;
+  return live([...new Set([...store.active.repos(), ...store.backlog.repos()])]);
 }
 
-/** The parent's `- thread:` and `- environment:` Location bullets, else its fleet thread note, which goes with the fleet. */
-export function parentThread(store: LedgerStore, task: Task, repoOf: RepoOf = repoKey): ParentThread | undefined {
-  const found = parentLedger(store, task, repoOf);
-  if (found === undefined) return undefined;
-  const { thread, environment } = found.ledger.location;
-  if (thread === undefined) {
-    const fleet = fleetThreadOf(parseRecord(found.stored.text));
-    return fleet && { ...fleet, fleet: true };
+/** The `- thread:` and `- environment:` Location bullets of the parent of `task`, from the first of its live ledgers that names a thread. */
+export function parentThread(store: LedgerStore, task: Task, repoOf: RepoOf = repoKey): T3Thread | undefined {
+  for (const { location } of parentLedgers(store, task, repoOf)) {
+    const { thread, environment } = location;
+    if (thread !== undefined) return environment === undefined ? { thread } : { thread, environment };
   }
-  return environment === undefined ? { thread } : { thread, environment };
+  return undefined;
 }
