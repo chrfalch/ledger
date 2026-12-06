@@ -7,6 +7,7 @@ import type { Storage } from '../tools/ledger/settings.js';
 import { today } from '../tools/ledger/write.js';
 import { REPO } from './helpers.js';
 import { FORMAT } from '../tools/ledger/clone.js';
+import { parseRecord, readRecordJson, recordJson, type TaskRecord } from '../tools/ledger/record.js';
 import { archivedTask, backlogTask, commandEnv, git, home, LEDGER_BIN, noSqlite, readLedgerFile, recordFile, repoFixtures, runInProcessWith, worktreeOf, writeLedgerFile, type Fields, type Ran } from './ledger-core-fixtures.js';
 
 const TODAY = today();
@@ -861,6 +862,88 @@ test('stage refuses a wrong outcome, both or neither of an outcome and --skip, -
     assert.match(message, new RegExp(CODE_STAGES), args.join(' '));
   }
   assert.equal(read(), before);
+});
+
+/** The task record the store keeps for `file`. */
+const storedRecord = (file: string): TaskRecord => readRecordJson(readFileSync(recordFile(file), 'utf8'), recordFile(file));
+
+const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+
+test('stage review pass and fail each log a review event with the time, the verdict, one run and no split', async (t) => {
+  const { file, notes } = withStage(t, { stage: 'review' });
+  const before = Date.now();
+  passed(await notes('stage', 'review', 'fail'));
+  passed(await notes('stage', 'review', 'pass'));
+  const reviews = storedRecord(file).reviews ?? [];
+  assert.deepEqual(
+    reviews.map(({ verdict, runs, split }) => ({ verdict, runs, split })),
+    [
+      { verdict: 'changes-required', runs: 1, split: false },
+      { verdict: 'approve', runs: 1, split: false },
+    ],
+  );
+  for (const { at } of reviews) {
+    assert.match(at, ISO_TIME);
+    assert.ok(Date.parse(at) >= before - 1000 && Date.parse(at) <= Date.now(), at);
+  }
+});
+
+test('stage review --runs and --split are stored as given, --split with one run too', async (t) => {
+  const { file, notes } = withStage(t, { stage: 'review' });
+  passed(await notes('stage', 'review', 'fail', '--runs', '3', '--split'));
+  passed(await notes('stage', 'review', 'pass', '--split'));
+  assert.deepEqual(
+    storedRecord(file).reviews?.map(({ verdict, runs, split }) => ({ verdict, runs, split })),
+    [
+      { verdict: 'changes-required', runs: 3, split: true },
+      { verdict: 'approve', runs: 1, split: true },
+    ],
+  );
+});
+
+test('stage refuses --runs and --split on a stage other than review, with --skip, and --runs that is not a whole number from 1, and writes nothing', async (t) => {
+  const { notes, read } = withStage(t, { stage: 'review' });
+  const before = read();
+  const refusals = [
+    ['stage', 'review', 'pass', '--runs', '0'],
+    ['stage', 'review', 'pass', '--runs', '-2'],
+    ['stage', 'review', 'pass', '--runs', '1.5'],
+    ['stage', 'review', 'pass', '--runs', 'two'],
+    ['stage', 'review', '--skip', 'no reviewer', '--runs', '2'],
+    ['stage', 'review', '--skip', 'no reviewer', '--split'],
+  ];
+  for (const args of refusals) assert.match(refused(await notes(...args)), /--runs|--split/, args.join(' '));
+  assert.equal(read(), before);
+
+  const verify = withStage(t, { stage: 'verify' });
+  const atVerify = verify.read();
+  for (const args of [
+    ['stage', 'verify', 'pass', '--runs', '2'],
+    ['stage', 'verify', 'pass', '--split'],
+  ])
+    assert.match(refused(await verify.notes(...args)), /--runs and --split go only with the review stage/, args.join(' '));
+  assert.equal(verify.read(), atVerify);
+});
+
+test('a record with no review events loads, and a review adds only its event; other stages and a skipped review add none', async (t) => {
+  const { file, notes, read } = withStage(t, { stage: 'verify' });
+  writeFileSync(recordFile(file), recordJson(parseRecord(read())));
+  const old = storedRecord(file);
+  assert.equal(old.reviews, undefined);
+  passed(await notes('stage', 'verify', 'pass'));
+  assert.equal(storedRecord(file).reviews, undefined);
+  passed(await notes('stage', 'review', 'pass'));
+  const { reviews, stage, notes: noteLines, ...rest } = storedRecord(file);
+  const { stage: _stage, notes: _notes, ...oldRest } = old;
+  assert.deepEqual(rest, oldRest);
+  assert.equal(stage, 'pr');
+  assert.deepEqual(noteLines.slice(-2), [`${TODAY} stage verify pass`, `${TODAY} stage review pass`]);
+  assert.equal(reviews?.length, 1);
+  assert.deepEqual(parseRecord(read()), storedRecord(file));
+
+  const skipped = withStage(t, { stage: 'review' });
+  passed(await skipped.notes('stage', 'review', '--skip', 'no reviewer'));
+  assert.equal(storedRecord(skipped.file).reviews, undefined);
 });
 
 test('check lists an unknown kind, and a stage that is not a stage of the kind', async (t) => {

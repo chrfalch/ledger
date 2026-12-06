@@ -230,6 +230,19 @@ export function parseLedger(text: string, { home }: { home?: string } = {}): Led
 
 export const serializeLedger = (ledger: Ledger): string => ledger.lines.join('\n');
 
+/** `text` with the slug of its title line as `name` writes it; as it is when no title names a slug parseLedger reads. */
+export function withTitleSlug(text: string, name: (slug: string) => string): string {
+  const lines = text.split('\n');
+  const index = lines.findIndex((line) => TITLE.test(plainLine(line)));
+  const slug = TITLE.exec(plainLine(lines[index] ?? ''))?.[1].trim();
+  if (slug === undefined || !isReadableSlug(slug)) return text;
+  const line = lines[index];
+  // The slug ends the title, and "ledger" before it may be the slug too.
+  const at = line.lastIndexOf(slug);
+  lines[index] = `${line.slice(0, at)}${name(slug)}${line.slice(at + slug.length)}`;
+  return lines.join('\n');
+}
+
 export type PlanStep = { number: string; step: string; status: string };
 
 /** `current` is the first plan row not finished; `finished` holds when the plan has rows and every one is finished. */

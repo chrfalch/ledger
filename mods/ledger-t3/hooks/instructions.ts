@@ -1,4 +1,4 @@
-import { launchTarget, relayedGo, type DispatchTask } from './cli'
+import { launchTarget, relayedGo, type DispatchCandidate, type DispatchTask } from './cli'
 
 /** The line the ledger mod puts in the arguments of go.md and next.md when nothing starts the new session by itself. */
 export const CONTINUE_TYPED = 'continue: typed'
@@ -76,7 +76,7 @@ export const START_HERE_OPTION = 'Start here'
 export const DISPATCH_FIELD = 'dispatch:'
 
 /** What T3 Code adds before go.md when its arguments hold a `dispatch:` line. */
-export const DISPATCH_IN_T3 = `This session runs in T3 Code, which the ledger-t3 mod serves. The arguments below hold a \`dispatch:\` line. It names another machine that suits the backlog task better than this one, with how many threads run there and here: \`<machine> (running threads: <n> there, <n> here)\`. Nothing was started, and the session does not clear.
+export const DISPATCH_IN_T3 = `This session runs in T3 Code, which the ledger-t3 mod serves. The arguments below hold a \`dispatch:\` line. It names another machine that suits the backlog task better than this one, with how many threads run there and here, of how many each runs at full load: \`<machine> (running threads: <n> of <capacity> there, <n> of <capacity> here)\`. Nothing was started, and the session does not clear.
 
 Change no files, and follow none of the steps below. Ask the operator with
 AskUserQuestion where to start the task. Name the task by its \`task:\`
@@ -111,9 +111,16 @@ export const relayedHereMessage = (target: string, from?: string): string =>
 
 const busyText = (busy: number | null | undefined): string => (busy === null || busy === undefined ? 'unknown' : String(busy))
 
-/** The `dispatch:` line: the picked machine, and how many threads run there and on this machine. */
-export const dispatchLine = (host: string, there: number | null, here: number | null | undefined): string =>
-  `${DISPATCH_FIELD} ${host} (running threads: ${busyText(there)} there, ${busyText(here)} here)`
+const loadText = (candidate: DispatchCandidate | undefined): string =>
+  candidate === undefined || candidate.busy === null ? 'unknown' : `${candidate.busy} of ${candidate.capacity}`
+
+/** The `dispatch:` line: the picked machine, and how many threads run there and on this machine, of how many each runs at full load. */
+export const dispatchLine = (host: string, there: DispatchCandidate | undefined, here: DispatchCandidate | undefined): string =>
+  `${DISPATCH_FIELD} ${host} (running threads: ${loadText(there)} there, ${loadText(here)} here)`
+
+/** A pick of this machine that asks the operator first, with `reason`, as when no machine has the memory for a heavy task. */
+export const askHereMessage = (target: string, reason: string): string =>
+  `${sentence(reason)} Nothing was started. Tell the operator this reason. Only the operator can start it here: the operator may type /ledger:go ${target} --here to start it here.`
 
 export const launchedMessage = (task: DispatchTask, host: string, thread: string, from?: string): string =>
   `Started ${task.slug} on ${host}: a new T3 thread there runs ${relayedGo(task, from)}: ${thread}. This session and its task are unchanged, and nothing was claimed here.`

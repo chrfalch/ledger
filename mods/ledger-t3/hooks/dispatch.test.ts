@@ -42,8 +42,8 @@ const wroteLive = done({ file: '/home/.claude/ledger-live.json' })
 
 const remote = { host: 'mini', here: false, environmentId: 'env-mini', projectId: 'p-mini', runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
 const candidates = [
-  { host: 'mini', here: false, busy: 0, freeGb: 120, lowDisk: false },
-  { host: 'desk', here: true, busy: 2, freeGb: 300, lowDisk: false },
+  { host: 'mini', here: false, busy: 0, capacity: 4, load: 0, freeGb: 120, lowDisk: false },
+  { host: 'desk', here: true, busy: 2, capacity: 2, load: 1, freeGb: 300, lowDisk: false },
 ]
 const KID = { slug: 'kid', main: MAIN, key: REPO_KEY }
 const picked = (ask: boolean, pickedTask: { slug: string; main: string; key: string } = KID) => done({ pick: remote, ask, candidates, excluded: [], task: pickedTask })
@@ -54,7 +54,7 @@ const GO = 'go kid --session session-1 --json'
 const goCalls = (w: ReturnType<typeof world>) => w.calls.filter(([command]) => command === 'go')
 const pickCalls = (w: ReturnType<typeof world>) => w.calls.filter(([command, action]) => command === 'dispatch' && action === 'pick')
 
-const DISPATCH_LINE = 'dispatch: mini (running threads: 0 there, 2 here)'
+const DISPATCH_LINE = 'dispatch: mini (running threads: 0 of 4 there, 2 of 2 here)'
 const DISPATCH_QUESTION = 'Start kid on mini?'
 const dispatchQuestions = [
   {
@@ -178,6 +178,33 @@ for (const [kind, replies] of [
     expect(w.armed).toEqual([])
   })
 }
+
+const HEAVY_REASON = 'A heavy task needs 32 GB of memory, and no machine that can take it has that much: this machine has 16 GB.'
+
+test('/ledger:go of a task picked for this machine with a reason to ask stops with that reason, and starts nothing', plugins, async ($, on) => {
+  const askedHere = done({ pick: { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }, ask: true, askReason: HEAVY_REASON, candidates: [...candidates].reverse(), excluded: [], task: KID })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: askedHere, [GO]: started('kid') }, { cwd: CWD, machines: machines() })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(text).toContain(HEAVY_REASON)
+  expect(text).toContain('/ledger:go kid --here')
+  expect(goCalls(w)).toEqual([])
+  expect(w.markdown()).toBeUndefined()
+  expect(w.launches).toEqual([])
+  expect(w.armed).toEqual([])
+})
+
+test('after /ledger:go stops with the reason to ask, the operator may type /ledger:go kid --here to start it here', plugins, async ($, on) => {
+  const askedHere = done({ pick: { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }, ask: true, askReason: HEAVY_REASON, candidates: [...candidates].reverse(), excluded: [], task: KID })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: askedHere, [GO]: started('kid') }, { cwd: CWD, machines: machines() })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.command.run({ command: 'ledger:go', args: 'kid --here' })
+
+  expect(goCalls(w)).toEqual([['go', 'kid', '--session', 'session-1', '--json']])
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: 'task: kid\nledger: epic' })
+})
 
 test('after /ledger:go stops because ledger dispatch live failed, the operator may type /ledger:go kid --here to start it here', plugins, async ($, on) => {
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [GO]: started('kid'), [LIVE]: refused('the live file is locked') }, { cwd: CWD, machines: machines() })

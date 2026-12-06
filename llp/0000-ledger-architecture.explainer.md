@@ -290,6 +290,17 @@ output says to ask the operator. A backlog task is not blocked, as only an
 active task can be, and the output does not say it is. The stage still moves
 as `--back` says.
 
+Each pass or fail of the review stage also adds one event to the record's
+`reviews`: the time as `toISOString` writes it, the verdict (`approve` or
+`changes-required`), `runs` and `split`. `--runs <n>` is the number of
+implementer runs since the review before, 1 by default. `--split` says that
+those runs were planned parts of a split, not retries. Both are refused on
+any other stage and with `--skip`, and a skipped review adds no event. The
+events are one line under `## Location`, oldest first, joined by `; `:
+`- reviews: 2026-12-06T10:15:00.123Z changes-required, 3 runs, split; 2026-12-06T12:00:00.000Z approve, 1 run`.
+A record with none has no line. A value with an event that does not read, or
+would not render back as written, such as `1 runs`, stays in the notes.
+
 Each command acts on the task `--task` names, or else on the task of the
 worktree the command runs in. An archived task is refused. A write changes the
 record in the store, through `store.backlog.update` or `store.active.update`,
@@ -366,9 +377,17 @@ its T3 environment, free disk space, live claims and repos. It is not
 stays on it, while a host record lives in the store, and git storage pushes
 it as `hosts/<host>.json`. `noteThisHost` in `tools/ledger/this-host.ts`
 writes this machine's record at session start, only when it changed, and
-`ledger hosts` lists every record. The record also holds `diskWarnGb`, the
-machine's own low-disk level (`diskWarnLevel` in `tools/ledger/disk.ts`), so
-another machine can tell whether it is low on space.
+`ledger hosts` lists every record. `ledger hosts remove <name>` removes the
+record of another machine; it refuses a label among `ownHosts`. The record also
+holds `diskWarnGb`, the machine's own low-disk level (`diskWarnLevel` in
+`tools/ledger/disk.ts`), so another machine can tell whether it is low on
+space. It holds the hardware too: `chip`, `perfCores` and `memoryGb`, measured
+by `thisHostRecord`. On a Mac, sysctl gives the chip and the performance cores,
+or all physical cores where there are no performance cores. Elsewhere,
+`os.cpus()` gives them. `os.totalmem()` gives the memory, in whole GB of 2^30
+bytes. A measurement that fails leaves its field out. The test variables
+`LEDGER_TEST_CHIP`, `LEDGER_TEST_PERF_CORES` and `LEDGER_TEST_MEMORY_GB` stand
+in for a measurement when they are set, and an empty one leaves the field out.
 
 Dispatch (D68 in LLP 0001) starts a backlog task on the machine with the most
 room. Only the T3 add-on, `mods/ledger-t3/`, runs it. The core plugin names
@@ -387,12 +406,23 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
 2. `ledger dispatch pick` calls `pickMachine` in `tools/ledger/dispatch.ts`
    with the host records, `readDispatchSettings` in
    `tools/ledger/settings.ts` (the `dispatch` key: `auto`, `model`,
-   `provider`, and `hosts`, the allow list with a `runtimeMode` for each host)
-   and the live file. It returns `{pick, ask, candidates, excluded}`.
+   `provider`, `hosts`, `heavyRepos` and `heavyMinMemoryGb`) and the live
+   file. A host in `hosts` with a `runtimeMode` can take tasks. A host's
+   `capacity` overrides `capacityOf`, which gives half the performance cores
+   or one thread per 8 GB of memory, whichever is less, and at least 1. A
+   record without both counts 1. A remote record older than 48 h is left
+   out as stale, unless the live file lists its environment as reachable.
+   `isHeavyTask` decides whether the task needs
+   a large machine. The pick returns `{pick, ask, askReason?, candidates,
+   excluded}`, and each candidate has `busy`, `capacity` and `load`, which
+   is busy over capacity.
 3. `startGo` in `mods/ledger/hooks/register.ts` writes `ledger.goStart`
    with phase `start` after its checks. The add-on's `state.set` hook on
    that key calls `takeGoStart` in `mods/ledger-t3/hooks/dispatch.ts`, which
-   runs the pick. A pick of another machine is stored as the session's
+   runs the pick. A pick of this machine with an `askReason`, as for a heavy
+   task that no machine has the memory for, stops /ledger:go with that
+   reason. Nothing starts; only the operator can type `/ledger:go <slug>
+   --here`. A pick of another machine is stored as the session's
    `ledger-t3.dispatchOffer`, and the hook adds a stop with a `dispatch:`
    line, so `ledger go` does not run. The add-on's `skill.prompt` handler
    puts the question where to start the task (`DISPATCH_IN_T3`) before
@@ -584,7 +614,9 @@ conflicted file:
   the same way, item by item. A question both changed keeps the one with
   `resolved` when that is the only difference. Labels merge as sets. A plan
   step's status moves forward: todo, red, green, reviewed, done.
-  `reviewRounds` takes the higher count, and `created` the earlier time.
+  `reviews` merges as decisions do, and a side with none counts as an
+  empty list. `reviewRounds` takes the higher count, and `created` the
+  earlier time.
   Where the order differs, the remote's comes first, then what was added here.
 
 A record merge still stops the sync when both sides changed the same field
@@ -1261,6 +1293,12 @@ because its turn end does not clear the session.
   the line off. The line
   gives the free space and the commands that free space. It runs no `du`
   (`tools/ledger/disk.ts`). It still comes when the ledger part fails.
+  When `linkBase` is set in `~/.claude/ledger-settings.json`, both reports
+  write each task name, sibling, next child and the parent a task hands back
+  to as a Markdown link to the task graph page, in that task's own repo
+  (LLP 0003, "Task links"). A `linkBase` that is not a valid address gives
+  plain names and a line in the hook log, so a bad setting never hides the
+  report.
 - `prompt-submit`: titles the session when the prompt's first paragraph is
   `go <slug>` alone, after dropping a first line
   `[<host>: the agent in … sent this message, not the user.]` (D62). The

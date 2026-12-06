@@ -12,12 +12,12 @@ import { claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask
 import { limitCloneGitCalls } from './clone.js';
 import { systemClock, type Clock } from './clock.js';
 import { deployLatest } from './deploy-latest.js';
-import { offlineHosts, pickMachine, readLiveData, writeLiveData } from './dispatch.js';
+import { isHeavyTask, offlineHosts, pickMachine, readLiveData, writeLiveData } from './dispatch.js';
 import { driftLines } from './drift.js';
 import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
-import { parseLedger, planProgress } from './format.js';
+import { parseLedger, planProgress, withTitleSlug } from './format.js';
 import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, PR_GATE, prQuestion, RETRO_GATE, retroQuestion } from './gates.js';
 import { checkoutRoot, limitGitCalls, mainCheckout, prFacts, prQuery, resetGitLimits, type PrFacts } from './git.js';
 import { logHookFailure, oneLine } from './hook-failures.js';
@@ -36,6 +36,7 @@ import { migrateRecords } from './migrate-records.js';
 import { migrateRepoIds } from './migrate-repo-ids.js';
 import { pendingMoves, pendingText } from './pending.js';
 import { repairStore, SEARCH_DEPTH, type RepairContext } from './repair.js';
+import { readPace, reportText, reportWindow, routingReport } from './report.js';
 import { reviewStateOf } from './review-state.js';
 import {
   addConstraint,
@@ -85,8 +86,10 @@ import { openStore, openToRead } from './open-store.js';
 import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
-import { readDispatchSettings, readHost, readStorage, STORAGES, type Storage } from './settings.js';
-import { namedRepos, ownLedger, shownLedger } from './show.js';
+import { ownHosts, readDispatchSettings, readHost, readLinkBase, readLinkBaseOrNone, readStorage, shownSettingsFile, STORAGES, type Storage } from './settings.js';
+import { linkedLedger, linkTarget, namedRepos, ownLedger, shownLedger } from './show.js';
+import { launchctl, installServeAgent, pause, serveAgentStatus, uninstallServeAgent, type ServeAgentHost } from './serve-agent.js';
+import { markdownTaskLink, taskLink, taskNamer } from './task-link.js';
 import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runClock, runConsole, runEnv } from './run-io.js';
 import { DEFAULT_PORT, serve } from './serve.js';
@@ -557,6 +560,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .action(({ archived = false, label = [], prCheck }: { archived?: boolean; prCheck: boolean } & LabelOption) => {
         const labels = labelsOf(label);
         const found = list(context, archived);
+        const linkBase = readLinkBaseOrNone(home);
         const checks = prCheck ? found.tasks.map((task) => markMergedDone(context, task)) : [];
         const { tasks: listedTasks, copies, all } = checks.some(({ marked }) => marked) ? list(context, archived) : found;
         const tasks = listedTasks.filter((task) => hasLabels(task.ledger.location.labels, labels));
@@ -569,6 +573,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
             const progress = parentProgress(task, task.main, all);
             const row = {
               ...listed(task, copies.get(task)?.name),
+              ...(linkBase === undefined ? {} : { link: taskLink(linkBase, keyOf(task), task.slug) }),
               ...(task.host !== undefined && offlineNow.has(task.host) ? { hostOffline: true } : {}),
               ...childrenField(task, all),
               ...(progress === undefined ? {} : { progress }),
@@ -577,7 +582,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
             return reviewState === undefined ? row : { ...row, reviewState };
           });
           printJson({ tasks: realMains(rows), labelColours: labelColours(context.store.labels.read(), shown) });
-        } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, all, painter(), copies, offlineNow));
+        } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, all, painter(), copies, offlineNow, taskNamer(linkBase)));
       });
   const showCommand = (command: Command): Command =>
     command
@@ -600,21 +605,25 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
             stdout.write(bytes);
           } else {
             const hostOffline = found.host !== undefined && offline().has(found.host);
+            const linkBase = readLinkBaseOrNone(home);
+            const target = linkBase === undefined ? undefined : { base: linkBase, ...linkTarget(context.store, found) };
             if (json) {
               const { status } = parseLedger(found.text).location;
               printJson({
                 repo: found.repo,
                 name: found.name,
                 location: found.location,
+                ...(target === undefined ? {} : { link: taskLink(target.base, target.repo, target.slug) }),
                 ...(found.host === undefined ? {} : { host: found.host }),
                 ...(hostOffline ? { hostOffline } : {}),
                 ...(status === undefined ? {} : { status }),
                 text: found.text,
               });
             } else {
+              const name = (slug: string): string => (target === undefined ? slug : markdownTaskLink(target.base, target.repo, slug));
               const offlineNote = hostOffline ? ' — host offline' : '';
-              if (found.host !== undefined) console.log(`${found.name} is in a worktree on ${found.host}${offlineNote}. This is a read-only copy of its ledger:`);
-              stdout.write(found.text);
+              if (found.host !== undefined) console.log(`${target === undefined ? found.name : name(target.slug)} is in a worktree on ${found.host}${offlineNote}. This is a read-only copy of its ledger:`);
+              stdout.write(withTitleSlug(found.text, name));
             }
           }
         } catch (error) {
@@ -934,8 +943,20 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .option('--back <stage>', 'with fail, the earlier stage to go back to')
     .option('--skip <reason>', 'in place of an outcome: pass the stage without doing its work, and why')
     .option('--step <n>', 'with pass or --skip, the plan step to mark: red after red, green after build, reviewed after review, done after any other stage')
-    .action((stage: string, outcome: string | undefined, { back, skip, step, task }: TaskOption & { back?: string; skip?: string; step?: string }) =>
-      written(recordStage(context, task, stage, { outcome, back, skip, step: step === undefined ? undefined : positive(step, '--step') }), recordStageText),
+    .option('--runs <n>', 'with review pass or fail, how many implementer runs led to this review since the one before; 1 by default. Each review pass or fail is logged with its time, its verdict and this count')
+    .option('--split', 'with review pass or fail, those runs were planned parts of a split task, not retries')
+    .action((stage: string, outcome: string | undefined, { back, skip, step, runs, split, task }: TaskOption & { back?: string; skip?: string; step?: string; runs?: string; split?: boolean }) =>
+      written(
+        recordStage(context, task, stage, {
+          outcome,
+          back,
+          skip,
+          step: step === undefined ? undefined : positive(step, '--step'),
+          runs: runs === undefined ? undefined : positive(runs, '--runs'),
+          split,
+        }),
+        recordStageText,
+      ),
     );
   notesCommand(
     notesGroup,
@@ -1316,6 +1337,22 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   goCommand(program.command('go'));
   listCommand(program.command('list'));
   showCommand(program.command('show'));
+  program
+    .command('link')
+    .description(
+      'Print a task as a Markdown link, [<slug>](<url>), to the task page of ledger serve, which the URL opens on the task graph of its repo with the task picked. It finds the task as ledger show does, active, backlog or archived, and fails as it does. The URL starts with "linkBase" in ~/.claude/ledger-settings.json, which ledger serve install sets; without it, exits 3. With "linkBase" set, ledger list, ledger show and the SessionStart report write each task name as such a link too.',
+    )
+    .argument('<task>', 'the task: <slug> in this repo, <slug>@<path> in the repo at <path>, or <slug>@<repo> for a repo key, alias or label')
+    .option('--url', 'print only the URL')
+    .option('--json', 'print one JSON object: {"ok":true,"slug":...,"repo":...,"url":...,"markdown":...}')
+    .action((name: string, { url: urlOnly = false }: { url?: boolean }) => {
+      const base =
+        readLinkBase(home) ??
+        fail(`No "linkBase" in ${shownSettingsFile(home)}, so a task has no address to link to. Run ledger serve install, which sets it, or set it to the address ledger serve is reached at, such as "http://localhost:${DEFAULT_PORT}".`, 3);
+      const { slug, repo } = linkTarget(context.store, linkedLedger(context, name));
+      const link = { slug, repo, url: taskLink(base, repo, slug), markdown: markdownTaskLink(base, repo, slug) };
+      show(link, ({ url, markdown }) => (urlOnly ? url : markdown));
+    });
   const dispatch = program.command('dispatch').description('Choose a machine for a backlog task.');
   dispatch
     .command('pick')
@@ -1344,17 +1381,19 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       const task = live ?? theTask(tasks, picked);
       if (task.status !== 'backlog') return noPick(`${task.slug} is ${task.status}, not in the backlog`);
       const now = runClock().now();
+      const settings = readDispatchSettings(home);
       const result = pickMachine({
         thisHost: store.host ?? readHost(home),
         repoKey: keyOf(task),
         aliases: task.repoKeys,
         records: store.hosts.list(),
-        settings: readDispatchSettings(home),
+        settings,
         live: readLiveData(home, now),
         now,
+        heavy: isHeavyTask([keyOf(task), ...task.repoKeys], settings.heavyRepos, picked.main),
       });
-      show({ ...result, task: { slug: picked.slug, main: picked.main, key: keyOf(task) } }, ({ pick, excluded }) =>
-        [`Pick: ${pick.host}`, ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'),
+      show({ ...result, task: { slug: picked.slug, main: picked.main, key: keyOf(task) } }, ({ pick, askReason, excluded }) =>
+        [`Pick: ${pick.host}`, ...(askReason === undefined ? [] : [askReason]), ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'),
       );
     });
   dispatch
@@ -1366,10 +1405,10 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       const file = writeLiveData(home, snapshot, runClock().now());
       show({ file }, () => `Wrote ${file}`);
     });
-  program
+  const hosts = program
     .command('hosts')
     .description(
-      "List what each machine last recorded of itself, one line a machine: its T3 environment, free disk space, live claims, repos, and how long ago it wrote. A machine writes its record when a Claude Code session starts there, and only when one of those changed, free space by 5 GB or more, or a day passed. With git storage the list holds every machine whose record the last pull brought; other storage holds only this machine's.",
+      "List what each machine last recorded of itself, one line a machine: its chip, performance cores and memory, its T3 environment, free disk space, live claims, repos, and how long ago it wrote. A machine writes its record when a Claude Code session starts there, and only when one of those changed, free space by 5 GB or more, or a day passed. With git storage the list holds every machine whose record the last pull brought; other storage holds only this machine's. ledger hosts remove <name> removes the record of a machine that is gone.",
     )
     .option('--json', 'print one JSON object: {"ok":true,"hosts":[...]}, each record with "ageSeconds", the whole seconds since it was written')
     .action(() => {
@@ -1380,6 +1419,18 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         reading?.close?.();
       }
     });
+  hosts
+    .command('remove')
+    .description("Remove the record of another machine, such as one that is retired or renamed. A host label of this machine is refused: its next session start would write the record again.")
+    .argument('<name>', 'the host label, as ledger hosts lists it')
+    .option('--json', 'print one JSON object: {"ok":true,"removed":"<name>"} or {"ok":false,"error":"..."}')
+    .action((name: string) => {
+      if (ownHosts(home).has(name)) fail(`${name} is a host label of this machine, and its next session start would write the record again. Remove only the record of another machine.`);
+      const { hosts: records } = context.store;
+      if (records.read(name) === undefined) fail(`There is no record of the host ${name}. ledger hosts lists each host with a record.`);
+      records.remove(name);
+      show({ removed: name }, () => `Removed the record of the host ${name}.`);
+    });
   program
     .command('drift')
     .description(
@@ -1389,15 +1440,56 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       for (const line of driftLines(paths.home, LEDGER_REPO)) runConsole().log(line);
     });
   program
+    .command('report')
+    .description(
+      "Measure how work was routed over a window of time, by default the last 7 days: subagent runs and cached re-read tokens per agent and model, cached re-read tokens per accepted step, review rejection rates, and the usage pace. Each number names its source: this machine's ledger review events when the window holds any, else the subagent transcripts under ~/.claude/projects.",
+    )
+    .option('--since <date>', 'the first day of the window, YYYY-MM-DD, local time; by default 7 days before its end. A subagent run is in the window when its .meta.json file was modified in it, a review event when its time is')
+    .option('--until <date>', 'the last day of the window, YYYY-MM-DD, local time, included; by default the window ends now')
+    .option(
+      '--json',
+      'print one JSON object: {"ok":true,"window":{...},"agents":[...],"cachedReadsPerAcceptedStep":{...},"rejections":{...},"pace":{...}}. An accepted step is an approval after implementer work. "rejections" holds overall, single, split, retry and singleOver100Turns, each with its "source"; retry is null from transcripts, and singleOver100Turns always comes from transcripts. "pace" is what hooks/usage-pace.sh --json prints, or null when it cannot run',
+    )
+    .action(({ since, until }: { since?: string; until?: string }) => {
+      const window = reportWindow(runClock().now(), since, until);
+      const pace = readPace(runEnv().LEDGER_USAGE_PACE_SCRIPT ?? path.join(LEDGER_REPO, 'hooks/usage-pace.sh'), runEnv());
+      const reading = openToRead(paths, readStorage(paths.home));
+      try {
+        const ownHosts = reading?.ownHosts ?? new Set(reading?.host === undefined ? [] : [reading.host]);
+        show(routingReport({ projects: path.join(paths.home, '.claude/projects'), store: reading, ownHosts, window, pace }), reportText);
+      } finally {
+        reading?.close?.();
+      }
+    });
+  const serveCommand = program
     .command('serve')
     .description(
-      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: / and /index.html, the task page, built with Vite on the first request, /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port> gets 403. /events opens with a hello event that carries the task list and boards, the task board of each repo, then sends a snapshot event each time either changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh about each PR of a task that is neither done nor retired, a task on another machine too: first once the first task list loads, then every 3 minutes. From that answer each task row of /tasks, hello and snapshot gets the reviewState that ledger list --json gives, and a change of it is a snapshot. On its own it writes only for the merged PR of a waiting task on this machine: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1.',
+      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: / and /index.html, the task page, built with Vite on the first request, /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port> gets 403. /events opens with a hello event that carries the task list and boards, the task board of each repo, then sends a snapshot event each time either changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh about each PR of a task that is neither done nor retired, a task on another machine too: first once the first task list loads, then every 3 minutes. From that answer each task row of /tasks, hello and snapshot gets the reviewState that ledger list --json gives, and a change of it is a snapshot. On its own it writes only for the merged PR of a waiting task on this machine: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1. On macOS, ledger serve install has launchd keep it running, ledger serve uninstall stops that, and ledger serve status says how it stands.',
     )
     .option('--port <n>', 'the port to listen on', String(DEFAULT_PORT))
     .action(async ({ port }: { port: string }) => {
       if (!/^\d+$/.test(port) || Number(port) > 65_535) fail(`--port takes a whole number from 0 to 65535, not ${port}.`, 2);
       await serve({ port: Number(port), home, cwd, env: runEnv(), print });
     });
+  const serveAgentHost = (): ServeAgentHost => ({ home, uid: process.getuid?.() ?? 0, platform: process.platform, launchctl, pause, path: runEnv().PATH ?? '', ledgerRepo: LEDGER_REPO });
+  serveCommand
+    .command('install')
+    .description(
+      `macOS only. Write the launch agent ~/Library/LaunchAgents/ledger.serve.plist, which runs bin/ledger serve --port <n> in the main checkout of this repo, so that it outlives any worktree, with the PATH of this shell, logs to ~/Library/Logs/ledger-serve.log and restarts it when it stops, and load it with launchctl. Sets "linkBase" in ~/.claude/ledger-settings.json to http://localhost:<n> when it is not set. With the same agent loaded already, it changes nothing.`,
+    )
+    .option('--port <n>', 'the port the server listens on', String(DEFAULT_PORT))
+    .action(({ port }: { port: string }) => {
+      if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65_535) fail(`--port takes a whole number from 1 to 65535, not ${port}.`, 2);
+      print(installServeAgent(serveAgentHost(), Number(port)));
+    });
+  serveCommand
+    .command('uninstall')
+    .description('macOS only. Unload the launch agent of ledger serve install and delete its plist. "linkBase" stays. With no agent installed, it changes nothing.')
+    .action(() => print(uninstallServeAgent(serveAgentHost())));
+  serveCommand
+    .command('status')
+    .description('Say whether the launch agent of ledger serve install is there, whether launchd has it loaded, with the process id of the server while it runs, and the "linkBase" set. Always exits 0.')
+    .action(() => print(serveAgentStatus(serveAgentHost())));
   program
     .command('session', { hidden: true })
     .description('Print the tasks a Claude Code session in a folder works on, as the session-start hook finds them: the worktree of each, one per line.')

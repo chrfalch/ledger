@@ -570,7 +570,7 @@ export interface LayoutOptions {
   foldDone?: boolean;
   collapsed?: ReadonlySet<string>;
   previous?: PreviousLayout;
-  /** The most nodes on one line of a level row or of the Not linked grid; below 1 counts as 1. Nodes inside an open nest keep their own layout. */
+  /** The most nodes on one line of a level row, at the top or inside an open nest, or of the Not linked grid; below 1 counts as 1. */
   columns?: number;
 }
 
@@ -676,7 +676,7 @@ export function taskGraph<T extends GraphTask>(tasks: readonly T[], { status, st
   const inner = new Map<string, ReturnType<typeof stackRows>>();
   const depth = (id: string) => chainUp(id, childOf).length;
   for (const [p, kids] of [...open].sort(([a], [b]) => depth(b) - depth(a))) {
-    const laid = stackRows(layoutLevels(kids.map((k) => sized(memberById.get(k)!)), edgesIn(p)));
+    const laid = stackRows(layoutLevels(kids.map((k) => sized(memberById.get(k)!)), edgesIn(p), perLine));
     inner.set(p, laid);
     boxSize.set(p, { width: Math.max(COMPACT_WIDTH, laid.width) + 2 * NEST_PAD, height: NEST_HEAD + laid.height + NEST_PAD });
   }
@@ -773,10 +773,15 @@ const drawnShape = ({ width, bands, unlinked }: TaskGraph<GraphTask>) => (width 
 
 /** The `columns` for `taskGraph` that makes the graph's width over its height nearest `aspect`, the narrower on a tie; 1 for an empty graph. */
 export function fittedColumns(tasks: readonly GraphTask[], filters: GraphFilters, options: Omit<LayoutOptions, 'columns'>, aspect: number): number {
-  const { nodes, bands, unlinked } = taskGraph(tasks, filters, options);
+  // with no limit on the width, each row at every scope lies on one line, so a line's members are a row's members
+  const { nodes } = taskGraph(tasks, filters, { ...options, columns: Infinity });
   if (!nodes.length) return 1;
-  const topLevel = nodes.filter((n) => !n.parentId);
-  const longestRow = Math.max(1, unlinked?.count ?? 0, ...bands.map(({ top, bottom }) => topLevel.filter((n) => n.position.y > top && n.position.y < bottom).length));
+  const perLine = new Map<string, number>();
+  for (const { parentId, position } of nodes) {
+    const line = `${parentId ?? ''} ${position.y}`;
+    perLine.set(line, (perLine.get(line) ?? 0) + 1);
+  }
+  const longestRow = Math.max(...perLine.values());
   let best = 1;
   let bestMiss = Infinity;
   for (let columns = 1; columns <= longestRow; columns++) {

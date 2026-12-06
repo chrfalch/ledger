@@ -41,6 +41,12 @@ export type Constraint = { text: string; source?: string; tag?: string };
 /** `id` is the question's place in the list, from 1. */
 export type Question = { id: number; text: string; blocks?: number; resolved?: boolean };
 export type StepReport = { step?: string; text: string };
+export const REVIEW_VERDICTS = ['approve', 'changes-required'] as const;
+/**
+ * One recorded review: `at` as toISOString writes it, `runs` the implementer runs since the review before, `split` whether
+ * those runs were planned parts of a split.
+ */
+export type ReviewEvent = { at: string; verdict: (typeof REVIEW_VERDICTS)[number]; runs: number; split: boolean };
 /** A line under ## Children. `suffix` is the text after the slug and main, as written; `mark` is read from it. */
 export type ChildLine = { slug: string; main?: string; suffix: string; mark?: ChildMark };
 
@@ -63,6 +69,8 @@ export type TaskRecord = {
   stage?: string;
   /** How many times the review stage failed (D22); absent is none. */
   reviewRounds?: number;
+  /** Each review stage that passed or failed, oldest first; absent for none. */
+  reviews?: ReviewEvent[];
   parent?: TaskRef;
   order?: number;
   dependencies?: Dependency[];
@@ -114,6 +122,7 @@ const FIELDS = [
   'state',
   'stage',
   'reviewRounds',
+  'reviews',
   'parent',
   'order',
   'dependencies',
@@ -185,7 +194,7 @@ function tidy(lines: readonly string[]): string[] {
   return kept;
 }
 
-type LocationKey = 'main' | 'worktree' | 'host' | 'branch' | 'base' | 'designRefs' | 'parent' | 'title' | 'kind' | 'labels' | 'autonomy' | 'state' | 'stage' | 'reviewRounds' | 'order' | 'dependencies' | 'claim' | 'thread' | 'environment' | 'startedBy' | 'pr' | 'repo' | 'status' | 'lost';
+type LocationKey = 'main' | 'worktree' | 'host' | 'branch' | 'base' | 'designRefs' | 'parent' | 'title' | 'kind' | 'labels' | 'autonomy' | 'state' | 'stage' | 'reviewRounds' | 'reviews' | 'order' | 'dependencies' | 'claim' | 'thread' | 'environment' | 'startedBy' | 'pr' | 'repo' | 'status' | 'lost';
 
 /**
  * A `- <name>: <value>` bullet under ## Location. `template` is the value ledger.template.md gives it, which reads as
@@ -223,6 +232,28 @@ const showRef = ({ slug, main }: TaskRef): string => (main === undefined ? slug 
 function parseBase(value: string): TaskRecord['base'] {
   const [ref, ...commit] = value.split(/[ \t]+@[ \t]+/);
   return commit.length === 0 ? { ref } : { ref, commit: commit.join(' @ ') };
+}
+
+const isIsoTime = (text: string): boolean => !Number.isNaN(Date.parse(text)) && new Date(text).toISOString() === text;
+const REVIEW = /^(\S+) (approve|changes-required), ([1-9]\d*) runs?(, split)?$/;
+
+const showReview = ({ at, verdict, runs, split }: ReviewEvent): string => `${at} ${verdict}, ${runs} run${runs === 1 ? '' : 's'}${split ? ', split' : ''}`;
+const showReviews = (reviews: ReviewEvent[]): string => reviews.map(showReview).join('; ');
+
+/**
+ * A `- reviews:` value, each event as `<time> <verdict>, <n> run(s)[, split]`, joined by `; `; undefined when one does not
+ * read, or would not render back as written, such as `1 runs`.
+ */
+function parseReviews(value: string): ReviewEvent[] | undefined {
+  const reviews: ReviewEvent[] = [];
+  for (const item of value.split('; ')) {
+    const [, at, verdict, runs, split] = REVIEW.exec(item) ?? [];
+    if (at === undefined || !isIsoTime(at)) return undefined;
+    const review: ReviewEvent = { at, verdict: verdict as ReviewEvent['verdict'], runs: Number(runs), split: split !== undefined };
+    if (showReview(review) !== item) return undefined;
+    reviews.push(review);
+  }
+  return reviews;
 }
 
 const plainState = bullet('state', 'state', asText, asText);
@@ -267,6 +298,7 @@ const BULLETS: Bullet[] = [
   stateBullet,
   bullet('stage', 'stage', asText, asText),
   bullet('review rounds', 'reviewRounds', asCount, String),
+  bullet('reviews', 'reviews', parseReviews, showReviews),
   bullet('order', 'order', parseOrder, String),
   bullet('depends on', 'dependencies', parseDependencies, showDependencies),
   bullet('claim', 'claim', parseClaim, claimText),
@@ -598,7 +630,8 @@ const isCount = passes((value) => typeof value === 'number' && Number.isSafeInte
 const isTrue = passes((value) => value === true, 'is not true');
 const isSlug = passes((value) => typeof value === 'string' && isReadableSlug(value), 'is not a slug');
 const isKey = passes((value) => typeof value === 'string' && isRepoKeyShape(value), 'is not a repo key such as github.com/owner/repo or the path of a main checkout');
-const isTime = passes((value) => typeof value === 'string' && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value, 'is not a time such as 2026-11-20T12:00:00.000Z');
+const isTime = passes((value) => typeof value === 'string' && isIsoTime(value), 'is not a time such as 2026-11-20T12:00:00.000Z');
+const isBoolean = passes((value) => typeof value === 'boolean', 'is not true or false');
 const isDate = passes((value) => typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value), 'is not a date such as 2026-11-23');
 const isTrimmedLine = passes((value) => typeof value === 'string' && /^\S(?:.*\S)?$/.test(value), 'is not one line of text without spaces at either end');
 const isClaimStamp = passes((value) => typeof value === 'string' && isClaimTime(value), 'is not a time such as 2026-11-20T10:00:00Z');
@@ -648,6 +681,7 @@ const isRecord = shape(
     parent: isRef,
     order: isWhole,
     reviewRounds: isCount,
+    reviews: listOfChecks(shape({ at: isTime, verdict: isOne(...REVIEW_VERDICTS), runs: isCount, split: isBoolean })),
     childNotes: listOfChecks(isText),
     dependencies: listOfChecks(shape({ slug: isSlug }, { repo: isKey })),
     base: shape({ ref: isText }, { commit: isText }),
