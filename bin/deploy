@@ -16,6 +16,18 @@ if (major < 20 || (major === 20 && minor < 12)) {
   process.exit(1);
 }
 
+// Checked before the pull check and npm ci, so a mistyped kind fetches and installs nothing. The list repeats
+// MACHINE_KINDS of tools/machine-kind.ts, which cannot load before npm ci has installed tsx.
+const argv = process.argv.slice(2);
+argv.forEach((arg, index) => {
+  if (arg !== '--kind' && !arg.startsWith('--kind=')) return;
+  const kind = arg === '--kind' ? argv[index + 1] : arg.slice('--kind='.length);
+  if (!['agent', 'human'].includes(kind)) {
+    console.error(`deploy: --kind takes agent or human${kind ? `, not ${kind}` : ''}`);
+    process.exit(1);
+  }
+});
+
 // argv[1] is the path the caller used; __dirname is its realpath. Links into the repo
 // and the CLAUDE.md retirement check must use the caller's path.
 const repo = path.dirname(path.dirname(process.argv[1]));

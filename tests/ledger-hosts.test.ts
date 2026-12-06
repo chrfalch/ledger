@@ -547,6 +547,51 @@ test('ledger hosts says so when no machine has written a record yet', async (t) 
   assert.deepEqual(JSON.parse(ok(await runInProcessWith(h, h, {}, 'hosts', '--json'))), { ok: true, hosts: [] });
 });
 
+// --- The machine kind ---
+
+test('the session start records the machine kind, writes the record again when it changes, and records none for a kind of no known value', async (t) => {
+  const m = thisMachine(t);
+  const clock = fakeClock(T0);
+  const start = async (): Promise<HostRecord | undefined> => {
+    ok(await sessionStart(m.h, m.h, clock, { LEDGER_TEST_FREE_BYTES: '0' }));
+    clock.advance(60_000);
+    return storedRecord(m.h);
+  };
+  assert.equal((await start())?.kind, undefined);
+  setSettings(m.h, { machineKind: 'agent' });
+  assert.deepEqual(await start(), { host: 'mini-m4', kind: 'agent', environmentMissing: 'no-t3', freeGb: 0, diskWarnGb: 0, claims: [], repos: {}, writtenAt: at(60_000) });
+  setSettings(m.h, { machineKind: 'human' });
+  assert.equal((await start())?.kind, 'human');
+  setSettings(m.h, { machineKind: 'robot' });
+  const unknown = await start();
+  assert.equal(unknown?.kind, undefined);
+  assert.equal(unknown?.writtenAt, at(3 * 60_000));
+});
+
+test('a host record of kind agent or human reads back, with kind after host; one of another kind is no record', () => {
+  for (const kind of ['agent', 'human'] as const) assert.deepEqual(parseHostRecord(JSON.stringify({ ...record('air'), kind })), record('air', { kind }));
+  for (const kind of ['robot', '', 1, null]) assert.equal(parseHostRecord(JSON.stringify({ ...record('air'), kind })), undefined, JSON.stringify(kind));
+  assert.deepEqual(Object.keys(parseHostRecord(JSON.stringify({ ...record('air', { freeGb: 1 }), kind: 'agent' })) ?? {}), ['host', 'kind', 'freeGb', 'claims', 'repos', 'writtenAt']);
+});
+
+test('ledger hosts shows the machine kind after the host, and — for a record without one', async (t) => {
+  const h = storageHome(t, 'file');
+  withStore(h, 'file', (store) => {
+    store.hosts.write(record('air', { kind: 'human', writtenAt: at(-30_000) }));
+    store.hosts.write({ ...full, kind: 'agent', writtenAt: at(-3 * HOUR) });
+    store.hosts.write(record('zed', { writtenAt: at(-30_000) }));
+  });
+  assert.equal(
+    ok(await runInProcessWith(h, h, { clock: fakeClock(T0) }, 'hosts')),
+    [
+      'air      human  env —      — GB free    0 claims  0 repos  written just now',
+      'mini-m4  agent  env 3ce6…  412 GB free  2 claims  2 repos  written 3h ago    (this machine)',
+      'zed      —      env —      — GB free    0 claims  0 repos  written just now',
+      '',
+    ].join('\n'),
+  );
+});
+
 // --- storage migration ---
 
 for (const from of STORAGES) {

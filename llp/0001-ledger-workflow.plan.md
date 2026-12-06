@@ -698,6 +698,18 @@ shorten.
 Code's allowed commands, so the agent can write the ledger often with no
 permission prompt for each write. Commands that only the operator may run
 (today `TYPED_ONLY` in the plugin, changed by D13) keep their own check.
+The same list allows `--help` for `ledger`, `ledger task` and `ledger tree`,
+the T3 Code tools that only read, and `mcp__argent`. A rule the policy no
+longer grants goes on the retired allow list, and deploy removes it from
+each Mac. An agent Mac also gets the agent overlay: the gate hook and the
+mac-use mod. A human Mac loses the gate hook. A Mac with no kind keeps the gate
+hook as it is, so a deploy before the kind is set cannot strip it off an agent
+Mac.
+
+2026-12-06: each Mac has a machine kind, agent or human. `bin/deploy --kind`
+saves it, and every later deploy uses it. The mac-use mod goes on agent Macs
+only. The policy sets no permission mode: each Mac keeps its own, and the
+drift check names it.
 
 **Decision D11 (2026-11-19, revised):** a hook that fails still lets the action
 through, because a crashed hook cannot tell which file an action targets. A
@@ -947,7 +959,8 @@ Decided 2026-11-19:
 - **D31** Step reports shrink to one line when the step passes review; `ledger
   notes check` fails over the size limit (section 10).
 - **D32** Deploy allows the `ledger` commands, so writes need no permission
-  prompt (section 10).
+  prompt, and a few read-only tools; it removes retired rules; agent Macs
+  also get the agent overlay (section 10).
 - **D33** A gate gives at most three actions, plus Close (section 11).
 - **D34** Close in a multi-select widget: with other actions, run them and
   close; alone, close only (section 11).
@@ -1419,7 +1432,7 @@ Decided 2026-12-02:
 | Failure handling (D22–D25) | each `ledger notes stage review fail` adds one to the record's `reviewRounds`, the `- review rounds: <n>` line under `## Location` (`tools/ledger/record.ts`); the second asks for the next round at higher effort and for the operator to be told, and from the third on the task is blocked on "review rejected three times" and the output says to ask the operator, while the stage moves as given (`recordStage` in `tools/ledger/notes.ts`); from the third on, a task that is blocked already keeps its block reason, one that is parked or waiting is refused, as it cannot move to blocked, a lost one is refused as by every `ledger notes` write, and a backlog task is not blocked, nor does the output say it is; `ledger task abandon [<slug>] --reason <text>` retires a task as retire does, but lets an unmerged branch through and keeps it; its first step adds the note `<date> abandoned: <reason>` to the live ledger, as the last line of its own `## Notes`, never under a child report copied into it, so the ledger is archived with it; a dry run and a check that stops the abandon write no note, and a ledger that holds an abandon note already gets no second one; when a retire archived the ledger already, it adds no note, leaves that copy as it is, finishes as a retire run again does and warns that the reason is not saved (`abandonTask` in `tools/ledger/retire.ts`); `ledger task gate abandon` asks the operator to confirm first; the Failure gate in `rules/10-operating-model.md` states the review limits, that a failed subagent is reported and not retried, and that a merge conflict goes back to build | none |
 | Command groups (D30) | `task`, `notes`, `tree`, `store`, `worktrees` groups, with `go`, `list` and `show` as short forms (`tools/ledger/cli.ts`); the old names exit as unknown commands | none |
 | Report size (D31) | every `ledger notes` write shortens the report of each reviewed or done step to one line; `ledger notes check` fails over 16,000 characters and names the three largest sections (`tools/ledger/notes.ts`) | none |
-| Deploy permissions (D32) | `settings.policy.json` allows `ledger notes`, `go`, `list`, `show`, `tree show`, `tree next`, `tree ready` and every `task` command except `retire` and `abandon`; deploy merges the list into `~/.claude/settings.json` | none |
+| Deploy permissions (D32) | `settings.policy.json` allows `ledger notes`, `go`, `list`, `show`, `tree show`, `tree next`, `tree ready` and every `task` command except `retire` and `abandon`, the `--help` of `ledger`, `ledger task` and `ledger tree`, the read-only T3 Code tools and `mcp__argent`; deploy merges the list into `~/.claude/settings.json` and removes each rule of `RETIRED_ALLOW_RULES` (`tools/apply-policy.ts`); `bin/deploy --kind agent\|human` saves `machineKind` in `~/.claude/ledger-settings.json`, and on an agent Mac deploy links `hooks/agent/` and merges `settings.policy.agent.json` after the base policy, a human Mac loses those hooks, and a Mac with no kind keeps them as they are (`tools/deploy.ts`); `ledger drift` names where a Mac differs (`tools/ledger/drift.ts`) | none |
 | Merge and goal gates (D4, D15) | `ledger task gate merge` asks *Merge now* and `ledger task gate goal` asks *Goal met* (`tools/ledger/gates.ts`); the PR check's line for a PR whose checks and review passed names the merge gate (`tools/ledger/pr-check.ts`); `ledger task done [<slug>]` marks a task done: one with no PR at once, one with a PR only once gh says it is merged, and it refuses a backlog task and every move the state table refuses (`doneTask` in `tools/ledger/write.ts`); the Merge and Goal met bullets in `rules/10-operating-model.md` run it, then End of task | none |
 | Session name (D43) | renamed to the task's slug on every task change: the prompt hook titles each `go <slug>` the session does not already claim, unless the title is already that; the turn end renames to the worktree's task, else to the task the session claimed, whenever the title differs from the last one it set, and retries a T3 thread rename that has not yet succeeded | none |
 | Worktree location (D6) | inside the main checkout | unchanged: the session-switch test failed (confirmation on every switch); D42 is the safeguard |

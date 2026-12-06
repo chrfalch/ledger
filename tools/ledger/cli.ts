@@ -13,6 +13,7 @@ import { limitCloneGitCalls } from './clone.js';
 import { systemClock, type Clock } from './clock.js';
 import { deployLatest } from './deploy-latest.js';
 import { offlineHosts, pickMachine, readLiveData, writeLiveData } from './dispatch.js';
+import { driftLines } from './drift.js';
 import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
@@ -1351,6 +1352,14 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       } finally {
         reading?.close?.();
       }
+    });
+  program
+    .command('drift')
+    .description(
+      "Print where this Mac differs from the Claude policy of this checkout, one issue a line, and nothing when it does not: allow rules and hooks missing from ~/.claude/settings.json, policy keys not applied, a machine kind not set, agent hooks not linked on an agent Mac or still run on another, a permission mode set here, local allow rules the policy could hold, and how far this checkout is behind the origin ref it last fetched. It never fetches and always exits 0; when it cannot check, it prints one line that starts with drift check failed:.",
+    )
+    .action(() => {
+      for (const line of driftLines(paths.home, LEDGER_REPO)) runConsole().log(line);
     });
   program
     .command('serve')

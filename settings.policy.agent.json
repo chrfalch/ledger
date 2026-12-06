@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME\"/.claude/hooks/chrfalch-gate.sh"
+          }
+        ]
+      }
+    ]
+  },
+  "enabledPlugins": {
+    "mac-use@mac-use-skills": true
+  },
+  "extraKnownMarketplaces": {
+    "mac-use-skills": {
+      "source": {
+        "source": "github",
+        "repo": "expo/mac-use"
+      }
+    }
+  }
+}
