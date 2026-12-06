@@ -15,9 +15,9 @@ import {
   takeSelfLaunch,
   type GoRun,
 } from './dispatch'
-import { CONTINUE_TYPED, DEPLOY_IN_T3, DISPATCH_FIELD, DISPATCH_IN_T3, goCheckFailedMessage, HELP_IN_T3, LAUNCH_FROM_SUBAGENT, launchUnpickedMessage, queueInstruction, statusFailedMessage } from './instructions'
+import { CONTINUE_TYPED, DEPLOY_IN_T3, DISPATCH_FIELD, DISPATCH_IN_T3, goCheckFailedMessage, HELP_IN_T3, LAUNCH_FROM_SUBAGENT, launchUnpickedMessage, prWatchInstruction, queueInstruction, statusFailedMessage } from './instructions'
 import { readSession, type Session } from './session'
-import { dispatchPickSlug, isLedgerRetire, runsDispatchPick, runsLedgerRetire } from './shell'
+import { dispatchPickSlug, isLedgerRetire, runsDispatchPick, runsLedgerRetire, runsLedgerTaskPr } from './shell'
 import { statusText } from './status'
 import { currentT3ThreadId, liveFileFresh, readLiveMachines, renameT3Thread, settleT3Thread, unsettleT3Thread } from './t3'
 
@@ -94,6 +94,20 @@ async function settleRetiredThreads($: EngineInterface, stdout: string): Promise
     const thread = SETTLE_THREAD.exec(line)?.[1]
     if (thread !== undefined) await settleT3Thread($, thread)
   }
+}
+
+const RECORDED_PR = /^Recorded PR (\S+) on (\S+); the task is waiting\.$/m
+
+/** The PR and task that `ledger task pr` recorded, from the line it prints. */
+function recordedPr(stdout: string): { url: string; slug: string } | undefined {
+  const [, url, slug] = RECORDED_PR.exec(stdout) ?? []
+  return url === undefined || slug === undefined ? undefined : { url, slug }
+}
+
+async function isOwnChildTask($: EngineInterface, slug: string): Promise<boolean> {
+  const session = await readSession($, await $.session.cwd())
+  const own = session?.own === true ? session.ledgers[0] : undefined
+  return own?.slug === slug && own.parent !== undefined
 }
 
 const withT3Help = (help: string): string => `${help}\n${HELP_IN_T3}`
@@ -175,6 +189,16 @@ export const register: Register = on => {
     const ran = await next(e)
     if (ran.deny === undefined && ran.isError !== true && runsLedgerRetire(e.command)) await settleRetiredThreads($, ran.result?.stdout ?? '')
     return ran
+  }).catch(async ($, e, next) => next(e))
+
+  // Once a child task's PR is recorded, the task waits and only the session-start check would look at the PR again; in T3
+  // the child's own thread watches it instead. A subagent gets nothing: it cannot end the main session's turn to wait.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (e.agentId !== undefined || ran.deny !== undefined || ran.isError === true || !runsLedgerTaskPr(e.command)) return ran
+    const recorded = recordedPr(ran.result?.stdout ?? '')
+    if (recorded === undefined || (await currentT3ThreadId($)) === undefined || !(await isOwnChildTask($, recorded.slug))) return ran
+    return { ...ran, context: [...(ran.context ?? []), prWatchInstruction(recorded.url)] }
   }).catch(async ($, e, next) => next(e))
 
   // /ledger:retire, typed or through the Skill tool, runs bin/ledger itself; only a retire that exited 0 settles.

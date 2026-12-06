@@ -2,8 +2,11 @@ import type { EngineInterface } from 'claude-code'
 
 import { runFolder } from './cli'
 
-/** `ledger session <folder> --json`, as far as this mod reads it: `main` is the main checkout of the repo that holds the folder. */
-export type Session = { folder: string; main?: string; title?: string; ledgers: { slug: string; title?: string }[] }
+/**
+ * `ledger session <folder> --json`, as far as this mod reads it: `main` is the main checkout of the repo that holds the
+ * folder, and with `own` the one ledger listed is the folder's own task.
+ */
+export type Session = { folder: string; main?: string; own?: boolean; title?: string; ledgers: { slug: string; title?: string; parent?: { slug: string } }[] }
 
 const isSession = (answer: unknown): answer is Session =>
   typeof answer === 'object' && answer !== null && 'ok' in answer && answer.ok === true && 'ledgers' in answer && Array.isArray(answer.ledgers)

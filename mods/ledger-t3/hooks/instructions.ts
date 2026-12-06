@@ -134,6 +134,16 @@ export const pickWithoutTaskMessage = (target: string, host: string): string =>
 export const launchUnpickedMessage = (target: string): string =>
   `A thread that runs /ledger:go ${target} --here starts ${target} on its machine, and the operator did not pick that machine for ${target}, or the machine offered for it changed after the pick. Nothing was launched. Run ledger dispatch pick for it again and ask the operator where to start it. The launch's message names the task as <task.slug>@<task.key> from the pick.`
 
+/** What a child task's session gets after `ledger task pr` in T3 Code: watch the PR from this thread until it merges. */
+export const prWatchInstruction = (url: string): string => `This child task runs in T3 Code, so this thread watches its PR. Load watch_pull_request with ToolSearch. Call it for ${url} with until "merged", then end the turn. Do not poll.
+
+When the watch wakes this session, load pull_request_read with ToolSearch and read the PR's checks, reviews and merge state. Then:
+- Failed checks, a review that asks for changes, or a merge conflict: run \`ledger notes stage review fail --back build\`, fix it, and push. Then verify and review again. The watch stays on across pushes.
+- Checks and review passed: ask the question \`ledger task gate merge\` prints. Merge only on the operator's answer.
+- Merged by someone else: run \`ledger task done\`, then follow End of task.
+
+Ask any question with AskUserQuestion as usual. It reaches the parent thread.`
+
 export const statusFailedMessage = (error: string): string => `Could not list the T3 threads. ${sentence(error)}`
 
 /** The lines /ledger:help gains in T3 Code. */
