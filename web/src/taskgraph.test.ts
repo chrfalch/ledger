@@ -1248,6 +1248,27 @@ describe('taskGraph with a row width', () => {
   test('a width below one is a width of one', () => {
     assert.deepEqual(lines(taskGraph(unlinked(3), none, { columns: 0 }), slugs(unlinked(3))), [1, 1, 1]);
   });
+
+  const kids = Array.from({ length: 12 }, (_, i) => task(`k${i}`, { parent: 'p' }));
+  const oneNest = [task('p', { children: kids.map((k) => child(k.slug)) }), ...kids];
+  const siblings = ['a', 'b', 'c', 'd'];
+  const nestOfNests = [
+    task('top', { children: siblings.map((s) => child(s)) }),
+    ...siblings.flatMap((s) => [task(s, { parent: 'top', children: [child(`${s}1`), child(`${s}2`)] }), task(`${s}1`, { parent: s }), task(`${s}2`, { parent: s })]),
+  ];
+
+  test('the children of an open nest wrap into lines of at most the width', () => {
+    assert.deepEqual(lines(taskGraph(oneNest, none, { columns: 3 }), slugs(kids)), [3, 3, 3, 3]);
+  });
+
+  test('sibling nests inside a nest wrap into lines of at most the width', () => {
+    assert.deepEqual(lines(taskGraph(nestOfNests, none, { columns: 2 }), siblings), [2, 2]);
+  });
+
+  test('with no width, a nest keeps its own layout', () => {
+    assert.deepEqual(lines(taskGraph(oneNest, none), slugs(kids)), [12]);
+    assert.deepEqual(lines(taskGraph(nestOfNests, none), siblings), [4]);
+  });
 });
 
 describe('fittedColumns', () => {
@@ -1256,6 +1277,23 @@ describe('fittedColumns', () => {
 
   test('a wide pane gets a wider row than a tall one', () => {
     assert.ok(fittedColumns(tasks, none, {}, 4) > fittedColumns(tasks, none, {}, 0.25));
+  });
+
+  const kids = Array.from({ length: 12 }, (_, i) => task(`k${i}`, { parent: 'p' }));
+  const oneNest = [task('p', { children: kids.map((k) => child(k.slug)) }), ...kids];
+
+  test('a graph that is one open nest fits a tall pane with a nest narrower than its own layout', () => {
+    const box = (columns?: number) => {
+      const { width, height } = nodeOf(taskGraph(oneNest, none, { columns }), 'p');
+      return { width: width!, height: height! };
+    };
+    const fitted = box(fittedColumns(oneNest, none, {}, 600 / 1200));
+    assert.ok(fitted.height > fitted.width);
+    assert.ok(fitted.width < box().width);
+  });
+
+  test('a graph that is one open nest gets a wider row in a wide pane than in a tall one', () => {
+    assert.ok(fittedColumns(oneNest, none, {}, 4) > fittedColumns(oneNest, none, {}, 600 / 1200));
   });
 
   test('a graph with no cards gets a width of one', () => {
