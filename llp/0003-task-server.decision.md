@@ -233,6 +233,12 @@ range is raised to match for the whole CLI: one supported Node range is simpler
 than a CLI that installs but whose page cannot build. [observed]
 (tools/ledger/web-build.ts)
 
+The graph's Re-layout button tries each row width and picks the one whose
+graph shape is nearest the shape of the pane. It then lays the graph out
+fresh and fits the view to it. The width stays through data refreshes. A
+filter change or a page reload drops it. A resize alone changes nothing.
+[observed] (web/src/taskgraph.ts, web/src/taskgraph.tsx)
+
 ### Started by hand
 
 The operator starts it with `ledger serve`. A launchd job is a later option.
