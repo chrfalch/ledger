@@ -64,6 +64,8 @@ export type ChangeOptions = {
   onPrChange?: (change: PrChange) => void;
   pullEveryMs?: number;
   prEveryMs?: number;
+  /** How long after the first load of the list the first PR poll runs, `prEveryMs` by default; 0 runs it at once, as ledger serve does. */
+  firstPrPollMs?: number;
   debounceMs?: number;
   watchPath?: PathWatcher;
   schedule?: Schedule;
@@ -229,19 +231,20 @@ function listingOf(ran: CliRun): Listing {
 
 const tasksOf = (ran: CliRun): unknown[] => listingOf(ran).tasks;
 
-type PolledTask = { repo: string; slug: string; pr: string; waiting: boolean; main?: string; kind?: string; stage?: string };
+type PolledTask = { repo: string; slug: string; pr: string; waiting: boolean; elsewhere: boolean; main?: string; kind?: string; stage?: string };
 
 /**
- * The listed tasks whose PR state can still change what the task is: those with a PR that are neither done nor retired,
- * nor `elsewhere`, with no worktree on this machine, which markMergedDone leaves alone too.
+ * The listed tasks whose PR state can still change what the task is: those with a PR that are neither done nor retired.
+ * An `elsewhere` one, with no worktree on this machine, is polled for its review state alone: as markMergedDone does,
+ * the server writes nothing for it.
  */
 const polledTasks = (tasks: unknown[]): PolledTask[] =>
   tasks.flatMap((task) => {
     if (!isRecord(task)) return [];
     const { repo, slug, pr, main, kind, stage, status, place, elsewhere } = task;
-    if (typeof repo !== 'string' || typeof slug !== 'string' || typeof pr !== 'string' || status === 'done' || place === 'archive' || elsewhere === true) return [];
+    if (typeof repo !== 'string' || typeof slug !== 'string' || typeof pr !== 'string' || status === 'done' || place === 'archive') return [];
     const known = { ...(typeof main === 'string' ? { main } : {}), ...(typeof kind === 'string' ? { kind } : {}), ...(typeof stage === 'string' ? { stage } : {}) };
-    return [{ repo, slug, pr, waiting: status === 'waiting', ...known }];
+    return [{ repo, slug, pr, waiting: status === 'waiting', elsewhere: elsewhere === true, ...known }];
   });
 
 type TaskName = { repo: string; slug: string };
@@ -274,12 +277,13 @@ const unfollowed: Followed = { snapshot: () => undefined, loaded: () => Promise.
 
 /**
  * Loads the task list at once, and again after the store changes, after each store pull and after a PR changes state;
- * sends each list, with the review state each PR poll gives a task, that differs from the one before as `snapshot`. For
- * a polled task that waits and whose PR is merged, it tries at each PR poll to pass the pr stage and mark the task done,
- * until done goes through, and sends each try as `write`. Stops every timer, watcher and write once `signal` aborts.
+ * sends each list, with the review state each PR poll gives a task, that differs from the one before as `snapshot`. The
+ * first PR poll runs `firstPrPollMs` after the first load ends, and the next ones every `prEveryMs`. For
+ * a polled task of this machine that waits and whose PR is merged, it tries at each PR poll to pass the pr stage and mark
+ * the task done, until done goes through, and sends each try as `write`. Stops every timer, watcher and write once `signal` aborts.
  */
 function followChanges(
-  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, debounceMs = DEBOUNCE_MS, watchPath = watchRecursively, schedule = scheduleTimeout, boardSources }: ChangeOptions,
+  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, firstPrPollMs = prEveryMs, debounceMs = DEBOUNCE_MS, watchPath = watchRecursively, schedule = scheduleTimeout, boardSources }: ChangeOptions,
   { cli, broadcast, signal }: Background,
 ): Followed {
   const timers = new Set<() => void>();
@@ -309,8 +313,8 @@ function followChanges(
       cancel();
     };
   };
-  /** Runs `tick` every `ms`, and skips a turn while the one before still runs; `tick` must not throw. */
-  const every = (ms: number, tick: () => Promise<void>): void => {
+  /** Runs `tick` first after `firstMs`, at once for 0, then every `ms`, and skips a turn while the one before still runs; `tick` must not throw. */
+  const every = (ms: number, tick: () => Promise<void>, firstMs = ms): void => {
     let ticking = false;
     const turn = (): void => {
       after(ms, turn);
@@ -318,7 +322,8 @@ function followChanges(
       ticking = true;
       void tick().finally(() => (ticking = false));
     };
-    after(ms, turn);
+    if (firstMs === 0) turn();
+    else after(firstMs, turn);
   };
 
   /** The PR answers, by `prQuery` key, that the review states of the held list come from; a poll replaces them once it ends. */
@@ -500,8 +505,8 @@ function followChanges(
     const key = taskKey(task);
     const before = prStates.get(key);
     const known = before !== undefined && before.url === pr ? before : undefined;
-    // Only a waiting task is marked done, as ledger list does (markMergedDone); one that waits later is tried then.
-    const merged = seen.state === 'MERGED' && known?.recorded !== true && task.waiting ? withMain(task) : undefined;
+    // Only a waiting task of this machine is marked done, as ledger list does (markMergedDone); one that waits later is tried then.
+    const merged = seen.state === 'MERGED' && known?.recorded !== true && task.waiting && !task.elsewhere ? withMain(task) : undefined;
     const latest = { url: pr, state: seen.state, recorded: known?.recorded === true };
     prStates.set(key, latest);
     if (signal.aborted) return;
@@ -522,12 +527,13 @@ function followChanges(
    * How a poll asks about the PR of `task`, under a key that every task naming that PR shares: with the GraphQL query
    * when `prQuery` names the PR; else with gh pr view for its state alone, such as for a PR on GitHub Enterprise, so
    * that a merged one still marks its waiting task done. A PR that is no address is asked only in the task's checkout,
-   * so not at all for a task with none.
+   * so not at all for a task with none. A task elsewhere, which is never marked done here, is asked only for a review state.
    */
   const pollOf = (task: PolledTask): { key: string; stateOnly: boolean } | undefined => {
     const { pr, main } = task;
     const key = prKeyOf(task);
     if (key !== undefined) return { key, stateOnly: false };
+    if (task.elsewhere) return undefined;
     if (isAddress(pr)) return { key: `gh pr view ${pr}`, stateOnly: true };
     return main === undefined ? undefined : { key: `gh pr view ${pr} in ${main}`, stateOnly: true };
   };
@@ -562,9 +568,8 @@ function followChanges(
     publish();
   };
 
-  void refresh();
+  void refresh().then(() => every(prEveryMs, pollPrs, firstPrPollMs));
   every(pullEveryMs, pull);
-  every(prEveryMs, pollPrs);
   return {
     snapshot: () => held && { version: held.version, ...held.shown },
     loaded: () => (held === undefined ? (refreshing ?? refresh()) : Promise.resolve()),
@@ -925,7 +930,7 @@ export async function serve({ port, home, cwd, env, print }: { port: number; hom
       port,
       lockPath: serverLockPath(home),
       run: cliRunner({ cwd, env }),
-      changes: { storePaths: storePaths(home), print, gh: ghRunner(env), boardSources: localBoardSources(env) },
+      changes: { storePaths: storePaths(home), print, gh: ghRunner(env), firstPrPollMs: 0, boardSources: localBoardSources(env) },
       webDist: pageBuilder({ cache: pageCache(home), print, env }),
     });
     print(`Serving the tasks on ${server.url}. Press Ctrl-C to stop.`);

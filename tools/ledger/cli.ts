@@ -182,13 +182,14 @@ function listed(task: Task, retiredCopyOf?: string) {
 }
 
 /**
- * What GitHub says of the PR of each task that can have a review state: one with a PR that is neither done, retired nor
- * elsewhere, the tasks ledger serve polls. Each PR is asked once, all at once; a task GitHub gives no answer for is left out.
+ * What GitHub says of the PR of each task that can have a review state: one with a PR that is neither done nor retired,
+ * the tasks ledger serve polls, an elsewhere one too. Each PR is asked once, all at once; a task GitHub gives no answer
+ * for is left out.
  */
 function reviewedPrs(tasks: Task[]): Map<Task, PrFacts> {
   const asked = tasks.flatMap((task) => {
     const { pr } = task.ledger.location;
-    const query = pr === undefined || task.status === 'done' || task.place === 'archive' || task.elsewhere ? undefined : prQuery(pr, task.repo, task.main);
+    const query = pr === undefined || task.status === 'done' || task.place === 'archive' ? undefined : prQuery(pr, task.repo, task.main);
     return query === undefined ? [] : [{ task, query }];
   });
   const facts = prFacts(asked.map(({ query }) => query));
@@ -536,7 +537,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .option('--no-pr-check', 'do not ask GitHub about PRs, and so never mark a task done or give one a reviewState')
       .option(
         '--json',
-        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task that recorded the T3 Code thread it last ran in has "thread" and, when known, "environment", the T3 environment of that thread. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task has no reviewState when it is done, retired or elsewhere, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
+        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task that recorded the T3 Code thread it last ran in has "thread" and, when known, "environment", the T3 environment of that thread. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task elsewhere, on another machine, gets one too. A task has no reviewState when it is done or retired, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
       )
       .action(({ archived = false, label = [], prCheck }: { archived?: boolean; prCheck: boolean } & LabelOption) => {
         const labels = labelsOf(label);
@@ -1354,7 +1355,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   program
     .command('serve')
     .description(
-      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: / and /index.html, the task page, built with Vite on the first request, /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port> gets 403. /events opens with a hello event that carries the task list and boards, the task board of each repo, then sends a snapshot event each time either changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh every 3 minutes about each PR of a task that is not done, retired or on another machine. From that answer each task row of /tasks, hello and snapshot gets the reviewState that ledger list --json gives, and a change of it is a snapshot. No row carries reviewState until the first PR poll ends, about 3 minutes after the server starts. On its own it writes only for the merged PR of a waiting task: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1.',
+      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: / and /index.html, the task page, built with Vite on the first request, /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port> gets 403. /events opens with a hello event that carries the task list and boards, the task board of each repo, then sends a snapshot event each time either changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh about each PR of a task that is neither done nor retired, a task on another machine too: first once the first task list loads, then every 3 minutes. From that answer each task row of /tasks, hello and snapshot gets the reviewState that ledger list --json gives, and a change of it is a snapshot. On its own it writes only for the merged PR of a waiting task on this machine: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1.',
     )
     .option('--port <n>', 'the port to listen on', String(DEFAULT_PORT))
     .action(async ({ port }: { port: string }) => {
