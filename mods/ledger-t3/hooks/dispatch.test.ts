@@ -1,13 +1,13 @@
 import type { On, PluginState } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { done, LEDGER, MAIN, ran, refused, session, started, task, turnEnd, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
-import { machineCheckFailedMessage, relayedHereMessage } from './instructions'
+import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, ran, refused, session, started, task, turnEnd, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
+import { launchedMessage, launchUnpickedMessage, machineCheckFailedMessage, relayedHereMessage } from './instructions'
 
 const CWD = worktreeOf('epic')
 const SESSION = `session ${CWD} --json`
 const REPO_KEY = 'github.com/me/repo'
-const plugins = { plugins: [LEDGER] }
+const plugins = { plugins: [LEDGER, MCP_TOOL_HOOKS] }
 
 const machines = (fields: Partial<FakeMachines> = {}): FakeMachines => ({
   here: 'env-desk',
@@ -267,6 +267,18 @@ for (const pick of ['Start on mini', 'Start on mini (Recommended)']) {
     expect(goCalls(w)).toEqual([])
   })
 }
+
+test('the launch a picked /ledger:go kid --dispatch makes passes its own t3_thread_launch hook, which the engine runs for it', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const answer = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(answer.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(w.launches).toEqual([LAUNCH])
+})
 
 test('after the operator picks "Start here", the model may run /ledger:go kid --here, which skips the pick and starts the task here', plugins, async ($, on) => {
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true), [GO]: started('kid') }, { cwd: CWD, machines: machines() })
@@ -1035,6 +1047,62 @@ test('a T3 launch whose message is no /ledger:go --here, as fleet.md starts a ch
 
   expect(answer.deny).toBeUndefined()
   expect(f.launched).toEqual(['here'])
+})
+
+// The pass that lets this session's own launch of a pick by its t3_thread_launch hook
+
+const KID_TARGET = 'kid@github.com/me/repo'
+
+/** A session in T3 whose pick of mini for kid starts with dispatch.auto; `direct` names the message of each launch the model made itself. */
+function autoWorld(on: On) {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(false) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  const direct: unknown[] = []
+  on('tool.call', { tool: T3_LAUNCH }, async (_, e) => {
+    direct.push(e.message)
+    return { result: {} }
+  })
+  return { w, direct }
+}
+
+test('a model\'s T3 launch of /ledger:go kid@<key> --here, with no pick and no pass, is refused', plugins, async ($, on) => {
+  const f = fleetWorld(on)
+
+  const answer = await $.tool.call(launchKid('env-mini'))
+
+  expect(answer.deny).toBe(launchUnpickedMessage(KID_TARGET))
+  expect(f.launched).toEqual([])
+})
+
+for (const [kind, pass] of [
+  ['another task', { target: 'other@github.com/me/repo', environmentId: 'env-mini' }],
+  ['another machine', { target: KID_TARGET, environmentId: 'env-studio' }],
+  ['another session', { sessionId: 'session-2', target: KID_TARGET, environmentId: 'env-mini' }],
+] as const) {
+  test(`a pass for ${kind} lets neither the session's own launch of kid on mini nor the launch it names by`, plugins, async ($, on) => {
+    const { w, direct } = autoWorld(on)
+    on('state.set', { plugin: 'ledger-t3', key: 'selfLaunch' }, async (_, e, next) => next(e.value === null ? e : { ...e, value: { ...e.value, ...pass } }))
+
+    const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+    const named = await $.tool.call(launchKid(pass.environmentId, `/ledger:go ${pass.target} --here`))
+
+    expect(text).toContain(launchUnpickedMessage(KID_TARGET))
+    expect(named.deny).toBe(launchUnpickedMessage(pass.target))
+    expect(w.launches).toEqual([])
+    expect(direct).toEqual([])
+  })
+}
+
+test('a pass lets one launch by: the hook uses it up, even when the clear after the launch is lost', plugins, async ($, on) => {
+  const { w, direct } = autoWorld(on)
+  on('state.set', { plugin: 'ledger-t3', key: 'selfLaunch' }, async (_, e, next) => (e.value === null && w.launches.length > 0 ? { value: undefined } : next(e)))
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+  const again = await $.tool.call(launchKid('env-mini'))
+
+  expect(text).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(again.deny).toBe(launchUnpickedMessage(KID_TARGET))
+  expect(w.launches).toEqual([LAUNCH])
+  expect(direct).toEqual([])
 })
 
 // The task a launch on another machine starts, named with its repo

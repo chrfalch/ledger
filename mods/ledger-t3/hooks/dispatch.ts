@@ -28,6 +28,7 @@ type Approval = PluginState['ledger-t3']['dispatchApproved']
 const dispatchOffer = { plugin: 'ledger-t3', key: 'dispatchOffer' } as const
 const dispatchApproved = { plugin: 'ledger-t3', key: 'dispatchApproved' } as const
 const hereNeedsOperator = { plugin: 'ledger-t3', key: 'hereNeedsOperator' } as const
+const selfLaunch = { plugin: 'ledger-t3', key: 'selfLaunch' } as const
 
 /**
  * The offer this module last wrote. Within one event, the engine gives a hook the first value it read of a state key
@@ -121,10 +122,26 @@ async function usePick($: EngineInterface): Promise<string | undefined> {
   }
 }
 
-/** Starts the pick's task in a new T3 thread on the picked machine, which claims it there; nothing here is claimed or armed. */
+/**
+ * Starts the pick's task in a new T3 thread on the picked machine, which claims it there; nothing here is claimed or armed.
+ * The pick is used up by now, so a pass lets this launch by the t3_thread_launch hook, which the engine runs for it.
+ */
 async function launchOn($: EngineInterface, pick: DispatchPick, task: DispatchTask): Promise<string> {
-  const launched = await launchT3Thread($, pick, task)
-  return 'error' in launched ? launchFailedMessage(task.slug, pick.host, launched.error) : launchedMessage(task, pick.host, launched.thread)
+  await $.state.set(selfLaunch, { sessionId: await $.session.id(), target: launchTarget(task), environmentId: pick.environmentId })
+  try {
+    const launched = await launchT3Thread($, pick, task)
+    return 'error' in launched ? launchFailedMessage(task.slug, pick.host, launched.error) : launchedMessage(task, pick.host, launched.thread)
+  } finally {
+    await $.state.set(selfLaunch, null)
+  }
+}
+
+/** Uses up the pass launchOn wrote for this session's own launch of /ledger:go `target` --here on `environmentId`; false, using up nothing, for any other launch. */
+export async function takeSelfLaunch($: EngineInterface, target: string, environmentId: unknown): Promise<boolean> {
+  const { value: pass } = await $.state.get(selfLaunch)
+  if (pass?.sessionId !== (await $.session.id()) || pass.target !== target || pass.environmentId !== environmentId) return false
+  await $.state.set(selfLaunch, null)
+  return true
 }
 
 /** Uses up the machine this session offered for `target`; undefined when it offered none. */
@@ -329,4 +346,5 @@ export async function forgetPicks($: EngineInterface): Promise<void> {
   await $.state.set(dispatchApproved, null).catch(() => undefined)
   await writeOffer($, null).catch(() => undefined)
   await $.state.set(hereNeedsOperator, null).catch(() => undefined)
+  await $.state.set(selfLaunch, null).catch(() => undefined)
 }

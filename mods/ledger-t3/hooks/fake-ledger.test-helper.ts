@@ -198,6 +198,26 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
 }
 
 /**
+ * Stands for the engine's part in a mod's own `$.mcp.call(server, tool, args)`: it first runs the `tool.call` hooks of
+ * `mcp__<server>__<tool>`, with the call's args and no agentId, as the model's call of that tool would. A deny there is
+ * the call's deny, which the engine throws at the caller as a HooksError; else the call goes on to the server.
+ */
+export const MCP_TOOL_HOOKS: { name: string; tier: 'user'; register: Register } = {
+  name: 'mcp-tool-hooks',
+  tier: 'user',
+  register: on => {
+    // While a call is routed, the innermost tool.call answer stands for the server's, which the mcp.call then asks.
+    let routing = 0
+    on('mcp.call', async ($, e, next) => {
+      routing++
+      const hooked = await $.tool.call({ tool: `mcp__${e.server}__${e.tool}`, ...e.args }).finally(() => routing--)
+      return hooked.deny === undefined ? next(e) : { deny: hooked.deny }
+    })
+    on('tool.call', async ($, e, next) => (routing > 0 && e.tool.startsWith('mcp__') ? { result: {} } : next(e)))
+  },
+}
+
+/**
  * The engine around the two mods. `replies` are keyed by the arguments after bin/ledger, joined by spaces; any other call
  * is refused. `events` records, in order, each /clear, /rename, prompt submit and ui.log line, and each T3 thread rename as
  * `t3: <title>`. `organized` records each T3 settle or unsettle, as `settle <threadId>`, or the bare action for the calling

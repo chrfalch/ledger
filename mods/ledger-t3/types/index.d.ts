@@ -24,6 +24,9 @@ declare module 'claude-code' {
      * `hereNeedsOperator`: the task whose /ledger:go <slug> --here in session `sessionId` stopped in this turn on a cause only
      * a person can clear, when it is the latest /ledger:go; the operator's "I fixed it" in the next question box approves
      * --here for it once more.
+     * `selfLaunch`: the T3 launch of /ledger:go <target> --here on the machine `environmentId` that session `sessionId` makes
+     * itself to start a pick, while it runs; the engine runs that call through this mod's t3_thread_launch hook too, which
+     * lets it through once.
      */
     'ledger-t3': {
       threadTitle: { sessionId: string; title: string; renamed: boolean } | null
@@ -31,6 +34,7 @@ declare module 'claude-code' {
       dispatchOffer: { sessionId: string; slug: string; pick: DispatchPick; task: DispatchTask; auto?: true; fleet?: true } | null
       dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string; task: DispatchTask } | { slug: string; token: '--here' } | null
       hereNeedsOperator: { sessionId: string; slug: string } | null
+      selfLaunch: { sessionId: string; target: string; environmentId: string } | null
     }
   }
 }

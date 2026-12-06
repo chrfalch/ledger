@@ -12,6 +12,7 @@ import {
   takeDispatch,
   takeGoStart,
   takeGoToken,
+  takeSelfLaunch,
   type GoRun,
 } from './dispatch'
 import { CONTINUE_TYPED, DEPLOY_IN_T3, DISPATCH_FIELD, DISPATCH_IN_T3, goCheckFailedMessage, HELP_IN_T3, LAUNCH_FROM_SUBAGENT, launchUnpickedMessage, queueInstruction, statusFailedMessage } from './instructions'
@@ -294,6 +295,7 @@ export const register: Register = on => {
     if (target === undefined) return next(e)
     // Before the approval is checked, so that a subagent cannot use up the main session's pick.
     if (e.agentId !== undefined) return { deny: LAUNCH_FROM_SUBAGENT }
+    if (await takeSelfLaunch($, target, e.environmentId)) return next(e)
     return (await takeDispatch($, target, e.environmentId)) ? next(e) : { deny: launchUnpickedMessage(target) }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
 
