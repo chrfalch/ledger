@@ -207,7 +207,7 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
  * the linked T3 environments the t3-code server answers with; `t3Calls` records those calls, `mcpCalls` every MCP call, to
  * any server, answered or denied, and `launches` each launch.
  * `files` are the files fs.read finds, by path, which fs.stat calls files. `missing` are folders fs.stat does not find,
- * where no process starts.
+ * where no process starts. `folderKind` is the kind fs.stat answers for any other path; 'directory' unless given.
  */
 export function world(
   on: On,
@@ -220,7 +220,8 @@ export function world(
     machines,
     files = {},
     missing = [],
-  }: { cwd: string; t3?: 'renames' | 'fails'; thread?: string | null; listedAs?: 'text'; machines?: FakeMachines; files?: Record<string, string>; missing?: string[] },
+    folderKind = 'directory',
+  }: { cwd: string; t3?: 'renames' | 'fails'; thread?: string | null; listedAs?: 'text'; machines?: FakeMachines; files?: Record<string, string>; missing?: string[]; folderKind?: string },
 ) {
   let cwd = startCwd
   let sessionId = 'session-1'
@@ -259,7 +260,7 @@ export function world(
   on('fs.stat', async (_, e) =>
     missing.includes(e.path)
       ? { deny: `ENOENT: no such file or directory, stat '${e.path}'` }
-      : { value: { kind: e.path in files ? 'file' : 'directory', size: 0, mtimeMs: 0, isLink: false } },
+      : { value: { kind: e.path in files ? 'file' : folderKind, size: 0, mtimeMs: 0, isLink: false } },
   )
   on('fs.read', async (_, e) => {
     const text = files[e.path]

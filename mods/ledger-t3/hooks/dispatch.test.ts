@@ -2,7 +2,7 @@ import type { On, PluginState } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 import { done, LEDGER, MAIN, ran, refused, session, started, task, turnEnd, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
-import { relayedHereMessage } from './instructions'
+import { machineCheckFailedMessage, relayedHereMessage } from './instructions'
 
 const CWD = worktreeOf('epic')
 const SESSION = `session ${CWD} --json`
@@ -152,6 +152,50 @@ test('/ledger:go in a session whose folder was removed, as after a retire, still
 
   expect(w.calls).toEqual([['session', CWD, '--json'], liveArgv, pickArgv])
   expect(w.markdown()).toEqual({ command: 'ledger:go', args: `task: kid\nledger: epic\n${DISPATCH_LINE}` })
+})
+
+test('/ledger:go runs bin/ledger in a session folder whose stat answers a kind other than directory', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines(), folderKind: 'unknown' })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(w.calls).toEqual([['session', CWD, '--json'], liveArgv, pickArgv])
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: `task: kid\nledger: epic\n${DISPATCH_LINE}` })
+})
+
+for (const [kind, replies] of [
+  ['ledger dispatch live', { [LIVE]: refused('the live file is locked') }],
+  ['ledger dispatch pick', { [LIVE]: wroteLive, [PICK]: refused('the live file is locked') }],
+] as const) {
+  test(`/ledger:go stops and starts nothing when ${kind} fails`, plugins, async ($, on) => {
+    const w = world(on, { [SESSION]: session(CWD, task('epic')), [GO]: started('kid'), ...replies }, { cwd: CWD, machines: machines() })
+
+    const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+    expect(text).toBe(machineCheckFailedMessage('kid', 'the live file is locked'))
+    expect(goCalls(w)).toEqual([])
+    expect(w.markdown()).toBeUndefined()
+    expect(w.armed).toEqual([])
+  })
+}
+
+test('after /ledger:go stops because ledger dispatch live failed, the operator may type /ledger:go kid --here to start it here', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [GO]: started('kid'), [LIVE]: refused('the live file is locked') }, { cwd: CWD, machines: machines() })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.command.run({ command: 'ledger:go', args: 'kid --here' })
+
+  expect(goCalls(w)).toEqual([['go', 'kid', '--session', 'session-1', '--json']])
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: 'task: kid\nledger: epic' })
+})
+
+test('/ledger:go starts the task here, with no stop, when T3 cannot read the machine links', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [GO]: started('kid') }, { cwd: CWD, machines: machines({ linksError: 'links are off' }) })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(w.calls).toEqual([['session', CWD, '--json'], ['go', 'kid', '--session', 'session-1', '--json']])
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: 'task: kid\nledger: epic' })
 })
 
 /** The body of go.md as the engine expands it, with the ledger mod's arguments in its block. */
@@ -588,7 +632,7 @@ test('/ledger:go kid --dispatch with no machine offered for kid launches nothing
 
 for (const [kind, reply] of [
   ['an active task', done({ pick: null, reason: 'kid is active, not in the backlog' })],
-  ['a new slug', refused('No task ledger has the slug kid.', 2)],
+  ['a new slug', done({ pick: null, reason: 'No task ledger has the slug kid.' })],
 ] as const) {
   test(`/ledger:go of ${kind} picks no machine and goes on as before`, plugins, async ($, on) => {
     const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: reply, [GO]: started('kid') }, { cwd: CWD, machines: machines() })
