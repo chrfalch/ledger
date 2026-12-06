@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordOf, stageOf, statusLineText, taskTitle } from './awareness.js';
+import { fleetThreadOf, parseRecord } from './record.js';
 import { AUTONOMY_LEVEL_NAMES } from './autonomy.js';
 import { autoClean, cleanScratch } from './cleanup.js';
 import { claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask, requiredSession, touchAll, touchTask, type AllResult } from './claims.js';
@@ -17,7 +18,7 @@ import { driftLines } from './drift.js';
 import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
-import { parseLedger, planProgress } from './format.js';
+import { parseLedger, planProgress, type Ledger } from './format.js';
 import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, PR_GATE, prQuestion, RETRO_GATE, retroQuestion } from './gates.js';
 import { checkoutRoot, limitGitCalls, mainCheckout, prFacts, prQuery, resetGitLimits, type PrFacts } from './git.js';
 import { logHookFailure, oneLine } from './hook-failures.js';
@@ -26,7 +27,7 @@ import { KINDS, STAGES } from './kinds.js';
 import { hostsText, listedHosts } from './hosts.js';
 import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type PaintLabels } from './labels.js';
 import { limitLockWaits } from './lock.js';
-import { ledgerBin, ledgerPaths, realPath, type LedgerPaths } from './paths.js';
+import { ledgerBin, ledgerPaths, realPath, samePath, type LedgerPaths } from './paths.js';
 import { forgetRepoKeys, isRepoKey, repoKey, repoLabel } from './repo-key.js';
 import { checkoutForGo } from './repo-clone.js';
 import { migrateStorage } from './migrate.js';
@@ -89,7 +90,7 @@ import { namedRepos, ownLedger, shownLedger } from './show.js';
 import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runClock, runConsole, runEnv } from './run-io.js';
 import { DEFAULT_PORT, serve } from './serve.js';
-import { forgetCreatedCopies, type LedgerStore } from './store.js';
+import { forgetCreatedCopies, keyAndAliases, type LedgerStore, type StoredLedger } from './store.js';
 import { initSync, pullAfterMiss, pullLedgers, syncInBackground, syncLedgers } from './sync.js';
 import {
   autoPrune,
@@ -340,6 +341,49 @@ function parent(context: Context, name: string) {
   return { task, main, children, progress: parentProgress(task, main, tasks) };
 }
 
+/** A T3 thread, with the T3 environment of the machine it runs on when known. */
+type T3Thread = { thread: string; environment?: string };
+
+/**
+ * The live ledger of the parent of `task`, active, also as the read-only copy of another machine's task, else backlog,
+ * as `ledger show` finds it: in the repo of the parent's line, else, for a main in that line that is another machine's
+ * path, the ledger of that slug whose own main it is (D65). The session hook runs this on every question, so it reads no
+ * git per task and no archive.
+ */
+function parentLedger(store: LedgerStore, task: Task): { stored: StoredLedger; ledger: Ledger } | undefined {
+  const parent = task.ledger.location.parent;
+  if (parent === undefined) return undefined;
+  const live = (repos: readonly string[]) =>
+    [store.active, store.backlog].flatMap((place) =>
+      repos.flatMap((each) =>
+        place
+          .list(each)
+          .filter((stored) => stored.name === parent.slug || stored.text.includes(parent.slug))
+          .map((stored) => ({ stored, ledger: parseLedger(stored.text) })),
+      ),
+    );
+  const named = ({ stored, ledger }: { stored: StoredLedger; ledger: Ledger }): boolean => (ledger.slug ?? stored.name) === parent.slug;
+  const aliases = store.aliases.read();
+  const repo = parent.main === undefined ? task.repo : repoKey(parent.main);
+  const inRepo = live(keyAndAliases(aliases, aliases.get(repo) ?? repo)).find(named);
+  if (inRepo !== undefined || parent.main === undefined) return inRepo;
+  const { main } = parent;
+  return live([...new Set([...store.active.repos(), ...store.backlog.repos()])]).find((entry) => named(entry) && entry.ledger.location.main !== undefined && samePath(entry.ledger.location.main, main));
+}
+
+/** The parent's `- thread:` and `- environment:` Location bullets, else its fleet thread note, which goes with the fleet. */
+function parentThread(store: LedgerStore, task: Task): T3Thread | undefined {
+  const found = parentLedger(store, task);
+  if (found === undefined) return undefined;
+  const { thread, environment } = found.ledger.location;
+  if (thread === undefined) return fleetThreadOf(parseRecord(found.stored.text));
+  return environment === undefined ? { thread } : { thread, environment };
+}
+
+function withParentThread(row: ReturnType<typeof listed>, thread: T3Thread | undefined): ReturnType<typeof listed> & { parent?: { thread?: T3Thread } } {
+  return thread === undefined || row.parent === undefined ? row : { ...row, parent: { ...row.parent, thread } };
+}
+
 /**
  * The ledgers a session in `folder` works on, as `ledger hook session-start` finds them; none when the folder is gone.
  * `main` is the main checkout of the repo that holds the folder.
@@ -356,7 +400,7 @@ function session(store: LedgerStore, folder: string) {
     own: found.own,
     ...(title === undefined ? {} : { title }),
     ledgers: found.tasks.map((task) => ({
-      ...listed(task),
+      ...withParentThread(listed(task), found.own ? parentThread(store, task) : undefined),
       children: task.ledger.children.map(({ slug, main, mark }) => ({
         slug,
         ...((main ?? task.main) === undefined ? {} : { main: main ?? task.main }),

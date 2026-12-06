@@ -23,7 +23,7 @@ import {
   removeLinkedWorktree,
 } from './git.js';
 import { ledgerBin, realPath, samePath } from './paths.js';
-import { addOwnNotes, ownNotes, parseRecord, renderRecord, storedText } from './record.js';
+import { addOwnNotes, fleetThreadOf, ownNotes, parseRecord, renderRecord, storedText, type FleetThread } from './record.js';
 import { repoKey, repoLabel } from './repo-key.js';
 import { runConsole, runEnv } from './run-io.js';
 import { keyAndAliases, type Archive, type LedgerStore } from './store.js';
@@ -226,16 +226,8 @@ function archiveName(facts: RetireFacts): string {
   return name;
 }
 
-const FLEET_THREAD = /^fleet thread (\S+)$/;
-
-/** The T3 thread of the latest `fleet thread <id>` note, which `/ledger-t3:fleet` adds to the parent when it starts. */
-const fleetThreadOf = (parent: Task): string | undefined =>
-  ownNotes(parseRecord(serializeLedger(parent.ledger)))
-    .flatMap((note) => FLEET_THREAD.exec(note)?.[1] ?? [])
-    .at(-1);
-
-const wakeText = (thread: string, childName: string, parent: string): string =>
-  `Wake the fleet of ${parent}: call t3_thread_send with threadId "${thread}", mode "queue" and message "Child ${childName} of ${parent} was retired. Run /ledger-t3:fleet ${parent}."`;
+const wakeText = ({ thread, environment }: FleetThread, childName: string, parent: string): string =>
+  `Wake the fleet of ${parent}: call t3_thread_send with threadId "${thread}", ${environment === undefined ? '' : `environmentId "${environment}", `}mode "queue" and message "Child ${childName} of ${parent} was retired. Run /ledger-t3:fleet ${parent}."`;
 
 /** The parent's ## Children line, report copy, fleet wake and hint; warnings for what cannot be done. */
 function parentActions({ task, ref, tasks, repoOf, mainHere, parent: parentRef, command }: RetireFacts, warnings: string[]): RetireAction[] {
@@ -260,8 +252,8 @@ function parentActions({ task, ref, tasks, repoOf, mainHere, parent: parentRef, 
   const { report } = task.ledger;
   if (report.length === 0) warnings.push(`${task.file} has no report under ## Report, so none is copied to ${shown}.`);
   else actions.push({ kind: 'copy-report', parent, parentRef, heading: samePath(parentRef.main, ref.main) ? ref.slug : `${ref.slug}@${ref.main}`, report, childName });
-  const thread = command.verb === 'retire' ? fleetThreadOf(parent) : undefined;
-  if (thread !== undefined) actions.push({ kind: 'wake-fleet', thread, text: wakeText(thread, childName, parentRef.slug) });
+  const fleet = command.verb === 'retire' ? fleetThreadOf(parseRecord(serializeLedger(parent.ledger))) : undefined;
+  if (fleet !== undefined) actions.push({ kind: 'wake-fleet', thread: fleet.thread, text: wakeText(fleet, childName, parentRef.slug) });
   const siblingsActive = namedChildren(parent, tasks).some((child) => !sameTask(lineRef(child, parentRef.main, mainHere), ref, repoOf) && childStatus(tasks, child, parentRef, repoOf, mainHere) !== 'retired');
   if (line !== undefined && !siblingsActive) {
     const text = samePath(parentRef.main, ref.main)

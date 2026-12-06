@@ -85,15 +85,22 @@ async function liveEnvironment($: EngineInterface, target: { environmentId?: str
   }
 }
 
+/** This machine's T3 environment and its links to others; undefined outside T3, when links are off, or on a failure. */
+export async function environmentLinks($: EngineInterface): Promise<{ here: string; linked: unknown[] } | undefined> {
+  const links = await callT3($, 't3_environment_links', {})
+  if ('error' in links) return undefined
+  const { environmentId: here, links: linked } = links.value
+  return typeof here === 'string' && here !== '' && Array.isArray(linked) ? { here, linked } : undefined
+}
+
 /**
  * Asks T3 Code what runs on this machine and each linked one, and has `ledger dispatch live` write it to the live file.
  * Undefined, with nothing written, outside T3 or when links are off; bin/ledger's error when the write fails.
  */
 export async function readLiveMachines($: EngineInterface): Promise<LiveMachines | { error: string } | undefined> {
-  const links = await callT3($, 't3_environment_links', {})
-  if ('error' in links) return undefined
-  const { environmentId: here, links: linked } = links.value
-  if (typeof here !== 'string' || here === '' || !Array.isArray(linked)) return undefined
+  const links = await environmentLinks($)
+  if (links === undefined) return undefined
+  const { here, linked } = links
   const others = linked.flatMap(link => {
     if (!isRecord(link) || typeof link.environmentId !== 'string' || link.environmentId === '' || link.environmentId === here) return []
     const reachable = LINK_REACHABLE.get(link.status)

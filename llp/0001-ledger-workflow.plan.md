@@ -1381,6 +1381,16 @@ Decided 2026-12-02:
   worktree and claim are there. Cloning on a remote machine waits for its
   own task. The hook queues `go <slug>` because a model that skipped that
   step left a dispatched thread stopped, with no person there to type it.
+- **D69** Before a child session asks with AskUserQuestion, a ledger-t3
+  hook queues `Child <child> of <parent> asks a question.` to the parent
+  task's own T3 thread with `t3_thread_send`. `ledger session --json` gives
+  that thread as `parent.thread`, read from the `- thread:` and
+  `- environment:` bullets of the parent's Location, also of a read-only
+  copy of another machine's task, and, until the fleet goes, from the
+  latest `fleet thread` note when the Location names no thread. The send
+  names the environment when it is not this machine's. Decided on
+  2026-12-06. Reason: `t3_thread_wait` returns only when a run ends, so a
+  parent never learned that its child waited on the operator.
 - **D51** `/ledger-t3:status` lists the T3 Code threads of this machine and
   of every reachable linked machine in one answer, built by a hook, not by
   the model. It leaves out subagent threads and settled threads. It keeps a

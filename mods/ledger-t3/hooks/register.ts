@@ -19,7 +19,7 @@ import { CONTINUE_TYPED, DEPLOY_IN_T3, DISPATCH_FIELD, DISPATCH_IN_T3, goCheckFa
 import { readSession, type Session } from './session'
 import { dispatchPickSlug, isLedgerRetire, runsDispatchPick, runsLedgerRetire } from './shell'
 import { statusText } from './status'
-import { currentT3ThreadId, liveFileFresh, queueInFreshT3Run, readLiveMachines, renameT3Thread, settleT3Thread, unsettleT3Thread } from './t3'
+import { callT3, currentT3ThreadId, environmentLinks, liveFileFresh, queueInFreshT3Run, readLiveMachines, renameT3Thread, settleT3Thread, unsettleT3Thread } from './t3'
 
 const threadTitle = { plugin: 'ledger-t3', key: 'threadTitle' } as const
 const queued = { plugin: 'ledger-t3', key: 'queued' } as const
@@ -78,6 +78,42 @@ async function titleClaimedThread($: EngineInterface, slug: string): Promise<voi
   let title = listed(here)
   if (title === undefined && here?.main !== undefined && here.main !== here.folder) title = listed(await readSession($, here.main))
   await titleThread($, title ?? slug)
+}
+
+/**
+ * Queues a message to the T3 thread of the parent of the session's own task, so that the parent learns its child waits
+ * on the operator; retire wakes it only once the child is done. A wake that fails is dropped.
+ */
+async function wakeParentOnQuestion($: EngineInterface): Promise<void> {
+  try {
+    const thisThread = await $.env.get('T3CODE_THREAD_ID')
+    if (thisThread === undefined || thisThread === '') return
+    const session = await readSession($, await $.session.cwd())
+    const task = session?.own === true && session.ledgers.length === 1 ? session.ledgers[0] : undefined
+    const parent = task?.parent
+    if (task === undefined || parent?.thread === undefined || parent.thread.thread === thisThread) return
+    const { thread, environment } = parent.thread
+    // Unknown links leave the environment in: a send to this machine by its id beats one to the wrong machine.
+    const elsewhere = environment !== undefined && environment !== (await environmentLinks($))?.here
+    await callT3($, 't3_thread_send', {
+      threadId: thread,
+      ...(elsewhere ? { environmentId: environment } : {}),
+      mode: 'queue',
+      message: `Child ${task.slug} of ${parent.slug} asks a question.`,
+    })
+  } catch {}
+}
+
+/** The longest a question waits on its parent wake; a wake still running then goes on without it. */
+const PARENT_WAKE_LIMIT_MS = 3000
+
+async function wakeParentWithin($: EngineInterface): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([wakeParentOnQuestion($), new Promise<void>(resolve => (timer = setTimeout(resolve, PARENT_WAKE_LIMIT_MS)))])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 const SETTLE_THREAD = /^settle-thread (\S+)$/
@@ -308,6 +344,11 @@ export const register: Register = on => {
     if (await takeSelfLaunch($, target, e.environmentId)) return next(e)
     return (await takeDispatch($, target, e.environmentId)) ? next(e) : { deny: launchUnpickedMessage(target) }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
+
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    if (e.agentId === undefined) await wakeParentWithin($)
+    return next(e)
+  }).catch(async ($, e, next) => next(e))
 
   // The offer is taken before the box shows, so that an answer approves the machine the operator saw.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
