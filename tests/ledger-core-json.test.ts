@@ -784,6 +784,20 @@ test('session --json gives the ledger of a linked worktree as its own, those of 
   assert.deepEqual(done(await json(h, app, 'session', gone)), { ok: true, folder: gone, removed: true, own: false, ledgers: [] });
 });
 
+test('session --json gives the fleet thread the parent of a task records, with its environment when the note names one', async (t) => {
+  const { h, app, addTask } = setup(t);
+  const umbrella = addTask({ slug: 'umbrella', children: ['- epic'] });
+  addTask({ slug: 'epic', parent: 'umbrella' });
+  const parentOf = async () => ((await json(h, worktreeOf(app, 'epic'), 'session').then(done)).ledgers as { parent: unknown }[])[0].parent;
+  const note = (text: string) => writeLedgerFile(umbrella, `${readLedgerFile(umbrella)}\n## Notes\n${text}\n`);
+
+  assert.deepEqual(await parentOf(), { slug: 'umbrella', main: app });
+  note('fleet thread T-1');
+  assert.deepEqual(await parentOf(), { slug: 'umbrella', main: app, fleet: { thread: 'T-1' } });
+  writeLedgerFile(umbrella, readLedgerFile(umbrella).replace('fleet thread T-1', 'fleet thread T-1\nfleet thread T-2 environment E-2'));
+  assert.deepEqual(await parentOf(), { slug: 'umbrella', main: app, fleet: { thread: 'T-2', environment: 'E-2' } });
+});
+
 test('session --json names the main checkout of the repo that holds the folder, and none outside a repo', async (t) => {
   const { h, app, addTask } = setup(t);
   addTask({ slug: 'epic' });

@@ -31,14 +31,18 @@ Steps 2 and 3 of section 2 ask their own questions.
 ## 1. Find the threads
 
 The parent ledger also records the thread that runs this command, as a note
-`fleet thread <thread id>`; the latest such note counts. This thread's id
+`fleet thread <thread id>`, which may end with `environment <environment id>`;
+the latest such note counts. This thread's id
 is in `$T3CODE_THREAD_ID`. Read the notes with `ledger show <parent>`. When
 the latest one names another thread, call `t3_thread_read` with that thread
 id and `limit` 1. When its `activeRunId` is not null, that thread runs this
 command already: tell the operator its link in one line, and stop. When the
-latest note does not name this thread, record it:
-`ledger notes note --task <parent> "fleet thread $T3CODE_THREAD_ID"`.
-Retiring a child task then prints a line that wakes this thread.
+latest note does not name this thread, call `t3_environment_links` and take
+its `environmentId`, the id of this machine, then record the thread:
+`ledger notes note --task <parent> "fleet thread $T3CODE_THREAD_ID environment <environment id>"`.
+When that call fails, record `"fleet thread $T3CODE_THREAD_ID"` instead.
+Retiring a child task then prints a line that wakes this thread, and a
+child that asks a question wakes it too, even from another machine.
 
 The parent ledger records each thread this command started, as a note
 `fleet started <child> in thread <thread id>`. Read them with
@@ -171,6 +175,18 @@ list, was started by hand. Do not watch it; name it once in the first report.
 
 ## 3. Wait in rounds
 
+While any child thread runs, keep one scheduled wake for this thread, in
+case no other wake comes. Read the parent ledger's latest note
+`fleet wake <scheduled task id> thread <thread id>`. When its thread is this
+thread, `$T3CODE_THREAD_ID`, call `schedule_task` with that
+`scheduledTaskId` and `enabled: true`. When it names another thread, or has
+no thread, call `schedule_task` with its `scheduledTaskId` and
+`enabled: false`, as that wake would run in the other thread. Then make a new
+one. To make one, call `schedule_task` with
+`schedule: {type: "interval", everyMs: 1200000}`, `bindToCurrentThread: true`
+and the prompt `/ledger-t3:fleet <parent>`, then record the id it returns:
+`ledger notes note --task <parent> "fleet wake <scheduled task id> thread $T3CODE_THREAD_ID"`.
+
 `t3_thread_wait` returns when a run ends, not when a thread asks a question.
 So wait in rounds. A thread set aside for a permission prompt may still be
 working, so each round treats it as in steps 1 to 3 below: answer what it
@@ -201,6 +217,12 @@ is set aside for a permission prompt or ten rounds in a row changed nothing.
 
 A request holds one or more questions. `read` gives each question its
 `id`, its options and whether it is multi-select.
+
+A wake whose message says a child "asks a question" names that child: find
+its thread in the list, read its pending question with `t3_pending_request`,
+and answer it as below. For a child in the dispatched list, use the thread
+its `fleet dispatched` note names, and pass the `environmentId` that
+`t3_environment_links` gives that note's `<host>` to each T3 call for it.
 
 - First read that thread's newest items with `t3_thread_read`, back to the
   last answer you gave it. When one shows a command that exited 6, or says a
@@ -238,8 +260,12 @@ mark. A child whose latest note is `fleet dispatching` gets 🟡 and
 `launch result unknown on <host>`.
 
 Stop when no thread is left to watch, or every thread waits for a person.
+When no child thread runs any more, pause the scheduled wake first:
+`schedule_task` with the `scheduledTaskId` of the latest `fleet wake` note
+and `enabled: false`.
 When children are still waiting, say which, and what for: a set-aside
 thread, a task in `blocked`, or a child held back because it overlaps
 another that runs, here or on another machine. End with
-one line: retiring a child task wakes this thread, which then starts what
-can start next.
+one line: retiring a child task, or a child asking a question, wakes this
+thread, and so does a scheduled wake every 20 minutes while a child runs;
+this thread then answers or starts what can start next.

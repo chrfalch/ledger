@@ -103,3 +103,27 @@ test('fleet.md says tree show --json lists no grandchild, as the core gives it, 
   assert.ok(find.includes("`ledger tree show <parent> --json` lists only the parent's own children, not theirs, and no `ledger tree` command lists those."), find);
   assert.ok(find.includes('tell the operator once which children those are, and that this run does not check them.'), find);
 });
+
+test('fleet.md records this machine in the fleet thread note, from t3_environment_links', () => {
+  const find = section(1);
+  assert.ok(find.includes('t3_environment_links'), find);
+  assert.ok(find.includes('fleet thread $T3CODE_THREAD_ID environment <environment id>'), find);
+});
+
+test('fleet.md keeps one scheduled wake every 20 minutes while a child runs, and pauses it when none does', () => {
+  const rounds = section(3) + section(5);
+  for (const named of ['schedule_task', '1200000', 'fleet wake', 'enabled: false']) assert.ok(rounds.includes(named), `sections 3 and 5 do not name ${named}`);
+});
+
+test('fleet.md records the thread of its scheduled wake, and makes a new wake when the thread changed', () => {
+  const rounds = section(3).replace(/\s+/g, ' ');
+  assert.ok(rounds.includes('"fleet wake <scheduled task id> thread $T3CODE_THREAD_ID"'), rounds);
+  assert.ok(rounds.includes('`fleet wake <scheduled task id> thread <thread id>`'), rounds);
+  assert.match(rounds, /its thread is this thread/);
+  assert.match(rounds, /`enabled: false`[^.]*\. Then make a new one/);
+  assert.doesNotMatch(FLEET, /'fleet wake <scheduled task id>'/);
+});
+
+test('fleet.md answers a wake that says a child asks a question', () => {
+  assert.ok(section(4).includes('asks a question'), section(4));
+});

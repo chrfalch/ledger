@@ -205,7 +205,8 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
  * hands it on. With no `t3`, the session runs outside T3 Code: there is no t3-code server to call. In T3, t3_thread_list
  * names `thread`, THREAD unless given, as the calling thread, and answers with an error where `t3` fails. `machines` gives
  * the linked T3 environments the t3-code server answers with; `t3Calls` records those calls, `mcpCalls` every MCP call, to
- * any server, answered or denied, and `launches` each launch.
+ * any server, answered or denied, `launches` each launch, and `sends` each t3_thread_send, which fails where `t3` does
+ * and never answers with `sendHangs`.
  * `files` are the files fs.read finds, by path, which fs.stat calls files. `missing` are folders fs.stat does not find,
  * where no process starts.
  */
@@ -220,7 +221,8 @@ export function world(
     machines,
     files = {},
     missing = [],
-  }: { cwd: string; t3?: 'renames' | 'fails'; thread?: string | null; listedAs?: 'text'; machines?: FakeMachines; files?: Record<string, string>; missing?: string[] },
+    sendHangs = false,
+  }: { cwd: string; t3?: 'renames' | 'fails'; thread?: string | null; listedAs?: 'text'; machines?: FakeMachines; files?: Record<string, string>; missing?: string[]; sendHangs?: boolean },
 ) {
   let cwd = startCwd
   let sessionId = 'session-1'
@@ -233,6 +235,7 @@ export function world(
   const t3Calls: { tool: string; args: Record<string, unknown> }[] = []
   const mcpCalls: { server: string; tool: string; args: Record<string, unknown> }[] = []
   const launches: Record<string, unknown>[] = []
+  const sends: Record<string, unknown>[] = []
   const skills: { skill: string; args?: string }[] = []
   const reminders: string[] = []
   let markdown: { command: string; args?: string } | undefined
@@ -305,6 +308,11 @@ export function world(
   on('mcp.call', async (_, e) => {
     mcpCalls.push({ server: e.server, tool: e.tool, args: e.args })
     if ((t3 === undefined && machines === undefined) || e.server !== 't3-code') return { deny: `no MCP server ${e.server}` }
+    if (e.tool === 't3_thread_send') {
+      sends.push(e.args)
+      if (sendHangs) return new Promise<never>(() => {})
+      return { value: { content: [{ type: 'text', text: JSON.stringify({ threadId: e.args.threadId }) }], isError: t3 === 'fails' } }
+    }
     if (machines !== undefined && MACHINE_TOOLS.has(e.tool)) {
       t3Calls.push({ tool: e.tool, args: e.args })
       if (e.tool === 't3_thread_launch') launches.push(e.args)
@@ -341,6 +349,7 @@ export function world(
     t3Calls,
     mcpCalls,
     launches,
+    sends,
     skills,
     /** Each context block a prompt submit carried for the model. */
     reminders,

@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordOf, stageOf, statusLineText, taskTitle } from './awareness.js';
+import { fleetThreadOf, parseRecord, type FleetThread } from './record.js';
 import { AUTONOMY_LEVEL_NAMES } from './autonomy.js';
 import { autoClean, cleanScratch } from './cleanup.js';
 import { claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask, requiredSession, touchAll, touchTask, type AllResult } from './claims.js';
@@ -88,7 +89,7 @@ import { namedRepos, ownLedger, shownLedger } from './show.js';
 import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runClock, runConsole, runEnv } from './run-io.js';
 import { DEFAULT_PORT, serve } from './serve.js';
-import { forgetCreatedCopies, type LedgerStore } from './store.js';
+import { forgetCreatedCopies, keyAndAliases, type LedgerStore } from './store.js';
 import { initSync, pullAfterMiss, pullLedgers, syncInBackground, syncLedgers } from './sync.js';
 import {
   autoPrune,
@@ -336,6 +337,24 @@ function parent(context: Context, name: string) {
 }
 
 /**
+ * The fleet thread that the parent of `task` records, read from the parent's active ledger, else its backlog one. The
+ * session hook runs this on every question, so it reads only the parent's repo, with no git per task and no archive.
+ */
+function parentFleet(store: LedgerStore, task: Task): FleetThread | undefined {
+  const parent = task.ledger.location.parent;
+  if (parent === undefined) return undefined;
+  const aliases = store.aliases.read();
+  const repo = parent.main === undefined ? task.repo : repoKey(parent.main);
+  const repos = keyAndAliases(aliases, aliases.get(repo) ?? repo);
+  const stored = [store.active, store.backlog].flatMap((place) => repos.flatMap((each) => place.list(each))).find(({ name, text }) => (parseLedger(text).slug ?? name) === parent.slug);
+  return stored === undefined ? undefined : fleetThreadOf(parseRecord(stored.text));
+}
+
+function withParentFleet(row: ReturnType<typeof listed>, fleet: FleetThread | undefined): ReturnType<typeof listed> & { parent?: { fleet?: FleetThread } } {
+  return fleet === undefined || row.parent === undefined ? row : { ...row, parent: { ...row.parent, fleet } };
+}
+
+/**
  * The ledgers a session in `folder` works on, as `ledger hook session-start` finds them; none when the folder is gone.
  * `main` is the main checkout of the repo that holds the folder.
  */
@@ -351,7 +370,7 @@ function session(store: LedgerStore, folder: string) {
     own: found.own,
     ...(title === undefined ? {} : { title }),
     ledgers: found.tasks.map((task) => ({
-      ...listed(task),
+      ...withParentFleet(listed(task), parentFleet(store, task)),
       children: task.ledger.children.map(({ slug, main, mark }) => ({
         slug,
         ...((main ?? task.main) === undefined ? {} : { main: main ?? task.main }),

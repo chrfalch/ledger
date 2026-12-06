@@ -805,6 +805,11 @@ T3 Code refuses the launch, fleet records
 error, such as a timeout, fleet does not start that child again, and reports
 its launch result as unknown, so that you check the other machine.
 
+A child task that asks a question wakes the fleet's thread, even from another
+machine, so the fleet answers it or asks you. While a child runs, the fleet
+also wakes itself every 20 minutes, and it pauses that wake when no child
+runs any more.
+
 `ledger dispatch pick <slug> --json` shows the choice without starting
 anything. `pick` names the machine, `ask` says whether go asks first,
 `candidates` lists each machine that can take the task with its running
