@@ -3,6 +3,7 @@ import type { EngineInterface, PluginState, ToolCallResult } from 'claude-code'
 import { launchTarget, ledgerJson, message, type DispatchTask, type LocalPick, type Picked, type TreeRun } from './cli'
 import {
   askHereMessage,
+  childAskHereMessage,
   childPickFailedMessage,
   childStartFailedMessage,
   childPickLaterMessage,
@@ -276,6 +277,7 @@ async function startChild($: EngineInterface, run: ParentRun, child: DispatchTas
   const { pick, task } = picked
   if (!isTask(task)) return pickWithoutTaskMessage(target, pick.host)
   if (pick.here) {
+    if (picked.ask && picked.askReason !== undefined) return childAskHereMessage(target, picked.askReason, run.parent)
     const site = localSite(run.live, pick, task)
     return site === undefined ? noLocalProjectMessage(task, pick.host) : await launchChild($, run, site, task)
   }
@@ -285,7 +287,7 @@ async function startChild($: EngineInterface, run: ParentRun, child: DispatchTas
   run.offered = true
   const local = picked.candidates.find(candidate => candidate.here)
   const remote = picked.candidates.find(candidate => candidate.host === pick.host)
-  return childPickMessage(task, pick.host, remote?.busy ?? null, local?.busy, run.parent)
+  return childPickMessage(task, pick.host, remote, local, run.parent)
 }
 
 /**

@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, ran, session, started, world, type FakeMachines, type Reply } from './fake-ledger.test-helper'
-import { childPickMessage, launchedMessage, launchFailedMessage, launchUnpickedMessage, parentRunFailedMessage } from './instructions'
+import { childAskHereMessage, childPickMessage, launchedMessage, launchFailedMessage, launchUnpickedMessage, parentRunFailedMessage } from './instructions'
 
 // /ledger:go of a parent in T3 starts each child that `ledger tree run` names in a T3 thread of its own, which asks this
 // thread, not the operator, its questions; the session stays on the parent.
@@ -36,8 +36,8 @@ const LIVE = ['dispatch', 'live', JSON.stringify(snapshot), '--json'].join(' ')
 
 const remote = { host: 'mini', here: false, environmentId: 'env-mini', projectId: 'p-mini', runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
 const candidates = [
-  { host: 'mini', here: false, busy: 0, freeGb: 120, lowDisk: false },
-  { host: 'desk', here: true, busy: 2, freeGb: 300, lowDisk: false },
+  { host: 'mini', here: false, busy: 0, capacity: 4, freeGb: 120, lowDisk: false },
+  { host: 'desk', here: true, busy: 2, capacity: 2, freeGb: 300, lowDisk: false },
 ]
 const child = (slug: string) => ({ slug, key: REPO_KEY, main: MAIN })
 const picked = (slug: string, ask: boolean): Reply => done({ pick: remote, ask, candidates, excluded: [], task: child(slug) })
@@ -133,7 +133,7 @@ for (const path of ['typed', 'Skill'] as const) {
       'ledger: none',
       'parent-run: epic',
       `child: ${launchedMessage(child('c1'), 'mini', 't3://env-mini/thread-9', FROM)}`,
-      `child: ${childPickMessage(child('c2'), 'mini', 0, 2, 'epic')}`,
+      `child: ${childPickMessage(child('c2'), 'mini', candidates[0], candidates[1], 'epic')}`,
       'running: c0',
     ])
   })
@@ -303,10 +303,33 @@ test('/ledger:go of a parent launches a child picked for this machine with the r
   expect(w.launches.map(({ environmentId, runtimeMode }) => ({ environmentId, runtimeMode }))).toEqual([{ environmentId: HERE, runtimeMode: 'approval-required' }])
 })
 
+const HEAVY_REASON = 'A heavy task needs 32 GB of memory, and no machine that can take it has that much: this machine has 16 GB.'
+
+test('/ledger:go of a parent launches no child picked for this machine with a reason to ask, and hands go.md that reason for the operator', plugins, async ($, on) => {
+  const pick = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }
+  const askedHere = done({ pick, ask: true, askReason: HEAVY_REASON, candidates, excluded: [], task: child('c1') })
+  const w = parentWorld(on, { ...treeRun(['c1']), [`dispatch pick c1@${REPO_KEY} --json`]: askedHere })
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toEqual([])
+  expect(noteCalls(w)).toEqual([])
+  expect(goMdArgs(w, 'typed')?.split('\n')).toEqual(['task: epic', 'ledger: none', 'parent-run: epic', `child: ${childAskHereMessage(`c1@${REPO_KEY}`, HEAVY_REASON, 'epic')}`])
+  expect(childAskHereMessage(`c1@${REPO_KEY}`, HEAVY_REASON, 'epic')).toContain(HEAVY_REASON)
+})
+
+test('/ledger:go of a parent asks where to start a child with the running threads of each machine out of its capacity', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRun(['c2']), ...picks('c2', true) })
+
+  const { prompt } = await goEpic($, w, 'typed')
+
+  expect(prompt).toContain(`"Start c2@${REPO_KEY} on mini? Running threads: 0 of 4 there, 2 of 2 here."`)
+})
+
 test('after the operator picks "Start on mini" for a child of a parent run, its launch carries --from and is noted in the parent ledger', plugins, async ($, on) => {
   const note = launchNote('c2', 'env-mini')
   const w = parentWorld(on, { ...treeRun(['c2']), ...picks('c2', true), ...noted(note) })
-  const question = `Start c2@${REPO_KEY} on mini? Running threads: 0 there, 2 here.`
+  const question = `Start c2@${REPO_KEY} on mini? Running threads: 0 of 4 there, 2 of 2 here.`
   w.answerQuestion({ answers: { [question]: 'Start on mini (Recommended)' } })
 
   await goEpic($, w, 'typed')

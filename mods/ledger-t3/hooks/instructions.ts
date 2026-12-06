@@ -109,8 +109,6 @@ export const LAUNCH_FROM_SUBAGENT =
 export const relayedHereMessage = (target: string, from?: string): string =>
   `${from === undefined ? 'Another machine picked this machine' : 'The T3 thread of its parent task picked this machine'} for ${target} and started this thread for it. Run /ledger:go ${target} --here${from === undefined ? '' : ` --from ${from}`} now with the Skill tool, before anything else.`
 
-const busyText = (busy: number | null | undefined): string => (busy === null || busy === undefined ? 'unknown' : String(busy))
-
 const loadText = (candidate: DispatchCandidate | undefined): string =>
   candidate === undefined || candidate.busy === null ? 'unknown' : `${candidate.busy} of ${candidate.capacity}`
 
@@ -121,6 +119,13 @@ export const dispatchLine = (host: string, there: DispatchCandidate | undefined,
 /** A pick of this machine that asks the operator first, with `reason`, as when no machine has the memory for a heavy task. */
 export const askHereMessage = (target: string, reason: string): string =>
   `${sentence(reason)} Nothing was started. Tell the operator this reason. Only the operator can start it here: the operator may type /ledger:go ${target} --here to start it here.`
+
+/**
+ * A pick of this machine for a child of a parent run that asks the operator first. The operator's /ledger:go --here in
+ * this thread would move this session off the parent, so it belongs in a new thread.
+ */
+export const childAskHereMessage = (target: string, reason: string, parent: string): string =>
+  `${sentence(reason)} Nothing was started for ${target}. Tell the operator this reason. Only the operator can start it here: the operator may type /ledger:go ${target} --here in a new T3 thread on this machine, not in this thread, which stays on ${parent}.`
 
 export const launchedMessage = (task: DispatchTask, host: string, thread: string, from?: string): string =>
   `Started ${task.slug} on ${host}: a new T3 thread there runs ${relayedGo(task, from)}: ${thread}. This session and its task are unchanged, and nothing was claimed here.`
@@ -189,9 +194,9 @@ export const notInBacklogMessage = (target: string): string => `ledger dispatch 
  * The question where to start a child of a parent run, which the operator answers in this turn, after the other children
  * of the run launched.
  */
-export const childPickMessage = (task: DispatchTask, host: string, there: number | null, here: number | null | undefined, parent: string): string => {
+export const childPickMessage = (task: DispatchTask, host: string, there: DispatchCandidate | undefined, here: DispatchCandidate | undefined, parent: string): string => {
   const target = launchTarget(task)
-  return `${task.slug} waits for the operator's pick of a machine. Ask the operator with AskUserQuestion: "Start ${target} on ${host}? Running threads: ${busyText(there)} there, ${busyText(here)} here." The hook takes an answer only to a question that names ${target}. Give two options: "${startOnOption(host)} (Recommended)", described as starting ${task.slug} in a new T3 thread on ${host} that sends this thread its questions, and "Close", described as starting nothing for ${task.slug} now. If the operator picks "${startOnOption(host)}", run /ledger:go ${target} --dispatch and give the reply's link. Once that launched ${task.slug}, run /ledger:go ${parent} again to start the children still waiting; do not wait for a retire.`
+  return `${task.slug} waits for the operator's pick of a machine. Ask the operator with AskUserQuestion: "Start ${target} on ${host}? Running threads: ${loadText(there)} there, ${loadText(here)} here." The hook takes an answer only to a question that names ${target}. Give two options: "${startOnOption(host)} (Recommended)", described as starting ${task.slug} in a new T3 thread on ${host} that sends this thread its questions, and "Close", described as starting nothing for ${task.slug} now. If the operator picks "${startOnOption(host)}", run /ledger:go ${target} --dispatch and give the reply's link. Once that launched ${task.slug}, run /ledger:go ${parent} again to start the children still waiting; do not wait for a retire.`
 }
 
 export const childStartFailedMessage = (target: string, error: string): string =>
