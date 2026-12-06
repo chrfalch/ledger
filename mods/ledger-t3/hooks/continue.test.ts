@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { LEDGER, sdkStart, started, terminalStart, THREAD, turnEnd, world, worktreeOf } from './fake-ledger.test-helper'
+import { LEDGER, MCP_TOOL_HOOKS, ran, sdkStart, started, terminalStart, THREAD, turnEnd, world, worktreeOf } from './fake-ledger.test-helper'
 
 // With no person at the prompt, the ledger mod's markdown tells the model to queue `go <slug>` in a fresh run of this T3
 // thread, and a queued go marks the arm the turn end completes as continued elsewhere, so the ledger mod does not clear.
@@ -308,3 +308,119 @@ for (const [what, start] of Object.entries(unknownThread)) {
     expect(w.events).toEqual(['clear'])
   })
 }
+
+// the go the add-on queues
+
+const engine = { plugins: [LEDGER, MCP_TOOL_HOOKS] }
+const GO_ARM = { mode: 'go', slug: 'kid', sessionId: 'session-1', typed: true } as const
+const SEND_GO_KID = { server: 't3-code', tool: 't3_thread_send', args: { threadId: THREAD, message: 'go kid', mode: 'queue', freshContext: true } }
+const sends = (w: ReturnType<typeof world>) => w.mcpCalls.filter(({ tool }) => tool === 't3_thread_send')
+
+test('a typed /ledger:go in a T3 thread whose model queued nothing has the add-on queue go <slug> in a fresh run of the thread, so the session does not clear', engine, async ($, on) => {
+  const w = world(on, GO_KID, { ...inT3, send: 'queues' })
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+
+  expect(sends(w)).toEqual([SEND_GO_KID])
+  expect(w.completed).toEqual([{ ...GO_ARM, phase: 'complete', continuedElsewhere: true }])
+  expect(w.events).toEqual([])
+})
+
+test('the go the add-on queued counts for its own arm only: a later typed /ledger:next with nothing queued clears', engine, async ($, on) => {
+  const w = world(on, GO_KID, { ...inT3, send: 'queues' })
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+  await $.command.run({ command: 'ledger:next', args: '' })
+  await $.turn.complete(turnEnd)
+
+  expect(w.completed).toEqual([
+    { ...GO_ARM, phase: 'complete', continuedElsewhere: true },
+    { ...NEXT_ARM, phase: 'complete' },
+  ])
+  expect(w.events).toEqual(['clear'])
+})
+
+test('a typed /ledger:go whose model already queued go <slug> gets no second send from the add-on', engine, async ($, on) => {
+  const w = world(on, GO_KID, { ...inT3, send: 'queues' })
+  t3Thread(on)
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.tool.call(queueGo('kid'))
+  await $.turn.complete(turnEnd)
+
+  expect(sends(w)).toEqual([])
+  expect(w.completed).toEqual([{ ...GO_ARM, phase: 'complete', continuedElsewhere: true }])
+  expect(w.events).toEqual([])
+})
+
+for (const [what, send] of [['refuses', undefined], ['answers with an error', 'errors']] as const) {
+  test(`a go the add-on queues that T3 ${what} continues nothing, so the session clears as before`, engine, async ($, on) => {
+    const w = world(on, GO_KID, { ...inT3, send })
+
+    await $.session.start(sdkStart)
+    await $.command.run({ command: 'ledger:go', args: 'kid' })
+    await $.turn.complete(turnEnd)
+
+    expect(sends(w)).toEqual([SEND_GO_KID])
+    expect(w.completed).toEqual([{ ...GO_ARM, phase: 'complete' }])
+    expect(w.events).toEqual(['clear'])
+  })
+}
+
+const noThread = {
+  'outside T3, where there is no t3-code server': { cwd: CWD },
+  'when t3_thread_list answers with an error': { cwd: CWD, t3: 'fails' },
+  'when t3_thread_list names no calling thread': { ...inT3, thread: null },
+} as const
+
+for (const [what, where] of Object.entries(noThread)) {
+  test(`a typed /ledger:go ${what} has the add-on queue nothing: the session clears`, engine, async ($, on) => {
+    const w = world(on, GO_KID, { ...where, send: 'queues' })
+
+    await $.session.start(sdkStart)
+    await $.command.run({ command: 'ledger:go', args: 'kid' })
+    await $.turn.complete(turnEnd)
+
+    expect(sends(w)).toEqual([])
+    expect(w.completed).toEqual([{ ...GO_ARM, phase: 'complete' }])
+    expect(w.events).toEqual(['clear'])
+  })
+}
+
+test('a /ledger:go with a person at the prompt has the add-on queue nothing: the session clears', engine, async ($, on) => {
+  const w = world(on, GO_KID, { ...inT3, send: 'queues' })
+
+  await $.session.start(terminalStart)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+
+  expect(sends(w)).toEqual([])
+  expect(w.events).toEqual(['clear'])
+})
+
+test('a typed /ledger:go that makes a new task has the add-on queue nothing, as go.md may not make it: the session clears', engine, async ($, on) => {
+  const w = world(on, { 'go kid --session session-1 --json': ran(2, JSON.stringify({ ok: false, error: 'no task kid' })) }, { ...inT3, send: 'queues' })
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+
+  expect(sends(w)).toEqual([])
+  expect(w.events).toEqual(['clear'])
+})
+
+test('a typed /ledger:next has the add-on queue nothing, as only a typed /ledger:go is continued by the add-on', engine, async ($, on) => {
+  const w = world(on, {}, { ...inT3, send: 'queues' })
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:next', args: '' })
+  await $.turn.complete(turnEnd)
+
+  expect(sends(w)).toEqual([])
+  expect(w.events).toEqual(['clear'])
+})

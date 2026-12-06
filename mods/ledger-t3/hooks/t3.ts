@@ -193,6 +193,19 @@ export async function currentT3ThreadId($: EngineInterface): Promise<string | un
   }
 }
 
+/**
+ * Queues `message` in a fresh run of the T3 Code thread `threadId`, which T3 starts once the thread's turn ends; false
+ * outside T3 or on a failure.
+ */
+export async function queueInFreshT3Run($: EngineInterface, threadId: string, message: string): Promise<boolean> {
+  try {
+    const { isError } = await $.mcp.call('t3-code', 't3_thread_send', { threadId, message, mode: 'queue', freshContext: true })
+    return !isError
+  } catch {
+    return false
+  }
+}
+
 /** Takes the settle off the calling T3 Code thread, so a task started in it after a retire keeps it active; false outside T3 or on a failure. */
 export async function unsettleT3Thread($: EngineInterface): Promise<boolean> {
   try {

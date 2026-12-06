@@ -1321,7 +1321,13 @@ Decided 2026-12-02:
   through the ledgers that name it (D65). This machine claims nothing, and the new thread claims the
   task there. T3 delivers the message as a plain prompt after its relay
   line, so the receiving machine accepts the relayed
-  `/ledger:go <slug>@<key> --here` as the pick for that task for that turn. The
+  `/ledger:go <slug>@<key> --here` as the pick for that task for that turn.
+  The new thread then goes on in a fresh session by itself. At the end of
+  that turn, the add-on queues `go <slug>` in the same thread with
+  `t3_thread_send`, in mode `queue` and with `freshContext`, from a hook.
+  The model is still told to queue it, as a fallback. The add-on sends only
+  when it recorded no send from the model. When the add-on's send fails
+  after an answered turn, the session clears and logs `Type: go <slug>`. The
   model may answer the question only with the option the operator picked,
   and an offer ends with the turn. A "Start on <host>" answer approves that
   host's environment, for the task the pick resolved, only: when a newer
@@ -1373,7 +1379,8 @@ Decided 2026-12-02:
   machines this machine may start work on, and with what runtime mode, is
   this machine's choice. A task never moves off an offline host, because its
   worktree and claim are there. Cloning on a remote machine waits for its
-  own task.
+  own task. The hook queues `go <slug>` because a model that skipped that
+  step left a dispatched thread stopped, with no person there to type it.
 - **D51** `/ledger-t3:status` lists the T3 Code threads of this machine and
   of every reachable linked machine in one answer, built by a hook, not by
   the model. It leaves out subagent threads and settled threads. It keeps a

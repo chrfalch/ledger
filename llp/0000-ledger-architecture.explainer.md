@@ -996,14 +996,30 @@ session. The agent follows it. As its last tool call, it sends `go <slug>` to
 its own thread with `t3_thread_send`, in mode `queue` and with
 `freshContext`. T3 starts that message in a fresh session once the turn ends.
 The add-on's `tool.call` handler records the slug in its own state when that
-call goes through and matches the armed slug. The add-on does not detect T3
-any other way: the tool call is the signal. When the tool is missing or the
+call goes through and matches the armed slug. When the tool is missing or the
 call fails, the agent's last line asks the operator to type `go <slug>`.
+
+The agent can skip that call, and a thread with no person at the prompt then
+stops. So for a typed `/ledger:go` of a task that exists, the add-on queues
+`go <slug>` itself at the turn end. A go that makes a new task gets no such
+send, as go.md may not make the task. The add-on sends only when it
+recorded no send from the agent. An agent's send that went through but
+was not recorded still gets a second `go <slug>`: one from a subagent, one
+not in mode `queue` or without `freshContext`, or one whose thread lookup or
+state write failed. It asks `t3_thread_list` for the calling thread
+and sends to it with `t3_thread_send`, in mode `queue` and with
+`freshContext`. Outside a T3 thread, or when the send fails, it queues
+nothing. The agent's own send stays as a fallback, and the only signal for a
+typed `/ledger:next`.
 
 The hand-off is a state write. At the turn end, `completeArm` in the core's
 `register.ts` writes `ledger.armed` once more with `phase: 'complete'` and
 reads it back. The add-on's `state.set` handler on that key adds
-`continuedElsewhere: true` when it recorded a queued send for the same slug.
+`continuedElsewhere: true` when it recorded a queued send for the same slug,
+or when its own send went through and the record could be cleared. It sends
+from that handler because the
+core decides whether to clear only after it reads the arm back, so the send
+always lands first.
 It goes through the core's write because a plugin cannot write another
 plugin's state, and a `state.set` hook that rewrites the value is the
 engine's way to change it. For an arm continued elsewhere, the core releases
