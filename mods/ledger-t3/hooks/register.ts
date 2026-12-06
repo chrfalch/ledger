@@ -19,7 +19,7 @@ import { CONTINUE_TYPED, DEPLOY_IN_T3, DISPATCH_FIELD, DISPATCH_IN_T3, goCheckFa
 import { readSession, type Session } from './session'
 import { dispatchPickSlug, isLedgerRetire, runsDispatchPick, runsLedgerRetire } from './shell'
 import { statusText } from './status'
-import { currentT3ThreadId, liveFileFresh, readLiveMachines, renameT3Thread, settleT3Thread, unsettleT3Thread } from './t3'
+import { currentT3ThreadId, liveFileFresh, queueInFreshT3Run, readLiveMachines, renameT3Thread, settleT3Thread, unsettleT3Thread } from './t3'
 
 const threadTitle = { plugin: 'ledger-t3', key: 'threadTitle' } as const
 const queued = { plugin: 'ledger-t3', key: 'queued' } as const
@@ -35,6 +35,12 @@ const typedSwitch = (arm: Arm | undefined): arm is Extract<Arm, { mode: 'next' |
 
 async function armed($: EngineInterface): Promise<Arm | undefined> {
   return (await $.state.get(ledgerArmed)).value
+}
+
+/** Queues `go <slug>` in a fresh run of the calling T3 Code thread, as the model is told to; false outside a thread or on a failure. */
+async function queueGo($: EngineInterface, slug: string): Promise<boolean> {
+  const thread = await currentT3ThreadId($)
+  return thread !== undefined && (await queueInFreshT3Run($, thread, `go ${slug}`))
 }
 
 /**
@@ -124,15 +130,19 @@ export const register: Register = on => {
 
   // A queued go counts for the arm it was sent under only. When the turn end completes that arm, the task continues in
   // the run T3 starts, so the ledger mod must not clear the session or send `go <slug>` itself.
+  // A typed /ledger:go of an existing task whose model queued nothing has the go queued here. A new task is left out, as
+  // go.md may not make it. The ledger mod reads the completed arm back before it decides to clear, so this send lands first.
   // A queued record that cannot be read or cleared marks nothing, as a record left behind would mark a later arm of the
   // same task. The session then clears, though T3 may still start the queued run.
   on('state.set', { plugin: 'ledger', key: 'armed' }, async ($, e, next) => {
     const arm = e.value
     const forgetQueued = () => $.state.set(queued, null).then(() => true, () => false)
     if (arm?.phase === 'complete') {
-      const slug = await $.state.get(queued).then(({ value }) => value, () => undefined)
+      const recorded = await $.state.get(queued).then(({ value }) => value ?? null, () => undefined)
+      const continued =
+        recorded === arm.slug || (recorded === null && typedSwitch(arm) && arm.mode === 'go' && !('isNew' in arm) && (await queueGo($, arm.slug)))
       const forgotten = await forgetQueued()
-      return next(forgotten && slug === arm.slug ? { ...e, value: { ...arm, continuedElsewhere: true } } : e)
+      return next(forgotten && continued ? { ...e, value: { ...arm, continuedElsewhere: true } } : e)
     }
     const written = await next(e)
     await forgetQueued()
