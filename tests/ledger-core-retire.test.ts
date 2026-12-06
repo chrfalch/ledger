@@ -7,6 +7,7 @@ import { REPO, snapshot } from './helpers.js';
 import { activeFile, archivedTask, asCli, backlogTask, git, home, LEDGER_BIN, ledger, ledgerText, lineWith, ok, putActive, readLedgerFile, repoKeyOf, repository, runInProcessWith, spawn, storeFolder, THIS_HOST, worktreeTask, writeLedgerFile, type Ran } from './ledger-core-fixtures.js';
 import { Failure } from '../tools/ledger/failure.js';
 import { fileStore } from '../tools/ledger/file-store.js';
+import { fleetThreadOf, parseRecord } from '../tools/ledger/record.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { executeRetire, planRetire, readRetire } from '../tools/ledger/retire.js';
 import { shellWord, type Context } from '../tools/ledger/write.js';
@@ -1040,8 +1041,8 @@ test('ledger retire marks a child retired in a parent in another repo, and copie
   assert.match(stdout, new RegExp(`^Parent epic @ ${lib.replaceAll('/', '\\/')} has no active children left\\. Finalize it from a session in ${lib.replaceAll('/', '\\/')} with the question from \`ledger task gate finalize epic\`\\.$`, 'm'));
 });
 
-const wakeLine = (thread: string, child: string, parent: string): string =>
-  `Wake the fleet of ${parent}: call t3_thread_send with threadId "${thread}", mode "queue" and message "Child ${child} of ${parent} was retired. Run /ledger-t3:fleet ${parent}."`;
+const wakeLine = (thread: string, child: string, parent: string, environment?: string): string =>
+  `Wake the fleet of ${parent}: call t3_thread_send with threadId "${thread}", ${environment === undefined ? '' : `environmentId "${environment}", `}mode "queue" and message "Child ${child} of ${parent} was retired. Run /ledger-t3:fleet ${parent}."`;
 
 function fleetChild(t: TestContext, ...threads: string[]) {
   const { h, app } = setup(t);
@@ -1063,6 +1064,31 @@ test('ledger retire wakes the fleet thread of the latest note when the parent re
   const stdout = ok(ledger(h, app, 'task', 'retire', 'part'));
   assert.ok(stdout.split('\n').includes(wakeLine('T-2', 'part', 'epic')), stdout);
   assert.doesNotMatch(stdout, /T-1/);
+});
+
+test('ledger retire names the environment of the fleet thread when the parent records one', (t) => {
+  const { h, app } = fleetChild(t, 'T-1 environment E-2');
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'part'));
+  assert.ok(stdout.split('\n').includes(wakeLine('T-1', 'part', 'epic', 'E-2')), stdout);
+});
+
+test('ledger retire wakes the latest fleet thread note, whether or not it names an environment', (t) => {
+  const withEnvironment = fleetChild(t, 'T-1', 'T-2 environment E-2');
+  assert.ok(ok(ledger(withEnvironment.h, withEnvironment.app, 'task', 'retire', 'part')).split('\n').includes(wakeLine('T-2', 'part', 'epic', 'E-2')));
+  const without = fleetChild(t, 'T-1 environment E-1', 'T-2');
+  const stdout = ok(ledger(without.h, without.app, 'task', 'retire', 'part'));
+  assert.ok(stdout.split('\n').includes(wakeLine('T-2', 'part', 'epic')), stdout);
+  assert.doesNotMatch(stdout, /E-1/);
+});
+
+test('fleetThreadOf reads the latest own fleet thread note and ignores one in a copied child report', () => {
+  const record = (...notes: string[]) => parseRecord(`${ledgerText({ slug: 'epic' })}\n## Notes\n${notes.map((note) => `${note}\n`).join('')}`);
+  assert.equal(fleetThreadOf(record()), undefined);
+  assert.deepEqual(fleetThreadOf(record('fleet thread T-1')), { thread: 'T-1' });
+  assert.deepEqual(fleetThreadOf(record('fleet thread T-1', 'fleet thread T-2 environment E-2')), { thread: 'T-2', environment: 'E-2' });
+  assert.deepEqual(fleetThreadOf(record('fleet thread T-1 environment E-1', 'fleet thread T-2')), { thread: 'T-2' });
+  assert.equal(fleetThreadOf(record('fleet thread T-1 environment')), undefined);
+  assert.deepEqual(fleetThreadOf(record('fleet thread T-1', '## Child reports', '### part', 'fleet thread T-9 environment E-9')), { thread: 'T-1' });
 });
 
 test('ledger retire of a child whose parent records no fleet thread wakes nothing', (t) => {

@@ -223,9 +223,11 @@ export const MCP_TOOL_HOOKS: { name: string; tier: 'user'; register: Register } 
  * `t3: <title>`. `organized` records each T3 settle or unsettle, as `settle <threadId>`, or the bare action for the calling
  * thread. `armed` records each arm the ledger mod writes, and `completed` each arm it completes at a turn end, as ledger-t3
  * hands it on. With no `t3`, the session runs outside T3 Code: there is no t3-code server to call. In T3, t3_thread_list
- * names `thread`, THREAD unless given, as the calling thread, and answers with an error where `t3` fails. `machines` gives
+ * names `thread`, THREAD unless given, as the calling thread, and answers with an error where `t3` fails. A mod's own
+ * t3_thread_send is refused unless `send` says T3 queues it or answers it with an error. `machines` gives
  * the linked T3 environments the t3-code server answers with; `t3Calls` records those calls, `mcpCalls` every MCP call, to
- * any server, answered or denied, and `launches` each launch.
+ * any server, answered or denied, `launches` each launch, and `sends` each t3_thread_send, which never answers with
+ * `sendHangs`.
  * `files` are the files fs.read finds, by path, which fs.stat calls files. `missing` are folders fs.stat does not find,
  * where no process starts. `folderKind` is the kind fs.stat answers for any other path; 'directory' unless given.
  */
@@ -237,11 +239,24 @@ export function world(
     t3,
     thread = THREAD,
     listedAs,
+    send,
     machines,
     files = {},
     missing = [],
     folderKind = 'directory',
-  }: { cwd: string; t3?: 'renames' | 'fails'; thread?: string | null; listedAs?: 'text'; machines?: FakeMachines; files?: Record<string, string>; missing?: string[]; folderKind?: string },
+    sendHangs = false,
+  }: {
+    cwd: string
+    t3?: 'renames' | 'fails'
+    thread?: string | null
+    listedAs?: 'text'
+    send?: 'queues' | 'errors'
+    machines?: FakeMachines
+    files?: Record<string, string>
+    missing?: string[]
+    folderKind?: string
+    sendHangs?: boolean
+  },
 ) {
   let cwd = startCwd
   let sessionId = 'session-1'
@@ -254,6 +269,7 @@ export function world(
   const t3Calls: { tool: string; args: Record<string, unknown> }[] = []
   const mcpCalls: { server: string; tool: string; args: Record<string, unknown> }[] = []
   const launches: Record<string, unknown>[] = []
+  const sends: Record<string, unknown>[] = []
   const skills: { skill: string; args?: string }[] = []
   const reminders: string[] = []
   let markdown: { command: string; args?: string } | undefined
@@ -326,6 +342,10 @@ export function world(
   on('mcp.call', async (_, e) => {
     mcpCalls.push({ server: e.server, tool: e.tool, args: e.args })
     if ((t3 === undefined && machines === undefined) || e.server !== 't3-code') return { deny: `no MCP server ${e.server}` }
+    if (e.tool === 't3_thread_send') {
+      sends.push(e.args)
+      if (sendHangs) return new Promise<never>(() => {})
+    }
     if (machines !== undefined && MACHINE_TOOLS.has(e.tool)) {
       t3Calls.push({ tool: e.tool, args: e.args })
       if (e.tool === 't3_thread_launch') launches.push(e.args)
@@ -340,6 +360,7 @@ export function world(
       const content = [{ type: 'text', text: JSON.stringify(listed) }]
       return { value: listedAs === 'text' ? { content, isError: t3 === 'fails' } : { content, structuredContent: listed, isError: t3 === 'fails' } }
     }
+    if (e.tool === 't3_thread_send' && send !== undefined) return { value: { content: [], isError: send === 'errors' } }
     if (e.tool !== 't3_thread_update' || e.args.action !== 'rename' || 'threadId' in e.args) return { deny: `unexpected T3 call: ${e.tool} ${JSON.stringify(e.args)}` }
     events.push(`t3: ${e.args.title}`)
     return { value: { content: [], isError: t3 === 'fails' } }
@@ -362,6 +383,7 @@ export function world(
     t3Calls,
     mcpCalls,
     launches,
+    sends,
     skills,
     /** Each context block a prompt submit carried for the model. */
     reminders,
