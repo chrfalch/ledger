@@ -33,7 +33,8 @@ after the PR merges. The full loop:
    Answer `yes`.
 6. After the PR merges, the agent asks one question with check boxes: retire
    this task, retire other finished tasks, start the next task. Tick the ones
-   you want. The agent retires first and starts the next task last. A retire
+   you want. The agent retires first and starts the next task last. A child
+   task offers no sibling to start: it hands back to its parent. A retire
    archives the ledger and removes the worktree. The agent never forces a
    retire; when one would need `--force`, it fixes the cause or asks you.
 
@@ -302,7 +303,7 @@ without a prompt box, such as SDK hosts, still show them.
 | `/ledger:task --here [<slug>]` | Gives the linked worktree this session is in a ledger, instead of a new worktree. Without a slug, the task takes the branch name without its owner prefix. It refuses the main checkout and a worktree that already has a ledger. The reply is the path of the new ledger. |
 | `/ledger:update` | Writes the step status, the subagent reports, the decisions and the next step to the task's ledger. After a review with work left, the reply is the clear-point question: save, clear and continue, not now, or close. Otherwise it says only that the ledger is updated. With no ledger in the working directory, the agent creates nothing and tells you to use `/ledger:task`. |
 | `/ledger:close` | Writes the ledger the same way, then clears the session. Type `go` later to continue. It never starts a task: with no ledger in the worktree, it prints why and does nothing. |
-| `/ledger:next` | Writes the ledger the same way, clears the session, then sends `go <name>`, so the fresh session continues from the next step. When every step is done, it first says how to retire the task, and deletes its build folders as every finished turn does. Like `/ledger:close`, it never starts a task. |
+| `/ledger:next` | Writes the ledger the same way, clears the session, then sends `go <name>`, so the fresh session continues from the next step. When every step is done, it first says how to retire the task, and deletes its build folders as every finished turn does. For a child task, it says that control goes back to its parent, and names no other child task. Like `/ledger:close`, it never starts a task. |
 
 ### Switching and parking
 

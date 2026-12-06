@@ -183,9 +183,9 @@ in the fresh session on how to finish the task with the finalize question:
 A branch is merged when it has no commits ahead of the default branch on
 origin, or when a PR from it was merged. This is the rule `/ledger:retire` uses.
 
-For a child task, a second line names the parent's next child task that has not
-started and says to start it with `/ledger:go <parent>`, or says that the parent
-has no child task left to start.
+For a child task, a second line says that control goes back to its parent,
+which starts its next child: ``<child> is a child task of <parent>: control goes
+back to <parent>, which starts its next child.`` It names no other child task.
 
 A session sees only the ledgers of its own repo. `/ledger:all` lists every task
 ledger on the machine, from every repo, with its next step. It prints one table
@@ -912,14 +912,17 @@ The other commands show the relation too:
 When a child task merges, retire it with `/ledger:retire <child>`. Its
 line in the parent ledger, with or without a started mark, becomes
 `- <child> (retired YYYY-MM-DD)`. A started child task still counts as
-active. When no
-active child task remains, the command prints:
+active. The retire then hands control back to the parent. When the parent
+ledger names a T3 thread, the command prints a line that tells the agent to
+wake that thread with `t3_thread_send`, also when the parent runs on another
+machine. Without a thread, it prints:
 
 ```
-Parent <parent> has no active children left. Finalize it with the question from `ledger task gate finalize <parent>`.
+Hand back to <parent>: continue it in its own session.
 ```
 
-It does not retire the parent task itself. To retire a parent task that still
+A child task never retires or finalizes its parent, and never starts the
+parent's next child task. To retire a parent task that still
 has active child tasks, add `--force`; without it the command refuses.
 `--dry-run` names those child tasks. Only direct child tasks count, here and
 in the `parent of <n>` count.

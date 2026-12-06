@@ -262,11 +262,8 @@ export function retireHint(slug: string, branch: BranchFacts): string {
   return `Task ${slug} is finished. Ask ${finalize}`
 }
 
-/** `parent` and `child` as the operator types them; `child` is undefined when none is left to start. */
-export const nextChildHint = (parent: string, child: string | undefined): string =>
-  child === undefined
-    ? `Parent ${parent} has no child task left to start.`
-    : `Parent ${parent} has a child task that has not started: ${child}. Start it with \`/ledger:go ${parent}\`.`
+/** For a finished child task: its parent, not the child, starts the parent's next child. `parent` as the operator types it. */
+export const handBackHint = (child: string, parent: string): string => `${child} is a child task of ${parent}: control goes back to ${parent}, which starts its next child.`
 
 /** The clear-point option in a question box; a pick of it lets the model start /ledger:next once. */
 export const CLEAR_POINT_OPTION = 'Save, clear and continue'
@@ -289,7 +286,7 @@ export const HELP = [
   "- `/ledger` — Show the goal, current step and next step of each task ledger this session works on: its own, or in a main checkout those of every linked worktree. `/ledger <name>` shows those whose slug holds <name>.",
   '- `/ledger:task` — Add a separate task to the backlog: a ledger only, with no branch or worktree yet. `/ledger:go <slug>` starts it. With no current ledger, it starts the task at once and continues in this session. `--here` adds a ledger to this worktree instead. Labels you name, such as sdk-59, go on the task; `ledger notes label add|remove` changes them later.',
   "- `/ledger:update` — Write the latest results to this task's ledger. Without one, it points to `/ledger:task`.",
-  "- `/ledger:next` — Write this task's ledger, clear the session, and continue from the next step. When every step is done, it first says how to retire the task. For a child task, it also names the next child task of its parent that has not started.",
+  "- `/ledger:next` — Write this task's ledger, clear the session, and continue from the next step. When every step is done, it first says how to retire the task. For a child task, it hands control back to its parent and names no other child task.",
   "- `/ledger:close` — Write this task's ledger, then clear the session.",
   "- `/ledger:go <slug>` — Write this task's ledger, clear the session, and continue in the task named <slug>. When no task has that name, the agent first makes it, with a goal written from the conversation. A backlog task first gets its branch and worktree, which works only from a session in its repository. A child task is marked started in its parent ledger. A parent task starts its first child task not yet started instead; a parent task in the backlog with none left stays there. A child task in another repository gets its worktree there, and the session stays here; so does a task named `<slug>@<path>`, of the repository that holds <path>. When every step of this task is done, it first says how to retire it.",
   "- `/ledger:park [<slug>] <reason>` — Mark a task parked. Without a slug it writes this task's ledger, parks it, then clears the session.",

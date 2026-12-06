@@ -1323,11 +1323,10 @@ function firstToStart(tasks: Task[], parent: Linked, blocked: Blocked[], chain: 
 }
 
 /**
- * The task `ledger tree next` would start under `parent`, with `skip` passed over; it starts nothing. `repoOf` tells the
- * repo of a checkout, by git unless the caller must read the store alone.
+ * The task `ledger tree next` would start under `parent`; it starts nothing. `repoOf` tells the repo of a checkout, by git
+ * unless the caller must read the store alone.
  */
-export const nextToStart = (tasks: Task[], parent: Linked, skip?: Ref, repoOf: RepoOf = repoKey): Ref | undefined =>
-  firstToStart(tasks, parent, [], skip === undefined ? [parent.ref] : [parent.ref, skip], repoOf)?.at(-1);
+export const nextToStart = (tasks: Task[], parent: Linked, repoOf: RepoOf = repoKey): Ref | undefined => firstToStart(tasks, parent, [], [parent.ref], repoOf)?.at(-1);
 
 /** What `ledger tree order` set: the children of `parent`, first to last. */
 export type OrderResult = { action: 'order'; parent: Ref; children: Ref[] };

@@ -175,7 +175,7 @@ test('a finished task ends with a Retire or Keep question, then a tick list of t
   const bullet = checkpointBullet('**End of task.**');
   assert.match(bullet, /When a task becomes done, [^]*ask the questions `ledger task gate finalize` prints, in one widget\. Each chosen option is the operator's approval to run it; Keep retires nothing\./);
   assert.match(bullet, /Start the next task, if ticked\./);
-  assert.match(bullet, /On "Finalize <parent>", ask `ledger task gate finalize <parent>` and repeat these steps for the parent\./);
+  assert.doesNotMatch(bullet, /Finalize <parent>/);
   assert.match(bullet, /Each chosen option is the operator's approval to run it; Keep retires nothing\./);
 });
 
@@ -258,10 +258,18 @@ test('resuming continues from the ledger for go, go <slug> and a backlog task', 
   assert.match(bullet, /A backlog task has no worktree: run `\/ledger:go <slug>` yourself\./);
 });
 
-test('/ledger:help says /ledger:next names the next child task of a finished child task', () => {
+test('/ledger:help says /ledger:next of a child task hands control back to its parent and names no other child', () => {
   const line = HELP.split('\n').find(l => l.startsWith('- `/ledger:next`')) ?? '';
   assert.match(line, /When every step is done, it first says how to retire the task\./);
-  assert.match(line, /For a child task, it also names the next child task of its parent/);
+  assert.match(line, /For a child task, it hands control back to its parent and names no other child task\./);
+  assert.doesNotMatch(line, /names the next child/);
+});
+
+test('a finished child task hands back to its parent: it retires itself, sends the wake line and stops', () => {
+  const bullet = checkpointBullet('**End of task.**').replace(/\s+/g, ' ');
+  assert.match(bullet, /Then always ask the questions `ledger task gate finalize` prints/);
+  assert.match(bullet, /A child retires, sends any printed wake line and stops; it starts no sibling and finalizes no parent\./);
+  assert.match(bullet, /No parent and no child left: say the tree is done\./);
 });
 
 test('/ledger:task makes the parent task first for a request with separately shipped parts', () => {

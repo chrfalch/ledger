@@ -1664,3 +1664,25 @@ before a rule link replaced a real file, or a link out of the repo, that the
 manifest did not name. It backed that file up first, and with no terminal it
 refused unless `--force`. The copies keep that, through the same check the
 links use. A rule the last deploy wrote is replaced without asking.
+
+## 2026-12-06 — A finished child task hands back to its parent
+
+**This replaces "A finished child task names the next child task" of
+2026-10-28.** A child task used to pick its parent's next step. Its finalize
+question offered to start the next sibling, or to finalize the parent after the
+last child. `/ledger:next` named the parent's next child. So control of the
+tree sat with whichever child finished, not with the parent.
+
+**Now the parent runs its own tree.** A finished child task asks its finalize
+question, retires itself, sends the printed wake line, and stops. Its finalize
+question offers no sibling to start and no parent to finalize. The session
+start says `Then: hand back to <parent>.` `/ledger:next` says that control goes
+back to the parent and names no other child. A child task that still has a
+child of its own starts that child first, as a parent does.
+
+**The retire wakes the parent's thread.** It reads the thread from the parent
+ledger's Location, as the question hook does (`parentThread` in
+`tools/ledger/parent-thread.ts`). The fleet thread note stays a fallback until
+the fleet command is removed. It wakes the thread also when the parent runs on
+another machine, where this machine has only a read-only copy of its ledger.
+With no thread, the retire says to continue the parent in its own session.

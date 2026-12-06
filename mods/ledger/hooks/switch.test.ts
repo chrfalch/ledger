@@ -95,14 +95,13 @@ test('/ledger:next clears at the turn end, then continues the same task with go 
   ])
 })
 
-test('/ledger:next of a finished child task shows the prune, how to finalize it, and the next child of its parent', async ($, on) => {
+test('/ledger:next of a finished child task shows the prune, how to finalize it, and that control goes back to its parent', async ($, on) => {
   const parent = { slug: 'umbrella', main: MAIN }
   const w = world(
     on,
     {
       [SESSION]: ownEpic({ parent }),
       [autoClean(CWD)]: done({ finished: true, message: 'Freed 1.2 GB: build folders of the finished task 1.2 GB (epic).' }),
-      [`tree next umbrella@${MAIN} --json`]: done({ action: 'next', parent, chain: [parent, { slug: 'part', main: MAIN }] }),
     },
     { cwd: CWD },
   )
@@ -110,12 +109,14 @@ test('/ledger:next of a finished child task shows the prune, how to finalize it,
   await $.command.run({ command: 'ledger:next', args: '' })
   await $.turn.complete(turnEnd)
 
-  const [clear, pruned, retire, child, submit] = w.events
-  expect([clear, pruned, submit]).toEqual(['clear', 'log: Freed 1.2 GB: build folders of the finished task 1.2 GB (epic).', 'submit: go epic'])
-  expect(retire).toBe('log: Task epic is finished. Ask the question `ledger task gate finalize epic` prints.')
-  expect(child).toContain('part')
-  expect(child).toContain('/ledger:go umbrella')
-  expect(w.events.length).toBe(5)
+  expect(w.events).toEqual([
+    'clear',
+    'log: Freed 1.2 GB: build folders of the finished task 1.2 GB (epic).',
+    'log: Task epic is finished. Ask the question `ledger task gate finalize epic` prints.',
+    'log: epic is a child task of umbrella: control goes back to umbrella, which starts its next child.',
+    'submit: go epic',
+  ])
+  expect(w.argvs().some(argv => argv[0] === 'tree')).toBe(false)
 })
 
 test('a turn that ends without an answer clears nothing, and the arm is gone after it', async ($, on) => {
@@ -1430,52 +1431,27 @@ test('a finished task whose PR is still open says so, and to finalize it once th
   expect(w.events).toContain('log: Task epic is finished, and its PR #12 is still open. After it merges, ask the question `ledger task gate finalize epic` prints.')
 })
 
-test('a finished child task whose parent has no child left says so', async ($, on) => {
+test('a finished child task hands back to its parent and never looks up a next child', async ($, on) => {
   const parent = { slug: 'umbrella', main: MAIN }
-  const w = world(
-    on,
-    { [SESSION]: ownEpic({ finished: true, parent }), [autoClean(CWD)]: finishedClean, [`tree next umbrella@${MAIN} --json`]: done({ action: 'next', parent, chain: [] }) },
-    { cwd: CWD },
-  )
+  const w = world(on, { [SESSION]: ownEpic({ finished: true, parent }), [autoClean(CWD)]: finishedClean }, { cwd: CWD })
 
   await $.command.run({ command: 'ledger:next', args: '' })
   await $.turn.complete(turnEnd)
 
-  expect(w.events).toContain('log: Parent umbrella has no child task left to start.')
-  expect(w.events.at(-1)).toBe('submit: go epic')
-})
-
-test('a finished child task whose next-child lookup fails shows no child line, and still continues', async ($, on) => {
-  const parent = { slug: 'umbrella', main: MAIN }
-  const w = world(
-    on,
-    { [SESSION]: ownEpic({ finished: true, parent }), [autoClean(CWD)]: finishedClean, [`tree next umbrella@${MAIN} --json`]: refused('umbrella is retired') },
-    { cwd: CWD },
-  )
-
-  await $.command.run({ command: 'ledger:next', args: '' })
-  await $.turn.complete(turnEnd)
-
-  expect(w.events.some(event => event.includes('Parent umbrella'))).toBe(false)
+  expect(w.events).toContain('log: epic is a child task of umbrella: control goes back to umbrella, which starts its next child.')
+  expect(w.events.some(event => event.includes('/ledger:go umbrella') || event.includes('no child task left'))).toBe(false)
+  expect(w.argvs().some(argv => argv[0] === 'tree')).toBe(false)
   expect(w.events.at(-1)).toBe('submit: go epic')
 })
 
 test('a finished child task of a parent in another repo names the parent as /ledger:go takes it', async ($, on) => {
   const parent = { slug: 'umbrella', main: '/lib' }
-  const w = world(
-    on,
-    {
-      [SESSION]: ownEpic({ finished: true, parent }),
-      [autoClean(CWD)]: finishedClean,
-      'tree next umbrella@/lib --json': done({ action: 'next', parent, chain: [parent, { slug: 'part', main: '/lib' }] }),
-    },
-    { cwd: CWD },
-  )
+  const w = world(on, { [SESSION]: ownEpic({ finished: true, parent }), [autoClean(CWD)]: finishedClean }, { cwd: CWD })
 
   await $.command.run({ command: 'ledger:next', args: '' })
   await $.turn.complete(turnEnd)
 
-  expect(w.events).toContain('log: Parent umbrella@/lib has a child task that has not started: part@/lib. Start it with `/ledger:go umbrella@/lib`.')
+  expect(w.events).toContain('log: epic is a child task of umbrella@/lib: control goes back to umbrella@/lib, which starts its next child.')
 })
 
 // rename

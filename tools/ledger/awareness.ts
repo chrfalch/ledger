@@ -9,7 +9,7 @@ import type { CheckedLine } from './pr-check.js';
 import { parseRecord, type TaskRecord } from './record.js';
 import { repoKey } from './repo-key.js';
 import { findNamed, inRepo, orderedChildren, parentProgress, retiredCopies, storedRepoOf, type ListedChild, type RepoOf, type Task } from './tasks.js';
-import { joined, plural, progressText } from './views.js';
+import { plural, progressText } from './views.js';
 import { gateCommand } from './write.js';
 
 /** The live claim of another session on a task, if any. */
@@ -60,24 +60,18 @@ const isOpen = (child: ListedChild): child is OpenChild => child.task !== undefi
 const openChildren = (parent: Task, main: string | undefined, { tasks, repoOf }: Known): OpenChild[] =>
   main === undefined ? [] : orderedChildren(parent, main, tasks, undefined, repoOf).filter(isOpen);
 
-/** The Then line for `next`, what the finalize question offers next in the tree; `last` is whether no live child follows the task. */
-function thenLine(next: NextInTree | undefined, last: boolean, { tasks, repoOf }: Known): string | undefined {
-  switch (next?.kind) {
-    case 'child':
-    case 'sibling': {
-      if (next.ref === undefined) return undefined;
-      const status = findNamed(tasks, next.ref, repoOf).at(0)?.status ?? 'missing';
-      return `Then: ${next.ref.slug} (${status})`;
-    }
-    case 'wait': {
-      const named = joined(capped(next.siblings.map(({ slug, status }) => `${slug} (${status})`), SIBLING_CAP, (count) => `${count} more`));
-      return `Then: ${last ? 'last open child: ' : ''}${named} must be retired, then the parent finalizes next`;
-    }
-    case 'parent':
-      return 'Then: last child: the parent finalizes next';
-    case undefined:
-      return undefined;
+/**
+ * The Then line of `task`: the child `next` names, which the finalize question offers to start; none while its children
+ * have all started; else, for a child task, that it hands back to its parent, whether or not the parent is found.
+ */
+function thenLine(task: Task, next: NextInTree | undefined, { tasks, repoOf }: Known): string | undefined {
+  if (next !== undefined) {
+    if (next.ref === undefined) return undefined;
+    const status = findNamed(tasks, next.ref, repoOf).at(0)?.status ?? 'missing';
+    return `Then: ${next.ref.slug} (${status})`;
   }
+  const parent = task.ledger.location.parent;
+  return parent === undefined ? undefined : `Then: hand back to ${parent.slug}.`;
 }
 
 /**
@@ -156,7 +150,6 @@ function taskReport(task: Task, tasks: Task[], heldElsewhere: HeldElsewhere, che
   const parent = ancestors[0]?.found;
   const listed = parent === undefined ? [] : openChildren(parent.task, parent.main, known);
   const children = listed.map((child) => child.task).filter(isLive);
-  const at = children.findIndex(({ file }) => file === task.file);
   const siblings = children.filter(({ file }) => file !== task.file);
   const placedParents = ancestors.flatMap(({ found }) => found ?? []);
   const parents = placedParents.map((each) => each.task);
@@ -171,8 +164,9 @@ function taskReport(task: Task, tasks: Task[], heldElsewhere: HeldElsewhere, che
     return status === 'blocked' ? [`- Blocked: ${slug}${detail === undefined ? '' : ` — ${firstLine(detail)}`}`] : [];
   });
   const advised = new Set(checked.flatMap(({ done }) => done ?? []));
+  // A child never finalizes an ancestor: that advice belongs in the ancestor's own report.
   const done = related
-    .filter(({ task: { status, file } }) => status === 'done' && !advised.has(file))
+    .filter(({ task: each }) => each.status === 'done' && !advised.has(each.file) && !parents.includes(each))
     .map(({ task: each, main }) => `- ${each.ledger.location.pr === undefined ? 'Done' : 'PR merged'}: ${each.slug} — finalize ${finalizeAdvice(each, repo, main)}`);
   const held = related.flatMap(({ task: each }) => {
     const claim = heldElsewhere(each);
@@ -186,8 +180,8 @@ function taskReport(task: Task, tasks: Task[], heldElsewhere: HeldElsewhere, che
     SIBLING_CAP,
     (count) => `+${count} more`,
   );
-  const next = at === -1 || task.main === undefined ? undefined : nextInTree(tasks, { task, ref: { slug: task.slug, main: task.main } }, known.repoOf);
-  const then = thenLine(next, at === children.length - 1, known);
+  const next = task.ledger.location.parent === undefined || task.main === undefined ? undefined : nextInTree(tasks, { task, ref: { slug: task.slug, main: task.main } }, known.repoOf);
+  const then = thenLine(task, next, known);
   const report = [
     header(task, record, paint),
     ...(needs.length === 0 ? ['Needs you: nothing.'] : needsSection(needs, ITEM_CAP)),

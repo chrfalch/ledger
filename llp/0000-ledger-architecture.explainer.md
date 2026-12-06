@@ -1099,9 +1099,9 @@ failure and prints nothing.
 For a finished task left by `/ledger:next` or `/ledger:go`, the plugin then
 shows a retire hint. The hint uses `ledger task retire --dry-run` to say
 whether the branch is merged, whether a check still blocks the retire, and
-whether its PR is still open. After `/ledger:next`, the plugin also names the
-parent's next child, from `ledger tree next` (`showRetireHint` in
-`register.ts`).
+whether its PR is still open. After `/ledger:next` of a child task, the
+plugin also says that control goes back to the parent, which starts its next
+child. It names no other child (`showRetireHint` in `register.ts`, D70).
 
 **At a turn end.** A turn may open a PR without `ledger task pr`: a Bash
 call that runs `gh pr create` where a command starts, or a tool whose name

@@ -1,6 +1,6 @@
 import type { EngineInterface, PluginState, Register, ToolCallResult } from 'claude-code'
 
-import { ledgerAnswer, ledgerBin, ledgerJson, ledgerText, type Answered, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type NextChild, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
+import { ledgerAnswer, ledgerBin, ledgerJson, ledgerText, type Answered, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
 import {
   claimFailedMessage,
   claimNeedsOperatorMessage,
@@ -14,6 +14,7 @@ import {
   GO_USAGE,
   goArgs,
   goDeniedMessage,
+  handBackHint,
   heldMessage,
   HELP,
   installFailedMessage,
@@ -24,7 +25,6 @@ import {
   needsOperatorLine,
   NEXT_FROM_SUBAGENT,
   nextAfterSwitchMessage,
-  nextChildHint,
   noLedgerMessage,
   notCheckedMessage,
   notCreatedMessage,
@@ -317,21 +317,17 @@ async function branchFacts($: EngineInterface, slug: string): Promise<BranchFact
 }
 
 /**
- * Shown after the clear, because the model may have just finished the last step. The lines are only advice, so a failed
- * lookup skips them. `namesNextChild` is false after /ledger:go: it has already marked its target started, so the
- * parent's next child would be the one after it. `finished` is what cleanUp found of the task, which also pruned its
- * build folders; unknown shows nothing. The retire dry run asks git and gh whether the branch is merged, which can take
- * seconds.
+ * Shown after the clear, because the model may have just finished the last step. The lines are only advice: when the
+ * retire dry run fails, the retire line leaves out the branch facts. `handsBack` is false after /ledger:go, which moves on
+ * to the task it names; after /ledger:next a child task hands control back to its parent and names no other child.
+ * `finished` is what cleanUp found of the task, which also pruned its build folders; unknown shows nothing. The retire
+ * dry run asks git and gh whether the branch is merged, which can take seconds.
  */
-async function showRetireHint($: EngineInterface, previous: PreviousTask, namesNextChild: boolean, finished: boolean | undefined): Promise<void> {
+async function showRetireHint($: EngineInterface, previous: PreviousTask, handsBack: boolean, finished: boolean | undefined): Promise<void> {
   if (!finished) return
   await $.ui.log(retireHint(previous.slug, await branchFacts($, previous.slug)))
   const { parent, main: here } = previous
-  if (!namesNextChild || parent === undefined) return
-  const ref = { slug: parent.slug, main: parent.main ?? here ?? '' }
-  const next = await ledgerJson<NextChild>($, ['tree', 'next', `${ref.slug}@${ref.main}`])
-  const child = next.ok ? next.chain.at(-1) : undefined
-  if (next.ok) await $.ui.log(nextChildHint(taskName(ref, here), child && taskName(child, here)))
+  if (handsBack && parent !== undefined) await $.ui.log(handBackHint(previous.slug, taskName({ slug: parent.slug, main: parent.main ?? here ?? '' }, here)))
 }
 
 /**

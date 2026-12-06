@@ -152,7 +152,7 @@ test('D26: the session start in a task folder gives the report in its fixed orde
       'Where: epic › feature › **part-b**',
       'Siblings: part-a done, part-c active, part-d blocked',
       'Next: Write the docs page.',
-      'Then: part-a (done), part-c (active) and part-d (blocked) must be retired, then the parent finalizes next',
+      'Then: hand back to feature.',
     ].join('\n'),
   );
 });
@@ -192,7 +192,7 @@ test('D26: a blocked current task and a blocked ancestor are named, and a task h
       '- Held by another session: part (other-session since 2026-11-24T10:00:00Z)',
       'Where: epic › **part**',
       'Next: Next step of part.',
-      'Then: last child: the parent finalizes next',
+      'Then: hand back to epic.',
     ].join('\n'),
   );
 });
@@ -219,7 +219,7 @@ test('D26: a parent held by another session is named too', async (t) => {
   assert.match((await sessionStart(h, folder)).context, /^- Held by another session: epic \(other-session since 2026-11-24T10:00:00Z\)$/m);
 });
 
-test('D26: the last open child names a sibling not yet retired as to retire before the parent finalizes; a retired child after it does not count', async (t) => {
+test('D26: the last open child hands back to its parent while a sibling is not yet retired; a retired child after it is not a sibling', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'epic', { children: ['- first', '- last', '- gone'] });
@@ -229,10 +229,10 @@ test('D26: the last open child names a sibling not yet retired as to retire befo
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.deepEqual(lines.slice(-4), ['Where: epic › **last**', 'Siblings: first waiting', 'Next: Next step of last.', 'Then: last open child: first (waiting) must be retired, then the parent finalizes next']);
+  assert.deepEqual(lines.slice(-4), ['Where: epic › **last**', 'Siblings: first waiting', 'Next: Next step of last.', 'Then: hand back to epic.']);
 });
 
-test('D26: Then names the next open child by order, not by the line order under Children', async (t) => {
+test('D26: Siblings lists the open children by order, not by the line order under Children, and Then hands back to the parent', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'epic', { children: ['- later', '- now', '- soon'] });
@@ -242,7 +242,7 @@ test('D26: Then names the next open child by order, not by the line order under 
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.deepEqual(lines.slice(-2), ['Next: Next step of now.', 'Then: soon (backlog)']);
+  assert.deepEqual(lines.slice(-2), ['Next: Next step of now.', 'Then: hand back to epic.']);
   assert.ok(lines.includes('Siblings: soon backlog, later backlog'), lines.join('\n'));
 });
 
@@ -311,14 +311,37 @@ test('D26: with more leftover copies than the report has lines for, it stays wit
   assert.equal(shown + more, slugs.length, context);
 });
 
-test('D26: a parent with no ledger is still on the path, with no Siblings or Then line', async (t) => {
+test('D26: a parent with no ledger is still on the path, with no Siblings line, and the child hands back to it', async (t) => {
   const h = home(t);
   const folder = started(h, checkout(h, 'app'), 'part', { location: ['- parent: epic'] });
 
-  assert.deepEqual((await sessionStart(h, folder)).context.split('\n').slice(2), ['Where: epic › **part**', 'Next: Next step of part.']);
+  assert.deepEqual((await sessionStart(h, folder)).context.split('\n').slice(2), ['Where: epic › **part**', 'Next: Next step of part.', 'Then: hand back to epic.']);
 });
 
-test('D26: on a large tree the report stays at 20 lines, capping the items for the operator, the siblings and the siblings to retire', async (t) => {
+test('D26: a child its parent does not list under Children still hands back to the parent', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'app');
+  backlog(h, main, 'epic', { children: ['- other'] });
+  backlog(h, main, 'other', { location: ['- parent: epic'] });
+  const folder = started(h, main, 'part', { location: ['- parent: epic'] });
+
+  assert.equal((await sessionStart(h, folder)).context.split('\n').at(-1), 'Then: hand back to epic.');
+});
+
+test('D26: a child report never asks to finalize a done parent or grandparent; the parent report itself still does', async (t) => {
+  const h = home(t);
+  const main = checkout(h, 'app');
+  recorded(h, main, 'root', { children: ['- epic'], location: ['- status: done 2026-11-20'] });
+  const epic = started(h, main, 'epic', { children: ['- part'], location: ['- parent: root', '- status: done 2026-11-20'] });
+  const part = started(h, main, 'part', { location: ['- parent: epic'] });
+
+  const child = (await sessionStart(h, part)).context;
+  assert.doesNotMatch(child, /Done: (epic|root)/);
+  assert.match(child, /^Needs you: nothing\.$/m);
+  assert.match((await sessionStart(h, epic)).context, /^- Done: epic — finalize with the question from `ledger task gate finalize epic`$/m);
+});
+
+test('D26: on a large tree the report stays at 20 lines, capping the items for the operator and the siblings', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   const names = Array.from({ length: 41 }, (_, index) => `kid-${String(index).padStart(2, '0')}`);
@@ -339,8 +362,7 @@ test('D26: on a large tree the report stays at 20 lines, capping the items for t
     '- +13 more',
   ]);
   assert.match(lines.find((line) => line.startsWith('Siblings: ')) ?? '', /, \+32 more$/);
-  const firstEight = ['kid-01 (blocked)', 'kid-02 (blocked)', 'kid-03 (blocked)', 'kid-04 (done)', 'kid-05 (done)', 'kid-06 (done)', 'kid-07 (active)', 'kid-08 (active)'];
-  assert.equal(lines.at(-1), `Then: ${firstEight.join(', ')} and 32 more must be retired, then the parent finalizes next`);
+  assert.equal(lines.at(-1), 'Then: hand back to epic.');
 });
 
 test('D26: a question of several lines shows only its first line, so the report stays within 20 lines', async (t) => {
@@ -412,7 +434,7 @@ test('D26: hook failures still come first, outside the report', async (t) => {
   assert.match(report, /^Task solo in /);
 });
 
-test('D26: a lost sibling is not in Siblings, and the last open child names the backlog sibling that starts next, as finalize does', async (t) => {
+test('D26: a lost sibling is not in Siblings, and a child with a backlog sibling hands back to its parent', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   const lost = (slug: string): string => `- lost: 2026-11-22 — folder ${worktreeOf(main, slug)} not found`;
@@ -427,11 +449,11 @@ test('D26: a lost sibling is not in Siblings, and the last open child names the 
     'Where: epic › **part**',
     'Siblings: first backlog',
     'Next: Next step of part.',
-    'Then: first (backlog)',
+    'Then: hand back to epic.',
   ]);
 });
 
-test('D26: Then skips a lost sibling and names the next open child', async (t) => {
+test('D26: Siblings skips a lost sibling, and Then hands back to the parent instead of naming the next open child', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'epic', { children: ['- part', '- gone', '- after'] });
@@ -441,7 +463,7 @@ test('D26: Then skips a lost sibling and names the next open child', async (t) =
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.deepEqual(lines.slice(-3), ['Siblings: after backlog', 'Next: Next step of part.', 'Then: after (backlog)']);
+  assert.deepEqual(lines.slice(-3), ['Siblings: after backlog', 'Next: Next step of part.', 'Then: hand back to epic.']);
 });
 
 test('D26: a done task gets finalize advice even when its parent does not list it', async (t) => {
@@ -495,7 +517,7 @@ test('D26: a done child of the current task gets finalize advice even when the p
   assert.deepEqual(lines.slice(1, 3), ['Needs you:', '- Done: sub — finalize with the question from `ledger task gate finalize sub`']);
 });
 
-test('D26: Then names every lost sibling, before or after the current task, as to retire before the parent finalizes', async (t) => {
+test('D26: a child with lost siblings before and after it hands back to its parent and names none of them', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   const lost = (slug: string): string => `- lost: 2026-11-22 — folder ${worktreeOf(main, slug)} not found`;
@@ -506,10 +528,10 @@ test('D26: Then names every lost sibling, before or after the current task, as t
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.equal(lines.at(-1), 'Then: last open child: early (lost) and late (lost) must be retired, then the parent finalizes next');
+  assert.equal(lines.at(-1), 'Then: hand back to epic.');
 });
 
-test('D26: Then names a done sibling and a lost one as to retire before the parent finalizes', async (t) => {
+test('D26: a child with a done sibling and a lost one hands back to its parent', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'epic', { children: ['- shipped', '- part', '- gone'] });
@@ -519,10 +541,10 @@ test('D26: Then names a done sibling and a lost one as to retire before the pare
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.equal(lines.at(-1), 'Then: last open child: shipped (done) and gone (lost) must be retired, then the parent finalizes next');
+  assert.equal(lines.at(-1), 'Then: hand back to epic.');
 });
 
-test('D26: a sibling marked retired under Children whose ledger is still live counts as open, as finalize counts it', async (t) => {
+test('D26: a child whose sibling is marked retired under Children but still has a live ledger hands back to its parent', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'epic', { children: ['- stale (retired 2026-11-20)', '- part'] });
@@ -531,7 +553,7 @@ test('D26: a sibling marked retired under Children whose ledger is still live co
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.equal(lines.at(-1), 'Then: last open child: stale (lost) must be retired, then the parent finalizes next');
+  assert.equal(lines.at(-1), 'Then: hand back to epic.');
 });
 
 test('D26: a done grandchild under a backlog child whose record names its main as a relative path gets finalize advice', async (t) => {
@@ -548,7 +570,7 @@ test('D26: a done grandchild under a backlog child whose record names its main a
   assert.deepEqual(lines.slice(1, 3), ['Needs you:', '- Done: grand — finalize with the question from `ledger task gate finalize grand`']);
 });
 
-test('D26: a backlog parent whose record names its main as a relative path still shows the siblings and the Then line, as finalize does', async (t) => {
+test('D26: a backlog parent whose record names its main as a relative path still shows the siblings, and the child hands back to it', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   const epic = path.join(storeFolder(h, 'ledger-backlog', main), 'epic.md');
@@ -559,10 +581,10 @@ test('D26: a backlog parent whose record names its main as a relative path still
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.deepEqual(lines.slice(-4), ['Where: epic › **part**', 'Siblings: later backlog', 'Next: Next step of part.', 'Then: later (backlog)']);
+  assert.deepEqual(lines.slice(-4), ['Where: epic › **part**', 'Siblings: later backlog', 'Next: Next step of part.', 'Then: hand back to epic.']);
 });
 
-test('D26: the last open child does not name a backlog sibling that waits for a task not done; it names it as to retire, as finalize does', async (t) => {
+test('D26: the last open child with a backlog sibling that waits for a task not done hands back to its parent', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'epic', { children: ['- later', '- part'] });
@@ -571,10 +593,10 @@ test('D26: the last open child does not name a backlog sibling that waits for a 
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.equal(lines.at(-1), 'Then: last open child: later (backlog) must be retired, then the parent finalizes next');
+  assert.equal(lines.at(-1), 'Then: hand back to epic.');
 });
 
-test('D26: the last open child names the first startable child of a backlog sibling that has children, as tree next starts it', async (t) => {
+test('D26: the last open child with a backlog sibling that has children hands back to its parent, not naming a child of that sibling', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'epic', { children: ['- nested', '- part'] });
@@ -584,10 +606,10 @@ test('D26: the last open child names the first startable child of a backlog sibl
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.equal(lines.at(-1), 'Then: deep (backlog)');
+  assert.equal(lines.at(-1), 'Then: hand back to epic.');
 });
 
-test('D26: Then passes over a sibling after the current task that waits for a task not done, and names the next that can start, as finalize does', async (t) => {
+test('D26: a child with a sibling that can start hands back to its parent, in the Then line and the finalize gate alike', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'epic', { children: ['- current', '- wait', '- ready'] });
@@ -597,11 +619,11 @@ test('D26: Then passes over a sibling after the current task that waits for a ta
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.deepEqual(lines.slice(-3), ['Siblings: wait backlog, ready backlog', 'Next: Next step of current.', 'Then: ready (backlog)']);
-  assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current'], ['Start ready (Recommended)', 'Close']]);
+  assert.deepEqual(lines.slice(-3), ['Siblings: wait backlog, ready backlog', 'Next: Next step of current.', 'Then: hand back to epic.']);
+  assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current']]);
 });
 
-test('D26: Then names the first startable child of a backlog sibling after the current task, as finalize does', async (t) => {
+test('D26: a child with a backlog sibling that has children hands back to its parent, in the Then line and the finalize gate alike', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'epic', { children: ['- current', '- nested'] });
@@ -611,11 +633,11 @@ test('D26: Then names the first startable child of a backlog sibling after the c
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.equal(lines.at(-1), 'Then: deep (backlog)');
-  assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current'], ['Start deep (Recommended)', 'Close']]);
+  assert.equal(lines.at(-1), 'Then: hand back to epic.');
+  assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current']]);
 });
 
-test('D26: when no sibling after the current task can start, Then names the siblings to retire before the parent finalizes, not calling the task the last open child', async (t) => {
+test('D26: when no sibling after the current task can start, the child hands back to its parent, in the Then line and the finalize gate alike', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'epic', { children: ['- current', '- wait'] });
@@ -624,7 +646,7 @@ test('D26: when no sibling after the current task can start, Then names the sibl
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.equal(lines.at(-1), 'Then: wait (backlog) must be retired, then the parent finalizes next');
+  assert.equal(lines.at(-1), 'Then: hand back to epic.');
   assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current']]);
 });
 
@@ -655,7 +677,7 @@ test('D26: a current task whose children have all started gets no Then line, as 
   assert.match(gate.stderr, /^current has nothing left to finalize\./m);
 });
 
-test('D26: a sibling line with no ledger counts as not retired, so the parent does not finalize next, as finalize counts it', async (t) => {
+test('D26: a child with a sibling line that has no ledger hands back to its parent, in the Then line and the finalize gate alike', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'epic', { children: ['- current', `- gone @ ${main}`] });
@@ -663,11 +685,11 @@ test('D26: a sibling line with no ledger counts as not retired, so the parent do
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.deepEqual(lines.slice(-3), ['Where: epic › **current**', 'Next: Next step of current.', 'Then: last open child: gone (missing) must be retired, then the parent finalizes next']);
+  assert.deepEqual(lines.slice(-3), ['Where: epic › **current**', 'Next: Next step of current.', 'Then: hand back to epic.']);
   assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current']]);
 });
 
-test('D26: a parent that has only an archive copy gets no Then line, as finalize then has no parent to finalize', async (t) => {
+test('D26: a child of a parent that has only an archive copy hands back to it, and finalize offers it nothing more', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   retired(h, main, 'epic', { children: ['- current'] });
@@ -675,7 +697,7 @@ test('D26: a parent that has only an archive copy gets no Then line, as finalize
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.deepEqual(lines.slice(-2), ['Where: epic › **current**', 'Next: Next step of current.']);
+  assert.deepEqual(lines.slice(-3), ['Where: epic › **current**', 'Next: Next step of current.', 'Then: hand back to epic.']);
   assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current']]);
 });
 
@@ -693,7 +715,7 @@ test('D26: under a parent that has only an archive copy, a current task with a c
   assert.equal((await sessionStart(h, main)).context, ['Open task trees in this repo:', '- epic retired — 1 open child', ASK_TREES].join('\n'));
 });
 
-test('D26: a sibling line marked started whose task has no ledger anywhere counts as missing, not as prose, as finalize counts it', async (t) => {
+test('D26: a child with a sibling line marked started whose task has no ledger anywhere hands back to its parent, in the Then line and the finalize gate alike', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'epic', { children: ['- current', '- gone (started 2026-11-01)'] });
@@ -703,11 +725,11 @@ test('D26: a sibling line marked started whose task has no ledger anywhere count
 
   assert.deepEqual(
     { then: lines.at(-1), gate: await finalizeLabels(h, folder) },
-    { then: 'Then: last open child: gone (missing) must be retired, then the parent finalizes next', gate: [['Retire current (Recommended)', 'Keep current']] },
+    { then: 'Then: hand back to epic.', gate: [['Retire current (Recommended)', 'Keep current']] },
   );
 });
 
-test('D26: a sibling line marked retired whose archive copy is gone does not block the parent, in the report or the gate', async (t) => {
+test('D26: the last child, with a sibling line marked retired whose archive copy is gone, hands back to its parent and never finalizes it, in the report or the gate', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'epic', { children: ['- current', '- gone (retired 2026-11-01)'] });
@@ -718,7 +740,7 @@ test('D26: a sibling line marked retired whose archive copy is gone does not blo
 
   assert.deepEqual(
     { then: lines.at(-1), finalizesEpic: gate.flat().some((label) => label.includes('epic')) },
-    { then: 'Then: last child: the parent finalizes next', finalizesEpic: true },
+    { then: 'Then: hand back to epic.', finalizesEpic: false },
   );
 });
 
@@ -734,7 +756,7 @@ function twoCheckouts(h: string): { a: string; b: string } {
   return { a, b };
 }
 
-test('D26: Then reads the children of the current task at the session checkout, as finalize does, not at the checkout its parent line names', async (t) => {
+test('D26: Then reads the children of the current task at the session checkout, as finalize does, not at the checkout its parent line names, and hands back to the parent', async (t) => {
   const h = home(t);
   const { a, b } = twoCheckouts(h);
   backlog(h, a, 'epic', { children: [`- current @ ${b}`] });
@@ -743,8 +765,8 @@ test('D26: Then reads the children of the current task at the session checkout, 
 
   const lines = (await sessionStart(h, folder)).context.split('\n');
 
-  assert.equal(lines.at(-1), 'Then: last child: the parent finalizes next');
-  assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current'], ['Finalize epic (Recommended)', 'Close']]);
+  assert.equal(lines.at(-1), 'Then: hand back to epic.');
+  assert.deepEqual(await finalizeLabels(h, folder), [['Retire current (Recommended)', 'Keep current']]);
 });
 
 test('D26: a child whose archive copy names the current task at the other checkout is still left at the session checkout, so there is no Then line, as finalize offers nothing', async (t) => {

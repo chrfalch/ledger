@@ -1005,7 +1005,9 @@ test('ledger retire of a backlog parent with an active child is refused too', (t
   assert.ok(existsSync(file));
 });
 
-test('ledger retire marks the child retired in its parent, copies its report, and says when the parent has no active child left', (t) => {
+const HAND_BACK = 'Hand back to epic: continue it in its own session.';
+
+test('ledger retire marks the child retired in its parent, copies its report, and with no parent thread hands back to the parent instead of finalizing it', (t) => {
   const { h, app } = setup(t);
   const epic = worktreeTask(h, app, { slug: 'epic', children: ['- part (started 2026-11-01)', '- other'] });
   worktreeTask(h, app, { slug: 'part', parent: 'epic', report: ['PR #12 merged.', '# not a heading'] });
@@ -1015,20 +1017,22 @@ test('ledger retire marks the child retired in its parent, copies its report, an
   assert.match(text, new RegExp(`^- part \\(retired ${today()}\\)$`, 'm'));
   assert.match(text, /^- other$/m);
   assert.match(text, /## Child reports\n### part\nPR #12 merged\.\n\\# not a heading\n/);
-  assert.match(stdout, /^Parent epic has no active children left\. Finalize it with the question from `ledger task gate finalize epic`\.$/m);
+  assert.ok(stdout.split('\n').includes(HAND_BACK), stdout);
+  assert.doesNotMatch(stdout, /Finalize|finalize|no active children left/);
 });
 
-test('ledger retire keeps a hand-written suffix when it marks the parent line, and gives no hint while a sibling is active', (t) => {
+test('ledger retire keeps a hand-written suffix when it marks the parent line, and hands back to the parent while a sibling is active too', (t) => {
   const { h, app } = setup(t);
   const epic = worktreeTask(h, app, { slug: 'epic', children: ['- part (started 2026-11-01; PR #12)', '- sibling'] });
   worktreeTask(h, app, { slug: 'part', parent: 'epic' });
   backlogTask(h, app, { slug: 'sibling', parent: 'epic' });
   const stdout = ok(ledger(h, app, 'task', 'retire', 'part'));
   assert.match(read(epic), new RegExp(`^- part \\(retired ${today()}; PR #12\\)$`, 'm'));
-  assert.doesNotMatch(stdout, /no active children left/);
+  assert.ok(stdout.split('\n').includes(HAND_BACK), stdout);
+  assert.doesNotMatch(stdout, /Start |sibling/);
 });
 
-test('ledger retire marks a child retired in a parent in another repo, and copies its report there', (t) => {
+test('ledger retire marks a child retired in a parent in another repo, copies its report there, and hands back to it', (t) => {
   const { h, app } = setup(t);
   const lib = repository(h, path.join(h, 'repos/lib'));
   writeFileSync(path.join(lib, '.git/info/exclude'), '.claude/\n');
@@ -1038,11 +1042,52 @@ test('ledger retire marks a child retired in a parent in another repo, and copie
   const text = read(epic);
   assert.match(text, new RegExp(`^- part @ ${app.replaceAll('/', '\\/')} \\(retired ${today()}\\)$`, 'm'));
   assert.match(text, new RegExp(`### part@${app.replaceAll('/', '\\/')}\\nDone in app\\.`));
-  assert.match(stdout, new RegExp(`^Parent epic @ ${lib.replaceAll('/', '\\/')} has no active children left\\. Finalize it from a session in ${lib.replaceAll('/', '\\/')} with the question from \`ledger task gate finalize epic\`\\.$`, 'm'));
+  assert.ok(stdout.split('\n').includes(HAND_BACK), stdout);
+  assert.doesNotMatch(stdout, /Finalize|finalize|no active children left/);
 });
 
-const wakeLine = (thread: string, child: string, parent: string, environment?: string): string =>
-  `Wake the fleet of ${parent}: call t3_thread_send with threadId "${thread}", ${environment === undefined ? '' : `environmentId "${environment}", `}mode "queue" and message "Child ${child} of ${parent} was retired. Run /ledger-t3:fleet ${parent}."`;
+/** The wake line for the parent's fleet thread note, or with `fromLocation` for the thread its Location names. */
+const wakeLine = (thread: string, child: string, parent: string, environment?: string, fromLocation = false): string =>
+  `Wake the thread of ${parent}: call t3_thread_send with threadId "${thread}", ${environment === undefined ? '' : `environmentId "${environment}", `}mode "queue" and message "Child ${child} of ${parent} was retired. ${fromLocation ? `Continue ${parent} from its ledger.` : `Run /ledger-t3:fleet ${parent}.`}"`;
+
+test('ledger retire of a child wakes the thread its parent Location names, with its environment, and tells it to continue from its ledger', (t) => {
+  const { h, app } = setup(t);
+  const epic = worktreeTask(h, app, { slug: 'epic', children: ['- part', '- sibling'] });
+  worktreeTask(h, app, { slug: 'part', parent: 'epic' });
+  backlogTask(h, app, { slug: 'sibling', parent: 'epic' });
+  withLocation(epic, '- thread: T-loc', '- environment: E-loc');
+  ok(ledger(h, app, 'notes', 'note', '--task', 'epic', 'fleet thread T-fleet'));
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'part'));
+  assert.ok(stdout.split('\n').includes(wakeLine('T-loc', 'part', 'epic', 'E-loc', true)), stdout);
+  assert.doesNotMatch(stdout, /T-fleet|Hand back|Finalize/);
+});
+
+/** A child `part` of `epic`, which is active on another machine: this machine has only a read-only copy of its ledger. */
+function remoteParent(t: TestContext, ...bullets: string[]) {
+  const { h, app } = setup(t);
+  const parent = ledgerText({ slug: 'epic', main: app, worktree: worktreeOf(app, 'epic'), children: ['- part'] });
+  const epic = putActive(h, app, 'epic', parent.replace('- design refs: none', ['- design refs: none', '- host: other-mac', ...bullets].join('\n')));
+  worktreeTask(h, app, { slug: 'part', parent: 'epic', report: ['Done.'] });
+  return { h, app, epic };
+}
+
+test('ledger retire of a child whose parent is active on another machine still wakes the parent thread, and says to mark it there', (t) => {
+  const { h, app, epic } = remoteParent(t, '- thread: T-far', '- environment: E-far');
+  const before = read(epic);
+  const ran = ledger(h, app, 'task', 'retire', 'part');
+  const stdout = ok(ran);
+  assert.ok(stdout.split('\n').includes(wakeLine('T-far', 'part', 'epic', 'E-far', true)), stdout);
+  assert.match(ran.stderr, /the parent epic is active on other-mac, and this machine has only a read-only copy of its ledger, so no ## Children line is marked and the report is not copied\. Do both there\./);
+  assert.equal(read(epic), before);
+  assert.equal(existsSync(worktreeOf(app, 'part')), false);
+});
+
+test('ledger retire of a child whose parent on another machine names no thread hands back to the parent', (t) => {
+  const { h, app } = remoteParent(t);
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'part'));
+  assert.ok(stdout.split('\n').includes(HAND_BACK), stdout);
+  assert.doesNotMatch(stdout, /t3_thread_send|Finalize/);
+});
 
 function fleetChild(t: TestContext, ...threads: string[]) {
   const { h, app } = setup(t);
@@ -1091,15 +1136,17 @@ test('fleetThreadOf reads the latest own fleet thread note and ignores one in a 
   assert.deepEqual(fleetThreadOf(record('fleet thread T-1', '## Child reports', '### part', 'fleet thread T-9 environment E-9')), { thread: 'T-1' });
 });
 
-test('ledger retire of a child whose parent records no fleet thread wakes nothing', (t) => {
+test('ledger retire of a child whose parent records no thread wakes nothing and hands back to the parent', (t) => {
   const { h, app } = fleetChild(t);
-  assert.doesNotMatch(ok(ledger(h, app, 'task', 'retire', 'part')), /t3_thread_send|fleet/);
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'part'));
+  assert.doesNotMatch(stdout, /t3_thread_send|fleet/);
+  assert.ok(stdout.split('\n').includes(HAND_BACK), stdout);
 });
 
 test('ledger retire run in the fleet thread itself wakes nothing', async (t) => {
   const { h, app } = fleetChild(t, 'T-1');
   const stdout = ok(await runInProcessWith(h, app, { env: { T3CODE_THREAD_ID: 'T-1' } }, 'task', 'retire', 'part'));
-  assert.doesNotMatch(stdout, /t3_thread_send/);
+  assert.doesNotMatch(stdout, /t3_thread_send|Hand back/);
   assert.equal(existsSync(worktreeOf(app, 'part')), false);
 });
 
@@ -1137,6 +1184,54 @@ test('ledger task abandon of a child and ledger retire --dry-run wake no fleet t
   assert.equal(abandoned.status, 0, abandoned.stderr);
   assert.doesNotMatch(abandoned.stdout + abandoned.stderr, /t3_thread_send/);
   assert.equal(existsSync(worktreeOf(app, 'part')), false);
+});
+
+test('ledger task abandon of a child hands back to the parent, with or without a parent thread, and wakes nothing', (t) => {
+  for (const bullets of [[], ['- thread: T-loc', '- environment: E-loc']]) {
+    const { h, app } = setup(t);
+    withLocation(worktreeTask(h, app, { slug: 'epic', children: ['- part'] }), ...bullets);
+    worktreeTask(h, app, { slug: 'part', parent: 'epic' });
+    const abandoned = ledger(h, app, 'task', 'abandon', 'part', '--reason', 'not needed');
+    assert.equal(abandoned.status, 0, abandoned.stderr);
+    assert.ok(abandoned.stdout.split('\n').includes(HAND_BACK), abandoned.stdout);
+    assert.doesNotMatch(abandoned.stdout + abandoned.stderr, /t3_thread_send|T-loc/);
+  }
+});
+
+test('ledger task abandon --dry-run of a child shows the hand-back line it would print', (t) => {
+  const { h, app } = fleetChild(t, 'T-1');
+  const stdout = ok(ledger(h, app, 'task', 'abandon', 'part', '--reason', 'not needed', '--dry-run'));
+  assert.ok(stdout.split('\n').includes(`Then it prints: ${HAND_BACK}`), stdout);
+  assert.doesNotMatch(stdout, /t3_thread_send/);
+});
+
+test('ledger retire of a child whose parent has no live ledger warns, and still hands back to the parent', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'part', parent: 'epic' });
+  const ran = ledger(h, app, 'task', 'retire', 'part');
+  assert.ok(ok(ran).split('\n').includes(HAND_BACK), ran.stdout);
+  assert.match(ran.stderr, /the parent epic has no live ledger, so no ## Children line is marked and the report is not copied\./);
+});
+
+test('ledger retire of a child whose parent has two live ledgers warns, and still wakes the thread of the parent', (t) => {
+  const { h, app } = setup(t);
+  withLocation(worktreeTask(h, app, { slug: 'epic', children: ['- part'] }), '- thread: T-loc');
+  withLocation(putActive(h, app, 'epic-copy', ledgerText({ slug: 'epic', worktree: worktreeOf(app, 'epic-copy'), children: ['- part'] })), '- thread: T-loc');
+  worktreeTask(h, app, { slug: 'part', parent: 'epic' });
+  const ran = ledger(h, app, 'task', 'retire', 'part');
+  assert.ok(ok(ran).split('\n').includes(wakeLine('T-loc', 'part', 'epic', undefined, true)), ran.stdout);
+  assert.match(ran.stderr, /the parent epic has 2 ledgers \(.*\), so no ## Children line is marked and the report is not copied\./);
+});
+
+test('ledger retire of a child whose parent repo has no checkout here warns, and still wakes the thread of the parent on that machine', (t) => {
+  const { h, app } = setup(t);
+  const far = path.join(h, 'far-machine/lib');
+  const parent = ledgerText({ slug: 'umbrella', main: far, worktree: worktreeOf(far, 'umbrella'), children: [`- part @ ${app}`] });
+  putActive(h, far, 'umbrella', parent.replace('- design refs: none', '- design refs: none\n- host: far-machine\n- thread: T-far\n- environment: E-far'), 'github.com/me/lib');
+  worktreeTask(h, app, { slug: 'part', parent: `umbrella @ ${far}` });
+  const ran = ledger(h, app, 'task', 'retire', 'part');
+  assert.ok(ok(ran).split('\n').includes(wakeLine('T-far', `part @ ${app}`, 'umbrella', 'E-far', true)), ran.stdout);
+  assert.match(ran.stderr, /no ## Children line of the parent umbrella is marked and the report is not copied/);
 });
 
 /** Adds `bullets` under ## Location of the ledger `file`. */
@@ -2084,7 +2179,7 @@ test('ledger retire --repo takes the repo key too, and records the retirement in
   const parent = store.backlog.read(KERB, 'ios-game-sound')?.text ?? assert.fail('the parent is gone');
   assert.match(parent, new RegExp(`^- ${child} @ ${exact.replaceAll('/', '\\/')} \\(retired ${today()}\\)$`, 'm'));
   assert.match(parent, new RegExp(`### ${child}@${exact.replaceAll('/', '\\/')}\\nDropped: the game has no sound yet\\.`));
-  assert.match(stdout, new RegExp(`^Parent ios-game-sound @ ${kerb.replaceAll('/', '\\/')} has no active children left\\.`, 'm'));
+  assert.ok(stdout.split('\n').includes('Hand back to ios-game-sound: continue it in its own session.'), stdout);
 });
 
 test('ledger retire --repo --dry-run prints the plan of a backlog task with no checkout and changes nothing', (t) => {
