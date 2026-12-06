@@ -15,6 +15,7 @@ import {
   layoutOf,
   liveFocus,
   problemsLabel,
+  SCROLL,
   searchFocus,
   taskGraph,
   toggleSelection,
@@ -486,6 +487,7 @@ export function TaskGraphView({ board, selected, onSelect, onlyParent, onOnlyPar
                 edgesFocusable={false}
                 elementsSelectable={false}
                 minZoom={0.1}
+                {...SCROLL}
                 proOptions={{ hideAttribution: true }}
               >
                 <FitWhenLaidOut fitOn={fitOn} onFit={onFit} />
