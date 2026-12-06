@@ -1,0 +1,8 @@
+{
+  "name": "ledger-t3",
+  "version": "0.1.0",
+  "description": "T3 Code for the ledger mod: names each T3 thread after its task, settles the threads a retire names and makes them active again at the next go, queues go <slug> in a fresh run of the thread when /ledger:next or /ledger:go runs with no person at the prompt, makes /ledger:deploy reload the open Claude threads and deploy on another machine with --machine, and adds /ledger-t3:fleet, which works through the child tasks of a parent task in T3 threads",
+  "author": { "name": "Christian Falch" },
+  "types": "./types/index.d.ts",
+  "dependencies": ["ledger"]
+}

@@ -202,12 +202,15 @@ test('/ledger:help lists no dashboard', () => {
   expect(HELP).not.toContain('dashboard')
 })
 
-test('/ledger:help says that an agent may start /ledger:fleet, and that a retired child wakes it', () => {
-  const fleet = HELP.split('\n').find(line => line.startsWith('- `/ledger:fleet'))
-
-  expect(fleet).not.toContain('Only the operator')
-  expect(fleet).toContain('retire')
+test('/ledger:help lists no /ledger:fleet, which the ledger-t3 mod brings', () => {
+  expect(HELP.split('\n').filter(line => line.startsWith('- `/ledger:fleet'))).toEqual([])
 })
+
+for (const word of ['T3', 't3_thread', 't3-code']) {
+  test(`/ledger:help never says ${word}`, () => {
+    expect(HELP).not.toContain(word)
+  })
+}
 
 test('/ledger shows the goal, current step and next step of each ledger the session works on', async ($, on) => {
   const parked = task('fix-login', { status: 'parked', parked: { date: '2026-11-10', reason: 'waits for review' } })
@@ -263,17 +266,51 @@ for (const [command, args, key] of [
     const typed = await $.command.run({ command, args })
     const answer = await $.tool.call({ tool: 'Skill', skill: command, args })
 
-    expect(answer.deny).toBe(typed.text)
+    expect(answer.deny).toBeUndefined()
+    expect(answer.result).toEqual({ success: true, commandName: command, status: 'inline' })
+    expect(answer.context).toEqual([typed.text])
     expect(w.skills).toEqual([])
   })
 }
+
+for (const args of ['epic', 'epic --dry-run']) {
+  test(`/ledger:retire ${args} through the Skill tool reports success when bin/ledger exits 0`, async ($, on) => {
+    world(on, { [`task retire ${args}`]: ran(0, 'archived /home/x.md\n') }, { cwd: CWD })
+
+    const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:retire', args })
+
+    expect(answer.deny).toBeUndefined()
+    expect(answer.result).toEqual({ success: true, commandName: 'ledger:retire', status: 'inline' })
+    expect(answer.context).toEqual(['archived /home/x.md'])
+  })
+}
+
+test('/ledger:retire through the Skill tool is an error when bin/ledger refuses', async ($, on) => {
+  world(on, { 'task retire epic': ran(1, '', 'Not retired: 2 uncommitted files. Add --force to retire it anyway.\n') }, { cwd: CWD })
+
+  const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:retire', args: 'epic' })
+
+  expect(answer.deny).toBe('Not retired: 2 uncommitted files. Add --force to retire it anyway.')
+  expect(answer.result).toBeUndefined()
+})
+
+test('/ledger:archive through the Skill tool is an error when bin/ledger refuses', async ($, on) => {
+  world(on, { 'task archive login': ran(2, '', 'No ledger matches "login".\n') }, { cwd: CWD })
+
+  const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:archive', args: 'login' })
+
+  expect(answer.deny).toBe('No ledger matches "login".')
+  expect(answer.result).toBeUndefined()
+})
 
 test('/ledger:help through the Skill tool answers with the list of commands', async ($, on) => {
   const w = world(on, {}, { cwd: CWD })
 
   const answer = await $.tool.call({ tool: 'Skill', skill: '/ledger:help' })
 
-  expect(answer.deny).toBe(HELP)
+  expect(answer.deny).toBeUndefined()
+  expect(answer.result).toEqual({ success: true, commandName: 'ledger:help', status: 'inline' })
+  expect(answer.context).toEqual([HELP])
   expect(w.skills).toEqual([])
 })
 
@@ -343,7 +380,9 @@ test('/ledger:worktrees prune --dry-run through the Skill tool runs, as it delet
 
   const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:worktrees', args: 'prune --all --dry-run' })
 
-  expect(answer.deny).toBe('planned')
+  expect(answer.deny).toBeUndefined()
+  expect(answer.result).toEqual({ success: true, commandName: 'ledger:worktrees', status: 'inline' })
+  expect(answer.context).toEqual(['planned'])
   expect(w.argvs()).toEqual([['worktrees', 'prune', '--all', '--dry-run']])
 })
 

@@ -12,6 +12,7 @@ import {
   layoutOf,
   liveFocus,
   problemsLabel,
+  SCROLL,
   searchFocus,
   taskGraph,
   toggleSelection,
@@ -1207,5 +1208,16 @@ describe('taskGraph with the previous layout', () => {
   test('a refresh with nothing changed moves nothing', () => {
     const fresh = laidOut(board);
     assert.deepEqual(laidOut(board, fresh), fresh);
+  });
+});
+
+// These check the React Flow settings: no test here runs in a browser to scroll for real
+describe('Scroll settings of the graph', () => {
+  test('React Flow pans on scroll', () => {
+    assert.equal(SCROLL.panOnScroll, true);
+  });
+
+  test('React Flow zooms on scroll only while Command (Meta) is held', () => {
+    assert.equal(SCROLL.zoomActivationKeyCode, 'Meta');
   });
 });

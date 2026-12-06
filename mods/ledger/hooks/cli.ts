@@ -40,6 +40,14 @@ export async function ledgerText($: EngineInterface, args: string[], timeoutMs?:
   return (await ledgerOutput($, args, timeoutMs)).text
 }
 
+export type Answered = { text: string; ok: boolean }
+
+/** What ledgerText shows, and whether the command exited 0. */
+export async function ledgerAnswer($: EngineInterface, args: string[], timeoutMs?: number): Promise<Answered> {
+  const { text, stdout } = await ledgerOutput($, args, timeoutMs)
+  return { text, ok: stdout !== undefined }
+}
+
 /** What ledgerText shows, and `stdout` alone when the command exited 0. */
 export async function ledgerOutput($: EngineInterface, args: string[], timeoutMs?: number): Promise<{ text: string; stdout?: string }> {
   const ran = await run($, args, timeoutMs)

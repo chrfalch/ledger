@@ -43,9 +43,9 @@ function ambiguousLabel(named: string, keys: readonly string[]): string {
 /**
  * The repo `named` means, the key it is an alias of or the key itself, else the one key with that label, of the store,
  * its active tasks of other machines included, or of the clone `main`; with its old keys, so a ledger the conversion left
- * under one is found too. The key comes first.
+ * under one is found too. The key comes first. With `labels` false, `named` is a key or an alias, never a label.
  */
-export function namedRepos(store: LedgerStore, named: string, main: string | undefined): string[] {
+export function namedRepos(store: LedgerStore, named: string, main: string | undefined, { labels = true } = {}): string[] {
   if (!isRepoKey(named)) fail(`--repo "${named}" cannot name a repo. A repo is not empty, holds no \\, and has no . or .. between slashes.`);
   const aliases = store.aliases.read();
   const keys = [...new Set([...store.backlog.repos(), ...store.active.repos(), ...store.archive.repos(), ...aliases.values(), ...(main === undefined ? [] : [repoKey(main)])])];
@@ -54,7 +54,7 @@ export function namedRepos(store: LedgerStore, named: string, main: string | und
     if (found.length > 1) needsOperator(ambiguousLabel(named, found));
     return found[0] ?? named;
   };
-  const key = keys.includes(named) || aliases.has(named) ? named : labelled();
+  const key = !labels || keys.includes(named) || aliases.has(named) ? named : labelled();
   return keyAndAliases(aliases, aliases.get(key) ?? key);
 }
 

@@ -379,7 +379,7 @@ and 6 the same way.
 | 0 | It worked. |
 | 1 | It failed for a reason no other code names. The message says why and what to do. |
 | 2 | `ledger go` found no backlog task with that slug; `ledger task claim`, `touch` or `release` got no usable session id or a task that is not active; `touch --all` or `release --all` got a slug too; or `ledger deploy --latest` got an argument other than `--json`. `claim` takes no `--all`. |
-| 3 | Another session holds the task, or the task belongs to another repo. `ledger go` also exits 3 when this machine has no known checkout of the task's repo, or of the repo that `--repo` names. |
+| 3 | Another session holds the task, or the task belongs to another repo. `ledger go` also exits 3 when this machine has no known checkout of the task's repo and cannot clone it: the repo has no remote, the folder to clone into holds something else, or the key gives a folder outside the repos folder. |
 | 4 | The backlog ledger has no `- main:` line, so its repo is unknown. |
 | 5 | `ledger go` started the task, but its package install failed. |
 | 6 | A person must act first. Running it again changes nothing. |
@@ -389,7 +389,9 @@ that is not a ledger, `gh` not installed or not signed in, a retire that needs
 `--force`, `ledger task done` for a PR that is not merged, a slug that needs
 `--revive`, a `--repo` label that more than one repo has, a slug that two
 repos with no remote and the same folder name both have, a `<slug>@<path>`
-whose path maps to no checkout of its repo on this machine, and
+whose path maps to no checkout of its repo on this machine, a clone of the
+task's repo that `ledger go` could not make, a slug that tasks of more than one
+repo with no checkout here share when `ledger go` would clone, and
 `ledger deploy --latest` on a main checkout with changes of its own. It also
 covers a slug that two live ledgers of one repo share, given to
 `ledger notes --task`, to `ledger task park`, `unpark`, `block`, `unblock`,
@@ -690,10 +692,138 @@ the path:
 - When two repositories with no remote and the same folder name have the slug,
   the command stops with exit code 6. Name the one you mean by its key:
   `ledger go <slug> --repo <key>`.
-- When this machine has no known checkout of the repository, `ledger go` stops
-  with exit code 3 and asks for `--repo`. This also holds when `--repo` names
-  a key, alias or label and this machine has no known checkout of that
-  repository.
+- When this machine has no known checkout of the repository, `ledger go`
+  clones it. This also holds when `--repo` names a key, alias or label of a
+  repository with a live task of that slug. It clones into
+  `<reposFolder>/<repo label>`, and prints `cloned   <address> to <path>`.
+  A key such as `github.com/me/app` gives the label `me/app`. A key that is a
+  path gives its last folder name.
+  Then it starts the task as usual, and this machine's host record names the
+  new checkout.
+- `"reposFolder"` in `~/.claude/ledger-settings.json`, such as
+  `{"reposFolder": "~/src"}`, sets the folder to clone into. Without it, the
+  folder is `~/repos`. It must be an absolute path, or one that starts with
+  `~`.
+- The address comes from the repository's key. A key such as
+  `github.com/me/app` gives `https://github.com/me/app.git`. A key that is a
+  path gives that path. To clone over ssh, map the https address with git's
+  `url.<base>.insteadOf` setting. git does not ask for a password: a clone
+  that needs one fails.
+- When a checkout of the same repository is already at that folder,
+  `ledger go` uses it and clones nothing. When the folder holds something
+  else, `ledger go` stops with exit code 3 and names the folder.
+- When git cannot clone, `ledger go` stops with exit code 6 and prints the end
+  of git's error. Clone the repository by hand, then run
+  `ledger go <slug> --repo <path of its checkout>`.
+- When tasks of more than one repository with no checkout here have the slug,
+  `ledger go` clones nothing and stops with exit code 6. It names each
+  repository's key. Run `ledger go <slug> --repo <key>`.
+- When the key would give a folder outside the repos folder, such as the path
+  key `/`, `ledger go` makes no folder and stops with exit code 3.
+- A repository with no remote cannot be cloned. `ledger go` stops with exit
+  code 3 and names the machines whose host record has a checkout of it. Copy a
+  checkout to this machine, then use `--repo` with its path.
+- `ledger go` clones nothing when the task is active on another machine, when
+  the repository's key is a bare folder name from before repo keys, or when
+  `--repo` names a key that no live task of that slug has. It then stops as
+  it did before.
+
+#### Starting a task on another machine
+
+In T3 Code, `/ledger:go` can start a backlog task on another of your
+machines when that machine has more room. Before it starts the task, the hook
+asks T3 Code how many threads run on this machine and on each linked one, and
+which projects each one has. It writes the answer to
+`~/.claude/ledger-live.json`. The answer counts for 5 minutes.
+
+A machine can take the task only when all of these hold:
+
+- Its host record has a T3 environment id.
+- `"dispatch"` in this machine's `~/.claude/ledger-settings.json` names it
+  under `"hosts"`.
+- T3 Code reaches it.
+- It has a T3 project for the task's repository. No machine clones a
+  repository for a task started from another machine yet.
+- Its free disk space is above its own low-disk warning level, which is 10%
+  of its disk unless `LEDGER_DISK_WARN_GB` sets it.
+
+This machine can always take the task. Of the machines that can, a machine
+that is not low on disk comes before one that is. Next, the one with the
+fewest running threads wins. Running, starting, preparing and queued threads
+count; a thread that waits for you does not. A tie goes to this machine.
+
+The `"dispatch"` setting stays on this machine; git storage does not push it.
+Each machine decides which machines it may start work on:
+
+```json
+{
+  "dispatch": {
+    "auto": false,
+    "model": "claude-opus-5-5",
+    "provider": "claudeAgent",
+    "hosts": {
+      "mac-mini": { "runtimeMode": "full-access" }
+    }
+  }
+}
+```
+
+- `"hosts"` maps a host label to the T3 runtime mode of the new thread:
+  `"approval-required"`, `"auto-accept-edits"`, `"auto"` or `"full-access"`.
+  A machine not listed is never picked. Without `"hosts"`, every task starts
+  here.
+- `"model"` and `"provider"` choose the model of the new thread. The defaults
+  are `"claude-opus-5-5"` and `"claudeAgent"`.
+- `"auto"`, `false` by default, makes `/ledger:go` ask first.
+
+When another machine wins, `/ledger:go` asks where to start the task, and
+names the running threads there and here:
+
+- "Start on `<host>` (Recommended)" starts a new T3 thread on that machine
+  with the message `/ledger:go <slug>@<key> --here`, where `<key>` is the
+  key of the task's repo, such as `github.com/me/app`. That thread claims the
+  task in its own checkout of that repo, wherever it is on that machine, and `--here` keeps it from picking a machine again. This session
+  stays as it is, and this machine claims nothing. Every machine must run
+  the same ledger-t3 version: an older one refuses
+  `/ledger:go <slug>@<key> --here`, and this one refuses a relayed
+  `/ledger:go <slug> --here`, which names no repo. If the pick names no task
+  to start there, nothing starts, here or there.
+- "Start here" starts the task in this session, as usual.
+- "Close" starts nothing.
+
+With `"auto": true`, it starts the task on the other machine without asking.
+An earlier "Start on `<host>`" answer for that task then starts nothing.
+`/ledger-t3:fleet` picks a machine for each child task the same way. Its
+question offers "Skip `<slug>`" in place of "Close". Fleet offers a machine
+only when the pick's output holds exactly one JSON object. A child started on
+another machine counts toward `fleetParallel`. The parent ledger gets the note
+`fleet dispatching <slug>@<key> to <host>` before the launch, and
+`fleet dispatched <slug>@<key> to <host> in thread <id>` after it. Fleet does
+not watch that thread; each report names it as `dispatched on <host>`. When
+T3 Code refuses the launch, fleet records
+`fleet dispatch failed <slug>@<key> on <host>`. When the launch returns another
+error, such as a timeout, fleet does not start that child again, and reports
+its launch result as unknown, so that you check the other machine.
+
+`ledger dispatch pick <slug> --json` shows the choice without starting
+anything. `pick` names the machine, `ask` says whether go asks first,
+`candidates` lists each machine that can take the task with its running
+threads and free space, `excluded` gives the reason for each machine
+that cannot, and `task` names the task a start there would start, with
+`slug`, `main` and the repo `key`: for a parent, its child. Without
+`--json`, it prints `Pick: <host>` and one line for each machine left out. For a task that is not in the backlog, `pick` is `null`.
+The command only reads the live file, which `/ledger:go` and `/ledger-t3:fleet`
+write. When that file is missing or more than 5 minutes old, it picks this
+machine.
+
+A machine can go offline while it has an active task. When a fresh live file
+says T3 Code cannot reach a host, `ledger list` shows its tasks as
+`active on <host> — host offline (<host>)`, and `ledger show` adds
+`— host offline` to its read-only line. With `--json`, both add
+`"hostOffline": true`. `ledger go` refuses such a task and leaves it on its
+host: its worktree and claim are there. Continue it there once the machine is
+back. A link status other than reachable or unreachable, such as an expired
+link, says nothing about the machine, so its tasks show no mark.
 
 ### Parent tasks
 
@@ -885,7 +1015,14 @@ a space or another whitespace character.
 To make the child task in the other repository, run `ledger task new` with
 `--repo <path>`. It makes the backlog task as if you ran it in that repository.
 `ledger go` also takes `--repo`. `--repo` does not work with `--here` or
-`--stack`, because both build on the current worktree.
+`--stack`, because both build on the current worktree. `ledger go
+<slug>@<repo>` names the repo by its key, or by its path for a repo with no
+remote. Unlike `--repo <repo>`, it looks up the key before a folder of that
+name, and never takes it as a label. When go finds no checkout here
+of the repo named, it pulls the store first and looks again. A path that is
+no checkout on this machine may be another machine's: go then starts the task
+in this machine's checkout of the repo whose ledger of the task names that
+path.
 
 `/ledger:go <parent>` can pick a child task in another repository. It then
 starts that task there, with `ledger go <child> --repo <main checkout>`, marks

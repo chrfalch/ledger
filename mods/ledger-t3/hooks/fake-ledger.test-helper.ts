@@ -1,0 +1,461 @@
+import type { On, PluginState, Register } from 'claude-code'
+
+/** Test kit: a fake `bin/ledger`, a fake T3 Code server, and a stub of the ledger mod that ledger-t3 builds on. */
+
+type Ran = { exitCode: number; stdout: string; stderr: string; isStdoutTruncated: false; isStderrTruncated: false }
+export type Reply = { value: Ran } | { deny: string }
+
+export const ran = (exitCode: number, stdout: string, stderr = ''): Reply => ({
+  value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
+})
+
+export const done = (fields: object): Reply => ran(0, JSON.stringify({ ok: true, ...fields }, null, 2))
+
+export const refused = (error: string, exitCode = 1): Reply => ran(exitCode, JSON.stringify({ ok: false, error }, null, 2))
+
+export const MAIN = '/repo'
+export const worktreeOf = (slug: string, main = MAIN): string => `${main}/.claude/worktrees/${slug}`
+
+export const task = (slug: string, title = slug) => ({ slug, title, main: MAIN, status: 'active', worktree: worktreeOf(slug), goal: '', next: '', current: null, finished: false })
+
+/** `ledger session <folder> --json` for a session in the worktree of `own`, or in `folder` with no own ledger. */
+export function session(folder: string, own?: ReturnType<typeof task>, others: ReturnType<typeof task>[] = []): Reply {
+  return done({ folder, removed: false, main: MAIN, repo: 'repo', own: own !== undefined, ...(own === undefined ? {} : { title: own.title }), ledgers: own === undefined ? others : [own] })
+}
+
+export const sessionAt = (folder: string): string => `session ${folder} --json`
+
+export const claimed = (slug: string, id = 'session-1'): Reply =>
+  done({ slug, claim: { session: id, since: '2026-11-20T10:00:00Z', active: '2026-11-20T10:00:00Z' } })
+
+export const started = (slug: string, main = MAIN): Reply => done({ slug, main, worktree: worktreeOf(slug, main), promoted: false, chain: [], warnings: [] })
+
+export const turnEnd = { answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as const
+
+export const sdkStart = { cwd: worktreeOf('epic'), surface: null, isInteractive: false } as const
+
+export const terminalStart = { cwd: worktreeOf('epic'), surface: 'terminal', isInteractive: true } as const
+
+/** The T3 Code thread the session runs in, as t3_thread_list names it. */
+export const THREAD = 'thread-1'
+
+/**
+ * Stands for the ledger mod as ledger-t3 sees it: the state it writes, the commands it answers and the bin/ledger calls it
+ * makes, each as the ledger mod makes them. `go <slug>` prompts claim; /ledger:go and /ledger:next arm the clear, typed when
+ * no person was at the prompt; the turn end names the session after its task, or completes the arm, as the add-on contract
+ * in the ledger mod's types says, and clears unless the completed arm continues elsewhere. /ledger:go, typed or through the
+ * Skill tool, looks the session up, where a lookup that fails names no task of its own, and hands `ledger.goStart` to the
+ * hooks before `ledger go` and at a stop for a person, as that contract says. The kit compiles `register` again from its
+ * source, so it names nothing outside its own body.
+ */
+export const LEDGER: { name: string; tier: 'user'; register: Register } = {
+  name: 'ledger',
+  tier: 'user',
+  register: on => {
+    // The kit takes $ only as written at each call, so every engine call is spelled out in its hook.
+    const BIN = '/repo/bin/ledger'
+    const CORE_HELP = '- `/ledger` — Show the task ledgers.'
+    const folderName = (folder: string): string => folder.slice(folder.lastIndexOf('/') + 1)
+    const words = (args: string | undefined): string[] => (args ?? '').split(/\s+/).filter(word => word !== '')
+    const shown = ({ stdout, stderr }: { stdout: string; stderr: string }): string =>
+      [stdout, stderr].map(text => text.trimEnd()).filter(text => text !== '').join('\n\n')
+    const NOT_RUN = { exitCode: 1, stdout: '', stderr: 'bin/ledger did not run' }
+
+    on('session.start', async ($, e, next) => {
+      await $.state.set({ plugin: 'ledger', key: 'sessionStart' }, { sessionId: await $.session.id(), interactive: e.isInteractive })
+      return next(e)
+    })
+    on('prompt.submit', async ($, e, next) => {
+      const slug = e.command === undefined ? /^go\s+(\S+)$/.exec(e.text.trim())?.[1] : undefined
+      if (slug !== undefined) {
+        const sessionId = await $.session.id()
+        const claim = await $.process.run([BIN, 'task', 'claim', slug, '--session', sessionId, '--json'], {}).catch(() => NOT_RUN)
+        if (claim.exitCode === 0) await $.state.set({ plugin: 'ledger', key: 'claimedTask' }, { sessionId, slug })
+      }
+      return next(e)
+    })
+    // A hook may pass $ to no function of its own body, so both /ledger:go hooks spell out their engine calls.
+    type GoStart = NonNullable<PluginState['ledger']['goStart']>
+    type Ran = { exitCode: number; stdout: string }
+    const TAKE_OVER = '--take-over'
+    const goTarget = (args: string | undefined): { target: string; takeOver: boolean } => {
+      const given = (args ?? '').trim()
+      const takeOver = given.endsWith(` ${TAKE_OVER}`)
+      return { target: takeOver ? given.slice(0, -TAKE_OVER.length).trim() : given, takeOver }
+    }
+    const goArgs = (target: string, ledger: string | undefined, lines: string[]): string => [`task: ${target}`, `ledger: ${ledger ?? 'none'}`, ...lines].join('\n')
+    const ownSlug = (lookup: Ran): string | undefined => {
+      const listed: { own?: boolean; ledgers?: { slug: string }[] } = lookup.exitCode === 0 ? JSON.parse(lookup.stdout) : {}
+      return listed.own === true ? listed.ledgers?.[0]?.slug : undefined
+    }
+    const stopArgs = (stop: NonNullable<Extract<GoStart, { phase: 'start' }>['stop']>, target: string, ledger: string | undefined) =>
+      'text' in stop ? stop : { args: goArgs(target, ledger, stop.lines) }
+    const stoppedArgs = (run: GoStart, target: string, ledger: string | undefined, stopped: Ran) => {
+      const retry = run.phase === 'stopped' && run.retry !== undefined ? [`retry: ${run.retry}`] : []
+      return { args: goArgs(target, ledger, [`needs-operator: ${JSON.parse(stopped.stdout).error}`, ...retry]) }
+    }
+    const goArgv = (target: string, sessionId: string, takeOver: boolean): string[] => [BIN, 'go', target, '--session', sessionId, ...(takeOver ? [TAKE_OVER] : []), '--json']
+    const isStarted = (go: Ran): boolean => go.exitCode === 0 && JSON.parse(go.stdout).main === '/repo'
+
+    on('command.run', { command: 'ledger:go' }, async ($, e, next) => {
+      const { target, takeOver } = goTarget(e.args)
+      const sessionId = await $.session.id()
+      const lookup = await $.process.run([BIN, 'session', await $.session.cwd(), '--json'], {}).catch(() => NOT_RUN)
+      const ledger = ownSlug(lookup)
+      if (lookup.exitCode === 6) {
+        await $.state.set({ plugin: 'ledger', key: 'goStart' }, { phase: 'stopped', sessionId, target })
+        const { value: run } = await $.state.get({ plugin: 'ledger', key: 'goStart' })
+        return next({ ...e, args: stoppedArgs(run ?? { phase: 'stopped', sessionId, target }, target, undefined, lookup).args })
+      }
+      await $.state.set({ plugin: 'ledger', key: 'goStart' }, { phase: 'start', sessionId, target, ownTask: ledger === target, takeOver })
+      const { value: start } = await $.state.get({ plugin: 'ledger', key: 'goStart' })
+      if (start?.phase === 'start' && start.stop !== undefined) {
+        const stopped = stopArgs(start.stop, target, ledger)
+        return 'text' in stopped ? stopped : next({ ...e, args: stopped.args })
+      }
+      const { value: begun } = await $.state.get({ plugin: 'ledger', key: 'sessionStart' })
+      const typed = begun?.interactive === false ? { typed: true as const } : {}
+      const go = await $.process.run(goArgv(target, sessionId, takeOver), {}).catch(() => NOT_RUN)
+      if (go.exitCode === 6) {
+        await $.state.set({ plugin: 'ledger', key: 'goStart' }, { phase: 'stopped', sessionId, target })
+        const { value: run } = await $.state.get({ plugin: 'ledger', key: 'goStart' })
+        return next({ ...e, args: stoppedArgs(run ?? { phase: 'stopped', sessionId, target }, target, ledger, go).args })
+      }
+      if (isStarted(go)) await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'go', slug: target, sessionId, ...typed })
+      else if (go.exitCode === 2) await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'go', slug: target, sessionId, ...typed, isNew: true, main: '/repo' })
+      else return { text: `Could not start task ${target}.` }
+      return next({ ...e, args: goArgs(target, ledger, 'typed' in typed ? ['continue: typed'] : []) })
+    })
+    on('command.run', { command: 'ledger:next' }, async ($, e, next) => {
+      const worktree = await $.session.cwd()
+      const slug = folderName(worktree)
+      const { value: start } = await $.state.get({ plugin: 'ledger', key: 'sessionStart' })
+      const typed = start?.interactive === false ? { typed: true as const } : {}
+      await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'next', slug, previous: { slug, worktree }, ...typed })
+      return next({ ...e, args: 'typed' in typed ? 'continue: typed' : '' })
+    })
+    on('command.run', { command: 'ledger:retire' }, async ($, e) => ({
+      text: shown(await $.process.run([BIN, 'task', 'retire', ...words(e.args)], {}).catch(() => NOT_RUN)),
+    }))
+    on('command.run', { command: 'ledger:help' }, async () => ({ text: CORE_HELP }))
+    on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
+      // As the ledger mod answers a command it answers by text alone: a result, with the text as context.
+      if (e.skill === 'ledger:help') return { result: { success: true, commandName: 'ledger:help', status: 'inline' as const }, context: [CORE_HELP] }
+      if (e.skill === 'ledger:retire') return { deny: shown(await $.process.run([BIN, 'task', 'retire', ...words(e.args)], {}).catch(() => NOT_RUN)) }
+      if (e.skill !== 'ledger:go') return next(e)
+      if (e.agentId !== undefined) return { deny: 'Only the main session can switch tasks with /ledger:go.' }
+      if (/^(task|ledger):/.test(e.args ?? '')) return { deny: '/ledger:go takes a task slug.' }
+      const { target, takeOver } = goTarget(e.args)
+      const sessionId = await $.session.id()
+      const lookup = await $.process.run([BIN, 'session', await $.session.cwd(), '--json'], {}).catch(() => NOT_RUN)
+      const ledger = ownSlug(lookup)
+      if (lookup.exitCode === 6) {
+        await $.state.set({ plugin: 'ledger', key: 'goStart' }, { phase: 'stopped', sessionId, target })
+        const { value: run } = await $.state.get({ plugin: 'ledger', key: 'goStart' })
+        return next({ ...e, args: stoppedArgs(run ?? { phase: 'stopped', sessionId, target }, target, undefined, lookup).args })
+      }
+      await $.state.set({ plugin: 'ledger', key: 'goStart' }, { phase: 'start', sessionId, target, ownTask: ledger === target, takeOver })
+      const { value: start } = await $.state.get({ plugin: 'ledger', key: 'goStart' })
+      if (start?.phase === 'start' && start.stop !== undefined) {
+        const stopped = stopArgs(start.stop, target, ledger)
+        return 'text' in stopped ? { deny: stopped.text } : next({ ...e, args: stopped.args })
+      }
+      const go = await $.process.run(goArgv(target, sessionId, takeOver), {}).catch(() => NOT_RUN)
+      if (go.exitCode === 6) {
+        await $.state.set({ plugin: 'ledger', key: 'goStart' }, { phase: 'stopped', sessionId, target })
+        const { value: run } = await $.state.get({ plugin: 'ledger', key: 'goStart' })
+        return next({ ...e, args: stoppedArgs(run ?? { phase: 'stopped', sessionId, target }, target, ledger, go).args })
+      }
+      if (!isStarted(go)) return { deny: `Could not start task ${target}.` }
+      await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'go', slug: target, sessionId })
+      return next({ ...e, args: goArgs(target, ledger, []) })
+    })
+    on('turn.complete', async ($, e, next) => {
+      if (e.agentId !== undefined) return next(e)
+      const { value } = await $.state.get({ plugin: 'ledger', key: 'armed' })
+      if (!value) {
+        if (e.reason !== 'answer') return next(e)
+        const sessionId = await $.session.id()
+        const cwd = await $.session.cwd()
+        const { value: claim } = await $.state.get({ plugin: 'ledger', key: 'claimedTask' })
+        const title = cwd.includes('/.claude/worktrees/') ? folderName(cwd) : claim?.sessionId === sessionId ? claim.slug : undefined
+        const { value: last } = await $.state.get({ plugin: 'ledger', key: 'titled' })
+        if (title !== undefined && (last?.sessionId !== sessionId || last.title !== title)) {
+          await $.command.run({ command: 'rename', args: title })
+          await $.state.set({ plugin: 'ledger', key: 'titled' }, { sessionId, title })
+        }
+        return next(e)
+      }
+      await $.state.set({ plugin: 'ledger', key: 'armed' }, { ...value, phase: 'complete' })
+      const { value: completed } = await $.state.get({ plugin: 'ledger', key: 'armed' })
+      await $.state.set({ plugin: 'ledger', key: 'armed' }, null)
+      const continuedElsewhere = completed !== null && completed !== undefined && 'continuedElsewhere' in completed && completed.continuedElsewhere === true
+      if (continuedElsewhere || e.reason !== 'answer') return next(e)
+      await $.command.run({ command: 'clear' })
+      return next(e)
+    })
+  },
+}
+
+/**
+ * The engine around the two mods. `replies` are keyed by the arguments after bin/ledger, joined by spaces; any other call
+ * is refused. `events` records, in order, each /clear, /rename, prompt submit and ui.log line, and each T3 thread rename as
+ * `t3: <title>`. `organized` records each T3 settle or unsettle, as `settle <threadId>`, or the bare action for the calling
+ * thread. `armed` records each arm the ledger mod writes, and `completed` each arm it completes at a turn end, as ledger-t3
+ * hands it on. With no `t3`, the session runs outside T3 Code: there is no t3-code server to call. In T3, t3_thread_list
+ * names `thread`, THREAD unless given, as the calling thread, and answers with an error where `t3` fails. `machines` gives
+ * the linked T3 environments the t3-code server answers with; `t3Calls` records those calls, `mcpCalls` every MCP call, to
+ * any server, answered or denied, and `launches` each launch.
+ * `files` are the files fs.read finds, by path, which fs.stat calls files. `missing` are folders fs.stat does not find,
+ * where no process starts. `folderKind` is the kind fs.stat answers for any other path; 'directory' unless given.
+ */
+export function world(
+  on: On,
+  replies: Record<string, Reply>,
+  {
+    cwd: startCwd,
+    t3,
+    thread = THREAD,
+    listedAs,
+    machines,
+    files = {},
+    missing = [],
+    folderKind = 'directory',
+  }: { cwd: string; t3?: 'renames' | 'fails'; thread?: string | null; listedAs?: 'text'; machines?: FakeMachines; files?: Record<string, string>; missing?: string[]; folderKind?: string },
+) {
+  let cwd = startCwd
+  let sessionId = 'session-1'
+  const calls: string[][] = []
+  const runs: string[][] = []
+  const events: string[] = []
+  const organized: string[] = []
+  const armed: unknown[] = []
+  const completed: unknown[] = []
+  const t3Calls: { tool: string; args: Record<string, unknown> }[] = []
+  const mcpCalls: { server: string; tool: string; args: Record<string, unknown> }[] = []
+  const launches: Record<string, unknown>[] = []
+  const skills: { skill: string; args?: string }[] = []
+  const reminders: string[] = []
+  let markdown: { command: string; args?: string } | undefined
+  let worktreeAnswer: { deny?: string; isError?: true } = {}
+  let questionAnswer: { answers: Record<string, string> } = { answers: {} }
+  let beforeAnswer: (() => Promise<void>) | undefined
+
+  on('session.cwd', async () => ({ value: cwd }))
+  on('session.id', async () => ({ value: sessionId }))
+  on('session.start', async (_, e) => ({ cwd: e.cwd }))
+  on('process.run', async (_, e) => {
+    const [program = '', ...args] = e.argv
+    runs.push(e.argv)
+    if (!program.endsWith('/bin/ledger')) return { deny: `not bin/ledger: ${JSON.stringify(e.argv)}` }
+    const folder = e.init?.cwd
+    if (folder !== undefined && missing.includes(folder)) return { deny: `ENOENT: no such file or directory, posix_spawn '${folder}'` }
+    calls.push(args)
+    return replies[args.join(' ')] ?? { deny: `no reply for: ledger ${args.join(' ')}` }
+  })
+  on('state.set', async (_, e, next) => {
+    if (e.plugin === 'ledger' && e.key === 'armed' && e.value !== null) ('phase' in e.value ? completed : armed).push(e.value)
+    return next(e)
+  })
+  on('fs.stat', async (_, e) =>
+    missing.includes(e.path)
+      ? { deny: `ENOENT: no such file or directory, stat '${e.path}'` }
+      : { value: { kind: e.path in files ? 'file' : folderKind, size: 0, mtimeMs: 0, isLink: false } },
+  )
+  on('fs.read', async (_, e) => {
+    const text = files[e.path]
+    return text === undefined ? { deny: `ENOENT: no such file or directory, open '${e.path}'` } : { value: text }
+  })
+  for (const command of ['ledger:go', 'ledger:next', 'ledger-t3:fleet']) {
+    on('command.run', { command }, async (_, e) => {
+      markdown = { command, args: e.args }
+      return { text: '' }
+    })
+  }
+  on('tool.call', { tool: 'EnterWorktree' }, async (_, e) => {
+    if (worktreeAnswer.deny !== undefined) return { deny: worktreeAnswer.deny }
+    if (worktreeAnswer.isError) return { isError: true, result: {} }
+    if (e.path !== undefined) cwd = e.path
+    return { result: { worktreePath: cwd } }
+  })
+  // Stands for the Skill tool, which expands the command's markdown.
+  on('tool.call', { tool: 'Skill' }, async (_, e) => {
+    skills.push({ skill: e.skill, args: e.args })
+    return { result: {} }
+  })
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const act = beforeAnswer
+    beforeAnswer = undefined
+    await act?.()
+    return { result: { questions: e.questions, ...questionAnswer } }
+  })
+  on('command.run', { command: 'clear' }, async () => {
+    events.push('clear')
+    return { text: '' }
+  })
+  on('command.run', { command: 'rename' }, async (_, e) => {
+    events.push(`rename: ${e.args}`)
+    return { text: '' }
+  })
+  on('prompt.submit', async (_, e) => {
+    events.push(`submit: ${e.text}`)
+    reminders.push(...(e.context ?? []))
+    return { text: '' }
+  })
+  on('skill.prompt', async (_, e) => ({ text: e.text }))
+  on('mcp.call', async (_, e) => {
+    mcpCalls.push({ server: e.server, tool: e.tool, args: e.args })
+    if ((t3 === undefined && machines === undefined) || e.server !== 't3-code') return { deny: `no MCP server ${e.server}` }
+    if (machines !== undefined && MACHINE_TOOLS.has(e.tool)) {
+      t3Calls.push({ tool: e.tool, args: e.args })
+      if (e.tool === 't3_thread_launch') launches.push(e.args)
+      return { value: machineAnswer(machines, e.tool, e.args) }
+    }
+    if (e.tool === 't3_thread_organize' && (e.args.action === 'settle' || e.args.action === 'unsettle')) {
+      organized.push(e.args.threadId === undefined ? e.args.action : `${e.args.action} ${e.args.threadId}`)
+      return { value: { content: [], isError: t3 === 'fails' } }
+    }
+    if (e.tool === 't3_thread_list') {
+      const listed = { projectId: 'project-1', currentThreadId: thread, threads: [], nextCursor: null, total: 0 }
+      const content = [{ type: 'text', text: JSON.stringify(listed) }]
+      return { value: listedAs === 'text' ? { content, isError: t3 === 'fails' } : { content, structuredContent: listed, isError: t3 === 'fails' } }
+    }
+    if (e.tool !== 't3_thread_update' || e.args.action !== 'rename' || 'threadId' in e.args) return { deny: `unexpected T3 call: ${e.tool} ${JSON.stringify(e.args)}` }
+    events.push(`t3: ${e.args.title}`)
+    return { value: { content: [], isError: t3 === 'fails' } }
+  })
+  on('ui.log', async (_, e) => {
+    events.push(`log: ${e.text}`)
+    return { value: undefined }
+  })
+  on('turn.complete', async () => ({ text: '' }))
+
+  return {
+    /** Each bin/ledger call, as the argument list after bin/ledger. */
+    calls,
+    /** Each process the hook asked to run, bin/ledger or not, as its full argv. */
+    runs,
+    events,
+    organized,
+    armed,
+    completed,
+    t3Calls,
+    mcpCalls,
+    launches,
+    skills,
+    /** Each context block a prompt submit carried for the model. */
+    reminders,
+    markdown: () => markdown,
+    answerEnterWorktree: (answer: typeof worktreeAnswer) => {
+      worktreeAnswer = answer
+    },
+    answerQuestion: (answer: typeof questionAnswer) => {
+      questionAnswer = answer
+    },
+    /** Runs `act` while the next question box is open, before the operator answers it. */
+    beforeAnswer: (act: () => Promise<void>) => {
+      beforeAnswer = act
+    },
+    /** Makes `$.session.cwd()` answer `folder`, as EnterWorktree moves the session. */
+    enterWorktree: (folder: string) => {
+      cwd = folder
+    },
+    /** Makes `$.session.id()` answer `id`, as a /clear does. */
+    newSession: (id: string) => {
+      sessionId = id
+    },
+    reply: (args: string, reply: Reply) => {
+      replies[args] = reply
+    },
+  }
+}
+
+export type FakeProject = { id: string; repositoryIdentity: { canonicalKey: string } | null }
+export type FakeProjectPage = { projects: FakeProject[]; nextCursor: number | null } | { error: string }
+export type FakeThread = { threadId: string; title?: string; status: string; updatedAt: string; blockedOnThreadWait?: boolean; relationshipToParent?: string }
+
+export const threadLink = (environment: string, { threadId, title = threadId }: FakeThread): string => `[${title}](t3-thread://v2/${environment}/${threadId})`
+
+/**
+ * What the t3-code server knows of the machines: this one's environment `here`, the `links` to the others, and per
+ * environment id the threads running there and its projects. `projectPages` lists an environment's projects in pages
+ * instead, keyed by the integer cursor that asks for each, as real T3 takes it; the first page, asked with no cursor, is
+ * under 0. `launch` is what a thread launch answers; an error by default. `linksError` makes t3_environment_links fail.
+ * `threads` are the threads a full, unsettled list of an environment pages through, at most `threadPageSize` a page, with
+ * `currentThread` as the calling thread. `threadListFails` makes an environment's list fail from the page that starts at
+ * `atCursor`, 0 being the first. `pending` is, by environment id, then thread id, what t3_pending_request `list` answers
+ * and what `read` answers by request id, or the error `list` fails with; a thread with none lists `{requestIds: []}`.
+ */
+export type FakeMachines = {
+  here: string
+  links: { environmentId: string; label: string; status: string }[]
+  busy: Record<string, number>
+  projects: Record<string, FakeProject[]>
+  projectPages?: Record<string, Record<number, FakeProjectPage>>
+  launch?: { threadId: string; link: string } | { error: string }
+  linksError?: string
+  threads?: Record<string, FakeThread[]>
+  threadPageSize?: number
+  threadListFails?: Record<string, { atCursor: number; message: string }>
+  currentThread?: string
+  pending?: Record<string, Record<string, { list: object; read?: Record<string, object> } | { listError: string }>>
+}
+
+const MACHINE_TOOLS = new Set(['t3_environment_links', 't3_thread_list', 't3_project_list', 't3_thread_launch', 't3_pending_request'])
+const BUSY_STATUSES = ['running', 'starting', 'preparing', 'queued']
+
+function machineAnswer(machines: FakeMachines, tool: string, args: Record<string, unknown>): { content: { type: 'text'; text: string }[]; isError: boolean } {
+  const answer = (value: object, isError = false) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], isError })
+  const environment = typeof args.environmentId === 'string' ? args.environmentId : machines.here
+  switch (tool) {
+    case 't3_environment_links':
+      if (machines.linksError !== undefined) return answer({ code: 'unavailable', message: machines.linksError }, true)
+      return answer({ environmentId: machines.here, links: machines.links, notListed: 'Link it in T3 settings.' })
+    case 't3_thread_list': {
+      const threads = machines.threads?.[environment]
+      const fullQuery = args.allProjects === true && args.includeSubagents === false && args.settled === false && args.statuses === undefined
+      const start = typeof args.cursor === 'number' ? args.cursor : 0
+      const fails = machines.threadListFails?.[environment]
+      if (fails !== undefined && fullQuery && start >= fails.atCursor) return answer({ code: 'internal_error', message: fails.message }, true)
+      if (threads !== undefined && fullQuery) {
+        const end = start + Math.min(Number(args.limit), machines.threadPageSize ?? Infinity)
+        const page = threads.slice(start, end).map(thread => ({
+          projectId: 'p',
+          title: thread.title ?? thread.threadId,
+          link: threadLink(environment, thread),
+          createdAt: thread.updatedAt,
+          settled: false,
+          snoozed: false,
+          parentThreadId: thread.relationshipToParent === undefined ? null : 'parent',
+          pullRequests: [],
+          linkedPullRequest: null,
+          blockedOnThreadWait: false,
+          relationshipToParent: null,
+          ...thread,
+        }))
+        return answer({ projectId: null, currentThreadId: machines.currentThread ?? null, threads: page, nextCursor: end < threads.length ? end : null, total: threads.length })
+      }
+      const busyQuery = args.allProjects === true && args.limit === 1 && JSON.stringify(args.statuses) === JSON.stringify(BUSY_STATUSES)
+      if (!busyQuery || !(environment in machines.busy)) return answer({ code: 'invalid_request', message: `unexpected thread list: ${JSON.stringify(args)}` }, true)
+      return answer({ projectId: null, currentThreadId: null, threads: [], nextCursor: null, total: machines.busy[environment] })
+    }
+    case 't3_pending_request': {
+      const pending = typeof args.threadId === 'string' ? machines.pending?.[environment]?.[args.threadId] : undefined
+      if (pending !== undefined && 'listError' in pending) return answer({ code: 'internal_error', message: pending.listError }, true)
+      if (args.action === 'list') return answer(pending?.list ?? { requestIds: [] })
+      const read = args.action === 'read' && typeof args.requestId === 'string' ? pending?.read?.[args.requestId] : undefined
+      return read === undefined ? answer({ code: 'invalid_request', message: `unexpected pending request: ${JSON.stringify(args)}` }, true) : answer(read)
+    }
+    case 't3_project_list': {
+      const pages = machines.projectPages?.[environment]
+      if (pages === undefined) return answer({ projects: machines.projects[environment] ?? [], nextCursor: null })
+      const cursor = args.cursor ?? 0
+      const page = (typeof cursor === 'number' ? pages[cursor] : undefined) ?? { error: `no page for ${JSON.stringify(args)}` }
+      return 'error' in page ? answer({ code: 'internal_error', message: page.error }, true) : answer(page)
+    }
+    default: {
+      const launch = machines.launch ?? { error: 'no launch in this test' }
+      return 'error' in launch ? answer({ code: 'orchestration_error', message: launch.error }, true) : answer({ ...launch, projectId: args.projectId, runId: null, status: null })
+    }
+  }
+}

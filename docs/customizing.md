@@ -21,8 +21,8 @@ To drop models you do not have from the routing and fleet tables instead:
 bin/deploy --models opus-5.5,sonnet-5.5
 ```
 
-That writes filtered copies of the rule files rather than symlinks, so later
-repo edits need another deploy.
+Deploy writes the rule files as filtered copies, so later repo edits need
+another deploy.
 
 ## Add or remove an agent
 

@@ -80,9 +80,10 @@ const nestedName = (slug: string, depth: number): string => (depth === 0 ? slug 
 
 /**
  * `tasks` as a table; `all` is every known task, retired ones too, which the children of a parent are found among. `copies`
- * gives the archive copy of each backlog task that is a leftover copy of a retired task.
+ * gives the archive copy of each backlog task that is a leftover copy of a retired task. A task on one of the
+ * `offlineHosts` adds host offline to its status.
  */
-export function listView(tasks: Task[], all: Task[], paint: PaintLabels, copies: ReadonlyMap<Task, Task> = new Map()): string {
+export function listView(tasks: Task[], all: Task[], paint: PaintLabels, copies: ReadonlyMap<Task, Task> = new Map(), offlineHosts: ReadonlySet<string> = new Set()): string {
   if (tasks.length === 0) return 'No live tasks. Retired tasks are listed by: ledger task archive';
   const progress = new Map(
     tasks.flatMap((task) => {
@@ -99,7 +100,8 @@ export function listView(tasks: Task[], all: Task[], paint: PaintLabels, copies:
   const status = (task: Task): string => {
     const found = progress.get(task);
     const shown = found === undefined ? task.status : progressText(found);
-    return task.host !== undefined ? `${shown} on ${task.host}` : isGone(task) ? `${shown}*` : copies.has(task) ? `${shown}†` : shown;
+    if (task.host !== undefined) return `${shown} on ${task.host}${offlineHosts.has(task.host) ? ` — host offline (${task.host})` : ''}`;
+    return isGone(task) ? `${shown}*` : copies.has(task) ? `${shown}†` : shown;
   };
   // The store knows the mains of other machines; git still knows a main here that only retired tasks name.
   const stored = storedRepoOf(all);

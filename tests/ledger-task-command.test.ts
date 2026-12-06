@@ -21,7 +21,8 @@ test('/ledger:task continues in this session when there is no current ledger', (
 test('/ledger:task without a current ledger reads the new ledger and follows the plan gate', () => {
   const step8 = read('mods/ledger/commands/task.md').match(/ 8\. If there is no current ledger.*/)?.[0] ?? '';
   assert.match(step8, /EnterWorktree.*Read its ledger with `ledger show` in the new worktree/);
-  assert.match(step8, /When the task changes more than one file or involves a design choice, write the plan into the ledger with `ledger notes plan add`, one step per command, and its summary with `ledger notes plan summary`\. Send the full plan with send_to_user, or show it in full, then get it approved with the widget question that `ledger task gate plan` prints\./);
+  assert.match(step8, /When the task changes more than one file or involves a design choice, write the plan into the ledger with `ledger notes plan add`, one step per command, and its summary with `ledger notes plan summary`\. Show the full plan, through a tool that shows a message in full if the host has one, then get it approved with the widget question that `ledger task gate plan` prints\./);
+  assert.doesNotMatch(read('mods/ledger/commands/task.md'), /send_to_user/);
 });
 
 test('/ledger:task without a current ledger starts the backlog task with ledger go, then enters the worktree it printed', () => {
@@ -164,7 +165,7 @@ test('the Plan gate asks for approval only for a task with more than one file or
   assert.match(gate, /Other tasks go from the plan straight to red tests\./);
   assert.match(gate, /Then ask with `ledger task gate plan`; its question carries\s+the summary and the step count\./);
   assert.match(gate, /Every plan starts with a plain summary of\s+at most two sentences: `ledger notes plan summary "<text>"`\./);
-  assert.match(gate, /send the full plan with send_to_user, or show it in full,\s+before the widget\./);
+  assert.match(gate, /so show the full plan before the widget\. If the host has a tool that shows a message in full, you can send the plan with it instead\. Then ask/);
   assert.doesNotMatch(gate, /approval before multi-file or architectural work/);
 });
 
@@ -221,9 +222,9 @@ test('ticked options run in a fixed order: dry runs, leave the worktree, retires
   assert.deepEqual([...order].sort((a, b) => a - b), order);
 });
 
-test('an end-of-task retire sends the fleet wake line it prints', () => {
+test('an end-of-task retire sends the wake line it prints, with or without T3 Code', () => {
   const bullet = checkpointBullet('**End of task.**').replace(/\s+/g, ' ');
-  assert.match(bullet, /3\. Retire each ticked task, this task first\. Send any printed fleet wake line\./);
+  assert.match(bullet, /3\. Retire each ticked task, this task first\. Send any printed wake line\. 4\./);
 });
 
 test('the agent retires without --force after a dry run', () => {

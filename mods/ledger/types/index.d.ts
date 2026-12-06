@@ -8,23 +8,67 @@ export type PreviousTask = { slug: string; worktree: string; main?: string; pare
  * create the task in the repo at `main`, so the clear waits until a ledger of that repo has its slug. `sessionId` is the
  * session that ran `ledger go`, whose claim the new session takes over. `typed` means no person was at the prompt when the
  * session started, as under the Agent SDK, whose host cuts the turn of a submitted prompt: the operator types `go <slug>`.
- * `queued` means the model asked T3 to run `go <slug>` in a fresh run of its own thread once this turn ends, so the turn
- * end releases the claims and hands the task over, but neither clears nor sends `go <slug>`. A /ledger:close names the
- * `worktree` of its task, whose build folders the turn end prunes, as after /ledger:next and /ledger:go. So does a
- * /ledger:go of the session's own task, which has no `previous` task.
+ * A /ledger:close names the `worktree` of its task, whose build folders the turn end prunes, as after /ledger:next and
+ * /ledger:go. So does a /ledger:go of the session's own task, which has no `previous` task.
  */
-export type LedgerArmed =
+export type LedgerArmed = (
   | { mode: 'close'; slug: string; worktree?: string }
-  | { mode: 'next'; slug: string; previous: PreviousTask; typed?: true; queued?: true }
-  | { mode: 'go'; slug: string; sessionId: string; previous?: PreviousTask; worktree?: string; typed?: true; queued?: true }
-  | { mode: 'go'; slug: string; sessionId: string; previous?: PreviousTask; worktree?: string; typed?: true; queued?: true; isNew: true; main: string }
+  | { mode: 'next'; slug: string; previous: PreviousTask; typed?: true }
+  | { mode: 'go'; slug: string; sessionId: string; previous?: PreviousTask; worktree?: string; typed?: true }
+  | { mode: 'go'; slug: string; sessionId: string; previous?: PreviousTask; worktree?: string; typed?: true; isNew: true; main: string }
   | { mode: 'park'; slug: string; reason: string }
+) &
+  ArmCompletion
+
+/**
+ * The add-on contract: how another mod's `state.set` hook on `ledger.armed` takes over the continuation of a switch.
+ * Add-ons also read `ledger.titled` at a turn end, the title the mod last gave the session, which it writes only when the
+ * title changes; and they watch `ledger.claimedTask`, to learn which task a session took on.
+ */
+export type ArmCompletion = {
+  /** Set by the turn end, which writes the arm once more with it, then acts on the arm as the hooks handed that write on. */
+  phase?: 'complete'
+  /** Set by a mod on the completed arm of a /ledger:next or /ledger:go whose task it continues in a run of its own: the turn end, even of a turn cut short, releases the claims and hands the task over, but neither clears nor sends `go <slug>`. */
+  continuedElsewhere?: boolean
+}
+
+/**
+ * The add-on contract for /ledger:go: the mod writes `ledger.goStart` for a run, then reads it back and acts on it as the
+ * hooks handed that write on, so another mod's `state.set` hook on the key can stop the run or name its retry. `target` is
+ * the task as /ledger:go names it: a slug, or `<slug>@<path>`. A write that fails leaves the run as the mod alone would go
+ * on with it. A read that fails after the write ends a start with an error, as a mod may already have acted on it, and
+ * leaves a stop for a person with no retry.
+ */
+export type GoStart =
+  | {
+      /** After the mod's checks, before `ledger go` runs. */
+      phase: 'start'
+      sessionId: string
+      target: string
+      /** The target is the task this session already works on. */
+      ownTask: boolean
+      /** The run ends another session's claim with --take-over. */
+      takeOver: boolean
+      /**
+       * Set by a mod that takes the run over; then `ledger go` does not run, and nothing is armed. With `lines`, go.md gets
+       * the mod's `task:` and `ledger:` fields, then these lines, which that mod's own instructions explain. With `text`,
+       * the run answers with it, as when the mod started the task elsewhere.
+       */
+      stop?: { lines: string[] } | { text: string }
+    }
+  | {
+      /** The session lookup or `ledger go` exited 6: a person must act first, and go.md asks the operator. */
+      phase: 'stopped'
+      sessionId: string
+      target: string
+      /** Set by a mod: the command go.md's "I fixed it" runs, in place of `/ledger:go <task>`. */
+      retry?: string
+    }
 
 declare module 'claude-code' {
   interface PluginState {
     /**
-     * `titled`: the title the mod last gave session `sessionId` with /rename. `threadTitled`: the title the mod last gave
-     * the T3 Code thread of session `sessionId`. `claimedTask`: the task session
+     * `titled`: the title the mod last gave session `sessionId` with /rename. `claimedTask`: the task session
      * `sessionId` last claimed with a `go <slug>` prompt, which names the session in a folder with no ledger of its own. `clearApproved`: the operator's last answer in a
      * question box picked "Save, clear and continue", so the model may start /ledger:next once. `clearPoint`: for session
      * `sessionId`, the context size in tokens that marks the next clear-point offer, and `pending`, the size at a marked
@@ -37,13 +81,13 @@ declare module 'claude-code' {
      * task an armed /ledger:go cleared the session for, and the session `from` that claimed it, for the next `go <slug>`
      * prompt. `sessionStart`: whether a person was at the prompt when session `sessionId` started. `prOpened`: a tool
      * call of session `sessionId` may have opened a PR, which its turn end records on the task. `lookupStopped`: the session
-     * lookup of /ledger:next or /ledger:close exited 6 in this turn, so its turn end does not look the session up again. A StateRead gives
+     * lookup of /ledger:next or /ledger:close exited 6 in this turn, so its turn end does not look the session up again.
+     * `goStart`: the latest /ledger:go run as the add-on contract GoStart hands it to other mods. A StateRead gives
      * undefined when the value was never written.
      */
     ledger: {
       armed: LedgerArmed | null
       titled: { sessionId: string; title: string } | null
-      threadTitled: { sessionId: string; title: string } | null
       claimedTask: { sessionId: string; slug: string } | null
       clearApproved: boolean
       heldTask: { sessionId: string; slug: string } | null
@@ -55,6 +99,7 @@ declare module 'claude-code' {
       sessionStart: { sessionId: string; interactive: boolean }
       prOpened: { sessionId: string } | null
       lookupStopped: boolean
+      goStart: GoStart | null
     }
   }
 }

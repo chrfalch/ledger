@@ -18,6 +18,8 @@ $ARGUMENTS
   the session does not clear.
 - `needs-operator:`, when present, is why `ledger go` stopped until a person
   acts; it exited 6. Nothing was started, and the session does not clear.
+- `retry:`, when present, is the exact command that runs this `/ledger:go`
+  again after a `needs-operator:` stop.
 - `new:`, when present, means no task has the `task:` slug yet. Make it first,
   as the next section says.
 - `parked:`, when present, is the date and reason the task was parked. The
@@ -33,10 +35,9 @@ $ARGUMENTS
 - `marked:`, when present, names the ledger in which the hook just marked the
   task started under `## Children`.
 - Each `warning:` line says what the hook could not do.
-- `continue: typed`, when present, means the new session cannot start by
-  itself. The line under it is the hook's instruction for queuing the new
-  session. Follow it as ledger step 4 below says: the step that ends your
-  reply.
+- `continue: typed`, when present, means nothing starts the new session by
+  itself. Each line under it is an instruction for the end of your reply.
+  Follow them as ledger step 4 below says: the step that ends your reply.
 
 If there is a `held:` line, change no files and skip the rest of this command.
 Ask the operator with AskUserQuestion what to do. Name the task, the session
@@ -61,12 +62,19 @@ none of them marked "(Recommended)", so that no one answers in the
 operator's place:
 
 1. "I fixed it", described as the operator having done what the text asks.
-   If picked, run `/ledger:go <task>` once, where `<task>` is the `task:`
-   value.
+   If picked, run the `retry:` command once. With no `retry:` line, run
+   `/ledger:go <task>` once, where `<task>` is the `task:` value.
 2. "Pick another task". If picked, list this repo's tasks, ask which one to
    continue, and run `/ledger:go` with the slug the operator picks.
 3. "Stop", described as changing nothing. If picked, say that nothing
    changed.
+
+A clone that failed is such a cause. When this machine has no checkout of the
+task's repo, `ledger go` clones it, and exits 6 when git cannot clone. The
+line then holds the end of git's error. Do not clone it yourself, and do not
+retry: ask the operator as above. When the repo cannot be cloned at all, the
+exit is 3, not 6: the repo has no remote, or the folder to clone into holds
+something else. Its message says what to do.
 
 If there is a `new:` line, make the task in this turn with these new-task
 steps, before anything else. Its ledger is not this session's ledger, so the
@@ -153,19 +161,15 @@ task with these ledger steps. `<task>` in them is the `ledger:` value:
 3. Roll each finished step into one line:
    `ledger notes step <n> --note "<one line>"`. Keep the ledger under about 4k
    tokens.
-4. After an exit 6 in new-task step 6, queue nothing, and end your reply with
+4. After an exit 6 in new-task step 6, follow no instruction under a
+   `continue: typed` line, and end your reply with
    one line saying whether the ledger is updated (or that there is none), and
    that the session was not cleared, so that the operator can act first.
 
-   Otherwise, if the argument block holds a `continue: typed` line, follow its
-   instruction: queue the new session. Call `mcp__t3-code__t3_thread_list`
-   and take its `currentThreadId`. As the last tool call of this turn, call
-   `mcp__t3-code__t3_thread_send` with that `threadId`, `message` exactly
-   `go ` followed by the `task:` value, `mode` `queue` and `freshContext`
-   `true`. Then end your reply with one line saying whether the ledger is
-   updated (or that there is none), and that the task continues in a fresh
-   session of this thread by itself, so the operator types nothing. If
-   either tool is missing, or either call fails, the last line instead says
+   Otherwise, if the argument block holds a `continue: typed` line, follow
+   the instructions under it, in order. The first one that starts the new
+   session decides your last line. Unless one does, end your reply with one
+   line saying whether the ledger is updated (or that there is none), that
    the session clears after this turn, and that the operator then types `go`
    followed by the `task:` value, to continue.
 

@@ -18,6 +18,8 @@ export type HostRecord = {
   environmentMissing?: EnvironmentMissing;
   /** The free space of the disk that holds ~/.claude, in whole GB. */
   freeGb?: number;
+  /** The machine's own low-disk warning level in GB, so another machine can tell whether this one is low on space. */
+  diskWarnGb?: number;
   /** The slug of each active task of the machine that a session holds a live claim on. */
   claims: string[];
   /** The main checkout of each repo the machine works in, by repo key. */
@@ -28,22 +30,23 @@ export type HostRecord = {
 /** Why no T3 environment is known: `no-t3` when there is no environment-id file, `unreadable` when it cannot be read or holds no single word. */
 export type EnvironmentMissing = 'no-t3' | 'unreadable';
 
-const MISSING_TEXT: Record<EnvironmentMissing, string> = { 'no-t3': 'no T3', unreadable: 'id unreadable' };
+const ENVIRONMENT_MISSING: Record<EnvironmentMissing, true> = { 'no-t3': true, unreadable: true };
 
-const isEnvironmentMissing = (value: unknown): value is EnvironmentMissing => typeof value === 'string' && Object.hasOwn(MISSING_TEXT, value);
+const isEnvironmentMissing = (value: unknown): value is EnvironmentMissing => typeof value === 'string' && Object.hasOwn(ENVIRONMENT_MISSING, value);
 
 /** `host`, which names the place of its record; fails for one that is no host label, as that could name a place outside them. */
 export const checkedHost = (host: string): string =>
   isHostLabel(host) ? host : fail(`"${host}" is no host label, so it names no host record. A host label is lowercase letters, digits and hyphens.`);
 
 /** `record` with its keys in one order, its claims and repos sorted, and no key for what it lacks, so two equal records are equal JSON. */
-function normalized({ host, kind, environment, environmentMissing, freeGb, claims, repos, writtenAt }: HostRecord): HostRecord {
+function normalized({ host, kind, environment, environmentMissing, freeGb, diskWarnGb, claims, repos, writtenAt }: HostRecord): HostRecord {
   return {
     host,
     ...(kind === undefined ? {} : { kind }),
     ...(environment === undefined ? {} : { environment }),
     ...(environmentMissing === undefined ? {} : { environmentMissing }),
     ...(freeGb === undefined ? {} : { freeGb }),
+    ...(diskWarnGb === undefined ? {} : { diskWarnGb }),
     claims: [...claims].sort(byCodeUnit),
     repos: Object.fromEntries(Object.entries(repos).sort(([a], [b]) => byCodeUnit(a, b))),
     writtenAt,
@@ -67,14 +70,15 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     return undefined;
   }
   if (!isObject(value)) return undefined;
-  const { host, kind, environment, environmentMissing, freeGb, claims, repos, writtenAt } = value;
+  const { host, kind, environment, environmentMissing, freeGb, diskWarnGb, claims, repos, writtenAt } = value;
   if (typeof host !== 'string' || !isHostLabel(host) || !isTime(writtenAt) || !isPaths(repos)) return undefined;
   if (kind !== undefined && !isMachineKind(kind)) return undefined;
   if (!Array.isArray(claims) || !claims.every(isWord)) return undefined;
   if (environment !== undefined && !isWord(environment)) return undefined;
   if (environmentMissing !== undefined && (environment !== undefined || !isEnvironmentMissing(environmentMissing))) return undefined;
   if (freeGb !== undefined && !(typeof freeGb === 'number' && Number.isInteger(freeGb) && freeGb >= 0)) return undefined;
-  return normalized({ host, kind, environment, environmentMissing, freeGb, claims, repos, writtenAt });
+  const level = typeof diskWarnGb === 'number' && Number.isFinite(diskWarnGb) && diskWarnGb >= 0 ? diskWarnGb : undefined;
+  return normalized({ host, kind, environment, environmentMissing, freeGb, diskWarnGb: level, claims, repos, writtenAt });
 }
 
 /**
@@ -110,7 +114,7 @@ const shortId = (id: string): string => (id.length > 4 ? `${id.slice(0, 4)}…` 
 
 function environmentText({ environment, environmentMissing }: Pick<HostRecord, 'environment' | 'environmentMissing'>): string {
   if (environment !== undefined) return shortId(environment);
-  return environmentMissing === undefined ? MISSING : `${MISSING} (${MISSING_TEXT[environmentMissing]})`;
+  return environmentMissing === 'unreadable' ? `${MISSING} (id unreadable)` : MISSING;
 }
 
 /** One line a record, in aligned columns, with the line of `thisHost` marked; a kind column only once a record has a kind. */

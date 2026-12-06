@@ -51,6 +51,9 @@ export const lookupFailedMessage = (error: string): string => `Could not check t
 
 export const startFailedMessage = (target: string, error: string): string => `Could not start task ${target}. ${sentence(error)} ${UNCHANGED}`
 
+export const goStartUnreadMessage = (target: string, error: string): string =>
+  `Could not read back how the other plugins took /ledger:go ${target}. ${sentence(error)} One may already have started ${target} elsewhere, such as on another machine, so it was not started here, and the session was not cleared. Check where ${target} runs before you try again.`
+
 export const installFailedMessage = (target: string, error: string): string =>
   `Task ${target} started, but its packages did not install. ${sentence(error)} Its worktree and ledger are kept, and the session was not cleared. Fix the cause, then retry with /ledger:go ${target}.`
 
@@ -88,12 +91,6 @@ export const notCreatedMessage = (slug: string): string =>
 
 export const notCheckedMessage = (slug: string, error: string): string =>
   `/ledger:go could not check whether task ${slug} was made: ${sentence(error)} The session was not cleared. Run /ledger:go ${slug} again.`
-
-/** The `ledger go` arguments for a target as /ledger:go takes it: `<slug>`, or `<slug>@<path>` for the repo that holds <path>. */
-export function goCommand(target: string): string[] {
-  const at = target.indexOf('@')
-  return at === -1 ? ['go', target] : ['go', target.slice(0, at), '--repo', target.slice(at + 1)]
-}
 
 const continues = (task: string) => `ends with /ledger:next, which clears the session and continues ${task}`
 
@@ -168,6 +165,8 @@ export type GoFields = {
   held?: Claim
   /** Why `ledger go` stopped until a person acts, which go.md asks the operator about. */
   needsOperator?: string
+  /** The /ledger:go that "I fixed it" runs again, when it is not the plain `/ledger:go <task>`. */
+  retry?: string
   unparked?: { date: string; reason: string }
   parent?: string
   /** Each child task of the started task, with its status: `fix-login (active)`. */
@@ -184,28 +183,29 @@ export type GoFields = {
 /** The line that tells go.md and next.md the operator types `go <slug>` after the clear. */
 export const CONTINUE_TYPED = 'continue: typed'
 
-/** The continue line and the instruction under it, so go.md and next.md cannot read the line as an example. */
+/**
+ * The continue line and the instruction under it, so go.md and next.md cannot read the line as an example. Another mod may
+ * add an instruction of its own under the line, such as one that starts the new session.
+ */
 export const continueTypedArgs = (slug: string): string =>
-  [
-    CONTINUE_TYPED,
-    `This session runs in T3 and cannot restart by itself, so queue the next session now: call mcp__t3-code__t3_thread_list and take its currentThreadId; then, as the last tool call of this turn, call mcp__t3-code__t3_thread_send with that threadId, message exactly "go ${slug}", mode "queue" and freshContext true. If either tool is missing or a call fails, your last line tells the operator to type: go ${slug}`,
-  ].join('\n')
+  [CONTINUE_TYPED, `Nothing starts the new session by itself, so your last line tells the operator to type: go ${slug}`].join('\n')
 
 /** The line that tells go.md, next.md and close.md a ledger command exited 6. One line, as each field is one line. */
 export const needsOperatorLine = (error: string): string => `needs-operator: ${error.replace(/\s*\n\s*/g, ' ')}`
 
 export const notQueuedMessage = (mode: 'next' | 'go', slug: string): string =>
-  `/ledger:${mode} cleared the session, but no "go ${slug}" was queued in T3. Type: go ${slug}`
+  `/ledger:${mode} cleared the session, and nothing starts the new one by itself. Type: go ${slug}`
 
 // One field per line, because a path can hold spaces. go.md reads this format. `ledger` names the session's own task as
 // `ledger notes --task` takes it.
-export function goArgs(target: string, ledger: string | undefined, { isNew, held, needsOperator, unparked, parent, children = [], promoted, picked, marked, warnings = [], typed }: GoFields): string {
+export function goArgs(target: string, ledger: string | undefined, { isNew, held, needsOperator, retry, unparked, parent, children = [], promoted, picked, marked, warnings = [], typed }: GoFields): string {
   return [
     `task: ${target}`,
     `ledger: ${ledger ?? 'none'}`,
     ...(isNew ? ['new: yes'] : []),
     ...(held ? [`held: ${claimText(held)}`] : []),
     ...(needsOperator ? [needsOperatorLine(needsOperator)] : []),
+    ...(retry ? [`retry: ${retry}`] : []),
     ...(unparked ? [`parked: ${unparked.date} — ${unparked.reason}`] : []),
     ...(parent ? [`parent: ${parent}`] : []),
     ...(children.length > 0 ? [`children: ${children.join(', ')}`] : []),
@@ -294,11 +294,10 @@ export const HELP = [
   "- `/ledger:go <slug>` — Write this task's ledger, clear the session, and continue in the task named <slug>. When no task has that name, the agent first makes it, with a goal written from the conversation. A backlog task first gets its branch and worktree, which works only from a session in its repository. A child task is marked started in its parent ledger. A parent task starts its first child task not yet started instead; a parent task in the backlog with none left stays there. A child task in another repository gets its worktree there, and the session stays here; so does a task named `<slug>@<path>`, of the repository that holds <path>. When every step of this task is done, it first says how to retire it.",
   "- `/ledger:park [<slug>] <reason>` — Mark a task parked. Without a slug it writes this task's ledger, parks it, then clears the session.",
   "- `/ledger:parent <slug>` — Show a parent task and each child's labels, status and next step; `--label <label>` shows only the children that carry it. `<slug> add <child>` and `<slug> remove <child>` change its children. `<slug>@<path>` names a task in the repository that holds <path>.",
-  "- `/ledger:fleet <parent>` — In T3, work through the child tasks of a parent task: start each child task that can start in its own thread, up to `fleetParallel` in `~/.claude/ledger-settings.json` at a time (2 by default). Questions in those threads that have a recommended option are answered with it and logged in the parent ledger; the others come to you. The agent starts it when you ask for a fleet on a parent task, and again in the same thread each time a child task is retired.",
   "- `/ledger:worktrees` — Show each linked git worktree's size, last commit, dirty files, ledger and PR; `--label <label>` keeps those whose task carries it. `prune <name>` deletes the build folders of one worktree, and `prune --all` those of every linked worktree; `--dry-run` only lists them. `prune-orphans` deletes the Xcode build folders of worktrees that no longer exist. When every step of a task is done, the turn's end deletes the build folders of its worktree, once per finish.",
   "- `/ledger:retire [<slug>]` — Archive a task's ledger, remove its worktree, and delete its branch when all of its commits are merged. A backlog task of this repo has no worktree or branch: its ledger is archived, then deleted. `--dry-run` only shows what it would do. Uncommitted changes, unmerged work and active child tasks need `--force`. A child task is marked retired in its parent ledger, also in another repo.",
   "- `/ledger:archive [<term>]` — List this repo's archived ledgers, newest first; a term keeps those that contain it, `--all` lists every repo, and `--label <label>` keeps those that carry it.",
-  "- `/ledger:deploy` — Deploy the latest main of the ledger repo on this machine, and reload the open Claude threads in T3. It deploys nothing when the main checkout has uncommitted changes, is on another branch, or has commits that origin lacks. `--machine <name>` starts the deploy on another machine linked in T3, where the operator approves it.",
+  "- `/ledger:deploy` — Deploy the latest main of the ledger repo on this machine, and say which open Claude Code sessions need `/reload-plugins`. It deploys nothing when the main checkout has uncommitted changes, is on another branch, or has commits that origin lacks.",
   '- `/ledger:root [<minutes>|off|status]` — Switch off the hooks that refuse tool calls, such as a hand edit of the ledger store or a build folder elsewhere, for 30 minutes or for <minutes>, up to 240. Each call they would have refused goes ahead and is logged, and the next session start lists it. `off` switches them back on now, and `status` says how long is left. Only the operator can start it.',
   '- `/ledger:all` — Show every task ledger on this machine, from every repository: active, backlog and archived, each with its labels, parent and next step. `--label <label>`, repeatable, keeps the tasks that carry every label named.',
   '- `/ledger:help` — Show this list.',

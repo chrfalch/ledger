@@ -5,11 +5,13 @@ import path from 'node:path';
 import { format } from 'node:util';
 import { cancel, type CANCEL_SYMBOL, confirm, intro, isCancel, log, multiselect, note, outro, select } from '@clack/prompts';
 import pc from 'picocolors';
-import { ALL_AGENTS, CODEX_AGENTS, deploy, DeployError, MIGRATE_HINT, MODELS, moveText, NEEDS_OPERATOR, parseDeployArguments, pendingMoves, printedLines, runLedger, runMoves, type PendingMove } from './deploy.js';
+import { ALL_AGENTS, CODEX_AGENTS, deploy, DeployError, detectT3, MIGRATE_HINT, MODELS, moveText, NEEDS_OPERATOR, parseDeployArguments, pendingMoves, printedLines, runLedger, runMoves, type PendingMove } from './deploy.js';
+import { t3Home } from './t3-home.js';
 
 const COMPONENTS = [
   { value: 'codex', label: 'Codex', flag: '--no-codex' },
   { value: 'argent', label: 'Argent UI automation', flag: '--no-argent' },
+  { value: 't3', label: 'T3 Code', flag: '--no-t3' },
   { value: 'antigravity', label: 'Gemini through T3 Antigravity', flag: '--no-antigravity' },
   { value: 'stacks', label: 'Stacked-PR rule', flag: '--no-stacks' },
   { value: 'githooks', label: 'Git hook guard', flag: '--no-githooks' },
@@ -23,15 +25,18 @@ export type Components = Record<Component, boolean>;
 type Answers =
   | { action: 'revert'; dryRun?: boolean }
   | { action: 'migrate'; dryRun?: boolean }
-  | { action: 'deploy'; components: Components; agents: string[]; models: string[]; force?: boolean; dryRun?: boolean };
+  | { action: 'deploy'; components: Components; t3Detected: boolean; agents: string[]; models: string[]; force?: boolean; dryRun?: boolean };
 
 interface Environment {
   codex: boolean;
   argent: boolean;
+  t3: boolean;
   antigravity: boolean;
   stacks: boolean;
   claude: boolean;
   hooksPath: string;
+  /** T3CODE_HOME, when it was set at detection. */
+  T3CODE_HOME?: string;
 }
 
 class Cancelled extends Error {}
@@ -49,7 +54,9 @@ export function answersToArgs(answers: Answers): string[] {
   if (answers.action === 'revert') args.push('--revert');
   else if (answers.action === 'migrate') args.push('--migrate');
   else {
-    for (const { value, flag } of COMPONENTS) if (!answers.components[value]) args.push(flag);
+    for (const { value, flag } of COMPONENTS) if (value !== 't3' && !answers.components[value]) args.push(flag);
+    // Deploy finds T3 Code itself, so only an answer that differs from what it finds needs a flag.
+    if (answers.components.t3 !== answers.t3Detected) args.push(answers.components.t3 ? '--t3' : '--no-t3');
     const agents = inOrder(ALL_AGENTS, answers.agents);
     if (agents.join(',') !== impliedAgents(answers.components).join(',')) args.push('--agents', agents.join(','));
     const models = inOrder(ALL_MODELS, answers.models);
@@ -69,10 +76,12 @@ export function detectEnvironment(): Environment {
   return {
     codex: existsSync(path.join(homedir(), '.codex/config.toml')),
     argent: output('sh', ['-c', 'command -v argent']) !== undefined,
-    antigravity: existsSync(path.join(homedir(), '.t3/tools/antigravity-acp')),
+    t3: detectT3(process.env, homedir()),
+    antigravity: existsSync(path.join(t3Home(process.env, homedir()), 'tools/antigravity-acp')),
     stacks: output('gh', ['extension', 'list'])?.includes('stack') ?? false,
     claude: output('sh', ['-c', 'command -v claude']) !== undefined,
     hooksPath: output('git', ['config', '--global', 'core.hooksPath']) ?? '',
+    ...(process.env.T3CODE_HOME ? { T3CODE_HOME: process.env.T3CODE_HOME } : {}),
   };
 }
 
@@ -135,6 +144,7 @@ export function detectedComponents(env: Environment): Components {
   return {
     codex: env.codex,
     argent: env.argent,
+    t3: env.t3,
     antigravity: env.antigravity,
     stacks: env.stacks,
     githooks: !env.hooksPath || resolveHome(env.hooksPath) === guardDir,
@@ -142,23 +152,29 @@ export function detectedComponents(env: Environment): Components {
   };
 }
 
-async function askDeployAnswers(env: Environment): Promise<Answers> {
-  const found = detectedComponents(env);
-  const missing: Record<Component, string> = {
+/** Why each component counts as not found, for the hint beside it. */
+export function missingReasons(env: Environment): Record<Component, string> {
+  return {
     codex: 'no ~/.codex/config.toml',
     argent: 'argent is not on PATH',
-    antigravity: 'no ~/.t3/tools/antigravity-acp',
+    t3: 'no ~/.t3 folder and no T3CODE_HOME',
+    antigravity: `no ${path.join(t3Home(env, '~'), 'tools/antigravity-acp')}`,
     stacks: 'gh stack extension not installed',
     githooks: `core.hooksPath is ${env.hooksPath}`,
     mods: 'no claude CLI on PATH',
   };
+}
+
+async function askDeployAnswers(env: Environment): Promise<Answers> {
+  const found = detectedComponents(env);
+  const missing = missingReasons(env);
   const selected = await ask(multiselect<Component>({
     message: 'Which components should deploy install?',
     options: COMPONENTS.map(({ value, label }) => ({ value, label, hint: found[value] ? undefined : missing[value] })),
     initialValues: COMPONENTS.map(({ value }) => value).filter((value) => found[value]),
     required: false,
   }));
-  const components: Components = { codex: false, argent: false, antigravity: false, stacks: false, githooks: false, mods: false };
+  const components: Components = { codex: false, argent: false, t3: false, antigravity: false, stacks: false, githooks: false, mods: false };
   for (const value of selected) components[value] = true;
   const agents = await ask(multiselect<string>({
     message: 'Which agents?',
@@ -172,7 +188,7 @@ async function askDeployAnswers(env: Environment): Promise<Answers> {
     initialValues: ALL_MODELS,
     required: true,
   }));
-  return { action: 'deploy', components, agents, models };
+  return { action: 'deploy', components, t3Detected: env.t3, agents, models };
 }
 
 async function confirmApply(answers: Answers, lines: string[]): Promise<Answers> {
@@ -196,6 +212,7 @@ function describe(env: Environment): string {
   return [
     `~/.codex/config.toml  ${env.codex ? 'found' : 'not found'}`,
     `argent                ${env.argent ? 'on PATH' : 'not on PATH'}`,
+    `T3 Code               ${env.t3 ? 'found' : 'not found'}`,
     `T3 Antigravity        ${env.antigravity ? 'found' : 'not found'}`,
     `gh stack              ${env.stacks ? 'installed' : 'not installed'}`,
     `claude                ${env.claude ? 'on PATH' : 'not on PATH'}`,

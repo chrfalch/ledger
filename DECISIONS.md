@@ -1632,3 +1632,35 @@ folder itself, so checking only the folder would miss it. The root must be
 its own real path, not reached through a link. While any active ledger cannot
 be read, the process deletes nothing, because that ledger's claim on a
 session cannot be seen.
+
+## 2026-12-05 — Every deploy writes the rules as copies
+
+**This replaces "Symlink by default, generate only when narrowed" of
+2026-09-25.** A deploy with no flags used to symlink each rule file into the
+repo. Claude Code then read the raw file, and the raw file ignores every
+`needs:` marker. So the T3 Code text and the Gemini text reached machines
+without T3 Code: the plan sent with `send_to_user`, the fleet wake line, and
+Gemini through `delegate_task`. Now every deploy renders the rules with
+`tools/build-rules.ts` and copies them into `~/.claude/rules/`.
+
+**T3 Code is a rule feature, `t3`.** Deploy turns it on when `~/.t3` is a
+folder or `T3CODE_HOME` is set. `--t3` and `--no-t3` override that.
+`antigravity` needs `t3`, so Gemini drops out without T3 Code. One function,
+`detectT3` in `tools/deploy.ts`, decides it for deploy and the wizard alike.
+
+**The cost: a rule edit in the repo is live only after the next deploy.** That
+was the price of a narrowed deploy before; now everyone pays it.
+
+**Cowork is expected to load the copies, not tested.** A Cowork session skips
+a rule link that points outside its working folder (2026-09-25). A copy is no
+link, so Cowork should load it. Nobody has checked this in Cowork yet.
+
+**Old links are replaced, never written through.** A copy deletes the file in
+its place first, as the filtered deploy always did, so a rule link from an
+older deploy cannot carry the write into the repo.
+
+**A rule file of your own is still asked about.** A plain deploy used to ask
+before a rule link replaced a real file, or a link out of the repo, that the
+manifest did not name. It backed that file up first, and with no terminal it
+refused unless `--force`. The copies keep that, through the same check the
+links use. A rule the last deploy wrote is replaced without asking.

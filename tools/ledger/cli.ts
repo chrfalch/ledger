@@ -12,6 +12,7 @@ import { claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask
 import { limitCloneGitCalls } from './clone.js';
 import { systemClock, type Clock } from './clock.js';
 import { deployLatest } from './deploy-latest.js';
+import { offlineHosts, pickMachine, readLiveData, writeLiveData } from './dispatch.js';
 import { driftLines } from './drift.js';
 import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
 import { exists } from './files.js';
@@ -27,6 +28,7 @@ import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type Paint
 import { limitLockWaits } from './lock.js';
 import { ledgerBin, ledgerPaths, realPath, type LedgerPaths } from './paths.js';
 import { forgetRepoKeys, isRepoKey, repoKey, repoLabel } from './repo-key.js';
+import { checkoutForGo } from './repo-clone.js';
 import { migrateStorage } from './migrate.js';
 import { migrateActive } from './migrate-active.js';
 import { migrateRecords } from './migrate-records.js';
@@ -82,13 +84,13 @@ import { openStore, openToRead } from './open-store.js';
 import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
-import { readStorage, STORAGES, type Storage } from './settings.js';
+import { readDispatchSettings, readHost, readStorage, STORAGES, type Storage } from './settings.js';
 import { namedRepos, ownLedger, shownLedger } from './show.js';
 import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runClock, runConsole, runEnv } from './run-io.js';
 import { DEFAULT_PORT, serve } from './serve.js';
 import { forgetCreatedCopies, type LedgerStore } from './store.js';
-import { initSync, pullLedgers, syncInBackground, syncLedgers } from './sync.js';
+import { initSync, pullAfterMiss, pullLedgers, syncInBackground, syncLedgers } from './sync.js';
 import {
   autoPrune,
   listWorktrees,
@@ -102,7 +104,7 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findTasks, mainsHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedRepo, taskRef, theTask, type Task } from './tasks.js';
+import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, keyOf, mainsHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedCheckout, storedRepo, taskRef, theTask, type Task } from './tasks.js';
 import { archiveView, listView, parentView, writtenBranch, type ArchiveRow } from './views.js';
 import {
   blockTask,
@@ -114,6 +116,7 @@ import {
   dependsText,
   doneTask,
   doneText,
+  goTarget,
   goTask,
   goText,
   markMergedDone,
@@ -267,22 +270,64 @@ const archiveFields = ({ repo, term, folder, rows }: ArchiveList) => ({
   })),
 });
 
+/** The slug of `<slug>` or `<slug>@<repo>`, and that `<repo>`, which --repo `repo` may not name as well. */
+function slugAndRepo(name: string, repo: string | undefined): { slug: string; atRepo?: string } {
+  const at = name.indexOf('@');
+  if (at === -1) return { slug: name };
+  const slug = name.slice(0, at);
+  if (repo !== undefined) fail(`${name} names the repo of ${slug}, and so does --repo ${repo}. Name it once.`);
+  return { slug, atRepo: name.slice(at + 1) };
+}
+
 /**
- * The repo `go <slug> --repo <repo>` names: the checkout that holds the folder `repo`, else this machine's checkout of
- * the repo whose key, alias or label it is, with that repo's key. The `- main:` of the ledger of `slug` in that repo is
- * the stored path checkoutHere tries first.
+ * The repo `go <slug> --repo <repo>` names: the checkout that holds the folder `repo`, else the checkout repoHere finds,
+ * after a pull when it finds none, as another machine may have pushed the task since (D68). With `asKey`, for
+ * `<slug>@<repo>` as another machine relays it, `repo` is a key, or a path for a repo with no remote: repoHere, and the
+ * pull, come before the folder, and repoHere takes no label, as a key of one repo may be the label of another. With
+ * `readOnly`, as for a pick, it neither pulls, as a pull commits and rebases the store, nor clones.
  */
-function goRepo({ cwd, store }: Context, slug: string, repo: string): GoRepo {
-  const main = mainCheckout(path.resolve(cwd, repo));
-  if (main !== undefined) return { main };
-  const [key] = isRepoKey(repo) ? namedRepos(store, repo, mainCheckout(cwd)) : [];
+function goRepo(context: Context, slug: string, repo: string, { asKey, readOnly = false }: { asKey: boolean; readOnly?: boolean }): GoRepo {
+  const inFolder = (): GoRepo | undefined => {
+    const main = mainCheckout(path.resolve(context.cwd, repo));
+    return main === undefined ? undefined : { main };
+  };
+  const known = (): GoRepo | undefined => repoHere(context, slug, repo, { labels: !asKey, readOnly });
+  const pulled = (): GoRepo | undefined => {
+    if (readOnly) return undefined;
+    pullAfterMiss(context.paths);
+    return known();
+  };
+  return (
+    (asKey ? (known() ?? pulled() ?? inFolder()) : (inFolder() ?? known() ?? pulled())) ??
+    fail(`--repo ${repo} is no folder in a git repository, and this machine has no known checkout of a repo with that key, alias or label. Pass the path of its checkout.`, 3)
+  );
+}
+
+/** The readOnly failure of repoHere: the task's repo has no checkout on this machine, and only `ledger go` clones it. */
+class NoCheckoutHere extends Failure {}
+
+/**
+ * This machine's checkout of the repo whose key, alias or label `repo` is, with that repo's key; the `- main:` of the
+ * ledger of `slug` in that repo is the stored path checkoutHere tries first, and with no checkout here of a repo that has
+ * the task, it is cloned, or with `readOnly` that fails. Else, for an absolute path, which another machine may have
+ * written as the path of its own checkout, this machine's checkout of the repo whose ledger of `slug` names it (D65).
+ */
+function repoHere({ cwd, paths, store }: Context, slug: string, repo: string, { labels, readOnly }: { labels: boolean; readOnly: boolean }): GoRepo | undefined {
+  const [key] = isRepoKey(repo) ? namedRepos(store, repo, mainCheckout(cwd), { labels }) : [];
   if (key !== undefined) {
     const tasks = findTasks(store);
-    const stored = tasks.find((task) => task.slug === slug && task.place !== 'archive' && task.repoKeys.includes(key))?.main;
-    const checkout = checkoutHere(store, storedRepo(store, tasks, key), stored, checkoutsOf(cwd));
+    const task = tasks.find((candidate) => candidate.slug === slug && candidate.place !== 'archive' && candidate.repoKeys.includes(key));
+    const stored = storedRepo(store, tasks, key);
+    const checkout = checkoutHere(store, stored, task?.main, checkoutsOf(cwd));
     if (checkout !== undefined) return { main: checkout, key };
+    if (task !== undefined && !task.elsewhere) {
+      if (readOnly) throw new NoCheckoutHere(`${slug} is a task of the repo ${key}, which has no checkout on this machine. ledger go ${slug}@${key} clones it.`, 3);
+      const clone = checkoutForGo(store, paths.home, slug, stored);
+      if (clone !== undefined) return clone;
+    }
   }
-  return fail(`--repo ${repo} is no folder in a git repository, and this machine has no known checkout of a repo with that key, alias or label. Pass the path of its checkout.`, 3);
+  const checkout = path.isAbsolute(repo) ? storedCheckout(store, findTasks(store), { slug, main: repo }, checkoutsOf(cwd)) : undefined;
+  return checkout === undefined ? undefined : { main: checkout };
 }
 
 function parent(context: Context, name: string) {
@@ -439,6 +484,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     if (text !== '') console.log(text);
   };
   const printJson = (fields: object, error?: string): void => console.log(JSON.stringify(error === undefined ? { ok: true, ...fields } : { ok: false, error, ...fields }, null, 2));
+  const offline = (): ReadonlySet<string> => offlineHosts(context.store.hosts.list(), readLiveData(home, runClock().now()));
   /** The result as JSON with --json, else as the text `view` makes of it. */
   const show = <T extends object>(result: T, view: (result: T) => string): void => (json ? printJson(result) : print(view(result)));
   const warn = (warnings: string[]): void => {
@@ -466,15 +512,17 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const goCommand = (command: Command): Command =>
     command
       .description(
-        "Start a task: a backlog task gets its worktree, and a branch from the ledger's \"- base:\" or the default branch; a parent starts its first backlog child. Claims the task for this session in this repo only; a live claim of another session exits 3 unless --take-over. Restores missing packages: on macOS it clones node_modules and ios/Pods from the main checkout when the lockfile there is the same, else it installs node_modules; a failed install exits 5 and keeps the worktree. Exits 6 when a person must act first, such as when git storage is not set up.",
+        "Start a task: a backlog task gets its worktree, and a branch from the ledger's \"- base:\" or the default branch; a parent starts its first backlog child. Claims the task for this session in this repo only; a live claim of another session exits 3 unless --take-over. Restores missing packages: on macOS it clones node_modules and ios/Pods from the main checkout when the lockfile there is the same, else it installs node_modules; a failed install exits 5 and keeps the worktree. With no checkout here of the task's repo, it clones the repo into <reposFolder>/<repo label> (<owner>/<name>, or the last folder of a path key); \"reposFolder\" in ~/.claude/ledger-settings.json, ~/repos without it. A repo with no remote, or a key whose folder would fall outside reposFolder, exits 3. Exits 6 when a person must act first, such as when git storage is not set up, a clone failed, or tasks of several repos share the slug (rerun with --repo).",
       )
-      .argument('<slug>', 'the task')
-      .option('--repo <repo>', "start the task of another repo: the path of a folder in its checkout, or its key, alias or label, which names this machine's checkout of it")
+      .argument('<slug>', 'the task; <slug>@<path> names its repo as --repo <path> does')
+      .option('--repo <repo>', "start the task of another repo: the path of a folder in its checkout, or its key, alias or label, which names this machine's checkout of it; a path that is no checkout here may be another machine's, which a ledger of the task names")
       .addOption(sessionOption())
       .option('--take-over', "take the claim over from the session that holds it live, and go on")
       .option('--json', JSON_HELP)
-      .action((slug: string, { repo, session, takeOver = false }: { repo?: string; session?: string; takeOver?: boolean }) => {
-        const started = goTask(context, slug, repo === undefined ? undefined : goRepo(context, slug, repo), { session: knownSession(session), takeOver });
+      .action((name: string, { repo, session, takeOver = false }: { repo?: string; session?: string; takeOver?: boolean }) => {
+        const { slug, atRepo } = slugAndRepo(name, repo);
+        const named = atRepo ?? repo;
+        const started = goTask(context, slug, named === undefined ? undefined : goRepo(context, slug, named, { asKey: atRepo !== undefined }), { session: knownSession(session), takeOver });
         warn(started.warnings);
         if (json) printJson(realMains(started));
         else print(goText(context, started));
@@ -499,16 +547,22 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         const tasks = listedTasks.filter((task) => hasLabels(task.ledger.location.labels, labels));
         for (const { notice } of checks) if (notice !== undefined) console.error(notice);
         const shown = tasks.flatMap((task) => task.ledger.location.labels ?? []);
+        const offlineNow = offline();
         if (json) {
           const prs = prCheck ? reviewedPrs(tasks) : new Map<Task, PrFacts>();
           const rows = tasks.map((task) => {
             const progress = parentProgress(task, task.main, all);
-            const row = { ...listed(task, copies.get(task)?.name), ...childrenField(task, all), ...(progress === undefined ? {} : { progress }) };
+            const row = {
+              ...listed(task, copies.get(task)?.name),
+              ...(task.host !== undefined && offlineNow.has(task.host) ? { hostOffline: true } : {}),
+              ...childrenField(task, all),
+              ...(progress === undefined ? {} : { progress }),
+            };
             const reviewState = reviewStateOf(row.kind, row.stage, prs.get(task));
             return reviewState === undefined ? row : { ...row, reviewState };
           });
           printJson({ tasks: realMains(rows), labelColours: labelColours(context.store.labels.read(), shown) });
-        } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, all, painter(), copies));
+        } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, all, painter(), copies, offlineNow));
       });
   const showCommand = (command: Command): Command =>
     command
@@ -529,12 +583,24 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
           else if (evidence !== undefined) {
             const bytes = context.store.archive.readEvidence(found.repo, found.name, evidence) ?? fail(`${evidence} is not an evidence file of ${slug}, archived as ${found.name} in the repo ${repoLabel(found.repo)}.`);
             stdout.write(bytes);
-          } else if (json) {
-            const { status } = parseLedger(found.text).location;
-            printJson({ repo: found.repo, name: found.name, location: found.location, ...(found.host === undefined ? {} : { host: found.host }), ...(status === undefined ? {} : { status }), text: found.text });
           } else {
-            if (found.host !== undefined) console.log(`${found.name} is in a worktree on ${found.host}. This is a read-only copy of its ledger:`);
-            stdout.write(found.text);
+            const hostOffline = found.host !== undefined && offline().has(found.host);
+            if (json) {
+              const { status } = parseLedger(found.text).location;
+              printJson({
+                repo: found.repo,
+                name: found.name,
+                location: found.location,
+                ...(found.host === undefined ? {} : { host: found.host }),
+                ...(hostOffline ? { hostOffline } : {}),
+                ...(status === undefined ? {} : { status }),
+                text: found.text,
+              });
+            } else {
+              const offlineNote = hostOffline ? ' — host offline' : '';
+              if (found.host !== undefined) console.log(`${found.name} is in a worktree on ${found.host}${offlineNote}. This is a read-only copy of its ledger:`);
+              stdout.write(found.text);
+            }
           }
         } catch (error) {
           if (!(error instanceof Failure) || (json && error.exitCode === NEEDS_OPERATOR)) throw error;
@@ -1222,6 +1288,56 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   goCommand(program.command('go'));
   listCommand(program.command('list'));
   showCommand(program.command('show'));
+  const dispatch = program.command('dispatch').description('Choose a machine for a backlog task.');
+  dispatch
+    .command('pick')
+    .description('Pick a machine using its disk space and live T3 activity.')
+    .argument('<slug>', 'the task, or <slug>@<key> to name its repo by its key as ledger go does, with no pull or clone: with no checkout here, it picks no machine when the key has a live task of that slug not active on another machine, else tries a folder of that name; for a parent, the child task that ledger go would start')
+    .option('--repo <path>', 'a folder in the checkout of the task')
+    .option('--json', JSON_HELP)
+    .action((name: string, { repo }: { repo?: string }) => {
+      const noPick = (reason: string) => (json ? console.log(JSON.stringify({ ok: true, pick: null, reason })) : print(reason));
+      const { slug, atRepo } = slugAndRepo(name, repo);
+      const unknown = `No task ledger has the slug ${slug}.`;
+      store ??= openToRead(paths, readStorage(home));
+      if (!store) return noPick(unknown);
+      let named: GoRepo | undefined;
+      try {
+        named = atRepo === undefined ? undefined : goRepo({ paths, cwd, store }, slug, atRepo, { asKey: true, readOnly: true });
+      } catch (error) {
+        if (error instanceof NoCheckoutHere) return noPick(error.message);
+        throw error;
+      }
+      const ref = named === undefined ? taskRef(repo === undefined ? cwd : path.resolve(cwd, repo), slug, store) : { slug, main: named.main };
+      const tasks = findTasks(store);
+      const { picked, live } = goTarget({ paths, cwd, store }, tasks, ref, named?.key);
+      if (live === undefined && findNamedOfOneRepo(tasks, picked).length === 0) return noPick(unknown);
+      // A retired task has no live ledger, so its archive copy answers with its status.
+      const task = live ?? theTask(tasks, picked);
+      if (task.status !== 'backlog') return noPick(`${task.slug} is ${task.status}, not in the backlog`);
+      const now = runClock().now();
+      const result = pickMachine({
+        thisHost: store.host ?? readHost(home),
+        repoKey: keyOf(task),
+        aliases: task.repoKeys,
+        records: store.hosts.list(),
+        settings: readDispatchSettings(home),
+        live: readLiveData(home, now),
+        now,
+      });
+      show({ ...result, task: { slug: picked.slug, main: picked.main, key: keyOf(task) } }, ({ pick, excluded }) =>
+        [`Pick: ${pick.host}`, ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'),
+      );
+    });
+  dispatch
+    .command('live', { hidden: true })
+    .description('Write ~/.claude/ledger-live.json from what T3 knows of the linked machines. The go hook runs it before each /ledger:go.')
+    .argument('<snapshot>', 'JSON {"here":<environment id>,"environments":{<id>:{"reachable":...,"busy":...,"projects":[{"id":...,"repoKey":...}]}}}')
+    .option('--json', JSON_HELP)
+    .action((snapshot: string) => {
+      const file = writeLiveData(home, snapshot, runClock().now());
+      show({ file }, () => `Wrote ${file}`);
+    });
   program
     .command('hosts')
     .description(
@@ -1346,7 +1462,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       return error.exitCode;
     }
     if (error instanceof Failure) {
-      if (json) printJson(error instanceof Held ? { held: error.held } : error.exitCode === NEEDS_OPERATOR ? { needsOperator: true } : {}, error.message);
+      if (json) printJson(error instanceof Held ? { held: error.held } : error.exitCode === NEEDS_OPERATOR ?{ needsOperator: true } : {}, error.message);
       else console.error(error.message);
       return error.exitCode;
     }

@@ -191,11 +191,35 @@ a new checkout here with the same folder name finds its tasks. When several
 such repos have the slug, a command that acts on one task exits 6 and asks for
 `--repo`; `ledger go --repo <key>` picks the repo of that key. When
 `ledger go` finds no checkout of the task's repo, or of the repo
-that `--repo` names, it exits 3. The messages of `ledger go` and of a
+that `--repo` names, it clones the repo (D66), or exits 3 when it cannot. The messages of `ledger go` and of a
 `<slug>@<path>` that maps to no checkout name the repo by its label or the
 slug, and do not print the stored path. When `ledger go` starts such a task,
 the task's ledger and its parent's child line get this machine's paths.
 Reason: the same repo often sits at different paths on different machines.
+
+**Decision D66 (2026-12-05):** when `ledger go <slug>` finds no checkout of
+the task's repo on this machine by the steps of D65, it clones the repo. This
+holds too for `--repo` with a key, alias or label of a repo that has a live
+task of that slug. The clone goes to `<reposFolder>/<repo label>`, under the
+`reposFolder` setting, `~/repos` by default. A `host/owner/name` key gives
+the label `<owner>/<name>`, and a key that is a path its last folder name. The
+address comes from the repo key (D10): a key that is a path is cloned from
+that path, and a `host/owner/name` key from `https://<key>.git`. git runs with
+no password prompt. A folder already at the target is used when it is a
+checkout of the same repo, and exits 3 otherwise. A key whose folder would
+fall outside `reposFolder`, such as the path key `/`, exits 3 and makes no
+folder. When tasks of more than one such repo share the slug, nothing is
+cloned and it exits 6, asking for `--repo <key>`. A failed clone exits 6 with
+the end of git's error and removes the folders it made. The host record (D63) then names the new checkout,
+and `ledger go` goes on as usual. A repo with no remote exits 3, and the
+message names the hosts whose record has a checkout of it. There is no clone
+for a task active on another machine, for a key that is a bare folder name
+from before D10, or for a `--repo` key that no live task of that slug has.
+Reason: the store keeps no remote URL, only the key, so the address is built
+from the key. https needs no key on the machine, and git's
+`url.<base>.insteadOf` maps it to ssh where that is wanted. A clone fails for
+reasons only a person can fix, such as access or the network, so it exits 6
+and is never retried.
 
 **Decision D1 (2026-11-19):** the store is a technical setting, outside this
 spec. The tool supports Markdown files and SQLite, and GitHub support is in
@@ -204,14 +228,14 @@ progress. Every rule in this spec must work the same with each store.
 **Decision D63 (2026-12-04):** each machine keeps a record of itself in the
 store, one per host: `hosts/<host>.json` in the git clone. The record holds
 the host label, the T3 environment or why it has none (D64), the free disk
-space in whole GB, the slug of each of its active tasks that a session holds
-a live claim on, the main checkout of each repo it works in by repo key, and
+space in whole GB, its own low-disk warning level in GB, the slug of each of
+its active tasks that a session holds a live claim on, the main checkout of each repo it works in by repo key, and
 when it was written. The session start writes the record after its pull, so
 the record costs the pull no time. It runs no extra git call for it. Closing
 the store commits the record, and the push takes it to every machine. It
 writes only when there is no record yet, when the host, environment, reason
-for no environment, claims or repos changed, when free space moved by 5 GB
-or more or came or went, or when the record is more than a day old. The
+for no environment, warning level, claims or repos changed, when free space
+moved by 5 GB or more or came or went, or when the record is more than a day old. The
 time of writing alone is never a change. `ledger hosts` lists
 every record with its age, and only reads the store. No store writes a record
 in which the pre-push scan would find a secret, or one that would not read
@@ -220,8 +244,9 @@ write that fails goes to the hook failure log, with no part of the record in
 it, and never stops the session start. Reason: every write is a commit with git
 storage, so a record written at every session start would fill the history
 with noise. File and SQLite storage keep the record too, but only git
-storage shares it between machines. Nothing acts on a record yet: it only
-tells what each machine is doing. A ledger from before D63 refuses a pull
+storage shares it between machines. `ledger dispatch pick` reads the records
+to choose a machine for a backlog task (D68). A ledger from before D63
+refuses a pull
 that holds `hosts/`, as that is outside its allowlist. So every machine must
 run a ledger with D63 before any machine pushes a record: deploy them
 together.
@@ -326,7 +351,7 @@ old address and the new one name the same task.
 Children with no dependency between them may run at the same time. `ledger
 tree ready <parent>` lists every backlog child whose dependencies are retired
 or done, in order, and each child already running. It only reads. It works
-outside T3; `/ledger:fleet` uses it to choose what to start (D50).
+outside T3; `/ledger-t3:fleet` uses it to choose what to start (D50).
 
 ### 5.4 Claims
 
@@ -614,6 +639,10 @@ is a technical choice; the operator never renames by hand.
 A plain "go" lists the claimable tasks. With one, the agent continues. With
 more, it asks in a widget.
 
+**The thread status view.** In T3 Code, `/ledger-t3:status` lists the
+threads of every reachable machine with what needs the operator first, each
+beside its task. It only reads (D51).
+
 ## 10. Writing the ledger
 
 The agent changes a task only through `ledger` commands. **Decision D30
@@ -645,6 +674,7 @@ The agent changes a task only through `ledger` commands. **Decision D30
 | `ledger store` | `migrate`, `repair`, `check`, `sync` | The store (D1, D9) |
 | `ledger worktrees` | as today | Worktree and build folders |
 | `ledger hosts` | `[--json]` | Reads the record each machine keeps of itself (D63) |
+| `ledger dispatch` | `pick <slug>[@<key>] [--repo <path>] [--json]` | Picks the machine to start a backlog task on; `<slug>@<key>` finds the task by its key as `ledger go` does, but neither pulls nor clones, else tries a folder of that name (D68). A slug no task has, or a `<slug>@<key>` whose repo has no checkout here, picks no machine and gives the reason |
 
 `ledger go`, `ledger list` and `ledger show` stay as short forms of the `task`
 commands. `hook` and `session` are for Claude Code and stay out of the normal
@@ -724,10 +754,11 @@ version is gone: with no worktree copy, nothing can drift.)
 - Every plan starts with a plain summary of at most two sentences, stored
   in the ledger. The plan gate's question carries that summary and the step
   count, and the gate refuses a plan with no summary or no steps. The full
-  plan is sent with send_to_user, or shown in full, before the widget (D52).
+  plan is sent with a host tool that shows a message in full, or shown in
+  full, before the widget (D52, D67).
 - During an operator walkthrough of a document, questions are plain text, one
   point at a time. The widget returns at the next gate (D36).
-- `/ledger:fleet <parent>` runs a parent's children in T3 threads. A question
+- `/ledger-t3:fleet <parent>` runs a parent's children in T3 threads. A question
   in a child thread that has a recommended option is answered with that
   option, plan and PR approval included, and the answer is logged in the
   parent ledger. When any question in a request has no recommended option,
@@ -1027,7 +1058,7 @@ Decided 2026-11-19:
 Decided 2026-11-24:
 
 - **D50** (revised by D57 on 2026-12-02: an agent may start it, and a
-  retire wakes it, in place of a person typing it) `/ledger:fleet <parent>`
+  retire wakes it, in place of a person typing it) `/ledger-t3:fleet <parent>`
   starts each child that `ledger tree ready` lists in its own T3 thread, up
   to `fleetParallel` in
   `~/.claude/ledger-settings.json` at a time (default 2). It holds back a
@@ -1042,6 +1073,19 @@ Decided 2026-11-24:
   thread it starts is a note `fleet started <child> in thread <id>` in the
   parent ledger, so a later run picks the threads up. Reason: a watch loop
   that never ends would hold the session while children wait for a merge.
+  Since D68, fleet may start a child on another machine. It records
+  `fleet dispatching <child>@<key> to <host>` before the launch, then
+  `fleet dispatched <child>@<key> to <host> in thread <id>`, or
+  `fleet dispatch failed <child>@<key> on <host>`, with the key of the
+  child's repo. It writes `fleet dispatch failed` only when the hook
+  refused the launch, as a refusal proves that no thread started. After
+  any other `t3_thread_launch` error, such as a timeout, it writes no note.
+  A child whose latest
+  note is `fleet dispatching` is never launched again on fleet's own: the
+  launch may have started a thread, so fleet reports its launch result as
+  unknown to the operator. It does not watch that thread. A note
+  `fleet dispatched <child> to <host> in thread <id>` without `@<key>`, as
+  #225 wrote it, counts as dispatched too.
 
 Decided 2026-11-26:
 
@@ -1051,8 +1095,8 @@ Decided 2026-11-26:
   plan` asks `Approve the plan for <slug>? <summary> (<n> steps)`, with the
   step count taken from the plan rows, and refuses without a task, a summary
   or a step. Reason: the widget hides the plan written above it, so the
-  operator approved a plan they could not see (section 11). D51 is left to
-  the control-room design.
+  operator approved a plan they could not see (section 11). D51 is the
+  thread status view, decided later.
 
 Decided 2026-11-27:
 
@@ -1104,7 +1148,7 @@ Decided 2026-12-02:
   Finalize keeps its three actions (D33).
   Reason: a task's lessons were lost when it ended, and finalize has no room
   for a fourth action (section 7).
-- **D57** An agent may start `/ledger:fleet <parent>` through the Skill
+- **D57** An agent may start `/ledger-t3:fleet <parent>` through the Skill
   tool: when the operator asks for a fleet on a parent, or does a
   `/ledger:go` of a parent with several children ready, and when its thread
   is woken after a child is retired. It is no longer in the hook's
@@ -1114,7 +1158,7 @@ Decided 2026-12-02:
   whose run is still active, it starts no second fleet and gives the
   operator that thread's link. A retire of a child whose parent has such a
   note prints one line: send `Child <child> of <parent> was retired. Run
-  /ledger:fleet <parent>.` to that thread with `t3_thread_send`, in mode
+  /ledger-t3:fleet <parent>.` to that thread with `t3_thread_send`, in mode
   `queue`. The line is plain text, so the woken agent runs the command
   through the Skill tool. A retire run in that thread itself prints no
   line, and an abandon prints none. The `fleetParallel` limit, the overlap
@@ -1202,8 +1246,8 @@ Decided 2026-12-02:
   `environmentMissing`: `no-t3` when there is no environment-id file, and
   `unreadable` when the file cannot be read or does not hold one word. A
   record never has both fields; a record from before D64 has neither.
-  `ledger hosts` shows `env — (no T3)`, `env — (id unreadable)`, or `env —`
-  for a record with neither field. Decided on 2026-12-05. Reason: T3
+  `ledger hosts` shows `env — (id unreadable)`, and `env —` for any other
+  record with no environment (D67). Decided on 2026-12-05. Reason: T3
   sessions often run with `T3CODE_HOME` unset, so every machine listed
   `env —`, and the list did not tell a machine without T3 from a broken id
   file.
@@ -1212,6 +1256,145 @@ Decided 2026-12-02:
   checkout, and for a repo with no remote, the folder name (section 4).
   Decided on 2026-12-04. Reason: one repo can sit at different paths on
   different machines.
+- **D66** `ledger go` clones a repo this machine has no checkout of into
+  `<reposFolder>/<repo label>`, from the address its key gives: https for a
+  remote key, the path for a path key (section 4). A repo with no remote, a
+  folder there that holds another repo, or a folder outside `reposFolder`
+  exits 3; a failed clone, or a slug of several such repos, exits 6.
+  Decided on 2026-12-05. Reason: the store keeps only the repo key, git's
+  `insteadOf` can map https to ssh, and only a person can fix a failed clone.
+- **D67** The core rules, commands and `ledger` output name no T3 tool.
+  The plan goes to the operator with any tool the host has
+  that shows a message in full, and a retire's printed wake line is sent
+  by any host. Everything that names T3 lives in the ledger-t3
+  add-on and its docs. Decided on 2026-12-05. Reason: after the add-on
+  split, a machine without T3 Code still read T3 tool names in its rules,
+  and T3 Code already shows its own tools to the agent.
+- **D68** `/ledger:go` and `/ledger-t3:fleet` may start a backlog task on
+  another machine. In T3, the ledger-t3 add-on's hook first asks T3 Code
+  what runs on this machine and on each linked one: `t3_environment_links`,
+  then `t3_thread_list` and `t3_project_list` for each environment that
+  answers.
+  It writes the result to `~/.claude/ledger-live.json`, the live file:
+  `{writtenAt, here, environments: {<id>: {reachable, busy, projects:
+  [{id, repoKey}]}}}`. `busy` counts threads that are running, starting,
+  preparing or queued; a waiting thread waits on a person and does not
+  count. The link status `reachable` marks a machine reachable, and
+  `unreachable` marks it not reachable; any other status leaves its
+  environment out. The live file counts for 5
+  minutes after `writtenAt`. Go does not refresh it when the target is this
+  session's own task or carries `--take-over`.
+  `ledger dispatch pick <slug> --json` reads the host records (D63), the
+  `dispatch` setting and the live file, and picks for a backlog task only.
+  This machine is always a candidate. Another machine is one only when its
+  record has a T3 environment, `dispatch.hosts` in this machine's
+  `~/.claude/ledger-settings.json` names it, the live file is fresh and
+  lists its environment as reachable, it has a T3 project whose repo key is
+  the task's key or an alias, and its record's free space is above its own
+  warning level, `diskWarnGb`. Each machine left out gets a reason. The pick
+  is the candidate that is not low on disk, then with the fewest busy
+  threads, where an unknown count goes last; a tie goes to this machine, then
+  to the first host label. When the pick is another machine, go asks the
+  operator: "Start on <host> (Recommended)", "Start here", "Close"; fleet
+  offers "Skip <slug>" in place of "Close". With `dispatch.auto` true, it
+  starts there without asking, and drops the session's earlier offer and
+  answer, so an earlier "Start on <host>" answer starts no second thread,
+  also after a new offer of that host. It starts
+  there with `t3_thread_launch`,
+  using the pick's environment and project, `dispatch.provider` and
+  `dispatch.model`, the host's `runtimeMode` from `dispatch.hosts`, and the
+  message `/ledger:go <slug>@<key> --here`, so the new thread does not
+  pick a machine again. `<slug>@<key>` is the `task` of the pick, the
+  child for a parent, with the key of its repo: a key names the repo on
+  every machine, where the path of a checkout differs between machines.
+  The receiving machine's `ledger go <slug>@<key>` finds its own checkout of
+  that repo as `--repo <key>` does, pulling the store first when it finds
+  none. It looks the key up before a folder of that name and never takes it
+  as another repo's label, so it starts or clones no task of the same slug
+  in another repo.
+  Every machine must run this ledger-t3 version: an older receiving machine
+  refuses `/ledger:go <slug>@<key> --here`, as its relay check reads no key,
+  and this version refuses a relayed `/ledger:go <slug> --here`, which names
+  no repo. A pick that names no task offers nothing and starts nothing,
+  here or there, and drops the session's earlier offer.
+  `<slug>@<path>` keeps working, a path that is no checkout there mapped
+  through the ledgers that name it (D65). This machine claims nothing, and the new thread claims the
+  task there. T3 delivers the message as a plain prompt after its relay
+  line, so the receiving machine accepts the relayed
+  `/ledger:go <slug>@<key> --here` as the pick for that task for that turn. The
+  model may answer the question only with the option the operator picked,
+  and an offer ends with the turn. A "Start on <host>" answer approves that
+  host's environment, for the task the pick resolved, only: when a newer
+  offer for the same task names another environment or resolves to another
+  task, or the saved approval names no task, the start is refused and the
+  operator is asked again. An answer approves the offer as it stood when the question box
+  was called, so a new offer before the answer leaves it approving
+  nothing, and so does an answer to a question that does not name the
+  offer's slug, or names it as `<slug>@<repo>` that is neither the target
+  the pick got nor the `<slug>@<key>` it launches. The hook refuses a `t3_thread_launch` of
+  `/ledger:go <slug>@<key> --here` that the model calls, as fleet does,
+  unless it names the task of the pick and goes to the environment the
+  operator approved for it, or with
+  `dispatch.auto` the one the latest `ledger dispatch pick --json` names,
+  and each such launch uses that approval up. A subagent's pick in Bash
+  changes no offer, and the hook refuses a subagent's launch of
+  `/ledger:go <slug>@<key> --here` without using up the main session's approval.
+  A pick in Bash starts without asking only when it printed `ask` as
+  exactly false; a missing or other `ask` asks the operator. Fleet never answers a
+  child thread's question that offers "Start on <host>" or "Start here",
+  and passes it to the operator, because the child's hook cannot tell an
+  answer sent with `t3_pending_request` from the operator's.
+  A live file dated later than now is not fresh. When a
+  `/ledger:go <slug> --here` run stops for the
+  operator, an "I fixed it" answer approves that same `--here` run once
+  more. Only the stop of the latest `/ledger:go` counts: a later run
+  replaces or clears it, and the stop of a `--here` run names its exact
+  retry command, `--here` included. A task active on a host whose
+  environment a fresh live file lists as not reachable shows
+  `host offline` in `ledger list` and `ledger show`;
+  `ledger go` refuses it and never moves it. No machine clones a repo for a
+  task started from another machine: a machine with no T3 project for the
+  repo is no candidate. The core plugin runs no pick and knows neither
+  `--dispatch` nor `--here`. It hands each `/ledger:go` to the add-on in the
+  state key `ledger.goStart` (the `GoStart` type): once after its checks,
+  before `ledger go`, where the add-on may stop the run with go.md lines or
+  a text; and once after a stop for a person, where the add-on may name the
+  retry command. The add-on takes the token off before the core reads the
+  arguments, and keeps the offer, the approval and the stop in its own keys.
+  So `--dispatch` and `--here` run only after the core's own checks and its
+  session lookup, and the pick is used up only at the start of the run: a
+  run the core refuses or stops before then launches nothing and keeps the
+  pick, and a stop for a person asks the operator.
+  Decided on 2026-12-05. Reason: the operator works on
+  several machines, and a task should start on the one with the most room.
+  Everything that names T3 lives in the add-on (D67), and a plugin cannot
+  write another plugin's state, so the core hands the run over in its own key.
+  The allow list stays on each machine and is not synced, because which
+  machines this machine may start work on, and with what runtime mode, is
+  this machine's choice. A task never moves off an offline host, because its
+  worktree and claim are there. Cloning on a remote machine waits for its
+  own task.
+- **D51** `/ledger-t3:status` lists the T3 Code threads of this machine and
+  of every reachable linked machine in one answer, built by a hook, not by
+  the model. It leaves out subagent threads and settled threads. It keeps a
+  thread changed in the last 24 hours, and one that waits, failed or is
+  quiet at any age. Each thread gets one state from its `t3_thread_list`
+  item: waiting for the operator, with the question that
+  `t3_pending_request` lists; probably a permission prompt, when it waits
+  and lists no question; running, or running and waiting on another thread;
+  quiet, when it runs and has not changed for 30 minutes; failed (failed,
+  interrupted, cancelled or rolled back); finished. The list puts *Needs
+  you* first (waiting, permission prompt, failed, quiet), then running, then
+  finished, then the offline machines, and ends with a count. A thread shows
+  its task from `ledger list --json --no-pr-check`, matched by thread and
+  environment. The command only reads: `t3_environment_links`,
+  `t3_thread_list`, `t3_pending_request` list and read, `ledger list` and
+  `ledger hosts`. Decided on 2026-12-05. Reason: the operator works in many
+  threads on several machines and needs one place that shows which need
+  them. T3 lists no permission prompts, so a waiting thread with no question
+  is the best signal there is. Remembering what the operator has already
+  heard, parking, notifying and answering need saved state or sending, and
+  stay with the control room.
 
 ## 15. From today to this spec
 
@@ -1220,7 +1403,7 @@ Decided 2026-12-02:
 | States | backlog, active, parked, blocked, waiting, done, lost, retired; the moves of section 5.1 inside active are one table (`checkTransition` in `tools/ledger/states.ts`), which `ledger task park`, `unpark`, `block` and `unblock`, `ledger store repair --to` and `--lost`, the done mark of a merged PR (`markMergedDone` in `tools/ledger/write.ts`) and `ledger task done` (`doneTask` in `tools/ledger/write.ts`) check before they write; `ledger task block <slug> --on <text>` writes the blocked status line and keeps the claim, and `ledger task unblock` removes it; `ledger store repair` names only `--to` for a blocked, waiting or done task whose folder is gone, as `--lost` refuses it, and `--to` of a lost task removes the lost mark and keeps its status line | set waiting with `ledger task pr` (PR waiting row) |
 | Stages | free text in the plan table | `ledger notes stage`, ordered and checked |
 | Child order (D16) | `ledger tree order` and `ledger tree depends` set the order and dependency fields; a dependency may name a task in another repo as `<slug>@<address>`; `ledger tree next` and `ledger go <parent>` pick the first child in order whose dependencies are retired or done (`firstToStart` in `tools/ledger/write.ts`) | none |
-| Fleet (D50, D57) | `ledger tree ready <parent> [--json]` lists every ready backlog child in order and each running child (`changeParent` and `startable` in `tools/ledger/write.ts`); `/ledger:fleet` in `mods/ledger/commands/fleet.md` starts, watches and answers T3 threads; a retire of a child prints the line that wakes the thread of the parent's latest `fleet thread <id>` note (`wake-fleet` in `tools/ledger/retire.ts`) | none |
+| Fleet (D50, D57) | `ledger tree ready <parent> [--json]` lists every ready backlog child in order and each running child (`changeParent` and `startable` in `tools/ledger/write.ts`); `/ledger-t3:fleet` in `mods/ledger-t3/commands/fleet.md` starts, watches and answers T3 threads; a retire of a child prints the line that wakes the thread of the parent's latest `fleet thread <id>` note (`wake-fleet` in `tools/ledger/retire.ts`) | none |
 | Ledger writes (D38) | `ledger notes` writes each item; the PreToolUse hook denies Edit, Write and MultiEdit of a store path and shell commands that write one: a redirect, tee, sed -i, cp, mv, rm, rmdir, touch, truncate, mkdir, ln, sqlite3 without -readonly on the database, git commands in the clone other than reads, and a git clone, a log, show, diff, diff-tree, diff-index or archive --output, or an archive -o into the store; a `--help` or `--version` before the first operand of cp, mv, rm, rmdir, touch, truncate, mkdir, ln or tee, with only options before it, counts as no write, and one after an operand as a file name, as the BSD tools of macOS read it; rm, rmdir and an mv source also count when they name a folder above the store, and a glob counts when it could match a store path; `ledger` itself is allowed unless it redirects into the store (`storeWriteReason` in `tools/ledger/hooks.ts`). The operator resolves a sync conflict in a terminal; the hook's reason and the sync's conflict messages tell an agent to ask them. The hook catches habit, not an adversary, so it misses interpreters, bash -c, eval, dd, rsync, install, chmod, find -delete, xargs from stdin, GIT_DIR=, variables other than HOME, pushd, where `cd -` leads, a command after a `case` pattern's `)`, symlinks through missing folders, git init with an explicit destination, git clone with no destination run inside the clone, `git config --file` on the clone's config, a target that starts with a command substitution (one that ends in `.claude/ledger.md` is still denied), cp -R of a folder's contents (`<src>/.`) over the store's parent, sqlite3 `file:` URIs with `mode=rw`, a `#` inside `$(...)`, which it reads as a comment as bash does, cp with a process substitution `<(...)` as a source, the arguments after a process substitution (`tee < <(printf x) .claude/ledger.md`), `git clone --separate-git-dir` into the store, and sqlite3 dot-commands that name another file (`.backup`, `.save`, `.output`); it counts a `cd` behind `&&` or `||` as run (`false && cd /tmp`), and of the cds in the branches of an `if` it counts the last in the text (`if true; then cd .claude; else cd /tmp; fi`), and it counts a cd inside a function definition as run even when the function is never called (`f() { cd ..; }`); it expands each brace group of a word without a cap on the words that makes, as habit commands hold few; it reads a shortened git apply long option (`--cach`, `--ind`, `--app`) as no option and does not count the file that `git apply --stat --build-fake-ancestor=<file>` writes; it does not unquote a quoted redirect target such as `>> $'ledger.md'`; it does not read `git archive -o<file>`, with the file attached to `-o`, as an output, counts every `-o` of a git archive, so one that names a store path denies even when a later `-o` wins, and counts an `-o` after `--` as an output; it does not check git `--output` targets outside the store root, such as the legacy .claude/ledger.md (`git diff --output=.claude/ledger.md HEAD`); it reads an option value of `--` as the end of options, so it does not see a `--dry-run` after it (`git fetch --server-option -- --dry-run`), and it reads a `--list` or `-l` after `git branch --format` or `--sort` as list mode, though git takes it as that option's value and creates the branch named after it (`git branch --format --list <name>`, `git branch --sort -l <name>`); it denies `git branch -a <name>` and `git branch -r <name>` in the clone, though git rejects both and creates nothing; it resolves a redirect on a `cd` command in the folder the cd leads to, though bash makes it in the folder it starts in (`cd .claude >ledger.md`); it matches a bracket class in a glob as the C locale does, and an unknown class (`[[:foo:]]`) as any one character; it keeps the folder unchanged after a cd to a path that is no folder, or that does not exist when the hook runs, so it denies a write that a failed cd skips (`cd /dev/null && printf x >> ledger.md`) and one into a folder an earlier command makes (`mkdir x && cd x`); it reads a `--help` after touch -d, -r or -t, truncate -s or -r, or mkdir -m as that option's value, so it denies the command though the tool rejects the value, and when it looks for that `--help` it does not skip the value of a long form (`--date`, `--reference`, `--size`, `--mode`); it reads a `{` after a process substitution as opening a group (`echo <(true) {`); it decodes a `$'...'` here-document delimiter one character per escape, so a delimiter of non-ASCII byte escapes (`$'\xC3\xA9'`) does not match the line bash ends on; and it does not join a here-document body that holds a command substitution with a line after it that ends in `&&` | none |
 | Gates and widgets (D3, D33–D37, D52, D59, D60) | `ledger task gate plan`, `pr`, `merge`, `goal`, `abandon` and `finalize` print the question as JSON (`finalize` prints a list of one or two, see the Finalize row): at most three actions, each with a label and a one-line description, the first ending in "(Recommended)", then Close (`buildGate` in `tools/ledger/gates.ts`); the plan question carries the plan summary and step count and is refused without them (`planQuestion` in `tools/ledger/gates.ts`, `setPlanSummary` in `tools/ledger/notes.ts`); the pr question ends with the task's autonomy level and, once that applies, has `autonomy.run` and asks only what is left (`prQuestion` in `tools/ledger/gates.ts`, `setAutonomy` in `tools/ledger/notes.ts`, D59); the plan-approval condition is in `rules/10-operating-model.md`, and the multi-select Close rule, the ❓ rule and the walkthrough exception are in `rules/20-writing.md` | none |
 | Awareness (D26–D28) | the session start in a folder that owns a task gives a report of at most 20 lines in a fixed order: the task with its state, stage and kind; what needs the operator, in this order (what the PR check found, done tasks of its tree and of the task's own descendants, a merged PR named as such only when the task has one, open questions, blocked tasks of its path and siblings, tasks another session holds), at most 5 items; the path from the root; up to 8 siblings with their state; the Next step; and, for a task its parent lists, what the finalize question offers next in the tree, from the one decision function the report and the gate share (`nextInTree` in `tools/ledger/finalize.ts`; `sessionReport` in `tools/ledger/awareness.ts` maps its result to the line): the report asks it about the session's task at the session's checkout, as the gate does, with a `repoOf` that reads the store alone, so two checkouts whose repo key the store does not know are not one task; while the task has a child not retired, a child line with no ledger included, the child to start, else no line; otherwise, unless the parent has only an archive copy, which finalize does not count as a parent, the task to start next, else the siblings not yet retired, a child line with no ledger included, up to 8 and then how many more, that must be retired before the parent finalizes, else that the parent finalizes next; a bare child line marked started names a child even when no ledger has its slug, so it is such a line, not prose, while a bare line marked retired with no ledger left is a child whose archive copy was deleted and blocks nothing (`namedChildren` in `tools/ledger/tasks.ts`); a child counts as open by its ledger, not by the mark on its line under Children, as finalize counts it; the walk down a tree resolves each child line against the main its parent was resolved at, as finalize does, never against the main a child's record names, which may be relative, and a parent or root is walked at the main it was found at; a main checkout, or a folder that owns no task, gets what the PR check found, then the open trees of its repo, at most 12 and fewer when the PR lines need the room, each live task under a tree its parent lists it in or else heading its own, with lost children not counted as open, and the question to ask the operator, a new task or quick work alone when no tree is open (`openTreesReport`); the report reads every task from the store alone, with no git call per task (`storedTasks`), and finds a task in another repo by the main its record names, never by git there, so one the store cannot place counts as not found (`storedRepoOf`); a done task's line points to `ledger task gate finalize <slug>`, with `--` before a slug that starts with `-`, and for a task of another repo with `@<main>` only when the store knows a checkout of its repo: the checkout the walk down the tree found the task at, not the main its record names, which may be stale; for a task of another repo whose checkout the store does not know, the line says to ask that gate, with the slug alone, from a checkout of its repo (`finalizeAdvice` in `tools/ledger/awareness.ts`, which names the gate with `gateCommand` in `tools/ledger/write.ts`); hook failures, the sync notice and migration hints stay outside the report; `ledger statusline <folder>` prints `<slug> · <stage>`, with the state when it is parked, blocked, waiting or done, from the store alone: no pull, no gh (`statusLineText`), and `hooks/statusline.sh` shows it after the branch | `ledger session --tree` and the refresh at prompt submit (section 12) are not built; the session start gives the report itself |

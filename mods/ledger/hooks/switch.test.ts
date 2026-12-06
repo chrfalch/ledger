@@ -800,13 +800,13 @@ for (const [command, args] of [
   })
 }
 
-test('/ledger:fleet through the Skill tool runs: an agent may start a fleet', async ($, on) => {
+test('/ledger-t3:fleet through the Skill tool runs: an agent may start a fleet', async ($, on) => {
   const w = world(on, { [SESSION]: ownEpic() }, { cwd: CWD })
 
-  const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:fleet', args: 'umbrella' })
+  const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger-t3:fleet', args: 'umbrella' })
 
   expect(answer.deny).toBeUndefined()
-  expect(w.skills).toEqual([{ skill: 'ledger:fleet', args: 'umbrella' }])
+  expect(w.skills).toEqual([{ skill: 'ledger-t3:fleet', args: 'umbrella' }])
   expect(w.armed).toEqual([])
 })
 
@@ -1236,22 +1236,36 @@ test('/ledger:go through the Skill tool with a leading slash on its name starts 
 
 // go: tasks in other repos, and slugs that name no new task
 
-test('/ledger:go <slug>@<path> starts the task in that repo with --repo, and the session stays here', async ($, on) => {
+test('/ledger:go <slug>@<path> starts the task in that repo with ledger go <slug>@<path>, and the session stays here', async ($, on) => {
   const lib = '/lib'
   const w = world(
     on,
-    { [SESSION]: ownEpic(), 'go part --repo /lib --session session-1 --json': started('part', { main: lib, ledger: ledgerOf('part', lib), worktree: worktreeOf('part', lib), promoted: true }) },
+    { [SESSION]: ownEpic(), 'go part@/lib --session session-1 --json': started('part', { main: lib, ledger: ledgerOf('part', lib), worktree: worktreeOf('part', lib), promoted: true }) },
     { cwd: CWD },
   )
 
   const { text } = await $.command.run({ command: 'ledger:go', args: 'part@/lib' })
 
-  expect(w.argvs()).toEqual([['session', CWD, '--json'], ['go', 'part', '--repo', '/lib', '--session', 'session-1', '--json']])
+  expect(w.argvs()).toEqual([['session', CWD, '--json'], ['go', 'part@/lib', '--session', 'session-1', '--json']])
   expect(text).toContain(`Task part belongs to the repo at ${lib}`)
   expect(text).toContain(worktreeOf('part', lib))
   expect(text).toContain('The session was not cleared')
   expect(w.armed).toEqual([])
   expect(w.markdown()).toBeUndefined()
+})
+
+test('/ledger:go <slug>@<key>, as another machine relays it, hands ledger go the target unchanged, so ledger go reads the key as a key', async ($, on) => {
+  const lib = '/lib'
+  const w = world(
+    on,
+    { [SESSION]: ownEpic(), 'go part@github.com/me/lib --session session-1 --json': started('part', { main: lib, ledger: ledgerOf('part', lib), worktree: worktreeOf('part', lib), promoted: true }) },
+    { cwd: CWD },
+  )
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'part@github.com/me/lib' })
+
+  expect(w.argvs()).toEqual([['session', CWD, '--json'], ['go', 'part@github.com/me/lib', '--session', 'session-1', '--json']])
+  expect(text).toContain(`Task part belongs to the repo at ${lib}`)
 })
 
 test('/ledger:go of a task that ledger go refuses as one of another repo makes no new task', async ($, on) => {
@@ -1481,7 +1495,7 @@ test('a /rename that fails is tried again at the next turn end', async ($, on) =
 
 const sdkStart = { cwd: CWD, surface: null, isInteractive: false } as const
 
-test('/ledger:go in a session with no person at the prompt tells go.md to queue go <slug> in T3, and the turn end with nothing queued clears and tells the operator to type it', async ($, on) => {
+test('/ledger:go in a session with no person at the prompt hands go.md the typed continue line, and the turn end with nothing queued clears and tells the operator to type it', async ($, on) => {
   const w = world(on, { [SESSION]: ownEpic(), 'go kid --session session-1 --json': started('kid'), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })
 
   await $.session.start(sdkStart)
@@ -1504,7 +1518,7 @@ test('/ledger:go through the Skill tool with no person at the prompt hands go.md
   expect(w.events).toEqual(['clear', `log: ${notQueuedMessage('go', 'kid')}`])
 })
 
-test('/ledger:next with no person at the prompt tells next.md to queue go <slug> in T3, and the turn end with nothing queued clears and tells the operator to type it', async ($, on) => {
+test('/ledger:next with no person at the prompt hands next.md the typed continue line, and the turn end with nothing queued clears and tells the operator to type it', async ($, on) => {
   const w = world(on, { [SESSION]: ownEpic(), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })
 
   await $.session.start(sdkStart)
@@ -1563,7 +1577,9 @@ const queueGo = (slug: string) => ({ tool: T3_SEND, threadId: 't', message: `go 
 /** Stands for T3's MCP server, which queues the message and answers at once. */
 const t3Thread = (on: Parameters<typeof world>[0]) => on('tool.call', { tool: T3_SEND }, async () => ({ result: {} }))
 
-test('/ledger:next with no person at the prompt, after the model queued go <slug> in a fresh T3 run, releases the claims at the turn end and neither clears nor sends go <slug>', async ($, on) => {
+// Only the ledger-t3 mod reads a queued go; the core mod leaves the arm as it was and clears.
+
+test('/ledger:next with no person at the prompt, after the model queued go <slug> in a fresh T3 run, still clears and tells the operator to type it', async ($, on) => {
   const w = world(on, { [SESSION]: ownEpic(), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })
   t3Thread(on)
 
@@ -1572,16 +1588,11 @@ test('/ledger:next with no person at the prompt, after the model queued go <slug
   await $.tool.call(queueGo('epic'))
   await $.turn.complete(turnEnd)
 
-  expect(w.armed).toEqual([{ ...NEXT_ARM, typed: true }, { ...NEXT_ARM, typed: true, queued: true }])
-  expect(w.argvs()).toEqual([
-    ['session', CWD, '--json'],
-    ['task', 'release', '--all', '--session', 'session-1'],
-    cleanArgv(CWD),
-  ])
-  expect(w.events).toEqual([])
+  expect(w.armed).toEqual([{ ...NEXT_ARM, typed: true }])
+  expect(w.events).toEqual(['clear', `log: ${notQueuedMessage('next', 'epic')}`])
 })
 
-test('/ledger:go with no person at the prompt, after the model queued go <slug> in a fresh T3 run, hands the task over and does not clear', async ($, on) => {
+test('/ledger:go with no person at the prompt, after the model queued go <slug> in a fresh T3 run, still clears and tells the operator to type it', async ($, on) => {
   const w = world(on, { [SESSION]: ownEpic(), 'go kid --session session-1 --json': started('kid'), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })
   t3Thread(on)
 
@@ -1590,14 +1601,8 @@ test('/ledger:go with no person at the prompt, after the model queued go <slug> 
   await $.tool.call(queueGo('kid'))
   await $.turn.complete(turnEnd)
 
-  expect(w.armed.at(-1)).toEqual({ mode: 'go', slug: 'kid', sessionId: 'session-1', previous: { slug: 'epic', worktree: CWD, main: MAIN }, typed: true, queued: true })
-  expect(w.argvs()).toContainEqual(['task', 'release', '--all', '--session', 'session-1'])
-  expect(w.events).toEqual([])
-
-  w.newSession('session-2')
-  await $.prompt.submit({ text: 'go kid' })
-
-  expect(w.argvs().at(-1)).toEqual(['task', 'claim', 'kid', '--session', 'session-2', '--from', 'session-1', '--json'])
+  expect(w.armed).toEqual([{ mode: 'go', slug: 'kid', sessionId: 'session-1', previous: { slug: 'epic', worktree: CWD, main: MAIN }, typed: true }])
+  expect(w.events).toEqual(['clear', `log: ${notQueuedMessage('go', 'kid')}`])
 })
 
 const notTheQueuedGo = {
@@ -1646,7 +1651,7 @@ test('a T3 send with no arm passes through and arms nothing', async ($, on) => {
   expect(w.armed).toEqual([])
 })
 
-test('a turn cut short after the model queued go <slug> in a fresh T3 run still releases the claims, as the queued run starts anyway', async ($, on) => {
+test('a turn cut short after the model queued go <slug> in a fresh T3 run neither releases the claims nor clears', async ($, on) => {
   const w = world(on, { [SESSION]: ownEpic(), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })
   t3Thread(on)
 
@@ -1655,7 +1660,7 @@ test('a turn cut short after the model queued go <slug> in a fresh T3 run still 
   await $.tool.call(queueGo('epic'))
   await $.turn.complete({ ...turnEnd, reason: 'aborted', isAborted: true })
 
-  expect(w.argvs()).toContainEqual(['task', 'release', '--all', '--session', 'session-1'])
+  expect(w.argvs()).not.toContainEqual(['task', 'release', '--all', '--session', 'session-1'])
   expect(w.events).toEqual([])
 })
 
@@ -1683,3 +1688,338 @@ test('a T3 send in an interactive session is no queued go: /ledger:next still cl
 
   expect(w.events).toEqual(['clear', 'submit: go epic'])
 })
+
+// with no person at the prompt and no ledger-t3 mod: no T3 text, and a hand-off the operator types
+
+const T3_WORDS = ['T3', 't3_thread', 't3-code']
+const expectNoT3 = (text: string | undefined) => {
+  for (const word of T3_WORDS) expect(text).not.toContain(word)
+}
+const GO_KID_ARM = { mode: 'go', slug: 'kid', sessionId: 'session-1', previous: { slug: 'epic', worktree: CWD, main: MAIN } }
+const RELEASE = ['task', 'release', '--all', '--session', 'session-1']
+
+test('/ledger:go with no person at the prompt hands go.md no T3 instruction', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), 'go kid --session session-1 --json': started('kid') }, { cwd: CWD })
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(w.markdown()?.args).toStartWith('task: kid\nledger: epic')
+  expectNoT3(w.markdown()?.args)
+})
+
+test('/ledger:go through the Skill tool with no person at the prompt hands go.md no T3 instruction', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), 'go kid --session session-1 --json': started('kid') }, { cwd: CWD })
+
+  await $.session.start(sdkStart)
+  await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid' })
+
+  expect(w.skills.map(({ skill }) => skill)).toEqual(['ledger:go'])
+  expectNoT3(w.skills[0]?.args)
+})
+
+test('/ledger:next with no person at the prompt hands next.md no T3 instruction', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic() }, { cwd: CWD })
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:next', args: '' })
+
+  expect(w.markdown()?.command).toBe('ledger:next')
+  expectNoT3(w.markdown()?.args)
+})
+
+test('/ledger:next the model starts after a clear-point pick, with no person at the prompt, hands next.md no T3 instruction', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic() }, { cwd: CWD })
+  w.answerQuestion({ answers: { [CLEAR_POINT]: 'Save, clear and continue (Recommended)' } })
+
+  await $.session.start(sdkStart)
+  await $.tool.call(askClearPoint)
+  await $.tool.call({ tool: 'Skill', skill: 'ledger:next' })
+
+  expect(w.skills.map(({ skill }) => skill)).toEqual(['ledger:next'])
+  expectNoT3(w.skills[0]?.args)
+})
+
+test('/ledger:go with no person at the prompt releases the claims, hands the task over, clears, and tells the operator in plain words to type go <slug>', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), 'go kid --session session-1 --json': started('kid'), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD, t3: 'renames' })
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+
+  expect(w.argvs()).toContainEqual(RELEASE)
+  const [cleared, line, ...rest] = w.events
+  expect([cleared, rest]).toEqual(['clear', []])
+  expect(line).toStartWith('log: ')
+  expect(line).toContain('Type: go kid')
+  expectNoT3(line)
+  expect(w.mcp).toEqual([])
+
+  w.newSession('session-2')
+  await $.prompt.submit({ text: 'go kid' })
+
+  expect(w.argvs().at(-1)).toEqual(['task', 'claim', 'kid', '--session', 'session-2', '--from', 'session-1', '--json'])
+})
+
+test('/ledger:next with no person at the prompt releases the claims, clears, and tells the operator in plain words to type go <slug>', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:next', args: '' })
+  await $.turn.complete(turnEnd)
+
+  expect(w.argvs()).toContainEqual(RELEASE)
+  const [cleared, line, ...rest] = w.events
+  expect([cleared, rest]).toEqual(['clear', []])
+  expect(line).toContain('Type: go epic')
+  expectNoT3(line)
+})
+
+// the seam another mod uses to continue the task in a run of its own: it marks the arm the turn end completes
+
+/** Stands for a mod such as ledger-t3 that queued `go <slug>` in a fresh run: it marks the completed arm continued elsewhere. */
+const continuesElsewhere = (on: Parameters<typeof world>[0]) =>
+  on('state.set', { plugin: 'ledger', key: 'armed' }, async (_, e, next) => {
+    const { value } = e
+    const completes = value !== null && 'phase' in value && value.phase === 'complete'
+    return next(completes ? { ...e, value: { ...value, continuedElsewhere: true } } : e)
+  })
+
+test('the turn end rewrites the arm with phase complete, and with no mod marking it continued elsewhere clears as before', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:next', args: '' })
+  await $.turn.complete(turnEnd)
+
+  expect(w.armed).toEqual([{ ...NEXT_ARM, typed: true }])
+  expect(w.completed).toEqual([{ ...NEXT_ARM, typed: true, phase: 'complete' }])
+  expect(w.events).toEqual(['clear', `log: ${notQueuedMessage('next', 'epic')}`])
+})
+
+test('an interactive turn end rewrites the arm with phase complete too, and with no mod marking it clears and sends go <slug>', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })
+
+  await $.session.start({ ...sdkStart, surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'ledger:next', args: '' })
+  await $.turn.complete(turnEnd)
+
+  expect(w.completed).toEqual([{ ...NEXT_ARM, phase: 'complete' }])
+  expect(w.events).toEqual(['clear', 'submit: go epic'])
+})
+
+test('/ledger:go whose completed arm a mod marks continued elsewhere releases the claims and hands the task over, but neither clears, sends nor logs', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), 'go kid --session session-1 --json': started('kid'), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })
+  continuesElsewhere(on)
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+
+  expect(w.completed).toEqual([{ ...GO_KID_ARM, typed: true, phase: 'complete' }])
+  expect(w.argvs()).toContainEqual(RELEASE)
+  expect(w.events).toEqual([])
+
+  w.newSession('session-2')
+  await $.prompt.submit({ text: 'go kid' })
+
+  expect(w.argvs().at(-1)).toEqual(['task', 'claim', 'kid', '--session', 'session-2', '--from', 'session-1', '--json'])
+})
+
+test('an interactive /ledger:next whose completed arm a mod marks continued elsewhere releases the claims, but neither clears nor sends go <slug>', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })
+  continuesElsewhere(on)
+
+  await $.session.start({ ...sdkStart, surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'ledger:next', args: '' })
+  await $.turn.complete(turnEnd)
+
+  expect(w.argvs()).toContainEqual(RELEASE)
+  expect(w.events).toEqual([])
+})
+
+test('a turn cut short whose completed arm a mod marks continued elsewhere still releases the claims, as the other run starts anyway', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [autoPrune(CWD)]: unchanged(CWD) }, { cwd: CWD })
+  continuesElsewhere(on)
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:next', args: '' })
+  await $.turn.complete({ ...turnEnd, reason: 'aborted', isAborted: true })
+
+  expect(w.argvs()).toContainEqual(RELEASE)
+  expect(w.events).toEqual([])
+})
+
+// the seam another mod uses to stop a /ledger:go before ledger go, or to name its retry after a stop for a person
+
+const GO_KID = 'go kid --session session-1 --json'
+
+/** Records each write of ledger.goStart, with the bin/ledger commands that ran before it. */
+function goStarts(on: Parameters<typeof world>[0], w: ReturnType<typeof world>) {
+  const written: { value: unknown; before: string[] }[] = []
+  on('state.set', { plugin: 'ledger', key: 'goStart' }, async (_, e, next) => {
+    written.push({ value: e.value, before: w.argvs().map(([command]) => command) })
+    return next(e)
+  })
+  return written
+}
+
+/** Stands for a mod such as ledger-t3 that stops a /ledger:go at its start, with lines for go.md or with a text. */
+const stopsGo = (on: Parameters<typeof world>[0], stop: { lines: string[] } | { text: string }) =>
+  on('state.set', { plugin: 'ledger', key: 'goStart' }, async (_, e, next) => next(e.value?.phase === 'start' ? { ...e, value: { ...e.value, stop } } : e))
+
+/** Stands for a mod that names the command go.md's "I fixed it" runs after a stop for a person. */
+const retriesGo = (on: Parameters<typeof world>[0], retry: string) =>
+  on('state.set', { plugin: 'ledger', key: 'goStart' }, async (_, e, next) => next(e.value?.phase === 'stopped' ? { ...e, value: { ...e.value, retry } } : e))
+
+test('/ledger:go writes ledger.goStart at its start, after the session lookup and before ledger go, and with no mod on it starts the task as before', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [GO_KID]: started('kid') }, { cwd: CWD })
+  const written = goStarts(on, w)
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(written).toEqual([{ value: { phase: 'start', sessionId: 'session-1', target: 'kid', ownTask: false, takeOver: false }, before: ['session'] }])
+  expect(w.argvs()).toEqual([['session', CWD, '--json'], GO_KID.split(' ')])
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: 'task: kid\nledger: epic' })
+  expect(w.armed).toEqual([GO_KID_ARM])
+  expect(w.mcp).toEqual([])
+})
+
+for (const [kind, args, fields] of [
+  ["the session's own task", 'epic', { target: 'epic', ownTask: true, takeOver: false }],
+  ['a take-over', 'kid --take-over', { target: 'kid', ownTask: false, takeOver: true }],
+  ['a task of another repo', 'kid@/lib', { target: 'kid@/lib', ownTask: false, takeOver: false }],
+] as const) {
+  test(`ledger.goStart of /ledger:go of ${kind} says so`, async ($, on) => {
+    const w = world(on, { [SESSION]: ownEpic() }, { cwd: CWD })
+    const written = goStarts(on, w)
+
+    await $.command.run({ command: 'ledger:go', args })
+
+    expect(written[0]?.value).toEqual({ phase: 'start', sessionId: 'session-1', ...fields })
+  })
+}
+
+test('a /ledger:go that stops before its start, such as a second one in a turn, writes no ledger.goStart', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [GO_KID]: started('kid') }, { cwd: CWD })
+  const written = goStarts(on, w)
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  const before = written.length
+  await $.command.run({ command: 'ledger:go', args: 'other' })
+
+  expect(before).toBe(1)
+  expect(written).toHaveLength(before)
+})
+
+test('a mod that stops a typed /ledger:go with lines hands go.md the core fields and then those lines, and nothing is started, armed or cleared', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic() }, { cwd: CWD })
+  stopsGo(on, { lines: ['dispatch: mini'] })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: 'task: kid\nledger: epic\ndispatch: mini' })
+  expect(w.argvs().filter(([command]) => command === 'go')).toEqual([])
+  expect(w.armed).toEqual([])
+  expect(w.events).not.toContain('clear')
+})
+
+test('a mod that stops a /ledger:go through the Skill tool with lines hands go.md the core fields and then those lines', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic() }, { cwd: CWD })
+  stopsGo(on, { lines: ['dispatch: mini'] })
+
+  const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid' })
+
+  expect(answer.deny).toBeUndefined()
+  expect(w.skills).toEqual([{ skill: 'ledger:go', args: 'task: kid\nledger: epic\ndispatch: mini' }])
+  expect(w.argvs().filter(([command]) => command === 'go')).toEqual([])
+  expect(w.armed).toEqual([])
+})
+
+test('a mod that stops /ledger:go with a text answers the typed command with it, and denies the Skill call with it, starting nothing', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic() }, { cwd: CWD })
+  stopsGo(on, { text: 'Started kid on mini.' })
+
+  const typed = await $.command.run({ command: 'ledger:go', args: 'kid' })
+  const skill = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid' })
+
+  expect(typed.text).toBe('Started kid on mini.')
+  expect(skill.deny).toBe('Started kid on mini.')
+  expect(w.markdown()).toBeUndefined()
+  expect(w.skills).toEqual([])
+  expect(w.argvs().filter(([command]) => command === 'go')).toEqual([])
+  expect(w.armed).toEqual([])
+})
+
+test('a /ledger:go whose ledger.goStart write fails starts the task as with no mod', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [GO_KID]: started('kid') }, { cwd: CWD })
+  on('state.set', { plugin: 'ledger', key: 'goStart' }, async () => ({ deny: 'goStart broke' }))
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: 'task: kid\nledger: epic' })
+  expect(w.armed).toEqual([GO_KID_ARM])
+})
+
+const goStartUnreadable = (on: Parameters<typeof world>[0]) =>
+  on('state.get', { plugin: 'ledger', key: 'goStart' }, async () => ({ deny: 'state store unreadable' }))
+const MAY_HAVE_STARTED = /may already have started kid elsewhere.*not started here/
+
+test('a typed /ledger:go whose ledger.goStart was written but cannot be read back starts nothing here, as a mod may have started it elsewhere', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [GO_KID]: started('kid') }, { cwd: CWD })
+  goStartUnreadable(on)
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(text).toMatch(MAY_HAVE_STARTED)
+  expect(text).toContain('state store unreadable')
+  expect(w.argvs()).toEqual([['session', CWD, '--json']])
+  expect(w.markdown()).toBeUndefined()
+  expect(w.armed).toEqual([])
+})
+
+test('a /ledger:go through the Skill tool whose ledger.goStart was written but cannot be read back is denied, and starts nothing here', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [GO_KID]: started('kid') }, { cwd: CWD })
+  goStartUnreadable(on)
+
+  const { deny } = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid' })
+
+  expect(deny).toMatch(MAY_HAVE_STARTED)
+  expect(w.argvs()).toEqual([['session', CWD, '--json']])
+  expect(w.armed).toEqual([])
+})
+
+test('a /ledger:go stopped for a person whose ledger.goStart cannot be read back gives go.md no retry: line, as nothing was started', async ($, on) => {
+  const w = world(on, { [SESSION]: needsPerson }, { cwd: CWD })
+  goStartUnreadable(on)
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: `task: kid\nledger: none\n${PERSON_LINE}` })
+})
+
+for (const [kind, replies, ledger] of [
+  ['ledger go', { [SESSION]: ownEpic(), [GO_KID]: needsPerson }, 'epic'],
+  ['session lookup', { [SESSION]: needsPerson }, 'none'],
+] as const) {
+  test(`a /ledger:go whose ${kind} stops for a person writes ledger.goStart with phase stopped, and with no mod on it go.md gets no retry: line`, async ($, on) => {
+    const w = world(on, { ...replies }, { cwd: CWD })
+    const written = goStarts(on, w)
+
+    await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+    expect(written.map(({ value }) => value).at(-1)).toEqual({ phase: 'stopped', sessionId: 'session-1', target: 'kid' })
+    expect(w.markdown()).toEqual({ command: 'ledger:go', args: `task: kid\nledger: ${ledger}\n${PERSON_LINE}` })
+    expect(w.mcp).toEqual([])
+  })
+
+  test(`a mod's retry for a /ledger:go whose ${kind} stops for a person goes on go.md's retry: line`, async ($, on) => {
+    const w = world(on, { ...replies }, { cwd: CWD })
+    retriesGo(on, '/ledger:go kid --again')
+
+    await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+    expect(w.markdown()).toEqual({ command: 'ledger:go', args: `task: kid\nledger: ${ledger}\n${PERSON_LINE}\nretry: /ledger:go kid --again` })
+  })
+}

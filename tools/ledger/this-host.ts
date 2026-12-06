@@ -1,7 +1,7 @@
 // @ref LLP 0001#4-storage — D63: the session start writes this machine's record only when it changed, as each write is a commit with git storage.
 import path from 'node:path';
 import { claimClock, liveClaim, readT3Environment } from './claims.js';
-import { freeBytes } from './disk.js';
+import { diskSpace, diskWarnLevel } from './disk.js';
 import type { HostRecord } from './hosts.js';
 import { absoluteMain } from './paths.js';
 import { runEnv } from './run-io.js';
@@ -18,14 +18,10 @@ const REWRITE_AFTER_MS = 24 * 3_600_000;
 /** A repo by its key and the path of its main checkout. */
 export type RepoAt = readonly [key: string, main: string];
 
-/**
- * The free bytes of the disk that holds ~/.claude, else of the one that holds `home`; LEDGER_TEST_FREE_BYTES, when it is a
- * number of 0 or more, stands in, so that a test never depends on the disk it runs on.
- */
-function recordedFreeBytes(home: string): number | undefined {
-  const value = runEnv().LEDGER_TEST_FREE_BYTES?.trim() ?? '';
-  const given = value === '' ? Number.NaN : Number(value);
-  return Number.isFinite(given) && given >= 0 ? given : (freeBytes(path.join(home, '.claude')) ?? freeBytes(home));
+/** A test variable's bytes when it is a number of 0 or more, so that a test never depends on the disk it runs on. */
+function testBytes(value: string | undefined): number | undefined {
+  const bytes = value?.trim() ? Number(value) : NaN;
+  return Number.isFinite(bytes) && bytes >= 0 ? bytes : undefined;
 }
 
 /**
@@ -44,21 +40,31 @@ function thisHostRecord(store: LedgerStore, home: string, loaded: readonly Task[
     }),
   );
   if (sessionRepo !== undefined) repos.set(...sessionRepo);
-  const free = recordedFreeBytes(home);
+  const space = diskSpace(path.join(home, '.claude')) ?? diskSpace(home);
+  const env = runEnv();
+  const free = testBytes(env.LEDGER_TEST_FREE_BYTES) ?? space?.freeBytes;
+  const total = testBytes(env.LEDGER_TEST_TOTAL_BYTES) ?? space?.totalBytes;
   const kind = readMachineKind(home);
   return {
     host: store.host,
     ...(kind === undefined ? {} : { kind }),
     ...readT3Environment(),
     ...(free === undefined ? {} : { freeGb: Math.floor(free / GB) }),
+    ...(total === undefined ? {} : { diskWarnGb: Math.round(diskWarnLevel(total, env).bytes / GB * 10) / 10 }),
     claims: tasks.filter((task) => liveClaim(task.ledger.location.claim, clock) !== undefined).map(({ slug }) => slug),
     repos: Object.fromEntries(repos),
     writtenAt: clock.now.toISOString(),
   };
 }
 
-const facts = ({ host, kind, environment, environmentMissing, claims, repos }: HostRecord): string =>
-  JSON.stringify([host, kind ?? null, environment ?? null, environmentMissing ?? null, [...claims].sort(), Object.entries(repos).sort()]);
+/** Low on disk as the picker in dispatch.ts counts it, so that a crossing of the level is written however little free space moved. */
+const lowDisk = ({ freeGb, diskWarnGb }: HostRecord): boolean | null =>
+  freeGb === undefined || diskWarnGb === undefined ? null : freeGb <= diskWarnGb;
+
+const facts = (record: HostRecord): string => {
+  const { host, kind, environment, environmentMissing, diskWarnGb, claims, repos } = record;
+  return JSON.stringify([host, kind ?? null, environment ?? null, environmentMissing ?? null, diskWarnGb ?? null, lowDisk(record), [...claims].sort(), Object.entries(repos).sort()]);
+};
 
 const freeMoved = (stored: number | undefined, now: number | undefined): boolean =>
   stored === undefined || now === undefined ? stored !== now : Math.abs(stored - now) >= FREE_GB_STEP;
@@ -74,6 +80,17 @@ const needsWrite = (stored: HostRecord | undefined, next: HostRecord): boolean =
 export function noteThisHost(store: LedgerStore, home: string, tasks: readonly Task[], sessionRepo?: RepoAt): boolean {
   const next = thisHostRecord(store, home, tasks, sessionRepo);
   if (next === undefined || !needsWrite(store.hosts.read(next.host), next)) return false;
+  store.hosts.write(next);
+  return true;
+}
+
+/** Like noteThisHost, but keeps the repos the stored record already names, so that a checkout the session start found is not dropped. */
+export function addRepoToThisHost(store: LedgerStore, home: string, tasks: readonly Task[], repo: RepoAt): boolean {
+  const built = thisHostRecord(store, home, tasks, repo);
+  if (built === undefined) return false;
+  const stored = store.hosts.read(built.host);
+  const next = { ...built, repos: { ...stored?.repos, ...built.repos } };
+  if (!needsWrite(stored, next)) return false;
   store.hosts.write(next);
   return true;
 }
