@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { buildRules } from './build-rules.js';
 import { isMain } from './cli.js';
 import { modsLines } from './deploy-mods-lines.js';
+import { isMachineKind, MACHINE_KINDS, type MachineKind } from './machine-kind.js';
 
 // bin/deploy passes the path it was called through; import.meta.url is the realpath, and
 // link targets and the CLAUDE.md retirement check must use the caller's path.
@@ -30,6 +31,8 @@ interface DeployOptions {
   models?: string;
   migrate?: boolean;
   fromWorktree?: boolean;
+  /** Saved as "machineKind" in ~/.claude/ledger-settings.json; a deploy without it uses the saved one. */
+  kind?: MachineKind;
   /** Set by the wizard, which asks about the other moves itself: after the move of each .claude/ledger.md, name none. */
   asksAboutMoves?: boolean;
 }
@@ -54,7 +57,13 @@ const NOT_WITH_MIGRATE: [keyof DeployOptions, string][] = [
   ['agents', '--agents'],
   ['models', '--models'],
   ['fromWorktree', '--from-worktree'],
+  ['kind', '--kind'],
 ];
+
+function machineKind(value: string | undefined): MachineKind {
+  if (isMachineKind(value)) return value;
+  throw new DeployError(`--kind takes ${MACHINE_KINDS.join(' or ')}${value ? `, not ${value}` : ''}`);
+}
 
 export function parseDeployArguments(argv: string[]): { options: DeployOptions; help: boolean } {
   const opts: DeployOptions = {};
@@ -80,11 +89,13 @@ export function parseDeployArguments(argv: string[]): { options: DeployOptions; 
         opts[arg === '--agents' ? 'agents' : 'models'] = value;
         break;
       }
+      case '--kind': opts.kind = machineKind(argv[++index]); break;
       case '-h':
       case '--help': return { options: opts, help: true };
       default:
         if (arg.startsWith('--agents=')) opts.agents = arg.slice('--agents='.length);
         else if (arg.startsWith('--models=')) opts.models = arg.slice('--models='.length);
+        else if (arg.startsWith('--kind=')) opts.kind = machineKind(arg.slice('--kind='.length));
         else throw new DeployError(`unknown flag: ${arg}   (try --help)`);
     }
   }
@@ -413,6 +424,41 @@ function listMovesStillToDo(home: string): void {
 
 const isFile = (filename: string): boolean => existsSync(filename) && statSync(filename).isFile();
 
+// The file and key that readMachineKind in tools/ledger/settings.ts reads, which deploy does not import (see LEDGER).
+const ledgerSettingsFile = (home: string): string => path.join(home, '.claude', 'ledger-settings.json');
+
+/** The ledger settings; empty without the file. Fails for one it cannot read: taking the kind as unset would deploy the wrong hooks. */
+function readLedgerSettings(home: string): Record<string, unknown> {
+  const file = ledgerSettingsFile(home);
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw new DeployError(`deploy: cannot read ${file} (${(error as Error).message}). Fix it, then deploy again.`);
+  }
+  let settings: unknown;
+  try {
+    settings = JSON.parse(text);
+  } catch {
+    throw new DeployError(`deploy: ${file} is not valid JSON. Fix it, then deploy again.`);
+  }
+  if (!isRecord(settings) || Array.isArray(settings)) throw new DeployError(`deploy: ${file} holds no JSON object. Fix it, then deploy again.`);
+  return settings;
+}
+
+function savedMachineKind(home: string): MachineKind | undefined {
+  const kind = readLedgerSettings(home).machineKind;
+  return isMachineKind(kind) ? kind : undefined;
+}
+
+function saveMachineKind(home: string, machineKind: MachineKind): void {
+  const settings = readLedgerSettings(home);
+  if (settings.machineKind === machineKind) return;
+  mkdirSync(path.dirname(ledgerSettingsFile(home)), { recursive: true });
+  writeFileSync(ledgerSettingsFile(home), `${JSON.stringify({ ...settings, machineKind }, null, 2)}\n`);
+}
+
 function manifestLines(filename: string): string[] {
   if (!isFile(filename)) return [];
   return readFileSync(filename, 'utf8').split('\n').slice(0, -1).filter(Boolean);
@@ -512,8 +558,16 @@ export function deploy(opts: DeployOptions): number {
     return 0;
   }
 
+  // Read also with --kind, so a settings file deploy cannot save into stops it before it writes anything.
+  const savedKind = savedMachineKind(home);
+  const kind = opts.kind ?? savedKind;
   const wrote: string[] = [];
   const realRepo = realpathSync(REPO);
+  const backUp = (dst: string): void => {
+    const saved = path.join(backup, path.relative(home, dst));
+    mkdirSync(path.dirname(saved), { recursive: true });
+    command('cp', ['-pP', dst, saved]);
+  };
   const link = (src: string, dst: string): void => {
     const label = short(dst);
     const symlink = lstatSync(dst, { throwIfNoEntry: false })?.isSymbolicLink();
@@ -552,9 +606,7 @@ export function deploy(opts: DeployOptions): number {
             return;
           }
         }
-        const saved = path.join(backup, path.relative(home, dst));
-        mkdirSync(path.dirname(saved), { recursive: true });
-        command('cp', ['-pP', dst, saved]);
+        backUp(dst);
       }
     }
     mkdirSync(path.dirname(dst), { recursive: true });
@@ -608,6 +660,47 @@ export function deploy(opts: DeployOptions): number {
     console.log('path     ~/.local/bin is not on PATH; add to your shell profile: export PATH="$HOME/.local/bin:$PATH"');
   }
   for (const hook of readdirSync(path.join(REPO, 'hooks')).filter((f) => f.endsWith('.sh')).sort()) link(path.join(REPO, 'hooks', hook), path.join(claude, 'hooks', hook));
+  const agentHooks = path.join(REPO, 'hooks/agent');
+  const agentHookNames = readdirSync(agentHooks).filter((f) => f.endsWith('.sh')).sort();
+  if (kind === 'agent') {
+    // Agent Macs set up before deploy linked the gate hold a copy of it. A copy equal to the repo one is replaced; one
+    // that differs may hold your own edits, so it stays.
+    for (const hook of agentHookNames) {
+      const src = path.join(agentHooks, hook);
+      const dst = path.join(hooks, hook);
+      if (lstatSync(dst, { throwIfNoEntry: false })?.isFile()) {
+        if (!readFileSync(dst).equals(readFileSync(src))) {
+          console.log(`warning  ${short(dst)} differs from hooks/agent/${hook}; left as it is. Compare them, then delete yours and deploy again to link it.`);
+          continue;
+        }
+        if (opts.dry) {
+          console.log(`relink   ${short(dst)}   (replaces a copy equal to hooks/agent/${hook}, after a backup)`);
+          wrote.push(dst);
+          continue;
+        }
+        backUp(dst);
+        command('rm', ['-f', dst]);
+      }
+      link(src, dst);
+    }
+  } else if (kind === 'human') {
+    // A link into any ledger checkout, or a copy equal to the repo one, is what an earlier setup placed; anything else may be yours.
+    for (const hook of agentHookNames) {
+      const dst = path.join(hooks, hook);
+      const stat = lstatSync(dst, { throwIfNoEntry: false });
+      if (!stat) continue;
+      const placed = stat.isSymbolicLink() ? readlinkSync(dst).endsWith(`/hooks/agent/${hook}`) : stat.isFile() && readFileSync(dst).equals(readFileSync(path.join(agentHooks, hook)));
+      if (!placed) {
+        console.log(`warning  ${short(dst)} is neither a link to nor a copy of hooks/agent/${hook}; left as it is.`);
+        continue;
+      }
+      if (!opts.dry) {
+        if (stat.isFile()) backUp(dst);
+        command('rm', ['-f', dst]);
+      }
+      console.log(opts.dry ? `remove   ${short(dst)}   (agent hooks are for agent Macs)` : `removed  ${short(dst)}`);
+    }
+  }
   link(path.join(REPO, 'notes/model-routing-rationale.md'), path.join(claude, 'notes/model-routing-rationale.md'));
   for (const agent of agents) link(path.join(REPO, 'agents', `${agent}.md`), path.join(claude, 'agents', `${agent}.md`));
 
@@ -625,8 +718,14 @@ export function deploy(opts: DeployOptions): number {
   }
   const skipped = ALL_AGENTS.filter((agent) => !agents.includes(agent));
   if (skipped.length) console.log(`agents   not deployed: ${skipped.join(' ')}`);
+  const agentHookLinks = new Set(agentHookNames.map((hook) => path.join(hooks, hook)));
   for (const filename of oldWrote) {
     if (wrote.includes(filename)) continue;
+    if (kind !== 'agent' && agentHookLinks.has(filename)) {
+      // A human Mac's were dealt with above. A Mac of no known kind keeps its agent hooks, and --revert still removes them.
+      if (kind === undefined && lstatSync(filename, { throwIfNoEntry: false })) wrote.push(filename);
+      continue;
+    }
     const rule = filename.startsWith(`${rules}/`);
     // Deploy writes hooks only as links into the repo; a file or a link of your own in their place is left alone.
     const hookLink = filename.startsWith(`${hooks}/`)
@@ -644,10 +743,12 @@ export function deploy(opts: DeployOptions): number {
   if (opts.dry) policyArgs.push('--dry-run');
   if (opts.noCodex) policyArgs.push('--no-codex');
   if (opts.codex) policyArgs.push('--codex');
+  if (kind) policyArgs.push('--kind', kind);
   const policy = spawnSync(process.execPath, ['--import', 'tsx', path.join(REPO, 'tools/apply-policy.ts'), ...policyArgs], { cwd: REPO, stdio: 'inherit' });
   if (policy.error) throw policy.error;
   const status = policy.status ?? 1;
   if (status !== 0) return status;
+  if (opts.kind && !opts.dry) saveMachineKind(home, opts.kind);
   deployMods(opts);
   if (opts.dry) listMovesStillToDo(home);
   else moveAfterDeploy(home, !opts.asksAboutMoves);
@@ -695,6 +796,9 @@ Deploy links the ledger and codex-run commands into ~/.local/bin.
   bin/deploy --no-mods        skip the Claude Code mods (${MOD_COMMANDS})
   bin/deploy --agents a,b,c   deploy only these agents
   bin/deploy --models a,b     keep only these models in the routing rules
+  bin/deploy --kind agent|human
+                              save what this Mac is for; agent Macs also get the
+                              agent hooks and the agent policy overlay
   bin/deploy --force          replace a file of your own without asking
   bin/deploy --revert         undo the last deploy
   bin/deploy --from-worktree  deploy from a linked worktree anyway (see below)

@@ -1164,9 +1164,15 @@ runs through `hooks/logged.sh`, except the status line:
   hint to the prompt when Claude usage runs ahead of an even pace. When Codex
   usage is high too, the hint says to ask the operator instead.
 - `deploy-drift.sh` runs at session start. It warns when a rule, agent or hook
-  of the repo is not linked into `~/.claude`, or links elsewhere, and when a
-  key of `settings.policy.json` differs in `~/.claude/settings.json`. The
-  warning says to run `bin/deploy`. It writes nothing.
+  of the repo is not linked into `~/.claude`, or links elsewhere. It adds the
+  lines of `ledger drift`, which names where the settings differ from the
+  policy, a machine kind that is not set, an agent hook not linked on an
+  agent Mac, an agent hook present on a human Mac, a permission mode set on
+  this Mac, allow rules in `settings.local.json` that could move into the
+  policy, and how far the ledger checkout is behind its upstream branch as
+  last fetched. When `ledger drift` fails, it names the exit code. The
+  warning says that `bin/deploy` fixes links, rules and policy entries, and
+  that the rest needs a check by hand. It writes nothing and never fetches.
 - `denied-read-retry.sh` runs when a permission is denied. It lets the agent
   retry a denied `Read`, `Grep`, `Glob` or `NotebookRead`. It also lets it
   retry a Bash command whose every part is a read-only command from a fixed
@@ -1358,8 +1364,12 @@ A deploy does these steps:
 5. Writes every path it placed to `~/.claude/.ledger-manifest`.
 6. Runs `tools/apply-policy.ts`. It merges the keys of `settings.policy.json`
    into `~/.claude/settings.json` and keeps the operator's other settings,
-   hooks and allowed commands. When `~/.codex/config.toml` exists, it sets the
-   keys of `codex/policy.toml` there in the same way.
+   hooks and allowed commands. It removes the retired allow rules. On an agent
+   Mac, set with `--kind agent`, it also merges `settings.policy.agent.json`,
+   and deploy links the hooks of `hooks/agent/`. A human Mac loses those
+   hooks from every hook event, and their links or copies. A Mac with no
+   kind keeps them as they are. When `~/.codex/config.toml` exists, it sets the keys of
+   `codex/policy.toml` there in the same way.
 7. Adds this repo as the plugin marketplace `ledger` and installs the plugin
    at user scope. It reinstalls the plugin when the installed copy differs
    from `mods/ledger/`, and passes back its saved settings. It installs

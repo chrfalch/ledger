@@ -43,26 +43,21 @@ for f in "$claude"/hooks/*.sh; do
   fi
 done
 
-if command -v jq >/dev/null 2>&1; then
-  keys=$(jq -r -n \
-    --slurpfile p "$repo/settings.policy.json" \
-    --slurpfile s "$claude/settings.json" '
-      (($s[0]) // {}) as $cur
-      | (($p[0]) // {}) | to_entries
-      | map(. as $e | ($cur[$e.key]) as $c
-          | select(
-              (if ($e.value | type) == "object"
-               then (($c | type) == "object") and ($c | contains($e.value))
-               else $c == $e.value end) | not))
-      | map(.key) | join(", ")' 2>/dev/null)
-  if [ -n "$keys" ]; then
-    add "policy not applied: $keys"
-  fi
+ledger="$claude/bin/ledger"
+if [ -x "$ledger" ]; then
+  drift=$("$ledger" drift 2>/dev/null)
+  status=$?
+  while IFS= read -r line; do
+    if [ -n "$line" ]; then add "$line"; fi
+  done <<EOF
+$drift
+EOF
+  if [ "$status" -ne 0 ]; then add "drift check failed: ledger exited $status"; fi
 fi
 
 if [ -z "$issues" ]; then
   exit 0
 fi
 
-printf '%s' "ledger: ~/.claude is behind the repo. Run bin/deploy.
+printf '%s' "ledger: ~/.claude differs from the ledger repo. bin/deploy fixes links, rules and policy entries; check the rest by hand.
 $issues" | jq -Rs '{systemMessage: .}'

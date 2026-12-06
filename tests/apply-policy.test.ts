@@ -5,11 +5,12 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { applyJson, applyToml } from '../tools/apply-policy.js';
+import { applyJson, applyToml, RETIRED_ALLOW_RULES } from '../tools/apply-policy.js';
 import { freshHome, REPO, run } from './helpers.js';
 
 const APPLY_POLICY = [process.execPath, '--import', 'tsx', 'tools/apply-policy.ts'] as const;
 const POLICY = path.join(REPO, 'settings.policy.json');
+const AGENT_POLICY = path.join(REPO, 'settings.policy.agent.json');
 const LIVE = {
   model: 'sonnet',
   permissions: { allow: ['mcp__argent'] },
@@ -60,7 +61,8 @@ test('policy merge preserves foreign hooks and local keys while applying owned k
   assert.deepEqual(hookEntries(out, 'SessionStart'), hookEntries(policy, 'SessionStart'), 'SessionStart not applied');
   assert.deepEqual(hookEntries(out, 'PreCompact'), hookEntries(policy, 'PreCompact'), 'PreCompact not added');
   assert.equal(out.model, 'sonnet', 'local model lost');
-  assert.deepEqual(out.permissions, { allow: [...LIVE.permissions.allow, ...policyAllow()] }, 'local permissions lost');
+  const added = policyAllow().filter((rule) => !LIVE.permissions.allow.includes(rule as string));
+  assert.deepEqual(out.permissions, { allow: [...LIVE.permissions.allow, ...added] }, 'local permissions lost');
   assert.equal(out.tui, 'fullscreen', 'tui not applied');
   assert.ok(existsSync(path.join(home, 'backup/.claude/settings.json')), 'no backup written');
   assert.ok(policyReport(result.stdout).changed.includes('hooks.PreToolUse'), 'owned gates not reported as applied');
@@ -323,6 +325,13 @@ test('policy allow rules are exactly the everyday ledger commands', () => {
     'Bash(ledger tree show:*)',
     'Bash(ledger tree next:*)',
     'Bash(ledger tree ready:*)',
+    'Bash(ledger --help)',
+    'Bash(ledger task --help)',
+    'Bash(ledger tree --help)',
+    ...['thread_read', 'thread_wait', 'thread_list', 'thread_search', 'environment_links', 'environment_read'].map((tool) => `mcp__t3-code__t3_${tool}`),
+    'mcp__t3-code__pull_request_read',
+    'mcp__t3-code__ci_logs',
+    'mcp__argent',
   ]);
 });
 
@@ -416,4 +425,129 @@ test('applyToml writes string, integer and array values from a custom policy', (
   writeFileSync(target, '');
   assert.deepEqual(applyToml(policy, target, path.join(directory, 'backup')), [['name', 'count', 'items'], 0]);
   assert.equal(readFileSync(target, 'utf8'), 'name = "example"\ncount = 42\nitems = [1, 2]\n');
+});
+
+test('the policy enables the ledger mod and sets no permission mode', () => {
+  const policy = readSettings(POLICY);
+  assert.deepEqual(policy.enabledPlugins, { 'ledger@ledger': true });
+  assert.equal(Object.hasOwn(policy, 'skipDangerousModePermissionPrompt'), false);
+  assert.equal(Object.hasOwn(policy.permissions as object, 'defaultMode'), false);
+});
+
+test('no allow rule is both shipped and retired', () => {
+  const shipped = [...policyAllow(), ...((readSettings(AGENT_POLICY).permissions as { allow?: unknown[] } | undefined)?.allow ?? [])];
+  assert.deepEqual(shipped.filter((rule) => RETIRED_ALLOW_RULES.has(rule as string)), []);
+});
+
+test('a retired allow rule leaves your allow rules, and your other rules and permissions stay', (t) => {
+  const directory = temporaryDirectory(t);
+  const target = path.join(directory, 'settings.json');
+  writeFileSync(target, JSON.stringify({ permissions: { allow: ['Bash(git status)', 'Bash(ledger old:*)'], deny: ['Bash(rm:*)'] } }));
+  const [changed] = applyJson(POLICY, target, path.join(directory, 'backup'), false, { retiredAllowRules: new Set(['Bash(ledger old:*)']) });
+  assert.ok(changed.includes('permissions.allow'));
+  assert.deepEqual(readSettings(target).permissions, { allow: ['Bash(git status)', ...policyAllow()], deny: ['Bash(rm:*)'] });
+});
+
+const GATE_ENTRY = { matcher: 'Bash', hooks: [commandHook('"$HOME"/.claude/hooks/chrfalch-gate.sh')] };
+
+/** Settings as an agent Mac holds them before this policy: the gate the setup script added, first, then the ledger's. */
+function agentMacSettings(): Record<string, unknown> {
+  const policy = readSettings(POLICY);
+  return {
+    hooks: { ...(policy.hooks as object), PreToolUse: [GATE_ENTRY, ...hookEntries(policy, 'PreToolUse')] },
+    enabledPlugins: { 'mac-use@mac-use-skills': true, 'ledger@ledger': true, 'ledger-t3@ledger': true },
+    extraKnownMarketplaces: { 'mac-use-skills': { source: { source: 'directory', path: '/Users/agent/work/expo/mac-use' } } },
+  };
+}
+
+function applyWithKind(t: TestContext, live: Record<string, unknown>, ...kind: string[]) {
+  const home = freshHome(t);
+  const target = path.join(home, '.claude/settings.json');
+  writeFileSync(target, JSON.stringify(live, null, 2));
+  const apply = () => {
+    const result = run(home, APPLY_POLICY, '--backup-dir', path.join(home, 'backup'), '--no-codex', ...kind);
+    assert.equal(result.status, 0, result.stderr);
+    return policyReport(result.stdout);
+  };
+  return { target, apply };
+}
+
+test('the agent overlay holds the gate entry as agent Macs have it, the mac-use mod and its marketplace', () => {
+  const overlay = readSettings(AGENT_POLICY);
+  assert.deepEqual(overlay, {
+    hooks: { PreToolUse: [GATE_ENTRY] },
+    enabledPlugins: { 'mac-use@mac-use-skills': true },
+    extraKnownMarketplaces: { 'mac-use-skills': { source: { source: 'github', repo: 'expo/mac-use' } } },
+  });
+  assert.ok(statSync(path.join(REPO, 'hooks/agent/chrfalch-gate.sh')).mode & 0o111, 'the gate is not executable');
+});
+
+test('--kind agent merges the overlay after the base policy, keeps the gate once, and a second run changes nothing', (t) => {
+  const { target, apply } = applyWithKind(t, agentMacSettings(), '--kind', 'agent');
+  apply();
+  const out = readSettings(target);
+  const policy = readSettings(POLICY);
+  assert.deepEqual(hookEntries(out, 'PreToolUse'), [...hookEntries(policy, 'PreToolUse'), GATE_ENTRY]);
+  assert.deepEqual(out.enabledPlugins, { 'mac-use@mac-use-skills': true, 'ledger@ledger': true, 'ledger-t3@ledger': true });
+  assert.deepEqual(out.extraKnownMarketplaces, readSettings(AGENT_POLICY).extraKnownMarketplaces);
+  const before = readFileSync(target, 'utf8');
+  assert.deepEqual(apply().changed, []);
+  assert.equal(readFileSync(target, 'utf8'), before);
+});
+
+test('--kind agent on settings without the overlay adds the gate, the mod and the marketplace', (t) => {
+  const { target, apply } = applyWithKind(t, { model: 'sonnet' }, '--kind', 'agent');
+  assert.ok(apply().changed.includes('enabledPlugins'));
+  const out = readSettings(target);
+  assert.deepEqual(hookEntries(out, 'PreToolUse').at(-1), GATE_ENTRY);
+  assert.deepEqual(out.enabledPlugins, { 'ledger@ledger': true, 'mac-use@mac-use-skills': true });
+});
+
+test('--kind human: the gate hook leaves the live hooks, your own hooks beside it stay, and the overlay is not merged', (t) => {
+  const live = agentMacSettings();
+  const mine = commandHook('echo mine');
+  (live.hooks as Record<string, unknown[]>).PreToolUse.push({ matcher: 'Bash', hooks: [GATE_ENTRY.hooks[0], mine] });
+  delete live.enabledPlugins;
+  delete live.extraKnownMarketplaces;
+  const { target, apply } = applyWithKind(t, live, '--kind', 'human');
+  apply();
+  const out = readSettings(target);
+  assert.deepEqual(hookEntries(out, 'PreToolUse'), [{ matcher: 'Bash', hooks: [mine] }, ...hookEntries(readSettings(POLICY), 'PreToolUse')]);
+  assert.deepEqual(out.enabledPlugins, { 'ledger@ledger': true });
+  assert.equal(Object.hasOwn(out, 'extraKnownMarketplaces'), false);
+});
+
+test('--kind human removes the gate hook from every event, also one the policy does not hold', (t) => {
+  const mine = commandHook('echo mine');
+  const live = { hooks: { PostToolUse: [GATE_ENTRY, { matcher: 'Edit', hooks: [GATE_ENTRY.hooks[0], mine] }], Stop: [GATE_ENTRY] } };
+  const { target, apply } = applyWithKind(t, live, '--kind', 'human');
+  const { changed } = apply();
+  const hooks = readSettings(target).hooks as Record<string, unknown>;
+  assert.deepEqual(hooks.PostToolUse, [{ matcher: 'Edit', hooks: [mine] }]);
+  assert.equal(Object.hasOwn(hooks, 'Stop'), false);
+  assert.ok(changed.includes('hooks.PostToolUse') && changed.includes('hooks.Stop'), changed.join(', '));
+});
+
+test('with no kind the gate hook stays where it is and the overlay is not merged', (t) => {
+  const live = agentMacSettings();
+  (live.hooks as Record<string, unknown[]>).PostToolUse = [GATE_ENTRY];
+  delete live.enabledPlugins;
+  delete live.extraKnownMarketplaces;
+  const { target, apply } = applyWithKind(t, live);
+  apply();
+  const out = readSettings(target);
+  assert.deepEqual(hookEntries(out, 'PreToolUse'), hookEntries(live, 'PreToolUse'));
+  assert.deepEqual(hookEntries(out, 'PostToolUse'), [GATE_ENTRY]);
+  assert.deepEqual(out.enabledPlugins, { 'ledger@ledger': true });
+  assert.equal(Object.hasOwn(out, 'extraKnownMarketplaces'), false);
+});
+
+test('apply-policy refuses a kind other than agent or human and writes nothing', (t) => {
+  const home = freshHome(t);
+  const target = path.join(home, '.claude/settings.json');
+  const before = readFileSync(target, 'utf8');
+  const result = run(home, APPLY_POLICY, '--backup-dir', path.join(home, 'backup'), '--no-codex', '--kind', 'robot');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /--kind/);
+  assert.equal(readFileSync(target, 'utf8'), before);
 });

@@ -5,6 +5,7 @@ import { freeBytes } from './disk.js';
 import type { HostRecord } from './hosts.js';
 import { absoluteMain } from './paths.js';
 import { runEnv } from './run-io.js';
+import { readMachineKind } from './settings.js';
 import type { LedgerStore } from './store.js';
 import type { Task } from './tasks.js';
 
@@ -44,8 +45,10 @@ function thisHostRecord(store: LedgerStore, home: string, loaded: readonly Task[
   );
   if (sessionRepo !== undefined) repos.set(...sessionRepo);
   const free = recordedFreeBytes(home);
+  const kind = readMachineKind(home);
   return {
     host: store.host,
+    ...(kind === undefined ? {} : { kind }),
     ...readT3Environment(),
     ...(free === undefined ? {} : { freeGb: Math.floor(free / GB) }),
     claims: tasks.filter((task) => liveClaim(task.ledger.location.claim, clock) !== undefined).map(({ slug }) => slug),
@@ -54,8 +57,8 @@ function thisHostRecord(store: LedgerStore, home: string, loaded: readonly Task[
   };
 }
 
-const facts = ({ host, environment, environmentMissing, claims, repos }: HostRecord): string =>
-  JSON.stringify([host, environment ?? null, environmentMissing ?? null, [...claims].sort(), Object.entries(repos).sort()]);
+const facts = ({ host, kind, environment, environmentMissing, claims, repos }: HostRecord): string =>
+  JSON.stringify([host, kind ?? null, environment ?? null, environmentMissing ?? null, [...claims].sort(), Object.entries(repos).sort()]);
 
 const freeMoved = (stored: number | undefined, now: number | undefined): boolean =>
   stored === undefined || now === undefined ? stored !== now : Math.abs(stored - now) >= FREE_GB_STEP;
