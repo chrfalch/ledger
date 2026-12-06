@@ -658,7 +658,7 @@ test('merged PRs: a task that is not waiting is not written, and is written once
   assert.equal(writesOf(runner).length, 2, 'written once per run');
 });
 
-test('PR states: a task elsewhere, whose worktree is not on this machine, gets no gh call and no write', async (t) => {
+test('PR states: a task elsewhere, whose worktree is not on this machine, gets no write', async (t) => {
   const near = 'https://github.com/me/app/pull/8';
   const { runner, github, clock } = await harness(t, (runner) =>
     (runner.state.list = listing([task('far', { status: 'waiting', stage: 'pr', pr: URL_OPEN, elsewhere: true }), task('near', { status: 'waiting', stage: 'pr', pr: near })])),
@@ -666,8 +666,27 @@ test('PR states: a task elsewhere, whose worktree is not on this machine, gets n
   github.states.set(URL_OPEN, MERGED);
   github.states.set(near, { state: 'OPEN', mergedAt: null });
   await clock.advance(360_000);
-  assert.deepEqual(github.asked, [near, near], 'only the task here is asked about');
   assert.deepEqual(writesOf(runner), []);
+});
+
+test('merged PRs: a waiting task elsewhere whose PR turns MERGED sends pr, but no write runs, is sent or is printed', async (t) => {
+  const { server, runner, github, clock, printed, changes } = await harness(
+    t,
+    (runner) => (runner.state.list = listing([task('far', { status: 'waiting', stage: 'pr', pr: URL_OPEN, elsewhere: true })])),
+    NO_PULL,
+  );
+  github.states.set(URL_OPEN, { state: 'OPEN', mergedAt: null });
+  const stream = await openEvents(server);
+  t.after(() => stream.close());
+  await clock.advance(180_000);
+  github.states.set(URL_OPEN, MERGED);
+  await clock.advance(360_000);
+  assert.ok(github.asked.includes(URL_OPEN), 'its PR is asked about');
+  assert.equal(changes.length, 1, 'the change is seen');
+  await until(() => stream.events('pr').length === 1, 'the pr event');
+  assert.deepEqual(writesOf(runner), []);
+  assert.deepEqual(stream.events('write'), []);
+  assert.deepEqual(printed, []);
 });
 
 test('the list is read as a read, and the writes for a merged PR and for a label edit run as writes', async (t) => {
@@ -1120,4 +1139,52 @@ test('boards: a PR recorded as #7 is asked by the poll like 7, and its board sho
   await settle();
   assert.deepEqual(github.requests, [{ pr: '#7', main: '/repos/app', stateOnly: false }]);
   assert.deepEqual(prCardsOf((await helloOf(server)).boards as PrCards, 'github.com/me/app'), [{ slug: 'fix-login', pr: { number: 7, state: 'MERGED' } }]);
+});
+
+test('review states: a task elsewhere with an open github.com PR gets its review state, and its board puts it in review', async (t) => {
+  const row = prRow('far', { stage: 'pr', pr: URL_OPEN, elsewhere: true });
+  const { server, github, clock } = await harness(t, (runner) => (runner.state.list = listing([row])), { ...NO_PULL, boardSources: async () => ({ defaultBranch: 'main' }) });
+  github.states.set(URL_OPEN, reviewed(0));
+  await clock.advance(180_000);
+  await settle();
+  assert.deepEqual(await listedTasks(server), [{ ...row, reviewState: 'in-review' }]);
+  const boards = (await helloOf(server)).boards as Record<string, { tasks: { slug: string; column: string }[] }>;
+  assert.deepEqual(boards['github.com/me/app']?.tasks.map(({ slug, column }) => ({ slug, column })), [{ slug: 'far', column: 'review' }]);
+});
+
+test('review states: a task elsewhere is not asked about by a bare PR number with no checkout here, nor by a PR on GitHub Enterprise', async (t) => {
+  const { main: _, ...numbered } = task('numbered', { stage: 'pr', pr: '7', elsewhere: true });
+  const rows = [numbered, task('enterprise', { status: 'waiting', stage: 'pr', pr: 'https://github.example.com/me/app/pull/8', elsewhere: true })];
+  const { server, github, clock } = await harness(t, (runner) => (runner.state.list = listing(rows)), NO_PULL);
+  await clock.advance(180_000);
+  assert.deepEqual(github.asked, []);
+  assert.deepEqual(await listedTasks(server), rows);
+});
+
+test('review states: the first PR poll runs once the first list is loaded, and the next every 3 minutes, skipping a turn while one runs', async (t) => {
+  const row = task('early', { stage: 'pr', pr: URL_OPEN });
+  const asked: string[] = [];
+  let hold: Promise<void> | undefined;
+  const gh: GhRunner = async ({ pr }) => {
+    asked.push(pr);
+    await hold;
+    return reviewed(0);
+  };
+  const { server, clock } = await harness(t, (runner) => (runner.state.list = listing([row])), { ...NO_PULL, gh, firstPrPollMs: 0 });
+  await until(() => asked.length === 1, 'the first poll');
+  await settle();
+  assert.deepEqual(await listedTasks(server), [{ ...row, reviewState: 'in-review' }]);
+  await clock.advance(179_999);
+  assert.equal(asked.length, 1);
+
+  const held = deferred<void>();
+  hold = held.promise;
+  await clock.advance(1);
+  assert.equal(asked.length, 2);
+  await clock.advance(180_000);
+  assert.equal(asked.length, 2, 'the turn while a poll runs is skipped');
+  held.resolve();
+  await settle();
+  await clock.advance(180_000);
+  assert.equal(asked.length, 3);
 });
