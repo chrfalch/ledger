@@ -16,6 +16,7 @@ import {
   liveFocus,
   problemsLabel,
   SCROLL,
+  controlScrollFor,
   searchFocus,
   taskGraph,
   toggleSelection,
@@ -87,6 +88,20 @@ const STATE_WORD: Record<CardState, string> = {
   ready: 'Ready',
 };
 const SHARED_START_MIN = 5;
+
+// A native listener, not onWheelCapture: React's wheel listeners are passive and cannot cancel the scroll
+function zoomOnCommandScroll(flow: HTMLDivElement | null) {
+  if (!flow) return;
+  const onWheel = (event: WheelEvent) => {
+    const control = controlScrollFor(event);
+    if (!control || !event.target) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.target.dispatchEvent(new WheelEvent('wheel', { ...control, bubbles: true, cancelable: true }));
+  };
+  flow.addEventListener('wheel', onWheel, { capture: true, passive: false });
+  return () => flow.removeEventListener('wheel', onWheel, { capture: true });
+}
 
 const sharedStarts = new WeakMap<TaskBoard, Set<string>>();
 /** Name starts, such as "spm", that at least SHARED_START_MIN tasks of the board share. */
@@ -467,7 +482,7 @@ export function TaskGraphView({ board, selected, onSelect, onlyParent, onOnlyPar
           <ProblemsChip problems={graph.problems} open={problemsOpen} onToggle={() => setProblemsOpen(!problemsOpen)} />
         </GraphFilterBar>
         {problemsOpen && <ProblemsPanel problems={graph.problems} nodes={graph.nodes} onSelect={onSelect} onClose={closeProblems} />}
-        <div className={glide ? 'task-graph-flow gliding' : 'task-graph-flow'}>
+        <div className={glide ? 'task-graph-flow gliding' : 'task-graph-flow'} ref={zoomOnCommandScroll}>
           {graph.nodes.length === 0 ? (
             <p className="muted small board-empty">{board.tasks.length ? 'No task matches the chosen filters.' : 'This repo has no Ledger tasks yet.'}</p>
           ) : (

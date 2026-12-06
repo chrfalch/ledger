@@ -13,6 +13,7 @@ import {
   liveFocus,
   problemsLabel,
   SCROLL,
+  controlScrollFor,
   searchFocus,
   taskGraph,
   toggleSelection,
@@ -1217,7 +1218,19 @@ describe('Scroll settings of the graph', () => {
     assert.equal(SCROLL.panOnScroll, true);
   });
 
-  test('React Flow zooms on scroll only while Command (Meta) is held', () => {
-    assert.equal(SCROLL.zoomActivationKeyCode, 'Meta');
+  test('React Flow watches no zoom key: a held key reaches it only while the page has keyboard focus', () => {
+    assert.equal(SCROLL.zoomActivationKeyCode, null);
+  });
+
+  test('A scroll with Command held becomes the same scroll with Control held, which React Flow zooms', () => {
+    const scroll = { deltaX: 3, deltaY: -40, deltaMode: 0, clientX: 120, clientY: 80, shiftKey: true, altKey: false };
+    assert.deepEqual(controlScrollFor({ ...scroll, metaKey: true, ctrlKey: false }), { ...scroll, metaKey: false, ctrlKey: true });
+  });
+
+  test('A scroll without Command, or with Control already held, stays as it is', () => {
+    const scroll = { deltaX: 0, deltaY: 40, deltaMode: 0, clientX: 0, clientY: 0, shiftKey: false, altKey: false };
+    assert.equal(controlScrollFor({ ...scroll, metaKey: false, ctrlKey: false }), undefined);
+    assert.equal(controlScrollFor({ ...scroll, metaKey: false, ctrlKey: true }), undefined);
+    assert.equal(controlScrollFor({ ...scroll, metaKey: true, ctrlKey: true }), undefined);
   });
 });
