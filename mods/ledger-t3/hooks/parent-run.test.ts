@@ -314,8 +314,8 @@ test('/ledger:go of a parent launches no child picked for this machine with a re
 
   expect(w.launches).toEqual([])
   expect(noteCalls(w)).toEqual([])
-  expect(goMdArgs(w, 'typed')?.split('\n')).toEqual(['task: epic', 'ledger: none', 'parent-run: epic', `child: ${childAskHereMessage(`c1@${REPO_KEY}`, HEAVY_REASON, 'epic')}`])
-  expect(childAskHereMessage(`c1@${REPO_KEY}`, HEAVY_REASON, 'epic')).toContain(HEAVY_REASON)
+  expect(goMdArgs(w, 'typed')?.split('\n')).toEqual(['task: epic', 'ledger: none', 'parent-run: epic', `child: ${childAskHereMessage(`c1@${REPO_KEY}`, HEAVY_REASON, 'epic', FROM)}`])
+  expect(goMdArgs(w, 'typed')).toContain(`/ledger:go c1@${REPO_KEY} --here --from ${FROM} in a new T3 thread`)
 })
 
 test('/ledger:go of a parent asks where to start a child with the running threads of each machine out of its capacity', plugins, async ($, on) => {

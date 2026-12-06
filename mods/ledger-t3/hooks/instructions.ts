@@ -124,8 +124,8 @@ export const askHereMessage = (target: string, reason: string): string =>
  * A pick of this machine for a child of a parent run that asks the operator first. The operator's /ledger:go --here in
  * this thread would move this session off the parent, so it belongs in a new thread.
  */
-export const childAskHereMessage = (target: string, reason: string, parent: string): string =>
-  `${sentence(reason)} Nothing was started for ${target}. Tell the operator this reason. Only the operator can start it here: the operator may type /ledger:go ${target} --here in a new T3 thread on this machine, not in this thread, which stays on ${parent}.`
+export const childAskHereMessage = (target: string, reason: string, parent: string, from?: string): string =>
+  `${sentence(reason)} Nothing was started for ${target}. Tell the operator this reason. Only the operator can start it on this machine: the operator may type /ledger:go ${target} --here${from === undefined ? '' : ` --from ${from}`} in a new T3 thread on this machine, not in this thread, which stays on ${parent}.`
 
 export const launchedMessage = (task: DispatchTask, host: string, thread: string, from?: string): string =>
   `Started ${task.slug} on ${host}: a new T3 thread there runs ${relayedGo(task, from)}: ${thread}. This session and its task are unchanged, and nothing was claimed here.`

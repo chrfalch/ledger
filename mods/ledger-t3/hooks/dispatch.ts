@@ -277,7 +277,7 @@ async function startChild($: EngineInterface, run: ParentRun, child: DispatchTas
   const { pick, task } = picked
   if (!isTask(task)) return pickWithoutTaskMessage(target, pick.host)
   if (pick.here) {
-    if (picked.ask && picked.askReason !== undefined) return childAskHereMessage(target, picked.askReason, run.parent)
+    if (picked.ask && picked.askReason !== undefined) return childAskHereMessage(target, picked.askReason, run.parent, run.from)
     const site = localSite(run.live, pick, task)
     return site === undefined ? noLocalProjectMessage(task, pick.host) : await launchChild($, run, site, task)
   }
