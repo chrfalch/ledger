@@ -639,6 +639,10 @@ is a technical choice; the operator never renames by hand.
 A plain "go" lists the claimable tasks. With one, the agent continues. With
 more, it asks in a widget.
 
+**The thread status view.** In T3 Code, `/ledger-t3:status` lists the
+threads of every reachable machine with what needs the operator first, each
+beside its task. It only reads (D51).
+
 ## 10. Writing the ledger
 
 The agent changes a task only through `ledger` commands. **Decision D30
@@ -1078,8 +1082,8 @@ Decided 2026-11-26:
   plan` asks `Approve the plan for <slug>? <summary> (<n> steps)`, with the
   step count taken from the plan rows, and refuses without a task, a summary
   or a step. Reason: the widget hides the plan written above it, so the
-  operator approved a plan they could not see (section 11). D51 is left to
-  the control-room design.
+  operator approved a plan they could not see (section 11). D51 is the
+  thread status view, decided later.
 
 Decided 2026-11-27:
 
@@ -1357,6 +1361,27 @@ Decided 2026-12-02:
   this machine's choice. A task never moves off an offline host, because its
   worktree and claim are there. Cloning on a remote machine waits for its
   own task.
+- **D51** `/ledger-t3:status` lists the T3 Code threads of this machine and
+  of every reachable linked machine in one answer, built by a hook, not by
+  the model. It leaves out subagent threads and settled threads. It keeps a
+  thread changed in the last 24 hours, and one that waits, failed or is
+  quiet at any age. Each thread gets one state from its `t3_thread_list`
+  item: waiting for the operator, with the question that
+  `t3_pending_request` lists; probably a permission prompt, when it waits
+  and lists no question; running, or running and waiting on another thread;
+  quiet, when it runs and has not changed for 30 minutes; failed (failed,
+  interrupted, cancelled or rolled back); finished. The list puts *Needs
+  you* first (waiting, permission prompt, failed, quiet), then running, then
+  finished, then the offline machines, and ends with a count. A thread shows
+  its task from `ledger list --json --no-pr-check`, matched by thread and
+  environment. The command only reads: `t3_environment_links`,
+  `t3_thread_list`, `t3_pending_request` list and read, `ledger list` and
+  `ledger hosts`. Decided on 2026-12-05. Reason: the operator works in many
+  threads on several machines and needs one place that shows which need
+  them. T3 lists no permission prompts, so a waiting thread with no question
+  is the best signal there is. Remembering what the operator has already
+  heard, parking, notifying and answering need saved state or sending, and
+  stay with the control room.
 
 ## 15. From today to this spec
 

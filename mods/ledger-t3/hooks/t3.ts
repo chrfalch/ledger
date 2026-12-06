@@ -4,7 +4,7 @@ import { launchTarget, ledgerJson, message, type DispatchPick, type DispatchTask
 
 type T3Answer = { value: Record<string, unknown> } | { error: string }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 const parsed = (text: string): unknown => {
   try {
@@ -15,7 +15,7 @@ const parsed = (text: string): unknown => {
 }
 
 /** The JSON object a T3 Code tool answers with, or its error. */
-async function callT3($: EngineInterface, tool: string, args: Record<string, unknown>): Promise<T3Answer> {
+export async function callT3($: EngineInterface, tool: string, args: Record<string, unknown>): Promise<T3Answer> {
   try {
     const { content, isError, structuredContent } = await $.mcp.call('t3-code', tool, args)
     const text = content.find(block => block.type === 'text')?.text ?? ''
