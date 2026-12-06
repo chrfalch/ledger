@@ -16,6 +16,7 @@ import {
   ledgerText,
   lineWith,
   ok,
+  putActive,
   readLedgerFile,
   recordFile,
   repoFixtures,
@@ -784,18 +785,55 @@ test('session --json gives the ledger of a linked worktree as its own, those of 
   assert.deepEqual(done(await json(h, app, 'session', gone)), { ok: true, folder: gone, removed: true, own: false, ledgers: [] });
 });
 
-test('session --json gives the fleet thread the parent of a task records, with its environment when the note names one', async (t) => {
+/** `bullets` added to the ## Location of the ledger `file`, and `notes` as its ## Notes. */
+function withParentFields(file: string, { bullets = [], notes = [] }: { bullets?: string[]; notes?: string[] }): void {
+  const text = readLedgerFile(file).replace('- design refs: none', ['- design refs: none', ...bullets].join('\n'));
+  writeLedgerFile(file, notes.length === 0 ? text : `${text}\n## Notes\n${notes.join('\n')}\n`);
+}
+
+/** A task `epic` whose parent `umbrella` is an active task of app; gives the parent's ledger file and a reader of epic's session parent. */
+function parentAndChild(t: TestContext) {
   const { h, app, addTask } = setup(t);
   const umbrella = addTask({ slug: 'umbrella', children: ['- epic'] });
   addTask({ slug: 'epic', parent: 'umbrella' });
   const parentOf = async () => ((await json(h, worktreeOf(app, 'epic'), 'session').then(done)).ledgers as { parent: unknown }[])[0].parent;
-  const note = (text: string) => writeLedgerFile(umbrella, `${readLedgerFile(umbrella)}\n## Notes\n${text}\n`);
+  return { app, umbrella, parentOf };
+}
+
+test("session --json gives the T3 thread of a task's parent from the parent's Location, with its environment when it names one", async (t) => {
+  const { app, umbrella, parentOf } = parentAndChild(t);
+
+  withParentFields(umbrella, { bullets: ['- thread: T-1'] });
+  assert.deepEqual(await parentOf(), { slug: 'umbrella', main: app, thread: { thread: 'T-1' } });
+  withParentFields(umbrella, { bullets: ['- environment: E-1'] });
+  assert.deepEqual(await parentOf(), { slug: 'umbrella', main: app, thread: { thread: 'T-1', environment: 'E-1' } });
+});
+
+test("session --json falls back to the parent's latest fleet thread note when its Location names no thread", async (t) => {
+  const { app, umbrella, parentOf } = parentAndChild(t);
+
+  withParentFields(umbrella, { notes: ['fleet thread T-1', 'fleet thread T-2 environment E-2'] });
+  assert.deepEqual(await parentOf(), { slug: 'umbrella', main: app, thread: { thread: 'T-2', environment: 'E-2' } });
+});
+
+test('session --json gives no thread for a parent that names none, and the Location thread over a fleet note', async (t) => {
+  const { app, umbrella, parentOf } = parentAndChild(t);
 
   assert.deepEqual(await parentOf(), { slug: 'umbrella', main: app });
-  note('fleet thread T-1');
-  assert.deepEqual(await parentOf(), { slug: 'umbrella', main: app, fleet: { thread: 'T-1' } });
-  writeLedgerFile(umbrella, readLedgerFile(umbrella).replace('fleet thread T-1', 'fleet thread T-1\nfleet thread T-2 environment E-2'));
-  assert.deepEqual(await parentOf(), { slug: 'umbrella', main: app, fleet: { thread: 'T-2', environment: 'E-2' } });
+  withParentFields(umbrella, { bullets: ['- thread: T-own'], notes: ['fleet thread T-fleet environment E-fleet'] });
+  assert.deepEqual(await parentOf(), { slug: 'umbrella', main: app, thread: { thread: 'T-own' } });
+});
+
+test("session --json gives the thread of a parent that is another machine's task of another repo, named by that machine's path", async (t) => {
+  const { h, app, addTask } = setup(t);
+  const far = path.join(h, 'far-machine/lib');
+  const parent = ledgerText({ slug: 'umbrella', main: far, worktree: worktreeOf(far, 'umbrella'), children: [`- epic @ ${app}`] });
+  putActive(h, far, 'umbrella', parent.replace('- design refs: none', '- design refs: none\n- host: far-machine\n- thread: T-far\n- environment: E-far'), 'github.com/me/lib');
+  addTask({ slug: 'epic', parent: `umbrella @ ${far}` });
+
+  const [epic] = (await json(h, worktreeOf(app, 'epic'), 'session').then(done)).ledgers as { parent: unknown }[];
+
+  assert.deepEqual(epic.parent, { slug: 'umbrella', main: far, thread: { thread: 'T-far', environment: 'E-far' } });
 });
 
 test('session --json names the main checkout of the repo that holds the folder, and none outside a repo', async (t) => {
