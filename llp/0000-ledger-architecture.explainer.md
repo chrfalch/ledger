@@ -1230,10 +1230,11 @@ because its turn end does not clear the session.
   gives the free space and the commands that free space. It runs no `du`
   (`tools/ledger/disk.ts`). It still comes when the ledger part fails.
   When `linkBase` is set in `~/.claude/ledger-settings.json`, both reports
-  write each task name, sibling and next task as a Markdown link to the task
-  graph page, in that task's own repo (LLP 0003, "Task links"). A `linkBase`
-  that is not a valid address gives plain names and a line in the hook log,
-  so a bad setting never hides the report.
+  write each task name, sibling, next child and the parent a task hands back
+  to as a Markdown link to the task graph page, in that task's own repo
+  (LLP 0003, "Task links"). A `linkBase` that is not a valid address gives
+  plain names and a line in the hook log, so a bad setting never hides the
+  report.
 - `prompt-submit`: titles the session when the prompt's first paragraph is
   `go <slug>` alone, after dropping a first line
   `[<host>: the agent in … sent this message, not the user.]` (D62). The
