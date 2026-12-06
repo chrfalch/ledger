@@ -674,7 +674,7 @@ The agent changes a task only through `ledger` commands. **Decision D30
 | `ledger store` | `migrate`, `repair`, `check`, `sync` | The store (D1, D9) |
 | `ledger worktrees` | as today | Worktree and build folders |
 | `ledger hosts` | `[--json]` | Reads the record each machine keeps of itself (D63) |
-| `ledger dispatch` | `pick <slug>[@<key>] [--repo <path>] [--json]` | Picks the machine to start a backlog task on; `<slug>@<key>` finds the task by its key as `ledger go` does, but neither pulls nor clones, and fails with no checkout of the repo here when the key has a live task of that slug not active on another machine, else tries a folder of that name (D68) |
+| `ledger dispatch` | `pick <slug>[@<key>] [--repo <path>] [--json]` | Picks the machine to start a backlog task on; `<slug>@<key>` finds the task by its key as `ledger go` does, but neither pulls nor clones, else tries a folder of that name (D68). A slug no task has, or a `<slug>@<key>` whose repo has no checkout here, picks no machine and gives the reason |
 
 `ledger go`, `ledger list` and `ledger show` stay as short forms of the `task`
 commands. `hook` and `session` are for Claude Code and stay out of the normal

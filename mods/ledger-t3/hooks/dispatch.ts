@@ -9,6 +9,7 @@ import {
   goCheckFailedMessage,
   launchedMessage,
   launchFailedMessage,
+  machineCheckFailedMessage,
   noDispatchOfferMessage,
   offerChangedMessage,
   offeredTaskChangedMessage,
@@ -105,6 +106,7 @@ export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun
     await takeOffer($, run.sessionId, run.target)
     return run
   }
+  if (live !== undefined && 'error' in live) return { ...run, stop: { text: machineCheckFailedMessage(run.target, live.error) } }
   const stop = live === undefined ? undefined : await offerMachine($, run)
   return stop === undefined ? run : { ...run, stop }
 }
@@ -144,14 +146,15 @@ async function launchOffered($: EngineInterface, { sessionId, target }: GoStart,
 
 /**
  * Asks `ledger dispatch pick` where to start the task, with the target as ledger go gets it, so that the pick resolves
- * `<slug>@<key>` by its key as go does. Undefined, for a start here, when the task is not in the backlog, the pick is this machine, or the
- * pick failed; else the `dispatch:` line for go.md's question, or with dispatch.auto the launch's text, or why nothing
- * starts when the pick of another machine names no task to start there. The last two drop this session's offer, and the
+ * `<slug>@<key>` by its key as go does. Undefined, for a start here, when the task is not in the backlog or the pick is this
+ * machine; else why nothing starts when the pick failed, the `dispatch:` line for go.md's question, or with dispatch.auto
+ * the launch's text, or why nothing starts when the pick of another machine names no task to start there. The last two drop this session's offer, and the
  * launch the operator's pick too, so that no earlier answer starts a thread for the task.
  */
 async function offerMachine($: EngineInterface, { sessionId, target }: GoStart): Promise<Stop | undefined> {
   const picked = await ledgerJson<Picked>($, ['dispatch', 'pick', target])
-  if (!picked.ok || picked.pick === null || picked.pick.here) return undefined
+  if (!picked.ok) return { text: machineCheckFailedMessage(target, picked.error) }
+  if (picked.pick === null || picked.pick.here) return undefined
   const { pick, task } = picked
   if (!isTask(task)) {
     await writeOffer($, null)

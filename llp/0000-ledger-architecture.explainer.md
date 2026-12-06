@@ -403,6 +403,9 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    (`takeGoToken`), and the next `start` write carries it to `takeGoStart`,
    which uses the model's pick up. A run the core stops before that, such as
    at the session lookup, launches nothing and keeps the pick.
+   When the live file cannot be written or the pick fails, `takeGoStart`
+   stops /ledger:go with a message that offers a retry or `--here`. When T3
+   cannot list the links, go starts the task here.
    A `--here` run uses the offer up and starts here. A `--dispatch` run
    stops with the text of the launch: `launchT3Thread` in `t3.ts` calls
    `t3_thread_launch` with `/ledger:go <slug>@<key> --here`, where

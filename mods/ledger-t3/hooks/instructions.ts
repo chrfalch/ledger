@@ -113,6 +113,9 @@ export const launchFailedMessage = (slug: string, host: string, error: string): 
 export const dispatchFailedMessage = (target: string, error: string): string =>
   `Could not start ${target} on the machine offered for it. ${sentence(error)} Nothing was started.`
 
+export const machineCheckFailedMessage = (target: string, error: string): string =>
+  `Could not check which machine should start ${target}. ${sentence(error)} Nothing was started. Type /ledger:go ${target} to try again, or /ledger:go ${target} --here to start it on this machine.`
+
 export const goCheckFailedMessage = (error: string): string =>
   `Could not check this session's pick of a machine for /ledger:go. ${sentence(error)} Nothing was started.`
 

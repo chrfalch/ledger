@@ -87,9 +87,9 @@ async function liveEnvironment($: EngineInterface, target: { environmentId?: str
 
 /**
  * Asks T3 Code what runs on this machine and each linked one, and has `ledger dispatch live` write it to the live file.
- * Undefined, with nothing written, outside T3, when links are off, or when the write fails.
+ * Undefined, with nothing written, outside T3 or when links are off; bin/ledger's error when the write fails.
  */
-export async function readLiveMachines($: EngineInterface): Promise<LiveMachines | undefined> {
+export async function readLiveMachines($: EngineInterface): Promise<LiveMachines | { error: string } | undefined> {
   const links = await callT3($, 't3_environment_links', {})
   if ('error' in links) return undefined
   const { environmentId: here, links: linked } = links.value
@@ -105,7 +105,7 @@ export async function readLiveMachines($: EngineInterface): Promise<LiveMachines
   ])
   const machines = { here, environments: Object.fromEntries(entries) }
   const wrote = await ledgerJson<{ file: string }>($, ['dispatch', 'live', JSON.stringify(machines)])
-  return wrote.ok ? machines : undefined
+  return wrote.ok ? machines : { error: wrote.error }
 }
 
 /** Under the five minutes after which `ledger dispatch pick` ignores the live file, so that a pick never reads one about to expire. */
