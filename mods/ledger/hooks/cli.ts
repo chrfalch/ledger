@@ -138,8 +138,6 @@ export type Cleaned = { finished?: boolean; message?: string }
 
 export type RetirePlan = { worktree?: { merged: boolean; openPr?: number }; blocked: boolean; blockers: { reason: string }[] }
 
-export type NextChild = { chain: Ref[] }
-
 export type Parked = { parked: { date: string; reason: string } }
 
 export type Claimed = { slug: string; claim: Claim }

@@ -652,7 +652,7 @@ test('retire --dry-run --json gives the plan and its blockers; retire --json lis
   assert.deepEqual(retired.parent, { slug: 'epic', main: app });
   assert.ok((retired.done as string[]).includes(`archived ${archive}`), String(retired.done));
   assert.equal(existsSync(archive), true);
-  assert.match(String(retired.hint), /Parent epic has no active children left/);
+  assert.equal(retired.hint, 'Hand back to epic: continue it in its own session.');
   refused(await json(h, app, 'task', 'retire', 'ghost'), /ghost/);
   refused(await json(h, app, 'task', 'retire', 'epic'), /uncommitted change/, 6);
 });

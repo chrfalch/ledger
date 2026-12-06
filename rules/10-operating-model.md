@@ -148,7 +148,7 @@ The **task ledger** records the task. See `ledger --help`.
   "Goal met". When its last stage passes, or the operator calls it
   finished, ask the question `ledger task gate goal` prints. On "Goal met",
   run `ledger task done`, then follow End of task.
-- **End of task.** When a task becomes done, first look back. Did the
+- **End of task.** When a task becomes done, look back. Did the
   operator correct you, did a decision change the workflow, or was a mistake
   costly? If so, ask the question
   `ledger task gate retro --lesson "<label> — <description>"` prints, with at
@@ -165,8 +165,9 @@ The **task ledger** records the task. See `ledger --help`.
      Send any printed wake line.
   4. Start the next task, if ticked.
 
-  On "Finalize <parent>", ask `ledger task gate finalize <parent>` and repeat
-  these steps for the parent. At the top of the tree, say the tree is done.
+  A child retires, sends any printed wake line and stops; it starts no
+  sibling and finalizes no parent. No parent and no child left: say the tree
+  is done.
 - Never commit a ledger.
 
 ### Archiving a ledger

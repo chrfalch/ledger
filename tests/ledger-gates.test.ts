@@ -434,33 +434,44 @@ function assertNext(question: GateQuestion, slug: string): void {
   assert.equal(description(question, 'Close'), 'Nothing more from this list. The answer to the first question still runs.');
 }
 
-test('the finalize gate of a child with a sibling in the backlog asks to retire or keep it, then offers to start the sibling', async (t) => {
+test('the finalize gate of a child with a sibling in the backlog asks only to retire or keep it, as it hands back to its parent', async (t) => {
   const task = tree(t);
   const { h, app, store } = task;
   backlogTask(h, app, { slug: 'epic', children: ['- part (started 2026-11-01)', '- next-part'] }, { store });
   worktreeTask(task, { slug: 'part', parent: 'epic' });
   backlogTask(h, app, { slug: 'next-part', parent: 'epic' }, { store });
-  const [retireOrKeep, next, ...more] = await finalize(task, app, 'part');
-  assert.equal(more.length, 0);
+  const questions = await finalize(task, app, 'part');
+  assert.equal(questions.length, 1);
+  const [retireOrKeep] = questions;
   assertRetireOrKeep(retireOrKeep, 'part');
   assert.equal(retireOrKeep.question, 'part is finished. Retire it or keep it?');
   assert.match(description(retireOrKeep, 'Retire part'), /archive.*ledger.*worktree and branch.*dry run finds no problem/i);
-  assertNext(next, 'part');
-  assert.deepEqual(labels(next), ['Start next-part (Recommended)', 'Close']);
-  assert.match(description(next, 'Start next-part'), /`\/ledger:go next-part`.*after any retire that runs/i);
+  assert.doesNotMatch(JSON.stringify(questions), /next-part|Start /);
 });
 
-test('the finalize gate of the last child asks to retire or keep it, then offers to finalize the parent', async (t) => {
+test('the finalize gate of the last child asks only to retire or keep it, and never offers to finalize the parent', async (t) => {
   const task = tree(t);
   const { h, app, store } = task;
   backlogTask(h, app, { slug: 'epic', children: ['- part (started 2026-11-01)', '- old-part (retired 2026-11-02)'] }, { store });
   worktreeTask(task, { slug: 'part', parent: 'epic' });
   archivedTask(h, app, '2026-11-02', { slug: 'old-part', parent: 'epic' }, 'old-part', { store });
+  const questions = await finalize(task, app, 'part');
+  assert.equal(questions.length, 1);
+  assertRetireOrKeep(questions[0], 'part');
+  assert.doesNotMatch(JSON.stringify(questions), /Finalize epic|epic/);
+});
+
+test('the finalize gate of a child still offers to retire the other done tasks, but no sibling to start', async (t) => {
+  const task = tree(t);
+  const { h, app, store } = task;
+  backlogTask(h, app, { slug: 'epic', children: ['- part (started 2026-11-01)', '- next-part'] }, { store });
+  worktreeTask(task, { slug: 'part', parent: 'epic' });
+  backlogTask(h, app, { slug: 'next-part', parent: 'epic' }, { store });
+  worktreeTask(task, { slug: 'fix-logout' }, done);
   const [retireOrKeep, next] = await finalize(task, app, 'part');
   assertRetireOrKeep(retireOrKeep, 'part');
   assertNext(next, 'part');
-  assert.deepEqual(labels(next), ['Finalize epic (Recommended)', 'Close']);
-  assert.match(description(next, 'Finalize epic'), /only when part is retired.*epic then has no child left.*asked again for epic/i);
+  assert.deepEqual(labels(next), ['Retire the other done tasks (Recommended)', 'Close']);
 });
 
 test('the finalize gate groups the other done tasks of the repo into one action that names each', async (t) => {
@@ -490,14 +501,15 @@ test('the finalize gate leaves out a done task whose worktree is on another mach
   assert.doesNotMatch(JSON.stringify(questions), /fix-logout/);
 });
 
-test('the finalize gate leaves out the other done tasks when there are none, and never offers this task or its parent as one', async (t) => {
+test('the finalize gate leaves out the other done tasks when there are none, and never offers this task or its parent as one, nor finalizes the parent', async (t) => {
   const task = tree(t);
   worktreeTask(task, { slug: 'epic', children: ['- part (started 2026-11-01)'] }, done);
   worktreeTask(task, { slug: 'part', parent: 'epic' }, done);
   worktreeTask(task, { slug: 'busy' });
-  const [retireOrKeep, next] = await finalize(task, task.app, 'part');
-  assertRetireOrKeep(retireOrKeep, 'part');
-  assert.deepEqual(labels(next), ['Finalize epic (Recommended)', 'Close']);
+  const questions = await finalize(task, task.app, 'part');
+  assert.equal(questions.length, 1);
+  assertRetireOrKeep(questions[0], 'part');
+  assert.doesNotMatch(JSON.stringify(questions), /epic|busy/);
 });
 
 test('the finalize gate of a task with no parent and nothing else to do asks only to retire or keep it, as the top of its tree', async (t) => {

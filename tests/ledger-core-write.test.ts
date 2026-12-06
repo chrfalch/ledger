@@ -1254,8 +1254,8 @@ test('nextToStart with a store-only repoOf finds a child by the store alone, and
   const parent = { task: epic, ref: { slug: 'epic', main: app } };
   const unknown: RepoOf = () => undefined;
 
-  assert.deepEqual(nextToStart(tasks, parent, undefined, storedRepoOf(tasks)), { slug: 'a', main: app });
-  assert.equal(nextToStart(tasks, parent, undefined, unknown), undefined, 'the store knows no repo, so it finds no child');
+  assert.deepEqual(nextToStart(tasks, parent, storedRepoOf(tasks)), { slug: 'a', main: app });
+  assert.equal(nextToStart(tasks, parent, unknown), undefined, 'the store knows no repo, so it finds no child');
   assert.equal(sameTask({ slug: 'a', main: '/nowhere/one' }, { slug: 'a', main: '/nowhere/two' }, unknown), false);
   assert.equal(sameTask({ slug: 'a', main: '/nowhere/one' }, { slug: 'a', main: '/nowhere/one' }, unknown), true);
 });

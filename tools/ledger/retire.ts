@@ -23,7 +23,8 @@ import {
   removeLinkedWorktree,
 } from './git.js';
 import { ledgerBin, realPath, samePath } from './paths.js';
-import { addOwnNotes, fleetThreadOf, ownNotes, parseRecord, renderRecord, storedText, type FleetThread } from './record.js';
+import { parentThread, type ParentThread } from './parent-thread.js';
+import { addOwnNotes, ownNotes, parseRecord, renderRecord, storedText } from './record.js';
 import { repoKey, repoLabel } from './repo-key.js';
 import { runConsole, runEnv } from './run-io.js';
 import { keyAndAliases, type Archive, type LedgerStore } from './store.js';
@@ -77,6 +78,8 @@ export type RetireFacts = {
   mainHere: MainHere;
   /** The parent the ledger names, at this machine's checkout of its repo; undefined for none, or for one whose repo has no known checkout here, which a warning names. */
   parent?: Ref;
+  /** The T3 thread of the parent, which a retire wakes, also when the parent is another machine's task. */
+  parentThread?: ParentThread;
   /** A text of the ledger as it is archived, with this machine's paths in it; `text` is so already. */
   localize: (text: string) => string;
   /** Whether a copy or an evidence folder already uses the archive name. */
@@ -183,8 +186,8 @@ export type RetireAction =
   | { kind: 'hint'; text: string }
   /** What the hooks settle: the T3 Code thread that worked on the task, which no other active task of the repo names. */
   | { kind: 'settle-thread'; thread: string }
-  /** What the agent sends the T3 thread that runs `/ledger-t3:fleet` of the parent, so that it starts the next child. */
-  | { kind: 'wake-fleet'; thread: string; text: string };
+  /** What the agent sends the T3 thread of the parent, which takes back control and starts its next child. */
+  | { kind: 'wake-parent'; thread: string; text: string };
 
 export type RetirePlan = {
   task: Task;
@@ -226,25 +229,43 @@ function archiveName(facts: RetireFacts): string {
   return name;
 }
 
-const wakeText = ({ thread, environment }: FleetThread, childName: string, parent: string): string =>
-  `Wake the fleet of ${parent}: call t3_thread_send with threadId "${thread}", ${environment === undefined ? '' : `environmentId "${environment}", `}mode "queue" and message "Child ${childName} of ${parent} was retired. Run /ledger-t3:fleet ${parent}."`;
+function wakeText({ thread, environment, fleet }: ParentThread, childName: string, parent: string): string {
+  const next = fleet ? `Run /ledger-t3:fleet ${parent}.` : `Continue ${parent} from its ledger.`;
+  return `Wake the thread of ${parent}: call t3_thread_send with threadId "${thread}", ${environment === undefined ? '' : `environmentId "${environment}", `}mode "queue" and message "Child ${childName} of ${parent} was retired. ${next}"`;
+}
 
-/** The parent's ## Children line, report copy, fleet wake and hint; warnings for what cannot be done. */
-function parentActions({ task, ref, tasks, repoOf, mainHere, parent: parentRef, command }: RetireFacts, warnings: string[]): RetireAction[] {
-  if (parentRef === undefined) return [];
+/**
+ * How a child hands control back to its parent: a retire wakes the parent's thread. An abandon, or a parent with no
+ * thread, gets the line to continue the parent in its own session.
+ */
+function handBack({ parentThread: thread, command }: RetireFacts, childName: string, parent: string): RetireAction[] {
+  if (thread === undefined || command.verb === 'abandon') return [{ kind: 'hint', text: `Hand back to ${parent}: continue it in its own session.` }];
+  return [{ kind: 'wake-parent', thread: thread.thread, text: wakeText(thread, childName, parent) }];
+}
+
+/**
+ * The parent's ## Children line, report copy and hand-back; warnings for what cannot be done. A child never finalizes its
+ * parent, and hands back to it also when this machine cannot update its ledger.
+ */
+function parentActions(facts: RetireFacts, warnings: string[]): RetireAction[] {
+  const { task, ref, tasks, repoOf, mainHere, parent: parentRef } = facts;
+  const named = task.ledger.location.parent;
+  if (named === undefined) return [];
+  const childName = linkFrom(parentRef?.main ?? named.main ?? ref.main, ref);
+  const handsBack = handBack(facts, childName, named.slug);
+  if (parentRef === undefined) return handsBack;
   const shown = linkFrom(ref.main, parentRef);
   const live = findNamed(tasks, parentRef, repoOf).filter(({ place }) => place !== 'archive');
   if (live.length !== 1) {
     const found = live.length === 0 ? 'no live ledger' : `${live.length} ledgers (${live.map(({ file }) => file).join(', ')})`;
     warnings.push(`the parent ${shown} has ${found}, so no ## Children line is marked and the report is not copied.`);
-    return [];
+    return handsBack;
   }
   const [parent] = live;
   if (parent.elsewhere) {
     warnings.push(`the parent ${shown} is active on ${parent.host ?? 'another machine'}, and this machine has only a read-only copy of its ledger, so no ## Children line is marked and the report is not copied. Do both there.`);
-    return [];
+    return handsBack;
   }
-  const childName = linkFrom(parentRef.main, ref);
   const actions: RetireAction[] = [];
   const line = parent.ledger.children.find((child) => sameTask(lineRef(child, parentRef.main, mainHere), ref, repoOf));
   if (line === undefined) warnings.push(`${childName} is not listed under ## Children of ${parentRef.slug} in ${parent.file}, so no line is marked retired.`);
@@ -252,16 +273,7 @@ function parentActions({ task, ref, tasks, repoOf, mainHere, parent: parentRef, 
   const { report } = task.ledger;
   if (report.length === 0) warnings.push(`${task.file} has no report under ## Report, so none is copied to ${shown}.`);
   else actions.push({ kind: 'copy-report', parent, parentRef, heading: samePath(parentRef.main, ref.main) ? ref.slug : `${ref.slug}@${ref.main}`, report, childName });
-  const fleet = command.verb === 'retire' ? fleetThreadOf(parseRecord(serializeLedger(parent.ledger))) : undefined;
-  if (fleet !== undefined) actions.push({ kind: 'wake-fleet', thread: fleet.thread, text: wakeText(fleet, childName, parentRef.slug) });
-  const siblingsActive = namedChildren(parent, tasks).some((child) => !sameTask(lineRef(child, parentRef.main, mainHere), ref, repoOf) && childStatus(tasks, child, parentRef, repoOf, mainHere) !== 'retired');
-  if (line !== undefined && !siblingsActive) {
-    const text = samePath(parentRef.main, ref.main)
-      ? `Parent ${parentRef.slug} has no active children left. Finalize it with the question from \`ledger task gate finalize ${parentRef.slug}\`.`
-      : `Parent ${parentRef.slug} @ ${parentRef.main} has no active children left. Finalize it from a session in ${parentRef.main} with the question from \`ledger task gate finalize ${parentRef.slug}\`.`;
-    return [...actions, { kind: 'hint', text }];
-  }
-  return actions;
+  return [...actions, ...handsBack];
 }
 
 /**
@@ -354,7 +366,7 @@ export function planRetire(facts: RetireFacts, { force }: { force: boolean }): R
         [{ kind: 'remove-worktree', main: ref.main, folder: worktree.folder, force } as const]),
   );
   const parent = parentActions(facts, warnings);
-  const isLast = ({ kind }: RetireAction): boolean => kind === 'wake-fleet' || kind === 'hint';
+  const isLast = ({ kind }: RetireAction): boolean => kind === 'wake-parent' || kind === 'hint';
   actions.push(...parent.filter((action) => !isLast(action)));
   const state = worktree?.state ?? removed?.state;
   if (state?.branch !== undefined) {
@@ -611,6 +623,7 @@ export function readRetire(context: Context, slug: string | undefined, command: 
     };
   }
   const parent = parentHere(store, tasks, task, main, warnings);
+  const thread = parentThread(store, task);
   const localize = (stored: string): string => localized(stored, task, main, parent);
   const text = localize(withoutClaim(serializeLedger(task.ledger)));
   const archive = archiveFacts(store, repoKey(main), text, evidence);
@@ -626,6 +639,7 @@ export function readRetire(context: Context, slug: string | undefined, command: 
     repoOf: repoKey,
     mainHere: mainsHere(store, tasks, [main]),
     ...(parent === undefined ? {} : { parent }),
+    ...(thread === undefined ? {} : { parentThread: thread }),
     localize,
     ...archive,
     otherHost,
@@ -669,14 +683,17 @@ function readRetireIn({ store }: Context, named: string, slug: string | undefine
   const otherHost = namesOtherHost(store, text);
   const retiredCopy = leftoverCopy(store, command, task, archive);
   const parent = task.ledger.location.parent;
+  const repoOf = storedRepoOf(tasks, { main, key: archiveRepo });
+  const thread = parentThread(store, task, repoOf);
   return {
     task,
     ref: { slug: task.slug, main },
     text,
     tasks,
-    repoOf: storedRepoOf(tasks, { main, key: archiveRepo }),
+    repoOf,
     mainHere: asWritten,
     ...(parent === undefined ? {} : { parent: { slug: parent.slug, main: parent.main ?? main } }),
+    ...(thread === undefined ? {} : { parentThread: thread }),
     localize: (stored) => stored,
     ...archive,
     otherHost,
@@ -850,7 +867,7 @@ function stepText(action: RetireAction): string | string[] | undefined {
     case 'settle-thread':
       return `settle the T3 thread ${action.thread}`;
     case 'hint':
-    case 'wake-fleet':
+    case 'wake-parent':
       return undefined;
   }
 }
@@ -877,7 +894,7 @@ function branchLine({ branch, ahead, defaultBranch, mergedPr: pr }: NonNullable<
   return [branch ?? 'detached HEAD', commits, MERGED_PR_TEXT[pr]].join(' · ');
 }
 
-export function planView({ verb, slug, ledger, worktree, blockers, steps }: RetireResult): string {
+export function planView({ verb, slug, ledger, worktree, blockers, steps, hint }: RetireResult): string {
   const reasons = (forceable: boolean): string[] => blockers.filter((blocker) => blocker.forceable === forceable).map(({ reason }) => reason);
   const [forceable, never] = [reasons(true), reasons(false)];
   return [
@@ -888,6 +905,7 @@ export function planView({ verb, slug, ledger, worktree, blockers, steps }: Reti
     '',
     'Steps:',
     ...steps.map((step, index) => `${index + 1}. ${step}`),
+    ...(hint === undefined ? [] : ['', `Then it prints: ${hint}`]),
     ...(forceable.length > 0 ? ['', `${WORDS[verb].gerund} it needs --force: ${forceable.join(' and ')}.`] : []),
     ...(never.length > 0 ? ['', `It cannot be ${WORDS[verb].past}, not even with --force: ${never.join(' and ')}.`] : []),
   ].join('\n');
@@ -962,7 +980,6 @@ export function executeRetire(context: Context, plan: RetirePlan, out: Output = 
   const [copy] = plan.actions.flatMap((action): ArchiveCopy[] =>
     action.kind === 'archive' || action.kind === 'already-archived' ? [{ repo: action.repo, name: action.name, location: action.location }] : [],
   );
-  let parentMarked = true;
   /** The ledger's text as it was checked before its worktree was removed, with the evidence that is gone now. */
   let checked: string | undefined;
   for (const action of plan.actions) {
@@ -1049,7 +1066,6 @@ export function executeRetire(context: Context, plan: RetirePlan, out: Output = 
           });
           if (marked) out.line(`retired ${action.childName} in ${action.parent.file}`);
         } catch (error) {
-          parentMarked = false;
           out.warn(`could not update ${action.parent.file} (${message(error)}); under ## Children, end the line - ${action.childName} with (retired ${today()}) by hand.`);
         }
         break;
@@ -1087,9 +1103,9 @@ export function executeRetire(context: Context, plan: RetirePlan, out: Output = 
         break;
       }
       case 'hint':
-        if (parentMarked) out.line(action.text);
+        out.line(action.text);
         break;
-      case 'wake-fleet':
+      case 'wake-parent':
         if (runEnv().T3CODE_THREAD_ID !== action.thread) out.line(action.text);
         break;
       case 'settle-thread':
@@ -1102,8 +1118,8 @@ export function executeRetire(context: Context, plan: RetirePlan, out: Output = 
 
 /**
  * A retire or its dry run. `steps` are the plan's steps as the dry run prints them; `done` the lines the retire printed.
- * `archive` is where the ledger is archived; `parent` the task its Location names; `hint` the advice to retire that
- * parent, which a retire gives only once the parent's line is marked.
+ * `archive` is where the ledger is archived; `parent` the task its Location names; `hint` the advice to hand back to that
+ * parent when it has no T3 thread to wake.
  */
 export type RetireResult = {
   verb: Verb;
@@ -1185,7 +1201,7 @@ function settle(context: Context, slug: string | undefined, { dryRun, force }: R
   }
   const { task, worktree } = plan;
   const archive = plan.actions.flatMap((action) => (action.kind === 'archive' || action.kind === 'already-archived' ? [action.location] : [])).at(0);
-  const hint = plan.actions.flatMap((action) => (action.kind === 'hint' && (dryRun || done.includes(action.text)) ? [action.text] : []))[0];
+  const hint = plan.actions.find((action) => action.kind === 'hint')?.text;
   const { parent } = facts;
   return {
     verb: command.verb,

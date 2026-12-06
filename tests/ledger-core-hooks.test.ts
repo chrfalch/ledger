@@ -314,22 +314,22 @@ test('session-start whose git worktree listing does not answer gives no hint and
   assert.doesNotMatch(ran.stdout, /still kept in/);
 });
 
-test('session-start in a child task shows the path to its parent, and that the parent finalizes after the last child', async (t) => {
+test('session-start in a child task shows the path to its parent, and that the last child hands back to it', async (t) => {
   const h = home(t);
   const main = checkout(h, 'main');
   const child = worktree(h, main, path.join(h, 'child'));
   const ledger = ledgerIn(h, child, familyLedger('child', ['- parent: epic']));
   ledgerIn(h, worktree(h, main, path.join(h, 'epic')), familyLedger('epic', [], '## Children\n- child\n\n## Next step\nParked: 2026-10-01 — waiting.\nA step.\n'));
 
-  assert.equal((await sessionStart(h, child)).additionalContext, childReport(ledger, 'Where: epic › **child**', 'Next: A step.', 'Then: last child: the parent finalizes next'));
+  assert.equal((await sessionStart(h, child)).additionalContext, childReport(ledger, 'Where: epic › **child**', 'Next: A step.', 'Then: hand back to epic.'));
 });
 
-test('session-start in a child task whose parent has no ledger still names the parent, with CRLF line ends', async (t) => {
+test('session-start in a child task whose parent has no ledger still names the parent and hands back to it, with CRLF line ends', async (t) => {
   const h = home(t);
   const child = worktree(h, checkout(h, 'main'), path.join(h, 'child'));
   const ledger = ledgerIn(h, child, familyLedger('child', ['- parent: epic']).replace(/\n/g, '\r\n'));
 
-  assert.equal((await sessionStart(h, child)).additionalContext, childReport(ledger, 'Where: epic › **child**', 'Next: A step.'));
+  assert.equal((await sessionStart(h, child)).additionalContext, childReport(ledger, 'Where: epic › **child**', 'Next: A step.', 'Then: hand back to epic.'));
 });
 
 test('session-start in a child task lists its open siblings in order with their status from disk, and skips a retired one and a bullet that names no known task', async (t) => {
@@ -344,7 +344,7 @@ test('session-start in a child task lists its open siblings in order with their 
 
   assert.equal(
     (await sessionStart(h, childA)).additionalContext,
-    childReport(ledger, 'Where: epic › **child-a**', 'Siblings: child-b parked', 'Next: A step.', 'Then: child-b (parked) must be retired, then the parent finalizes next'),
+    childReport(ledger, 'Where: epic › **child-a**', 'Siblings: child-b parked', 'Next: A step.', 'Then: hand back to epic.'),
   );
 });
 
@@ -358,7 +358,7 @@ test('session-start lists a sibling marked retired as open while its ledger is l
 
   assert.equal(
     (await sessionStart(h, current)).additionalContext,
-    childReport(ledger, 'Where: epic › **current**', 'Siblings: reused active', 'Next: A step.', 'Then: last open child: reused (active) must be retired, then the parent finalizes next'),
+    childReport(ledger, 'Where: epic › **current**', 'Siblings: reused active', 'Next: A step.', 'Then: hand back to epic.'),
   );
 });
 
@@ -394,20 +394,20 @@ test('session-start finds a parent in another repository there, not a local ledg
   ledgerIn(h, worktree(h, main, path.join(h, 'epic')), familyLedger('epic', [], '## Children\n- child\n\n## Next step\nA step.\n'));
   ledgerIn(h, worktree(h, other, path.join(other, '.claude/worktrees/epic')), familyLedger('epic', ['- status: blocked 2026-10-02 — waiting on the app team']));
 
-  // The local epic lists the child and would add a Then line; only the epic of the other repository is blocked.
+  // Only the epic of the other repository is blocked; the local epic of that slug is not the parent.
   assert.equal(
     (await sessionStart(h, child)).additionalContext,
-    [reportHead(ledger), 'Needs you:', '- Blocked: epic — waiting on the app team', 'Where: epic › **child**', 'Next: A step.'].join('\n'),
+    [reportHead(ledger), 'Needs you:', '- Blocked: epic — waiting on the app team', 'Where: epic › **child**', 'Next: A step.', 'Then: hand back to epic.'].join('\n'),
   );
 });
 
-test('session-start names a parent in a repository that is gone', async (t) => {
+test('session-start names a parent in a repository that is gone, and hands back to it', async (t) => {
   const h = home(t);
   const child = worktree(h, checkout(h, 'main'), path.join(h, 'child'));
   const other = path.join(h, 'elsewhere/app');
   const ledger = ledgerIn(h, child, familyLedger('child', [`- parent: epic @ ${other}`]));
 
-  assert.equal((await sessionStart(h, child)).additionalContext, childReport(ledger, 'Where: epic › **child**', 'Next: A step.'));
+  assert.equal((await sessionStart(h, child)).additionalContext, childReport(ledger, 'Where: epic › **child**', 'Next: A step.', 'Then: hand back to epic.'));
 });
 
 test('session-start runs no git in another repository that tasks name, so one whose git does not answer costs nothing', (t) => {
@@ -457,7 +457,7 @@ test('session-start finds a parent in another repository from the store alone, w
   assert.equal(hung.length, 0, `git hung for: ${hung.join(' | ')}`);
   assert.equal(
     (JSON.parse(ran.stdout) as SessionStartOutput).hookSpecificOutput.additionalContext,
-    [reportHead(ledger), 'Needs you:', '- Blocked: epic — waiting on the app team', 'Where: epic › **child**', 'Next: A step.', 'Then: last child: the parent finalizes next'].join('\n'),
+    [reportHead(ledger), 'Needs you:', '- Blocked: epic — waiting on the app team', 'Where: epic › **child**', 'Next: A step.', 'Then: hand back to epic.'].join('\n'),
   );
 });
 
@@ -544,7 +544,7 @@ test('session-start lists siblings in another repository with their status there
 
   assert.equal(
     (await sessionStart(h, childA)).additionalContext,
-    childReport(ledger, 'Where: epic › **child-a**', 'Siblings: child-a backlog, begun active', 'Next: A step.', 'Then: child-a (backlog)'),
+    childReport(ledger, 'Where: epic › **child-a**', 'Siblings: child-a backlog, begun active', 'Next: A step.', 'Then: hand back to epic.'),
   );
 });
 
@@ -556,7 +556,7 @@ test('session-start finds a parent in this repository\'s backlog', async (t) => 
   backlogLedger(h, 'main', 'epic', main, ['- parent: root']);
   backlogLedger(h, 'main', 'root', main);
 
-  assert.equal((await sessionStart(h, child)).additionalContext, childReport(ledger, 'Where: root › epic › **child**', 'Next: A step.'));
+  assert.equal((await sessionStart(h, child)).additionalContext, childReport(ledger, 'Where: root › epic › **child**', 'Next: A step.', 'Then: hand back to epic.'));
 });
 
 test('session-start counts a backlog child as open, but not one of another repository with the same folder name', async (t) => {

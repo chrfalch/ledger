@@ -437,12 +437,14 @@ test('docs/fleet.md links to rules 10 and 40 instead of copying the agent table'
   assert.ok(!fleetLines.filter((line) => line.startsWith('|')).map(tableHeaderCells).includes(tableHeaderCells(agentHeader)), 'docs/fleet.md copies the agent table of rule 40');
 });
 
-test('rule 10 ends a task with the questions ledger task gate finalize prints, and repeats them up the tree', () => {
+test('rule 10 ends a task with the questions ledger task gate finalize prints, and a child never finalizes its parent', () => {
   const rule = flatRule10();
   assert.match(rule, /End of task\.[^]*ask the questions `ledger task gate finalize` prints/);
   assert.match(rule, /`\/ledger:retire <slug> --dry-run` for each ticked retire/);
-  assert.match(rule, /On "Finalize <parent>", ask `ledger task gate finalize <parent>`/);
-  assert.match(rule, /At the top of the tree, say the tree is done\./);
+  assert.doesNotMatch(rule, /Finalize <parent>/);
+  assert.match(rule, /A child retires, sends any printed wake line and stops; it starts no sibling and finalizes no parent\./);
+  assert.match(rule, /No parent and no child left: say the tree is done\./);
+  assert.doesNotMatch(rule, /Without a parent, say the tree is done/);
   assert.doesNotMatch(rule, /one option per other finished task/);
 });
 
