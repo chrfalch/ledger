@@ -50,11 +50,17 @@ export function readStorage(home: string): Storage {
 
 const RUNTIME_MODES = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'] as const;
 export type RuntimeMode = (typeof RUNTIME_MODES)[number];
+/** A host in dispatch.hosts: `runtimeMode` lets dispatch start tasks there; `capacity` sets how many threads it runs at full load. */
+export type DispatchHost = { runtimeMode?: RuntimeMode; capacity?: number };
 export type DispatchSettings = {
   auto: boolean;
   model: string;
   provider: string;
-  hosts: Record<string, { runtimeMode: RuntimeMode }>;
+  hosts: Record<string, DispatchHost>;
+  /** Repo keys in lowercase whose tasks count as heavy. */
+  heavyRepos: string[];
+  /** The memory in GB a machine needs for a heavy task. */
+  heavyMinMemoryGb: number;
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -63,20 +69,26 @@ export function readDispatchSettings(home: string): DispatchSettings {
   const { dispatch = {} } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
   const invalid = (key: string, allowed: string): never => fail(`"${key}" in ${shownSettingsFile(home)} must be ${allowed}.`);
   if (!isObject(dispatch)) return invalid('dispatch', 'a JSON object');
-  const { auto = false, model = 'claude-opus-5-5', provider = 'claudeAgent', hosts = {} } = dispatch;
+  const { auto = false, model = 'claude-opus-5-5', provider = 'claudeAgent', hosts = {}, heavyRepos = [], heavyMinMemoryGb = 32 } = dispatch;
   if (typeof auto !== 'boolean') return invalid('dispatch.auto', 'true or false');
   if (typeof model !== 'string' || !model.trim()) return invalid('dispatch.model', 'a nonempty string');
   if (typeof provider !== 'string' || !provider.trim()) return invalid('dispatch.provider', 'a nonempty string');
   if (!isObject(hosts)) return invalid('dispatch.hosts', 'a JSON object keyed by host label');
+  if (!Array.isArray(heavyRepos) || !heavyRepos.every((key: unknown): key is string => typeof key === 'string' && key.trim() !== '')) {
+    return invalid('dispatch.heavyRepos', 'an array of repo keys, such as ["github.com/me/app"]');
+  }
+  if (typeof heavyMinMemoryGb !== 'number' || !Number.isFinite(heavyMinMemoryGb) || heavyMinMemoryGb <= 0) return invalid('dispatch.heavyMinMemoryGb', 'a number of GB above 0, such as 32');
   const entries = Object.entries(hosts).map(([host, config]) => {
     const key = `dispatch.hosts.${host}`;
     if (!isHostLabel(host)) return invalid(key, SET_HOST);
-    if (!isObject(config)) return invalid(key, 'a JSON object with a runtimeMode');
+    if (!isObject(config) || (config.runtimeMode === undefined && config.capacity === undefined)) return invalid(key, 'a JSON object with a runtimeMode, a capacity, or both');
     const runtimeMode = RUNTIME_MODES.find(mode => mode === config.runtimeMode);
-    if (runtimeMode === undefined) return invalid(`${key}.runtimeMode`, RUNTIME_MODES.map(mode => JSON.stringify(mode)).join(' or '));
-    return [host, { runtimeMode }] as const;
+    if (config.runtimeMode !== undefined && runtimeMode === undefined) return invalid(`${key}.runtimeMode`, RUNTIME_MODES.map(mode => JSON.stringify(mode)).join(' or '));
+    const { capacity } = config;
+    if (capacity !== undefined && !(typeof capacity === 'number' && Number.isInteger(capacity) && capacity > 0)) return invalid(`${key}.capacity`, 'a whole number of threads above 0, such as 4');
+    return [host, { ...(runtimeMode === undefined ? {} : { runtimeMode }), ...(capacity === undefined ? {} : { capacity }) }] as const;
   });
-  return { auto, model, provider, hosts: Object.fromEntries(entries) };
+  return { auto, model, provider, hosts: Object.fromEntries(entries), heavyRepos: heavyRepos.map((key) => key.toLowerCase()), heavyMinMemoryGb };
 }
 
 /** How long a claim lasts with no activity: "claimExpiryMinutes" in ~/.claude/ledger-settings.json, two hours without it. */
