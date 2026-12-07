@@ -75,8 +75,18 @@ export const DEPLOY_IN_T3 = `This session may run in T3 Code, which the ledger-t
     machines, are not reached. Outside T3 they need \`/reload-plugins\` by
     hand; a deploy on another machine, with \`--machine\`, reloads its threads.`
 
+/** The labels that pick `option` in a question box: as given, or marked as the recommended one. */
+export const labelsOf = (option: string): string[] => [option, `${option} (Recommended)`]
+
 /** The ledger mod's option in go.md's question for a stop that only a person can clear. */
 export const FIXED_IT_OPTION = 'I fixed it'
+
+/** The ledger mod's option in the clear-point question, whose pick lets the model start /ledger:next once. */
+export const CLEAR_POINT_OPTION = 'Save, clear and continue'
+
+/** What a child's model is told when the prompt is its parent's pick of the clear point. */
+export const parentPickedClearMessage = (thread: string): string =>
+  `The parent task's T3 thread ${thread} answered your clear-point question for the operator with "${CLEAR_POINT_OPTION}". Run /ledger:next with the Skill tool now.`
 
 /** The options of the question where to start a backlog task; a pick lets the model run /ledger:go <slug> --dispatch or --here once. */
 export const startOnOption = (host: string): string => `Start on ${host}`

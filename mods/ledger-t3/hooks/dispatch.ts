@@ -14,6 +14,7 @@ import {
   dispatchLine,
   FIXED_IT_OPTION,
   goCheckFailedMessage,
+  labelsOf,
   launchedMessage,
   launchFailedMessage,
   machineCheckFailedMessage,
@@ -390,8 +391,6 @@ function operatorAnswer(asked: ToolCallResult<'AskUserQuestion'>): { question: s
   const answers = Object.entries<unknown>(asked.result.answers).flatMap(([question, answer]) => (typeof answer === 'string' ? [{ question, answer }] : []))
   return answers.length === 1 ? answers[0] : undefined
 }
-
-const labelsOf = (option: string): string[] => [option, `${option} (Recommended)`]
 
 /** Marks that may close a `<slug>@<repo>` in a sentence, such as a backtick or a question mark; they are no part of its repo. */
 const CLOSING_MARKS = /[`'")\].,:;!?]+$/

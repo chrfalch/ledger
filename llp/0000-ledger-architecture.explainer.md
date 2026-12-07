@@ -1309,7 +1309,22 @@ hook, not through an agent's Bash call, so the pre-tool-use hook never sees
 it.
 The agent may start `/ledger:next` once, right after the operator
 picks "Save, clear and continue" (`CLEAR_POINT_OPTION` in `ledger.ts`) in the
-clear-point question. Otherwise the plugin refuses it too.
+clear-point question. In T3, a child's clear-point question goes to its
+parent's thread instead, and the parent thread's relayed pick of that
+option approves `/ledger:next` once (D76 in LLP 0001; `clear-point.ts` in
+ledger-t3). The guarantee is narrower than the operator's pick: no clear
+happens without the parent thread's reply to the clear-point question this
+session relayed. The child's model writes that question, and the parent's
+model picks a recommended option itself (D71, "In T3, `/ledger:go` of a
+parent runs its children"), so the child's model can obtain a clear by
+asking. That is acceptable because `/ledger:next` saves the ledger first and
+destroys nothing. T3 writes the relay line, not the model, so only the
+parent thread can send the reply. ledger-t3 keeps the relayed question and
+the pick in memory, never in state, so ending either cannot fail. The next
+question box or prompt ends both, and any write of `clearApproved` ends the
+pick. The host lets no plugin write another's state, so ledger-t3 answers
+the ledger plugin's read of `clearApproved` instead; each read uses the
+pick up. Otherwise the plugin refuses `/ledger:next` too.
 
 The agent asks the clear-point question after each review verdict with work
 left. It also asks when the session context passes the plugin setting
