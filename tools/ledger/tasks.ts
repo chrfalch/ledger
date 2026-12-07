@@ -139,6 +139,9 @@ export const leftoverOf = <Copy extends Pick<Task, 'name'>>(notes: readonly stri
 
 const notesOf = ({ ledger }: Task): string[] => parseRecord(serializeLedger(ledger)).notes;
 
+/** The archive copy whose slug `task` took up again, as the last note revivedNote wrote names it; undefined for a task that revived none. */
+export const revivedFrom = (task: Task): string | undefined => notesOf(task).flatMap((note) => revivedCopy(note) ?? []).at(-1);
+
 /** The archive copy the backlog task `task` is a leftover copy of, if it is one. */
 export const retiredCopyOf = (store: LedgerStore, task: Task): Task | undefined => leftoverOf(notesOf(task), archiveCopiesOf(store, keyOf(task), task.slug)[0]);
 

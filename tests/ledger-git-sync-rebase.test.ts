@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { Failure } from '../tools/ledger/failure.js';
+import { meterLogEvents, type MeterEvent } from '../tools/ledger/meter-log.js';
 import { readRecordJson } from '../tools/ledger/record.js';
 import { stoppedSettling } from '../tools/ledger/sync.js';
 import type { Ran } from './ledger-core-fixtures.js';
@@ -555,6 +556,187 @@ test('ledger store sync merges a ledger to which two commits made here each adde
   const notes = readRecordJson(remoteText(bare, `backlog/${APP}/par.json`), 'par.json').notes.join('\n');
   const places = ['From B.', 'From A, first.', 'From A, second.'].map((note) => notes.indexOf(note));
   assert.ok(places.every((place, i) => place !== -1 && (i === 0 || place > places[i - 1])), `the notes do not hold each note, the remote's first:\n${notes}`);
+});
+
+const meterKid = `meter/${APP}/kid.jsonl`;
+const ASKED = ['2030-06-15T10:00:00.000Z', '2030-06-15T11:00:00.000Z'].map((at) => ({ kind: 'question', at }));
+
+/** Syncs A after B pushed, and gives the events of the meter log of kid as the remote holds it. */
+function syncedMeter({ a, bare }: { a: Machine; bare: string }): MeterEvent[] {
+  const ran = run(a, ['store', 'sync']);
+  assert.equal(ran.status, 0, `the sync failed; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
+  assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), remoteHead(bare), 'A did not push');
+  return meterLogEvents(remoteText(bare, meterKid).split('\n'));
+}
+
+test('ledger store sync keeps each event both machines appended to the meter log of one task, once, and leaves the ledger as it was', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  const kid = remoteText(bare, backlogKid);
+  ledgerOk(b, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T11:00:00Z');
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(a, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T10:00:00Z');
+  ledgerOk(a, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T11:00:00Z');
+
+  assert.deepEqual(syncedMeter({ a, bare }), ASKED);
+  assert.equal(remoteText(bare, backlogKid), kid);
+});
+
+test('ledger store sync keeps the meter events appended here to a backlog task the other machine retired, and its archive copy as that machine made it', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(b, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T11:00:00Z');
+  ledgerOk(b, 'task', 'retire', 'kid');
+  ledgerOk(b, 'store', 'sync');
+  const archived = remoteText(bare, archivedKid());
+  ledgerOk(a, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T10:00:00Z');
+
+  assert.deepEqual(syncedMeter({ a, bare }), ASKED);
+  assert.equal(remoteText(bare, archivedKid()), archived);
+  assert.equal(remoteFiles(bare).includes(backlogKid), false);
+});
+
+test('ledger store sync keeps the meter events appended here to a backlog task the other machine started', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  startOnB(b);
+  ledgerOk(b, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T11:00:00Z');
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(a, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T10:00:00Z');
+
+  assert.deepEqual(syncedMeter({ a, bare }), ASKED);
+  assert.ok(remoteFiles(bare).includes(activeKid));
+});
+
+test('ledger store sync keeps each meter event both machines appended to a retired task, while the archive copy both changed keeps the remote bytes', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(a, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T10:00:00Z');
+  ledgerOk(a, 'task', 'retire', 'kid');
+  ledgerOk(a, 'store', 'sync');
+  ledgerOk(b, 'store', 'sync');
+  const changeOn = (m: Machine, by: string, at: string): void => {
+    const copy = path.join(m.clone, archivedKid());
+    writeFileSync(copy, readFileSync(copy, 'utf8').replace('"Child."', `"Changed on ${by}."`));
+    appendFileSync(path.join(m.clone, meterKid), `${JSON.stringify({ kind: 'question', at })}\n`);
+  };
+  changeOn(b, 'B', '2030-06-15T11:00:00.000Z');
+  ledgerOk(b, 'store', 'sync');
+  const archived = remoteText(bare, archivedKid());
+  assert.match(archived, /Changed on B\./, 'B pushed no change of the archive copy, so the sync of A merges none');
+  changeOn(a, 'A', '2030-06-15T12:00:00.000Z');
+
+  assert.deepEqual(syncedMeter({ a, bare }), [...ASKED, { kind: 'question', at: '2030-06-15T12:00:00.000Z' }]);
+  assert.equal(remoteText(bare, archivedKid()), archived, 'the archive copy changed here won over the remote one');
+});
+
+for (const [what, unpushed] of [
+  ['with nothing else to push, so the pull is a fast-forward', false],
+  ['beside a commit not pushed yet, so the pull rebases it', true],
+] as const) {
+  test(`ledger store pull keeps a question added here and not committed yet, still uncommitted, when the other machine appended to its meter log, ${what}`, (t) => {
+    const { a, b, bare } = parentAndChild(t);
+    ledgerOk(b, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T11:00:00Z');
+    ledgerOk(b, 'store', 'sync');
+    if (unpushed) ledgerOk(a, 'notes', 'note', 'From A.', '--task', 'par');
+    const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+    ledgerOk(a, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T10:00:00Z');
+    assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), head, 'the question made a commit of its own');
+
+    const ran = run(a, ['store', 'pull']);
+
+    assert.equal(ran.status, 0, `the pull failed; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
+    assert.equal(git(a.h, a.clone, 'merge-base', '--is-ancestor', remoteHead(bare), 'HEAD'), '', 'A did not pull');
+    assert.equal(git(a.h, a.clone, 'status', '--porcelain', '--', 'meter'), `M ${meterKid}`, 'the pull committed the question, or dropped it');
+    assert.deepEqual(meterLogEvents(readFileSync(path.join(a.clone, meterKid), 'utf8').split('\n')), ASKED);
+    assert.deepEqual(syncedMeter({ a, bare }), ASKED);
+  });
+}
+
+test('ledger store pull that fails leaves a question added here and not committed yet as it was', (t) => {
+  const { a, b } = parentAndChild(t);
+  ledgerOk(b, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T11:00:00Z');
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(a, 'notes', 'note', 'From A.', '--task', 'par');
+  const head = git(a.h, a.clone, 'rev-parse', 'HEAD');
+  ledgerOk(a, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T10:00:00Z');
+  const pending = readFileSync(path.join(a.clone, meterKid), 'utf8');
+  // A ledger left uncommitted beside the question makes git refuse the rebase.
+  appendFileSync(path.join(a.clone, `backlog/${APP}/par.json`), '\n');
+
+  const ran = run(a, ['store', 'pull']);
+
+  assert.notEqual(ran.status, 0, `the pull did not fail; stdout:\n${ran.stdout}`);
+  assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), head);
+  assert.equal(readFileSync(path.join(a.clone, meterKid), 'utf8'), pending);
+});
+
+/** Where a pull sets aside the uncommitted lines of a meter log, so that a pull killed midway loses none. */
+const setAsideFolder = (m: Machine): string => path.join(m.clone, '.git', 'ledger-meter-pending');
+const questionLine = (at: string): string => `${JSON.stringify({ kind: 'question', at })}\n`;
+
+test('ledger store pull keeps the set-aside lines of a pull that was killed, after the lines it pulls and without the ones it holds, uncommitted, and removes them', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(b, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T11:00:00Z');
+  ledgerOk(b, 'store', 'sync');
+  const pushed = `${remoteText(bare, meterKid)}\n`;
+  const setAside = path.join(setAsideFolder(a), meterKid);
+  mkdirSync(path.dirname(setAside), { recursive: true });
+  writeFileSync(setAside, questionLine('2030-06-15T10:00:00.000Z') + pushed);
+
+  const ran = run(a, ['store', 'pull']);
+
+  assert.equal(ran.status, 0, `the pull failed; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
+  assert.equal(readFileSync(path.join(a.clone, meterKid), 'utf8'), pushed + questionLine('2030-06-15T10:00:00.000Z'));
+  assert.equal(git(a.h, a.clone, 'status', '--porcelain', '--', 'meter'), `M ${meterKid}`, 'the pull committed the set-aside lines');
+  assert.equal(existsSync(setAsideFolder(a)), false, 'the set-aside lines are still there');
+});
+
+test('ledger store pull holds the uncommitted lines of a meter log in a file of the git folder while it pulls, and removes it after', (t) => {
+  const { a, b } = parentAndChild(t);
+  ledgerOk(b, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T11:00:00Z');
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(a, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T10:00:00Z');
+  const pending = readFileSync(path.join(a.clone, meterKid), 'utf8');
+  const seen = path.join(a.h, 'seen-while-pulling');
+  stubGit(a, ['--ff-only'], `cp -R ${JSON.stringify(setAsideFolder(a))} ${JSON.stringify(seen)}`);
+
+  const ran = run(a, ['store', 'pull']);
+
+  assert.equal(ran.status, 0, `the pull failed; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
+  assert.equal(readFileSync(path.join(seen, meterKid), 'utf8'), pending);
+  assert.equal(existsSync(setAsideFolder(a)), false, 'the set-aside lines are still there');
+});
+
+test('ledger store pull neither reads nor follows a set-aside file that is a symbolic link, and removes the link', (t) => {
+  const { a, b, bare } = parentAndChild(t);
+  ledgerOk(b, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T11:00:00Z');
+  ledgerOk(b, 'store', 'sync');
+  const outside = path.join(a.h, 'outside.jsonl');
+  writeFileSync(outside, questionLine('2030-06-15T09:00:00.000Z'));
+  const setAside = path.join(setAsideFolder(a), meterKid);
+  mkdirSync(path.dirname(setAside), { recursive: true });
+  symlinkSync(outside, setAside);
+
+  const ran = run(a, ['store', 'pull']);
+
+  assert.equal(ran.status, 0, `the pull failed; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
+  assert.equal(readFileSync(path.join(a.clone, meterKid), 'utf8'), `${remoteText(bare, meterKid)}\n`);
+  assert.equal(readFileSync(outside, 'utf8'), questionLine('2030-06-15T09:00:00.000Z'));
+  assert.equal(existsSync(setAsideFolder(a)), false, 'the link is still there');
+});
+
+test('ledger store pull leaves a meter log that is a symbolic link, and the file it leads to, as they were, beside a question it sets aside', (t) => {
+  const { a, b } = parentAndChild(t);
+  ledgerOk(b, 'task', 'meter', 'question', '--task', 'par', '--asked', '2030-06-15T11:00:00Z');
+  ledgerOk(b, 'store', 'sync');
+  ledgerOk(a, 'task', 'meter', 'question', '--task', 'par', '--asked', '2030-06-15T10:00:00Z');
+  const outside = path.join(a.h, 'outside.jsonl');
+  writeFileSync(outside, questionLine('2030-06-15T09:00:00.000Z'));
+  symlinkSync(outside, path.join(a.clone, meterKid));
+
+  const ran = run(a, ['store', 'pull']);
+
+  assert.equal(ran.status, 0, `the pull failed; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
+  assert.equal(readlinkSync(path.join(a.clone, meterKid)), outside);
+  assert.equal(readFileSync(outside, 'utf8'), questionLine('2030-06-15T09:00:00.000Z'));
+  assert.deepEqual(meterLogEvents(readFileSync(path.join(a.clone, `meter/${APP}/par.jsonl`), 'utf8').split('\n')), ASKED);
 });
 
 test('ledger store sync stops when both machines archived a different copy under one archive name', (t) => {

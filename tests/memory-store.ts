@@ -3,6 +3,7 @@ import { holdsAnything } from '../tools/ledger/files.js';
 import { fleetSettingsIn, fleetSettingsToWrite, stillHolds } from '../tools/ledger/fleet.js';
 import { checkedHost, hostRecordToWrite, parseHostRecord, type HostRecord } from '../tools/ledger/hosts.js';
 import { newLabelColours, type LabelColour } from '../tools/ledger/labels.js';
+import { checkedMeterEvents, heldBy, meterEvents, unseenMeterEvents, type MeterEvent } from '../tools/ledger/meter-log.js';
 import { recordToWrite, renderRecord, type TaskRecord } from '../tools/ledger/record.js';
 import { runClock } from '../tools/ledger/run-io.js';
 import { evidenceIn, sameEvidence, writeEvidence, type EvidenceEntry } from '../tools/ledger/sqlite-store.js';
@@ -25,7 +26,14 @@ import {
 type Place = 'backlog' | 'active' | 'archive';
 /** A ledger as the memory store keeps it; only an archive copy has evidence. */
 type Kept = { repo: string; name: string; record: TaskRecord; mtimeMs: number; birthtimeMs: number; evidence: EvidenceEntry[] };
-type Memory = { ledgers: Record<Place, Map<string, Kept>>; aliases: Map<string, string>; labels: Map<string, LabelColour>; hosts: Map<string, HostRecord>; fleet?: string };
+type Memory = {
+  ledgers: Record<Place, Map<string, Kept>>;
+  aliases: Map<string, string>;
+  labels: Map<string, LabelColour>;
+  hosts: Map<string, HostRecord>;
+  fleet?: string;
+  meter: Map<string, MeterEvent[]>;
+};
 
 const memories = new Map<string, Memory>();
 
@@ -36,7 +44,7 @@ const byFileName = (a: { name: string }, b: { name: string }): number => byCodeU
 function memoryOf(home: string): Memory {
   let memory = memories.get(home);
   if (memory === undefined) {
-    memory = { ledgers: { backlog: new Map(), active: new Map(), archive: new Map() }, aliases: new Map(), labels: new Map(), hosts: new Map() };
+    memory = { ledgers: { backlog: new Map(), active: new Map(), archive: new Map() }, aliases: new Map(), labels: new Map(), hosts: new Map(), meter: new Map() };
     memories.set(home, memory);
   }
   return memory;
@@ -237,6 +245,29 @@ export function memoryStore({ home }: { home: string }): LedgerStore {
         memory.fleet = undefined;
         return true;
       },
+    },
+    meter: {
+      read: (repo, slug) => meterEvents(memory.meter.get(keyOf(repo, slug)) ?? []),
+      append: (repo, slug, events) => {
+        const kept = memory.meter.get(keyOf(repo, slug)) ?? [];
+        const added = unseenMeterEvents(meterEvents(kept), checkedMeterEvents(events));
+        if (added.length > 0) memory.meter.set(keyOf(repo, slug), [...kept, ...added]);
+        return added;
+      },
+      remove: (repo, slug, events) => {
+        const held = heldBy(checkedMeterEvents(events));
+        const kept = (memory.meter.get(keyOf(repo, slug)) ?? []).filter((event) => !held(event));
+        if (kept.length > 0) memory.meter.set(keyOf(repo, slug), kept);
+        else memory.meter.delete(keyOf(repo, slug));
+        return kept.length === 0;
+      },
+      logs: () =>
+        [...memory.meter.keys()]
+          .map((key) => {
+            const [repo, slug] = JSON.parse(key) as [string, string];
+            return { repo, slug };
+          })
+          .sort((a, b) => byCodeUnit(a.repo, b.repo) || byCodeUnit(a.slug, b.slug)),
     },
   };
 }

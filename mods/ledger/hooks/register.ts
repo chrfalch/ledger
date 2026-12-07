@@ -1,6 +1,6 @@
 import type { EngineInterface, PluginState, Register, ToolCallResult } from 'claude-code'
 
-import { ledgerAnswer, ledgerBin, ledgerJson, ledgerText, type Answered, LONG_TIMEOUT_MS, message, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
+import { ledgerAnswer, ledgerBin, ledgerJson, ledgerText, type Answered, LONG_TIMEOUT_MS, message, METER_TIMEOUT_MS, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
 import {
   claimFailedMessage,
   claimNeedsOperatorMessage,
@@ -792,6 +792,22 @@ const picksClearPoint = (asked: ToolCallResult<'AskUserQuestion'>): boolean =>
   operatorAnswers(asked).some(answer => labelsOf(CLEAR_POINT_OPTION).some(label => `, ${answer}, `.includes(`, ${label}, `)))
 
 /**
+ * Adds a question box of the main session to the meter of the session's task, which `ledger task meter` finds by the
+ * session folder: a clear point when the box offers the clear-point option, as a report counts those apart from
+ * questions, and a question otherwise. A denied or failed box was never put to the operator, so it adds nothing; one
+ * that answered itself while the operator was away was, so it adds a question with no answer time. Never throws, so
+ * the meter cannot change what the box hands back.
+ */
+async function addToMeter($: EngineInterface, box: Parameters<typeof offers>[0], asked: ToolCallResult<'AskUserQuestion'>, askedAt: number, returnedAt: number): Promise<void> {
+  try {
+    if (asked.deny !== undefined || asked.isError === true) return
+    const kind = offers(box, CLEAR_POINT_OPTION) ? 'clear-point' : 'question'
+    const answered = operatorAnswers(asked).length > 0 ? ['--answered', new Date(returnedAt).toISOString()] : []
+    await ledgerText($, ['task', 'meter', kind, '--asked', new Date(askedAt).toISOString(), ...answered, '--session', await $.session.id()], METER_TIMEOUT_MS)
+  } catch {}
+}
+
+/**
  * Whether the operator's whole answer is "Take over": one that also names another option is no pick, as it ends a claim.
  * In a box with several questions the answer may belong to another one, so only a box with one answer counts.
  */
@@ -946,10 +962,15 @@ export const register: Register = (on, options) => {
       const { value } = await $.state.get(armed)
       if (value?.mode === 'go' && 'isNew' in value) await $.state.set(armed, null)
     }
-    const asked = await next(e)
     const byOperator = e.agentId === undefined && e.answers === undefined
+    // A clock that fails leaves the box out of the meter, and must not take back the operator's pick.
+    const meterTime = async (): Promise<number | undefined> => (byOperator ? $.clock.now().catch(() => undefined) : undefined)
+    const askedAt = await meterTime()
+    const asked = await next(e)
+    const returnedAt = await meterTime()
     await $.state.set(clearApproved, byOperator && picksClearPoint(asked))
     await $.state.set(takeOverApproved, byOperator && picksTakeOver(asked) ? await heldSlug($) : null)
+    if (askedAt !== undefined && returnedAt !== undefined) await addToMeter($, e, asked, askedAt, returnedAt)
     return asked
   }).catch(async ($, e, next) => {
     // The operator's answer is handed back, never asked again; a pick that was not written approves nothing.

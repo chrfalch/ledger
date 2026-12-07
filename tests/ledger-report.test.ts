@@ -2,9 +2,13 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { usdCost } from '../tools/ledger/cost.js';
 import { fileStore } from '../tools/ledger/file-store.js';
+import type { MeterEvent } from '../tools/ledger/meter-log.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
+import type { LedgerStore } from '../tools/ledger/store.js';
 import { fakeClock, home, ledgerText, ok, runInProcessWith, type Ran } from './ledger-core-fixtures.js';
+import { memoryStore } from './memory-store.js';
 
 const PACE = { claude: { week: { used: 40, even: 50 }, five_hour: null, ahead: false }, codex: { windows: [], high: false, unknown: true } };
 
@@ -48,14 +52,32 @@ type Report = {
   agents: { agent: string; model: string; runs: number; cachedReads: number }[];
   cachedReadsPerAcceptedStep: { implementerCachedReads: number; acceptedSteps: number; perStep: number | null; source: 'reviews' | 'transcripts' };
   rejections: { overall: Rejection; single: Rejection; split: Rejection; retry: Rejection | null; singleOver100Turns: Rejection };
+  tasks: TaskRow[];
+  lanes: LaneRow[];
+  unpricedModels: string[];
   pace: typeof PACE | null;
 };
+type Origin = 'meter' | 'transcripts';
+type TaskRow = {
+  slug: string;
+  repo: string;
+  costUsd: number;
+  unpricedTokens: number;
+  agentMs: number;
+  operatorWaitMs: number;
+  questions: number;
+  clearPoints: number | null;
+  source: { sessions: Origin; questions: Origin };
+};
+type LaneRow = { agent: string; model: string; runs: number; costUsd: number; unpricedTokens: number; timeMs: number };
 
-async function report(h: string, args: string[], { pace = paceScript(h), now = '2026-12-06T12:00:00Z' }: { pace?: string; now?: string } = {}): Promise<Ran> {
-  return runInProcessWith(h, h, { clock: fakeClock(now), env: { LEDGER_USAGE_PACE_SCRIPT: pace } }, 'report', ...args);
+type ReportOptions = { pace?: string; now?: string; store?: LedgerStore };
+
+async function report(h: string, args: string[], { pace = paceScript(h), now = '2026-12-06T12:00:00Z', store }: ReportOptions = {}): Promise<Ran> {
+  return runInProcessWith(h, h, { clock: fakeClock(now), env: { LEDGER_USAGE_PACE_SCRIPT: pace }, store }, 'report', ...args);
 }
 
-async function reportJson(h: string, args: string[] = WINDOW, options?: { pace?: string; now?: string }): Promise<Report> {
+async function reportJson(h: string, args: string[] = WINDOW, options?: ReportOptions): Promise<Report> {
   return JSON.parse(ok(await report(h, [...args, '--json'], options))) as Report;
 }
 
@@ -241,7 +263,7 @@ test('the text report shows cached reads under 1M with one decimal', async (t) =
 test('--json prints one object with the window, agents, cached reads per accepted step, rejections and pace', async (t) => {
   const h = home(t);
   const result = await reportJson(h);
-  assert.deepEqual(Object.keys(result), ['ok', 'window', 'agents', 'cachedReadsPerAcceptedStep', 'rejections', 'pace']);
+  assert.deepEqual(Object.keys(result), ['ok', 'window', 'agents', 'cachedReadsPerAcceptedStep', 'rejections', 'tasks', 'lanes', 'unpricedModels', 'pace']);
   assert.equal(result.ok, true);
   assert.deepEqual(result.agents, []);
   assert.deepEqual(result.cachedReadsPerAcceptedStep, { implementerCachedReads: 0, acceptedSteps: 0, perStep: null, source: 'transcripts' });
@@ -276,4 +298,305 @@ test('a date that is not YYYY-MM-DD, or a window that ends before it starts, exi
     const ran = await report(h, args);
     assert.equal(ran.status, 2, `${args.join(' ')}: ${ran.stdout}${ran.stderr}`);
   }
+});
+
+const OPUS = 'claude-opus-5-5';
+const SONNET = 'claude-sonnet-5-5';
+const HAIKU = 'claude-haiku-5-5';
+const MILLION = 1_000_000;
+const MINUTE = 60_000;
+const APP = 'github.com/owner/app';
+const atMinute = (minute: number): string => new Date(IN_WINDOW.getTime() + minute * MINUTE).toISOString();
+
+const assertUsd = (actual: number, expected: number, what: string): void => assert.ok(Math.abs(actual - expected) < 1e-9, `${what}: ${actual}, not ${expected}`);
+const NO_TOKENS = { input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 };
+
+test('a message is priced per million tokens of its model, cache writes at 1.25x input for 5 minutes and 2x for 1 hour', () => {
+  const all = { input: MILLION, output: MILLION, cacheRead: MILLION, cacheWrite5m: MILLION, cacheWrite1h: MILLION };
+  assertUsd(usdCost(OPUS, all) ?? NaN, 4 + 20 + 0.2 + 5 + 8, 'opus');
+  assertUsd(usdCost(`${SONNET}-20261101`, all) ?? NaN, 2 + 10 + 0.1 + 2.5 + 4, 'a date-suffixed sonnet id');
+  assertUsd(usdCost('claude-fable-5-2', all) ?? NaN, 8 + 40 + 0.2 + 10 + 16, 'fable');
+  assertUsd(usdCost(HAIKU, all) ?? NaN, 5 * (0.1 + 0.5 + 0.01 + 0.125 + 0.2), 'haiku over 100,000 prompt tokens');
+  assert.equal(usdCost('gpt-6.2-sol', all), undefined, 'a model not in the table has no price');
+  assert.equal(usdCost('claude-opus-5-50', all), undefined, 'a prefix matches whole parts of the id only');
+});
+
+test('every haiku rate is 5x for a message whose prompt, input with cache reads and writes, exceeds 100,000 tokens', () => {
+  assertUsd(usdCost(HAIKU, { ...NO_TOKENS, input: 100_000, output: 1_000 }) ?? NaN, (100_000 * 0.1 + 1_000 * 0.5) / MILLION, 'a prompt of exactly 100,000');
+  const over = { input: 40_000, output: 1_000, cacheRead: 50_000, cacheWrite5m: 10_000, cacheWrite1h: 1 };
+  const plain = (40_000 * 0.1 + 1_000 * 0.5 + 50_000 * 0.01 + 10_000 * 0.125 + 1 * 0.2) / MILLION;
+  assertUsd(usdCost(HAIKU, over) ?? NaN, 5 * plain, 'a prompt of 100,001');
+  assertUsd(usdCost(OPUS, { ...NO_TOKENS, input: 200_000 }) ?? NaN, 0.8, 'no other model has the long-prompt rate');
+});
+
+type Usage = Record<string, number | Record<string, number>>;
+type Reply = { id?: string; model?: string; usage?: Usage; content?: Line[] };
+
+let replies = 0;
+const reply = (minute: number, { id = `msg-${(replies += 1)}`, model = OPUS, usage = { input_tokens: 0 }, content = [] }: Reply = {}): Line => ({
+  type: 'assistant',
+  timestamp: atMinute(minute),
+  message: { id, model, role: 'assistant', usage, content },
+});
+const asking = (minute: number, toolId: string): Line => reply(minute, { content: [{ type: 'tool_use', id: toolId, name: 'AskUserQuestion', input: {} }] });
+const usingTool = (minute: number, toolId: string): Line => reply(minute, { content: [{ type: 'tool_use', id: toolId, name: 'Bash', input: {} }] });
+const operator = (minute: number, text = 'go on'): Line => ({ type: 'user', timestamp: atMinute(minute), message: { role: 'user', content: text } });
+const injected = (minute: number): Line => ({ type: 'user', isMeta: true, timestamp: atMinute(minute), message: { role: 'user', content: '<system-reminder>' } });
+const toolResult = (minute: number, toolId: string): Line => ({
+  type: 'user',
+  timestamp: atMinute(minute),
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content: 'ok' }] },
+});
+
+/** A main session transcript ~/.claude/projects/proj/<id>.jsonl, each entry run in `cwd`. */
+function mainSession(h: string, id: string, lines: Line[], cwd = '/somewhere/else'): void {
+  const folder = path.join(h, '.claude/projects/proj');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(path.join(folder, `${id}.jsonl`), lines.map((line) => JSON.stringify({ cwd, sessionId: id, ...line })).join('\n') + '\n');
+}
+
+/** A memory store with the active task `slug` of worktree `worktree`, and `events` on its meter. */
+function withTask(h: string, slug: string, worktree: string, events: MeterEvent[] = [], store = memoryStore({ home: h })): LedgerStore {
+  assert.ok(store.active.create(APP, slug, ledgerText({ slug, main: '/repos/app', worktree })));
+  if (events.length > 0) store.meter.append(APP, slug, events);
+  return store;
+}
+const stage = (session: string): MeterEvent => ({ kind: 'stage', at: atMinute(0), stage: 'build', outcome: 'pass', session });
+
+test('a lane is priced from message.usage: the 5m and 1h write split when given, else cache_creation_input_tokens as 5m writes', async (t) => {
+  const h = home(t);
+  mainSession(h, 'split', [
+    operator(0),
+    reply(1, { usage: { input_tokens: MILLION, cache_creation_input_tokens: 2 * MILLION, cache_creation: { ephemeral_5m_input_tokens: MILLION, ephemeral_1h_input_tokens: MILLION } } }),
+  ]);
+  mainSession(h, 'legacy', [operator(0), reply(2, { model: `${SONNET}-20261101`, usage: { cache_creation_input_tokens: MILLION, output_tokens: MILLION } })]);
+
+  const { lanes, unpricedModels } = await reportJson(h);
+  assert.deepEqual(
+    lanes.map(({ agent, model, runs }) => [agent, model, runs]),
+    [
+      ['orchestrator', OPUS, 1],
+      ['orchestrator', `${SONNET}-20261101`, 1],
+    ],
+  );
+  assertUsd(lanes[0].costUsd, 4 + 5 + 8, 'the split, not cache_creation_input_tokens');
+  assertUsd(lanes[1].costUsd, 2.5 + 10, 'unsplit writes as 5m writes');
+  assert.deepEqual(unpricedModels, []);
+});
+
+test('a message counts once however many content lines repeat its usage, and only inside the window', async (t) => {
+  const h = home(t);
+  const usage = { input_tokens: MILLION };
+  mainSession(h, 'repeated', [
+    { type: 'assistant', timestamp: '2026-11-01T12:00:00.000Z', message: { id: 'old', model: OPUS, usage, content: [] } },
+    operator(0),
+    reply(1, { id: 'one', usage, content: [{ type: 'thinking', thinking: '...' }] }),
+    reply(1, { id: 'one', usage, content: [{ type: 'text', text: 'Reading.' }] }),
+    reply(1, { id: 'one', usage, content: [{ type: 'tool_use', id: 't1', name: 'Read', input: {} }] }),
+  ]);
+  const [lane] = (await reportJson(h)).lanes;
+  assertUsd(lane.costUsd, 4, 'one message of 1M input tokens');
+});
+
+test('an unpriced model reports its tokens and no cost, and the text report names it', async (t) => {
+  const h = home(t);
+  mainSession(h, 'unknown', [operator(0), reply(1, { model: 'claude-mystery-9', usage: { input_tokens: 300_000, output_tokens: 100_000 } }), reply(2, { usage: { input_tokens: MILLION } })]);
+
+  const { lanes, unpricedModels } = await reportJson(h);
+  assert.deepEqual(unpricedModels, ['claude-mystery-9']);
+  assert.equal(lanes.length, 1, 'one session is one run, of the model it ends on');
+  assertUsd(lanes[0].costUsd, 4, 'the priced message only');
+  assert.equal(lanes[0].unpricedTokens, 400_000);
+  assert.match(ok(await report(h, WINDOW)), /^Unpriced models: claude-mystery-9$/m);
+});
+
+test('operator wait runs from an AskUserQuestion to its answer and from the end of a turn to the next operator message; agent time is the rest', async (t) => {
+  const h = home(t);
+  const store = withTask(h, 'timed', '/w/timed');
+  mainSession(
+    h,
+    'timed-session',
+    [
+      operator(0),
+      reply(1),
+      asking(2, 'q1'),
+      toolResult(5, 'q1'),
+      reply(6),
+      injected(8),
+      operator(10),
+      usingTool(12, 't1'),
+      toolResult(13, 't1'),
+      reply(14),
+      asking(20, 'q2'),
+      toolResult(22, 'q2'),
+      operator(25, 'No, do this instead.'),
+      reply(26),
+    ],
+    '/w/timed',
+  );
+
+  const { tasks, lanes } = await reportJson(h, WINDOW, { store });
+  assert.equal(tasks[0].operatorWaitMs, (3 + 4 + 5) * MINUTE, 'q1 3m, from minute 6 to 10, then from 20 to 25 counted once');
+  assert.equal(tasks[0].agentMs, (26 - 12) * MINUTE);
+  assert.deepEqual([lanes[0].agent, lanes[0].timeMs], ['orchestrator', 14 * MINUTE]);
+});
+
+test('a task takes the sessions its meter names, else those run in its worktree or below it, with their subagents', async (t) => {
+  const h = home(t);
+  const store = withTask(h, 'metered', '/w/metered', [stage('s-meter')]);
+  withTask(h, 'fallback', '/w/fallback', [], store);
+  withTask(h, 'idle', '/w/idle', [], store);
+  mainSession(h, 's-meter', [operator(0), reply(1, { usage: { input_tokens: MILLION } }), reply(2)], '/w/fallback-2');
+  subagent(h, {
+    session: 's-meter',
+    id: 'impl',
+    agentType: 'opus-implementer',
+    model: 'sonnet',
+    mtime: IN_WINDOW,
+    lines: [reply(10, { model: SONNET, usage: { input_tokens: 1 } }), reply(40, { model: SONNET, usage: { output_tokens: MILLION } })],
+  });
+  mainSession(h, 's-exact', [operator(0), reply(1, { usage: { input_tokens: MILLION } })], '/w/fallback');
+  mainSession(h, 's-inside', [operator(0), reply(1, { usage: { output_tokens: MILLION } })], '/w/fallback/tools');
+  mainSession(h, 's-sibling', [operator(0), reply(1, { usage: { input_tokens: 25 * MILLION } })], '/w/fallback-2');
+
+  const { tasks, lanes } = await reportJson(h, WINDOW, { store });
+  assert.deepEqual(
+    tasks.map(({ slug, repo, source }) => [slug, repo, source.sessions]),
+    [
+      ['fallback', APP, 'transcripts'],
+      ['metered', APP, 'meter'],
+    ],
+  );
+  assertUsd(tasks[0].costUsd, 4 + 20, 'the sessions in /w/fallback and below it, not /w/fallback-2');
+  assertUsd(tasks[1].costUsd, 4 + 10 + 2 / MILLION, 'its main session and its subagent');
+  assert.equal(tasks[1].agentMs, 2 * MINUTE, 'the subagent runs inside the main session, so its time is not added');
+  const implementer = lanes.find(({ agent }) => agent === 'opus-implementer');
+  assert.deepEqual(implementer && [implementer.model, implementer.runs, implementer.timeMs], [SONNET, 1, 30 * MINUTE]);
+  assert.equal(lanes.filter(({ agent }) => agent === 'orchestrator').reduce((runs, lane) => runs + lane.runs, 0), 4, 'every main session is a run');
+});
+
+test('without a meter, a session belongs only to the task with the deepest worktree that holds its first cwd', async (t) => {
+  const h = home(t);
+  const store = withTask(h, 'main-checkout', '/repos/app');
+  withTask(h, 'linked', '/repos/app/.claude/worktrees/linked', [], store);
+  const at = (minute: number, cwd: string): Line => ({ ...reply(minute, { usage: { input_tokens: MILLION } }), cwd });
+  mainSession(h, 's-main', [operator(0), reply(1, { usage: { input_tokens: MILLION } })], '/repos/app/tools');
+  mainSession(h, 's-linked', [operator(0), reply(1, { usage: { input_tokens: 2 * MILLION } })], '/repos/app/.claude/worktrees/linked/web');
+  mainSession(h, 's-moved', [operator(0), at(1, '/repos/app/.claude/worktrees/linked'), at(2, '/repos/app')], '/repos/app/.claude/worktrees/linked');
+
+  const { tasks } = await reportJson(h, WINDOW, { store });
+  const cost = (slug: string): number | undefined => tasks.find((each) => each.slug === slug)?.costUsd;
+  assertUsd(cost('main-checkout') ?? 0, 4, 's-main alone, not the sessions in the nested linked worktree');
+  assertUsd(cost('linked') ?? 0, 8 + 8, 's-linked and s-moved, which starts in the linked worktree');
+});
+
+test('without a meter, a task does not take a session that another task’s meter names', async (t) => {
+  const h = home(t);
+  const store = withTask(h, 'metered', '/w/metered', [stage('s-named')]);
+  withTask(h, 'fallback', '/w/fallback', [], store);
+  mainSession(h, 's-named', [operator(0), reply(1, { usage: { input_tokens: MILLION } })], '/w/fallback');
+  mainSession(h, 's-own', [operator(0), reply(1, { usage: { input_tokens: 2 * MILLION } })], '/w/fallback');
+
+  const { tasks } = await reportJson(h, WINDOW, { store });
+  const cost = (slug: string): number | undefined => tasks.find((each) => each.slug === slug)?.costUsd;
+  assertUsd(cost('metered') ?? 0, 4, 'the session its meter names');
+  assertUsd(cost('fallback') ?? 0, 8, 's-own alone');
+});
+
+test('a metered task also takes the sessions no meter names that it owns by worktree', async (t) => {
+  const h = home(t);
+  const store = withTask(h, 'metered', '/w/metered', [stage('s-named')]);
+  mainSession(h, 's-named', [operator(0), reply(1, { usage: { input_tokens: MILLION } })]);
+  mainSession(h, 's-unnamed', [operator(0), reply(1, { usage: { input_tokens: 2 * MILLION } })], '/w/metered/tools');
+
+  const { tasks } = await reportJson(h, WINDOW, { store });
+  assert.deepEqual(
+    tasks.map(({ slug, source }) => [slug, source.sessions]),
+    [['metered', 'meter+worktree']],
+  );
+  assertUsd(tasks[0].costUsd, 4 + 8, 's-named and s-unnamed');
+  assert.match(ok(await report(h, WINDOW, { store })), /^ {2}metered\s.*sessions from meter and worktree, questions from transcripts$/m);
+});
+
+test('a metered task counts its meter questions and the AskUserQuestion calls of the sessions it owns by worktree', async (t) => {
+  const h = home(t);
+  const store = withTask(h, 'metered', '/w/metered', [
+    { kind: 'question', at: atMinute(1), session: 's-named' },
+    { kind: 'clear-point', at: atMinute(2), session: 's-named' },
+  ]);
+  mainSession(h, 's-named', [operator(0), asking(1, 'q0'), toolResult(2, 'q0'), reply(3)]);
+  mainSession(h, 's-unnamed', [operator(0), asking(1, 'q1'), toolResult(2, 'q1'), asking(3, 'q2'), toolResult(4, 'q2'), reply(5)], '/w/metered');
+
+  const { tasks } = await reportJson(h, WINDOW, { store });
+  assert.deepEqual(
+    tasks.map(({ questions, clearPoints, source }) => [questions, clearPoints, source]),
+    [[1 + 2, 1, { sessions: 'meter+worktree', questions: 'meter+worktree' }]],
+  );
+});
+
+test('a sidechain user entry is subagent traffic: it neither ends the operator wait nor answers a question', async (t) => {
+  const h = home(t);
+  const store = withTask(h, 'sidechain', '/w/sidechain');
+  const sidechain = (line: Line): Line => ({ ...line, isSidechain: true });
+  mainSession(
+    h,
+    's-sidechain',
+    [operator(0), reply(1), sidechain(operator(3, 'subagent prompt')), operator(10), asking(11, 'q1'), sidechain(toolResult(12, 'q1')), toolResult(15, 'q1'), reply(16)],
+    '/w/sidechain',
+  );
+
+  const { tasks } = await reportJson(h, WINDOW, { store });
+  assert.equal(tasks[0].operatorWaitMs, (9 + 4) * MINUTE, 'from minute 1 to 10, and from the question at 11 to its answer at 15');
+});
+
+test('a sidechain assistant entry neither ends a turn nor asks the operator, but its cost counts', async (t) => {
+  const h = home(t);
+  const store = withTask(h, 'sidechain', '/w/sidechain');
+  const sidechain = (line: Line): Line => ({ ...line, isSidechain: true });
+  mainSession(
+    h,
+    's-sidechain',
+    [operator(0), reply(1), sidechain(reply(3, { usage: { input_tokens: MILLION } })), sidechain(asking(4, 'qs')), sidechain(toolResult(5, 'qs')), operator(10), reply(11)],
+    '/w/sidechain',
+  );
+
+  const { tasks } = await reportJson(h, WINDOW, { store });
+  assert.deepEqual([tasks[0].operatorWaitMs, tasks[0].questions], [9 * MINUTE, 0], 'from minute 1 to 10, with no question');
+  assertUsd(tasks[0].costUsd, 4, 'the sidechain reply');
+});
+
+test("questions and clear points come from the task's meter in the window, else from AskUserQuestion calls with clear points unknown", async (t) => {
+  const h = home(t);
+  const question = (at: string): MeterEvent => ({ kind: 'question', at, session: 's-meter' });
+  const store = withTask(h, 'metered', '/w/metered', [
+    question(atMinute(1)),
+    question(atMinute(3)),
+    question('2026-11-01T12:00:00.000Z'),
+    { kind: 'clear-point', at: atMinute(4), session: 's-meter' },
+  ]);
+  withTask(h, 'asked', '/w/asked', [], store);
+  mainSession(h, 's-meter', [operator(0), asking(1, 'q0'), toolResult(2, 'q0'), reply(3)]);
+  mainSession(h, 's-asked', [operator(0), asking(1, 'q1'), toolResult(3, 'q1'), asking(4, 'q2'), toolResult(5, 'q2'), reply(6)], '/w/asked');
+
+  const { tasks } = await reportJson(h, WINDOW, { store });
+  const counts = (slug: string): unknown[] => {
+    const row = tasks.find((each) => each.slug === slug);
+    return [row?.questions, row?.clearPoints, row?.source];
+  };
+  assert.deepEqual(counts('metered'), [2, 1, { sessions: 'meter', questions: 'meter' }]);
+  assert.deepEqual(counts('asked'), [2, null, { sessions: 'transcripts', questions: 'transcripts' }]);
+
+  const text = ok(await report(h, WINDOW, { store }));
+  assert.match(text, /^Cost and time per task$/m);
+  assert.match(text, /^ {2}asked\s+\$0\.00\s+agent 3m\s+operator 3m\s+2 questions\s+— clear points\s+sessions and questions from transcripts$/m);
+  assert.match(text, /^ {2}metered\s+\$0\.00\s+agent 2m\s+operator 1m\s+2 questions\s+1 clear point\s+sessions and questions from meter$/m);
+  assert.match(text, /^Cost and time per lane$/m);
+  assert.match(text, /^ {2}orchestrator\s+claude-opus-5-5\s+2 runs\s+\$0\.00\s+5m$/m);
+});
+
+test('the text report shows none for empty cost sections, and costs and times in dollars, hours and minutes', async (t) => {
+  const h = home(t);
+  assert.match(ok(await report(h, WINDOW)), /^Cost and time per task\n {2}none\n\nCost and time per lane\n {2}none$/m);
+  mainSession(h, 'long', [operator(0), reply(1, { usage: { input_tokens: 3_087_500 } }), reply(125)]);
+  assert.match(ok(await report(h, WINDOW)), /^ {2}orchestrator\s+claude-opus-5-5\s+1 run\s+\$12\.35\s+2h 05m$/m);
 });

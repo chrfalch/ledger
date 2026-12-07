@@ -1437,6 +1437,12 @@ function recording(inner: LedgerStore): { store: LedgerStore; calls: string[] } 
       update: (change, now) => (note('fleet.update'), inner.fleet.update(change, now)),
       remove: (expected) => (note('fleet.remove'), inner.fleet.remove(expected)),
     },
+    meter: {
+      read: (repo, slug) => (note('meter.read', repo, slug), inner.meter.read(repo, slug)),
+      append: (repo, slug, events) => (note('meter.append', repo, slug), inner.meter.append(repo, slug, events)),
+      remove: (repo, slug, events) => (note('meter.remove', repo, slug), inner.meter.remove(repo, slug, events)),
+      logs: () => (note('meter.logs'), inner.meter.logs()),
+    },
   };
   return { store, calls };
 }

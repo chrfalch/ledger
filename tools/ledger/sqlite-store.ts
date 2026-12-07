@@ -8,8 +8,9 @@ import { fleetSettingsIn, fleetSettingsToWrite, stillHolds, type FleetSettings }
 import { checkedHost, hostRecordToWrite, parseHostRecord, type HostRecord } from './hosts.js';
 import { asLabelColour, isLabel, newLabelColours, type LabelColour } from './labels.js';
 import { ownHosts, shownSettingsFile, validHost } from './settings.js';
+import { checkedMeterEvents, heldBy, lineEvent, meterEvents, unseenMeterEvents, type MeterEvent } from './meter-log.js';
 import { parseRecord, readRecordJson, recordJson, recordToWrite, renderRecord, type TaskRecord } from './record.js';
-import { byCodeUnit, checkedAliases, findWorktree, isAsChecked, NameTaken, needsAlias, noteCreated, readable, refuseHiddenMarkdown, resolvedWorktree, type Archive, type Backlog, type LedgerCollection, type LedgerStore, type StoredLedger } from './store.js';
+import { byCodeUnit, checkedAliases, findWorktree, isAsChecked, NameTaken, needsAlias, noteCreated, readable, refuseHiddenMarkdown, resolvedWorktree, type Archive, type Backlog, type LedgerCollection, type LedgerStore, type MeterLog, type StoredLedger } from './store.js';
 import { pauseForTest } from './wait.js';
 
 // The text of a ledger from before records is UTF-8 in a BLOB: node:sqlite on Node 22 cuts a TEXT value short at a NUL
@@ -27,6 +28,17 @@ const RECORDS = `
     state TEXT GENERATED ALWAYS AS (json_extract(record, '$.state')) VIRTUAL,
     PRIMARY KEY (place, repo, name)
   ) STRICT;
+`;
+
+// A row is a line of a meter log: `event` is its JSON, the rowid its place. The append decides what is new
+// (unseenMeterEvents), so the table has no unique key, by which a row that is no meter event could block one that is.
+const METER = `
+  CREATE TABLE IF NOT EXISTS meter_events (
+    repo TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    event TEXT NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS meter_logs ON meter_events (repo, slug);
 `;
 
 const SCHEMA = `
@@ -65,6 +77,7 @@ const SCHEMA = `
     id INTEGER PRIMARY KEY CHECK (id = 1),
     settings TEXT NOT NULL
   ) STRICT;
+  ${METER}
 `;
 
 /** The database of the SQLite store. */
@@ -444,6 +457,39 @@ export function sqliteStore({ home }: { home: string }, { readOnly = false } = {
   const readFleet = (): FleetSettings | undefined => fleetSettingsIn(storedFleet(), fleetLocation);
   const writeFleet = (dispatch: unknown, now: Date): void => void run('INSERT OR REPLACE INTO fleet VALUES (1, ?)', fleetSettingsToWrite(dispatch, now));
 
+  // A database opened read-only from before meter logs has no table for them, so it has none.
+  const hasMeterTable = (): boolean => one(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meter_events'`) !== undefined;
+  const meterRows = (repo: string, slug: string): { id: number; event: MeterEvent | undefined }[] =>
+    hasMeterTable() ? all<{ id: number; event: string }>('SELECT rowid AS id, event FROM meter_events WHERE repo = ? AND slug = ? ORDER BY rowid', repo, slug).map(({ id, event }) => ({ id, event: lineEvent(event) })) : [];
+  const readMeter = (repo: string, slug: string): MeterEvent[] => meterEvents(meterRows(repo, slug).map(({ event }) => event));
+  const meter: MeterLog = {
+    read: readMeter,
+    append: (repo, slug, events) => {
+      const checked = checkedMeterEvents(events);
+      return transaction(() => {
+        const added = unseenMeterEvents(readMeter(repo, slug), checked);
+        if (added.length === 0) return [];
+        pauseForTest();
+        for (const event of added) run('INSERT INTO meter_events VALUES (?, ?, ?)', repo, slug, JSON.stringify(event));
+        return added;
+      });
+    },
+    remove: (repo, slug, events) => {
+      const held = heldBy(checkedMeterEvents(events));
+      return transaction(() => {
+        const rows = meterRows(repo, slug);
+        for (const { id, event } of rows) if (event !== undefined && held(event)) run('DELETE FROM meter_events WHERE rowid = ?', id);
+        return one('SELECT 1 FROM meter_events WHERE repo = ? AND slug = ?', repo, slug) === undefined;
+      });
+    },
+    logs: () =>
+      hasMeterTable()
+        ? all<{ repo: string; slug: string }>('SELECT DISTINCT repo, slug FROM meter_events')
+            .map(({ repo, slug }) => ({ repo, slug }))
+            .sort((a, b) => byCodeUnit(a.repo, b.repo) || byCodeUnit(a.slug, b.slug))
+        : [],
+  };
+
   function writable(place: 'backlog' | 'active'): Backlog {
     const ledgers = collection(place);
     const existing = (repo: string, slug: string): string => (ledgers.read(repo, slug) ?? fail(`${ledgers.location(repo, slug)} does not exist.`)).text;
@@ -594,6 +640,7 @@ export function sqliteStore({ home }: { home: string }, { readOnly = false } = {
           return true;
         }),
     },
+    meter,
     close: () => db.close(),
   };
 }
