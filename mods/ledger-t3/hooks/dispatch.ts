@@ -311,9 +311,15 @@ async function withLaunchNote($: EngineInterface, text: string, parent: string, 
   return noted.ok ? text : `${text} ${launchNotRecordedMessage(task.slug, parent, noted.error)}`
 }
 
+const stripTrailingSlash = (folder: string): string => (folder.length > 1 ? folder.replace(/\/+$/, '') || '/' : folder)
+
 /** This machine as the launch site of `task`: its T3 project of the task's repo, or none when T3 lists none. */
 function localSite(live: LiveMachines, { host, model, provider, runtimeMode }: LocalPick, task: DispatchTask): LaunchSite | undefined {
-  const project = live.environments[live.here]?.projects.find(({ repoKey }) => repoKey === task.key.toLowerCase())
+  const key = task.key.toLowerCase()
+  const taskPath = stripTrailingSlash(task.key)
+  const project = live.environments[live.here]?.projects.find(({ repoKey, workspaceRoot }) =>
+    repoKey !== null ? repoKey === key : workspaceRoot !== undefined && stripTrailingSlash(workspaceRoot) === taskPath,
+  )
   if (project === undefined) return undefined
   return { host, environmentId: live.here, projectId: project.id, model, provider, ...(runtimeMode === undefined ? {} : { runtimeMode }) }
 }
@@ -346,6 +352,11 @@ const T3_RELAY = /^\[T3 Code: .* sent this message, not the user\.\]$/
  * that a launch of a bare slug is caught, and refused.
  */
 export const RELAYED_HERE = /^\/ledger:go ([A-Za-z0-9_][A-Za-z0-9._-]*(?:@[^\s/]*\/\S*)?) --here(?: --from (\S+))?$/
+
+const STARTS_TASK = /^(?:go [A-Za-z0-9_][A-Za-z0-9._-]*(?:@\S+)?|\/ledger:go(?:\s.*)?)$/
+
+/** Whether a message's first line starts a ledger task in the thread it launches: a `go <slug>` resume prompt, or any /ledger:go. */
+export const startsTask = (message: string): boolean => STARTS_TASK.test(message.trimStart().split(/\r?\n/, 1)[0]?.trimEnd() ?? '')
 
 type RelayedHere = { target: string; from?: string }
 

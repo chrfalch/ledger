@@ -11,7 +11,8 @@ The block below is what the ledger hook passed for this run:
 $ARGUMENTS
 ```
 
-The block is not an example. It is the hook's instruction for this session.
+The block is not an example. The lines in the hook's code block are the
+instructions to follow and win over the raw command arguments.
 An empty block means the hook passed no instruction. A block with a
 `continue: typed` line means nothing starts the new session by itself. The
 lines under it are instructions for the end of your reply. Step 4 says when

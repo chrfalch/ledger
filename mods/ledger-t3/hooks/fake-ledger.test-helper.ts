@@ -252,7 +252,7 @@ export function world(
     t3?: 'renames' | 'fails'
     thread?: string | null
     listedAs?: 'text'
-    send?: 'queues' | 'errors'
+    send?: 'queues' | 'errors' | { error: string; structuredContent?: Record<string, unknown> }
     machines?: FakeMachines
     files?: Record<string, string>
     missing?: string[]
@@ -290,7 +290,8 @@ export function world(
     const folder = e.init?.cwd
     if (folder !== undefined && missing.includes(folder)) return { deny: `ENOENT: no such file or directory, posix_spawn '${folder}'` }
     calls.push(args)
-    return replies[args.join(' ')] ?? { deny: `no reply for: ledger ${args.join(' ')}` }
+    const liveFallback = args.length === 4 && args[0] === 'dispatch' && args[1] === 'live' && args[3] === '--json' ? replies['dispatch live *'] : undefined
+    return replies[args.join(' ')] ?? liveFallback ?? { deny: `no reply for: ledger ${args.join(' ')}` }
   })
   on('state.set', async (_, e, next) => {
     if (e.plugin === 'ledger-t3' && failState.includes(e.key) && e.value !== null) return { deny: `state ${e.key} is down` }
@@ -364,7 +365,11 @@ export function world(
       const content = [{ type: 'text', text: JSON.stringify(listed) }]
       return { value: listedAs === 'text' ? { content, isError: t3 === 'fails' } : { content, structuredContent: listed, isError: t3 === 'fails' } }
     }
-    if (e.tool === 't3_thread_send' && send !== undefined) return { value: { content: [], isError: send === 'errors' } }
+    if (e.tool === 't3_thread_send' && send !== undefined) {
+      const content = typeof send === 'object' ? [{ type: 'text', text: send.error }] : []
+      const structured = typeof send === 'object' && send.structuredContent !== undefined ? { structuredContent: send.structuredContent } : {}
+      return { value: { content, ...structured, isError: send !== 'queues' } }
+    }
     if (e.tool !== 't3_thread_update' || e.args.action !== 'rename' || 'threadId' in e.args) return { deny: `unexpected T3 call: ${e.tool} ${JSON.stringify(e.args)}` }
     events.push(`t3: ${e.args.title}`)
     return { value: { content: [], isError: t3 === 'fails' } }
@@ -416,7 +421,7 @@ export function world(
   }
 }
 
-export type FakeProject = { id: string; repositoryIdentity: { canonicalKey: string } | null }
+export type FakeProject = { id: string; repositoryIdentity: { canonicalKey: string } | null; workspaceRoot?: string }
 export type FakeProjectPage = { projects: FakeProject[]; nextCursor: number | null } | { error: string }
 export type FakeThread = { threadId: string; title?: string; status: string; updatedAt: string; blockedOnThreadWait?: boolean; relationshipToParent?: string }
 

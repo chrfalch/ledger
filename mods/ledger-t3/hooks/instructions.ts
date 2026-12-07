@@ -105,6 +105,10 @@ export const DISPATCH_UNPICKED = `/ledger:go --dispatch and --here answer the op
 export const LAUNCH_FROM_SUBAGENT =
   "Only the main session can launch a T3 thread that runs /ledger:go <slug>@<key> --here, as only it holds the operator's pick of the machine. Nothing was launched."
 
+/** The deny for a T3 launch whose message starts a task any other way than the --here message launchT3Thread sends. */
+export const UNTRACKED_TASK_LAUNCH =
+  'Nothing was launched. A thread started with this message does not record which thread started it, so its questions would never reach this thread. To start the children of a parent task, run /ledger:go <parent>, which launches each child that is ready. To start one task on another machine, run /ledger:go <slug> --dispatch.'
+
 /** Beside a prompt in which a T3 thread starts a task here; the model may run its /ledger:go --here this turn. */
 export const relayedHereMessage = (target: string, from?: string): string =>
   `${from === undefined ? 'Another machine picked this machine' : 'The T3 thread of its parent task picked this machine'} for ${target} and started this thread for it. Run /ledger:go ${target} --here${from === undefined ? '' : ` --from ${from}`} now with the Skill tool, before anything else.`
@@ -206,7 +210,7 @@ export const childPickLaterMessage = (task: DispatchTask, host: string, parent: 
   `${task.slug} also waits for the operator's pick of a machine, ${host}. Only one pick is asked at a time, so it is asked at the next /ledger:go ${parent}. Nothing was started for it.`
 
 /** What the parent's agent does while its children run, each in a T3 thread that sends this thread its questions. */
-const parentRunInstructions = (parent: string): string => `Each child thread sends its questions to this thread, not to the operator. A question arrives as a message that names the child task, its T3 thread and the question with its options. Do not start a child here, and do not launch a child thread by any route other than /ledger:go <child> --dispatch after the operator's pick of a machine: the hook refuses it.
+const parentRunInstructions = (parent: string): string => `Each child thread sends its questions to this thread, not to the operator. A question arrives as a message that names the child task, its T3 thread and the question with its options. Do not start a child here, and do not launch a child thread by any route other than /ledger:go ${parent} or /ledger:go <child> --dispatch after the operator's pick of a machine: the hook refuses a launch whose message starts a task.
 
 When a child asks:
 - A question about a merge, about the machine to start a task on, or about a command that exited 6 goes to the operator, even when an option is marked "(Recommended)".

@@ -215,7 +215,7 @@ export function commitsAhead(folder: string, base: string, head = 'HEAD'): numbe
 const porcelain = (folder: string, ...flags: string[]): string[] | undefined => git(folder, 'status', '--porcelain', ...flags)?.split('\n').filter((entry) => entry !== '');
 
 /** One `git status --porcelain` line per changed or untracked file. */
-export const changedFiles = (folder: string): string[] | undefined => porcelain(folder);
+export const changedFiles = (folder: string, ...flags: string[]): string[] | undefined => porcelain(folder, ...flags);
 
 /** The ignored files and folders of a checkout, relative to its top; a folder ends in /. Paths git had to quote are left out. */
 export const ignoredPaths = (folder: string): string[] | undefined =>

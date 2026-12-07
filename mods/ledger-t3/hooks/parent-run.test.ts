@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, ran, session, started, world, type FakeMachines, type Reply } from './fake-ledger.test-helper'
-import { childAskHereMessage, childPickMessage, launchedMessage, launchFailedMessage, launchUnpickedMessage, parentRunFailedMessage } from './instructions'
+import { childAskHereMessage, childPickMessage, launchedMessage, launchFailedMessage, launchUnpickedMessage, noLocalProjectMessage, parentRunFailedMessage } from './instructions'
 
 // /ledger:go of a parent in T3 starts each child that `ledger tree run` names in a T3 thread of its own, which asks this
 // thread, not the operator, its questions; the session stays on the parent.
@@ -301,6 +301,58 @@ test('/ledger:go of a parent launches a child picked for this machine with the r
   await goEpic($, w, 'typed')
 
   expect(w.launches.map(({ environmentId, runtimeMode }) => ({ environmentId, runtimeMode }))).toEqual([{ environmentId: HERE, runtimeMode: 'approval-required' }])
+})
+
+const SCRATCH = '/Users/me/scratch'
+const localPick = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }
+
+function scratchParentWorld(on: On, taskPath: string, projects: FakeMachines['projects'][string], replies: Record<string, Reply> = {}) {
+  mock.clock(on, { now: Date.parse(NOW) })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  const task = { slug: 'c1', key: taskPath, main: taskPath }
+  const w = world(
+    on,
+    {
+      [SESSION]: session(MAIN),
+      'dispatch live *': done({ file: '/home/.claude/ledger-live.json' }),
+      'tree run epic --json': done({ parent: 'epic', limit: 2, running: [], start: [task] }),
+      [`dispatch pick c1@${taskPath} --json`]: done({ pick: localPick, ask: true, candidates, excluded: [], task }),
+      ...replies,
+    },
+    { cwd: MAIN, machines: { ...MACHINES, projects: { ...MACHINES.projects, [HERE]: projects } } },
+  )
+  return { w, task }
+}
+
+test('/ledger:go of a parent launches a path-keyed child picked for this machine in a no-identity project whose workspaceRoot matches', plugins, async ($, on) => {
+  const note = launchNote('c1', HERE)
+  const project = { id: 'p-scratch', repositoryIdentity: null, workspaceRoot: `${SCRATCH}/` }
+  const { w, task } = scratchParentWorld(on, SCRATCH, [project], noted(note))
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toEqual([
+    { environmentId: HERE, projectId: project.id, title: task.slug, modelSelection: { instanceId: localPick.provider, model: localPick.model }, message: `/ledger:go ${task.slug}@${task.key} --here --from ${FROM}` },
+  ])
+  expect(noteCalls(w)).toEqual([note])
+})
+
+test('/ledger:go of a parent prints the no-project message for a path-keyed child whose path matches no project on this machine', plugins, async ($, on) => {
+  const { w, task } = scratchParentWorld(on, SCRATCH, [{ id: 'p-other', repositoryIdentity: null, workspaceRoot: '/Users/me/other' }])
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toEqual([])
+  expect(goMdArgs(w, 'typed')).toContain(`child: ${noLocalProjectMessage(task, localPick.host)}`)
+})
+
+test('/ledger:go of a parent matches a project with a repoKey only by repoKey, not by workspaceRoot', plugins, async ($, on) => {
+  const { w, task } = scratchParentWorld(on, SCRATCH, [{ id: 'p-remote', repositoryIdentity: { canonicalKey: REPO_KEY }, workspaceRoot: SCRATCH }])
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toEqual([])
+  expect(goMdArgs(w, 'typed')).toContain(`child: ${noLocalProjectMessage(task, localPick.host)}`)
 })
 
 const HEAVY_REASON = 'A heavy task needs 32 GB of memory, and no machine that can take it has that much: this machine has 16 GB.'

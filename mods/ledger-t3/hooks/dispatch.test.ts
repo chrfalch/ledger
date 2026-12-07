@@ -980,22 +980,65 @@ for (const [later, refused] of [
   })
 }
 
-test('a subagent may launch a T3 thread whose message is no /ledger:go --here', plugins, async ($, on) => {
+test('a subagent may launch a T3 thread whose message starts no task', plugins, async ($, on) => {
   const f = launchWorld(on)
 
-  const answer = await $.tool.call({ tool: T3_LAUNCH, title: 'kid', message: 'go kid', agentId: 'a1' })
+  const answer = await $.tool.call({ tool: T3_LAUNCH, title: 'kid', message: 'Fix the login bug', agentId: 'a1' })
 
   expect(answer.deny).toBeUndefined()
   expect(f.launched).toEqual(['here'])
 })
 
-test('a T3 launch whose message is no /ledger:go --here needs no pick', plugins, async ($, on) => {
+test('a T3 launch whose message starts no task needs no pick', plugins, async ($, on) => {
   const f = launchWorld(on)
 
-  const answer = await $.tool.call({ tool: T3_LAUNCH, title: 'kid', message: 'go kid', workspaceStrategy: { type: 'existing_worktree', worktreePath: worktreeOf('kid') } })
+  const answer = await $.tool.call({ tool: T3_LAUNCH, title: 'kid', message: 'Fix the login bug', workspaceStrategy: { type: 'existing_worktree', worktreePath: worktreeOf('kid') } })
 
   expect(answer.deny).toBeUndefined()
   expect(f.launched).toEqual(['here'])
+})
+
+for (const message of ['go ahead and fix the bug', 'Fix the login bug', 'good morning', 'go', '/ledger:goal kid', 'Read this first.\ngo kid', 42]) {
+  test(`a T3 launch whose message is ${JSON.stringify(message)} starts no task and passes`, plugins, async ($, on) => {
+    const f = launchWorld(on)
+
+    const answer = await $.tool.call({ tool: T3_LAUNCH, title: 'kid', message })
+
+    expect(answer.deny).toBeUndefined()
+    expect(f.launched).toEqual(['here'])
+  })
+}
+
+// A thread started any other way has no `started by` in its ledger, so its questions never reach the thread that started it.
+for (const [message, agentId] of [
+  ['go kid', undefined],
+  ['  go kid  \nthanks', undefined],
+  ['go kid@github.com/me/repo', undefined],
+  ['go kid', 'a1'],
+  ['/ledger:go kid', undefined],
+  ['/ledger:go epic', undefined],
+  ['/ledger:go', undefined],
+  ['/ledger:go kid@github.com/me/repo --here\nthen stop', undefined],
+] as const) {
+  test(`a T3 launch whose message is ${JSON.stringify(message)}${agentId === undefined ? '' : ' from a subagent'} starts an untracked task and is refused`, plugins, async ($, on) => {
+    const f = launchWorld(on)
+
+    const answer = await $.tool.call({ tool: T3_LAUNCH, title: 'kid', message, ...(agentId === undefined ? {} : { agentId }) })
+
+    expect(answer.deny).toMatch(/Nothing was launched/)
+    expect(answer.deny).toContain('/ledger:go <parent>')
+    expect(answer.deny).toContain('/ledger:go <slug> --dispatch')
+    expect(f.launched).toEqual([])
+  })
+}
+
+test('a T3 launch of /ledger:go kid@<key> --here --from <thread>@<environment> is still checked against the pick', plugins, async ($, on) => {
+  const f = launchWorld(on)
+
+  const answer = await $.tool.call(launchKid('env-mini', '/ledger:go kid@github.com/me/repo --here --from T@E'))
+
+  expect(answer.deny).toBe(launchUnpickedMessage(KID_TARGET))
+  expect(f.launched).toEqual([])
 })
 
 // The pass that lets this session's own launch of a pick by its t3_thread_launch hook

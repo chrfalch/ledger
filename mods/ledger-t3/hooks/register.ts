@@ -10,6 +10,7 @@ import {
   offerWritten,
   RELAYED_HERE,
   relayedHere,
+  startsTask,
   takeDispatch,
   takeGoStart,
   takeGoToken,
@@ -35,6 +36,7 @@ import {
   prWatchInstruction,
   queueInstruction,
   statusFailedMessage,
+  UNTRACKED_TASK_LAUNCH,
 } from './instructions'
 import { readSession, type Session } from './session'
 import { isLedgerRetire, runsDispatchPick, runsLedgerRetire, runsLedgerTaskPr } from './shell'
@@ -406,10 +408,12 @@ export const register: Register = on => {
   }).catch(async ($, e, next) => next(e))
 
   // The receiving machine runs a launch's /ledger:go --here with no pick of its own, so only this mod's own launch passes,
-  // or a launch to the machine the operator picked.
+  // or a launch to the machine the operator picked. Any other task start is refused: its thread records no started-by,
+  // so the child's questions would never reach the parent.
   on('tool.call', { tool: 'mcp__t3-code__t3_thread_launch' }, async ($, e, next) => {
-    const target = typeof e.message === 'string' ? RELAYED_HERE.exec(e.message.trim())?.[1] : undefined
-    if (target === undefined) return next(e)
+    const message = typeof e.message === 'string' ? e.message.trim() : undefined
+    const target = message === undefined ? undefined : RELAYED_HERE.exec(message)?.[1]
+    if (target === undefined) return message !== undefined && startsTask(message) ? { deny: UNTRACKED_TASK_LAUNCH } : next(e)
     // Before the approval is checked, so that a subagent cannot use up the main session's pick.
     if (e.agentId !== undefined) return { deny: LAUNCH_FROM_SUBAGENT }
     if (await takeSelfLaunch($, target, e.environmentId)) return next(e)
