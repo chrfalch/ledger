@@ -6,7 +6,9 @@ import { fail, Failure } from './failure.js';
 import { exists, writeAtomic } from './files.js';
 import { withLock } from './lock.js';
 import { ledgerPaths } from './paths.js';
+import type { HostRecord } from './hosts.js';
 import { runConsole } from './run-io.js';
+import type { Hosts } from './store.js';
 
 export const STORAGES = ['file', 'sqlite', 'git'] as const;
 export type Storage = (typeof STORAGES)[number];
@@ -278,10 +280,26 @@ export function readLinkBase(home: string): string | undefined {
   return fail(`"linkBase" in ${shownSettingsFile(home)} must be an absolute http or https address with no query, hash or parenthesis, such as "http://localhost:7420", not ${JSON.stringify(linkBase)}.`);
 }
 
-/** readLinkBase, but undefined where it fails: a broken setting costs a reader only its links. */
-export function readLinkBaseOrNone(home: string): string | undefined {
+/** The one host record with a hub address, which task names link to without "linkBase"; undefined with none. Fails for two or more, naming their hosts. */
+export function hubHostRecord(home: string, hosts: Pick<Hosts, 'list'>): HostRecord | undefined {
+  const hubs = hosts.list().filter(({ serveHub }) => serveHub !== undefined);
+  if (hubs.length < 2) return hubs[0];
+  const named = new Intl.ListFormat('en', { type: 'conjunction' }).format(hubs.map(({ host }) => host));
+  return fail(
+    `The host records of ${named} each have a hub address, so which one task names link to is unclear. Run ledger serve uninstall on all but one of them, or set "linkBase" in ${shownSettingsFile(home)}.`,
+  );
+}
+
+/**
+ * Where task names link to: "linkBase", else the hub address of the one host record that has one; undefined with
+ * neither. Fails for a broken "linkBase", and for two or more records with a hub address, naming their hosts.
+ */
+export const resolveLinkBase = (home: string, hosts: Pick<Hosts, 'list'>): string | undefined => readLinkBase(home) ?? hubHostRecord(home, hosts)?.serveHub;
+
+/** resolveLinkBase, but undefined where it fails: a broken setting costs a reader only its links. */
+export function readLinkBaseOrNone(home: string, hosts: Pick<Hosts, 'list'>): string | undefined {
   try {
-    return readLinkBase(home);
+    return resolveLinkBase(home, hosts);
   } catch (error) {
     if (error instanceof Failure) return undefined;
     throw error;
@@ -298,4 +316,89 @@ export function setLinkBaseIfUnset(home: string, linkBase: string): boolean {
     writeAtomic(file, `${JSON.stringify({ ...settings, linkBase }, null, 2)}\n`);
     return true;
   });
+}
+
+/** The Mac the other devices reach `ledger serve` on through Tailscale Serve: its MagicDNS name, and the tailnet logins it serves. */
+export type ServeHub = { name: string; logins: string[] };
+
+/** The one login Tailscale gives every tagged device, so it names no person. */
+export const TAGGED_DEVICES = 'tagged-devices';
+
+const DNS_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
+
+/** A DNS name in lowercase, with no scheme, port, path or trailing dot. */
+export const isDnsName = (text: string): boolean => text.length <= 253 && new RegExp(`^${DNS_LABEL}(?:\\.${DNS_LABEL})*$`).test(text);
+
+const SERVE_FIX = 'Fix it, or delete it to use the default settings.';
+
+function serveSettings(home: string): Record<string, unknown> {
+  const { serve = {} } = readSettings(home, SERVE_FIX) ?? {};
+  return isObject(serve) ? serve : fail(`"serve" in ${shownSettingsFile(home)} must be a JSON object.`);
+}
+
+/** "serve.hub" in ~/.claude/ledger-settings.json, which ledger serve install --tailscale sets; undefined without it. */
+export function readServeHub(home: string): ServeHub | undefined {
+  const { hub } = serveSettings(home);
+  if (hub === undefined) return undefined;
+  const invalid = (key: string, allowed: string): never => fail(`"${key}" in ${shownSettingsFile(home)} must be ${allowed}.`);
+  if (!isObject(hub)) return invalid('serve.hub', 'a JSON object with a name and logins, such as {"name": "mini.tail1234.ts.net", "logins": ["me@example.com"]}');
+  const { name, logins } = hub;
+  if (typeof name !== 'string' || !isDnsName(name)) {
+    return invalid('serve.hub.name', `the DNS name of this Mac in lowercase, with no scheme, port or path, such as "mini.tail1234.ts.net", not ${JSON.stringify(name ?? null)}`);
+  }
+  const isPersonLogin = (login: unknown): login is string => typeof login === 'string' && login.trim() !== '' && login !== TAGGED_DEVICES;
+  if (!Array.isArray(logins) || logins.length === 0 || !logins.every(isPersonLogin)) {
+    return invalid('serve.hub.logins', `a nonempty array of the tailnet logins of people, such as ["me@example.com"]; not "${TAGGED_DEVICES}", which Tailscale gives every tagged device`);
+  }
+  return { name, logins };
+}
+
+/**
+ * The port that ledger serve on `port` listens on for Tailscale Serve, the hub port: "serve.hubPort", else the port
+ * after `port`. Fails for one that is no port, or is `port`.
+ */
+export function readHubPort(home: string, port: number): number {
+  const { hubPort = port + 1 } = serveSettings(home);
+  if (typeof hubPort === 'number' && Number.isInteger(hubPort) && hubPort >= 1 && hubPort <= 65_535 && hubPort !== port) return hubPort;
+  return fail(
+    `The hub port, "serve.hubPort" in ${shownSettingsFile(home)} or else the port after that of the server, must be a whole number from 1 to 65535 other than ${port}, the port of the server, not ${JSON.stringify(hubPort)}.`,
+  );
+}
+
+/** Rewrites "serve" in the settings file with `change`, keeping every other key; gives whether it changed. Reads under the lock, as setLinkBaseIfUnset does. */
+function changeServe(home: string, change: (serve: Record<string, unknown>) => Record<string, unknown>): boolean {
+  const file = settingsFile(home);
+  mkdirSync(path.dirname(file), { recursive: true });
+  return withLock(file, () => {
+    const serve = serveSettings(home);
+    const next = change(serve);
+    if (JSON.stringify(next) === JSON.stringify(serve)) return false;
+    writeAtomic(file, `${JSON.stringify({ ...readSettings(home, SERVE_FIX), serve: next }, null, 2)}\n`);
+    return true;
+  });
+}
+
+/** Sets "serve.hub" to `hub`, with the logins a hub of the same name already had; gives whether the settings changed. */
+export function setServeHub(home: string, hub: ServeHub): boolean {
+  const current = readServeHub(home);
+  const logins = current?.name === hub.name ? [...new Set([...current.logins, ...hub.logins])] : hub.logins;
+  return changeServe(home, (serve) => ({ ...serve, hub: { name: hub.name, logins } }));
+}
+
+/** Notes that ledger serve install --tailscale had Tailscale Serve forward https 443 to `target`, so that uninstall turns off that forward and no other. */
+export function noteTailscaleServe(home: string, target: string): void {
+  changeServe(home, (serve) => ({ ...serve, tailscaleServe: target }));
+}
+
+/** Where ledger serve install --tailscale had Tailscale Serve forward https 443, until an uninstall turns it off; undefined without it. */
+export function tailscaleServeTarget(home: string): string | undefined {
+  const { tailscaleServe } = serveSettings(home);
+  return typeof tailscaleServe === 'string' ? tailscaleServe : undefined;
+}
+
+export const tailscaleServeSetUp = (home: string): boolean => tailscaleServeTarget(home) !== undefined;
+
+/** Forgets that ledger serve install --tailscale set up Tailscale Serve; "serve.hub" stays, as "linkBase" does. */
+export function forgetTailscaleServe(home: string): void {
+  changeServe(home, ({ tailscaleServe: _reset, ...serve }) => serve);
 }
