@@ -2187,3 +2187,131 @@ test('ledger retire --repo marks the parent of a child that names no main as ret
   const parent = store.backlog.read(KERB, 'ios-game-sound')?.text ?? assert.fail('the parent is gone');
   assert.match(parent, new RegExp(`^- ${child} @ ${exact.replaceAll('/', '\\/')} \\(retired ${today()}\\)$`, 'm'));
 });
+
+test('ledger retire and abandon do not count .claude/build-folders-pruned as an uncommitted change when .claude is not gitignored', (t) => {
+  const h = home(t);
+  const app = repository(h, path.join(h, 'repos/app'));
+  worktreeTask(h, app, { slug: 'fix-login' });
+  const fixWorktree = worktreeOf(app, 'fix-login');
+  mkdirSync(path.join(fixWorktree, '.claude'), { recursive: true });
+  const fixMarker = path.join(fixWorktree, '.claude/build-folders-pruned');
+  writeFileSync(fixMarker, 'pruned\n');
+
+  const plan = JSON.parse(ok(ledger(h, app, 'task', 'retire', 'fix-login', '--dry-run', '--json')));
+  assert.equal(plan.worktree.dirty, 0);
+  assert.equal(plan.blocked, false);
+  assert.deepEqual(plan.blockers, []);
+  assert.equal(existsSync(fixMarker), true);
+
+  ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  assert.equal(existsSync(fixWorktree), false);
+  assert.deepEqual(archiveList(h, app), [`${today()}-fix-login.json`]);
+
+  worktreeTask(h, app, { slug: 'drop-login' });
+  const dropWorktree = worktreeOf(app, 'drop-login');
+  mkdirSync(path.join(dropWorktree, '.claude'), { recursive: true });
+  writeFileSync(path.join(dropWorktree, '.claude/build-folders-pruned'), 'pruned\n');
+
+  ok(ledger(h, app, 'task', 'abandon', 'drop-login', '--reason', 'no longer needed'));
+  assert.equal(existsSync(dropWorktree), false);
+});
+
+test('ledger retire still counts any other uncommitted file alongside .claude/build-folders-pruned, inside or outside .claude', (t) => {
+  const h = home(t);
+  const app = repository(h, path.join(h, 'repos/app'));
+  worktreeTask(h, app, { slug: 'inside' });
+  const inside = worktreeOf(app, 'inside');
+  mkdirSync(path.join(inside, '.claude'), { recursive: true });
+  writeFileSync(path.join(inside, '.claude/build-folders-pruned'), 'pruned\n');
+  writeFileSync(path.join(inside, '.claude/extra.txt'), 'keep\n');
+  needsOperator(ledger(h, app, 'task', 'retire', 'inside'), /^Not retired: it has 1 uncommitted change\. Add --force/m);
+
+  worktreeTask(h, app, { slug: 'outside' });
+  const outside = worktreeOf(app, 'outside');
+  mkdirSync(path.join(outside, '.claude'), { recursive: true });
+  writeFileSync(path.join(outside, '.claude/build-folders-pruned'), 'pruned\n');
+  writeFileSync(path.join(outside, 'scratch.txt'), 'wip\n');
+  needsOperator(ledger(h, app, 'task', 'retire', 'outside'), /^Not retired: it has 1 uncommitted change\. Add --force/m);
+});
+
+test('ledger retire still blocks on an untracked file when status.showUntrackedFiles is no', (t) => {
+  const h = home(t);
+  const app = repository(h, path.join(h, 'repos/app'));
+  worktreeTask(h, app, { slug: 'hidden-untracked' });
+  const worktree = worktreeOf(app, 'hidden-untracked');
+  git(h, worktree, 'config', 'status.showUntrackedFiles', 'no');
+  writeFileSync(path.join(worktree, 'draft.txt'), 'wip\n');
+
+  const plan = JSON.parse(ok(ledger(h, app, 'task', 'retire', 'hidden-untracked', '--dry-run', '--json')));
+  assert.equal(plan.worktree.dirty, 1);
+  assert.equal(plan.blocked, true);
+
+  needsOperator(ledger(h, app, 'task', 'retire', 'hidden-untracked'), /^Not retired: it has 1 uncommitted change\. Add --force/m);
+  assert.equal(existsSync(worktree), true);
+});
+
+test('ledger retire counts a staged .claude/build-folders-pruned as an uncommitted change in both dry run and real run', (t) => {
+  const h = home(t);
+  const app = repository(h, path.join(h, 'repos/app'));
+  worktreeTask(h, app, { slug: 'staged-marker' });
+  const worktree = worktreeOf(app, 'staged-marker');
+  mkdirSync(path.join(worktree, '.claude'), { recursive: true });
+  writeFileSync(path.join(worktree, '.claude/build-folders-pruned'), 'pruned\n');
+  git(h, worktree, 'add', '.claude/build-folders-pruned');
+
+  const plan = JSON.parse(ok(ledger(h, app, 'task', 'retire', 'staged-marker', '--dry-run', '--json')));
+  assert.equal(plan.worktree.dirty, 1);
+  assert.equal(plan.blocked, true);
+
+  needsOperator(ledger(h, app, 'task', 'retire', 'staged-marker'), /^Not retired: it has 1 uncommitted change\. Add --force/m);
+  assert.equal(existsSync(worktree), true);
+});
+
+test('ledger retire of a done task with an unmerged branch retires without --force and keeps the branch', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  const worktree = worktreeOf(app, 'fix-login');
+  const head = commitIn(h, worktree);
+  noPr(h);
+  ok(ledger(h, app, 'task', 'done', 'fix-login'));
+
+  const plan = JSON.parse(ok(ledger(h, app, 'task', 'retire', 'fix-login', '--dry-run', '--json')));
+  assert.equal(plan.blocked, false);
+  assert.deepEqual(plan.blockers, []);
+
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  assert.match(stdout, /kept +branch me\/fix-login, because it is not merged/);
+  assert.equal(existsSync(worktree), false);
+  assert.equal(git(h, app, 'rev-parse', 'me/fix-login'), head);
+  assert.deepEqual(archiveList(h, app), [`${today()}-fix-login.json`]);
+});
+
+test('ledger retire of a task that is not done still refuses an unmerged branch without --force', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  const worktree = worktreeOf(app, 'fix-login');
+  commitIn(h, worktree);
+  noPr(h);
+
+  needsOperator(ledger(h, app, 'task', 'retire', 'fix-login'), /^Not retired: its branch is not merged\. Add --force/m);
+  assert.equal(existsSync(worktree), true);
+});
+
+test('ledger retire of a done task on a detached HEAD with unmerged commits still refuses without --force', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  const worktree = worktreeOf(app, 'fix-login');
+  git(h, worktree, 'checkout', '--quiet', '--detach');
+  commitIn(h, worktree);
+  noPr(h);
+  ok(ledger(h, app, 'task', 'done', 'fix-login'));
+
+  const plan = JSON.parse(ok(ledger(h, app, 'task', 'retire', 'fix-login', '--dry-run', '--json')));
+  assert.deepEqual(plan.blockers.map(({ kind, forceable }: { kind: string; forceable: boolean }) => ({ kind, forceable })), [{ kind: 'unmerged', forceable: true }]);
+  assert.match(plan.blockers[0].reason, /would be lost/);
+
+  needsOperator(ledger(h, app, 'task', 'retire', 'fix-login'), /^Not retired: .*would be lost\. Add --force to retire it anyway\./m);
+  assert.equal(existsSync(worktree), true);
+  ok(ledger(h, app, 'task', 'retire', 'fix-login', '--force'));
+  assert.equal(existsSync(worktree), false);
+});

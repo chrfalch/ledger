@@ -27,7 +27,7 @@ export async function callT3($: EngineInterface, tool: string, args: Record<stri
   }
 }
 
-type LiveProject = { id: string; repoKey: string | null }
+type LiveProject = { id: string; repoKey: string | null; workspaceRoot?: string }
 type LiveEnvironment = { reachable: boolean; busy: number | null; projects: LiveProject[] }
 export type LiveMachines = { here: string; environments: Record<string, LiveEnvironment> }
 
@@ -47,7 +47,8 @@ function liveProject(project: unknown): LiveProject[] {
   if (!isRecord(project) || typeof project.id !== 'string' || project.id === '') return []
   const identity = project.repositoryIdentity
   const key = isRecord(identity) && typeof identity.canonicalKey === 'string' && identity.canonicalKey !== '' ? identity.canonicalKey.toLowerCase() : null
-  return [{ id: project.id, repoKey: key }]
+  const root = typeof project.workspaceRoot === 'string' && project.workspaceRoot !== '' ? project.workspaceRoot : undefined
+  return [{ id: project.id, repoKey: key, ...(root === undefined ? {} : { workspaceRoot: root }) }]
 }
 
 /** Bounds the pages read, so that a server whose next cursor never ends cannot keep the hook waiting. */
@@ -222,8 +223,19 @@ export async function currentT3ThreadId($: EngineInterface): Promise<string | un
  */
 export async function queueInFreshT3Run($: EngineInterface, threadId: string, text: string): Promise<{ queued: true } | { error: string }> {
   try {
-    const { isError } = await $.mcp.call('t3-code', 't3_thread_send', { threadId, message: text, mode: 'queue', freshContext: true })
-    return isError ? { error: 't3_thread_send answered with an error' } : { queued: true }
+    const { content, isError, structuredContent } = await $.mcp.call('t3-code', 't3_thread_send', { threadId, message: text, mode: 'queue', freshContext: true })
+    if (!isError) return { queued: true }
+    const detail = content
+      .flatMap(block => (block.type === 'text' && block.text.trim() !== '' ? [block.text.trim()] : []))
+      .join(' ')
+    const structured = isRecord(structuredContent) && typeof structuredContent.message === 'string' ? structuredContent.message.trim() : ''
+    const parsedDetail = structured === '' ? parsed(detail) : undefined
+    const parsedMessage = isRecord(parsedDetail) && typeof parsedDetail.message === 'string' ? parsedDetail.message.trim() : ''
+    const parts = structured !== ''
+      ? detail !== '' && detail !== structured ? [structured, detail] : [structured]
+      : [parsedMessage !== '' ? parsedMessage : detail].filter(part => part !== '')
+    const reason = parts.join(': ')
+    return { error: reason !== '' ? `t3_thread_send answered with an error: ${reason}` : 't3_thread_send answered with an error' }
   } catch (error) {
     return { error: message(error) }
   }

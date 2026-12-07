@@ -9,6 +9,9 @@ The ledger hook replaces the argument with two or more lines:
 $ARGUMENTS
 ```
 
+The lines in the hook's code block are the instructions to follow and win
+over the raw command arguments.
+
 - `task:` is the slug of the task to switch to. Do not start that
   task in this session: the next session does.
 - `ledger:` is this session's task as `ledger notes --task` takes it, or

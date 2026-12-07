@@ -381,6 +381,46 @@ for (const [what, send, why] of [
   })
 }
 
+test("a go the add-on queues that T3 answers with an error carries T3's error text in the log line", engine, async ($, on) => {
+  const w = world(on, GO_KID, { ...inT3, send: { error: 'boom-reason' } })
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+
+  expect(sends(w)).toEqual([SEND_GO_KID])
+  expect(w.completed).toEqual([{ ...GO_ARM, phase: 'complete' }])
+  expect(w.events.at(-1)).toBe('clear')
+  expect(logs(w)).toHaveLength(1)
+  expect(logs(w)[0]).toContain('boom-reason')
+})
+
+test("a go the add-on queues that T3 answers with structuredContent.message and text detail keeps both in the log line", engine, async ($, on) => {
+  const w = world(on, GO_KID, { ...inT3, send: { error: 'boom-detail', structuredContent: { message: 'Request failed' } } })
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+
+  expect(sends(w)).toEqual([SEND_GO_KID])
+  expect(w.completed).toEqual([{ ...GO_ARM, phase: 'complete' }])
+  expect(w.events.at(-1)).toBe('clear')
+  expect(logs(w)).toHaveLength(1)
+  expect(logs(w)[0]).toContain('Request failed')
+  expect(logs(w)[0]).toContain('boom-detail')
+})
+
+test("a go the add-on queues that T3 answers with equal structuredContent.message and text content does not duplicate the text", engine, async ($, on) => {
+  const w = world(on, GO_KID, { ...inT3, send: { error: 'Request failed', structuredContent: { message: 'Request failed' } } })
+
+  await $.session.start(sdkStart)
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.turn.complete(turnEnd)
+
+  expect(logs(w)).toHaveLength(1)
+  expect(logs(w)[0]?.match(/Request failed/g)).toHaveLength(1)
+})
+
 const noThread = {
   'outside T3, where there is no t3-code server': [{ cwd: CWD }, /t3-code/],
   'when t3_thread_list answers with an error': [{ cwd: CWD, t3: 'fails' }, /t3_thread_list/],

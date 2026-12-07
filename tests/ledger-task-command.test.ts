@@ -341,6 +341,13 @@ test('/ledger:next and /ledger:close ask the operator with AskUserQuestion, "I f
   }
 });
 
+test('/ledger:go and /ledger:next say the lines in the hook code block are the instructions to follow and win over raw command arguments', () => {
+  for (const file of ['go.md', 'next.md']) {
+    const normalized = read(`mods/ledger/commands/${file}`).replace(/\s+/g, ' ');
+    assert.match(normalized, /lines in the hook's code block are the instructions to follow and win over the raw command arguments/i, file);
+  }
+});
+
 test('no ledger mod command names a removed script', () => {
   for (const file of ['go.md', 'task.md', 'update.md', 'close.md', 'next.md', 'park.md']) {
     assert.doesNotMatch(read(`mods/ledger/commands/${file}`), /cc-task-new|cc-ledger-parent|cc-ledgers|cc-worktree-retire|cc-ledger-dashboard/, file);

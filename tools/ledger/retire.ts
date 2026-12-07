@@ -1,4 +1,4 @@
-import { accessSync, constants, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { cleanOrphans, freedLine } from './cleanup.js';
 import { markRetired, putChildReport, setLocationBullet, withoutClaim } from './edit.js';
@@ -31,7 +31,7 @@ import { keyAndAliases, type Archive, type LedgerStore } from './store.js';
 import { namedRepos } from './show.js';
 import { asWritten, findNamed, findNamedOfOneRepo, findTasks, inRepo, isCheckoutOf, locateChild, mainNamedByParent, mainsHere, namedChildren, retiredCopyOf, sameTask, storedMainHere, storedRepoOf, storedTasks, type MainHere, type RepoOf, type Task } from './tasks.js';
 import { plural } from './views.js';
-import { below, comesBack, deleteInBackground, linkAboveBuildFolders, removedWorktreeXcodeFolder, xcodeFolderOf } from './worktrees.js';
+import { below, comesBack, deleteInBackground, linkAboveBuildFolders, PRUNED_MARKER, removedWorktreeXcodeFolder, xcodeFolderOf } from './worktrees.js';
 import { readLedger, shellWord, today, updateLedger, type Context } from './write.js';
 
 /** bin/ledger as one shell word, so the commands that messages name can be pasted as they are. */
@@ -43,7 +43,7 @@ type Ref = { slug: string; main: string };
  * What git and gh tell about a worktree. `ahead` is undefined when git could not count, `mergedHeads` when gh could not
  * tell. `openPr` is the number of the branch's open PR, asked for only when the branch is not merged.
  */
-export type BranchState = { branch?: string; head?: string; defaultBranch: string; ahead?: number; dirty: number; mergedHeads?: string[]; openPr?: number };
+export type BranchState = { branch?: string; head?: string; defaultBranch: string; ahead?: number; dirty: number; untrackedPrunedMarker?: boolean; mergedHeads?: string[]; openPr?: number };
 
 /**
  * Why the evidence cannot be archived whole. A link whose text leaves the folder dangles in the archive, where the folder
@@ -316,7 +316,7 @@ export function planRetire(facts: RetireFacts, { force }: { force: boolean }): R
     if (worktree.state.dirty > 0) blockers.push({ kind: 'dirty', count: worktree.state.dirty });
     if (worktree.ignored.length > 0) blockers.push({ kind: 'ignored', paths: worktree.ignored });
     if (!isMerged(worktree.state)) {
-      if (facts.command.verb === 'retire') blockers.push({ kind: 'unmerged' });
+      if (facts.command.verb === 'retire' && task.status !== 'done') blockers.push({ kind: 'unmerged' });
       else if (worktree.state.branch === undefined) blockers.push({ kind: 'unmerged', detached: true });
     }
     if (worktree.evidenceProblem !== undefined) blockers.push(worktree.evidenceProblem);
@@ -397,9 +397,19 @@ function defaultBranchOf(main: string, warnings: string[], verb: Verb): string {
   return 'main';
 }
 
+const PRUNED_MARKER_UNTRACKED = `?? .claude/${PRUNED_MARKER}`;
+
+/** Untracked work must still block a non-force retire under status.showUntrackedFiles=no, while the tool's own untracked auto-prune marker must not. */
+function retireChanges(folder: string): { dirty: number; untrackedPrunedMarker: boolean } {
+  const entries = changedFiles(folder, '--untracked-files=all') ?? fail(`Could not read the state of ${folder}: git status failed.`);
+  const kept = entries.filter((entry) => entry !== PRUNED_MARKER_UNTRACKED);
+  return { dirty: kept.length, untrackedPrunedMarker: kept.length !== entries.length };
+}
+
 function stateFacts(folder: string, main: string, warnings: string[], verb: Verb): BranchState {
-  const changes = changedFiles(folder) ?? fail(`Could not read the state of ${folder}: git status failed.`);
-  return branchState(folder, main, currentBranch(folder), commitOf(folder, 'HEAD'), changes.length, warnings, verb);
+  const { dirty, untrackedPrunedMarker } = retireChanges(folder);
+  const state = branchState(folder, main, currentBranch(folder), commitOf(folder, 'HEAD'), dirty, warnings, verb);
+  return untrackedPrunedMarker ? { ...state, untrackedPrunedMarker } : state;
 }
 
 /** Retire archives this folder before it removes the worktree. */
@@ -1018,6 +1028,9 @@ export function executeRetire(context: Context, plan: RetirePlan, out: Output = 
         break;
       case 'remove-worktree': {
         checked = stopIfChanged(context, plan, copy, `the worktree ${action.folder}`);
+        if (!action.force && plan.worktree?.state.untrackedPrunedMarker) {
+          rmSync(path.join(action.folder, '.claude', PRUNED_MARKER), { force: true });
+        }
         const error = removeLinkedWorktree(action.main, action.folder, action.force);
         if (error !== undefined) fail(`Could not remove the worktree ${action.folder}: ${error}\nThe ledger is archived; run ${again} again once git can remove the worktree.`);
         out.line(`removed  ${action.folder}`);

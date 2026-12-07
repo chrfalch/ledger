@@ -240,6 +240,7 @@ const COMMANDS: Command[] = [
   { usage: 'merge --quiet --ff-only *', answer: fastForward },
   { usage: 'rev-list --count *', answer: countAhead },
   { usage: 'status --porcelain', answer: (here) => status(here, false) },
+  { usage: 'status --porcelain --untracked-files=all', answer: (here) => status(here, false) },
   { usage: 'status --porcelain --ignored', answer: (here) => status(here, true) },
   { usage: 'status --porcelain -z --ignored', answer: ({ checkout }) => done((checkout.status ?? []).map((entry) => `${entry}\0`).join('')) },
   { usage: 'worktree repair *', answer: repairWorktree },

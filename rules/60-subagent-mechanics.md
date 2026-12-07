@@ -71,3 +71,11 @@
   The child has no history.
 - Follow the delegate's `next`. Do not poll.
 <!-- /needs -->
+<!-- needs: t3 -->
+- In T3, start the children of a parent task only with `/ledger:go <parent>`.
+  Never start a child by hand with `ledger go` and `t3_thread_launch`: that
+  child cannot send its questions to you, and a hook refuses the launch.
+- After the children start, end your turn. A child's question or its retire
+  starts your next turn. Never poll for children with `t3_thread_wait` or
+  `t3_pending_request`: a message from a child waits until your turn ends.
+<!-- /needs -->

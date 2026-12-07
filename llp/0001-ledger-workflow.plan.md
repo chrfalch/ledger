@@ -1528,6 +1528,36 @@ Decided 2026-12-06:
   read. Reason: the operator has one command to learn, the parent records
   its own thread for the wake, and a child the parent started routes its
   questions to the parent.
+- **D72** A ledger-t3 hook refuses a `t3_thread_launch` whose message
+  starts a task (`go <slug>` or `/ledger:go …`) unless it is the mod's
+  own `/ledger:go <target> --here [--from T@E]` form. The refusal names
+  `/ledger:go <parent>` and `/ledger:go <slug> --dispatch`. A parent
+  ends its turn after its children start and never polls
+  `t3_thread_wait` or `t3_pending_request` for them. Decided on
+  2026-12-07. Reason: on 2026-12-06 an orchestrator started each child
+  by hand with `go <slug>`. No child recorded `started by`, so the D71
+  question send never fired, the plan questions blocked unseen, and the
+  parent polled about once a minute. A queued send also waits for the
+  parent's turn to end, so polling in one turn blocks the wake itself.
+- **D73** Retiring a task whose status is `done` is not blocked by an
+  unmerged branch that still exists (a detached HEAD with unmerged
+  commits still blocks, and a task that is not `done` still blocks),
+  and the branch is kept. Retire and abandon also exclude an untracked
+  `.claude/build-folders-pruned` from the worktree's dirty count; a
+  staged or tracked copy counts like any other change.
+  Decided on 2026-12-07. Reason: retire keeps an unmerged branch, so
+  nothing committed is lost when a finished task has no PR, and
+  `.claude/build-folders-pruned` is the ledger tool's own marker file.
+- **D74** A parent run matches a T3 project with no repository
+  identity (a repo with no git remote) to a task when the project's
+  folder path equals the task's key, which for such a repo is its
+  real path. The match is exact: a project registered through a
+  symlink or with other letter case does not match, and a path with a
+  space cannot be named in the `/ledger:go <slug>@<key> --here` launch
+  message, so such a repo still cannot start a child. Decided on
+  2026-12-07. Reason: hook modules cannot read the file system to
+  resolve a path, and resolving it in the ledger CLI is a larger
+  change than this gap needs.
 
 ## 15. From today to this spec
 
