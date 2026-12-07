@@ -407,7 +407,11 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    with the host records, `readDispatchSettings` in
    `tools/ledger/settings.ts` (the `dispatch` key: `auto`, `model`,
    `provider`, `hosts`, `heavyRepos` and `heavyMinMemoryGb`) and the live
-   file. A host in `hosts` with a `runtimeMode` can take tasks. A host's
+   file. A host in `hosts` with a `runtimeMode` can take tasks. A host in
+   `hosts` may also have `away` windows, each with `days`, `from` and `to`,
+   read in the host's optional `timeZone`, else this machine's zone. During an away window, a remote host is left out
+   with reason `away until <to>`, and this machine ranks last and asks when
+   no other machine can take the task. A started task never moves. A host's
    `capacity` overrides `capacityOf`, which gives half the performance cores
    or one thread per 8 GB of memory, whichever is less, and at least 1. A
    record without both counts 1. A remote record older than 48 h is left

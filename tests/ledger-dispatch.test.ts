@@ -407,3 +407,145 @@ test('dispatch pick CLI counts a task heavy for an Xcode project in its checkout
   const text = ok(await runInProcessWith(h, app, { clock: fakeClock(now.toISOString()) }, 'dispatch', 'pick', 'idea'));
   assert.ok(text.includes(xcode.askReason), text);
 });
+
+// --- Away schedules ---
+
+const awayWindow = (days: settings.Weekday[], from: string, to: string): settings.AwayWindow => ({ days, from, to });
+
+test('dispatch settings accept away windows and timeZone, allow a host with only away, and reject invalid values', (t) => {
+  const h = home(t);
+  const hosts = {
+    mini: { runtimeMode: 'auto', timeZone: 'Europe/Oslo', away: [awayWindow(['mon', 'tue', 'thu', 'fri'], '07:00', '17:00')] },
+    desk: { away: [awayWindow(['sat', 'sun'], '00:00', '23:59')] },
+  };
+  writeSettings(h, { hosts });
+  const parsed = settings.readDispatchSettings(h);
+  assert.deepEqual(parsed, { ...defaults, hosts });
+  assert.equal('runtimeMode' in parsed.hosts.desk, false);
+  assert.equal('capacity' in parsed.hosts.desk, false);
+  assert.equal('timeZone' in parsed.hosts.desk, false);
+
+  for (const [dispatch, message] of [
+    [{ hosts: { mini: { timeZone: 'UTC' } } }, /dispatch\.hosts\.mini.*runtimeMode.*capacity.*away/i],
+    [{ hosts: { mini: { away: 'mon' } } }, /dispatch\.hosts\.mini\.away/i],
+    [{ hosts: { mini: { away: [] } } }, /dispatch\.hosts\.mini\.away/i],
+    [{ hosts: { mini: { away: [null] } } }, /dispatch\.hosts\.mini\.away\[0\]/i],
+    [{ hosts: { mini: { away: [{ days: [], from: '07:00', to: '17:00' }] } } }, /dispatch\.hosts\.mini\.away\[0\]\.days/i],
+    [{ hosts: { mini: { away: [{ days: ['monday'], from: '07:00', to: '17:00' }] } } }, /dispatch\.hosts\.mini\.away\[0\]\.days/i],
+    [{ hosts: { mini: { away: [{ days: ['Mon'], from: '07:00', to: '17:00' }] } } }, /dispatch\.hosts\.mini\.away\[0\]\.days/i],
+    [{ hosts: { mini: { away: [{ days: ['mon', 'mon'], from: '07:00', to: '17:00' }] } } }, /dispatch\.hosts\.mini\.away\[0\]\.days/i],
+    [{ hosts: { mini: { away: [{ days: ['mon'], from: '7:00', to: '17:00' }] } } }, /dispatch\.hosts\.mini\.away\[0\]\.from/i],
+    [{ hosts: { mini: { away: [{ days: ['mon'], from: '24:00', to: '23:59' }] } } }, /dispatch\.hosts\.mini\.away\[0\]\.from/i],
+    [{ hosts: { mini: { away: [{ days: ['mon'], from: '12:60', to: '17:00' }] } } }, /dispatch\.hosts\.mini\.away\[0\]\.from/i],
+    [{ hosts: { mini: { away: [{ days: ['mon'], from: '07:00', to: '24:00' }] } } }, /dispatch\.hosts\.mini\.away\[0\]\.to/i],
+    [{ hosts: { mini: { away: [{ days: ['mon'], from: '07:00', to: '17:99' }] } } }, /dispatch\.hosts\.mini\.away\[0\]\.to/i],
+    [{ hosts: { mini: { away: [{ days: ['mon'], from: '17:00', to: '17:00' }] } } }, /dispatch\.hosts\.mini\.away\[0\]\.to.*later than from/i],
+    [{ hosts: { mini: { away: [{ days: ['mon'], from: '18:00', to: '07:00' }] } } }, /dispatch\.hosts\.mini\.away\[0\]\.to.*later than from/i],
+    [{ hosts: { mini: { runtimeMode: 'auto', timeZone: 'Mars/Olympus' } } }, /dispatch\.hosts\.mini\.timeZone/i],
+    [{ hosts: { mini: { runtimeMode: 'auto', timeZone: '' } } }, /dispatch\.hosts\.mini\.timeZone/i],
+    [{ hosts: { mini: { runtimeMode: 'auto', timeZone: 123 } } }, /dispatch\.hosts\.mini\.timeZone/i],
+  ] as const) {
+    writeSettings(h, dispatch);
+    assert.throws(() => settings.readDispatchSettings(h), message, JSON.stringify(dispatch));
+  }
+});
+
+test('awayUntil checks weekday, inclusive from / exclusive to boundaries, and timeZone conversion', async () => {
+  const { awayUntil } = await import('../tools/ledger/dispatch.js');
+  assert.equal(awayUntil(undefined, now), undefined);
+  assert.equal(awayUntil({ runtimeMode: 'auto' }, now), undefined);
+  assert.equal(awayUntil({ timeZone: 'UTC', away: [awayWindow(['thu'], '07:00', '17:00')] }, now), '17:00');
+  assert.equal(
+    awayUntil({
+      timeZone: 'UTC',
+      away: [awayWindow(['mon'], '07:00', '12:00'), awayWindow(['thu'], '09:00', '11:00'), awayWindow(['thu'], '08:00', '18:00')],
+    }, now),
+    '11:00',
+  );
+  assert.equal(awayUntil({ timeZone: 'UTC', away: [awayWindow(['mon', 'tue', 'wed', 'fri'], '07:00', '17:00')] }, now), undefined);
+  assert.equal(awayUntil({ timeZone: 'UTC', away: [awayWindow(['thu'], '10:00', '17:00')] }, now), '17:00');
+  assert.equal(awayUntil({ timeZone: 'UTC', away: [awayWindow(['thu'], '07:00', '10:00')] }, now), undefined);
+  assert.equal(awayUntil({ timeZone: 'UTC', away: [awayWindow(['thu'], '10:01', '17:00')] }, now), undefined);
+  assert.equal(awayUntil({ timeZone: 'UTC', away: [awayWindow(['thu'], '07:00', '10:01')] }, now), '10:01');
+  assert.equal(awayUntil({ timeZone: 'Europe/Oslo', away: [awayWindow(['thu'], '11:00', '17:00')] }, now), '17:00');
+  assert.equal(awayUntil({ timeZone: 'Europe/Oslo', away: [awayWindow(['thu'], '07:00', '11:00')] }, now), undefined);
+  assert.equal(awayUntil({ timeZone: 'UTC', away: [awayWindow(['thu'], '11:00', '17:00')] }, now), undefined);
+});
+
+test('pickMachine excludes an away remote and keeps a remote outside its away window eligible', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const records = [record('desk'), record('mini'), record('open')];
+  const result = pickMachine({
+    ...input,
+    records,
+    settings: {
+      ...defaults,
+      auto: true,
+      hosts: {
+        mini: { ...config, timeZone: 'UTC', away: [awayWindow(['thu'], '07:00', '17:00')] },
+        open: { ...config, timeZone: 'UTC', away: [awayWindow(['thu'], '11:00', '17:00')] },
+      },
+    },
+    live: live({ desk: environment(2), mini: environment(0), open: environment(1) }),
+  });
+  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'away until 17:00' }]);
+  assert.deepEqual(result.candidates.map(({ host }) => host), ['open', 'desk']);
+  assert.equal(result.pick.host, 'open');
+  assert.equal(result.ask, false);
+});
+
+test('when this machine is away, pickMachine picks an eligible remote even when busier and ranks this machine last', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const records = [record('desk'), record('mini'), record('other')];
+  const result = pickMachine({
+    ...input,
+    records,
+    settings: {
+      ...defaults,
+      auto: true,
+      hosts: {
+        desk: { timeZone: 'UTC', away: [awayWindow(['thu'], '07:00', '17:00')] },
+        mini: { ...config, timeZone: 'UTC', away: [awayWindow(['thu'], '07:00', '17:00')] },
+        other: config,
+      },
+    },
+    live: live({ desk: environment(0), mini: environment(0), other: environment(3) }),
+  });
+  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'away until 17:00' }]);
+  assert.deepEqual(result.candidates.map(({ host }) => host), ['other', 'desk']);
+  assert.equal(result.pick.host, 'other');
+  assert.equal(result.ask, false);
+  assert.equal(result.askReason, undefined);
+});
+
+test('when this machine is away and no remote is eligible, this machine stays the pick and asks with the away reason', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const records = [record('desk', { memoryGb: 16 }), record('mini', { memoryGb: 64 })];
+  const hosts = {
+    desk: { timeZone: 'UTC', away: [awayWindow(['thu'], '07:00', '17:00')] },
+    mini: { ...config, timeZone: 'UTC', away: [awayWindow(['thu'], '07:00', '17:00')] },
+  };
+  const result = pickMachine({
+    ...input,
+    records,
+    settings: { ...defaults, auto: true, hosts },
+    live: live({ desk: environment(0), mini: environment(0) }),
+  });
+  assert.equal(result.pick.here, true);
+  assert.equal(result.ask, true);
+  assert.equal(result.askReason, 'This machine is away until 17:00 by its dispatch.hosts schedule, and no other machine can take the task.');
+
+  const both = pickMachine({
+    ...input,
+    heavy: true,
+    records,
+    settings: { ...defaults, auto: true, hosts },
+    live: live({ desk: environment(0), mini: environment(0) }),
+  });
+  assert.equal(both.pick.here, true);
+  assert.equal(both.ask, true);
+  assert.equal(
+    both.askReason,
+    'A heavy task needs 32 GB of memory, and no machine that can take it has that much: this machine has 16 GB. This machine is away until 17:00 by its dispatch.hosts schedule, and no other machine can take the task.',
+  );
+});

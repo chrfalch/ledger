@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fail } from './failure.js';
 import { writeAtomic } from './files.js';
 import type { HostRecord } from './hosts.js';
-import type { DispatchSettings, RuntimeMode } from './settings.js';
+import type { DispatchHost, DispatchSettings, RuntimeMode, Weekday } from './settings.js';
 import { byCodeUnit } from './store.js';
 
 export type LiveProject = {
@@ -64,7 +64,7 @@ export type MachineExclusion = {
 export type PickMachineResult = {
   pick: MachinePick;
   ask: boolean;
-  /** Why the pick asks though dispatch.auto is on: no machine has the memory for a heavy task. */
+  /** Why the pick asks though dispatch.auto is on: no machine has the memory for a heavy task, or this machine is away with no other candidate. */
   askReason?: string;
   candidates: MachineCandidate[];
   excluded: MachineExclusion[];
@@ -177,6 +177,25 @@ export function isHeavyTask(repoKeys: readonly string[], heavyRepos: readonly st
   return folderNames(path.join(main, 'ios')).some((name) => XCODE.test(name)) || folderNames(main).some((name) => name.endsWith('.xcodeproj'));
 }
 
+/** The `to` time of the first away window of `host` that contains `now`, else undefined. */
+export function awayUntil(host: DispatchHost | undefined, now: Date): string | undefined {
+  if (host?.away === undefined || host.away.length === 0) return undefined;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: host.timeZone,
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(now);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value;
+  const weekday = part('weekday')?.toLowerCase() as Weekday | undefined;
+  const hour = part('hour');
+  const minute = part('minute');
+  if (weekday === undefined || hour === undefined || minute === undefined) return undefined;
+  const time = `${hour}:${minute}`;
+  return host.away.find((window) => window.days.includes(weekday) && window.from <= time && time < window.to)?.to;
+}
+
 /**
  * Twice the age at which this-host.ts writes a record again with nothing changed, so a record this old is of a machine
  * that stopped, unless the live snapshot shows its T3 environment reachable.
@@ -223,6 +242,8 @@ function remoteSelection(
   if (record.environment === undefined) return { excluded: { host: record.host, reason: 'no T3 environment id' } };
   const hostSettings = own(settings.hosts, record.host);
   if (hostSettings === undefined) return { excluded: { host: record.host, reason: 'not in dispatch.hosts' } };
+  const away = awayUntil(hostSettings, now);
+  if (away !== undefined) return { excluded: { host: record.host, reason: `away until ${away}` } };
   const { runtimeMode } = hostSettings;
   if (runtimeMode === undefined) return { excluded: { host: record.host, reason: 'no runtimeMode in dispatch.hosts' } };
   if (live === undefined) return { excluded: { host: record.host, reason: 'no live T3 data' } };
@@ -251,9 +272,9 @@ function remoteSelection(
 }
 
 /**
- * The machine for a new task: the eligible one with the lowest load, as compareCandidates orders them. For a `heavy`
- * task, this machine without the memory ranks after each one that has it, and is the pick, with a question, only when
- * none has.
+ * The machine for a new task: the eligible one with the lowest load, as compareCandidates orders them. When this
+ * machine lacks the memory for a `heavy` task or is in an away window, it ranks after every eligible remote, and is the
+ * pick, with a question, only when no remote is eligible.
  */
 export function pickMachine({ thisHost, repoKey, aliases, records, settings, live, now, heavy }: PickMachineInput): PickMachineResult {
   const currentLive = live !== undefined && isFresh(live.writtenAt, now) ? live : undefined;
@@ -285,13 +306,19 @@ export function pickMachine({ thisHost, repoKey, aliases, records, settings, liv
   }
 
   const localTooSmall = heavy && heavyProblem(localRecord?.memoryGb, settings.heavyMinMemoryGb) !== undefined;
-  const selections = localTooSmall ? [...eligible.sort(bySelection), localSelection] : [localSelection, ...eligible].sort(bySelection);
-  const fallback = localTooSmall && eligible.length === 0;
+  const localAway = awayUntil(own(settings.hosts, thisHost), now);
+  const localLast = localTooSmall || localAway !== undefined;
+  const selections = localLast ? [...eligible.sort(bySelection), localSelection] : [localSelection, ...eligible].sort(bySelection);
+  const fallback = localLast && eligible.length === 0;
   const memory = localRecord?.memoryGb === undefined ? 'the record of this machine has no memory size' : `this machine has ${localRecord.memoryGb} GB`;
+  const askReasons = [
+    ...(localTooSmall ? [`A heavy task needs ${settings.heavyMinMemoryGb} GB of memory, and no machine that can take it has that much: ${memory}.`] : []),
+    ...(localAway !== undefined ? [`This machine is away until ${localAway} by its dispatch.hosts schedule, and no other machine can take the task.`] : []),
+  ];
   return {
     pick: selections[0].pick,
     ask: fallback || !settings.auto,
-    ...(fallback ? { askReason: `A heavy task needs ${settings.heavyMinMemoryGb} GB of memory, and no machine that can take it has that much: ${memory}.` } : {}),
+    ...(fallback ? { askReason: askReasons.join(' ') } : {}),
     candidates: selections.map(({ candidate }) => candidate),
     excluded,
   };

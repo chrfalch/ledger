@@ -50,8 +50,11 @@ export function readStorage(home: string): Storage {
 
 const RUNTIME_MODES = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'] as const;
 export type RuntimeMode = (typeof RUNTIME_MODES)[number];
-/** A host in dispatch.hosts: `runtimeMode` lets dispatch start tasks there; `capacity` sets how many threads it runs at full load. */
-export type DispatchHost = { runtimeMode?: RuntimeMode; capacity?: number };
+const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
+export type Weekday = (typeof WEEKDAYS)[number];
+export type AwayWindow = { days: Weekday[]; from: string; to: string };
+/** A host in dispatch.hosts: `runtimeMode` lets dispatch start tasks there; `capacity` sets how many threads it runs at full load; `away` and `timeZone` set weekly windows when it is unavailable. */
+export type DispatchHost = { runtimeMode?: RuntimeMode; capacity?: number; away?: AwayWindow[]; timeZone?: string };
 export type DispatchSettings = {
   auto: boolean;
   model: string;
@@ -64,6 +67,34 @@ export type DispatchSettings = {
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isWeekday = (value: unknown): value is Weekday => WEEKDAYS.some((day) => day === value);
+const CLOCK_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+
+function isTimeZone(value: unknown): value is string {
+  if (typeof value !== 'string' || !value.trim()) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseAwayWindows(raw: unknown, key: string, invalid: (key: string, allowed: string) => never): AwayWindow[] {
+  if (!Array.isArray(raw) || raw.length === 0) return invalid(key, 'a nonempty array of away windows');
+  return raw.map((item, index) => {
+    const itemKey = `${key}[${index}]`;
+    if (!isObject(item)) return invalid(itemKey, 'a JSON object with days, from and to');
+    const { days, from, to } = item;
+    if (!Array.isArray(days) || days.length === 0 || !days.every(isWeekday) || new Set(days).size !== days.length) {
+      return invalid(`${itemKey}.days`, `a nonempty array of distinct weekdays (${WEEKDAYS.join(', ')})`);
+    }
+    if (typeof from !== 'string' || !CLOCK_TIME.test(from)) return invalid(`${itemKey}.from`, 'a 24-hour time HH:MM from 00:00 to 23:59');
+    if (typeof to !== 'string' || !CLOCK_TIME.test(to)) return invalid(`${itemKey}.to`, 'a 24-hour time HH:MM from 00:00 to 23:59');
+    if (from >= to) return invalid(`${itemKey}.to`, `later than from (${from})`);
+    return { days: [...days], from, to };
+  });
+}
 
 export function readDispatchSettings(home: string): DispatchSettings {
   const { dispatch = {} } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
@@ -81,12 +112,24 @@ export function readDispatchSettings(home: string): DispatchSettings {
   const entries = Object.entries(hosts).map(([host, config]) => {
     const key = `dispatch.hosts.${host}`;
     if (!isHostLabel(host)) return invalid(key, SET_HOST);
-    if (!isObject(config) || (config.runtimeMode === undefined && config.capacity === undefined)) return invalid(key, 'a JSON object with a runtimeMode, a capacity, or both');
+    if (!isObject(config) || (config.runtimeMode === undefined && config.capacity === undefined && config.away === undefined)) {
+      return invalid(key, 'a JSON object with at least one of runtimeMode, capacity or away');
+    }
     const runtimeMode = RUNTIME_MODES.find(mode => mode === config.runtimeMode);
     if (config.runtimeMode !== undefined && runtimeMode === undefined) return invalid(`${key}.runtimeMode`, RUNTIME_MODES.map(mode => JSON.stringify(mode)).join(' or '));
-    const { capacity } = config;
+    const { capacity, timeZone } = config;
     if (capacity !== undefined && !(typeof capacity === 'number' && Number.isInteger(capacity) && capacity > 0)) return invalid(`${key}.capacity`, 'a whole number of threads above 0, such as 4');
-    return [host, { ...(runtimeMode === undefined ? {} : { runtimeMode }), ...(capacity === undefined ? {} : { capacity }) }] as const;
+    if (timeZone !== undefined && !isTimeZone(timeZone)) return invalid(`${key}.timeZone`, 'a time zone that Intl accepts, such as "Europe/Oslo"');
+    const away = config.away === undefined ? undefined : parseAwayWindows(config.away, `${key}.away`, invalid);
+    return [
+      host,
+      {
+        ...(runtimeMode === undefined ? {} : { runtimeMode }),
+        ...(capacity === undefined ? {} : { capacity }),
+        ...(timeZone === undefined ? {} : { timeZone }),
+        ...(away === undefined ? {} : { away }),
+      },
+    ] as const;
   });
   return { auto, model, provider, hosts: Object.fromEntries(entries), heavyRepos: heavyRepos.map((key) => key.toLowerCase()), heavyMinMemoryGb };
 }
