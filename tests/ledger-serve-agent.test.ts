@@ -942,6 +942,13 @@ test('serve uninstall after a plain install runs no tailscale', (t) => {
   uninstallServeAgent(host);
 });
 
+test('serve status shows the https port of a hub that is not on 443', (t) => {
+  const host = agentHost(t, fakeLaunchctl());
+  installServeAgent(host, 7420);
+  writeFileSync(settingsFile(host.home), JSON.stringify({ serve: { hub: { name: HUB_NAME, logins: [LOGIN], httpsPort: 8443 } } }));
+  assert.match(serveAgentStatus(host), /^hub: mini\.tail1234\.ts\.net:8443 for /m);
+});
+
 test('serve status shows the hub name, its port and logins, and without a linkBase the hub address of the host record that has one', (t) => {
   const records: HostRecord[] = [{ host: 'mini-m4', claims: [], repos: {}, serveHub: HUB, writtenAt: '2026-12-03T10:00:00.000Z' }];
   const host = agentHost(t, fakeLaunchctl(), { hosts: { list: () => records } });
@@ -974,4 +981,321 @@ test('ledger serve install --help names --tailscale', async (t) => {
   const { stdout } = await runInProcess(h, h, 'serve', 'install', '--help');
   assert.match(stdout, /--tailscale/);
   assert.match(stdout, /Tailscale Serve/);
+});
+
+// --- install --tailscale on another https port ---
+
+const HUB_8443 = `${HUB}:8443`;
+const T3_TARGET = 'http://127.0.0.1:3773';
+const SERVE_ARGS_8443 = ['serve', '--bg', '--https=8443', OUR_TARGET];
+const SERVE_OFF_8443 = ['serve', '--https=8443', 'off'];
+
+/** The Serve config of the hub name forwarding, on each https port of `ports`, each of its paths to its target. */
+const servingPorts = (ports: Record<string, Record<string, string>>): Record<string, unknown> => ({
+  TCP: Object.fromEntries(Object.keys(ports).map((port) => [port, { HTTPS: true }])),
+  Web: Object.fromEntries(
+    Object.entries(ports).map(([port, handlers]) => [`${HUB_NAME}:${port}`, { Handlers: Object.fromEntries(Object.entries(handlers).map(([at, target]) => [at, { Proxy: target }])) }]),
+  ),
+});
+
+/** T3 Code on https 443, as on the hub Mac this option is for. */
+const T3_ON_443 = servingPorts({ 443: { '/': T3_TARGET } });
+
+/**
+ * A tailscale like fakeTailscale that keeps Serve per https port, starting at `routes`, with `extra` keys such as
+ * AllowFunnel: serve --bg --https=<port> <target> forwards / of that port to the target, and serve --https=<port> off
+ * turns off that port alone. `config` gives the Serve config it holds.
+ */
+function fakeTailscalePorts(routes: Record<string, Record<string, string>> = {}, extra: Record<string, unknown> = {}): Tailscale & { calls: string[][]; config: () => Record<string, unknown> } {
+  const calls: string[][] = [];
+  const held = new Map(Object.entries(routes));
+  const config = (): Record<string, unknown> => ({ ...extra, ...servingPorts(Object.fromEntries(held)) });
+  const tailscale: Tailscale = (args) => {
+    calls.push([...args]);
+    const command = args.join(' ');
+    if (command === 'status --json') return { code: 0, stdout: JSON.stringify(STATUS), stderr: '' };
+    if (command === SERVE_STATUS.join(' ')) return { code: 0, stdout: JSON.stringify(config()), stderr: '' };
+    const off = /^serve --https=(\d+) off$/.exec(command);
+    if (off !== null) {
+      held.delete(off[1]);
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    const on = /^serve --bg --https=(\d+) (\S+)$/.exec(command);
+    if (on !== null) {
+      held.set(on[1], { '/': on[2] });
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    return assert.fail(`unexpected tailscale ${command}`);
+  };
+  return Object.assign(tailscale, { calls, config });
+}
+
+const storedHub = (h: string): Record<string, unknown> => (JSON.parse(readFileSync(settingsFile(h), 'utf8')) as { serve: { hub: Record<string, unknown> } }).serve.hub;
+
+test('serve install --tailscale with an https port forwards that port, leaves 443 to another app, and names https://<name>:<port> as the hub address and linkBase', (t) => {
+  const tailscale = fakeTailscalePorts({ 443: { '/': T3_TARGET } });
+  const record = hubRecord();
+  const host = agentHost(t, fakeLaunchctl(), { tailscale, noteServeHub: record.noteServeHub });
+  const text = installServeAgent(host, 7420, { tailscale: true, httpsPort: 8443 });
+
+  assert.deepEqual(tailscale.calls, [['status', '--json'], SERVE_STATUS, SERVE_ARGS_8443]);
+  assert.deepEqual(tailscale.config(), servingPorts({ 443: { '/': T3_TARGET }, 8443: { '/': OUR_TARGET } }));
+  assert.deepEqual(storedHub(host.home), { name: HUB_NAME, logins: [LOGIN], httpsPort: 8443 });
+  assert.deepEqual(readServeHub(host.home), { name: HUB_NAME, logins: [LOGIN], httpsPort: 8443 });
+  assert.equal(record.address(), HUB_8443);
+  assert.equal(readLinkBase(host.home), HUB_8443);
+  assert.ok(text.includes(HUB_8443), text);
+});
+
+test('serve install --tailscale with https port 443 stores no httpsPort, so serve.hub reads as before', (t) => {
+  const host = agentHost(t, fakeLaunchctl(), { tailscale: fakeTailscalePorts(), noteServeHub: hubRecord().noteServeHub });
+  installServeAgent(host, 7420, { tailscale: true, httpsPort: 443 });
+  assert.deepEqual(storedHub(host.home), { name: HUB_NAME, logins: [LOGIN] });
+  assert.equal(readLinkBase(host.home), HUB);
+});
+
+test('serve install --tailscale again without an https port keeps the one serve.hub stores', (t) => {
+  const tailscale = fakeTailscalePorts({ 443: { '/': T3_TARGET } });
+  const record = hubRecord();
+  const host = agentHost(t, fakeLaunchctl(), { tailscale, noteServeHub: record.noteServeHub });
+  installServeAgent(host, 7420, { tailscale: true, httpsPort: 8443 });
+  tailscale.calls.length = 0;
+
+  installServeAgent(host, 7420, { tailscale: true });
+  assert.deepEqual(tailscale.calls, [['status', '--json'], SERVE_STATUS, SERVE_ARGS_8443]);
+  assert.equal(readServeHub(host.home)?.httpsPort, 8443);
+  assert.equal(record.address(), HUB_8443);
+});
+
+test('serve install --tailscale refuses Funnel on its https port, and goes ahead with Funnel on 443 alone', (t) => {
+  const funnelOn = (port: number): Record<string, unknown> => ({ AllowFunnel: { [`${HUB_NAME}:${port}`]: true } });
+  const tailscale = fakeTailscalePorts({}, funnelOn(8443));
+  const launchctl = fakeLaunchctl();
+  const host = agentHost(t, launchctl, { tailscale, noteServeHub: hubRecord().noteServeHub });
+  assert.throws(
+    () => installServeAgent(host, 7420, { tailscale: true, httpsPort: 8443 }),
+    (error: unknown) => error instanceof Failure && /Funnel/.test(error.message) && error.message.includes('https 8443') && error.message.includes('tailscale funnel --https=8443 off'),
+  );
+  assert.deepEqual(tailscale.calls, [['status', '--json'], SERVE_STATUS]);
+  assert.deepEqual(launchctl.calls, []);
+  assert.equal(existsSync(settingsFile(host.home)), false);
+
+  const on443 = fakeTailscalePorts({}, funnelOn(443));
+  installServeAgent(agentHost(t, fakeLaunchctl(), { tailscale: on443, noteServeHub: hubRecord().noteServeHub }), 7420, { tailscale: true, httpsPort: 8443 });
+  assert.deepEqual(on443.calls.at(-1), SERVE_ARGS_8443);
+});
+
+test('serve install --tailscale refuses its https port that forwards somewhere else, naming that port, before it touches anything', (t) => {
+  const tailscale = fakeTailscalePorts({ 8443: { '/': 'http://127.0.0.1:3000' } });
+  const launchctl = fakeLaunchctl();
+  const record = hubRecord();
+  const host = agentHost(t, launchctl, { tailscale, noteServeHub: record.noteServeHub });
+  assert.throws(
+    () => installServeAgent(host, 7420, { tailscale: true, httpsPort: 8443 }),
+    (error: unknown) => error instanceof Failure && error.message.includes('http://127.0.0.1:3000') && error.message.includes('https 8443') && error.message.includes('tailscale serve --https=8443 off'),
+  );
+  assert.deepEqual(tailscale.calls, [['status', '--json'], SERVE_STATUS]);
+  assert.deepEqual(launchctl.calls, []);
+  assert.equal(existsSync(settingsFile(host.home)), false);
+  assert.equal(record.address(), undefined);
+});
+
+test('serve install --tailscale refuses another https port while the forward of an earlier install is on, before it touches anything, until uninstall', (t) => {
+  for (const [first, second] of [
+    [443, 8443],
+    [8443, 443],
+  ]) {
+    const what = `${first} then ${second}`;
+    const tailscale = fakeTailscalePorts();
+    const launchctl = fakeLaunchctl();
+    const record = hubRecord();
+    const host = agentHost(t, launchctl, { tailscale, noteServeHub: record.noteServeHub });
+    installServeAgent(host, 7420, { tailscale: true, httpsPort: first });
+    const before = settingsText(host.home);
+    const address = record.address();
+    tailscale.calls.length = 0;
+    launchctl.calls.length = 0;
+
+    assert.throws(
+      () => installServeAgent(host, 7420, { tailscale: true, httpsPort: second }),
+      (error: unknown) => error instanceof Failure && error.message.includes('ledger serve uninstall') && error.message.includes(`https ${first}`) && error.message.includes(`https ${second}`),
+      what,
+    );
+    assert.deepEqual(tailscale.calls, [], what);
+    assert.deepEqual(launchctl.calls, [], what);
+    assert.equal(settingsText(host.home), before, what);
+    assert.equal(record.address(), address, what);
+
+    uninstallServeAgent(host);
+    installServeAgent(host, 7420, { tailscale: true, httpsPort: second });
+    assert.deepEqual(tailscale.calls.at(-1), ['serve', '--bg', `--https=${second}`, OUR_TARGET], what);
+  }
+});
+
+test('serve uninstall after install --tailscale on another https port turns off that port only, and leaves 443 to the other app', (t) => {
+  const tailscale = fakeTailscalePorts({ 443: { '/': T3_TARGET } });
+  const record = hubRecord();
+  const host = agentHost(t, fakeLaunchctl(), { tailscale, noteServeHub: record.noteServeHub });
+  installServeAgent(host, 7420, { tailscale: true, httpsPort: 8443 });
+  tailscale.calls.length = 0;
+
+  const text = uninstallServeAgent(host);
+  assert.deepEqual(tailscale.calls, [SERVE_STATUS, SERVE_OFF_8443]);
+  assert.deepEqual(tailscale.config(), T3_ON_443);
+  assert.ok(text.includes('https 8443'), text);
+  assert.equal(record.address(), undefined);
+  assert.equal(tailscaleServeSetUp(host.home), false);
+});
+
+test('serve uninstall whose forward shares its https port with other routes names how to remove only its own on that port', (t) => {
+  const host = agentHost(t, fakeLaunchctl(), { tailscale: fakeTailscalePorts(), noteServeHub: hubRecord().noteServeHub });
+  installServeAgent(host, 7420, { tailscale: true, httpsPort: 8443 });
+  const mixed = fakeTailscalePorts({ 8443: { '/': OUR_TARGET, '/grafana': 'http://127.0.0.1:3000' } });
+  assert.throws(
+    () => uninstallServeAgent({ ...host, tailscale: mixed }),
+    (error: unknown) => error instanceof Failure && error.message.includes('tailscale serve --https=8443 --set-path=/ off') && error.message.includes('https 8443') && !error.message.includes('https 443'),
+  );
+  assert.deepEqual(mixed.calls, [SERVE_STATUS]);
+});
+
+const serveSettings = (h: string): Record<string, unknown> => (JSON.parse(readFileSync(settingsFile(h), 'utf8')) as { serve: Record<string, unknown> }).serve;
+
+function editServe(h: string, change: (serve: Record<string, unknown>) => void): void {
+  const settings = JSON.parse(readFileSync(settingsFile(h), 'utf8')) as { serve: Record<string, unknown> };
+  change(settings.serve);
+  writeFileSync(settingsFile(h), JSON.stringify(settings));
+}
+
+test('serve install --tailscale notes the https port it turned on beside the forward, only when it is not 443, and uninstall forgets both', (t) => {
+  const host = agentHost(t, fakeLaunchctl(), { tailscale: fakeTailscalePorts(), noteServeHub: hubRecord().noteServeHub });
+  installServeAgent(host, 7420, { tailscale: true, httpsPort: 8443 });
+  assert.equal(serveSettings(host.home).tailscaleServe, OUR_TARGET);
+  assert.equal(serveSettings(host.home).tailscaleServePort, 8443);
+  uninstallServeAgent(host);
+  assert.equal('tailscaleServe' in serveSettings(host.home), false);
+  assert.equal('tailscaleServePort' in serveSettings(host.home), false);
+
+  installServeAgent(host, 7420, { tailscale: true, httpsPort: 443 });
+  assert.equal(serveSettings(host.home).tailscaleServe, OUR_TARGET);
+  assert.equal('tailscaleServePort' in serveSettings(host.home), false);
+});
+
+test('serve uninstall turns off the https port install noted, not the one serve.hub says after a hand edit', (t) => {
+  const tailscale = fakeTailscalePorts({ 443: { '/': T3_TARGET } });
+  const host = agentHost(t, fakeLaunchctl(), { tailscale, noteServeHub: hubRecord().noteServeHub });
+  installServeAgent(host, 7420, { tailscale: true, httpsPort: 8443 });
+  editServe(host.home, (serve) => ((serve.hub as Record<string, unknown>).httpsPort = 9443));
+  tailscale.calls.length = 0;
+
+  uninstallServeAgent(host);
+  assert.deepEqual(tailscale.calls, [SERVE_STATUS, SERVE_OFF_8443]);
+  assert.deepEqual(tailscale.config(), T3_ON_443);
+});
+
+test('serve uninstall turns off the noted https port and succeeds while serve.hub is invalid', (t) => {
+  const tailscale = fakeTailscalePorts();
+  const launchctl = fakeLaunchctl();
+  const host = agentHost(t, launchctl, { tailscale, noteServeHub: hubRecord().noteServeHub });
+  installServeAgent(host, 7420, { tailscale: true, httpsPort: 8443 });
+  editServe(host.home, (serve) => (serve.hub = { name: 'Mini', logins: [] }));
+  tailscale.calls.length = 0;
+  launchctl.calls.length = 0;
+
+  assert.match(uninstallServeAgent(host), /https 8443/);
+  assert.deepEqual(tailscale.calls, [SERVE_STATUS, SERVE_OFF_8443]);
+  assert.deepEqual(launchctl.calls, [['print', SERVICE], ['bootout', SERVICE]]);
+  assert.equal(tailscaleServeSetUp(host.home), false);
+});
+
+test('serve uninstall of a forward noted with no https port, as before the option, turns off 443', (t) => {
+  const tailscale = fakeTailscalePorts({ 443: { '/': OUR_TARGET } });
+  const host = agentHost(t, fakeLaunchctl(), { tailscale });
+  writeFileSync(settingsFile(host.home), JSON.stringify({ serve: { hub: { name: HUB_NAME, logins: [LOGIN], httpsPort: 8443 }, tailscaleServe: OUR_TARGET } }));
+
+  uninstallServeAgent(host);
+  assert.deepEqual(tailscale.calls, [SERVE_STATUS, SERVE_OFF]);
+  assert.equal(tailscaleServeSetUp(host.home), false);
+});
+
+test('serve uninstall fails on a noted https port that is no port, naming the setting, and changes nothing', (t) => {
+  const tailscale = fakeTailscalePorts({ 8443: { '/': OUR_TARGET } });
+  const record = hubRecord();
+  const host = agentHost(t, fakeLaunchctl(), { tailscale, noteServeHub: record.noteServeHub });
+  record.noteServeHub(HUB_8443);
+  for (const port of [0, 65_536, '8443', 443.5]) {
+    writeFileSync(settingsFile(host.home), JSON.stringify({ serve: { tailscaleServe: OUR_TARGET, tailscaleServePort: port } }));
+    assert.throws(
+      () => uninstallServeAgent(host),
+      (error: unknown) => error instanceof Failure && error.message.includes('"serve.tailscaleServePort"') && error.message.includes('~/.claude/ledger-settings.json'),
+      JSON.stringify(port),
+    );
+    assert.deepEqual(tailscale.calls, [], JSON.stringify(port));
+    assert.equal(record.address(), HUB_8443, JSON.stringify(port));
+  }
+});
+
+test('serve install --tailscale compares the https port it is asked for with the noted one, not with serve.hub', (t) => {
+  const tailscale = fakeTailscalePorts();
+  const host = agentHost(t, fakeLaunchctl(), { tailscale, noteServeHub: hubRecord().noteServeHub });
+  installServeAgent(host, 7420, { tailscale: true, httpsPort: 8443 });
+  editServe(host.home, (serve) => ((serve.hub as Record<string, unknown>).httpsPort = 9443));
+  tailscale.calls.length = 0;
+
+  installServeAgent(host, 7420, { tailscale: true, httpsPort: 8443 });
+  assert.deepEqual(tailscale.calls.at(-1), SERVE_ARGS_8443);
+  assert.throws(() => installServeAgent(host, 7420, { tailscale: true, httpsPort: 9443 }), (error: unknown) => error instanceof Failure && error.message.includes('https 8443') && error.message.includes('ledger serve uninstall'));
+});
+
+test('serve install --tailscale on another https port replaces a linkBase that is the address of this hub on its old port, and says from what to what', (t) => {
+  for (const [first, second, from, to] of [
+    [443, 8443, HUB, HUB_8443],
+    [8443, 443, HUB_8443, HUB],
+    [9443, 8443, `${HUB}:9443`, HUB_8443],
+  ] as const) {
+    const what = `${first} then ${second}`;
+    const record = hubRecord();
+    const host = agentHost(t, fakeLaunchctl(), { tailscale: fakeTailscalePorts(), noteServeHub: record.noteServeHub });
+    installServeAgent(host, 7420, { tailscale: true, httpsPort: first });
+    assert.equal(readLinkBase(host.home), from, what);
+    uninstallServeAgent(host);
+
+    const text = installServeAgent(host, 7420, { tailscale: true, httpsPort: second });
+    assert.equal(readLinkBase(host.home), to, what);
+    assert.ok(text.includes(`Changed "linkBase" in ~/.claude/ledger-settings.json from ${from} to ${to}`), `${what}: ${text}`);
+    assert.equal(record.address(), to, what);
+  }
+});
+
+test('serve install --tailscale keeps a linkBase that is not this hub on https, and plain install keeps the address of this hub', (t) => {
+  for (const linkBase of ['http://localhost:7420', 'https://other.tail1234.ts.net', 'https://other.tail1234.ts.net:8443', `http://${HUB_NAME}`, `${HUB}.evil.example`, `${HUB}/tasks`]) {
+    const host = agentHost(t, fakeLaunchctl(), { tailscale: fakeTailscalePorts(), noteServeHub: hubRecord().noteServeHub });
+    writeFileSync(settingsFile(host.home), JSON.stringify({ linkBase }));
+    const text = installServeAgent(host, 7420, { tailscale: true, httpsPort: 8443 });
+    assert.equal(readLinkBase(host.home), linkBase, linkBase);
+    assert.doesNotMatch(text, /linkBase/, linkBase);
+  }
+  const plain = agentHost(t, fakeLaunchctl());
+  writeFileSync(settingsFile(plain.home), JSON.stringify({ linkBase: HUB_8443 }));
+  installServeAgent(plain, 7420);
+  assert.equal(readLinkBase(plain.home), HUB_8443);
+});
+
+test('ledger serve install refuses an --https-port that is no whole number from 1 to 65535, or comes without --tailscale, before it touches anything', async (t) => {
+  const h = home(t);
+  for (const port of ['abc', '0', '70000', '8443.5', '-1']) {
+    const ran = await runInProcess(h, h, 'serve', 'install', '--tailscale', `--https-port=${port}`);
+    assert.equal(ran.status, 2, ran.stderr);
+    assert.match(ran.stderr, /--https-port takes a whole number from 1 to 65535/, port);
+  }
+  const alone = await runInProcess(h, h, 'serve', 'install', '--https-port', '8443');
+  assert.equal(alone.status, 2, alone.stderr);
+  assert.match(alone.stderr, /--https-port needs --tailscale/);
+  assert.equal(existsSync(path.join(h, 'Library')), false);
+  assert.equal(existsSync(settingsFile(h)), false);
+});
+
+test('ledger serve install --help names --https-port', async (t) => {
+  const h = home(t);
+  const { stdout } = await runInProcess(h, h, 'serve', 'install', '--help');
+  assert.match(stdout, /--https-port <n>/);
 });
