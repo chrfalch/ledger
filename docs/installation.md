@@ -214,7 +214,7 @@ symlinks, so an edit to them in the repo is live at once:
 |---|---|
 | `rules/*.md` | `~/.claude/rules/` (copies) |
 | `ledger.template.md` | `~/.claude/ledger.template.md` |
-| `notes/model-routing-rationale.md` | `~/.claude/notes/` |
+| `notes/*.md` | `~/.claude/notes/` |
 | `agents/*.md` | `~/.claude/agents/` |
 
 **Your own `~/.claude/CLAUDE.md` is never touched.** The contract ships as rule
