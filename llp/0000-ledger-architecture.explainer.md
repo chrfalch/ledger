@@ -160,6 +160,11 @@ each:
   merged. It also serves the task board page at `GET /`. Vite builds the page
   from `web/` into a cache outside the repo, `~/.cache/ledger/web/`. To build
   each repo's board, serve runs `git` in the task worktrees and `gh pr list`.
+  On one hub Mac, `ledger serve install --tailscale` lets the operator's other
+  devices reach it through Tailscale Serve, under the hub's tailnet name and
+  only for the logins in `serve.hub`. The server still listens on 127.0.0.1
+  only, on two ports: the local port, and a hub port (`serve.hubPort`) that
+  only Tailscale Serve forwards to and that always checks the login.
   [LLP 0003](0003-task-server.decision.md) records the design.
 
 Two commands are for Claude Code and stay out of the help. `session` prints
@@ -388,6 +393,12 @@ or all physical cores where there are no performance cores. Elsewhere,
 bytes. A measurement that fails leaves its field out. The test variables
 `LEDGER_TEST_CHIP`, `LEDGER_TEST_PERF_CORES` and `LEDGER_TEST_MEMORY_GB` stand
 in for a measurement when they are set, and an empty one leaves the field out.
+The hub Mac's record also holds `serveHub`, its `https://<tailnet name>`
+address, which `setThisHostServeHub` writes on `ledger serve install
+--tailscale` and clears on uninstall. `noteThisHost` and `addRepoToThisHost`
+keep it: all three read, merge and write the record under
+`~/.claude/ledger-host-record.lock`. A Mac with no `linkBase` of its own links task names to it (LLP
+0003, "Task links").
 
 Dispatch (D68 in LLP 0001) starts a backlog task on the machine with the most
 room. Only the T3 add-on, `mods/ledger-t3/`, runs it. The core plugin names
@@ -1293,12 +1304,13 @@ because its turn end does not clear the session.
   the line off. The line
   gives the free space and the commands that free space. It runs no `du`
   (`tools/ledger/disk.ts`). It still comes when the ledger part fails.
-  When `linkBase` is set in `~/.claude/ledger-settings.json`, both reports
-  write each task name, sibling, next child and the parent a task hands back
-  to as a Markdown link to the task graph page, in that task's own repo
-  (LLP 0003, "Task links"). A `linkBase` that is not a valid address gives
-  plain names and a line in the hook log, so a bad setting never hides the
-  report.
+  When `linkBase` is set in `~/.claude/ledger-settings.json`, or else one
+  host record holds a `serveHub` address, both reports write each task name,
+  sibling, next child and the parent a task hands back to as a Markdown link
+  to the task graph page, in that task's own repo (LLP 0003, "Task links").
+  A `linkBase` that is not a valid address, or two host records with a
+  `serveHub`, gives plain names and a line in the hook log, so a bad setting
+  never hides the report.
 - `prompt-submit`: titles the session when the prompt's first paragraph is
   `go <slug>` alone, after dropping a first line
   `[<host>: the agent in … sent this message, not the user.]` (D62). The

@@ -18,7 +18,7 @@ import { prCheckLines, type CheckedLine } from './pr-check.js';
 import { repoKey, repoLabel } from './repo-key.js';
 import { logRootAction, markRootActionsReported, rootLogFiles, rootMarker, rootState, unreportedRootActions } from './root.js';
 import { runClock, runEnv } from './run-io.js';
-import { readLinkBase } from './settings.js';
+import { resolveLinkBase } from './settings.js';
 import { plainName, taskNamer, type TaskNamer } from './task-link.js';
 import { holdsUnmovedLedger, keepsUnmovedLedger } from './unmoved.js';
 import { sqliteFile } from './sqlite-store.js';
@@ -152,10 +152,10 @@ function diskHint(cwd: string): string | undefined {
 /** The report goes to the model, which reads no escape codes, so a label is always its square and name. */
 const squares = (store: LedgerStore): PaintLabels => labelPainter(store.labels.read(), 'square');
 
-/** A broken "linkBase" costs only the links: the report still goes out with plain names, and the next session start reports the logged failure. */
-function sessionTaskNamer(home: string): TaskNamer {
+/** A broken "linkBase", or two hub addresses, costs only the links: the report still goes out with plain names, and the next session start reports the logged failure. */
+function sessionTaskNamer(home: string, store: LedgerStore): TaskNamer {
   try {
-    return taskNamer(readLinkBase(home));
+    return taskNamer(resolveLinkBase(home, store.hosts));
   } catch (error) {
     if (!(error instanceof Failure)) throw error;
     logHookFailure(home, 'ledger hook session-start', error.message);
@@ -168,7 +168,7 @@ function sessionTaskNamer(home: string): TaskNamer {
  * repo. A main checkout owns no task, so it gets the trees. `checked` is what the PR check found, for its Needs you section.
  */
 function awarenessText(input: HookInput, context: HookContext, found: SessionLedgers, main: string | undefined, tasks: Task[], checked: CheckedLine[]): string | undefined {
-  const name = sessionTaskNamer(context.paths.home);
+  const name = sessionTaskNamer(context.paths.home, context.store);
   if (found.own) {
     let clock: ClaimClock | undefined;
     const heldElsewhere = ({ ledger: { location } }: Task): Claim | undefined =>
