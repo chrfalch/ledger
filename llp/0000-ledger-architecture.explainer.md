@@ -1668,7 +1668,7 @@ A deploy does these steps:
    [Rules and agents](#rules-and-agents)). It deletes the file in each place
    first, so a rule link from an older deploy is replaced, not written
    through. Links the agents, `hooks/*.sh`, the ledger template and
-   `notes/model-routing-rationale.md` into `~/.claude`. It asks before a copy
+   `notes/*.md` into `~/.claude`. It asks before a copy
    or a link replaces a file of the operator's own that the manifest does not
    name, and backs that file up in
    `~/.claude/backups/deploy-<time>/`. With no terminal, it refuses unless
@@ -1676,7 +1676,8 @@ A deploy does these steps:
 2. Links `bin/ledger` to `~/.local/bin/ledger` and `~/.claude/bin/ledger`. The
    settings hooks run the second path, so they need no `PATH`.
 3. Sets up the git hook chain (see below).
-4. Removes a rule no longer selected and a hook link no longer in the repo.
+4. Removes a rule no longer selected, and a hook or notes link no longer in
+   the repo.
 5. Writes every path it placed to `~/.claude/.ledger-manifest`.
 6. Runs `tools/apply-policy.ts`. It merges the keys of `settings.policy.json`
    into `~/.claude/settings.json` and keeps the operator's other settings,
