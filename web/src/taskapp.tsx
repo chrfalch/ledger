@@ -134,7 +134,7 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
   };
   const showOnlyParent = (slug: string) => {
     setOnlyParent(slug);
-    setView('board');
+    if (view === 'tree') setView('graph');
   };
 
   return (
