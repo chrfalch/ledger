@@ -1431,8 +1431,9 @@ Decided 2026-12-02:
   that turn, the add-on queues `go <slug>` in the same thread with
   `t3_thread_send`, in mode `queue` and with `freshContext`, from a hook.
   The model is still told to queue it, as a fallback. The add-on sends only
-  when it recorded no send from the model. When the add-on's send fails
-  after an answered turn, the session clears and logs `Type: go <slug>`. The
+  when it recorded no send from the model. When the add-on's send fails,
+  the session is not cleared, and the log says to run `/clear`, then type
+  `go <slug>`. The
   model may answer the question only with the option the operator picked,
   and an offer ends with the turn. A "Start on <host>" answer approves that
   host's environment, for the task the pick resolved, only: when a newer

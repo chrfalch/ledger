@@ -176,25 +176,25 @@ export type GoFields = {
   picked?: string[]
   marked?: string
   warnings?: string[]
-  /** The operator types `go <slug>` after the clear, as nothing sends it. */
+  /** Nothing clears the session or sends `go <slug>`: unless another mod starts the new session, the operator runs /clear, then types it. */
   typed?: true
 }
 
-/** The line that tells go.md and next.md the operator types `go <slug>` after the clear. */
+/** The line that tells go.md and next.md that nothing clears the session or sends `go <slug>` by itself. */
 export const CONTINUE_TYPED = 'continue: typed'
 
 /**
  * The continue line and the instruction under it, so go.md and next.md cannot read the line as an example. Another mod may
- * add an instruction of its own under the line, such as one that starts the new session.
+ * put an instruction of its own in place of that one, such as one that starts the new session, and matches it by its text.
  */
 export const continueTypedArgs = (slug: string): string =>
-  [CONTINUE_TYPED, `Nothing starts the new session by itself, so your last line tells the operator to type: go ${slug}`].join('\n')
+  [CONTINUE_TYPED, `Nothing starts the new session by itself, so your last line tells the operator to run /clear, then type: go ${slug}`].join('\n')
 
 /** The line that tells go.md, next.md and close.md a ledger command exited 6. One line, as each field is one line. */
 export const needsOperatorLine = (error: string): string => `needs-operator: ${error.replace(/\s*\n\s*/g, ' ')}`
 
-export const notQueuedMessage = (mode: 'next' | 'go', slug: string): string =>
-  `/ledger:${mode} cleared the session, and nothing starts the new one by itself. Type: go ${slug}`
+export const notClearedMessage = (mode: 'next' | 'go', slug: string): string =>
+  `/ledger:${mode} did not clear the session. If no new session starts by itself, run /clear, then type: go ${slug}`
 
 // One field per line, because a path can hold spaces. go.md reads this format. `ledger` names the session's own task as
 // `ledger notes --task` takes it.

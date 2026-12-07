@@ -21,6 +21,7 @@ import {
   askedParentMessage,
   childQuestionMessage,
   CONTINUE_TYPED,
+  CONTINUE_TYPED_FALLBACK,
   DEPLOY_IN_T3,
   DISPATCH_FIELD,
   DISPATCH_IN_T3,
@@ -34,6 +35,7 @@ import {
   PARENT_RUN_FIELD,
   parentRunInT3,
   prWatchInstruction,
+  queuedByMessage,
   queueInstruction,
   statusFailedMessage,
   UNTRACKED_TASK_LAUNCH,
@@ -55,7 +57,6 @@ import {
 } from './t3'
 
 const threadTitle = { plugin: 'ledger-t3', key: 'threadTitle' } as const
-const queued = { plugin: 'ledger-t3', key: 'queued' } as const
 
 // The ledger mod's state, which this mod reads and may not write. The ledger mod's types describe it as the add-on contract.
 const ledgerArmed = { plugin: 'ledger', key: 'armed' } as const
@@ -93,7 +94,36 @@ async function log($: EngineInterface, line: string): Promise<void> {
   try {
     await $.ui.log(line)
   } catch {}
+  await trace($, line)
 }
+
+/** The write of the log file this module queued last, which the next one waits for. */
+let traced = Promise.resolve()
+
+/**
+ * Appends `line`, after its ISO time and a tab, to ~/.claude/ledger-t3.log, which outlives the session that wrote it. The
+ * engine's fs cannot append, so every line rewrites the whole file: this session's lines are written one at a time, but a
+ * line another session writes between a read and its write is lost. A line that cannot be kept is dropped. Only a missing
+ * file starts empty, so a read that fails cannot wipe the log; the newest TRACE_LINES lines of the file are kept.
+ */
+function trace($: EngineInterface, line: string): Promise<void> {
+  traced = traced.then(() => appendTrace($, line))
+  return traced
+}
+
+async function appendTrace($: EngineInterface, line: string): Promise<void> {
+  try {
+    const home = await $.env.get('HOME')
+    if (home === undefined) return
+    const file = `${home}/.claude/ledger-t3.log`
+    // A refused read must leave the file alone, and a message that names ENOENT is no proof that the file is missing.
+    const text = (await $.fs.exists(file)) ? await $.fs.read(file) : ''
+    const lines = `${text}\n${new Date(await $.clock.now()).toISOString()}\t${line}`.split('\n').filter(Boolean)
+    await $.fs.write(file, `${lines.slice(-TRACE_LINES).join('\n')}\n`)
+  } catch {}
+}
+
+const TRACE_LINES = 1000
 
 /**
  * Gives the session's T3 Code thread `title`, once per session and title. A rename that fails, or a session outside T3
@@ -216,11 +246,52 @@ const skillName = (skill: string | undefined): string => (skill ?? '').trim().re
 /** The `task:` and `ledger:` lines the ledger mod writes for go.md, which it passes on or refuses as they are. */
 const isGoFields = (args: string | undefined): boolean => /^(task|ledger):/.test(args ?? '')
 
+/** The ledger mod's continue line and its type-go line, up to the slug. */
+const TYPE_GO = `${CONTINUE_TYPED}\n${CONTINUE_TYPED_FALLBACK}`
+
+/** The slug at the start of `text`, which a closing tag may follow at once. */
+const leadingSlug = (text: string): string | undefined => /^[^\s<]+/.exec(text)?.[0]
+
+/** The slug the first type-go line in `text` names. */
+function typeGoSlug(text: string): string | undefined {
+  const at = text.indexOf(TYPE_GO)
+  return at === -1 ? undefined : leadingSlug(text.slice(at + TYPE_GO.length))
+}
+
+/** `text` with each type-go line that names `slug` itself, not a longer slug that starts with it, swapped for `swap`. */
+function swapTypeGo(text: string, slug: string, swap: string): string {
+  const [before = '', ...after] = text.split(TYPE_GO)
+  return after.reduce((swapped, rest) => (leadingSlug(rest) === slug ? `${swapped}${swap}${rest.slice(slug.length)}` : `${swapped}${TYPE_GO}${rest}`), before)
+}
+
 /**
  * The /ledger:go whose token this mod took off, while the ledger mod runs it. It assumes the hooks module is loaded once
  * per session, as the ledger mod's own reservation of a switch does.
  */
 let goRun: GoRun | undefined
+
+/**
+ * The ledger mod's current arming, as this mod saw it written: a new object at each write of an arm that is not complete,
+ * so that a send can tell whether the arming it went out under still stands. Its arm stands in for one that cannot be
+ * read. undefined until this mod sees an arming.
+ */
+let arming: { arm: Arm } | undefined
+
+/**
+ * The slug of the `go <slug>` the model queued in a fresh run of this thread under the current arming. Each arming forgets
+ * it, so a go queued under an earlier arm never stands for a later one.
+ */
+let queuedSlug: string | undefined
+
+/**
+ * The ledger mod's arm, or, when it cannot be read, the arm of the current arming. The read's error only when this mod saw
+ * no arming either.
+ */
+const currentArm = ($: EngineInterface): Promise<{ arm: Arm | undefined } | { error: unknown }> =>
+  armed($).then(
+    arm => ({ arm }),
+    (error: unknown) => arming ?? { error },
+  )
 
 export const register: Register = on => {
   // A claim at a `go <slug>` prompt, before the prompt goes on: a thread settled by a retire becomes active again, and
@@ -234,33 +305,37 @@ export const register: Register = on => {
     return written
   })
 
-  // A queued go counts for the arm it was sent under only. When the turn end completes that arm, the task continues in
-  // the run T3 starts, so the ledger mod must not clear the session or send `go <slug>` itself.
-  // A typed /ledger:go of an existing task whose model queued nothing has the go queued here. A new task is left out, as
-  // go.md may not make it. The ledger mod reads the completed arm back before it decides to clear, so this send lands first.
-  // A queued record that cannot be read leaves the go to queue here: it may hide the model's own send, but a second queued
-  // go beats a session that nothing continues. A record that cannot be cleared marks nothing, as a record left behind
-  // would mark a later arm of the same task. The session then clears, though T3 may still start the queued run.
+  // This mod alone starts the new session of a typed switch, as the ledger mod never clears one: T3 starts a `go <slug>`
+  // queued with fresh context as a new run of the thread once the turn ends. When the turn end completes the arm of a
+  // typed /ledger:go of an existing task whose go the model did not queue, the go is queued here, before the write goes
+  // on, so it does not depend on the write. A new task is left out, as go.md may not make it. A go the model queued but
+  // this mod missed is queued twice, and the second run finds the task claimed; none is lost. The log file says who
+  // queued the go of each completed typed switch.
   on('state.set', { plugin: 'ledger', key: 'armed' }, async ($, e, next) => {
     const arm = e.value
-    const forgetQueued = () => $.state.set(queued, null).then(() => true, () => false)
     if (arm?.phase === 'complete') {
-      const recorded = await $.state.get(queued).then(({ value }) => value ?? null, () => undefined)
-      const continued = recorded === arm.slug || ((recorded ?? null) === null && (await continueTypedGo($, arm)))
-      const forgotten = await forgetQueued()
-      return next(forgotten && continued ? { ...e, value: { ...arm, continuedElsewhere: true } } : e)
+      const byModel = typedSwitch(arm) && queuedSlug === arm.slug
+      const byAddOn = !byModel && (await continueTypedGo($, arm))
+      queuedSlug = undefined
+      try {
+        return await next(e)
+      } finally {
+        if (typedSwitch(arm)) await trace($, queuedByMessage(arm.mode, arm.slug, byModel ? 'the model' : byAddOn ? 'ledger-t3' : undefined))
+      }
     }
+    arming = { arm }
+    queuedSlug = undefined
     const written = await next(e)
-    await forgetQueued()
     // ledger go claimed the task for this session; go.md has yet to make a new one.
     if (arm?.mode === 'go' && !('isNew' in arm)) await unsettleT3Thread($)
     return written
   })
 
-  // T3 starts a message queued with fresh context as a new run of the thread once this turn ends; that run is the cleared
-  // session. Only a send to this thread counts, matched against the arm it was sent under: the arm may change while T3
-  // answers. A send T3 refused queues nothing, so the turn end clears as before and the operator types `go <slug>`.
+  // Only a send to this thread counts, matched against the arm it was sent under, and only while the arming it was sent
+  // under stands: an arming written while T3 answers queued nothing. The arming is compared after the last await, so no
+  // arming slips in after it. A send T3 refused queues nothing.
   on('tool.call', { tool: 'mcp__t3-code__t3_thread_send' }, async ($, e, next) => {
+    const sentUnder = arming
     const arm = await armed($)
     const sent = await next(e)
     if (e.agentId !== undefined || sent.deny !== undefined || sent.isError === true) return sent
@@ -271,9 +346,10 @@ export const register: Register = on => {
       typeof e.message === 'string' &&
       e.message.trim() === `go ${arm.slug}` &&
       typeof e.threadId === 'string' &&
-      e.threadId === (await currentT3ThreadId($))
+      e.threadId === (await currentT3ThreadId($)) &&
+      sentUnder === arming
     ) {
-      await $.state.set(queued, arm.slug)
+      queuedSlug = arm.slug
     }
     return sent
   }).catch(async ($, e, next) => next(e))
@@ -329,19 +405,42 @@ export const register: Register = on => {
     if (e.skill === 'ledger:go' && lines.some(line => line.startsWith(`${DISPATCH_FIELD} `))) return { ...prompt, text: `${DISPATCH_IN_T3}\n\n${prompt.text}` }
     const parent = e.skill === 'ledger:go' ? lines.find(line => line.startsWith(`${PARENT_RUN_FIELD} `))?.slice(PARENT_RUN_FIELD.length + 1) : undefined
     if (parent !== undefined) return { ...prompt, text: `${parentRunInT3(parent)}\n\n${prompt.text}` }
-    const marker = lines.indexOf(CONTINUE_TYPED)
-    if (marker === -1) return prompt
-    const read = await armed($).then(
-      arm => ({ arm }),
-      (error: unknown) => ({ error: `The ledger mod's arm could not be read: ${message(error)}` }),
-    )
-    if ('error' in read || !typedSwitch(read.arm)) {
-      await log($, instructionLeftOutMessage(e.skill, 'error' in read ? read.error : 'No typed /ledger:go or /ledger:next is armed.'))
+    if (!lines.includes(CONTINUE_TYPED)) return prompt
+    const isFallback = (line: string, at: number) => lines[at - 1] === CONTINUE_TYPED && line.startsWith(CONTINUE_TYPED_FALLBACK)
+    const current = await currentArm($)
+    // When neither the arm nor an arming is known, the ledger mod's own line under the marker still names the slug.
+    const named = lines.find(isFallback)?.slice(CONTINUE_TYPED_FALLBACK.length).trim()
+    const slug = 'arm' in current ? (typedSwitch(current.arm) ? current.arm.slug : undefined) : named
+    if (!slug) {
+      const why = 'arm' in current ? 'No typed /ledger:go or /ledger:next is armed.' : `The ledger mod's arm could not be read: ${message(current.error)}`
+      await log($, instructionLeftOutMessage(e.skill, why))
       return prompt
     }
-    lines.splice(marker + 1, 0, queueInstruction(read.arm.slug))
-    return { ...prompt, text: lines.join('\n') }
+    // The ledger mod's own line under the marker tells the model to have the operator type go, which would win over the
+    // instruction to queue it.
+    const instruction = queueInstruction(slug)
+    const text = lines.flatMap((line, at) => (line === CONTINUE_TYPED ? [line, instruction] : isFallback(line, at) ? [] : [line])).join('\n')
+    return { ...prompt, text }
   })
+
+  // A typed command's arguments reach the model in a row of their own, where the ledger mod's type-go line would contradict
+  // the markdown above. The row may wrap them in tags, so the two lines are matched as text, not as whole lines, and only
+  // in the row of the command that armed the switch, for its slug alone. When the arm cannot be read, the current arming
+  // stands for it, as for the prompt; with no arming either, a /ledger:go or /ledger:next row is swapped with the slug its
+  // type-go line names.
+  on('session.append', { door: 'command' }, async ($, e, next) => {
+    const isText = (block: { type: string; text?: unknown }): block is { type: 'text'; text: string } => block.type === 'text' && typeof block.text === 'string'
+    const texts = e.message.content.filter(isText).map(block => block.text)
+    const named = texts.map(typeGoSlug).find(slug => slug !== undefined)
+    const mode = texts.map(text => /<command-name>\/ledger:(go|next)<\/command-name>/.exec(text)?.[1]).find(found => found !== undefined)
+    if (named === undefined || mode === undefined) return next(e)
+    const current = await currentArm($)
+    const slug = 'arm' in current ? (typedSwitch(current.arm) && current.arm.mode === mode ? current.arm.slug : undefined) : named
+    if (slug === undefined) return next(e)
+    const queue = `${CONTINUE_TYPED}\n${queueInstruction(slug)}`
+    const content = e.message.content.map(block => (isText(block) ? { ...block, text: swapTypeGo(block.text, slug, queue) } : block))
+    return next({ ...e, message: { ...e.message, content } })
+  }).catch(async ($, e, next) => next(e))
 
   on('command.run', { command: 'ledger:help' }, async ($, e, next) => {
     // Typed as always a string, but `claude plugin test` leaves it undefined when the caller omits it.

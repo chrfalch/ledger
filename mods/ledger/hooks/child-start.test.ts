@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { done, ledgerOf, MAIN, ran, turnEnd, world, worktreeOf, type Reply } from './fake-ledger.test-helper'
+import { notClearedMessage } from './ledger'
 
 // A parent's T3 thread launches a child in a new thread with `/ledger:go <child>@<key> --here --from <thread>@<environment>`.
 // The ledger-t3 mod takes --here off, so the ledger mod gets `<child>@<key> --from <thread>@<environment>`. The new thread
@@ -35,7 +36,7 @@ test('a child launched by its parent thread passes --from on to ledger go', asyn
   expect(argv[argv.indexOf('--from') + 1]).toBe(FROM)
 })
 
-test('a child launched by its parent thread with no person at the prompt switches to the child, though ledger go started it in another checkout', async ($, on) => {
+test('a child launched by its parent thread with no person at the prompt arms the switch to the child without a clear, though ledger go started it in another checkout', async ($, on) => {
   const w = freshThread(on)
 
   await $.session.start({ cwd: PROJECT, surface: null, isInteractive: false })
@@ -45,7 +46,7 @@ test('a child launched by its parent thread with no person at the prompt switche
   expect(text ?? '').not.toContain('The session was not cleared')
   expect(w.armed).toHaveLength(1)
   expect(w.armed[0]).toMatchObject({ mode: 'go', slug: 'kid', typed: true })
-  expect(w.events).toContain('clear')
+  expect(w.events).toEqual([`log: ${notClearedMessage('go', 'kid')}`])
 })
 
 test('a child launched by its parent thread in an interactive session switches to the child and sends go <child>, though ledger go started it in another checkout', async ($, on) => {
