@@ -313,6 +313,19 @@ test('a clone that fails removes its partial copy and falls back to the install;
   for (const partial of ['node_modules/partial', 'node_modules.cc-clone', 'ios/Pods', 'ios/Pods.cc-clone']) assert.equal(existsSync(path.join(worktree, partial)), false, `${partial} is gone`);
 });
 
+test('on macOS, ledger go clones with the system cp even when GNU cp comes first on PATH', { skip: process.platform !== 'darwin' }, (t) => {
+  const { h, app, worktree } = cloneWorld(t);
+  const gnuCp = path.join(h, 'stub-bin/cp');
+  const rejectC = `case "$1" in -*c*) echo "cp: invalid option -- 'c'" >&2; exit 1;; esac`;
+  writeFileSync(gnuCp, ['#!/bin/sh', `printf '%s\\n' "cp $*" >> "$HOME/clones.log"`, rejectC, 'exec /bin/cp "$@"', ''].join('\n'));
+  const started = goJson(h, app, 'fix-login');
+  assert.deepEqual(started.packages, { cloned: ['node_modules', 'ios/Pods'] });
+  assert.deepEqual(started.warnings ?? [], []);
+  assert.deepEqual(clones(h), [], 'the cp on PATH is not run');
+  assert.deepEqual(installs(h), []);
+  assert.equal(readFileSync(path.join(worktree, 'node_modules/pkg/index.js'), 'utf8'), 'from main\n');
+});
+
 test('ledger go reports no clone and no install when nothing needs restoring', (t) => {
   const { h, app, worktree } = cloneWorld(t);
   mkdirSync(path.join(worktree, 'node_modules'));
