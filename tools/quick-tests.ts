@@ -11,6 +11,7 @@ const FULL_RUN_ONLY = [
   'tests/ledger-core-concurrency.test.ts',
   'tests/usage-pace.test.ts',
   'tests/derived-data-gate.test.ts',
+  'tests/chrfalch-gate.test.ts',
   'tests/wizard-pty.test.ts',
   'tests/ledger-serve-process.test.ts',
 ];
