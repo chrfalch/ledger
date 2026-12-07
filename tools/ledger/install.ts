@@ -40,8 +40,8 @@ const INSTALL_TIMEOUT_MS = 8 * 60 * 1000;
 let cloneAnywhere = false;
 
 /**
- * For tests only: whether to clone off macOS too, where a stub cp stands in for clonefile. A module the tests preload
- * calls it. Gives the setting it replaces.
+ * For tests only: whether to clone off macOS too, with the cp on PATH, where a stub cp stands in for clonefile. A module
+ * the tests preload calls it. Gives the setting it replaces.
  */
 export function cloneAnywhereForTests(allowed = true): boolean {
   const replaced = cloneAnywhere;
@@ -51,6 +51,9 @@ export function cloneAnywhereForTests(allowed = true): boolean {
 
 // cp -c clones with APFS clonefile, which shares the blocks until a file changes. GNU cp reads -c as --preserve=context and copies in full.
 const canClone = (): boolean => cloneAnywhere || process.platform === 'darwin';
+
+// The system cp by full path, as a GNU cp first on PATH, such as Homebrew's coreutils, rejects -c.
+const clonerCp = (): string => (cloneAnywhere ? 'cp' : '/bin/cp');
 
 function whyFailed(program: string, { error, status, signal }: SpawnSyncReturns<string>): string {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
@@ -125,7 +128,7 @@ function cloneFromMain(main: string, worktree: string, folder: string, lockfile:
   const temporary = `${target}${CLONE_SUFFIX}`;
   const stale = unremoved(temporary);
   if (stale !== undefined) return { failed: `could not remove ${temporary}, which an earlier clone left (${stale})` };
-  const result = spawnSync('cp', ['-cR', source, temporary], { encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: INSTALL_TIMEOUT_MS, env: runEnv() });
+  const result = spawnSync(clonerCp(), ['-cR', source, temporary], { encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: INSTALL_TIMEOUT_MS, env: runEnv() });
   if (result.status === 0) {
     try {
       renameSync(temporary, target);
