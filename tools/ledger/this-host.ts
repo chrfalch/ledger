@@ -1,12 +1,15 @@
 // @ref LLP 0001#4-storage — D63: the session start writes this machine's record only when it changed, as each write is a commit with git storage.
 import { execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { claimClock, liveClaim, readT3Environment } from './claims.js';
 import { diskSpace, diskWarnLevel } from './disk.js';
-import type { HostRecord } from './hosts.js';
+import { hostRecordToWrite, type HostRecord } from './hosts.js';
+import { withLock } from './lock.js';
 import { absoluteMain } from './paths.js';
-import { runEnv } from './run-io.js';
+import { fail } from './failure.js';
+import { runClock, runEnv } from './run-io.js';
 import { readMachineKind } from './settings.js';
 import type { LedgerStore } from './store.js';
 import type { Task } from './tasks.js';
@@ -129,21 +132,66 @@ const needsWrite = (stored: HostRecord | undefined, next: HostRecord): boolean =
   freeMoved(stored.freeGb, next.freeGb) ||
   Date.parse(next.writtenAt) - Date.parse(stored.writtenAt) > REWRITE_AFTER_MS;
 
+/**
+ * Every writer of this machine's record reads and writes it under this lock, so that none drops a field another process
+ * wrote between that read and that write, such as the hub address of ledger serve install --tailscale.
+ */
+function withRecordLock<T>(home: string, work: () => T): T {
+  const folder = path.join(home, '.claude');
+  mkdirSync(folder, { recursive: true });
+  return withLock(path.join(folder, 'ledger-host-record'), work);
+}
+
+/** Writes `next` of the stored record of `host` when `needsWrite` says so; gives whether it wrote. */
+function rewrite(store: LedgerStore, home: string, host: string, next: (stored: HostRecord | undefined) => HostRecord): boolean {
+  return withRecordLock(home, () => {
+    const stored = store.hosts.read(host);
+    const record = next(stored);
+    if (!needsWrite(stored, record)) return false;
+    store.hosts.write(record);
+    return true;
+  });
+}
+
 /** Writes this machine's record when `needsWrite` says so; gives whether it wrote. A record the store refuses fails, and the earlier one stays. */
 export function noteThisHost(store: LedgerStore, home: string, tasks: readonly Task[], sessionRepo?: RepoAt): boolean {
-  const next = thisHostRecord(store, home, tasks, sessionRepo);
-  if (next === undefined || !needsWrite(store.hosts.read(next.host), next)) return false;
-  store.hosts.write(next);
-  return true;
+  const built = thisHostRecord(store, home, tasks, sessionRepo);
+  return built !== undefined && rewrite(store, home, built.host, (stored) => ({ ...built, serveHub: stored?.serveHub }));
 }
 
 /** Like noteThisHost, but keeps the repos the stored record already names, so that a checkout the session start found is not dropped. */
 export function addRepoToThisHost(store: LedgerStore, home: string, tasks: readonly Task[], repo: RepoAt): boolean {
   const built = thisHostRecord(store, home, tasks, repo);
-  if (built === undefined) return false;
-  const stored = store.hosts.read(built.host);
-  const next = { ...built, repos: { ...stored?.repos, ...built.repos } };
-  if (!needsWrite(stored, next)) return false;
-  store.hosts.write(next);
-  return true;
+  return built !== undefined && rewrite(store, home, built.host, (stored) => ({ ...built, repos: { ...stored?.repos, ...built.repos }, serveHub: stored?.serveHub }));
+}
+
+const labelForHub = (store: LedgerStore): string =>
+  store.host ??
+  fail('This machine has no host label, so no host record can carry its hub address. Set "host" in ~/.claude/ledger-settings.json to lowercase letters, digits and hyphens, such as "work-laptop".');
+
+const withServeHub = (host: string, stored: HostRecord | undefined, serveHub: string | undefined): HostRecord => ({
+  ...(stored ?? { host, claims: [], repos: {} }),
+  serveHub,
+  writtenAt: runClock().now().toISOString(),
+});
+
+/** Fails where setThisHostServeHub could not set `serveHub`: on a machine with no host label, and for a record the store would refuse. Changes nothing. */
+export function checkThisHostServeHub(store: LedgerStore, serveHub: string): void {
+  const host = labelForHub(store);
+  hostRecordToWrite(withServeHub(host, store.hosts.read(host), serveHub));
+}
+
+/**
+ * Sets the hub address of ledger serve install --tailscale on this machine's record, or removes it for undefined, and
+ * keeps the rest; a machine with no record yet gets one. Gives whether the record changed.
+ */
+export function setThisHostServeHub(store: LedgerStore, home: string, serveHub: string | undefined): boolean {
+  if (store.host === undefined && serveHub === undefined) return false;
+  const host = labelForHub(store);
+  return withRecordLock(home, () => {
+    const stored = store.hosts.read(host);
+    if (stored?.serveHub === serveHub) return false;
+    store.hosts.write(withServeHub(host, stored, serveHub));
+    return true;
+  });
 }

@@ -3,8 +3,14 @@
 # (see ~/bin/gh and ~/.config/git/chrfalch.gitconfig). Anything they post there is posted
 # in the operator's own name and cannot be taken back, so:
 #   - merging as chrfalch is denied; the operator merges in the browser;
+#   - a push of one feature branch, or `gh pr create --draft`, runs without asking when it
+#     is the whole command; chained with anything else, it is denied with a hint, and so is
+#     a draft PR in any form but the plain one;
 #   - every other push, PR, review, comment or API write asks the operator first;
 #   - posting to expo/ or react/ repos as chrfalch-bot from elsewhere is denied.
+# Grammars anchored to the whole command text recognise the two commands. Nothing is split
+# or unquoted first: any gap between this gate's reading of the quotes and the shell's would
+# let a second command run unseen.
 input=$(cat)
 command=$(printf '%s' "$input" | jq -r '.tool_input.command // ""')
 cwd=$(printf '%s' "$input" | jq -r '.cwd // ""')
@@ -16,20 +22,191 @@ decide() {
 }
 
 merge='gh +pr +merge|gh +api .*/merge([^a-z]|$)'
-post='git +push|gh +pr +(create|comment|review|edit|close|reopen|ready)|gh +issue +(create|comment|edit|close|reopen)|gh +api .*(-X *|--method[ =]*)(POST|PATCH|PUT|DELETE)|gh +api .*(^| )(-f|-F|--field|--raw-field|--input)( |=)'
+# git's global options can come before push. Only those that take a value as the next word may
+# skip a word, so `git commit -m "push fix"` never reads as a push.
+value="(\"[^\"]*\"|'[^']*'|[^ \"'])+"
+git_option="-[cC] +$value|--(git-dir|work-tree|namespace|config-env|attr-source)( +|=)$value|--[a-z-]+(=$value)?|-[A-Za-z]"
+post="git( +($git_option))* +push|gh +pr +(create|comment|review|edit|close|reopen|ready)|gh +issue +(create|comment|edit|close|reopen)|gh +api .*(-X *|--method[ =]*)(POST|PATCH|PUT|DELETE)|gh +api .*(^| )(-f|-F|--field|--raw-field|--input)( |=)"
 
-printf '%s' "$command" | grep -qE "$merge|$post" || exit 0
+# The shell joins a line that ends in \ with the next one and splits words at tabs as at spaces, and a
+# quoted value can span lines. The path, merge and bot checks read the text that way, as one line; the
+# grammars below read it as written.
+flat=${command//$'\\\n'/}
+flat=${flat//$'\t'/ }
+flat=${flat//$'\n'/ }
+printf '%s' "$flat" | grep -qE "$merge|$post" || exit 0
+
+ask="This posts to GitHub as chrfalch (the operator's own account). Approve only if the text and target are right."
+alone="Run \`git push\` or \`gh pr create --draft …\` as a Bash call of its own, with nothing chained before or after it. Then a push of a feature branch and a draft PR run without asking; anything else that posts goes to the operator to approve. If this command is already alone, a ;, &, | or line break outside quotes still reads as a chain: quote it, or pass a PR body with --body-file <file>."
+plain_draft="A draft PR runs without asking only in its plain form, with nothing after the flags but an optional 2>&1. Write the PR body to a file inside the repo and pass --body-file <path>, a relative path with no .. in it. Put the title in single quotes, or in double quotes with no \$, \` or \\ inside. Use only these flags or their one-letter forms: --draft, --title, --body, --body-file, --base, --head, --milestone, --project, --repo, --template, --fill, --fill-first, --fill-verbose, --no-maintainer-edit, --dry-run, --editor, --web. To add reviewers, assignees or labels, leave out --draft: the operator is then asked to approve."
+
+# Grammar A, one push: git[ -C <path>] push[ <flag>]...[ <remote>[ <src>[:<dst>]]][ 2>&1].
+name='[A-Za-z0-9._/][A-Za-z0-9._/-]*'
+push_grammar="\\Agit(?: -C (?<path>[A-Za-z0-9._/~-]+))? push(?: (?:-u|--set-upstream|-q|--quiet|-v|--verbose|--progress|--no-progress))*(?: (?<remote>$name)(?: (?<refspec>$name(?::$name)?))?)?(?: 2>&1)?\\z"
+
+# Grammar B, one draft PR: gh pr create, then words that each stand for exactly their text[ 2>&1].
+# A body read from a file comes only from inside the repo, never from elsewhere on the machine.
+relpath='(?![./-])(?:[A-Za-z0-9_-]|/(?![./])|\.(?!\.))+'
+# bash 3.2 finds the end of "$(...)" by counting parens, pairing quotes and joining lines that
+# end in \, here-document or not, so a body holding any of ' " ` \ ( ) can end it early or late.
+# A line that is just EOF ends it in every shell. Either way, what follows runs as commands.
+heredoc='"\$\(cat <<(?:\x27EOF\x27|"EOF")\n(?:(?!EOF\n)[^\x27"`\\()\n]*\n)*EOF\n *\)"'
+token='[A-Za-z0-9._/:@=,%+~-]+|"[^"$`\\]*"|\x27[^\x27]*\x27|'"$heredoc"'|"\$\(cat '"$relpath"'\)"'
+
+# The chain check only picks between a deny with a hint and an ask, both safe, so it may be
+# rough: it drops quoted and escaped text, then looks for separators.
+quoted='"\$\(cat <<[^\n]*\n[\s\S]*?\n *\)"|\x27[^\x27]*\x27|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]'
+
+# Prints "push" and the push's -C path, remote and refspec, or one of "draft", "chained",
+# "draft-like" (a lone gh pr create --draft outside Grammar B) and "other".
+# gh's flag parser gives a value flag the next word whatever it looks like, so the words are read
+# in pairs the same way. Reviewers, assignees, labels, --recover (its saved state can turn --draft
+# off), an upload, --draft= and any flag not listed here keep a command out of Grammar B.
+classify='
+  def whole($re): test("\\A(?:" + $re + ")\\z");
+  # A substitution stays as written, so it matches no flag and no path.
+  def literal: if startswith("\"$(") then . elif test("\\A[\"\u0027]") then .[1:-1] else . end;
+  def value_flags: "-t", "--title", "-b", "--body", "-F", "--body-file", "-B", "--base", "-H", "--head",
+    "-m", "--milestone", "-p", "--project", "-R", "--repo", "-T", "--template";
+  def switches: "--dry-run", "-e", "--editor", "-f", "--fill", "--fill-first", "--fill-verbose", "--no-maintainer-edit", "-w", "--web";
+  def args: if length == 0 then empty
+    elif .[0] | IN(value_flags) then [.[0], .[1]], (.[2:] | args)
+    else [.[0]], (.[1:] | args) end;
+  def body_file_ok($flag; $value): ($flag | IN("-F", "--body-file") | not) or ($value // "" | whole($relpath));
+  def plain:
+    if length == 2 then body_file_ok(.[0]; .[1])
+    else .[0] | IN("--draft", "-d") or IN(switches) or (test("\\A--[a-z-]+=")
+      and (split("=")[0] as $flag | ($flag | IN(value_flags)) and body_file_ok($flag; .[($flag | length) + 1:])))
+    end;
+  def pr_args: sub(" 2>&1\\z"; "") | [.[12:] | match(" (?:" + $token + ")"; "g") | .string[1:] | literal] | [args];
+  def draft_pr:
+    (sub(" 2>&1\\z"; "") | whole("gh pr create(?: (?:" + $token + "))*"))
+      and (pr_args
+        | (map(select(.[0] | IN("--draft", "-d"))) | length) == 1 and all(.[]; plain));
+  # Read from the same pairs as above, so a flag value that looks like -F cannot hide the real
+  # file. Each path must still be a relpath: anything else would break the one-line list.
+  def body_files: pr_args[]
+    | (select(length == 2 and (.[0] | IN("-F", "--body-file"))) | .[1]),
+      (select(length == 1) | .[0] | select(test("\\A(?:-F|--body-file)=")) | sub("\\A[^=]*="; "")),
+      (select(length == 2) | .[1] | strings | (capture("\\A\"\\$\\(cat (?<p>" + $relpath + ")\\)\"\\z") | .p))
+    | if type == "string" and whole($relpath) then . else "!" end;
+  def chained: test("git\\b.*\\bpush|gh +pr +create") and (gsub($quoted; "") | test("[;|\\n]|(?<![<>])&(?!>)"));
+  def draft_like: test("\\Agh +pr +create ")
+    and ([gsub($quoted; "Q") | splits(" +")][3:] | [args] | any(.[]; . == ["--draft"] or . == ["-d"]));
+  $text
+  | if test($push) then "push", (capture($push) | .path // "", .remote // "", .refspec // "")
+    elif draft_pr then "draft", ([body_files] | join(" "))
+    elif chained then "chained"
+    elif draft_like then "draft-like"
+    else "other" end'
+
+# Resolved, so that a work folder reached through a symlink still counts.
+work_roots=()
+for folder in expo react; do
+  root=$(cd -P "$HOME/work/$folder" 2>/dev/null && pwd -P) && work_roots+=("$root")
+done
+
+under_work() {
+  local real root
+  real=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
+  for root in "${work_roots[@]}"; do
+    case $real/ in "$root"/*) return 0 ;; esac
+  done
+  return 1
+}
+
+# push_dir <path>: the folder that `git -C <path>` runs in. A leading ~ is expanded as the
+# shell does; any other ~ form fails rather than guess. The ./ keeps cd from reading CDPATH
+# or taking - as the previous folder.
+push_dir() {
+  local path=${1:-.}
+  case $path in "~") path=$HOME ;; "~/"*) path=$HOME/${path#"~/"} ;; "~"*) return 1 ;; /*) ;; *) path=./$path ;; esac
+  (cd -P "$cwd" 2>/dev/null && cd -P "$path" 2>/dev/null && pwd -P)
+}
+
+# inside_repo <dir> <file>: whether gh, run in <dir>, reads <file> from inside its repo. The path
+# itself stays in the repo, but a link in it can lead anywhere on the machine. A folder that does
+# not exist makes gh fail before it posts.
+inside_repo() {
+  local top folder real
+  top=$(cd -P "$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null && pwd -P) || return 1
+  [ -L "$1/$2" ] && return 1
+  case $2 in */*) folder=${2%/*} ;; *) folder=. ;; esac
+  real=$(cd -P "$1/$folder" 2>/dev/null && pwd -P) || return 0
+  case $real/ in "$top"/*) return 0 ;; esac
+  return 1
+}
+
+# feature_push <dir> <remote> <refspec>: whether the push sends one feature branch, to the
+# branch of the same name. Git takes the target from config as much as from the command
+# line, so each check closes one way it would send something else.
+feature_push() {
+  local dir=$1 remote=$2 refspec=$3 settings ref branch pushed
+  # Push refspecs, a push URL or a mirror on a remote, a URL rewrite, a push.default
+  # such as matching, tags that follow the branch and pushes into submodules all send the push
+  # elsewhere or send more than the branch.
+  settings=$(git -C "$dir" config --get-regexp '^(remote\..*\.(push|pushurl|mirror)|url\..*\.(pushinsteadof|insteadof)|push\.(default|followtags|recursesubmodules)|submodule\.recurse)$' 2>/dev/null)
+  [ -z "$remote" ] || git -C "$dir" remote 2>/dev/null | grep -qxF -- "$remote" || return 1
+  case ${refspec%%:*} in
+    "" | HEAD) ref=$(git -C "$dir" symbolic-ref -q HEAD 2>/dev/null) || return 1 ;;
+    *)
+      # A branch that is a symbolic ref pushes to the branch it points at.
+      ref=$(git -C "$dir" rev-parse --verify -q --symbolic-full-name "refs/heads/${refspec%%:*}" 2>/dev/null) &&
+        [ "$ref" = "refs/heads/${refspec%%:*}" ] || return 1
+      ;;
+  esac
+  case $ref in refs/heads/*) branch=${ref#refs/heads/} ;; *) return 1 ;; esac
+  # Not main or master, nor a name git expands into another namespace on the remote:
+  # heads/main there is refs/heads/main.
+  case $branch in main | master | refs/* | heads/* | tags/* | remotes/*) return 1 ;; esac
+  case $refspec in *:*) [ "${refspec#*:}" = "$branch" ] || [ "${refspec#*:}" = "refs/heads/$branch" ] || return 1 ;; esac
+  case $settings in
+    "" | "push.default simple" | "push.default current") ;;
+    # upstream sends both `git push` and `git push <remote> <branch>` to the branch's upstream.
+    "push.default upstream") [ "$(git -C "$dir" config "branch.$branch.merge" 2>/dev/null)" = "refs/heads/$branch" ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  [ -z "$refspec" ] || return 0
+  # @{push} names the remote-tracking branch, which a fetch refspec can file under any name,
+  # so it confirms the remote but the branch itself comes from HEAD above.
+  pushed=$(git -C "$dir" rev-parse --abbrev-ref --symbolic-full-name '@{push}' 2>/dev/null) || return 1
+  case $pushed in */"$branch") ;; *) return 1 ;; esac
+  [ -z "$remote" ] || [ "$pushed" = "$remote/$branch" ]
+}
 
 as_chrfalch=false
-case "$cwd/" in "$HOME/work/expo/"* | "$HOME/work/react/"*) as_chrfalch=true ;; esac
-printf '%s' "$command" | grep -qE "(~|$HOME)/work/(expo|react)(/|[[:space:]]|$)" && as_chrfalch=true
+under_work "$cwd" && as_chrfalch=true
+printf '%s' "$flat" | grep -qiE 'work/+(\.?/+)*(expo|react)' && as_chrfalch=true
 
-if $as_chrfalch; then
-  printf '%s' "$command" | grep -qE "$merge" &&
-    decide deny "Merging as chrfalch is not allowed from this machine. Give the operator the PR link to merge in the browser."
-  decide ask "This posts to GitHub as chrfalch (the operator's own account). Approve only if the text and target are right."
+$as_chrfalch && printf '%s' "$flat" | grep -qE "$merge" &&
+  decide deny "Merging as chrfalch is not allowed from this machine. Give the operator the PR link to merge in the browser."
+
+{ read -r kind; read -r path; read -r remote; read -r refspec; } <<<"$(jq -rn --arg text "$command" --arg push "$push_grammar" \
+  --arg token "$token" --arg relpath "$relpath" --arg quoted "$quoted" "$classify")"
+
+if [ "$kind" = push ]; then
+  dir=$(push_dir "$path") || decide ask "$ask"
+  under_work "$dir" && as_chrfalch=true
+  $as_chrfalch || exit 0
+  feature_push "$dir" "$remote" "$refspec" && exit 0
+  decide ask "$ask"
 fi
 
-printf '%s' "$command" | grep -qE "(-R|--repo)[ =]+(expo|react|facebook)/" &&
+if $as_chrfalch; then
+  case $kind in
+    draft)
+      for file in $path; do
+        case $file in *[!A-Za-z0-9_./-]* | /* | .* | -* | */.*) decide deny "$plain_draft" ;; esac
+        inside_repo "$cwd" "$file" || decide deny "$plain_draft"
+      done
+      exit 0
+      ;;
+    chained) decide deny "$alone" ;;
+    draft-like) decide deny "$plain_draft" ;;
+  esac
+  decide ask "$ask"
+fi
+
+printf '%s' "$flat" | grep -qE "(-R|--repo)[ =]+(expo|react|facebook)/" &&
   decide deny "This would post as chrfalch-bot to a repo where the bot has no rights. Run it from ~/work/expo or ~/work/react so it posts as chrfalch, after the operator approves."
 exit 0

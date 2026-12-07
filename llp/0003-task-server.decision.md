@@ -184,23 +184,116 @@ asked for it already has the answer.
 It listens on 127.0.0.1 only. A request whose `Host` header is not
 `127.0.0.1:<port>` or `localhost:<port>` gets 403, so a site that points its
 own name at 127.0.0.1 (DNS rebinding) cannot read the tasks from the
-operator's browser. There is no outside access: no tunnel and no password.
-[observed] (operator chose to drop Tailscale, 2026-12-02; operator chose
-local only when the task graph moved here, 2026-12-04)
+operator's browser. [observed] (tools/ledger/serve.ts)
 
-Listening on the Tailscale address was planned and dropped. The plan let in a
-device only when `tailscale whois` named the same Tailscale user as this
-machine. The Mac mini is a tagged device on a company tailnet whose other
-devices are all tagged servers, so that rule let no device in, and matching
-the shared `tagged-devices` user would let every server in. A token was not
-chosen either: a browser's `EventSource` cannot send headers, so a token
-would sit in URLs and logs. [observed] (tailscale status --json, 2026-12-02)
+One Mac can be the hub for the operator's other devices, through Tailscale
+Serve. Tailscale answers `https://<hub name>` on the tailnet and forwards to
+the server; nothing is open to the LAN or the internet. The setting
+`serve.hub` holds the hub's tailnet name and the logins it lets in.
+[observed] (operator chose Tailscale Serve and the login check, 2026-12-07)
+
+Tailscale Serve uses https port 443 unless the operator picks another with
+`ledger serve install --tailscale --https-port <n>`, for a hub whose 443
+already serves another app. `serve.hub.httpsPort` stores that port, and only
+when it is not 443, so a 443 hub's settings are unchanged; a missing one reads
+as 443. A rerun without the flag keeps the stored port. On another port the
+hub address is `https://<hub name>:<port>`; on 443 it stays
+`https://<hub name>`. Below, "the https port" means this port. [confirmed]
+(tests/ledger-serve-agent.test.ts, tests/ledger-serve-hub.test.ts)
+
+While `serve.hub` is valid, the server opens a second listener on 127.0.0.1,
+the hub port: `serve.hubPort`, by default `<port>+1`. Tailscale Serve forwards
+only to the hub port. Every request there needs the Host of the hub address
+(`<hub name>`, `:443` allowed, on 443; exactly `<hub name>:<port>` on another
+https port) and a `Tailscale-User-Login` header that names an allowed login,
+and a write also needs the hub address as its Origin; anything else gets 403. The
+local port answers as before, with no login, but refuses any request that
+carries a `Tailscale-User-*` or `X-Forwarded-*` header. The listener, not the
+Host header, decides which rule applies: Tailscale Serve passes the client's
+Host through, so a tailnet client could send `Host: localhost:<port>`, and a
+Host-based split let it skip the login check. [confirmed] (review of the
+serve-hub branch, 2026-12-07; tests/ledger-serve-hub.test.ts) The hub port
+opens only when the server starts, so a hand edit of `serve.hub` or
+`serve.hubPort` takes effect at the next start. [observed]
+(tools/ledger/serve.ts)
+
+`ledger serve install --tailscale` checks everything before it changes
+anything. It refuses a hub with no host label, a tagged hub, a handler on the
+https port that forwards anywhere but its own address, and Funnel on
+`<hub name>:<https port>`, since Funnel would open the page to the internet,
+and a hub port that another program holds. Other https ports, 443 too when it
+is not the chosen one, are not its concern. It also refuses an https port
+other than the one the marker below notes while it is set: the earlier forward
+would stay on with nothing to turn it off, so `ledger serve uninstall` must
+run first. Then it writes `serve.hub`, writes the plist and loads the
+agent, restarting it unless our server already holds the hub port. It waits,
+up to 5 s of wall-clock time, until our server holds the hub port. Only then
+does it run `tailscale serve --bg --https=<https port> http://127.0.0.1:<hub port>`,
+write the marker, write `serveHub` on the host record and set `linkBase`. So
+at install, Tailscale Serve never forwards to a port our server does not
+hold, and while our server holds it, no other program can bind it.
+[confirmed] (tests/ledger-serve-agent.test.ts, call-order test; operator chose
+this order 2026-12-07 after review 4) The guarantee holds only while the
+server runs. When it crashes, launchd waits about 10 s before it starts it
+again, and in that window a local program can bind the hub port while Serve
+still forwards to it. This is an accepted limit: closing it would need Serve
+to check the backend, which it cannot. [inferred] (operator accepted
+2026-12-07 after review 5)
+
+The operating system, not the listener, decides who holds the hub port:
+`lsof -nP -w -iTCP:<hub port> -sTCP:LISTEN -t` must list exactly one process
+id, equal to the id in `~/.claude/ledger-server.lock`, and that process must
+be running. The lock also records the ports the server was started with, and
+the port must be its hub port, not its local port, which checks no login. No
+lock, another id, several ids, a line that is not a plain number, an `lsof`
+failure, or a result that arrives after the 5 s deadline count as not ours. Install never sends a request to the port, so neither a proxy nor a
+foreign listener sees the hub name or a login. [confirmed]
+(tests/ledger-serve-hub.test.ts) A process of the same user that gets a stale
+lock's reused id would pass; such a process can read the tasks anyway.
+Without root, `lsof` does not see other users' listeners, so the preflight
+misses them, but the wait then fails and nothing is forwarded. [inferred]
+
+When the wait fails, install exits 1 and names the port and any holder. It
+leaves the agent loaded, so a slow start recovers on a rerun; it changes
+nothing in Tailscale Serve and writes no marker, `serveHub` or `linkBase`.
+When `tailscale serve` itself fails, no marker or `serveHub` is written.
+[confirmed] The settings `serve.tailscaleServe` and `serve.tailscaleServePort`
+are the marker: the address install forwarded to, and the https port it
+turned on, written in the same write and only when it is not 443, so a marker
+from before the option reads as 443. Uninstall reads the port from the
+marker, not from `serve.hub`, so a hand edit or a broken `serve.hub` cannot
+make it turn off the wrong port or block it. [confirmed]
+(tests/ledger-serve-agent.test.ts) Install treats the https port as its own
+when it forwards only to the hub port or to that marker, so a rerun after a
+change of `serve.hubPort` moves the forward. [observed]
+(tools/ledger/serve-agent.ts, tests/ledger-serve-agent.test.ts)
+
+Uninstall clears `serveHub`, runs `tailscale serve --https=<https port> off`,
+for the port the marker notes, only while that port still forwards to the
+marker address, and only then boots the agent out, so the server holds the
+hub port for as long as Serve forwards to it. It never runs
+`tailscale serve reset`, which would remove handlers that are not ours, and
+touches no other https port. When turning the forward off fails, uninstall exits 1, keeps the marker and
+leaves the agent running, so a rerun tries again. `serve.hub` and `linkBase` stay. [observed]
+(tools/ledger/serve-agent.ts)
+
+This reverses the drop of Tailscale on 2026-12-02. That plan matched the
+hub's own Tailscale user, and the hub then was a tagged device on a company
+tailnet, so no person could be matched. The Mac mini M5 hub is a device of the
+operator's own login, and the check now names the login of the device that
+asks, which Tailscale Serve sends. Install refuses a tagged hub, whose login
+is the shared `tagged-devices` user. A token is still not used: a browser's
+`EventSource` cannot send headers, so a token would sit in URLs and logs.
+[observed] (tailscale status, 2026-12-07) The check trusts that Tailscale Serve
+replaces a `Tailscale-User-Login` header a client sends; this is to be checked
+on the hub. [inferred]
 
 A label edit is a `POST` with a JSON body and an `X-Ledger-Request` header.
 A page from another site cannot send that header without the server's
 permission, which it never gives, so such a page cannot change labels in the
 operator's browser. A label edit whose `Origin` header is not
-`http://127.0.0.1:<port>` or `http://localhost:<port>` also gets 403.
+`http://127.0.0.1:<port>` or `http://localhost:<port>` on the local port, or
+the hub address on the hub port, also gets 403.
 
 ### The task graph
 
@@ -253,10 +346,17 @@ after a pause, as launchd can refuse a bootstrap that comes too soon.
 is loaded. `ledger serve` by hand still works. [observed]
 (tools/ledger/serve-agent.ts, 2026-12-06)
 
-Each Mac that wants task links installs its own server. One hub Mac is not
-enough, because the server answers only on 127.0.0.1. Each server already
-shows the tasks of every Mac through the git store. [observed] (operator
-approved the task-links plan, 2026-12-06)
+One hub Mac runs the server for every device. `install --tailscale` writes
+the hub address, `https://<hub name>` with `:<https port>` when that is not
+443, as `serveHub` on the hub's host record
+in the git store, so every Mac finds it with no setup of its own; uninstall
+clears it. The server still shows the tasks of every Mac through the git
+store. Only a Mac writes its own host record. Its writers read, merge and
+write that record under the lock `~/.claude/ledger-host-record.lock`, so a
+concurrent session-start note cannot drop `serveHub`. `ledger serve status`
+shows the hub name, the hub port and the link base taken from the host
+records. [observed] (operator approved the serve-hub plan, 2026-12-07; this
+replaces one server per Mac, chosen 2026-12-06)
 
 ### Task links
 
@@ -264,8 +364,18 @@ A task link is `<linkBase>/?repo=<repo key>&tab=graph&task=<slug>`. The page
 opens on that task in that repo. The link always carries the repo key, because
 a slug is unique only within its repo. `linkBase` is a key in
 `~/.claude/ledger-settings.json`. `ledger serve install` sets it to
-`http://localhost:<port>` when it is empty. [observed]
-(tools/ledger/task-link.ts, web/src/tasklink.test.ts)
+`http://localhost:<port>` when it is empty, and `install --tailscale` to the
+hub address, `https://<hub name>` or `https://<hub name>:<https port>`.
+`install --tailscale` also replaces a `linkBase` that is exactly
+`https://<hub name>` or `https://<hub name>:<n>` for this hub's own name and
+differs from the new address, as after an uninstall on one https port and an
+install on another; the old address may now belong to another app. It prints
+the change from the old value to the new one. Any other `linkBase`, such as
+`http://localhost:<port>` or another host, stays. [confirmed]
+(tests/ledger-serve-agent.test.ts) A Mac with no `linkBase` uses the one `serveHub` in the
+host records; with none there are no links, and two hubs are an error that
+names both hosts. [observed] (tools/ledger/task-link.ts,
+web/src/tasklink.test.ts, tests/ledger-serve-hub.test.ts)
 
 With `linkBase` set, `ledger link <slug>` prints the link as Markdown.
 `ledger list`, `ledger show` and the session-start report then write task names
@@ -276,8 +386,6 @@ setting cannot break `ledger serve`. The session-start report also logs the
 problem. `ledger link` fails on it with exit 1; a missing `linkBase` gives
 exit 3. [observed] (tests/ledger-link.test.ts)
 
-Links do not open on other devices, such as a phone that uses T3. That needs
-the server to answer beyond 127.0.0.1, which "Who can reach it" rules out.
-Two facts are not known yet: whether T3 on iOS opens `http` links in chat,
-and whether T3 can reach a port on the Mac. When remote access is decided,
-`linkBase` is the one setting to change. [inferred]
+With a hub, links open on every device on the operator's tailnet, the phone
+included. Whether T3 on iOS opens such a link from chat is not checked yet.
+[inferred]

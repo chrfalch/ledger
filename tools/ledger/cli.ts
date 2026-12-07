@@ -87,13 +87,14 @@ import { openStore, openToRead } from './open-store.js';
 import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
-import { dispatchOrigin, ownHosts, readDispatchSettings, readHost, readLinkBase, readLinkBaseOrNone, readStorage, shownSettingsFile, STORAGES, type Storage } from './settings.js';
+import { dispatchOrigin, ownHosts, readDispatchSettings, readHost, readLinkBaseOrNone, readStorage, resolveLinkBase, shownSettingsFile, STORAGES, type Storage } from './settings.js';
 import { linkedLedger, linkTarget, namedRepos, ownLedger, shownLedger } from './show.js';
-import { launchctl, installServeAgent, pause, serveAgentStatus, uninstallServeAgent, type ServeAgentHost } from './serve-agent.js';
+import { launchctl, installServeAgent, pause, serveAgentStatus, tailscale, uninstallServeAgent, type ServeAgentHost } from './serve-agent.js';
 import { markdownTaskLink, taskLink, taskNamer } from './task-link.js';
+import { checkThisHostServeHub, setThisHostServeHub } from './this-host.js';
 import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runClock, runConsole, runEnv } from './run-io.js';
-import { DEFAULT_PORT, serve } from './serve.js';
+import { DEFAULT_PORT, hubPortHolder, serve } from './serve.js';
 import { forgetCreatedCopies, type LedgerStore } from './store.js';
 import { initSync, pullAfterMiss, pullLedgers, syncInBackground, syncLedgers } from './sync.js';
 import {
@@ -561,7 +562,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .action(({ archived = false, label = [], prCheck }: { archived?: boolean; prCheck: boolean } & LabelOption) => {
         const labels = labelsOf(label);
         const found = list(context, archived);
-        const linkBase = readLinkBaseOrNone(home);
+        const linkBase = readLinkBaseOrNone(home, context.store.hosts);
         const checks = prCheck ? found.tasks.map((task) => markMergedDone(context, task)) : [];
         const { tasks: listedTasks, copies, all } = checks.some(({ marked }) => marked) ? list(context, archived) : found;
         const tasks = listedTasks.filter((task) => hasLabels(task.ledger.location.labels, labels));
@@ -606,7 +607,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
             stdout.write(bytes);
           } else {
             const hostOffline = found.host !== undefined && offline().has(found.host);
-            const linkBase = readLinkBaseOrNone(home);
+            const linkBase = readLinkBaseOrNone(home, context.store.hosts);
             const target = linkBase === undefined ? undefined : { base: linkBase, ...linkTarget(context.store, found) };
             if (json) {
               const { status } = parseLedger(found.text).location;
@@ -1346,15 +1347,18 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   program
     .command('link')
     .description(
-      'Print a task as a Markdown link, [<slug>](<url>), to the task page of ledger serve, which the URL opens on the task graph of its repo with the task picked. It finds the task as ledger show does, active, backlog or archived, and fails as it does. The URL starts with "linkBase" in ~/.claude/ledger-settings.json, which ledger serve install sets; without it, exits 3. With "linkBase" set, ledger list, ledger show and the SessionStart report write each task name as such a link too.',
+      'Print a task as a Markdown link, [<slug>](<url>), to the task page of ledger serve, which the URL opens on the task graph of its repo with the task picked. It finds the task as ledger show does, active, backlog or archived, and fails as it does. The URL starts with "linkBase" in ~/.claude/ledger-settings.json, which ledger serve install sets. Without it, the URL starts with the hub address of the one host record that has one, which ledger serve install --tailscale writes on the record of the Mac the other machines reach. With neither, it exits 3; with two host records that have a hub address, it fails and names both. With an address to link to, ledger list, ledger show and the SessionStart report write each task name as such a link too.',
     )
     .argument('<task>', 'the task: <slug> in this repo, <slug>@<path> in the repo at <path>, or <slug>@<repo> for a repo key, alias or label')
     .option('--url', 'print only the URL')
     .option('--json', 'print one JSON object: {"ok":true,"slug":...,"repo":...,"url":...,"markdown":...}')
     .action((name: string, { url: urlOnly = false }: { url?: boolean }) => {
       const base =
-        readLinkBase(home) ??
-        fail(`No "linkBase" in ${shownSettingsFile(home)}, so a task has no address to link to. Run ledger serve install, which sets it, or set it to the address ledger serve is reached at, such as "http://localhost:${DEFAULT_PORT}".`, 3);
+        resolveLinkBase(home, context.store.hosts) ??
+        fail(
+          `No "linkBase" in ${shownSettingsFile(home)} and no host record with a hub address, so a task has no address to link to. Run ledger serve install, which sets "linkBase", or ledger serve install --tailscale on the Mac the other machines reach, or set "linkBase" to the address ledger serve is reached at, such as "http://localhost:${DEFAULT_PORT}".`,
+          3,
+        );
       const { slug, repo } = linkTarget(context.store, linkedLedger(context, name));
       const link = { slug, repo, url: taskLink(base, repo, slug), markdown: markdownTaskLink(base, repo, slug) };
       show(link, ({ url, markdown }) => (urlOnly ? url : markdown));
@@ -1512,31 +1516,57 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const serveCommand = program
     .command('serve')
     .description(
-      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: / and /index.html, the task page, built with Vite on the first request, /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port> gets 403. /events opens with a hello event that carries the task list and boards, the task board of each repo, then sends a snapshot event each time either changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh about each PR of a task that is neither done nor retired, a task on another machine too: first once the first task list loads, then every 3 minutes. From that answer each task row of /tasks, hello and snapshot gets the reviewState that ledger list --json gives, and a change of it is a snapshot. On its own it writes only for the merged PR of a waiting task on this machine: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1. On macOS, ledger serve install has launchd keep it running, ledger serve uninstall stops that, and ledger serve status says how it stands.',
+      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: / and /index.html, the task page, built with Vite on the first request, /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port>, or that has a Tailscale-User-* or X-Forwarded-* header, as a proxy adds, gets 403. With "serve.hub" in ~/.claude/ledger-settings.json, as ledger serve install --tailscale sets it, the server also listens on the hub port for Tailscale Serve, on 127.0.0.1 too: "serve.hubPort", else <port>+1. There it serves only a request for the name of "serve.hub", with :<https port> where "serve.hub.httpsPort" is set, whose Tailscale-User-Login header is one of its logins, and a label edit only from the page of https://<name>, or https://<name>:<https port> where that is set. /events opens with a hello event that carries the task list and boards, the task board of each repo, then sends a snapshot event each time either changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh about each PR of a task that is neither done nor retired, a task on another machine too: first once the first task list loads, then every 3 minutes. From that answer each task row of /tasks, hello and snapshot gets the reviewState that ledger list --json gives, and a change of it is a snapshot. On its own it writes only for the merged PR of a waiting task on this machine: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1. On macOS, ledger serve install has launchd keep it running, ledger serve uninstall stops that, and ledger serve status says how it stands.',
     )
     .option('--port <n>', 'the port to listen on', String(DEFAULT_PORT))
     .action(async ({ port }: { port: string }) => {
       if (!/^\d+$/.test(port) || Number(port) > 65_535) fail(`--port takes a whole number from 0 to 65535, not ${port}.`, 2);
       await serve({ port: Number(port), home, cwd, env: runEnv(), print });
     });
-  const serveAgentHost = (): ServeAgentHost => ({ home, uid: process.getuid?.() ?? 0, platform: process.platform, launchctl, pause, path: runEnv().PATH ?? '', ledgerRepo: LEDGER_REPO });
+  const serveAgentHost = (): ServeAgentHost => ({
+    home,
+    uid: process.getuid?.() ?? 0,
+    platform: process.platform,
+    launchctl,
+    tailscale,
+    checkServeHub: (address) => checkThisHostServeHub(context.store, address),
+    noteServeHub: (address) => setThisHostServeHub(context.store, home, address),
+    hosts: { list: () => context.store.hosts.list() },
+    hubPortHolder: (port) => hubPortHolder(home, port),
+    pause,
+    now: Date.now,
+    path: runEnv().PATH ?? '',
+    ledgerRepo: LEDGER_REPO,
+  });
   serveCommand
     .command('install')
     .description(
-      `macOS only. Write the launch agent ~/Library/LaunchAgents/ledger.serve.plist, which runs bin/ledger serve --port <n> in the main checkout of this repo, so that it outlives any worktree, with the PATH of this shell, logs to ~/Library/Logs/ledger-serve.log and restarts it when it stops, and load it with launchctl. Sets "linkBase" in ~/.claude/ledger-settings.json to http://localhost:<n> when it is not set. With the same agent loaded already, it changes nothing.`,
+      `macOS only. Write the launch agent ~/Library/LaunchAgents/ledger.serve.plist, which runs bin/ledger serve --port <n> in the main checkout of this repo, so that it outlives any worktree, with the PATH of this shell, logs to ~/Library/Logs/ledger-serve.log and restarts it when it stops, and load it with launchctl. Sets "linkBase" in ~/.claude/ledger-settings.json to http://localhost:<n> when it is not set. With the same agent loaded already, it changes nothing. With --tailscale, this Mac becomes the hub the other devices of the tailnet reach the task page on: Tailscale Serve forwards https://<name of this Mac on the tailnet> to the hub port of the server, "serve.hubPort" in ~/.claude/ledger-settings.json, else <n>+1, which listens on 127.0.0.1 only. Tailscale Serve uses the https port --https-port gives, else the one "serve.hub" stores, else 443; on a port other than 443 the address is https://<name>:<https port>. It fails before it changes anything when tailscale is not on the PATH or not logged in, when this Mac is a tagged device, when Tailscale Funnel is on for that https port, when that https port of Tailscale Serve already forwards anywhere but to the hub port, when an earlier install set up its forward on another https port, until ledger serve uninstall turns that off, when lsof shows another program on the hub port or cannot tell, or when this Mac has no host label for a host record. Then it sets "serve.hub" there to that name, the tailnet login of this Mac's user and the https port, written only when it is not 443, so that the hub port answers that address only for the logins "serve.hub" names, and loads the agent, restarting a loaded server that does not listen on the hub port, which it opens only as it starts. It turns the forward on only once lsof shows that the one process on the hub port is the running server that ~/.claude/ledger-server.lock names; when that takes over 5 seconds, it exits 1 and leaves Tailscale Serve as it was. Then it writes the address on the host record of this Mac, so the other machines link to it, and sets "linkBase" to it when that is not set, or is https://<name> on another https port, as after a switch of port.`,
     )
     .option('--port <n>', 'the port the server listens on', String(DEFAULT_PORT))
-    .action(({ port }: { port: string }) => {
-      if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65_535) fail(`--port takes a whole number from 1 to 65535, not ${port}.`, 2);
-      print(installServeAgent(serveAgentHost(), Number(port)));
+    .option('--tailscale', 'also have Tailscale Serve forward https on the tailnet to the server, and make this Mac the hub')
+    .option(
+      '--https-port <n>',
+      'with --tailscale, the https port of Tailscale Serve, for a Mac whose port 443 serves another app; by default the one "serve.hub" stores, else 443. To change it, run ledger serve uninstall first',
+    )
+    .action(({ port, tailscale: viaTailscale = false, httpsPort }: { port: string; tailscale?: boolean; httpsPort?: string }) => {
+      const isPort = (text: string): boolean => /^\d+$/.test(text) && Number(text) >= 1 && Number(text) <= 65_535;
+      if (!isPort(port)) fail(`--port takes a whole number from 1 to 65535, not ${port}.`, 2);
+      if (httpsPort !== undefined && !viaTailscale) fail('--https-port needs --tailscale, as it is the port Tailscale Serve uses.', 2);
+      if (httpsPort !== undefined && !isPort(httpsPort)) fail(`--https-port takes a whole number from 1 to 65535, not ${httpsPort}.`, 2);
+      print(installServeAgent(serveAgentHost(), Number(port), { tailscale: viaTailscale, httpsPort: httpsPort === undefined ? undefined : Number(httpsPort) }));
     });
   serveCommand
     .command('uninstall')
-    .description('macOS only. Unload the launch agent of ledger serve install and delete its plist. "linkBase" stays. With no agent installed, it changes nothing.')
+    .description(
+      'macOS only. Unload the launch agent of ledger serve install and delete its plist. Remove the hub address from the host record of this Mac. Where ledger serve install --tailscale set up Tailscale Serve, turn off its forward first, with tailscale serve --https=<https port> off for the https port install noted beside it in "serve.tailscaleServePort" of ~/.claude/ledger-settings.json, 443 for a note without one, and leave every other Serve handler and port alone. When turning the forward off fails, or that https port forwards to the server alongside other routes, it exits 1 and names what to run by hand; the server keeps running and the launch agent stays, as does the note that install set up the forward, so a rerun tries again. "linkBase" and "serve.hub" stay. With nothing installed, it changes nothing.',
+    )
     .action(() => print(uninstallServeAgent(serveAgentHost())));
   serveCommand
     .command('status')
-    .description('Say whether the launch agent of ledger serve install is there, whether launchd has it loaded, with the process id of the server while it runs, and the "linkBase" set. Always exits 0.')
+    .description(
+      'Say whether the launch agent of ledger serve install is there, whether launchd has it loaded, with the process id of the server while it runs, and where task names link to: "linkBase", else the hub address of the one host record that has one. With "serve.hub" set, also its name, its logins and the hub port. Always exits 0.',
+    )
     .action(() => print(serveAgentStatus(serveAgentHost())));
   program
     .command('session', { hidden: true })

@@ -340,8 +340,20 @@ describe('taskGraph', () => {
         task('kid', { parent: 'parent' }),
         task('sibling', { parent: 'parent' }),
       ];
-      assert.deepEqual(edgesOf(selecting('kid', tasks)), ['parent: parent -> kid']);
-      assert.deepEqual(edgesOf(selecting('parent', tasks)), ['parent: grandparent -> parent', 'parent: parent -> kid', 'parent: parent -> sibling']);
+      const collapsed = (selected: string) => withSelection(taskGraph(tasks, { status: new Set(), labels: new Set(), onlyParent: undefined }, { collapsed: new Set(['parent']) }), selected);
+      assert.deepEqual(edgesOf(collapsed('parent')), ['parent: grandparent -> parent']);
+      assert.deepEqual(edgesOf(selecting('kid', [tasks[0], task('kid', { parent: 'parent' })])), ['parent: parent -> kid']);
+    });
+
+    test('a child drawn inside its open parent nest has no parent edge; the nest already shows it', () => {
+      const tasks = [
+        task('parent', { children: [child('kid'), child('sibling')], parent: 'grandparent' }),
+        task('grandparent', { children: [child('parent')] }),
+        task('kid', { parent: 'parent' }),
+        task('sibling', { parent: 'parent' }),
+      ];
+      assert.deepEqual(edgesOf(selecting('kid', tasks)), []);
+      assert.deepEqual(edgesOf(selecting('parent', tasks)), ['parent: grandparent -> parent']);
     });
 
     test('a selected card has no parent edge to a relative the filters hide, to one past the limit, or to one in another repo', () => {

@@ -4,7 +4,7 @@ import { isMachineKind, type MachineKind } from '../machine-kind.js';
 import { byCodeUnit } from './store.js';
 import { fail } from './failure.js';
 import { holdsSecret } from './secret-scan.js';
-import { isHostLabel } from './settings.js';
+import { isDnsName, isHostLabel } from './settings.js';
 import { plural } from './views.js';
 
 /** What a machine says of itself in the store (D63), so that every machine sees what each is doing and where. */
@@ -30,6 +30,8 @@ export type HostRecord = {
   claims: string[];
   /** The main checkout of each repo the machine works in, by repo key. */
   repos: Record<string, string>;
+  /** The https address other machines reach `ledger serve` of this one at, through Tailscale Serve; ledger serve install --tailscale sets it. */
+  serveHub?: string;
   writtenAt: string;
 };
 
@@ -45,7 +47,7 @@ export const checkedHost = (host: string): string =>
   isHostLabel(host) ? host : fail(`"${host}" is no host label, so it names no host record. A host label is lowercase letters, digits and hyphens.`);
 
 /** `record` with its keys in one order, its claims and repos sorted, and no key for what it lacks, so two equal records are equal JSON. */
-function normalized({ host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, writtenAt }: HostRecord): HostRecord {
+function normalized({ host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, serveHub, writtenAt }: HostRecord): HostRecord {
   return {
     host,
     ...(kind === undefined ? {} : { kind }),
@@ -58,6 +60,7 @@ function normalized({ host, kind, environment, environmentMissing, freeGb, diskW
     ...(memoryGb === undefined ? {} : { memoryGb }),
     claims: [...claims].sort(byCodeUnit),
     repos: Object.fromEntries(Object.entries(repos).sort(([a], [b]) => byCodeUnit(a, b))),
+    ...(serveHub === undefined ? {} : { serveHub }),
     writtenAt,
   };
 }
@@ -72,6 +75,13 @@ const isPaths = (value: unknown): value is Record<string, string> =>
 const positiveInteger = (value: unknown): number | undefined => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined);
 const nonemptyText = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
 
+/** https://<DNS name>, with the https port of Tailscale Serve where it is not 443, so that each address has one spelling. */
+function hubAddress(value: unknown): string | undefined {
+  const match = typeof value === 'string' ? /^https:\/\/([^:]*)(?::([1-9]\d{0,4}))?$/.exec(value) : null;
+  if (match === null || !isDnsName(match[1]) || match[2] === '443' || Number(match[2] ?? 0) > 65_535) return undefined;
+  return match[0];
+}
+
 const HARDWARE = ['chip', 'perfCores', 'memoryGb'] as const;
 
 /** The record `text` holds; undefined for anything else, which a reader skips. */
@@ -83,7 +93,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     return undefined;
   }
   if (!isObject(value)) return undefined;
-  const { host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, writtenAt } = value;
+  const { host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, serveHub, writtenAt } = value;
   if (typeof host !== 'string' || !isHostLabel(host) || !isTime(writtenAt) || !isPaths(repos)) return undefined;
   if (kind !== undefined && !isMachineKind(kind)) return undefined;
   if (!Array.isArray(claims) || !claims.every(isWord)) return undefined;
@@ -103,6 +113,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     memoryGb: positiveInteger(memoryGb),
     claims,
     repos,
+    serveHub: hubAddress(serveHub),
     writtenAt,
   });
 }
@@ -119,7 +130,7 @@ export function hostRecordToWrite(record: HostRecord): string {
   }
   const host = checkedHost(record.host);
   const read = parseHostRecord(text);
-  const lost = read === undefined || HARDWARE.some((key) => read[key] !== record[key]);
+  const lost = read === undefined || [...HARDWARE, 'serveHub' as const].some((key) => read[key] !== record[key]);
   return lost ? fail(`the record of host ${host} would not read back: one of its fields breaks the rules of a host record`) : text;
 }
 

@@ -104,6 +104,10 @@ interface Props {
   onPickTask: () => void;
 }
 
+/** A link to a parent task opens on that task and its children only. */
+const linkedParent = (slug: string | undefined, board: TaskBoard): string | undefined =>
+  board.tasks.some((t) => t.slug === slug && t.children.length > 0) ? slug : undefined;
+
 /** One repo's board, tree and graph, with the detail panel beside them. */
 export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask, onPickTask }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -112,7 +116,7 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
   const panelSize = panelSizeIn(layout, chosenPanelSize);
   const [view, setView] = useState(initial.tab);
   const [selected, setSelected] = useState(initial.task);
-  const [onlyParent, setOnlyParent] = useState(initial.parent);
+  const [onlyParent, setOnlyParent] = useState(() => initial.parent ?? linkedParent(initial.task, repo.taskBoard));
   const [statusFilter, setStatusFilter] = useState(initial.status);
   const [stateFilter, setStateFilter] = useState(initial.state);
   const [chosenLabels, setLabelFilter] = useState(initial.labels);
@@ -134,7 +138,7 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
   };
   const showOnlyParent = (slug: string) => {
     setOnlyParent(slug);
-    setView('board');
+    if (view === 'tree') setView('graph');
   };
 
   return (

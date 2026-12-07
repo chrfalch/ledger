@@ -1,20 +1,20 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, watch } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { boardRows, buildBoards, liveRepos, repoKeyOf, type RepoSources, type TaskBoard } from './board.js';
 import { localBoardSources, type BoardSources } from './board-sources.js';
 import { clonePaths } from './clone.js';
-import { fail } from './failure.js';
+import { fail, Failure } from './failure.js';
 import { fileStoreRoots } from './file-store.js';
 import { parsePrFacts, pinnedPrFactsArgs, prQuery } from './git.js';
 import { isLabel } from './labels.js';
-import { holdLock } from './lock.js';
+import { holdLock, lockHolder } from './lock.js';
 import { ledgerBin, ledgerPaths } from './paths.js';
 import { reviewStateOf } from './review-state.js';
-import { readStorage } from './settings.js';
+import { HTTPS_PORT, hubHost, readHubPort, readServeHub, readStorage, type ServeHub } from './settings.js';
 import { sqliteFile } from './sqlite-store.js';
 import { byCodeUnit } from './store.js';
 import { pageBuilder, pageCache, type PageBuild } from './web-build.js';
@@ -80,6 +80,8 @@ export type LedgerServer = {
   /** http://127.0.0.1:<port> */
   url: string;
   address: AddressInfo;
+  /** Where the hub port listens; undefined without `hub`. */
+  hubAddress?: AddressInfo;
   /** Sends `event`, with `data` as JSON, to every open /events stream. */
   broadcast(event: string, data: unknown): void;
   /** Ends the event streams, stops listening and gives the lock back; safe to call again. */
@@ -100,9 +102,92 @@ export type ServerOptions = {
   changes?: ChangeOptions;
   /** The folder of the built page that GET / gives, or what builds it and gives that folder; without it, / is no route. */
   webDist?: string | PageBuild;
+  /** With it, the server listens on a second port, the hub port, for Tailscale Serve. */
+  hub?: HubListener;
 };
 
+/**
+ * The hub of "serve.hub": the port the server listens on for Tailscale Serve, besides its own, and what reads the
+ * setting. That port serves only what `read` allows, and `read` runs for each request, so that a change of the logins
+ * needs no restart.
+ */
+export type HubListener = { port: number; read: () => ServeHub | undefined };
+
+/** What `read` gives; undefined for a setting it finds broken, which costs only the hub. */
+function hubOrNone(read: () => ServeHub | undefined): ServeHub | undefined {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof Failure) return undefined;
+    throw error;
+  }
+}
+
+/**
+ * The hub that ledger serve on `port` listens for: on "serve.hubPort", else on the port after `port`; undefined while
+ * "serve.hub" is not set, or not valid. Fails for a hub port that is no port.
+ */
+export function hubListener(home: string, port: number): HubListener | undefined {
+  const read = (): ServeHub | undefined => readServeHub(home);
+  return hubOrNone(read) === undefined ? undefined : { port: readHubPort(home, port), read };
+}
+
 export const serverLockPath = (home: string): string => path.join(home, '.claude', 'ledger-server.lock');
+
+/** The ids of the processes that listen on TCP `port`, on any address; or why they could not be told. */
+export type PortListeners = (port: number) => { pids: number[] } | { error: string };
+
+const LSOF_TIMEOUT_MS = 2_000;
+
+/** The process ids `lsof -t` printed, one a line, each once; undefined when a line that is not blank is no process id. */
+function lsofPids(stdout: string): number[] | undefined {
+  const lines = stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+  if (!lines.every((line) => /^\d+$/.test(line) && Number(line) > 0)) return undefined;
+  return [...new Set(lines.map(Number))];
+}
+
+/** PortListeners by lsof, which sees the processes of this user only: a port that another user's process holds looks free. */
+const lsofListeners: PortListeners = (port) => {
+  const args = ['-nP', '-w', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'];
+  // SIGKILL, as an lsof stuck on a hung file system may not end on SIGTERM, and spawnSync waits for it to end.
+  const ran = spawnSync('lsof', args, { encoding: 'utf8', timeout: LSOF_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  if (ran.error !== undefined) return { error: `lsof could not run: ${ran.error.message}` };
+  const pids = lsofPids(ran.stdout);
+  // lsof exits 1, and prints nothing, when no process listens.
+  if (ran.status === 1 && pids?.length === 0 && ran.stderr.trim() === '') return { pids: [] };
+  if (ran.status !== 0 || pids === undefined) return { error: `lsof ${args.join(' ')} failed with exit ${ran.status ?? ran.signal}: ${(ran.stderr || ran.stdout).trim()}` };
+  return { pids };
+};
+
+/** Who listens on a TCP port, as the OS tells: nobody, the ledger serve of the home asked about, another program, or unknown when that cannot be told. */
+export type PortHolder = { kind: 'nobody' } | { kind: 'ledger serve' } | { kind: 'another program'; pids: number[] } | { kind: 'unknown'; error: string };
+
+/** The ports a server writes in its lock as it starts, as it was asked to listen on them: 0 for one the OS picks. */
+type ServerPorts = { port: number; hubPort?: number };
+
+const isTcpPort = (value: unknown): value is number => Number.isInteger(value) && Number(value) >= 1 && Number(value) <= 65_535;
+
+/** Whether `about`, from a server lock, names `port` as the server's hub port, and a port of its own that is another one. */
+const namesHubPort = (about: unknown, port: number): boolean =>
+  isRecord(about) && isTcpPort(about.port) && isTcpPort(about.hubPort) && about.hubPort === port && about.port !== port;
+
+/**
+ * Who listens on `port`, as `listeners` tells: the ledger serve of `home` only while the one process that does is the
+ * running process its server lock names, and that lock names `port` as its hub port. Nothing the port answers counts, as
+ * any program could answer as ledger serve does.
+ */
+export function hubPortHolder(home: string, port: number, listeners: PortListeners = lsofListeners): PortHolder {
+  const listening = listeners(port);
+  if ('error' in listening) return { kind: 'unknown', error: listening.error };
+  const { pids } = listening;
+  if (pids.length === 0) return { kind: 'nobody' };
+  const server = lockHolder(serverLockPath(home));
+  const ours = pids.length === 1 && server !== undefined && pids[0] === server.pid && namesHubPort(server.about, port);
+  return ours ? { kind: 'ledger serve' } : { kind: 'another program', pids };
+}
 
 /** The folders, or the SQLite file, that the storage `home`'s settings name keeps its tasks in. */
 export function storePaths(home: string): string[] {
@@ -596,13 +681,16 @@ function labelsRoute([route, repo, slug, last, ...more]: string[]): TaskName | u
 type Refusal = { status: number; error: string };
 type LabelEdit = { add: string[]; remove: string[] };
 
-/** Why a write is refused before its body is read; undefined for one this server's own page may have sent. */
-function writeRefusal({ headers }: IncomingMessage, port: number): Refusal | undefined {
+/** Who may write: the pages of `origins`, and with `originless`, a command such as curl, which sends no Origin. */
+type Writers = { origins: string[]; originless: boolean };
+
+/** Why a write is refused before its body is read; undefined for one that `writers` may have sent. */
+function writeRefusal({ headers }: IncomingMessage, { origins, originless }: Writers): Refusal | undefined {
   // A page of another site can send this header only after a CORS preflight, which this server never grants.
   if (!headers['x-ledger-request']) return { status: 403, error: 'A write needs the header X-Ledger-Request.' };
-  const own = [`http://${HOST}:${port}`, `http://localhost:${port}`];
   const { origin } = headers;
-  if (origin !== undefined && !own.includes(origin)) return { status: 403, error: `A page of ${origin} may not write; only one of ${own.join(' or ')} may.` };
+  if (origin === undefined && !originless) return { status: 403, error: `A write here needs the header Origin: ${origins.join(' or ')}, which the task page sends.` };
+  if (origin !== undefined && !origins.includes(origin)) return { status: 403, error: `A page of ${origin} may not write; only ${origins.join(' or ')} may.` };
   if (headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') return { status: 415, error: 'A write takes Content-Type: application/json.' };
   return undefined;
 }
@@ -669,10 +757,47 @@ function segmentsOf(url = '/'): string[] | undefined {
   }
 }
 
-/** Whether a request names this server itself; anything else is a DNS-rebinding page reaching 127.0.0.1 under its own name. */
-function isOwnHost(host: string | undefined, port: number): boolean {
-  const name = host?.toLowerCase();
-  return name === `${HOST}:${port}` || name === `localhost:${port}`;
+/** Headers that a proxy such as Tailscale Serve adds, which no request from this machine itself has. */
+const PROXY_HEADER = /^(?:tailscale-user-|x-forwarded-)/;
+
+/**
+ * Whether a request on the server's own port is served: one for 127.0.0.1 or localhost on `port` that came through no
+ * proxy, as that port serves this machine only. Any other Host is a DNS-rebinding page reaching 127.0.0.1 under its own name.
+ */
+function localAccess({ headers }: IncomingMessage, port: number): Writers | Refusal {
+  const proxied = Object.keys(headers).find((name) => PROXY_HEADER.test(name));
+  if (proxied !== undefined) return { status: 403, error: `${HOST}:${port} serves this machine only, and the header ${proxied} says this request came through a proxy such as Tailscale Serve.` };
+  const host = headers.host?.toLowerCase();
+  if (host !== `${HOST}:${port}` && host !== `localhost:${port}`) return { status: 403, error: `Host ${headers.host ?? '(none)'} is not served; only ${HOST}:${port} or localhost:${port} is.` };
+  return { origins: [`http://${HOST}:${port}`, `http://localhost:${port}`], originless: true };
+}
+
+/**
+ * Whether a request on the hub port is served: one for the host of serve.hub, its name with its https port, from a
+ * tailnet user its logins name, as Tailscale Serve gives it in Tailscale-User-Login. On https 443 the name alone counts
+ * too. A write must come from the page of https://<host>.
+ */
+function hubAccess({ headers }: IncomingMessage, read: () => ServeHub | undefined): Writers | Refusal {
+  const hub = hubOrNone(read);
+  if (hub === undefined) return { status: 403, error: '"serve.hub" in the settings of this machine is not set, or not valid, so the hub port serves no one.' };
+  const served = hubHost(hub);
+  const host = headers.host?.toLowerCase();
+  if (host !== served && host !== `${hub.name}:${hub.httpsPort ?? HTTPS_PORT}`) return { status: 403, error: `Host ${headers.host ?? '(none)'} is not served on the hub port; only ${served} is.` };
+  const login = headers['tailscale-user-login'];
+  if (typeof login !== 'string' || login === '') return { status: 403, error: `${served} is served only through Tailscale Serve, which names the tailnet user in Tailscale-User-Login, and this request has none.` };
+  if (!hub.logins.includes(login)) return { status: 403, error: `The tailnet user ${login} is not served: "serve.hub.logins" in the settings of this machine does not name them.` };
+  return { origins: [`https://${served}`], originless: false };
+}
+
+/** Has `server` listen on 127.0.0.1:`port`, and gives where it listens. */
+function listen(server: Server, port: number): Promise<AddressInfo> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, HOST, () => {
+      server.off('error', reject);
+      resolve(server.address() as AddressInfo);
+    });
+  });
 }
 
 function sendJson(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
@@ -715,12 +840,12 @@ async function sendPage(response: ServerResponse, page: PageBuild): Promise<void
 }
 
 /**
- * Takes the lock at `lockPath` and serves the tasks over HTTP on 127.0.0.1, each read through `run`, at most four at once.
- * Fails, with the lock left as it was, while another live process holds it.
+ * Takes the lock at `lockPath` and serves the tasks over HTTP on 127.0.0.1, each read through `run`, at most four at once;
+ * with `hub`, on its port too. Fails, with the lock left as it was, while another live process holds it.
  */
-export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIVE_MS, changes, webDist }: ServerOptions): Promise<LedgerServer> {
+export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIVE_MS, changes, webDist, hub }: ServerOptions): Promise<LedgerServer> {
   mkdirSync(path.dirname(lockPath), { recursive: true });
-  const lock = holdLock(lockPath);
+  const lock = holdLock(lockPath, { port, hubPort: hub?.port } satisfies ServerPorts);
   if (!('release' in lock)) {
     const by = lock.holder === undefined ? 'by another process' : `as process ${lock.holder.pid} since ${lock.holder.since}`;
     fail(`ledger serve is already running ${by}: ${lockPath} holds its process id. Stop that one first.`);
@@ -812,8 +937,8 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
   const refuse = (response: ServerResponse, { status, error }: Refusal, more: Record<string, unknown> = {}): void => sendJson(response, status, { ok: false, error, ...more });
 
   /** Adds the labels the body names to the task, then removes those it names; the remove runs only after an add that went through. */
-  const editLabels = async (request: IncomingMessage, response: ServerResponse, named: TaskName): Promise<void> => {
-    const refused = writeRefusal(request, own);
+  const editLabels = async (request: IncomingMessage, response: ServerResponse, named: TaskName, writers: Writers): Promise<void> => {
+    const refused = writeRefusal(request, writers);
     if (refused !== undefined) return refuse(response, refused);
     const text = await bodyOf(request, MAX_BODY_BYTES);
     if (text === undefined) return refuse(response, { status: 413, error: `The body is over ${MAX_BODY_BYTES} bytes.` });
@@ -854,11 +979,8 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
 
   const page: PageBuild | undefined = typeof webDist === 'string' ? () => Promise.resolve(webDist) : webDist;
 
-  let own = 0;
-  const server = createServer({ requireHostHeader: false }, (request, response) => {
-    if (!isOwnHost(request.headers.host, own)) {
-      return sendJson(response, 403, { ok: false, error: `Host ${request.headers.host ?? '(none)'} is not served; only ${HOST}:${own} or localhost:${own} is.` });
-    }
+  /** Answers a request that its port let through, where `writers` may write. */
+  const answer = (request: IncomingMessage, response: ServerResponse, writers: Writers): void => {
     if (page !== undefined && isPagePath(request.url)) {
       if (request.method !== 'GET') return sendJson(response, 405, { ok: false, error: `${request.url} takes GET only.` }, { Allow: 'GET' });
       return void sendPage(response, page).catch(() => response.destroy());
@@ -867,7 +989,7 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
     const labelled = segments && labelsRoute(segments);
     if (labelled !== undefined) {
       if (request.method !== 'POST') return sendJson(response, 405, { ok: false, error: `${request.url} takes POST only.` }, { Allow: 'POST' });
-      return void editLabels(request, response, labelled).catch(() => response.destroy());
+      return void editLabels(request, response, labelled, writers).catch(() => response.destroy());
     }
     const args = segments && readArgs(segments);
     const route = segments?.join('/');
@@ -876,20 +998,48 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
     if (args !== undefined) return void read(response, args, route === 'tasks' ? listingWithReviewStates : undefined);
     if (route === 'health') return sendJson(response, 200, { ok: true, pid: process.pid, startedAt, clients: streams.size });
     void openStream(response).catch(() => response.destroy());
-  });
-
-  try {
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(port, HOST, () => {
-        server.off('error', reject);
-        own = (server.address() as AddressInfo).port;
-        resolve();
-      });
+  };
+  /** A server that answers each request `access` lets through, and refuses the rest. */
+  const serverFor = (access: (request: IncomingMessage) => Writers | Refusal): Server =>
+    createServer({ requireHostHeader: false }, (request, response) => {
+      const writers = access(request);
+      if ('error' in writers) return refuse(response, writers);
+      answer(request, response, writers);
     });
+
+  let own = 0;
+  const server = serverFor((request) => localAccess(request, own));
+  const hubServer = hub === undefined ? undefined : serverFor((request) => hubAccess(request, hub.read));
+  const servers = hubServer === undefined ? [server] : [server, hubServer];
+  const closeAll = async (): Promise<void> => {
+    await Promise.all(
+      servers.map(
+        (each) =>
+          new Promise<void>((closed) => {
+            each.close(() => closed());
+            each.closeAllConnections();
+          }),
+      ),
+    );
+  };
+
+  let address: AddressInfo;
+  try {
+    address = await listen(server, port);
   } catch (error) {
     lock.release();
     fail(`ledger serve cannot listen on ${HOST}:${port}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  own = address.port;
+  let hubAddress: AddressInfo | undefined;
+  if (hub !== undefined && hubServer !== undefined) {
+    try {
+      hubAddress = await listen(hubServer, hub.port);
+    } catch (error) {
+      await closeAll();
+      lock.release();
+      fail(`ledger serve cannot listen on ${HOST}:${hub.port}, the hub port of "serve.hub", for Tailscale Serve: ${messageOf(error)}. Free that port, or set "serve.hubPort" to another one.`);
+    }
   }
 
   const keepAlive = setInterval(() => {
@@ -898,22 +1048,19 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
   if (changes !== undefined) followed = followChanges(changes, { cli, broadcast, signal: stopping.signal });
 
   let closing: Promise<void> | undefined;
-  const address = server.address() as AddressInfo;
   return {
     url: `http://${HOST}:${address.port}`,
     address,
+    hubAddress,
     broadcast,
     close: () =>
-      (closing ??= new Promise((resolve) => {
+      (closing ??= (async () => {
         stopping.abort(new Error('ledger serve stopped.'));
         clearInterval(keepAlive);
         for (const stream of streams) stream.end();
-        server.close(() => {
-          lock.release();
-          resolve();
-        });
-        server.closeAllConnections();
-      })),
+        await closeAll();
+        lock.release();
+      })()),
   };
 }
 
@@ -932,8 +1079,10 @@ export async function serve({ port, home, cwd, env, print }: { port: number; hom
       run: cliRunner({ cwd, env }),
       changes: { storePaths: storePaths(home), print, gh: ghRunner(env), firstPrPollMs: 0, boardSources: localBoardSources(env) },
       webDist: pageBuilder({ cache: pageCache(home), print, env }),
+      hub: hubListener(home, port),
     });
-    print(`Serving the tasks on ${server.url}. Press Ctrl-C to stop.`);
+    const toHub = server.hubAddress === undefined ? '' : `, and to Tailscale Serve for "serve.hub" on http://${HOST}:${server.hubAddress.port}`;
+    print(`Serving the tasks on ${server.url}${toHub}. Press Ctrl-C to stop.`);
     await stopped;
     await server.close();
   } finally {

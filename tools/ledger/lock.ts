@@ -29,7 +29,8 @@ export function limitLockWaits(until: number): void {
   limit = until;
 }
 
-export type Holder = { pid: number; since: string };
+/** The process that holds a lock, since when, and what it wrote there about itself, if anything. */
+export type Holder = { pid: number; since: string; about?: unknown };
 
 const lockText = (lock: string): string | undefined => {
   try {
@@ -42,8 +43,9 @@ const lockText = (lock: string): string | undefined => {
 /** The process that holds a lock; undefined for a text no lock was made with. */
 function holderOf(text: string): Holder | undefined {
   try {
-    const { pid, since } = JSON.parse(text) as Record<string, unknown>;
-    return typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && typeof since === 'string' && Number.isFinite(Date.parse(since)) ? { pid, since } : undefined;
+    const { pid, since, about } = JSON.parse(text) as Record<string, unknown>;
+    if (!(typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && typeof since === 'string' && Number.isFinite(Date.parse(since)))) return undefined;
+    return about === undefined ? { pid, since } : { pid, since, about };
   } catch {
     return undefined;
   }
@@ -74,8 +76,12 @@ const isLeftOverGuard = (text: string): boolean => {
   return holder === undefined || !isRunning(holder.pid) || ageMs(holder.since) > GUARD_STALE_MS;
 };
 
+/** What a process that holds a lock for as long as it runs writes there about itself, for lockHolder to give. */
+export type LockAbout = Record<string, string | number | boolean | undefined>;
+
 /** The nonce makes each text unique, so a text read before a removal stands for one take of a lock or guard only. */
-const holderText = (): string => JSON.stringify({ pid: process.pid, since: runClock().now().toISOString(), nonce: randomUUID() } satisfies Holder & { nonce: string });
+const holderText = (about?: LockAbout): string =>
+  JSON.stringify({ pid: process.pid, since: runClock().now().toISOString(), about, nonce: randomUUID() } satisfies Holder & { nonce: string });
 
 export type LockOptions = {
   /** How long to wait for another process to let go; five seconds by default. */
@@ -120,11 +126,11 @@ function removeIfStill(file: string, text: string): boolean {
 }
 
 /** Takes `lock` and gives its text, or gives the process that still held it when the wait ran out. */
-function take(lock: string, { waitMs = defaultWaitMs, keepWhileRunning = false }: LockOptions): string | { holder?: Holder } {
+function take(lock: string, { waitMs = defaultWaitMs, keepWhileRunning = false }: LockOptions, about?: LockAbout): string | { holder?: Holder } {
   const deadline = Math.min(Date.now() + waitMs, limit);
   for (;;) {
     // Written whole through a hard link, so a waiting command never reads half a lock.
-    const mine = holderText();
+    const mine = holderText(about);
     if (createFile(lock, mine)) return mine;
     // Undefined both for a lock released since and for one that cannot be read, such as a folder; only time ends that wait.
     const text = lockText(lock);
@@ -177,11 +183,19 @@ const HOLD_WAIT_MS = 2_000;
 
 /**
  * Takes the lock file `lock` for as long as this process runs, and gives its release; or gives the process that holds
- * it, undefined when its text cannot be read. A lock whose process is gone is taken over, however old.
+ * it, undefined when its text cannot be read. A lock whose process is gone is taken over, however old. The lock carries
+ * `about`, which lockHolder gives.
  */
-export function holdLock(lock: string): { release: () => void } | { holder?: Holder } {
-  const taken = take(lock, { waitMs: HOLD_WAIT_MS, keepWhileRunning: true });
+export function holdLock(lock: string, about?: LockAbout): { release: () => void } | { holder?: Holder } {
+  const taken = take(lock, { waitMs: HOLD_WAIT_MS, keepWhileRunning: true }, about);
   return typeof taken === 'string' ? { release: () => release(lock, taken) } : taken;
+}
+
+/** The running process the lock file `lock` names, without taking it; undefined with no lock, one no lock was made with, or one whose process is gone. */
+export function lockHolder(lock: string): Holder | undefined {
+  const text = lockText(lock);
+  const holder = text === undefined ? undefined : holderOf(text);
+  return holder !== undefined && isRunning(holder.pid) ? holder : undefined;
 }
 
 /** Runs `work` under `<target>.lock` when no other process holds it, and gives its result; 'busy' at once otherwise. */
