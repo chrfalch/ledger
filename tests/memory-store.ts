@@ -1,5 +1,6 @@
 import { fail } from '../tools/ledger/failure.js';
 import { holdsAnything } from '../tools/ledger/files.js';
+import { fleetSettingsIn, fleetSettingsToWrite, stillHolds } from '../tools/ledger/fleet.js';
 import { checkedHost, hostRecordToWrite, parseHostRecord, type HostRecord } from '../tools/ledger/hosts.js';
 import { newLabelColours, type LabelColour } from '../tools/ledger/labels.js';
 import { recordToWrite, renderRecord, type TaskRecord } from '../tools/ledger/record.js';
@@ -24,7 +25,7 @@ import {
 type Place = 'backlog' | 'active' | 'archive';
 /** A ledger as the memory store keeps it; only an archive copy has evidence. */
 type Kept = { repo: string; name: string; record: TaskRecord; mtimeMs: number; birthtimeMs: number; evidence: EvidenceEntry[] };
-type Memory = { ledgers: Record<Place, Map<string, Kept>>; aliases: Map<string, string>; labels: Map<string, LabelColour>; hosts: Map<string, HostRecord> };
+type Memory = { ledgers: Record<Place, Map<string, Kept>>; aliases: Map<string, string>; labels: Map<string, LabelColour>; hosts: Map<string, HostRecord>; fleet?: string };
 
 const memories = new Map<string, Memory>();
 
@@ -221,6 +222,21 @@ export function memoryStore({ home }: { home: string }): LedgerStore {
         if (kept !== undefined) memory.hosts.set(kept.host, kept);
       },
       remove: (host) => void memory.hosts.delete(checkedHost(host)),
+    },
+    fleet: {
+      location: () => `memory:${home}/fleet`,
+      read: () => fleetSettingsIn(memory.fleet, `memory:${home}/fleet`),
+      write: (dispatch, now) => void (memory.fleet = fleetSettingsToWrite(dispatch, now)),
+      update: (change, now) => {
+        const dispatch = change(fleetSettingsIn(memory.fleet, `memory:${home}/fleet`));
+        memory.fleet = fleetSettingsToWrite(dispatch, now);
+        return dispatch;
+      },
+      remove: (expected) => {
+        if (!stillHolds(() => memory.fleet, expected)) return false;
+        memory.fleet = undefined;
+        return true;
+      },
     },
   };
 }

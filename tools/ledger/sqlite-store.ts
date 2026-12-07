@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { fail } from './failure.js';
 import { holdsAnything, treeEntries } from './files.js';
+import { fleetSettingsIn, fleetSettingsToWrite, stillHolds, type FleetSettings } from './fleet.js';
 import { checkedHost, hostRecordToWrite, parseHostRecord, type HostRecord } from './hosts.js';
 import { asLabelColour, isLabel, newLabelColours, type LabelColour } from './labels.js';
 import { ownHosts, shownSettingsFile, validHost } from './settings.js';
@@ -59,6 +60,10 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS hosts (
     host TEXT PRIMARY KEY,
     record TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS fleet (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    settings TEXT NOT NULL
   ) STRICT;
 `;
 
@@ -433,6 +438,12 @@ export function sqliteStore({ home }: { home: string }, { readOnly = false } = {
           return parsed?.host === host ? [parsed] : [];
         });
 
+  const fleetLocation = `${file}:fleet`;
+  const storedFleet = (): string | undefined =>
+    one(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fleet'`) === undefined ? undefined : one<{ settings: string }>('SELECT settings FROM fleet')?.settings;
+  const readFleet = (): FleetSettings | undefined => fleetSettingsIn(storedFleet(), fleetLocation);
+  const writeFleet = (dispatch: unknown, now: Date): void => void run('INSERT OR REPLACE INTO fleet VALUES (1, ?)', fleetSettingsToWrite(dispatch, now));
+
   function writable(place: 'backlog' | 'active'): Backlog {
     const ledgers = collection(place);
     const existing = (repo: string, slug: string): string => (ledgers.read(repo, slug) ?? fail(`${ledgers.location(repo, slug)} does not exist.`)).text;
@@ -565,6 +576,23 @@ export function sqliteStore({ home }: { home: string }, { readOnly = false } = {
         run('INSERT OR REPLACE INTO hosts VALUES (?, ?)', record.host, text);
       },
       remove: (host) => void run('DELETE FROM hosts WHERE host = ?', checkedHost(host)),
+    },
+    fleet: {
+      location: () => fleetLocation,
+      read: readFleet,
+      write: writeFleet,
+      update: (change, now) =>
+        transaction(() => {
+          const dispatch = change(readFleet());
+          writeFleet(dispatch, now);
+          return dispatch;
+        }),
+      remove: (expected) =>
+        transaction(() => {
+          if (!stillHolds(storedFleet, expected)) return false;
+          run('DELETE FROM fleet');
+          return true;
+        }),
     },
     close: () => db.close(),
   };

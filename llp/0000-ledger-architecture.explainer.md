@@ -405,9 +405,19 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    `writtenAt`. Outside T3, nothing is written and go starts the task here.
 2. `ledger dispatch pick` calls `pickMachine` in `tools/ledger/dispatch.ts`
    with the host records, `readDispatchSettings` in
-   `tools/ledger/settings.ts` (the `dispatch` key: `auto`, `model`,
+   `tools/ledger/settings.ts` (the `dispatch` settings: `auto`, `model`,
    `provider`, `hosts`, `heavyRepos` and `heavyMinMemoryGb`) and the live
-   file. A host in `hosts` with a `runtimeMode` can take tasks. A host in
+   file. The dispatch settings are the fleet settings in the store, which
+   every machine shares (D75 in LLP 0001): `fleet/settings.json` in git
+   storage, `{writtenAt, dispatch}`. `dispatchOrigin` takes them from the
+   store when it holds them, else from the `dispatch` key of this machine's
+   `~/.claude/ledger-settings.json`, else the defaults; the store copy
+   replaces the local key whole. `ledger fleet show` prints them and where
+   they came from. `ledger fleet set <key> <value>` and `ledger fleet unset
+   <key>` change one key, a dotted path under `dispatch` with a JSON value,
+   and write the store only in root mode, else exit 6. They start from the
+   settings in effect, and `parseDispatchSettings` checks the whole result
+   before anything is written. A host in `hosts` with a `runtimeMode` can take tasks. A host in
    `hosts` may also have `away` windows, each with `days`, `from` and `to`,
    read in the host's optional `timeZone`, else this machine's zone. During an away window, a remote host is left out
    with reason `away until <to>`, and this machine ranks last and asks when
@@ -548,7 +558,8 @@ Three stores implement the interfaces:
   never waits for the network. Any command, a read too, starts that sync when
   the clone holds commits not pushed yet. `LEDGER_NO_BACKGROUND_SYNC=1` turns
   it off; `ledger serve` sets it for its reads. Only the ledgers, the label colours in
-  `labels/<label>.json`, a `.ledger-data` marker and a `.gitignore` are
+  `labels/<label>.json`, the host records in `hosts/<host>.json`, the fleet
+  settings in `fleet/settings.json`, a `.ledger-data` marker and a `.gitignore` are
   committed. Evidence, the old task list and the repo aliases stay on this
   machine.
 
@@ -594,6 +605,13 @@ conflicted file:
 - `labels/<label>.json`, as when two machines first used one label before
   either synced: it stages the entry with the earlier `firstUsed`, the lower
   colour on a tie (`earlier` in `tools/ledger/labels.ts`).
+- `fleet/settings.json`, as when two machines changed the fleet settings before
+  either synced: it stages the side with the later `writtenAt`, whole, and the
+  remote's side on a tie (`later` in `tools/ledger/fleet.ts`). Settings that
+  pass the dispatch rules win over a side that removed them, and a removal wins
+  over a side that holds anything else: text that is no fleet settings, or
+  settings that break the rules. When both sides hold such text, the conflict
+  is for a person.
 - An archive file both sides changed from the copy they shared: the remote's
   bytes win. An archive copy is never changed. Two different copies that each
   side added under one name, as when two machines retire one slug on one day,
@@ -710,6 +728,16 @@ to another, between any two of the three. It reads every copy back before it
 switches the setting. When a copy fails, it removes the copies it made, and
 nothing changes. A move into git storage commits, then pushes; a failed push is
 reported, and the setting still switches.
+
+It copies the fleet settings only in root mode, as a copy changes what every
+machine reads (D75), and only into a store that has none. Without root mode it
+copies the rest and prints `ledger store migrate --fleet-only` with the same
+`--from`, `--to` and `--remove-source`; until that runs, a `--remove-source`
+leaves the fleet settings in the source. `--fleet-only` (`migrateFleet`) exits
+6 without root mode, before it opens a store. It copies the fleet settings
+alone, checks and commits them as a whole migrate does, and with
+`--remove-source` removes them from the source. It copies no ledger, so the
+ledgers copied before raise no conflict, and it leaves the setting as it is.
 
 `migrateRepoIds` in `tools/ledger/migrate-repo-ids.ts` runs once for stores
 that filed ledgers under the main checkout's folder name. It moves each such
@@ -1750,6 +1778,7 @@ the operator approves it.
 | Repo aliases | `~/.claude/ledger-aliases.json` | `~/.claude/ledgers.db` | `~/.claude/ledger-aliases-git.json`, never committed |
 | Label colours (D53), `{"colour": <palette index>, "firstUsed": <ISO time>}` a label | `~/.claude/ledger-labels/<label>.json` | `~/.claude/ledgers.db`, table `labels` | `~/.claude/ledger-data/labels/<label>.json`, committed |
 | Host records (D63), one a machine, as `ledger hosts` lists them | `~/.claude/ledger-host-records/<host>.json` | `~/.claude/ledgers.db`, table `hosts` | `~/.claude/ledger-data/hosts/<host>.json`, committed |
+| Fleet settings (D75), `{"writtenAt": <ISO time>, "dispatch": {...}}`, as `ledger fleet` changes them | `~/.claude/ledger-fleet-settings.json` | `~/.claude/ledgers.db`, table `fleet` | `~/.claude/ledger-data/fleet/settings.json`, committed |
 | Active ledger | `~/.claude/ledger-active/<repo key>/<slug>.json` | `~/.claude/ledgers.db`, table `records` | `~/.claude/ledger-data/active/<repo key>/<slug>.json`, committed |
 | Store setting | `~/.claude/ledger-settings.json` | the same file | the same file |
 

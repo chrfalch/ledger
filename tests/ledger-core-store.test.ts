@@ -1430,6 +1430,13 @@ function recording(inner: LedgerStore): { store: LedgerStore; calls: string[] } 
       write: (record) => (note('hosts.write', record.host), inner.hosts.write(record)),
       remove: (host) => (note('hosts.remove', host), inner.hosts.remove(host)),
     },
+    fleet: {
+      location: () => inner.fleet.location(),
+      read: () => (note('fleet.read'), inner.fleet.read()),
+      write: (dispatch, now) => (note('fleet.write'), inner.fleet.write(dispatch, now)),
+      update: (change, now) => (note('fleet.update'), inner.fleet.update(change, now)),
+      remove: (expected) => (note('fleet.remove'), inner.fleet.remove(expected)),
+    },
   };
   return { store, calls };
 }

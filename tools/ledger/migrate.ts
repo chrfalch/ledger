@@ -4,29 +4,31 @@ import path from 'node:path';
 import { redacted } from './clone.js';
 import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { exists, holdsAnything } from './files.js';
+import { fleetSettingsJson, fleetSettingsToWrite, type FleetSettings } from './fleet.js';
 import { parseLedger } from './format.js';
 import { hostRecordJson, hostRecordToWrite, type HostRecord } from './hosts.js';
 import type { LabelColour } from './labels.js';
 import { openStore } from './open-store.js';
 import type { LedgerPaths } from './paths.js';
+import { rootState } from './root.js';
+import { runClock } from './run-io.js';
 import { readStorage, shownSettingsFile, writeStorage, type Storage } from './settings.js';
-import { loadSqlite, sqliteFile, sqliteStore } from './sqlite-store.js';
+import { loadSqlite, sqliteFile } from './sqlite-store.js';
 import { HiddenMarkdown, NameTaken, wasCreatedHere, type LedgerCollection, type LedgerStore, type StoredLedger, type WrittenLedger } from './store.js';
 import { syncLedgers } from './sync.js';
 import { joined, plural } from './views.js';
 
-/** `from` is the storage to copy from; by default the one the setting names. */
-export type MigrateOptions = { removeSource: boolean; dryRun: boolean; from?: Storage };
+/** `from` is the storage to copy from; by default the one the setting names. `fleetOnly` copies the fleet settings alone. */
+export type MigrateOptions = { removeSource: boolean; dryRun: boolean; from?: Storage; fleetOnly?: boolean };
 
 // A method's parameters are bivariant, so a test may pass an opener for only the storages it migrates between. With
-// `readOnly`, a database stays as it is, its schema too.
+// `readOnly`, as for a dry run, a store changes nothing: a database keeps its schema, and a git clone its pre-push hook.
 type OpenStore = { open(paths: LedgerPaths, storage: Storage, readOnly?: boolean): LedgerStore }['open'];
 
 const STORAGE_NAME: Record<Storage, string> = { file: 'file storage', sqlite: 'SQLite storage', git: 'git storage' };
 
 // Migrate pushes once, in the foreground, after the stores are closed, so it can say whether the push got through.
-const openForMigrate: OpenStore = (paths, storage, readOnly = false) =>
-  storage === 'sqlite' ? sqliteStore(paths, { readOnly }) : openStore(paths, storage, { backgroundSync: false });
+const openForMigrate: OpenStore = (paths, storage, readOnly = false) => openStore(paths, storage, { backgroundSync: false, readOnly });
 
 /**
  * The storage the setting names. When that is `to`, as after a hand-edited setting, file and SQLite storage each
@@ -59,12 +61,13 @@ function sharedWorktrees(records: StoredLedger[]): string[] {
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
- * `ledger store migrate --to <storage> [--from <storage>] [--remove-source] [--dry-run]`: copies backlog and active ledgers, the
- * archive copies with their evidence, the aliases, the label colours and the host records from one storage to another, reads every copy
+ * `ledger store migrate --to <storage> [--from <storage>] [--fleet-only] [--remove-source] [--dry-run]`: copies backlog and active ledgers, the
+ * archive copies with their evidence, the aliases, the label colours, the host records and, in root mode, the fleet settings from one storage to another, reads every copy
  * back, and only then switches the setting and, with `removeSource`, removes what was copied. Exits 6 with nothing changed when the target
  * has a name to copy, and 1 when a copy fails or reads back different: then it removes every copy it made first. Prints
  * one line per step to `line`. Exits 6 before it opens the target, so no database is made, when an alias of the source
- * cannot be read. When git storage changed, it then pushes, and a failed push is reported, not a failure.
+ * cannot be read. With `fleetOnly` it copies the fleet settings alone (migrateFleet), and exits 6 before it opens a store
+ * when root mode is off. When git storage changed, it then pushes, and a failed push is reported, not a failure.
  * `open` is for tests.
  */
 export function migrateStorage(paths: LedgerPaths, to: Storage, options: MigrateOptions, print: (text: string) => void, open: OpenStore = openForMigrate): void {
@@ -75,16 +78,17 @@ export function migrateStorage(paths: LedgerPaths, to: Storage, options: Migrate
   if (from === to) fail(`ledger store migrate: --from and --to both name ${STORAGE_NAME[to]}. Name two different storages.`);
   // A dry run must refuse where the real run would.
   if ((from === 'sqlite' || to === 'sqlite') && loadSqlite() === undefined) fail('ledger store migrate needs a Node version with node:sqlite: 22.13 or later, and 23.4 or later on Node 23.');
+  if (options.fleetOnly && !rootState(paths.home, runClock().now()).on) needsOperator('Copying the fleet settings needs root mode. Ask the operator to type /ledger:root, then run this again.');
   const opened: LedgerStore[] = [];
   const keep = (store: LedgerStore | undefined): LedgerStore | undefined => (store && opened.push(store), store);
   const evidenceRoot = mkdtempSync(path.join(tmpdir(), 'ledger-migrate-'));
   try {
     const source = keep(openIfThere(paths, from, open, options.dryRun));
     // Before the target opens, as opening a database makes it.
-    const unread = source?.aliases.problem();
+    const unread = options.fleetOnly ? undefined : source?.aliases.problem();
     if (unread !== undefined) needsOperator(`ledger store migrate stopped, and nothing changed: not every alias of the ${STORAGE_NAME[from]} can be read. ${unread}`);
     const target = keep(options.dryRun ? openIfThere(paths, to, open, true) : open(paths, to));
-    migrate({ ...options, paths, from, to, setting, source, target, evidenceRoot, line });
+    (options.fleetOnly ? migrateFleet : migrate)({ ...options, paths, from, to, setting, source, target, evidenceRoot, line });
   } finally {
     for (const store of opened) store.close?.();
     rmSync(evidenceRoot, { recursive: true, force: true });
@@ -155,7 +159,12 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
   line(`Migrate from ${STORAGE_NAME[from]} to ${STORAGE_NAME[to]}${dryRun ? ' · dry run, nothing changed' : ''}`);
 
   const hosts = source === undefined ? [] : hostsToCopy(source, target);
-  if (dryRun) screenHosts(hosts, STORAGE_NAME[to]);
+  // A copy changes the fleet settings every machine reads (D75), which only root mode may. Without it they are not
+  // read, only looked for, so settings that cannot be read stop no copy of the ledgers.
+  const root = rootState(paths.home, runClock().now()).on;
+  const fleet = root && source !== undefined ? fleetToCopy(source, target) : undefined;
+  const fleetLeftOut = !root && holdsFleet(source) && !holdsFleet(target);
+  if (dryRun) screen(hosts, fleet, STORAGE_NAME[to]);
   if (writing) {
     const stopped = (reason: string, undone: string): string =>
       `ledger store migrate stopped: ${reason} ${undone} The setting stays "${setting}", and nothing was removed from the ${STORAGE_NAME[from]}.`;
@@ -163,12 +172,18 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
     const aliases = [...source.aliases.read()].filter(([old]) => !kept.has(old));
     const registered = target.labels.read();
     const labels = [...source.labels.read()].filter(([label]) => !registered.has(label));
-    copyChecked(source, target, { ...ledgers, aliases, labels, hosts, evidenceRoot, targetName: STORAGE_NAME[to] }, stopped);
+    copyChecked(source, target, { ...ledgers, aliases, labels, hosts, fleet, evidenceRoot, targetName: STORAGE_NAME[to] }, stopped);
   }
   line(`${act('copied', 'copy')} ${plural(backlog.length, 'backlog ledger')}`);
   line(`${act('copied', 'copy')} ${plural(active.length, 'active ledger')}`);
   line(`${act('copied', 'copy')} ${plural(archive.length, 'archive copy', 'archive copies')} with ${plural(evidenceCount, 'evidence file')}`);
   line(`${act('copied', 'copy')} ${plural(hosts.length, 'host record')}`);
+  if (fleet !== undefined) line(`${act('copied', 'copy')} the fleet settings`);
+  else if (fleetLeftOut) {
+    line(
+      `${act('kept', 'keep')} the fleet settings out of the copy, as copying them needs root mode. To copy them, ask the operator to type /ledger:root, then run ledger store migrate --fleet-only --from ${from} --to ${to}${removeSource ? ' --remove-source' : ''}.`,
+    );
+  }
   line(`${act('checked', 'check')} that every copy reads back the same, evidence bytes included`);
 
   const settings = shownSettingsFile(paths.home);
@@ -181,7 +196,8 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
   let removed = 'nothing';
   if (!removeSource) line(`kept the ${STORAGE_NAME[from]} as it was; --remove-source removes what was copied`);
   else {
-    removed = removedText(writing ? remove(source, { ...ledgers, hosts, evidenceRoot }, line) : { backlog: backlog.length, active: active.length, archive: archive.length, hosts: hosts.length });
+    const wouldRemove = { backlog: backlog.length, active: active.length, archive: archive.length, hosts: hosts.length, fleet: fleet !== undefined };
+    removed = removedText(writing ? remove(source, { ...ledgers, hosts, fleet, evidenceRoot }, line) : wouldRemove);
     line(`${act('removed', 'remove')} ${removed} from the ${STORAGE_NAME[from]}`);
   }
 
@@ -191,18 +207,40 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
     plural(archive.length, 'archive copy', 'archive copies'),
     plural(evidenceCount, 'evidence file'),
     plural(hosts.length, 'host record'),
+    ...(fleet === undefined ? [] : ['the fleet settings']),
   ]);
   line(`${dryRun ? 'Would copy' : 'Copied'} ${copied}; ${dryRun ? 'would remove' : 'removed'} ${removed}.`);
+}
+
+/**
+ * Copies the fleet settings as migrate does, and nothing else, to finish a migrate that ran without root mode: the
+ * ledgers it copied raise no conflict, and the storage setting stays as it is.
+ */
+function migrateFleet({ from, to, source, target, evidenceRoot, line, removeSource, dryRun }: Migration): void {
+  const [fromName, toName] = [STORAGE_NAME[from], STORAGE_NAME[to]];
+  line(`Migrate the fleet settings from ${fromName} to ${toName}${dryRun ? ' · dry run, nothing changed' : ''}`);
+  if (source?.fleet.read() === undefined) return line(`nothing to copy: the ${fromName} holds no fleet settings`);
+  const fleet = fleetToCopy(source, target);
+  if (fleet === undefined) return line(`nothing to copy: the ${toName} has fleet settings of its own, which stay`);
+  const alone: Planned = { backlog: [], active: [], archive: [], aliases: [], labels: [], hosts: [], fleet, evidenceRoot };
+  const writing = !dryRun && target !== undefined;
+  const stopped = (reason: string, undone: string): string => `ledger store migrate stopped: ${reason} ${undone} Nothing was removed from the ${fromName}.`;
+  if (writing) copyChecked(source, target, { ...alone, targetName: toName }, stopped);
+  else screen([], fleet, toName);
+  line(writing ? 'copied the fleet settings and checked that they read back the same' : 'would copy the fleet settings and check that they read back the same');
+  if (!removeSource) line(`kept the ${fromName} as it was; --remove-source removes what was copied`);
+  else if (!writing) line(`would remove the fleet settings from the ${fromName}`);
+  else if (remove(source, alone, line).fleet) line(`removed the fleet settings from the ${fromName}`);
 }
 
 const slugPlaces = ['backlog', 'active'] as const;
 const places = [...slugPlaces, 'archive'] as const;
 type Copied = Record<WrittenLedger['place'], StoredLedger[]>;
 
-/** What a copy wrote to the target, so a copy that stops can take it back: aliases, by old key and key, and host records too. */
-type Written = Copied & { aliases: [string, string][]; hosts: HostRecord[] };
+/** What a copy wrote to the target, so a copy that stops can take it back: aliases, by old key and key, host records and the fleet settings too. */
+type Written = Copied & { aliases: [string, string][]; hosts: HostRecord[]; fleet?: FleetSettings };
 
-/** `labels` are the label colours the target lacks; one it has keeps its own colour. `hosts` are the host records it lacks, likewise. */
+/** `labels` are the label colours the target lacks; one it has keeps its own colour. `hosts` are the host records it lacks, and `fleet` the fleet settings, likewise. */
 type Planned = Written & { labels: [string, LabelColour][]; evidenceRoot: string };
 
 /** The host records of `source` that `target` lacks; one it has keeps its own, and so does the source. */
@@ -211,10 +249,24 @@ function hostsToCopy(source: LedgerStore, target: LedgerStore | undefined): Host
   return source.hosts.list().filter(({ host }) => !there.has(host));
 }
 
-/** Refuses, as the copy would, a host record no store may hold, so a dry run passes only where the real run would. */
-function screenHosts(hosts: HostRecord[], targetName: string): void {
+/** The fleet settings of `source` when `target` has none; settings it has stay, and so do those of the source. */
+const fleetToCopy = (source: LedgerStore, target: LedgerStore | undefined): FleetSettings | undefined => (target?.fleet.read() === undefined ? source.fleet.read() : undefined);
+
+/** Whether `store` holds fleet settings, also when a read refuses them, as for a file that holds no fleet settings. */
+function holdsFleet(store: LedgerStore | undefined): boolean {
+  try {
+    return store?.fleet.read() !== undefined;
+  } catch (error) {
+    if (error instanceof Failure) return true;
+    throw error;
+  }
+}
+
+/** Refuses, as the copy would, a host record or fleet settings no store may hold, so a dry run passes only where the real run would. */
+function screen(hosts: HostRecord[], fleet: FleetSettings | undefined, targetName: string): void {
   try {
     for (const record of hosts) hostRecordToWrite(record);
+    if (fleet !== undefined) fleetSettingsToWrite(fleet.dispatch, new Date(fleet.writtenAt));
   } catch (error) {
     fail(redacted(`ledger store migrate stopped: copying to the ${targetName} would fail: ${messageOf(error)}. Nothing changed.`));
   }
@@ -224,7 +276,7 @@ const evidenceFolder = (evidenceRoot: string, index: number): string => path.joi
 
 /**
  * Copies `planned` into `target`, reads it all back, and commits it where the target commits. When any of that throws
- * or reads back different, it removes each ledger, alias and host record it wrote, and fails.
+ * or reads back different, it removes each ledger, alias, host record and fleet settings it wrote, and fails.
  */
 function copyChecked(
   source: LedgerStore,
@@ -287,6 +339,10 @@ function copy(source: LedgerStore, target: LedgerStore, planned: Planned, writte
     target.hosts.write(record);
     written.hosts.push(record);
   }
+  if (planned.fleet !== undefined) {
+    target.fleet.write(planned.fleet.dispatch, new Date(planned.fleet.writtenAt));
+    written.fleet = planned.fleet;
+  }
   // Last, so a copy that fails leaves no label colour behind: undo takes back none.
   target.labels.copy(planned.labels);
 }
@@ -306,7 +362,7 @@ function removal(remove: () => boolean): Removal {
 const KEPT_BECAUSE: Record<Exclude<Removal, 'removed'>, string> = { changed: 'it changed after the copy', hidden: 'its record hides Markdown from before records' };
 
 /**
- * Removes from `target` each ledger, alias and host record in `written`. A backlog or active ledger another command changed since the
+ * Removes from `target` each ledger, alias, host record and fleet settings in `written`. A backlog or active ledger another command changed since the
  * copy stays, and so does a copy whose record hides Markdown. Says what it did, as a sentence.
  */
 function undo(target: LedgerStore, written: Written, targetName: string): string {
@@ -316,6 +372,7 @@ function undo(target: LedgerStore, written: Written, targetName: string): string
         written[place].filter(({ repo, name }) => target[place].has(repo, name)).map((ledger) => [`${place} ${shortName(ledger)}`, removal(() => target[place].remove(ledger.repo, ledger.name, ledger.text))] as const),
       ),
       ...written.archive.filter(({ repo, name }) => target.archive.has(repo, name)).map((ledger) => [`archive ${shortName(ledger)}`, removal(() => target.archive.remove(ledger.repo, ledger.name))] as const),
+      ...(written.fleet === undefined ? [] : [['the fleet settings', removal(() => target.fleet.remove(written.fleet))] as const]),
     ];
     const kept = (outcome: Removal): string[] => outcomes.flatMap(([what, done]) => (done === outcome ? [what] : []));
     const [changed, hidden] = [kept('changed'), kept('hidden')];
@@ -348,6 +405,10 @@ function check(source: LedgerStore, target: LedgerStore, planned: Planned): stri
     const copied = target.hosts.read(record.host);
     if (copied === undefined || hostRecordJson(copied) !== hostRecordJson(record)) differs.push(`host ${record.host}`);
   }
+  if (planned.fleet !== undefined) {
+    const copied = target.fleet.read();
+    if (copied === undefined || fleetSettingsJson(copied) !== fleetSettingsJson(planned.fleet)) differs.push('fleet settings');
+  }
   archive.forEach((ledger, index) => {
     const { repo, name } = ledger;
     const folder = evidenceFolder(evidenceRoot, index);
@@ -368,15 +429,15 @@ function check(source: LedgerStore, target: LedgerStore, planned: Planned): stri
   return differs;
 }
 
-type Removed = { backlog: number; active: number; archive: number; hosts: number };
+type Removed = { backlog: number; active: number; archive: number; hosts: number; fleet: boolean };
 
 /**
- * Removes from `source` the ledgers, archive copies and host records that were copied and checked. A ledger or archive
+ * Removes from `source` the ledgers, archive copies, host records and fleet settings that were copied and checked. A ledger or archive
  * copy that changed since the copy stays, evidence included.
  */
-function remove(source: LedgerStore, planned: Copied & { hosts: HostRecord[]; evidenceRoot: string }, line: (text: string) => void): Removed {
+function remove(source: LedgerStore, planned: Copied & { hosts: HostRecord[]; fleet?: FleetSettings; evidenceRoot: string }, line: (text: string) => void): Removed {
   const { archive, evidenceRoot } = planned;
-  const removed = { backlog: 0, active: 0, archive: 0, hosts: 0 };
+  const removed = { backlog: 0, active: 0, archive: 0, hosts: 0, fleet: false };
   for (const place of slugPlaces) {
     for (const ledger of planned[place]) {
       // Another session may have written to it since the copy; that text is in no copy, so it stays.
@@ -400,8 +461,18 @@ function remove(source: LedgerStore, planned: Copied & { hosts: HostRecord[]; ev
     source.hosts.remove(host);
     removed.hosts++;
   }
+  if (planned.fleet !== undefined) {
+    removed.fleet = source.fleet.remove(planned.fleet);
+    if (!removed.fleet) line(`kept the fleet settings in the source: ${KEPT_BECAUSE.changed}`);
+  }
   return removed;
 }
 
-const removedText = ({ backlog, active, archive, hosts }: Removed): string =>
-  joined([plural(backlog, 'backlog ledger'), plural(active, 'active ledger'), plural(archive, 'archive copy', 'archive copies'), plural(hosts, 'host record')]);
+const removedText = ({ backlog, active, archive, hosts, fleet }: Removed): string =>
+  joined([
+    plural(backlog, 'backlog ledger'),
+    plural(active, 'active ledger'),
+    plural(archive, 'archive copy', 'archive copies'),
+    plural(hosts, 'host record'),
+    ...(fleet ? ['the fleet settings'] : []),
+  ]);

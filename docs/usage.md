@@ -450,6 +450,24 @@ setting and the original files stay as they were.
 `ledger store migrate` copies from the storage the setting names. To copy from
 another one, add `--from file`, `--from sqlite` or `--from git`.
 
+The fleet settings are the dispatch settings every machine shares; see
+[Starting a task on another machine](#starting-a-task-on-another-machine). The
+command copies them only in root mode, which you switch on with `/ledger:root`,
+and only when the new storage has none. Without root mode, it copies
+everything else and prints a command that copies the fleet settings later.
+With `--remove-source`, the old storage keeps the fleet settings, as nothing
+copied them. To move them, switch on root mode and run the printed command,
+such as:
+
+```
+ledger store migrate --fleet-only --from file --to git --remove-source
+```
+
+That command copies the fleet settings alone. It copies no ledger, so the
+ledgers copied before do not stop it, and it leaves the storage setting as it
+is. With `--remove-source`, it removes the fleet settings from the old storage
+after the copy. Without root mode, it exits 6 and changes nothing.
+
 #### Git storage: the same ledgers on several machines
 
 With git storage, the backlog and the archive are files in a clone of a
@@ -739,8 +757,7 @@ which projects each one has. It writes the answer to
 A machine can take the task only when all of these hold:
 
 - Its host record has a T3 environment id.
-- `"dispatch"` in this machine's `~/.claude/ledger-settings.json` names it
-  under `"hosts"`.
+- The dispatch settings name it under `"hosts"`.
 - T3 Code reaches it.
 - It has a T3 project for the task's repository. No machine clones a
   repository for a task started from another machine yet.
@@ -752,21 +769,42 @@ that is not low on disk comes before one that is. Next, the one with the
 fewest running threads wins. Running, starting, preparing and queued threads
 count; a thread that waits for you does not. A tie goes to this machine.
 
-The `"dispatch"` setting stays on this machine; git storage does not push it.
-Each machine decides which machines it may start work on:
+The dispatch settings are fleet settings: the ledger store keeps one copy
+for every machine, and git storage pushes it to each of them. They look like
+this:
 
 ```json
 {
-  "dispatch": {
-    "auto": false,
-    "model": "claude-opus-5-5",
-    "provider": "claudeAgent",
-    "hosts": {
-      "mac-mini": { "runtimeMode": "full-access" }
-    }
+  "auto": false,
+  "model": "claude-opus-5-5",
+  "provider": "claudeAgent",
+  "hosts": {
+    "mac-mini": { "runtimeMode": "full-access" }
   }
 }
 ```
+
+`ledger fleet show` prints the settings in effect, and says where they came
+from: the store, this machine's settings file, or the defaults. To change one
+setting, name it by its path and give the value as JSON:
+
+```bash
+ledger fleet set hosts.mac-mini.runtimeMode '"full-access"'
+ledger fleet set auto true
+ledger fleet unset hosts.mac-mini
+```
+
+`set` and `unset` change the store only in root mode, which you switch on
+with `/ledger:root`; an agent runs them only when you ask. They check the
+whole result first, and write nothing when a value breaks a rule. Root mode is
+a guardrail against the agents on this machine, not a lock: only `ledger`
+commands check it, not the store, so another program that runs as you can
+still change the settings. Until the store holds fleet settings, a
+`"dispatch"` key in this machine's `~/.claude/ledger-settings.json` still
+counts, and the first `set` starts from it. Once the store holds them, that
+key is ignored. When two machines change the settings before either syncs,
+the copy written later wins. `ledger store migrate` copies them to another
+storage only in root mode; see [Switching storage](#switching-storage).
 
 - `"hosts"` maps a host label to the T3 runtime mode of the new thread:
   `"approval-required"`, `"auto-accept-edits"`, `"auto"` or `"full-access"`.

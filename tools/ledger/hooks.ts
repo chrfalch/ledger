@@ -1489,9 +1489,9 @@ function ledgerWriteReason(input: HookInput, context: HookContext): string | und
 
 /** Each file and folder of the ledger store, under each storage, with the files beside git storage's clone. */
 function storePaths(paths: LedgerPaths): string[] {
-  const { backlog, active, archive, registry, aliases, labels, hosts } = fileStoreRoots(paths);
+  const { backlog, active, archive, registry, aliases, labels, hosts, fleet } = fileStoreRoots(paths);
   const database = sqliteFile(paths.home);
-  return [backlog, active, archive, registry, aliases, labels, hosts, ...Object.values(clonePaths(paths)), ...['', '-wal', '-shm', '-journal'].map((suffix) => `${database}${suffix}`)];
+  return [backlog, active, archive, registry, aliases, labels, hosts, fleet, ...Object.values(clonePaths(paths)), ...['', '-wal', '-shm', '-journal'].map((suffix) => `${database}${suffix}`)];
 }
 
 /** As bash matches a path segment: a glob by its pattern, with a leading dot matched only by a leading dot. */

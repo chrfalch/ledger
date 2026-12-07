@@ -4,6 +4,7 @@ import path from 'node:path';
 import { aliasMoves, checkCommitted, clearsByItself, cloneEnv, cloneGit, clonePaths, commitChanges, hiddenMoveRemovals, HOSTS, LABELS, otherOwner, recordProblem, removeLegacyCopies, repairHook, setUpClone, shownPaths, SyncProblem, uncommittedMoves, upgradeFormat, withCloneLock } from './clone.js';
 import { fail, Failure } from './failure.js';
 import { LockWait } from './lock.js';
+import { FLEET, FLEET_FILE } from './fleet.js';
 import { fileStoreAt, keptCreated } from './file-store.js';
 import { folderEntries } from './files.js';
 import { ledgerBin, type LedgerPaths } from './paths.js';
@@ -61,7 +62,7 @@ export function gitStore(paths: LedgerPaths, { backgroundSync, readOnly = false 
   const clone = setUpClone(paths);
   if (!readOnly) repairHook(clone);
   const { evidence, registry, aliases } = clonePaths(paths);
-  const files = fileStoreAt({ backlog: path.join(clone, 'backlog'), active: path.join(clone, 'active'), archive: path.join(clone, 'archive'), evidence, registry, aliases, labels: path.join(clone, LABELS), hosts: path.join(clone, HOSTS) });
+  const files = fileStoreAt({ backlog: path.join(clone, 'backlog'), active: path.join(clone, 'active'), archive: path.join(clone, 'archive'), evidence, registry, aliases, labels: path.join(clone, LABELS), hosts: path.join(clone, HOSTS), fleet: path.join(clone, FLEET_FILE) });
   /** The clone paths of the record of a ledger and of the Markdown it replaces, both of which a write changes. */
   const ledgerFiles = (collection: WrittenLedger['place'], repo: string, name: string): string[] => {
     const record = path.relative(clone, files[collection].location(repo, name)).replace(/\.(md|json)$/, '');
@@ -69,7 +70,7 @@ export function gitStore(paths: LedgerPaths, { backgroundSync, readOnly = false 
   };
   let wrote = false;
   let committed = false;
-  /** The clone paths of the ledgers this store wrote since its last commit. */
+  /** The clone paths of the ledgers and the fleet settings this store wrote since its last commit. */
   const written = new Set<string>();
   const host = validHost(paths.home);
   const hosts = ownHosts(paths.home);
@@ -159,18 +160,24 @@ export function gitStore(paths: LedgerPaths, { backgroundSync, readOnly = false 
     const entries = folderEntries(files.active.repoLocation(repo));
     return entries.some((entry) => entry.isFile() && entry.name.endsWith('.json')) || !entries.some((entry) => entry.isDirectory());
   };
-  /** Runs `write` under the clone lock; refuses it when the clone's folder is a symbolic link. */
+  const refuseLinkedFolder = (folderName: string, itemName: string, doing: string): void => {
+    const folder = path.join(clone, folderName);
+    if (lstatSync(folder, { throwIfNoEntry: false })?.isSymbolicLink()) fail(`${folder} is a symbolic link, so git storage ${doing} no ${itemName} through it. Replace it with a folder.`);
+  };
+  /** Runs `write` under the clone lock; refuses it when the clone's folder is a symbolic link. The commit checks that HEAD holds `file`, a clone path, as written. */
   const writeInFolder =
-    (folderName: string, itemName: string) =>
-    (write: () => void): void =>
+    (folderName: string, itemName: string, file?: string) =>
+    <T>(write: () => T): T =>
       withCloneLock(clone, () => {
-        const folder = path.join(clone, folderName);
-        if (lstatSync(folder, { throwIfNoEntry: false })?.isSymbolicLink()) fail(`${folder} is a symbolic link, so git storage writes no ${itemName} through it. Replace it with a folder.`);
-        write();
+        refuseLinkedFolder(folderName, itemName, 'writes');
+        const result = write();
         wrote = true;
+        if (file !== undefined) written.add(file);
+        return result;
       });
   const writeLabels = writeInFolder(LABELS, 'label colour');
   const writeHosts = writeInFolder(HOSTS, 'host record');
+  const writeFleet = writeInFolder(FLEET, 'fleet settings', FLEET_FILE);
   return {
     host,
     ownHosts: hosts,
@@ -194,6 +201,16 @@ export function gitStore(paths: LedgerPaths, { backgroundSync, readOnly = false 
       ...files.hosts,
       write: (record) => writeHosts(() => files.hosts.write(record)),
       remove: (host) => writeHosts(() => files.hosts.remove(host)),
+    },
+    fleet: {
+      location: files.fleet.location,
+      read: () => {
+        refuseLinkedFolder(FLEET, 'fleet settings', 'reads');
+        return files.fleet.read();
+      },
+      write: (dispatch, now) => writeFleet(() => files.fleet.write(dispatch, now)),
+      update: (change, now) => writeFleet(() => files.fleet.update(change, now)),
+      remove: (expected) => writeFleet(() => files.fleet.remove(expected)),
     },
     sharesFolder: files.sharesFolder,
     commit,

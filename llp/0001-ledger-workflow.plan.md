@@ -257,6 +257,61 @@ that holds `hosts/`, as that is outside its allowlist. So every machine must
 run a ledger with D63 before any machine pushes a record: deploy them
 together.
 
+**Decision D75 (2026-12-07):** the `dispatch` settings (D68) are fleet
+settings, kept once in the store for every machine: `fleet/settings.json` in
+the git clone, which holds `writtenAt` and `dispatch`. `ledger dispatch pick`
+reads them from the store when it holds them, else from the `dispatch` key of
+this machine's `~/.claude/ledger-settings.json`, else it uses the defaults.
+The store copy replaces the local key whole. `ledger fleet show` prints the
+settings in effect and where they came from. `ledger fleet set <key> <value>`
+sets one key, a dotted path under `dispatch` such as `hosts.mini.away`, to a
+JSON value; `ledger fleet unset <key>` removes one. Both start from the
+settings in effect, check the whole result before they write, and write
+nothing when it breaks a rule. Both need root mode, so they exit 6 unless the
+operator switched it on. An agent changes them only when the operator asks.
+`ledger store migrate` copies them only in root mode too, and only into a
+store that holds none. Without root mode it copies the rest and prints
+`ledger store migrate --fleet-only` with the same `--from`, `--to` and
+`--remove-source`, so a `--remove-source` leaves them in the source until that
+runs. `--fleet-only` copies the fleet settings alone, in root mode, and no
+ledger, so the ledgers copied before do not stop it.
+No store writes settings in which the pre-push scan would find a secret.
+When two machines changed them before either synced, the sync keeps the copy
+with the later `writtenAt`. Reason: these settings concern the whole fleet,
+so the operator had to edit the file on every machine, and the copies drifted
+apart. A ledger from before D75 refuses a pull that holds `fleet/`, so every
+machine must run a ledger with D75 before anyone runs `ledger fleet set` with
+git storage.
+
+Every machine that can push to the repository of git storage is trusted to
+write `fleet/settings.json`. A pull that fast-forwards takes the remote copy as
+it is: nothing checks it on the way in, and a copy that breaks the dispatch
+rules fails each read until someone fixes it. In a conflict, the copy with the
+later `writtenAt` wins, even a time in the future. Root mode guards only what
+the agents on this machine run, not what another machine pushes. Reason: a
+machine that can push can already change every ledger in the repository.
+
+On this machine too, root mode is a guardrail against the agents, not a lock.
+Only the `ledger` commands check it, and the pre-tool-use hook keeps an agent
+from writing the files of the store by hand. The store itself does not check
+it, so another program that the same user runs can change the fleet
+settings, and git storage pushes that change with its next sync. Reason: such
+a program can write the files of the store directly, so a check in the store
+would stop nothing.
+
+Known edge cases, accepted:
+- Two machines that write the fleet settings with the same `writtenAt`, to
+  the millisecond, and change lines far apart merge cleanly in git. The result
+  holds both changes, not one copy whole.
+- `ledger store migrate` checks that the target holds no fleet settings before
+  it copies the ledgers, and writes its copy after them. Settings that another
+  session writes to the target in between are overwritten.
+- The file store checks that its settings file is no symbolic link, then opens
+  it. A link put there in between is followed.
+- A lock held for more than 60 seconds can be reclaimed by another writer. A
+  write of the fleet settings that stalls that long can then overwrite what
+  that writer wrote.
+
 Closing git storage records no sync problem when its commit runs out of time,
 hits a network error or waits too long for the clone lock. It only warns, and
 the next command commits what is left. Reason: each of these clears by
@@ -693,6 +748,7 @@ The agent changes a task only through `ledger` commands. **Decision D30
 | `ledger store` | `migrate`, `repair`, `check`, `sync` | The store (D1, D9) |
 | `ledger worktrees` | as today | Worktree and build folders |
 | `ledger hosts` | `[--json]`, `remove <name> [--json]` | Reads the record each machine keeps of itself; `remove` removes the record of another machine (D63) |
+| `ledger fleet` | `show [--json]`, `set <key> <value> [--json]`, `unset <key> [--json]` | Shows or changes the dispatch settings every machine shares; `set` and `unset` need root mode (D75) |
 | `ledger dispatch` | `pick <slug>[@<key>] [--repo <path>] [--json]` | Picks the machine to start a backlog task on; `<slug>@<key>` finds the task by its key as `ledger go` does, but neither pulls nor clones, else tries a folder of that name (D68). A slug no task has, or a `<slug>@<key>` whose repo has no checkout here, picks no machine and gives the reason |
 
 `ledger go`, `ledger list` and `ledger show` stay as short forms of the `task`
@@ -1321,8 +1377,8 @@ Decided 2026-12-02:
      at half that age. An older record passes when the live file lists the
      machine's environment as reachable.
   2. Its record has a T3 environment.
-  3. `dispatch.hosts` in this machine's `~/.claude/ledger-settings.json`
-     names it with a `runtimeMode`.
+  3. `dispatch.hosts` in the fleet settings (D75) names it with a
+     `runtimeMode`.
   4. The live file is fresh and lists its environment as reachable.
   5. It has a T3 project whose repo key is the task's key or an alias.
   6. Its record's free space is above its own warning level, `diskWarnGb`.
@@ -1558,6 +1614,13 @@ Decided 2026-12-06:
   2026-12-07. Reason: hook modules cannot read the file system to
   resolve a path, and resolving it in the ledger CLI is a larger
   change than this gap needs.
+- **D75** The `dispatch` settings live in the store as fleet settings,
+  shared by every machine, and the `dispatch` key of the local settings
+  file counts only while the store holds none. `ledger fleet set`,
+  `unset` and the copy of `ledger store migrate` change them in root mode
+  only, and a sync conflict keeps the copy written later (section 4). Decided on 2026-12-07. Reason: the
+  settings concern the whole fleet, and editing them on each machine let
+  the copies drift apart.
 
 ## 15. From today to this spec
 
