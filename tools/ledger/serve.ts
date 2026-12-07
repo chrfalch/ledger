@@ -14,7 +14,7 @@ import { isLabel } from './labels.js';
 import { holdLock, lockHolder } from './lock.js';
 import { ledgerBin, ledgerPaths } from './paths.js';
 import { reviewStateOf } from './review-state.js';
-import { readHubPort, readServeHub, readStorage, type ServeHub } from './settings.js';
+import { HTTPS_PORT, hubHost, readHubPort, readServeHub, readStorage, type ServeHub } from './settings.js';
 import { sqliteFile } from './sqlite-store.js';
 import { byCodeUnit } from './store.js';
 import { pageBuilder, pageCache, type PageBuild } from './web-build.js';
@@ -773,18 +773,20 @@ function localAccess({ headers }: IncomingMessage, port: number): Writers | Refu
 }
 
 /**
- * Whether a request on the hub port is served: one for the name of serve.hub, with or without :443, from a tailnet user
- * its logins name, as Tailscale Serve gives it in Tailscale-User-Login. A write must come from the page of https://<name>.
+ * Whether a request on the hub port is served: one for the host of serve.hub, its name with its https port, from a
+ * tailnet user its logins name, as Tailscale Serve gives it in Tailscale-User-Login. On https 443 the name alone counts
+ * too. A write must come from the page of https://<host>.
  */
 function hubAccess({ headers }: IncomingMessage, read: () => ServeHub | undefined): Writers | Refusal {
   const hub = hubOrNone(read);
   if (hub === undefined) return { status: 403, error: '"serve.hub" in the settings of this machine is not set, or not valid, so the hub port serves no one.' };
+  const served = hubHost(hub);
   const host = headers.host?.toLowerCase();
-  if (host !== hub.name && host !== `${hub.name}:443`) return { status: 403, error: `Host ${headers.host ?? '(none)'} is not served on the hub port; only ${hub.name} is.` };
+  if (host !== served && host !== `${hub.name}:${hub.httpsPort ?? HTTPS_PORT}`) return { status: 403, error: `Host ${headers.host ?? '(none)'} is not served on the hub port; only ${served} is.` };
   const login = headers['tailscale-user-login'];
-  if (typeof login !== 'string' || login === '') return { status: 403, error: `${hub.name} is served only through Tailscale Serve, which names the tailnet user in Tailscale-User-Login, and this request has none.` };
+  if (typeof login !== 'string' || login === '') return { status: 403, error: `${served} is served only through Tailscale Serve, which names the tailnet user in Tailscale-User-Login, and this request has none.` };
   if (!hub.logins.includes(login)) return { status: 403, error: `The tailnet user ${login} is not served: "serve.hub.logins" in the settings of this machine does not name them.` };
-  return { origins: [`https://${hub.name}`], originless: false };
+  return { origins: [`https://${served}`], originless: false };
 }
 
 /** Has `server` listen on 127.0.0.1:`port`, and gives where it listens. */

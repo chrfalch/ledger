@@ -8,16 +8,19 @@ import { ledgerPaths } from './paths.js';
 import { DEFAULT_PORT, type PortHolder } from './serve.js';
 import {
   forgetTailscaleServe,
+  HTTPS_PORT,
+  hubHost,
   hubHostRecord,
   isDnsName,
   noteTailscaleServe,
   readHubPort,
   readLinkBase,
   readServeHub,
-  setLinkBaseIfUnset,
+  setLinkBase,
   setServeHub,
   shownSettingsFile,
   TAGGED_DEVICES,
+  tailscaleServeHttpsPort,
   tailscaleServeTarget,
 } from './settings.js';
 import type { Hosts } from './store.js';
@@ -182,7 +185,7 @@ function tailscaleOutput(host: ServeAgentHost, args: readonly string[]): string 
 
 const forwardTo = (port: number): string => `http://127.0.0.1:${port}`;
 
-const OFF_443 = ['serve', '--https=443', 'off'];
+const serveOff = (httpsPort: number): string[] => ['serve', `--https=${httpsPort}`, 'off'];
 
 function handlerTarget({ Proxy, Path, Text }: Record<string, unknown>): string {
   if (typeof Proxy === 'string') return Proxy;
@@ -200,40 +203,57 @@ function serveConfig(host: ServeAgentHost): Record<string, unknown> {
   }
 }
 
-/** What https 443 of this Mac serves in `config`: each handler as "<path> → <target>", and a raw TCP forward as "TCP → <target>". */
-function servedOn443(config: Record<string, unknown>): string[] {
-  const forward = objectIn(objectIn(config.TCP)['443']).TCPForward;
-  const sites = Object.entries(objectIn(config.Web)).filter(([hostPort]) => hostPort.endsWith(':443'));
+/** What https `httpsPort` of this Mac serves in `config`: each handler as "<path> → <target>", and a raw TCP forward as "TCP → <target>". */
+function servedOn(config: Record<string, unknown>, httpsPort: number): string[] {
+  const forward = objectIn(objectIn(config.TCP)[String(httpsPort)]).TCPForward;
+  const sites = Object.entries(objectIn(config.Web)).filter(([hostPort]) => hostPort.endsWith(`:${httpsPort}`));
   const handlers = sites.flatMap(([, site]) => Object.entries(objectIn(objectIn(site).Handlers)).map(([at, handler]) => `${at} → ${handlerTarget(objectIn(handler))}`));
   return [...(typeof forward === 'string' ? [`TCP → ${forward}`] : []), ...handlers];
 }
 
 const onlyForwardsTo = (served: readonly string[], target: string): boolean => served.length === 1 && served[0] === `/ → ${target}`;
 
-/** Fails while Tailscale Funnel opens https 443 of `name` to the internet, where the task page must never be. */
-function refuseFunnel(config: Record<string, unknown>, name: string): void {
-  const funnel = Object.entries(objectIn(config.AllowFunnel)).some(([hostPort, on]) => on === true && hostPort.toLowerCase() === `${name}:443`);
+/** Fails while Tailscale Funnel opens https `httpsPort` of `name` to the internet, where the task page must never be. */
+function refuseFunnel(config: Record<string, unknown>, name: string, httpsPort: number): void {
+  const funnel = Object.entries(objectIn(config.AllowFunnel)).some(([hostPort, on]) => on === true && hostPort.toLowerCase() === `${name}:${httpsPort}`);
   if (funnel) {
     fail(
-      `Tailscale Funnel is on for https 443 of ${name}, so ledger serve install --tailscale would put the task page on the internet. Turn Funnel off for that port, such as with tailscale funnel --https=443 off, then try again.`,
+      `Tailscale Funnel is on for https ${httpsPort} of ${name}, so ledger serve install --tailscale would put the task page on the internet. Turn Funnel off for that port, such as with tailscale funnel --https=${httpsPort} off, then try again.`,
     );
   }
 }
 
 /**
- * Fails when https 443 of this Mac serves anything but a forward to one of `ours`, which tailscale serve would replace
- * without asking: the hub port, or the address an earlier install had it forward to.
+ * Fails when https `httpsPort` of this Mac serves anything but a forward to one of `ours`, which tailscale serve would
+ * replace without asking: the hub port, or the address an earlier install had it forward to.
  */
-function refuseOtherServe(config: Record<string, unknown>, ours: readonly (string | undefined)[]): void {
-  const served = servedOn443(config);
+function refuseOtherServe(config: Record<string, unknown>, httpsPort: number, ours: readonly (string | undefined)[]): void {
+  const served = servedOn(config, httpsPort);
   if (served.length === 0 || ours.some((target) => target !== undefined && onlyForwardsTo(served, target))) return;
   fail(
-    `Tailscale Serve on this Mac already uses https 443 for ${served.join(', ')}, which ledger serve install --tailscale would replace. Turn it off with tailscale serve --https=443 off, or move it to another port, then try again.`,
+    `Tailscale Serve on this Mac already uses https ${httpsPort} for ${served.join(', ')}, which ledger serve install --tailscale would replace. Turn it off with tailscale serve --https=${httpsPort} off, or move it to another port, then try again.`,
+  );
+}
+
+/** The https port of Tailscale Serve that "serve.hub" stores, which an earlier install --tailscale chose. */
+const storedHttpsPort = (home: string): number => readServeHub(home)?.httpsPort ?? HTTPS_PORT;
+
+/**
+ * Fails while the forward of an earlier install --tailscale is noted on another https port than `httpsPort`, as install
+ * would leave that forward on with nothing noted for uninstall to turn it off by.
+ */
+function refuseHttpsPortChange(home: string, httpsPort: number): void {
+  if (tailscaleServeTarget(home) === undefined) return;
+  const before = tailscaleServeHttpsPort(home);
+  if (before === httpsPort) return;
+  fail(
+    `An earlier ledger serve install --tailscale had Tailscale Serve forward https ${before} to ledger serve, and this one asks for https ${httpsPort}. Run ledger serve uninstall first, which turns that forward off, then try again.`,
   );
 }
 
 /** What install --tailscale sets up: this Mac on the tailnet, the address the other devices reach it at, and the hub port Tailscale Serve forwards that to. */
 type TailscaleHub = TailnetSelf & {
+  httpsPort: number;
   address: string;
   hubPort: number;
   target: string;
@@ -271,26 +291,27 @@ function listensOnHubPort(host: ServeAgentHost, hubPort: number): boolean {
 }
 
 /**
- * Checks all that install --tailscale needs, and changes nothing: Tailscale, which must leave https 443 of this Mac to
- * the hub, with no Funnel; the hub port, where nobody but ledger serve may listen; and the host record of this Mac,
- * which must be able to carry the hub address. Gives the hub to set up.
+ * Checks all that install --tailscale needs, and changes nothing: Tailscale, which must leave https `httpsPort` of
+ * this Mac to the hub, with no Funnel; the hub port, where nobody but ledger serve may listen; and the host record of
+ * this Mac, which must be able to carry the hub address. Gives the hub to set up.
  */
-function checkedHub(host: ServeAgentHost, port: number): TailscaleHub {
+function checkedHub(host: ServeAgentHost, port: number, httpsPort: number): TailscaleHub {
+  refuseHttpsPortChange(host.home, httpsPort);
   const hubPort = readHubPort(host.home, port);
   const target = forwardTo(hubPort);
   const self = tailnetSelf(host);
   const config = serveConfig(host);
-  refuseFunnel(config, self.name);
-  refuseOtherServe(config, [target, tailscaleServeTarget(host.home)]);
+  refuseFunnel(config, self.name, httpsPort);
+  refuseOtherServe(config, httpsPort, [target, tailscaleServeTarget(host.home)]);
   const listening = listensOnHubPort(host, hubPort);
-  const address = `https://${self.name}`;
+  const address = `https://${hubHost({ name: self.name, logins: [self.login], httpsPort })}`;
   host.checkServeHub(address);
-  return { ...self, address, hubPort, target, listening };
+  return { ...self, httpsPort, address, hubPort, target, listening };
 }
 
 /** Names this Mac the hub in "serve.hub", which the server reads as it starts. Gives the lines to print. */
-function nameHub(host: ServeAgentHost, { name, login, address }: TailscaleHub): string[] {
-  if (!setServeHub(host.home, { name, logins: [login] })) return [];
+function nameHub(host: ServeAgentHost, { name, login, httpsPort, address }: TailscaleHub): string[] {
+  if (!setServeHub(host.home, { name, logins: [login], httpsPort })) return [];
   return [`Set "serve.hub" in ${shownSettingsFile(host.home)} to ${name}, so the server answers ${address} for the tailnet user ${login}.`];
 }
 
@@ -334,18 +355,24 @@ function awaitHubPort(host: ServeAgentHost, hubPort: number): PortHolder {
 }
 
 /** Waits for the ledger serve of this Mac on the hub port; fails with `lines`, what install did, and why, when it is not there in time. */
-function confirmHubPort(host: ServeAgentHost, { hubPort }: TailscaleHub, lines: readonly string[]): void {
+function confirmHubPort(host: ServeAgentHost, { hubPort, httpsPort }: TailscaleHub, lines: readonly string[]): void {
   const holder = awaitHubPort(host, hubPort);
   if (holder.kind === 'ledger serve') return;
-  const left = 'Tailscale Serve was left as it was: install turns on its https 443 forward only once ledger serve listens on the hub port.';
+  const left = `Tailscale Serve was left as it was: install turns on its https ${httpsPort} forward only once ledger serve listens on the hub port.`;
   fail([...lines, left, hubPortProblem(host, holder, hubPort, 'run ledger serve install --tailscale again')].join('\n'));
 }
 
-/** Has Tailscale Serve forward https://<name> to the hub port, then notes that it did, for uninstall. Gives the line to print. */
-function forwardToHub(host: ServeAgentHost, { address, target }: TailscaleHub): string {
-  tailscaleOutput(host, ['serve', '--bg', '--https=443', target]);
-  noteTailscaleServe(host.home, target);
+/** Has Tailscale Serve forward the hub address to the hub port, then notes that it did, for uninstall. Gives the line to print. */
+function forwardToHub(host: ServeAgentHost, { httpsPort, address, target }: TailscaleHub): string {
+  tailscaleOutput(host, ['serve', '--bg', `--https=${httpsPort}`, target]);
+  noteTailscaleServe(host.home, target, httpsPort);
   return `Tailscale Serve forwards ${address} to ${target}, the hub port of ledger serve.`;
+}
+
+/** Whether `linkBase` is https://<name> on some port, as an install --tailscale on another https port set it. */
+function isHubAddressOf(name: string, linkBase: unknown): boolean {
+  const onPort = `https://${name}:`;
+  return typeof linkBase === 'string' && (linkBase === `https://${name}` || (linkBase.startsWith(onPort) && /^\d+$/.test(linkBase.slice(onPort.length))));
 }
 
 /**
@@ -354,11 +381,13 @@ function forwardToHub(host: ServeAgentHost, { address, target }: TailscaleHub): 
  * server, or restarts one that does not listen on the hub port yet. Only once the server listens there does it have
  * Tailscale Serve forward https on the tailnet to the hub port, and write the hub address on the host record; when the
  * server does not within seconds, it fails, and leaves Tailscale Serve as it was. Sets "linkBase" to the server's address
- * when no value is set. Gives the text to print.
+ * when no value is set, and with `tailscale` also when it is this hub's address on another https port. Gives the text
+ * to print. Tailscale Serve uses `httpsPort`, else the one "serve.hub" stores,
+ * else 443.
  */
-export function installServeAgent(host: ServeAgentHost, port: number, { tailscale = false }: { tailscale?: boolean } = {}): string {
+export function installServeAgent(host: ServeAgentHost, port: number, { tailscale = false, httpsPort }: { tailscale?: boolean; httpsPort?: number } = {}): string {
   onlyOnMacOS(host, 'install');
-  const hub = tailscale ? checkedHub(host, port) : undefined;
+  const hub = tailscale ? checkedHub(host, port, httpsPort ?? storedHttpsPort(host.home)) : undefined;
   const lines = hub === undefined ? [] : nameHub(host, hub);
   lines.push(loadAgent(host, port, hub !== undefined && !hub.listening));
   if (hub !== undefined) {
@@ -367,7 +396,9 @@ export function installServeAgent(host: ServeAgentHost, port: number, { tailscal
     if (host.noteServeHub(hub.address)) lines.push(`Named ${hub.address} as the hub address on the host record of this machine, so the other machines link to it.`);
   }
   const linkBase = hub?.address ?? `http://localhost:${port}`;
-  if (setLinkBaseIfUnset(host.home, linkBase)) lines.push(`Set "linkBase" in ${shownSettingsFile(host.home)} to ${linkBase}, so task names link to the task page.`);
+  const change = setLinkBase(host.home, linkBase, (current) => hub !== undefined && isHubAddressOf(hub.name, current));
+  if (change?.from !== undefined) lines.push(`Changed "linkBase" in ${shownSettingsFile(host.home)} from ${change.from} to ${linkBase}, the address of this hub on its https port now.`);
+  else if (change !== undefined) lines.push(`Set "linkBase" in ${shownSettingsFile(host.home)} to ${linkBase}, so task names link to the task page.`);
   return lines.join('\n');
 }
 
@@ -376,52 +407,58 @@ function forwardKept(lines: readonly string[], why: string, fix: string): never 
   return fail([...lines, why, 'ledger serve still runs, so that it keeps the hub port the forward points at.', fix].join('\n'));
 }
 
-/** What `ask` of tailscale gives; when tailscale fails, fails as a forward uninstall could not turn off. */
-function askOrKeep<T>(lines: readonly string[], ask: () => T): T {
+/** What `ask` of tailscale gives; when tailscale fails, fails as a forward on https `httpsPort` uninstall could not turn off. */
+function askOrKeep<T>(lines: readonly string[], httpsPort: number, ask: () => T): T {
   try {
     return ask();
   } catch (error) {
     if (!(error instanceof Failure)) throw error;
-    return forwardKept(lines, `Could not turn off https 443 of Tailscale Serve: ${error.message}.`, 'Run ledger serve uninstall again, or tailscale serve --https=443 off by hand first.');
+    return forwardKept(
+      lines,
+      `Could not turn off https ${httpsPort} of Tailscale Serve: ${error.message}.`,
+      `Run ledger serve uninstall again, or tailscale serve --https=${httpsPort} off by hand first.`,
+    );
   }
 }
 
 /**
- * Turns off https 443 of Tailscale Serve while it forwards only to `target`, as install --tailscale left it, and fails,
- * leaving every route on, while it forwards there alongside other routes. Gives the line to print.
+ * Turns off https `httpsPort` of Tailscale Serve while it forwards only to `target`, as install --tailscale left it,
+ * and fails, leaving every route on, while it forwards there alongside other routes. Gives the line to print.
  */
-function turnOffServe(host: ServeAgentHost, target: string, lines: readonly string[]): string {
-  const served = askOrKeep(lines, () => servedOn443(serveConfig(host)));
+function turnOffServe(host: ServeAgentHost, target: string, httpsPort: number, lines: readonly string[]): string {
+  const served = askOrKeep(lines, httpsPort, () => servedOn(serveConfig(host), httpsPort));
   if (onlyForwardsTo(served, target)) {
-    askOrKeep(lines, () => tailscaleOutput(host, OFF_443));
-    return 'Turned off https 443 of Tailscale Serve, which ledger serve install --tailscale had set up.';
+    askOrKeep(lines, httpsPort, () => tailscaleOutput(host, serveOff(httpsPort)));
+    return `Turned off https ${httpsPort} of Tailscale Serve, which ledger serve install --tailscale had set up.`;
   }
   const toUs = ` → ${target}`;
   const ours = served.filter((route) => route.startsWith('/') && route.endsWith(toUs));
-  if (ours.length === 0) return 'Tailscale Serve no longer forwards https 443 to ledger serve, so nothing there was turned off.';
+  if (ours.length === 0) return `Tailscale Serve no longer forwards https ${httpsPort} to ledger serve, so nothing there was turned off.`;
   const others = served.filter((route) => !ours.includes(route));
-  const removals = ours.map((route) => `tailscale serve --https=443 --set-path=${route.slice(0, -toUs.length)} off`);
+  const removals = ours.map((route) => `tailscale serve --https=${httpsPort} --set-path=${route.slice(0, -toUs.length)} off`);
   return forwardKept(
     lines,
-    `Tailscale Serve still forwards https 443 to ledger serve (${ours.join(', ')}) alongside other routes (${others.join(', ')}). Uninstall turns https 443 off only while it forwards to ledger serve alone, so it left every route on.`,
+    `Tailscale Serve still forwards https ${httpsPort} to ledger serve (${ours.join(', ')}) alongside other routes (${others.join(', ')}). Uninstall turns https ${httpsPort} off only while it forwards to ledger serve alone, so it left every route on.`,
     `Remove only the forward to ledger serve with ${removals.join(' and ')}, then run ledger serve uninstall again.`,
   );
 }
 
 /**
- * `ledger serve uninstall`: removes the hub address from this machine's record, turns off the https 443 forward install
- * --tailscale set up, and only then unloads the launch agent and deletes its plist, so that no forward points at the hub
- * port once the server lets it go; "linkBase" and "serve.hub" stay. A forward it cannot turn off, or that shares https
- * 443 with other routes, fails, stays noted, and leaves the server running, as any local program could take the hub port
- * the forward points at once the server lets it go; a rerun tries again. Gives the text to print.
+ * `ledger serve uninstall`: removes the hub address from this machine's record, turns off the forward install
+ * --tailscale set up on the https port it noted beside it, and only then unloads the launch agent and deletes its plist,
+ * so that no forward points at the hub port once the server lets it go; "linkBase" and "serve.hub" stay. A forward it
+ * cannot turn off, or that shares its https port with other routes, fails, stays noted, and leaves the server running,
+ * as any local program could take the hub port the forward points at once the server lets it go; a rerun tries again.
+ * Gives the text to print.
  */
 export function uninstallServeAgent(host: ServeAgentHost): string {
   onlyOnMacOS(host, 'uninstall');
+  const target = tailscaleServeTarget(host.home);
+  const httpsPort = target === undefined ? HTTPS_PORT : tailscaleServeHttpsPort(host.home);
   const lines: string[] = [];
   if (host.noteServeHub(undefined)) lines.push('Removed the hub address from the host record of this machine.');
-  const target = tailscaleServeTarget(host.home);
   if (target !== undefined) {
-    lines.push(turnOffServe(host, target, lines));
+    lines.push(turnOffServe(host, target, httpsPort, lines));
     forgetTailscaleServe(host.home);
   }
   const file = serveAgentPlist(host.home);
@@ -468,7 +505,7 @@ function installedPort(home: string): number | undefined {
 /** "serve.hub": its name, the logins it serves and the hub port; undefined without it. */
 function hubState(home: string): string | undefined {
   const hub = readServeHub(home);
-  return hub === undefined ? undefined : `${hub.name} for ${hub.logins.join(', ')}, on the hub port ${readHubPort(home, installedPort(home) ?? DEFAULT_PORT)}`;
+  return hub === undefined ? undefined : `${hubHost(hub)} for ${hub.logins.join(', ')}, on the hub port ${readHubPort(home, installedPort(home) ?? DEFAULT_PORT)}`;
 }
 
 /**

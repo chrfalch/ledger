@@ -75,7 +75,12 @@ const isPaths = (value: unknown): value is Record<string, string> =>
 const positiveInteger = (value: unknown): number | undefined => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined);
 const nonemptyText = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
 
-const hubAddress = (value: unknown): string | undefined => (typeof value === 'string' && value.startsWith('https://') && isDnsName(value.slice('https://'.length)) ? value : undefined);
+/** https://<DNS name>, with the https port of Tailscale Serve where it is not 443, so that each address has one spelling. */
+function hubAddress(value: unknown): string | undefined {
+  const match = typeof value === 'string' ? /^https:\/\/([^:]*)(?::([1-9]\d{0,4}))?$/.exec(value) : null;
+  if (match === null || !isDnsName(match[1]) || match[2] === '443' || Number(match[2] ?? 0) > 65_535) return undefined;
+  return match[0];
+}
 
 const HARDWARE = ['chip', 'perfCores', 'memoryGb'] as const;
 

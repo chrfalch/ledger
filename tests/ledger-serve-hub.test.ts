@@ -69,6 +69,22 @@ test('readServeHub fails on a name that is no lowercase DNS name, and on logins 
   }
 });
 
+test('readServeHub gives the https port only where serve.hub stores one other than 443, and fails on one that is no port', (t) => {
+  const h = home(t);
+  settings(h, { serve: { hub: { name: NAME, logins: [LOGIN], httpsPort: 8443 } } });
+  assert.deepEqual(readServeHub(h), { name: NAME, logins: [LOGIN], httpsPort: 8443 });
+  settings(h, { serve: { hub: { name: NAME, logins: [LOGIN], httpsPort: 443 } } });
+  assert.deepEqual(readServeHub(h), { name: NAME, logins: [LOGIN] });
+  for (const httpsPort of [0, 65_536, 8443.5, '8443', null]) {
+    settings(h, { serve: { hub: { name: NAME, logins: [LOGIN], httpsPort } } });
+    assert.throws(
+      () => readServeHub(h),
+      (error: unknown) => error instanceof Failure && error.message.includes('"serve.hub.httpsPort"') && error.message.includes('~/.claude/ledger-settings.json'),
+      JSON.stringify(httpsPort),
+    );
+  }
+});
+
 // --- The server behind Tailscale Serve ---
 
 function stubRunner(answer: (args: string[]) => CliRun = () => ({ code: 0, stdout: '{"ok":true,"tasks":[]}', stderr: '' })): CliRunner & { calls: string[][] } {
@@ -132,6 +148,33 @@ test('on the hub port, a request for the hub name from a login serve.hub names i
     assert.equal(status, 200, host);
     assert.equal(body.ok, true, host);
   }
+});
+
+const HUB_8443: ServeHub = { ...HUB, httpsPort: 8443 };
+
+test('on the hub port of a hub on https 8443, only a request for <name>:8443 is served, and one for the bare name or :443 gives 403 naming <name>:8443', async (t) => {
+  const run = stubRunner();
+  const server = await serving(t, () => HUB_8443, run);
+  for (const host of [`${NAME}:8443`, `${NAME.toUpperCase()}:8443`]) assert.equal((await sendTo(hubPortOf(server), '/health', viaHub(LOGIN, host))).status, 200, host);
+  for (const host of [NAME, `${NAME}:443`]) {
+    const refused = await sendTo(hubPortOf(server), '/tasks', viaHub(LOGIN, host));
+    assert.equal(refused.status, 403, host);
+    assert.match(String(refused.body.error), new RegExp(`only ${NAME}:8443 is`), host);
+  }
+  assert.deepEqual(run.calls, []);
+});
+
+test('on the hub port of a hub on https 8443, a labels POST is served only from the page of https://<name>:8443', async (t) => {
+  const run = labelRunner();
+  const server = await serving(t, () => HUB_8443, run);
+  const hub = hubPortOf(server);
+  const host = viaHub(LOGIN, `${NAME}:8443`);
+  assert.equal((await addIosTo(hub, { ...host, ...WRITE, Origin: `${HUB_URL}:8443` })).status, 200);
+  const calls = run.calls.length;
+  const bare = await addIosTo(hub, { ...host, ...WRITE, Origin: HUB_URL });
+  assert.equal(bare.status, 403, 'the origin of https 443');
+  assert.ok(String(bare.body.error).includes(`${HUB_URL}:8443`), String(bare.body.error));
+  assert.equal(run.calls.length, calls);
 });
 
 test('on the hub port, a request for the hub name without a login, or from another login, gives 403 on every route and runs no command', async (t) => {
@@ -453,6 +496,14 @@ test('a host record keeps its hub address, last before the time it was written, 
   assert.deepEqual(Object.keys(read ?? {}), ['host', 'freeGb', 'claims', 'repos', 'serveHub', 'writtenAt']);
   for (const bad of ['http://mini', 'mini.ts.net', 7, '']) {
     assert.deepEqual(parseHostRecord(JSON.stringify({ ...record('mini-m4'), serveHub: bad })), record('mini-m4'), JSON.stringify(bad));
+  }
+});
+
+test('a host record keeps a hub address with an https port, and ignores one whose port is no port, or is 443, which the address without a port means', () => {
+  const read = parseHostRecord(hostRecordJson(record('mini-m4', { serveHub: `${HUB_URL}:8443` })));
+  assert.deepEqual(read, record('mini-m4', { serveHub: `${HUB_URL}:8443` }));
+  for (const bad of [`${HUB_URL}:443`, `${HUB_URL}:`, `${HUB_URL}:0`, `${HUB_URL}:65536`, `${HUB_URL}:84a3`, `${HUB_URL}:8443/`]) {
+    assert.deepEqual(parseHostRecord(JSON.stringify({ ...record('mini-m4'), serveHub: bad })), record('mini-m4'), bad);
   }
 });
 
