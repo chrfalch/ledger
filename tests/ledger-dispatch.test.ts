@@ -233,6 +233,49 @@ test('dispatch pick <slug>@<key> of a repo with no checkout here clones nothing,
   assert.deepEqual(openStore(ledgerPaths(h), 'file').hosts.list().filter(({ repos }) => Object.hasOwn(repos, LIB_KEY)), []);
 });
 
+test('dispatch settings come from the fleet settings in the store, else the local dispatch key, else the defaults', (t) => {
+  const h = home(t);
+  const store = openStore(ledgerPaths(h), 'file');
+  try {
+    assert.deepEqual(settings.readDispatchSettings(h, store.fleet), defaults);
+    writeSettings(h, { auto: true, model: 'local-model' });
+    assert.deepEqual(settings.readDispatchSettings(h, store.fleet), { ...defaults, auto: true, model: 'local-model' });
+    store.fleet.write({ provider: 'codex' }, now);
+    assert.deepEqual(settings.readDispatchSettings(h, store.fleet), { ...defaults, provider: 'codex' }, 'the store copy replaces the local key whole');
+    writeFileSync(settings.settingsFile(h), '{ broken');
+    assert.deepEqual(settings.readDispatchSettings(h, store.fleet), { ...defaults, provider: 'codex' }, 'a store copy needs no local file');
+  } finally {
+    store.close?.();
+  }
+});
+
+test('a dispatch rule broken in the store copy names the store, and one broken in the local key names the settings file', (t) => {
+  const h = home(t);
+  const store = openStore(ledgerPaths(h), 'file');
+  try {
+    writeSettings(h, { auto: 'yes' });
+    assert.throws(() => settings.readDispatchSettings(h, store.fleet), /dispatch\.auto.*ledger-settings\.json/);
+    // By hand, as a pull would bring it: no store writes settings that break the dispatch rules.
+    writeFileSync(store.fleet.location(), JSON.stringify({ writtenAt: now.toISOString(), dispatch: { auto: 'yes' } }));
+    assert.throws(() => settings.readDispatchSettings(h, store.fleet), (error: Error) => /dispatch\.auto/.test(error.message) && error.message.includes(store.fleet.location()));
+    assert.throws(() => settings.parseDispatchSettings({ hosts: [] }, 'the place'), /"dispatch\.hosts" in the place must be/);
+  } finally {
+    store.close?.();
+  }
+});
+
+test('dispatch pick takes the hosts from the fleet settings in the store over the local dispatch key', async (t) => {
+  const { h, app, pick } = withMini(t);
+  backlogTask(h, app, { slug: 'idea' });
+  assert.equal((await pick('idea', app)).pick?.host, 'mini');
+  const store = openStore(ledgerPaths(h), 'file');
+  store.fleet.write({ auto: true, hosts: {} }, now);
+  store.close?.();
+  const result = await pick('idea', app);
+  assert.equal(result.pick?.host, 'desk', JSON.stringify(result));
+  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'not in dispatch.hosts' }]);
+});
+
 test('dispatch pick of an active parent with a backlog child picks for the child', async (t) => {
   const { h, app, fixtures, pick } = withMini(t);
   fixtures.addTask(app, { slug: 'epic', children: ['- part'] });

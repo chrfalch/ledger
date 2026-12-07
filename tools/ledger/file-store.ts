@@ -2,13 +2,14 @@ import { cpSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rena
 import path from 'node:path';
 import { fail } from './failure.js';
 import { createFile, folderEntries, holdsAnything, isEntryName, isFolder, isReadableFile, isTaken, moveAside, putBack, readText, readTimedText, sameTree, treeEntries, writeAtomic, type TimedText } from './files.js';
+import { fleetSettingsIn, fleetSettingsToWrite, stillHolds, type FleetSettings } from './fleet.js';
 import { checkedHost, hostRecordToWrite, parseHostRecord, type HostRecord } from './hosts.js';
 import { isLabel, labelColourJson, newLabelColours, parseLabelColour, type LabelColour } from './labels.js';
 import { withLock } from './lock.js';
 import type { LedgerPaths } from './paths.js';
 import { isHostLabel, ownHosts, validHost } from './settings.js';
 import { parseRecord, readStoredRecord, recordJson, recordToWrite, renderRecord, type StoredRecord } from './record.js';
-import { byCodeUnit, checkedAliases, findWorktree, isAsChecked, NameTaken, needsAlias, noteCreated, readable, refuseHiddenMarkdown, resolvedWorktree, type Archive, type Backlog, type Hosts, type Labels, type LedgerCollection, type LedgerStore, type StoredLedger } from './store.js';
+import { byCodeUnit, checkedAliases, findWorktree, isAsChecked, NameTaken, needsAlias, noteCreated, readable, refuseHiddenMarkdown, resolvedWorktree, type Archive, type Backlog, type Fleet, type Hosts, type Labels, type LedgerCollection, type LedgerStore, type StoredLedger } from './store.js';
 import { pauseForTest } from './wait.js';
 
 /**
@@ -235,7 +236,7 @@ function collection(root: string, legacyMarkdown = true): FileCollection {
  * Where a file store keeps its parts. The evidence of the archive copy `name` of `repo` is the folder
  * <evidence>/<repo folder>/<name>/.
  */
-export type FileRoots = { backlog: string; active: string; archive: string; evidence: string; registry: string; aliases: string; labels: string; hosts: string };
+export type FileRoots = { backlog: string; active: string; archive: string; evidence: string; registry: string; aliases: string; labels: string; hosts: string; fleet: string };
 
 /** The host records as a folder that holds `<host>.json` for each host, so that two machines that sync it never write one file. */
 export function hostFolder(folder: string): Hosts {
@@ -271,6 +272,42 @@ export function hostFolder(folder: string): Hosts {
       writeAtomic(file, text);
     },
     remove: (host) => rmSync(fileOf(host), { force: true }),
+  };
+}
+
+/**
+ * The fleet settings as one file, never read through a symbolic link, which could point anywhere. Every write holds the
+ * lock of the file, a plain write too, so none comes between the read and the write of an update.
+ */
+export function fleetFile(file: string): Fleet {
+  const text = (): string | undefined => {
+    const entry = lstatSync(file, { throwIfNoEntry: false });
+    if (entry === undefined) return undefined;
+    if (!entry.isFile()) fail(`${file} is no plain file, so ledger reads no fleet settings from it. Replace it with a file.`);
+    return readText(file);
+  };
+  const read = (): FleetSettings | undefined => fleetSettingsIn(text(), file);
+  const write = (dispatch: unknown, now: Date): void => {
+    const settings = fleetSettingsToWrite(dispatch, now);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeAtomic(file, settings);
+  };
+  return {
+    location: () => file,
+    read,
+    write: (dispatch, now) => withLock(file, () => write(dispatch, now)),
+    update: (change, now) =>
+      withLock(file, () => {
+        const dispatch = change(read());
+        write(dispatch, now);
+        return dispatch;
+      }),
+    remove: (expected) =>
+      withLock(file, () => {
+        if (!stillHolds(text, expected)) return false;
+        rmSync(file, { force: true });
+        return true;
+      }),
   };
 }
 
@@ -323,7 +360,7 @@ export function fileStore(paths: LedgerPaths, options: FileStoreOptions = {}): L
   return { ...fileStoreAt(fileStoreRoots(paths), options), host: validHost(paths.home), ownHosts: ownHosts(paths.home) };
 }
 
-/** Where the file store under ~/.claude keeps its ledgers, old task list, aliases, label colours and host records. */
+/** Where the file store under ~/.claude keeps its ledgers, old task list, aliases, label colours, host records and fleet settings. */
 export function fileStoreRoots({ home }: LedgerPaths): FileRoots {
   const claude = path.join(home, '.claude');
   const archive = path.join(claude, 'ledger-archive');
@@ -337,6 +374,7 @@ export function fileStoreRoots({ home }: LedgerPaths): FileRoots {
     labels: path.join(claude, 'ledger-labels'),
     // Not ledger-hosts: ~/.claude/ledger-hosts.json is the list of this machine's own host labels, which is never synced.
     hosts: path.join(claude, 'ledger-host-records'),
+    fleet: path.join(claude, 'ledger-fleet-settings.json'),
   };
 }
 
@@ -733,5 +771,6 @@ export function fileStoreAt(roots: FileRoots, { link = linkSync, rename = rename
     },
     labels: labelFolder(roots.labels),
     hosts: hostFolder(roots.hosts),
+    fleet: fleetFile(roots.fleet),
   };
 }

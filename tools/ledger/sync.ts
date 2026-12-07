@@ -47,6 +47,7 @@ import {
 } from './clone.js';
 import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { isFolder, isTaken, writeAtomic } from './files.js';
+import { checkedFleetSettings, FLEET_FILE, fleetSettingsJson, later, type FleetSettings } from './fleet.js';
 import { gh } from './git.js';
 import { earlier, labelColourJson, parseLabelColour, type LabelColour } from './labels.js';
 import { withLockIfFree } from './lock.js';
@@ -682,6 +683,9 @@ function unmergedStages(clone: string, deadline?: number): Map<string, Map<strin
  * rebase, stage 2 is the remote's side with the commits replayed so far, and stage 3 the commit replayed now.
  * - A label file keeps the registry entry of the machine that first used the label (D53), so two machines that first
  *   used one label at once never leave a conflict for a person.
+ * - The fleet settings keep the side written later (D75), whole, and the remote's side when both were written at once.
+ *   Settings that pass the dispatch rules win over a side that removed them, and a removal wins over a side that holds
+ *   anything else; when both sides hold something else, the conflict is for a person.
  * - An archive copy both sides changed from the one they shared keeps the remote's bytes: an archive copy never changes.
  *   Two copies that each side added under one name are a conflict for a person.
  * - A backlog ledger edited here that `onto`, the remote's commit, deleted because the task moved on there (movedOnRemote)
@@ -714,6 +718,19 @@ function resolution(clone: string, file: string, stages: ReadonlyMap<string, str
     if (entry === undefined) return undefined;
     return () => {
       writeAtomic(path.join(clone, file), labelColourJson(entry));
+      git(['add', '--', file]);
+    };
+  }
+  if (file === FLEET_FILE) {
+    const sideOf = (stage: '2' | '3'): FleetSettings | undefined => (stages.has(stage) ? checkedFleetSettings(git(['show', `:${stage}:${file}`])) : undefined);
+    const [remote, local] = [sideOf('2'), sideOf('3')];
+    const kept = remote === undefined || local === undefined ? (remote ?? local) : later(remote, local);
+    if (kept === undefined) {
+      const removed = !stages.has('2') || !stages.has('3');
+      return removed ? () => void git(['rm', '--quiet', '--force', '--', file]) : undefined;
+    }
+    return () => {
+      writeAtomic(path.join(clone, file), fleetSettingsJson(kept));
       git(['add', '--', file]);
     };
   }

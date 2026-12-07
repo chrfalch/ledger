@@ -2,6 +2,7 @@
 import { realpathSync } from 'node:fs';
 import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
 import { holdsAnything } from './files.js';
+import type { FleetSettings } from './fleet.js';
 import type { HostRecord } from './hosts.js';
 import type { LabelColour, LabelRegistry } from './labels.js';
 import { isRepoKey } from './repo-key.js';
@@ -298,6 +299,29 @@ export interface Hosts {
   remove(host: string): void;
 }
 
+/** The dispatch settings every machine shares (D75), in the store so that git storage syncs them. */
+export interface Fleet {
+  /** Where the settings are or would be kept; for display only. */
+  location(): string;
+  /** The settings; undefined when none are kept. Throws for a copy that is no fleet settings, so no reader falls back past it unseen. */
+  read(): FleetSettings | undefined;
+  /**
+   * Replaces the settings with `dispatch`, written at `now`. Throws, and changes nothing, for a `dispatch` that is no JSON
+   * object, that breaks the dispatch rules, or in which a push scan would find a secret (`fleetSettingsToWrite`).
+   */
+  write(dispatch: unknown, now: Date): void;
+  /**
+   * Writes, as write does, the `dispatch` that `change` makes of the settings kept, and gives it. No other write of this
+   * store comes between that read and the write. Writes nothing when `change` throws.
+   */
+  update<D>(change: (kept: FleetSettings | undefined) => D, now: Date): D;
+  /**
+   * Removes the settings, if there are any, so a storage switch can take back what it copied, or empty its source. With
+   * `expected`, only while they still read as it: false, with nothing removed, when another command changed them since.
+   */
+  remove(expected?: FleetSettings): boolean;
+}
+
 /** An old repo key and the key that replaced it. */
 export type Alias = readonly [old: string, key: string];
 
@@ -336,7 +360,7 @@ export function needsAlias(entries: Iterable<readonly [string, unknown]>, old: s
   return current === undefined;
 }
 
-/** Stores backlog and active records, archive copies, aliases, label colours and host records. */
+/** Stores backlog and active records, archive copies, aliases, label colours, host records and the fleet settings. */
 export interface LedgerStore {
   backlog: Backlog;
   active: Active;
@@ -344,6 +368,7 @@ export interface LedgerStore {
   aliases: Aliases;
   labels: Labels;
   hosts: Hosts;
+  fleet: Fleet;
   /** The text of the task list older versions kept, undefined when there is none; only the one-time moves read it. */
   oldTaskList(): string | undefined;
   /**

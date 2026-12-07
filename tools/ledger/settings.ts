@@ -8,7 +8,7 @@ import { withLock } from './lock.js';
 import { ledgerPaths } from './paths.js';
 import type { HostRecord } from './hosts.js';
 import { runConsole } from './run-io.js';
-import type { Hosts } from './store.js';
+import type { Fleet, Hosts } from './store.js';
 
 export const STORAGES = ['file', 'sqlite', 'git'] as const;
 export type Storage = (typeof STORAGES)[number];
@@ -68,6 +68,10 @@ export type DispatchSettings = {
   heavyMinMemoryGb: number;
 };
 
+/** The keys `ledger fleet set` may name: those of DispatchSettings, and those of a DispatchHost under hosts.<host>. */
+export const DISPATCH_KEYS = ['auto', 'model', 'provider', 'hosts', 'heavyRepos', 'heavyMinMemoryGb'] as const satisfies readonly (keyof DispatchSettings)[];
+export const DISPATCH_HOST_KEYS = ['runtimeMode', 'capacity', 'away', 'timeZone'] as const satisfies readonly (keyof DispatchHost)[];
+
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isWeekday = (value: unknown): value is Weekday => WEEKDAYS.some((day) => day === value);
 const CLOCK_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -98,9 +102,29 @@ function parseAwayWindows(raw: unknown, key: string, invalid: (key: string, allo
   });
 }
 
-export function readDispatchSettings(home: string): DispatchSettings {
-  const { dispatch = {} } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
-  const invalid = (key: string, allowed: string): never => fail(`"${key}" in ${shownSettingsFile(home)} must be ${allowed}.`);
+/** Where the dispatch settings come from (D75): the fleet settings in the store, "dispatch" in the local settings file, or neither. */
+export type DispatchSource = 'store' | 'local file' | 'defaults';
+
+/** The dispatch settings as written, not yet checked; `where` names their place for a message. */
+export type DispatchOrigin = { source: DispatchSource; where: string; dispatch: unknown; writtenAt?: string };
+
+/** The dispatch settings `kept` in the store's `fleet` when it has some, else "dispatch" in the local settings file, else none. */
+export function dispatchOrigin(home: string, fleet: Fleet | undefined, kept = fleet?.read()): DispatchOrigin {
+  if (fleet !== undefined && kept !== undefined) return { source: 'store', where: fleet.location(), dispatch: kept.dispatch, writtenAt: kept.writtenAt };
+  const { dispatch } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
+  const where = shownSettingsFile(home);
+  return dispatch === undefined ? { source: 'defaults', where, dispatch: {} } : { source: 'local file', where, dispatch };
+}
+
+/** The dispatch settings by `dispatchOrigin`, checked and filled in with defaults. Without `fleet` only the local settings file counts. */
+export function readDispatchSettings(home: string, fleet?: Fleet): DispatchSettings {
+  const { dispatch, where } = dispatchOrigin(home, fleet);
+  return parseDispatchSettings(dispatch, where);
+}
+
+/** `dispatch` checked and filled in with defaults; a failure names `where`, the place it was read from. */
+export function parseDispatchSettings(dispatch: unknown, where: string): DispatchSettings {
+  const invalid = (key: string, allowed: string): never => fail(`"${key}" in ${where} must be ${allowed}.`);
   if (!isObject(dispatch)) return invalid('dispatch', 'a JSON object');
   const { auto = false, model = 'claude-opus-5-5', provider = 'claudeAgent', hosts = {}, heavyRepos = [], heavyMinMemoryGb = 32 } = dispatch;
   if (typeof auto !== 'boolean') return invalid('dispatch.auto', 'true or false');

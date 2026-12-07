@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { folderOf, readFileAliases } from './file-store.js';
 import { folderEntries, isReadableFile, isTaken, readText, treeEntries, writeAtomic } from './files.js';
+import { FLEET, FLEET_FILE } from './fleet.js';
 import { withLock, type LockOptions } from './lock.js';
 import { ledgerPaths, type LedgerPaths } from './paths.js';
 import { readRecordJson } from './record.js';
@@ -84,14 +85,17 @@ export const GITIGNORE = [
   `!/${LABELS}/*.json`,
   `!/${HOSTS}/`,
   `!/${HOSTS}/*.json`,
+  `!/${FLEET}/`,
+  `!/${FLEET_FILE}`,
   '',
 ].join('\n');
 
 // A repo folder, a ledger name and a label file name are never . or .., which would make a path that leaves its folder,
 // and hold no / or \, as in the file store, and no line break, which would split a name where git or the hook prints one
-// per line. A host record's name is a host label. The pre-push hook checks the same rule in bash.
+// per line. A host record's name is a host label, and the fleet folder holds settings.json alone. The pre-push hook checks
+// the same rule in bash.
 const ALLOWED = new RegExp(
-  String.raw`^(\.ledger-data|\.gitignore|(backlog|active|archive)\/(?!\.\.?\/)[^/\\\n]+\/(?!\.\.?\.(md|json)$)[^/\\\n]+\.(md|json)|labels\/(?!\.\.?\.json$)[^/\\\n]+\.json|hosts\/${HOST_LABEL}\.json)$`,
+  String.raw`^(\.ledger-data|\.gitignore|(backlog|active|archive)\/(?!\.\.?\/)[^/\\\n]+\/(?!\.\.?\.(md|json)$)[^/\\\n]+\.(md|json)|labels\/(?!\.\.?\.json$)[^/\\\n]+\.json|hosts\/${HOST_LABEL}\.json|fleet\/settings\.json)$`,
 );
 
 /**

@@ -14,9 +14,10 @@ import { systemClock, type Clock } from './clock.js';
 import { deployLatest } from './deploy-latest.js';
 import { isHeavyTask, offlineHosts, pickMachine, readLiveData, writeLiveData } from './dispatch.js';
 import { driftLines } from './drift.js';
-import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
+import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
+import { changeFleet, fleetText, SETTABLE, settingKey, settingValue, shownFleet, withoutSetting, withSetting } from './fleet.js';
 import { parseLedger, planProgress, withTitleSlug } from './format.js';
 import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, PR_GATE, prQuestion, RETRO_GATE, retroQuestion } from './gates.js';
 import { checkoutRoot, limitGitCalls, mainCheckout, prFacts, prQuery, resetGitLimits, type PrFacts } from './git.js';
@@ -86,7 +87,7 @@ import { openStore, openToRead } from './open-store.js';
 import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
-import { ownHosts, readDispatchSettings, readHost, readLinkBaseOrNone, readStorage, resolveLinkBase, shownSettingsFile, STORAGES, type Storage } from './settings.js';
+import { dispatchOrigin, ownHosts, readDispatchSettings, readHost, readLinkBaseOrNone, readStorage, resolveLinkBase, shownSettingsFile, STORAGES, type Storage } from './settings.js';
 import { linkedLedger, linkTarget, namedRepos, ownLedger, shownLedger } from './show.js';
 import { launchctl, installServeAgent, pause, serveAgentStatus, tailscale, uninstallServeAgent, type ServeAgentHost } from './serve-agent.js';
 import { markdownTaskLink, taskLink, taskNamer } from './task-link.js';
@@ -1083,7 +1084,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   storeGroup
     .command('migrate')
     .description(
-      'Move the backlog ledgers, the archive with its evidence, and the repo aliases from one storage to the storage --to names. It copies everything, reads every copy back, and then sets "storage" in ~/.claude/ledger-settings.json. Exits 6, with nothing copied, when the source has an alias file it cannot read, which may leave an empty SQLite target, or when the target already has a name to copy, has an alias that names another key or that it cannot take, or git storage will not commit the copy until a person acts. A move into or out of git storage commits and pushes; a failed push is reported, and ledger store sync pushes later. With --repo-ids instead, it files the ledgers kept under the folder name of a repo under its address, once; it exits 1 when it leaves one, and 6 when one it leaves fits more than one checkout or repo, for a person to pick. With --records instead, it rewrites each backlog and archive ledger still kept as Markdown as a task record, once; a line that fits no field of the record goes to its general notes, and a task kept both as a record and as Markdown stays, with exit 6, for a person to merge. With --active instead, it moves the .claude/ledger.md of each linked worktree into an active record for that worktree, once, and deletes the file; .claude/evidence/ stays. Exits 6, with that ledger left as it is, when a person must act on it first, as when its slug or worktree is taken or its heading names no slug. With --pending instead, it lists what --repo-ids, --active and --records would move, in the order they run, and changes nothing.',
+      'Move the backlog ledgers, the archive with its evidence, and the repo aliases from one storage to the storage --to names. It copies everything, reads every copy back, and then sets "storage" in ~/.claude/ledger-settings.json. Exits 6, with nothing copied, when the source has an alias file it cannot read, which may leave an empty SQLite target, or when the target already has a name to copy, has an alias that names another key or that it cannot take, or git storage will not commit the copy until a person acts. A move into or out of git storage commits and pushes; a failed push is reported, and ledger store sync pushes later. It copies the fleet settings only in root mode, and only into a storage that has none; --fleet-only copies them alone later, and exits 6 without root mode. With --repo-ids instead, it files the ledgers kept under the folder name of a repo under its address, once; it exits 1 when it leaves one, and 6 when one it leaves fits more than one checkout or repo, for a person to pick. With --records instead, it rewrites each backlog and archive ledger still kept as Markdown as a task record, once; a line that fits no field of the record goes to its general notes, and a task kept both as a record and as Markdown stays, with exit 6, for a person to merge. With --active instead, it moves the .claude/ledger.md of each linked worktree into an active record for that worktree, once, and deletes the file; .claude/evidence/ stays. Exits 6, with that ledger left as it is, when a person must act on it first, as when its slug or worktree is taken or its heading names no slug. With --pending instead, it lists what --repo-ids, --active and --records would move, in the order they run, and changes nothing.',
     )
     .addOption(new Option('--to <storage>', 'the storage to move the ledgers to').choices(STORAGES))
     .addOption(new Option('--from <storage>', 'the storage to move the ledgers from; by default the one "storage" names, and when that is --to, the other of file and sqlite').choices(STORAGES))
@@ -1092,10 +1093,13 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     )
     .addOption(new Option('--records', 'rewrite each backlog and archive ledger kept as Markdown as a task record').conflicts(['to', 'from', 'repoIds']))
     .addOption(new Option('--active', 'move the .claude/ledger.md of each linked worktree into an active record').conflicts(['to', 'from', 'repoIds', 'records']))
+    .addOption(
+      new Option('--fleet-only', 'copy the fleet settings alone, no ledger, and leave "storage" as it is: the copy a migrate without root mode left out. Needs root mode').conflicts(['repoIds', 'records', 'active']),
+    )
     .addOption(new Option('--remove-source', 'remove what was copied from the other storage, after the check').conflicts(['repoIds', 'records', 'active']))
     .option('--dry-run', 'print what would be copied, moved, switched and removed, and change nothing')
     .addOption(
-      new Option('--pending', 'list each task --repo-ids, --active and --records would move, or would leave and why').conflicts(['to', 'from', 'repoIds', 'records', 'active', 'removeSource', 'dryRun']),
+      new Option('--pending', 'list each task --repo-ids, --active and --records would move, or would leave and why').conflicts(['to', 'from', 'repoIds', 'records', 'active', 'fleetOnly', 'removeSource', 'dryRun']),
     )
     .option('--json', 'with --pending, print one JSON object: {"moves":[{"kind","from","to","auto","reason","accepted"},...]}; "accepted" is true for a task left that needs nobody')
     .addHelpText(
@@ -1121,6 +1125,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         repoIds = false,
         records = false,
         active = false,
+        fleetOnly = false,
         removeSource = false,
         dryRun = false,
         pending = false,
@@ -1130,6 +1135,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         repoIds?: boolean;
         records?: boolean;
         active?: boolean;
+        fleetOnly?: boolean;
         removeSource?: boolean;
         dryRun?: boolean;
         pending?: boolean;
@@ -1162,8 +1168,8 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         }
         migrateStorage(
           paths,
-          to ?? fail('ledger store migrate needs --to <storage>, --repo-ids to file the ledgers under repo addresses, --records to make them task records, or --active to move .claude/ledger.md files into the store.'),
-          { from, removeSource, dryRun },
+          to ?? fail('ledger store migrate needs --to <storage> (with --fleet-only too), --repo-ids to file the ledgers under repo addresses, --records to make them task records, or --active to move .claude/ledger.md files into the store.'),
+          { from, removeSource, dryRun, fleetOnly },
           print,
         );
       },
@@ -1385,7 +1391,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       const task = live ?? theTask(tasks, picked);
       if (task.status !== 'backlog') return noPick(`${task.slug} is ${task.status}, not in the backlog`);
       const now = runClock().now();
-      const settings = readDispatchSettings(home);
+      const settings = readDispatchSettings(home, store.fleet);
       const result = pickMachine({
         thisHost: store.host ?? readHost(home),
         repoKey: keyOf(task),
@@ -1434,6 +1440,48 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       if (records.read(name) === undefined) fail(`There is no record of the host ${name}. ledger hosts lists each host with a record.`);
       records.remove(name);
       show({ removed: name }, () => `Removed the record of the host ${name}.`);
+    });
+  const fleetGroup = program
+    .command('fleet')
+    .description(
+      'Show or change the dispatch settings every machine shares: whether a task starts on another machine without asking, the model and provider of the thread it starts, each machine under hosts with its runtimeMode, capacity and away hours, and which repos are heavy. They are kept in the ledger store, so git storage syncs them to every machine; "dispatch" in ~/.claude/ledger-settings.json counts only while the store holds none. Change them only when the operator asks.',
+    );
+  fleetGroup
+    .command('show')
+    .description('Print the dispatch settings in effect, with defaults filled in, and where they come from: the ledger store, the local settings file, or the defaults.')
+    .option('--json', 'print one JSON object: {"ok":true,"source":"store"|"local file"|"defaults","location":...,"writtenAt":...,"dispatch":{...}}; "location" is absent for the defaults, and "writtenAt" is there for the store alone')
+    .action(() => {
+      store ??= openToRead(paths, readStorage(home));
+      show(shownFleet(dispatchOrigin(home, store?.fleet)), (shown) => fleetText(shown, shownSettingsFile(home)));
+    });
+  const changeFleetSettings = (change: (dispatch: Record<string, unknown>) => Record<string, unknown>): Record<string, unknown> => {
+    const now = runClock().now();
+    if (!rootState(home, now).on) needsOperator('Changing fleet settings needs root mode. Ask the operator to type /ledger:root, then run this again.');
+    return changeFleet(home, context.store.fleet, now, change);
+  };
+  const fleetChange = 'Needs root mode, which only the operator switches on with /ledger:root. Change a setting only when the operator asks.';
+  fleetGroup
+    .command('set')
+    .description(
+      `Set one dispatch setting in the ledger store, starting from the settings there, else from "dispatch" in the local settings file. The whole result must pass the dispatch rules, or nothing is written. ${fleetChange}`,
+    )
+    .argument('<key>', `the setting, a dotted path under dispatch, with or without "dispatch." first: ${SETTABLE}`)
+    .argument('<value>', `the value as JSON, such as true, 4, '"claude-opus-5-5"' or '[{"days":["mon"],"from":"07:00","to":"17:00"}]'`)
+    .option('--json', 'print one JSON object: {"ok":true,"set":"<key>","dispatch":{...}}, the dispatch settings as the store now holds them')
+    .action((given: string, value: string) => {
+      const key = settingKey(given);
+      const dispatch = changeFleetSettings((current) => withSetting(current, key, settingValue(value)));
+      show({ set: key, dispatch }, () => `Set dispatch.${key} in the fleet settings of the ledger store.`);
+    });
+  fleetGroup
+    .command('unset')
+    .description(`Remove one dispatch setting from the ledger store, starting where set starts. The whole result must pass the dispatch rules, or nothing is written. ${fleetChange}`)
+    .argument('<key>', `the setting, a dotted path under dispatch, with or without "dispatch." first: ${SETTABLE}`)
+    .option('--json', 'print one JSON object: {"ok":true,"unset":"<key>","dispatch":{...}}, the dispatch settings as the store now holds them')
+    .action((given: string) => {
+      const key = settingKey(given);
+      const dispatch = changeFleetSettings((current) => withoutSetting(current, key));
+      show({ unset: key, dispatch }, () => `Removed dispatch.${key} from the fleet settings of the ledger store.`);
     });
   program
     .command('drift')
