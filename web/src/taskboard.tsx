@@ -744,7 +744,7 @@ export function TaskDetail({ board, selected, onSelect, onOnlyParent }: DetailPr
         <>
           <h3>Children · {task.children.length}</h3>
           <button className="focus-button" onClick={() => onOnlyParent(task.slug)}>
-            Show only these on the board
+            Show only this parent and its children
           </button>
           <ul className="sheet-list">
             {task.children.map((c) => (
