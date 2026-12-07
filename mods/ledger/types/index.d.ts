@@ -7,9 +7,10 @@ export type PreviousTask = { slug: string; worktree: string; main?: string; pare
  * to retire it is shown first. /ledger:park first parks `slug` with `reason`. `isNew` means /ledger:go asked go.md to
  * create the task in the repo at `main`, so the clear waits until a ledger of that repo has its slug. `sessionId` is the
  * session that ran `ledger go`, whose claim the new session takes over. `typed` means no person was at the prompt when the
- * session started, as under the Agent SDK, whose host cuts the turn of a submitted prompt: the operator types `go <slug>`.
- * A /ledger:close names the `worktree` of its task, whose build folders the turn end prunes, as after /ledger:next and
- * /ledger:go. So does a /ledger:go of the session's own task, which has no `previous` task.
+ * session started, as under the Agent SDK, whose host cuts the turn of a submitted prompt. The turn end of a typed switch,
+ * even one cut short, never clears, as another mod may have queued its new session; the operator clears and types
+ * `go <slug>` if none starts. A /ledger:close names the `worktree` of its task, whose build folders the turn end prunes, as
+ * after /ledger:next and /ledger:go. So does a /ledger:go of the session's own task, which has no `previous` task.
  */
 export type LedgerArmed = (
   | { mode: 'close'; slug: string; worktree?: string }
@@ -21,15 +22,18 @@ export type LedgerArmed = (
   ArmCompletion
 
 /**
- * The add-on contract: how another mod's `state.set` hook on `ledger.armed` takes over the continuation of a switch.
- * Add-ons also read `ledger.titled` at a turn end, the title the mod last gave the session, which it writes only when the
- * title changes; and they watch `ledger.claimedTask`, to learn which task a session took on.
+ * The add-on contract: another mod's `state.set` hook on `ledger.armed` learns from the completed arm that the switch ends
+ * with this turn, and may start its new session. Add-ons also read `ledger.titled` at a turn end, the title the mod last
+ * gave the session, which it writes only when the title changes; and they watch `ledger.claimedTask`, to learn which task a
+ * session took on.
  */
 export type ArmCompletion = {
-  /** Set by the turn end, which writes the arm once more with it, then acts on the arm as the hooks handed that write on. */
+  /**
+   * Set by the turn end on one more write of the arm, for the hooks alone: it acts on the arm as armed, whether or not that
+   * write lands. A typed switch's completed arm that stays stored, as its disarm was refused, is dropped by the next turn
+   * end, which does not write it again.
+   */
   phase?: 'complete'
-  /** Set by a mod on the completed arm of a /ledger:next or /ledger:go whose task it continues in a run of its own: the turn end, even of a turn cut short, releases the claims and hands the task over, but neither clears nor sends `go <slug>`. */
-  continuedElsewhere?: boolean
 }
 
 /**

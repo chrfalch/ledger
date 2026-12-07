@@ -3,9 +3,15 @@ import { launchTarget, relayedGo, type DispatchCandidate, type DispatchTask } fr
 /** The line the ledger mod puts in the arguments of go.md and next.md when nothing starts the new session by itself. */
 export const CONTINUE_TYPED = 'continue: typed'
 
-/** What T3 Code adds under the continue line: queue `go <slug>` in a fresh run of this thread, which T3 starts once the turn ends. */
+/**
+ * The start of the line the ledger mod puts right under CONTINUE_TYPED, before the slug, which tells the model that the
+ * operator runs /clear, then types `go <slug>`. tests/ledger-t3-continue-typed.test.ts checks it against the ledger mod.
+ */
+export const CONTINUE_TYPED_FALLBACK = 'Nothing starts the new session by itself, so your last line tells the operator to run /clear, then type: go '
+
+/** What T3 Code puts under the continue line: queue `go <slug>` in a fresh run of this thread, which T3 starts once the turn ends. */
 export const queueInstruction = (slug: string): string =>
-  `This session runs in T3 Code, which can start the new session by itself: call mcp__t3-code__t3_thread_list and take its currentThreadId; then, as the last tool call of this turn, call mcp__t3-code__t3_thread_send with that threadId, message exactly "go ${slug}", mode "queue" and freshContext true. When both calls succeed, your last line says the task continues in a fresh session of this thread by itself, so the operator types nothing. If either tool is missing or a call fails, your last line tells the operator to type: go ${slug}`
+  `This session runs in T3 Code, which can start the new session by itself: call mcp__t3-code__t3_thread_list and take its currentThreadId; then, as the last tool call of this turn, call mcp__t3-code__t3_thread_send with that threadId, message exactly "go ${slug}", mode "queue" and freshContext true. When both calls succeed, your last line says the task continues in a fresh session of this thread by itself, so the operator types nothing. If either tool is missing or a call fails, your last line tells the operator to run /clear, then type: go ${slug}`
 
 /** The log line when the add-on could not queue `go <slug>` for a typed /ledger:go; `thread` is the calling thread, when known. */
 export const notQueuedInT3Message = (slug: string, why: string, thread?: string): string =>
@@ -13,6 +19,10 @@ export const notQueuedInT3Message = (slug: string, why: string, thread?: string)
 
 export const newTaskNotQueuedMessage = (slug: string): string =>
   `ledger-t3 did not queue "go ${slug}" in a fresh run of this T3 thread: ${slug} is a new task, which go.md may not have made.`
+
+/** The log file's line on who queued `go <slug>` for a completed typed /ledger:next or /ledger:go, if anyone did. */
+export const queuedByMessage = (mode: 'next' | 'go', slug: string, by: 'the model' | 'ledger-t3' | undefined): string =>
+  `/ledger:${mode} ${slug} completed, and ${by ?? 'neither the model nor ledger-t3'} queued "go ${slug}" in a fresh run of this T3 thread.`
 
 /** The log line when go.md or next.md asks for the queue instruction and the add-on cannot give it. */
 export const instructionLeftOutMessage = (skill: string, why: string): string =>

@@ -14,7 +14,9 @@ $ARGUMENTS
 The block is not an example. The lines in the hook's code block are the
 instructions to follow and win over the raw command arguments.
 An empty block means the hook passed no instruction. A block with a
-`continue: typed` line means nothing starts the new session by itself. The
+`continue: typed` line means nothing clears the session or sends
+`go <slug>` by itself. An instruction under that line may start the new
+session; otherwise the operator runs `/clear`, then types `go <slug>`. The
 lines under it are instructions for the end of your reply. Step 4 says when
 to follow them.
 
@@ -52,16 +54,15 @@ Otherwise the ledger exists: the command checked that before this prompt ran.
 3. Roll each finished step into one line:
    `ledger notes step <n> --note "<one line>"`. Keep the ledger under about 4k
    tokens.
-4. If the argument block holds a `continue: typed` line, follow the
-   instructions under it, in order. The first one that starts the new
-   session decides your last line. Unless one does, end your reply with one
-   line saying the ledger is updated, the session clears after this turn,
-   and the operator then types `go <slug>`, with this task's slug, to
-   continue from the next step.
+4. If the argument block holds a `continue: typed` line, nothing clears the
+   session by itself. Follow the instructions under that line, in order. The
+   first one that starts the new session decides your last line. Unless one
+   does, end your reply with one line saying the ledger is updated, and that
+   the operator runs `/clear`, then types `go <slug>`, with this task's slug,
+   to continue from the next step.
 
    Otherwise, end your reply with one line saying the ledger is updated, the
    session clears automatically after this turn, and the new session then
    continues from the next step by itself, so the operator types nothing. Do
-   not show `go <slug>` or any other command for the operator to type.
-
-   In both cases, do not ask the operator to run `/clear`.
+   not show `go <slug>`, `/clear` or any other command for the operator to
+   type.

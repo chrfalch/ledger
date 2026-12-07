@@ -43,7 +43,7 @@ export const THREAD = 'thread-1'
  * Stands for the ledger mod as ledger-t3 sees it: the state it writes, the commands it answers and the bin/ledger calls it
  * makes, each as the ledger mod makes them. `go <slug>` prompts claim; /ledger:go and /ledger:next arm the clear, typed when
  * no person was at the prompt; the turn end names the session after its task, or completes the arm, as the add-on contract
- * in the ledger mod's types says, and clears unless the completed arm continues elsewhere. /ledger:go, typed or through the
+ * in the ledger mod's types says, and clears after an answer unless the arm is typed. /ledger:go, typed or through the
  * Skill tool, looks the session up, where a lookup that fails names no task of its own, and hands `ledger.goStart` to the
  * hooks before `ledger go` and at a stop for a person, as that contract says. The kit compiles `register` again from its
  * source, so it names nothing outside its own body.
@@ -60,6 +60,7 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
     const shown = ({ stdout, stderr }: { stdout: string; stderr: string }): string =>
       [stdout, stderr].map(text => text.trimEnd()).filter(text => text !== '').join('\n\n')
     const NOT_RUN = { exitCode: 1, stdout: '', stderr: 'bin/ledger did not run' }
+    const continueTyped = (slug: string): string[] => ['continue: typed', `Nothing starts the new session by itself, so your last line tells the operator to run /clear, then type: go ${slug}`]
 
     on('session.start', async ($, e, next) => {
       await $.state.set({ plugin: 'ledger', key: 'sessionStart' }, { sessionId: await $.session.id(), interactive: e.isInteractive })
@@ -124,7 +125,7 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
       if (isStarted(go)) await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'go', slug: target, sessionId, ...typed })
       else if (go.exitCode === 2) await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'go', slug: target, sessionId, ...typed, isNew: true, main: '/repo' })
       else return { text: `Could not start task ${target}.` }
-      return next({ ...e, args: goArgs(target, ledger, 'typed' in typed ? ['continue: typed'] : []) })
+      return next({ ...e, args: goArgs(target, ledger, 'typed' in typed ? continueTyped(target) : []) })
     })
     on('command.run', { command: 'ledger:next' }, async ($, e, next) => {
       const worktree = await $.session.cwd()
@@ -132,7 +133,7 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
       const { value: start } = await $.state.get({ plugin: 'ledger', key: 'sessionStart' })
       const typed = start?.interactive === false ? { typed: true as const } : {}
       await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'next', slug, previous: { slug, worktree }, ...typed })
-      return next({ ...e, args: 'typed' in typed ? 'continue: typed' : '' })
+      return next({ ...e, args: 'typed' in typed ? continueTyped(slug).join('\n') : '' })
     })
     on('command.run', { command: 'ledger:retire' }, async ($, e) => ({
       text: shown(await $.process.run([BIN, 'task', 'retire', ...words(e.args)], {}).catch(() => NOT_RUN)),
@@ -186,11 +187,10 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
         }
         return next(e)
       }
-      await $.state.set({ plugin: 'ledger', key: 'armed' }, { ...value, phase: 'complete' })
-      const { value: completed } = await $.state.get({ plugin: 'ledger', key: 'armed' })
-      await $.state.set({ plugin: 'ledger', key: 'armed' }, null)
-      const continuedElsewhere = completed !== null && completed !== undefined && 'continuedElsewhere' in completed && completed.continuedElsewhere === true
-      if (continuedElsewhere || e.reason !== 'answer') return next(e)
+      await $.state.set({ plugin: 'ledger', key: 'armed' }, { ...value, phase: 'complete' }).catch(() => undefined)
+      await $.state.set({ plugin: 'ledger', key: 'armed' }, null).catch(() => undefined)
+      const typed = (value.mode === 'next' || value.mode === 'go') && value.typed === true
+      if (typed || e.reason !== 'answer') return next(e)
       await $.command.run({ command: 'clear' })
       return next(e)
     })
@@ -228,8 +228,9 @@ export const MCP_TOOL_HOOKS: { name: string; tier: 'user'; register: Register } 
  * the linked T3 environments the t3-code server answers with; `t3Calls` records those calls, `mcpCalls` every MCP call, to
  * any server, answered or denied, `launches` each launch, and `sends` each t3_thread_send, which never answers with
  * `sendHangs`.
- * `files` are the files fs.read finds, by path, which fs.stat calls files. `missing` are folders fs.stat does not find,
- * where no process starts. `folderKind` is the kind fs.stat answers for any other path; 'directory' unless given.
+ * `files` are the files fs.read and fs.exists find, by path, which fs.stat calls files and fs.write writes. `missing` are folders
+ * fs.stat does not find, where no process starts and no file is written. `folderKind` is the kind fs.stat answers for any
+ * other path; 'directory' unless given. With `home`, env.get answers it for HOME.
  * `failState` names the ledger-t3 state keys whose write of a value, not of null, is refused.
  */
 export function world(
@@ -247,6 +248,7 @@ export function world(
     folderKind = 'directory',
     sendHangs = false,
     failState = [],
+    home,
   }: {
     cwd: string
     t3?: 'renames' | 'fails'
@@ -259,6 +261,7 @@ export function world(
     folderKind?: string
     sendHangs?: boolean
     failState?: string[]
+    home?: string
   },
 ) {
   let cwd = startCwd
@@ -307,6 +310,13 @@ export function world(
     const text = files[e.path]
     return text === undefined ? { deny: `ENOENT: no such file or directory, open '${e.path}'` } : { value: text }
   })
+  on('fs.exists', async (_, e) => ({ value: e.path in files }))
+  on('fs.write', async (_, e) => {
+    if (missing.includes(e.path.slice(0, e.path.lastIndexOf('/')))) return { deny: `ENOENT: no such file or directory, open '${e.path}'` }
+    files[e.path] = e.text
+    return { value: undefined }
+  })
+  if (home !== undefined) on('env.get', async (_, e) => ({ value: e.name === 'HOME' ? home : undefined }))
   for (const command of ['ledger:go', 'ledger:next']) {
     on('command.run', { command }, async (_, e) => {
       markdown = { command, args: e.args }

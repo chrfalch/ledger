@@ -27,8 +27,8 @@ import {
   nextAfterSwitchMessage,
   noLedgerMessage,
   notCheckedMessage,
+  notClearedMessage,
   notCreatedMessage,
-  notQueuedMessage,
   oneSwitchPerTurnMessage,
   PARENT_USAGE,
   PARK_USAGE,
@@ -101,6 +101,24 @@ const TOUCH_EVERY_MS = 15 * 60_000
  */
 let switchStarting: Switch | undefined
 
+/**
+ * The arm as this module last wrote it, which the turn end falls back on for a typed switch when it cannot read the arm.
+ * It assumes the hooks module is loaded once per session, as switchStarting does.
+ */
+let lastArm: Armed | null = null
+
+/**
+ * The typed switch the turn end last ended, serialised. When the store refuses both its completion write and its disarm,
+ * the arm stays stored as armed, and this stops a later turn end from ending that switch again.
+ */
+let endedTyped: string | undefined
+
+async function writeArm($: EngineInterface, value: Armed | null): Promise<void> {
+  await $.state.set(armed, value)
+  lastArm = value
+  if (value !== null && value.phase !== 'complete') endedTyped = undefined
+}
+
 const words = (args: string | undefined): string[] => (args ?? '').split(/\s+/).filter(word => word !== '')
 
 const basename = (folder: string): string => folder.slice(folder.lastIndexOf('/') + 1)
@@ -136,7 +154,7 @@ const withNextArgs = <E extends { args?: string }>(e: E, { typed, slug }: NextAr
  * armed earlier in the turn is dropped; and the turn end does not look the session up again.
  */
 async function askOperator($: EngineInterface, error: string): Promise<string> {
-  await $.state.set(armed, null)
+  await writeArm($, null)
   await $.state.set(lookupStopped, true)
   return needsOperatorLine(error)
 }
@@ -217,7 +235,7 @@ async function startGo(
     } else {
       return { text: startFailedMessage(target, started.error) }
     }
-    await $.state.set(armed, arm)
+    await writeArm($, arm)
     return { target: arm.slug, fields, args: goArgs(arm.slug, ledger, fields), arm }
   } finally {
     switchStarting = undefined
@@ -258,7 +276,7 @@ async function armNext($: EngineInterface): Promise<{ arm: NextArm } | { text: s
   const own = ownTask(session)
   if (own === undefined) return { text: noLedgerMessage(session.folder) }
   const arm: NextArm = { mode: 'next', slug: own.slug, previous: previousOf(own), ...(await typing($)) }
-  await $.state.set(armed, arm)
+  await writeArm($, arm)
   return { arm }
 }
 
@@ -288,7 +306,7 @@ async function startNext($: EngineInterface, args: string): Promise<{ arm: NextA
  */
 async function disarm($: EngineInterface, arm: GoArm | NextArm): Promise<void> {
   const { value } = await $.state.get(armed)
-  if (value?.mode === arm.mode && value.slug === arm.slug) await $.state.set(armed, null)
+  if (value?.mode === arm.mode && value.slug === arm.slug) await writeArm($, null)
 }
 
 /** The answer of the hooks after /ledger:go or /ledger:next; when they fail, the switch it armed is undone first. */
@@ -328,11 +346,11 @@ async function branchFacts($: EngineInterface, slug: string): Promise<BranchFact
 }
 
 /**
- * Shown after the clear, because the model may have just finished the last step. The lines are only advice: when the
- * retire dry run fails, the retire line leaves out the branch facts. `handsBack` is false after /ledger:go, which moves on
- * to the task it names; after /ledger:next a child task hands control back to its parent and names no other child.
- * `finished` is what cleanUp found of the task, which also pruned its build folders; unknown shows nothing. The retire
- * dry run asks git and gh whether the branch is merged, which can take seconds.
+ * Shown as the switch ends, after the clear if there is one, because the model may have just finished the last step. The
+ * lines are only advice: when the retire dry run fails, the retire line leaves out the branch facts. `handsBack` is false
+ * after /ledger:go, which moves on to the task it names; after /ledger:next a child task hands control back to its parent
+ * and names no other child. `finished` is what cleanUp found of the task, which also pruned its build folders; unknown
+ * shows nothing. The retire dry run asks git and gh whether the branch is merged, which can take seconds.
  */
 async function showRetireHint($: EngineInterface, previous: PreviousTask, handsBack: boolean, finished: boolean | undefined): Promise<void> {
   if (!finished) return
@@ -341,20 +359,21 @@ async function showRetireHint($: EngineInterface, previous: PreviousTask, handsB
   if (handsBack && parent !== undefined) await $.ui.log(handBackHint(previous.slug, taskName({ slug: parent.slug, main: parent.main ?? here ?? '' }, here)))
 }
 
+/** A /ledger:next or /ledger:go with no person at the prompt, whose new session another mod may start by itself. */
+const isTypedSwitch = (arm: Armed): arm is NextArm | GoArm => (arm.mode === 'next' || arm.mode === 'go') && arm.typed === true
+
 /**
- * Rewrites the arm with `phase: 'complete'`, which lets another mod mark it continued elsewhere, and gives back the arm as
- * it was written. A failed write or read leaves the arm as it was armed.
+ * The arm at the turn end. A typed switch this module armed ends even when the arm cannot be read, as its new session may
+ * start by itself and needs the claims released; any other arm that cannot be read stops the turn end.
  */
-async function completeArm($: EngineInterface, arm: Armed): Promise<Armed> {
+async function readArm($: EngineInterface): Promise<Armed | null | undefined> {
   try {
-    await $.state.set(armed, { ...arm, phase: 'complete' })
-    return (await $.state.get(armed)).value ?? arm
-  } catch {
-    return arm
+    return (await $.state.get(armed)).value
+  } catch (error) {
+    if (lastArm !== null && isTypedSwitch(lastArm)) return lastArm
+    throw error
   }
 }
-
-const continuesElsewhere = (arm: Armed): boolean => (arm.mode === 'next' || arm.mode === 'go') && arm.continuedElsewhere === true
 
 /** The worktree of the task a clear leaves, whose build folders the clean-up prunes once that task is finished. */
 function leftWorktree(arm: Armed): string | undefined {
@@ -860,16 +879,16 @@ export const register: Register = (on, options) => {
     const session = await readSession($)
     if (!session.ok) return session.needsOperator ? next({ ...e, args: await askOperator($, session.error) }) : { text: lookupFailedMessage(session.error) }
     if (session.removed) {
-      await $.state.set(armed, { mode: 'close', slug: basename(session.folder) })
+      await writeArm($, { mode: 'close', slug: basename(session.folder) })
       return next({ ...e, args: 'ledger: none' })
     }
     const own = ownTask(session)
     if (own === undefined) return { text: noLedgerMessage(session.folder) }
-    await $.state.set(armed, { mode: 'close', slug: own.slug, worktree: own.worktree })
+    await writeArm($, { mode: 'close', slug: own.slug, worktree: own.worktree })
     // Set here, so only this hook can tell close.md that there is no ledger.
     return next({ ...e, args: `ledger: ${ownName(own, session.main)}` })
   }).catch(async ($, e, next) => {
-    await $.state.set(armed, null)
+    await writeArm($, null)
     return next.called ? next(e) : { text: lookupFailedMessage(next.error.message ?? next.error.kind) }
   })
 
@@ -944,7 +963,7 @@ export const register: Register = (on, options) => {
     // armed would start that task in a new session without the operator, so it is dropped before the box shows.
     if (e.agentId === undefined && offers(e, FIXED_IT_OPTION)) {
       const { value } = await $.state.get(armed)
-      if (value?.mode === 'go' && 'isNew' in value) await $.state.set(armed, null)
+      if (value?.mode === 'go' && 'isNew' in value) await writeArm($, null)
     }
     const asked = await next(e)
     const byOperator = e.agentId === undefined && e.answers === undefined
@@ -988,10 +1007,10 @@ export const register: Register = (on, options) => {
     if (reason === '') return { text: PARK_USAGE }
     if (session.removed) return { text: removedFolderMessage(session.folder) }
     if (own === undefined) return { text: noLedgerMessage(session.folder) }
-    await $.state.set(armed, { mode: 'park', slug: own.slug, reason })
+    await writeArm($, { mode: 'park', slug: own.slug, reason })
     return next({ ...e, args: parkArgs(own.slug, ownName(own, session.main), reason) })
   }).catch(async ($, e, next) => {
-    await $.state.set(armed, null)
+    await writeArm($, null)
     return next.called ? next(e) : { text: lookupFailedMessage(next.error.message ?? next.error.kind) }
   })
 
@@ -1023,24 +1042,37 @@ export const register: Register = (on, options) => {
     await $.state.set(lookupStopped, false).catch(() => undefined)
     await touchClaims($)
     await recordOpenedPr($, stopped === true)
-    const { value: current } = await $.state.get(armed)
-    // A turn that clears does not rename: the session is still in the old task, and the turn of `go <slug>` renames.
+    const value = await readArm($)
+    // A typed switch ends at the turn end that completes its arm, even when the disarm after is refused, so a completed
+    // typed arm left stored has ended: it is dropped, not acted on again.
+    const ended = !!value && isTypedSwitch(value) && (value.phase === 'complete' || JSON.stringify(value) === endedTyped)
+    if (ended) await writeArm($, null).catch(() => undefined)
+    // An armed turn does not rename: the session is still in the old task, and the turn of `go <slug>` renames.
     // It prunes through cleanUp instead, so each turn prunes at most once.
-    if (!current) {
+    if (!value || ended) {
       if (e.reason === 'answer' && stopped !== true) await finishTurn($, clearPointTokens)
       return next(e)
     }
-    const value = await completeArm($, current)
-    await $.state.set(armed, null)
-    // The run that continues the task elsewhere starts even after a turn cut short, and it needs the claims released.
-    const elsewhere = continuesElsewhere(value)
-    if (e.reason !== 'answer' && !elsewhere) return next(e)
+    const typed = isTypedSwitch(value)
+    if (typed) endedTyped = JSON.stringify(value)
+    // The completed arm only tells other mods that the switch ends: their hooks act on it whether or not the write lands.
+    await writeArm($, { ...value, phase: 'complete' }).catch(() => undefined)
+    try {
+      await writeArm($, null)
+    } catch (error) {
+      // A typed switch ends with this turn whatever the store keeps; any other arm left stored is acted on by a later turn
+      // end, so this one must not act on it too.
+      if (!typed) throw error
+    }
+    // A clear would lose a new session another mod queued for a typed switch. That session starts even after a turn cut
+    // short, and it needs the claims released.
+    if (e.reason !== 'answer' && !typed) return next(e)
     // go.md creates the task only when the conversation shows what it is; without a ledger, `go <slug>` would find nothing.
     if (value.mode === 'go' && 'isNew' in value) {
       const made = await hasTask($, value.slug, value.main)
       if (made !== true) {
         const why = made === false ? notCreatedMessage(value.slug) : notCheckedMessage(value.slug, made.error)
-        await $.ui.log(elsewhere ? `${why} The run set to continue with "go ${value.slug}" still starts; stop it there.` : why)
+        await $.ui.log(typed ? `${why} If a new session starts by itself with "go ${value.slug}", stop it there.` : why)
         return next(e)
       }
     }
@@ -1056,9 +1088,12 @@ export const register: Register = (on, options) => {
     await releaseClaims($)
     // A release that failed leaves that claim live; the new session's go prompt takes it over.
     if (value.mode === 'go') await $.state.set(handover, { slug: value.slug, from: value.sessionId }).catch(() => undefined)
-    if (elsewhere && (value.mode === 'next' || value.mode === 'go')) {
+    if (typed) {
       const finished = await cleanUp($, leftWorktree(value))
       if (value.previous) await showRetireHint($, value.previous, value.mode === 'next', finished)
+      try {
+        await $.ui.log(notClearedMessage(value.mode, value.slug))
+      } catch {}
       return next(e)
     }
     const go = `go ${value.slug}`
@@ -1072,12 +1107,6 @@ export const register: Register = (on, options) => {
     const finished = value.mode === 'park' ? undefined : await cleanUp($, leftWorktree(value))
     if ((value.mode === 'next' || value.mode === 'go') && value.previous) await showRetireHint($, value.previous, value.mode === 'next', finished)
     if (value.mode === 'next' || value.mode === 'go') {
-      if (value.typed) {
-        try {
-          await $.ui.log(notQueuedMessage(value.mode, value.slug))
-        } catch {}
-        return next(e)
-      }
       try {
         await $.prompt.submit({ text: go })
       } catch (error) {

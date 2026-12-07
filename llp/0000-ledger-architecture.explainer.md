@@ -1062,51 +1062,68 @@ state. The agent then writes the ledger in its turn. At the end of that turn,
 the plugin clears the session. After `/ledger:next`, the new session continues
 from the ledger's next step with no typing. After `/ledger:go`, it continues in
 the other task. After `/ledger:close`, nothing starts. In a session with no
-person at the prompt, such as one an Agent SDK host like T3 Code drives, the
-plugin clears but does not send `go <slug>`: such a host cuts that turn off
-at once. The hook passes the command a `continue: typed` line and, under it,
-a line that tells the agent to end by asking the operator to type
-`go <slug>`. At the turn end, the core clears the session and logs
-`… Type: go <slug>`.
+person at the prompt, such as one an Agent SDK host like T3 Code drives, a
+`/ledger:next` or `/ledger:go` is a typed switch. The core neither clears it
+nor sends `go <slug>`: such a host cuts the turn of a submitted prompt off at once,
+and a clear would drop a new session an add-on queued. The hook passes the
+command a `continue: typed` line and, under it, a line that tells the agent to
+end by asking the operator to run `/clear`, then type `go <slug>`. At the turn
+end, even one cut short, the core releases the claims, hands the task of a
+`/ledger:go` over (see Claims), cleans up, shows the retire hint, and logs
+that the operator should run `/clear`, then type `go <slug>`, if no new
+session starts by itself. When the turn end cannot read the arm, it acts on
+the typed switch the core last wrote, which `register.ts` keeps in memory as
+`lastArm`. A typed switch's completed arm that stays stored, as its disarm
+was refused, is dropped at the next turn end, not acted on again. Any other
+arm whose disarm is refused stops the turn end, and a later one acts on it.
 
-In T3 Code, the add-on's `skill.prompt` handler puts an instruction line
-under `continue: typed` that names the slug and the steps to queue the new
-session. The agent follows it. As its last tool call, it sends `go <slug>` to
-its own thread with `t3_thread_send`, in mode `queue` and with
-`freshContext`. T3 starts that message in a fresh session once the turn ends.
-The add-on's `tool.call` handler records the slug in its own state when that
-call goes through and matches the armed slug. When the tool is missing or the
-call fails, the agent's last line asks the operator to type `go <slug>`.
+In T3 Code, the add-on's `skill.prompt` handler replaces the core's line
+under each `continue: typed` line with an instruction that names the slug and
+the steps to queue the new session; it finds the core's line by its text,
+which a repo test pins to the core's. When the arm cannot be read, it takes
+the slug of the current arming it saw written, and only when it saw none, the
+slug of that line. A typed command's arguments also reach
+the agent in a row of their own, so the add-on's `session.append` handler
+makes the same swap in the `command` row of the command that armed, for that
+slug alone: a line that names `kid-two` stays under an arm of `kid`. When the
+arm cannot be read, the current arming stands for it there too. The agent
+follows it. As its last tool
+call, it sends `go <slug>` to its own thread with `t3_thread_send`, in mode
+`queue` and with `freshContext`. T3 starts that message in a fresh session
+once the turn ends. The add-on's `tool.call` handler notes the slug in its
+module when that call goes through, matches the armed slug, and the arming it
+was sent under still stands. Each write of an arm that is not complete starts
+a new arming and forgets the slug, so a send under an earlier arm, even one
+that T3 answers after a later arming, never stands for a later one. When the
+tool is missing or the call fails, the agent's last line asks the operator to
+run `/clear`, then type `go <slug>`.
 
 The agent can skip that call, and a thread with no person at the prompt then
 stops. So for a typed `/ledger:go` of a task that exists, the add-on queues
 `go <slug>` itself at the turn end. A go that makes a new task gets no such
 send, as go.md may not make the task. The add-on sends only when it
-recorded no send from the agent. An agent's send that went through but
-was not recorded still gets a second `go <slug>`: one from a subagent, one
-not in mode `queue` or without `freshContext`, or one whose thread lookup or
-state write failed. It asks `t3_thread_list` for the calling thread
-and sends to it with `t3_thread_send`, in mode `queue` and with
+noted no send from the agent. An agent's send that went through but
+was not noted still gets a second `go <slug>`: one from a subagent, one
+not in mode `queue` or without `freshContext`, or one whose arm read or
+thread lookup failed. The second fresh run then finds the task claimed, so
+at worst a go is queued twice, never lost [inferred]. The add-on asks `t3_thread_list` for the
+calling thread and sends to it with `t3_thread_send`, in mode `queue` and with
 `freshContext`. Outside a T3 thread, or when the send fails, it queues
 nothing. The agent's own send stays as a fallback, and the only signal for a
 typed `/ledger:next`.
 
-The hand-off is a state write. At the turn end, `completeArm` in the core's
-`register.ts` writes `ledger.armed` once more with `phase: 'complete'` and
-reads it back. The add-on's `state.set` handler on that key adds
-`continuedElsewhere: true` when it recorded a queued send for the same slug,
-or when its own send went through and the record could be cleared. It sends
-from that handler because the
-core decides whether to clear only after it reads the arm back, so the send
-always lands first.
-It goes through the core's write because a plugin cannot write another
-plugin's state, and a `state.set` hook that rewrites the value is the
-engine's way to change it. For an arm continued elsewhere, the core releases
-the claims and writes the `handover` (see Claims), then shows the retire
-hint. It neither clears nor sends `go <slug>`. That this finishes before T3
-starts the queued run is not yet checked in T3 [inferred]. When the turn ends
-with nothing queued, the core clears and logs the `Type: go <slug>` line.
-Whether T3 shows that log line is not yet checked [inferred].
+The hand-off is a state write. At the turn end, the core writes `ledger.armed`
+once more with `phase: 'complete'`, then empties it. The completed arm is a
+notification: the add-on's `state.set` handler on that key sends its
+`go <slug>` before the write goes on, so the send depends on neither write
+landing, and for a typed switch the core goes on when either fails. Only the
+add-on queues the new session of a typed switch, through the agent or itself;
+the core never clears one. The add-on appends each of its log lines, and for
+each completed typed switch whether the agent, the add-on or neither queued
+`go <slug>`, to `~/.claude/ledger-t3.log`: one line at a time within a
+session, and that line even when the write of the completed arm throws. That the core's release finishes before T3 starts
+the queued run is not yet checked in T3 [inferred]. Whether T3 shows the
+core's log line is not yet checked [inferred].
 
 For `/ledger:go`, `startGo` in `register.ts` runs
 `ledger go <slug> --session <id>` before the prompt expands. It arms the clear
@@ -1121,7 +1138,7 @@ starts the task before the operator answers. Any other failure of that
 `ledger go` still clears, and the next session tries again.
 
 Before `ledger go`, `startGo` writes `ledger.goStart` with phase `start`
-and reads it back, as `completeArm` does with `ledger.armed`. Another mod's
+and reads it back. Another mod's
 `state.set` hook may add a `stop`: `lines`, which go.md gets after the
 `task:` and `ledger:` lines, or a `text`, which the run answers with. Then
 `ledger go` does not run, and nothing is armed. When the session lookup or

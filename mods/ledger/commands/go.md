@@ -38,8 +38,11 @@ over the raw command arguments.
 - `marked:`, when present, names the ledger in which the hook just marked the
   task started under `## Children`.
 - Each `warning:` line says what the hook could not do.
-- `continue: typed`, when present, means nothing starts the new session by
-  itself. Each line under it is an instruction for the end of your reply.
+- `continue: typed`, when present, means nothing clears the session or
+  sends `go` by itself. An instruction under that line may start the new
+  session; otherwise the operator runs `/clear`, then types `go` followed by
+  the `task:` value. Each line under it is an instruction for the end of
+  your reply.
   Follow them as ledger step 4 below says: the step that ends your reply.
 
 If there is a `held:` line, change no files and skip the rest of this command.
@@ -167,22 +170,23 @@ task with these ledger steps. `<task>` in them is the `ledger:` value:
 4. After an exit 6 in new-task step 6, follow no instruction under a
    `continue: typed` line, and end your reply with
    one line saying whether the ledger is updated (or that there is none), and
-   that the session was not cleared, so that the operator can act first.
+   that the session was not cleared, so that the operator can act first. Do
+   not ask the operator to run `/clear`.
 
-   Otherwise, if the argument block holds a `continue: typed` line, follow
-   the instructions under it, in order. The first one that starts the new
-   session decides your last line. Unless one does, end your reply with one
-   line saying whether the ledger is updated (or that there is none), that
-   the session clears after this turn, and that the operator then types `go`
-   followed by the `task:` value, to continue.
+   Otherwise, if the argument block holds a `continue: typed` line, nothing
+   clears the session by itself. Follow the instructions under that line, in
+   order. The first one that starts the new session decides your last line.
+   Unless one does, end your reply with one line saying whether the ledger is
+   updated (or that there is none), and that the operator runs `/clear`, then
+   types `go` followed by the `task:` value, to continue.
 
    Otherwise, end your reply with one line saying whether the ledger is
    updated (or that there is none), that the session clears automatically
    after this turn, and that the new session then continues by itself in the
    task that the `task:` value names, so the operator types nothing. Do not
-   show `go <task>` or any other command for the operator to type.
+   show `go <task>`, `/clear` or any other command for the operator to type.
 
-   In each case, do not ask the operator to run `/clear`. If
+   In each case, if
    there is a `new:` line, add one line
    before that last line: the task was made, and its worktree is at the path on the
    `worktree` line that `ledger go` printed. If `ledger go` failed with any
