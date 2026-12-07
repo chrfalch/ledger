@@ -806,7 +806,8 @@ export function withSelection<T extends GraphTask>(graph: TaskGraph<T>, selected
   const cards = new Map(graph.nodes.flatMap((n) => (n.type === 'task' ? [[n.id, n.data.task] as const] : [])));
   if (selected === undefined || !cards.has(selected)) return graph;
   const isCard = (r: Ref) => !r.elsewhere && cards.has(r.slug);
-  const drawn = new Set(graph.edges.map((e) => linkId(e.source, e.target)));
+  // a child drawn inside its parent's open nest needs no line: the box shows the link, and a line per child crosses every card in it
+  const drawn = new Set([...graph.edges.map((e) => linkId(e.source, e.target)), ...graph.nodes.flatMap((n) => (n.parentId ? [linkId(n.parentId, n.id)] : []))]);
   const added = new Map<string, GraphEdge>();
   for (const { from, to } of [...cards.values()].flatMap(parentLinksOf)) {
     const id = linkId(from.slug, to.slug);
