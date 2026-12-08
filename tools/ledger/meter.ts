@@ -2,12 +2,13 @@ import { knownSession, requiredSession } from './claims.js';
 import { fail, Failure } from './failure.js';
 import { checkedMeterEvents, meterEvents, type MeterEvent } from './meter-log.js';
 import { messageOf } from './migrate-repo-ids.js';
+import { runClock } from './run-io.js';
 import type { LedgerStore } from './store.js';
 import { revivedFrom, type Task } from './tasks.js';
 import { currentTask, liveTask, type Context } from './write.js';
 
-/** The task a meter event goes to, or why none resolves. */
-export type MeterTarget = { task: Task } | { problem: string };
+/** The task a meter event goes to, or why none resolves: `task` is null when the folder has no task, which a retry at once would not change. */
+export type MeterTarget = { task: Task } | { task: null; problem: string } | { problem: string };
 
 /** What appending an event to the meter log of the task `slug` did: `added` is false when the log told it already. */
 export type Metered = { slug: string; added: boolean; event: MeterEvent };
@@ -19,7 +20,7 @@ export type Metered = { slug: string; added: boolean; event: MeterEvent };
 export function meterTarget(context: Context, name: string | undefined): MeterTarget {
   try {
     const task = name === undefined ? currentTask(context.store, context.cwd) : liveTask(context, name).task;
-    return task === undefined ? { problem: 'No task in this folder.' } : { task };
+    return task === undefined ? { task: null, problem: 'No task in this folder.' } : { task };
   } catch (error) {
     if (!(error instanceof Failure)) throw error;
     return { problem: error.message };
@@ -37,8 +38,8 @@ export function meterOf(store: LedgerStore, task: Task): MeterEvent[] {
 
 /**
  * Appends `event` to the meter log of `task`, under the repo's key now, with the archive copy the task revived, if any.
- * A question or clear point is batched: the operator is asked many times a task, and a commit for each would fill the
- * history of git storage.
+ * Any event but a stage is batched: the operator is asked many times a task, and a session moves between folders, so a
+ * commit for each would fill the history of git storage.
  */
 export function addMeterEvent(store: LedgerStore, task: Task, event: MeterEvent): Metered {
   const revived = revivedFrom(task);
@@ -84,7 +85,17 @@ export function askedEvent(kind: 'question' | 'clear-point', { asked, answered, 
   return { kind, at, ...(answeredAt === undefined ? {} : { answered: answeredAt }), ...(by === undefined ? {} : { session: requiredSession(by) }) };
 }
 
-const NAMED: Record<MeterEvent['kind'], string> = { stage: 'the stage', question: 'the question', 'clear-point': 'the clear point' };
+/** The options of ledger task meter session that make the event. */
+export type SessionOptions = { at?: string; session?: string };
+
+/** The session event the options tell of: at the time given, else now, of the session named, else of the one the command runs in. */
+export const sessionEvent = ({ at, session }: SessionOptions): MeterEvent => ({
+  kind: 'session',
+  at: at === undefined ? runClock().now().toISOString() : meterTime(at, '--at'),
+  session: requiredSession(session),
+});
+
+const NAMED: Record<MeterEvent['kind'], string> = { stage: 'the stage', question: 'the question', 'clear-point': 'the clear point', session: 'the session' };
 
 /** What ledger task meter says it did. */
 export const meteredText = ({ slug, added, event }: Metered): string =>

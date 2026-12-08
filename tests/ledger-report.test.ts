@@ -594,6 +594,39 @@ test("questions and clear points come from the task's meter in the window, else 
   assert.match(text, /^ {2}orchestrator\s+claude-opus-5-5\s+2 runs\s+\$0\.00\s+5m$/m);
 });
 
+test('a task takes a session its meter names by a session event alone, one that started outside its worktree and moved in later', async (t) => {
+  const h = home(t);
+  const store = withTask(h, 'late', '/w/late', [{ kind: 'session', at: atMinute(2), session: 's-late' }]);
+  const inWorktree = (line: Line): Line => ({ ...line, cwd: '/w/late' });
+  mainSession(h, 's-late', [operator(0), reply(1), inWorktree(asking(2, 'q0')), inWorktree(toolResult(3, 'q0')), inWorktree(reply(4, { usage: { input_tokens: MILLION } }))]);
+
+  const { tasks } = await reportJson(h, WINDOW, { store });
+  assert.deepEqual(
+    tasks.map(({ slug, questions, clearPoints, source }) => [slug, questions, clearPoints, source]),
+    [['late', 1, null, { sessions: 'meter', questions: 'transcripts' }]],
+    'a session event is no question, so the questions still come from the transcripts',
+  );
+  assertUsd(tasks[0].costUsd, 4, "the session's cost");
+});
+
+test('session events count as neither questions nor clear points of a task whose meter has both', async (t) => {
+  const h = home(t);
+  const store = withTask(h, 'metered', '/w/metered', [
+    { kind: 'session', at: atMinute(0), session: 's-meter' },
+    { kind: 'question', at: atMinute(1), session: 's-meter' },
+    { kind: 'clear-point', at: atMinute(2), session: 's-meter' },
+    { kind: 'session', at: atMinute(3), session: 's-other' },
+  ]);
+  mainSession(h, 's-meter', [operator(0), asking(1, 'q0'), toolResult(2, 'q0'), reply(3)]);
+  mainSession(h, 's-other', [operator(0), reply(1)]);
+
+  const { tasks } = await reportJson(h, WINDOW, { store });
+  assert.deepEqual(
+    tasks.map(({ questions, clearPoints, source }) => [questions, clearPoints, source]),
+    [[1, 1, { sessions: 'meter', questions: 'meter' }]],
+  );
+});
+
 test('the text report shows none for empty cost sections, and costs and times in dollars, hours and minutes', async (t) => {
   const h = home(t);
   assert.match(ok(await report(h, WINDOW)), /^Cost and time per task\n {2}none\n\nCost and time per lane\n {2}none$/m);

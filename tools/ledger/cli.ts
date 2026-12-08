@@ -27,7 +27,7 @@ import { KINDS, STAGES } from './kinds.js';
 import { hostsText, listedHosts } from './hosts.js';
 import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type PaintLabels } from './labels.js';
 import { limitLockWaits } from './lock.js';
-import { addMeterEvent, askedEvent, meteredText, meterTarget, type Asked } from './meter.js';
+import { addMeterEvent, askedEvent, meteredText, meterTarget, sessionEvent, type Asked, type SessionOptions } from './meter.js';
 import type { MeterEvent } from './meter-log.js';
 import { ledgerBin, ledgerPaths, realPath, type LedgerPaths } from './paths.js';
 import { parentThread, parseThreadAt, type T3Thread } from './parent-thread.js';
@@ -750,9 +750,11 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       // Opened before the lookup, which takes any failure for a folder without a task, so a store that cannot open says why.
       const { store } = context;
       const target = meterTarget(context, name);
-      if ('task' in target) show(addMeterEvent(store, target.task, event), meteredText);
-      else if (json) printJson({}, target.problem);
-      else if (name !== undefined) addedNothing(target.problem);
+      if ('problem' in target) {
+        const { problem, ...fields } = target;
+        if (json) printJson(fields, problem);
+        else if (name !== undefined) addedNothing(problem);
+      } else show(addMeterEvent(store, target.task, event), meteredText);
     } catch (error) {
       if (json) printJson({}, messageOf(error));
       else addedNothing(messageOf(error));
@@ -772,6 +774,14 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .option('--json', JSON_HELP)
       .action(({ task, ...asked }: Asked & { task?: string }) => meter(task, () => askedEvent(kind, asked)));
   }
+  meterGroup
+    .command('session')
+    .description("Add the session as one of the task's, so a report counts its cost and time for the task though it started in another folder. Told again, it is added once.")
+    .option('--at <time>', 'when the session worked in the task, such as 2026-11-20T12:00:00Z; by default now')
+    .option('--session <id>', 'the session; by default the one CLAUDE_CODE_SESSION_ID names')
+    .option('--task <slug>', 'the task in this repo, or <slug>@<path> for the repo at <path>; by default the task of the worktree you are in')
+    .option('--json', JSON_HELP)
+    .action(({ task, ...options }: SessionOptions & { task?: string }) => meter(task, () => sessionEvent(options)));
   taskGroup
     .command('done')
     .description(

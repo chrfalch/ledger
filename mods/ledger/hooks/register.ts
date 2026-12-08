@@ -1,6 +1,6 @@
 import type { EngineInterface, PluginState, Register, ToolCallResult } from 'claude-code'
 
-import { ledgerAnswer, ledgerBin, ledgerJson, ledgerText, type Answered, LONG_TIMEOUT_MS, message, METER_TIMEOUT_MS, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
+import { ledgerAnswer, ledgerBin, ledgerJson, ledgerText, type Answered, LONG_TIMEOUT_MS, message, METER_TIMEOUT_MS, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type Metered, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
 import {
   claimFailedMessage,
   claimNeedsOperatorMessage,
@@ -67,6 +67,7 @@ const takeOverApproved = { plugin: 'ledger', key: 'takeOverApproved' } as const
 const clearPoint = { plugin: 'ledger', key: 'clearPoint' } as const
 const touched = { plugin: 'ledger', key: 'touched' } as const
 const touchStopped = { plugin: 'ledger', key: 'touchStopped' } as const
+const meteredFolder = { plugin: 'ledger', key: 'meteredFolder' } as const
 const heldTask = { plugin: 'ledger', key: 'heldTask' } as const
 const handover = { plugin: 'ledger', key: 'handover' } as const
 const sessionStart = { plugin: 'ledger', key: 'sessionStart' } as const
@@ -688,6 +689,26 @@ async function touchClaims($: EngineInterface): Promise<void> {
   } catch {}
 }
 
+/**
+ * Adds this session to the meter of the task of its folder, which `ledger task meter` finds, so a report counts a session
+ * that entered the worktree after it started elsewhere. Once a session for each folder: a call that added the event, or
+ * found no task in the folder, is remembered; one that failed to write, start or finish in time is tried again at the
+ * next turn end. A folder with no task stays remembered, so a task that takes that folder later in the same session
+ * does not get the session from this hook. A session that works in two task folders is a session of both, and each task
+ * counts its whole cost. Never throws, so the meter cannot change the turn end.
+ */
+async function meterSession($: EngineInterface): Promise<void> {
+  try {
+    const sessionId = await $.session.id()
+    const folder = await $.session.cwd()
+    const { value } = await $.state.get(meteredFolder)
+    if (value?.sessionId === sessionId && value.folder === folder) return
+    const at = new Date(await $.clock.now()).toISOString()
+    const metered = await ledgerJson<Metered>($, ['task', 'meter', 'session', '--at', at, '--session', sessionId], METER_TIMEOUT_MS)
+    if (metered.ok || metered.task === null) await $.state.set(meteredFolder, { sessionId, folder })
+  } catch {}
+}
+
 /** Ends every claim of session `sessionId`, by default this one. A failure only leaves the claims to expire. */
 async function releaseClaims($: EngineInterface, sessionId?: string): Promise<void> {
   try {
@@ -1061,6 +1082,7 @@ export const register: Register = (on, options) => {
     await $.state.set(clearApproved, false).catch(() => undefined)
     const { value: stopped } = await $.state.get(lookupStopped)
     await $.state.set(lookupStopped, false).catch(() => undefined)
+    await meterSession($)
     await touchClaims($)
     await recordOpenedPr($, stopped === true)
     const value = await readArm($)

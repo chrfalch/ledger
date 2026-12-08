@@ -367,6 +367,17 @@ with noise, as D63 found. A ledger from before D76 refuses a pull that holds
 `meter/`, as that is outside its allowlist. So every machine must run a ledger
 with D76 before any machine pushes a meter log: deploy them together, as for
 `hosts/` in D63.
+The log also holds one session event for each session that worked in the
+task's folder. At the end of each turn of the main session the hook runs the
+hidden command `ledger task meter session`, which finds the task by the
+session's folder, as for a question. The hook runs it once for each session
+and folder. It runs it again at the next turn end after a failed write, a
+failed start or a timeout, but not for a folder with no task. Told again, the
+event counts once, at the time first told. So a session that started in
+another folder and entered the worktree later, with EnterWorktree or `go
+<slug>`, is still a session of the task, also when it asked no question. A
+session that works in two task folders is a session of both tasks, so each
+counts its whole cost. The event carries no tokens or cost: these still come from the transcripts (D77).
 Known windows: an event appended to the source after a migrate read it the
 second time stays in the source until the next migrate copies it. With
 `--remove-source`, the migrate prints a "kept" line for that log. Some races and edge cases are known and
