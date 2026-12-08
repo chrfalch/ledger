@@ -4,7 +4,7 @@ import { useAddress } from './address.ts';
 import { ConnectionDot } from './connection.tsx';
 import { useLiveBoards, type LiveBoards } from './events.ts';
 import { countedTasks, knownLabels, viewTasks } from './labelfilter.ts';
-import { openedSize, PanelBar, panelSizeIn, useLayout, type PanelSize } from './layout.tsx';
+import { openedSize, PanelBar, panelOpenIn, panelSizeIn, useLayout, type PanelSize } from './layout.tsx';
 import { NextUpQueue, repoLabel, TaskBoardView, TaskDetail, taskPanelHeading } from './taskboard.tsx';
 import { TaskGraphView } from './taskgraph.tsx';
 import { TaskTreeView } from './tasktree.tsx';
@@ -113,8 +113,8 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
   const rootRef = useRef<HTMLDivElement>(null);
   const layout = useLayout(rootRef);
   const [chosenPanelSize, setPanelSize] = useState<PanelSize>(initial.task ? openedSize('peek') : 'peek');
-  const panelSize = panelSizeIn(layout, chosenPanelSize);
   const [view, setView] = useState(initial.tab);
+  const panelSize = panelSizeIn(layout, chosenPanelSize, view);
   const [selected, setSelected] = useState(initial.task);
   const [onlyParent, setOnlyParent] = useState(() => initial.parent ?? linkedParent(initial.task, repo.taskBoard));
   const [statusFilter, setStatusFilter] = useState(initial.status);
@@ -178,6 +178,8 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
         ) : view === 'graph' ? (
           <TaskGraphView
             board={board}
+            layout={layout}
+            panelOpen={panelOpenIn(layout, panelSize)}
             selected={selected}
             onSelect={select}
             onlyParent={parent}

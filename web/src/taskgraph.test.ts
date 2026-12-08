@@ -10,13 +10,18 @@ import {
   fittedColumns,
   hoverAfter,
   impliedWaits,
+  IN_VIEW_MARGIN,
+  keptInView,
   layoutOf,
   liveFocus,
+  overlayAfter,
+  paneWatchAfter,
   problemsLabel,
   SCROLL,
   controlScrollFor,
   searchFocus,
   taskGraph,
+  tickedFilters,
   toggleSelection,
   tracedSlug,
   transitiveReduction,
@@ -25,8 +30,11 @@ import {
   withSelection,
   zoomedAfter,
   type GraphFilters,
+  type GraphOverlay,
   type GraphTask,
   type HoverEvent,
+  type OverlayEvent,
+  type PaneWatch,
   type TaskGraph,
   type ZoomEvent,
 } from './taskgraph.ts';
@@ -1000,6 +1008,182 @@ describe('Zoom to active', () => {
     assert.equal(after({ type: 'active', ids }), false);
   });
 });
+
+describe('Overlays of the graph', () => {
+  const after = (...events: OverlayEvent[]) => events.reduce<GraphOverlay | undefined>(overlayAfter, undefined);
+  const toggle = (overlay: GraphOverlay): OverlayEvent => ({ type: 'toggle', overlay });
+  const compactWithProblems: OverlayEvent = { type: 'shown', compact: true, problems: 2 };
+
+  test('a press on its button opens an overlay, and a second press closes it', () => {
+    for (const overlay of ['filters', 'problems'] as const) {
+      assert.equal(after(toggle(overlay)), overlay);
+      assert.equal(after(toggle(overlay), toggle(overlay)), undefined);
+    }
+  });
+
+  test('one is open at a time: opening the other closes the first', () => {
+    assert.equal(after(toggle('filters'), toggle('problems')), 'problems');
+    assert.equal(after(toggle('problems'), toggle('filters')), 'filters');
+  });
+
+  test('a dismiss closes the open one, and leaves none open as it is', () => {
+    for (const overlay of ['filters', 'problems'] as const) assert.equal(after(toggle(overlay), { type: 'dismiss' }), undefined, overlay);
+    assert.equal(after({ type: 'dismiss' }), undefined);
+  });
+
+  test('stays open while the view can still show it', () => {
+    assert.equal(after(toggle('filters'), compactWithProblems), 'filters');
+    assert.equal(after(toggle('problems'), compactWithProblems), 'problems');
+    assert.equal(after(compactWithProblems), undefined);
+  });
+
+  test('the filter drawer closes when the layout turns wide, where the filters sit in a row', () => {
+    assert.equal(after(toggle('filters'), { type: 'shown', compact: false, problems: 2 }), undefined);
+  });
+
+  test('the problems list stays open in the wide layout', () => {
+    assert.equal(after(toggle('problems'), { type: 'shown', compact: false, problems: 2 }), 'problems');
+  });
+
+  test('the problems list closes with the last problem, and stays shut when problems return', () => {
+    const none: OverlayEvent = { type: 'shown', compact: true, problems: 0 };
+    assert.equal(after(toggle('problems'), none), undefined);
+    assert.equal(after(toggle('problems'), none, compactWithProblems), undefined);
+  });
+
+  test('the filter drawer stays open when the last problem goes', () => {
+    assert.equal(after(toggle('filters'), { type: 'shown', compact: true, problems: 0 }), 'filters');
+  });
+});
+
+describe('keptInView', () => {
+  const tall = { width: 700, height: 840 };
+  const short = { width: 700, height: 460 };
+  const still = { x: 0, y: 0, zoom: 1 };
+  const card = (y: number, height = 108) => ({ x: 100, y, width: 260, height });
+
+  test('a card the smaller pane would hide moves up until it is whole, with a margin under it', () => {
+    assert.deepEqual(keptInView(still, tall, short, card(600)), { x: 0, y: 460 - IN_VIEW_MARGIN - 708, zoom: 1 });
+  });
+
+  test('a card the smaller pane would cut off moves up too', () => {
+    assert.deepEqual(keptInView(still, tall, short, card(400)), { x: 0, y: 460 - IN_VIEW_MARGIN - 508, zoom: 1 });
+  });
+
+  test('a card still whole in the smaller pane stays: the same viewport comes back', () => {
+    assert.equal(keptInView(still, tall, short, card(100)), still);
+  });
+
+  test('a whole card stays however near the edge it ends: the margin is only for a card that has to move', () => {
+    assert.equal(keptInView(still, tall, short, card(345)), still, '7 px above the edge');
+    assert.equal(keptInView(still, tall, short, card(352)), still, 'on the edge');
+    assert.equal(keptInView(still, { width: 800, height: 280 }, { width: 490, height: 280 }, { x: 225, y: 100, width: 260, height: 108 }), still, '5 px from the side edge');
+  });
+
+  test('a card cut by one pixel moves until it has the whole margin', () => {
+    assert.deepEqual(keptInView(still, tall, short, card(353)), { x: 0, y: 460 - IN_VIEW_MARGIN - 461, zoom: 1 });
+  });
+
+  test('reads the card through the pan and the zoom, and never zooms', () => {
+    // drawn from 1400 * 0.5 - 200 = 500 down to 554
+    assert.deepEqual(keptInView({ x: -50, y: -200, zoom: 0.5 }, tall, short, card(1400)), { x: -50, y: -200 + (460 - IN_VIEW_MARGIN - 554), zoom: 0.5 });
+  });
+
+  test('a card that was out of view stays out of view', () => {
+    assert.equal(keptInView(still, tall, short, card(900)), still);
+    assert.equal(keptInView(still, tall, short, card(-200)), still);
+    assert.equal(keptInView(still, tall, short, { ...card(600), x: 900 }), still, 'off to the side');
+  });
+
+  test('a pane that grew, or kept its size, moves nothing', () => {
+    assert.equal(keptInView(still, short, tall, card(600)), still);
+    assert.equal(keptInView(still, short, short, card(400)), still);
+  });
+
+  test('a card taller than the pane moves up only until its top reaches the margin', () => {
+    assert.deepEqual(keptInView(still, tall, short, card(300, 600)), { x: 0, y: IN_VIEW_MARGIN - 300, zoom: 1 });
+  });
+
+  test('a card whose top is already cut off does not move', () => {
+    assert.equal(keptInView(still, tall, short, card(-50, 700)), still);
+  });
+
+  test('a pane that shrank sideways moves the card left', () => {
+    const wide = { width: 800, height: 280 };
+    const narrow = { width: 490, height: 280 };
+    assert.deepEqual(keptInView(still, wide, narrow, { x: 500, y: 100, width: 260, height: 108 }), { x: 490 - IN_VIEW_MARGIN - 760, y: 0, zoom: 1 });
+  });
+});
+
+describe('paneWatchAfter', () => {
+  const tall = { width: 700, height: 840 };
+  const short = { width: 700, height: 460 };
+  const shorter = { width: 700, height: 300 };
+  type Look = [pane: PaneWatch['pane'], panelOpen: boolean];
+
+  /** What each later look at the pane hands over, from a watch that starts at the first one. */
+  const handedOver = ([pane, panelOpen]: Look, ...later: Look[]) => {
+    let watch: PaneWatch = { pane, panelOpen };
+    return later.map((look) => {
+      const next = paneWatchAfter(watch, ...look);
+      watch = next.watch;
+      return next.openedOver;
+    });
+  };
+
+  test('the panel opens, the pane takes its new size, and the size from before comes out', () => {
+    assert.deepEqual(handedOver([tall, false], [tall, true], [short, true]), [undefined, tall]);
+  });
+
+  test('it comes out once: a later resize under the open panel gives nothing', () => {
+    assert.deepEqual(handedOver([tall, false], [tall, true], [short, true], [shorter, true]), [undefined, tall, undefined]);
+  });
+
+  test('a resize with no opening before it gives nothing, with the panel shut or open', () => {
+    assert.deepEqual(handedOver([tall, false], [short, false], [tall, false]), [undefined, undefined]);
+    assert.deepEqual(handedOver([tall, true], [short, true], [tall, true]), [undefined, undefined]);
+  });
+
+  test('an opening waits one look for the resize: after a look with none, a later resize, as of the window, gives nothing', () => {
+    assert.deepEqual(handedOver([tall, false], [tall, true], [tall, true], [short, true]), [undefined, undefined, undefined]);
+  });
+
+  test('a panel shut again before the pane changed size is forgotten', () => {
+    assert.deepEqual(handedOver([tall, false], [tall, true], [tall, false], [short, false]), [undefined, undefined, undefined]);
+  });
+
+  test('the panel closing gives nothing, though the pane changes size', () => {
+    assert.deepEqual(handedOver([short, true], [short, false], [tall, false]), [undefined, undefined]);
+  });
+
+  test('a pane that changes size in the same look as the panel opens counts from its size before', () => {
+    assert.deepEqual(handedOver([tall, false], [short, true]), [tall]);
+  });
+
+  test('each opening counts afresh', () => {
+    assert.deepEqual(handedOver([tall, false], [tall, true], [short, true], [short, false], [tall, false], [tall, true], [shorter, true]), [undefined, tall, undefined, undefined, undefined, tall]);
+  });
+});
+
+describe('tickedFilters', () => {
+  const none: GraphFilters = { status: new Set(), state: new Set(), labels: new Set(), onlyParent: undefined };
+
+  test('is zero with no chip ticked', () => {
+    assert.equal(tickedFilters(none), 0);
+    assert.equal(tickedFilters({ status: new Set(), labels: new Set(), onlyParent: undefined }), 0);
+  });
+
+  test('counts each ticked column, state and label', () => {
+    assert.equal(tickedFilters({ ...none, status: new Set(['active', 'review']) }), 2);
+    assert.equal(tickedFilters({ ...none, state: new Set(['ready']) }), 1);
+    assert.equal(tickedFilters({ status: new Set(['active']), state: new Set(['ready', 'blocked']), labels: new Set(['ios', 'sync']), onlyParent: undefined }), 5);
+  });
+
+  test('leaves out "Only <slug> and its children", which has its own chip', () => {
+    assert.equal(tickedFilters({ ...none, onlyParent: 'lead' }), 0);
+  });
+});
+
 const waits = (...pairs: string[]) =>
   pairs.map((pair) => {
     const [source, target] = pair.split('->');

@@ -924,6 +924,77 @@ export function zoomedAfter(zoomed: boolean, event: ZoomEvent): boolean {
   }
 }
 
+/** What can lie open over or above the graph: the filter drawer of the compact layouts, or the list of the waits' problems. */
+export type GraphOverlay = 'filters' | 'problems';
+
+/** A press on an overlay's button; Escape or a click outside the open one; or what the view can show now. */
+export type OverlayEvent = { type: 'toggle'; overlay: GraphOverlay } | { type: 'dismiss' } | { type: 'shown'; compact: boolean; problems: number };
+
+/** The overlay that is open: one at a time, so opening one closes the other. */
+export function overlayAfter(open: GraphOverlay | undefined, event: OverlayEvent): GraphOverlay | undefined {
+  switch (event.type) {
+    case 'toggle':
+      return open === event.overlay ? undefined : event.overlay;
+    case 'dismiss':
+      return undefined;
+    case 'shown': {
+      // An overlay whose button is gone could not be closed, and would open by itself when the button came back.
+      const buttonGone = open === 'filters' ? !event.compact : event.problems === 0;
+      return buttonGone ? undefined : open;
+    }
+  }
+}
+
+/** The space `keptInView` leaves between a card it moves and the edge of the pane. */
+export const IN_VIEW_MARGIN = 16;
+
+type Size = { width: number; height: number };
+
+/**
+ * How far a card drawn from `near` to `far` moves along an axis that shrank to `size`: nowhere while it is still whole,
+ * else back until it is whole with the margin, but never its near edge out.
+ */
+const shiftIntoView = (near: number, far: number, size: number) => (far <= size ? 0 : Math.min(0, Math.max(size - IN_VIEW_MARGIN - far, IN_VIEW_MARGIN - near)));
+
+/**
+ * The viewport that keeps a card in view when the pane shrinks, as it does when the detail panel opens beside or under the graph.
+ * The card, in flow coordinates, stays while the smaller pane still shows it whole; one it cuts moves no further than it takes
+ * and never zooms; one that was out of view stays there. The same viewport comes back when nothing moves.
+ */
+export function keptInView<V extends { x: number; y: number; zoom: number }>(view: V, before: Size, after: Size, card: Size & { x: number; y: number }): V {
+  const left = card.x * view.zoom + view.x;
+  const top = card.y * view.zoom + view.y;
+  const right = left + card.width * view.zoom;
+  const bottom = top + card.height * view.zoom;
+  if (left >= before.width || right <= 0 || top >= before.height || bottom <= 0) return view;
+  const dx = after.width < before.width ? shiftIntoView(left, right, after.width) : 0;
+  const dy = after.height < before.height ? shiftIntoView(top, bottom, after.height) : 0;
+  return dx || dy ? { ...view, x: view.x + dx, y: view.y + dy } : view;
+}
+
+/** The last look at the flow's pane: its size, whether the detail panel was open and, for the one look after the panel opened, the size it opened over. */
+export interface PaneWatch {
+  pane: Size;
+  panelOpen: boolean;
+  openedOver?: Size;
+}
+
+/**
+ * The watch after another look. The panel opens in one look and the pane takes its new size in that look or the next;
+ * then `openedOver` comes out, once: the pane's size from before, for `keptInView`.
+ * An opening waits no longer than that one look, so a panel that opened without resizing the pane does not pass a later resize, as of the window, off as its own.
+ */
+export function paneWatchAfter(watch: PaneWatch, pane: Size, panelOpen: boolean): { watch: PaneWatch; openedOver?: Size } {
+  const justOpened = panelOpen && !watch.panelOpen;
+  const openedOver = justOpened ? watch.pane : panelOpen ? watch.openedOver : undefined;
+  const resized = pane.width !== watch.pane.width || pane.height !== watch.pane.height;
+  if (openedOver && resized) return { watch: { pane, panelOpen }, openedOver };
+  return { watch: { pane, panelOpen, openedOver: justOpened ? openedOver : undefined } };
+}
+
+/** How many column, state and label chips are ticked. "Only <slug> and its children" has its own chip, so it is left out. */
+export const tickedFilters = ({ status, state, labels }: GraphFilters) => status.size + (state?.size ?? 0) + labels.size;
+
 /** The ids of the nodes shown, in any order. */
 export const fitKey = ({ nodes }: { nodes: readonly { id: string }[] }) => nodes.map((n) => n.id).sort().join(' ');
 

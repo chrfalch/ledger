@@ -1,7 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import type { TaskTab } from './urlstate.ts';
 
 export type Layout = 'wide' | 'split' | 'sheet' | 'side';
-/** In wide and split, 'peek' and 'half' are both the normal size; only those two layouts close to a bar. */
+/**
+ * Only the wide and the split layout close the panel to a bar, and both show 'peek' and 'half' at the same normal size.
+ * Under the graph, the split layout folds 'peek' to that bar.
+ */
 export type PanelSize = 'closed' | 'peek' | 'half' | 'full';
 
 // A phone held sideways is under 500px tall: view and panel must sit side by side.
@@ -34,9 +38,22 @@ export function useLayout(ref: RefObject<HTMLElement | null>): Layout {
   return layout;
 }
 
-/** The size the panel shows in this layout: the sheet and the side drawer fold to their peek, never closed. */
-export function panelSizeIn(layout: Layout, size: PanelSize): PanelSize {
-  return size === 'closed' && layout !== 'wide' && layout !== 'split' ? 'peek' : size;
+/** Every layout but the wide one is too narrow or too short for a view's controls in a row above it. */
+export const isCompact = (layout: Layout) => layout !== 'wide';
+
+/**
+ * The size the panel shows in this layout, under this view. The sheet and the side drawer fold to their peek, never closed.
+ * The split view folds a panel nobody has opened to its bar under the graph, which needs the height more than Next up does.
+ */
+export function panelSizeIn(layout: Layout, size: PanelSize, view: TaskTab): PanelSize {
+  if (layout === 'split') return size === 'peek' && view === 'graph' ? 'closed' : size;
+  return size === 'closed' && layout !== 'wide' ? 'peek' : size;
+}
+
+/** Whether the panel shows the details at the size `panelSizeIn` gave, and not only its bar, its edge or its peek. */
+export function panelOpenIn(layout: Layout, shown: PanelSize): boolean {
+  const foldsToPeek = layout === 'sheet' || layout === 'side';
+  return shown !== 'closed' && !(foldsToPeek && shown === 'peek');
 }
 
 /** The size after something is selected: a closed or peeking panel opens to show it. */

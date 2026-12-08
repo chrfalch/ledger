@@ -334,6 +334,27 @@ through data refreshes. A filter change or a page reload drops it. A resize
 alone changes nothing.
 [observed] (web/src/taskgraph.ts, web/src/taskgraph.tsx)
 
+In every layout but the wide one, the graph keeps the height of the page. A
+toolbar above it holds, in this order, the search box, a Filters button that
+counts the ticked chips, the "N of M done" bar, the problems chip, the chip
+that ends "Only <slug> and its children", Zoom to active and Re-layout. The
+toolbar wraps to more rows when one does not hold them, and a slug too long
+for a row is cut short. The state, column and label filters and the done fold
+open from the Filters button as a drawer over the graph, and the problems
+list opens the same way, so the pane does not change size. Either closes on
+Escape, on its button, and on a click or the focus anywhere else: the graph,
+the search box and every other toolbar button close it. Only the drawer or
+list itself and the two buttons that open them keep it open. A phone's
+toolbar has no room for the "N of M done" bar, so its drawer shows it. In the
+split layout the detail panel stays folded to its bar under the graph until a
+task is selected or the viewer opens it; under the board and the tree it
+opens as before. When the panel opens over the selected card, the view moves
+the card back into the pane and does not zoom; a window that changes size
+moves nothing. The wide layout keeps every control in a row above the graph.
+The search box keeps its focus and its caret when the layout changes between
+the wide one and another.
+[observed] (web/src/taskgraph.tsx, web/src/taskgraph.ts, web/src/layout.tsx)
+
 ### Kept running by launchd
 
 `ledger serve install` writes `~/Library/LaunchAgents/ledger.serve.plist` and
