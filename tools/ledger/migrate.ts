@@ -8,6 +8,7 @@ import { fleetSettingsJson, fleetSettingsToWrite, type FleetSettings } from './f
 import { parseLedger } from './format.js';
 import { hostRecordJson, hostRecordToWrite, type HostRecord } from './hosts.js';
 import type { LabelColour } from './labels.js';
+import { unseenMeterEvents, type MeterEvent } from './meter-log.js';
 import { openStore } from './open-store.js';
 import type { LedgerPaths } from './paths.js';
 import { rootState } from './root.js';
@@ -62,7 +63,7 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 
 /**
  * `ledger store migrate --to <storage> [--from <storage>] [--fleet-only] [--remove-source] [--dry-run]`: copies backlog and active ledgers, the
- * archive copies with their evidence, the aliases, the label colours, the host records and, in root mode, the fleet settings from one storage to another, reads every copy
+ * archive copies with their evidence, the aliases, the label colours, the host records, the meter logs and, in root mode, the fleet settings from one storage to another, reads every copy
  * back, and only then switches the setting and, with `removeSource`, removes what was copied. Exits 6 with nothing changed when the target
  * has a name to copy, and 1 when a copy fails or reads back different: then it removes every copy it made first. Prints
  * one line per step to `line`. Exits 6 before it opens the target, so no database is made, when an alias of the source
@@ -125,6 +126,7 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
   const archive = everyLedger(source?.archive);
   const ledgers = { backlog, active, archive };
   const evidenceCount = archive.reduce((count, { repo, name }) => count + (source?.archive.evidenceFiles(repo, name).length ?? 0), 0);
+  const meters = readMeterLogs(source, STORAGE_NAME[from]);
 
   if (target !== undefined) {
     const conflict = (place: string, collection: LedgerCollection) => (ledger: StoredLedger) =>
@@ -165,6 +167,7 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
   const fleet = root && source !== undefined ? fleetToCopy(source, target) : undefined;
   const fleetLeftOut = !root && holdsFleet(source) && !holdsFleet(target);
   if (dryRun) screen(hosts, fleet, STORAGE_NAME[to]);
+  let copiedMeters: CopiedMeters = { meters, late: 0 };
   if (writing) {
     const stopped = (reason: string, undone: string): string =>
       `ledger store migrate stopped: ${reason} ${undone} The setting stays "${setting}", and nothing was removed from the ${STORAGE_NAME[from]}.`;
@@ -172,12 +175,14 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
     const aliases = [...source.aliases.read()].filter(([old]) => !kept.has(old));
     const registered = target.labels.read();
     const labels = [...source.labels.read()].filter(([label]) => !registered.has(label));
-    copyChecked(source, target, { ...ledgers, aliases, labels, hosts, fleet, evidenceRoot, targetName: STORAGE_NAME[to] }, stopped);
+    copiedMeters = copyChecked(source, target, { ...ledgers, aliases, labels, hosts, fleet, meters, evidenceRoot, targetName: STORAGE_NAME[to] }, stopped);
   }
   line(`${act('copied', 'copy')} ${plural(backlog.length, 'backlog ledger')}`);
   line(`${act('copied', 'copy')} ${plural(active.length, 'active ledger')}`);
   line(`${act('copied', 'copy')} ${plural(archive.length, 'archive copy', 'archive copies')} with ${plural(evidenceCount, 'evidence file')}`);
   line(`${act('copied', 'copy')} ${plural(hosts.length, 'host record')}`);
+  line(`${act('copied', 'copy')} ${plural(meters.length, 'meter log')} with ${plural(meters.reduce((count, { events }) => count + events.length, 0), 'event')}`);
+  if (copiedMeters.late > 0) line(`copied ${plural(copiedMeters.late, 'meter event')} appended to the ${STORAGE_NAME[from]} while it copied`);
   if (fleet !== undefined) line(`${act('copied', 'copy')} the fleet settings`);
   else if (fleetLeftOut) {
     line(
@@ -196,8 +201,8 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
   let removed = 'nothing';
   if (!removeSource) line(`kept the ${STORAGE_NAME[from]} as it was; --remove-source removes what was copied`);
   else {
-    const wouldRemove = { backlog: backlog.length, active: active.length, archive: archive.length, hosts: hosts.length, fleet: fleet !== undefined };
-    removed = removedText(writing ? remove(source, { ...ledgers, hosts, fleet, evidenceRoot }, line) : wouldRemove);
+    const wouldRemove = { backlog: backlog.length, active: active.length, archive: archive.length, hosts: hosts.length, fleet: fleet !== undefined, meters: meters.length };
+    removed = removedText(writing ? remove(source, { ...ledgers, hosts, fleet, meters: copiedMeters.meters, evidenceRoot, targetName: STORAGE_NAME[to] }, line) : wouldRemove);
     line(`${act('removed', 'remove')} ${removed} from the ${STORAGE_NAME[from]}`);
   }
 
@@ -208,6 +213,7 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
     plural(evidenceCount, 'evidence file'),
     plural(hosts.length, 'host record'),
     ...(fleet === undefined ? [] : ['the fleet settings']),
+    plural(copiedMeters.meters.length, 'meter log'),
   ]);
   line(`${dryRun ? 'Would copy' : 'Copied'} ${copied}; ${dryRun ? 'would remove' : 'removed'} ${removed}.`);
 }
@@ -222,10 +228,10 @@ function migrateFleet({ from, to, source, target, evidenceRoot, line, removeSour
   if (source?.fleet.read() === undefined) return line(`nothing to copy: the ${fromName} holds no fleet settings`);
   const fleet = fleetToCopy(source, target);
   if (fleet === undefined) return line(`nothing to copy: the ${toName} has fleet settings of its own, which stay`);
-  const alone: Planned = { backlog: [], active: [], archive: [], aliases: [], labels: [], hosts: [], fleet, evidenceRoot };
+  const alone: Planned = { backlog: [], active: [], archive: [], aliases: [], labels: [], hosts: [], fleet, meters: [], evidenceRoot, targetName: toName };
   const writing = !dryRun && target !== undefined;
   const stopped = (reason: string, undone: string): string => `ledger store migrate stopped: ${reason} ${undone} Nothing was removed from the ${fromName}.`;
-  if (writing) copyChecked(source, target, { ...alone, targetName: toName }, stopped);
+  if (writing) copyChecked(source, target, alone, stopped, { withMeters: false });
   else screen([], fleet, toName);
   line(writing ? 'copied the fleet settings and checked that they read back the same' : 'would copy the fleet settings and check that they read back the same');
   if (!removeSource) line(`kept the ${fromName} as it was; --remove-source removes what was copied`);
@@ -237,11 +243,38 @@ const slugPlaces = ['backlog', 'active'] as const;
 const places = [...slugPlaces, 'archive'] as const;
 type Copied = Record<WrittenLedger['place'], StoredLedger[]>;
 
-/** What a copy wrote to the target, so a copy that stops can take it back: aliases, by old key and key, host records and the fleet settings too. */
-type Written = Copied & { aliases: [string, string][]; hosts: HostRecord[]; fleet?: FleetSettings };
+/** The meter log of one task of the source, as read from it. */
+type MeterCopy = { repo: string; slug: string; events: MeterEvent[] };
 
-/** `labels` are the label colours the target lacks; one it has keeps its own colour. `hosts` are the host records it lacks, and `fleet` the fleet settings, likewise. */
-type Planned = Written & { labels: [string, LabelColour][]; evidenceRoot: string };
+/** What a copy appended to the meter log of one task of the target, and what that log held before, which undo leaves it. */
+type MeterWrite = { repo: string; slug: string; before: MeterEvent[]; appended: MeterEvent[] };
+
+/**
+ * What a copy wrote to the target, so a copy that stops can take it back: aliases, by old key and key, host records, the
+ * fleet settings and meter events too.
+ */
+type Written = Copied & { aliases: [string, string][]; hosts: HostRecord[]; fleet?: FleetSettings; meters: Map<string, MeterWrite> };
+
+/**
+ * `labels` are the label colours the target lacks; one it has keeps its own colour. `hosts` are the host records it lacks,
+ * and `fleet` the fleet settings, likewise. `meters` are the meter logs of the source.
+ */
+type Planned = Omit<Written, 'meters'> & { labels: [string, LabelColour][]; meters: MeterCopy[]; evidenceRoot: string; targetName: string };
+
+/** The meter logs a copy took, the source's as read again once the rest was copied, and how many events it took only then. */
+type CopiedMeters = { meters: MeterCopy[]; late: number };
+
+const meterLogs = (source: LedgerStore | undefined): MeterCopy[] => source?.meter.logs().map(({ repo, slug }) => ({ repo, slug, events: source.meter.read(repo, slug) })) ?? [];
+
+/** The meter log of each task of `source`. A log that cannot be read stops the migrate before it copies anything, as its events are not known. */
+function readMeterLogs(source: LedgerStore | undefined, sourceName: string): MeterCopy[] {
+  try {
+    return meterLogs(source);
+  } catch (error) {
+    if (!(error instanceof Failure)) throw error;
+    return needsOperator(`ledger store migrate stopped, and nothing changed: not every meter log of the ${sourceName} can be read. ${error.message}`);
+  }
+}
 
 /** The host records of `source` that `target` lacks; one it has keeps its own, and so does the source. */
 function hostsToCopy(source: LedgerStore, target: LedgerStore | undefined): HostRecord[] {
@@ -276,19 +309,19 @@ const evidenceFolder = (evidenceRoot: string, index: number): string => path.joi
 
 /**
  * Copies `planned` into `target`, reads it all back, and commits it where the target commits. When any of that throws
- * or reads back different, it removes each ledger, alias, host record and fleet settings it wrote, and fails.
+ * or reads back different, it removes each ledger, alias, host record, fleet settings and meter event it wrote, and fails.
+ * Without `withMeters` it reads no meter log of the source again, so it copies none.
  */
-function copyChecked(
-  source: LedgerStore,
-  target: LedgerStore,
-  planned: Planned & { targetName: string },
-  stopped: (reason: string, undone: string) => string,
-): void {
-  const written: Written = { backlog: [], active: [], archive: [], aliases: [], hosts: [] };
+function copyChecked(source: LedgerStore, target: LedgerStore, planned: Planned, stopped: (reason: string, undone: string) => string, { withMeters = true } = {}): CopiedMeters {
+  const written: Written = { backlog: [], active: [], archive: [], aliases: [], hosts: [], meters: new Map() };
+  let copied: CopiedMeters;
   let differs: string[];
   try {
     copy(source, target, planned, written);
-    differs = check(source, target, planned);
+    // A log only grows, so an event a command appended to the source since the first read is copied too.
+    const meters = withMeters ? meterLogs(source) : [];
+    copied = { meters, late: appendMeters(target, meters, written) };
+    differs = check(source, target, { ...planned, meters });
     // Before the setting switches or --remove-source removes anything, so a commit git storage refuses changes neither.
     // It must hold the text read from the source, not only some text: another command may change a copy after the check.
     const expected = (place: WrittenLedger['place']) => ({ repo, name, text }: StoredLedger): WrittenLedger => ({ place, repo, name, text });
@@ -301,6 +334,21 @@ function copyChecked(
     const reason = `${plural(differs.length, 'copy', 'copies')} in the ${planned.targetName} read back different.`;
     fail(redacted([stopped(reason, undo(target, written, planned.targetName)), ...differs.map((what) => `  ${what}`)].join('\n')));
   }
+  return copied;
+}
+
+/** Appends each log of `meters` to the target, noting in `written` what it appended and what the log held before; gives how many events it appended. */
+function appendMeters(target: LedgerStore, meters: MeterCopy[], written: Written): number {
+  let appended = 0;
+  for (const { repo, slug, events } of meters) {
+    const key = JSON.stringify([repo, slug]);
+    const write = written.meters.get(key) ?? { repo, slug, before: target.meter.read(repo, slug), appended: [] };
+    written.meters.set(key, write);
+    const added = target.meter.append(repo, slug, events);
+    write.appended.push(...added);
+    appended += added.length;
+  }
+  return appended;
 }
 
 /**
@@ -343,6 +391,7 @@ function copy(source: LedgerStore, target: LedgerStore, planned: Planned, writte
     target.fleet.write(planned.fleet.dispatch, new Date(planned.fleet.writtenAt));
     written.fleet = planned.fleet;
   }
+  appendMeters(target, planned.meters, written);
   // Last, so a copy that fails leaves no label colour behind: undo takes back none.
   target.labels.copy(planned.labels);
 }
@@ -378,6 +427,12 @@ function undo(target: LedgerStore, written: Written, targetName: string): string
     const [changed, hidden] = [kept('changed'), kept('hidden')];
     for (const [old, key] of written.aliases) target.aliases.remove(old, key);
     for (const { host } of written.hosts) target.hosts.remove(host);
+    for (const { repo, slug, before, appended } of written.meters.values()) {
+      if (appended.length === 0) continue;
+      target.meter.remove(repo, slug, appended);
+      // An answer the copy appended takes out with it the question it answers, which the log may have held before.
+      target.meter.append(repo, slug, before);
+    }
     const except = [
       ...(changed.length > 0 ? [`${joined(changed)}, which another command changed after the copy`] : []),
       ...hidden.map((what) => `${what}, whose record hides Markdown from before records`),
@@ -405,6 +460,9 @@ function check(source: LedgerStore, target: LedgerStore, planned: Planned): stri
     const copied = target.hosts.read(record.host);
     if (copied === undefined || hostRecordJson(copied) !== hostRecordJson(record)) differs.push(`host ${record.host}`);
   }
+  for (const { repo, slug, events } of planned.meters) {
+    if (unseenMeterEvents(target.meter.read(repo, slug), events).length > 0) differs.push(`meter log of ${slug} in ${repo}`);
+  }
   if (planned.fleet !== undefined) {
     const copied = target.fleet.read();
     if (copied === undefined || fleetSettingsJson(copied) !== fleetSettingsJson(planned.fleet)) differs.push('fleet settings');
@@ -429,15 +487,15 @@ function check(source: LedgerStore, target: LedgerStore, planned: Planned): stri
   return differs;
 }
 
-type Removed = { backlog: number; active: number; archive: number; hosts: number; fleet: boolean };
+type Removed = { backlog: number; active: number; archive: number; hosts: number; fleet: boolean; meters: number };
 
 /**
- * Removes from `source` the ledgers, archive copies, host records and fleet settings that were copied and checked. A ledger or archive
- * copy that changed since the copy stays, evidence included.
+ * Removes from `source` the ledgers, archive copies, host records, fleet settings and meter events that were copied and checked. A ledger or archive
+ * copy that changed since the copy stays, evidence included, and so does a meter log that holds an event appended since.
  */
-function remove(source: LedgerStore, planned: Copied & { hosts: HostRecord[]; fleet?: FleetSettings; evidenceRoot: string }, line: (text: string) => void): Removed {
+function remove(source: LedgerStore, planned: Pick<Planned, WrittenLedger['place'] | 'hosts' | 'fleet' | 'meters' | 'evidenceRoot' | 'targetName'>, line: (text: string) => void): Removed {
   const { archive, evidenceRoot } = planned;
-  const removed = { backlog: 0, active: 0, archive: 0, hosts: 0, fleet: false };
+  const removed = { backlog: 0, active: 0, archive: 0, hosts: 0, fleet: false, meters: 0 };
   for (const place of slugPlaces) {
     for (const ledger of planned[place]) {
       // Another session may have written to it since the copy; that text is in no copy, so it stays.
@@ -465,14 +523,19 @@ function remove(source: LedgerStore, planned: Copied & { hosts: HostRecord[]; fl
     removed.fleet = source.fleet.remove(planned.fleet);
     if (!removed.fleet) line(`kept the fleet settings in the source: ${KEPT_BECAUSE.changed}`);
   }
+  for (const { repo, slug, events } of planned.meters) {
+    if (source.meter.remove(repo, slug, events)) removed.meters++;
+    else line(`kept the meter log of ${slug} in ${repo} in the source: it holds what the ${planned.targetName} does not`);
+  }
   return removed;
 }
 
-const removedText = ({ backlog, active, archive, hosts, fleet }: Removed): string =>
+const removedText = ({ backlog, active, archive, hosts, fleet, meters }: Removed): string =>
   joined([
     plural(backlog, 'backlog ledger'),
     plural(active, 'active ledger'),
     plural(archive, 'archive copy', 'archive copies'),
     plural(hosts, 'host record'),
     ...(fleet ? ['the fleet settings'] : []),
+    plural(meters, 'meter log'),
   ]);

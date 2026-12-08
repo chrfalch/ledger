@@ -1,15 +1,16 @@
-import { cpSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, type Dirent } from 'node:fs';
+import { closeSync, constants, cpSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync, type Dirent, type Stats } from 'node:fs';
 import path from 'node:path';
-import { fail } from './failure.js';
+import { fail, Failure } from './failure.js';
 import { createFile, folderEntries, holdsAnything, isEntryName, isFolder, isReadableFile, isTaken, moveAside, putBack, readText, readTimedText, sameTree, treeEntries, writeAtomic, type TimedText } from './files.js';
 import { fleetSettingsIn, fleetSettingsToWrite, stillHolds, type FleetSettings } from './fleet.js';
 import { checkedHost, hostRecordToWrite, parseHostRecord, type HostRecord } from './hosts.js';
 import { isLabel, labelColourJson, newLabelColours, parseLabelColour, type LabelColour } from './labels.js';
 import { withLock } from './lock.js';
+import { checkedMeterEvents, heldBy, lineEvent, meterLine, meterLogEvents, unseenMeterEvents } from './meter-log.js';
 import type { LedgerPaths } from './paths.js';
 import { isHostLabel, ownHosts, validHost } from './settings.js';
 import { parseRecord, readStoredRecord, recordJson, recordToWrite, renderRecord, type StoredRecord } from './record.js';
-import { byCodeUnit, checkedAliases, findWorktree, isAsChecked, NameTaken, needsAlias, noteCreated, readable, refuseHiddenMarkdown, resolvedWorktree, type Archive, type Backlog, type Fleet, type Hosts, type Labels, type LedgerCollection, type LedgerStore, type StoredLedger } from './store.js';
+import { byCodeUnit, checkedAliases, findWorktree, isAsChecked, NameTaken, needsAlias, noteCreated, readable, refuseHiddenMarkdown, resolvedWorktree, type Archive, type Backlog, type Fleet, type Hosts, type Labels, type LedgerCollection, type LedgerStore, type MeterLog, type StoredLedger } from './store.js';
 import { pauseForTest } from './wait.js';
 
 /**
@@ -236,7 +237,7 @@ function collection(root: string, legacyMarkdown = true): FileCollection {
  * Where a file store keeps its parts. The evidence of the archive copy `name` of `repo` is the folder
  * <evidence>/<repo folder>/<name>/.
  */
-export type FileRoots = { backlog: string; active: string; archive: string; evidence: string; registry: string; aliases: string; labels: string; hosts: string; fleet: string };
+export type FileRoots = { backlog: string; active: string; archive: string; evidence: string; registry: string; aliases: string; labels: string; hosts: string; fleet: string; meter: string };
 
 /** The host records as a folder that holds `<host>.json` for each host, so that two machines that sync it never write one file. */
 export function hostFolder(folder: string): Hosts {
@@ -346,6 +347,130 @@ export function labelFolder(folder: string): Labels {
   };
 }
 
+const METER_LOG = '.jsonl';
+const NOT_THROUGH = 'so ledger reads and writes no meter log through it';
+
+/** The meter log of the task `slug` of `repo` in the folder of meter logs `root`: by repo key and slug alone, wherever its record is. */
+export const meterLogFile = (root: string, repo: string, slug: string): string => path.join(root, folderOf(repo), `${entryName(slug)}${METER_LOG}`);
+
+const unreadableFolder = (folder: string, error: unknown): never => fail(`${folder} cannot be read, so the meter logs in it are not known: ${(error as Error).message}`);
+const unreadableLog = (file: string, error: unknown): never => fail(`${file} cannot be read, so its meter events are not known: ${(error as Error).message}`);
+const noPlainLog = (file: string): never => fail(`${file} is no plain file, ${NOT_THROUGH}.`);
+
+/**
+ * Whether `folder`, the folder of meter logs or a repo folder in it, is there. A Failure for a symbolic link or anything
+ * else but a folder, as a log read or written through it could be anywhere.
+ */
+function hasMeterFolder(folder: string): boolean {
+  let found: Stats | undefined;
+  try {
+    found = lstatSync(folder, { throwIfNoEntry: false });
+  } catch (error) {
+    return unreadableFolder(folder, error);
+  }
+  if (found?.isSymbolicLink()) fail(`${folder} is a symbolic link, ${NOT_THROUGH}. Replace it with a folder.`);
+  if (found !== undefined && !found.isDirectory()) fail(`${folder} is no folder, ${NOT_THROUGH}.`);
+  return found !== undefined;
+}
+
+/** The entries of the folder of meter logs or a repo folder in it; a Failure when it cannot be read, which is not empty. */
+function meterEntries(folder: string): Dirent[] {
+  try {
+    return readdirSync(folder, { withFileTypes: true });
+  } catch (error) {
+    return unreadableFolder(folder, error);
+  }
+}
+
+/** The text of the meter log `file` in the folder of meter logs `root`, empty when there is none. */
+function logText(root: string, file: string): string {
+  if (!hasMeterFolder(root) || !hasMeterFolder(path.dirname(file))) return '';
+  let descriptor: number;
+  try {
+    // A link put in place of the log is never followed, and a FIFO there does not block the open.
+    descriptor = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if (code(error) === 'ENOENT') return '';
+    return code(error) === 'ELOOP' ? noPlainLog(file) : unreadableLog(file, error);
+  }
+  try {
+    if (!fstatSync(descriptor).isFile()) noPlainLog(file);
+    return readFileSync(descriptor, 'utf8');
+  } catch (error) {
+    if (error instanceof Failure) throw error;
+    return unreadableLog(file, error);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+/** Appends `text` to the meter log `file`, which it makes when it is not there, never through a symbolic link. */
+function appendToLog(file: string, text: string): void {
+  let descriptor: number;
+  try {
+    descriptor = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    return code(error) === 'ELOOP' ? noPlainLog(file) : fail(`${file} cannot be written, so no meter event was added: ${(error as Error).message}`);
+  }
+  try {
+    writeFileSync(descriptor, text);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+/** Meter logs as a folder that holds <repo folder>/<slug>.jsonl, one JSON Lines file a task, to which each append adds lines. */
+export function meterFolder(root: string): MeterLog {
+  const linesOf = (file: string): string[] => logText(root, file).split('\n');
+  return {
+    read: (repo, slug) => meterLogEvents(linesOf(meterLogFile(root, repo, slug))),
+    append: (repo, slug, events) => {
+      const checked = checkedMeterEvents(events);
+      if (checked.length === 0) return [];
+      const file = meterLogFile(root, repo, slug);
+      for (const folder of [root, path.dirname(file)]) if (!hasMeterFolder(folder)) mkdirSync(folder, { recursive: true });
+      return withLock(file, () => {
+        const text = logText(root, file);
+        const added = unseenMeterEvents(meterLogEvents(text.split('\n')), checked);
+        if (added.length === 0) return [];
+        pauseForTest();
+        // After a line a write cut short, which reads leave out, so the first line added is not joined to it.
+        appendToLog(file, (text === '' || text.endsWith('\n') ? '' : '\n') + added.map(meterLine).join(''));
+        return added;
+      });
+    },
+    remove: (repo, slug, events) => {
+      const held = heldBy(checkedMeterEvents(events));
+      const file = meterLogFile(root, repo, slug);
+      const folder = path.dirname(file);
+      if (!hasMeterFolder(root) || !hasMeterFolder(folder)) return true;
+      const gone = withLock(file, () => {
+        const lines = linesOf(file).filter((line) => line !== '');
+        const kept = lines.filter((line) => {
+          const event = lineEvent(line);
+          return event === undefined || !held(event);
+        });
+        if (kept.length === 0) rmSync(file, { force: true });
+        else if (kept.length < lines.length) writeAtomic(file, kept.map((line) => `${line}\n`).join(''));
+        return kept.length === 0;
+      });
+      return leaving(folder, gone);
+    },
+    logs: () =>
+      (hasMeterFolder(root) ? meterEntries(root) : [])
+        .filter((entry) => !entry.isFile() && hasMeterFolder(path.join(root, entry.name)))
+        .flatMap(({ name: folder }) =>
+          meterEntries(path.join(root, folder)).flatMap((entry) => {
+            const slug = entry.name.slice(0, -METER_LOG.length);
+            if (!entry.name.endsWith(METER_LOG) || !isEntryName(slug)) return [];
+            if (!entry.isFile()) noPlainLog(path.join(root, folder, entry.name));
+            return [{ repo: repoOf(folder), slug }];
+          }),
+        )
+        .sort((a, b) => byCodeUnit(a.repo, b.repo) || byCodeUnit(a.slug, b.slug)),
+  };
+}
+
 /**
  * A move between repo folders, on one disk, links a ledger file at the target and then removes it from the source, and
  * renames an evidence folder. `link`, `rename` and `device` are for tests, to act out a folder on another disk.
@@ -360,7 +485,7 @@ export function fileStore(paths: LedgerPaths, options: FileStoreOptions = {}): L
   return { ...fileStoreAt(fileStoreRoots(paths), options), host: validHost(paths.home), ownHosts: ownHosts(paths.home) };
 }
 
-/** Where the file store under ~/.claude keeps its ledgers, old task list, aliases, label colours, host records and fleet settings. */
+/** Where the file store under ~/.claude keeps its ledgers, old task list, aliases, label colours, host records, fleet settings and meter logs. */
 export function fileStoreRoots({ home }: LedgerPaths): FileRoots {
   const claude = path.join(home, '.claude');
   const archive = path.join(claude, 'ledger-archive');
@@ -375,6 +500,7 @@ export function fileStoreRoots({ home }: LedgerPaths): FileRoots {
     // Not ledger-hosts: ~/.claude/ledger-hosts.json is the list of this machine's own host labels, which is never synced.
     hosts: path.join(claude, 'ledger-host-records'),
     fleet: path.join(claude, 'ledger-fleet-settings.json'),
+    meter: path.join(claude, 'ledger-meter'),
   };
 }
 
@@ -772,5 +898,6 @@ export function fileStoreAt(roots: FileRoots, { link = linkSync, rename = rename
     labels: labelFolder(roots.labels),
     hosts: hostFolder(roots.hosts),
     fleet: fleetFile(roots.fleet),
+    meter: meterFolder(roots.meter),
   };
 }

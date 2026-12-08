@@ -570,7 +570,8 @@ Three stores implement the interfaces:
   the clone holds commits not pushed yet. `LEDGER_NO_BACKGROUND_SYNC=1` turns
   it off; `ledger serve` sets it for its reads. Only the ledgers, the label colours in
   `labels/<label>.json`, the host records in `hosts/<host>.json`, the fleet
-  settings in `fleet/settings.json`, a `.ledger-data` marker and a `.gitignore` are
+  settings in `fleet/settings.json`, the meter logs in
+  `meter/<repo folder>/<slug>.jsonl`, a `.ledger-data` marker and a `.gitignore` are
   committed. Evidence, the old task list and the repo aliases stay on this
   machine.
 
@@ -623,6 +624,9 @@ conflicted file:
   over a side that holds anything else: text that is no fleet settings, or
   settings that break the rules. When both sides hold such text, the conflict
   is for a person.
+- `meter/<repo folder>/<slug>.jsonl`, as when two machines appended to the meter
+  log of one task before either synced: it stages every line of both sides
+  once, the remote's first, as a log only grows (D76 in LLP 0001).
 - An archive file both sides changed from the copy they shared: the remote's
   bytes win. An archive copy is never changed. Two different copies that each
   side added under one name, as when two machines retire one slug on one day,
@@ -1809,6 +1813,7 @@ the operator approves it.
 | Label colours (D53), `{"colour": <palette index>, "firstUsed": <ISO time>}` a label | `~/.claude/ledger-labels/<label>.json` | `~/.claude/ledgers.db`, table `labels` | `~/.claude/ledger-data/labels/<label>.json`, committed |
 | Host records (D63), one a machine, as `ledger hosts` lists them | `~/.claude/ledger-host-records/<host>.json` | `~/.claude/ledgers.db`, table `hosts` | `~/.claude/ledger-data/hosts/<host>.json`, committed |
 | Fleet settings (D75), `{"writtenAt": <ISO time>, "dispatch": {...}}`, as `ledger fleet` changes them | `~/.claude/ledger-fleet-settings.json` | `~/.claude/ledgers.db`, table `fleet` | `~/.claude/ledger-data/fleet/settings.json`, committed |
+| Meter logs (D76), one a task, a stage, question or clear point event a line | `~/.claude/ledger-meter/<repo folder>/<slug>.jsonl` | `~/.claude/ledgers.db`, table `meter_events`, an event a row | `~/.claude/ledger-data/meter/<repo folder>/<slug>.jsonl`, committed: a stage line in its own commit after the stage's commit, a question or clear point line with the next commit the ledger makes |
 | Active ledger | `~/.claude/ledger-active/<repo key>/<slug>.json` | `~/.claude/ledgers.db`, table `records` | `~/.claude/ledger-data/active/<repo key>/<slug>.json`, committed |
 | Store setting | `~/.claude/ledger-settings.json` | the same file | the same file |
 

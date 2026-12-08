@@ -63,6 +63,18 @@ function ledgerAsyncWith(h: string, cwd: string, env: NodeJS.ProcessEnv, ...args
 
 const together = (count: number, run: (index: number) => Promise<Ran>): Promise<Ran[]> => Promise.all(Array.from({ length: count }, (_, index) => run(index)));
 
+/** Each line of the meter log of `slug`, or each row the database keeps of it, as written: no read dedupes them. */
+function meterLines(h: string, storage: Storage, key: string, slug: string): string[] {
+  if (storage === 'file') return readFileSync(path.join(h, '.claude/ledger-meter', encodeURIComponent(key), `${slug}.jsonl`), 'utf8').split('\n').filter((line) => line !== '');
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  const db = new DatabaseSync(path.join(h, '.claude/ledgers.db'), { readOnly: true });
+  try {
+    return db.prepare('SELECT event FROM meter_events WHERE repo = ? AND slug = ?').all(key, slug).map((row) => String((row as { event: unknown }).event));
+  } finally {
+    db.close();
+  }
+}
+
 const shown = (runs: Ran[]): string => runs.map(({ status, stderr }, index) => `run ${index}: exit ${status} ${stderr.trim()}`).join('\n');
 
 for (const storage of ['file', 'sqlite'] as const) {
@@ -100,6 +112,18 @@ for (const storage of ['file', 'sqlite'] as const) {
         }
       });
     }
+  });
+
+  test(`${storage} store: of ${PROCESSES} meter appends of one question at once, exactly one adds it, and the log holds it once`, { skip }, async (t) => {
+    const { h, app, key } = setup(t, storage);
+    ok(ledger(h, app, 'task', 'new', 'idea'));
+    for (let round = 0; round < ROUNDS; round++) {
+      const asked = `2030-06-15T12:0${round}:00.000Z`;
+      const runs = await together(PROCESSES, () => ledgerAsync(h, app, 'task', 'meter', 'question', '--task', 'idea', '--asked', asked));
+      assert.deepEqual(runs.map(({ status, stderr }) => [status, stderr]), runs.map(() => [0, '']), shown(runs));
+      assert.equal(runs.filter(({ stdout }) => stdout.startsWith('Added the question')).length, 1, `round ${round}: one run adds the question\n${shown(runs)}`);
+    }
+    assert.equal(meterLines(h, storage, key, 'idea').length, ROUNDS, 'the log holds a question more than once');
   });
 
   test(`${storage} store: ledger parent add runs at once on one parent list every child`, { skip }, async (t) => {

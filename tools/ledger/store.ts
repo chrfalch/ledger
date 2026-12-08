@@ -5,6 +5,7 @@ import { holdsAnything } from './files.js';
 import type { FleetSettings } from './fleet.js';
 import type { HostRecord } from './hosts.js';
 import type { LabelColour, LabelRegistry } from './labels.js';
+import type { MeterEvent } from './meter-log.js';
 import { isRepoKey } from './repo-key.js';
 
 /**
@@ -322,6 +323,29 @@ export interface Fleet {
   remove(expected?: FleetSettings): boolean;
 }
 
+/**
+ * The meter log of each task: its dated events, kept apart from its record by repo key and slug, so the record stays as
+ * an older ledger reads it, and starting, retiring or moving the record never touches the log. A log only grows, but for
+ * a migrate that moves it to another store. A log that cannot be read is an error, never an empty log.
+ */
+export interface MeterLog {
+  /** The events of the log of `slug`, as meterEvents gives them; a line or row that is no meter event is left out. None for a slug with no log. */
+  read(repo: string, slug: string): MeterEvent[];
+  /**
+   * Appends each of `events` that tells what the log does not (unseenMeterEvents), and gives those; two appends at once
+   * never add one event twice. Throws, and appends nothing, when any of `events` is no meter event. `batched`, git
+   * storage makes no commit for it: the next commit, which takes every change of the clone, takes it too.
+   */
+  append(repo: string, slug: string, events: readonly MeterEvent[], options?: { batched?: boolean }): MeterEvent[];
+  /**
+   * Takes out of the log of `slug` each event that `events` hold (heldBy), and gives whether the log is gone: an event
+   * that tells more stays, and so does a line or row that is no meter event.
+   */
+  remove(repo: string, slug: string, events: readonly MeterEvent[]): boolean;
+  /** The repo key and slug of each log, sorted by key and then slug. */
+  logs(): { repo: string; slug: string }[];
+}
+
 /** An old repo key and the key that replaced it. */
 export type Alias = readonly [old: string, key: string];
 
@@ -360,7 +384,7 @@ export function needsAlias(entries: Iterable<readonly [string, unknown]>, old: s
   return current === undefined;
 }
 
-/** Stores backlog and active records, archive copies, aliases, label colours, host records and the fleet settings. */
+/** Stores backlog and active records, archive copies, aliases, label colours, host records, the fleet settings and meter logs. */
 export interface LedgerStore {
   backlog: Backlog;
   active: Active;
@@ -369,6 +393,7 @@ export interface LedgerStore {
   labels: Labels;
   hosts: Hosts;
   fleet: Fleet;
+  meter: MeterLog;
   /** The text of the task list older versions kept, undefined when there is none; only the one-time moves read it. */
   oldTaskList(): string | undefined;
   /**

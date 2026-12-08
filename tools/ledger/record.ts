@@ -234,7 +234,7 @@ function parseBase(value: string): TaskRecord['base'] {
   return commit.length === 0 ? { ref } : { ref, commit: commit.join(' @ ') };
 }
 
-const isIsoTime = (text: string): boolean => !Number.isNaN(Date.parse(text)) && new Date(text).toISOString() === text;
+export const isIsoTime = (text: string): boolean => !Number.isNaN(Date.parse(text)) && new Date(text).toISOString() === text;
 const REVIEW = /^(\S+) (approve|changes-required), ([1-9]\d*) runs?(, split)?$/;
 
 const showReview = ({ at, verdict, runs, split }: ReviewEvent): string => `${at} ${verdict}, ${runs} run${runs === 1 ? '' : 's'}${split ? ', split' : ''}`;

@@ -5,6 +5,9 @@ import type { Claim, ListedTask } from './ledger'
 /** The longest `$.process.run` allows. A retire or prune of a big worktree outlasts the default, and a kill midway skips steps. */
 export const LONG_TIMEOUT_MS = 600_000
 
+/** A question box waits on its meter call before it hands the answer back, so a slow ledger must not hold the box up. */
+export const METER_TIMEOUT_MS = 3_000
+
 export const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 const parentFolder = (folder: string): string => folder.slice(0, folder.lastIndexOf('/')) || '/'
