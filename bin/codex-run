@@ -4,19 +4,19 @@
 # Usage: codex-run start <prompt-file> -- <codex args...>
 #          Starts `codex <codex args...> -` with the prompt on stdin, prints the run directory, returns at once.
 #          Exits 1 when the run did not start within CODEX_RUN_START_SECONDS (default 10).
-#        codex-run wait <dir>
-#          Waits up to CODEX_RUN_WAIT_SECONDS (default 540) for the run to end, polling every
-#          CODEX_RUN_POLL_SECONDS (default 5), then prints its state, exit status and output tail.
+#        codex-run wait [--wait <seconds>] <dir>
+#          Waits until the run ends, at most --wait seconds, else CODEX_RUN_WAIT_SECONDS, else 540.
+#          Then prints its state, exit status and output tail.
 #          Exits 0 when done, 1 when failed or killed, 2 when still running.
-# Both exit 64 on a usage error. The run directory holds prompt, output, lock, claimed, pid, and on
-# exit: exit and done.
+# Both exit 64 on a usage error. The run directory holds prompt, output, lock, supervisor, claimed,
+# pid, and on exit: exit and done.
 # claimed is made by the run as it starts, or by start when it gives up waiting. mkdir is atomic, so
 # only one of them makes it, and the run starts Codex only if it did.
 set -eu
 
 usage() {
   echo "usage: codex-run start <prompt-file> -- <codex args...>" >&2
-  echo "       codex-run wait <dir>" >&2
+  echo "       codex-run wait [--wait <seconds>] <dir>" >&2
   exit 64
 }
 
@@ -61,6 +61,8 @@ start() {
   # starting shell's group misses it, and once this script exits, init adopts it.
   # The lock is taken on fd 9 before pid is written, and Codex inherits fd 9, so the lock is held
   # for as long as any process of the run lives, even after the supervising shell dies.
+  # The supervisor lock on fd 8 is closed for Codex, so it is free once this shell ends, even when
+  # Codex leaves a process behind that would hold the lock on fd 9 for much longer.
   perl -MPOSIX -e 'POSIX::setsid() != -1 or die "codex-run: setsid: $!\n"; exec @ARGV or die "codex-run: exec: $!\n"' \
     bash -c '
       dir=$1
@@ -68,6 +70,8 @@ start() {
       # Bash does not exit on a failed exec redirection; a stale fd 9 from the caller would hold no lock of ours.
       exec 9> "$dir/lock" || exit 1
       perl -MFcntl=:flock -e "flock(STDIN, LOCK_EX) or die qq(codex-run: lock: \$!\n)" <&9 || exit 1
+      exec 8> "$dir/supervisor" || exit 1
+      perl -MFcntl=:flock -e "flock(STDIN, LOCK_EX) or die qq(codex-run: supervisor lock: \$!\n)" <&8 || exit 1
       mkdir "$dir/claimed" 2>/dev/null || { echo "codex-run: start gave up on this run, so Codex was not started"; exit 1; }
       if ! echo $$ > "$dir/pid"; then
         echo "codex-run: could not write $dir/pid, so Codex was not started"
@@ -76,7 +80,7 @@ start() {
         exit 1
       fi
       status=0
-      codex "$@" - < "$dir/prompt" || status=$?
+      codex "$@" - < "$dir/prompt" 8>&- || status=$?
       echo "$status" > "$dir/exit"
       touch "$dir/done"
     ' codex-run "$dir" "$@" < /dev/null >> "$dir/output" 2>&1 &
@@ -111,15 +115,49 @@ alive() {
   perl -MFcntl=:flock -e 'open(my $f, "<", $ARGV[0]) or exit 1; exit(flock($f, LOCK_SH | LOCK_NB) || !$!{EWOULDBLOCK})' "$1/lock"
 }
 
+# Blocks until the lock file $1 is free, or until the monotonic deadline $2. A shared lock, like
+# alive's, so concurrent waits do not block each other. With no lock file there is no run holding
+# one, so it returns at once.
+await_unlocked() {
+  perl -MFcntl=:flock -MTime::HiRes=alarm,clock_gettime,CLOCK_MONOTONIC -e '
+    open(my $f, "<", $ARGV[0]) or exit;
+    my $left = $ARGV[1] - clock_gettime(CLOCK_MONOTONIC);
+    exit if $left <= 0;
+    $SIG{ALRM} = sub { exit };
+    alarm $left;
+    flock($f, LOCK_SH);
+  ' "$1" "$2" || true
+}
+
+# The supervisor lock frees as soon as the supervising shell has written done. If it frees without
+# done, the shell died and Codex may live on, so the run's own lock decides. Run directories from
+# before the supervisor lock have no such file, and go straight to the run's lock.
+await_end() {
+  local deadline
+  deadline=$(deadline_in "$2")
+  [ -f "$1/supervisor" ] && await_unlocked "$1/supervisor" "$deadline"
+  [ -f "$1/done" ] || await_unlocked "$1/lock" "$deadline"
+}
+
+is_positive_number() {
+  local number='^([0-9]+|[0-9]*\.[0-9]+)$' nonzero='[1-9]'
+  [[ $1 =~ $number && $1 =~ $nonzero ]]
+}
+
 wait_for() {
+  local cap
+  if [ "${1:-}" = --wait ]; then
+    [ $# -ge 2 ] && is_positive_number "$2" || usage
+    cap=$2
+    shift 2
+  else
+    cap=${CODEX_RUN_WAIT_SECONDS:-540}
+    is_positive_number "$cap" || { echo "codex-run: CODEX_RUN_WAIT_SECONDS is not a positive number of seconds: $cap" >&2; usage; }
+  fi
   [ $# -eq 1 ] || usage
   local dir=${1%/}
   [ -f "$dir/prompt" ] || { echo "codex-run: $dir is not a codex-run directory" >&2; usage; }
-  local deadline nap
-  deadline=$(deadline_in "${CODEX_RUN_WAIT_SECONDS:-540}")
-  while [ ! -f "$dir/done" ] && alive "$dir" && nap=$(nap_until "$deadline" "${CODEX_RUN_POLL_SECONDS:-5}"); do
-    sleep "$nap"
-  done
+  [ -f "$dir/done" ] || await_end "$dir" "$cap"
 
   # Ask alive first: the run writes done before it exits, so a run that ends between
   # the two checks is still seen as done, never as killed.

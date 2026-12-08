@@ -1686,3 +1686,22 @@ tells the parent to run `/ledger:go <parent>`, which starts the next children
 in T3. It wakes the thread also when the parent runs on
 another machine, where this machine has only a read-only copy of its ledger.
 With no thread, the retire says to continue the parent in its own session.
+
+## 2026-12-08 — `codex-run wait` blocks on the run's lock
+
+**Wait no longer polls.** `codex-run wait` used to check the run every five
+seconds, so a wrapper heard that Codex had ended up to five seconds late, on
+every run. FreeHand measured waiting on a fixed timeout as its largest single
+waste. Now wait blocks with a shared `flock` on the supervisor lock, which the
+run's shell holds until it has written `done`. Codex does not inherit that lock,
+so a process Codex leaves behind cannot hold the wait open. If the lock frees
+without `done`, the shell died and Codex may live on, so wait blocks on the
+run's own lock for the rest of the cap. An alarm at the cap ends either block.
+A wait that finds `done` does not block, and a run directory without a
+supervisor file waits on the run's own lock alone.
+
+**`--wait <seconds>` sets the cap for one call.** It overrides
+`CODEX_RUN_WAIT_SECONDS`, whose default stays 540, so the wrappers' 9-minute
+wait under a 10-minute Bash timeout is unchanged. A cap that is not a positive
+number is a usage error, since it would turn off the alarm.
+`CODEX_RUN_POLL_SECONDS` is gone.
