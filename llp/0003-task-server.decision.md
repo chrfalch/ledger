@@ -326,12 +326,107 @@ range is raised to match for the whole CLI: one supported Node range is simpler
 than a CLI that installs but whose page cannot build. [observed]
 (tools/ledger/web-build.ts)
 
-The graph's Re-layout button tries each row width and picks the one whose
-graph shape is nearest the shape of the pane. It then lays the graph out
-fresh and fits the view to it. The width also wraps the rows inside open
-nests: the sibling nests and the cards in each level row. The width stays
-through data refreshes. A filter change or a page reload drops it. A resize
-alone changes nothing.
+The graph is placed by ELK's layered layout (elkjs), not by code of our own.
+The hand layout wrapped a long level onto a second line that read as another
+level, placed cards with no regard to what they wait for, and drew arrows
+through the cards of the levels they skip. [observed] (web/src/taskgraph.ts)
+Dagre was the other choice. It handles nested boxes poorly, and an open
+parent is a box with its children inside. [inferred]
+
+`taskGraph` stays synchronous and says what is shown. `layoutGraph` places it.
+ELK's layout is asynchronous, and it runs in the page's main thread from
+`elk.bundled.js`, with no web worker, so the same code runs in the tests under
+Node. The page keeps the last drawing up until a new one lands, so no card is
+drawn before it has a place. A layout ELK rejects is logged and keeps the
+last drawing; with none, the page says it could not lay the graph out. ELK
+adds about 445 kB to the built page gzipped, of about 642 kB in all.
+[observed] (web/src/taskgraph.ts, web/src/taskgraph.tsx)
+
+Each dependency level is a row, at the top and inside each open nest. We pick
+the rows and give them to ELK as partitions; ELK orders each row, places the
+cards and routes the arrows. A wait across a nest's border is drawn to the
+border, so every drawn arrow joins two nodes of one nest, or an open parent
+and a node directly inside it, and each nest is laid out on its own, inside
+out. A wait between an open parent and a node inside it runs inside the
+parent, from just under its heading or down to its bottom edge; ELK fails on a
+port of the parent wired to a node inside it whose row is not the first or the
+last, so that end is a point of no size in a row of its own. A wait into the
+parent is then taken on to its bottom edge, at the nearest spot a port's gap
+from where the parent's own arrows leave it and from the other such waits, so
+no two ends meet. An open nest is wide enough for an arrow end every port's gap
+along its top and its bottom edge, a wait into it from inside counted twice, as
+ELK squeezes together ports that do not fit. A nest drawn by its children alone
+left a 24-arrow parent's ends 1.5 px apart. While ELK packs the parent's own
+ports a port's gap apart, as it did in every case tried, that width leaves each
+wait into the parent a free spot. Should no spot be free, the end goes a port's
+gap past the outermost one, off the parent but on no other end. In a loop of
+waits, a wait that a walk in slug order finds leading back counts the other
+way round, so no wait joins two cards of one row. A row that holds a card in
+a loop, or a card that waits on itself, is headed "Level n · in a loop": such a
+card waits on itself, so neither "waits for nothing" nor a count of waits is
+true. Parent links that close a loop of parents are left out, in slug order,
+so every nest has an outermost one. The chain of parents above a card is
+followed to that outermost one however long it is: cut short at 64, it made a
+card inside a nest stand for it at the top, and ELK rejected a wait drawn to
+that card, so a nest 65 deep lost the drawing. Each arrow is routed orthogonally, around
+the cards, with rounded corners. It leaves and enters a card at a port of its
+own, so the arrows into one card end at different points. [observed]
+(web/src/taskgraph.ts)
+
+A refresh of the same view gives ELK the last position of each card. ELK keeps
+the left-to-right order of those cards and finds the best place for a new one.
+A card that changed row, or came out of the Not linked grid, is placed afresh,
+as its old place says nothing about its new row. ELK reads more than the order
+of the positions: it also reads the order its input lists the cards in. A
+refresh after a card left the grid once gave ELK the same position order with
+another list order, and the cards moved on the refresh after. So ELK's input is
+built from that order and from which cards had a place: each card's position is
+its place in the last drawing's order, and the cards are listed in that order.
+[confirmed] (web/src/taskgraph.ts)
+
+Each drawing keeps ELK's placement, with the input a fresh layout of its graph
+at its bound gives ELK: the rows, the order of their cards, the nests, the
+arrows and the sizes, and no position. The page passes the placement back with
+the positions. When the refreshed graph at the same bound has that same fresh
+input, the placement is kept as it is and ELK is not run, so a refresh with
+nothing changed moves nothing, whatever ELK would do. This is the promise; it
+does not rest on ELK. A key read back from the drawing broke it: ELK set a card
+a hair below its rowmates, the offset under the row headings rounded that away,
+and the refresh moved cards. [confirmed] (web/src/taskgraph.ts,
+web/src/taskgraph.tsx; tested with a stand-in ELK that moves each row's cards
+along on every call, and with one that sets a card a hair below its rowmates,
+before and after a refresh that changed something)
+
+A layout is also laid out again from its own drawing until that drawing, read
+back as a refresh reads it, gives the input it came from, for at most four
+passes. When the search ends before the cap, a refresh given only the positions
+asks ELK for the last pass again, and ELK has laid an input out the same way
+each time it was tried, so such a refresh has moved nothing too. That rests on
+ELK: past the cap, or with an ELK that lays an input out another way, it can
+move cards. [observed] (tested over 40 random boards with waits dropped and
+added, bounds none and 3; stress runs of 450 refresh pairs, and of 60 chains
+of eight changes each refreshed three times, moved nothing)
+
+The graph's Re-layout button tries each width bound and picks the one whose
+graph shape is nearest the shape of the pane. A width bound is the most cards
+in one row. A level with more cards becomes several rows, each a row of the
+layout, so the arrows route around them; a row is never wrapped. Each row is
+headed by its own cards, with its own counts, and a further row whose heading
+would repeat the one above reads "Level n · continued". ELK's own
+bounded layering, Coffman-Graham, was tried and dropped: it fills its rows from
+the bottom up, so a task that waits for nothing sinks away from what it feeds.
+The bound holds inside open nests too, and sets the columns of the Not linked
+grid. Bounds above the widest level change only the grid, so ELK is run only
+up to that one. It stays through data refreshes. A filter change or a page reload drops
+it. A resize alone changes nothing. Re-layout lays the graph out fresh and
+fits the view to it. A press while the search runs is ignored. A result is
+dropped when, while it searched, the filters changed, even to ones that show
+the same cards, or the cards, nests or arrows shown changed, or the cards with
+no arrow split into other groups of the Not linked grid, or the order a fresh
+layout gives the cards changed: a task that finishes while done tasks are
+shown unblocks nothing from then on, and goes behind the cards that still do.
+A refresh that changes only what cards say, and not their order, keeps it, so
+a busy board does not drop every result.
 [observed] (web/src/taskgraph.ts, web/src/taskgraph.tsx)
 
 In every layout but the wide one, the graph keeps the height of the page. A

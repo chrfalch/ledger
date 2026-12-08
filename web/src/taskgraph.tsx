@@ -1,4 +1,4 @@
-import { Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, useOptionsStore, useReactFlow, useViewportStore, type Node, type NodeProps } from '@xyflow/react';
+import { BaseEdge, Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, useOptionsStore, useReactFlow, useViewportStore, type EdgeProps, type Node, type NodeProps } from '@xyflow/react';
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import type { BoardTask, TaskBoard } from '../../tools/ledger/board.ts';
 import { cardState, type CardState, type StateFilter } from './cardstate.ts';
@@ -11,14 +11,19 @@ import {
   blockedBy,
   fitKey,
   fitKeyOf,
-  fittedColumns,
+  fittedWidthBound,
   GROUP_HEADING_HEIGHT,
   hoverAfter,
+  layoutAfter,
   keptInView,
+  layoutGraph,
   layoutOf,
   overlayAfter,
   paneWatchAfter,
   problemsLabel,
+  relayoutKey,
+  ROUTED_EDGE,
+  roundedPath,
   SCROLL,
   controlScrollFor,
   searchFocus,
@@ -33,12 +38,14 @@ import {
   type Ghost,
   type GhostNode,
   type GraphBand,
+  type GraphEdge,
   type GraphOverlay,
   type GraphProblems,
   type Heading,
+  type LaidOutGraph,
   type OverlayEvent,
   type PaneWatch,
-  type PreviousLayout,
+  type TaskGraph,
   type TaskNode,
 } from './taskgraph.ts';
 
@@ -46,6 +53,7 @@ import {
 type BandNode = Node<Pick<Heading, 'title' | 'count'> & { tally: Pick<AreaHeading, 'done' | 'ready'> | null }, 'band'>;
 type GroupNode = Node<Pick<BandHeading, 'band' | 'title' | 'count'>, 'groupHeading'>;
 type GraphNode = TaskNode<BoardTask> | GhostNode | BandNode | GroupNode;
+type ModelNode = TaskGraph<BoardTask>['nodes'][number];
 
 interface CardActions {
   board: TaskBoard;
@@ -231,6 +239,13 @@ function sizedWithHandles(width: number, height: number): Pick<Node, 'measured' 
 
 const nodeTypes = { task: TaskCardNode, ghost: GhostCardNode, band: BandHeadingNode, groupHeading: GroupHeadingNode };
 
+/** A wait drawn along the route the layout found for it, its corners rounded. */
+function RoutedEdge({ data, markerEnd, style }: EdgeProps<GraphEdge>) {
+  return data?.points ? <BaseEdge path={roundedPath(data.points)} markerEnd={markerEnd} style={style} /> : null;
+}
+
+const edgeTypes = { [ROUTED_EDGE]: RoutedEdge };
+
 const FIT = { padding: 0.08, maxZoom: 1 };
 
 /** Fits the graph when `fitOn` changes; a live update keeps the viewer's pan and zoom. */
@@ -270,12 +285,12 @@ function KeepSelectedInView({ selected, panelOpen, onMove }: { selected: string 
   return null;
 }
 
-/** Hands the flow pane's width over its height to `onRelayout`. */
-function RelayoutButton({ onRelayout }: { onRelayout: (aspect: number) => void }) {
+/** Hands the flow pane's width over its height to `onRelayout`; busy while the last press is still being laid out. */
+function RelayoutButton({ busy, onRelayout }: { busy: boolean; onRelayout: (aspect: number) => void }) {
   const width = useViewportStore((s) => s.width);
   const height = useViewportStore((s) => s.height);
   return (
-    <button className="status-chip" disabled={!width || !height} title="Lay the graph out again to fit the window" onClick={() => onRelayout(width / height)}>
+    <button className="status-chip" disabled={busy || !width || !height} aria-busy={busy} title="Lay the graph out again to fit the window" onClick={() => onRelayout(width / height)}>
       Re-layout
     </button>
   );
@@ -404,7 +419,7 @@ function ProblemsChip({ problems, open, onToggle }: { problems: GraphProblems; o
 }
 
 /** A card's name selects it; a ghost's shows its slug and, muted, its repo. */
-function NodeName({ id, node, onSelect }: { id: string; node: TaskNode<BoardTask> | GhostNode | undefined; onSelect: (slug: string) => void }) {
+function NodeName({ id, node, onSelect }: { id: string; node: ModelNode | undefined; onSelect: (slug: string) => void }) {
   if (node?.type === 'task')
     return (
       <button type="button" className="link" onClick={() => onSelect(id)}>
@@ -421,7 +436,7 @@ function NodeName({ id, node, onSelect }: { id: string; node: TaskNode<BoardTask
   );
 }
 
-function ProblemsPanel({ problems: { loops, implied }, nodes, onSelect, over }: { problems: GraphProblems; nodes: readonly (TaskNode<BoardTask> | GhostNode)[]; onSelect: (slug: string) => void; over: boolean }) {
+function ProblemsPanel({ problems: { loops, implied }, nodes, onSelect, over }: { problems: GraphProblems; nodes: readonly ModelNode[]; onSelect: (slug: string) => void; over: boolean }) {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const names = (ids: readonly string[], before: (i: number) => string) =>
     ids.map((id, i) => (
@@ -488,6 +503,50 @@ export function TaskGraphView(props: Props) {
   );
 }
 
+interface Laid {
+  view: string;
+  board: TaskBoard;
+  graph: LaidOutGraph<BoardTask>;
+  glide: boolean;
+}
+
+const NOTHING_LAID: Omit<LaidOutGraph<BoardTask>, 'placement'> = { nodes: [], edges: [], bands: [], unlinked: null, width: 0, implied: 0, folded: 0, problems: { loops: [], implied: [] } };
+
+/**
+ * The graph as ELK last laid it out. The last layout stays up until the next one lands, so no card is drawn before it
+ * has a place. A refresh in the same view lays the graph out from where its cards were, and they glide there; a new
+ * view, of other filters, another width bound or a Re-layout, starts afresh.
+ */
+function useLaidOut(model: TaskGraph<BoardTask>, board: TaskBoard, view: string, widthBound: number | undefined) {
+  const [state, dispatch] = useReducer(layoutAfter<Laid>, { drawing: undefined, failed: false });
+  const last = useRef<Laid>(undefined);
+  useEffect(() => {
+    if (!model.nodes.length) {
+      last.current = undefined;
+      dispatch({ type: 'empty' });
+      return;
+    }
+    let wanted = true;
+    const before = last.current?.view === view ? last.current : undefined;
+    layoutGraph(model, { previous: before && layoutOf(before.graph), placement: before?.graph.placement, widthBound }).then(
+      (graph) => {
+        if (!wanted) return;
+        last.current = { view, board, graph, glide: before !== undefined && before.board !== board };
+        dispatch({ type: 'laid', drawing: last.current });
+      },
+      (error: unknown) => {
+        if (!wanted) return;
+        console.error('Could not lay out the graph.', error);
+        dispatch({ type: 'failed' });
+      },
+    );
+    return () => {
+      wanted = false;
+    };
+  }, [model, board, view, widthBound]);
+  return state;
+}
+
 /** Inside the flow's provider, so its search box and its buttons can move the view. */
 function GraphView({ board, layout, panelOpen, selected, onSelect, onlyParent, onOnlyParent, filter, onFilter, stateFilter, onStateFilter, labelFilter, onLabelFilter, query, onQuery }: Props) {
   const compact = isCompact(layout);
@@ -507,27 +566,41 @@ function GraphView({ board, layout, panelOpen, selected, onSelect, onlyParent, o
   const filters = { status: filter, state: stateFilter, labels: labelFilter, onlyParent };
   const options = { foldDone: !showDone, collapsed: collapsedNests };
   const fitOn = fitKeyOf(filters, showDone);
-  // Re-layout's row width holds until the filters change; a resize alone lays nothing out again
-  const [fitted, setFitted] = useState<{ fitOn: string; columns: number }>();
+  // Re-layout's width bound holds until the filters change; a resize alone lays nothing out again
+  const [fitted, setFitted] = useState<{ fitOn: string; widthBound: number }>();
   const [relayouts, setRelayouts] = useState(0);
-  // dropped, not just ignored, so going back to the earlier filters does not bring the old width back
+  // dropped, not just ignored, so going back to the earlier filters does not bring the old bound back
   if (fitted && fitted.fitOn !== fitOn) setFitted(undefined);
-  const columns = fitted?.fitOn === fitOn ? fitted.columns : undefined;
+  const widthBound = fitted?.fitOn === fitOn ? fitted.widthBound : undefined;
+  // fitOn holds every filter and whether done tasks show, so these keys cover all the graph is made from
+  const model = useMemo(() => taskGraph(board.tasks, filters, options), [board, fitOn, collapsedNests]);
+  const relayoutOn = useMemo(() => relayoutKey(model, fitOn), [model, fitOn]);
+  const shownRelayoutOn = useRef(relayoutOn);
+  useEffect(() => {
+    shownRelayoutOn.current = relayoutOn;
+  }, [relayoutOn]);
+  const [fitting, setFitting] = useState(false);
   const relayout = (aspect: number) => {
-    setFitted({ fitOn, columns: fittedColumns(board.tasks, filters, options, aspect) });
-    setRelayouts((n) => n + 1);
+    if (fitting) return;
+    setFitting(true);
+    const searched = relayoutOn;
+    void fittedWidthBound(model, aspect)
+      .then(
+        (widthBound) => {
+          // other filters, or other cards, nests, arrows, Not linked groups or order of the cards while it searched: the
+          // bound would fit a graph no longer shown; a refresh that changes only what cards say, and not their order, keeps
+          // it, so a busy board does not drop every result
+          if (shownRelayoutOn.current !== searched) return;
+          setFitted({ fitOn, widthBound });
+          setRelayouts((n) => n + 1);
+        },
+        (error: unknown) => console.error('Could not fit the graph to the window.', error),
+      )
+      .finally(() => setFitting(false));
   };
-  const layOut = (previous?: PreviousLayout) => taskGraph(board.tasks, filters, { ...options, previous, columns });
-  // a refresh lays the graph out from where its cards were, and they glide there; a new filter or row width starts afresh
-  const [laid, setLaid] = useState(() => ({ board, fitOn, collapsedNests, columns, relayouts, graph: layOut(), glide: false }));
-  let current = laid;
-  if (laid.board !== board || laid.fitOn !== fitOn || laid.collapsedNests !== collapsedNests || laid.columns !== columns || laid.relayouts !== relayouts) {
-    const sameView = laid.fitOn === fitOn && laid.columns === columns && laid.relayouts === relayouts;
-    current = { board, fitOn, collapsedNests, columns, relayouts, graph: layOut(sameView ? layoutOf(laid.graph) : undefined), glide: sameView && laid.board !== board };
-    setLaid(current);
-  }
-  const { graph, glide } = current;
-  const shown = { type: 'shown', compact, problems: problemCount(graph.problems) } as const;
+  const { drawing: laid, failed: layoutFailed } = useLaidOut(model, board, `${fitOn} ${widthBound} ${relayouts}`, widthBound);
+  const graph = laid?.graph ?? NOTHING_LAID;
+  const shown = { type: 'shown', compact, problems: problemCount(model.problems) } as const;
   if (overlayAfter(overlay, shown) !== overlay) dispatchOverlay(shown);
   const shownKey = fitKey(graph);
   const [hover, dispatchHover] = useReducer(hoverAfter, undefined);
@@ -580,16 +653,16 @@ function GraphView({ board, layout, panelOpen, selected, onSelect, onlyParent, o
   const controls = filterControls(filterProps);
   const viewButtons = (
     <>
-      {graph.nodes.length > 0 && <RelayoutButton onRelayout={relayout} />}
-      {(graph.folded > 0 || showDone) && (
+      {model.nodes.length > 0 && <RelayoutButton busy={fitting} onRelayout={relayout} />}
+      {(model.folded > 0 || showDone) && (
         <button className="status-chip" aria-pressed={showDone} onClick={() => setShowDone(!showDone)}>
-          {showDone ? 'Fold done tasks' : `${graph.folded} done folded · show`}
+          {showDone ? 'Fold done tasks' : `${model.folded} done folded · show`}
         </button>
       )}
     </>
   );
-  const problemsChip = <ProblemsChip problems={graph.problems} open={overlay === 'problems'} onToggle={() => toggleOverlay('problems')} />;
-  const problemsPanel = overlay === 'problems' && <ProblemsPanel problems={graph.problems} nodes={graph.nodes} onSelect={onSelect} over={compact} />;
+  const problemsChip = <ProblemsChip problems={model.problems} open={overlay === 'problems'} onToggle={() => toggleOverlay('problems')} />;
+  const problemsPanel = overlay === 'problems' && <ProblemsPanel problems={model.problems} nodes={model.nodes} onSelect={onSelect} over={compact} />;
 
   return (
     <div className={compact ? 'board task-graph compact' : 'board task-graph'}>
@@ -642,36 +715,41 @@ function GraphView({ board, layout, panelOpen, selected, onSelect, onlyParent, o
             )}
           </>
         )}
-        <div className={glide ? 'task-graph-flow gliding' : 'task-graph-flow'} ref={zoomOnCommandScroll}>
-          {graph.nodes.length === 0 ? (
+        <div className={laid?.glide ? 'task-graph-flow gliding' : 'task-graph-flow'} ref={zoomOnCommandScroll}>
+          {model.nodes.length === 0 ? (
             <p className="muted small board-empty">{board.tasks.length ? 'No task matches the chosen filters.' : 'This repo has no Ledger tasks yet.'}</p>
+          ) : layoutFailed ? (
+            <p className="muted small board-empty">Could not lay out the graph.</p>
           ) : (
-            <CardActionsContext value={{ board, selected, onSelect, onToggleNest }}>
-              <ReactFlow<GraphNode>
-                nodes={nodes}
-                edges={focused.edges}
-                nodeTypes={nodeTypes}
-                onPaneClick={() => onSelect(undefined)}
-                onNodeMouseEnter={(_, node) => node.type === 'task' && dispatchHover({ type: 'enter', slug: node.id, shownKey })}
-                onNodeMouseLeave={() => dispatchHover({ type: 'leave' })}
-                onPaneMouseLeave={() => dispatchHover({ type: 'paneLeave' })}
-                onMoveStart={viewMoved}
-                nodesDraggable={false}
-                nodesConnectable={false}
-                nodesFocusable={false}
-                edgesFocusable={false}
-                elementsSelectable={false}
-                minZoom={0.1}
-                {...SCROLL}
-                proOptions={{ hideAttribution: true }}
-              >
-                <FitWhenLaidOut fitOn={`${fitOn} ${relayouts}`} onFit={viewMoved} />
-                {compact && <KeepSelectedInView selected={selected} panelOpen={panelOpen} onMove={viewMoved} />}
-                <Background gap={20} size={1} />
-                {/* These buttons move the view without a user event, so React Flow sends them no onMoveStart. */}
-                <Controls showInteractive={false} onFitView={viewMoved} onZoomIn={viewMoved} onZoomOut={viewMoved} />
-              </ReactFlow>
-            </CardActionsContext>
+            laid && (
+              <CardActionsContext value={{ board, selected, onSelect, onToggleNest }}>
+                <ReactFlow<GraphNode>
+                  nodes={nodes}
+                  edges={focused.edges}
+                  nodeTypes={nodeTypes}
+                  edgeTypes={edgeTypes}
+                  onPaneClick={() => onSelect(undefined)}
+                  onNodeMouseEnter={(_, node) => node.type === 'task' && dispatchHover({ type: 'enter', slug: node.id, shownKey })}
+                  onNodeMouseLeave={() => dispatchHover({ type: 'leave' })}
+                  onPaneMouseLeave={() => dispatchHover({ type: 'paneLeave' })}
+                  onMoveStart={viewMoved}
+                  nodesDraggable={false}
+                  nodesConnectable={false}
+                  nodesFocusable={false}
+                  edgesFocusable={false}
+                  elementsSelectable={false}
+                  minZoom={0.1}
+                  {...SCROLL}
+                  proOptions={{ hideAttribution: true }}
+                >
+                  <FitWhenLaidOut fitOn={laid.view} onFit={viewMoved} />
+                  {compact && <KeepSelectedInView selected={selected} panelOpen={panelOpen} onMove={viewMoved} />}
+                  <Background gap={20} size={1} />
+                  {/* These buttons move the view without a user event, so React Flow sends them no onMoveStart. */}
+                  <Controls showInteractive={false} onFitView={viewMoved} onZoomIn={viewMoved} onZoomOut={viewMoved} />
+                </ReactFlow>
+              </CardActionsContext>
+            )
           )}
         </div>
       </div>
