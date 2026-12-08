@@ -9,6 +9,7 @@ import { fileStore } from '../tools/ledger/file-store.js';
 import { Failure } from '../tools/ledger/failure.js';
 import { parseLedger } from '../tools/ledger/format.js';
 import { limitLockWaits, withLock } from '../tools/ledger/lock.js';
+import { meterOf } from '../tools/ledger/meter.js';
 import { namedMain, places } from '../tools/ledger/migrate-repo-ids.js';
 import { openStore } from '../tools/ledger/open-store.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
@@ -17,6 +18,7 @@ import { forgetRepoKeys } from '../tools/ledger/repo-key.js';
 import { repairStore, type RepairContext, type RepairOptions } from '../tools/ledger/repair.js';
 import { sqliteFile } from '../tools/ledger/sqlite-store.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
+import { backlogTasks } from '../tools/ledger/tasks.js';
 import { REPO } from './helpers.js';
 import { archivedTask, asCli, git, home, ledgerText, noSqlite, ok, repoKeyOf, repository, runInProcess, type Ran } from './ledger-core-fixtures.js';
 import { APP_KEY, machine, remote, runHere, setUpHere, today } from './ledger-git-fixtures.js';
@@ -438,6 +440,19 @@ test('store repair of a slug that two active records of the repo share exits 6 f
   assert.equal(ran.status, 6, `${ran.stdout}${ran.stderr}`);
   assert.match(ran.stderr, /2 active records of .* have the slug twin/);
   for (const name of ['twin', 'twin-copy']) assert.equal(parseLedger(store.active.read(key, name)?.text ?? '').location.lost, undefined, name);
+});
+
+test('store repair --remote records the alias for an old key that holds only a meter log, so the task of its slug reads that log', async (t) => {
+  const { h, app, key } = setup(t);
+  ok(await runInProcess(h, app, 'task', 'new', 'idea', '--goal', 'Later.'));
+  const old = 'github.com/me/old-app';
+  const event = { kind: 'question', at: '2030-06-15T12:00:00.000Z' } as const;
+  fileStore(ledgerPaths(h)).meter.append(old, 'idea', [event]);
+  ok(await runInProcess(h, app, 'store', 'repair', '--remote', old));
+  const store = fileStore(ledgerPaths(h));
+  assert.equal(store.aliases.read().get(old), key);
+  const idea = backlogTasks(store).find(({ slug }) => slug === 'idea') ?? assert.fail('no task idea');
+  assert.deepEqual(meterOf(store, idea), [event]);
 });
 
 test('store repair --remote fails for a key that has no task', async (t) => {

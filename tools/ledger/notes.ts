@@ -15,7 +15,7 @@ import { CITATION_ADVICE, realPath, SESSION_CITATION } from './paths.js';
 import { addOwnNotes, parseRecord, renderRecord, validateRecord, type Constraint, type Decision, type Question, type Step, type StepReport, type TaskRecord } from './record.js';
 import { runClock } from './run-io.js';
 import { checkTransition, stateOf } from './states.js';
-import { notOnThisMachine, type Task } from './tasks.js';
+import { notOnThisMachine, revivedCopy, type Task } from './tasks.js';
 import { cascadeText, currentTask, liveTask, readLedger, registerLabels, relabelDescendants, today, updateLedger, withLabels, type Context, type Linked } from './write.js';
 
 export const TAGS = ['observed', 'confirmed', 'inferred'] as const;
@@ -387,6 +387,8 @@ function takeOut(record: TaskRecord, slug: string, kind: Removable, n: number): 
     }
     case 'note': {
       if (record.notes[n - 1]?.startsWith('#')) fail(`Note ${n} of ${slug} is a copied heading, "${record.notes[n - 1]}"; remove it by editing the ledger's notes.`);
+      const revived = revivedCopy(record.notes[n - 1] ?? '');
+      if (revived !== undefined) fail(`Note ${n} of ${slug} says it revived ${revived}; it stays, as the meter of ${slug} tells its events from those of ${revived} by it.`);
       return takeAt(record.notes);
     }
   }

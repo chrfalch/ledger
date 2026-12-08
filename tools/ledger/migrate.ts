@@ -194,7 +194,7 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
   const settings = shownSettingsFile(paths.home);
   if (setting === to) line(`setting "storage" is already "${to}" in ${settings}`);
   else {
-    if (!dryRun) writeStorage(paths.home, to);
+    if (!dryRun) switchStorage(paths.home, from, to, setting);
     line(`${act('switched', 'switch')} "storage" from "${setting}" to "${to}" in ${settings}`);
   }
 
@@ -202,7 +202,7 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
   if (!removeSource) line(`kept the ${STORAGE_NAME[from]} as it was; --remove-source removes what was copied`);
   else {
     const wouldRemove = { backlog: backlog.length, active: active.length, archive: archive.length, hosts: hosts.length, fleet: fleet !== undefined, meters: meters.length };
-    removed = removedText(writing ? remove(source, { ...ledgers, hosts, fleet, meters: copiedMeters.meters, evidenceRoot, targetName: STORAGE_NAME[to] }, line) : wouldRemove);
+    removed = removedText(writing ? remove(source, target, { ...ledgers, hosts, fleet, meters: copiedMeters.meters, evidenceRoot, targetName: STORAGE_NAME[to] }, line) : wouldRemove);
     line(`${act('removed', 'remove')} ${removed} from the ${STORAGE_NAME[from]}`);
   }
 
@@ -236,7 +236,19 @@ function migrateFleet({ from, to, source, target, evidenceRoot, line, removeSour
   line(writing ? 'copied the fleet settings and checked that they read back the same' : 'would copy the fleet settings and check that they read back the same');
   if (!removeSource) line(`kept the ${fromName} as it was; --remove-source removes what was copied`);
   else if (!writing) line(`would remove the fleet settings from the ${fromName}`);
-  else if (remove(source, alone, line).fleet) line(`removed the fleet settings from the ${fromName}`);
+  else if (remove(source, target, alone, line).fleet) line(`removed the fleet settings from the ${fromName}`);
+}
+
+/** Switches the setting to `to` once the copy is in it; a failure says so, as the copy is complete and the source intact. */
+function switchStorage(home: string, from: Storage, to: Storage, setting: Storage): void {
+  try {
+    writeStorage(home, to);
+  } catch (error) {
+    const settings = shownSettingsFile(home);
+    needsOperator(
+      `ledger store migrate stopped: the copy in the ${STORAGE_NAME[to]} is complete and checked, but switching the setting failed: ${messageOf(error)}. "storage" in ${settings} still names "${setting}", and nothing was removed from the ${STORAGE_NAME[from]}. To finish, set "storage" to "${to}" in ${settings} by hand.`,
+    );
+  }
 }
 
 const slugPlaces = ['backlog', 'active'] as const;
@@ -266,10 +278,22 @@ type CopiedMeters = { meters: MeterCopy[]; late: number };
 
 const meterLogs = (source: LedgerStore | undefined): MeterCopy[] => source?.meter.logs().map(({ repo, slug }) => ({ repo, slug, events: source.meter.read(repo, slug) })) ?? [];
 
-/** The meter log of each task of `source`. A log that cannot be read stops the migrate before it copies anything, as its events are not known. */
+/**
+ * The meter log of each task of `source`. A log that cannot be read stops the migrate before it copies anything, as its
+ * events are not known, and so does one too large to read: Node throws a RangeError, ERR_FS_FILE_TOO_LARGE among them.
+ */
 function readMeterLogs(source: LedgerStore | undefined, sourceName: string): MeterCopy[] {
+  if (source === undefined) return [];
+  const read = ({ repo, slug }: { repo: string; slug: string }): MeterCopy => {
+    try {
+      return { repo, slug, events: source.meter.read(repo, slug) };
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      return fail(`The meter log of ${slug} in ${repo} is too large to read: ${error.message}.`);
+    }
+  };
   try {
-    return meterLogs(source);
+    return source.meter.logs().map(read);
   } catch (error) {
     if (!(error instanceof Failure)) throw error;
     return needsOperator(`ledger store migrate stopped, and nothing changed: not every meter log of the ${sourceName} can be read. ${error.message}`);
@@ -491,9 +515,10 @@ type Removed = { backlog: number; active: number; archive: number; hosts: number
 
 /**
  * Removes from `source` the ledgers, archive copies, host records, fleet settings and meter events that were copied and checked. A ledger or archive
- * copy that changed since the copy stays, evidence included, and so does a meter log that holds an event appended since.
+ * copy that changed since the copy stays, evidence included, and so does a meter log that holds an event appended since, or
+ * one the target, read again, lacks: another writer may have changed the target after the check.
  */
-function remove(source: LedgerStore, planned: Pick<Planned, WrittenLedger['place'] | 'hosts' | 'fleet' | 'meters' | 'evidenceRoot' | 'targetName'>, line: (text: string) => void): Removed {
+function remove(source: LedgerStore, target: LedgerStore, planned: Pick<Planned, WrittenLedger['place'] | 'hosts' | 'fleet' | 'meters' | 'evidenceRoot' | 'targetName'>, line: (text: string) => void): Removed {
   const { archive, evidenceRoot } = planned;
   const removed = { backlog: 0, active: 0, archive: 0, hosts: 0, fleet: false, meters: 0 };
   for (const place of slugPlaces) {
@@ -524,13 +549,22 @@ function remove(source: LedgerStore, planned: Pick<Planned, WrittenLedger['place
     if (!removed.fleet) line(`kept the fleet settings in the source: ${KEPT_BECAUSE.changed}`);
   }
   for (const { repo, slug, events } of planned.meters) {
-    if (source.meter.remove(repo, slug, events)) removed.meters++;
+    if (targetHolds(target, repo, slug, events) &&source.meter.remove(repo, slug, events)) removed.meters++;
     else line(`kept the meter log of ${slug} in ${repo} in the source: it holds what the ${planned.targetName} does not`);
   }
   return removed;
 }
 
-const removedText = ({ backlog, active, archive, hosts, fleet, meters }: Removed): string =>
+/** A target log that cannot be read counts as not holding the events, so the source keeps its copy. */
+function targetHolds(target: LedgerStore, repo: string, slug: string, events: MeterEvent[]): boolean {
+  try {
+    return unseenMeterEvents(target.meter.read(repo, slug), events).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+const removedText =({ backlog, active, archive, hosts, fleet, meters }: Removed): string =>
   joined([
     plural(backlog, 'backlog ledger'),
     plural(active, 'active ledger'),

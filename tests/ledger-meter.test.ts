@@ -7,6 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { FORMAT } from '../tools/ledger/clone.js';
 import { Failure, NEEDS_OPERATOR } from '../tools/ledger/failure.js';
 import { fileStore } from '../tools/ledger/file-store.js';
+import { serializeLedger } from '../tools/ledger/format.js';
 import { gitStore } from '../tools/ledger/git-store.js';
 import { meterOf } from '../tools/ledger/meter.js';
 import { meterEventIn, meterLogEvents, type MeterEvent } from '../tools/ledger/meter-log.js';
@@ -14,6 +15,7 @@ import { migrateStorage } from '../tools/ledger/migrate.js';
 import { openStore } from '../tools/ledger/open-store.js';
 import { ledgerPaths, type LedgerPaths } from '../tools/ledger/paths.js';
 import { switchRootOn } from '../tools/ledger/root.js';
+import { parseRecord } from '../tools/ledger/record.js';
 import { readStorage, type Storage } from '../tools/ledger/settings.js';
 import { sqliteFile, sqliteStore } from '../tools/ledger/sqlite-store.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
@@ -487,6 +489,99 @@ test('ledger store migrate copies an event appended to the source while it copie
   assert.deepEqual(fileStore(ledgerPaths(h)).meter.read(KEY, 'idea'), [straggler]);
 });
 
+test('ledger store migrate --remove-source keeps a meter log in the source when the target lost one of its events after the check', { skip: noSqlite }, (t) => {
+  const { h } = fileHome(t);
+  const losing: Opener = (paths, storage, readOnly) => {
+    const store = opened(paths, storage, readOnly);
+    if (storage !== 'sqlite') return store;
+    const commit = (expected?: Parameters<NonNullable<LedgerStore['commit']>>[0]): void => {
+      store.commit?.(expected);
+      store.meter.remove(KEY, 'idea', [ASKED]);
+    };
+    return { ...store, commit };
+  };
+  const lines: string[] = [];
+  migrateStorage(ledgerPaths(h), 'sqlite', { removeSource: true, dryRun: false }, (line) => lines.push(line), losing);
+
+  sqliteMeter(h, (sqlite) => assert.deepEqual(sqlite.meter.read(KEY, 'idea'), [PLANNED]));
+  assert.ok(lines.includes(`kept the meter log of idea in ${KEY} in the source: it holds what the SQLite storage does not`), lines.join('\n'));
+  const file = fileStore(ledgerPaths(h));
+  assert.deepEqual(file.meter.read(KEY, 'idea'), [ASKED, PLANNED]);
+  assert.deepEqual(file.meter.logs(), [{ repo: KEY, slug: 'idea' }]);
+});
+
+test('ledger store migrate --remove-source keeps a meter log in the source when the target log cannot be read after the commit', { skip: noSqlite }, (t) => {
+  const { h } = fileHome(t);
+  const unreadable: Opener = (paths, storage, readOnly) => {
+    const store = opened(paths, storage, readOnly);
+    if (storage !== 'sqlite') return store;
+    let committed = false;
+    const commit = (expected?: Parameters<NonNullable<LedgerStore['commit']>>[0]): void => {
+      store.commit?.(expected);
+      committed = true;
+    };
+    const read = (repo: string, slug: string): MeterEvent[] => {
+      if (committed) throw new Error('disk I/O error');
+      return store.meter.read(repo, slug);
+    };
+    return { ...store, commit, meter: { ...store.meter, read } };
+  };
+  const lines: string[] = [];
+  migrateStorage(ledgerPaths(h), 'sqlite', { removeSource: true, dryRun: false }, (line) => lines.push(line), unreadable);
+
+  assert.ok(lines.includes(`kept the meter log of idea in ${KEY} in the source: it holds what the SQLite storage does not`), lines.join('\n'));
+  assert.deepEqual(fileStore(ledgerPaths(h)).meter.read(KEY, 'idea'), [ASKED, PLANNED]);
+});
+
+test('ledger store migrate stops with exit 6 and changes nothing when a meter log of the source is too large to read', { skip: noSqlite }, (t) => {
+  const { h } = fileHome(t);
+  const huge: Opener = (paths, storage, readOnly) => {
+    const store = opened(paths, storage, readOnly);
+    const read = (repo: string, slug: string): MeterEvent[] => {
+      if (slug === 'old') throw new RangeError('Invalid string length');
+      return store.meter.read(repo, slug);
+    };
+    return storage === 'file' ? { ...store, meter: { ...store.meter, read } } : store;
+  };
+  assert.throws(
+    () => migrateStorage(ledgerPaths(h), 'sqlite', { removeSource: true, dryRun: false }, () => {}, huge),
+    (error) => error instanceof Failure && error.exitCode === NEEDS_OPERATOR && /nothing changed.*meter log of old in github\.com\/me\/app.*Invalid string length/s.test(error.message),
+  );
+  assert.equal(readStorage(h), 'file');
+  sqliteMeter(h, (sqlite) => assert.deepEqual([sqlite.meter.logs(), sqlite.backlog.repos()], [[], []]));
+  assert.equal(fileStore(ledgerPaths(h)).meter.logs().length, 3);
+  assert.deepEqual(fileStore(ledgerPaths(h)).backlog.list(KEY).map(({ name }) => name), ['idea']);
+});
+
+test('ledger store migrate that copied everything but cannot switch the setting says the copy is complete and how to finish, and removes nothing', { skip: noSqlite }, (t) => {
+  const { h } = fileHome(t);
+  const settings = path.join(h, '.claude/ledger-settings.json');
+  const broken = '{"storage": "file",';
+  const breaking: Opener = (paths, storage, readOnly) => {
+    const store = opened(paths, storage, readOnly);
+    // A hand edit that leaves the settings file broken, made once the copy is checked.
+    const commit = (expected?: Parameters<NonNullable<LedgerStore['commit']>>[0]): void => {
+      store.commit?.(expected);
+      writeFileSync(settings, broken);
+    };
+    return storage === 'sqlite' ? { ...store, commit } : store;
+  };
+  assert.throws(
+    () => migrateStorage(ledgerPaths(h), 'sqlite', { removeSource: true, dryRun: false }, () => {}, breaking),
+    (error) =>
+      error instanceof Failure &&
+      error.exitCode === NEEDS_OPERATOR &&
+      /copy in the SQLite storage is complete/.test(error.message) &&
+      /still names "file"/.test(error.message) &&
+      /nothing was removed from the file storage/.test(error.message) &&
+      /set "storage" to "sqlite"/.test(error.message),
+  );
+  assert.equal(readFileSync(settings, 'utf8'), broken);
+  sqliteMeter(h, (sqlite) => assert.deepEqual(sqlite.meter.read(KEY, 'idea'), [ASKED, PLANNED]));
+  assert.equal(fileStore(ledgerPaths(h)).meter.logs().length, 3);
+  assert.deepEqual(fileStore(ledgerPaths(h)).backlog.list(KEY).map(({ name }) => name), ['idea']);
+});
+
 test('ledger store migrate stops, switches nothing and copies no meter event, when a meter log of the source cannot be read', { skip: noSqlite || runsAsRoot }, (t) => {
   const { h } = fileHome(t);
   const log = path.join(meterFolder(h), 'idea.jsonl');
@@ -705,6 +800,32 @@ test('meterOf keeps the tasks of one slug apart: a task that took up a retired s
   assert.ok(revived);
   assert.deepEqual(meterOf(store, revived), [asked(minute(2), { revived: copy.name })]);
   assert.deepEqual(meterOf(store, copy), [asked(minute(1))]);
+});
+
+test('ledger notes remove note refuses the note that says which archive copy a task revived, as meterOf reads the task by it', async (t) => {
+  const { h, app, key, clock, meter } = setup(t, { realGit: true });
+  backlogTask(h, app, { slug: 'idea' });
+  ok(await meter(app, 'question', '--task', 'idea', '--asked', minute(1)));
+  ok(await runInProcessWith(h, app, { clock }, 'task', 'retire', 'idea'));
+  ok(await runInProcessWith(h, app, { clock }, 'task', 'new', 'idea', '--goal', 'Again.', '--revive'));
+  ok(await meter(app, 'question', '--task', 'idea', '--asked', minute(2)));
+
+  const revivedTask = (): Task => {
+    const task = backlogTasks(fileStore(ledgerPaths(h))).find(({ slug }) => slug === 'idea');
+    assert.ok(task);
+    return task;
+  };
+  const copy = archiveCopy(fileStore(ledgerPaths(h)), key, 'idea');
+  const notes = parseRecord(serializeLedger(revivedTask().ledger)).notes;
+  const n = notes.findIndex((note) => note.endsWith(` revived ${copy.name}`)) + 1;
+  assert.ok(n > 0, notes.join('\n'));
+  const before = meterOf(fileStore(ledgerPaths(h)), revivedTask());
+  assert.deepEqual(before, [asked(minute(2), { revived: copy.name })]);
+
+  const ran = await runInProcessWith(h, app, { clock }, 'notes', 'remove', 'note', String(n), '--task', 'idea');
+  assert.notEqual(ran.status, 0, ran.stdout);
+  assert.match(ran.stderr, new RegExp(`Note ${n} of idea says it revived ${copy.name}`));
+  assert.deepEqual(meterOf(fileStore(ledgerPaths(h)), revivedTask()), before);
 });
 
 test('ledger go keeps the meter of a backlog task, an event appended while it starts too', async (t) => {
