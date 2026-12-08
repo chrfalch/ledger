@@ -45,8 +45,10 @@ export const THREAD = 'thread-1'
  * no person was at the prompt; the turn end names the session after its task, or completes the arm, as the add-on contract
  * in the ledger mod's types says, and clears after an answer unless the arm is typed. /ledger:go, typed or through the
  * Skill tool, looks the session up, where a lookup that fails names no task of its own, and hands `ledger.goStart` to the
- * hooks before `ledger go` and at a stop for a person, as that contract says. The kit compiles `register` again from its
- * source, so it names nothing outside its own body.
+ * hooks before `ledger go` and at a stop for a person, as that contract says. Each question box writes
+ * `ledger.clearApproved`, true only when the operator picked the clear point; /ledger:next through the Skill tool runs only
+ * while it reads true, and uses it up; the turn end drops it. The kit compiles `register` again from its source, so it
+ * names nothing outside its own body.
  */
 export const LEDGER: { name: string; tier: 'user'; register: Register } = {
   name: 'ledger',
@@ -139,10 +141,25 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
       text: shown(await $.process.run([BIN, 'task', 'retire', ...words(e.args)], {}).catch(() => NOT_RUN)),
     }))
     on('command.run', { command: 'ledger:help' }, async () => ({ text: CORE_HELP }))
+    on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+      const asked = await next(e)
+      const byOperator = e.agentId === undefined && e.answers === undefined
+      const answers = asked.deny !== undefined || asked.isError === true || asked.result.afkTimeoutMs !== undefined ? [] : Object.values<unknown>(asked.result.answers)
+      const labels = ['Save, clear and continue', 'Save, clear and continue (Recommended)']
+      const picked = answers.some(answer => typeof answer === 'string' && labels.some(label => `, ${answer}, `.includes(`, ${label}, `)))
+      await $.state.set({ plugin: 'ledger', key: 'clearApproved' }, byOperator && picked)
+      return asked
+    })
     on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
       // As the ledger mod answers a command it answers by text alone: a result, with the text as context.
       if (e.skill === 'ledger:help') return { result: { success: true, commandName: 'ledger:help', status: 'inline' as const }, context: [CORE_HELP] }
       if (e.skill === 'ledger:retire') return { deny: shown(await $.process.run([BIN, 'task', 'retire', ...words(e.args)], {}).catch(() => NOT_RUN)) }
+      if (e.skill === 'ledger:next') {
+        const { value: approved } = await $.state.get({ plugin: 'ledger', key: 'clearApproved' })
+        if (approved !== true) return { deny: '/ledger:next runs only when the operator types it, or right after the operator picks "Save, clear and continue".' }
+        await $.state.set({ plugin: 'ledger', key: 'clearApproved' }, false)
+        return next(e)
+      }
       if (e.skill !== 'ledger:go') return next(e)
       if (e.agentId !== undefined) return { deny: 'Only the main session can switch tasks with /ledger:go.' }
       if (/^(task|ledger):/.test(e.args ?? '')) return { deny: '/ledger:go takes a task slug.' }
@@ -170,9 +187,10 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
       if (!isStarted(go)) return { deny: `Could not start task ${target}.` }
       await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'go', slug: target, sessionId })
       return next({ ...e, args: goArgs(target, ledger, []) })
-    })
+    }).catch(async ($, e, next) => (next.called ? next(e) : { deny: `The ledger check failed: ${next.error.message ?? next.error.kind}` }))
     on('turn.complete', async ($, e, next) => {
       if (e.agentId !== undefined) return next(e)
+      await $.state.set({ plugin: 'ledger', key: 'clearApproved' }, false).catch(() => undefined)
       const { value } = await $.state.get({ plugin: 'ledger', key: 'armed' })
       if (!value) {
         if (e.reason !== 'answer') return next(e)
@@ -222,8 +240,9 @@ export const MCP_TOOL_HOOKS: { name: string; tier: 'user'; register: Register } 
  * is refused. `events` records, in order, each /clear, /rename, prompt submit and ui.log line, and each T3 thread rename as
  * `t3: <title>`. `organized` records each T3 settle or unsettle, as `settle <threadId>`, or the bare action for the calling
  * thread. `armed` records each arm the ledger mod writes, and `completed` each arm it completes at a turn end, as ledger-t3
- * hands it on. With no `t3`, the session runs outside T3 Code: there is no t3-code server to call. In T3, t3_thread_list
- * names `thread`, THREAD unless given, as the calling thread, and answers with an error where `t3` fails. A mod's own
+ * hands it on; `clearApprovals` each value the ledger mod writes to `clearApproved`. With no `t3`, the session runs outside
+ * T3 Code: there is no t3-code server to call. In T3, t3_thread_list names `thread`, THREAD unless given, as the calling
+ * thread, and answers with an error where `t3` fails. A mod's own
  * t3_thread_send is refused unless `send` says T3 queues it or answers it with an error. `machines` gives
  * the linked T3 environments the t3-code server answers with; `t3Calls` records those calls, `mcpCalls` every MCP call, to
  * any server, answered or denied, `launches` each launch, and `sends` each t3_thread_send, which never answers with
@@ -272,6 +291,7 @@ export function world(
   const organized: string[] = []
   const armed: unknown[] = []
   const completed: unknown[] = []
+  const clearApprovals: boolean[] = []
   const t3Calls: { tool: string; args: Record<string, unknown> }[] = []
   const mcpCalls: { server: string; tool: string; args: Record<string, unknown> }[] = []
   const launches: Record<string, unknown>[] = []
@@ -299,6 +319,7 @@ export function world(
   on('state.set', async (_, e, next) => {
     if (e.plugin === 'ledger-t3' && failState.includes(e.key) && e.value !== null) return { deny: `state ${e.key} is down` }
     if (e.plugin === 'ledger' && e.key === 'armed' && e.value !== null) ('phase' in e.value ? completed : armed).push(e.value)
+    if (e.plugin === 'ledger' && e.key === 'clearApproved') clearApprovals.push(e.value)
     return next(e)
   })
   on('fs.stat', async (_, e) =>
@@ -399,6 +420,7 @@ export function world(
     organized,
     armed,
     completed,
+    clearApprovals,
     t3Calls,
     mcpCalls,
     launches,

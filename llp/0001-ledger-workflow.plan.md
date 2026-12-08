@@ -1715,6 +1715,37 @@ Decided 2026-12-06:
   come from the meter log (section 4). Decided on 2026-12-07. Reason: the
   transcripts already hold every token and time, and raw events keep the
   report's definitions changeable.
+- **D78** A child whose clear-point question went to its parent's thread
+  (D71, "In T3, `/ledger:go` of a parent runs its children") may start
+  `/ledger:next` once when the parent's reply picks "Save, clear and
+  continue". The guarantee: no clear happens without the parent
+  thread's reply to the clear-point question this session relayed. It is
+  not the operator's consent. The child's model writes the question box,
+  and under that D71 the parent's model picks a recommended option
+  itself, so the child's model can obtain a clear by asking. That is
+  acceptable because `/ledger:next` saves the ledger first and destroys
+  nothing. When ledger-t3 relays a box that offers the option, it keeps
+  the parent's thread, the question and the session in memory. The next
+  question box, of any origin, or the next prompt ends that note. When
+  that prompt's first line is T3's relay line for that thread, and the
+  prompt has exactly one line `Answer to "<question>": <label>` for that
+  question, whose label is "Save, clear and continue" with or without
+  " (Recommended)", ledger-t3 keeps the pick in memory and tells the
+  model to run `/ledger:next`. The host refuses a write of another
+  plugin's state, so ledger-t3 answers the ledger mod's read of
+  `clearApproved` with true while the pick stands for this session.
+  Every read uses the pick up, and so do the next question box, the
+  next prompt and each write of `clearApproved`: an answer, a use, or
+  the turn's end. Any
+  other prompt, another thread's relay, another answer, or two answers
+  to the question approve nothing. The note and the pick live in memory,
+  not in state, so ending them cannot fail, and a reload of ledger-t3
+  drops them, which approves nothing.
+  Decided on 2026-12-07. Reason: the parent answers the child's
+  questions, but only the operator's own pick in a box set the
+  approval, so the child stopped at every clear point. T3 writes the
+  relay line, not the model, so only the parent thread can send the
+  reply.
 
 ## 15. From today to this spec
 

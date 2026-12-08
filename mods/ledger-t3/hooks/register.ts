@@ -1,5 +1,6 @@
 import type { EngineInterface, PluginState, Register } from 'claude-code'
 
+import { dropClearPicked, endClearAsked, noteClearAsked, takeClearPicked, takeRelayedClear } from './clear-point'
 import { message } from './cli'
 import {
   approveAnswer,
@@ -520,10 +521,33 @@ export const register: Register = on => {
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
 
   // A child task its parent's thread started asks that thread, which answers for the operator, and waits for its reply.
+  // Any newer box, of any origin, ends the note of an earlier clear-point question and the parent's pick, as the ledger
+  // mod's write after a box would; a box this hook sends to the parent never reaches that write.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
-    const parent = e.agentId === undefined && e.answers === undefined ? await askParentWithin($, e.questions) : undefined
-    return parent === undefined ? next(e) : { deny: askedParentMessage(parent) }
+    endClearAsked()
+    dropClearPicked()
+    if (e.agentId !== undefined || e.answers !== undefined) return next(e)
+    const parent = await askParentWithin($, e.questions)
+    if (parent === undefined) return next(e)
+    await noteClearAsked($, parent, e.questions)
+    return { deny: askedParentMessage(parent) }
   }).catch(async ($, e, next) => next(e))
+
+  // The host refuses a write of the ledger mod's state, so the relayed pick answers the mod's read of its approval
+  // instead. Every read uses the pick up, before the read itself can fail, so it approves /ledger:next once at most.
+  on('state.get', { plugin: 'ledger', key: 'clearApproved' }, async ($, e, next) => {
+    const picked = takeClearPicked()
+    const read = await next(e)
+    if (picked === undefined || read.value === undefined || picked !== (await $.session.id())) return read
+    return { value: { ...read.value, value: true } }
+  }).catch(async ($, e, next) => next(e))
+
+  // The mod writes its approval at each answer, at its use and at the turn's end; each ends the relayed pick too, even
+  // when the mod's own write fails.
+  on('state.set', { plugin: 'ledger', key: 'clearApproved' }, async ($, e, next) => {
+    dropClearPicked()
+    return next(e)
+  })
 
   // The offer is taken before the box shows, so that an answer approves the machine the operator saw.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
@@ -538,11 +562,14 @@ export const register: Register = on => {
     return asked
   })
 
-  // T3 delivers a launch on another machine as a plain prompt after its relay line, which only the model can act on.
+  // T3 delivers a launch on another machine, or the parent's reply to a relayed question, as a plain prompt after its
+  // relay line, which only the model can act on. T3 writes that line, not the model, so the parent's relayed pick of the
+  // clear point may approve /ledger:next.
   on('prompt.submit', async ($, e, next) => {
-    if (e.command !== undefined) return next(e)
-    const relayed = relayedHere(e.text)
-    const line = relayed === undefined ? undefined : await approveRelayedHere($, relayed)
-    return next(line === undefined ? e : { ...e, context: [...(e.context ?? []), line] })
+    const clear = await takeRelayedClear($, e.text).catch(() => undefined)
+    const relayed = e.command === undefined ? relayedHere(e.text) : undefined
+    const here = relayed === undefined ? undefined : await approveRelayedHere($, relayed)
+    const lines = [clear, here].filter(line => line !== undefined)
+    return next(lines.length === 0 ? e : { ...e, context: [...(e.context ?? []), ...lines] })
   }).catch(async ($, e, next) => next(e))
 }
