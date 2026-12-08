@@ -13,7 +13,7 @@ reports. See [fleet.md](fleet.md).
 
 The **ledger** is a record in the ledger store. Every non-trivial task has one.
 It is the state of the task. `ledger show` prints it, and `ledger notes`
-writes it, one item per command.
+writes it: one item per command, or several at once with `ledger notes batch`.
 
 The **hooks** read the ledger into a session at start, and protect it when a
 session compacts.
@@ -208,8 +208,10 @@ When the last review passes, there is no clear point — a clear before acceptan
 saves nothing. The orchestrator reports the result and asks whether to commit or
 open a PR.
 
-You can let a task skip part of that question. Its autonomy setting is `ask`
-by default, which asks before the commit. At `commit`, the orchestrator commits
+You can let a task skip part of that question with its autonomy setting. You
+pick it when you approve the plan: "open the PR" sets `pr`, and "push only"
+sets `push`. At `ask`, or with no setting, the orchestrator asks before the
+commit. At `commit`, the orchestrator commits
 and then asks to push and open the PR. At `push`, it commits and pushes, then
 asks to open the PR. At `pr`, it commits, pushes and opens the PR without
 asking, then records it with `ledger task pr <url>`. The setting applies only

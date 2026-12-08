@@ -23,9 +23,8 @@ question widget (AskUserQuestion), never as text. At a gate, show the question
 - Say in each option's description, in plain words, what that option changes.
 - Make each question complete on its own: the widget can hide the text above it.
 
-Before an approval question, the `ledger task gate pr` question and its
-autonomy, a multi-select or the finalize question, or a document walkthrough,
-read `~/.claude/notes/asking-the-operator.md`. Without the widget, as in a
+Before an approval, `ledger task gate pr`, multi-select or finalize question, or
+a document walkthrough, read `~/.claude/notes/asking-the-operator.md`. Without the widget, as in a
 subagent, end with the options as text and your recommendation.
 
 ## Result status marks

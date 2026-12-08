@@ -273,7 +273,7 @@ test('notes autonomy --json reports the level it set, show --json gives it under
   assert.match(String(done(await json(h, app, 'show', 'ship')).text), /^## Location\n(?:- .*\n)*- autonomy: push\n/m);
   refused(await json(h, app, 'notes', 'autonomy', 'always', '--task', 'ship'), /"always".*ask, commit, push, pr/);
   done(await json(h, app, 'notes', 'autonomy', 'ask', '--task', 'ship'));
-  assert.doesNotMatch(String(done(await json(h, app, 'show', 'ship')).text), /autonomy/);
+  assert.match(String(done(await json(h, app, 'show', 'ship')).text), /^## Location\n(?:- .*\n)*- autonomy: ask\n/m);
 });
 
 test('a merged PR whose done mark cannot be written fails neither list nor show: one warning line, and the task stays waiting', async (t) => {

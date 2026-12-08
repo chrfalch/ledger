@@ -78,7 +78,8 @@ declare module 'claude-code' {
      * `sessionId`, the context size in tokens that marks the next clear-point offer, and `pending`, the size at a marked
      * offer no prompt has carried yet. `touched`: when, in ms of the engine clock, the turn end of session `sessionId` last
      * marked its claims active. `touchStopped`: session `sessionId`, whose mark exited 6 as a person must act first; its
-     * turn ends mark nothing until a `go <slug>` prompt claims a task.
+     * turn ends mark nothing until a `go <slug>` prompt claims a task. `meteredFolder`: the folder whose task's meter
+     * the turn end of session `sessionId` last added the session to.
      * `heldTask`: the task another session held when a `go <slug>` prompt or /ledger:go of
      * session `sessionId` last found one held, with the `--from` that /ledger:go passed on, which a take-over of the task
      * keeps. `takeOverApproved`: that task's slug, when the operator's last answer in a
@@ -101,6 +102,7 @@ declare module 'claude-code' {
       clearPoint: { sessionId: string; threshold: number; pending: number | null }
       touched: { sessionId: string; at: number }
       touchStopped: { sessionId: string } | null
+      meteredFolder: { sessionId: string; folder: string }
       sessionStart: { sessionId: string; interactive: boolean }
       prOpened: { sessionId: string } | null
       lookupStopped: boolean

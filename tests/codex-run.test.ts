@@ -16,6 +16,8 @@ case "$FAKE_CODEX" in
   silent) exit 0 ;;
   stdin) echo "args: $*"; cat ;;
   brief) sleep 4; echo "survived" ;;
+  quick) sleep 1; echo "quick answer" ;;
+  daemon) sleep 1; (sleep 5 &); echo "daemon answer" ;;
   sleep) touch "$(dirname "$0")/../codex-started"; sleep 60 ;;
   mark) touch "$(dirname "$0")/../codex-ran"; echo "ran" ;;
 esac
@@ -55,7 +57,6 @@ function sandbox(t: TestContext, mode: string, prompt = 'Fix the bug.\n'): Sandb
       PATH: `${bin}:${process.env.PATH ?? ''}`,
       TMPDIR: runs,
       FAKE_CODEX: mode,
-      CODEX_RUN_POLL_SECONDS: '0.1',
       CODEX_RUN_WAIT_SECONDS: '20',
     },
   };
@@ -222,11 +223,130 @@ test('wait never sleeps past its cap', (t) => {
   const box = sandbox(t, 'sleep');
   const dir = start(box, 'exec');
   const began = Date.now();
-  const result = codexRun({ ...box.env, CODEX_RUN_WAIT_SECONDS: '1', CODEX_RUN_POLL_SECONDS: '0.7' }, 'wait', dir);
+  const result = codexRun({ ...box.env, CODEX_RUN_WAIT_SECONDS: '1' }, 'wait', dir);
   const elapsed = Date.now() - began;
   assert.equal(result.status, 2, result.stdout + result.stderr);
   statusBlock(result.stdout, 'running', '-', dir);
   assert.ok(elapsed >= 900 && elapsed < 1_400, `wait took ${elapsed} ms with a 1 s cap`);
+});
+
+test('wait returns as soon as the run ends, not at the next poll', (t) => {
+  const box = sandbox(t, 'quick');
+  const dir = start(box, 'exec');
+  const began = Date.now();
+  const result = codexRun({ ...box.env, CODEX_RUN_WAIT_SECONDS: '20' }, 'wait', dir);
+  const elapsed = Date.now() - began;
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  statusBlock(result.stdout, 'done', '0', dir);
+  assert.ok(elapsed < 1_600, `wait took ${elapsed} ms for a run that ends after about 1 s`);
+});
+
+test('wait returns once Codex ends, even if a process Codex left behind lives on', (t) => {
+  const box = sandbox(t, 'daemon');
+  const dir = start(box, 'exec');
+  const began = Date.now();
+  const result = codexRun({ ...box.env, CODEX_RUN_WAIT_SECONDS: '20' }, 'wait', dir);
+  const elapsed = Date.now() - began;
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  statusBlock(result.stdout, 'done', '0', dir);
+  assert.match(result.stdout, /^daemon answer$/m);
+  assert.ok(elapsed < 2_000, `wait took ${elapsed} ms`);
+});
+
+test('a CODEX_RUN_WAIT_SECONDS that is not a positive number prints usage and exits 64', (t) => {
+  const box = sandbox(t, 'sleep');
+  const dir = start(box, 'exec');
+  for (const cap of ['0', 'abc']) {
+    const result = spawnSync(CODEX_RUN, ['wait', dir], { env: { ...box.env, CODEX_RUN_WAIT_SECONDS: cap }, encoding: 'utf8', timeout: 5_000 });
+    assert.equal(result.status, 64, `CODEX_RUN_WAIT_SECONDS=${cap}: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /CODEX_RUN_WAIT_SECONDS/);
+    assert.equal(result.stdout, '');
+  }
+});
+
+test('--wait sets the cap for one call, over CODEX_RUN_WAIT_SECONDS', (t) => {
+  const box = sandbox(t, 'sleep');
+  const dir = start(box, 'exec');
+  for (const [cap, low, high] of [['1', 900, 1_400], ['0.5', 400, 900]] as const) {
+    const began = Date.now();
+    const result = codexRun({ ...box.env, CODEX_RUN_WAIT_SECONDS: '20' }, 'wait', '--wait', cap, dir);
+    const elapsed = Date.now() - began;
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    statusBlock(result.stdout, 'running', '-', dir);
+    assert.ok(elapsed >= low && elapsed < high, `wait --wait ${cap} took ${elapsed} ms`);
+  }
+});
+
+test('--wait without a positive number prints usage and exits 64', (t) => {
+  const box = sandbox(t, 'answer');
+  const dir = start(box, 'exec');
+  for (const args of [['--wait', '0', dir], ['--wait', '-1', dir], ['--wait', 'abc', dir], ['--wait', '1.', dir], ['--wait', dir], ['--wait']]) {
+    const result = codexRun(box.env, 'wait', ...args);
+    assert.equal(result.status, 64, `codex-run wait ${args.join(' ')}: ${result.stderr}`);
+    assert.match(result.stderr, /usage: codex-run/, `codex-run wait ${args.join(' ')}`);
+    assert.equal(result.stdout, '', `codex-run wait ${args.join(' ')}`);
+  }
+});
+
+/** Starts a wait with a 20 s cap, calls kill once the wait is blocked, and asserts it wakes as killed. */
+async function assertWaitWakesKilled(t: TestContext, box: Sandbox, dir: string, kill: () => void): Promise<void> {
+  const waiter = spawn(CODEX_RUN, ['wait', dir], {
+    env: { ...box.env, CODEX_RUN_WAIT_SECONDS: '20' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => waiter.kill('SIGKILL'));
+  let stdout = '';
+  waiter.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+  const closed = new Promise<number | null>((resolve) => waiter.on('close', resolve));
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const killed = Date.now();
+  kill();
+  const status = await closed;
+  const elapsed = Date.now() - killed;
+  assert.equal(status, 1, stdout);
+  statusBlock(stdout, 'killed', '-', dir);
+  assert.ok(elapsed < 1_500, `wait took ${elapsed} ms to see the kill`);
+}
+
+test('a wait in progress wakes at once when the run is killed', async (t) => {
+  const box = sandbox(t, 'sleep');
+  const dir = start(box, 'exec');
+  await assertWaitWakesKilled(t, box, dir, () => process.kill(-pidOf(dir), 'SIGKILL'));
+});
+
+test('a wait wakes at once when Codex dies after its supervising shell', async (t) => {
+  const box = sandbox(t, 'sleep');
+  const dir = start(box, 'exec');
+  const started = path.join(box.root, 'codex-started');
+  for (let i = 0; i < 100 && !existsSync(started); i++) spawnSync('sleep', ['0.05']);
+  assert.ok(existsSync(started), 'fake Codex started');
+  const group = pidOf(dir);
+  process.kill(group, 'SIGKILL');
+  await assertWaitWakesKilled(t, box, dir, () => process.kill(-group, 'SIGKILL'));
+});
+
+test('a run directory without a supervisor file waits on the run lock', async (t) => {
+  const box = sandbox(t, 'answer');
+  const dir = mkdtempSync(path.join(box.env.TMPDIR ?? tmpdir(), 'codex-run.'));
+  writeFileSync(path.join(dir, 'prompt'), 'Fix the bug.\n');
+  writeFileSync(path.join(dir, 'output'), '');
+  writeFileSync(path.join(dir, 'lock'), '');
+  const holder = spawn(
+    'perl',
+    ['-MFcntl=:flock', '-e', 'open(my $f, ">", $ARGV[0]) or die; flock($f, LOCK_EX) or die; $| = 1; print "locked\\n"; sleep 30', path.join(dir, 'lock')],
+    { stdio: ['ignore', 'pipe', 'inherit'] },
+  );
+  t.after(() => holder.kill('SIGKILL'));
+  await new Promise<void>((resolve, reject) => {
+    holder.stdout.on('data', () => resolve());
+    holder.on('exit', () => reject(new Error('the holder ended before it held the lock')));
+  });
+
+  const result = codexRun(box.env, 'wait', '--wait', '1', dir);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  statusBlock(result.stdout, 'running', '-', dir);
+
+  await assertWaitWakesKilled(t, box, dir, () => holder.kill('SIGKILL'));
 });
 
 test('a dead run is reported killed while another wait probes its lock', async (t) => {

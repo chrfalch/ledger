@@ -3,14 +3,16 @@ import { isIsoTime } from './record.js';
 
 /**
  * One dated event of a task's meter, from which a report counts the task's time, cost and operator questions: a stage
- * call recorded an outcome, or the operator was asked a question or offered a clear point. `at` and `answered` are times
- * as toISOString writes them. `session` is the session that acted. `revived` is the archive copy whose slug the task took
- * up again with ledger task new --revive, which keeps its events apart from those of the tasks of that slug before it.
+ * call recorded an outcome, the operator was asked a question or offered a clear point, or a session worked in the
+ * task's folder, which names that session as one of the task's. `at` and `answered` are times as toISOString writes them.
+ * `session` is the session that acted. `revived` is the archive copy whose slug the task took up again with ledger task
+ * new --revive, which keeps its events apart from those of the tasks of that slug before it.
  */
 export type MeterEvent =
   | { kind: 'stage'; at: string; stage: string; outcome: string; session?: string; revived?: string }
   | { kind: 'question'; at: string; answered?: string; session?: string; revived?: string }
-  | { kind: 'clear-point'; at: string; answered?: string; session?: string; revived?: string };
+  | { kind: 'clear-point'; at: string; answered?: string; session?: string; revived?: string }
+  | { kind: 'session'; at: string; session: string; revived?: string };
 
 const isText = (value: unknown): value is string => typeof value === 'string' && value !== '';
 const isWord = (value: unknown): value is string => typeof value === 'string' && /^\S+$/.test(value);
@@ -33,14 +35,26 @@ export function meterEventIn(value: unknown): MeterEvent | undefined {
     if (!hasOnly('answered') || (answered !== undefined && !(isTime(answered) && Date.parse(answered) >= Date.parse(at)))) return undefined;
     return { kind, at, ...(answered === undefined ? {} : { answered }), ...tags };
   }
+  if (kind === 'session') {
+    if (!hasOnly() || session === undefined) return undefined;
+    return { kind, at, session, ...(revived === undefined ? {} : { revived }) };
+  }
   return undefined;
 }
 
-/** What makes two events one: a question or clear point is one by all its fields but its answer, any other event by all its fields. */
-const identity = (event: MeterEvent): string => JSON.stringify(event.kind === 'stage' ? event : { ...event, answered: undefined });
+/**
+ * What makes two events one: a question or clear point is one by all its fields but its answer, a session event by all
+ * its fields but its time, as it only names the session, and a stage by all its fields.
+ */
+function identity(event: MeterEvent): string {
+  if (event.kind === 'stage') return JSON.stringify(event);
+  if (event.kind === 'session') return JSON.stringify({ ...event, at: undefined });
+  return JSON.stringify({ ...event, answered: undefined });
+}
 
-/** When `event` tells its question was answered, in milliseconds; Infinity for a stage, and for a question not yet answered. */
-const answerTime = (event: MeterEvent): number => (event.kind !== 'stage' && event.answered !== undefined ? Date.parse(event.answered) : Infinity);
+/** When `event` tells its question was answered, in milliseconds; Infinity for a stage or session event, and for a question not yet answered. */
+const answerTime = (event: MeterEvent): number =>
+  (event.kind === 'question' || event.kind === 'clear-point') && event.answered !== undefined ? Date.parse(event.answered) : Infinity;
 
 /** The earliest answer `events` tell of each identity. */
 function earliestAnswers(events: readonly MeterEvent[]): Map<string, number> {
@@ -93,7 +107,7 @@ export const checkedMeterEvents = (events: readonly unknown[]): MeterEvent[] =>
   events.map(
     (event) =>
       meterEventIn(event) ??
-      fail(`${JSON.stringify(event)} is no meter event: a stage, question or clear point, at a time such as 2026-11-20T12:00:00.000Z, with only the fields of its kind.`),
+      fail(`${JSON.stringify(event)} is no meter event: a stage, question, clear point or session, at a time such as 2026-11-20T12:00:00.000Z, with only the fields of its kind.`),
   );
 
 export const meterLine = (event: MeterEvent): string => `${JSON.stringify(event)}\n`;

@@ -334,6 +334,38 @@ through data refreshes. A filter change or a page reload drops it. A resize
 alone changes nothing.
 [observed] (web/src/taskgraph.ts, web/src/taskgraph.tsx)
 
+In every layout but the wide one, the graph keeps the height of the page. A
+toolbar above it holds, in this order, the search box, a Filters button that
+counts the ticked chips, the "N of M done" bar, the problems chip, the parent
+chip, Re-layout and the done fold. The parent chip shows only the parent's slug
+and a ×. Its label for screen readers reads "Only <slug> and its children.
+Show every task", and its tooltip reads "Show every task". The toolbar wraps to more rows when one does not hold them, and a
+slug too long for a row is cut short. The state, column and label filters
+open from the Filters button as a drawer over the graph, and the problems
+list opens the same way, so the pane does not change size. Either closes on
+Escape, on its button, and on a click or the focus anywhere else: the graph,
+the search box and every other toolbar button close it. Only the drawer or
+list itself and the two buttons that open them keep it open. A phone's
+toolbar has no room for the "N of M done" bar, so its drawer shows it. When
+the panel opens over the selected card, the view moves the card back into the
+pane and does not zoom; a window that changes size moves nothing. The wide
+layout keeps every control in a row above the graph.
+The search box keeps its focus and its caret when the layout changes between
+the wide one and another.
+[observed] (web/src/taskgraph.tsx, web/src/taskgraph.ts, web/src/layout.tsx)
+
+The detail panel, with the selected task or Next up, starts hidden in every
+layout and every view when nothing is selected, and hiding it leaves nothing
+of it on screen. A button
+in the top bar, beside the theme switch, shows and hides it. Selecting a task
+shows it. Without a `panel` key, the address opens the panel when it names a
+task and hides it otherwise, so a plain task link opens on the task. The
+address writes the key only where the panel differs from that: `panel=closed`
+for a hidden panel on a task, and `panel=open` for a shown panel with no task.
+So a reload or a shared link opens the panel as it was. Any other value reads
+as no key.
+[observed] (web/src/layout.tsx, web/src/taskapp.tsx, web/src/urlstate.ts)
+
 ### Kept running by launchd
 
 `ledger serve install` writes `~/Library/LaunchAgents/ledger.serve.plist` and
@@ -345,6 +377,13 @@ after a pause, as launchd can refuse a bootstrap that comes too soon.
 `ledger serve uninstall` removes it, and `ledger serve status` says whether it
 is loaded. `ledger serve` by hand still works. [observed]
 (tools/ledger/serve-agent.ts, 2026-12-06)
+
+A `ledger deploy --latest` that moves main restarts a loaded agent with
+`launchctl kickstart -k`, as the server holds the old code in memory until it
+stops. The page needs no restart: it builds again on its own when the `web/`
+sources change. A kickstart that fails does not fail the deploy; it adds a
+warning that names the command to run by hand. [observed]
+(tools/ledger/deploy-latest.ts, tools/ledger/web-build.ts)
 
 One hub Mac runs the server for every device. `install --tailscale` writes
 the hub address, `https://<hub name>` with `:<https port>` when that is not

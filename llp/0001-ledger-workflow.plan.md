@@ -367,6 +367,17 @@ with noise, as D63 found. A ledger from before D76 refuses a pull that holds
 `meter/`, as that is outside its allowlist. So every machine must run a ledger
 with D76 before any machine pushes a meter log: deploy them together, as for
 `hosts/` in D63.
+The log also holds one session event for each session that worked in the
+task's folder. At the end of each turn of the main session the hook runs the
+hidden command `ledger task meter session`, which finds the task by the
+session's folder, as for a question. The hook runs it once for each session
+and folder. It runs it again at the next turn end after a failed write, a
+failed start or a timeout, but not for a folder with no task. Told again, the
+event counts once, at the time first told. So a session that started in
+another folder and entered the worktree later, with EnterWorktree or `go
+<slug>`, is still a session of the task, also when it asked no question. A
+session that works in two task folders is a session of both tasks, so each
+counts its whole cost. The event carries no tokens or cost: these still come from the transcripts (D77).
 Known windows: an event appended to the source after a migrate read it the
 second time stays in the source until the next migrate copies it. With
 `--remove-source`, the migrate prints a "kept" line for that log. Some races and edge cases are known and
@@ -585,11 +596,13 @@ entry is a merge with no text to join.
 **Decision D59 (2026-12-02):** a task may carry an autonomy level. It is a
 line under `## Location`, `- autonomy: <level>`, set with
 `ledger notes autonomy <level>`. The levels are `ask`, `commit`, `push` and
-`pr`. A task without the line is at `ask`, so setting `ask` removes the line.
-`ledger notes check` names any other value. The level applies only at stage
+`pr`. A task without the line is unset, which asks as `ask` does.
+`ledger notes check` names any other value. Changed 2026-12-08: `ask` is now
+stored like every other level, so an explicit `ask` is told apart from no
+level. The operator picks the level at plan approval (section 11, step 3). The level applies only at stage
 `pr`, and only when the last line of verify and of review is a pass, or of
 review alone for a docs task. A skipped stage does not count. An investigation task has no `pr` stage, so its level never applies.
-An agent changes the level only when the operator asks, as with labels.
+Otherwise an agent changes the level only when the operator asks, as with labels.
 Section 11 says what the pr gate does with it.
 
 ## 6. When a task is required
@@ -640,7 +653,11 @@ Every widget also has **Close**.
    one) in the same PR, and the reviewer checks that it did (D47).
    The agent writes the plan with `ledger notes plan`. For a task with more
    than one file or a design choice, widget: *Approve plan / Change plan /
-   Close* (D3).
+   Close* (D3). For a task with no autonomy level, the approval also picks
+   it: *Approve, open the PR / Approve, push only / Change plan / Close*. The
+   agent then runs `ledger notes autonomy pr` or `push` (D59). A task with a
+   level gets the first widget, and its question names the level. So does an
+   investigation task, which has no `pr` stage.
 4. **Red, build, verify, review.** Delegated to subagents. After each, the
    agent records the outcome with `ledger notes stage <stage> <outcome>` and the
    report with `ledger notes report --step`.
@@ -826,6 +843,7 @@ The agent changes a task only through `ledger` commands. **Decision D30
 | | `label add <label…>` / `label remove <label…>` | Labels of the task and its live descendants, and the colour of a label first used (D53, D54) |
 | | `autonomy <level>` | How far the agent goes at the pr gate without asking (D59) |
 | | `check` | Structure and size check |
+| | `batch` | Several of the items above in one write and one check, from a JSON array on stdin; not `stage`, `label` or `check` |
 | `ledger tree` | `show [<slug>]`, `add`, `remove`, `start`, `order`, `depends`, `next` | Parents, children, order, dependencies; `add` copies the parent's labels (D16, D54) |
 | `ledger store` | `migrate`, `repair`, `check`, `sync` | The store (D1, D9) |
 | `ledger worktrees` | as today | Worktree and build folders |
@@ -902,7 +920,8 @@ version is gone: with no worktree copy, nothing can drift.)
   ticked lessons, then goes on to the finalize question instead of stopping
   (D56).
 - The pr gate follows the task's autonomy level. The question ends with the
-  level, such as "Autonomy: ask.". Before the level applies, it also says
+  level, such as "Autonomy: ask.", or "Autonomy: unset." for a task with no
+  level, which asks as at `ask`. Before the level applies, it also says
   why it is not used, and asks as at `ask`. Once it applies, the JSON has
   `autonomy.run`: the actions the agent runs first, in order. At `commit`
   the question then asks to push and open the PR. At `push` it asks to open
@@ -1116,6 +1135,12 @@ Decided 2026-11-19:
 - **D30** Commands are grouped: `task`, `notes`, `tree`, `store`,
   `worktrees`; `go`, `list` and `show` keep short forms; every caller changes
   at once (section 10).
+  Added 2026-12-08: `ledger notes batch` writes the items of one ledger update
+  at once, with one check, and writes none when one is wrong. Reason: an
+  update took 4 to 8 `ledger notes` commands, each a turn of the agent. A
+  batch item takes the same options as its command, as both are defined
+  once. `stage` and `label` stay on their own: `stage` also writes the meter
+  log and may reinstall packages, and `label` changes other tasks too.
 - **D31** Step reports shrink to one line when the step passes review; `ledger
   notes check` fails over the size limit (section 10).
 - **D32** Deploy allows the `ledger` commands, so writes need no permission
@@ -1343,8 +1368,11 @@ Decided 2026-12-02:
   Reason: measured 2026-12-02, a MacBook had 50 GB free, 23 GB of it held by
   orphan build folders of another repo.
 - **D59** A task's autonomy level lets the agent commit, push or open the PR
-  without asking. The levels are `ask`, the default, `commit`, `push` and
-  `pr`. Each level runs the actions before it too. The level applies only
+  without asking. The levels are `ask`, `commit`, `push` and `pr`. Each
+  level runs the actions before it too. A task with no level is unset and
+  asks as at `ask`. Approving the plan of such a task sets `push` or `pr`;
+  an investigation task has no `pr` stage and picks no level. An explicit
+  `ask` is stored and keeps asking. The level applies only
   once verify and review have passed, at stage `pr`. A docs task has no
   verify stage, so it needs only a passed review. The last pass, skip or
   fail line of each check in the notes decides, and only a pass unlocks the
@@ -1354,7 +1382,8 @@ Decided 2026-12-02:
   gate prints the actions to run first, and asks only what is left. Action
   `pr` means: open the pull request, then record it with `ledger task pr
   <url>`. Once a PR is recorded, the gate runs nothing again. The operator
-  sets the level; an agent never changes it unasked.
+  sets the level, at plan approval or by asking; an agent never changes it
+  unasked.
   Reason: on a trusted task, the approval question for the commit and push
   only adds a wait (sections 5.6 and 11).
 - **D60** Retire <slug> and Keep <slug> are one single-select question of
@@ -1746,6 +1775,15 @@ Decided 2026-12-06:
   approval, so the child stopped at every clear point. T3 writes the
   relay line, not the model, so only the parent thread can send the
   reply.
+- **D79** `ledger show --section <name>`, repeatable, prints only the named
+  sections, each from its `## ` heading, in the order given and each once,
+  without the title line. A name is a heading in any case, with hyphens for
+  spaces and without its note in brackets; `next` is short for `next-step`.
+  A known section the ledger lacks prints nothing. Any other name fails with
+  exit 1 before anything prints, and lists the names. With `--json`, only
+  `text` changes. Decided on 2026-12-08. Reason: everything a session reads
+  stays in its context, and a session often needs only the plan or the next
+  step.
 
 ## 15. From today to this spec
 

@@ -182,13 +182,13 @@ export const runInProcess = (home: string, cwd: string, ...args: string[]): Prom
 
 /**
  * What a test may give an in-process run: the clock it reads, variables added to its environment, its stdin, the store it
- * uses in place of the one the settings name, and whether its stdout counts as a terminal.
+ * uses in place of the one the settings name, and whether its stdout and its stdin count as terminals.
  */
-export type InProcessOptions = { clock?: Clock; env?: NodeJS.ProcessEnv; input?: string; store?: LedgerStore; tty?: boolean };
+export type InProcessOptions = { clock?: Clock; env?: NodeJS.ProcessEnv; input?: string; store?: LedgerStore; tty?: boolean; stdinTty?: boolean };
 
-/** runInProcess with the clock, extra environment, stdin, store and terminal of `options`. */
-export async function runInProcessWith(home: string, cwd: string, { clock, env, input, store, tty }: InProcessOptions, ...args: string[]): Promise<Ran> {
-  const { code, stdout, stderr } = await runLedger(args, { home, cwd, env: { ...commandEnv(home), ...env }, clock, stdin: input, store, tty });
+/** runInProcess with the clock, extra environment, stdin, store and terminals of `options`. */
+export async function runInProcessWith(home: string, cwd: string, { clock, env, input, store, tty, stdinTty }: InProcessOptions, ...args: string[]): Promise<Ran> {
+  const { code, stdout, stderr } = await runLedger(args, { home, cwd, env: { ...commandEnv(home), ...env }, clock, stdin: input, store, tty, stdinTty });
   return { status: code, stdout, stderr };
 }
 

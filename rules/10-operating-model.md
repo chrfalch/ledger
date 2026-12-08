@@ -15,9 +15,10 @@ command in-thread, read `~/.claude/notes/operating-model.md`.
 Write a plan before any non-trivial delegation: steps with `ledger notes plan add`,
 and a plain summary of at most two sentences with `ledger notes plan summary`.
 State assumptions. A plan that touches more than one file or holds a design
-choice needs approval: show it in full, then ask the question
-`ledger task gate plan` prints. Ambiguity about intent → ask; about technique →
-resolve it at higher effort. In a repo with `llp/`, read `~/.claude/notes/llp.md`
+choice needs approval: show it in full, ask the question `ledger task gate plan`
+prints, and record any autonomy level the answer picks with
+`ledger notes autonomy <level>`. Ambiguity about intent → ask; about technique →
+resolve at higher effort. In a repo with `llp/`, read `~/.claude/notes/llp.md`
 first. When work ships as two or more PRs, read `~/.claude/notes/parent-tasks.md`.
 
 ### Test-first gate
@@ -67,7 +68,7 @@ you cite files in it or it passes ~4k tokens, read `~/.claude/notes/ledger-check
   `~/.claude/notes/end-of-task.md`.
 
 ### Delegation contract
-Every delegation gives the complete spec, explicit acceptance criteria, file paths,
+Every delegation gives the complete spec, acceptance criteria, file paths,
 constraints, the test-first step and the effort level; the subagent has none of
 your context. Ask for a structured report and say "concise". Each claim is
 tagged `[observed]` (seen in a file, command output or tool result),

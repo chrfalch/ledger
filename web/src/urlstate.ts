@@ -28,6 +28,8 @@ export interface Address {
   labels: LabelFilter;
   /** The search box's text, as typed; the address keeps it trimmed. */
   query: string;
+  /** Whether the details panel is shown. The address leaves it out when it matches the default: shown on a task, hidden on none. */
+  panel: boolean;
 }
 
 /** What a repo shows when it is first picked. */
@@ -42,6 +44,7 @@ export function freshAddress(repo: string | undefined): Address {
     state: new Set(),
     labels: new Set(),
     query: '',
+    panel: false,
   };
 }
 
@@ -79,6 +82,7 @@ export function parseAddress(search: string, repos: AddressRepo[]) {
     state: new Set(list(params.get('state')).filter(isCardState)),
     labels: knownLabels(new Set(list(params.get('labels'))), repo?.tasks ?? []),
     query: params.get('q')?.trim() ?? '',
+    panel: params.get('panel') === 'open' || (params.get('panel') !== 'closed' && slug !== undefined),
   };
   return { address, unknownTask: task === slug ? undefined : slug };
 }
@@ -98,6 +102,7 @@ export function serializeAddress(address: Address, search: string, repos: Addres
     state: CARD_STATES.filter((s) => address.state.has(s)).join(',') || undefined,
     labels: [...address.labels].sort().join(',') || undefined,
     q: address.query.trim() || undefined,
+    panel: address.panel === (address.task !== undefined) ? undefined : address.panel ? 'open' : 'closed',
   };
   const params = new URLSearchParams(search);
   const unordered = (list: string) => list.split(',').sort().join();

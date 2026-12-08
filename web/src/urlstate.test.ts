@@ -24,9 +24,10 @@ const everything: Address = {
   state: new Set(['review', 'ready-for-review', 'ready'] as const),
   labels: new Set(['android', 'ios']),
   query: 'sdk ios',
+  panel: false,
 };
 const EVERYTHING =
-  '?repo=alpha&tab=tree&task=shared&parent=alpha-task&collapsed=a,b&status=active,retired&state=review,ready-for-review,ready&labels=android,ios&q=sdk+ios';
+  '?repo=alpha&tab=tree&task=shared&parent=alpha-task&collapsed=a,b&status=active,retired&state=review,ready-for-review,ready&labels=android,ios&q=sdk+ios&panel=closed';
 
 describe('parseAddress', () => {
   test('an empty address opens the first repo on its board, with nothing chosen', () => {
@@ -37,29 +38,29 @@ describe('parseAddress', () => {
 
   describe('old ?task= links', () => {
     test("open the task's repo on its board", () => {
-      assert.deepEqual(parse('?task=only-task').address, { ...freshAddress('beta'), task: 'only-task' });
+      assert.deepEqual(parse('?task=only-task').address, { ...freshAddress('beta'), task: 'only-task', panel: true });
     });
 
     test('pick the live task when the slug is in several repos', () => {
-      assert.deepEqual(parse('?task=shared').address, { ...freshAddress('gamma'), task: 'shared' });
+      assert.deepEqual(parse('?task=shared').address, { ...freshAddress('gamma'), task: 'shared', panel: true });
     });
 
     test('name an unknown slug, and open the page as usual', () => {
-      assert.deepEqual(parse('?task=nope'), { address: freshAddress('alpha'), unknownTask: 'nope' });
+      assert.deepEqual(parse('?task=nope'), { address: { ...freshAddress('alpha'), panel: true }, unknownTask: 'nope' });
     });
   });
 
   describe('repo', () => {
     test('an explicit repo wins over the repo of the task', () => {
-      assert.deepEqual(parse('?repo=gamma&task=alpha-task'), { address: freshAddress('gamma'), unknownTask: 'alpha-task' });
+      assert.deepEqual(parse('?repo=gamma&task=alpha-task'), { address: { ...freshAddress('gamma'), panel: true }, unknownTask: 'alpha-task' });
     });
 
     test('an explicit repo that has the task opens it there', () => {
-      assert.deepEqual(parse('?repo=beta&task=shared').address, { ...freshAddress('beta'), task: 'shared' });
+      assert.deepEqual(parse('?repo=beta&task=shared').address, { ...freshAddress('beta'), task: 'shared', panel: true });
     });
 
     test('an unknown repo counts as no repo', () => {
-      assert.deepEqual(parse('?repo=nowhere&task=only-task').address, { ...freshAddress('beta'), task: 'only-task' });
+      assert.deepEqual(parse('?repo=nowhere&task=only-task').address, { ...freshAddress('beta'), task: 'only-task', panel: true });
       assert.equal(parse('?repo=nowhere').address.repo, 'alpha');
     });
 
@@ -90,13 +91,26 @@ describe('parseAddress', () => {
       assert.deepEqual([...address.status], ['active', 'parked']);
       assert.deepEqual([...address.collapsed], ['a', 'b']);
     });
-    test('empty values', () => assert.deepEqual(parse('?task=&parent=&collapsed=,&q=').address, freshAddress('alpha')));
+    test('empty values', () => assert.deepEqual(parse('?task=&parent=&collapsed=,&q=&panel=').address, freshAddress('alpha')));
+    test('a panel value other than open or closed, which reads as absent', () => {
+      for (const value of ['', 'OPEN', 'Closed', 'shown', 'true', '1', 'toString']) {
+        assert.equal(parse(`?panel=${value}`).address.panel, false, value);
+        assert.equal(parse(`?task=alpha-task&panel=${value}`).address.panel, true, value);
+      }
+    });
     test('a blank search', () => assert.equal(parse('?q=+%09+').address.query, ''));
   });
 
   test('reads the search trimmed, keeping the spaces between its words', () => {
     assert.equal(parse('?q=+Sdk++ios+').address.query, 'Sdk  ios');
     assert.equal(parse('?q=a%2Cb%3Ac%26d').address.query, 'a,b:c&d');
+  });
+
+  describe('the panel', () => {
+    test('a link naming a task opens it', () => assert.equal(parse('?task=alpha-task').address.panel, true));
+    test('a link naming a task with the panel closed keeps it hidden', () => assert.equal(parse('?task=alpha-task&panel=closed').address.panel, false));
+    test('a link naming no task keeps it hidden', () => assert.equal(parse('?tab=graph').address.panel, false));
+    test('a link naming no task with the panel open shows it', () => assert.deepEqual(parse('?panel=open').address, { ...freshAddress('alpha'), panel: true }));
   });
 
   test('ignores arrange, so an old link of any arrangement opens the graph by level', () => {
@@ -132,11 +146,11 @@ describe('serializeAddress', () => {
   });
 
   test('keeps an unknown task while the page names it', () => {
-    assert.equal(serialize({ ...freshAddress('alpha'), task: 'nope' }), '?task=nope');
+    assert.equal(serialize({ ...freshAddress('alpha'), task: 'nope', panel: true }), '?task=nope');
   });
 
   test('writes the repo when it is not the one the task would pick', () => {
-    assert.equal(serialize({ ...freshAddress('beta'), task: 'shared' }), '?repo=beta&task=shared');
+    assert.equal(serialize({ ...freshAddress('beta'), task: 'shared', panel: true }), '?repo=beta&task=shared');
   });
 
   test('lists collapsed slugs in the order they were folded and status columns in board order', () => {
@@ -187,6 +201,30 @@ describe('serializeAddress', () => {
     assert.equal(serialize({ ...freshAddress('alpha'), query: 'needle ' }, '?q=needle'), '?q=needle');
   });
 
+  describe('the panel', () => {
+    const named: Address = { ...freshAddress('beta'), task: 'only-task', panel: true };
+
+    test('with no task: writes a shown panel as open, and leaves a hidden one out', () => {
+      assert.equal(serialize({ ...freshAddress('alpha'), panel: true }), '?panel=open');
+      assert.equal(serialize({ ...freshAddress('alpha'), panel: false }, '?panel=open'), '');
+    });
+
+    test('with a task: writes a hidden panel as closed, and leaves a shown one out', () => {
+      assert.equal(serialize({ ...named, panel: false }, '?task=only-task'), '?task=only-task&panel=closed');
+      assert.equal(serialize(named, '?task=only-task&panel=closed'), '?task=only-task');
+    });
+
+    test('a task link stays as it is when the panel opens on it', () => assert.equal(serialize(parse('?task=only-task').address, '?task=only-task'), '?task=only-task'));
+
+    test('selecting a task while the panel is open drops the key', () => assert.equal(serialize(named, '?panel=open'), '?task=only-task'));
+
+    test('a reload keeps the panel as it was, for each of the four ways', () => {
+      for (const address of [named, { ...named, panel: false }, { ...freshAddress('alpha'), panel: true }, freshAddress('alpha')]) {
+        assert.deepEqual(parse(serialize(address)).address, address, JSON.stringify(address));
+      }
+    });
+  });
+
   test('never writes arrange', () => {
     for (const value of ['readiness', 'level', 'depth', 'parent', 'bogus']) {
       assert.doesNotMatch(serialize(parse(`?repo=beta&tab=graph&arrange=${value}`).address), /arrange/, value);
@@ -210,7 +248,7 @@ describe('serializeAddress', () => {
   });
 
   test('drops invalid values it was given', () => {
-    const search = '?tab=bogus&status=lost&state=lost&labels=gone&q=+&parent=nope';
+    const search = '?tab=bogus&status=lost&state=lost&labels=gone&q=+&parent=nope&panel=yes&panel=closed';
     assert.equal(serialize(parse(search).address, search), '');
   });
 
@@ -232,7 +270,7 @@ describe('serializeAddress', () => {
   });
 
   test('changing repo clears every other key and keeps unknown ones', () => {
-    const search = '?repo=gamma&tab=tree&task=shared&parent=shared&status=active&labels=ios&q=x&utm=campaign';
+    const search = '?repo=gamma&tab=tree&task=shared&parent=shared&status=active&labels=ios&q=x&panel=open&utm=campaign';
     assert.equal(serialize(freshAddress('beta'), search), '?repo=beta&utm=campaign');
   });
 

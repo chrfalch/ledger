@@ -77,8 +77,8 @@ examples.
 | `go offline-queue-loss` | The same as `go`, when several tasks are open and you want to name one. The session moves into that task's worktree first. |
 | `Why did we drop the retry counter?` | It answers from the decisions recorded in the ledger, with the reason for each. |
 | `Explain that in more detail.` | Answers start as a short summary. This asks for file paths, function names, and what was ruled out. |
-| `Commit and open a PR.` | By default the orchestrator does not commit on its own. When the last review passes it asks you, and this is the answer. |
-| `Set the autonomy of this task to push.` | After verify and review pass, the orchestrator commits and pushes without asking, then asks to open the PR. A task of kind `docs` needs only a passed review. `commit` stops after the commit; `pr` also opens the PR and records it with `ledger task pr <url>`; `ask`, the default, asks first. |
+| `Commit and open a PR.` | A task at level `ask`, or with no level, does not commit on its own. When the last review passes it asks you, and this is the answer. |
+| `Set the autonomy of this task to push.` | After verify and review pass, the orchestrator commits and pushes without asking, then asks to open the PR. A task of kind `docs` needs only a passed review. `commit` stops after the commit; `pr` also opens the PR and records it with `ledger task pr <url>`; `ask` asks first, as does a task with no level. You pick the level when you approve the plan. |
 
 [docs/usage.md](docs/usage.md) has the rest: a full task with the ledger at
 each stage, the clear loop, several tasks at once with short examples, and

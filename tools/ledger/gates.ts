@@ -1,7 +1,7 @@
-import { AUTONOMY_LEVEL_NAMES, AUTONOMY_RUNS, DEFAULT_AUTONOMY, isAutonomy, type AutonomyAction } from './autonomy.js';
+import { AUTONOMY_LEVEL_NAMES, AUTONOMY_RUNS, isAutonomy, type Autonomy, type AutonomyAction } from './autonomy.js';
 import { fail } from './failure.js';
 import type { TaskRef } from './format.js';
-import { FINISHED, isKind, STAGES } from './kinds.js';
+import { FINISHED, hasStage, isKind, STAGES } from './kinds.js';
 import { ownNotes, parseRecord, type TaskRecord } from './record.js';
 import { findTasks, taskRef, theTask, type Task } from './tasks.js';
 import { currentTask, liveTask, readLedger, type Context } from './write.js';
@@ -152,21 +152,48 @@ export function gateTask(context: Context, gate: string, slug?: string): { task:
   return { task: theTask(tasks, ref), ref, tasks };
 }
 
-/** The plan question for the task `slug`, which states the plan's summary and step count, as the widget hides the text above it. */
+/** The autonomy level of `record`, undefined when it has no line; fails for a line that names no level. */
+function autonomyOf(record: TaskRecord, slug: string): Autonomy | undefined {
+  const { autonomy } = record;
+  if (autonomy === undefined || isAutonomy(autonomy)) return autonomy;
+  return fail(`The autonomy of ${slug} is ${autonomy}, which is not one of ${AUTONOMY_LEVEL_NAMES}. Set it again: ledger notes autonomy <level>`);
+}
+
+const START_PLAN = 'Start the work as planned, with the failing tests first.';
+
+/** The approvals of a task with no autonomy, each of which also picks its level (D59). */
+const APPROVE_WITH_AUTONOMY: GateAction[] = [
+  {
+    label: 'Approve, open the PR',
+    description: `${START_PLAN} Once verify and review pass, the agent commits, pushes and opens the PR without asking. Sets autonomy pr.`,
+  },
+  {
+    label: 'Approve, push only',
+    description: `${START_PLAN} Once verify and review pass, the agent commits and pushes without asking, then asks before it opens the PR. Sets autonomy push.`,
+  },
+];
+
+/**
+ * The plan question for the task `slug`, which states the plan's summary and step count, as the widget hides the text
+ * above it. A task with no autonomy picks its level with the approval, unless it has no PR stage; a task with one names it.
+ */
 export function planQuestion(context: Context, slug?: string): GateQuestion {
   const { task } = gateTask(context, PLAN_GATE, slug);
-  const { summary, steps } = parseRecord(readLedger(context, task)).plan;
+  const record = parseRecord(readLedger(context, task));
+  const { summary, steps } = record.plan;
   if (steps.length === 0) fail(`The plan of ${task.slug} has no steps. Add them first: ledger notes plan add "<step>" --owner <agent>`);
   if (summary === undefined) fail(`The plan of ${task.slug} has no summary. Set one first: ledger notes plan summary "<text>"`);
+  const level = autonomyOf(record, task.slug);
+  const picksAutonomy = level === undefined && hasStage(record.kind, PR_STAGE);
   const count = steps.length === 1 ? '1 step' : `${steps.length} steps`;
   return buildGate(
     {
       name: PLAN_GATE,
       header: 'Plan',
-      question: (subject) => `Approve the plan for ${subject}? ${summary} (${count})`,
+      question: (subject) => `Approve the plan for ${subject}? ${summary} (${count})${level === undefined ? '' : ` Autonomy: ${level}.`}`,
       multiSelect: false,
       actions: [
-        { label: 'Approve plan', description: 'Start the work as planned, with the failing tests first.' },
+        ...(picksAutonomy ? APPROVE_WITH_AUTONOMY : [{ label: 'Approve plan', description: START_PLAN }]),
         { label: 'Change plan', description: 'Nothing starts yet. Say what to change; the new plan comes back for approval.' },
       ],
     },
@@ -238,10 +265,10 @@ export function prQuestion(context: Context, slug?: string): PrGate {
   // A live task only: an archive copy at stage pr would otherwise run its autonomy again.
   const { task } = liveTask(context, name);
   const record = parseRecord(readLedger(context, task));
-  const level = record.autonomy ?? DEFAULT_AUTONOMY;
-  if (!isAutonomy(level)) return fail(`The autonomy of ${task.slug} is ${level}, which is not one of ${AUTONOMY_LEVEL_NAMES}. Set it again: ledger notes autonomy <level>`);
+  const level = autonomyOf(record, task.slug);
   const asking = (gate: GateDefinition, note: string): GateQuestion => buildGate({ ...gate, question: (subject) => `${gate.question(subject)} Autonomy: ${note}.` }, task.slug);
-  if (level === DEFAULT_AUTONOMY) return asking(PR, level);
+  if (level === undefined) return asking(PR, 'unset');
+  if (level === 'ask') return asking(PR, level);
   const unused = autonomyUnused(record);
   if (unused !== undefined) return asking(PR, `${level}, not used: ${unused}`);
   const autonomy: AutonomyRun = { level, run: [...AUTONOMY_RUNS[level]] };

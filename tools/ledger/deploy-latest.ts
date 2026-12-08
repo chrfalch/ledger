@@ -21,6 +21,7 @@ import {
 } from './git.js';
 import { oneLine } from './hook-failures.js';
 import { inRun, runClock, runConsole, runEnv } from './run-io.js';
+import { launchctl, type ServeAgentHost, service } from './serve-agent.js';
 
 export type DeployReport = {
   commit: string;
@@ -31,6 +32,7 @@ export type DeployReport = {
   installed: string[];
   warnings: string[];
   needsReload: boolean;
+  restartedServe: boolean;
 };
 
 export type DeployRun = { code: number; stdout: string; stderr: string };
@@ -42,6 +44,11 @@ type Stopped = { error: string; needsOperator?: true };
 type FailedDeploy = DeployReport & Stopped;
 
 type TimeLimit = { ms: number; deadline: number };
+
+/** Where the launch agent of `ledger serve` runs; a test passes its own, so that it runs no launchctl. */
+export type ServeAgent = Pick<ServeAgentHost, 'platform' | 'uid' | 'launchctl'>;
+
+const thisMac = (): ServeAgent => ({ platform: process.platform, uid: process.getuid?.() ?? 0, launchctl });
 
 // For the whole run, under the 10-minute Bash limit of the agent that runs /ledger:deploy, so the agent gets this
 // report rather than a kill.
@@ -75,10 +82,20 @@ const REPO_VARIABLES = new Set([
  * Fast-forwards the main checkout of the repo that holds `repo` to the default branch of origin, then runs its
  * bin/deploy with no terminal, all within `timeLimitMs`. Returns what to print rather than printing it.
  */
-export async function deployLatest({ repo, json = false, timeLimitMs = TIME_LIMIT_MS }: { repo: string; json?: boolean; timeLimitMs?: number }): Promise<DeployRun> {
+export async function deployLatest({
+  repo,
+  json = false,
+  timeLimitMs = TIME_LIMIT_MS,
+  serveAgent = thisMac(),
+}: {
+  repo: string;
+  json?: boolean;
+  timeLimitMs?: number;
+  serveAgent?: ServeAgent;
+}): Promise<DeployRun> {
   const env = Object.fromEntries(Object.entries(runEnv()).filter(([name]) => !REPO_VARIABLES.has(name)));
   const limit = { ms: timeLimitMs, deadline: Date.now() + timeLimitMs };
-  const outcome = await inRun({ env, console: runConsole(), clock: runClock() }, () => deployed(repo, limit));
+  const outcome = await inRun({ env, console: runConsole(), clock: runClock() }, () => deployed(repo, limit, serveAgent));
   if (!('error' in outcome)) return { code: 0, stdout: json ? jsonText({ ok: true, ...outcome }) : reportText(outcome), stderr: '' };
   const code = outcome.needsOperator ? NEEDS_OPERATOR : 1;
   if (json) return { code, stdout: jsonText({ ok: false, ...outcome }), stderr: '' };
@@ -91,7 +108,7 @@ const MODS_LINES = 'tools/deploy-mods-lines.ts';
 
 const NO_CHANGES: ModsChanges = { reinstalled: [], installed: [], warnings: [] };
 
-async function deployed(repo: string, limit: TimeLimit): Promise<DeployReport | Stopped | FailedDeploy> {
+async function deployed(repo: string, limit: TimeLimit, serveAgent: ServeAgent): Promise<DeployReport | Stopped | FailedDeploy> {
   const moved = withGitLimits(limit.ms, limit.deadline, () => fastForwardMain(repo, limit));
   if ('error' in moved) return moved;
   const afterMove = (stop: Stopped): FailedDeploy => ({ ...stop, ...moved.commits, ...modsReport(NO_CHANGES) });
@@ -101,8 +118,18 @@ async function deployed(repo: string, limit: TimeLimit): Promise<DeployReport | 
   if (left <= 0) return afterMove(stopped(`git fetch and git merge used up the ${durationText(limit.ms)} that ledger deploy --latest has, so bin/deploy did not start`));
   const run = await runDeploy(moved.main, left, limit);
   const report = { ...moved.commits, ...modsReport(read(run.stdout)) };
-  if (!('error' in run)) return report;
-  return { error: run.error, ...(run.needsOperator && { needsOperator: true }), ...report };
+  if ('error' in run) return { error: run.error, ...(run.needsOperator && { needsOperator: true }), ...report };
+  return report.from === report.to ? report : restartServe(report, serveAgent);
+}
+
+/** The server keeps the code it started with in memory, so a deploy that moved main restarts it; see LLP 0003. */
+function restartServe(report: DeployReport, agent: ServeAgent): DeployReport {
+  if (agent.platform !== 'darwin' || agent.launchctl(['print', service(agent)]).code !== 0) return report;
+  const args = ['kickstart', '-k', service(agent)];
+  const ran = agent.launchctl(args);
+  if (ran.code === 0) return { ...report, restartedServe: true };
+  const said = oneLine(ran.stderr || ran.stdout);
+  return { ...report, warnings: [...report.warnings, `ledger serve still runs the old version: launchctl ${args.join(' ')} failed${said === '' ? '' : `: ${said}`}. Run it by hand.`] };
 }
 
 const durationText = (ms: number): string => (ms % 60_000 === 0 ? `${ms / 60_000} minutes` : `${ms / 1000} seconds`);
@@ -174,8 +201,8 @@ async function modsLinesReader(main: string): Promise<ReadModsLines | Stopped> {
   }
 }
 
-function modsReport({ reinstalled, installed, warnings }: ModsChanges): Pick<DeployReport, 'reinstalled' | 'installed' | 'warnings' | 'needsReload'> {
-  return { reinstalled, installed, warnings, needsReload: reinstalled.length + installed.length > 0 };
+function modsReport({ reinstalled, installed, warnings }: ModsChanges): Pick<DeployReport, 'reinstalled' | 'installed' | 'warnings' | 'needsReload' | 'restartedServe'> {
+  return { reinstalled, installed, warnings, needsReload: reinstalled.length + installed.length > 0, restartedServe: false };
 }
 
 async function runDeploy(main: string, timeoutMs: number, limit: TimeLimit): Promise<{ stdout: string } | ({ stdout: string } & Stopped)> {
@@ -245,11 +272,12 @@ function runInOwnGroup(args: string[], { cwd, env, timeoutMs, graceMs }: { cwd: 
 
 const moveText = ({ from, to }: DeployReport): string => (from === to ? 'already up to date' : `moved from ${from} to ${to}`);
 
-function modsText({ reinstalled, installed, warnings, needsReload }: DeployReport): string[] {
+function modsText({ reinstalled, installed, warnings, needsReload, restartedServe }: DeployReport): string[] {
   return [
     ...(reinstalled.length > 0 ? [`Reinstalled: ${reinstalled.join(', ')}.`] : []),
     ...(installed.length > 0 ? [`Installed: ${installed.join(', ')}.`] : []),
     ...(needsReload ? ['Open Claude Code sessions need /reload-plugins.'] : []),
+    ...(restartedServe ? ['Restarted ledger serve, so the task page runs the new version.'] : []),
     ...warnings.map((warning) => `Warning: ${warning}`),
   ];
 }

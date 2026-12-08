@@ -239,11 +239,13 @@ code as `NEEDS_OPERATOR`, as it does not import the ledger.
 ### The notes commands
 
 `tools/ledger/notes.ts` implements `ledger notes`. Each write command adds or
-changes one item of the task record (D29 in LLP 0001):
+changes one item of the task record (D29 in LLP 0001), except `batch`, which
+makes several:
 
 | Command | Changes |
 |---|---|
 | `plan add "<step>" --owner <agent> [--note <text>]` | adds a `todo` step, numbered after the highest |
+| `plan summary "<text>"` | sets the plan's summary, one line of at most two sentences, in place of any earlier one |
 | `plan approve` | sets the plan's approval date to today |
 | `step <n> [--status <status>] [--note <text>]` | sets the status or the note of a step, or both; `--note ""` clears the note |
 | `decide "<text>" --because <reason> --tag <tag>` | adds a decision dated today |
@@ -253,9 +255,10 @@ changes one item of the task record (D29 in LLP 0001):
 | `note "<text>"` | adds a line to the general notes |
 | `next "<text>"` | sets the next step |
 | `label add <label…>`, `label remove <label…>` | adds the labels the task lacks, after its others, and registers the colour of each label the registry lacks; removes labels, and fails, removing none, when the task lacks one. Each change reaches every live descendant too (D54 in LLP 0001; `relabelDescendants` in `tools/ledger/write.ts`). The JSON names each descendant written in `descendants`, with the labels it got or lost in `changed`, and each one on another machine whose labels would change in `skipped`; each list is left out when empty |
-| `autonomy <level>` | sets the task's autonomy level, written as `- autonomy: <level>` under `## Location`; `ask`, the level of a task with none, removes the line, and any level but `ask`, `commit`, `push` and `pr` is refused. `ledger notes check` names a stored value that is no level. `prQuestion` in `tools/ledger/gates.ts` reads it (D57 in LLP 0001) |
+| `autonomy <level>` | sets the task's autonomy level, written as `- autonomy: <level>` under `## Location`, `ask` too, as a task with none is unset; any level but `ask`, `commit`, `push` and `pr` is refused. `ledger notes check` names a stored value that is no level. `prQuestion` in `tools/ledger/gates.ts` reads it (D57 in LLP 0001) |
 | `stage <stage> pass [--step <n>]`, `stage <stage> fail [--back <earlier>]`, `stage <stage> --skip "<reason>"` | records the outcome of the current stage, moves the stage, and adds a dated note |
 | `remove <kind> <n> [--dry-run]` | removes one step, decision, constraint, question or note; `--dry-run` prints it and writes nothing |
+| `batch` | makes the items of the JSON array on stdin, each the words of a command above, in one write; see below |
 
 `remove` counts `<n>` from 1, by the item's place in its section as `ledger
 show` lists it. A note is one line of `## Notes`. A step's `<n>` is its `#`
@@ -312,6 +315,41 @@ record in the store, through `store.backlog.update` or `store.active.update`,
 which hold the record's lock. It parses the ledger with `parseRecord`, changes the record, checks
 it with `validateRecord` and writes `renderRecord` of it. When the new item or
 the record is wrong, the command exits 1 and writes nothing.
+
+Each command that a batch can hold is two parts. Its function in `notes.ts`,
+such as `addStep`, makes every check that needs no record, such as an empty
+text or a report file that is missing, and returns a `Change`: the function
+that changes a record, and may still refuse. `writeChange` makes one change
+in one write. `defineChanges` in `cli.ts` defines these commands once, with
+their arguments and options, for both `ledger notes <command>` and the items
+of a batch.
+
+`ledger notes batch` reads a JSON array on stdin. Each item is an array of
+the words of one command after `ledger notes`, such as
+`["step", "2", "--status", "green"]`. A batch holds `plan`, `step`,
+`decide`, `constraint`, `question`, `report`, `note`, `autonomy`, `next` and
+`remove`. `batchItem` in `cli.ts` parses each item with a fresh commander
+parser that `defineChanges` fills, so an item takes the same options as its
+command. `notesBatch` in `notes.ts` then makes every change in order on one
+record, in one `store.*.update`, so each
+item sees the ones before it: a step number, a question id, a removal. The
+reports are shortened, and `validateRecord` runs, once, after the last item.
+The output is one line for each item, as its command prints, then the
+warnings; the JSON has `items`, each with its `command` and what the change
+made at that time.
+
+Nothing is written when any item fails. Parse errors and refusals exit 2:
+input that is not a JSON array of arrays of strings, an empty array, a stdin
+that is a terminal, an item that starts with a flag in place of its command,
+a command a batch cannot hold (`stage`, `label`, `check`, `batch`),
+`remove --dry-run`, an item that passes `--task` or `--json` as options,
+before its command checks its words, and an option or
+argument its command refuses. Each item's own checks keep that command's own
+exit code, usually 1. `notesBatch` parses and prepares every item before it
+looks up the task, so a bad item fails before the store is opened.
+`--task` and `--json` go on the batch. A failure names the item by its place
+from 1 and its command: `Did not write the batch: item 2 (note): …` before
+the lookup, `Did not write <slug>: item 3 (step): …` on the record.
 
 Every write also shortens the report of each step whose status is `reviewed`
 or `done` to one line (D31 in LLP 0001). That line is the report's first
@@ -1645,8 +1683,13 @@ writes the output, the process id and, at the end, the exit code to a run
 directory. The run's shell locks the file `lock` in that directory on a file
 descriptor that Codex inherits. `wait` counts the run as alive while that lock
 is held, not by its process id, which another program can reuse. A process that
-Codex leaves behind with the descriptor open keeps the run alive too. The agent then calls `codex-run wait` in the foreground, again while
-it prints `state: running`, and relays the result. Deploy links `codex-run`
+Codex leaves behind with the descriptor open keeps the run alive too. The shell
+also locks the file `supervisor` on a second descriptor, which Codex does not
+inherit. `wait` blocks on that lock, so it returns once the shell has written
+`done`, even if Codex left a process behind. It blocks on `lock` instead when
+the supervisor is gone without `done`, or when an older run directory has no
+`supervisor` file. The agent then calls `codex-run wait` in the foreground,
+again while it prints `state: running`, and relays the result. Deploy links `codex-run`
 into `~/.local/bin`; `tests/codex-run.test.ts` covers it.
 `rules/60-subagent-mechanics.md` sends every Codex run through such an agent.
 `tests/codex-wrappers.test.ts` pins the wait steps of all four.
@@ -1995,8 +2038,9 @@ Known limits of task records:
    packages of a worktree with a lockfile and no `node_modules`
    (`tools/ledger/install.ts`): it clones them from the main checkout or
    installs them. A failed install exits 5 and keeps the worktree.
-3. The agent writes the ledger with `ledger notes` during the work, one item
-   per command. The rules say when.
+3. The agent writes the ledger with `ledger notes` during the work, all the
+   items of one update in one `ledger notes batch`. `stage` and `label` still
+   run as separate commands. The rules say when.
 4. `ledger task park` and `ledger task unpark` mark a task that waits.
    `ledger task block` and `ledger task unblock` mark a task that cannot
    go on, and name what it waits for. Each refuses a move the state table

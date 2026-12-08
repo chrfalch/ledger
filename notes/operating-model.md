@@ -23,7 +23,9 @@ at most two sentences: `ledger notes plan summary "<text>"`. The widget can hide
 the text above it, so show the full plan before the widget.
 If the host has a tool that shows a message in full, you can send the plan with it instead.
 Then ask with `ledger task gate plan`; its question carries
-the summary and the step count. State assumptions.
+the summary and the step count. For a task with no autonomy level and a PR
+stage, the answer picks the level; record it with `ledger notes autonomy <level>`.
+State assumptions.
 **Ambiguity is yours**: a spec is ready when a Codex model could
 run it without filling a gap you did not authorise. Ambiguity about *intent* →
 ask; about technique → resolve at raised effort.

@@ -156,10 +156,10 @@ function ledgerPolicy(): string {
   ].join('\n');
 }
 
-test('the ledger notes and the Compact Instructions of rule 10 state policy in 300 to 720 words and point to ledger --help', () => {
+test('the ledger notes and the Compact Instructions of rule 10 state policy in 300 to 730 words and point to ledger --help', () => {
   const sections = ledgerPolicy().replace(/^<!--.*-->$/gm, '');
   const words = sections.split(/\s+/).filter(Boolean).length;
-  assert.ok(words >= 300 && words <= 720, `the ledger sections hold ${words} words`);
+  assert.ok(words >= 300 && words <= 730, `the ledger sections hold ${words} words`);
   assert.match(sections, /`ledger --help`/);
 });
 
@@ -231,7 +231,8 @@ test('the ledger-checkpoint and end-of-task notes state each ledger rule in exac
   for (const [note, sentences] of [
     ['ledger-checkpoint.md', [
       'The ledger lives in the ledger store.',
-      'Write it with `ledger notes`, one item per command.',
+      'Write it with `ledger notes batch`, one per update.',
+      '`stage` and `label` still run as separate commands.',
       "Keep cited files small, in the worktree's `.claude/evidence/`, never in the session scratchpad.",
       'Keep the ledger under ~4k tokens.',
     ]],
@@ -245,6 +246,21 @@ test('the ledger-checkpoint and end-of-task notes state each ledger rule in exac
     for (const sentence of sentences) assert.ok(text.includes(sentence), `notes/${note} lacks: ${sentence}`);
   }
   assert.ok(ruleSource('10-operating-model.md').split('\n').includes('## Compact Instructions'));
+});
+
+test('rule 70 batches the items of one ledger update and keeps stage and label separate', () => {
+  const rule = ruleSource('70-context.md').replace(/\s+/g, ' ');
+  for (const sentence of ['Put all the items of one update in one `ledger notes batch`.', '`stage` and `label` still run as separate commands.']) {
+    assert.ok(rule.includes(sentence), `rule 70 lacks: ${sentence}`);
+  }
+});
+
+test('the Plan gate of rule 10 records the autonomy level the approval picks, which the operating-model note states in full', () => {
+  const plan = section(ruleSource('10-operating-model.md'), '### Plan gate').replace(/\s+/g, ' ');
+  assert.ok(plan.includes('record any autonomy level the answer picks with `ledger notes autonomy <level>`.'), plan);
+  assert.ok(flatNote('operating-model.md').includes(
+    'For a task with no autonomy level and a PR stage, the answer picks the level; record it with `ledger notes autonomy <level>`.',
+  ));
 });
 
 test('the Plan gate of rule 10 points to the llp note, which reads the design refs and puts lasting decisions in an LLP the reviewer checks (D47)', () => {
@@ -567,7 +583,9 @@ test('the asking-the-operator note says the autonomy setting can replace the app
     'When the JSON of `ledger task gate pr` has `autonomy.run`, run those actions first, in order.',
     'Then, whenever the JSON has a question, ask it.',
     'Action `pr` means: open the pull request, then record it with `ledger task pr <url>`.',
-    'Set the autonomy with `ledger notes autonomy <level>` only when the operator asks.',
+    'The operator picks the level at plan approval.',
+    'Run `ledger notes autonomy <level>` for the picked option.',
+    'Otherwise, set the autonomy only when the operator asks.',
   ]) {
     assert.ok(asking.includes(sentence), sentence);
   }

@@ -993,14 +993,14 @@ test('autonomy sets the level as a - autonomy: line under ## Location, in place 
   assert.equal(passed(await notes('check')), 'ok');
 });
 
-test('autonomy ask removes the line, as ask is the level a task has without one', async (t) => {
+test('autonomy ask writes a - autonomy: ask line in place of an earlier level, as ask is told apart from no level', async (t) => {
   const { notes, read } = withWorktree(t);
   passed(await notes('autonomy', 'push'));
   assert.equal(passed(await notes('autonomy', 'ask')), 'Set the autonomy of wt to ask.');
-  assert.deepEqual(autonomyLines(read()), []);
-  assert.doesNotMatch(read(), /autonomy/);
+  assert.deepEqual(autonomyLines(read()), ['- autonomy: ask']);
   assert.equal(passed(await notes('autonomy', 'ask')), 'Set the autonomy of wt to ask.');
-  assert.doesNotMatch(read(), /autonomy/);
+  assert.deepEqual(autonomyLines(read()), ['- autonomy: ask']);
+  assert.equal(passed(await notes('check')), 'ok');
 });
 
 test('autonomy refuses a level it does not know, names the four levels, and writes nothing', async (t) => {
@@ -1113,4 +1113,265 @@ test('a third rejected review of a backlog task, named with --task, does not blo
   assert.equal(reviewRounds(readLedgerFile(file)), '- review rounds: 3');
   const { tasks } = JSON.parse(passed(await run(app, 'list', '--json'))) as { tasks: { slug: string; status: string }[] };
   assert.equal(tasks.find(({ slug }) => slug === 'later')?.status, 'backlog');
+});
+
+/** withWorktree, with `batch(items, ...args)`: ledger notes batch in the worktree, given `items` as JSON on stdin, or a string as it is. */
+function withBatch(t: TestContext) {
+  const s = withWorktree(t);
+  const batch = (items: unknown, ...args: string[]): Promise<Ran> =>
+    runInProcessWith(s.h, s.worktree, { env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '1' }, input: typeof items === 'string' ? items : JSON.stringify(items) }, 'notes', 'batch', ...args);
+  return { ...s, batch };
+}
+
+function usageError(ran: Ran): string {
+  assert.equal(ran.status, 2, `stdout: ${ran.stdout}\nstderr: ${ran.stderr}`);
+  return `${ran.stdout}${ran.stderr}`;
+}
+
+test('batch makes each item as its notes command would, in order and each after the ones before, and prints what each did', async (t) => {
+  const { h, file, read, notes, batch } = withBatch(t);
+  const evidence = path.join(h, 'red.txt');
+  writeFileSync(evidence, 'failing\n');
+  const items = [
+    ['plan', 'add', 'review', '--owner', 'reviewer'],
+    ['plan', 'add', 'fix the review', '--owner', 'opus-implementer', '--note', 'after review'],
+    ['plan', 'summary', 'Review, then fix.'],
+    ['plan', 'approve'],
+    ['step', '3', '--status', 'in progress'],
+    ['decide', 'Keep files', '--because', 'they are simple', '--tag', 'observed'],
+    ['constraint', 'No new dependencies', '--source', 'the operator'],
+    ['question', 'Which provider?', '--blocks', '4'],
+    ['question', 'Which port?'],
+    ['remove', 'question', '1'],
+    ['question', '--resolve', '1'],
+    ['report', '--step', '3', '--file', evidence],
+    ['report', '--parent', 'Login works again.'],
+    ['note', 'The provider has a sandbox.'],
+    ['autonomy', 'commit'],
+    ['next', 'Review step 3 with reviewer'],
+  ];
+  const before = read();
+  const lines: string[] = [];
+  for (const item of items) lines.push(passed(await notes(...item)));
+  const oneByOne = read();
+  writeLedgerFile(file, before);
+
+  assert.equal(passed(await batch(items)), lines.join('\n'));
+  assert.equal(read(), oneByOne);
+  assert.match(lines.join('\n'), /^Removed question 1 of wt: Which provider\?\nResolved question 1 of wt\.$/m);
+});
+
+test('batch writes nothing when an item fails on the ledger or before it, and names the item by its place', async (t) => {
+  const { read, batch } = withBatch(t);
+  const before = read();
+  const cases: [unknown[], RegExp][] = [
+    [[['note', 'kept?'], ['plan', 'add', 'more', '--owner', 'reviewer'], ['step', '99', '--status', 'green']], /^Did not write wt: item 3 \(step\): wt has no step 99 in its plan\.$/m],
+    [[['note', 'kept?'], ['report', '--step', '1', '--file', 'missing.txt']], /^Did not write the batch: item 2 \(report\): No file at /m],
+    [[['next', 'Review'], ['note', '   ']], /^Did not write the batch: item 2 \(note\): The note is empty\.$/m],
+  ];
+  for (const [items, refusal] of cases) {
+    assert.match(refused(await batch(items)), refusal, JSON.stringify(items));
+    assert.equal(read(), before, JSON.stringify(items));
+  }
+});
+
+test('batch writes nothing when the ledger its items make would not read back the same', async (t) => {
+  const { read, batch } = withBatch(t);
+  const before = read();
+  assert.match(refused(await batch([['note', 'fine'], ['next', 'Review\n## Goal']])), /^Did not write wt: .*does not read back the same/m);
+  assert.equal(read(), before);
+});
+
+test('batch refuses an item it cannot hold, or one its notes command would refuse, with a usage error that names the item, and writes nothing', async (t) => {
+  const { read, batch } = withBatch(t);
+  const before = read();
+  const refusedItems: [unknown, string][] = [
+    [['stage', 'review', 'pass'], 'stage'],
+    [['label', 'add', 'sdk-59'], 'label'],
+    [['check'], 'check'],
+    [['batch'], 'batch'],
+    [['remove', 'decision', '1', '--dry-run'], 'remove'],
+    [['next', 'Review', '--task', 'wt'], 'next'],
+    [['next', 'Review', '--json'], 'next'],
+    [['frobnicate', 'now'], 'frobnicate'],
+    [['plan'], 'plan'],
+    [['step', '1', '--colour', 'red'], 'step'],
+    [['decide', 'Keep files'], 'decide'],
+    [['decide', 'Keep files', '--because', 'simple', '--tag', 'guessed'], 'decide'],
+    [['next', 'Review', 'now'], 'next'],
+  ];
+  for (const [item, command] of refusedItems) {
+    const said = usageError(await batch([['note', 'kept?'], item]));
+    assert.match(said, new RegExp(`item 2 \\(${command}\\)`), JSON.stringify(item));
+    assert.equal(read(), before, JSON.stringify(item));
+  }
+  for (const item of [[], [1, 2], 'next', ['next', 3]]) {
+    assert.match(usageError(await batch([['note', 'kept?'], item])), /item 2\b/, JSON.stringify(item));
+    assert.equal(read(), before, JSON.stringify(item));
+  }
+});
+
+test('batch refuses input that is not a JSON array of items with a usage error, and writes nothing', async (t) => {
+  const { read, batch } = withBatch(t);
+  const before = read();
+  for (const input of ['', 'not json', '[["note", "x"]', '[]', '{"items": []}', '"note"']) {
+    assert.match(usageError(await batch(input)), /JSON array/, input);
+    assert.equal(read(), before, input);
+  }
+});
+
+test('batch --json gives each item what its command made at the time, and a refusal as ok false', async (t) => {
+  const { read, batch } = withBatch(t);
+  const done = JSON.parse(passed(await batch([['plan', 'add', 'review', '--owner', 'reviewer'], ['step', '3', '--status', 'green'], ['question', 'Which port?', '--blocks', '9']], '--json')));
+  assert.equal(done.ok, true);
+  assert.equal(done.slug, 'wt');
+  assert.deepEqual(
+    done.items.map(({ command }: { command: string }) => command),
+    ['plan add', 'step', 'question'],
+  );
+  assert.deepEqual(done.items[0].step, { n: '3', step: 'review', status: 'todo', owner: 'reviewer', note: '' });
+  assert.equal(done.items[1].step.status, 'green');
+  assert.equal(done.items[2].question.id, 1);
+  assert.deepEqual(done.warnings, ['Question 1 blocks step 9, which is not in the plan.']);
+
+  const before = read();
+  const ran = await batch([['note', 'kept?'], ['step', '99', '--status', 'green']], '--json');
+  assert.equal(ran.status, 1);
+  const failed = JSON.parse(ran.stdout);
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /^Did not write wt: item 2 \(step\)/);
+  assert.equal(read(), before);
+});
+
+test('batch --task writes the task it names', async (t) => {
+  const { app, run, read, batch } = withBatch(t);
+  passed(await run(app, 'task', 'new', 'other', '--goal', 'Another goal.'));
+  const before = read();
+  assert.equal(passed(await batch([['note', 'For the other task.'], ['next', 'Plan it']], '--task', 'other')), 'Added a note to other.\nSet the next step of other.');
+  assert.equal(read(), before);
+  const other = passed(await run(app, 'show', 'other'));
+  assert.match(other, /^For the other task\.$/m);
+  assert.match(other, /^Plan it$/m);
+});
+
+test('batch parses and refuses every item before it opens the store', async (t) => {
+  const { h, read, batch } = withBatch(t);
+  const before = read();
+  writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage: 'nonsense' }));
+  assert.match(refused(await batch([['note', 'fine']])), /Unknown storage/);
+  const malformed: [unknown, RegExp][] = [
+    ['not json', /JSON array/],
+    [[['note', 'kept?'], ['stage', 'review', 'pass']], /item 2 \(stage\)/],
+    [[['note', 'kept?'], ['--status', 'green']], /item 2\b/],
+    [[['note', 'kept?'], ['next', 'Review', 'now']], /item 2 \(next\)/],
+  ];
+  for (const [items, refusal] of malformed) {
+    const said = usageError(await batch(items, '--task', 'nope'));
+    assert.match(said, refusal, JSON.stringify(items));
+    assert.doesNotMatch(said, /Unknown storage|nope/, JSON.stringify(items));
+  }
+  const said = refused(await batch([['next', 'Review'], ['note', '   ']], '--task', 'nope'));
+  assert.match(said, /item 2 \(note\): The note is empty\./);
+  assert.doesNotMatch(said, /Unknown storage|nope/);
+  assert.equal(read(), before);
+});
+
+test('batch refuses an item that starts with a flag in place of its command, and names a malformed item by its command', async (t) => {
+  const { read, batch } = withBatch(t);
+  const before = read();
+  for (const flag of ['--status', '-h', '--task']) {
+    assert.match(usageError(await batch([['note', 'kept?'], [flag, 'green']])), new RegExp(`item 2 starts with ${flag}, not with its command`), flag);
+  }
+  assert.match(usageError(await batch([['note', 'kept?'], ['next', 3]])), /item 2 \(next\) is not an array of strings/);
+  assert.equal(read(), before);
+});
+
+test('batch refuses stdin that is a terminal and says to pipe the JSON array in', async (t) => {
+  const { h, worktree, read } = withBatch(t);
+  const before = read();
+  const said = usageError(await runInProcessWith(h, worktree, { env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '1' }, input: '[["next", "Review"]]', stdinTty: true }, 'notes', 'batch'));
+  assert.match(said, /stdin is a terminal/);
+  assert.match(said, /Pipe a JSON array/);
+  assert.equal(read(), before);
+});
+
+test('batch waits for items that reach a pipe after it starts, whether the pipe blocks or not', async (t) => {
+  const { worktree, env, read } = withWorktree(t, {}, { realGit: true });
+  // Making process.stdin before ledger starts leaves its pipe nonblocking, as a parent process can.
+  const nonblocking = { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --import data:text/javascript,process.stdin`.trim() };
+  const runs = await Promise.all(
+    [env, nonblocking].map(
+      (childEnv, index) =>
+        new Promise<Ran>((resolve, reject) => {
+          const child = spawnAsync(LEDGER_BIN, ['notes', 'batch'], { cwd: worktree, env: childEnv });
+          const feed = setTimeout(() => child.stdin.end(JSON.stringify([['note', `late ${index}`]])), 1500);
+          let stdout = '';
+          let stderr = '';
+          child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
+          child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
+          child.on('error', reject);
+          child.on('close', (status) => {
+            clearTimeout(feed);
+            resolve({ status, stdout, stderr });
+          });
+        }),
+    ),
+  );
+  for (const ran of runs) passed(ran);
+  assert.deepEqual(linesOf(read(), /^## Notes$/).sort(), ['late 0', 'late 1']);
+});
+
+test('batch takes --task and --json as text where the notes command would, after -- or as the value of an option, and refuses them as options', async (t) => {
+  const { file, read, notes, batch } = withBatch(t);
+  const items = [
+    ['note', '--', '--task'],
+    ['note', '--', '--json'],
+    ['decide', 'Keep files', '--because', '--task', '--tag', 'observed'],
+    ['step', '1', '--note', '--json'],
+    ['constraint', 'No new dependencies', '--source', '--task=wt'],
+  ];
+  const before = read();
+  for (const item of items) passed(await notes(...item));
+  const oneByOne = read();
+  assert.match(oneByOne, /^--task$/m);
+  writeLedgerFile(file, before);
+
+  passed(await batch(items));
+  assert.equal(read(), oneByOne);
+  writeLedgerFile(file, before);
+  for (const item of [['note', 'x', '--task=wt'], ['note', '--json', '--', 'x']]) {
+    assert.match(usageError(await batch([item])), /item 1 \(note\): --task and --json go on ledger notes batch, not on an item\./, JSON.stringify(item));
+    assert.equal(read(), before, JSON.stringify(item));
+  }
+});
+
+test('batch refuses what cannot go in a batch before the command checks its words', async (t) => {
+  const { read, batch } = withBatch(t);
+  const before = read();
+  const cases: [string[], RegExp][] = [
+    [['remove', 'note', 'bad', '--dry-run'], /item 1 \(remove\): --dry-run cannot go in a batch/],
+    [['step', 'first', '--status', 'done', '--json'], /item 1 \(step\): --task and --json go on ledger notes batch/],
+  ];
+  for (const [item, refusal] of cases) {
+    assert.match(usageError(await batch([item])), refusal, JSON.stringify(item));
+    assert.equal(read(), before, JSON.stringify(item));
+  }
+});
+
+test('batch names a malformed item by its command and the subcommand after it', async (t) => {
+  const { read, batch } = withBatch(t);
+  const before = read();
+  assert.match(usageError(await batch([['plan', 'add', 3]])), /; item 1 \(plan add\) is not an array of strings with at least one\./);
+  assert.equal(read(), before);
+});
+
+test('notes --help lists batch after the other commands, in their order', async (t) => {
+  const { notes } = withBatch(t);
+  const help = passed(await notes('--help'));
+  const commands = help
+    .slice(help.indexOf('Commands:'))
+    .split('\n\n')[0]
+    .split('\n')
+    .flatMap((line) => /^ {2}([a-z]+)\b/.exec(line)?.[1] ?? []);
+  assert.deepEqual(commands, ['plan', 'step', 'decide', 'constraint', 'question', 'report', 'note', 'label', 'autonomy', 'next', 'remove', 'stage', 'check', 'batch', 'help']);
 });

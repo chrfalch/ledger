@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 import { METER_TIMEOUT_MS } from './cli'
-import { session, task, world, worktreeOf } from './fake-ledger.test-helper'
+import { MAIN, ran, session, task, turnEnd, world, worktreeOf } from './fake-ledger.test-helper'
 import { CLEAR_POINT_OPTION } from './ledger'
 
 const CWD = worktreeOf('epic')
@@ -173,4 +173,124 @@ test("a meter call is bounded by a short timeout, and a timed-out one hands back
   expect(ran).toEqual([{ argv: ['task', 'meter'], timeoutMs: METER_TIMEOUT_MS }])
   expect(answer.deny).toBeUndefined()
   expect(answer.result?.answers).toEqual({ [QUESTION]: 'release' })
+})
+
+const sessionArgv = (at: string, id = 'session-1') => ['task', 'meter', 'session', '--at', at, '--session', id, '--json']
+const sessionCalls = (w: ReturnType<typeof world>) => w.calls.filter(({ args: [group, command, kind] }) => group === 'task' && command === 'meter' && kind === 'session')
+const TOUCH_ALL = 'task touch --all --session session-1 --json'
+
+/** A world in the main checkout whose clock stands still, so each turn end tags the session at the same `at`. */
+async function taggingWorld(on: On) {
+  const clock = mock.clock(on)
+  const w = world(on, { [TOUCH_ALL]: ran(0, JSON.stringify({ ok: true, touched: [] })) }, { cwd: MAIN })
+  const at = new Date(await clock.now()).toISOString()
+  const tags = (id = 'session-1') => w.reply(sessionArgv(at, id).join(' '), ran(0, JSON.stringify({ ok: true, slug: 'epic', added: true, event: { kind: 'session', at, session: id } })))
+  return { w, at, tags }
+}
+
+test("the main session's turn end adds the session to the meter of its folder's task, once for each folder it is in", async ($, on) => {
+  const { w, at, tags } = await taggingWorld(on)
+  tags()
+
+  await $.turn.complete(turnEnd)
+  await $.turn.complete(turnEnd)
+  w.enterWorktree(CWD)
+  await $.turn.complete(turnEnd)
+  await $.turn.complete(turnEnd)
+
+  expect(sessionCalls(w).map(({ args, cwd, timeoutMs }) => ({ args, cwd, timeoutMs }))).toEqual([
+    { args: sessionArgv(at), cwd: MAIN, timeoutMs: METER_TIMEOUT_MS },
+    { args: sessionArgv(at), cwd: CWD, timeoutMs: METER_TIMEOUT_MS },
+  ])
+})
+
+test('a new session in the same folder, as after a /clear, adds its own session event', async ($, on) => {
+  const { w, at, tags } = await taggingWorld(on)
+  tags()
+  tags('session-2')
+
+  await $.turn.complete(turnEnd)
+  w.newSession('session-2')
+  await $.turn.complete(turnEnd)
+
+  expect(sessionCalls(w).map(({ args }) => args)).toEqual([sessionArgv(at), sessionArgv(at, 'session-2')])
+})
+
+test("a subagent's turn end adds no session event", async ($, on) => {
+  const { w, tags } = await taggingWorld(on)
+  tags()
+
+  await $.turn.complete({ ...turnEnd, agentId: 'a1' })
+
+  expect(sessionCalls(w)).toEqual([])
+})
+
+test('a session event that fails leaves the turn end as it was, which goes on, and the next turn end tries it again', async ($, on) => {
+  // The fake has no reply for the session event, so its call fails to start.
+  const { w, at } = await taggingWorld(on)
+
+  const ended = await $.turn.complete(turnEnd)
+  await $.turn.complete(turnEnd)
+
+  expect(ended).toEqual({ text: '' })
+  expect(sessionCalls(w).map(({ args }) => args)).toEqual([sessionArgv(at), sessionArgv(at)])
+  expect(w.argvs().filter(([, command]) => command === 'touch')).toHaveLength(1)
+})
+
+test('a session event that exits nonzero is tried again at the next turn end', async ($, on) => {
+  const { w, at } = await taggingWorld(on)
+  w.reply(sessionArgv(at).join(' '), ran(1, '', 'broken'))
+
+  await $.turn.complete(turnEnd)
+  await $.turn.complete(turnEnd)
+
+  expect(sessionCalls(w)).toHaveLength(2)
+})
+
+test('a session event the meter could not write, which still exits 0, is tried again at the next turn end', async ($, on) => {
+  const { w, at } = await taggingWorld(on)
+  w.reply(sessionArgv(at).join(' '), ran(0, JSON.stringify({ ok: false, error: 'The ledger store is locked.' })))
+
+  await $.turn.complete(turnEnd)
+  await $.turn.complete(turnEnd)
+
+  expect(sessionCalls(w)).toHaveLength(2)
+})
+
+test('a session event in a folder with no task is not tried again in that folder', async ($, on) => {
+  const { w, at } = await taggingWorld(on)
+  w.reply(sessionArgv(at).join(' '), ran(0, JSON.stringify({ ok: false, error: 'No task in this folder.', task: null })))
+
+  await $.turn.complete(turnEnd)
+  await $.turn.complete(turnEnd)
+
+  expect(sessionCalls(w)).toHaveLength(1)
+})
+
+test('a session event the meter added is not tried again in that folder', async ($, on) => {
+  const { w, tags } = await taggingWorld(on)
+  tags()
+
+  await $.turn.complete(turnEnd)
+  await $.turn.complete(turnEnd)
+
+  expect(sessionCalls(w)).toHaveLength(1)
+})
+
+test('a session event that times out leaves the turn end as it was', async ($, on) => {
+  mock.clock(on)
+  on('session.cwd', async () => ({ value: CWD }))
+  on('session.id', async () => ({ value: 'session-1' }))
+  on('fs.stat', async () => ({ value: { kind: 'directory', size: 0, mtimeMs: 0, isLink: false } }))
+  const runs: { argv: string[]; timeoutMs?: number }[] = []
+  on('process.run', async (_, e: { argv: string[]; init?: { timeoutMs?: number } }) => {
+    runs.push({ argv: e.argv.slice(1, 4), timeoutMs: e.init?.timeoutMs })
+    return { deny: 'timed out' }
+  })
+  on('turn.complete', async () => ({ text: '' }))
+
+  const ended = await $.turn.complete(turnEnd)
+
+  expect(ended).toEqual({ text: '' })
+  expect(runs.filter(({ argv }) => argv[2] === 'session')).toEqual([{ argv: ['task', 'meter', 'session'], timeoutMs: METER_TIMEOUT_MS }])
 })

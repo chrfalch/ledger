@@ -434,7 +434,7 @@ function readRow(line: string): Step | 'skip' | undefined {
   return n === '' ? undefined : { n, step, status, owner, note };
 }
 
-const KNOWN = ['Goal', 'Location', 'Children', 'Plan', 'Decisions', 'Constraints discovered', 'Subagent reports', 'Open questions', 'Report', 'Next step', 'Notes'] as const;
+export const KNOWN = ['Goal', 'Location', 'Children', 'Plan', 'Decisions', 'Constraints discovered', 'Subagent reports', 'Open questions', 'Report', 'Next step', 'Notes'] as const;
 type Known = (typeof KNOWN)[number];
 
 /** Reads a section's lines into `record`, and gives the lines it could not place. */
