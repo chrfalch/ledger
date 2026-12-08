@@ -1,24 +1,31 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import ELK, { type ElkNode } from 'elkjs/lib/elk.bundled.js';
 import type { BoardTask, TaskColumn } from '../../tools/ledger/board.ts';
 import {
+  BAND_PADDING,
   blockedBy,
   COMPACT_HEIGHT,
+  dependencyLevels,
   COMPACT_WIDTH,
   fitKey,
   fitKeyOf,
-  fittedColumns,
+  fittedWidthBound,
   hoverAfter,
   impliedWaits,
   IN_VIEW_MARGIN,
   keptInView,
+  layoutAfter,
+  layoutGraph,
   layoutOf,
   overlayAfter,
   paneWatchAfter,
   problemsLabel,
+  relayoutKey,
   SCROLL,
   controlScrollFor,
   searchFocus,
+  shapeKey,
   taskGraph,
   tickedFilters,
   toggleSelection,
@@ -27,10 +34,13 @@ import {
   waitLoops,
   withSearch,
   withSelection,
+  type Drawn,
   type GraphFilters,
+  type GraphLayoutOptions,
   type GraphOverlay,
   type GraphTask,
   type HoverEvent,
+  type LaidOutGraph,
   type OverlayEvent,
   type PaneWatch,
   type TaskGraph,
@@ -68,9 +78,13 @@ const LEDGER = 'github.com/chrfalch/ledger';
 
 const graphOf = (tasks: GraphTask[], filters: Partial<GraphFilters> = {}) => taskGraph(tasks, { status: new Set(), labels: new Set(), onlyParent: undefined, ...filters });
 
+const laidOutOf = (tasks: GraphTask[], filters: Partial<GraphFilters> = {}, options?: GraphLayoutOptions) => layoutGraph(graphOf(tasks, filters), options);
+
 const selecting = (selected: string | undefined, tasks: GraphTask[], filters: Partial<GraphFilters> = {}) => withSelection(graphOf(tasks, filters), selected);
 
 type GraphNode = TaskGraph<GraphTask>['nodes'][number];
+type LaidOut = LaidOutGraph<GraphTask>;
+type LaidNode = LaidOut['nodes'][number];
 
 /** Each node's kind, slug and repo, and its band: "task one (progress)", "ghost lib in github.com/chrfalch/ledger (progress)". */
 const describeNode = (n: GraphNode) =>
@@ -90,22 +104,25 @@ function edgesOf(graph: TaskGraph<GraphTask>) {
   return graph.edges.map((e) => `${e.data!.kind}: ${slug(e.source)} -> ${slug(e.target)}${also(e)}`).sort();
 }
 
-const nodeOf = (graph: TaskGraph<GraphTask>, slug: string) => graph.nodes.find((n) => n.type === 'task' && n.data.task.slug === slug)!;
+const nodeOf = <N extends GraphNode>(graph: { nodes: N[] }, slug: string) => graph.nodes.find((n) => n.type === 'task' && n.data.task.slug === slug)!;
 
-const groupsOf = (graph: TaskGraph<GraphTask>) => graph.unlinked?.groups.map(({ band, title, count }) => [band, title, count]);
+const groupsOf = (graph: LaidOut) => graph.unlinked?.groups.map(({ band, title, count }) => [band, title, count]);
 
-const levelRow = (graph: TaskGraph<GraphTask>, level: number) => graph.bands.find((b) => b.root === `level:${level}`)!;
-const isInside = (n: GraphNode, { top, bottom }: { top: number; bottom: number }) => n.position.y > top && n.position.y < bottom;
+const levelRow = (graph: LaidOut, level: number) => graph.bands.find((b) => b.root === `level:${level}`)!;
+const isInside = (n: LaidNode, { top, bottom }: { top: number; bottom: number }) => n.position.y > top && n.position.y < bottom;
 const labelOf = (n: GraphNode) => (n.type === 'task' ? n.data.task.slug : `~${n.data.slug}`);
 
 /** Each node's slug and how many unfinished tasks wait for it: "lib 2", "~far 1". */
 const unblocksOf = (graph: TaskGraph<GraphTask>) => graph.nodes.map((n) => `${n.type === 'task' ? n.data.task.slug : `~${n.data.slug}`} ${n.data.unblocks}`).sort();
 
 /** Slugs in reading order: top to bottom, then left to right. */
-const readingOrder = (nodes: GraphNode[]) =>
+const readingOrder = (nodes: LaidNode[]) =>
   [...nodes].sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x).map((n) => (n.type === 'task' ? n.data.task.slug : `~${n.data.slug}`));
 
 const awaits = (slug: string, done = false) => ({ slug, repo: null, done });
+
+/** Where every ELK the layout makes finds `layout`, so a test can watch or replace it with `t.mock.method`. */
+const elkPrototype: InstanceType<typeof ELK> = Object.getPrototypeOf(new ELK());
 
 describe('taskGraph', () => {
   describe('bands', () => {
@@ -172,15 +189,15 @@ describe('taskGraph', () => {
       ]);
     });
 
-    test('a board with nothing to show has no band and no Not linked section', () => {
-      const graph = graphOf([]);
+    test('a board with nothing to show has no band and no Not linked section', async () => {
+      const graph = await laidOutOf([]);
       assert.deepEqual([graph.nodes, graph.edges, graph.bands, graph.unlinked], [[], [], [], null]);
     });
   });
 
   describe('not linked', () => {
-    test('groups the bands in the order Done, In progress, Ready for review, In review, Ready to start', () => {
-      const graph = graphOf([
+    test('groups the bands in the order Done, In progress, Ready for review, In review, Ready to start', async () => {
+      const graph = await laidOutOf([
         task('free', { column: 'backlog' }),
         task('reviewing', { column: 'review' }),
         task('opened', { column: 'ready' }),
@@ -207,8 +224,8 @@ describe('taskGraph', () => {
       task('remote', { dependsOn: [{ slug: 'far', repo: LEDGER }] }),
     ];
 
-    test('a card with no drawn arrow goes to a Not linked section below the levels, split by band, each part counted', () => {
-      const graph = graphOf(tasks);
+    test('a card with no drawn arrow goes to a Not linked section below the levels, split by band, each part counted', async () => {
+      const graph = await laidOutOf(tasks);
       assert.deepEqual(
         graph.bands.map(({ title, count }) => [title, count]),
         [
@@ -232,28 +249,28 @@ describe('taskGraph', () => {
       }
     });
 
-    test('a card whose only arrow runs to a ghost is linked', () => {
-      const graph = graphOf(tasks);
+    test('a card whose only arrow runs to a ghost is linked', async () => {
+      const graph = await laidOutOf(tasks);
       assert.ok(isInside(nodeOf(graph, 'remote'), levelRow(graph, 1)));
       assert.equal(graph.unlinked?.groups.find((g) => g.band === 'progress')?.count, 1);
     });
 
-    test('cards with no arrow wrap into rows of the grid, below the levels', () => {
+    test('cards with no arrow wrap into rows of the grid, below the levels', async () => {
       const done = Array.from({ length: 12 }, (_, i) => task(`done-${String(i).padStart(2, '0')}`, { column: 'retired' }));
-      const graph = graphOf([...done, task('a'), task('b', { dependsOn: [awaits('a')] })]);
+      const graph = await laidOutOf([...done, task('a'), task('b', { dependsOn: [awaits('a')] })]);
       const rows = new Set(done.map((d) => nodeOf(graph, d.slug).position.y));
       assert.ok(rows.size >= 3, `${rows.size} rows`);
       assert.ok([...rows].every((y) => y > graph.bands.at(-1)!.bottom), 'below the last level');
     });
 
-    test('leave out an empty group, and the whole section when every card is linked', () => {
-      assert.deepEqual(groupsOf(graphOf([task('a'), task('b', { dependsOn: [awaits('a')] }), task('old', { column: 'retired' })])), [['done', 'Done', 1]]);
-      assert.equal(graphOf([task('a'), task('b', { dependsOn: [awaits('a')] })]).unlinked, null);
+    test('leave out an empty group, and the whole section when every card is linked', async () => {
+      assert.deepEqual(groupsOf(await laidOutOf([task('a'), task('b', { dependsOn: [awaits('a')] }), task('old', { column: 'retired' })])), [['done', 'Done', 1]]);
+      assert.equal((await laidOutOf([task('a'), task('b', { dependsOn: [awaits('a')] })])).unlinked, null);
     });
 
-    test('a group is a grid in slug order, wrapped into rows', () => {
+    test('a group is a grid in slug order, wrapped into rows', async () => {
       const slugs = Array.from({ length: 12 }, (_, i) => `done-${String(i).padStart(2, '0')}`);
-      const graph = graphOf([...slugs].reverse().map((slug) => task(slug, { column: 'retired' })));
+      const graph = await laidOutOf([...slugs].reverse().map((slug) => task(slug, { column: 'retired' })));
       assert.deepEqual(readingOrder(graph.nodes), slugs);
       assert.ok(new Set(graph.nodes.map((n) => n.position.y)).size >= 3);
     });
@@ -302,8 +319,8 @@ describe('taskGraph', () => {
       assert.deepEqual(unblocksOf(graph), ['app 0', 'lib 1', '~far 2', '~hidden 0']);
     });
 
-    test('inside a band, a rank lists the task that unblocks more first', () => {
-      const graph = graphOf([
+    test('inside a band, a rank lists the task that unblocks more first', async () => {
+      const graph = await laidOutOf([
         task('a-few'),
         task('many'),
         task('one', { dependsOn: [awaits('a-few')] }),
@@ -424,8 +441,8 @@ describe('taskGraph', () => {
       assert.deepEqual(edgesOf(selecting('kid', tasks)), ['parent: parent -> kid', 'waits: kid -> parent']);
     });
 
-    test('slugs named like object properties are laid out as any other', () => {
-      const graph = graphOf([task('constructor', { dependsOn: [{ slug: 'toString', repo: null }] }), task('toString')]);
+    test('slugs named like object properties are laid out as any other', async () => {
+      const graph = await laidOutOf([task('constructor', { dependsOn: [{ slug: 'toString', repo: null }] }), task('toString')]);
       assert.deepEqual(edgesOf(graph), ['waits: toString -> constructor']);
       assert.ok(nodeOf(graph, 'toString').position.y < nodeOf(graph, 'constructor').position.y);
     });
@@ -712,21 +729,21 @@ describe('taskGraph', () => {
       }
     });
 
-    test('selecting a card keeps every position, node id and the fit key', () => {
-      const graph = graphOf(tasks);
-      const layout = (g: TaskGraph<GraphTask>) => [g.nodes.map((n) => [n.id, n.position]), g.bands, g.unlinked, fitKey(g)];
+    test('selecting a card keeps every position, node id and the fit key', async () => {
+      const graph = await laidOutOf(tasks);
+      const layout = (g: LaidOut) => [g.nodes.map((n) => [n.id, n.position]), g.bands, g.unlinked, fitKey(g)];
       for (const selected of ['lead', 'kid', 'stranger']) assert.deepEqual(layout(withSelection(graph, selected)), layout(graph), `selected: ${selected}`);
     });
   });
 
   describe('layout', () => {
-    test('inside a band, the awaited task sits above the task that waits for it', () => {
-      const graph = graphOf([task('waiter', { dependsOn: [{ slug: 'awaited', repo: null }] }), task('awaited')]);
+    test('inside a band, the awaited task sits above the task that waits for it', async () => {
+      const graph = await laidOutOf([task('waiter', { dependsOn: [{ slug: 'awaited', repo: null }] }), task('awaited')]);
       assert.ok(nodeOf(graph, 'awaited').position.y < nodeOf(graph, 'waiter').position.y);
     });
 
-    test('every node sits below its heading and inside its level row or grid group', () => {
-      const graph = graphOf([
+    test('every node sits below its heading and inside its level row or grid group', async () => {
+      const graph = await laidOutOf([
         task('b1', { column: 'backlog', dependsOn: [awaits('a1')] }),
         task('a1'),
         task('d1', { column: 'retired', parent: 'a1' }),
@@ -739,17 +756,17 @@ describe('taskGraph', () => {
       }
     });
 
-    test('folding done tasks drops a level left empty, and with no arrow there is no level', () => {
+    test('folding done tasks drops a level left empty, and with no arrow there is no level', async () => {
       const chain = [task('d', { column: 'retired' }), task('a', { dependsOn: [awaits('d', true)] }), task('b', { dependsOn: [awaits('a')] }), task('loose', { column: 'backlog' })];
       const filters = { status: new Set<never>(), labels: new Set<string>(), onlyParent: undefined };
-      const roots = (graph: TaskGraph<GraphTask>) => graph.bands.map((b) => b.root);
-      assert.deepEqual(roots(taskGraph(chain, filters)), ['level:0', 'level:1', 'level:2']);
-      assert.deepEqual(roots(taskGraph(chain, filters, { foldDone: true })), ['level:0', 'level:1']);
-      assert.deepEqual(graphOf([task('x'), task('y', { column: 'backlog' })]).bands, []);
+      const roots = (graph: LaidOut) => graph.bands.map((b) => b.root);
+      assert.deepEqual(roots(await layoutGraph(taskGraph(chain, filters))), ['level:0', 'level:1', 'level:2']);
+      assert.deepEqual(roots(await layoutGraph(taskGraph(chain, filters, { foldDone: true }))), ['level:0', 'level:1']);
+      assert.deepEqual((await laidOutOf([task('x'), task('y', { column: 'backlog' })])).bands, []);
     });
 
-    test('an edge between levels keeps each card in its own row', () => {
-      const graph = graphOf([
+    test('an edge between levels keeps each card in its own row', async () => {
+      const graph = await laidOutOf([
         task('a'),
         task('b', { dependsOn: [awaits('a')] }),
         task('c', { dependsOn: [awaits('b'), awaits('x')] }),
@@ -774,7 +791,7 @@ describe('taskGraph', () => {
       }
     });
 
-    test('selecting or tracing a card moves no card, so the layout and the fit key are the same whichever card is selected', () => {
+    test('selecting or tracing a card moves no card, so the layout and the fit key are the same whichever card is selected', async () => {
       const tasks = [
         task('parent', { column: 'backlog', children: [child('kid', 'backlog'), child('other', 'backlog'), child('hidden', 'backlog', null), child('far', 'backlog', LEDGER)] }),
         task('kid', { column: 'backlog', parent: 'parent', dependsOn: [awaits('other')] }),
@@ -782,10 +799,10 @@ describe('taskGraph', () => {
         task('loose'),
         task('d', { column: 'retired', children: [child('loose')] }),
       ];
-      const layout = (graph: TaskGraph<GraphTask>) => [graph.nodes.map((n) => [n.id, n.position, n.parentId, n.width, n.height]), graph.bands, graph.unlinked, graph.width, fitKey(graph)];
-      const unselected = graphOf(tasks);
+      const layout = (graph: LaidOut) => [graph.nodes.map((n) => [n.id, n.position, n.parentId, n.width, n.height]), graph.bands, graph.unlinked, graph.width, fitKey(graph)];
+      const unselected = await laidOutOf(tasks);
       assert.ok(unselected.nodes.some((n) => n.parentId === 'parent'), 'the parent is a box');
-      for (const selected of [undefined, 'parent', 'kid', 'other', 'loose', 'd', 'hidden', 'nowhere']) assert.deepEqual(layout(selecting(selected, tasks)), layout(unselected), `selected: ${selected}`);
+      for (const selected of [undefined, 'parent', 'kid', 'other', 'loose', 'd', 'hidden', 'nowhere']) assert.deepEqual(layout(withSelection(unselected, selected)), layout(unselected), `selected: ${selected}`);
     });
 
     test('the fit key changes with the cards shown but not with their state', () => {
@@ -797,7 +814,7 @@ describe('taskGraph', () => {
       assert.notEqual(fitKey(more), fitKey(before));
     });
 
-    test('the same tasks in any order give the same graph', () => {
+    test('the same tasks in any order give the same graph, and the same drawing', async () => {
       const tasks = [
         task('b', { dependsOn: [{ slug: 'a', repo: null }, { slug: 'z', repo: LEDGER }] }),
         task('a', { children: [child('c'), child('far', 'active', LEDGER)] }),
@@ -805,7 +822,743 @@ describe('taskGraph', () => {
         task('d', { column: 'retired' }),
       ];
       assert.deepEqual(graphOf([...tasks].reverse()), graphOf(tasks));
+      assert.deepEqual(await laidOutOf([...tasks].reverse()), await laidOutOf(tasks));
     });
+  });
+});
+
+describe('layoutGraph', () => {
+  // shaped like a real board: one parent of 22 children in five levels, where b1 and b2 each feed tasks two levels down
+  const waitsOn: Record<string, string[]> = {
+    b1: ['a1'],
+    b2: ['a1'],
+    b3: ['a2'],
+    b4: ['a3'],
+    c1: ['b3'],
+    c2: ['b4'],
+    ...Object.fromEntries(['d1', 'd2', 'd3', 'd4', 'd5', 'd6'].map((d) => [d, ['b1', 'c1']])),
+    ...Object.fromEntries(['d7', 'd8', 'd9', 'd10', 'd11'].map((d) => [d, ['b2', 'c2']])),
+    e1: ['d1'],
+    e2: ['d7'],
+  };
+  const kids = ['a1', 'a2', 'a3', 'b1', 'b2', 'b3', 'b4', 'c1', 'c2', 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8', 'd9', 'd10', 'd11', 'e1', 'e2'];
+  const done = new Set(['a1', 'a2', 'b3']);
+  const kid = (slug: string) => task(slug, { parent: 'improvements', ...(done.has(slug) ? { status: 'done' } : { column: 'backlog' }), dependsOn: (waitsOn[slug] ?? []).map((s) => awaits(s, done.has(s))) });
+  const board = [
+    task('plan', { column: 'retired' }),
+    task('improvements', { children: kids.map((k) => child(k, done.has(k) ? 'done' : 'backlog')), dependsOn: [awaits('plan', true)] }),
+    ...kids.map(kid),
+    task('release', { column: 'backlog', dependsOn: [awaits('e1'), awaits('e2')] }),
+    task('launch', { column: 'backlog', dependsOn: [awaits('release')] }),
+    task('misc', { column: 'backlog' }),
+  ];
+
+  interface Box {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  }
+
+  /** A node's box in the flow's coordinates, through each parent it sits in. */
+  function boxOf(graph: LaidOut, id: string): Box {
+    const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+    const n = byId.get(id)!;
+    let [left, top] = [n.position.x, n.position.y];
+    for (let p = n.parentId; p !== undefined; p = byId.get(p)!.parentId) [left, top] = [left + byId.get(p)!.position.x, top + byId.get(p)!.position.y];
+    return { left, top, right: left + n.width!, bottom: top + n.height! };
+  }
+
+  const ancestorsOf = (graph: LaidOut, id: string) => {
+    const chain: string[] = [];
+    for (let p = graph.nodes.find((n) => n.id === id)!.parentId; p !== undefined; p = graph.nodes.find((n) => n.id === p)!.parentId) chain.push(p);
+    return chain;
+  };
+
+  const drawnEdges = (graph: LaidOut) => graph.edges.filter((e) => !e.hidden);
+  const routeOf = (e: LaidOut['edges'][number]) => e.data!.points!;
+
+  /** The siblings under each parent, in rows by their top, each row left to right, the Not linked grid left out: "improvements: a3 a1 a2". */
+  function rowsOf(graph: LaidOut) {
+    const rows = new Map<string, LaidNode[]>();
+    const linked = new Set(drawnEdges(graph).flatMap((e) => [e.source, e.target]));
+    for (const n of graph.nodes.filter((n) => n.parentId !== undefined || linked.has(n.id))) {
+      const key = `${n.parentId ?? 'top'} ${n.position.y}`;
+      rows.set(key, [...(rows.get(key) ?? []), n]);
+    }
+    return [...rows].map(([key, row]) => `${key.split(' ')[0]}: ${row.sort((a, b) => a.position.x - b.position.x).map((n) => n.id).join(' ')}`);
+  }
+
+  test('every drawn arrow points down: its target card starts below where its source ends', async () => {
+    const graph = await laidOutOf(board);
+    assert.ok(drawnEdges(graph).length > 20, `${drawnEdges(graph).length} arrows`);
+    for (const e of drawnEdges(graph)) assert.ok(boxOf(graph, e.target).top > boxOf(graph, e.source).bottom, e.id);
+  });
+
+  test('each drawn arrow is routed from the bottom of its source to the top of its target', async () => {
+    const graph = await laidOutOf(board);
+    for (const e of drawnEdges(graph)) {
+      const [start, end] = [routeOf(e)[0], routeOf(e).at(-1)!];
+      const [source, target] = [boxOf(graph, e.source), boxOf(graph, e.target)];
+      assert.ok(start.y === source.bottom && start.x >= source.left && start.x <= source.right, `${e.id} starts on its source`);
+      assert.ok(end.y === target.top && end.x >= target.left && end.x <= target.right, `${e.id} ends on its target`);
+    }
+  });
+
+  test('no arrow runs through a card other than its own ends and the nests they sit in', async () => {
+    const graph = await laidOutOf(board);
+    const crosses = ({ x: x1, y: y1 }: { x: number; y: number }, { x: x2, y: y2 }: { x: number; y: number }, b: Box) => {
+      assert.ok(x1 === x2 || y1 === y2, 'each piece of an arrow runs straight across or down');
+      const [left, right, top, bottom] = [Math.min(x1, x2), Math.max(x1, x2), Math.min(y1, y2), Math.max(y1, y2)];
+      return left < b.right && right > b.left && top < b.bottom && bottom > b.top;
+    };
+    for (const e of drawnEdges(graph)) {
+      const allowed = new Set([e.source, e.target, ...ancestorsOf(graph, e.source), ...ancestorsOf(graph, e.target)]);
+      const route = routeOf(e);
+      for (const n of graph.nodes.filter((n) => !allowed.has(n.id))) {
+        for (let i = 1; i < route.length; i++) assert.ok(!crosses(route[i - 1], route[i], boxOf(graph, n.id)), `${e.id} runs through ${n.id}`);
+      }
+    }
+  });
+
+  test('the arrows into one card each end at their own point', async () => {
+    const graph = await laidOutOf(board);
+    const ends = new Map<string, string[]>();
+    for (const e of drawnEdges(graph)) ends.set(e.target, [...(ends.get(e.target) ?? []), JSON.stringify(routeOf(e).at(-1))]);
+    const many = [...ends].filter(([, points]) => points.length >= 2);
+    assert.ok(many.length >= 11, `${many.length} cards with two arrows in`);
+    for (const [id, points] of many) assert.equal(new Set(points).size, points.length, id);
+  });
+
+  test('each child sits wholly inside its open parent', async () => {
+    const graph = await laidOutOf(board);
+    const children = graph.nodes.filter((n) => n.parentId === 'improvements');
+    assert.equal(children.length, 22);
+    const parent = boxOf(graph, 'improvements');
+    for (const n of children) {
+      const box = boxOf(graph, n.id);
+      assert.ok(box.left >= parent.left && box.right <= parent.right && box.top >= parent.top && box.bottom <= parent.bottom, n.id);
+    }
+  });
+
+  test('a hidden wait into a nest has no route; the arrow to the nest has one', async () => {
+    const graph = await laidOutOf(board);
+    const hidden = graph.edges.filter((e) => e.hidden);
+    assert.deepEqual(hidden.map((e) => `${e.source}->${e.target}`).sort(), ['e1->release', 'e2->release']);
+    for (const e of hidden) assert.equal(e.data?.points, undefined, e.id);
+    assert.ok(routeOf(graph.edges.find((e) => e.source === 'improvements' && e.target === 'release')!).length >= 2);
+  });
+
+  test('with a width bound, no row at any level of nesting holds more cards than the bound, and the cards of a level row share one line', async () => {
+    const unbounded = await laidOutOf(board);
+    const graph = await laidOutOf(board, {}, { widthBound: 2 });
+    for (const row of rowsOf(graph)) assert.ok(row.split(' ').length - 1 <= 2, row);
+    for (const band of graph.bands) {
+      const inBand = graph.nodes.filter((n) => n.parentId === undefined && isInside(n, band));
+      assert.ok(inBand.length >= 1 && inBand.length <= 2, `${band.title}: ${inBand.length}`);
+      assert.equal(new Set(inBand.map((n) => n.position.y)).size, 1, `${band.title} is one line`);
+    }
+    const nestRows = (g: LaidOut) => new Set(g.nodes.filter((n) => n.parentId === 'improvements').map((n) => n.position.y)).size;
+    assert.equal(nestRows(unbounded), 5);
+    assert.ok(nestRows(graph) > nestRows(unbounded), `${nestRows(graph)} rows in the nest`);
+    for (const e of drawnEdges(graph)) assert.ok(boxOf(graph, e.target).top > boxOf(graph, e.source).bottom, e.id);
+  });
+
+  test('with a width bound, the Not linked grid has that many columns', async () => {
+    const loose = Array.from({ length: 7 }, (_, i) => task(`u${i}`));
+    const graph = await laidOutOf([...loose, task('a'), task('b', { dependsOn: [awaits('a')] })], {}, { widthBound: 3 });
+    const perLine = new Map<number, number>();
+    for (const t of loose) perLine.set(nodeOf(graph, t.slug).position.y, (perLine.get(nodeOf(graph, t.slug).position.y) ?? 0) + 1);
+    assert.deepEqual([...perLine.values()], [3, 3, 1]);
+  });
+
+  test('laid out again with the previous drawing, a row whose cards did not change keeps their left-to-right order', async () => {
+    const before = await laidOutOf(board);
+    const grown = [...board.map((t) => (t.slug === 'improvements' ? { ...t, children: [...t.children, child('d12', 'backlog')] } : t)), task('d12', { parent: 'improvements', column: 'backlog', dependsOn: [awaits('b2'), awaits('c2')] })];
+    const after = await layoutGraph(graphOf(grown), { previous: layoutOf(before) });
+    const kept = rowsOf(before).filter((row) => {
+      const members = new Set(row.split(' ').slice(1));
+      return rowsOf(after).some((other) => other.split(' ').length === members.size + 1 && other.split(' ').slice(1).every((id) => members.has(id)));
+    });
+    assert.ok(kept.length >= 6, `${kept.length} rows kept their cards`);
+    for (const row of kept) assert.ok(rowsOf(after).includes(row), row);
+  });
+
+  test('laid out again with the previous drawing, the rows follow its order rather than a fresh one', async () => {
+    const before = await laidOutOf(board);
+    const mirrored = new Map(
+      [...layoutOf(before)].map(([id, drawn]) => {
+        const n = before.nodes.find((m) => m.id === id)!;
+        const across = n.parentId === undefined ? before.width : before.nodes.find((m) => m.id === n.parentId)!.width!;
+        return [id, { ...drawn, x: across - drawn.x - n.width! }];
+      }),
+    );
+    const after = await layoutGraph(graphOf(board), { previous: mirrored });
+    const reversed = (row: string) => {
+      const [scope, ...ids] = row.split(' ');
+      return [scope, ...ids.reverse()].join(' ');
+    };
+    const multi = rowsOf(before).filter((row) => row.split(' ').length > 2);
+    assert.ok(multi.length >= 4, `${multi.length} rows of two or more`);
+    for (const row of multi) assert.ok(rowsOf(after).includes(reversed(row)), reversed(row));
+  });
+
+  test('a level split into rows by the width bound keeps its heading on the first row; each further row is continued, counted on its own', async () => {
+    const waiters = ['w1', 'w2', 'w3', 'w4', 'w5'].map((slug) => task(slug, slug === 'w2' ? { status: 'done', dependsOn: [awaits('a', true)] } : { column: 'backlog', dependsOn: [awaits('a', true)] }));
+    const graph = await laidOutOf([task('a', { column: 'retired' }), ...waiters], {}, { widthBound: 2 });
+    assert.deepEqual(
+      graph.bands.map(({ title, count, done, ready }) => [title, count, done, ready]),
+      [
+        ['Level 0 · waits for nothing', 1, 1, 0],
+        ['Level 1 · 1 wait deep', 2, 1, 1],
+        ['Level 1 · continued', 2, 0, 2],
+        ['Level 1 · continued', 1, 0, 1],
+      ],
+    );
+  });
+
+  test('a loop of waits still lays out, every card placed', async () => {
+    const graph = await laidOutOf([task('a', { dependsOn: [awaits('b')] }), task('b', { dependsOn: [awaits('a')] }), task('c', { dependsOn: [awaits('a')] })]);
+    assert.deepEqual(graph.nodes.map((n) => n.id).sort(), ['a', 'b', 'c']);
+    for (const n of graph.nodes) assert.ok(Number.isFinite(n.position.x) && Number.isFinite(n.position.y), n.id);
+  });
+
+  test('a row with a card in a loop is headed as in a loop, so no row whose card has an arrow in says it waits for nothing', async () => {
+    const graph = await laidOutOf([task('a', { dependsOn: [awaits('b')] }), task('b', { dependsOn: [awaits('a')] }), task('c', { dependsOn: [awaits('b')] })]);
+    assert.deepEqual(
+      graph.bands.map((b) => b.title),
+      ['Level 0 · in a loop', 'Level 1 · in a loop', 'Level 2 · 2 waits deep'],
+    );
+    const arrowIn = new Set(drawnEdges(graph).map((e) => e.target));
+    const rowsWithArrowIn = graph.bands.filter((band) => graph.nodes.some((n) => arrowIn.has(n.id) && isInside(n, band)));
+    assert.equal(rowsWithArrowIn.length, 3);
+    for (const band of rowsWithArrowIn) assert.ok(!band.title.endsWith('waits for nothing'), band.title);
+  });
+
+  /** Each top row's heading, with its cards by slug. */
+  const headed = (graph: LaidOut) =>
+    graph.bands.map((band) => [
+      band.title,
+      graph.nodes
+        .filter((n) => n.parentId === undefined && isInside(n, band))
+        .map((n) => n.id)
+        .sort()
+        .join(' '),
+    ]);
+
+  test('a level split into rows is headed as in a loop only on the rows that hold a card in a loop', async () => {
+    // a, b and c each feed one card, and x and y wait for each other; x and y unblock one card each, as a, b and c do
+    const graph = await laidOutOf(
+      [
+        ...['a', 'b', 'c'].map((slug) => task(slug)),
+        ...[['d', 'a'], ['e', 'b'], ['f', 'c'], ['x', 'y'], ['y', 'x']].map(([slug, on]) => task(slug, { dependsOn: [awaits(on)] })),
+      ],
+      {},
+      { widthBound: 3 },
+    );
+    assert.deepEqual(headed(graph), [
+      ['Level 0 · waits for nothing', 'a b c'],
+      ['Level 0 · in a loop', 'x'],
+      ['Level 1 · in a loop', 'd e y'],
+      ['Level 1 · 1 wait deep', 'f'],
+    ]);
+  });
+
+  test('a card that waits on itself is headed as in a loop, not as waiting for nothing', async () => {
+    const graph = await laidOutOf([task('a', { dependsOn: [awaits('a')] }), task('b', { dependsOn: [awaits('a')] })]);
+    assert.deepEqual(headed(graph), [
+      ['Level 0 · in a loop', 'a'],
+      ['Level 1 · 1 wait deep', 'b'],
+    ]);
+  });
+
+  test('a nest 65 deep still lays out, every card placed and every arrow routed', async () => {
+    // each parent holds the next and a card of its own; w waits for the innermost card
+    const parents = Array.from({ length: 65 }, (_, i) => `p${String(i).padStart(2, '0')}`);
+    const graph = await laidOutOf([
+      ...parents.flatMap((slug, i) => [task(slug, { parent: parents[i - 1], children: [child(parents[i + 1] ?? 'leaf'), child(`s${i}`)] }), task(`s${i}`, { parent: slug })]),
+      task('leaf', { parent: parents.at(-1) }),
+      task('w', { dependsOn: [awaits('leaf')] }),
+    ]);
+    assert.equal(graph.nodes.length, 132);
+    for (const n of graph.nodes) assert.ok(Number.isFinite(n.position.x) && Number.isFinite(n.position.y), n.id);
+    assert.ok(drawnEdges(graph).length > 0, 'the wait for the innermost card is drawn');
+    for (const e of drawnEdges(graph)) assert.ok(routeOf(e)?.length >= 2, `${e.id} is routed`);
+  });
+
+  test('two tasks that are each other’s parent still lay out, every card placed', async () => {
+    const graph = await laidOutOf([
+      task('a', { parent: 'b', children: [child('b'), child('x')] }),
+      task('b', { parent: 'a', children: [child('a'), child('y')] }),
+      task('x', { parent: 'a' }),
+      task('y', { parent: 'b' }),
+    ]);
+    assert.deepEqual(graph.nodes.map((n) => n.id).sort(), ['a', 'b', 'x', 'y']);
+    for (const n of graph.nodes) assert.ok(Number.isFinite(n.position.x) && Number.isFinite(n.position.y), n.id);
+  });
+
+  test('the arrows out of one card each start at their own point', async () => {
+    const graph = await laidOutOf(board);
+    const starts = new Map<string, string[]>();
+    for (const e of drawnEdges(graph)) starts.set(e.source, [...(starts.get(e.source) ?? []), JSON.stringify(routeOf(e)[0])]);
+    const many = [...starts].filter(([, points]) => points.length >= 2);
+    assert.ok(many.length >= 4, `${many.length} cards with two arrows out`);
+    for (const [id, points] of many) assert.equal(new Set(points).size, points.length, id);
+  });
+
+  const middle = (graph: LaidOut, id: string) => (boxOf(graph, id).left + boxOf(graph, id).right) / 2;
+
+  test('a card in a chain sits straight under the card it waits for', async () => {
+    const graph = await laidOutOf([task('a'), task('b', { dependsOn: [awaits('a')] }), task('c', { dependsOn: [awaits('b')] })]);
+    assert.deepEqual(['a', 'b', 'c'].map((id) => middle(graph, id)), Array(3).fill(middle(graph, 'a')));
+  });
+
+  test('a card that three wait for sits centred over them, and a card that waits for three sits centred under them', async () => {
+    const spread = (graph: LaidOut, ids: string[]) => (Math.min(...ids.map((id) => middle(graph, id))) + Math.max(...ids.map((id) => middle(graph, id)))) / 2;
+    const fanOut = await laidOutOf([task('root'), ...['w1', 'w2', 'w3'].map((slug) => task(slug, { dependsOn: [awaits('root')] }))]);
+    assert.equal(middle(fanOut, 'root'), spread(fanOut, ['w1', 'w2', 'w3']));
+    const fanIn = await laidOutOf([...['a1', 'a2', 'a3'].map((slug) => task(slug)), task('sink', { dependsOn: [awaits('a1'), awaits('a2'), awaits('a3')] })]);
+    assert.equal(middle(fanIn, 'sink'), spread(fanIn, ['a1', 'a2', 'a3']));
+  });
+
+  test('inside a row, the cards that unblock more come first, then by slug', async () => {
+    const waiters = (root: string, count: number) => Array.from({ length: count }, (_, i) => task(`${root}-w${i}`, { dependsOn: [awaits(root)] }));
+    const graph = await laidOutOf([...['d', 'c', 'b', 'a'].map((slug) => task(slug)), ...waiters('a', 1), ...waiters('b', 3), ...waiters('c', 2), ...waiters('d', 2)]);
+    assert.deepEqual(readingOrder(graph.nodes.filter((n) => n.id.length === 1)), ['b', 'c', 'd', 'a']);
+  });
+
+  test('a width bound below one is a bound of one', async () => {
+    const tasks = [task('root'), ...Array.from({ length: 3 }, (_, i) => task(`w${i}`, { dependsOn: [awaits('root')] })), task('u1'), task('u2')];
+    const one = await laidOutOf(tasks, {}, { widthBound: 1 });
+    assert.deepEqual(await laidOutOf(tasks, {}, { widthBound: 0 }), one);
+    assert.deepEqual(await laidOutOf(tasks, {}, { widthBound: 0.5 }), one);
+  });
+
+  describe('nests in a nest', () => {
+    const siblings = ['a', 'b', 'c', 'd'];
+    const nestOfNests = [
+      task('top', { children: siblings.map((s) => child(s)) }),
+      ...siblings.flatMap((s) => [task(s, { parent: 'top', children: [child(`${s}1`), child(`${s}2`)] }), task(`${s}1`, { parent: s }), task(`${s}2`, { parent: s })]),
+    ];
+    const lines = (graph: LaidOut, ids: string[]) => {
+      const perY = new Map<number, number>();
+      for (const id of ids) perY.set(boxOf(graph, id).top, (perY.get(boxOf(graph, id).top) ?? 0) + 1);
+      return [...perY].sort(([a], [b]) => a - b).map(([, n]) => n);
+    };
+
+    test('sibling nests share one line with no bound, and lines of at most the bound with one', async () => {
+      assert.deepEqual(lines(await laidOutOf(nestOfNests), siblings), [4]);
+      assert.deepEqual(lines(await laidOutOf(nestOfNests, {}, { widthBound: 2 }), siblings), [2, 2]);
+    });
+
+    test('each sits wholly inside the nest around it', async () => {
+      const graph = await laidOutOf(nestOfNests, {}, { widthBound: 2 });
+      for (const n of graph.nodes.filter((n) => n.parentId !== undefined)) {
+        const [box, around] = [boxOf(graph, n.id), boxOf(graph, n.parentId!)];
+        assert.ok(box.left >= around.left && box.right <= around.right && box.top >= around.top && box.bottom <= around.bottom, n.id);
+      }
+    });
+  });
+
+  describe('a wait between an open parent and a task inside it', () => {
+    // p holds c1 and c2, and c1 holds g1 and g2: c2 and g1 wait for p, and p waits for g2
+    const nested = [
+      task('p', { children: [child('c1'), child('c2')], dependsOn: [awaits('g2')] }),
+      task('c1', { parent: 'p', children: [child('g1'), child('g2')] }),
+      task('c2', { parent: 'p', dependsOn: [awaits('p')] }),
+      task('g1', { parent: 'c1', dependsOn: [awaits('p')] }),
+      task('g2', { parent: 'c1' }),
+    ];
+    const contains = (outer: Box, { x, y }: { x: number; y: number }) => x >= outer.left && x <= outer.right && y >= outer.top && y <= outer.bottom;
+
+    test('is drawn inside the parent, to the outermost nest it crosses, and the wait itself stays, hidden', async () => {
+      const graph = await laidOutOf(nested);
+      assert.deepEqual(drawnEdges(graph).map((e) => e.id).sort(), ['waits:c1->p', 'waits:p->c1', 'waits:p->c2']);
+      assert.deepEqual(graph.edges.filter((e) => e.hidden).map((e) => e.id).sort(), ['waits:g2->p', 'waits:p->g1']);
+    });
+
+    test('is routed, from the edge of the parent into the task, or from the task out to it', async () => {
+      const graph = await laidOutOf(nested);
+      for (const e of drawnEdges(graph)) {
+        const route = routeOf(e);
+        assert.ok(route?.length >= 2, `${e.id} is routed`);
+        for (const point of route) assert.ok(contains(boxOf(graph, 'p'), point), `${e.id} stays inside p`);
+        const inner = e.source === 'p' ? e.target : e.source;
+        const end = e.source === 'p' ? route.at(-1)! : route[0];
+        assert.equal(end.y, e.source === 'p' ? boxOf(graph, inner).top : boxOf(graph, inner).bottom, `${e.id} meets ${inner}`);
+      }
+    });
+
+    test('ends on the parent’s bottom edge an arrowhead’s width from where the parent’s own arrows leave it', async () => {
+      const ARROWHEAD = 16;
+      const inside = ['a', 'b', 'c'];
+      const nest = [task('p', { children: inside.map((s) => child(s)), dependsOn: inside.map((s) => awaits(s)) }), ...inside.map((s) => task(s, { parent: 'p' }))];
+      const waitingForP = (...slugs: string[]) => slugs.map((slug) => task(slug, { dependsOn: [awaits('p')] }));
+      for (const tasks of [
+        [...nest, ...waitingForP('w')],
+        [...nest, ...waitingForP('w1', 'w2')],
+      ]) {
+        const graph = await laidOutOf(tasks);
+        const intoParent = drawnEdges(graph).filter((e) => e.target === 'p');
+        const outOfParent = drawnEdges(graph).filter((e) => e.source === 'p');
+        assert.equal(intoParent.length, 3);
+        for (const e of intoParent) assert.equal(routeOf(e).at(-1)!.y, boxOf(graph, 'p').bottom, `${e.id} ends on the bottom edge`);
+        const xs = [...intoParent.map((e) => routeOf(e).at(-1)!.x), ...outOfParent.map((e) => routeOf(e)[0].x)].sort((a, b) => a - b);
+        for (let i = 1; i < xs.length; i++) assert.ok(xs[i] - xs[i - 1] >= ARROWHEAD, `ends at ${xs.join(', ')}`);
+      }
+    });
+
+    test('keeps every arrow end on the parent on its edge and an arrowhead’s width from the next, however many arrows meet it', async () => {
+      const ARROWHEAD = 16;
+      const parentOf = (inside: string[], waitsFor = inside) => [
+        task('p', { children: inside.map((s) => child(s)), dependsOn: waitsFor.map((s) => awaits(s)) }),
+        ...inside.map((s) => task(s, { parent: 'p' })),
+      ];
+      const many = (prefix: string, count: number, spec: Spec = {}) => Array.from({ length: count }, (_, i) => task(`${prefix}${String(i).padStart(2, '0')}`, spec));
+      const above = many('u', 30);
+      const cases: [string, GraphTask[], number?][] = [
+        ['p waits for both its children and 24 wait for p, bound 1', [...parentOf(['a', 'b']), ...many('w', 24, { dependsOn: [awaits('p')] })], 1],
+        ['p waits for its three children and 17 wait for p', [...parentOf(['a', 'b', 'c']), ...many('w', 17, { dependsOn: [awaits('p')] })]],
+        ['p waits for its three children and 17 wait for p, bound 1', [...parentOf(['a', 'b', 'c']), ...many('w', 17, { dependsOn: [awaits('p')] })], 1],
+        ['p waits for its three children and 30 wait for p, bound 1', [...parentOf(['a', 'b', 'c']), ...many('w', 30, { dependsOn: [awaits('p')] })], 1],
+        ['p waits for 30 cards above it, bound 1', [...parentOf(['a', 'b'], above.map((t) => t.slug)), ...above], 1],
+      ];
+      for (const [name, tasks, widthBound] of cases) {
+        const graph = await laidOutOf(tasks, {}, { widthBound });
+        const p = boxOf(graph, 'p');
+        const inside = (id: string) => ancestorsOf(graph, id).includes('p');
+        const drawn = drawnEdges(graph);
+        const edges = {
+          bottom: [...drawn.filter((e) => e.target === 'p' && inside(e.source)).map((e) => routeOf(e).at(-1)!), ...drawn.filter((e) => e.source === 'p' && !inside(e.target)).map((e) => routeOf(e)[0])],
+          top: drawn.filter((e) => e.target === 'p' && !inside(e.source)).map((e) => routeOf(e).at(-1)!),
+        };
+        assert.equal(edges.bottom.length + edges.top.length, drawn.filter((e) => e.source === 'p' || e.target === 'p').length, `${name}: every arrow at p`);
+        assert.ok(edges.bottom.length + edges.top.length >= 20, `${name}: ${edges.bottom.length + edges.top.length} ends`);
+        for (const edge of ['bottom', 'top'] as const) {
+          for (const { x, y } of edges[edge]) assert.ok(y === p[edge] && x >= p.left && x <= p.right, `${name}: ${x}, ${y} is off the ${edge} edge`);
+          const xs = edges[edge].map(({ x }) => x).sort((a, b) => a - b);
+          for (let i = 1; i < xs.length; i++) assert.ok(xs[i] - xs[i - 1] >= ARROWHEAD, `${name}: ${edge} ends at ${xs[i - 1]} and ${xs[i]}`);
+        }
+      }
+    });
+
+    test('keeps the parent among the cards with no arrow when nothing outside it waits on it', async () => {
+      const graph = await laidOutOf(nested.map((t) => (t.slug === 'p' ? { ...t, dependsOn: [] } : t)));
+      assert.ok(graph.unlinked?.groups.some((g) => isInside(nodeOf(graph, 'p'), g)), 'p is in the Not linked grid');
+      for (const e of drawnEdges(graph)) assert.ok(routeOf(e)?.length >= 2, `${e.id} is routed`);
+    });
+  });
+
+  describe('laid out again', () => {
+    const waiting = (slug: string, ...on: string[]) => task(slug, { column: 'backlog', dependsOn: on.map((s) => awaits(s)) });
+    const leftToRight = (graph: LaidOut, ...slugs: string[]) => {
+      const [first, ...rest] = slugs.map((slug) => nodeOf(graph, slug).position);
+      assert.ok(
+        rest.every((p) => p.y === first.y),
+        `${slugs.join(', ')} share a row`,
+      );
+      return [...slugs].sort((a, b) => nodeOf(graph, a).position.x - nodeOf(graph, b).position.x);
+    };
+
+    test('a refresh with nothing changed moves nothing', async () => {
+      for (const widthBound of [undefined, 2]) {
+        const fresh = await laidOutOf(board, {}, { widthBound });
+        assert.deepEqual(await laidOutOf(board, {}, { widthBound, previous: layoutOf(fresh) }), fresh, `bound ${widthBound}`);
+      }
+    });
+
+    test('a card that changes row is placed afresh among its new rowmates, which keep their order', async () => {
+      // m drops a row when it starts to wait for n; its old place, far right over its own waiters, says nothing about its new row
+      const start = [waiting('n'), waiting('k', 'n'), waiting('p'), ...['c1', 'c2', 'c3', 'c4'].map((c) => waiting(c, 'p')), waiting('m'), ...['x1', 'x2', 'x3'].map((x) => waiting(x, 'm'))];
+      const changed = start.map((t) => (t.slug === 'm' ? waiting('m', 'n') : t));
+      const first = await laidOutOf(start);
+      const rowmates = leftToRight(first, 'k', 'c1', 'c2', 'c3', 'c4');
+      const refreshed = leftToRight(await laidOutOf(changed, {}, { previous: layoutOf(first) }), 'k', 'c1', 'c2', 'c3', 'c4', 'm');
+      assert.deepEqual(
+        refreshed.filter((slug) => slug !== 'm'),
+        rowmates,
+      );
+      assert.deepEqual(refreshed, leftToRight(await laidOutOf(changed, {}, { previous: new Map([...layoutOf(first)].filter(([id]) => id !== 'm')) }), 'k', 'c1', 'c2', 'c3', 'c4', 'm'));
+    });
+
+    test('a card that leaves the Not linked grid for a row is placed afresh, as its place in the grid says nothing of the row', async () => {
+      // zm is the fourth card of the grid, so its place there is right of y0's
+      const loose = ['u1', 'u2', 'u3'].map((slug) => waiting(slug));
+      const start = [waiting('a'), waiting('b'), waiting('x0', 'a'), waiting('y0', 'b'), ...loose, waiting('zm')];
+      const changed = start.map((t) => (t.slug === 'zm' ? waiting('zm', 'a') : t));
+      const first = await laidOutOf(start);
+      const refreshed = await laidOutOf(changed, {}, { previous: layoutOf(first) });
+      const unplaced = await laidOutOf(changed, {}, { previous: new Map([...layoutOf(first)].filter(([id]) => id !== 'zm')) });
+      assert.deepEqual(leftToRight(refreshed, 'x0', 'y0', 'zm'), leftToRight(unplaced, 'x0', 'y0', 'zm'));
+    });
+
+    test('after a refresh that added waits, the next refresh with nothing changed moves nothing', async () => {
+      // d -> a -> f and h -> c -> e, where d and h are not on the board, and b waits for nothing; then e waits for d too, and f for b
+      const start = [waiting('a', 'd'), waiting('f', 'a'), waiting('c', 'h'), waiting('e', 'c'), waiting('b')];
+      const changed = [waiting('a', 'd'), waiting('f', 'a', 'b'), waiting('c', 'h'), waiting('e', 'c', 'd'), waiting('b')];
+      const refreshed = await laidOutOf(changed, {}, { previous: layoutOf(await laidOutOf(start)) });
+      assert.deepEqual(await laidOutOf(changed, {}, { previous: layoutOf(refreshed) }), refreshed);
+    });
+
+    /** `laid` with the nodes of each row, in each drawing, moved `by` places along, those past the end coming round to the start. */
+    function rotated(laid: ElkNode, by: number): ElkNode {
+      const children = (laid.children ?? []).map((c) => rotated(c, by));
+      const rows = new Map<number, ElkNode[]>();
+      for (const c of children) rows.set(c.y ?? 0, [...(rows.get(c.y ?? 0) ?? []), c]);
+      for (const row of rows.values()) {
+        const xs = row.map((c) => c.x ?? 0).sort((a, b) => a - b);
+        row.sort((a, b) => (a.x ?? 0) - (b.x ?? 0)).forEach((c, i) => (c.x = xs[(i + by) % xs.length]));
+      }
+      return { ...laid, children };
+    }
+
+    test('a refresh with nothing changed keeps the last drawing whole, even when ELK lays the same input out another way each time', async (t) => {
+      const layout = elkPrototype.layout;
+      let calls = 0;
+      t.mock.method(elkPrototype, 'layout', async function (this: typeof elkPrototype, graph: ElkNode) {
+        return rotated(await layout.call(this, graph), ++calls);
+      });
+      const refresh = (tasks: GraphTask[], drawn: LaidOut) => laidOutOf(tasks, {}, { previous: layoutOf(drawn), placement: drawn.placement });
+      const start = [waiting('root'), ...['w0', 'w1', 'w2', 'w3', 'w4'].map((slug) => waiting(slug, 'root'))];
+      const fresh = await laidOutOf(start);
+      assert.notDeepEqual(await laidOutOf(start), fresh, 'the stand-in lays the same board out another way');
+      assert.deepEqual(await refresh(start, fresh), fresh);
+      const changed = [...start, waiting('w5', 'root')];
+      const refreshed = await refresh(changed, fresh);
+      assert.deepEqual(await refresh(changed, refreshed), refreshed, 'after a refresh that changed something');
+    });
+
+    test('a refresh with nothing changed keeps the last drawing without calling ELK, even when ELK sets a card a hair below its rowmates', async (t) => {
+      const layout = elkPrototype.layout;
+      const nudging = t.mock.method(elkPrototype, 'layout', async function (this: typeof elkPrototype, graph: ElkNode) {
+        const laid = await layout.call(this, graph);
+        const children = laid.children ?? [];
+        const top = Math.min(...children.map((c) => c.y ?? 0));
+        const [leftmost] = children.filter((c) => (c.y ?? 0) === top).sort((a, b) => (a.x ?? 0) - (b.x ?? 0));
+        return { ...laid, children: children.map((c) => (c === leftmost ? { ...c, y: top + Number.EPSILON } : c)) };
+      });
+      const refresh = async (tasks: GraphTask[], drawn: LaidOut) => {
+        const calls = nudging.mock.callCount();
+        const again = await laidOutOf(tasks, {}, { previous: layoutOf(drawn), placement: drawn.placement });
+        return { again, calls: nudging.mock.callCount() - calls };
+      };
+      const start = [waiting('a'), waiting('b'), waiting('w', 'a', 'b')];
+      const fresh = await laidOutOf(start);
+      const unchanged = await refresh(start, fresh);
+      assert.equal(unchanged.calls, 0, 'ELK calls');
+      assert.deepEqual(unchanged.again, fresh);
+      const changed = [...start, waiting('v', 'a')];
+      const { again: refreshed } = await refresh(changed, fresh);
+      const after = await refresh(changed, refreshed);
+      assert.equal(after.calls, 0, 'ELK calls after a refresh that changed something');
+      assert.deepEqual(after.again, refreshed);
+    });
+
+    test('a refresh keeps the order of a row, though a nest named "undefined" drew a row of its own at the same height', async () => {
+      const kids = ['k1', 'k2', 'k3'].map((slug) => task(slug, { column: 'backlog', parent: 'undefined' }));
+      const tasks = [waiting('a'), waiting('c', 'a'), waiting('d', 'a'), task('undefined', { column: 'backlog', children: kids.map((k) => child(k.slug, 'backlog')) }), ...kids];
+      // d was drawn left of c, though a fresh layout puts c first
+      const previous = new Map<string, Drawn>([
+        ['a', { x: 146, y: 44, parentId: undefined }],
+        ['d', { x: 0, y: 300, parentId: undefined }],
+        ['c', { x: 292, y: 300, parentId: undefined }],
+        ...kids.map((k, i): [string, Drawn] => [k.slug, { x: 14 + 292 * i, y: 300, parentId: 'undefined' }]),
+      ]);
+      assert.deepEqual(leftToRight(await laidOutOf(tasks), 'c', 'd'), ['c', 'd'], 'a fresh layout');
+      assert.deepEqual(leftToRight(await laidOutOf(tasks, {}, { previous }), 'c', 'd'), ['d', 'c']);
+    });
+  });
+
+  describe('fittedWidthBound', () => {
+    const shape = ({ width, bands, unlinked }: LaidOut) => (width + 2 * BAND_PADDING) / (unlinked?.bottom ?? bands.at(-1)!.bottom);
+
+    test('a tall pane gets a narrower bound than a wide one', async () => {
+      const graph = graphOf(board);
+      const [tall, wide] = [await fittedWidthBound(graph, 0.6), await fittedWidthBound(graph, 2)];
+      assert.ok(tall < wide, `tall ${tall}, wide ${wide}`);
+    });
+
+    test('a graph with no cards gets a bound of one', async () => {
+      assert.equal(await fittedWidthBound(graphOf([]), 2), 1);
+    });
+
+    test('picks the bound whose drawing is nearest the shape of the pane, for a tall pane and a wide one', async () => {
+      const graph = graphOf([task('root'), ...Array.from({ length: 10 }, (_, i) => task(`w${i}`, { dependsOn: [awaits('root')] })), ...Array.from({ length: 12 }, (_, i) => task(`u${i}`))]);
+      const shapes = await Promise.all(Array.from({ length: 14 }, async (_, i) => shape(await layoutGraph(graph, { widthBound: i + 1 }))));
+      for (const aspect of [0.6, 2]) {
+        const misses = shapes.map((s) => Math.abs(Math.log(s) - Math.log(aspect)));
+        assert.equal(await fittedWidthBound(graph, aspect), misses.indexOf(Math.min(...misses)) + 1, `aspect ${aspect}`);
+      }
+    });
+
+    test('a graph that is one open nest fits a tall pane with a nest taller than wide, and narrower than with no bound', async () => {
+      const kids = Array.from({ length: 12 }, (_, i) => task(`k${i}`, { parent: 'p' }));
+      const graph = graphOf([task('p', { children: kids.map((k) => child(k.slug)) }), ...kids]);
+      const box = async (widthBound?: number) => {
+        const { width, height } = nodeOf(await layoutGraph(graph, { widthBound }), 'p');
+        return { width: width!, height: height! };
+      };
+      const fitted = await box(await fittedWidthBound(graph, 600 / 1200));
+      assert.ok(fitted.height > fitted.width, `${fitted.width} by ${fitted.height}`);
+      assert.ok(fitted.width < (await box()).width);
+    });
+
+    test('judges each bound by the drawing layoutGraph settles on, not by its first ELK pass', async () => {
+      // on this board the first pass of bound 3 comes nearest a pane twice as tall as wide, but bound 2 settles nearer
+      const graph = graphOf(randomBoard(5));
+      const misses = await Promise.all(Array.from({ length: graph.nodes.length }, async (_, i) => Math.abs(Math.log(shape(await layoutGraph(graph, { widthBound: i + 1 }))) - Math.log(0.5))));
+      assert.equal(await fittedWidthBound(graph, 0.5), misses.indexOf(Math.min(...misses)) + 1);
+    });
+  });
+});
+
+/** A seeded random number generator, mulberry32, so a board that fails can be built again from its seed. */
+function seeded(seed: number) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), state | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** A board of 6 to `most` tasks with random parents, waits, a ghost now and then, and columns; waits may loop. */
+function randomBoard(seed: number, most = 15): GraphTask[] {
+  const random = seeded(seed);
+  const pick = <X>(xs: readonly X[]) => xs[Math.floor(random() * xs.length)];
+  const slugs = Array.from({ length: 6 + Math.floor(random() * (most - 5)) }, (_, i) => `t${String(i).padStart(2, '0')}`);
+  const parentOf = new Map(slugs.flatMap((slug, i) => (i > 0 && random() < 0.45 ? [[slug, pick(slugs.slice(0, i))] as const] : [])));
+  return slugs.map((slug) =>
+    task(slug, {
+      column: pick(['active', 'backlog', 'backlog', 'review', 'retired'] as const),
+      parent: parentOf.get(slug),
+      children: slugs.filter((s) => parentOf.get(s) === slug).map((s) => child(s)),
+      dependsOn: [...slugs.filter((other) => other !== slug && random() < 0.12).map((other) => awaits(other)), ...(random() < 0.1 ? [{ slug: 'far', repo: LEDGER }] : [])],
+    }),
+  );
+}
+
+describe('layoutGraph on random boards', () => {
+  const boards = Array.from({ length: 30 }, (_, i) => ({ seed: i + 1, tasks: randomBoard(i + 1) }));
+
+  test('the boards hold open nests, nests inside nests, and waits drawn to the edge of a nest', () => {
+    const graphs = boards.map(({ tasks }) => graphOf(tasks));
+    const parents = (g: TaskGraph<GraphTask>) => new Map(g.nodes.map((n) => [n.id, n.parentId]));
+    assert.ok(graphs.filter((g) => g.nodes.some((n) => n.parentId !== undefined)).length >= 15, 'open nests');
+    assert.ok(graphs.filter((g) => g.nodes.some((n) => n.parentId !== undefined && parents(g).get(n.parentId) !== undefined)).length >= 3, 'nests in nests');
+    assert.ok(graphs.filter((g) => g.edges.some((e) => e.hidden)).length >= 10, 'waits into nests');
+  });
+
+  test('a refresh with nothing changed moves nothing', async () => {
+    for (const { seed, tasks } of boards) {
+      for (const widthBound of [undefined, 2]) {
+        const fresh = await laidOutOf(tasks, {}, { widthBound });
+        assert.deepEqual(await laidOutOf(tasks, {}, { widthBound, previous: layoutOf(fresh) }), fresh, `seed ${seed}, bound ${widthBound}`);
+      }
+    }
+  });
+
+  test('after a refresh that changed something, the next refresh with nothing changed moves nothing', async () => {
+    for (const { seed, tasks } of boards) {
+      const before = await laidOutOf(tasks.slice(0, -1));
+      const refreshed = await laidOutOf(tasks, {}, { previous: layoutOf(before) });
+      assert.deepEqual(await laidOutOf(tasks, {}, { previous: layoutOf(refreshed) }), refreshed, `seed ${seed}`);
+    }
+  });
+
+  test('after a refresh that dropped a task’s waits or added one, the next refresh with nothing changed moves nothing', async () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      const tasks = randomBoard(seed, 30);
+      const random = seeded(seed * 7);
+      const pick = () => tasks[Math.floor(random() * tasks.length)].slug;
+      const [dropper, waiter] = [pick(), pick()];
+      const on = tasks.find((t) => t.slug > waiter)?.slug ?? tasks[0].slug;
+      const changes = {
+        dropped: tasks.map((t) => (t.slug === dropper ? { ...t, dependsOn: [] } : t)),
+        added: tasks.map((t) => (t.slug === waiter ? { ...t, dependsOn: [...t.dependsOn, awaits(on)] } : t)),
+      };
+      for (const [change, changed] of Object.entries(changes)) {
+        for (const widthBound of [undefined, 3]) {
+          const refreshed = await laidOutOf(changed, {}, { widthBound, previous: layoutOf(await laidOutOf(tasks, {}, { widthBound })) });
+          assert.deepEqual(await laidOutOf(changed, {}, { widthBound, previous: layoutOf(refreshed) }), refreshed, `seed ${seed}, ${change}, bound ${widthBound}`);
+        }
+      }
+    }
+  });
+
+  test('every drawn arrow is routed by the layout', async () => {
+    let drawn = 0;
+    for (const { seed, tasks } of boards) {
+      for (const widthBound of [undefined, 2]) {
+        const graph = await laidOutOf(tasks, {}, { widthBound });
+        for (const e of graph.edges.filter((e) => !e.hidden)) {
+          drawn++;
+          assert.ok((e.data?.points?.length ?? 0) >= 2, `seed ${seed}, bound ${widthBound}: ${e.id}`);
+        }
+      }
+    }
+    assert.ok(drawn > 0, 'the boards draw arrows');
+  });
+});
+
+describe('dependencyLevels', () => {
+  test('a node is one level below the deepest node it waits for', () => {
+    const levels = dependencyLevels(['a', 'b', 'c', 'd'], [
+      { source: 'a', target: 'b' },
+      { source: 'b', target: 'c' },
+      { source: 'a', target: 'c' },
+    ]);
+    assert.deepEqual([...levels], [['a', 0], ['b', 1], ['c', 2], ['d', 0]]);
+  });
+
+  test('the levels of a loop are the same whatever order the nodes come in', () => {
+    const edges = [
+      { source: 'a', target: 'b' },
+      { source: 'b', target: 'a' },
+      { source: 'b', target: 'c' },
+    ];
+    const sorted = (ids: string[]) => [...dependencyLevels(ids, edges)].sort(([a], [b]) => a.localeCompare(b));
+    assert.deepEqual(sorted(['c', 'b', 'a']), sorted(['a', 'b', 'c']));
+  });
+
+  test('a dense graph, where each node waits for every node before it, takes no time', () => {
+    const ids = Array.from({ length: 24 }, (_, i) => `n${i}`);
+    const edges = ids.flatMap((target, i) => ids.slice(0, i).map((source) => ({ source, target })));
+    const started = performance.now();
+    const levels = dependencyLevels(ids, edges);
+    assert.ok(performance.now() - started < 200, `${Math.round(performance.now() - started)} ms`);
+    assert.deepEqual(
+      ids.map((id) => levels.get(id)),
+      ids.map((_, i) => i),
+    );
+  });
+});
+
+describe('layoutAfter', () => {
+  const none = { drawing: undefined, failed: false };
+
+  test('a layout that lands is drawn, and clears an earlier failure', () => {
+    assert.deepEqual(layoutAfter(none, { type: 'laid', drawing: 'first' }), { drawing: 'first', failed: false });
+    assert.deepEqual(layoutAfter({ drawing: undefined, failed: true }, { type: 'laid', drawing: 'first' }), { drawing: 'first', failed: false });
+  });
+
+  test('a layout that fails keeps the last drawing up, and is no failure to show', () => {
+    assert.deepEqual(layoutAfter({ drawing: 'first', failed: false }, { type: 'failed' }), { drawing: 'first', failed: false });
+  });
+
+  test('a layout that fails with nothing drawn yet is a failure to show', () => {
+    assert.deepEqual(layoutAfter<string>(none, { type: 'failed' }), { drawing: undefined, failed: true });
+  });
+
+  test('a graph with nothing to lay out takes the last drawing down, so a layout that fails after it is a failure to show', () => {
+    const emptied = layoutAfter({ drawing: 'first', failed: false }, { type: 'empty' });
+    assert.deepEqual(emptied, none);
+    assert.deepEqual(layoutAfter(emptied, { type: 'failed' }), { drawing: undefined, failed: true });
+  });
+
+  test('a graph with nothing to lay out clears an earlier failure', () => {
+    assert.deepEqual(layoutAfter<string>({ drawing: undefined, failed: true }, { type: 'empty' }), none);
   });
 });
 
@@ -893,8 +1646,8 @@ describe('search', () => {
     ]);
   });
 
-  test('leaves the edges, the bands and the positions as they were', () => {
-    const graph = shown();
+  test('leaves the edges, the bands and the positions as they were', async () => {
+    const graph = await layoutGraph(shown());
     const searched = withSearch(graph, 'settings');
     assert.deepEqual(searched.edges, graph.edges);
     assert.deepEqual(searched.bands, graph.bands);
@@ -1291,160 +2044,51 @@ describe('fitKeyOf', () => {
   });
 });
 
-describe('taskGraph with the previous layout', () => {
-  const none: GraphFilters = { status: new Set(), labels: new Set(), onlyParent: undefined };
-  const waiting = (slug: string, ...on: string[]) => task(slug, { dependsOn: on.map((s) => awaits(s)) });
-  const laidOut = (tasks: GraphTask[], previous?: TaskGraph<GraphTask>) => taskGraph(tasks, none, previous && { previous: layoutOf(previous) });
-  const leftToRight = (graph: TaskGraph<GraphTask>, ...slugs: string[]) => {
-    const [first, ...rest] = slugs.map((slug) => nodeOf(graph, slug).position);
-    assert.ok(
-      rest.every((p) => p.y === first.y),
-      `${slugs.join(', ')} share a row`,
-    );
-    return [...slugs].sort((a, b) => nodeOf(graph, a).position.x - nodeOf(graph, b).position.x).join(' ');
-  };
+describe('shapeKey', () => {
+  const tasks = [task('p', { children: [child('a'), child('b')] }), task('a', { parent: 'p' }), task('b', { parent: 'p' }), task('c', { dependsOn: [awaits('a')] }), task('d')];
+  const keyOf = (board: GraphTask[], collapsed = new Set<string>()) => shapeKey(taskGraph(board, { status: new Set(), labels: new Set(), onlyParent: undefined }, { collapsed }));
 
-  test('a refresh keeps the left-to-right order of cards in a row whose unblocks order holds', () => {
-    const start = [waiting('a'), waiting('b'), waiting('c'), waiting('d', 'a', 'b'), waiting('e', 'a', 'c')];
-    const first = laidOut(start);
-    assert.equal(leftToRight(first, 'a', 'b', 'c'), 'b a c');
-    const changed = [...start, waiting('z', 'a')];
-    assert.equal(leftToRight(laidOut(changed), 'a', 'b', 'c'), 'a b c', 'laid out afresh, the row is reordered');
-    assert.equal(leftToRight(laidOut(changed, first), 'a', 'b', 'c'), 'b a c');
+  test('stays when a refresh changes only what the cards say and which column they are in, or a wait the drawing already shows', () => {
+    assert.equal(keyOf(tasks.map((t) => ({ ...t, title: 'renamed', updated: '2026-12-08', column: 'review' as const, status: 'review' }))), keyOf(tasks));
+    assert.equal(keyOf(tasks.map((t) => (t.slug === 'c' ? { ...t, dependsOn: [awaits('b')] } : t))), keyOf(tasks), 'c waits for another card inside p: still the one arrow from p');
   });
 
-  test("a card whose unblocks count rises above another's moves ahead of it on a refresh", () => {
-    const start = [waiting('a'), waiting('b'), waiting('c', 'a'), waiting('d', 'b')];
-    const first = laidOut(start);
-    assert.equal(leftToRight(first, 'a', 'b'), 'a b');
-    const refreshed = laidOut([...start, waiting('e', 'b'), waiting('f', 'b')], first);
-    assert.equal(leftToRight(refreshed, 'a', 'b'), 'b a');
-  });
-
-  // m, drawn in the top row, starts waiting on n and drops a row: its old x says nothing about its new row.
-  const dropping = [waiting('n'), waiting('p'), waiting('c1', 'p'), waiting('c2', 'p'), waiting('k', 'n'), waiting('m'), waiting('x1', 'm'), waiting('x2', 'm'), waiting('x3', 'm')];
-  const rowOf = (graph: TaskGraph<GraphTask>, slug: string) => nodeOf(graph, slug).position.y;
-
-  test('a card that changes row on a refresh takes the fresh order among its new rowmates, which keep theirs', () => {
-    const start = [...dropping, waiting('c3', 'p'), waiting('c4', 'p')];
-    const first = laidOut(start);
-    assert.notEqual(rowOf(first, 'm'), rowOf(first, 'c1'));
-    assert.equal(leftToRight(first, 'c1', 'c2', 'c3', 'c4', 'k'), 'c1 c2 c3 c4 k');
-    const changed = start.map((t) => (t.slug === 'm' ? waiting('m', 'n') : t));
-    assert.equal(leftToRight(laidOut(changed), 'c1', 'c2', 'c3', 'c4', 'k', 'm'), 'k c1 m c2 c3 c4');
-    assert.equal(leftToRight(laidOut(changed, first), 'c1', 'c2', 'c3', 'c4', 'k', 'm'), 'c1 m c2 c3 c4 k');
-  });
-
-  const board = [
-    waiting('a'),
-    waiting('b'),
-    waiting('c', 'a', 'b'),
-    waiting('d', 'a'),
-    task('lead', { column: 'backlog', children: [child('k1', 'backlog'), child('k2', 'backlog')] }),
-    task('k1', { column: 'backlog', parent: 'lead', dependsOn: [awaits('a'), { slug: 'lib', repo: LEDGER }] }),
-    task('k2', { column: 'backlog', parent: 'lead', dependsOn: [awaits('k1')] }),
-    task('old', { column: 'retired' }),
-    waiting('e', 'old'),
-    task('loose', { column: 'backlog' }),
-  ];
-
-  test('no previous layout, or an empty one, gives the graph laid out without it', () => {
-    const fresh = taskGraph(board, none);
-    assert.deepEqual(taskGraph(board, none, { previous: undefined }), fresh);
-    assert.deepEqual(taskGraph(board, none, { previous: new Map() }), fresh);
-  });
-
-  test('a refresh with nothing changed moves nothing', () => {
-    const fresh = laidOut(board);
-    assert.deepEqual(laidOut(board, fresh), fresh);
+  test('changes with the cards shown, the nest each sits in, and the arrows drawn', () => {
+    const changes: [string, GraphTask[], Set<string>?][] = [
+      ['a card more', [...tasks, task('e')]],
+      ['a closed nest', tasks, new Set(['p'])],
+      ['a card out of its nest', tasks.map((t) => (t.slug === 'b' ? { ...t, parent: null } : t))],
+      ['another arrow', tasks.map((t) => (t.slug === 'd' ? { ...t, dependsOn: [awaits('c')] } : t))],
+    ];
+    for (const [change, board, collapsed] of changes) assert.notEqual(keyOf(board, collapsed), keyOf(tasks), change);
   });
 });
 
-describe('taskGraph with a row width', () => {
-  const none: GraphFilters = { status: new Set(), labels: new Set(), onlyParent: undefined };
-  const waiters = Array.from({ length: 10 }, (_, i) => task(`w${i}`, { dependsOn: [awaits('root')] }));
-  // the sink waits for every waiter, so without a width they stack in one column above it
-  const levelOne = [task('root'), ...waiters, task('sink', { dependsOn: waiters.map((w) => awaits(w.slug)) })];
-  const unlinked = (count: number) => Array.from({ length: count }, (_, i) => task(`u${i}`));
-  /** How many of `slugs` sit on each line, top to bottom. */
-  const lines = (graph: TaskGraph<GraphTask>, slugs: string[]) => {
-    const perY = new Map<number, number>();
-    for (const slug of slugs) perY.set(nodeOf(graph, slug).position.y, (perY.get(nodeOf(graph, slug).position.y) ?? 0) + 1);
-    return [...perY].sort(([a], [b]) => a - b).map(([, n]) => n);
-  };
-  const slugs = (tasks: GraphTask[]) => tasks.map((t) => t.slug);
+describe('relayoutKey', () => {
+  const keyOf = (tasks: GraphTask[], filters: Partial<GraphFilters> = {}) =>
+    relayoutKey(graphOf(tasks, filters), fitKeyOf({ status: new Set(), labels: new Set(), onlyParent: undefined, ...filters }, false));
 
-  test('a level row longer than the width wraps into lines of at most that many cards', () => {
-    assert.deepEqual(lines(taskGraph(levelOne, none, { columns: 3 }), slugs(waiters)), [3, 3, 3, 1]);
+  test('changes with the filters, even where they show the same cards', () => {
+    const backlog = [task('a', { column: 'backlog' }), task('b', { column: 'backlog', dependsOn: [awaits('a')] }), task('u', { column: 'backlog' })];
+    const onlyBacklog = { status: new Set<TaskColumn>(['backlog']) };
+    assert.equal(shapeKey(graphOf(backlog, onlyBacklog)), shapeKey(graphOf(backlog)), 'the same cards, nests and arrows');
+    assert.notEqual(keyOf(backlog, onlyBacklog), keyOf(backlog));
   });
 
-  test('a wrapped level row keeps the left-to-right order it has on one line', () => {
-    const order = (columns: number) => readingOrder(taskGraph(levelOne, none, { columns }).nodes.filter((n) => n.id.startsWith('w')));
-    assert.deepEqual(order(3), order(12));
+  test('changes when cards with no arrow move to columns that split them into other groups of the Not linked grid', () => {
+    const loose = ['u0', 'u1', 'u2', 'u3', 'u4', 'u5'].map((slug) => task(slug, { column: 'backlog' }));
+    const columns: TaskColumn[] = ['backlog', 'active', 'review', 'ready', 'backlog', 'active'];
+    assert.notEqual(keyOf(loose.map((t, i) => ({ ...t, column: columns[i], status: columns[i] }))), keyOf(loose));
   });
 
-  test('a level row no longer than the width is one line, even past eight cards', () => {
-    assert.deepEqual(lines(taskGraph(levelOne, none, { columns: 12 }), slugs(waiters)), [10]);
-  });
-
-  test('the Not linked grid has exactly as many columns as the width, below the usual minimum', () => {
-    const graph = taskGraph(unlinked(5), none, { columns: 2 });
-    assert.deepEqual(lines(graph, slugs(unlinked(5))), [2, 2, 1]);
-  });
-
-  test('a width below one is a width of one', () => {
-    assert.deepEqual(lines(taskGraph(unlinked(3), none, { columns: 0 }), slugs(unlinked(3))), [1, 1, 1]);
-  });
-
-  const kids = Array.from({ length: 12 }, (_, i) => task(`k${i}`, { parent: 'p' }));
-  const oneNest = [task('p', { children: kids.map((k) => child(k.slug)) }), ...kids];
-  const siblings = ['a', 'b', 'c', 'd'];
-  const nestOfNests = [
-    task('top', { children: siblings.map((s) => child(s)) }),
-    ...siblings.flatMap((s) => [task(s, { parent: 'top', children: [child(`${s}1`), child(`${s}2`)] }), task(`${s}1`, { parent: s }), task(`${s}2`, { parent: s })]),
-  ];
-
-  test('the children of an open nest wrap into lines of at most the width', () => {
-    assert.deepEqual(lines(taskGraph(oneNest, none, { columns: 3 }), slugs(kids)), [3, 3, 3, 3]);
-  });
-
-  test('sibling nests inside a nest wrap into lines of at most the width', () => {
-    assert.deepEqual(lines(taskGraph(nestOfNests, none, { columns: 2 }), siblings), [2, 2]);
-  });
-
-  test('with no width, a nest keeps its own layout', () => {
-    assert.deepEqual(lines(taskGraph(oneNest, none), slugs(kids)), [12]);
-    assert.deepEqual(lines(taskGraph(nestOfNests, none), siblings), [4]);
-  });
-});
-
-describe('fittedColumns', () => {
-  const none: GraphFilters = { status: new Set(), labels: new Set(), onlyParent: undefined };
-  const tasks = [task('root'), ...Array.from({ length: 10 }, (_, i) => task(`w${i}`, { dependsOn: [awaits('root')] })), ...Array.from({ length: 12 }, (_, i) => task(`u${i}`))];
-
-  test('a wide pane gets a wider row than a tall one', () => {
-    assert.ok(fittedColumns(tasks, none, {}, 4) > fittedColumns(tasks, none, {}, 0.25));
-  });
-
-  const kids = Array.from({ length: 12 }, (_, i) => task(`k${i}`, { parent: 'p' }));
-  const oneNest = [task('p', { children: kids.map((k) => child(k.slug)) }), ...kids];
-
-  test('a graph that is one open nest fits a tall pane with a nest narrower than its own layout', () => {
-    const box = (columns?: number) => {
-      const { width, height } = nodeOf(taskGraph(oneNest, none, { columns }), 'p');
-      return { width: width!, height: height! };
-    };
-    const fitted = box(fittedColumns(oneNest, none, {}, 600 / 1200));
-    assert.ok(fitted.height > fitted.width);
-    assert.ok(fitted.width < box().width);
-  });
-
-  test('a graph that is one open nest gets a wider row in a wide pane than in a tall one', () => {
-    assert.ok(fittedColumns(oneNest, none, {}, 4) > fittedColumns(oneNest, none, {}, 600 / 1200));
-  });
-
-  test('a graph with no cards gets a width of one', () => {
-    assert.equal(fittedColumns([], none, {}, 2), 1);
+  test('changes when a task finishes with done tasks shown, as what it unblocks drops and reorders the cards of a fresh layout', async () => {
+    const active = [task('a'), task('b'), task('c', { dependsOn: [awaits('b')] }), task('d'), task('e', { dependsOn: [awaits('a'), awaits('b')] })];
+    const finished = active.map((t) => (t.slug === 'b' ? { ...t, status: 'done' } : t));
+    const [before, after] = [graphOf(active), graphOf(finished)];
+    const doneShown = fitKeyOf({ status: new Set(), labels: new Set(), onlyParent: undefined }, true);
+    assert.equal(shapeKey(after), shapeKey(before), 'the same cards, nests, arrows and Not linked groups');
+    assert.notEqual(await fittedWidthBound(after, 0.75), await fittedWidthBound(before, 0.75), 'the bound found');
+    assert.notEqual(relayoutKey(after, doneShown), relayoutKey(before, doneShown));
   });
 });
 
