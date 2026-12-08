@@ -491,7 +491,9 @@ test('rule 20 says the autonomy setting can replace the approval question, runs 
     'When the JSON of `ledger task gate pr` has `autonomy.run`, run those actions first, in order.',
     'Then, whenever the JSON has a question, ask it.',
     'Action `pr` means: open the pull request, then record it with `ledger task pr <url>`.',
-    'Set the autonomy with `ledger notes autonomy <level>` only when the operator asks.',
+    'The operator picks the level at plan approval.',
+    'Run `ledger notes autonomy <level>` for the picked option.',
+    'Otherwise, set the autonomy only when the operator asks.',
   ]) {
     assert.ok(asking.includes(sentence), sentence);
   }

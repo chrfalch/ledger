@@ -993,14 +993,14 @@ test('autonomy sets the level as a - autonomy: line under ## Location, in place 
   assert.equal(passed(await notes('check')), 'ok');
 });
 
-test('autonomy ask removes the line, as ask is the level a task has without one', async (t) => {
+test('autonomy ask writes a - autonomy: ask line in place of an earlier level, as ask is told apart from no level', async (t) => {
   const { notes, read } = withWorktree(t);
   passed(await notes('autonomy', 'push'));
   assert.equal(passed(await notes('autonomy', 'ask')), 'Set the autonomy of wt to ask.');
-  assert.deepEqual(autonomyLines(read()), []);
-  assert.doesNotMatch(read(), /autonomy/);
+  assert.deepEqual(autonomyLines(read()), ['- autonomy: ask']);
   assert.equal(passed(await notes('autonomy', 'ask')), 'Set the autonomy of wt to ask.');
-  assert.doesNotMatch(read(), /autonomy/);
+  assert.deepEqual(autonomyLines(read()), ['- autonomy: ask']);
+  assert.equal(passed(await notes('check')), 'ok');
 });
 
 test('autonomy refuses a level it does not know, names the four levels, and writes nothing', async (t) => {

@@ -102,4 +102,5 @@ parent task.
    `ledger notes plan summary`. Show the full plan, through a tool that
    shows a message in full if the host has one, then
    get it approved with the widget question that `ledger task gate plan`
-   prints. Then run `ledger notes plan approve`.
+   prints. Then run `ledger notes plan approve`. When the answer picked an
+   autonomy level, also run `ledger notes autonomy <level>` with that level.
