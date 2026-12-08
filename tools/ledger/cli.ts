@@ -98,7 +98,7 @@ import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
 import { dispatchOrigin, ownHosts, readDispatchSettings, readHost, readLinkBaseOrNone, readStorage, resolveLinkBase, shownSettingsFile, STORAGES, type Storage } from './settings.js';
-import { linkedLedger, linkTarget, namedRepos, ownLedger, shownLedger } from './show.js';
+import { linkedLedger, linkTarget, namedRepos, ownLedger, sectionText, shownLedger } from './show.js';
 import { launchctl, installServeAgent, pause, serveAgentStatus, tailscale, uninstallServeAgent, type ServeAgentHost } from './serve-agent.js';
 import { markdownTaskLink, taskLink, taskNamer } from './task-link.js';
 import { checkThisHostServeHub, setThisHostServeHub } from './this-host.js';
@@ -635,15 +635,17 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .description("Print a task's ledger from this repo: its active ledger, whichever clone holds its worktree, else its backlog ledger, else its newest archive copy. A waiting task whose PR gh says is merged is marked done first.")
       .argument('[slug]', 'the task, or a full archive name <date>-<slug>[-N] for that one copy; by default the task of the worktree you are in')
       .option('--repo <repo>', 'read the ledgers of another repo: its key, such as github.com/me/app, an alias, or its short label, such as me/app')
-      .addOption(new Option('--evidence [file]', "list the archive copy's evidence files, one path per line, or print the bytes of one").conflicts('json'))
+      .addOption(new Option('--evidence [file]', "list the archive copy's evidence files, one path per line, or print the bytes of one").conflicts(['json', 'section']))
+      .addOption(new Option('--section <name>', 'print only this section of the ledger, such as plan, goal or next; repeat it for more').argParser(repeated))
       .option('--no-pr-check', PR_CHECK_HELP)
       .option('--json', 'print one JSON object: {"ok":true,"repo":...,"name":...,"location":...,"text":...}')
-      .action((slug: string | undefined, { repo, evidence, prCheck }: { repo?: string; evidence?: string | true; prCheck: boolean }) => {
+      .action((slug: string | undefined, { repo, evidence, section, prCheck }: { repo?: string; evidence?: string | true; section?: string[]; prCheck: boolean }) => {
         // With --json, stdout holds the ledger, or for a failure a person must act on the JSON error every command prints. Any
         // other failure goes to stderr only, as plain text.
         try {
           if (slug === undefined && (repo !== undefined || evidence !== undefined)) fail('--repo and --evidence name a task of their own: ledger show <slug>');
           const found = slug === undefined ? ownLedger(context, { prCheck }) : shownLedger(context, slug, { repo, archived: evidence !== undefined, prCheck });
+          const sections = section === undefined ? undefined : sectionText(found.text, section);
           if (found.notice !== undefined) console.error(found.notice);
           if (evidence === true) stdout.write(context.store.archive.evidenceFiles(found.repo, found.name).map((file) => `${file}\n`).join(''));
           else if (evidence !== undefined) {
@@ -663,13 +665,13 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
                 ...(found.host === undefined ? {} : { host: found.host }),
                 ...(hostOffline ? { hostOffline } : {}),
                 ...(status === undefined ? {} : { status }),
-                text: found.text,
+                text: sections ?? found.text,
               });
             } else {
               const name = (slug: string): string => (target === undefined ? slug : markdownTaskLink(target.base, target.repo, slug));
               const offlineNote = hostOffline ? ' — host offline' : '';
               if (found.host !== undefined) console.log(`${target === undefined ? found.name : name(target.slug)} is in a worktree on ${found.host}${offlineNote}. This is a read-only copy of its ledger:`);
-              stdout.write(withTitleSlug(found.text, name));
+              stdout.write(sections ?? withTitleSlug(found.text, name));
             }
           }
         } catch (error) {
