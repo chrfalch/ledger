@@ -41,29 +41,41 @@ interface StateFilterProps {
   onStateFilter: (filter: StateFilter) => void;
 }
 
-/** A thin bar and "N of M done", then how many of the tasks are in each state, each a toggle that shows only the ticked states. */
+type StateCounts = ReturnType<typeof stateCounts>;
+
+/** A thin bar and "N of M done". */
+function DoneProgress({ counts }: { counts: StateCounts }) {
+  return (
+    <span className="state-count">
+      <span className="state-progress" aria-hidden="true">
+        <span className="column-mark state-done" style={{ width: `${counts.total ? (100 * counts.done) / counts.total : 0}%` }} />
+      </span>
+      {counts.done} of {counts.total} done
+    </span>
+  );
+}
+
+/** How many of the tasks are in each state, each a toggle that shows only the ticked states. */
 // a state's count ticks it; the counts ignore the ticked states, so a count never zeroes itself
-function StateSummary({ tasks, stateFilter, onStateFilter }: StateFilterProps & { tasks: BoardTask[] }) {
-  const counts = stateCounts(tasks);
+function StateToggles({ counts, stateFilter, onStateFilter }: StateFilterProps & { counts: StateCounts }) {
+  return STATE_TITLES.map(({ state, title }) => (
+    <button
+      key={state}
+      className={`state-count${counts[state] ? '' : ' muted'}`}
+      aria-pressed={stateFilter.has(state)}
+      onClick={() => onStateFilter(toggleState(stateFilter, state))}
+    >
+      <span className={`column-mark state-${state}`} aria-hidden="true" />
+      {title} <strong>{counts[state]}</strong>
+    </button>
+  ));
+}
+
+/** The line of the tasks by state: `DoneProgress`, where a view does not show it elsewhere, then `StateToggles`. */
+export function StateSummary({ children }: { children: ReactNode }) {
   return (
     <div className="state-summary" role="group" aria-label="Tasks by state">
-      <span className="state-count">
-        <span className="state-progress" aria-hidden="true">
-          <span className="column-mark state-done" style={{ width: `${counts.total ? (100 * counts.done) / counts.total : 0}%` }} />
-        </span>
-        {counts.done} of {counts.total} done
-      </span>
-      {STATE_TITLES.map(({ state, title }) => (
-        <button
-          key={state}
-          className={`state-count${counts[state] ? '' : ' muted'}`}
-          aria-pressed={stateFilter.has(state)}
-          onClick={() => onStateFilter(toggleState(stateFilter, state))}
-        >
-          <span className={`column-mark state-${state}`} aria-hidden="true" />
-          {title} <strong>{counts[state]}</strong>
-        </button>
-      ))}
+      {children}
     </div>
   );
 }
@@ -371,31 +383,26 @@ interface BoardFilterProps extends FilterProps, StateFilterProps, LabelFilterPro
   onOnlyParent: (slug: string | undefined) => void;
 }
 
-/** The search box, the status and label filters of the board and the graph, the chip that ends "Only <slug> and its children", and a view's own controls after them. */
-export function BoardFilterBar({
-  board,
-  onlyParent,
-  onOnlyParent,
-  filter,
-  onFilter,
-  stateFilter,
-  onStateFilter,
-  labelFilter,
-  onLabelFilter,
-  query,
-  onQuery,
-  onSearchSubmit,
-  children,
-}: BoardFilterProps & { onSearchSubmit?: () => void; children?: ReactNode }) {
+interface FilterControlProps extends BoardFilterProps {
+  onSearchSubmit?: () => void;
+}
+
+/**
+ * The filter controls of the board and the graph, one by one, for a view to place: the "N of M done" bar, the state toggles,
+ * the search box, the column and label filters, and the chip that ends "Only <slug> and its children".
+ */
+export function filterControls({ board, onlyParent, onOnlyParent, filter, onFilter, stateFilter, onStateFilter, labelFilter, onLabelFilter, query, onQuery, onSearchSubmit }: FilterControlProps) {
   const inView = viewTasks(board.tasks, 'board', onlyParent);
   const counted = countedTasks(board.tasks, onlyParent, labelFilter);
   const shown = inView.filter((t) => taskShown(t, filter, labelFilter) && stateShown(t, stateFilter));
   const parent = onlyParent && board.tasks.find((t) => t.slug === onlyParent);
-  return (
-    <div className="board-filter">
-      <StateSummary tasks={counted} stateFilter={stateFilter} onStateFilter={onStateFilter} />
-      <SearchBox query={query} onQuery={onQuery} {...searchCount(shown, query)} onSubmit={onSearchSubmit} />
-      <StatusFilterBar tasks={counted} filter={filter} onFilter={onFilter} />
+  const counts = stateCounts(counted);
+  return {
+    progress: <DoneProgress counts={counts} />,
+    states: <StateToggles counts={counts} stateFilter={stateFilter} onStateFilter={onStateFilter} />,
+    search: <SearchBox query={query} onQuery={onQuery} {...searchCount(shown, query)} onSubmit={onSearchSubmit} />,
+    columns: <StatusFilterBar tasks={counted} filter={filter} onFilter={onFilter} />,
+    labels: (
       <LabelFilterBar
         offered={inView}
         counted={inView.filter((t) => columnShown(t.column, filter))}
@@ -403,12 +410,27 @@ export function BoardFilterBar({
         labelFilter={labelFilter}
         onLabelFilter={onLabelFilter}
       />
-      {onlyParent && (
-        <button className="highlight-chip" onClick={() => onOnlyParent(undefined)} aria-label={`Only ${onlyParent} and its children. Show every task`} title="Show every task">
-          Only <strong>{parent ? parent.slug : onlyParent}</strong> and its children <span aria-hidden>×</span>
-        </button>
-      )}
-      {children}
+    ),
+    onlyParent: onlyParent && (
+      <button className="highlight-chip" onClick={() => onOnlyParent(undefined)} aria-label={`Only ${onlyParent} and its children. Show every task`} title="Show every task">
+        Only <strong>{parent ? parent.slug : onlyParent}</strong> and its children <span aria-hidden>×</span>
+      </button>
+    ),
+  };
+}
+
+function BoardFilterBar(props: BoardFilterProps) {
+  const { progress, states, search, columns, labels, onlyParent } = filterControls(props);
+  return (
+    <div className="board-filter">
+      <StateSummary>
+        {progress}
+        {states}
+      </StateSummary>
+      {search}
+      {columns}
+      {labels}
+      {onlyParent}
     </div>
   );
 }

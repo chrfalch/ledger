@@ -1,10 +1,11 @@
-import { Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow, useViewportStore, type Node, type NodeProps } from '@xyflow/react';
-import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useReducer, useState, type ComponentProps } from 'react';
+import { Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, useOptionsStore, useReactFlow, useViewportStore, type Node, type NodeProps } from '@xyflow/react';
+import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import type { BoardTask, TaskBoard } from '../../tools/ledger/board.ts';
 import { cardState, type CardState, type StateFilter } from './cardstate.ts';
 import type { LabelFilter } from './labelfilter.ts';
+import { isCompact, type Layout } from './layout.tsx';
 import type { StatusFilter } from './statusfilter.ts';
-import { BoardFilterBar, repoLabel } from './taskboard.tsx';
+import { filterControls, repoLabel, StateSummary } from './taskboard.tsx';
 import {
   BAND_PADDING,
   blockedBy,
@@ -13,13 +14,17 @@ import {
   fittedColumns,
   GROUP_HEADING_HEIGHT,
   hoverAfter,
+  keptInView,
   layoutOf,
   liveFocus,
+  overlayAfter,
+  paneWatchAfter,
   problemsLabel,
   SCROLL,
   controlScrollFor,
   searchFocus,
   taskGraph,
+  tickedFilters,
   toggleSelection,
   tracedSlug,
   withSearch,
@@ -30,8 +35,11 @@ import {
   type Ghost,
   type GhostNode,
   type GraphBand,
+  type GraphOverlay,
   type GraphProblems,
   type Heading,
+  type OverlayEvent,
+  type PaneWatch,
   type PreviousLayout,
   type TaskNode,
 } from './taskgraph.ts';
@@ -238,6 +246,32 @@ function FitWhenLaidOut({ fitOn, onFit }: { fitOn: string; onFit: () => void }) 
   return null;
 }
 
+/**
+ * The detail panel opens over where the compact graph's pane was, often on the card just tapped; that card glides back into view.
+ * Only the panel opening moves it: a window that changes size leaves the view where the viewer put it.
+ */
+function KeepSelectedInView({ selected, panelOpen, onMove }: { selected: string | undefined; panelOpen: boolean; onMove: () => void }) {
+  const { getNode, getNodesBounds, getViewport, setViewport } = useReactFlow();
+  const width = useViewportStore((s) => s.width);
+  const height = useViewportStore((s) => s.height);
+  const flow = useOptionsStore((s) => s.domNode);
+  const watch = useRef<PaneWatch>({ pane: { width, height }, panelOpen });
+  useEffect(() => {
+    let { watch: now, openedOver } = paneWatchAfter(watch.current, { width, height }, panelOpen);
+    // React Flow reports the pane's new size only after this effect, and reports nothing if the panel opened without resizing it.
+    // The pane itself already has its size, so a second look at once settles the opening: it cannot wait for some later resize.
+    if (now.openedOver && flow) ({ watch: now, openedOver } = paneWatchAfter(now, { width: flow.offsetWidth, height: flow.offsetHeight }, panelOpen));
+    watch.current = now;
+    if (!openedOver || !selected || !getNode(selected)) return;
+    const view = getViewport();
+    const kept = keptInView(view, openedOver, now.pane, getNodesBounds([selected]));
+    if (kept === view) return;
+    void setViewport(kept, { duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200 });
+    onMove();
+  }, [width, height, flow, panelOpen, selected, getNode, getNodesBounds, getViewport, setViewport, onMove]);
+  return null;
+}
+
 function ZoomToActiveButton({ ids, zoomed, onClick }: { ids: readonly string[]; zoomed: boolean; onClick: () => void }) {
   const { fitView } = useReactFlow();
   return (
@@ -271,16 +305,108 @@ function RelayoutButton({ onRelayout }: { onRelayout: (aspect: number) => void }
   );
 }
 
-// Enter in the search fits the view to what it finds, as Zoom to active does
-/** The board's filter bar, inside the flow, so Enter in its search box can fit the view to the `found` nodes. */
-function GraphFilterBar({ found, onFit, ...props }: ComponentProps<typeof BoardFilterBar> & { found: readonly string[]; onFit: () => void }) {
-  const { fitView } = useReactFlow();
-  const fitFound = () => {
-    if (!found.length) return;
-    void fitView({ ...FIT, nodes: found.map((id) => ({ id })) });
-    onFit();
+const overlayId = (overlay: GraphOverlay) => `graph-${overlay}`;
+const toggleOf = (overlay: GraphOverlay) => `[aria-controls="${overlayId(overlay)}"]`;
+// A toggle closes its own overlay, and opens the other one in its place.
+const OVERLAY_OR_TOGGLE = `.graph-overlay, ${toggleOf('filters')}, ${toggleOf('problems')}`;
+
+interface OverlaySectionProps {
+  overlay: GraphOverlay;
+  label: string;
+  /** Over the compact graph, dropped from its toolbar, where a press on its button moves the focus into it. */
+  over: boolean;
+  children: ReactNode;
+}
+
+function OverlaySection({ overlay, label, over, children }: OverlaySectionProps) {
+  return (
+    <section id={overlayId(overlay)} className={over ? `graph-overlay graph-${overlay}` : `graph-${overlay}`} aria-label={label} {...(over && { tabIndex: -1 })}>
+      {children}
+    </section>
+  );
+}
+
+/**
+ * The press on an overlay's button. Only that press moves the focus into an overlay over the compact graph, so Tab goes on into it:
+ * one that a narrower window drops there leaves the focus where the viewer is typing.
+ */
+function useOverlayToggle(open: GraphOverlay | undefined, over: boolean, dispatch: (event: OverlayEvent) => void) {
+  const pressed = useRef(false);
+  // No dependency list: the commit after a press takes the flag, whatever that press changed.
+  useEffect(() => {
+    if (pressed.current && open && over) document.getElementById(overlayId(open))?.focus({ preventScroll: true });
+    pressed.current = false;
+  });
+  return (overlay: GraphOverlay) => {
+    pressed.current = true;
+    dispatch({ type: 'toggle', overlay });
   };
-  return <BoardFilterBar {...props} onSearchSubmit={fitFound} />;
+}
+
+const isTextField = (target: EventTarget | null) =>
+  target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || (target instanceof HTMLElement && target.isContentEditable);
+
+/**
+ * Escape closes the open overlay. Over the compact graph, so does a click or the focus anywhere but in it and on the two toggles:
+ * the search box and the toolbar's other buttons close it as the graph does.
+ */
+function useOverlayDismiss(open: GraphOverlay | undefined, over: boolean, dismiss: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || isTextField(event.target)) return;
+      // The overlay goes from under the focus, which would drop to the page.
+      if (document.getElementById(overlayId(open))?.contains(document.activeElement)) document.querySelector<HTMLElement>(toggleOf(open))?.focus();
+      dismiss();
+    };
+    const closeFromOutside = (event: Event) => {
+      if (!(event.target instanceof Element && event.target.closest(OVERLAY_OR_TOGGLE))) dismiss();
+    };
+    // A disabled button swallows its click and takes no focus, so its press closes the overlay. Any other press waits for its click:
+    // closing sooner would take the scrim from under a finger, and a touch screen may then send the click on to the graph.
+    const closeFromDisabled = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest(':disabled')) closeFromOutside(event);
+    };
+    // On window, so it runs after the listeners on document and inside React, and leaves an Escape they took alone.
+    window.addEventListener('keydown', closeOnEscape);
+    if (over) {
+      // Captured, so each reads its target before a handler can take that out of the page.
+      document.addEventListener('click', closeFromOutside, true);
+      document.addEventListener('pointerdown', closeFromDisabled, true);
+      document.addEventListener('focusin', closeFromOutside);
+    }
+    return () => {
+      window.removeEventListener('keydown', closeOnEscape);
+      document.removeEventListener('click', closeFromOutside, true);
+      document.removeEventListener('pointerdown', closeFromDisabled, true);
+      document.removeEventListener('focusin', closeFromOutside);
+    };
+  }, [open, over, dismiss]);
+}
+
+function FilterIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M2 4h12M4.5 8h7M7 12h2" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function FiltersButton({ ticked, open, onToggle }: { ticked: number; open: boolean; onToggle: () => void }) {
+  return (
+    <button
+      className="status-chip"
+      aria-expanded={open}
+      aria-controls={overlayId('filters')}
+      aria-label={ticked ? `Filters, ${ticked} on` : undefined}
+      title="Show only some states, columns or labels"
+      onClick={onToggle}
+    >
+      <FilterIcon />
+      Filters
+      {ticked > 0 && <span className="filters-count">{ticked}</span>}
+    </button>
+  );
 }
 
 const problemCount = ({ loops, implied }: GraphProblems) => loops.length + implied.length;
@@ -292,7 +418,7 @@ function ProblemsChip({ problems, open, onToggle }: { problems: GraphProblems; o
     <button
       className={`status-chip problems-chip${problems.loops.length ? ' has-loop' : ''}`}
       aria-expanded={open}
-      aria-controls="graph-problems"
+      aria-controls={overlayId('problems')}
       title="Tasks that wait on each other in a loop, and waits a longer chain already implies"
       onClick={onToggle}
     >
@@ -319,18 +445,7 @@ function NodeName({ id, node, onSelect }: { id: string; node: TaskNode<BoardTask
   );
 }
 
-const isTextField = (target: EventTarget | null) =>
-  target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || (target instanceof HTMLElement && target.isContentEditable);
-
-function ProblemsPanel({ problems: { loops, implied }, nodes, onSelect, onClose }: { problems: GraphProblems; nodes: readonly (TaskNode<BoardTask> | GhostNode)[]; onSelect: (slug: string) => void; onClose: () => void }) {
-  useEffect(() => {
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !isTextField(event.target)) onClose();
-    };
-    // On window, so it runs after the listeners on document and inside React, and leaves an Escape they took alone.
-    window.addEventListener('keydown', closeOnEscape);
-    return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [onClose]);
+function ProblemsPanel({ problems: { loops, implied }, nodes, onSelect, over }: { problems: GraphProblems; nodes: readonly (TaskNode<BoardTask> | GhostNode)[]; onSelect: (slug: string) => void; over: boolean }) {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const names = (ids: readonly string[], before: (i: number) => string) =>
     ids.map((id, i) => (
@@ -342,7 +457,7 @@ function ProblemsPanel({ problems: { loops, implied }, nodes, onSelect, onClose 
   const chain = (ids: readonly string[]) => names(ids, () => ' → ');
   const list = (ids: readonly string[]) => names(ids, (i) => (i === ids.length - 1 ? ' and ' : ', '));
   return (
-    <section id="graph-problems" className="graph-problems" aria-label="Problems with the waits">
+    <OverlaySection overlay="problems" label="Problems with the waits" over={over}>
       {loops.length > 0 && (
         <>
           <h3>Waiting loops</h3>
@@ -365,12 +480,15 @@ function ProblemsPanel({ problems: { loops, implied }, nodes, onSelect, onClose 
           </ul>
         </>
       )}
-    </section>
+    </OverlaySection>
   );
 }
 
 interface Props {
   board: TaskBoard;
+  layout: Layout;
+  /** Whether the detail panel shows its details, beside or under the graph. */
+  panelOpen: boolean;
   selected: string | undefined;
   onSelect: (slug: string | undefined) => void;
   onlyParent: string | undefined;
@@ -386,10 +504,23 @@ interface Props {
 }
 
 // the board's tasks as cards in a row for each dependency level, with what each waits for, the cards with no arrow in a grid below, and the selected card's parent and children
-export function TaskGraphView({ board, selected, onSelect, onlyParent, onOnlyParent, filter, onFilter, stateFilter, onStateFilter, labelFilter, onLabelFilter, query, onQuery }: Props) {
+export function TaskGraphView(props: Props) {
+  return (
+    <ReactFlowProvider>
+      <GraphView {...props} />
+    </ReactFlowProvider>
+  );
+}
+
+/** Inside the flow's provider, so its search box and its buttons can move the view. */
+function GraphView({ board, layout, panelOpen, selected, onSelect, onlyParent, onOnlyParent, filter, onFilter, stateFilter, onStateFilter, labelFilter, onLabelFilter, query, onQuery }: Props) {
+  const compact = isCompact(layout);
+  const { fitView } = useReactFlow();
   const [showDone, setShowDone] = useState(false);
-  const [problemsOpen, setProblemsOpen] = useState(false);
-  const closeProblems = useCallback(() => setProblemsOpen(false), []);
+  const [overlay, dispatchOverlay] = useReducer(overlayAfter, undefined);
+  const dismissOverlay = useCallback(() => dispatchOverlay({ type: 'dismiss' }), []);
+  useOverlayDismiss(overlay, compact, dismissOverlay);
+  const toggleOverlay = useOverlayToggle(overlay, compact, dispatchOverlay);
   const [collapsedNests, setCollapsedNests] = useState<ReadonlySet<string>>(new Set());
   const onToggleNest = (slug: string) =>
     setCollapsedNests((now) => {
@@ -420,8 +551,8 @@ export function TaskGraphView({ board, selected, onSelect, onlyParent, onOnlyPar
     setLaid(current);
   }
   const { graph, glide } = current;
-  // With nothing left to list the chip is gone, so the panel could neither be closed nor stay shut when problems return.
-  if (problemsOpen && problemCount(graph.problems) === 0) setProblemsOpen(false);
+  const shown = { type: 'shown', compact, problems: problemCount(graph.problems) } as const;
+  if (overlayAfter(overlay, shown) !== overlay) dispatchOverlay(shown);
   const live = useMemo(() => liveFocus(graph), [graph]);
   const shownKey = fitKey(graph);
   const [hover, dispatchHover] = useReducer(hoverAfter, undefined);
@@ -433,6 +564,7 @@ export function TaskGraphView({ board, selected, onSelect, onlyParent, onOnlyPar
     dispatchZoom({ type });
   }, []);
   const onFit = useCallback(() => viewMoved('fit'), [viewMoved]);
+  const onMove = useCallback(() => viewMoved('move'), [viewMoved]);
   const traced = tracedSlug(selected, hover, shownKey);
   const focused = useMemo(() => withSelection(graph, traced), [graph, traced]);
   const searched = useMemo(() => withSearch(focused, query), [focused, query]);
@@ -471,41 +603,88 @@ export function TaskGraphView({ board, selected, onSelect, onlyParent, onOnlyPar
     ];
   }, [graph, searched]);
 
+  // Enter in the search fits the view to what it finds, as Zoom to active does
+  const fitFound = () => {
+    if (!found.length) return;
+    void fitView({ ...FIT, nodes: found.map((id) => ({ id })) });
+    onFit();
+  };
+  const filterProps = { board, onlyParent, onOnlyParent, filter, onFilter, stateFilter, onStateFilter, labelFilter, onLabelFilter, query, onQuery, onSearchSubmit: fitFound };
+  const controls = filterControls(filterProps);
+  const viewButtons = (
+    <>
+      <ZoomToActiveButton
+        ids={live}
+        zoomed={zoomed}
+        onClick={() => {
+          dispatchHover({ type: 'move' });
+          dispatchZoom({ type: 'click', ids: live });
+        }}
+      />
+      {graph.nodes.length > 0 && <RelayoutButton onRelayout={relayout} />}
+    </>
+  );
+  const doneFold = (graph.folded > 0 || showDone) && (
+    <button className="status-chip" aria-pressed={showDone} onClick={() => setShowDone(!showDone)}>
+      {showDone ? 'Fold done tasks' : `${graph.folded} done folded · show`}
+    </button>
+  );
+  const problemsChip = <ProblemsChip problems={graph.problems} open={overlay === 'problems'} onToggle={() => toggleOverlay('problems')} />;
+  const problemsPanel = overlay === 'problems' && <ProblemsPanel problems={graph.problems} nodes={graph.nodes} onSelect={onSelect} over={compact} />;
+
   return (
-    <ReactFlowProvider>
-      <div className="board task-graph">
-        <GraphFilterBar
-          board={board}
-          onlyParent={onlyParent}
-          onOnlyParent={onOnlyParent}
-          filter={filter}
-          onFilter={onFilter}
-          stateFilter={stateFilter}
-          onStateFilter={onStateFilter}
-          labelFilter={labelFilter}
-          onLabelFilter={onLabelFilter}
-          query={query}
-          onQuery={onQuery}
-          found={found}
-          onFit={onFit}
-        >
-          <ZoomToActiveButton
-            ids={live}
-            zoomed={zoomed}
-            onClick={() => {
-              dispatchHover({ type: 'move' });
-              dispatchZoom({ type: 'click', ids: live });
-            }}
-          />
-          {graph.nodes.length > 0 && <RelayoutButton onRelayout={relayout} />}
-          {(graph.folded > 0 || showDone) && (
-            <button className="status-chip" aria-pressed={showDone} onClick={() => setShowDone(!showDone)}>
-              {showDone ? 'Fold done tasks' : `${graph.folded} done folded · show`}
-            </button>
-          )}
-          <ProblemsChip problems={graph.problems} open={problemsOpen} onToggle={() => setProblemsOpen(!problemsOpen)} />
-        </GraphFilterBar>
-        {problemsOpen && <ProblemsPanel problems={graph.problems} nodes={graph.nodes} onSelect={onSelect} onClose={closeProblems} />}
+    <div className={compact ? 'board task-graph compact' : 'board task-graph'}>
+      {/* The search box keeps its place among the children in every layout, so a window that changes size keeps its focus and caret. */}
+      <div className={compact ? 'graph-toolbar' : 'board-filter'}>
+        {!compact && (
+          <StateSummary>
+            {controls.progress}
+            {controls.states}
+          </StateSummary>
+        )}
+        {controls.search}
+        {compact ? (
+          <>
+            <FiltersButton ticked={tickedFilters(filters)} open={overlay === 'filters'} onToggle={() => toggleOverlay('filters')} />
+            {/* A phone's toolbar has no room for it, so its drawer shows it. */}
+            {layout !== 'sheet' && controls.progress}
+            {problemsChip}
+            {controls.onlyParent}
+            {viewButtons}
+          </>
+        ) : (
+          <>
+            {controls.columns}
+            {controls.labels}
+            {controls.onlyParent}
+            {viewButtons}
+            {doneFold}
+            {problemsChip}
+          </>
+        )}
+      </div>
+      {!compact && problemsPanel}
+      {/* The flow keeps its place in the tree in every layout, so a turn of the screen keeps the viewer's pan and zoom. */}
+      <div className="graph-stage">
+        {compact && overlay && (
+          <>
+            {/* Takes the click that closes the overlay, so the graph under it does not. */}
+            <div className="graph-scrim" />
+            {overlay === 'filters' ? (
+              <OverlaySection overlay="filters" label="Filters" over>
+                <StateSummary>
+                  {layout === 'sheet' && controls.progress}
+                  {controls.states}
+                </StateSummary>
+                {controls.columns}
+                {controls.labels}
+                {doneFold}
+              </OverlaySection>
+            ) : (
+              problemsPanel
+            )}
+          </>
+        )}
         <div className={glide ? 'task-graph-flow gliding' : 'task-graph-flow'} ref={zoomOnCommandScroll}>
           {graph.nodes.length === 0 ? (
             <p className="muted small board-empty">{board.tasks.length ? 'No task matches the chosen filters.' : 'This repo has no Ledger tasks yet.'}</p>
@@ -519,7 +698,7 @@ export function TaskGraphView({ board, selected, onSelect, onlyParent, onOnlyPar
                 onNodeMouseEnter={(_, node) => node.type === 'task' && dispatchHover({ type: 'enter', slug: node.id, shownKey })}
                 onNodeMouseLeave={() => dispatchHover({ type: 'leave' })}
                 onPaneMouseLeave={() => dispatchHover({ type: 'paneLeave' })}
-                onMoveStart={() => viewMoved('move')}
+                onMoveStart={onMove}
                 nodesDraggable={false}
                 nodesConnectable={false}
                 nodesFocusable={false}
@@ -530,6 +709,7 @@ export function TaskGraphView({ board, selected, onSelect, onlyParent, onOnlyPar
                 proOptions={{ hideAttribution: true }}
               >
                 <FitWhenLaidOut fitOn={`${fitOn} ${relayouts}`} onFit={onFit} />
+                {compact && <KeepSelectedInView selected={selected} panelOpen={panelOpen} onMove={onMove} />}
                 <Background gap={20} size={1} />
                 {/* These buttons move the view without a user event, so React Flow sends them no onMoveStart. */}
                 <Controls showInteractive={false} onFitView={onFit} onZoomIn={onFit} onZoomOut={onFit} />
@@ -538,6 +718,6 @@ export function TaskGraphView({ board, selected, onSelect, onlyParent, onOnlyPar
           )}
         </div>
       </div>
-    </ReactFlowProvider>
+    </div>
   );
 }
