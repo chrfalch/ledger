@@ -73,9 +73,10 @@ const isClaim = (value: unknown): value is Claim =>
 
 /**
  * A `--json` answer: the fields of `{"ok":true,...}`, or the error of `{"ok":false,...}` with the exit code. `held` is the
- * live claim of another session that made the command refuse; `needsOperator` says a person must act before it can work.
+ * live claim of another session that made the command refuse; `needsOperator` says a person must act before it can work;
+ * `task: null` says the folder has no task.
  */
-export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string; exitCode?: number; held?: Claim; needsOperator?: true }
+export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string; exitCode?: number; held?: Claim; needsOperator?: true; task?: null }
 
 /** Runs `ledger <args> --json`. Its fields are pinned by tests/ledger-core-json.test.ts, so they are read as `T` without a check. */
 export async function ledgerJson<T>($: EngineInterface, args: string[], timeoutMs?: number): Promise<Answer<T>> {
@@ -96,6 +97,7 @@ export async function ledgerJson<T>($: EngineInterface, args: string[], timeoutM
     exitCode: ran.exitCode,
     ...('held' in answer && isClaim(answer.held) ? { held: answer.held } : {}),
     ...('needsOperator' in answer && answer.needsOperator === true ? { needsOperator: true } : {}),
+    ...('task' in answer && answer.task === null ? { task: null } : {}),
   }
 }
 
@@ -146,3 +148,6 @@ export type Parked = { parked: { date: string; reason: string } }
 export type Claimed = { slug: string; claim: Claim }
 
 export type Touched = { touched: string[] }
+
+/** What `ledger task meter` did: `added` is false when the meter of task `slug` had the event already. */
+export type Metered = { slug: string; added: boolean }

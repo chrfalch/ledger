@@ -420,7 +420,7 @@ function taskRows(store: LedgerStore | undefined, sessions: ReadonlyMap<string, 
     if (spends.length === 0) continue;
 
     const mains = mine.flatMap(({ main }) => (active(main) ? [main] : []));
-    const told = events.filter(({ kind }) => kind !== 'stage');
+    const told = events.filter(({ kind }) => kind === 'question' || kind === 'clear-point');
     const fromMeter = told.length > 0;
     const counted = (kind: 'question' | 'clear-point'): number => told.filter((event) => event.kind === kind && inWindow(Date.parse(event.at), window)).length;
     const ownedMains = owned.flatMap(({ main }) => (active(main) ? [main] : []));

@@ -108,7 +108,8 @@ function meterContract(name: string, open: (h: string) => LedgerStore, { skip = 
     const refused: unknown[] = [
       null,
       { kind: 'lunch', at: NOW },
-      { kind: 'session', at: NOW, session: 's1' },
+      { kind: 'session', at: NOW },
+      { kind: 'session', at: NOW, session: 's1', answered: NOW },
       { kind: 'stage', at: 'yesterday', stage: 'plan', outcome: 'pass' },
       { kind: 'stage', at: '2030-06-15T12:00:00Z', stage: 'plan', outcome: 'pass' },
       { kind: 'stage', at: '2030-02-30T12:00:00.000Z', stage: 'plan', outcome: 'pass' },
@@ -155,6 +156,19 @@ function meterContract(name: string, open: (h: string) => LedgerStore, { skip = 
     assert.deepEqual(meter.logs(), [{ repo: KEY, slug: 'other' }]);
     assert.equal(meter.remove(KEY, 'none', [PLANNED]), true, 'a log there is not is gone');
   });
+
+  test(`${name}: a session event told again at another time counts once, at the time first told; one of another session or revived copy is another event`, { skip }, (t) => {
+    const { meter } = opened(t);
+    const entered: MeterEvent = { kind: 'session', at: minute(5), session: 's1' };
+    assert.deepEqual(meter.append(KEY, 'fix', [entered]), [entered]);
+    assert.deepEqual(meter.append(KEY, 'fix', [{ ...entered, at: minute(1) }, { ...entered, at: minute(9) }]), []);
+    const others: MeterEvent[] = [
+      { kind: 'session', at: minute(6), session: 's2' },
+      { kind: 'session', at: minute(7), session: 's1', revived: '2030-06-01-fix' },
+    ];
+    assert.deepEqual(meter.append(KEY, 'fix', others), others);
+    assert.deepEqual(meter.read(KEY, 'fix'), [entered, ...others]);
+  });
 }
 
 meterContract('file store', (h) => fileStore(ledgerPaths(h)));
@@ -166,6 +180,20 @@ test('meterEventIn takes a stage event only with its outcome', () => {
   assert.deepEqual(meterEventIn(PLANNED), PLANNED);
   assert.equal(meterEventIn({ kind: 'stage', at: NOW, stage: 'plan' }), undefined);
   assert.equal(meterEventIn({ kind: 'stage', at: NOW, stage: 'plan', outcome: '' }), undefined);
+});
+
+test('meterEventIn takes a session event only with its session, and with no fields of another kind', () => {
+  const entered = { kind: 'session', at: NOW, session: 's1' } satisfies MeterEvent;
+  assert.deepEqual(meterEventIn(entered), entered);
+  assert.deepEqual(meterEventIn({ revived: '2030-06-01-fix', session: 's1', at: NOW, kind: 'session' }), { ...entered, revived: '2030-06-01-fix' });
+  for (const refused of [{ kind: 'session', at: NOW }, { ...entered, answered: NOW }, { ...entered, stage: 'plan' }, { ...entered, session: '' }, { ...entered, at: 'now' }]) {
+    assert.equal(meterEventIn(refused), undefined, JSON.stringify(refused));
+  }
+});
+
+test('meterLogEvents reads two session events of one session as one, the first told, wherever it sorts', () => {
+  const lines = [minute(5), minute(1)].map((at) => JSON.stringify({ kind: 'session', at, session: 's1' }));
+  assert.deepEqual(meterLogEvents(lines), [{ kind: 'session', at: minute(5), session: 's1' }]);
 });
 
 const meterFolder = (h: string, repo = KEY): string => path.join(h, '.claude/ledger-meter', encodeURIComponent(repo));
@@ -570,9 +598,41 @@ test('ledger task meter says on stderr why it added nothing, and exits 0 as a ho
   assert.deepEqual(metered(), []);
 });
 
-test('ledger task meter exits 1 for a command line it cannot take, which is no state a hook meets: no --asked, or a session command, as a session is a field of each event', async (t) => {
+test('ledger task meter exits 1 for a command line it cannot take, which is no state a hook meets: no --asked, or an option with no value', async (t) => {
   const { worktree, meter } = setup(t);
-  for (const args of [['question'], ['session', '--session', 's1']]) assert.equal((await meter(worktree, ...args)).status, 1, args.join(' '));
+  for (const args of [['question'], ['session', '--at']]) assert.equal((await meter(worktree, ...args)).status, 1, args.join(' '));
+});
+
+test('ledger task meter session adds the session to the task of the worktree once, at the time first told', async (t) => {
+  const { worktree, meter, metered } = setup(t);
+  const tag = (at: string): Promise<Ran> => meter(worktree, 'session', '--at', at, '--session', 's1');
+  assert.equal(ok(await tag('2030-06-15T14:00:00+02:00')), 'Added the session to the meter of fix-login.\n');
+  assert.equal(ok(await tag(minute(3))), 'The meter of fix-login has the session already.\n');
+  assert.deepEqual(metered(), [{ kind: 'session', at: NOW, session: 's1' }]);
+});
+
+test('ledger task meter session adds the session CLAUDE_CODE_SESSION_ID names, at the time now, to the task --task names', async (t) => {
+  const { app, meterWith, metered } = setup(t);
+  const added = JSON.parse(ok(await meterWith({ CLAUDE_CODE_SESSION_ID: 's2' }, app, 'session', '--task', 'fix-login', '--json'))) as unknown;
+  const event = { kind: 'session', at: NOW, session: 's2' };
+  assert.deepEqual(added, { ok: true, slug: 'fix-login', added: true, event });
+  assert.deepEqual(metered(), [event]);
+});
+
+test('ledger task meter session says on stderr why it added nothing, and exits 0: no session id, and a time that is no ISO time with a zone', async (t) => {
+  const { worktree, meterWith, metered } = setup(t);
+  const noSession = { CLAUDE_CODE_SESSION_ID: '' };
+  const addedNothing = (ran: Ran, reason: string): void => {
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(ran.stdout, '');
+    assert.ok(ran.stderr.startsWith(`ledger task meter added nothing: ${reason}`), ran.stderr);
+  };
+  addedNothing(await meterWith(noSession, worktree, 'session'), 'No session id: pass --session <id>, or run this in a Claude Code session, which sets CLAUDE_CODE_SESSION_ID.');
+  addedNothing(await meterWith(noSession, worktree, 'session', '--at', 'yesterday', '--session', 's1'), '--at takes a time such as 2026-11-20T12:00:00Z, not "yesterday".');
+  const ran = await meterWith(noSession, worktree, 'session', '--json');
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match((JSON.parse(ran.stdout) as { error: string }).error, /^No session id/);
+  assert.deepEqual(metered(), []);
 });
 
 test('ledger task meter prints nothing and exits 0 where no --task is given and no task resolves: a main checkout, and a folder outside any repo', async (t) => {
@@ -581,7 +641,15 @@ test('ledger task meter prints nothing and exits 0 where no --task is given and 
   silent(await meter(h, 'clear-point', '--asked', NOW));
   const ran = await meter(app, 'question', '--asked', NOW, '--json');
   assert.equal(ran.status, 0, ran.stderr);
-  assert.deepEqual(JSON.parse(ran.stdout), { ok: false, error: 'No task in this folder.' });
+  assert.deepEqual(JSON.parse(ran.stdout), { ok: false, error: 'No task in this folder.', task: null });
+  assert.deepEqual(metered(), []);
+});
+
+test('ledger task meter session --json outside a task folder says there is no task, with task null, and exits 0', async (t) => {
+  const { app, meter, metered } = setup(t);
+  const ran = await meter(app, 'session', '--at', NOW, '--session', 's1', '--json');
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.deepEqual(JSON.parse(ran.stdout), { ok: false, error: 'No task in this folder.', task: null });
   assert.deepEqual(metered(), []);
 });
 
