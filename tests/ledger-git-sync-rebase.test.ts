@@ -561,12 +561,19 @@ test('ledger store sync merges a ledger to which two commits made here each adde
 const meterKid = `meter/${APP}/kid.jsonl`;
 const ASKED = ['2030-06-15T10:00:00.000Z', '2030-06-15T11:00:00.000Z'].map((at) => ({ kind: 'question', at }));
 
-/** Syncs A after B pushed, and gives the events of the meter log of kid as the remote holds it. */
+/**
+ * Syncs A after B pushed, and gives the events of the meter log of kid as the remote holds it. It checks the lines
+ * too, as meterLogEvents reads a line held twice as one event.
+ */
 function syncedMeter({ a, bare }: { a: Machine; bare: string }): MeterEvent[] {
   const ran = run(a, ['store', 'sync']);
   assert.equal(ran.status, 0, `the sync failed; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
   assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), remoteHead(bare), 'A did not push');
-  return meterLogEvents(remoteText(bare, meterKid).split('\n'));
+  const lines = remoteText(bare, meterKid).split('\n').filter((line) => line !== '');
+  const events = meterLogEvents(lines);
+  assert.equal(new Set(lines).size, lines.length, `the meter log holds a line twice:\n${lines.join('\n')}`);
+  assert.equal(lines.length, events.length, `the meter log holds a line for no event of its own:\n${lines.join('\n')}`);
+  return events;
 }
 
 test('ledger store sync keeps each event both machines appended to the meter log of one task, once, and leaves the ledger as it was', (t) => {

@@ -386,6 +386,30 @@ appends to the target, a log replaced between its check and its commit, edge
 cases of the revived stamp, a repo key that moves on another machine, and a
 folder above a log swapped for a symbolic link.
 
+**Accepted risks of the meter log (D76).** Each is rare, and closing it costs
+more than it saves:
+
+- A migrate that stops takes back the events it appended to the target. It can
+  also take back an event another writer appended to the same log during the
+  copy. Only a second migrate, or a command whose storage setting names the
+  target, writes there then. Closing it needs a compare-and-swap on the log.
+- A task revived, discarded and revived again stamps its events with the same
+  archive copy name, so the second task's meter shows the events of both. It
+  needs a discarded task that had meter events. A fix needs a stamp of its own
+  for each revive, which changes the event format.
+- With file storage, a folder above a log swapped for a symbolic link between
+  the check and the open is not caught. Node has no `openat` to close it, and
+  only the same local user can make the swap.
+- A process killed between a stage's commit and its meter append loses that
+  stage event without a word. An append that fails and returns is already
+  printed as a warning.
+- A meter line with fields only a newer ledger knows is not copied by a
+  migrate. It stays in the source log, which the migrate then keeps.
+
+A migrate whose copy is checked but whose switch of the setting fails says the
+copy is complete and the source untouched, and asks to set `storage` to the
+target by hand.
+
 **Decision D77 (2026-12-07):** `ledger report` counts each task's cost and
 time from Claude Code transcripts, and its questions from the meter log
 (D76). A task's sessions are those its meter names. A session no meter names

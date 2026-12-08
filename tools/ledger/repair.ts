@@ -353,7 +353,9 @@ function refileRemote({ store, cwd, paths }: Context, writable: () => LedgerStor
   const archive = store.archive;
   const names = archive.orphanEvidenceIn?.(old) ?? archive.orphanEvidence().flatMap(({ repo, name }) => (repo === old ? [name] : []));
   const strays = names.flatMap((name) => readable(() => archive.read(key, name)) ?? []);
-  if (ledgers.length + unreadable.length + strays.length === 0 && saved === undefined) nothingFiledUnder(old);
+  // A meter log alone needs the alias too: meterOf finds the log of a task under each alias of its key.
+  const metered = store.meter.logs().some(({ repo }) => repo === old);
+  if (ledgers.length + unreadable.length + strays.length === 0 && saved === undefined && !metered) nothingFiledUnder(old);
   // A ledger a run that stopped left under both keys is the one under old, which its move finishes.
   const halfMoved = (place: 'backlog' | 'active', each: string, name: string): boolean => each === key && store[place].movedHalfway?.(old, name, key) === true;
   // findTasks hides a backlog task behind an active one of the same slug, so a slug in either place takes it in both.
