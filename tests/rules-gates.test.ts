@@ -104,12 +104,12 @@ function flatRule10(): string {
 
 const OLD_CLEAR_POINT = 'Clear point. Ledger updated.';
 
-test('the ledger sections of rule 10 state policy in 300 to 720 words and point to ledger --help', () => {
+test('the ledger sections of rule 10 state policy in 300 to 730 words and point to ledger --help', () => {
   const text = ruleSource('10-operating-model.md');
   const sections = ['### Checkpoint gate', '### Archiving a ledger', '## Compact Instructions'].map((heading) => section(text, heading)).join('\n')
     .replace(/^<!--.*-->$/gm, '');
   const words = sections.split(/\s+/).filter(Boolean).length;
-  assert.ok(words >= 300 && words <= 720, `the three sections hold ${words} words`);
+  assert.ok(words >= 300 && words <= 730, `the three sections hold ${words} words`);
   assert.match(sections, /`ledger --help`/);
 });
 
@@ -182,7 +182,8 @@ test('rule 10 states each ledger rule in exact words', () => {
   const rule = flatRule10();
   for (const sentence of [
     'The ledger lives in the ledger store.',
-    'Write it with `ledger notes`, one item per command.',
+    'Write it with `ledger notes batch`, one per update.',
+    '`stage` and `label` still run as separate commands.',
     "Keep cited files small, in the worktree's `.claude/evidence/`, never in the session scratchpad.",
     'Keep the ledger under ~4k tokens.',
     'Never pass `--force`.',
@@ -192,6 +193,13 @@ test('rule 10 states each ledger rule in exact words', () => {
     assert.ok(rule.includes(sentence), `rule 10 lacks: ${sentence}`);
   }
   assert.ok(ruleSource('10-operating-model.md').split('\n').includes('## Compact Instructions'));
+});
+
+test('rule 70 batches the items of one ledger update and keeps stage and label separate', () => {
+  const rule = ruleSource('70-context.md').replace(/\s+/g, ' ');
+  for (const sentence of ['Put all the items of one update in one `ledger notes batch`.', '`stage` and `label` still run as separate commands.']) {
+    assert.ok(rule.includes(sentence), `rule 70 lacks: ${sentence}`);
+  }
 });
 
 test('the Plan gate of rule 10 reads the design refs and puts lasting decisions in an LLP the reviewer checks (D47)', () => {

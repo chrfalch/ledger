@@ -21,5 +21,6 @@ ask whether you need all of it.
   instead of a diff.
 - A script is the right tool only for a mechanical change across many files at once.
   For one file, or a handful, use `Edit`.
-- Write the ledger with `ledger notes`, one item per command, not with `Edit` or a
-  heredoc. Never edit the files of the ledger store.
+- Write the ledger with `ledger notes`, not with `Edit` or a heredoc into its file.
+  Put all the items of one update in one `ledger notes batch`. `stage` and `label`
+  still run as separate commands. Never edit the files of the ledger store.

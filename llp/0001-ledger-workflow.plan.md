@@ -837,6 +837,7 @@ The agent changes a task only through `ledger` commands. **Decision D30
 | | `label add <label…>` / `label remove <label…>` | Labels of the task and its live descendants, and the colour of a label first used (D53, D54) |
 | | `autonomy <level>` | How far the agent goes at the pr gate without asking (D59) |
 | | `check` | Structure and size check |
+| | `batch` | Several of the items above in one write and one check, from a JSON array on stdin; not `stage`, `label` or `check` |
 | `ledger tree` | `show [<slug>]`, `add`, `remove`, `start`, `order`, `depends`, `next` | Parents, children, order, dependencies; `add` copies the parent's labels (D16, D54) |
 | `ledger store` | `migrate`, `repair`, `check`, `sync` | The store (D1, D9) |
 | `ledger worktrees` | as today | Worktree and build folders |
@@ -1127,6 +1128,12 @@ Decided 2026-11-19:
 - **D30** Commands are grouped: `task`, `notes`, `tree`, `store`,
   `worktrees`; `go`, `list` and `show` keep short forms; every caller changes
   at once (section 10).
+  Added 2026-12-08: `ledger notes batch` writes the items of one ledger update
+  at once, with one check, and writes none when one is wrong. Reason: an
+  update took 4 to 8 `ledger notes` commands, each a turn of the agent. A
+  batch item takes the same options as its command, as both are defined
+  once. `stage` and `label` stay on their own: `stage` also writes the meter
+  log and may reinstall packages, and `label` changes other tasks too.
 - **D31** Step reports shrink to one line when the step passes review; `ledger
   notes check` fails over the size limit (section 10).
 - **D32** Deploy allows the `ledger` commands, so writes need no permission

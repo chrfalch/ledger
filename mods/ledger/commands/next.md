@@ -37,9 +37,14 @@ with AskUserQuestion what to do. Name this session's folder and the cause. Give 
 Otherwise the ledger exists: the command checked that before this prompt ran.
 
 1. Read the ledger with `ledger show` in this session's folder. Change it with
-   `ledger notes`, one item per command; `ledger notes --help` lists the
-   commands. Never edit the files of the ledger store.
-2. Write facts, not narrative:
+   one `ledger notes batch` call that holds every item, given as a JSON array
+   on stdin in a `<<'EOF'` heredoc. Each item is the words of one notes
+   command after `ledger notes`, such as `["step", "2", "--status", "green"]`.
+   Run `ledger notes stage` and `ledger notes label` on their own: a batch
+   cannot hold them. `ledger notes --help` lists the commands. Never edit the
+   files of the ledger store.
+2. Write facts, not narrative. Each fact is an item of the batch, shown here
+   as its command:
    - the status of each plan step: `ledger notes step <n> --status <status>`;
    - each subagent's structured report, not its transcript: save it under
      `.claude/evidence/` in the worktree, then

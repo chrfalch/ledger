@@ -1,9 +1,10 @@
 import { Argument, Command, CommanderError, Option } from 'commander';
 import { spawnSync } from 'node:child_process';
 import { Console } from 'node:console';
-import { readFileSync } from 'node:fs';
+import { readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { isatty } from 'node:tty';
 import { fileURLToPath } from 'node:url';
 import { recordOf, stageOf, statusLineText, taskTitle } from './awareness.js';
 import { AUTONOMY_LEVEL_NAMES } from './autonomy.js';
@@ -58,10 +59,14 @@ import {
   addStepText,
   approvePlan,
   approvePlanText,
+  type BatchItem,
+  type Change,
   checkTask,
   count,
   LEDGER_SIZE_LIMIT,
+  notesBatch,
   positive,
+  previewChange,
   recordStage,
   recordStageText,
   REMOVABLE,
@@ -74,6 +79,8 @@ import {
   reportToParentText,
   resolveQuestion,
   resolveQuestionText,
+  type Said,
+  saidChange,
   setAutonomy,
   setAutonomyText,
   setNext,
@@ -84,6 +91,7 @@ import {
   setStepText,
   TAGS,
   type Tag,
+  writeChange,
 } from './notes.js';
 import { openStore, openToRead } from './open-store.js';
 import { discardedText, discardTask } from './discard.js';
@@ -151,6 +159,7 @@ import {
   type ParentAction,
   type TaskOptions,
 } from './write.js';
+import { sleep } from './wait.js';
 
 const newestFirst = (a: Task, b: Task): number => b.mtimeMs - a.mtimeMs;
 
@@ -441,12 +450,33 @@ function sessionForAll(slug: string | undefined, session: string | undefined): s
   return requiredSession(session);
 }
 
-/** `tty` says whether stdout is a terminal, which gets labels in colour; false by default. */
-export type LedgerIo = { home: string; cwd: string; env: NodeJS.ProcessEnv; store?: LedgerStore; stdin?: string; clock?: Clock; tty?: boolean };
+/** `tty` says whether stdout is a terminal, which gets labels in colour, and `stdinTty` whether stdin is one; false by default. */
+export type LedgerIo = { home: string; cwd: string; env: NodeJS.ProcessEnv; store?: LedgerStore; stdin?: string; clock?: Clock; tty?: boolean; stdinTty?: boolean };
 export type LedgerRun = { code: number; stdout: string; stderr: string };
 
 /** A run's inputs, with stdin read only by a command that needs it, and the streams it prints to. */
 type RunInputs = Omit<LedgerIo, 'stdin' | 'clock'> & { stdin: () => string; clock: Clock; stdout: NodeJS.WritableStream; stderr: NodeJS.WritableStream };
+
+/**
+ * All of stdin, read from fd 0 itself: process.stdin, even its isTTY, would make a pipe nonblocking. On a pipe that is
+ * nonblocking all the same, a read before the writer writes fails with EAGAIN, so the read waits a moment and tries again.
+ */
+function readStdin(): string {
+  const chunk = Buffer.alloc(65_536);
+  const chunks: Buffer[] = [];
+  for (;;) {
+    let size: number;
+    try {
+      size = readSync(0, chunk);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
+      sleep(10);
+      continue;
+    }
+    if (size === 0) return Buffer.concat(chunks).toString('utf8');
+    chunks.push(Buffer.from(chunk.subarray(0, size)));
+  }
+}
 
 /** Runs the `ledger` command line `argv`, without the node and script paths, and returns its exit code. */
 export async function main(argv: string[]): Promise<number> {
@@ -454,11 +484,12 @@ export async function main(argv: string[]): Promise<number> {
     home: process.env.HOME || homedir(),
     cwd: process.cwd(),
     env: process.env,
-    stdin: () => readFileSync(0, 'utf8'),
+    stdin: readStdin,
     clock: systemClock,
     stdout: process.stdout,
     stderr: process.stderr,
     tty: process.stdout.isTTY === true,
+    stdinTty: isatty(0),
   });
 }
 
@@ -484,7 +515,18 @@ function run(argv: string[], io: RunInputs): Promise<number> {
   return inRun({ env: io.env, console: new Console({ stdout: io.stdout, stderr: io.stderr }), clock: io.clock }, () => commandLine(argv, io));
 }
 
-async function commandLine(argv: string[], { home, cwd, store: given, stdin, stdout, stderr, tty = false }: RunInputs): Promise<number> {
+/** The commands under `root` that the first of `words` name, one inside the other, such as plan and its add. */
+function commandsNamed(root: Command, words: string[]): Command[] {
+  const named: Command[] = [];
+  for (const word of words) {
+    const command = (named.at(-1) ?? root).commands.find((each) => each.name() === word);
+    if (command === undefined) break;
+    named.push(command);
+  }
+  return named;
+}
+
+async function commandLine(argv: string[], { home, cwd, store: given, stdin, stdout, stderr, tty = false, stdinTty = false }: RunInputs): Promise<number> {
   // Shadows the global console, so that each command prints to the streams of this run.
   const console = runConsole();
   const paths = ledgerPaths(home);
@@ -868,7 +910,9 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
 
   const notesGroup = program
     .command('notes')
-    .description("Write a task's ledger one item at a time. Each command checks the item and the whole ledger, and writes nothing when either is wrong; after a write, it warns of what ledger notes check finds.")
+    .description(
+      "Write a task's ledger: one item per command, or several items in one ledger notes batch. Each command checks its items and the whole ledger, and writes nothing when any is wrong; after a write, it warns of what ledger notes check finds.",
+    )
     .addHelpText(
       'after',
       [
@@ -882,6 +926,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         '  ledger notes stage review fail --back build',
         '  ledger notes remove decision 2 --dry-run',
         '  ledger notes next "Review step 2 with reviewer" --task fix-login',
+        `  echo '[["step", "2", "--status", "green"], ["next", "Review step 2"]]' | ledger notes batch`,
       ].join('\n'),
     );
   /** A notes command with the options every one takes. */
@@ -898,86 +943,105 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     show(result, view);
   };
   type TaskOption = { task?: string };
+  type ChangeOptions = TaskOption & { dryRun?: boolean };
+  /** What a notes command does with its change: write it alone, or make it an item of a batch. */
+  type UseChange = <T extends object>(change: Change<T>, view: (done: T & { slug: string }) => string, options: ChangeOptions) => void;
 
-  const planGroup = notesGroup.command('plan').description('Add a step to the plan, set its summary, or approve the plan.');
-  notesCommand(planGroup, 'add', 'Add a step to the end of the plan, numbered after the highest step, with status todo.')
-    .argument('<step>', 'what the step does')
-    .requiredOption('--owner <agent>', 'the agent that does the step')
-    .option('--note <text>', 'one line for the note column')
-    .action((step: string, { owner, note, task }: TaskOption & { owner: string; note?: string }) => written(addStep(context, task, step, owner, note), addStepText));
-  notesCommand(planGroup, 'summary', 'Set the summary the plan gate asks about, in place of any earlier one: one line of at most two sentences.')
-    .argument('<text>', 'what the plan does, in at most two sentences')
-    .action((text: string, { task }: TaskOption) => written(setPlanSummary(context, task, text), setPlanSummaryText));
-  notesCommand(planGroup, 'approve', 'Mark the plan approved today, in place of any earlier date.').action(({ task }: TaskOption) => written(approvePlan(context, task), approvePlanText));
-  notesCommand(notesGroup, 'step', 'Set the status of a plan step, or replace its note, or both.')
-    .argument('<n>', 'the number of the step')
-    .option('--status <status>', 'the new status, such as done')
-    .option('--note <text>', 'one line for the note column, in place of the one there; "" clears it')
-    .action((n: string, { status, note, task }: TaskOption & { status?: string; note?: string }) => written(setStep(context, task, positive(n, 'The step'), { status, note }), setStepText));
-  notesCommand(notesGroup, 'decide', 'Add a decision, dated today, with its reason and how it is known.')
-    .argument('<text>', 'the decision')
-    .requiredOption('--because <reason>', 'why it was decided')
-    .addOption(tagOption('decision').makeOptionMandatory())
-    .action((text: string, { because, tag, task }: TaskOption & { because: string; tag: Tag }) => written(addDecision(context, task, text, because, tag), addDecisionText));
-  notesCommand(notesGroup, 'constraint', 'Add a constraint that was found, with where it was found.')
-    .argument('<text>', 'the constraint')
-    .requiredOption('--source <where>', 'the file, report or person it comes from')
-    .addOption(tagOption('constraint'))
-    .action((text: string, { source, tag, task }: TaskOption & { source: string; tag?: Tag }) => written(addConstraint(context, task, text, source, tag), addConstraintText));
-  notesCommand(notesGroup, 'question', 'Add an open question and print its number, or with --resolve mark one resolved. A question is numbered by its place in the list.')
-    .argument('[text]', 'the question')
-    .option('--blocks <n>', 'the plan step that waits for the answer')
-    .option('--resolve <id>', 'the number of the question to mark resolved')
-    .action((text: string | undefined, { blocks, resolve, task }: TaskOption & { blocks?: string; resolve?: string }) => {
-      if (resolve === undefined) return written(addQuestion(context, task, text ?? '', blocks === undefined ? undefined : positive(blocks, '--blocks')), addQuestionText);
-      if (text !== undefined || blocks !== undefined) fail('--resolve takes no question text and no --blocks.');
-      written(resolveQuestion(context, task, positive(resolve, '--resolve')), resolveQuestionText);
-    });
-  notesCommand(notesGroup, 'report', "Record the report of a plan step as the path of its file, in place of an earlier one; or set the task's report to its parent.")
-    .option('--step <n>', 'the plan step the report is for; needs --file')
-    .option('--file <path>', 'the report file; the ledger keeps its path, relative to the worktree when inside it')
-    .option('--parent <text>', 'the report to the parent task, which replaces the whole ## Report')
-    .action(({ step, file, parent, task }: TaskOption & { step?: string; file?: string; parent?: string }) => {
-      if (parent !== undefined) {
-        if (step !== undefined || file !== undefined) fail('--parent takes no --step and no --file.');
-        return written(reportToParent(context, task, parent), reportToParentText);
-      }
-      if (step === undefined || file === undefined) fail('ledger notes report needs --step <n> with --file <path>, or --parent <text>.');
-      written(reportStep(context, task, positive(step, '--step'), file), reportStepText);
-    });
-  notesCommand(notesGroup, 'note', 'Add a general note.')
-    .argument('<text>', 'the note')
-    .action((text: string, { task }: TaskOption) => written(addNote(context, task, text), addNoteText));
-  const labelGroup = notesGroup
-    .command('label')
-    .description('Add labels to a task or remove them. A label is 1 to 40 lowercase letters, digits, dots, underscores and hyphens; ledger list --label <label> lists the tasks that carry it.');
-  notesCommand(labelGroup, 'add', 'Add each label the task lacks, after its others, and to each live descendant task that lacks it. A label no task had before gets the palette colour the fewest labels have, and keeps it.')
-    .argument('<labels...>', 'the labels, such as sdk-59; uppercase is lowered')
-    .action((labels: string[], { task }: TaskOption) => written(addLabels(context, task, labels), (done) => addLabelsText(context, done)));
-  notesCommand(labelGroup, 'remove', 'Remove each label from the task and from each live descendant task that has it. A label the task lacks fails, and then none is removed anywhere.')
-    .argument('<labels...>', 'the labels')
-    .action((labels: string[], { task }: TaskOption) => written(removeLabels(context, task, labels), (done) => removeLabelsText(context, done)));
-  notesCommand(
-    notesGroup,
-    'autonomy',
-    `Set how far the agent goes at the pr gate without asking, once verify and review have passed (review alone for a docs task): ${AUTONOMY_LEVEL_NAMES}. ask, the level of a task with none, removes the line. Change it only when the operator asks.`,
-  )
-    .argument('<level>', 'ask: ask before the commit; commit: commit, then ask; push: commit and push, then ask; pr: commit, push and open the PR')
-    .action((level: string, { task }: TaskOption) => written(setAutonomy(context, task, level), setAutonomyText));
-  notesCommand(notesGroup, 'next', 'Set the next step, in place of the one there.')
-    .argument('<text>', 'exactly one action, with the agent and effort to use')
-    .action((text: string, { task }: TaskOption) => written(setNext(context, task, text), setNextText));
-  notesCommand(
-    notesGroup,
-    'remove',
-    'Remove one step, decision, constraint, question or note. n is its place in its section as ledger show lists it, counting from 1. A step\'s n is its # number, and the other steps are not renumbered. The questions after a removed one are renumbered. A step with a report, or with an open question that blocks it, is refused. A note is one line of the notes; a line that is a copied heading is refused.',
-  )
-    .addArgument(new Argument('<kind>', 'what to remove').choices(REMOVABLE))
-    .argument('<n>', 'its number')
-    .option('--dry-run', 'print what would be removed, and write nothing')
-    .action((kind: Removable, n: string, { dryRun, task }: TaskOption & { dryRun?: boolean }) =>
-      written(removeItem(context, task, kind, positive(n, 'The number'), { dryRun }), removeItemText),
-    );
+  /**
+   * The notes commands a batch can hold, defined once for `ledger notes <command>` and for an item of `ledger notes
+   * batch`, so that both parse their words alike. `command` makes each command under its parent. `afterNote` defines
+   * the commands that the help lists after note but a batch cannot hold, such as label.
+   */
+  const defineChanges = (
+    parent: Command,
+    command: (parent: Command, name: string, description: string) => Command,
+    use: UseChange,
+    afterNote: (parent: Command) => void = () => {},
+  ): void => {
+    const planGroup = parent.command('plan').description('Add a step to the plan, set its summary, or approve the plan.');
+    command(planGroup, 'add', 'Add a step to the end of the plan, numbered after the highest step, with status todo.')
+      .argument('<step>', 'what the step does')
+      .requiredOption('--owner <agent>', 'the agent that does the step')
+      .option('--note <text>', 'one line for the note column')
+      .action((step: string, options: TaskOption & { owner: string; note?: string }) => use(addStep(step, options.owner, options.note), addStepText, options));
+    command(planGroup, 'summary', 'Set the summary the plan gate asks about, in place of any earlier one: one line of at most two sentences.')
+      .argument('<text>', 'what the plan does, in at most two sentences')
+      .action((text: string, options: TaskOption) => use(setPlanSummary(text), setPlanSummaryText, options));
+    command(planGroup, 'approve', 'Mark the plan approved today, in place of any earlier date.').action((options: TaskOption) => use(approvePlan(), approvePlanText, options));
+    command(parent, 'step', 'Set the status of a plan step, or replace its note, or both.')
+      .argument('<n>', 'the number of the step')
+      .option('--status <status>', 'the new status, such as done')
+      .option('--note <text>', 'one line for the note column, in place of the one there; "" clears it')
+      .action((n: string, options: TaskOption & { status?: string; note?: string }) => use(setStep(positive(n, 'The step'), options), setStepText, options));
+    command(parent, 'decide', 'Add a decision, dated today, with its reason and how it is known.')
+      .argument('<text>', 'the decision')
+      .requiredOption('--because <reason>', 'why it was decided')
+      .addOption(tagOption('decision').makeOptionMandatory())
+      .action((text: string, options: TaskOption & { because: string; tag: Tag }) => use(addDecision(text, options.because, options.tag), addDecisionText, options));
+    command(parent, 'constraint', 'Add a constraint that was found, with where it was found.')
+      .argument('<text>', 'the constraint')
+      .requiredOption('--source <where>', 'the file, report or person it comes from')
+      .addOption(tagOption('constraint'))
+      .action((text: string, options: TaskOption & { source: string; tag?: Tag }) => use(addConstraint(text, options.source, options.tag), addConstraintText, options));
+    command(parent, 'question', 'Add an open question and print its number, or with --resolve mark one resolved. A question is numbered by its place in the list.')
+      .argument('[text]', 'the question')
+      .option('--blocks <n>', 'the plan step that waits for the answer')
+      .option('--resolve <id>', 'the number of the question to mark resolved')
+      .action((text: string | undefined, options: TaskOption & { blocks?: string; resolve?: string }) => {
+        const { blocks, resolve } = options;
+        if (resolve === undefined) return use(addQuestion(text ?? '', blocks === undefined ? undefined : positive(blocks, '--blocks')), addQuestionText, options);
+        if (text !== undefined || blocks !== undefined) fail('--resolve takes no question text and no --blocks.');
+        use(resolveQuestion(positive(resolve, '--resolve')), resolveQuestionText, options);
+      });
+    command(parent, 'report', "Record the report of a plan step as the path of its file, in place of an earlier one; or set the task's report to its parent.")
+      .option('--step <n>', 'the plan step the report is for; needs --file')
+      .option('--file <path>', 'the report file; the ledger keeps its path, relative to the worktree when inside it')
+      .option('--parent <text>', 'the report to the parent task, which replaces the whole ## Report')
+      .action((options: TaskOption & { step?: string; file?: string; parent?: string }) => {
+        const { step, file, parent: report } = options;
+        if (report !== undefined) {
+          if (step !== undefined || file !== undefined) fail('--parent takes no --step and no --file.');
+          return use(reportToParent(report), reportToParentText, options);
+        }
+        if (step === undefined || file === undefined) fail('ledger notes report needs --step <n> with --file <path>, or --parent <text>.');
+        use(reportStep(cwd, positive(step, '--step'), file), reportStepText, options);
+      });
+    command(parent, 'note', 'Add a general note.')
+      .argument('<text>', 'the note')
+      .action((text: string, options: TaskOption) => use(addNote(text), addNoteText, options));
+    afterNote(parent);
+    command(
+      parent,
+      'autonomy',
+      `Set how far the agent goes at the pr gate without asking, once verify and review have passed (review alone for a docs task): ${AUTONOMY_LEVEL_NAMES}. ask, the level of a task with none, removes the line. Change it only when the operator asks.`,
+    )
+      .argument('<level>', 'ask: ask before the commit; commit: commit, then ask; push: commit and push, then ask; pr: commit, push and open the PR')
+      .action((level: string, options: TaskOption) => use(setAutonomy(level), setAutonomyText, options));
+    command(parent, 'next', 'Set the next step, in place of the one there.')
+      .argument('<text>', 'exactly one action, with the agent and effort to use')
+      .action((text: string, options: TaskOption) => use(setNext(text), setNextText, options));
+    command(
+      parent,
+      'remove',
+      'Remove one step, decision, constraint, question or note. n is its place in its section as ledger show lists it, counting from 1. A step\'s n is its # number, and the other steps are not renumbered. The questions after a removed one are renumbered. A step with a report, or with an open question that blocks it, is refused. A note is one line of the notes; a line that is a copied heading is refused.',
+    )
+      .addArgument(new Argument('<kind>', 'what to remove').choices(REMOVABLE))
+      .argument('<n>', 'its number')
+      .option('--dry-run', 'print what would be removed, and write nothing')
+      .action((kind: Removable, n: string, options: ChangeOptions) => use(removeItem(kind, positive(n, 'The number'), options), removeItemText, options));
+  };
+  const defineLabels = (parent: Command): void => {
+    const labelGroup = parent
+      .command('label')
+      .description('Add labels to a task or remove them. A label is 1 to 40 lowercase letters, digits, dots, underscores and hyphens; ledger list --label <label> lists the tasks that carry it.');
+    notesCommand(labelGroup, 'add', 'Add each label the task lacks, after its others, and to each live descendant task that lacks it. A label no task had before gets the palette colour the fewest labels have, and keeps it.')
+      .argument('<labels...>', 'the labels, such as sdk-59; uppercase is lowered')
+      .action((labels: string[], { task }: TaskOption) => written(addLabels(context, task, labels), (done) => addLabelsText(context, done)));
+    notesCommand(labelGroup, 'remove', 'Remove each label from the task and from each live descendant task that has it. A label the task lacks fails, and then none is removed anywhere.')
+      .argument('<labels...>', 'the labels')
+      .action((labels: string[], { task }: TaskOption) => written(removeLabels(context, task, labels), (done) => removeLabelsText(context, done)));
+  };
+  defineChanges(notesGroup, notesCommand, (change, view, { task, dryRun }) => written(dryRun ? previewChange(context, task, change) : writeChange(context, task, change), view), defineLabels);
   const kindStages = Object.entries(STAGES)
     .map(([kind, stages]) => `${kind}: ${stages.join(', ')}`)
     .join('; ');
@@ -1017,6 +1081,51 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     if (json) printJson(checked, problems.length > 0 ? problems.join('\n') : undefined);
     else print(problems.length > 0 ? problems.join('\n') : 'ok');
   });
+
+  /** An item of ledger notes batch: its words parsed as ledger notes parses them, without --task and --json, which go on the batch. */
+  const batchItem = (words: string[]): BatchItem => {
+    let said: Change<Said> | undefined;
+    const parser = new Command('notes')
+      .exitOverride()
+      .helpOption(false)
+      .helpCommand(false)
+      .configureOutput({ writeOut: () => {}, writeErr: () => {}, outputError: () => {} })
+      .hook('preAction', (_, item) => {
+        const { task, json, dryRun } = item.opts<ChangeOptions & { json?: boolean }>();
+        if (task !== undefined || json) fail('--task and --json go on ledger notes batch, not on an item.', 2);
+        if (dryRun) fail('--dry-run cannot go in a batch, which writes. Run ledger notes remove --dry-run on its own.', 2);
+      });
+    defineChanges(parser, notesCommand, (change, view) => {
+      said = saidChange(change, view);
+    });
+    const named = commandsNamed(parser, words);
+    const command = named.map((each) => each.name()).join(' ') || words[0];
+    const prepare = (): Change<Said> => {
+      if (named.length === 0 && notesGroup.commands.some((each) => each.name() === command)) fail(`ledger notes ${command} cannot go in a batch. Run it on its own.`, 2);
+      try {
+        parser.parse(words, { from: 'user' });
+      } catch (error) {
+        if (!(error instanceof CommanderError)) throw error;
+        const group = named.at(-1);
+        if (error.code === 'commander.help' && group !== undefined) fail(`${command} needs one of its commands: ${group.commands.map((each) => each.name()).join(', ')}.`, 2);
+        fail(error.message.replace(/^error: /, ''), 2);
+      }
+      return said ?? fail(`${command} is not a notes command.`, 2);
+    };
+    return { command, prepare };
+  };
+  notesCommand(
+    notesGroup,
+    'batch',
+    'Write several notes items at once, with one check of the whole ledger: read a JSON array on stdin, each item the words of a notes command after ledger notes. The items are made in order, each after the ones before. One that is refused, or fails, writes nothing. A batch can hold plan, step, decide, constraint, question, report, note, autonomy, next and remove, without --task, --json or --dry-run.',
+  )
+    .addHelpText('after', ['', 'Example:', `  ledger notes batch <<'EOF'`, '  [["step", "2", "--status", "green"], ["decide", "Keep files", "--because", "they are simple", "--tag", "observed"], ["next", "Review step 2 with reviewer"]]', '  EOF'].join('\n'))
+    .action(({ task }: TaskOption) => {
+      // Reading a terminal would wait, with no prompt, for input the agent never types.
+      if (stdinTty) fail(`ledger notes batch reads its items on stdin, and stdin is a terminal. Pipe a JSON array in, such as: echo '[["next", "Review step 2"]]' | ledger notes batch`, 2);
+      const { lines, ...done } = notesBatch(context, task, stdin(), batchItem);
+      written(done, () => lines.join('\n'));
+    });
 
   const parentSlug = 'the parent task in this repo, or <slug>@<path> for the repo at <path>';
   const childSlug = 'the child task, as <slug> or <slug>@<path>';
