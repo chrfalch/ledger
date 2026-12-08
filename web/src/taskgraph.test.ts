@@ -13,7 +13,6 @@ import {
   IN_VIEW_MARGIN,
   keptInView,
   layoutOf,
-  liveFocus,
   overlayAfter,
   paneWatchAfter,
   problemsLabel,
@@ -28,7 +27,6 @@ import {
   waitLoops,
   withSearch,
   withSelection,
-  zoomedAfter,
   type GraphFilters,
   type GraphOverlay,
   type GraphTask,
@@ -36,7 +34,6 @@ import {
   type OverlayEvent,
   type PaneWatch,
   type TaskGraph,
-  type ZoomEvent,
 } from './taskgraph.ts';
 
 interface Spec {
@@ -825,25 +822,6 @@ describe('live work', () => {
     task('old', { column: 'retired', dependsOn: [{ slug: 'tool', repo: LEDGER, done: true }] }),
   ];
 
-  describe('liveFocus', () => {
-    test('is each card in progress, ready for review, in review or ready, and each card or ghost one wait away from one, either way', () => {
-      assert.deepEqual(liveFocus(graphOf(tasks)).sort(), ['building', `ghost:${LEDGER}/lib`, 'opened', 'reviewing', 'shipped', 'starter', 'stuck']);
-    });
-
-    test('follows waits only, not the parent lines a selection draws', () => {
-      assert.deepEqual(liveFocus(selecting('building', tasks)).sort(), liveFocus(graphOf(tasks)).sort());
-    });
-
-    test('is empty when nothing is in progress, ready for review, in review or ready', () => {
-      assert.deepEqual(liveFocus(graphOf(tasks.filter((t) => ['shipped', 'finished-kid', 'far', 'old'].includes(t.slug)))), []);
-      assert.deepEqual(liveFocus(graphOf([])), []);
-    });
-
-    test('leaves out a parked card, which is in the progress band but not being worked on', () => {
-      assert.deepEqual(liveFocus(graphOf([task('resting', { column: 'parked' })])), []);
-    });
-  });
-
   describe('met waits', () => {
     const isMet = (e: TaskGraph<GraphTask>['edges'][number]) => /\bmet\b/.test(e.className ?? '');
     const metOf = (graph: TaskGraph<GraphTask>) => edgesOf({ ...graph, edges: graph.edges.filter(isMet) });
@@ -979,33 +957,6 @@ describe('hover', () => {
 
   test('does not trace under another set of cards before the change is seen', () => {
     assert.equal(tracedSlug(undefined, hovering(), 'a'), undefined);
-  });
-});
-
-describe('Zoom to active', () => {
-  const ids = ['a', 'b'];
-  const after = (...events: ZoomEvent[]) => events.reduce(zoomedAfter, false);
-
-  test('a click presses it, and a second click releases it', () => {
-    assert.equal(after({ type: 'click', ids }), true);
-    assert.equal(after({ type: 'click', ids }, { type: 'click', ids }), false);
-  });
-
-  test('any other fit, or a move by hand, releases it', () => {
-    for (const type of ['fit', 'move'] as const) assert.equal(after({ type: 'click', ids }, { type }), false, type);
-  });
-
-  test('stays pressed while some task is active', () => {
-    assert.equal(after({ type: 'click', ids }, { type: 'active', ids: ['c'] }), true);
-  });
-
-  test('is released when no task is active, and a click then does not press it', () => {
-    assert.equal(after({ type: 'click', ids }, { type: 'active', ids: [] }), false);
-    assert.equal(after({ type: 'click', ids: [] }), false);
-  });
-
-  test('a released button stays released when tasks become active', () => {
-    assert.equal(after({ type: 'active', ids }), false);
   });
 });
 

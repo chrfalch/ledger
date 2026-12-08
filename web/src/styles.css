@@ -129,7 +129,8 @@ select {
 }
 .toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
 .view-controls { display: contents; }
-.theme-switch {
+.theme-switch,
+.panel-toggle {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -141,7 +142,8 @@ select {
   color: var(--muted);
   cursor: pointer;
 }
-.theme-switch:hover { color: var(--text); }
+:is(.theme-switch, .panel-toggle):hover { color: var(--text); }
+.panel-toggle[aria-expanded='true'] { border-color: var(--accent); color: var(--accent); }
 /* The padding widens the hover target around the 8px dot without moving it. */
 .connection {
   position: relative;
@@ -648,8 +650,6 @@ button.task-chip:hover { border-color: var(--accent); }
   from { opacity: 0; transform: translateY(-8px); }
 }
 .graph-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 12px; font-size: 12px; }
-/* The done fold, set apart from the label chips it follows. */
-.graph-filters > .status-chip { margin-left: auto; }
 /* each card takes its state's wash, and each ghost its band's, mixed into its own surface rather than the column's or band's, so it still stands off what is behind it */
 .task-board-card { background: color-mix(in srgb, var(--area) 10%, var(--surface)); }
 .graph-ghost { background: color-mix(in srgb, var(--area) 10%, var(--surface-muted)); }
@@ -739,8 +739,7 @@ button.task-chip:hover { border-color: var(--accent); }
   text-overflow: ellipsis;
 }
 .panel-action,
-.panel-handle,
-.panel-edge {
+.panel-handle {
   border: 0;
   background: none;
   color: var(--muted);
@@ -756,7 +755,7 @@ button.task-chip:hover { border-color: var(--accent); }
   font-size: 20px;
   line-height: 1;
 }
-.panel-action:hover, .panel-edge:hover { color: var(--text); background: var(--surface-muted); }
+.panel-action:hover { color: var(--text); background: var(--surface-muted); }
 .chevron { flex: none; }
 
 .detail h2 { margin: 2px 0 10px; font-size: 18px; line-height: 1.25; }
@@ -819,16 +818,14 @@ details .items { margin-top: 8px; }
 /* Layouts — chosen in web/src/layout.tsx from the app's own width and height */
 
 .app.layout-wide { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) clamp(340px, 30%, 460px); }
-.app.layout-wide.panel-closed { grid-template-columns: minmax(0, 1fr) 40px; }
+.app.layout-wide.panel-closed { grid-template-columns: minmax(0, 1fr); }
 .app.layout-wide.panel-full { grid-template-columns: 0 minmax(0, 1fr); }
 .layout-wide.panel-full .panel { border-left: 0; }
-.layout-wide .panel-edge .pill { writing-mode: vertical-rl; padding: 7px 0; }
 
 /* Wide and split at full size: React Flow skips measuring a graph with display: none, so it keeps its last size and refits when shown. */
 :is(.layout-wide, .layout-split).panel-full .canvas { display: none; }
 /* Full width would make lines too long to read. */
 :is(.layout-wide, .layout-split).panel-full .detail { padding-inline: max(20px, calc((100% - 760px) / 2)); }
-:is(.layout-wide, .layout-split).panel-closed .detail { display: none; }
 
 /* Split: the view above the panel. The top bar keeps the wide layout's one row; a long repo name is cut short to fit. */
 .layout-split .topbar { padding: calc(8px + var(--safe-top)) 12px 8px; }
@@ -841,24 +838,14 @@ details .items { margin-top: 8px; }
 .layout-split .panel { grid-row: 3; grid-column: 1; border-left: 0; border-top: 1px solid var(--border); }
 
 .app.layout-split { grid-template: auto minmax(0, 11fr) minmax(0, 9fr) / minmax(0, 1fr); }
-.app.layout-split.panel-closed { grid-template-rows: auto minmax(0, 1fr) auto; }
+.app.layout-split.panel-closed { grid-template-rows: auto minmax(0, 1fr); }
 .app.layout-split.panel-full { grid-template-rows: auto 0 minmax(0, 1fr); }
-.panel-reopen {
-  width: 100%;
-  padding-right: 16px;
-  border: 0;
-  background: none;
-  text-align: left;
-  cursor: pointer;
-}
-.panel-reopen:hover { background: var(--surface-muted); }
 .layout-split .detail { padding: 14px 16px 24px; }
 
 /* Sheet: phone portrait. The panel is a bottom sheet that never covers the tabs. */
-.app.layout-sheet {
-  grid-template: auto minmax(0, 1fr) calc(64px + var(--safe-bottom)) / minmax(0, 1fr);
-  padding-bottom: 0;
-}
+.app.layout-sheet { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+/* The sheet pads itself past the home indicator. */
+.app.layout-sheet:not(.panel-closed) { padding-bottom: 0; }
 .app.layout-sheet.panel-half { grid-template-rows: auto minmax(0, 1fr) 50%; }
 .app.layout-sheet.panel-full { grid-template-rows: auto minmax(0, 1fr) minmax(0, 90%); }
 .layout-sheet .topbar { padding: calc(8px + var(--safe-top)) 12px 8px; }
@@ -876,7 +863,6 @@ details .items { margin-top: 8px; }
   box-shadow: 0 -2px 12px rgb(16 24 40 / 0.14);
 }
 .layout-sheet .panel-bar { min-height: 64px; padding: 0 6px 0 0; }
-.layout-sheet.panel-peek .panel-bar { border-bottom: 0; }
 .panel-handle {
   position: relative;
   flex: 1;
@@ -910,9 +896,9 @@ details .items { margin-top: 8px; }
 }
 .layout-sheet .board-filter { margin-inline: 12px; }
 
-/* Side: short landscape. One compact top row; the panel is a drawer that folds to an edge tab. */
+/* Side: short landscape. One compact top row; the panel is a drawer beside the view. */
 .app.layout-side { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) min(max(300px, 42%), calc(100% - 160px)); }
-.app.layout-side.panel-peek { grid-template-columns: minmax(0, 1fr) 40px; }
+.app.layout-side.panel-closed { grid-template-columns: minmax(0, 1fr); }
 .layout-side .topbar { padding: calc(6px + var(--safe-top)) 12px 6px; gap: 6px; }
 .layout-side .topbar-row { gap: 12px; }
 .layout-side .brand { flex: 0 1 auto; }
@@ -920,31 +906,13 @@ details .items { margin-top: 8px; }
 .layout-side .view-controls { display: flex; flex: 1 1 auto; min-width: 0; justify-content: center; }
 .layout-side .tabs { margin-left: 0; flex: 0 1 460px; min-width: 0; }
 .layout-side .detail { padding: 12px 14px 24px; }
-.layout-side.panel-peek .detail,
-.layout-sheet.panel-peek .detail { display: none; }
-.panel-edge {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 0;
-}
-.panel-edge-label {
-  max-height: 70%;
-  writing-mode: vertical-rl;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text);
-}
 
 /* Touch screens: every target at least 40px tall. */
 @media (pointer: coarse) {
   .tabs button, .toggle, .focus-button, .highlight-chip, .status-chip, .topbar select { min-height: 40px; }
   .panel-action,
-  .theme-switch { width: 40px; height: 40px; }
+  .theme-switch,
+  .panel-toggle { width: 40px; height: 40px; }
   .focus-bar button { min-width: 40px; min-height: 40px; }
   .toggle input { width: 18px; height: 18px; }
   /* 16px keeps iOS from zooming in when the box takes focus. */

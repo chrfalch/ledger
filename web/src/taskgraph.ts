@@ -1,6 +1,6 @@
 import type { Edge, Node, XYPosition } from '@xyflow/react';
 import type { BoardTask } from '../../tools/ledger/board.ts';
-import { cardState, stateShown, type CardState, type StateFilter } from './cardstate.ts';
+import { stateShown, type StateFilter } from './cardstate.ts';
 import { taskShown, viewTasks, type LabelFilter } from './labelfilter.ts';
 import { searchMark, type SearchMark } from './search.ts';
 import { columnOfStatus, type StatusFilter } from './statusfilter.ts';
@@ -871,17 +871,6 @@ function focusOn<T extends GraphTask>(graph: TaskGraph<T>, selected: string): Ta
   };
 }
 
-const LIVE_STATES: ReadonlySet<CardState> = new Set(['working', 'ready-for-review', 'review', 'ready']);
-
-/** The ids of the cards being worked on, ready for review, in review or ready to start, and of each card or ghost one wait away from them. */
-// Zoom to active fits the view to the cards being worked on, ready for review, in review or ready (not parked), and to what they wait for or unblock directly
-export function liveFocus<T extends GraphTask>({ nodes, edges }: Pick<TaskGraph<T>, 'nodes' | 'edges'>): string[] {
-  const live = new Set(nodes.flatMap((n) => (n.type === 'task' && LIVE_STATES.has(cardState(n.data.task)) ? [n.id] : [])));
-  const linked = edges.filter((e) => e.data?.kind === 'waits' && (live.has(e.source) || live.has(e.target))).flatMap((e) => [e.source, e.target]);
-  const focus = new Set([...live, ...linked]);
-  return nodes.flatMap((n) => (focus.has(n.id) ? [n.id] : []));
-}
-
 /** The card the pointer rests on, and the `fitKey` of the cards shown when it came to rest there. */
 export interface Hover {
   slug: string;
@@ -907,22 +896,6 @@ export function hoverAfter(hover: Hover | undefined, event: HoverEvent): Hover |
 /** The card whose chains are traced: the selected one, else the hovered one while the cards it was hovered among are still shown. */
 // hovering a card traces its chains as selecting it would, until a card is selected; it never touches the address
 export const tracedSlug = (selected: string | undefined, hover: Hover | undefined, shownKey: string) => selected ?? (hover?.shownKey === shownKey ? hover.slug : undefined);
-
-/** A click on Zoom to active or a change of the active `ids`, or any other fit, or a move by hand. */
-export type ZoomEvent = { type: 'click' | 'active'; ids: readonly string[] } | { type: 'fit' | 'move' };
-
-/** Whether Zoom to active is pressed: a click presses it while any card is active, and releases it when pressed. */
-// Zoom to active is a toggle; any other fit or move, or no active card, releases it
-export function zoomedAfter(zoomed: boolean, event: ZoomEvent): boolean {
-  switch (event.type) {
-    case 'click':
-      return !zoomed && event.ids.length > 0;
-    case 'active':
-      return zoomed && event.ids.length > 0;
-    default:
-      return false;
-  }
-}
 
 /** What can lie open over or above the graph: the filter drawer of the compact layouts, or the list of the waits' problems. */
 export type GraphOverlay = 'filters' | 'problems';

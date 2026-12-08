@@ -413,7 +413,7 @@ export function filterControls({ board, onlyParent, onOnlyParent, filter, onFilt
     ),
     onlyParent: onlyParent && (
       <button className="highlight-chip" onClick={() => onOnlyParent(undefined)} aria-label={`Only ${onlyParent} and its children. Show every task`} title="Show every task">
-        Only <strong>{parent ? parent.slug : onlyParent}</strong> and its children <span aria-hidden>×</span>
+        <strong>{parent ? parent.slug : onlyParent}</strong> <span aria-hidden>×</span>
       </button>
     ),
   };

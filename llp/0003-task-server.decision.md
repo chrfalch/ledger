@@ -336,24 +336,35 @@ alone changes nothing.
 
 In every layout but the wide one, the graph keeps the height of the page. A
 toolbar above it holds, in this order, the search box, a Filters button that
-counts the ticked chips, the "N of M done" bar, the problems chip, the chip
-that ends "Only <slug> and its children", Zoom to active and Re-layout. The
-toolbar wraps to more rows when one does not hold them, and a slug too long
-for a row is cut short. The state, column and label filters and the done fold
+counts the ticked chips, the "N of M done" bar, the problems chip, the parent
+chip, Re-layout and the done fold. The parent chip shows only the parent's slug
+and a ×. Its label for screen readers reads "Only <slug> and its children.
+Show every task", and its tooltip reads "Show every task". The toolbar wraps to more rows when one does not hold them, and a
+slug too long for a row is cut short. The state, column and label filters
 open from the Filters button as a drawer over the graph, and the problems
 list opens the same way, so the pane does not change size. Either closes on
 Escape, on its button, and on a click or the focus anywhere else: the graph,
 the search box and every other toolbar button close it. Only the drawer or
 list itself and the two buttons that open them keep it open. A phone's
-toolbar has no room for the "N of M done" bar, so its drawer shows it. In the
-split layout the detail panel stays folded to its bar under the graph until a
-task is selected or the viewer opens it; under the board and the tree it
-opens as before. When the panel opens over the selected card, the view moves
-the card back into the pane and does not zoom; a window that changes size
-moves nothing. The wide layout keeps every control in a row above the graph.
+toolbar has no room for the "N of M done" bar, so its drawer shows it. When
+the panel opens over the selected card, the view moves the card back into the
+pane and does not zoom; a window that changes size moves nothing. The wide
+layout keeps every control in a row above the graph.
 The search box keeps its focus and its caret when the layout changes between
 the wide one and another.
 [observed] (web/src/taskgraph.tsx, web/src/taskgraph.ts, web/src/layout.tsx)
+
+The detail panel, with the selected task or Next up, starts hidden in every
+layout and every view when nothing is selected, and hiding it leaves nothing
+of it on screen. A button
+in the top bar, beside the theme switch, shows and hides it. Selecting a task
+shows it. Without a `panel` key, the address opens the panel when it names a
+task and hides it otherwise, so a plain task link opens on the task. The
+address writes the key only where the panel differs from that: `panel=closed`
+for a hidden panel on a task, and `panel=open` for a shown panel with no task.
+So a reload or a shared link opens the panel as it was. Any other value reads
+as no key.
+[observed] (web/src/layout.tsx, web/src/taskapp.tsx, web/src/urlstate.ts)
 
 ### Kept running by launchd
 

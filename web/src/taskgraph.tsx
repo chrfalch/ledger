@@ -16,7 +16,6 @@ import {
   hoverAfter,
   keptInView,
   layoutOf,
-  liveFocus,
   overlayAfter,
   paneWatchAfter,
   problemsLabel,
@@ -29,7 +28,6 @@ import {
   tracedSlug,
   withSearch,
   withSelection,
-  zoomedAfter,
   type AreaHeading,
   type BandHeading,
   type Ghost,
@@ -270,28 +268,6 @@ function KeepSelectedInView({ selected, panelOpen, onMove }: { selected: string 
     onMove();
   }, [width, height, flow, panelOpen, selected, getNode, getNodesBounds, getViewport, setViewport, onMove]);
   return null;
-}
-
-function ZoomToActiveButton({ ids, zoomed, onClick }: { ids: readonly string[]; zoomed: boolean; onClick: () => void }) {
-  const { fitView } = useReactFlow();
-  return (
-    <button
-      className="status-chip"
-      aria-pressed={zoomed}
-      disabled={ids.length === 0}
-      title={
-        !ids.length ? 'No task is in progress, ready for review, in review or ready to start'
-        : zoomed ? 'Show the whole graph again'
-        : 'Zoom to the tasks in progress, ready for review, in review or ready to start, and what they wait for or unblock'
-      }
-      onClick={() => {
-        void fitView(zoomed ? FIT : { ...FIT, nodes: ids.map((id) => ({ id })) });
-        onClick();
-      }}
-    >
-      Zoom to active
-    </button>
-  );
 }
 
 /** Hands the flow pane's width over its height to `onRelayout`. */
@@ -553,18 +529,10 @@ function GraphView({ board, layout, panelOpen, selected, onSelect, onlyParent, o
   const { graph, glide } = current;
   const shown = { type: 'shown', compact, problems: problemCount(graph.problems) } as const;
   if (overlayAfter(overlay, shown) !== overlay) dispatchOverlay(shown);
-  const live = useMemo(() => liveFocus(graph), [graph]);
   const shownKey = fitKey(graph);
   const [hover, dispatchHover] = useReducer(hoverAfter, undefined);
-  const [zoomed, dispatchZoom] = useReducer(zoomedAfter, false);
   useEffect(() => dispatchHover({ type: 'shown', shownKey }), [shownKey]);
-  useEffect(() => dispatchZoom({ type: 'active', ids: live }), [live]);
-  const viewMoved = useCallback((type: 'fit' | 'move') => {
-    dispatchHover({ type: 'move' });
-    dispatchZoom({ type });
-  }, []);
-  const onFit = useCallback(() => viewMoved('fit'), [viewMoved]);
-  const onMove = useCallback(() => viewMoved('move'), [viewMoved]);
+  const viewMoved = useCallback(() => dispatchHover({ type: 'move' }), []);
   const traced = tracedSlug(selected, hover, shownKey);
   const focused = useMemo(() => withSelection(graph, traced), [graph, traced]);
   const searched = useMemo(() => withSearch(focused, query), [focused, query]);
@@ -603,31 +571,22 @@ function GraphView({ board, layout, panelOpen, selected, onSelect, onlyParent, o
     ];
   }, [graph, searched]);
 
-  // Enter in the search fits the view to what it finds, as Zoom to active does
   const fitFound = () => {
     if (!found.length) return;
     void fitView({ ...FIT, nodes: found.map((id) => ({ id })) });
-    onFit();
+    viewMoved();
   };
   const filterProps = { board, onlyParent, onOnlyParent, filter, onFilter, stateFilter, onStateFilter, labelFilter, onLabelFilter, query, onQuery, onSearchSubmit: fitFound };
   const controls = filterControls(filterProps);
   const viewButtons = (
     <>
-      <ZoomToActiveButton
-        ids={live}
-        zoomed={zoomed}
-        onClick={() => {
-          dispatchHover({ type: 'move' });
-          dispatchZoom({ type: 'click', ids: live });
-        }}
-      />
       {graph.nodes.length > 0 && <RelayoutButton onRelayout={relayout} />}
+      {(graph.folded > 0 || showDone) && (
+        <button className="status-chip" aria-pressed={showDone} onClick={() => setShowDone(!showDone)}>
+          {showDone ? 'Fold done tasks' : `${graph.folded} done folded · show`}
+        </button>
+      )}
     </>
-  );
-  const doneFold = (graph.folded > 0 || showDone) && (
-    <button className="status-chip" aria-pressed={showDone} onClick={() => setShowDone(!showDone)}>
-      {showDone ? 'Fold done tasks' : `${graph.folded} done folded · show`}
-    </button>
   );
   const problemsChip = <ProblemsChip problems={graph.problems} open={overlay === 'problems'} onToggle={() => toggleOverlay('problems')} />;
   const problemsPanel = overlay === 'problems' && <ProblemsPanel problems={graph.problems} nodes={graph.nodes} onSelect={onSelect} over={compact} />;
@@ -658,7 +617,6 @@ function GraphView({ board, layout, panelOpen, selected, onSelect, onlyParent, o
             {controls.labels}
             {controls.onlyParent}
             {viewButtons}
-            {doneFold}
             {problemsChip}
           </>
         )}
@@ -678,7 +636,6 @@ function GraphView({ board, layout, panelOpen, selected, onSelect, onlyParent, o
                 </StateSummary>
                 {controls.columns}
                 {controls.labels}
-                {doneFold}
               </OverlaySection>
             ) : (
               problemsPanel
@@ -698,7 +655,7 @@ function GraphView({ board, layout, panelOpen, selected, onSelect, onlyParent, o
                 onNodeMouseEnter={(_, node) => node.type === 'task' && dispatchHover({ type: 'enter', slug: node.id, shownKey })}
                 onNodeMouseLeave={() => dispatchHover({ type: 'leave' })}
                 onPaneMouseLeave={() => dispatchHover({ type: 'paneLeave' })}
-                onMoveStart={onMove}
+                onMoveStart={viewMoved}
                 nodesDraggable={false}
                 nodesConnectable={false}
                 nodesFocusable={false}
@@ -708,11 +665,11 @@ function GraphView({ board, layout, panelOpen, selected, onSelect, onlyParent, o
                 {...SCROLL}
                 proOptions={{ hideAttribution: true }}
               >
-                <FitWhenLaidOut fitOn={`${fitOn} ${relayouts}`} onFit={onFit} />
-                {compact && <KeepSelectedInView selected={selected} panelOpen={panelOpen} onMove={onMove} />}
+                <FitWhenLaidOut fitOn={`${fitOn} ${relayouts}`} onFit={viewMoved} />
+                {compact && <KeepSelectedInView selected={selected} panelOpen={panelOpen} onMove={viewMoved} />}
                 <Background gap={20} size={1} />
                 {/* These buttons move the view without a user event, so React Flow sends them no onMoveStart. */}
-                <Controls showInteractive={false} onFitView={onFit} onZoomIn={onFit} onZoomOut={onFit} />
+                <Controls showInteractive={false} onFitView={viewMoved} onZoomIn={viewMoved} onZoomOut={viewMoved} />
               </ReactFlow>
             </CardActionsContext>
           )}
