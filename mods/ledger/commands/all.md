@@ -1,5 +1,5 @@
 ---
-description: Show every task ledger on this machine, from every repository, active, backlog and archived, with its labels, parent and next step. `--label <label>`, repeatable, keeps the tasks that carry every label named.
+description: Show every task ledger on this machine, active, backlog and archived, with labels, parent and next step. `--label <label>`, repeatable, keeps tasks with every label named.
 argument-hint: "[--label <label>]…"
 ---
 

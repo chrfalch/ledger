@@ -1,5 +1,5 @@
 ---
-description: In T3, list the threads on every machine linked in T3 that answers, with what needs the operator first, each with its ledger task. It only reads, and changes nothing.
+description: In T3, list the threads on every linked machine that answers, what needs the operator first, each with its task. Read-only.
 argument-hint: ""
 ---
 

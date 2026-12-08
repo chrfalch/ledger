@@ -1,5 +1,5 @@
 ---
-description: Write a backlog ledger for a separate task, with no worktree or branch yet; `/ledger:go <slug>` starts it. With no current ledger, it starts the task at once and continues in this session. `--stack` makes its worktree and branch at once, on top of the current branch. `--here [<slug>]` adds a ledger to the current linked worktree instead. Labels the operator names, such as sdk-59, go on the task.
+description: Write a backlog ledger for a separate task; `/ledger:go <slug>` starts it. With no current ledger, it starts the task at once and continues in this session. `--stack` makes its worktree and branch now, stacked on the current branch; `--here [<slug>]` gives the current linked worktree a ledger. Labels the operator names go on the task.
 argument-hint: "<what the task is> [labels: <label>, …] | --here [<slug>]"
 ---
 

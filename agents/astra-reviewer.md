@@ -1,17 +1,13 @@
 ---
 name: astra-reviewer
 description: >
-  Independent second review via gpt-6.2-astra through the Codex CLI. Use as a
-  cross-lab check after the Claude `reviewer` has passed work that is
-  user-facing, architecturally significant, security-relevant, or produced by
-  astra-implementer. Astra reviews the diff against the spec and acceptance
-  criteria and reports findings; it does not fix. This agent is a thin Claude
-  wrapper; the real worker is gpt-6.2-astra. Always invoke with the `gpt-6.2:`
-  prefix at the start of the Agent `description` (e.g. `gpt-6.2: astra review
-  sync engine`); in a workflow, put it in `label` (e.g.
-  {label: 'gpt-6.2:astra-review-sync-engine'}). NOT a replacement for
-  `reviewer` — run `reviewer` first. NOT for routine changes; a second review is
-  only worth paying for on work where a missed defect is expensive.
+  Independent second review on gpt-6.2-astra through Codex (a thin wrapper),
+  after `reviewer` passes work that is user-facing, architecturally significant,
+  security-relevant or from astra-implementer. Reports findings against spec and
+  acceptance criteria; never fixes. Start the Agent `description` (in a
+  workflow, the `label`) with `gpt-6.2:`. NOT a replacement for `reviewer`,
+  which runs first; NOT for routine changes, only where a missed defect is
+  expensive.
 model: claude-haiku-5-5
 effort: low
 tools: Read, Bash, Grep, Glob

@@ -1,5 +1,5 @@
 ---
-description: Write the latest results to this task's ledger, clear the session, and continue in the task named <slug>. When no task has that name, it first makes a new task with a goal from this conversation. A backlog task of this repository first gets its own git worktree and branch, with its packages installed. A parent task continues in its first child task not yet started. A child task in another repository is promoted there, and the session stays here.
+description: Write this task's ledger, clear the session and continue in task <slug>, first making it from this conversation if no task has that name. A backlog task first gets its worktree, branch and packages; a parent continues in its next unstarted child; a child in another repo is promoted there, and this session stays.
 argument-hint: <slug>
 ---
 

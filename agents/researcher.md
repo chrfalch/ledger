@@ -1,13 +1,10 @@
 ---
 name: researcher
 description: >
-  Investigates the codebase read-only to answer *why* — locate a bug's root cause
-  or map the code relevant to a task — then reports back concisely. Invoke when
-  investigation would go wide — a multi-file trace, or a bug whose cause isn't
-  obvious — so the search happens in a throwaway context instead of the
-  orchestrator's. If the question is "does it build/pass and what are the errors,"
-  that's the `runner`; the researcher comes in when the errors are known but the
-  cause isn't. Does not fix, plan, or edit anything.
+  Read-only investigation of *why* (a bug's root cause, or the code a task
+  touches) when the search would go wide; reports concisely. For known errors
+  with an unknown cause; whether it builds or passes is the `runner`'s. Does not
+  fix, plan or edit.
 model: claude-opus-5-5
 effort: medium
 tools: Read, Grep, Glob, Bash

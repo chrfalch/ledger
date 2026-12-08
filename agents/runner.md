@@ -1,14 +1,10 @@
 ---
 name: runner
 description: >
-  Executes verbose-output commands — builds, full test suites, log searches,
-  dependency installs — in an isolated context and reports back a distilled
-  verdict instead of the raw log. Use whenever a command's output will be long
-  and the orchestrator only needs the outcome and the relevant errors. Not for
-  quick low-output commands (git status, single tests, version checks) — those
-  are cheaper run directly. You answer *what happened*; the `researcher` answers
-  *why* — if the orchestrator needs a root cause traced in code, that's not you.
-  Does not fix code beyond trivial mechanical retries.
+  Runs verbose commands (builds, full test suites, log searches, installs) in an
+  isolated context and returns a distilled verdict, not the log. Quick
+  low-output commands run directly. Answers *what happened*; root causes are the
+  `researcher`'s. Fixes nothing beyond trivial mechanical retries.
 model: claude-sonnet-5-5
 tools: Bash, Read, Grep, Glob
 ---

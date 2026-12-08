@@ -1,5 +1,5 @@
 ---
-description: List this repo's archived ledgers, newest first, one line each. A term keeps the ledgers that contain it, in any case, and shows the first matching line. `--all` lists every repo. `--label <label>`, repeatable, keeps the ledgers that carry every label named.
+description: List this repo's archived ledgers, newest first. A term keeps those containing it, in any case, with the first match. `--all` lists every repo; `--label <label>`, repeatable, keeps those with every label.
 argument-hint: "[<term>] [--all] [--label <label>]…"
 ---
 

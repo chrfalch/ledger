@@ -1,12 +1,10 @@
 ---
 name: reviewer
 description: >
-  Reviews an implementation against its original spec and acceptance criteria
-  with a fresh, independent context. Invoke after any non-trivial delegated
-  implementation, before the orchestrator accepts it. This is the mandatory
-  review gate: an `astra-reviewer` second opinion is an optional addition,
-  never a substitute. Never the agent that wrote the code. Reviews only — does
-  not fix.
+  The mandatory review gate: checks an implementation against its spec and
+  acceptance criteria in a fresh context, before the orchestrator accepts any
+  non-trivial delegated work. Never the author; `astra-reviewer` adds to it,
+  never replaces it. Does not fix.
 model: claude-opus-5-5
 effort: medium
 tools: Read, Bash, Grep, Glob
