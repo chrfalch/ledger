@@ -596,11 +596,13 @@ entry is a merge with no text to join.
 **Decision D59 (2026-12-02):** a task may carry an autonomy level. It is a
 line under `## Location`, `- autonomy: <level>`, set with
 `ledger notes autonomy <level>`. The levels are `ask`, `commit`, `push` and
-`pr`. A task without the line is at `ask`, so setting `ask` removes the line.
-`ledger notes check` names any other value. The level applies only at stage
+`pr`. A task without the line is unset, which asks as `ask` does.
+`ledger notes check` names any other value. Changed 2026-12-08: `ask` is now
+stored like every other level, so an explicit `ask` is told apart from no
+level. The operator picks the level at plan approval (section 11, step 3). The level applies only at stage
 `pr`, and only when the last line of verify and of review is a pass, or of
 review alone for a docs task. A skipped stage does not count. An investigation task has no `pr` stage, so its level never applies.
-An agent changes the level only when the operator asks, as with labels.
+Otherwise an agent changes the level only when the operator asks, as with labels.
 Section 11 says what the pr gate does with it.
 
 ## 6. When a task is required
@@ -651,7 +653,11 @@ Every widget also has **Close**.
    one) in the same PR, and the reviewer checks that it did (D47).
    The agent writes the plan with `ledger notes plan`. For a task with more
    than one file or a design choice, widget: *Approve plan / Change plan /
-   Close* (D3).
+   Close* (D3). For a task with no autonomy level, the approval also picks
+   it: *Approve, open the PR / Approve, push only / Change plan / Close*. The
+   agent then runs `ledger notes autonomy pr` or `push` (D59). A task with a
+   level gets the first widget, and its question names the level. So does an
+   investigation task, which has no `pr` stage.
 4. **Red, build, verify, review.** Delegated to subagents. After each, the
    agent records the outcome with `ledger notes stage <stage> <outcome>` and the
    report with `ledger notes report --step`.
@@ -914,7 +920,8 @@ version is gone: with no worktree copy, nothing can drift.)
   ticked lessons, then goes on to the finalize question instead of stopping
   (D56).
 - The pr gate follows the task's autonomy level. The question ends with the
-  level, such as "Autonomy: ask.". Before the level applies, it also says
+  level, such as "Autonomy: ask.", or "Autonomy: unset." for a task with no
+  level, which asks as at `ask`. Before the level applies, it also says
   why it is not used, and asks as at `ask`. Once it applies, the JSON has
   `autonomy.run`: the actions the agent runs first, in order. At `commit`
   the question then asks to push and open the PR. At `push` it asks to open
@@ -1361,8 +1368,11 @@ Decided 2026-12-02:
   Reason: measured 2026-12-02, a MacBook had 50 GB free, 23 GB of it held by
   orphan build folders of another repo.
 - **D59** A task's autonomy level lets the agent commit, push or open the PR
-  without asking. The levels are `ask`, the default, `commit`, `push` and
-  `pr`. Each level runs the actions before it too. The level applies only
+  without asking. The levels are `ask`, `commit`, `push` and `pr`. Each
+  level runs the actions before it too. A task with no level is unset and
+  asks as at `ask`. Approving the plan of such a task sets `push` or `pr`;
+  an investigation task has no `pr` stage and picks no level. An explicit
+  `ask` is stored and keeps asking. The level applies only
   once verify and review have passed, at stage `pr`. A docs task has no
   verify stage, so it needs only a passed review. The last pass, skip or
   fail line of each check in the notes decides, and only a pass unlocks the
@@ -1372,7 +1382,8 @@ Decided 2026-12-02:
   gate prints the actions to run first, and asks only what is left. Action
   `pr` means: open the pull request, then record it with `ledger task pr
   <url>`. Once a PR is recorded, the gate runs nothing again. The operator
-  sets the level; an agent never changes it unasked.
+  sets the level, at plan approval or by asking; an agent never changes it
+  unasked.
   Reason: on a trusted task, the approval question for the commit and push
   only adds a wait (sections 5.6 and 11).
 - **D60** Retire <slug> and Keep <slug> are one single-select question of

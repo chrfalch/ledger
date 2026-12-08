@@ -1,6 +1,6 @@
 // @ref LLP 0000#the-notes-commands — where each notes command writes today, and what check finds.
 import path from 'node:path';
-import { AUTONOMY_LEVEL_NAMES, DEFAULT_AUTONOMY, isAutonomy, type Autonomy } from './autonomy.js';
+import { AUTONOMY_LEVEL_NAMES, isAutonomy, type Autonomy } from './autonomy.js';
 import { knownSession } from './claims.js';
 import { fail, Failure } from './failure.js';
 import { exists } from './files.js';
@@ -334,12 +334,11 @@ export const removeLabelsText = ({ cwd }: Context, { slug, removed, labels, ...c
   `Removed ${removed.join(', ')} from ${slug}, which now has ${labels.length === 0 ? 'no labels' : `the labels ${labels.join(', ')}`}.` +
   cascadeText(cwd, 'removed from', cascade);
 
-/** Sets how far the agent goes at the pr gate without asking (D59). `ask` removes the line, as a task without one asks. */
+/** Sets how far the agent goes at the pr gate without asking (D59). Every level is written, `ask` too, so it is told apart from none. */
 export function setAutonomy(level: string): Change<{ autonomy: Autonomy }> {
   const autonomy = isAutonomy(level) ? level : fail(`"${level}" is not an autonomy level. The levels are ${AUTONOMY_LEVEL_NAMES}.`);
   return (record) => {
-    if (autonomy === DEFAULT_AUTONOMY) delete record.autonomy;
-    else record.autonomy = autonomy;
+    record.autonomy = autonomy;
     return { autonomy };
   };
 }

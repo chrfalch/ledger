@@ -163,29 +163,76 @@ function putActive({ app, store }: Tree, slug: string, markdown: string): string
   return store.active.location(repo, slug);
 }
 
-/** A worktree task `fix-login` whose plan has `summary` and the steps whose numbers are in `steps`. */
-function planned(t: TestContext, summary: string | undefined, steps = ['1', '2']) {
+/** A worktree task `fix-login` whose plan has `summary` and the steps whose numbers are in `steps`, with `location` as extra bullets under ## Location. */
+function planned(t: TestContext, summary: string | undefined, steps = ['1', '2'], location: Record<string, string> = {}) {
   const task = tree(t);
   worktreeTask(task, { slug: 'fix-login' }, (text) => {
+    const anchor = '- design refs: none\n';
+    assert.ok(text.includes(anchor), 'the ledger has no design refs line to put the location bullets after');
+    const bullets = Object.entries(location).map(([key, value]) => `- ${key}: ${value}\n`);
     const kept = text
       .split('\n')
       .filter((line) => !/^\| \d+ \|/.test(line) || steps.some((n) => line.startsWith(`| ${n} |`)))
-      .join('\n');
+      .join('\n')
+      .replace(anchor, anchor + bullets.join(''));
     return summary === undefined ? kept : kept.replace('## Plan (approved 2026-11-01)\n', `## Plan (approved 2026-11-01)\nSummary: ${summary}\n\n`);
   });
   return { ...task, worktree: worktreeOf(task.app, 'fix-login') };
 }
 
-test('ledger task gate plan asks to approve the plan by its summary and step count, with Approve plan, Change plan and Close', async (t) => {
+test('ledger task gate plan of a task with no autonomy asks to approve the plan and pick the level: open the PR or push only', async (t) => {
   const task = planned(t, 'Edit gates.ts and notes.ts. Then test.');
   const question = JSON.parse(ok(await gate(task, task.worktree, 'plan'))) as GateQuestion;
   assertQuestionShape(question);
   assert.equal(question.question, 'Approve the plan for fix-login? Edit gates.ts and notes.ts. Then test. (2 steps)');
   assert.equal(question.header, 'Plan');
   assert.equal(question.multiSelect, false);
-  assert.deepEqual(labels(question), ['Approve plan (Recommended)', 'Change plan', 'Close']);
+  assert.deepEqual(question.options.slice(0, 2), [
+    {
+      label: 'Approve, open the PR (Recommended)',
+      description:
+        'Start the work as planned, with the failing tests first. Once verify and review pass, the agent commits, pushes and opens the PR without asking. Sets autonomy pr.',
+    },
+    {
+      label: 'Approve, push only',
+      description:
+        'Start the work as planned, with the failing tests first. Once verify and review pass, the agent commits and pushes without asking, then asks before it opens the PR. Sets autonomy push.',
+    },
+  ]);
+  assert.deepEqual(labels(question), ['Approve, open the PR (Recommended)', 'Approve, push only', 'Change plan', 'Close']);
+  assert.equal(question.options[2]?.description, 'Nothing starts yet. Say what to change; the new plan comes back for approval.');
   assert.equal(question.options.at(-1)?.description, gateQuestion('pr').options.at(-1)?.description);
   assert.deepEqual(JSON.parse(ok(await gate(task, task.app, 'plan', 'fix-login'))), question);
+});
+
+test('ledger task gate plan of a task with an autonomy level asks Approve plan, Change plan and Close, and names the level', async (t) => {
+  for (const level of ['ask', 'pr']) {
+    const task = planned(t, 'Ship it.', ['1'], { autonomy: level });
+    const question = JSON.parse(ok(await gate(task, task.worktree, 'plan'))) as GateQuestion;
+    assertQuestionShape(question);
+    assert.equal(question.question, `Approve the plan for fix-login? Ship it. (1 step) Autonomy: ${level}.`, level);
+    assert.deepEqual(labels(question), ['Approve plan (Recommended)', 'Change plan', 'Close'], level);
+    assert.equal(question.options[0]?.description, 'Start the work as planned, with the failing tests first.', level);
+  }
+});
+
+test('ledger task gate plan of an investigation task with no autonomy asks Approve plan, as the task has no PR stage', async (t) => {
+  const task = planned(t, 'Find the cause.', ['1'], { kind: 'investigation' });
+  const question = JSON.parse(ok(await gate(task, task.worktree, 'plan'))) as GateQuestion;
+  assertQuestionShape(question);
+  assert.equal(question.question, 'Approve the plan for fix-login? Find the cause. (1 step)');
+  assert.deepEqual(labels(question), ['Approve plan (Recommended)', 'Change plan', 'Close']);
+  assert.equal(question.options[0]?.description, 'Start the work as planned, with the failing tests first.');
+});
+
+test('the plan gate refuses an autonomy that is not a level, names the levels, and prints nothing', async (t) => {
+  const task = planned(t, 'Ship it.', ['1'], { autonomy: 'yolo' });
+  const ran = await gate(task, task.worktree, 'plan');
+  assert.equal(ran.status, 1);
+  assert.equal(ran.stdout, '');
+  assert.match(ran.stderr, /yolo/);
+  assert.match(ran.stderr, /ask, commit, push, pr/);
+  assert.match(ran.stderr, /ledger notes autonomy <level>/);
 });
 
 test('the plan gate counts one step as "1 step"', async (t) => {
@@ -215,14 +262,14 @@ test('ledger task gate takes the slug of the worktree it runs in', async (t) => 
   const task = tree(t);
   worktreeTask(task, { slug: 'fix-login' });
   const question = JSON.parse(ok(await gate(task, worktreeOf(task.app, 'fix-login'), 'pr'))) as GateQuestion;
-  assert.deepEqual(question, withSuffix(gateQuestion('pr', 'fix-login'), ' Autonomy: ask.'));
+  assert.deepEqual(question, withSuffix(gateQuestion('pr', 'fix-login'), ' Autonomy: unset.'));
 });
 
 test('ledger task gate in an untitled worktree ledger takes the folder slug', async (t) => {
   const task = tree(t);
   worktreeTask(task, { slug: 'fix-login' }, (text) => text.replace('# Task ledger — fix-login', '# Task ledger — <slug>'));
   const question = JSON.parse(ok(await gate(task, worktreeOf(task.app, 'fix-login'), 'pr'))) as GateQuestion;
-  assert.deepEqual(question, withSuffix(gateQuestion('pr', 'fix-login'), ' Autonomy: ask.'));
+  assert.deepEqual(question, withSuffix(gateQuestion('pr', 'fix-login'), ' Autonomy: unset.'));
 });
 
 /** A worktree task `fix-login` with `location` as extra bullets under ## Location, and `notes` under ## Notes; gives the pr gate's JSON for it. */
@@ -238,11 +285,19 @@ async function prGate(t: TestContext, location: Record<string, string>, notes: s
 
 const ASK_TODAY = gateQuestion('pr', 'fix-login');
 
-test('the pr gate of a task with no autonomy, or autonomy ask, asks as before and says Autonomy: ask', async (t) => {
-  for (const location of [{}, { stage: 'pr' }, { autonomy: 'ask', stage: 'pr' }] as Record<string, string>[]) {
+test('the pr gate of a task with no autonomy asks as before and says Autonomy: unset', async (t) => {
+  for (const location of [{}, { stage: 'pr' }] as Record<string, string>[]) {
     const question = (await prGate(t, location)) as GateQuestion;
     assertQuestionShape(question);
-    assert.deepEqual(question, withSuffix(ASK_TODAY, ' Autonomy: ask.'), JSON.stringify(location));
+    assert.deepEqual(question, withSuffix(ASK_TODAY, ' Autonomy: unset.'), JSON.stringify(location));
+  }
+});
+
+test('the pr gate of a task with autonomy ask asks as before and says Autonomy: ask', async (t) => {
+  for (const stage of ['build', 'pr']) {
+    const question = (await prGate(t, { autonomy: 'ask', stage })) as GateQuestion;
+    assertQuestionShape(question);
+    assert.deepEqual(question, withSuffix(ASK_TODAY, ' Autonomy: ask.'), stage);
   }
 });
 

@@ -55,8 +55,9 @@ whether to commit and open a PR.
   A task of kind `docs` needs only a passed review. When the JSON of
   `ledger task gate pr` has `autonomy.run`, run those actions first, in order. Then, whenever the JSON has a question, ask it. Action
   `pr` means: open the pull request, then record it with
-  `ledger task pr <url>`. Set the autonomy with
-  `ledger notes autonomy <level>` only when the operator asks.
+  `ledger task pr <url>`. The operator picks the level at plan approval.
+  Run `ledger notes autonomy <level>` for the picked option. Otherwise, set
+  the autonomy only when the operator asks.
 - In a multi-select widget, Close ticked with other options runs those
   options, then stops. Close ticked alone runs nothing and stops.
   At the retro question, Close goes on to the finalize question instead of
