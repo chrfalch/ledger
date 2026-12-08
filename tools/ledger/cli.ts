@@ -27,6 +27,8 @@ import { KINDS, STAGES } from './kinds.js';
 import { hostsText, listedHosts } from './hosts.js';
 import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type PaintLabels } from './labels.js';
 import { limitLockWaits } from './lock.js';
+import { addMeterEvent, askedEvent, meteredText, meterTarget, type Asked } from './meter.js';
+import type { MeterEvent } from './meter-log.js';
 import { ledgerBin, ledgerPaths, realPath, type LedgerPaths } from './paths.js';
 import { parentThread, parseThreadAt, type T3Thread } from './parent-thread.js';
 import { forgetRepoKeys, isRepoKey, repoKey, repoLabel } from './repo-key.js';
@@ -34,7 +36,7 @@ import { checkoutForGo } from './repo-clone.js';
 import { migrateStorage } from './migrate.js';
 import { migrateActive } from './migrate-active.js';
 import { migrateRecords } from './migrate-records.js';
-import { migrateRepoIds } from './migrate-repo-ids.js';
+import { messageOf, migrateRepoIds } from './migrate-repo-ids.js';
 import { pendingMoves, pendingText } from './pending.js';
 import { repairStore, SEARCH_DEPTH, type RepairContext } from './repair.js';
 import { readPace, reportText, reportWindow, routingReport } from './report.js';
@@ -736,6 +738,40 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       if (recorded === undefined) return show({ recorded: false }, () => '');
       written({ recorded: true, ...recorded, message: recordPrText(recorded) }, ({ message }) => message);
     });
+  const meterGroup = taskGroup
+    .command('meter', { hidden: true })
+    .description(
+      "Add an event to the meter of a task: the log of dated events kept apart from its record, from which a report counts the task's time, cost and operator questions. Hooks run it, so it exits 0 for any command line it takes. Where it adds nothing it says why on stderr, or as {\"ok\":false,...} with --json; run without --task outside a task worktree, it says why only with --json.",
+    );
+  const addedNothing = (reason: string): void => console.error(`ledger task meter added nothing: ${reason}`);
+  const meter = (name: string | undefined, made: () => MeterEvent): void => {
+    try {
+      const event = made();
+      // Opened before the lookup, which takes any failure for a folder without a task, so a store that cannot open says why.
+      const { store } = context;
+      const target = meterTarget(context, name);
+      if ('task' in target) show(addMeterEvent(store, target.task, event), meteredText);
+      else if (json) printJson({}, target.problem);
+      else if (name !== undefined) addedNothing(target.problem);
+    } catch (error) {
+      if (json) printJson({}, messageOf(error));
+      else addedNothing(messageOf(error));
+    }
+  };
+  for (const [kind, what] of [
+    ['question', 'a question the operator was asked'],
+    ['clear-point', 'a clear point the operator was offered'],
+  ] as const) {
+    meterGroup
+      .command(kind)
+      .description(`Add ${what}, at the time it was asked, with the time the operator answered once that is known. Told again, it is added once.`)
+      .requiredOption('--asked <time>', 'when it was asked, such as 2026-11-20T12:00:00Z')
+      .option('--answered <time>', 'when the operator answered')
+      .option('--session <id>', 'the session that asked; by default the one CLAUDE_CODE_SESSION_ID names')
+      .option('--task <slug>', 'the task in this repo, or <slug>@<path> for the repo at <path>; by default the task of the worktree you are in')
+      .option('--json', JSON_HELP)
+      .action(({ task, ...asked }: Asked & { task?: string }) => meter(task, () => askedEvent(kind, asked)));
+  }
   taskGroup
     .command('done')
     .description(
@@ -1494,23 +1530,24 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   program
     .command('report')
     .description(
-      "Measure how work was routed over a window of time, by default the last 7 days: subagent runs and cached re-read tokens per agent and model, cached re-read tokens per accepted step, review rejection rates, and the usage pace. Each number names its source: this machine's ledger review events when the window holds any, else the subagent transcripts under ~/.claude/projects.",
+      "Measure how work was routed over a window of time, by default the last 7 days: subagent runs and cached re-read tokens per agent and model, cached re-read tokens per accepted step, review rejection rates, the cost and time per task and per lane, and the usage pace. Each number names its source: this machine's ledger review events when the window holds any, else the subagent transcripts under ~/.claude/projects. Cost is in USD from the token usage of each Claude message in the window, at fixed prices per model; a model with no price has its tokens counted and no cost. A task's sessions are those its meter names and the main sessions run in its worktree that no meter names, each with its subagents. Agent time is a main session's time in the window less its operator wait: from each AskUserQuestion call to its answer, and from the end of a turn to the next message the operator typed. Questions and clear points come from the task's meter, else questions are its AskUserQuestion calls and clear points unknown. A lane is an agent and model: the runs of the orchestrator are its main sessions. Codex runs leave no Claude transcript and are not counted.",
     )
     .option('--since <date>', 'the first day of the window, YYYY-MM-DD, local time; by default 7 days before its end. A subagent run is in the window when its .meta.json file was modified in it, a review event when its time is')
     .option('--until <date>', 'the last day of the window, YYYY-MM-DD, local time, included; by default the window ends now')
     .option(
       '--json',
-      'print one JSON object: {"ok":true,"window":{...},"agents":[...],"cachedReadsPerAcceptedStep":{...},"rejections":{...},"pace":{...}}. An accepted step is an approval after implementer work. "rejections" holds overall, single, split, retry and singleOver100Turns, each with its "source"; retry is null from transcripts, and singleOver100Turns always comes from transcripts. "pace" is what hooks/usage-pace.sh --json prints, or null when it cannot run',
+      'print one JSON object: {"ok":true,"window":{...},"agents":[...],"cachedReadsPerAcceptedStep":{...},"rejections":{...},"tasks":[...],"lanes":[...],"unpricedModels":[...],"pace":{...}}. An accepted step is an approval after implementer work. "rejections" holds overall, single, split, retry and singleOver100Turns, each with its "source"; retry is null from transcripts, and singleOver100Turns always comes from transcripts. Each of "tasks" has slug, repo, costUsd, unpricedTokens, agentMs, operatorWaitMs, questions, clearPoints, null when unknown, and source: {"sessions","questions"}, each "meter", "meter+worktree" when sessions the meter does not name in the worktree of the task count too, or "transcripts". Each of "lanes" has agent, model, runs, costUsd, unpricedTokens and timeMs. "pace" is what hooks/usage-pace.sh --json prints, or null when it cannot run',
     )
     .action(({ since, until }: { since?: string; until?: string }) => {
       const window = reportWindow(runClock().now(), since, until);
       const pace = readPace(runEnv().LEDGER_USAGE_PACE_SCRIPT ?? path.join(LEDGER_REPO, 'hooks/usage-pace.sh'), runEnv());
-      const reading = openToRead(paths, readStorage(paths.home));
+      const opened = store === undefined ? openToRead(paths, readStorage(paths.home)) : undefined;
+      const reading = store ?? opened;
       try {
         const ownHosts = reading?.ownHosts ?? new Set(reading?.host === undefined ? [] : [reading.host]);
         show(routingReport({ projects: path.join(paths.home, '.claude/projects'), store: reading, ownHosts, window, pace }), reportText);
       } finally {
-        reading?.close?.();
+        opened?.close?.();
       }
     });
   const serveCommand = program

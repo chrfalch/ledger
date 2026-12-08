@@ -1043,6 +1043,32 @@ test('--dry-run names a manifest hook link whose hook is gone, and removes nothi
   assert.ok(lstatSync(retired).isSymbolicLink());
 });
 
+test('deploy removes a manifest notes link into the repo whose note is gone, and keeps a file or a link of your own', (t) => {
+  const home = freshHome(t);
+  const notes = path.join(home, '.claude/notes');
+  const retired = path.join(notes, 'retired-reference.md');
+  const ownFile = path.join(notes, 'my-own-note.md');
+  const ownLink = path.join(notes, 'my-linked-note.md');
+  const ownTarget = path.join(home, 'my-notes/my-linked-note.md');
+  mkdirSync(notes, { recursive: true });
+  symlinkSync(path.join(REPO, 'notes/retired-reference.md'), retired);
+  writeFileSync(ownFile, '# Mine\n');
+  symlinkSync(ownTarget, ownLink);
+  writeFileSync(path.join(home, '.claude/.ledger-manifest'), `${[retired, ownFile, ownLink].join('\n')}\n`);
+
+  const dry = run(home, DEPLOY, '--dry-run', '--no-codex', '--no-githooks');
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.deepEqual(dry.stdout.split('\n').filter((line) => line.startsWith('remove ')), ['remove   ~/.claude/notes/retired-reference.md   (no longer in the repo)']);
+  assert.ok(lstatSync(retired).isSymbolicLink());
+
+  const result = run(home, DEPLOY, '--no-codex', '--no-githooks');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(lstatSync(retired, { throwIfNoEntry: false }), undefined);
+  assert.equal(readFileSync(ownFile, 'utf8'), '# Mine\n');
+  assert.equal(readlinkSync(ownLink), ownTarget);
+  assert.ok(!readFileSync(path.join(home, '.claude/.ledger-manifest'), 'utf8').includes(retired));
+});
+
 /**
  * The issue lines of the drift hook's message, without the one on how far this checkout is behind origin, which depends on
  * when the tests run.

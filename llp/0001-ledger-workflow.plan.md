@@ -320,6 +320,88 @@ its pull, so it can run out of time. A recorded problem would show *Ledger
 sync needs attention* at each session start until the next sync, though no
 person has to act.
 
+**Decision D76 (2026-12-07):** each task has a meter log, kept apart from its
+record by repo key and slug: `meter/<repo folder>/<slug>.jsonl` in the git
+clone, `~/.claude/ledger-meter/<repo folder>/<slug>.jsonl` with file storage,
+and the `meter_events` table with SQLite storage. The log holds raw events,
+not totals: a stage call with its outcome, a question the operator was asked,
+and a clear point the operator was offered, each with its time. A question
+and a clear point also carry the time of the answer, once a hook tells it.
+A report counts the time, cost and questions of a task from these events.
+Each event names the session that acted, when one is known. The session start
+writes nothing to the log. A stage call appends its event only after the store
+has committed the stage, so git storage never keeps an event for a stage that
+a failed commit left out; this costs git storage a second commit for each
+stage call. Hooks add the other events with the hidden command `ledger task
+meter question` or `clear-point`, which exits 0 for any command line it takes
+and says on stderr why it added nothing. Run without `--task` outside a task
+worktree, where a hook has no task, it says why only with `--json`. The hook
+meters only a question box of the main session that the operator answered,
+or that answered itself while the operator was away; a box the hook denied,
+a refused permission prompt or a tool error adds nothing, as the operator was
+never asked. A box that offers the clear-point option adds a clear point and
+no question, as a report counts the two apart. The hook waits at most 3
+seconds for the command, so a slow store never holds up a box. With git
+storage a question or clear point is not committed on its own: its line waits
+in the clone for the next commit the ledger makes anyway, as a commit for each
+question would fill the history as a session-start write would. A `ledger
+store pull` refuses a changed clone, so it first sets these waiting logs
+aside in a folder under the clone's `.git`, and after the pull writes each
+back as the union of its lines and the pulled ones. Only `ledger store pull`
+takes back a set-aside log a killed pull left behind, so a `ledger store
+sync` before it pushes the log without those lines; no line is lost, as the
+next pull adds them back, and `ledger serve` pulls every minute. One
+event told twice counts once, and a question counts with the earliest answer told of it. A log only grows: a
+sync keeps every line of both sides, and only `ledger store migrate
+--remove-source` takes a log out of its store. A migrate also copies an event
+appended to the source while it copied, and keeps in the source a log that
+holds an event the target lacks. A task that took up a retired slug again with
+`--revive` stamps each of its events with the archive copy it revived, so the
+events of that copy and of the new task stay apart. A log that cannot be read
+is an error, never an empty log, and no store reads or writes a log through a
+symbolic link. Reason: a report needs each task's time, cost and questions;
+kept apart from the record, the log leaves the record as an older ledger reads
+it, and no start, retire or move of a task touches it. With git storage every
+write is a commit, so a write at every session start would fill the history
+with noise, as D63 found. A ledger from before D76 refuses a pull that holds
+`meter/`, as that is outside its allowlist. So every machine must run a ledger
+with D76 before any machine pushes a meter log: deploy them together, as for
+`hosts/` in D63.
+Known windows: an event appended to the source after a migrate read it the
+second time stays in the source until the next migrate copies it. With
+`--remove-source`, the migrate prints a "kept" line for that log. Some races and edge cases are known and
+left for later work: a migrate that takes back its copy while another command
+appends to the target, a log replaced between its check and its commit, edge
+cases of the revived stamp, a repo key that moves on another machine, and a
+folder above a log swapped for a symbolic link.
+
+**Decision D77 (2026-12-07):** `ledger report` counts each task's cost and
+time from Claude Code transcripts, and its questions from the meter log
+(D76). A task's sessions are those its meter names. A session no meter names
+goes to the task whose worktree is the longest folder that holds the
+session's first working folder, so the main checkout does not count a
+worktree's session twice. Each session counts with the subagent runs it
+started. Cost is in USD: every message is priced once, by its message id, from
+its input, output, cache read and cache write tokens, at a fixed table of
+prices per model in `tools/ledger/cost.ts`, taken from the Claude API price
+list on 2026-11-03. A cache write costs 1.25 times the input price when it
+lives 5 minutes and twice the input price when it lives an hour. A model with no price
+has its tokens counted and no cost. A Haiku message whose prompt holds more
+than 100,000 tokens costs five times every rate. Agent time is a main session's time in
+the window less its operator wait. The operator wait runs from each question
+box to its answer, and from the end of a turn to the next message the
+operator typed; time two waits share counts once. A subagent's messages
+never end a turn or start a wait. A task whose meter holds no question or
+clear point counts its question boxes from the transcripts and leaves its
+clear points unknown. A task whose meter holds one also adds the question
+boxes of the sessions in its worktree that its meter does not name, and the
+report marks that source `meter+worktree`. A
+lane is an agent type and a model; the main session is the orchestrator's
+lane. Codex runs leave no Claude transcript and are not counted. Reason:
+the transcripts already hold every token and time, so storing totals would
+copy them, and events with times let the report change its definitions later
+without new data.
+
 ## 5. Task model
 
 ### 5.1 States
@@ -1622,7 +1704,18 @@ Decided 2026-12-06:
   only, and a sync conflict keeps the copy written later (section 4). Decided on 2026-12-07. Reason: the
   settings concern the whole fleet, and editing them on each machine let
   the copies drift apart.
-- **D76** A child whose clear-point question went to its parent's thread
+- **D76** Each task has a meter log of raw, dated events, kept apart from
+  its record by repo key and slug: stage calls, questions and clear points,
+  each naming its session, and no write at the session start (section 4).
+  Decided on 2026-12-07. Reason: a report needs each task's time, cost and
+  questions, and the record must stay as an older ledger reads it.
+- **D77** `ledger report` prints each task's and each lane's cost in USD,
+  agent time, operator wait, questions and clear points. Cost and time come
+  from the transcripts at fixed prices per model; questions and clear points
+  come from the meter log (section 4). Decided on 2026-12-07. Reason: the
+  transcripts already hold every token and time, and raw events keep the
+  report's definitions changeable.
+- **D78** A child whose clear-point question went to its parent's thread
   (D71, "In T3, `/ledger:go` of a parent runs its children") may start
   `/ledger:next` once when the parent's reply picks "Save, clear and
   continue". The guarantee: no clear happens without the parent

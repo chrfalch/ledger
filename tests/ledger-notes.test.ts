@@ -5,10 +5,12 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { Storage } from '../tools/ledger/settings.js';
 import { today } from '../tools/ledger/write.js';
+import { fileStore } from '../tools/ledger/file-store.js';
+import { ledgerPaths } from '../tools/ledger/paths.js';
 import { REPO } from './helpers.js';
 import { FORMAT } from '../tools/ledger/clone.js';
 import { parseRecord, readRecordJson, recordJson, type TaskRecord } from '../tools/ledger/record.js';
-import { archivedTask, backlogTask, commandEnv, git, home, LEDGER_BIN, noSqlite, readLedgerFile, recordFile, repoFixtures, runInProcessWith, worktreeOf, writeLedgerFile, type Fields, type Ran } from './ledger-core-fixtures.js';
+import { archivedTask, backlogTask, commandEnv, fakeClock, git, home, LEDGER_BIN, noSqlite, readLedgerFile, recordFile, repoFixtures, repoKeyOf, runInProcessWith, worktreeOf, writeLedgerFile, type Fields, type Ran } from './ledger-core-fixtures.js';
 
 const TODAY = today();
 
@@ -672,6 +674,24 @@ function withStage(t: TestContext, location: Record<string, string> = {}) {
   const stageNotes = (): string[] => linesOf(task.read(), /^## Notes$/).filter((line) => line.includes(' stage '));
   return { ...task, stage, stageNotes };
 }
+
+test('each stage call appends a stage event at the time of the run clock to the meter log of the task, with its outcome and the session that ran it', async (t) => {
+  const { h, app, file, worktree } = withStage(t);
+  const clock = fakeClock('2030-06-15T12:00:00.000Z');
+  const stage = (session: string | undefined, ...args: string[]): Promise<Ran> =>
+    runInProcessWith(h, worktree, { clock, env: session === undefined ? {} : { CLAUDE_CODE_SESSION_ID: session } }, 'notes', 'stage', ...args);
+  passed(await stage('s1', 'plan', 'pass'));
+  clock.advance(60_000);
+  passed(await stage(undefined, 'red', 'fail'));
+  passed(await stage('s2', 'red', '--skip', 'covered by the old suite'));
+  refused(await stage('s2', 'plan', 'pass'));
+  assert.equal('meter' in (JSON.parse(readFileSync(recordFile(file), 'utf8')) as object), false);
+  assert.deepEqual(fileStore(ledgerPaths(h)).meter.read(repoKeyOf(app), 'wt'), [
+    { kind: 'stage', at: '2030-06-15T12:00:00.000Z', stage: 'plan', outcome: 'pass', session: 's1' },
+    { kind: 'stage', at: '2030-06-15T12:01:00.000Z', stage: 'red', outcome: 'fail' },
+    { kind: 'stage', at: '2030-06-15T12:01:00.000Z', stage: 'red', outcome: 'skip', session: 's2' },
+  ]);
+});
 
 test('stage pass moves a task with no kind or stage from plan through the code stages to finished, with a note each', async (t) => {
   const { notes, stage, stageNotes } = withStage(t);

@@ -476,6 +476,12 @@ function saveMachineKind(home: string, machineKind: MachineKind): void {
   writeFileSync(ledgerSettingsFile(home), `${JSON.stringify({ ...settings, machineKind }, null, 2)}\n`);
 }
 
+function isRepoLink(file: string, dir: string, repoDir: string): boolean {
+  return file.startsWith(`${dir}/`)
+    && Boolean(lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink())
+    && readlinkSync(file).startsWith(path.join(REPO, repoDir, '/'));
+}
+
 /** Whether file, with its symlinks followed, is directory or lies inside it. Compared by device and inode, as a case-insensitive volume spells one folder more than one way. */
 function isWithin(file: string, directory: string): boolean {
   const { dev, ino } = statSync(directory, { bigint: true });
@@ -536,6 +542,7 @@ export function deploy(opts: DeployOptions): number {
   const claude = path.join(home, '.claude');
   const rules = path.join(claude, 'rules');
   const hooks = path.join(claude, 'hooks');
+  const notes = path.join(claude, 'notes');
   const manifest = path.join(claude, '.ledger-manifest');
   // The hash of each rule copy, which tells a copy edited since from deploy's own. Beside the manifest, not in it: older deploys read each manifest line as a path.
   const hashFile = `${manifest}.sha256`;
@@ -706,7 +713,7 @@ export function deploy(opts: DeployOptions): number {
     planLink(path.join(REPO, 'bin/ledger'), path.join(claude, 'bin/ledger')),
     ...readdirSync(path.join(REPO, 'hooks')).filter((f) => f.endsWith('.sh')).sort().map((hook) => planLink(path.join(REPO, 'hooks', hook), path.join(claude, 'hooks', hook))),
     ...agentHookLinks,
-    planLink(path.join(REPO, 'notes/model-routing-rationale.md'), path.join(claude, 'notes/model-routing-rationale.md')),
+    ...readdirSync(path.join(REPO, 'notes')).filter((f) => f.endsWith('.md')).sort().map((note) => planLink(path.join(REPO, 'notes', note), path.join(notes, note))),
     ...agents.map((agent) => planLink(path.join(REPO, 'agents', `${agent}.md`), path.join(claude, 'agents', `${agent}.md`))),
     ...(opts.noGithooks ? [] : [
       planLink(path.join(REPO, 'githooks/_chain'), path.join(githooks, '_chain')),
@@ -805,11 +812,8 @@ export function deploy(opts: DeployOptions): number {
           continue;
         }
         const rule = filename.startsWith(`${rules}/`);
-        // Deploy writes hooks only as links into the repo; a file or a link of your own in their place is left alone.
-        const hookLink = filename.startsWith(`${hooks}/`)
-          && lstatSync(filename, { throwIfNoEntry: false })?.isSymbolicLink()
-          && readlinkSync(filename).startsWith(path.join(REPO, 'hooks/'));
-        if (!rule && !hookLink) continue;
+        // Deploy writes hooks and notes only as links into the repo; a file or a link of your own in their place is left alone.
+        if (!rule && !isRepoLink(filename, hooks, 'hooks') && !isRepoLink(filename, notes, 'notes')) continue;
         const edited = rule && editedCopy(filename, copyHashes.get(filename) ?? '');
         if (!opts.dry) {
           if (edited) console.log(`backed up ${short(filename)} to ${short(backUp(filename))}   (it may hold edits of your own)`);

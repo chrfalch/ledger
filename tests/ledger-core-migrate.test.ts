@@ -411,7 +411,7 @@ for (const from of ['file', 'sqlite'] as const) {
     assert.deepEqual(left.backlog, [{ repo: keyOf(h, 'app'), name: 'fix-login', text: changedText }]);
     assert.deepEqual(left.archive, []);
     assert.deepEqual(withStore(h, to, contents).backlog, source.backlog);
-    assert.ok(lines.at(-1)?.includes('removed 1 backlog ledger, 0 active ledgers, 1 archive copy and 0 host records.'), lines.join('\n'));
+    assert.ok(lines.at(-1)?.includes('removed 1 backlog ledger, 0 active ledgers, 1 archive copy, 0 host records and 0 meter logs.'), lines.join('\n'));
   });
 
   test(`migrate ${from} → ${to} exits 1 when a backlog name is taken in the target after the check, keeps that ledger, and removes its own copies`, { skip }, (t) => {
@@ -465,7 +465,7 @@ for (const from of ['file', 'sqlite'] as const) {
     }
     const left = withStore(h, from, (store) => ({ backlog: store.backlog.hiddenMarkdown?.(app), archive: store.archive.hiddenMarkdown?.(app), lib: store.backlog.list(keyOf(h, 'lib')) }));
     assert.deepEqual(left, { backlog: ['fix-login'], archive: [archived], lib: [] });
-    assert.ok(lines.at(-1)?.includes('removed 1 backlog ledger, 0 active ledgers, 0 archive copies and 0 host records.'), lines.join('\n'));
+    assert.ok(lines.at(-1)?.includes('removed 1 backlog ledger, 0 active ledgers, 0 archive copies, 0 host records and 0 meter logs.'), lines.join('\n'));
   });
 
   test(`migrate ${from} → ${to} rolls back but keeps a copy whose record hides Markdown in the target, and says so`, { skip }, (t) => {

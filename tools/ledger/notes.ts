@@ -1,6 +1,7 @@
 // @ref LLP 0000#the-notes-commands — where each notes command writes today, and what check finds.
 import path from 'node:path';
 import { AUTONOMY_LEVEL_NAMES, DEFAULT_AUTONOMY, isAutonomy } from './autonomy.js';
+import { knownSession } from './claims.js';
 import { fail, Failure } from './failure.js';
 import { exists } from './files.js';
 import { reinstallShed, restoredSentence, type Reinstalled } from './install.js';
@@ -8,6 +9,8 @@ import { mainCheckout } from './git.js';
 import { parseLedger } from './format.js';
 import { FINISHED, isKind, KINDS, STAGES } from './kinds.js';
 import { labelsOf } from './labels.js';
+import { meterWarnings } from './meter.js';
+import type { MeterEvent } from './meter-log.js';
 import { CITATION_ADVICE, realPath, SESSION_CITATION } from './paths.js';
 import { addOwnNotes, parseRecord, renderRecord, validateRecord, type Constraint, type Decision, type Question, type Step, type TaskRecord } from './record.js';
 import { runClock } from './run-io.js';
@@ -400,9 +403,8 @@ const BLOCKING_ROUNDS = 3;
  * pass or skip, to `back` on fail with it. A record with no kind is code; one with no stage is at the first.
  */
 export function recordStage(context: Context, name: string | undefined, stage: string, { outcome, back, skip, step, runs, split }: StageCall) {
-  let worktree: string | undefined;
-  const recorded = write(context, name, (record, task) => {
-    worktree = task.worktree;
+  const task = notesTask(context, name);
+  const recorded = writeTask(context, task, (record) => {
     const kind = record.kind ?? 'code';
     if (!isKind(kind)) fail(`${task.slug} has the kind ${kind}, which is not one of ${KINDS}.`);
     const stages = STAGES[kind];
@@ -455,8 +457,11 @@ export function recordStage(context: Context, name: string | undefined, stage: s
     }
     return { stage, result, next, reviewRounds, blocked };
   });
-  const { restored, warnings }: Partial<Reinstalled> = back !== undefined && BACK_TO_WORK.has(back) && worktree !== undefined ? reinstallShed(worktree, recorded.slug) : {};
-  return { ...recorded, ...(restored === undefined ? {} : { packages: restored }), warnings: [...recorded.warnings, ...(warnings ?? [])] };
+  const session = knownSession(undefined);
+  const event: MeterEvent = { kind: 'stage', at: runClock().now().toISOString(), stage, outcome: outcome ?? 'skip', ...(session === undefined ? {} : { session }) };
+  const metered = meterWarnings(context.store, task, event, 'The stage was recorded');
+  const { restored, warnings }: Partial<Reinstalled> = back !== undefined && BACK_TO_WORK.has(back) && task.worktree !== undefined ? reinstallShed(task.worktree, recorded.slug) : {};
+  return { ...recorded, ...(restored === undefined ? {} : { packages: restored }), warnings: [...recorded.warnings, ...metered, ...(warnings ?? [])] };
 }
 
 /** The stages a task goes back to for more work, which needs the packages a shed deleted while its PR waited. */

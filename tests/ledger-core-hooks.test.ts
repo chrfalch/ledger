@@ -225,6 +225,19 @@ test('session-start omits the title when the heading has an empty slug or one th
   assert.equal('sessionTitle' in await sessionStart(h, odd), false);
 });
 
+test('session-start writes no meter log of the worktree task, as with git storage each write is a commit: its stage and question events name the session instead', async (t) => {
+  const h = home(t);
+  const sibling = worktree(h, checkout(h, 'main'), path.join(h, 'sibling'));
+  const ledger = ledgerIn(h, sibling);
+  const record = readFileSync(ledger, 'utf8');
+
+  const ran = await runHook(h, 'session-start', JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', cwd: sibling, session_id: 's1' }), undefined, fakeClock('2030-06-15T12:00:00.000Z'));
+
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(existsSync(path.join(h, '.claude/ledger-meter')), false);
+  assert.equal(readFileSync(ledger, 'utf8'), record);
+});
+
 test('session-start in a main checkout lists several worktree tasks as open trees without a title', async (t) => {
   const h = home(t);
   const main = checkout(h, 'main');

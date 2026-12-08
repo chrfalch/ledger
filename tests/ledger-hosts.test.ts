@@ -821,7 +821,7 @@ test('migrate --dry-run names the host records it would copy and, with --remove-
   const dry = ok(await runInProcessWith(h, h, { env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '1' } }, 'store', 'migrate', '--to', 'git', '--dry-run', '--remove-source'));
 
   assert.match(dry, /would copy 2 host records/);
-  assert.match(dry, /Would copy [^\n]*2 host records; would remove [^\n]*2 host records\./);
+  assert.match(dry, /Would copy [^\n]*2 host records and 0 meter logs; would remove [^\n]*2 host records and 0 meter logs\./);
   withStore(h, 'file', (store) => assert.equal(store.hosts.list().length, 3, 'the dry run removed a record'));
   withStore(h, 'git', (store) => assert.deepEqual(store.hosts.list(), [record('studio', { freeGb: 2 })], 'the dry run copied a record'));
 });

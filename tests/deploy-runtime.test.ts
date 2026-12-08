@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -47,6 +47,37 @@ for (const args of [['--help'], ['--dry-run']]) {
     assert.deepEqual(outcome(path.join(symlinkedRepo(t), 'bin/deploy')), direct);
   });
 }
+
+/** Links to the repository's entries, so notes/ can hold files the real repository lacks. */
+function repoWithExtraNotes(t: TestContext, extras: string[]): string {
+  const repo = mkdtempSync(path.join(tmpdir(), 'ledger-notes-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  for (const entry of readdirSync(REPO)) {
+    if (entry !== 'notes' && entry !== '.git') symlinkSync(path.join(REPO, entry), path.join(repo, entry));
+  }
+  mkdirSync(path.join(repo, 'notes'));
+  for (const note of readdirSync(path.join(REPO, 'notes'))) symlinkSync(path.join(REPO, 'notes', note), path.join(repo, 'notes', note));
+  for (const extra of extras) writeFileSync(path.join(repo, 'notes', extra), '# Extra\n');
+  return repo;
+}
+
+test('bin/deploy links every notes/*.md in sorted order, in a dry run and in a narrowed deploy, and skips other files', (t) => {
+  const repo = repoWithExtraNotes(t, ['zz-reference.md', 'aa-reference.md', 'foo.txt']);
+  const deploy = [path.join(repo, 'bin/deploy')] as const;
+  const dry = run(freshHome(t), deploy, '--dry-run');
+  assert.equal(dry.status, 0, dry.stderr);
+  const noteLines = dry.stdout.split('\n').filter((line) => line.includes('~/.claude/notes/'));
+  assert.deepEqual(noteLines.map((line) => line.split(/ +/).at(-1)), [
+    '~/.claude/notes/aa-reference.md',
+    '~/.claude/notes/model-routing-rationale.md',
+    '~/.claude/notes/zz-reference.md',
+  ]);
+  const home = freshHome(t);
+  const narrowed = run(home, deploy, '--models', 'opus-5.5', '--no-codex', '--no-githooks');
+  assert.equal(narrowed.status, 0, narrowed.stderr);
+  assert.equal(readlinkSync(path.join(home, '.claude/notes/aa-reference.md')), path.join(repo, 'notes/aa-reference.md'));
+  assert.equal(lstatSync(path.join(home, '.claude/notes/foo.txt'), { throwIfNoEntry: false }), undefined);
+});
 
 test('bin/deploy links into the repository by the path it was called through', (t) => {
   const home = freshHome(t);

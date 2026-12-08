@@ -570,7 +570,8 @@ Three stores implement the interfaces:
   the clone holds commits not pushed yet. `LEDGER_NO_BACKGROUND_SYNC=1` turns
   it off; `ledger serve` sets it for its reads. Only the ledgers, the label colours in
   `labels/<label>.json`, the host records in `hosts/<host>.json`, the fleet
-  settings in `fleet/settings.json`, a `.ledger-data` marker and a `.gitignore` are
+  settings in `fleet/settings.json`, the meter logs in
+  `meter/<repo folder>/<slug>.jsonl`, a `.ledger-data` marker and a `.gitignore` are
   committed. Evidence, the old task list and the repo aliases stay on this
   machine.
 
@@ -623,6 +624,9 @@ conflicted file:
   over a side that holds anything else: text that is no fleet settings, or
   settings that break the rules. When both sides hold such text, the conflict
   is for a person.
+- `meter/<repo folder>/<slug>.jsonl`, as when two machines appended to the meter
+  log of one task before either synced: it stages every line of both sides
+  once, the remote's first, as a log only grows (D76 in LLP 0001).
 - An archive file both sides changed from the copy they shared: the remote's
   bytes win. An archive copy is never changed. Two different copies that each
   side added under one name, as when two machines retire one slug on one day,
@@ -1311,7 +1315,7 @@ The agent may start `/ledger:next` once, right after the operator
 picks "Save, clear and continue" (`CLEAR_POINT_OPTION` in `ledger.ts`) in the
 clear-point question. In T3, a child's clear-point question goes to its
 parent's thread instead, and the parent thread's relayed pick of that
-option approves `/ledger:next` once (D76 in LLP 0001; `clear-point.ts` in
+option approves `/ledger:next` once (D78 in LLP 0001; `clear-point.ts` in
 ledger-t3). The guarantee is narrower than the operator's pick: no clear
 happens without the parent thread's reply to the clear-point question this
 session relayed. The child's model writes that question, and the parent's
@@ -1683,7 +1687,7 @@ A deploy does these steps:
    [Rules and agents](#rules-and-agents)). It deletes the file in each place
    first, so a rule link from an older deploy is replaced, not written
    through. Links the agents, `hooks/*.sh`, the ledger template and
-   `notes/model-routing-rationale.md` into `~/.claude`. It asks before a copy
+   `notes/*.md` into `~/.claude`. It asks before a copy
    or a link replaces a file of the operator's own that the manifest does not
    name, and backs that file up in
    `~/.claude/backups/deploy-<time>/`. With no terminal, it refuses unless
@@ -1691,7 +1695,8 @@ A deploy does these steps:
 2. Links `bin/ledger` to `~/.local/bin/ledger` and `~/.claude/bin/ledger`. The
    settings hooks run the second path, so they need no `PATH`.
 3. Sets up the git hook chain (see below).
-4. Removes a rule no longer selected and a hook link no longer in the repo.
+4. Removes a rule no longer selected, and a hook or notes link no longer in
+   the repo.
 5. Writes every path it placed to `~/.claude/.ledger-manifest`.
 6. Runs `tools/apply-policy.ts`. It merges the keys of `settings.policy.json`
    into `~/.claude/settings.json` and keeps the operator's other settings,
@@ -1823,6 +1828,7 @@ the operator approves it.
 | Label colours (D53), `{"colour": <palette index>, "firstUsed": <ISO time>}` a label | `~/.claude/ledger-labels/<label>.json` | `~/.claude/ledgers.db`, table `labels` | `~/.claude/ledger-data/labels/<label>.json`, committed |
 | Host records (D63), one a machine, as `ledger hosts` lists them | `~/.claude/ledger-host-records/<host>.json` | `~/.claude/ledgers.db`, table `hosts` | `~/.claude/ledger-data/hosts/<host>.json`, committed |
 | Fleet settings (D75), `{"writtenAt": <ISO time>, "dispatch": {...}}`, as `ledger fleet` changes them | `~/.claude/ledger-fleet-settings.json` | `~/.claude/ledgers.db`, table `fleet` | `~/.claude/ledger-data/fleet/settings.json`, committed |
+| Meter logs (D76), one a task, a stage, question or clear point event a line | `~/.claude/ledger-meter/<repo folder>/<slug>.jsonl` | `~/.claude/ledgers.db`, table `meter_events`, an event a row | `~/.claude/ledger-data/meter/<repo folder>/<slug>.jsonl`, committed: a stage line in its own commit after the stage's commit, a question or clear point line with the next commit the ledger makes |
 | Active ledger | `~/.claude/ledger-active/<repo key>/<slug>.json` | `~/.claude/ledgers.db`, table `records` | `~/.claude/ledger-data/active/<repo key>/<slug>.json`, committed |
 | Store setting | `~/.claude/ledger-settings.json` | the same file | the same file |
 

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -24,7 +24,9 @@ import {
   isAncestor,
   isKnownFormat,
   isLabelFile,
+  isMeterLog,
   MARKER,
+  METER,
   markerFormat,
   markerText,
   must,
@@ -36,6 +38,7 @@ import {
   refExists,
   remoteGit,
   repairHook,
+  restoreFromHead,
   setUpClone,
   shownPaths,
   SyncProblem,
@@ -686,6 +689,7 @@ function unmergedStages(clone: string, deadline?: number): Map<string, Map<strin
  * - The fleet settings keep the side written later (D75), whole, and the remote's side when both were written at once.
  *   Settings that pass the dispatch rules win over a side that removed them, and a removal wins over a side that holds
  *   anything else; when both sides hold something else, the conflict is for a person.
+ * - A meter log keeps every line of both sides once, the remote's first: a log only grows, so neither side drops a line.
  * - An archive copy both sides changed from the one they shared keeps the remote's bytes: an archive copy never changes.
  *   Two copies that each side added under one name are a conflict for a person.
  * - A backlog ledger edited here that `onto`, the remote's commit, deleted because the task moved on there (movedOnRemote)
@@ -731,6 +735,15 @@ function resolution(clone: string, file: string, stages: ReadonlyMap<string, str
     }
     return () => {
       writeAtomic(path.join(clone, file), fleetSettingsJson(kept));
+      git(['add', '--', file]);
+    };
+  }
+  if (isMeterLog(file)) {
+    const sides = (['2', '3'] as const).filter((stage) => stages.has(stage));
+    if (sides.length === 0) return undefined;
+    const lines = new Set(sides.flatMap((stage) => git(['show', `:${stage}:${file}`]).split('\n')).filter((line) => line !== ''));
+    return () => {
+      writeAtomic(path.join(clone, file), [...lines].map((line) => `${line}\n`).join(''));
       git(['add', '--', file]);
     };
   }
@@ -1010,12 +1023,70 @@ export function pullAfterMiss(paths: LedgerPaths): void {
   pullForSession(paths, Date.now() + PULL_AFTER_MISS_MS);
 }
 
+/** The folder in the clone's git folder that holds the meter logs keepingUncommittedMeter sets aside, by their path in the clone. */
+const SET_ASIDE_METER = 'ledger-meter-pending';
+
+// A plain file only: one read through a symbolic link would be written back, and pushed, as a log.
+const isPlainFile = (file: string): boolean => lstatSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
+
+const linesOf = (file: string): string[] => (isPlainFile(file) ? readFileSync(file, 'utf8').split('\n').filter((line) => line !== '') : []);
+
+/** Each plain file in `folder` and the folders in it, by its path from `folder`; a symbolic link is never followed. */
+function plainFilesIn(folder: string, under = ''): string[] {
+  if (!(lstatSync(path.join(folder, under), { throwIfNoEntry: false })?.isDirectory() ?? false)) return [];
+  return readdirSync(path.join(folder, under), { withFileTypes: true }).flatMap((entry) => {
+    const file = path.posix.join(under, entry.name);
+    if (entry.isDirectory()) return plainFilesIn(folder, file);
+    return entry.isFile() ? [file] : [];
+  });
+}
+
+/**
+ * Writes each meter log set aside in `setAside` back to the clone, as the lines the log there holds and after them each
+ * set-aside line they lack, and then removes `setAside`. Running it again after a kill midway adds no line twice.
+ */
+function takeBackSetAside(clone: string, setAside: string): void {
+  for (const file of plainFilesIn(setAside).filter(isMeterLog)) {
+    const log = path.join(clone, file);
+    mkdirSync(path.dirname(log), { recursive: true });
+    writeAtomic(log, [...new Set([...linesOf(log), ...linesOf(path.join(setAside, file))])].map((line) => `${line}\n`).join(''));
+  }
+  rmSync(setAside, { recursive: true, force: true });
+}
+
+/**
+ * Runs `pull` with each meter log on disk that differs from HEAD put back as HEAD has it, and then writes each with the
+ * lines `pull` left there and after them each line it held before that they lack, still uncommitted. git refuses to
+ * rebase or merge over an uncommitted file, and the reset of a pull that stops would drop it, while a question and a
+ * clear point wait uncommitted for the next commit (addMeterEvent). A log only grows, so keeping every line loses no event.
+ * The logs wait in the git folder rather than in memory, so a pull that is killed midway leaves them for the next one.
+ */
+function keepingUncommittedMeter<T>(clone: string, pull: () => T): T {
+  const setAside = path.join(must(cloneGit(clone, ['rev-parse', '--absolute-git-dir'])).trim(), SET_ASIDE_METER);
+  takeBackSetAside(clone, setAside);
+  // Porcelain v1 with -z: "XY <path>"; --ignored, as a .gitignore from before meter logs hides them.
+  const entries = nulSeparated(must(cloneGit(clone, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--ignored', '--', METER])));
+  const files = unique(entries.map((entry) => entry.slice(3))).filter((file) => isMeterLog(file) && isPlainFile(path.join(clone, file)));
+  if (files.length === 0) return pull();
+  for (const file of files) {
+    mkdirSync(path.dirname(path.join(setAside, file)), { recursive: true });
+    writeAtomic(path.join(setAside, file), readFileSync(path.join(clone, file), 'utf8'));
+  }
+  restoreFromHead(clone, files);
+  try {
+    return pull();
+  } finally {
+    takeBackSetAside(clone, setAside);
+  }
+}
+
 /**
  * `ledger store pull`: fetches and rebases the clone's branch, as pullForSession does, but pushes nothing and commits
  * no ledger written here, so one not committed yet stays so; the only commit it may add is keepRemoteMoves' commit that
  * puts archive copies back as the remote has them. git refuses a pull that would overwrite an uncommitted ledger, and a
- * pull that stops leaves the branch and the files as they were and throws. Gives whether the branch moved; storage
- * other than git has nothing to pull.
+ * pull that stops leaves the branch and the files as they were and throws; a meter log not committed yet takes in the
+ * lines the pull brings instead (keepingUncommittedMeter). Gives whether the branch moved; storage other than git has
+ * nothing to pull.
  */
 export function pullLedgers(paths: LedgerPaths, line: Line): boolean {
   const storage = readStorage(paths.home);
@@ -1030,7 +1101,8 @@ export function pullLedgers(paths: LedgerPaths, line: Line): boolean {
     checkFinished(clone);
     const upstream = `refs/remotes/origin/${branchOf(clone)}`;
     const before = head();
-    rebaseOnto(sync, { upstream, incoming: fetch(sync, upstream) });
+    const incoming = fetch(sync, upstream);
+    keepingUncommittedMeter(clone, () => rebaseOnto(sync, { upstream, incoming }));
     return head() !== before;
   });
   line(changed ? `Pulled the ledger commits of ${sync.remote.shown}.` : `Nothing to pull: ${sync.where} has every ledger commit of ${sync.remote.shown}.`);

@@ -64,6 +64,12 @@ export const isLabelFile = (file: string): boolean => file.startsWith(`${LABELS}
 /** The folder of the clone that holds the record of each machine (D63), one `<host>.json` a host, pushed with the ledgers. */
 export const HOSTS = 'hosts';
 
+/** The folder of the clone that holds the meter log of each task, <repo folder>/<slug>.jsonl, pushed with the ledgers. */
+export const METER = 'meter';
+
+/** Whether a path of the clone is the meter log of a task, which a sync merges itself when two machines appended to it. */
+export const isMeterLog = (file: string): boolean => file.startsWith(`${METER}/`) && isAllowed(file);
+
 /** Git ignores everything but the allowlist, so `git status` shows no lock or temporary file. */
 export const GITIGNORE = [
   '# Written by ledger store sync init. Only the ledgers and these setup files are pushed.',
@@ -87,15 +93,18 @@ export const GITIGNORE = [
   `!/${HOSTS}/*.json`,
   `!/${FLEET}/`,
   `!/${FLEET_FILE}`,
+  `!/${METER}/`,
+  `!/${METER}/*/`,
+  `!/${METER}/*/*.jsonl`,
   '',
 ].join('\n');
 
 // A repo folder, a ledger name and a label file name are never . or .., which would make a path that leaves its folder,
 // and hold no / or \, as in the file store, and no line break, which would split a name where git or the hook prints one
-// per line. A host record's name is a host label, and the fleet folder holds settings.json alone. The pre-push hook checks
-// the same rule in bash.
+// per line. A host record's name is a host label, the fleet folder holds settings.json alone, and a meter log is named as
+// a ledger is. The pre-push hook checks the same rule in bash.
 const ALLOWED = new RegExp(
-  String.raw`^(\.ledger-data|\.gitignore|(backlog|active|archive)\/(?!\.\.?\/)[^/\\\n]+\/(?!\.\.?\.(md|json)$)[^/\\\n]+\.(md|json)|labels\/(?!\.\.?\.json$)[^/\\\n]+\.json|hosts\/${HOST_LABEL}\.json|fleet\/settings\.json)$`,
+  String.raw`^(\.ledger-data|\.gitignore|(backlog|active|archive)\/(?!\.\.?\/)[^/\\\n]+\/(?!\.\.?\.(md|json)$)[^/\\\n]+\.(md|json)|labels\/(?!\.\.?\.json$)[^/\\\n]+\.json|hosts\/${HOST_LABEL}\.json|fleet\/settings\.json|meter\/(?!\.\.?\/)[^/\\\n]+\/(?!\.\.?\.jsonl$)[^/\\\n]+\.jsonl)$`,
 );
 
 /**
