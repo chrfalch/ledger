@@ -9,17 +9,34 @@ import { commonDir, gitTimedOut, limitGitCalls, resetGitLimits } from '../tools/
 import { freshHome, REPO } from './helpers.js';
 
 type DeployRun = { code: number; stdout: string; stderr: string };
-type DeployOptions = { repo: string; json?: boolean; timeLimitMs?: number };
+type LaunchctlRun = { code: number; stdout: string; stderr: string };
+type ServeAgent = { platform: NodeJS.Platform; uid: number; launchctl: (args: readonly string[]) => LaunchctlRun };
+type DeployOptions = { repo: string; json?: boolean; timeLimitMs?: number; serveAgent?: ServeAgent };
 type DeployLatest = (options: DeployOptions) => DeployRun | Promise<DeployRun>;
-type Deployed = { commit: string; subject: string; from: string; to: string; reinstalled: string[]; installed: string[]; warnings: string[]; needsReload: boolean };
+type Deployed = { commit: string; subject: string; from: string; to: string; reinstalled: string[]; installed: string[]; warnings: string[]; needsReload: boolean; restartedServe: boolean };
 type Report = ({ ok: true } & Deployed) | { ok: false; error: string } | ({ ok: false; error: string } & Deployed);
 
 // A computed specifier, so the suite type-checks and each test fails on its own until the module exists.
 const DEPLOY_LATEST = new URL('../tools/ledger/deploy-latest.js', import.meta.url).href;
 
+/** A launchctl that runs nothing and records each call; `print` and `kickstart` give the exit code of those subcommands. */
+function fakeLaunchctl({ print = 113, kickstart = 0 }: { print?: number; kickstart?: number } = {}) {
+  const calls: string[][] = [];
+  const launchctl = (args: readonly string[]): LaunchctlRun => {
+    calls.push([...args]);
+    const code = args[0] === 'print' ? print : args[0] === 'kickstart' ? kickstart : 0;
+    return { code, stdout: '', stderr: code === 0 ? '' : `${args[0]} failed: boom` };
+  };
+  return { calls, launchctl };
+}
+
+const UID = 501;
+
+// No test runs the real launchctl: on a Mac with the agent loaded, a deploy that moves main would restart it. A test
+// that runs bin/ledger gets the fake launchctl of cliEnv on its PATH.
 async function deployLatest(options: DeployOptions): Promise<DeployRun> {
   const module: { deployLatest: DeployLatest } = await import(DEPLOY_LATEST);
-  return module.deployLatest(options);
+  return module.deployLatest({ serveAgent: { platform: 'darwin', uid: UID, launchctl: fakeLaunchctl().launchctl }, ...options });
 }
 
 async function deployLatestJson(repo: string, options: Omit<DeployOptions, 'repo' | 'json'> = {}): Promise<{ code: number; report: Report }> {
@@ -475,6 +492,7 @@ test('deploy --latest that fails after the fast-forward still reports the move a
     installed: [],
     warnings: ['skipped (no claude CLI on PATH)'],
     needsReload: true,
+    restartedServe: false,
   });
 });
 
@@ -705,8 +723,23 @@ function ledgerCopy(repo: string): void {
   writeFileSync(path.join(repo, 'notes.txt'), 'tracked\n');
 }
 
+/**
+ * The environment of a bin/ledger run, with a launchctl first on PATH that logs its arguments, one call a line, to
+ * the returned `calls` file, and exits 113 as for an agent that is not loaded.
+ */
+function cliEnv(fixture: ReturnType<typeof deployRepo>): { env: NodeJS.ProcessEnv; calls: string } {
+  const bin = path.join(fixture.home, 'fake-bin');
+  const calls = path.join(fixture.home, 'launchctl-calls.txt');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, 'launchctl'), `#!/bin/sh\necho "$*" >> '${calls}'\nexit 113\n`, { mode: 0o755 });
+  return { env: { ...fixture.env, NO_COLOR: '1', PATH: `${bin}${path.delimiter}${fixture.env.PATH ?? ''}` }, calls };
+}
+
+const launchctlCalls = (file: string): string[] => (existsSync(file) ? readFileSync(file, 'utf8').trimEnd().split('\n') : []);
+
 function ledgerIn(fixture: ReturnType<typeof deployRepo>, args: string[], input: string) {
-  const result = spawnSync(path.join(fixture.repo, 'bin/ledger'), args, { cwd: fixture.home, env: { ...fixture.env, NO_COLOR: '1' }, input, encoding: 'utf8' });
+  const { env, calls } = cliEnv(fixture);
+  const result = { ...spawnSync(path.join(fixture.repo, 'bin/ledger'), args, { cwd: fixture.home, env, input, encoding: 'utf8' }), launchctlCalls: () => launchctlCalls(calls) };
   assert.ifError(result.error);
   return result;
 }
@@ -723,6 +756,7 @@ test('ledger deploy --latest --json deploys the latest main of the checkout that
   const [run, ...more] = fixture.runs();
   assert.deepEqual(more, []);
   assert.deepEqual({ cwd: run.cwd, stdin: run.stdin, force: run.argv.includes('--force') }, { cwd: realpathSync(fixture.repo), stdin: '', force: false });
+  assert.deepEqual(result.launchctlCalls(), process.platform === 'darwin' ? [`print gui/${process.getuid?.()}/ledger.serve`] : []);
 });
 
 test('ledger deploy without --latest passes its arguments to bin/deploy and pulls nothing', async (t) => {
@@ -747,7 +781,7 @@ test('ledger deploy --latest refuses any option but --json, and deploys nothing'
 test('ledger deploy --latest passes a signal it gets on to bin/deploy and every process bin/deploy started', async (t) => {
   const fixture = deployRepo(t, ledgerCopy);
   const pidFile = stubWithChild(fixture);
-  const ledger = spawn(path.join(fixture.repo, 'bin/ledger'), ['deploy', '--latest', '--json'], { cwd: fixture.home, env: { ...fixture.env, NO_COLOR: '1' }, stdio: 'ignore' });
+  const ledger = spawn(path.join(fixture.repo, 'bin/ledger'), ['deploy', '--latest', '--json'], { cwd: fixture.home, env: cliEnv(fixture).env, stdio: 'ignore' });
   t.after(() => ledger.kill('SIGKILL'));
   const exited = once(ledger, 'exit');
   assert.ok(await eventually(() => existsSync(pidFile) && Number(readFileSync(pidFile, 'utf8')) > 0, 30_000), 'bin/deploy started its child');
@@ -768,4 +802,68 @@ test('/ledger:deploy reads the report by the names of its fields, all of them an
   const reading = prompt.slice(0, prompt.indexOf('\n3. '));
   const named = new Set([...reading.matchAll(/`"?(\w+)"?(?::[^`]*)?`/g)].map(([, name]) => name).filter((name) => name !== 'timeout'));
   assert.deepEqual([...named].sort(), Object.keys(report).sort());
+});
+
+const SERVICE = `gui/${UID}/ledger.serve`;
+
+test('deploy --latest that moves main restarts a loaded ledger serve launch agent', async (t) => {
+  const fixture = deployRepo(t);
+  fixture.pushed('Remote commit');
+  const fake = fakeLaunchctl({ print: 0 });
+  const report = succeeded(await deployLatestJson(fixture.repo, { serveAgent: { platform: 'darwin', uid: UID, launchctl: fake.launchctl } }));
+  assert.deepEqual(fake.calls, [['print', SERVICE], ['kickstart', '-k', SERVICE]]);
+  assert.equal(report.restartedServe, true);
+  assert.deepEqual(report.warnings, []);
+});
+
+test('deploy --latest says in plain text that it restarted ledger serve', async (t) => {
+  const fixture = deployRepo(t);
+  fixture.pushed('Remote commit');
+  const { stdout } = await deployLatest({ repo: fixture.repo, serveAgent: { platform: 'darwin', uid: UID, launchctl: fakeLaunchctl({ print: 0 }).launchctl } });
+  assert.ok(stdout.includes('Restarted ledger serve, so the task page runs the new version.'), stdout);
+});
+
+test('deploy --latest restarts no ledger serve launch agent that launchd has not loaded', async (t) => {
+  const fixture = deployRepo(t);
+  fixture.pushed('Remote commit');
+  const fake = fakeLaunchctl({ print: 113 });
+  const report = succeeded(await deployLatestJson(fixture.repo, { serveAgent: { platform: 'darwin', uid: UID, launchctl: fake.launchctl } }));
+  assert.ok(!fake.calls.some(([command]) => command === 'kickstart'), JSON.stringify(fake.calls));
+  assert.equal(report.restartedServe, false);
+});
+
+test('deploy --latest restarts no ledger serve when main was already up to date', async (t) => {
+  const fixture = deployRepo(t);
+  const fake = fakeLaunchctl({ print: 0 });
+  const report = succeeded(await deployLatestJson(fixture.repo, { serveAgent: { platform: 'darwin', uid: UID, launchctl: fake.launchctl } }));
+  assert.ok(!fake.calls.some(([command]) => command === 'kickstart'), JSON.stringify(fake.calls));
+  assert.equal(report.restartedServe, false);
+});
+
+test('deploy --latest runs no launchctl outside macOS', async (t) => {
+  const fixture = deployRepo(t);
+  fixture.pushed('Remote commit');
+  const fake = fakeLaunchctl({ print: 0 });
+  const report = succeeded(await deployLatestJson(fixture.repo, { serveAgent: { platform: 'linux', uid: UID, launchctl: fake.launchctl } }));
+  assert.deepEqual(fake.calls, []);
+  assert.equal(report.restartedServe, false);
+});
+
+test('deploy --latest restarts no ledger serve when bin/deploy fails', async (t) => {
+  const fixture = deployRepo(t);
+  fixture.stub(PARTIAL_DEPLOY);
+  fixture.pushed('Remote commit');
+  const fake = fakeLaunchctl({ print: 0 });
+  stopped(await deployLatestJson(fixture.repo, { serveAgent: { platform: 'darwin', uid: UID, launchctl: fake.launchctl } }));
+  assert.deepEqual(fake.calls, []);
+});
+
+test('deploy --latest that cannot restart ledger serve still succeeds, and warns with the command to run by hand', async (t) => {
+  const fixture = deployRepo(t);
+  fixture.pushed('Remote commit');
+  const fake = fakeLaunchctl({ print: 0, kickstart: 1 });
+  const report = succeeded(await deployLatestJson(fixture.repo, { serveAgent: { platform: 'darwin', uid: UID, launchctl: fake.launchctl } }));
+  assert.equal(report.restartedServe, false);
+  const warning = report.warnings.find((text) => text.includes(`launchctl kickstart -k ${SERVICE}`));
+  assert.ok(warning?.includes('kickstart failed: boom'), JSON.stringify(report.warnings));
 });
