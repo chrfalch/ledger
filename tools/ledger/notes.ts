@@ -1,6 +1,6 @@
 // @ref LLP 0000#the-notes-commands — where each notes command writes today, and what check finds.
 import path from 'node:path';
-import { AUTONOMY_LEVEL_NAMES, DEFAULT_AUTONOMY, isAutonomy } from './autonomy.js';
+import { AUTONOMY_LEVEL_NAMES, DEFAULT_AUTONOMY, isAutonomy, type Autonomy } from './autonomy.js';
 import { knownSession } from './claims.js';
 import { fail, Failure } from './failure.js';
 import { exists } from './files.js';
@@ -12,7 +12,7 @@ import { labelsOf } from './labels.js';
 import { meterWarnings } from './meter.js';
 import type { MeterEvent } from './meter-log.js';
 import { CITATION_ADVICE, realPath, SESSION_CITATION } from './paths.js';
-import { addOwnNotes, parseRecord, renderRecord, validateRecord, type Constraint, type Decision, type Question, type Step, type TaskRecord } from './record.js';
+import { addOwnNotes, parseRecord, renderRecord, validateRecord, type Constraint, type Decision, type Question, type Step, type StepReport, type TaskRecord } from './record.js';
 import { runClock } from './run-io.js';
 import { checkTransition, stateOf } from './states.js';
 import { notOnThisMachine, type Task } from './tasks.js';
@@ -107,14 +107,30 @@ function shortenReviewedReports({ plan, stepReports }: TaskRecord): void {
   }
 }
 
+/**
+ * What a notes command does to a task's record, made once every check it can make without the record has passed. It
+ * may still refuse with a Failure. It returns what it made.
+ */
+export type Change<T extends object> = (record: TaskRecord, task: Task) => T;
+
+/** What the change that `P`, such as addStep, returns made, with the task's slug: what the command's text function reads. */
+type Done<P extends (...args: never[]) => Change<object>> = ReturnType<ReturnType<P>> & { slug: string };
+
 type Written<T> = T & { slug: string; ledger: string; warnings: string[] };
 
 /**
- * Changes the record of a task with `apply`, which may refuse with a Failure, and writes it when the result is a valid
- * record; else nothing is written. The warnings are what `ledger notes check` finds in the written record.
+ * Makes `change` to the record of a task and writes it when the result is a valid record; else nothing is written. The
+ * warnings are what `ledger notes check` finds in the written record.
  */
-function write<T extends object>(context: Context, name: string | undefined, apply: (record: TaskRecord, task: Task) => T): Written<T> {
-  return writeTask(context, notesTask(context, name), apply);
+export function writeChange<T extends object>(context: Context, name: string | undefined, change: Change<T>): Written<T> {
+  return writeTask(context, notesTask(context, name), change);
+}
+
+/** What writeChange would make and warn of, from the ledger as it is; nothing is written. */
+export function previewChange<T extends object>(context: Context, name: string | undefined, change: Change<T>): Written<T> {
+  const task = notesTask(context, name);
+  const record = parseRecord(readLedger(context, task));
+  return { ...change(record, task), slug: task.slug, ledger: task.file, warnings: problemsOf(record) };
 }
 
 function writeTask<T extends object>(context: Context, task: Task, apply: (record: TaskRecord, task: Task) => T): Written<T> {
@@ -138,90 +154,92 @@ function writeTask<T extends object>(context: Context, task: Task, apply: (recor
 
 const highestStep = (steps: Step[]): number => Math.max(0, ...steps.map(({ n }) => (/^\d+$/.test(n) ? Number(n) : 0)));
 
-export function addStep(context: Context, name: string | undefined, text: string, owner: string, note?: string) {
+export function addStep(text: string, owner: string, note?: string): Change<{ step: Step }> {
   const fields = { step: given(text, 'The step'), status: 'todo', owner: given(owner, '--owner'), note: note === undefined ? '' : given(note, '--note') };
-  return write(context, name, ({ plan }) => {
+  return ({ plan }) => {
     const step: Step = { n: String(highestStep(plan.steps) + 1), ...fields };
     plan.steps.push(step);
     // A plan with steps reads back with no exampleRow, so a kept false would fail the round trip.
     delete plan.exampleRow;
     return { step };
-  });
+  };
 }
 
-export const addStepText = ({ slug, step }: ReturnType<typeof addStep>): string => `Added step ${step.n} to ${slug}.`;
+export const addStepText = ({ slug, step }: Done<typeof addStep>): string => `Added step ${step.n} to ${slug}.`;
 
 /** Sets the status of plan step `n`, or its note, or both; an empty note clears it. */
-export function setStep(context: Context, name: string | undefined, n: number, { status, note }: { status?: string; note?: string }) {
+export function setStep(n: number, { status, note }: { status?: string; note?: string }): Change<{ step: Step }> {
   if (status === undefined && note === undefined) fail('ledger notes step needs --status <status>, --note <text>, or both.');
   const fields = { ...(status === undefined ? {} : { status: given(status, '--status') }), ...(note === undefined ? {} : { note: uncited(note.trim()) }) };
-  return write(context, name, ({ plan }, task) => {
+  return ({ plan }, task) => {
     const step = plan.steps.find((each) => each.n === String(n)) ?? fail(`${task.slug} has no step ${n} in its plan.`);
     Object.assign(step, fields);
     return { step };
-  });
+  };
 }
 
-export const setStepText = ({ slug, step }: ReturnType<typeof setStep>): string => `Updated step ${step.n} of ${slug}.`;
+export const setStepText = ({ slug, step }: Done<typeof setStep>): string => `Updated step ${step.n} of ${slug}.`;
 
-export const approvePlan = (context: Context, name: string | undefined) =>
-  write(context, name, ({ plan }) => {
+export const approvePlan =
+  (): Change<{ approved: string }> =>
+  ({ plan }) => {
     plan.approved = today();
     return { approved: plan.approved };
-  });
+  };
 
-export const approvePlanText = ({ slug, approved }: ReturnType<typeof approvePlan>): string => `Approved the plan of ${slug} on ${approved}.`;
+export const approvePlanText = ({ slug, approved }: Done<typeof approvePlan>): string => `Approved the plan of ${slug} on ${approved}.`;
 
 /** A text with no sentence end, such as a bare phrase, is one sentence. */
 const sentences = (text: string): number => Math.max(1, text.match(/[.!?](?=\s|$)/g)?.length ?? 0);
 
 /** Sets the summary the plan gate asks about, in place of any earlier one: one line of at most two sentences. */
-export function setPlanSummary(context: Context, name: string | undefined, text: string) {
+export function setPlanSummary(text: string): Change<{ summary: string }> {
   const summary = given(text, 'The summary');
   if (/[\r\n]/.test(summary)) fail('The summary must be one line.');
   if (sentences(summary) > 2) fail('The summary has more than two sentences. Shorten it to at most two.');
-  return write(context, name, ({ plan }) => {
+  return ({ plan }) => {
     plan.summary = summary;
     return { summary };
-  });
+  };
 }
 
-export const setPlanSummaryText = ({ slug }: ReturnType<typeof setPlanSummary>): string => `Set the plan summary of ${slug}.`;
+export const setPlanSummaryText = ({ slug }: Done<typeof setPlanSummary>): string => `Set the plan summary of ${slug}.`;
 
-export function addDecision(context: Context, name: string | undefined, text: string, because: string, tag: Tag) {
+export function addDecision(text: string, because: string, tag: Tag): Change<{ number: number; decision: Decision }> {
   const decision: Decision = { text: given(text, 'The decision'), reason: given(because, '--because'), tag, date: today() };
-  return write(context, name, ({ decisions }) => ({ number: decisions.push(decision), decision }));
+  return ({ decisions }) => ({ number: decisions.push(decision), decision });
 }
 
-export const addDecisionText = ({ slug, number }: ReturnType<typeof addDecision>): string => `Added decision ${number} to ${slug}.`;
+export const addDecisionText = ({ slug, number }: Done<typeof addDecision>): string => `Added decision ${number} to ${slug}.`;
 
-export function addConstraint(context: Context, name: string | undefined, text: string, source: string, tag?: Tag) {
+export function addConstraint(text: string, source: string, tag?: Tag): Change<{ number: number; constraint: Constraint }> {
   const constraint: Constraint = { text: given(text, 'The constraint'), source: given(source, '--source'), ...(tag === undefined ? {} : { tag }) };
-  return write(context, name, ({ constraints }) => ({ number: constraints.push(constraint), constraint }));
+  return ({ constraints }) => ({ number: constraints.push(constraint), constraint });
 }
 
-export const addConstraintText = ({ slug, number }: ReturnType<typeof addConstraint>): string => `Added constraint ${number} to ${slug}.`;
+export const addConstraintText = ({ slug, number }: Done<typeof addConstraint>): string => `Added constraint ${number} to ${slug}.`;
 
-export function addQuestion(context: Context, name: string | undefined, text: string, blocks?: number) {
+export function addQuestion(text: string, blocks?: number): Change<{ question: Question }> {
   const asked = given(text, 'The question');
-  return write(context, name, ({ questions }) => {
+  return ({ questions }) => {
     const question: Question = { id: questions.length + 1, text: asked, ...(blocks === undefined ? {} : { blocks }) };
     questions.push(question);
     return { question };
-  });
+  };
 }
 
-export const addQuestionText = ({ slug, question }: ReturnType<typeof addQuestion>): string => `Added question ${question.id} to ${slug}.`;
+export const addQuestionText = ({ slug, question }: Done<typeof addQuestion>): string => `Added question ${question.id} to ${slug}.`;
 
-export const resolveQuestion = (context: Context, name: string | undefined, id: number) =>
-  write(context, name, ({ questions }, task) => {
+export const resolveQuestion =
+  (id: number): Change<{ question: Question }> =>
+  ({ questions }, task) => {
     const question = questions.find((each) => each.id === id) ?? fail(`${task.slug} has no question ${id}.`);
     if (question.resolved) fail(`Question ${id} of ${task.slug} is already resolved.`);
     question.resolved = true;
     return { question };
-  });
+  };
 
-export const resolveQuestionText = ({ slug, question }: ReturnType<typeof resolveQuestion>): string => `Resolved question ${question.id} of ${slug}.`;
+export const resolveQuestionText = ({ slug, question }: Done<typeof resolveQuestion>): string => `Resolved question ${question.id} of ${slug}.`;
 
 /** `file` as a step report names it: relative to the task's worktree when it lies inside, else absolute. */
 function reportPath(task: Task, file: string): string {
@@ -231,13 +249,13 @@ function reportPath(task: Task, file: string): string {
   return outside ? file : relative;
 }
 
-/** Only the path is kept, not the file's text, so the ledger stays small. */
-export function reportStep(context: Context, name: string | undefined, step: number, file: string) {
-  const absolute = path.resolve(context.cwd, given(file, '--file'));
+/** Only the path is kept, not the file's text, so the ledger stays small. A relative `file` is from `cwd`. */
+export function reportStep(cwd: string, step: number, file: string): Change<{ report: Required<StepReport> }> {
+  const absolute = path.resolve(cwd, given(file, '--file'));
   if (!exists(absolute)) fail(`No file at ${absolute}.`);
   uncited(absolute);
   uncited(realPath(absolute));
-  return write(context, name, ({ plan, stepReports }, task) => {
+  return ({ plan, stepReports }, task) => {
     const n = String(step);
     if (!plan.steps.some((each) => each.n === n)) fail(`${task.slug} has no step ${n} in its plan.`);
     const report = { step: n, text: reportPath(task, absolute) };
@@ -245,30 +263,30 @@ export function reportStep(context: Context, name: string | undefined, step: num
     if (earlier === -1) stepReports.push(report);
     else stepReports[earlier] = report;
     return { report };
-  });
+  };
 }
 
-export const reportStepText = ({ slug, report }: ReturnType<typeof reportStep>): string => `Recorded ${report.text} as the report of step ${report.step} of ${slug}.`;
+export const reportStepText = ({ slug, report }: Done<typeof reportStep>): string => `Recorded ${report.text} as the report of step ${report.step} of ${slug}.`;
 
-export function reportToParent(context: Context, name: string | undefined, text: string) {
+export function reportToParent(text: string): Change<{ report: string[] }> {
   const report = given(text, '--parent').split('\n');
-  return write(context, name, (record) => {
+  return (record) => {
     record.report = report;
     return { report };
-  });
+  };
 }
 
-export const reportToParentText = ({ slug }: ReturnType<typeof reportToParent>): string => `Recorded the report of ${slug} to its parent.`;
+export const reportToParentText = ({ slug }: Done<typeof reportToParent>): string => `Recorded the report of ${slug} to its parent.`;
 
-export function addNote(context: Context, name: string | undefined, text: string) {
+export function addNote(text: string): Change<{ note: string }> {
   const note = given(text, 'The note');
-  return write(context, name, (record) => {
+  return (record) => {
     addOwnNotes(record, note.split('\n'));
     return { note };
-  });
+  };
 }
 
-export const addNoteText = ({ slug }: ReturnType<typeof addNote>): string => `Added a note to ${slug}.`;
+export const addNoteText = ({ slug }: Done<typeof addNote>): string => `Added a note to ${slug}.`;
 
 const withoutLabels = (had: string[], unwanted: string[]): string[] => had.filter((label) => !unwanted.includes(label));
 
@@ -317,26 +335,26 @@ export const removeLabelsText = ({ cwd }: Context, { slug, removed, labels, ...c
   cascadeText(cwd, 'removed from', cascade);
 
 /** Sets how far the agent goes at the pr gate without asking (D59). `ask` removes the line, as a task without one asks. */
-export function setAutonomy(context: Context, name: string | undefined, level: string) {
+export function setAutonomy(level: string): Change<{ autonomy: Autonomy }> {
   const autonomy = isAutonomy(level) ? level : fail(`"${level}" is not an autonomy level. The levels are ${AUTONOMY_LEVEL_NAMES}.`);
-  return write(context, name, (record) => {
+  return (record) => {
     if (autonomy === DEFAULT_AUTONOMY) delete record.autonomy;
     else record.autonomy = autonomy;
     return { autonomy };
-  });
+  };
 }
 
-export const setAutonomyText = ({ slug, autonomy }: ReturnType<typeof setAutonomy>): string => `Set the autonomy of ${slug} to ${autonomy}.`;
+export const setAutonomyText = ({ slug, autonomy }: Done<typeof setAutonomy>): string => `Set the autonomy of ${slug} to ${autonomy}.`;
 
-export function setNext(context: Context, name: string | undefined, text: string) {
+export function setNext(text: string): Change<{ next: string }> {
   const next = given(text, 'The next step');
-  return write(context, name, (record) => {
+  return (record) => {
     record.next = next;
     return { next };
-  });
+  };
 }
 
-export const setNextText = ({ slug }: ReturnType<typeof setNext>): string => `Set the next step of ${slug}.`;
+export const setNextText = ({ slug }: Done<typeof setNext>): string => `Set the next step of ${slug}.`;
 
 export const REMOVABLE = ['step', 'decision', 'constraint', 'question', 'note'] as const;
 export type Removable = (typeof REMOVABLE)[number];
@@ -375,20 +393,77 @@ function takeOut(record: TaskRecord, slug: string, kind: Removable, n: number): 
   }
 }
 
-/** Removes item `n` of `kind`; with `dryRun`, reads the ledger and writes nothing, but refuses as the removal would. */
-export function removeItem(context: Context, name: string | undefined, kind: Removable, n: number, { dryRun = false }: { dryRun?: boolean } = {}) {
-  const remove = (record: TaskRecord, task: Task) => ({ kind, n, dryRun, removed: takeOut(record, task.slug, kind, n) });
-  if (!dryRun) return write(context, name, remove);
-  const task = notesTask(context, name);
-  const record = parseRecord(readLedger(context, task));
-  return { ...remove(record, task), slug: task.slug, ledger: task.file, warnings: problemsOf(record) };
-}
+/** Removes item `n` of `kind`. `dryRun` only says so in what it returns: a dry run is made with previewChange. */
+export const removeItem =
+  (kind: Removable, n: number, { dryRun = false }: { dryRun?: boolean } = {}): Change<{ kind: Removable; n: number; dryRun: boolean; removed: Removed }> =>
+  (record, task) => ({ kind, n, dryRun, removed: takeOut(record, task.slug, kind, n) });
 
 const mainText = (removed: Removed): string => (typeof removed === 'string' ? removed : 'step' in removed ? removed.step : removed.text);
 
-export function removeItemText({ slug, kind, n, dryRun, removed }: ReturnType<typeof removeItem>): string {
+export function removeItemText({ slug, kind, n, dryRun, removed }: Done<typeof removeItem>): string {
   const text = mainText(removed);
   return `${dryRun ? 'Would remove' : 'Removed'} ${kind} ${n} of ${slug}: ${text}${/[.?!]$/.test(text) ? '' : '.'}`;
+}
+
+export type Said = { details: object; line: string };
+
+/** An item of a batch: the words of its notes command, such as plan add, and how its change is prepared. */
+export type BatchItem = { command: string; prepare: () => Change<Said> };
+
+/**
+ * `change` as a batch makes it: what it made is copied at once, so a later item that changes the same step or question
+ * does not change it, and `view` says it in one line.
+ */
+export const saidChange =
+  <T extends object>(change: Change<T>, view: (done: T & { slug: string }) => string): Change<Said> =>
+  (record, task) => {
+    const details = structuredClone(change(record, task));
+    return { details, line: view({ ...details, slug: task.slug }) };
+  };
+
+const BATCH_INPUT = 'ledger notes batch reads a JSON array of notes commands on stdin, each an array of its words, such as [["next", "Review step 2"]]';
+
+const isWords = (item: unknown): item is string[] => Array.isArray(item) && item.length > 0 && item.every((word) => typeof word === 'string');
+
+function batchInput(input: string, commandOf: (words: string[]) => string): string[][] {
+  let items: unknown;
+  try {
+    items = JSON.parse(input);
+  } catch {
+    return fail(`${BATCH_INPUT}; this is not JSON.`, 2);
+  }
+  if (!Array.isArray(items)) return fail(`${BATCH_INPUT}; this is not an array.`, 2);
+  if (items.length === 0) return fail(`${BATCH_INPUT}; this array is empty.`, 2);
+  const bad = items.findIndex((item) => !isWords(item) || item[0].startsWith('-'));
+  if (bad === -1) return items;
+  const item: unknown = items[bad];
+  const words: unknown[] = Array.isArray(item) ? item : [];
+  const first = words[0];
+  if (isWords(item)) return fail(`${BATCH_INPUT}; item ${bad + 1} starts with ${first}, not with its command.`, 2);
+  const named = typeof first === 'string' && !first.startsWith('-') ? ` (${commandOf(words.filter((word) => typeof word === 'string'))})` : '';
+  return fail(`${BATCH_INPUT}; item ${bad + 1}${named} is not an array of strings with at least one.`, 2);
+}
+
+/**
+ * Makes the change of each item of `input` in order on one record, each after the ones before, and writes the record
+ * once. `item` turns the words of an item into its command and change. Every item is parsed and prepared before the task
+ * is looked up, so a batch with a bad item leaves the store unopened. Nothing is written when an item is refused, when
+ * its change fails, or when the record they make is not valid.
+ */
+export function notesBatch(context: Context, name: string | undefined, input: string, item: (words: string[]) => BatchItem) {
+  const items = batchInput(input, (words) => item(words).command).map(item);
+  const inItem = <T>(written: string, index: number, run: () => T): T => {
+    try {
+      return run();
+    } catch (error) {
+      if (!(error instanceof Failure)) throw error;
+      throw new Failure(`Did not write ${written}: item ${index + 1} (${items[index].command}): ${error.message}`, error.exitCode, error.code);
+    }
+  };
+  const changes = items.map(({ prepare }, index) => inItem('the batch', index, prepare));
+  const task = notesTask(context, name);
+  const { made, ...written } = writeTask(context, task, (record) => ({ made: changes.map((change, index) => inItem(task.slug, index, () => change(record, task))) }));
+  return { ...written, items: made.map(({ details }, index) => ({ command: items[index].command, ...details })), lines: made.map(({ line }) => line) };
 }
 
 export type StageCall = { outcome?: string; back?: string; skip?: string; step?: number; runs?: number; split?: boolean };

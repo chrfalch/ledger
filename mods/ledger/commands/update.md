@@ -6,9 +6,28 @@ If `ledger show` succeeds in the current working directory, this session is
 in a task worktree, and that is its ledger. Update it:
 
 1. Read the ledger with `ledger show` in this session's folder. Change it with
-   `ledger notes`, one item per command; `ledger notes --help` lists the
-   commands. Never edit the files of the ledger store.
-2. Write facts, not narrative:
+   one `ledger notes batch` call that holds every item of this update. It
+   reads a JSON array on stdin. Each item is the words of one notes command
+   after `ledger notes`, such as `["step", "2", "--status", "green"]`. It
+   writes all the items, or none when one is wrong. Run `ledger notes stage`
+   and `ledger notes label` on their own: a batch cannot hold them.
+   `ledger notes --help` lists the commands. Never edit the files of the
+   ledger store.
+
+   ```sh
+   ledger notes batch <<'EOF'
+   [
+     ["step", "2", "--status", "green"],
+     ["report", "--step", "2", "--file", ".claude/evidence/step-2.txt"],
+     ["decide", "Keep files", "--because", "they are simple", "--tag", "observed"],
+     ["next", "Review step 2 with reviewer, medium effort"]
+   ]
+   EOF
+   ```
+
+   The quotes around `'EOF'` keep the shell from changing the JSON.
+2. Write facts, not narrative. Each fact is an item of the batch, shown here
+   as its command:
    - the status of each plan step: `ledger notes step <n> --status <status>`;
    - each subagent's structured report, not its transcript: save it under
      `.claude/evidence/` in the worktree, then

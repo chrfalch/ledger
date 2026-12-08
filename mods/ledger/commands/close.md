@@ -33,11 +33,15 @@ exists: the command checked that before this prompt ran. Do not start a
 task.
 
 1. Read the ledger with `ledger show` in this session's folder. Change it with
-   `ledger notes <command> --task <task>`, one item per command;
-   `ledger notes --help` lists the commands. Never edit the files of the
-   ledger store. The examples below leave out
-   `--task <task>`; add it to each.
-2. Write facts, not narrative:
+   one `ledger notes batch --task <task>` call that holds every item, given
+   as a JSON array on stdin in a `<<'EOF'` heredoc. Each item is the words of
+   one notes command after `ledger notes`, such as
+   `["step", "2", "--status", "green"]`, without `--task`. Run
+   `ledger notes stage` and `ledger notes label` on their own, with
+   `--task <task>`: a batch cannot hold them. `ledger notes --help` lists
+   the commands. Never edit the files of the ledger store.
+2. Write facts, not narrative. Each fact is an item of the batch, shown here
+   as its command:
    - the status of each plan step: `ledger notes step <n> --status <status>`;
    - each subagent's structured report, not its transcript: save it under
      `.claude/evidence/` in the worktree, then

@@ -13,7 +13,7 @@ reports. See [fleet.md](fleet.md).
 
 The **ledger** is a record in the ledger store. Every non-trivial task has one.
 It is the state of the task. `ledger show` prints it, and `ledger notes`
-writes it, one item per command.
+writes it: one item per command, or several at once with `ledger notes batch`.
 
 The **hooks** read the ledger into a session at start, and protect it when a
 session compacts.
