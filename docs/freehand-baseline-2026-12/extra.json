@@ -1,0 +1,585 @@
+{
+  "window": {
+    "since": "2026-11-07T23:00:00.000Z",
+    "until": "2026-12-07T23:00:00.000Z"
+  },
+  "tasks": [
+    {
+      "slug": "t3-addon-extract",
+      "repo": "github.com/chrfalch/ledger",
+      "costUsd": 32.55024839,
+      "agentMs": 13015885,
+      "operatorWaitMs": 4120744,
+      "questions": 9,
+      "notesCalls": 28,
+      "stageCalls": 6,
+      "stepCalls": 7,
+      "notesPerStage": 4.666666666666667,
+      "notesPerStep": 4,
+      "prUrl": "https://github.com/chrfalch/ledger/pull/223",
+      "linesChanged": 2351,
+      "size": "large",
+      "prSource": "ledger record pr field + gh pr view",
+      "mapping": {
+        "mainQuestions": 9,
+        "reportQuestions": 9,
+        "storeMatches": 1,
+        "sessions": 10,
+        "transcripts": 27,
+        "worktree": "/Users/agent/work/ledger/.claude/worktrees/t3-addon-extract"
+      }
+    },
+    {
+      "slug": "spm-env-overrides-podfile-properties",
+      "repo": "github.com/expo/expo",
+      "costUsd": 28.81791689999999,
+      "agentMs": 186276416,
+      "operatorWaitMs": 153986880,
+      "questions": 9,
+      "notesCalls": 36,
+      "stageCalls": 15,
+      "stepCalls": 10,
+      "notesPerStage": 2.4,
+      "notesPerStep": 3.6,
+      "prUrl": "https://github.com/expo/expo/pull/54984",
+      "linesChanged": 196,
+      "size": "medium",
+      "prSource": "ledger record pr field + gh pr view",
+      "mapping": {
+        "mainQuestions": 9,
+        "reportQuestions": 9,
+        "storeMatches": 1,
+        "sessions": 1,
+        "transcripts": 14,
+        "worktree": "/Users/agent/work/expo/expo/.claude/worktrees/spm-env-overrides-podfile-properties"
+      }
+    },
+    {
+      "slug": "t3-detect-and-rule-gate",
+      "repo": "github.com/chrfalch/ledger",
+      "costUsd": 23.266719265000003,
+      "agentMs": 6471034,
+      "operatorWaitMs": 1806770,
+      "questions": 7,
+      "notesCalls": 27,
+      "stageCalls": 11,
+      "stepCalls": 7,
+      "notesPerStage": 2.4545454545454546,
+      "notesPerStep": 3.857142857142857,
+      "prUrl": "https://github.com/chrfalch/ledger/pull/220",
+      "linesChanged": 1010,
+      "size": "large",
+      "prSource": "ledger record pr field + gh pr view",
+      "mapping": {
+        "mainQuestions": 7,
+        "reportQuestions": 7,
+        "storeMatches": 1,
+        "sessions": 3,
+        "transcripts": 20,
+        "worktree": "/Users/agent/work/ledger/.claude/worktrees/t3-detect-and-rule-gate"
+      }
+    },
+    {
+      "slug": "control-room-status",
+      "repo": "github.com/chrfalch/ledger",
+      "costUsd": 17.752239575,
+      "agentMs": 16199911,
+      "operatorWaitMs": 21593879,
+      "questions": 7,
+      "notesCalls": 24,
+      "stageCalls": 11,
+      "stepCalls": 12,
+      "notesPerStage": 2.1818181818181817,
+      "notesPerStep": 2,
+      "prUrl": "https://github.com/chrfalch/ledger/pull/226",
+      "linesChanged": 868,
+      "size": "large",
+      "prSource": "ledger record pr field + gh pr view",
+      "mapping": {
+        "mainQuestions": 7,
+        "reportQuestions": 7,
+        "storeMatches": 1,
+        "sessions": 3,
+        "transcripts": 20,
+        "worktree": "/Users/agent/work/ledger/.claude/worktrees/control-room-status"
+      }
+    },
+    {
+      "slug": "permission-policy",
+      "repo": "github.com/chrfalch/ledger",
+      "costUsd": 16.21725903,
+      "agentMs": 8335940,
+      "operatorWaitMs": 1324892,
+      "questions": 4,
+      "notesCalls": 21,
+      "stageCalls": 7,
+      "stepCalls": 3,
+      "notesPerStage": 3,
+      "notesPerStep": 7,
+      "prUrl": "https://github.com/chrfalch/ledger/pull/230",
+      "linesChanged": 1251,
+      "size": "large",
+      "prSource": "ledger record pr field + gh pr view",
+      "mapping": {
+        "mainQuestions": 4,
+        "reportQuestions": 4,
+        "storeMatches": 1,
+        "sessions": 2,
+        "transcripts": 14,
+        "worktree": "/Users/agent/work/ledger/.claude/worktrees/permission-policy"
+      }
+    },
+    {
+      "slug": "store-sync-auto-merge",
+      "repo": "github.com/chrfalch/ledger",
+      "costUsd": 11.247787,
+      "agentMs": 4634479,
+      "operatorWaitMs": 1369348,
+      "questions": 3,
+      "notesCalls": 16,
+      "stageCalls": 7,
+      "stepCalls": 3,
+      "notesPerStage": 2.2857142857142856,
+      "notesPerStep": 5.333333333333333,
+      "prUrl": "https://github.com/chrfalch/ledger/pull/218",
+      "linesChanged": 1619,
+      "size": "large",
+      "prSource": "ledger record pr field + gh pr view",
+      "mapping": {
+        "mainQuestions": 3,
+        "reportQuestions": 3,
+        "storeMatches": 1,
+        "sessions": 1,
+        "transcripts": 12,
+        "worktree": "/Users/agent/work/ledger/.claude/worktrees/store-sync-auto-merge"
+      }
+    },
+    {
+      "slug": "spm-deintegrate-without-pod",
+      "repo": "github.com/react/react-native",
+      "costUsd": 10.121245800000002,
+      "agentMs": 26870163,
+      "operatorWaitMs": 31432397,
+      "questions": 4,
+      "notesCalls": 19,
+      "stageCalls": 5,
+      "stepCalls": 5,
+      "notesPerStage": 3.8,
+      "notesPerStep": 3.8,
+      "prUrl": "https://github.com/react/react-native/pull/60422",
+      "linesChanged": 1234,
+      "size": "large",
+      "prSource": "gh pr list --head spm-deintegrate-without-pod (record branch)",
+      "mapping": {
+        "mainQuestions": 4,
+        "reportQuestions": 4,
+        "storeMatches": 1,
+        "sessions": 2,
+        "transcripts": 9,
+        "worktree": "/Users/agent/.t3/worktrees/react-native/spm-deintegrate-without-bc24074c9b5a8892"
+      }
+    },
+    {
+      "slug": "spm-e2e-sdk59",
+      "repo": "github.com/expo/expo",
+      "costUsd": 8.738100800000002,
+      "agentMs": 5578170,
+      "operatorWaitMs": 454347,
+      "questions": 3,
+      "notesCalls": 16,
+      "stageCalls": 4,
+      "stepCalls": 5,
+      "notesPerStage": 4,
+      "notesPerStep": 3.2,
+      "prUrl": null,
+      "linesChanged": null,
+      "size": "no-pr",
+      "prSource": "none: record pr=-, gh pr list --repo expo/expo --head spm-e2e-sdk59 found nothing",
+      "mapping": {
+        "mainQuestions": 3,
+        "reportQuestions": 3,
+        "storeMatches": 1,
+        "sessions": 1,
+        "transcripts": 9,
+        "worktree": "/Users/agent/work/expo/expo/.claude/worktrees/spm-e2e-sdk59"
+      }
+    },
+    {
+      "slug": "permission-list",
+      "repo": "github.com/chrfalch/ledger",
+      "costUsd": 4.572187000000001,
+      "agentMs": 6414385,
+      "operatorWaitMs": 372525,
+      "questions": 7,
+      "notesCalls": 18,
+      "stageCalls": 3,
+      "stepCalls": 8,
+      "notesPerStage": 6,
+      "notesPerStep": 2.25,
+      "prUrl": null,
+      "linesChanged": null,
+      "size": "no-pr",
+      "prSource": "none: record pr=-, gh pr list --repo chrfalch/ledger --head permission-list found nothing",
+      "mapping": {
+        "mainQuestions": 7,
+        "reportQuestions": 7,
+        "storeMatches": 1,
+        "sessions": 1,
+        "transcripts": 4,
+        "worktree": "/Users/agent/work/ledger/.claude/worktrees/permission-list"
+      }
+    },
+    {
+      "slug": "t3-cleanup",
+      "repo": "github.com/chrfalch/ledger",
+      "costUsd": 4.3441383,
+      "agentMs": 1883073,
+      "operatorWaitMs": 1344726,
+      "questions": 4,
+      "notesCalls": 14,
+      "stageCalls": 4,
+      "stepCalls": 4,
+      "notesPerStage": 3.5,
+      "notesPerStep": 3.5,
+      "prUrl": "https://github.com/chrfalch/ledger/pull/224",
+      "linesChanged": 90,
+      "size": "small",
+      "prSource": "ledger record pr field + gh pr view",
+      "mapping": {
+        "mainQuestions": 4,
+        "reportQuestions": 4,
+        "storeMatches": 1,
+        "sessions": 2,
+        "transcripts": 6,
+        "worktree": "/Users/agent/work/ledger/.claude/worktrees/t3-cleanup"
+      }
+    },
+    {
+      "slug": "spm-podspec-comma-frameworks",
+      "repo": "github.com/react/react-native",
+      "costUsd": 2.9699310000000008,
+      "agentMs": 3762643,
+      "operatorWaitMs": 75022118,
+      "questions": 5,
+      "notesCalls": 5,
+      "stageCalls": 2,
+      "stepCalls": 4,
+      "notesPerStage": 2.5,
+      "notesPerStep": 1.25,
+      "prUrl": "https://github.com/react/react-native/pull/60608",
+      "linesChanged": 63,
+      "size": "small",
+      "prSource": "ledger record pr field + gh pr view",
+      "mapping": {
+        "mainQuestions": 5,
+        "reportQuestions": 5,
+        "storeMatches": 1,
+        "sessions": 1,
+        "transcripts": 3,
+        "worktree": "/Users/agent/.t3/worktrees/react-native/t3-e65ba568-acbc3c0264fd0ba9"
+      }
+    }
+  ],
+  "bySize": {
+    "small": {
+      "count": 2,
+      "costUsd": {
+        "sum": 7.314069300000001,
+        "median": 3.6570346500000004
+      },
+      "agentMs": {
+        "sum": 5645716,
+        "median": 2822858
+      },
+      "operatorWaitMs": {
+        "sum": 76366844,
+        "median": 38183422
+      },
+      "questions": {
+        "sum": 9,
+        "median": 4.5
+      },
+      "notesCalls": {
+        "sum": 19,
+        "median": 9.5
+      },
+      "notesPerStage": {
+        "median": 3
+      },
+      "notesPerStep": {
+        "median": 2.375
+      }
+    },
+    "medium": {
+      "count": 1,
+      "costUsd": {
+        "sum": 28.81791689999999,
+        "median": 28.81791689999999
+      },
+      "agentMs": {
+        "sum": 186276416,
+        "median": 186276416
+      },
+      "operatorWaitMs": {
+        "sum": 153986880,
+        "median": 153986880
+      },
+      "questions": {
+        "sum": 9,
+        "median": 9
+      },
+      "notesCalls": {
+        "sum": 36,
+        "median": 36
+      },
+      "notesPerStage": {
+        "median": 2.4
+      },
+      "notesPerStep": {
+        "median": 3.6
+      }
+    },
+    "large": {
+      "count": 6,
+      "costUsd": {
+        "sum": 111.15549906,
+        "median": 16.9847493025
+      },
+      "agentMs": {
+        "sum": 75527412,
+        "median": 10675912.5
+      },
+      "operatorWaitMs": {
+        "sum": 61648030,
+        "median": 2963757
+      },
+      "questions": {
+        "sum": 34,
+        "median": 5.5
+      },
+      "notesCalls": {
+        "sum": 135,
+        "median": 22.5
+      },
+      "notesPerStage": {
+        "median": 2.7272727272727275
+      },
+      "notesPerStep": {
+        "median": 3.928571428571429
+      }
+    },
+    "no-pr": {
+      "count": 2,
+      "costUsd": {
+        "sum": 13.310287800000003,
+        "median": 6.6551439000000014
+      },
+      "agentMs": {
+        "sum": 11992555,
+        "median": 5996277.5
+      },
+      "operatorWaitMs": {
+        "sum": 826872,
+        "median": 413436
+      },
+      "questions": {
+        "sum": 10,
+        "median": 5
+      },
+      "notesCalls": {
+        "sum": 34,
+        "median": 17
+      },
+      "notesPerStage": {
+        "median": 5
+      },
+      "notesPerStep": {
+        "median": 2.725
+      }
+    }
+  },
+  "overall": {
+    "count": 11,
+    "costUsd": {
+      "sum": 160.59777306,
+      "median": 11.247787
+    },
+    "agentMs": {
+      "sum": 279442099,
+      "median": 6471034
+    },
+    "operatorWaitMs": {
+      "sum": 292828626,
+      "median": 1806770
+    },
+    "questions": {
+      "sum": 62,
+      "median": 5
+    },
+    "notesCalls": {
+      "sum": 224,
+      "median": 19
+    },
+    "notesPerStage": {
+      "median": 3
+    },
+    "notesPerStep": {
+      "median": 3.6
+    }
+  },
+  "lanes": [
+    {
+      "agent": "orchestrator",
+      "model": "claude-opus-5-5",
+      "runs": 202,
+      "costUsd": 737.2216337999998,
+      "costShare": 0.5065250933742956,
+      "timeMs": 4838107619,
+      "timeShare": 0.9441210940871165
+    },
+    {
+      "agent": "opus-implementer",
+      "model": "claude-opus-5-5",
+      "runs": 144,
+      "costUsd": 393.87996999999996,
+      "costShare": 0.27062429998715914,
+      "timeMs": 105046659,
+      "timeShare": 0.02049908237588467
+    },
+    {
+      "agent": "reviewer",
+      "model": "claude-opus-5-5",
+      "runs": 215,
+      "costUsd": 113.72009580000001,
+      "costShare": 0.07813400950636734,
+      "timeMs": 31948695,
+      "timeShare": 0.006234552691552186
+    },
+    {
+      "agent": "researcher",
+      "model": "claude-opus-5-5",
+      "runs": 74,
+      "costUsd": 79.64992759999997,
+      "costShare": 0.0547253161941134,
+      "timeMs": 17150387,
+      "timeShare": 0.003346771798723285
+    },
+    {
+      "agent": "orchestrator",
+      "model": "claude-fable-5-2",
+      "runs": 3,
+      "costUsd": 34.18176819999999,
+      "costShare": 0.023485370661139066,
+      "timeMs": 28067963,
+      "timeShare": 0.005477256403369126
+    },
+    {
+      "agent": "runner",
+      "model": "claude-sonnet-5-5",
+      "runs": 141,
+      "costUsd": 33.679647300000006,
+      "costShare": 0.023140376938631628,
+      "timeMs": 53818865,
+      "timeShare": 0.010502355405816536
+    },
+    {
+      "agent": "expo-code-reviewer",
+      "model": "claude-opus-5-5",
+      "runs": 40,
+      "costUsd": 26.405925999999997,
+      "costShare": 0.01814279928797274,
+      "timeMs": 4206257,
+      "timeShare": 0.000820820096116922
+    },
+    {
+      "agent": "ui-runner",
+      "model": "claude-opus-5-5",
+      "runs": 12,
+      "costUsd": 13.1684234,
+      "costShare": 0.009047668416750226,
+      "timeMs": 4204763,
+      "timeShare": 0.0008205285530125423
+    },
+    {
+      "agent": "general-purpose",
+      "model": "claude-opus-5-5",
+      "runs": 3,
+      "costUsd": 12.922792000000003,
+      "costShare": 0.008878901709268592,
+      "timeMs": 13607204,
+      "timeShare": 0.0026553457135792143
+    },
+    {
+      "agent": "orchestrator",
+      "model": "claude-sonnet-5-5",
+      "runs": 27,
+      "costUsd": 8.067745499999997,
+      "costShare": 0.005543130254661218,
+      "timeMs": 3992246,
+      "timeShare": 0.0007790574245564162
+    },
+    {
+      "agent": "orchestrator",
+      "model": "claude-haiku-5-5",
+      "runs": 2,
+      "costUsd": 1.4710226700000004,
+      "costShare": 0.0010106999864298557,
+      "timeMs": 1027419,
+      "timeShare": 0.00020049325619722044
+    },
+    {
+      "agent": "astra-reviewer",
+      "model": "claude-haiku-5-5",
+      "runs": 58,
+      "costUsd": 0.58926376,
+      "costShare": 0.0004048672303844274,
+      "timeMs": 22036650,
+      "timeShare": 0.004300290060996028
+    },
+    {
+      "agent": "runner",
+      "model": "claude-opus-5-5",
+      "runs": 1,
+      "costUsd": 0.45229440000000004,
+      "costShare": 0.00031075927874197863,
+      "timeMs": 121770,
+      "timeShare": 0.000023762519290703727
+    },
+    {
+      "agent": "codex-runner",
+      "model": "claude-haiku-5-5",
+      "runs": 3,
+      "costUsd": 0.026474169999999998,
+      "costShare": 0.00001818968789905983,
+      "timeMs": 1039456,
+      "timeShare": 0.00020284218815667024
+    },
+    {
+      "agent": "claude-code-guide",
+      "model": "claude-haiku-5-5",
+      "runs": 1,
+      "costUsd": 0.009752084999999999,
+      "costShare": 0.000006700394479415328,
+      "timeMs": 25973,
+      "timeShare": 0.000005068439792538786
+    },
+    {
+      "agent": "web-fetch",
+      "model": "claude-haiku-5-5",
+      "runs": 1,
+      "costUsd": 0.002644685,
+      "costShare": 0.0000018170917064189378,
+      "timeMs": 13133,
+      "timeShare": 0.0000025628082930509327
+    },
+    {
+      "agent": "orchestrator",
+      "model": "?",
+      "runs": 9,
+      "costUsd": 0,
+      "costShare": 0,
+      "timeMs": 41591,
+      "timeShare": 0.000008116177546355085
+    }
+  ]
+}

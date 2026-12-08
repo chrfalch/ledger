@@ -1,0 +1,446 @@
+{
+  "ok": true,
+  "window": {
+    "since": "2026-11-07T23:00:00.000Z",
+    "until": "2026-12-07T23:00:00.000Z"
+  },
+  "agents": [
+    {
+      "agent": "reviewer",
+      "model": "claude-opus-5-5",
+      "runs": 213,
+      "cachedReads": 220714884
+    },
+    {
+      "agent": "reviewer",
+      "model": "opus",
+      "runs": 2,
+      "cachedReads": 4079323
+    },
+    {
+      "agent": "opus-implementer",
+      "model": "claude-opus-5-5",
+      "runs": 144,
+      "cachedReads": 1741310389
+    },
+    {
+      "agent": "runner",
+      "model": "claude-sonnet-5-5",
+      "runs": 141,
+      "cachedReads": 151918780
+    },
+    {
+      "agent": "runner",
+      "model": "opus",
+      "runs": 1,
+      "cachedReads": 1031066
+    },
+    {
+      "agent": "researcher",
+      "model": "claude-opus-5-5",
+      "runs": 73,
+      "cachedReads": 232227300
+    },
+    {
+      "agent": "researcher",
+      "model": "opus",
+      "runs": 1,
+      "cachedReads": 4891417
+    },
+    {
+      "agent": "astra-reviewer",
+      "model": "claude-haiku-5-5",
+      "runs": 58,
+      "cachedReads": 17076154
+    },
+    {
+      "agent": "expo-code-reviewer",
+      "model": "claude-opus-5-5",
+      "runs": 40,
+      "cachedReads": 61968574
+    },
+    {
+      "agent": "ui-runner",
+      "model": "claude-opus-5-5",
+      "runs": 12,
+      "cachedReads": 37571717
+    },
+    {
+      "agent": "codex-runner",
+      "model": "claude-haiku-5-5",
+      "runs": 3,
+      "cachedReads": 741544
+    },
+    {
+      "agent": "general-purpose",
+      "model": "opus",
+      "runs": 3,
+      "cachedReads": 53527575
+    },
+    {
+      "agent": "claude-code-guide",
+      "model": "claude-haiku-5-5",
+      "runs": 1,
+      "cachedReads": 234413
+    },
+    {
+      "agent": "web-fetch",
+      "model": "claude-haiku-5-5",
+      "runs": 1,
+      "cachedReads": 7682
+    }
+  ],
+  "cachedReadsPerAcceptedStep": {
+    "implementerCachedReads": 1741310389,
+    "acceptedSteps": 7,
+    "perStep": 248758627,
+    "source": "reviews"
+  },
+  "rejections": {
+    "overall": {
+      "reviews": 15,
+      "rejected": 8,
+      "rate": 0.5333333333333333,
+      "source": "reviews"
+    },
+    "single": {
+      "reviews": 14,
+      "rejected": 8,
+      "rate": 0.5714285714285714,
+      "source": "reviews"
+    },
+    "split": {
+      "reviews": 1,
+      "rejected": 0,
+      "rate": 0,
+      "source": "reviews"
+    },
+    "retry": {
+      "reviews": 0,
+      "rejected": 0,
+      "rate": null,
+      "source": "reviews"
+    },
+    "singleOver100Turns": {
+      "reviews": 34,
+      "rejected": 9,
+      "rate": 0.2647058823529412,
+      "source": "transcripts"
+    }
+  },
+  "tasks": [
+    {
+      "slug": "t3-addon-extract",
+      "repo": "github.com/chrfalch/ledger",
+      "costUsd": 32.55024839,
+      "unpricedTokens": 0,
+      "agentMs": 13015885,
+      "operatorWaitMs": 4120744,
+      "questions": 9,
+      "clearPoints": null,
+      "source": {
+        "sessions": "transcripts",
+        "questions": "transcripts"
+      }
+    },
+    {
+      "slug": "spm-env-overrides-podfile-properties",
+      "repo": "github.com/expo/expo",
+      "costUsd": 28.81791689999999,
+      "unpricedTokens": 0,
+      "agentMs": 186276416,
+      "operatorWaitMs": 153986880,
+      "questions": 9,
+      "clearPoints": null,
+      "source": {
+        "sessions": "transcripts",
+        "questions": "transcripts"
+      }
+    },
+    {
+      "slug": "t3-detect-and-rule-gate",
+      "repo": "github.com/chrfalch/ledger",
+      "costUsd": 23.266719265000003,
+      "unpricedTokens": 0,
+      "agentMs": 6471034,
+      "operatorWaitMs": 1806770,
+      "questions": 7,
+      "clearPoints": null,
+      "source": {
+        "sessions": "transcripts",
+        "questions": "transcripts"
+      }
+    },
+    {
+      "slug": "control-room-status",
+      "repo": "github.com/chrfalch/ledger",
+      "costUsd": 17.752239575,
+      "unpricedTokens": 0,
+      "agentMs": 16199911,
+      "operatorWaitMs": 21593879,
+      "questions": 7,
+      "clearPoints": null,
+      "source": {
+        "sessions": "transcripts",
+        "questions": "transcripts"
+      }
+    },
+    {
+      "slug": "permission-policy",
+      "repo": "github.com/chrfalch/ledger",
+      "costUsd": 16.21725903,
+      "unpricedTokens": 0,
+      "agentMs": 8335940,
+      "operatorWaitMs": 1324892,
+      "questions": 4,
+      "clearPoints": null,
+      "source": {
+        "sessions": "transcripts",
+        "questions": "transcripts"
+      }
+    },
+    {
+      "slug": "store-sync-auto-merge",
+      "repo": "github.com/chrfalch/ledger",
+      "costUsd": 11.247787,
+      "unpricedTokens": 0,
+      "agentMs": 4634479,
+      "operatorWaitMs": 1369348,
+      "questions": 3,
+      "clearPoints": null,
+      "source": {
+        "sessions": "transcripts",
+        "questions": "transcripts"
+      }
+    },
+    {
+      "slug": "spm-deintegrate-without-pod",
+      "repo": "github.com/react/react-native",
+      "costUsd": 10.121245800000002,
+      "unpricedTokens": 0,
+      "agentMs": 26870163,
+      "operatorWaitMs": 31432397,
+      "questions": 4,
+      "clearPoints": null,
+      "source": {
+        "sessions": "transcripts",
+        "questions": "transcripts"
+      }
+    },
+    {
+      "slug": "spm-e2e-sdk59",
+      "repo": "github.com/expo/expo",
+      "costUsd": 8.738100800000002,
+      "unpricedTokens": 0,
+      "agentMs": 5578170,
+      "operatorWaitMs": 454347,
+      "questions": 3,
+      "clearPoints": null,
+      "source": {
+        "sessions": "transcripts",
+        "questions": "transcripts"
+      }
+    },
+    {
+      "slug": "permission-list",
+      "repo": "github.com/chrfalch/ledger",
+      "costUsd": 4.572187000000001,
+      "unpricedTokens": 0,
+      "agentMs": 6414385,
+      "operatorWaitMs": 372525,
+      "questions": 7,
+      "clearPoints": null,
+      "source": {
+        "sessions": "transcripts",
+        "questions": "transcripts"
+      }
+    },
+    {
+      "slug": "t3-cleanup",
+      "repo": "github.com/chrfalch/ledger",
+      "costUsd": 4.3441383,
+      "unpricedTokens": 0,
+      "agentMs": 1883073,
+      "operatorWaitMs": 1344726,
+      "questions": 4,
+      "clearPoints": null,
+      "source": {
+        "sessions": "transcripts",
+        "questions": "transcripts"
+      }
+    },
+    {
+      "slug": "spm-podspec-comma-frameworks",
+      "repo": "github.com/react/react-native",
+      "costUsd": 2.9699310000000008,
+      "unpricedTokens": 0,
+      "agentMs": 3762643,
+      "operatorWaitMs": 75022118,
+      "questions": 5,
+      "clearPoints": null,
+      "source": {
+        "sessions": "transcripts",
+        "questions": "transcripts"
+      }
+    }
+  ],
+  "lanes": [
+    {
+      "agent": "orchestrator",
+      "model": "claude-opus-5-5",
+      "runs": 202,
+      "costUsd": 737.2216337999998,
+      "unpricedTokens": 0,
+      "timeMs": 4838107619
+    },
+    {
+      "agent": "opus-implementer",
+      "model": "claude-opus-5-5",
+      "runs": 144,
+      "costUsd": 393.87996999999996,
+      "unpricedTokens": 0,
+      "timeMs": 105046659
+    },
+    {
+      "agent": "reviewer",
+      "model": "claude-opus-5-5",
+      "runs": 215,
+      "costUsd": 113.72009580000001,
+      "unpricedTokens": 0,
+      "timeMs": 31948695
+    },
+    {
+      "agent": "researcher",
+      "model": "claude-opus-5-5",
+      "runs": 74,
+      "costUsd": 79.64992759999997,
+      "unpricedTokens": 0,
+      "timeMs": 17150387
+    },
+    {
+      "agent": "orchestrator",
+      "model": "claude-fable-5-2",
+      "runs": 3,
+      "costUsd": 34.18176819999999,
+      "unpricedTokens": 0,
+      "timeMs": 28067963
+    },
+    {
+      "agent": "runner",
+      "model": "claude-sonnet-5-5",
+      "runs": 141,
+      "costUsd": 33.679647300000006,
+      "unpricedTokens": 0,
+      "timeMs": 53818865
+    },
+    {
+      "agent": "expo-code-reviewer",
+      "model": "claude-opus-5-5",
+      "runs": 40,
+      "costUsd": 26.405925999999997,
+      "unpricedTokens": 0,
+      "timeMs": 4206257
+    },
+    {
+      "agent": "ui-runner",
+      "model": "claude-opus-5-5",
+      "runs": 12,
+      "costUsd": 13.1684234,
+      "unpricedTokens": 0,
+      "timeMs": 4204763
+    },
+    {
+      "agent": "general-purpose",
+      "model": "claude-opus-5-5",
+      "runs": 3,
+      "costUsd": 12.922792000000003,
+      "unpricedTokens": 0,
+      "timeMs": 13607204
+    },
+    {
+      "agent": "orchestrator",
+      "model": "claude-sonnet-5-5",
+      "runs": 27,
+      "costUsd": 8.067745499999997,
+      "unpricedTokens": 0,
+      "timeMs": 3992246
+    },
+    {
+      "agent": "orchestrator",
+      "model": "claude-haiku-5-5",
+      "runs": 2,
+      "costUsd": 1.4710226700000004,
+      "unpricedTokens": 0,
+      "timeMs": 1027419
+    },
+    {
+      "agent": "astra-reviewer",
+      "model": "claude-haiku-5-5",
+      "runs": 58,
+      "costUsd": 0.58926376,
+      "unpricedTokens": 0,
+      "timeMs": 22036650
+    },
+    {
+      "agent": "runner",
+      "model": "claude-opus-5-5",
+      "runs": 1,
+      "costUsd": 0.45229440000000004,
+      "unpricedTokens": 0,
+      "timeMs": 121770
+    },
+    {
+      "agent": "codex-runner",
+      "model": "claude-haiku-5-5",
+      "runs": 3,
+      "costUsd": 0.026474169999999998,
+      "unpricedTokens": 0,
+      "timeMs": 1039456
+    },
+    {
+      "agent": "claude-code-guide",
+      "model": "claude-haiku-5-5",
+      "runs": 1,
+      "costUsd": 0.009752084999999999,
+      "unpricedTokens": 0,
+      "timeMs": 25973
+    },
+    {
+      "agent": "web-fetch",
+      "model": "claude-haiku-5-5",
+      "runs": 1,
+      "costUsd": 0.002644685,
+      "unpricedTokens": 0,
+      "timeMs": 13133
+    },
+    {
+      "agent": "orchestrator",
+      "model": "?",
+      "runs": 9,
+      "costUsd": 0,
+      "unpricedTokens": 0,
+      "timeMs": 41591
+    }
+  ],
+  "unpricedModels": [],
+  "pace": {
+    "claude": {
+      "week": null,
+      "five_hour": null,
+      "ahead": false
+    },
+    "codex": {
+      "windows": [
+        {
+          "name": "week",
+          "used": 49,
+          "even": 72.096892,
+          "window_minutes": 10080,
+          "high": false
+        }
+      ],
+      "high": false,
+      "unknown": false
+    }
+  }
+}
