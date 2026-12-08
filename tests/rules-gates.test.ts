@@ -257,7 +257,7 @@ test('rule 70 batches the items of one ledger update and keeps stage and label s
 
 test('the Plan gate of rule 10 records the autonomy level the approval picks, which the operating-model note states in full', () => {
   const plan = section(ruleSource('10-operating-model.md'), '### Plan gate').replace(/\s+/g, ' ');
-  assert.ok(plan.includes('record any autonomy level the answer picks with `ledger notes autonomy <level>`.'), plan);
+  assert.ok(plan.includes('record the autonomy level it picks with `ledger notes autonomy <level>`; change it only when the operator asks.'), plan);
   assert.ok(flatNote('operating-model.md').includes(
     'For a task with no autonomy level and a PR stage, the answer picks the level; record it with `ledger notes autonomy <level>`.',
   ));
