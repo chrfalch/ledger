@@ -116,8 +116,9 @@ function plist({ home, path: searchPath, ledgerRepo }: ServeAgentHost, port: num
   ].join('\n');
 }
 
-const domain = ({ uid }: ServeAgentHost): string => `gui/${uid}`;
-const service = (host: ServeAgentHost): string => `${domain(host)}/${LABEL}`;
+const domain = ({ uid }: Pick<ServeAgentHost, 'uid'>): string => `gui/${uid}`;
+/** The launchd service target of the agent, as `launchctl print` and `launchctl kickstart` take it. */
+export const service = (host: Pick<ServeAgentHost, 'uid'>): string => `${domain(host)}/${LABEL}`;
 
 /** What `launchctl print` says of the agent; undefined while launchd has it not loaded. */
 function printed(host: ServeAgentHost): string | undefined {

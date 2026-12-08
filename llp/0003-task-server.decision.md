@@ -378,6 +378,13 @@ after a pause, as launchd can refuse a bootstrap that comes too soon.
 is loaded. `ledger serve` by hand still works. [observed]
 (tools/ledger/serve-agent.ts, 2026-12-06)
 
+A `ledger deploy --latest` that moves main restarts a loaded agent with
+`launchctl kickstart -k`, as the server holds the old code in memory until it
+stops. The page needs no restart: it builds again on its own when the `web/`
+sources change. A kickstart that fails does not fail the deploy; it adds a
+warning that names the command to run by hand. [observed]
+(tools/ledger/deploy-latest.ts, tools/ledger/web-build.ts)
+
 One hub Mac runs the server for every device. `install --tailscale` writes
 the hub address, `https://<hub name>` with `:<https port>` when that is not
 443, as `serveHub` on the hub's host record

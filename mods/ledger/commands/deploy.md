@@ -12,6 +12,8 @@ are any and nothing in this prompt says what they mean, say in one line that
    - whether main moved: from `from` to `to` when the two differ, or
      already up to date when they are the same;
    - each mod in `reinstalled` and `installed`;
+   - when `restartedServe` is true, that the task page server was restarted,
+     so it runs the new version;
    - each line of `warnings`, with the fix it names.
 
    On `"ok": false`, give the `error` in plain words. It starts with
