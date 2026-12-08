@@ -1,9 +1,10 @@
 import path from 'node:path';
 import { fail, needsOperator } from './failure.js';
 import { isFolder } from './files.js';
-import { parseLedger } from './format.js';
+import { parseLedger, type Section } from './format.js';
 import { mainCheckout } from './git.js';
 import { parseArchiveName } from './paths.js';
+import { KNOWN } from './record.js';
 import { withHint } from './migrate-repo-ids.js';
 import { isRepoKey, repoKey, repoLabel } from './repo-key.js';
 import { keyAndAliases, type Archive, type LedgerStore, type StoredLedger } from './store.js';
@@ -143,4 +144,32 @@ export function linkedLedger(context: Context, name: string): ShownLedger {
 /** The slug of `found` and the key its repo is listed under now, which the task page names it by. */
 export function linkTarget(store: LedgerStore, found: StoredLedger): { slug: string; repo: string } {
   return { slug: parseLedger(found.text).slug ?? found.name, repo: store.aliases.read().get(found.repo) ?? found.repo };
+}
+
+/** A heading without its parenthesised note, as `Plan (approved 2026-11-01)` is `Plan`, in lower case with spaces. */
+const sectionKey = (name: string): string => name.split(' (')[0].toLowerCase().replaceAll('-', ' ');
+const SHORT_NAMES: Readonly<Record<string, string>> = { next: 'next step' };
+const hyphenated = (name: string): string => name.toLowerCase().replaceAll(' ', '-');
+
+/**
+ * The sections of `text` that `names` choose, in that order and each once, without the title line. A known section
+ * the ledger lacks gives nothing; a name neither known nor a heading of `text` fails before anything is chosen.
+ */
+export function sectionText(text: string, names: readonly string[]): string {
+  const { sections } = parseLedger(text);
+  const valid = new Set([...KNOWN, ...sections.map(({ heading }) => heading)].map(sectionKey));
+  const keys = names.map((name) => {
+    const key = sectionKey(name);
+    const full = SHORT_NAMES[key] ?? key;
+    if (!valid.has(full)) fail(`--section "${name}" names no section of this ledger. Use one of: ${[...valid].map(hyphenated).join(', ')}, or next for next-step.`);
+    return full;
+  });
+  const chosen = new Set<Section>(keys.flatMap((key) => sections.filter(({ heading }) => sectionKey(heading) === key)));
+  const lines = text.split('\n');
+  const texts = [...chosen].map(({ start, end }) => {
+    const body = lines.slice(start, end);
+    while (body.at(-1)?.trim() === '') body.pop();
+    return body.join('\n');
+  });
+  return texts.length === 0 ? '' : `${texts.join('\n\n')}\n`;
 }

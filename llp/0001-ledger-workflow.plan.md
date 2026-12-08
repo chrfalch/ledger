@@ -1764,6 +1764,15 @@ Decided 2026-12-06:
   approval, so the child stopped at every clear point. T3 writes the
   relay line, not the model, so only the parent thread can send the
   reply.
+- **D79** `ledger show --section <name>`, repeatable, prints only the named
+  sections, each from its `## ` heading, in the order given and each once,
+  without the title line. A name is a heading in any case, with hyphens for
+  spaces and without its note in brackets; `next` is short for `next-step`.
+  A known section the ledger lacks prints nothing. Any other name fails with
+  exit 1 before anything prints, and lists the names. With `--json`, only
+  `text` changes. Decided on 2026-12-08. Reason: everything a session reads
+  stays in its context, and a session often needs only the plan or the next
+  step.
 
 ## 15. From today to this spec
 
