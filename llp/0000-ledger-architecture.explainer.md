@@ -1679,8 +1679,13 @@ writes the output, the process id and, at the end, the exit code to a run
 directory. The run's shell locks the file `lock` in that directory on a file
 descriptor that Codex inherits. `wait` counts the run as alive while that lock
 is held, not by its process id, which another program can reuse. A process that
-Codex leaves behind with the descriptor open keeps the run alive too. The agent then calls `codex-run wait` in the foreground, again while
-it prints `state: running`, and relays the result. Deploy links `codex-run`
+Codex leaves behind with the descriptor open keeps the run alive too. The shell
+also locks the file `supervisor` on a second descriptor, which Codex does not
+inherit. `wait` blocks on that lock, so it returns once the shell has written
+`done`, even if Codex left a process behind. It blocks on `lock` instead when
+the supervisor is gone without `done`, or when an older run directory has no
+`supervisor` file. The agent then calls `codex-run wait` in the foreground,
+again while it prints `state: running`, and relays the result. Deploy links `codex-run`
 into `~/.local/bin`; `tests/codex-run.test.ts` covers it.
 `rules/60-subagent-mechanics.md` sends every Codex run through such an agent.
 `tests/codex-wrappers.test.ts` pins the wait steps of all four.
