@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { isCompact, openedSize, panelOpenIn, panelSizeIn, type Layout, type PanelSize } from './layout.tsx';
-import type { TaskTab } from './urlstate.ts';
+import { initialPanelSize, isCompact, openedSize, sheetSizeAfter, type Layout, type PanelSize } from './layout.tsx';
+import { parseAddress } from './urlstate.ts';
 
 const LAYOUTS: readonly Layout[] = ['wide', 'split', 'sheet', 'side'];
-const SIZES: readonly PanelSize[] = ['closed', 'peek', 'half', 'full'];
-const VIEWS: readonly TaskTab[] = ['board', 'tree', 'graph'];
 
 describe('isCompact', () => {
   test('only the wide layout has room for every control in a row', () => {
@@ -13,58 +11,39 @@ describe('isCompact', () => {
   });
 });
 
-describe('panelSizeIn', () => {
-  test('the split view folds a panel nobody has opened to its bar under the graph', () => {
-    assert.equal(panelSizeIn('split', 'peek', 'graph'), 'closed');
-  });
+describe('initialPanelSize', () => {
+  const reloaded = (search: string) => initialPanelSize(parseAddress(search, [{ name: 'repo', tabs: ['board'], tasks: [{ slug: 'work', status: 'active', updated: '2026-12-01' }] }]).address);
 
-  test('the split view keeps that panel open under the board and the tree', () => {
-    assert.equal(panelSizeIn('split', 'peek', 'board'), 'peek');
-    assert.equal(panelSizeIn('split', 'peek', 'tree'), 'peek');
-  });
+  test('a task link opens the panel on the task', () => assert.equal(reloaded('?task=work'), 'half'));
+  test('a task link whose panel was hidden opens with it hidden', () => assert.equal(reloaded('?task=work&panel=closed'), 'closed'));
+  test('a link with no task opens with the panel hidden', () => assert.equal(reloaded(''), 'closed'));
+  test('a link with no task whose panel was shown opens with it shown', () => assert.equal(reloaded('?panel=open'), 'half'));
+});
 
-  test('a selection opens the panel under the graph too', () => {
-    assert.equal(panelSizeIn('split', openedSize('peek'), 'graph'), 'half');
-  });
+describe('openedSize', () => {
+  test('a selection opens a hidden panel', () => assert.equal(openedSize('closed'), 'half'));
 
-  test('the split view shows a size the viewer chose as it is, in every view', () => {
-    for (const view of VIEWS) for (const size of ['closed', 'half', 'full'] as const) assert.equal(panelSizeIn('split', size, view), size, `${size} in ${view}`);
-  });
-
-  test('the wide view shows every size as it is, in every view', () => {
-    for (const view of VIEWS) for (const size of SIZES) assert.equal(panelSizeIn('wide', size, view), size, `${size} in ${view}`);
-  });
-
-  test('the sheet and the side drawer fold to their peek, never closed, in every view', () => {
-    for (const layout of ['sheet', 'side'] as const)
-      for (const view of VIEWS) {
-        assert.equal(panelSizeIn(layout, 'closed', view), 'peek', `closed in ${layout}, ${view}`);
-        for (const size of ['peek', 'half', 'full'] as const) assert.equal(panelSizeIn(layout, size, view), size, `${size} in ${layout}, ${view}`);
-      }
+  test('a selection keeps the size of a panel already shown', () => {
+    for (const size of ['half', 'full'] as const) assert.equal(openedSize(size), size);
   });
 });
 
-describe('panelOpenIn', () => {
-  const open = (layout: Layout) => SIZES.filter((size) => panelOpenIn(layout, size));
+describe('sheetSizeAfter', () => {
+  const after = (size: PanelSize, ...gestures: Parameters<typeof sheetSizeAfter>[1][]) => gestures.reduce(sheetSizeAfter, size);
 
-  test('the wide and the split view shut the panel to a bar: every other size shows the details', () => {
-    assert.deepEqual(open('wide'), ['peek', 'half', 'full']);
-    assert.deepEqual(open('split'), ['peek', 'half', 'full']);
+  test('a tap on the handle swaps half and full size', () => {
+    assert.equal(after('half', 'tap'), 'full');
+    assert.equal(after('full', 'tap'), 'half');
   });
 
-  test('the sheet and the side drawer shut the panel to its peek', () => {
-    assert.deepEqual(open('sheet'), ['half', 'full']);
-    assert.deepEqual(open('side'), ['half', 'full']);
+  test('a swipe up grows the sheet to full size and no further', () => {
+    assert.equal(after('half', 'up'), 'full');
+    assert.equal(after('half', 'up', 'up'), 'full');
   });
 
-  test('under the graph, every compact layout keeps a panel nobody has opened shut, and a selection opens it', () => {
-    for (const layout of LAYOUTS.filter(isCompact)) {
-      assert.equal(panelOpenIn(layout, panelSizeIn(layout, 'peek', 'graph')), false, layout);
-      assert.equal(panelOpenIn(layout, panelSizeIn(layout, openedSize('peek'), 'graph')), true, layout);
-    }
-  });
-
-  test('a panel the viewer shut is shut in every layout, under every view', () => {
-    for (const layout of LAYOUTS) for (const view of VIEWS) assert.equal(panelOpenIn(layout, panelSizeIn(layout, 'closed', view)), false, `${layout}, ${view}`);
+  test('a swipe down shrinks the sheet a step, and from half size hides it fully', () => {
+    assert.equal(after('full', 'down'), 'half');
+    assert.equal(after('full', 'down', 'down'), 'closed');
+    assert.equal(after('half', 'down', 'down'), 'closed');
   });
 });

@@ -4,7 +4,7 @@ import { useAddress } from './address.ts';
 import { ConnectionDot } from './connection.tsx';
 import { useLiveBoards, type LiveBoards } from './events.ts';
 import { countedTasks, knownLabels, viewTasks } from './labelfilter.ts';
-import { openedSize, PanelBar, panelOpenIn, panelSizeIn, useLayout, type PanelSize } from './layout.tsx';
+import { initialPanelSize, openedSize, PanelBar, PanelToggle, useLayout, type PanelSize } from './layout.tsx';
 import { NextUpQueue, repoLabel, TaskBoardView, TaskDetail, taskPanelHeading } from './taskboard.tsx';
 import { TaskGraphView } from './taskgraph.tsx';
 import { TaskTreeView } from './tasktree.tsx';
@@ -16,6 +16,8 @@ const TASK_VIEWS: readonly { id: TaskTab; label: string }[] = [
   { id: 'tree', label: 'Tree' },
   { id: 'graph', label: 'Graph' },
 ];
+
+const PANEL_ID = 'details-panel';
 
 /** A repo's task board, by Ledger's repo key. */
 export interface TaskOnlyRepo {
@@ -112,9 +114,10 @@ const linkedParent = (slug: string | undefined, board: TaskBoard): string | unde
 export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask, onPickTask }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const layout = useLayout(rootRef);
-  const [chosenPanelSize, setPanelSize] = useState<PanelSize>(initial.task ? openedSize('peek') : 'peek');
+  const [panelSize, setPanelSize] = useState<PanelSize>(() => initialPanelSize(initial));
+  const panelOpen = panelSize !== 'closed';
+  const panelToggle = useRef<HTMLButtonElement>(null);
   const [view, setView] = useState(initial.tab);
-  const panelSize = panelSizeIn(layout, chosenPanelSize, view);
   const [selected, setSelected] = useState(initial.task);
   const [onlyParent, setOnlyParent] = useState(() => initial.parent ?? linkedParent(initial.task, repo.taskBoard));
   const [statusFilter, setStatusFilter] = useState(initial.status);
@@ -128,13 +131,18 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
   const queued = !board.tasks.some((t) => t.slug === selected);
   const heading = queued ? { title: 'Next up' } : taskPanelHeading(board, selected);
 
-  useAddress({ ...freshAddress(repo.repo), tab: view, task: selected ?? unknownTask, parent, collapsed, status: statusFilter, state: stateFilter, labels: labelFilter, query }, repos);
+  useAddress({ ...freshAddress(repo.repo), tab: view, task: selected ?? unknownTask, parent, collapsed, status: statusFilter, state: stateFilter, labels: labelFilter, query, panel: panelOpen }, repos);
 
   const select = (slug: string | undefined) => {
     setSelected(slug);
     if (!slug) return;
     setPanelSize(openedSize);
     onPickTask();
+  };
+  const resizePanel = (size: PanelSize) => {
+    // The panel leaves with the button that hid it, so the focus would drop to the page.
+    if (size === 'closed') panelToggle.current?.focus();
+    setPanelSize(size);
   };
   const showOnlyParent = (slug: string) => {
     setOnlyParent(slug);
@@ -158,6 +166,7 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
               ))}
             </nav>
           </div>
+          <PanelToggle ref={panelToggle} layout={layout} panelId={PANEL_ID} open={panelOpen} onToggle={() => setPanelSize(panelOpen ? 'closed' : 'half')} />
           <ThemeSwitch />
         </div>
         {notice}
@@ -179,7 +188,7 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
           <TaskGraphView
             board={board}
             layout={layout}
-            panelOpen={panelOpenIn(layout, panelSize)}
+            panelOpen={panelOpen}
             selected={selected}
             onSelect={select}
             onlyParent={parent}
@@ -211,15 +220,17 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
           />
         )}
       </main>
-      <section className="panel" aria-label="Details">
-        <PanelBar layout={layout} size={panelSize} onResize={setPanelSize} title={heading.title} verdict={heading.verdict} />
-        {/* With nothing selected, the panel shows Next up, out of the tasks the parent and label filters let through. */}
-        {queued ? (
-          <NextUpQueue tasks={countedTasks(board.tasks, parent, labelFilter)} onSelect={select} />
-        ) : (
-          <TaskDetail board={board} selected={selected} onSelect={select} onOnlyParent={showOnlyParent} />
-        )}
-      </section>
+      {panelOpen && (
+        <section id={PANEL_ID} className="panel" aria-label="Details">
+          <PanelBar layout={layout} size={panelSize} onResize={resizePanel} title={heading.title} verdict={heading.verdict} />
+          {/* With nothing selected, the panel shows Next up, out of the tasks the parent and label filters let through. */}
+          {queued ? (
+            <NextUpQueue tasks={countedTasks(board.tasks, parent, labelFilter)} onSelect={select} />
+          ) : (
+            <TaskDetail board={board} selected={selected} onSelect={select} onOnlyParent={showOnlyParent} />
+          )}
+        </section>
+      )}
     </div>
   );
 }
