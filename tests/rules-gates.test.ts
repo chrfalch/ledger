@@ -156,10 +156,10 @@ function ledgerPolicy(): string {
   ].join('\n');
 }
 
-test('the ledger notes and the Compact Instructions of rule 10 state policy in 300 to 730 words and point to ledger --help', () => {
+test('the ledger notes and the Compact Instructions of rule 10 state policy in 300 to 750 words and point to ledger --help', () => {
   const sections = ledgerPolicy().replace(/^<!--.*-->$/gm, '');
   const words = sections.split(/\s+/).filter(Boolean).length;
-  assert.ok(words >= 300 && words <= 730, `the ledger sections hold ${words} words`);
+  assert.ok(words >= 300 && words <= 750, `the ledger sections hold ${words} words`);
   assert.match(sections, /`ledger --help`/);
 });
 
@@ -235,6 +235,8 @@ test('the ledger-checkpoint and end-of-task notes state each ledger rule in exac
       '`stage` and `label` still run as separate commands.',
       "Keep cited files small, in the worktree's `.claude/evidence/`, never in the session scratchpad.",
       'Keep the ledger under ~4k tokens.',
+      'Past that, first move long reports, logs and lists to `.claude/evidence/` and cite them.',
+      'Split into child tasks only when the work itself splits.',
     ]],
     ['end-of-task.md', [
       'Never pass `--force`.',
@@ -253,6 +255,36 @@ test('rule 70 batches the items of one ledger update and keeps stage and label s
   for (const sentence of ['Put all the items of one update in one `ledger notes batch`.', '`stage` and `label` still run as separate commands.']) {
     assert.ok(rule.includes(sentence), `rule 70 lacks: ${sentence}`);
   }
+});
+
+test('rule 70 leaves whole-file reads and editing scripts to judgment, and reads one ledger section with --section', () => {
+  const rule = ruleSource('70-context.md').replace(/\s+/g, ' ');
+  for (const sentence of [
+    'Read the whole file when you need most of it, else a range.',
+    'Default to `Edit`; a short script fits where it replaces many edits.',
+    'Run `ledger show --section <name>` only for a part you need, or when a `/ledger:` command says to.',
+  ]) {
+    assert.ok(rule.includes(sentence), `rule 70 lacks: ${sentence}`);
+  }
+});
+
+test('rule 10 and the operating-model note leave in-thread work to judgment, with no line count', () => {
+  assert.ok(flatRule10().includes('**Delegate over do.** Implement yourself only what costs less than briefing it.'), flatRule10());
+  const note = flatNote('operating-model.md');
+  for (const sentence of [
+    'Implement yourself only when writing the brief would cost more than the change.',
+    'Delegation is cost isolation, not capacity; 1M context is not a licence to work in-thread.',
+  ]) {
+    assert.ok(note.includes(sentence), `notes/operating-model.md lacks: ${sentence}`);
+  }
+});
+
+test('no rule or note sets a fixed line limit for reading, editing or working in-thread', () => {
+  const texts = [...[...ruleSources()].map(([name, text]) => [`rules/${name}`, text] as const), ...[...noteSources()].map(([name, text]) => [`notes/${name}`, text] as const)];
+  const found = texts.flatMap(([name, text]) =>
+    ['~50 lines', '~200 lines', 'only a mechanical change'].filter((phrase) => text.replace(/\s+/g, ' ').includes(phrase)).map((phrase) => `${name}: ${phrase}`),
+  );
+  assert.deepEqual(found, []);
 });
 
 test('the Plan gate of rule 10 records the autonomy level the approval picks, which the operating-model note states in full', () => {

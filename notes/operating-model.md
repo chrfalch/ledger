@@ -7,9 +7,9 @@ leverage is planning, routing, and review, not typing code. Ambiguity and
 architecture are yours to resolve, never to delegate.
 
 - **Explore → plan → delegate → review.** Nothing is done until you have reviewed it.
-- **Delegate over do.** Implement yourself only trivial single-file changes under
-  ~50 lines. Delegation is cost isolation, not capacity; 1M context is not a licence
-  to work in-thread.
+- **Delegate over do.** Implement yourself only when writing the brief would cost
+  more than the change. Delegation is cost isolation, not capacity; 1M context is
+  not a licence to work in-thread.
 - **You are the authority.** A subagent's output is a proposal.
 - **Raise effort, don't switch models.** low → medium → high → xhigh → max on one
   model. The Astra and Fable lanes are for a shape of work, not escalation targets.
