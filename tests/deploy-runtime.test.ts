@@ -22,7 +22,7 @@ test('filtered deploy resolves tsx outside the repository without invoking Pytho
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, '');
-  assert.ok(result.stdout.includes('rules    generated, not linked:'));
+  assert.ok(result.stdout.includes('rules    generated with their notes, not linked:'));
   assert.ok(result.stdout.includes('claude   policy keys applied:'));
   assert.ok(readFileSync(path.join(home, '.claude/rules/40-model-routing.md'), 'utf8').includes('opus-5.5'));
 });
@@ -61,22 +61,40 @@ function repoWithExtraNotes(t: TestContext, extras: string[]): string {
   return repo;
 }
 
-test('bin/deploy links every notes/*.md in sorted order, in a dry run and in a narrowed deploy, and skips other files', (t) => {
+test('bin/deploy writes every notes/*.md in sorted order, in a dry run and in a narrowed deploy, and skips other files', (t) => {
   const repo = repoWithExtraNotes(t, ['zz-reference.md', 'aa-reference.md', 'foo.txt']);
   const deploy = [path.join(repo, 'bin/deploy')] as const;
-  const dry = run(freshHome(t), deploy, '--dry-run');
+  const dry = run(freshHome(t), deploy, '--dry-run', '--t3');
   assert.equal(dry.status, 0, dry.stderr);
   const noteLines = dry.stdout.split('\n').filter((line) => line.includes('~/.claude/notes/'));
-  assert.deepEqual(noteLines.map((line) => line.split(/ +/).at(-1)), [
-    '~/.claude/notes/aa-reference.md',
-    '~/.claude/notes/model-routing-rationale.md',
-    '~/.claude/notes/zz-reference.md',
-  ]);
+  const notes = [...readdirSync(path.join(REPO, 'notes')).filter((note) => note.endsWith('.md')), 'aa-reference.md', 'zz-reference.md'].sort();
+  assert.deepEqual(noteLines.map((line) => line.split(/ +/).at(-1)), notes.map((note) => `~/.claude/notes/${note}`));
   const home = freshHome(t);
   const narrowed = run(home, deploy, '--models', 'opus-5.5', '--no-codex', '--no-githooks');
   assert.equal(narrowed.status, 0, narrowed.stderr);
-  assert.equal(readlinkSync(path.join(home, '.claude/notes/aa-reference.md')), path.join(repo, 'notes/aa-reference.md'));
+  const written = path.join(home, '.claude/notes/aa-reference.md');
+  assert.equal(lstatSync(written).isSymbolicLink(), false);
+  assert.equal(readFileSync(written, 'utf8'), '# Extra\n');
   assert.equal(lstatSync(path.join(home, '.claude/notes/foo.txt'), { throwIfNoEntry: false }), undefined);
+});
+
+test('bin/deploy renders the notes as it renders the rules, so a note or a block gated on a feature that is off is left out', (t) => {
+  const repo = repoWithExtraNotes(t, []);
+  writeFileSync(path.join(repo, 'notes/gated-block.md'), '# Gated\n<!-- needs: argent -->\nArgent only\n<!-- /needs -->\nAlways\n');
+  writeFileSync(path.join(repo, 'notes/gated-note.md'), '---\nneeds: argent\n---\nArgent note\n');
+  const deploy = (...args: string[]) => {
+    const home = freshHome(t);
+    const result = run(home, [path.join(repo, 'bin/deploy')], '--no-githooks', ...args);
+    assert.equal(result.status, 0, result.stderr);
+    return path.join(home, '.claude/notes');
+  };
+  const withArgent = deploy();
+  assert.equal(lstatSync(path.join(withArgent, 'gated-block.md')).isSymbolicLink(), false);
+  assert.equal(readFileSync(path.join(withArgent, 'gated-block.md'), 'utf8'), '# Gated\nArgent only\nAlways\n');
+  assert.equal(readFileSync(path.join(withArgent, 'gated-note.md'), 'utf8'), '---\nneeds: argent\n---\nArgent note\n');
+  const withoutArgent = deploy('--no-argent');
+  assert.equal(readFileSync(path.join(withoutArgent, 'gated-block.md'), 'utf8'), '# Gated\nAlways\n');
+  assert.equal(lstatSync(path.join(withoutArgent, 'gated-note.md'), { throwIfNoEntry: false }), undefined);
 });
 
 test('bin/deploy links into the repository by the path it was called through', (t) => {

@@ -83,13 +83,13 @@ for (const shell of shells) {
       const home = freshAgentHome(t);
       snapshot(home, { captured_at: NOW, five_hour: five(85) });
       codex(home, [limits(20, 10080, 2000483840)]);
-      assert.equal(line(home), 'Usage pace: Claude is ahead of pace (5-hour 85% used). Codex: week 20% used, even pace 20%. Route implementation to sol-implementer or astra-implementer, as rules/40-model-routing.md says, and tell the operator.');
+      assert.equal(line(home), 'Usage pace: Claude is ahead of pace (5-hour 85% used). Codex: week 20% used, even pace 20%. Route implementation to sol-implementer or astra-implementer, as ~/.claude/notes/usage-pace.md says, and tell the operator.');
     });
 
     test('weekly ahead routes with unknown Codex and valid prompt JSON', (t) => {
       const home = freshAgentHome(t);
       snapshot(home, { captured_at: NOW, seven_day: week() });
-      assert.equal(line(home), 'Usage pace: Claude is ahead of pace (week 65% used, even pace 50%). Codex usage unknown. Route implementation to sol-implementer or astra-implementer, as rules/40-model-routing.md says, and tell the operator.');
+      assert.equal(line(home), 'Usage pace: Claude is ahead of pace (week 65% used, even pace 50%). Codex usage unknown. Route implementation to sol-implementer or astra-implementer, as ~/.claude/notes/usage-pace.md says, and tell the operator.');
       const result = JSON.parse(run(home, true));
       assert.deepEqual(result.claude.week, { used: 65, even: 50 });
       assert.equal(result.claude.five_hour, null);
@@ -122,7 +122,7 @@ for (const shell of shells) {
         const message = line(home);
         assert.equal(message.includes('Do not switch models.'), high);
         assert.equal(message.includes('Route implementation'), !high);
-        if (high) assert.match(message, /both plans are high and ask what to do/);
+        if (high) assert.match(message, /both plans are high and ask what to do, as ~\/\.claude\/notes\/usage-pace\.md says/);
         if (minutes === 10080 && !high) assert.match(message, /Codex: week 50% used, even pace 50%/);
         const result = JSON.parse(run(home, true));
         assert.equal(result.codex.high, high);

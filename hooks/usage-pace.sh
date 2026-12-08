@@ -95,11 +95,11 @@ context=$(printf '%s' "$result" | jq -r '
   ([if .claude.week != null then "week " + (.claude.week.used | rounded) + "% used, even pace " + (.claude.week.even | rounded) + "%" else empty end,
     if .claude.five_hour != null then "5-hour " + (.claude.five_hour.used | rounded) + "% used" else empty end] | join("; ")) as $claude_parts |
   if .codex.high then
-    "Usage pace: Claude is ahead of pace (" + $claude_parts + ") and Codex is ahead of its pace too (" + (parts(.codex.windows)) + "). Do not switch models. Tell the operator that both plans are high and ask what to do."
+    "Usage pace: Claude is ahead of pace (" + $claude_parts + ") and Codex is ahead of its pace too (" + (parts(.codex.windows)) + "). Do not switch models. Tell the operator that both plans are high and ask what to do, as ~/.claude/notes/usage-pace.md says."
   elif .codex.unknown then
-    "Usage pace: Claude is ahead of pace (" + $claude_parts + "). Codex usage unknown. Route implementation to sol-implementer or astra-implementer, as rules/40-model-routing.md says, and tell the operator."
+    "Usage pace: Claude is ahead of pace (" + $claude_parts + "). Codex usage unknown. Route implementation to sol-implementer or astra-implementer, as ~/.claude/notes/usage-pace.md says, and tell the operator."
   else
-    "Usage pace: Claude is ahead of pace (" + $claude_parts + "). Codex: " + (parts(.codex.windows)) + ". Route implementation to sol-implementer or astra-implementer, as rules/40-model-routing.md says, and tell the operator."
+    "Usage pace: Claude is ahead of pace (" + $claude_parts + "). Codex: " + (parts(.codex.windows)) + ". Route implementation to sol-implementer or astra-implementer, as ~/.claude/notes/usage-pace.md says, and tell the operator."
   end
 ')
 

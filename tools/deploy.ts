@@ -544,7 +544,7 @@ export function deploy(opts: DeployOptions): number {
   const hooks = path.join(claude, 'hooks');
   const notes = path.join(claude, 'notes');
   const manifest = path.join(claude, '.ledger-manifest');
-  // The hash of each rule copy, which tells a copy edited since from deploy's own. Beside the manifest, not in it: older deploys read each manifest line as a path.
+  // The hash of each rule and note copy, which tells a copy edited since from deploy's own. Beside the manifest, not in it: older deploys read each manifest line as a path.
   const hashFile = `${manifest}.sha256`;
   const backup = path.join(claude, 'backups', `deploy-${command('date', ['+%Y-%m-%d-%H%M%S'])}`);
   const githooks = path.join(home, '.config/git/hooks');
@@ -610,8 +610,10 @@ export function deploy(opts: DeployOptions): number {
   // Read also with --kind, so a settings file deploy cannot save into stops it before it writes anything.
   const savedKind = savedMachineKind(home);
   const machine = opts.kind ?? savedKind;
-  if (existsSync(rules) && isWithin(rules, path.join(REPO, 'rules'))) {
-    throw new DeployError(`deploy: ${short(rules)} resolves to ${realpathSync(rules)}, this repo's own rules.\nDeploy writes its rule copies there, so it would overwrite the sources.\nMake ${short(rules)} a folder of its own, then deploy again.`);
+  for (const [deployed, source, noun] of [[rules, 'rules', 'rule'], [notes, 'notes', 'note']] as const) {
+    if (existsSync(deployed) && isWithin(deployed, path.join(REPO, source))) {
+      throw new DeployError(`deploy: ${short(deployed)} resolves to ${realpathSync(deployed)}, this repo's own ${source}.\nDeploy writes its ${noun} copies there, so it would overwrite the sources.\nMake ${short(deployed)} a folder of its own, then deploy again.`);
+    }
   }
 
   const wrote: string[] = [];
@@ -629,7 +631,7 @@ export function deploy(opts: DeployOptions): number {
       : target.startsWith(`${REPO}/`) || target.startsWith(`${realRepo}/`);
     return intoRepo || oldWrote.includes(dst) ? undefined : ' (a symlink outside this repo)';
   };
-  /** Whether dst is a rule copy changed since deploy wrote it, which replacing would lose: a file that holds neither the copy recorded then nor the one written now. */
+  /** Whether dst is a rule or note copy changed since deploy wrote it, which replacing would lose: a file that holds neither the copy recorded then nor the one written now. */
   const editedCopy = (dst: string, hash: string): boolean =>
     lstatSync(dst, { throwIfNoEntry: false })?.isFile() === true && ![copyHashes.get(dst), hash].includes(sha256(readFileSync(dst)));
   /** Copies dst, a link as a link, into this deploy's backup folder under its path from HOME, and gives where. */
@@ -713,7 +715,6 @@ export function deploy(opts: DeployOptions): number {
     planLink(path.join(REPO, 'bin/ledger'), path.join(claude, 'bin/ledger')),
     ...readdirSync(path.join(REPO, 'hooks')).filter((f) => f.endsWith('.sh')).sort().map((hook) => planLink(path.join(REPO, 'hooks', hook), path.join(claude, 'hooks', hook))),
     ...agentHookLinks,
-    ...readdirSync(path.join(REPO, 'notes')).filter((f) => f.endsWith('.md')).sort().map((note) => planLink(path.join(REPO, 'notes', note), path.join(notes, note))),
     ...agents.map((agent) => planLink(path.join(REPO, 'agents', `${agent}.md`), path.join(claude, 'agents', `${agent}.md`))),
     ...(opts.noGithooks ? [] : [
       planLink(path.join(REPO, 'githooks/_chain'), path.join(githooks, '_chain')),
@@ -727,15 +728,19 @@ export function deploy(opts: DeployOptions): number {
   // A separate output directory prevents older, wider selections from being redeployed.
   const out = mkdtempSync(path.join(tmpdir(), 'ledger-rules-'));
   try {
-    const status = buildRules({ src: path.join(REPO, 'rules'), out, features: features.join(',') });
-    if (status !== 0) return status;
-    const copies = markdownFiles(out).map((file) => {
-      const dst = path.join(rules, path.basename(file));
+    const sources = [['rules', rules], ['notes', notes]] as const;
+    for (const [source] of sources) {
+      // A note left out shares its gate with the rule text that points to it, so only the rules left out are named.
+      const status = buildRules({ src: path.join(REPO, source), out: path.join(out, source), features: features.join(','), quiet: source === 'notes' });
+      if (status !== 0) return status;
+    }
+    const copies = sources.flatMap(([source, deployed]) => markdownFiles(path.join(out, source)).map((file) => {
+      const dst = path.join(deployed, path.basename(file));
       const hash = sha256(readFileSync(file));
-      // A rule the last deploy wrote is replaced without asking, a copy or a link alike.
+      // A rule or note the last deploy wrote is replaced without asking, a copy or a link alike.
       const ours = oldWrote.includes(dst);
       return { file, dst, hash, kind: ours ? undefined : ownership(dst), edited: ours && editedCopy(dst, hash) };
-    });
+    }));
     if (!opts.dry) {
       // Every question comes before the first write: a copy written before a refusal misses the manifest, and the next deploy takes it for a file of your own.
       for (const { dst, kind } of copies) if (kind && !replaceOwn(dst, kind, 'a copy deploy generates')) declined.add(dst);
@@ -755,11 +760,11 @@ export function deploy(opts: DeployOptions): number {
           wrote.push(dst);
         }
       } else {
-        mkdirSync(rules, { recursive: true });
         for (const { file, dst, hash, edited } of copies) {
           if (declined.has(dst)) continue;
           if (edited) console.log(`backed up ${short(dst)} to ${short(backUp(dst))}   (it may hold edits of your own)`);
-          // Rules an older deploy linked must be replaced without writing through into the repo.
+          // Rules and notes an older deploy linked must be replaced without writing through into the repo.
+          mkdirSync(path.dirname(dst), { recursive: true });
           command('rm', ['-f', dst]);
           command('cp', [file, dst]);
           copyHashes.set(dst, hash);
@@ -767,7 +772,7 @@ export function deploy(opts: DeployOptions): number {
           wrote.push(dst);
         }
       }
-      console.log('rules    generated, not linked: edits in the repo need another deploy');
+      console.log('rules    generated with their notes, not linked: edits in the repo need another deploy');
       if (!opts.noT3 && !features.includes('t3')) console.log('rules    T3 Code not found, so its parts are left out; --t3 keeps them');
       for (const planned of links) link(planned);
       const onPath = (process.env.PATH ?? '').split(':').some((entry) => entry.replace(/\/+$/, '') === path.join(home, '.local/bin'));
@@ -811,15 +816,16 @@ export function deploy(opts: DeployOptions): number {
           if (machine === undefined && lstatSync(filename, { throwIfNoEntry: false })) wrote.push(filename);
           continue;
         }
-        const rule = filename.startsWith(`${rules}/`);
-        // Deploy writes hooks and notes only as links into the repo; a file or a link of your own in their place is left alone.
-        if (!rule && !isRepoLink(filename, hooks, 'hooks') && !isRepoLink(filename, notes, 'notes')) continue;
-        const edited = rule && editedCopy(filename, copyHashes.get(filename) ?? '');
+        // Older deploys linked notes, so only a note with a recorded hash is a copy deploy wrote.
+        const copy = filename.startsWith(`${rules}/`) || (filename.startsWith(`${notes}/`) && copyHashes.has(filename));
+        // Hooks, and notes before deploy copied them, are written only as links into the repo; a file or a link of your own in their place is left alone.
+        if (!copy && !isRepoLink(filename, hooks, 'hooks') && !isRepoLink(filename, notes, 'notes')) continue;
+        const edited = copy && editedCopy(filename, copyHashes.get(filename) ?? '');
         if (!opts.dry) {
           if (edited) console.log(`backed up ${short(filename)} to ${short(backUp(filename))}   (it may hold edits of your own)`);
           command('rm', ['-f', filename]);
         }
-        console.log(opts.dry ? `remove   ${short(filename)}   (${rule ? 'no longer selected' : 'no longer in the repo'}${edited ? '; deploy would back it up' : ''})` : `removed  ${short(filename)}`);
+        console.log(opts.dry ? `remove   ${short(filename)}   (${copy ? 'no longer selected' : 'no longer in the repo'}${edited ? '; deploy would back it up' : ''})` : `removed  ${short(filename)}`);
       }
     } catch (error) {
       // A failed write leaves in place what this deploy wrote and what the last one wrote: the next deploy must know all of it as its own.
@@ -918,7 +924,8 @@ exits 0.
 
 The contract ships as rule files in ~/.claude/rules/, which Claude Code loads
 for every project. Deploy writes them as copies made for this machine, so an
-edit to a rule in the repo takes effect at the next deploy. T3 Code counts as
+edit to a rule in the repo takes effect at the next deploy. The notes the rules
+point to are written the same way, to ~/.claude/notes/. T3 Code counts as
 found when ~/.t3 is a folder or T3CODE_HOME is set. Your own
 ~/.claude/CLAUDE.md is never touched.
 

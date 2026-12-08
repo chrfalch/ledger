@@ -64,6 +64,7 @@ eight-week measurement put cache reads at 61.5% of the bill and generation at
 13.6%. Opus 5.5 and Sonnet 5 charge $0.20/M for a cache read. Sonnet 5.5 charges
 $0.10/M (pricing page, checked 2026-10-09; the 2026-09-30 table had $0.20).
 
+<!-- needs: gemini-4-neon, t3 -->
 ## Google Gemini (2026-12-01)
 
 US dollars per million tokens. All four models have a 1M context and are
@@ -95,6 +96,7 @@ Sources, read 2026-12-01:
 https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/,
 https://aistudio.google.com/docs/pricing,
 https://deepmind.google/models/gemini/.
+<!-- /needs -->
 
 ## Changes on 2026-11-17
 

@@ -115,7 +115,8 @@ reason=$(printf '%s\n' \
   "" \
   "Get the exact path: run $repo/bin/cc-dd-path <configuration>" \
   "in the folder of the app you build." \
-  "Never put a build folder in the session scratchpad or in /tmp.")
+  "Never put a build folder in the session scratchpad or in /tmp." \
+  "~/.claude/notes/ios-builds.md has the full rules.")
 
 # While the operator's `ledger root on` lasts, allow the call and log it, as tools/ledger/root.ts does for its gates and
 # by its rule: one JSON document whose whole-number sinceEpoch and untilEpoch hold the current second, at most 240 minutes

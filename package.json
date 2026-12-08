@@ -10,6 +10,7 @@
   },
   "scripts": {
     "build:web": "vite build",
+    "eval:rules": "tsx tools/eval-rules.ts",
     "llp": "tsx tools/llp-refs.ts",
     "test": "files=$(tsx tools/quick-tests.ts) && tsx --test $files",
     "test:full": "tsx --test tests/*.test.ts web/src/*.test.ts",

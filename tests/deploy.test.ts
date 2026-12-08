@@ -283,12 +283,16 @@ test('a filtered --dry-run that fails removes its temporary rules directory', (t
 
 const T3_TEXT = ['delegate_task', 'T3', 'gemini-4-neon', 'Antigravity'];
 
-/** The T3-only phrases found in the deployed rules, with line breaks read as spaces. */
+/** Every deployed rule and note, joined. */
+function rulesAndNotesIn(home: string): string {
+  return ['rules', 'notes']
+    .flatMap((folder) => markdownNames(path.join(home, '.claude', folder)).map((name) => readFileSync(path.join(home, '.claude', folder, name), 'utf8')))
+    .join('\n');
+}
+
+/** The T3-only phrases found in the deployed rules and notes, with line breaks read as spaces. */
 function t3TextIn(home: string): string[] {
-  const blob = rulesIn(home)
-    .map((name) => readFileSync(path.join(home, '.claude', 'rules', name), 'utf8'))
-    .join('\n')
-    .replace(/\s+/g, ' ');
+  const blob = rulesAndNotesIn(home).replace(/\s+/g, ' ');
   return T3_TEXT.filter((phrase) => blob.includes(phrase));
 }
 
@@ -824,8 +828,8 @@ test('--force replaces an owned file and backs it up after refusal', (t) => {
 });
 
 function geminiProse(home: string) {
-  const rule = (name: string) => readFileSync(path.join(home, '.claude', 'rules', name), 'utf8');
-  return { neonRow: /^\| gemini-4-neon /m.test(rule('40-model-routing.md')), delegateTask: rule('60-subagent-mechanics.md').includes('delegate_task') };
+  const deployed = rulesAndNotesIn(home);
+  return { neonRow: /^\| gemini-4-neon /m.test(deployed), delegateTask: deployed.includes('delegate_task') };
 }
 
 test('a filtered deploy keeps Gemini through Antigravity only with T3 Code, and --no-antigravity drops it', (t) => {
@@ -841,7 +845,7 @@ test('a filtered deploy keeps Gemini through Antigravity only with T3 Code, and 
   const dropped = withT3();
   const result = run(dropped, DEPLOY, '--no-antigravity');
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /rules    generated, not linked/);
+  assert.match(result.stdout, /rules    generated with their notes, not linked/);
   assert.deepEqual(geminiProse(dropped), { neonRow: false, delegateTask: false });
 
   const withoutT3 = freshHome(t);

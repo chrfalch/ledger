@@ -498,7 +498,7 @@ rules/                    the orchestrator contract, one file per topic
 agents/                   the ten subagents
 docs/                     this documentation
 ledger.template.md        the starting text of each new task ledger
-notes/                    rationale, not rules
+notes/                    rule detail the rules point to, read on demand, and the rationale behind them
 DECISIONS.md              why the setup is shaped this way
 llp/                      design documents, checked by npm run llp
 settings.policy.json      Claude Code keys this repo asserts

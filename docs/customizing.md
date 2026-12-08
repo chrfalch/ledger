@@ -46,11 +46,15 @@ turn.
 - Delete a rule that has stopped being true.
 - Say what to do, not why. The why goes in `DECISIONS.md` or `notes/`.
 - Figures measured from one person's sessions must say so.
+- Detail needed only at one moment goes in a note, `notes/<name>.md`. The rule
+  says when to read it, such as "Before you open a stacked PR, read
+  `~/.claude/notes/stacked-prs.md`." Deploy copies the notes to
+  `~/.claude/notes/`.
 
 ## Gate a rule
 
 Anything that names a model or a tool needs a gate, so a teammate without it
-never reads about it.
+never reads about it. Gates work the same in rules and notes.
 
 A whole file, with YAML frontmatter:
 

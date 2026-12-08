@@ -10,9 +10,10 @@ something and the reason is not obvious from the diff.
 They have no diff, no history and no rollback, and every change needs a manual
 re-upload. A repo gives all four.
 
-**Symlinks for what the repo owns.** The rule files, the agents, the ledger
-template and the notes are symlinked into `~/.claude/`. Editing the repo is
-deploying them, so there is no second step to forget.
+**Symlinks for what the repo owns.** The agents and the ledger template are
+symlinked into `~/.claude/`; the rules and notes are copied per machine (see
+"The contract ships as rules"). Editing the repo is deploying the symlinked
+ones, so there is no second step to forget.
 
 **A policy merge for what it does not own.** `~/.claude/settings.json` and
 `~/.codex/config.toml` hold state the apps write for themselves: plugins,
@@ -167,14 +168,15 @@ symlink by an earlier version is retired on the next deploy, and reported.
 in YAML frontmatter; a block by an HTML comment. Claude Code reads only `paths`
 from a rule's frontmatter and ignores other fields without an error, and it
 strips block-level HTML comments before the content enters context. So the
-markers cost nothing when nothing is filtered. `tools/build-rules.py` holds the
+markers cost nothing when nothing is filtered. `tools/build-rules.ts` holds the
 filter and the vocabulary.
 
 **Symlink by default, generate only when narrowed.** With no selection flag the
 rule files are symlinked, so an edit in the repo is live at once. `--models`,
 `--agents`, `--no-codex`, `--no-argent` and `--no-stacks` make deploy write
 filtered copies instead, and it says so. That trade is the price of selection,
-not a default anyone pays.
+not a default anyone pays. Superseded: every deploy now renders the rules
+(2026-12-05) and the notes (2026-12-08) and writes them as copies.
 
 **Gates name no lane.** Three gates pointed at an agent inside the rule itself,
 so a narrowed deploy left an instruction aimed at nothing. Each gate now states
@@ -194,6 +196,14 @@ editing. Christian's call, 2026-09-25: live with it, and say so in the installer
 files were still listed under Memory files and the canary still answered. They
 reload. Do not re-raise. Still untested: automatic compaction, which with
 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=30` fires far later than a manual one.
+
+**Trimmed, 2026-12-08.** Every session pays for the always-loaded rules, so
+they are cut to at most 1,500 rendered words. They keep the facts a session
+needs at runtime and the rules no hook enforces. The reference text moved to
+`notes/*.md`, which a rule points to and a session reads when it needs it.
+Deploy renders the notes with the same feature gates as the rules and writes
+them to `~/.claude/notes/`. Tests hold this: the word budget, every note a rule
+points to exists, and the gates in rules and notes alike.
 
 ## 2026-09-25 — Prices re-checked
 
@@ -228,7 +238,7 @@ into the repo from the previous unfiltered deploy, so the write followed the lin
 and overwrote the source file. Four rule files lost every gating marker. Caught by
 `git status`, restored with `git checkout`, and nothing reached the remote.
 
-**Three fixes, all of them narrow.** `build-rules.py` unlinks a destination before
+**Three fixes, all of them narrow.** `build-rules.ts` unlinks a destination before
 writing it. `deploy.sh` builds filtered rules into a temp directory and copies them
 in, so its own glob can no longer pick up files an earlier deploy left behind. A
 file the last deploy generated is recognised from the manifest and replaced without
