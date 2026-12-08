@@ -60,7 +60,8 @@ function collapseBlankLineRuns(text: string): string {
   return text.replace(/\n{3,}/g, '\n\n');
 }
 
-export function buildRules({ src, out, features: rawFeatures }: { src: string; out: string; features: string }): number {
+/** Renders every .md file in src into out for these features. `quiet` leaves out the line naming the files not written. */
+export function buildRules({ src, out, features: rawFeatures, quiet = false }: { src: string; out: string; features: string; quiet?: boolean }): number {
   const features = parseNeeds(rawFeatures);
   // applied here so every caller gets it
   for (const [feature, required] of REQUIRES) {
@@ -99,7 +100,7 @@ export function buildRules({ src, out, features: rawFeatures }: { src: string; o
     }
     writeFileSync(dest, rendered);
   }
-  if (skipped.length) console.log(`rules    not written: ${skipped.join(', ')}`);
+  if (skipped.length && !quiet) console.log(`rules    not written: ${skipped.join(', ')}`);
   return 0;
 }
 

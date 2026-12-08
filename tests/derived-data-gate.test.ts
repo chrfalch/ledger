@@ -168,6 +168,12 @@ test('a build folder elsewhere is denied, and the reason names the folder to use
   assert.ok(reason.includes(`${own}/Debug-sim`), reason);
 });
 
+test('the deny reason points to the note that holds the iOS build rules', (t) => {
+  const { root, session } = repositories(t);
+  const reason = assertDenied(gate(root, session.dir, 'xcodebuild -derivedDataPath /tmp/x'));
+  assert.ok(reason.includes('~/.claude/notes/ios-builds.md'), reason);
+});
+
 test('a build folder in Xcode DerivedData is denied', (t) => {
   const { root, session } = repositories(t);
   const old = 'Library/Developer/Xcode/DerivedData/cc-session-123abc-Debug-sim';

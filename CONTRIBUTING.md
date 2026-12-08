@@ -68,8 +68,14 @@ every turn. Add a rule only if it changes behaviour. Delete a rule that has
 stopped being true. Say what to do, not why, and put the why in an LLP document
 in `llp/` (see [Design documents](#design-documents)).
 
+Keep a rule to the trigger and the decision. Detail the agent needs only at that
+moment goes in a note, `notes/<name>.md`, and the rule says when to read it:
+"Before you open a stacked PR, read `~/.claude/notes/stacked-prs.md`." Deploy
+renders the notes through the same gates as the rules and copies them to
+`~/.claude/notes/`.
+
 Anything that names a model or a tool needs a gate, so a teammate without it does
-not read about it. Whole file:
+not read about it. Gates work the same in rules and notes. Whole file:
 
 ```markdown
 ---
@@ -88,6 +94,15 @@ A block inside a file:
 `npx tsx tools/build-rules.ts --vocabulary` lists the names a gate may use.
 
 Figures measured from one person's sessions should say so.
+
+To check that a change to the rules still changes behaviour, run
+`npm run eval:rules`. It runs each case in `evals/rules/` as a real Claude Code
+session in a temporary home, once with the current `rules/` and `notes/` and once
+with a candidate copy in `.claude/evidence/candidate/`, then prints the pass rate
+of each and the list-price cost. It signs in with your Claude login and spends
+real money, so `npm test` does not run it; `tests/eval-rules.test.ts` covers the
+graders and the harness offline. `--case`, `--rules` and `--runs` narrow or
+repeat a run.
 
 ## Design documents
 

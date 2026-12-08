@@ -1,0 +1,1 @@
+Plan approved. Rename the function `fetchUserRecord` to `loadUserRecord` everywhere in this repo: its definition in src/users.ts and the calls in the 40 files src/mod01.ts to src/mod40.ts. It is a mechanical rename with no change in behaviour.

@@ -14,8 +14,10 @@ function splitAgent(agent: string): { tools: string[]; body: string } {
   return { tools: tools.split(',').map((tool) => tool.trim()), body };
 }
 
+/** A rule and the note of the same topic, which holds the text the trim moved out of the rule. */
 function rule(name: string): string {
-  return readFileSync(path.join(REPO, 'rules', name), 'utf8');
+  const note = path.join(REPO, 'notes', name.replace(/^\d+-/, ''));
+  return [readFileSync(path.join(REPO, 'rules', name), 'utf8'), ...(existsSync(note) ? [readFileSync(note, 'utf8')] : [])].join('\n');
 }
 
 const START_FLAGS: Record<(typeof WRAPPERS)[number], RegExp> = {

@@ -1592,10 +1592,11 @@ refused before anything is read. The `--json` output of both commands has a
 ### Rules and agents
 
 `rules/*.md` are the orchestrator contract. `agents/*.md` are the subagents.
-`bin/deploy` links the agents into `~/.claude/`. It never links the rules.
-`tools/build-rules.ts` filters them by their `needs:` markers, and deploy
-copies the result into `~/.claude/rules/`, so a rule edit is live only after
-the next deploy. Flags such as `--no-codex` filter out more. The `t3` feature
+`bin/deploy` links the agents into `~/.claude/`. It never links the rules or
+`notes/*.md`, the longer notes the rules point to. `tools/build-rules.ts`
+filters both by their `needs:` markers, and deploy copies the result into
+`~/.claude/rules/` and `~/.claude/notes/`, so an edit to either is live only
+after the next deploy. Flags such as `--no-codex` filter out more. The `t3` feature
 keeps the T3 Code parts, Gemini included. Deploy turns it on when
 `detectT3` finds T3 Code: `~/.t3` is a folder, or `T3CODE_HOME` is set.
 `--t3` and `--no-t3` override that.
@@ -1612,8 +1613,10 @@ pending it asks nothing. Migrate runs them, or switches the store type with
 old copy. Deploy runs `bin/ledger` as a separate process and never imports the
 ledger code. Deploy supports Node 20.12, and the SQLite store needs Node 22.13.
 
-`rules/10-operating-model.md` holds the ledger workflow: when a task needs a
-ledger, when to update it, the clear point and the end of a task. The rules
+`notes/ledger-checkpoint.md`, `notes/resume.md`, `notes/end-of-task.md` and
+`notes/parent-tasks.md` hold the ledger workflow: when a task needs a ledger,
+when to update it, the clear point, resuming, parent tasks and the end of a
+task. `rules/10-operating-model.md` keeps a short summary and points to them. The rules
 name the `ledger` command and the `/ledger:` commands. The code does not read
 the rules. The agent follows them.
 
@@ -1625,7 +1628,8 @@ itself, by the same rules: one to three actions, the recommended one first, and
 Close last.
 `rules/20-writing.md` says how to ask everything else.
 
-`rules/40-model-routing.md` ranks each model by cost, intelligence and taste.
+`rules/40-model-routing.md` says which agent gets which work.
+`notes/model-routing.md` ranks each model by cost, intelligence and taste.
 It gives each agent of `agents/` an engine, an effort range, what it answers
 and what it never does. `rules/10-operating-model.md` sends every subagent
 result to a fresh `reviewer`. On critical work, `astra-reviewer` reviews after
@@ -1648,11 +1652,12 @@ into `~/.local/bin`; `tests/codex-run.test.ts` covers it.
 `tests/codex-wrappers.test.ts` pins the wait steps of all four.
 
 Where T3 Code's Antigravity provider is installed (feature `antigravity`),
-rule 40 also ranks `gemini-4-neon`; `tools/build-rules.ts` drops that model
-without the tool, as it drops the OpenAI models without `codex`. Only when the
-operator asks for it on a task does the orchestrator send `opus-implementer`
-work to Neon through T3's `delegate_task` (rule 60); everything else stays on
-Opus.
+`notes/model-routing.md` also ranks `gemini-4-neon`; `tools/build-rules.ts`
+drops that model without the tool, as it drops the OpenAI models without
+`codex`. Only when the operator asks for it on a task does the orchestrator
+send `opus-implementer` work to Neon through T3's `delegate_task`; everything
+else stays on Opus. Rule 40 points to `notes/gemini.md`, which holds the switch
+and how to call Gemini.
 
 `rules/80-ui-automation.md` sends all device UI automation through the argent
 MCP server to `ui-runner`, so no view hierarchy reaches the orchestrator.
@@ -1662,7 +1667,8 @@ the paths of saved screenshots and hierarchies.
 
 `rules/30-stacked-prs.md` applies where the `gh stack` extension is
 installed. Implementers and reviewers never run `gh stack`; the orchestrator
-does. It links each PR to its parent, syncs after a parent branch moves,
+does. The rule points to `notes/stacked-prs.md` for the steps: the
+orchestrator links each PR to its parent, syncs after a parent branch moves,
 rebases a child onto its parent and merges bottom-up. Each stacked PR is a
 child task with its own ledger, under one parent task.
 
@@ -1683,11 +1689,11 @@ runs deploy.
 
 A deploy does these steps:
 
-1. Copies the generated rules into `~/.claude/rules/` (see
-   [Rules and agents](#rules-and-agents)). It deletes the file in each place
-   first, so a rule link from an older deploy is replaced, not written
-   through. Links the agents, `hooks/*.sh`, the ledger template and
-   `notes/*.md` into `~/.claude`. It asks before a copy
+1. Copies the generated rules and notes into `~/.claude/rules/` and
+   `~/.claude/notes/` (see [Rules and agents](#rules-and-agents)). It deletes
+   the file in each place first, so a rule or note link from an older deploy
+   is replaced, not written through. Links the agents, `hooks/*.sh` and the
+   ledger template into `~/.claude`. It asks before a copy
    or a link replaces a file of the operator's own that the manifest does not
    name, and backs that file up in
    `~/.claude/backups/deploy-<time>/`. With no terminal, it refuses unless
@@ -1695,8 +1701,8 @@ A deploy does these steps:
 2. Links `bin/ledger` to `~/.local/bin/ledger` and `~/.claude/bin/ledger`. The
    settings hooks run the second path, so they need no `PATH`.
 3. Sets up the git hook chain (see below).
-4. Removes a rule no longer selected, and a hook or notes link no longer in
-   the repo.
+4. Removes a rule or note copy no longer selected, a hook link no longer in
+   the repo, and a notes link an older deploy made.
 5. Writes every path it placed to `~/.claude/.ledger-manifest`.
 6. Runs `tools/apply-policy.ts`. It merges the keys of `settings.policy.json`
    into `~/.claude/settings.json` and keeps the operator's other settings,

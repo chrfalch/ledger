@@ -95,7 +95,7 @@ through. `ledger --help` lists its commands: `deploy`, and the read-only
 | `--agents a,b,c` | Deploy only the agents named. |
 | `--models a,b` | Keep only these models in the routing rules. |
 | `--force` | Replace a file of your own without asking. |
-| `--revert` | Remove the links and rule copies the last deploy made, and restore the newest backup. |
+| `--revert` | Remove the links, rule copies and note copies the last deploy made, and restore the newest backup. |
 | `--migrate` | Run the pending moves of stored task data, and deploy no files. With `--dry-run`, only list them. |
 | `--help` | Print the flag list. |
 
@@ -206,15 +206,15 @@ later turn.
 
 ## What deploy owns
 
-Owned outright, and placed in `~/.claude/`. The rules are copies made for this
-machine: edit a rule in the repo, then deploy again. The rest are
+Owned outright, and placed in `~/.claude/`. The rules and notes are copies made for
+this machine: edit one in the repo, then deploy again. The rest are
 symlinks, so an edit to them in the repo is live at once:
 
 | Path | Location |
 |---|---|
 | `rules/*.md` | `~/.claude/rules/` (copies) |
 | `ledger.template.md` | `~/.claude/ledger.template.md` |
-| `notes/*.md` | `~/.claude/notes/` |
+| `notes/*.md` | `~/.claude/notes/` (copies) |
 | `agents/*.md` | `~/.claude/agents/` |
 
 **Your own `~/.claude/CLAUDE.md` is never touched.** The contract ships as rule
@@ -410,9 +410,10 @@ bin/deploy --revert
 ```
 
 Revert removes each file the last deploy recorded in `~/.claude/.ledger-manifest`:
-the symlinks into this repo and the rule copies. Then it restores the newest
-backup directory. It restores each file as it was at that deploy, so local edits
-made since are lost. Older backups stay in `~/.claude/backups/`.
+the symlinks into this repo, the rule copies and the note copies. Then it
+restores the newest backup directory. It restores each file as it was at that
+deploy, so local edits made since are lost. Older backups stay in
+`~/.claude/backups/`.
 
 Revert does not remove the ledger mod. The mod lives in Claude Code's own
 plugin state, not in a file deploy links. To remove it, run:

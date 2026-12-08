@@ -9,6 +9,9 @@ import { activeFile, git, hasLedgerFile, home, ledger, ok, readLedgerFile, repos
 
 const read = (file: string) => readFileSync(path.join(REPO, file), 'utf8').replace(/\s+/g, ' ');
 
+/** A rule section and the named notes after it, as the trim moved most of each section's text into notes. */
+const withNotes = (section: string, ...names: string[]) => [section, ...names.map((name) => read(`notes/${name}.md`))].join(' ');
+
 test('/ledger:task continues in this session when there is no current ledger', () => {
   const task = read('mods/ledger/commands/task.md');
   assert.match(task, /`ledger show` succeeds in the working directory/);
@@ -51,12 +54,12 @@ test('/ledger:help says /ledger:task starts the task at once without a current l
   assert.match(line, /With no current ledger, it starts the task at once and continues in this session/);
 });
 
-/** The rule 10 Checkpoint gate bullet that starts with `start`, up to the next bullet or heading. */
-function checkpointBullet(start: string): string {
-  const gate = read('rules/10-operating-model.md').match(/### Checkpoint gate.*?### /)?.[0] ?? '';
-  const from = gate.indexOf(`- ${start}`);
+/** The bullet of the named note that opens with `start`, up to the next bullet or heading. */
+function checkpointBullet(start: string, note: string): string {
+  const text = read(`notes/${note}.md`);
+  const from = text.indexOf(`- ${start}`);
   if (from === -1) return '';
-  const rest = gate.slice(from + 2);
+  const rest = text.slice(from + 2);
   const end = rest.search(/ - |### /);
   return rest.slice(0, end === -1 ? undefined : end);
 }
@@ -87,7 +90,7 @@ test('the README /ledger:all row describes the one table ledger list prints', ()
 });
 
 test('the new-work rule makes work outside the ledger goal a new task', () => {
-  const bullet = checkpointBullet('Work outside the ledger');
+  const bullet = checkpointBullet('Work outside the ledger', 'ledger-checkpoint');
   assert.match(bullet, /Work outside the ledger's goal is a new task \(`\/ledger:task <what the task is>`\)/);
   assert.match(bullet, /If unclear, ask in one line/);
 });
@@ -134,7 +137,7 @@ test('the installation guide no longer says /ledger:update starts a task', () =>
   assert.doesNotMatch(read('docs/installation.md'), /When there is no ledger, it starts a task/);
 });
 
-const planGate = () => read('rules/10-operating-model.md').match(/### Plan gate.*?### /)?.[0] ?? '';
+const planGate = () => withNotes(read('rules/10-operating-model.md').match(/### Plan gate.*?### /)?.[0] ?? '', 'operating-model', 'parent-tasks');
 
 test('the Plan gate requires a parent task for two or more separately shipped parts, before child work', () => {
   const gate = planGate();
@@ -153,9 +156,9 @@ test('the Plan gate makes the current task the first child task', () => {
 });
 
 test('the parent task rule states both directions', () => {
-  const bullet = checkpointBullet('**Hard rule:**');
+  const bullet = checkpointBullet('**Hard rule:**', 'parent-tasks');
   assert.match(bullet, /a parent task only for work that ships as two or more separate PRs or merges/);
-  assert.match(bullet, /Retiring a child updates the parent ledger\. Write its `## Report` first\./);
+  assert.match(checkpointBullet('**End of task.**', 'end-of-task'), /Retiring a child updates the parent ledger\. Write its `## Report` first\./);
   assert.match(planGate(), /two or more parts that ship separately/);
 });
 
@@ -171,15 +174,15 @@ test('the Plan gate asks for approval only for a task with more than one file or
 
 // The finalize question's options come from `ledger task gate finalize`; tests/ledger-gates.test.ts covers them.
 test('a finished task ends with a Retire or Keep question, then a tick list of the other options', () => {
-  assert.match(checkpointBullet('**Resume.**'), /When every plan step is done, run `ledger task gate pr` and its `autonomy\.run`, before any question\./);
-  const bullet = checkpointBullet('**End of task.**');
+  assert.match(checkpointBullet('**Resume.**', 'resume'), /When every plan step is done, run `ledger task gate pr` and its `autonomy\.run`, before any question\./);
+  const bullet = checkpointBullet('**End of task.**', 'end-of-task');
   assert.match(bullet, /When a task becomes done, [^]*ask the questions `ledger task gate finalize` prints, in one widget\. Each chosen option is the operator's approval to run it; Keep retires nothing\./);
   assert.match(bullet, /Start the next task, if ticked\./);
   assert.doesNotMatch(bullet, /Finalize <parent>/);
   assert.match(bullet, /Each chosen option is the operator's approval to run it; Keep retires nothing\./);
 });
 
-const askingTheOperator = () => read('rules/20-writing.md').match(/### Asking the operator.*?## /)?.[0] ?? '';
+const askingTheOperator = () => withNotes(read('rules/20-writing.md').match(/### Asking the operator.*?## /)?.[0] ?? '', 'asking-the-operator');
 
 test('the writing rule takes the widget of each gate ledger task gate knows from it', () => {
   const section = askingTheOperator();
@@ -203,35 +206,35 @@ test('the writing rule asks in plain text during a walkthrough of a document', (
 });
 
 test('the writing rule starts an open-answer question with ❓ and keeps the walkthrough exception', () => {
-  const marks = read('rules/20-writing.md').match(/## Result status marks.*?## /)?.[0] ?? '';
+  const marks = withNotes(read('rules/20-writing.md').match(/## Result status marks.*?## /)?.[0] ?? '', 'writing-for-humans');
   assert.match(marks, /Start any other question you ask the user with ❓\. Such a question has an open answer, such as a name or a value/);
   assert.match(marks, /except during a walkthrough/);
 });
 
 test('the end-of-task retires leave the worktree only when needed and never retire an unmerged branch', () => {
-  const bullet = checkpointBullet('**End of task.**');
+  const bullet = checkpointBullet('**End of task.**', 'end-of-task');
   assert.match(bullet, /`ExitWorktree` with `keep`, if a retire removes this session's worktree\./);
   // The dry run names an unmerged branch as a problem; tests/ledger-core-retire.test.ts covers the refusal.
   assert.match(bullet, /Stop on any problem it names, and say what is missing\./);
 });
 
 test('ticked options run in a fixed order: dry runs, leave the worktree, retires, then /ledger:go', () => {
-  const bullet = checkpointBullet('**End of task.**');
+  const bullet = checkpointBullet('**End of task.**', 'end-of-task');
   const order = ['1. Run `/ledger:retire <slug> --dry-run`', '`ExitWorktree` with `keep`', '3. Retire each ticked task, this task first.', '4. Start the next task, if ticked.'].map(step => bullet.indexOf(step));
   assert.ok(order.every(at => at >= 0), `missing step: ${JSON.stringify(order)}`);
   assert.deepEqual([...order].sort((a, b) => a - b), order);
 });
 
 test('an end-of-task retire sends the wake line it prints, with or without T3 Code', () => {
-  const bullet = checkpointBullet('**End of task.**').replace(/\s+/g, ' ');
+  const bullet = checkpointBullet('**End of task.**', 'end-of-task').replace(/\s+/g, ' ');
   assert.match(bullet, /3\. Retire each ticked task, this task first\. Send any printed wake line\. 4\./);
 });
 
 test('the agent retires without --force after a dry run', () => {
-  const archiving = read('rules/10-operating-model.md').match(/### Archiving a ledger.*?### /)?.[0] ?? '';
+  const archiving = withNotes(read('rules/10-operating-model.md').match(/### Archiving a ledger.*?### /)?.[0] ?? '', 'end-of-task');
   assert.match(archiving, /Never pass `--force`/);
   assert.match(archiving, /Retire a parent task only after all its child tasks are retired/);
-  const endOfTask = checkpointBullet('**End of task.**');
+  const endOfTask = checkpointBullet('**End of task.**', 'end-of-task');
   assert.match(endOfTask, /Run `\/ledger:retire <slug> --dry-run` for each ticked retire\. Stop on any problem it names/);
   assert.doesNotMatch(endOfTask, /Retire this task, then/);
   assert.match(endOfTask, /Ask before you discard any change/);
@@ -246,11 +249,11 @@ test('no rule says only the operator runs a retire', () => {
 });
 
 test('starting or resuming a task shows the operator its task tree', () => {
-  assert.match(checkpointBullet('**Resume.**'), /If the task has a parent or children, show its tree with `\/ledger:parent <parent>`\./);
+  assert.match(checkpointBullet('**Resume.**', 'resume'), /If the task has a parent or children, show its tree with `\/ledger:parent <parent>`\./);
 });
 
 test('resuming continues from the ledger for go, go <slug> and a backlog task', () => {
-  const bullet = checkpointBullet('**Resume.**');
+  const bullet = checkpointBullet('**Resume.**', 'resume');
   assert.match(bullet, /On "go" or `go <slug>`, continue from the ledger's Next step\./);
   assert.match(bullet, /With several ledgers, "go" first asks which task\./);
   assert.match(bullet, /`go <slug>` never asks: it enters the ledger's Location with `EnterWorktree`, unless already there\./);
@@ -266,7 +269,7 @@ test('/ledger:help says /ledger:next of a child task hands control back to its p
 });
 
 test('a finished child task hands back to its parent: it retires itself, sends the wake line and stops', () => {
-  const bullet = checkpointBullet('**End of task.**').replace(/\s+/g, ' ');
+  const bullet = checkpointBullet('**End of task.**', 'end-of-task').replace(/\s+/g, ' ');
   assert.match(bullet, /Then always ask the questions `ledger task gate finalize` prints/);
   assert.match(bullet, /A child retires, sends any printed wake line and stops; it starts no sibling and finalizes no parent\./);
   assert.match(bullet, /No parent and no child left: say the tree is done\./);
