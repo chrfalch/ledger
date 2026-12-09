@@ -163,27 +163,34 @@ test('the ledger notes and the Compact Instructions of rule 10 state policy in 3
   assert.match(sections, /`ledger --help`/);
 });
 
-test('the ledger-checkpoint note asks the clear point with the question widget, and neither it nor rule 10 types it as a sentence', () => {
-  const checkpoint = flatNote('ledger-checkpoint.md');
-  assert.match(checkpoint, /clear point is a question asked with the question widget \(AskUserQuestion\)/i);
-  assert.ok(!checkpoint.includes(OLD_CLEAR_POINT));
-  assert.ok(!flatRule10().includes(OLD_CLEAR_POINT));
+test('neither the ledger-checkpoint note nor rule 10 types the clear point as a sentence or requires the clear-point question', () => {
+  for (const text of [flatNote('ledger-checkpoint.md'), flatRule10()]) {
+    assert.ok(!text.includes(OLD_CLEAR_POINT));
+    assert.doesNotMatch(text, /Ask it after each review verdict|Then ask:/);
+  }
 });
 
-test('the ledger-checkpoint note offers the clear point after each review verdict with work left, rejected ones included', () => {
+test('the ledger-checkpoint note continues after each review verdict with work left, rejected ones included', () => {
   const checkpoint = flatNote('ledger-checkpoint.md');
-  assert.match(checkpoint, /after each review verdict with work left/i);
-  assert.match(checkpoint, /rejected verdict/i);
+  assert.match(checkpoint, /after each review verdict with work left, a rejected verdict too[^.]*continue/i);
 });
 
-test('rule 10 offers the clear point when a size reminder arrives', () => {
-  assert.match(flatRule10(), /size reminder/i);
+test('rule 10 answers a size reminder with one closing line that suggests /ledger:next', () => {
+  assert.match(flatRule10(), /size reminder[^.]*one line[^.]*`\/ledger:next`/i);
 });
 
 test('rule 10 names the three clear-point options in order', () => {
   const rule = flatRule10();
   const labels = ['"Save, clear and continue (Recommended)"', '"Not now"', '"Close"'];
   const positions = labels.map((label) => rule.indexOf(label));
+  assert.ok(positions.every((position) => position >= 0), `missing a label: ${positions}`);
+  assert.deepEqual([...positions].sort((a, b) => a - b), positions);
+});
+
+test('the ledger-checkpoint note names the three clear-point options in order', () => {
+  const note = flatNote('ledger-checkpoint.md');
+  const labels = ['"Save, clear and continue (Recommended)"', '"Not now"', '"Close"'];
+  const positions = labels.map((label) => note.indexOf(label));
   assert.ok(positions.every((position) => position >= 0), `missing a label: ${positions}`);
   assert.deepEqual([...positions].sort((a, b) => a - b), positions);
 });
@@ -216,11 +223,13 @@ test('the ledger-checkpoint note accepts and finishes after the last review verd
   assert.match(flatNote('ledger-checkpoint.md'), /After the last review verdict, accept; no clear point\./);
 });
 
-test('/ledger:update ends a cycle with work left on the clear-point widget question', () => {
+test('/ledger:update asks no clear-point question, writes one line saying the ledger is updated, and leaves the last line for the size advice', () => {
   const update = readFileSync(path.join(REPO, 'mods/ledger/commands/update.md'), 'utf8').replace(/\s+/g, ' ');
   assert.ok(!update.includes(OLD_CLEAR_POINT));
-  assert.match(update, /AskUserQuestion/);
-  assert.match(update, /"Save, clear and continue \(Recommended\)"/);
+  assert.doesNotMatch(update, /AskUserQuestion|clear-point question/);
+  assert.match(update, /Write one line saying the ledger is updated\. Then, .* continue with the next step\./);
+  assert.match(update, /Leave the last line of your reply for the size advice, if any\./);
+  assert.doesNotMatch(update, /end your reply with one line saying the ledger is updated/i);
 });
 
 test('the ledger-checkpoint note tells the operator how to clear when /ledger:next cannot', () => {
@@ -513,7 +522,7 @@ test('rule 10 reads the same with and without t3, it and its notes name no T3 to
   assert.deepEqual(steps, ['1.', '2.', '3.', '4.']);
 });
 
-const PIPELINE = 'Pipeline: investigate → resolve ambiguity → plan → ledger → red tests → implement (effort stated) → verify (runner) → review (reviewer) → clear point if more remains → you accept.';
+const PIPELINE = 'Pipeline: investigate → resolve ambiguity → plan → ledger → red tests → implement (effort stated) → verify (runner) → review (reviewer) → next step if more remains → you accept.';
 
 test('the model-routing note holds exactly one pipeline line, with its stages and agents in order', () => {
   const sources = [...[...ruleSources()].map(([name, text]) => [`rules/${name}`, text]), ...[...noteSources()].map(([name, text]) => [`notes/${name}`, text])];

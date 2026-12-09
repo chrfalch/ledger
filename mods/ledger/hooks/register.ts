@@ -1,6 +1,6 @@
 import type { EngineInterface, PluginState, Register, ToolCallResult } from 'claude-code'
 
-import { ledgerAnswer, ledgerBin, ledgerJson, ledgerText, type Answered, LONG_TIMEOUT_MS, message, METER_TIMEOUT_MS, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type Metered, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
+import { CLEAR_POINT_TIMEOUT_MS, ledgerAnswer, ledgerBin, ledgerJson, ledgerText, type Answered, LONG_TIMEOUT_MS, message, METER_TIMEOUT_MS, ownTask, readSession, type AutoPruned, type Claimed, type Cleaned, type Metered, type OwnTask, type Parked, type RetirePlan, type Session, type Shown, type Started, type Touched } from './cli'
 import {
   claimFailedMessage,
   claimNeedsOperatorMessage,
@@ -22,6 +22,7 @@ import {
   isGoArgs,
   isNewSlug,
   lookupFailedMessage,
+  midTurnClearPointReminder,
   needsOperatorLine,
   NEXT_FROM_SUBAGENT,
   nextAfterSwitchMessage,
@@ -564,21 +565,59 @@ async function titleSession($: EngineInterface, title: string): Promise<void> {
   } catch {}
 }
 
-/**
- * Marks a clear-point offer once the context reaches this session's threshold, unless an agent runs: a clear would cut it
- * off. The offer is only advice, so a failure skips it, as a failed rename does.
- */
+/** The context size once it reaches this session's next clear point. */
+async function clearPointDue($: EngineInterface, every: number): Promise<{ sessionId: string; tokens: number } | undefined> {
+  if (every <= 0) return undefined
+  const { tokens } = (await $.session.usage()).context
+  if (tokens === undefined) return undefined
+  const sessionId = await $.session.id()
+  const { value } = await $.state.get(clearPoint)
+  return tokens < (value?.sessionId === sessionId ? value.threshold : every) ? undefined : { sessionId, tokens }
+}
+
+/** No clear point is offered while an agent runs: a clear would cut it off. */
+const agentRuns = async ($: EngineInterface): Promise<boolean> => (await $.agent.list()).some(({ status }) => status === 'running')
+
+/** Marks a clear-point offer for the next prompt. The offer is only advice, so a failure skips it, as a failed rename does. */
 async function markClearPoint($: EngineInterface, every: number): Promise<void> {
-  if (every <= 0) return
   try {
-    const { tokens } = (await $.session.usage()).context
-    if (tokens === undefined) return
-    const sessionId = await $.session.id()
-    const { value } = await $.state.get(clearPoint)
-    if (tokens < (value?.sessionId === sessionId ? value.threshold : every)) return
-    if ((await $.agent.list()).some(({ status }) => status === 'running')) return
-    await $.state.set(clearPoint, { sessionId, threshold: tokens + every, pending: tokens })
+    const due = await clearPointDue($, every)
+    if (due !== undefined && !(await agentRuns($))) await $.state.set(clearPoint, { sessionId: due.sessionId, threshold: due.tokens + every, pending: due.tokens })
   } catch {}
+}
+
+/**
+ * Set when a tool call of this turn passed the clear point while an agent ran, or in a session with an armed switch or
+ * with no unfinished task of its own, so neither the later calls of the turn nor its end list the agents or look the
+ * session up again. The turn end resets it. It assumes the hooks module is loaded once per session, as switchStarting does.
+ */
+let clearPointQuiet = false
+
+/** The last mid-turn check, which the next one waits for, so tool calls that overlap cannot both pass one clear point. */
+let clearPointCheck: Promise<unknown> = Promise.resolve()
+
+function checkClearPointInTurn($: EngineInterface, every: number): Promise<string | undefined> {
+  const advice = clearPointCheck.then(() => midTurnClearPoint($, every))
+  clearPointCheck = advice.catch(() => undefined)
+  return advice
+}
+
+/**
+ * The advice for a tool result once the context passes the clear point in the middle of a turn. It is marked as given,
+ * so neither the turn end nor the next prompt repeats it. Only past the clear point does it read the arm and the session.
+ */
+async function midTurnClearPoint($: EngineInterface, every: number): Promise<string | undefined> {
+  if (clearPointQuiet) return undefined
+  const due = await clearPointDue($, every)
+  if (due === undefined) return undefined
+  const session = (await agentRuns($)) || (await $.state.get(armed)).value ? undefined : await readSession($, CLEAR_POINT_TIMEOUT_MS)
+  const own = session?.ok ? ownTask(session) : undefined
+  if (own === undefined || own.finished) {
+    clearPointQuiet = true
+    return undefined
+  }
+  await $.state.set(clearPoint, { sessionId: due.sessionId, threshold: due.tokens + every, pending: null })
+  return midTurnClearPointReminder(due.tokens)
 }
 
 /** The context size of this session's marked offer, which the prompt now carries; `undefined` when there is none. */
@@ -1022,13 +1061,18 @@ export const register: Register = (on, options) => {
 
   // Any tool may open a PR, so this hook has no filter. The mark is set before the call, as its result does not tell
   // whether a PR was made; the turn end asks gh. A subagent's call counts too: its PR is the session task's.
+  // Mid-turn, a tool result is the only way to reach the model, so any main-session result may carry the clear-point advice.
   on('tool.call', async ($, e, next) => {
     if (opensPr(e.tool, 'command' in e ? e.command : undefined)) {
       try {
         await $.state.set(prOpened, { sessionId: await $.session.id() })
       } catch {}
     }
-    return next(e)
+    const ran = await next(e)
+    // A person's No at the permission prompt is an error result much like any other, so no error result carries the advice.
+    if (e.agentId !== undefined || ran.deny !== undefined || ran.isError === true) return ran
+    const advice = await checkClearPointInTurn($, clearPointTokens).catch(() => undefined)
+    return advice === undefined ? ran : { ...ran, context: [...(ran.context ?? []), advice] }
   })
 
   // The first word names another task only when a live task of this repo has that slug; otherwise it is part of the reason. A slug of
@@ -1076,6 +1120,8 @@ export const register: Register = (on, options) => {
   // $.command.run and $.prompt.submit must not be awaited inside a command.run hook, so the clear waits for the turn's end.
   on('turn.complete', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
+    const quietTurn = clearPointQuiet
+    clearPointQuiet = false
     // A pick answers the question of this turn only. Each reset is its own try, so neither failure leaves the other pick
     // standing or skips the turn's end; the take-over pick goes first, as it ends another session's claim.
     await $.state.set(takeOverApproved, null).catch(() => undefined)
@@ -1093,7 +1139,8 @@ export const register: Register = (on, options) => {
     // An armed turn does not rename: the session is still in the old task, and the turn of `go <slug>` renames.
     // It prunes through cleanUp instead, so each turn prunes at most once.
     if (!value || ended) {
-      if (e.reason === 'answer' && stopped !== true) await finishTurn($, clearPointTokens)
+      // A tool call of a quiet turn has checked the clear point already, so its end offers none.
+      if (e.reason === 'answer' && stopped !== true) await finishTurn($, quietTurn ? 0 : clearPointTokens)
       return next(e)
     }
     const typed = isTypedSwitch(value)

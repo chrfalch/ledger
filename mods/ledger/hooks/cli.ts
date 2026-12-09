@@ -8,6 +8,9 @@ export const LONG_TIMEOUT_MS = 600_000
 /** A question box waits on its meter call before it hands the answer back, so a slow ledger must not hold the box up. */
 export const METER_TIMEOUT_MS = 3_000
 
+/** Every later tool call of a turn waits on the mid-turn clear-point check, so a slow ledger must not hold the turn up. */
+export const CLEAR_POINT_TIMEOUT_MS = 3_000
+
 export const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 const parentFolder = (folder: string): string => folder.slice(0, folder.lastIndexOf('/')) || '/'
@@ -107,8 +110,8 @@ type Ref = { slug: string; main: string }
 export type Session = { folder: string; removed: boolean; main?: string; repo?: string; own: boolean; title?: string; ledgers: ListedTask[] }
 
 /** The ledgers this session works on. The folder is an argument, so a removed one is reported rather than a failed start. */
-export async function readSession($: EngineInterface): Promise<Answer<Session>> {
-  return ledgerJson<Session>($, ['session', await $.session.cwd()])
+export async function readSession($: EngineInterface, timeoutMs?: number): Promise<Answer<Session>> {
+  return ledgerJson<Session>($, ['session', await $.session.cwd()], timeoutMs)
 }
 
 export type OwnTask = ListedTask & { worktree: string }

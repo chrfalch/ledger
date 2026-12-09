@@ -269,12 +269,16 @@ export const handBackHint = (child: string, parent: string): string => `${child}
 export const CLEAR_POINT_OPTION = 'Save, clear and continue'
 
 export const clearPointReminder = (tokens: number): string =>
-  `The context has passed ${tokens.toLocaleString('en-US')} tokens. End this turn with the clear-point question, asked with AskUserQuestion. Its options: "${CLEAR_POINT_OPTION} (Recommended)", "Not now" and "Close".`
+  `The context has passed ${tokens.toLocaleString('en-US')} tokens. End your reply with one plain line that says so and that the operator can type \`/ledger:next\` to save, clear and continue.`
+
+/** The advice a tool result carries when the context passes the clear point in the middle of a turn. */
+export const midTurnClearPointReminder = (tokens: number): string =>
+  `The context has passed ${tokens.toLocaleString('en-US')} tokens. Finish the step you are on, then end your turn. Make the last line of your reply one plain line that says the session has passed ${tokens.toLocaleString('en-US')} tokens and that the operator can type \`/ledger:next\` to save, clear and continue.`
 
 export function typedOnlyMessage(command: string, args: string): string {
   const typed = [`/${command}`, args.trim().replace(/\s+/g, ' ')].filter(part => part !== '').join(' ')
   if (command === 'ledger:next')
-    return `/ledger:next runs only when the operator types it, or right after the operator picks "${CLEAR_POINT_OPTION}" in the clear-point question box. Ask the clear-point question, or ask the operator to type \`${typed}\`.`
+    return `Ask the operator to type \`${typed}\`. /ledger:next runs only when the operator types it, or right after the operator picks "${CLEAR_POINT_OPTION}" in a clear-point question box.`
   return `/${command} runs only when the operator types it. Ask the operator to type \`${typed}\`.`
 }
 
