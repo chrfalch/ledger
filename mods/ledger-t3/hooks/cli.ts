@@ -53,11 +53,21 @@ export type DispatchCandidate = { host: string; here: boolean; busy: number | nu
 
 /**
  * `ledger dispatch pick --json`: no pick for a task not in the backlog; else the machine, why the pick asks though
- * dispatch.auto is on, each candidate's load, and the task a launch there starts.
+ * dispatch.auto is on, each candidate's load, the task a launch there starts, and the machines left out, with the pick of
+ * each one an operator who names it may override.
  */
 export type Picked =
   | { pick: null }
-  | { pick: DispatchPick | LocalPick; ask: boolean; askReason?: string; candidates: DispatchCandidate[]; alternatives?: (DispatchPick | LocalPick)[]; task: DispatchTask }
+  | {
+      pick: DispatchPick | LocalPick
+      ask: boolean
+      askReason?: string
+      candidates: DispatchCandidate[]
+      alternatives?: (DispatchPick | LocalPick)[]
+      excluded?: { host: string; reason: string }[]
+      overridable?: { pick: DispatchPick; reason: string }[]
+      task: DispatchTask
+    }
 
 /** This machine, as `ledger dispatch pick` picks it, with the thread's settings; `runtimeMode` when its host has one set. */
 export type LocalPick = { host: string; here: true; model: string; provider: string; runtimeMode?: string }

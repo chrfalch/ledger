@@ -114,17 +114,49 @@ value:
 3. "Close", described as starting nothing. If picked, say that nothing
    changed, and stop.
 
-The operator may also type another machine's name in the Other box, such as
-"start in <machine> instead". That answer counts as the pick of that machine:
-if it names this machine, run \`/ledger:go <task> --here\`; otherwise run
-\`/ledger:go <task> --dispatch\`. The hook refuses a name that \`ledger dispatch
-pick\` does not list as eligible.
+The operator may also type a machine's name in the Other box, such as "use
+<machine> please". An answer that names exactly one machine counts as the
+pick of that machine: if it names this machine, run \`/ledger:go <task>
+--here\`; otherwise run \`/ledger:go <task> --dispatch\`. The machine may be
+one \`ledger dispatch pick\` left out for a reason a person may override, such
+as an away window, low disk or too little memory for a heavy task; the
+reply then says that reason. The hook refuses an answer that names two
+machines, one that asks, such as "is <machine> free?", one that turns a
+machine down, such as "not <machine>", "don't use <machine>" or "Close", and
+a machine T3 cannot start the task on. Ask again after any of them.
 
 Run \`--dispatch\` or \`--here\` only for the pick the operator made: the hook
-refuses any other.`
+refuses any other. Never run \`/ledger:go <task> --on <machine>\`: only the
+operator may type it, to start the task on that machine with no question.`
 
 // bin/ledger and T3 errors may end without a period.
 const sentence = (text: string): string => text.replace(/[.\s]*$/, '.')
+
+/** A model's /ledger:go --on, which only the operator may type. */
+export const onByModelMessage = (target: string): string =>
+  `Only the operator may name the machine for a task with /ledger:go ${target} --on <machine>. Nothing was started. Run /ledger:go ${target}, and ask the operator the question where to start it: the operator may type the machine's name in the Other box.`
+
+export const ON_USAGE =
+  '/ledger:go takes --on and its machine last, before any --from, and with no --here or --dispatch: /ledger:go <task> --on <machine>. Nothing was started.'
+
+/** An operator's /ledger:go --on another machine of the session's own task, which runs on this machine. */
+export const onOwnTaskMessage = (target: string, host: string): string =>
+  `${target} is this session's own task, which runs on this machine, so it cannot start on ${host}. Nothing was started.`
+
+/** An operator's /ledger:go --take-over --on another machine: a take-over starts the task on this machine. */
+export const onTakeOverMessage = (target: string, host: string): string =>
+  `A take-over starts ${target} on this machine, so it cannot name ${host}. Nothing was started. Type /ledger:go ${target} --take-over to take it over here.`
+
+/** An operator's /ledger:go --on a machine `ledger dispatch pick` left out for a reason that naming it does not override. */
+export const onExcludedMessage = (target: string, host: string, reason: string): string =>
+  `Could not start ${target} on ${host}: ${reason}. Naming a machine overrides only a reason such as an away window, low disk or too little memory, and T3 cannot start a task on ${host} now. Nothing was started.`
+
+/** An operator's /ledger:go --on a machine `ledger dispatch pick` does not know; `hosts` are those that can start the task. */
+export const onUnknownMessage = (target: string, host: string, hosts: readonly string[]): string =>
+  `ledger dispatch pick knows no machine ${host} for ${target}, so nothing was started. The machines it can start ${target} on: ${hosts.join(', ')}.`
+
+/** Why `ledger dispatch pick` left out `host`, where a task started all the same because the operator named it. */
+export const overrideNote = (host: string, reason: string): string => `${host}: ${reason} — started there because the operator named it.`
 
 export const DISPATCH_UNPICKED = `/ledger:go --dispatch and --here answer the operator's pick of the machine for a task, so the model may run one only right after the operator picks it, for that task. Nothing was started. First ask the operator with AskUserQuestion, with the options "${startOnOption('<machine>')} (Recommended)", "${START_HERE_OPTION}" and "Close".`
 
@@ -291,5 +323,6 @@ export const statusFailedMessage = (error: string): string => `Could not list th
 /** The lines /ledger:help gains in T3 Code. */
 export const HELP_IN_T3 = [
   '- `/ledger-t3:status` — In T3, list the threads on every machine linked in T3 that answers, with what needs you first: a question, a permission prompt, a failure or a thread gone quiet. Each thread shows its ledger task. It only reads, and changes nothing.',
+  '- In T3, `/ledger:go <slug> --on <machine>` starts a backlog task in a new T3 thread on that machine, with no question. It also starts it on a machine that `ledger dispatch pick` leaves out for an away window, low disk or too little memory, and says so; it refuses a machine T3 cannot start it on.',
   '- In T3, `/ledger:deploy` also reloads the open Claude threads in T3, and `/ledger:deploy --machine <name>` starts the deploy on another machine linked in T3, where the operator approves it.',
 ].join('\n')

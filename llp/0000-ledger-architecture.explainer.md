@@ -477,8 +477,19 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    out as stale, unless the live file lists its environment as reachable.
    `isHeavyTask` decides whether the task needs
    a large machine. The pick returns `{pick, ask, askReason?, candidates,
-   excluded}`, and each candidate has `busy`, `capacity` and `load`, which
-   is busy over capacity.
+   alternatives, excluded, overridable}`, and each candidate has `busy`,
+   `capacity` and `load`, which is busy over capacity. `alternatives` is
+   every eligible machine as a pick, `pick` first. `excluded` gives each
+   machine left out with its first reason, and a hard reason comes before
+   a soft one. A hard reason means T3 cannot launch there: no T3
+   environment id, not in `dispatch.hosts`, no `runtimeMode`, no live T3
+   data, a T3 link that is not reachable, no T3 project for the repo, or a
+   stale record, which counts only while its environment is not reachable.
+   A soft reason leaves the machine able to launch: an away window, low
+   disk, no disk level in its record, or too little or unknown memory for
+   a heavy task. `overridable` lists each machine left out only for soft
+   reasons, with its full pick and the reason, so that a machine the
+   operator names can start the task (D80 in LLP 0001).
 3. `startGo` in `mods/ledger/hooks/register.ts` writes `ledger.goStart`
    with phase `start` after its checks. The add-on's `state.set` hook on
    that key calls `takeGoStart` in `mods/ledger-t3/hooks/dispatch.ts`, which
@@ -496,6 +507,30 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    (`takeGoToken`), and the next `start` write carries it to `takeGoStart`,
    which uses the model's pick up. A run the core stops before that, such as
    at the session lookup, launches nothing and keeps the pick.
+   The operator may type an answer in the Other box instead. It names a
+   machine when exactly one host of `alternatives` or `overridable` is a
+   whole word of it, in any case, and it has no question mark and no word
+   that turns a machine down, such as "not", "don't", "except" or "Close"
+   (`namedMachine`).
+   An answer that names two hosts, as "lab, not mini" does, names none. A
+   named machine of `overridable` is stored on the offer with its reason as
+   `overridden`, and the text of its launch says that reason.
+   Only the operator may type `/ledger:go <slug> --on <host>`: the hook
+   refuses it from the model, and refuses an `--on` with no host, not last
+   before `--from`, or beside `--here` or `--dispatch`. `onChoice` makes an
+   `--on` of this machine a `--here` run, which it finds as the host whose
+   record names the session's T3 environment; a T3 link label marks another
+   machine. When neither tells, `takeGoStart` takes the host as this
+   machine for the session's own task, and when the pick lists it as this
+   machine; either run then goes on as a `--here` run, its stop for a
+   person and its retry included. Any other host runs
+   `startOn`, which runs the pick and launches on that machine with no
+   question, whatever `dispatch.auto` says. A host of `overridable` adds
+   the reason to the text. A host the pick left out for a hard reason, or
+   one it does not know, starts nothing, and the text gives the reason or
+   the hosts that can start the task. A take-over starts the task here,
+   so `--take-over` with `--on` a host known to be another machine is
+   refused, and with any other host it is a `--here` run.
    When the live file cannot be written or the pick fails, `takeGoStart`
    stops /ledger:go with a message that offers a retry or `--here`. When T3
    cannot list the links, go starts the task here.

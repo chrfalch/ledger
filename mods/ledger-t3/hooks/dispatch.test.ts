@@ -338,6 +338,132 @@ test('an answer that names no eligible machine approves nothing', plugins, async
   expect(w.launches).toEqual([])
 })
 
+const LAB_LAUNCH = { ...LAUNCH, environmentId: 'env-lab', projectId: 'p-lab' }
+const LAB_AWAY = 'away until 18:00'
+const OLD_OFFLINE = 'T3 link not reachable'
+/** mini is the pick; lab is eligible, or with `labAway` left out as away, which the operator may override; old is out for good. */
+const pickedWith = ({ ask = true, labAway = false } = {}) =>
+  done({
+    pick: remote,
+    ask,
+    candidates,
+    excluded: [...(labAway ? [{ host: 'lab', reason: LAB_AWAY }] : []), { host: 'old', reason: OLD_OFFLINE }],
+    task: KID,
+    alternatives: labAway ? [remote, DESK] : [remote, LAB, DESK],
+    overridable: labAway ? [{ pick: LAB, reason: LAB_AWAY }] : [],
+  })
+
+for (const answer of ['use lab please', 'lab.', 'Start on LAB']) {
+  test(`the answer "${answer}" names lab, and lets the model run /ledger:go kid --dispatch once, which launches there`, plugins, async ($, on) => {
+    const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedWith() }, { cwd: CWD, machines: machines({ launch: launched }) })
+    w.answerQuestion({ answers: { [DISPATCH_QUESTION]: answer } })
+
+    await $.tool.call(goKid())
+    await $.tool.call(askDispatch)
+    const first = await $.tool.call(goKid('kid --dispatch'))
+
+    expect(w.launches).toEqual([LAB_LAUNCH])
+    expect(first.deny).toContain(launched.link)
+  })
+}
+
+// The accepted rule: an answer that names two known machines, even to rule one out, names none.
+for (const answer of ['lab, not mini', 'lab or desk', 'start on lab-2', 'laboratory', 'old']) {
+  test(`the answer "${answer}" names no one known machine, and approves nothing`, plugins, async ($, on) => {
+    const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedWith(), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+    w.answerQuestion({ answers: { [DISPATCH_QUESTION]: answer } })
+
+    await $.tool.call(goKid())
+    await $.tool.call(askDispatch)
+
+    expect((await $.tool.call(goKid('kid --dispatch'))).deny).toMatch(UNPICKED)
+    expect((await $.tool.call(goKid('kid --here'))).deny).toMatch(UNPICKED)
+    expect(w.launches).toEqual([])
+    expect(goCalls(w)).toEqual([])
+  })
+}
+
+test('an answer that names a machine left out for a soft reason launches there, and the text names the reason it overrode', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedWith({ labAway: true }) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'start in lab instead' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const first = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(w.launches).toEqual([LAB_LAUNCH])
+  expect(first.deny).toContain(launched.link)
+  expect(first.deny).toContain(`lab: ${LAB_AWAY}`)
+  expect(first.deny).toContain('named it')
+})
+
+test('the operator\'s /ledger:go kid --on lab launches on lab with no question, though the pick asks', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedWith({ ask: true }) }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(w.launches).toEqual([LAB_LAUNCH])
+  expect(text).toContain(launched.link)
+  expect(text).not.toContain('named it')
+  expect(w.markdown()).toBeUndefined()
+  expect(goCalls(w)).toEqual([])
+  expect(w.armed).toEqual([])
+})
+
+test('the operator\'s /ledger:go kid --on lab launches on lab when it is left out for a soft reason, and the text names that reason', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedWith({ labAway: true }) }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(w.launches).toEqual([LAB_LAUNCH])
+  expect(text).toContain(launched.link)
+  expect(text).toContain(`lab: ${LAB_AWAY}`)
+})
+
+test('the operator\'s /ledger:go kid --on <this machine> starts the task here, as --here does', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedWith(), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid --on desk' })
+
+  expect(w.launches).toEqual([])
+  expect(goCalls(w)).toEqual([['go', 'kid', '--session', 'session-1', '--json']])
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: 'task: kid\nledger: epic' })
+})
+
+test('the operator\'s /ledger:go kid --on a machine that cannot launch it refuses, with the reason, and starts nothing', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedWith(), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on old' })
+
+  expect(text).toContain(`old: ${OLD_OFFLINE}`)
+  expect(w.launches).toEqual([])
+  expect(goCalls(w)).toEqual([])
+})
+
+test('the operator\'s /ledger:go kid --on a machine the pick does not know refuses, naming the machines that can start it', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedWith({ labAway: true }), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on nowhere' })
+
+  expect(text).toContain('nowhere')
+  for (const host of ['mini', 'desk', 'lab']) expect(text).toContain(host)
+  expect(w.launches).toEqual([])
+  expect(goCalls(w)).toEqual([])
+})
+
+test('a model\'s /ledger:go kid --on lab is refused, and tells it to ask the operator instead', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedWith(), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'lab' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const answer = await $.tool.call(goKid('kid --on lab'))
+
+  expect(answer.deny).toContain('ask the operator')
+  expect(w.launches).toEqual([])
+  expect(goCalls(w)).toEqual([])
+})
+
 test('the launch a picked /ledger:go kid --dispatch makes passes its own t3_thread_launch hook, which the engine runs for it', plugins, async ($, on) => {
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
   w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
@@ -1374,3 +1500,135 @@ for (const [target, question] of [
     expect(w.launches).toEqual([{ ...LAUNCH, message: '/ledger:go kid@github.com/me/lib --here' }])
   })
 }
+
+for (const answer of ['not lab', "don't use lab", 'Close — lab is away']) {
+  test(`the answer "${answer}" turns lab down rather than naming it, and approves nothing`, plugins, async ($, on) => {
+    const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedWith(), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+    w.answerQuestion({ answers: { [DISPATCH_QUESTION]: answer } })
+
+    await $.tool.call(goKid())
+    await $.tool.call(askDispatch)
+
+    expect((await $.tool.call(goKid('kid --dispatch'))).deny).toMatch(UNPICKED)
+    expect((await $.tool.call(goKid('kid --here'))).deny).toMatch(UNPICKED)
+    expect(w.launches).toEqual([])
+    expect(goCalls(w)).toEqual([])
+  })
+}
+
+const HOSTS = 'hosts --json'
+const hostRecords = done({ hosts: [{ host: 'desk', environment: 'env-desk' }, { host: 'mini', environment: 'env-mini' }] })
+
+test('the operator\'s /ledger:go kid --on <this machine> whose ledger go stops for the operator hands go.md a --here retry, which "I fixed it" approves', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [HOSTS]: hostRecords, [GO]: needsPerson }, { cwd: CWD, machines: machines() })
+  w.answerQuestion({ answers: { [FIXED_QUESTION]: 'I fixed it' } })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid --on desk' })
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: 'task: kid\nledger: epic\nneeds-operator: Fix it.\nretry: /ledger:go kid --here' })
+  await $.tool.call(askFixed)
+  w.reply(GO, started('kid'))
+  const retry = await $.tool.call(goKid('kid --here'))
+
+  expect(retry.deny).toBeUndefined()
+  expect(goCalls(w)).toHaveLength(2)
+  expect(pickCalls(w)).toEqual([])
+})
+
+for (const [kind, args, goArgv] of [
+  ['the session\'s own task', 'epic --on desk', ['go', 'epic', '--session', 'session-1', '--json']],
+  ['a take-over', 'kid --take-over --on desk', ['go', 'kid', '--session', 'session-1', '--take-over', '--json']],
+] as const) {
+  test(`the operator's /ledger:go --on <this machine> of ${kind} goes on as --here does, and picks no machine`, plugins, async ($, on) => {
+    const w = world(on, { [SESSION]: session(CWD, task('epic')), [HOSTS]: hostRecords, [goArgv.join(' ')]: started(goArgv[1]) }, { cwd: CWD, machines: machines() })
+
+    await $.command.run({ command: 'ledger:go', args })
+
+    expect(w.markdown()?.command).toBe('ledger:go')
+    expect(goCalls(w)).toEqual([[...goArgv]])
+    expect(pickCalls(w)).toEqual([])
+    expect(w.launches).toEqual([])
+  })
+}
+
+test('the operator\'s /ledger:go kid --take-over --on another machine is refused, as a take-over starts the task here', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [HOSTS]: hostRecords, [PICK]: pickedWith() }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --take-over --on lab' })
+
+  expect(text).toContain('Nothing was started')
+  expect(w.launches).toEqual([])
+  expect(goCalls(w)).toEqual([])
+})
+
+for (const args of ['kid --on', 'kid --here --on lab', 'kid --on lab --here', 'kid --dispatch --on lab', 'kid --on lab --dispatch', 'kid --on --here']) {
+  test(`the operator's /ledger:go ${args} is refused with how to use --on, and starts nothing`, plugins, async ($, on) => {
+    const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [HOSTS]: hostRecords, [PICK]: pickedWith(), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+    const { text } = await $.command.run({ command: 'ledger:go', args })
+
+    expect(text).toContain('/ledger:go <task> --on <machine>')
+    expect(text).toContain('Nothing was started')
+    expect(w.calls.filter(([command]) => command === 'go' || command === 'session')).toEqual([])
+    expect(w.launches).toEqual([])
+  })
+}
+
+for (const answer of ['is lab free?', 'what about lab?', 'why lab?']) {
+  test(`the answer "${answer}" asks rather than picks, and approves nothing`, plugins, async ($, on) => {
+    const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedWith(), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+    w.answerQuestion({ answers: { [DISPATCH_QUESTION]: answer } })
+
+    await $.tool.call(goKid())
+    await $.tool.call(askDispatch)
+
+    expect((await $.tool.call(goKid('kid --dispatch'))).deny).toMatch(UNPICKED)
+    expect(w.launches).toEqual([])
+  })
+}
+
+const hostsFail = refused('the store is locked')
+
+test('with ledger hosts failing, the operator\'s /ledger:go kid --on <this machine> still goes on as --here, whose stop hands go.md a --here retry that "I fixed it" approves', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [HOSTS]: hostsFail, [PICK]: pickedWith(), [GO]: needsPerson }, { cwd: CWD, machines: machines() })
+  w.answerQuestion({ answers: { [FIXED_QUESTION]: 'I fixed it' } })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid --on desk' })
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: 'task: kid\nledger: epic\nneeds-operator: Fix it.\nretry: /ledger:go kid --here' })
+  await $.tool.call(askFixed)
+  w.reply(GO, started('kid'))
+  const retry = await $.tool.call(goKid('kid --here'))
+
+  expect(retry.deny).toBeUndefined()
+  expect(goCalls(w)).toHaveLength(2)
+  expect(w.launches).toEqual([])
+})
+
+test('with ledger hosts failing, the operator\'s /ledger:go --on <this machine> of the session\'s own task goes on as --here does, and picks no machine', plugins, async ($, on) => {
+  const goArgv = ['go', 'epic', '--session', 'session-1', '--json']
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [HOSTS]: hostsFail, [goArgv.join(' ')]: started('epic') }, { cwd: CWD, machines: machines() })
+
+  await $.command.run({ command: 'ledger:go', args: 'epic --on desk' })
+
+  expect(goCalls(w)).toEqual([goArgv])
+  expect(pickCalls(w)).toEqual([])
+})
+
+test('with ledger hosts failing, the operator\'s /ledger:go --on a linked machine of the session\'s own task is refused, and starts nothing', plugins, async ($, on) => {
+  const goArgv = ['go', 'epic', '--session', 'session-1', '--json']
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [HOSTS]: hostsFail, [goArgv.join(' ')]: started('epic') }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'epic --on mini' })
+
+  expect(text).toContain('Nothing was started')
+  expect(goCalls(w)).toEqual([])
+  expect(w.launches).toEqual([])
+})
+
+test('a model\'s malformed /ledger:go kid --on gets the message that only the operator may name a machine', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [GO]: started('kid') }, { cwd: CWD, machines: machines() })
+
+  const answer = await $.tool.call(goKid('kid --on'))
+
+  expect(answer.deny).toContain('Only the operator may name the machine')
+  expect(goCalls(w)).toEqual([])
+})
