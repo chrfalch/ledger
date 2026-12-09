@@ -14,7 +14,7 @@ command in-thread, read `~/.claude/notes/operating-model.md`.
 ### Plan gate
 Write a plan before any non-trivial delegation: steps with `ledger notes plan add`,
 and a summary of at most two sentences with `ledger notes plan summary`.
-State assumptions. A plan touching several files or a design choice needs approval:
+State assumptions. A plan touching more than three files or a design choice needs approval:
 show it in full, ask the `ledger task gate plan` question, and record the
 autonomy level it picks with `ledger notes autonomy <level>`; change it only when
 the operator asks. Ambiguity about intent → ask; about technique →

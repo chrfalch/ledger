@@ -676,7 +676,7 @@ Every widget also has **Close**.
    decision the task makes goes into an LLP document (an existing one or a new
    one) in the same PR, and the reviewer checks that it did (D47).
    The agent writes the plan with `ledger notes plan`. For a task with more
-   than one file or a design choice, widget: *Approve plan / Change plan /
+   than three files or a design choice, widget: *Approve plan / Change plan /
    Close* (D3). For a task with no autonomy level, the approval also picks
    it: *Approve, open the PR / Approve, push only / Change plan / Close*. The
    agent then runs `ledger notes autonomy pr` or `push` (D59). A task with a
@@ -1010,8 +1010,10 @@ Decided 2026-11-19:
 - **D1** Store: a technical setting, outside this spec (section 4).
 - **D2** Quick work: the operator declares it; the agent reminds when it grows;
   nothing is blocked (section 6).
-- **D3** Plan approval only for tasks that touch more than one file or include
-  a design choice. Other tasks go from plan straight to red.
+- **D3** Plan approval only for tasks with more than three files or a design
+  choice. Other tasks go from plan straight to red. Amended 2026-12-08 by the
+  operator: the trigger was any second file, which asked for approval of small
+  routine plans.
 - **D4** The agent merges only when asked: after checks and review pass, it
   asks "Merge now?" and merges on yes. Then step 8 runs.
 
