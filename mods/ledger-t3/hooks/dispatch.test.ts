@@ -295,6 +295,49 @@ for (const pick of ['Start on mini', 'Start on mini (Recommended)']) {
   })
 }
 
+const LAB = { host: 'lab', here: false, environmentId: 'env-lab', projectId: 'p-lab', runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
+const DESK = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }
+const pickedAmong = (alternatives: unknown[]) => done({ pick: remote, ask: true, candidates, excluded: [], task: KID, alternatives })
+
+test('an answer that names another eligible machine in words lets the model run /ledger:go kid --dispatch once, which launches there', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedAmong([remote, LAB, DESK]) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'start in lab instead' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const first = await $.tool.call(goKid('kid --dispatch'))
+  const second = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(w.launches).toEqual([{ ...LAUNCH, environmentId: 'env-lab', projectId: 'p-lab' }])
+  expect(first.deny).toContain(launched.link)
+  expect(second.deny).toMatch(UNPICKED)
+  expect(goCalls(w)).toEqual([])
+})
+
+test('an answer that names this machine in words lets the model run /ledger:go kid --here, as "Start here" does', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedAmong([remote, DESK]), [GO]: started('kid') }, { cwd: CWD, machines: machines() })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start in desk instead' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const answer = await $.tool.call(goKid('kid --here'))
+
+  expect(answer.deny).toBeUndefined()
+  expect(goCalls(w)).toEqual([['go', 'kid', '--session', 'session-1', '--json']])
+})
+
+test('an answer that names no eligible machine approves nothing', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedAmong([remote, LAB, DESK]) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'start in nowhere instead' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const answer = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(answer.deny).toMatch(UNPICKED)
+  expect(w.launches).toEqual([])
+})
+
 test('the launch a picked /ledger:go kid --dispatch makes passes its own t3_thread_launch hook, which the engine runs for it', plugins, async ($, on) => {
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
   w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })

@@ -197,6 +197,16 @@ test('dispatch pick --json names the task it picked for: a backlog task itself, 
   assert.deepEqual((await pick('epic', lib)).task, { slug: 'lib-part', main: lib, key: repoKeyOf(lib) });
 });
 
+test('dispatch pick --json lists every eligible machine, this one too, as an alternative, the pick first', async (t) => {
+  const { h, app, pick } = withMini(t);
+  backlogTask(h, app, { slug: 'idea' });
+
+  const result = await pick('idea', app);
+  assert.equal(result.alternatives.length, 2);
+  assert.deepEqual(result.alternatives[0], result.pick);
+  assert.ok(result.alternatives.some(({ host }: { host: string }) => host === 'mini'));
+});
+
 const LIB_KEY = 'github.com/me/lib';
 
 test('dispatch pick <slug>@<key> picks for the task of the repo of that key, not of a folder here named like the key', async (t) => {

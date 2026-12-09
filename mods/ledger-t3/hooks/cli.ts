@@ -57,7 +57,7 @@ export type DispatchCandidate = { host: string; here: boolean; busy: number | nu
  */
 export type Picked =
   | { pick: null }
-  | { pick: DispatchPick | LocalPick; ask: boolean; askReason?: string; candidates: DispatchCandidate[]; task: DispatchTask }
+  | { pick: DispatchPick | LocalPick; ask: boolean; askReason?: string; candidates: DispatchCandidate[]; alternatives?: (DispatchPick | LocalPick)[]; task: DispatchTask }
 
 /** This machine, as `ledger dispatch pick` picks it, with the thread's settings; `runtimeMode` when its host has one set. */
 export type LocalPick = { host: string; here: true; model: string; provider: string; runtimeMode?: string }
