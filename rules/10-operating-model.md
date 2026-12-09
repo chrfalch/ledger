@@ -57,10 +57,10 @@ Every non-trivial task has a ledger (`ledger --help`). Update it with
 `/ledger:update` after plan approval, failing tests, each implementer report and
 each review verdict. Never commit it. Work outside its goal is a new task. When
 you cite files in it or it passes ~4k tokens, read `~/.claude/notes/ledger-checkpoint.md`.
-- **Clear point.** After each review verdict with work left, and on a size
-  reminder, update the ledger. Then ask: "Save, clear and continue
-  (Recommended)" runs `/ledger:next`. "Not now" continues. On "Close", tell the
-  operator to type `/ledger:close`. None after the last verdict.
+- **Clear point.** Ask the clear-point question only when the operator asks to
+  stop or clear. "Save, clear and continue (Recommended)" runs `/ledger:next`.
+  "Not now" continues. On "Close", tell the operator to type `/ledger:close`.
+  On a size reminder, end with one line suggesting `/ledger:next`.
 - **Resume.** On "go" or `go <slug>`, read `~/.claude/notes/resume.md`.
 - When every plan step is done, run `ledger task gate pr`. A task with no PR
   runs `ledger task gate goal` instead.

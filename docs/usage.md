@@ -22,10 +22,10 @@ session compacts.
 
 ```
 investigate -> resolve ambiguity -> plan -> ledger -> red tests -> implement
-            -> verify -> review -> clear point (if more remains) -> you accept
+            -> verify -> review -> next step (if more remains) -> you accept
 ```
 
-Four things need you: starting the task (and typing the `start:` line that a new task prints when another task is open), plan approval, picking "Save, clear and continue" at a clear point, and typing `/ledger:retire` after the merge.
+Four things need you: starting the task (and typing the `start:` line that a new task prints when another task is open), plan approval, typing `/ledger:next` when the session grows large, and typing `/ledger:retire` after the merge.
 
 ## A worked example
 
@@ -148,21 +148,25 @@ Step 3: delegate to sol-implementer, de-duplicate on id in flushQueue().
 ### 7. Clear point
 
 Steps 1 and 2 are done and step 3 remains. The orchestrator updates the
-ledger and asks one question. The question says that the ledger is updated, and
-it has three answers:
+ledger and goes on with step 3. It asks nothing after a review, also not after
+a review that rejects the work.
 
-- **Save, clear and continue (Recommended).** The orchestrator runs
-  `/ledger:next` itself. It clears the session and sends `go <name>`, so the
-  fresh session continues from the ledger.
-- **Not now.** The orchestrator goes on in this session.
-- **Close.** The orchestrator asks you to type `/ledger:close`. It clears
-  without continuing. Type `go` later to continue. Only you can run
-  `/ledger:close`.
+When the session grows past a set size, by default 300,000 tokens, a hook
+tells the orchestrator with the next tool result, in the middle of its turn.
+The orchestrator finishes the step it is on, ends its turn, and ends its reply
+with one line saying so. The line suggests `/ledger:next`. When the turn has no
+tool call left to carry the news, the orchestrator learns it with your next
+message instead. It comes again after each further 300,000 tokens. The plugin
+setting `clearPointTokens` sets this size; 0 turns it off.
 
-The orchestrator asks after each review with work left, also after a review
-that rejects the work. It also asks when the session grows past a set size, by
-default 150,000 tokens. It asks again after each further 150,000 tokens. The
-plugin setting `clearPointTokens` sets this size; 0 turns it off.
+- **Type `/ledger:next`** to save, clear and continue. It saves the ledger,
+  clears the session and sends `go <name>`, so the fresh session continues
+  from the ledger.
+- **Type `/ledger:close`** to save and clear without continuing. Type `go`
+  later to continue.
+
+If the orchestrator does ask the clear-point question, when you ask to stop
+or clear, picking "Save, clear and continue" lets it run `/ledger:next` itself.
 
 When `/ledger:next` or `/ledger:close` cannot read this session's ledger until
 you fix something, the session is not cleared, and nothing is saved, except
@@ -1223,16 +1227,17 @@ library is one child task.
 ## The clear loop, in short
 
 ```
-implement -> review -> ledger updated -> clear-point question -> "Save, clear and continue" -> next step
+implement -> review -> ledger updated -> next step
+session past 300,000 tokens -> step finished, turn ends -> one line suggests /ledger:next -> you type it -> fresh session continues
 ```
 
-Why it is worth the pick: a cold start from the ledger costs a few
+Why it is worth typing: a cold start from the ledger costs a few
 thousand tokens, once. Keeping a finished cycle in context costs those tokens on
 every remaining turn of the task.
 
 Two limits are worth knowing. The orchestrator cannot see its own context size
-and cannot run `/clear` itself, so the trigger is structural — a cycle finished,
-more work remains — and it always announces it. And auto-compaction is a last
+and cannot run `/clear` itself, so a hook tells it, in the middle of a turn, when the
+session passes the size, and it passes the suggestion on to you. And auto-compaction is a last
 resort near the top of the window, not a ceiling to aim for.
 
 If the ledger turns out to be missing something after a clear, the old session

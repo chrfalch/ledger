@@ -7,8 +7,8 @@
     "clearPointTokens": {
       "type": "number",
       "title": "Clear-point size",
-      "description": "Each time a ledger session's context grows by this many tokens, Claude ends its turn asking whether to save the ledger, clear the session and continue. 0 turns it off.",
-      "default": 150000
+      "description": "Each time a ledger session's context grows by this many tokens, Claude ends its reply with a line suggesting /ledger:next to save the ledger, clear the session and continue. 0 turns it off.",
+      "default": 300000
     }
   },
   "types": "./types/index.d.ts"

@@ -20,11 +20,11 @@ The **task ledger** records the task. See `ledger --help`.
   and lists to `.claude/evidence/` and cite them. Split into child tasks only
   when the work itself splits. A fact still true next week goes in a rule
   file or auto memory, not the ledger.
-- **Clear point.** A clear point is a question asked with the question widget
-  (AskUserQuestion). Ask it after each review verdict with work left, a
-  rejected verdict too. Ask it on a size reminder. Update the ledger first.
-  "Save, clear and continue (Recommended)" runs `/ledger:next` with the Skill
-  tool. "Not now" continues. On "Close", tell the operator to type
-  `/ledger:close`. If `/ledger:next` or `/ledger:close` fails to clear, tell
-  the operator to type `/clear`, then `go`. After the last review verdict,
-  accept; no clear point.
+- **Clear point.** After each review verdict with work left, a rejected
+  verdict too, update the ledger and continue. On a size reminder, end with one
+  line suggesting `/ledger:next`. Ask the clear-point question only when the
+  operator asks to stop or clear. "Save, clear and continue (Recommended)"
+  runs `/ledger:next` with the Skill tool. "Not now" continues. On "Close",
+  tell the operator to type `/ledger:close`. If `/ledger:next` or
+  `/ledger:close` fails to clear, tell the operator to type `/clear`, then
+  `go`. After the last review verdict, accept; no clear point.

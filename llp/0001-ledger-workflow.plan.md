@@ -685,8 +685,9 @@ Every widget also has **Close**.
 4. **Red, build, verify, review.** Delegated to subagents. After each, the
    agent records the outcome with `ledger notes stage <stage> <outcome>` and the
    report with `ledger notes report --step`.
-5. **Clear point.** After each review verdict with work left, and when the
-   session grows large, the agent offers a clear point (see
+5. **Clear point.** After each review verdict with work left, the agent
+   updates the ledger and goes on. When the session grows large, it suggests
+   `/ledger:next` in one line (see
    [Sessions and clear points](#sessions-and-clear-points)).
 6. **PR.** Widget: *Commit, push and open the PR / Not yet / Close*. The
    task's autonomy level can run some of these actions first; the widget then
@@ -760,18 +761,25 @@ also a ledger that is never far behind.
 | `/ledger:go <slug>` | The new session continues in another task. |
 | `/ledger:close` | Nothing. Work stops. |
 
-**When the agent offers a clear point (D13):**
+**When the agent offers a clear point (D13):** only when the session grows
+past a set size, by default 300,000 tokens. The size is a setting; 0 turns it
+off. The agent learns it in the middle of a turn, never while a subagent runs,
+finishes the step it is on and ends its turn with the offer. After
+a review verdict with work left, a rejected review included, the agent
+updates the ledger and goes on, with no question.
 
-- after each review verdict while work remains, a rejected review included;
-- when the session grows past a set size. The size is a setting with a
-  default. The offer comes at the end of a turn, never while a subagent runs.
+**The offer (D13).** Advice, not a question: the agent ends its reply with one
+plain line. It says the session has passed the size and that the operator can
+type `/ledger:next` to save, clear and continue. The offer comes again after
+each further growth by the same size.
 
-**The offer (D13).** One widget, with one choice for save, clear and continue:
+**The clear-point question.** The agent asks it only when the operator asks to
+stop or clear, with one widget:
 
 - *Save, clear and continue* (recommended): the agent saves the ledger
   through the tool, then starts `/ledger:next`. The session clears and the new
   session starts from the next step by itself, with no typing.
-- *Not now*: the work goes on. The size offer comes again after more growth.
+- *Not now*: the work goes on.
 - *Close*: save and stop.
 
 **What the next step must be.** Something a new session can do with no memory
@@ -784,8 +792,12 @@ session; the plugin refuses them from the agent. D13 needs the agent to start
 `/ledger:next` after the operator chose *Save, clear and continue*. How the
 plugin confirms that choice is a technical decision for that task.
 
-**Measuring size.** How the tool learns the session's size is a technical
-decision for that task.
+**Measuring size.** The plugin reads the session's context size after each
+tool call of the main session. Past the size, it adds the news to that tool's
+result, which the agent reads before its next step; a subagent's tool calls do
+not count. It reads the ledger only then, at most once a turn. A turn that
+crosses the size with no tool call left gets the news with the operator's next
+plain message instead, so each crossing is told once.
 
 ## 8. When a step fails
 
@@ -795,7 +807,7 @@ decision for that task.
 | Tests do not fail at red | Stop: the test does not test the criteria. Fix the test. |
 | A test seems wrong at build | The implementer does not change it. It becomes an open question; the task goes to blocked. |
 | Verify fails | Back to build with the runner's verdict. |
-| Review rejects | Back to build with the findings. Clear point first. After two rejected rounds, the next round runs at higher effort and the agent tells the operator. After a third rejection, the task goes to blocked and the agent asks the operator what to do (D22). `ledger notes stage review fail` counts the rounds and blocks the task; from the third on, a task that is blocked already keeps its block reason, and one that is parked, waiting or lost is refused, as it cannot move to blocked. |
+| Review rejects | Back to build with the findings. After two rejected rounds, the next round runs at higher effort and the agent tells the operator. After a third rejection, the task goes to blocked and the agent asks the operator what to do (D22). `ledger notes stage review fail` counts the rounds and blocks the task; from the third on, a task that is blocked already keeps its block reason, and one that is parked, waiting or lost is refused, as it cannot move to blocked. |
 | A subagent fails, times out or returns an empty report | The agent tells the operator what failed and asks what to do. It does not retry on its own (D23). |
 | PR checks fail or review asks for changes | waiting → active, stage build. |
 | Merge conflict when the branch is updated | Back to build. The agent resolves the conflict; verify and review run again (D24). |
@@ -1128,9 +1140,14 @@ Decided 2026-11-19:
   updates it (CONTRIBUTING; the reviewer checks it), and `npm run llp` warns,
   without failing, when a PR changes a file with an `@ref LLP 0000` comment but
   not LLP 0000.
-- **D13** Clear points: offered after each review verdict with work left and
-  when the session grows past a set size; one widget choice saves, clears and
-  continues with `/ledger:next`; the agent may start `/ledger:next` after that
+- **D13** (revised) Clear points: offered only when the session grows past a
+  set size, by default 300,000 tokens, as one line of advice that suggests the
+  operator type `/ledger:next`; no question after a review verdict. The agent
+  learns it mid-turn, from a tool result, and finishes its step before it
+  ends the turn with that line. Before,
+  the agent asked the clear-point question after each review verdict with work
+  left and past 150,000 tokens. When the agent does ask, one widget choice
+  saves, clears and continues; the agent may start `/ledger:next` after that
   choice (section 7, Sessions and clear points).
 - **D14** Task kinds: code, docs and investigation; the kind sets the stages
   (section 5.2).
@@ -1849,7 +1866,7 @@ Decided 2026-12-06:
 | Thread settle (D61) | a claim in T3 records `- thread: <id>` (`inThread` in `tools/ledger/claims.ts`); a retire or abandon prints `settle-thread <id>` after it deletes the active ledger, before any hint or parent wake (`settle-thread` in `tools/ledger/retire.ts`); the hooks settle each such thread after `/ledger:retire` and after a successful Bash call whose only command, after any `cd`, is `ledger task retire` or `abandon` without `--dry-run`, and unsettle the calling thread when a `go <slug>` prompt or `/ledger:go` claims a task (`settleT3Thread` and `unsettleT3Thread` in `mods/ledger/hooks/t3.ts`) | none |
 | Thread links (D62, D64) | a claim in T3 records `- environment: <id>` from `userdata/environment-id` of `$T3CODE_HOME`, else of `~/.t3`, beside `- thread:`, and drops it when there is no id (`readT3Environment`, `t3Environment` and `inThread` in `tools/ledger/claims.ts`); `ledger list --json` rows carry `thread` and `environment` (`listed` in `tools/ledger/cli.ts`); a go prompt is the first paragraph after an optional T3 relay line (`goSlug` in `mods/ledger/hooks/register.ts`) | none |
 | Host records (D63, D64) | the `Hosts` interface in `tools/ledger/store.ts`, kept as `~/.claude/ledger-host-records/<host>.json`, the `hosts` table of `~/.claude/ledgers.db`, or `hosts/<host>.json` in the git clone (`tools/ledger/hosts.ts`); each store refuses a record that would not read back or in which the pre-push scan would find a secret (`hostRecordToWrite` in `tools/ledger/hosts.ts`, `holdsSecret` in `tools/ledger/secret-scan.ts`); the session start writes this machine's record after its pull when `needsWrite` says so, and closing the store commits it (`noteThisHost` in `tools/ledger/this-host.ts`, `noteHost` in `tools/ledger/hooks.ts`), with only a warning and no recorded sync problem when that commit runs out of time, hits a network error or waits too long for the clone lock (`close` in `tools/ledger/git-store.ts`, `clearsByItself` in `tools/ledger/clone.ts`); `ledger store migrate` copies the records the target lacks and, with `--remove-source`, removes them from the source (`tools/ledger/migrate.ts`); a record with no environment keeps why in `environmentMissing`, `no-t3` or `unreadable` (`readT3Environment` in `tools/ledger/claims.ts`, `parseHostRecord` in `tools/ledger/hosts.ts`); `ledger hosts` lists them, with the reason in the env column (`hostsText` in `tools/ledger/hosts.ts`, `tools/ledger/cli.ts`) | none |
-| Clear points (D13) | rule text; operator types `/ledger:next` | offer after review and on size; agent starts `/ledger:next` after the widget choice |
+| Clear points (D13) | rule text; operator types `/ledger:next` | one line of advice past the size, no question after a review; agent starts `/ledger:next` after the widget choice |
 | Start step (D18) | `ledger go` installs packages, claims the task, and files its active record under the repo's key, naming its worktree (`promote` in `tools/ledger/write.ts`) | none |
 | Session start list | can be out of date when another session changes tasks | read the tree from the store at session start (D8, D9) |
 | Failure handling (D22–D25, D71) | each `ledger notes stage review pass` or `fail` adds an event with its time, verdict, `--runs` and `--split` to the record's `reviews`, the `- reviews:` line under `## Location`, and a sync merge keeps the events each side added (`tools/ledger/record.ts`, `tools/ledger/record-merge.ts`); each `ledger notes stage review fail` adds one to the record's `reviewRounds`, the `- review rounds: <n>` line under `## Location` (`tools/ledger/record.ts`); the second asks for the next round at higher effort and for the operator to be told, and from the third on the task is blocked on "review rejected three times" and the output says to ask the operator, while the stage moves as given (`recordStage` in `tools/ledger/notes.ts`); from the third on, a task that is blocked already keeps its block reason, one that is parked or waiting is refused, as it cannot move to blocked, a lost one is refused as by every `ledger notes` write, and a backlog task is not blocked, nor does the output say it is; `ledger task abandon [<slug>] --reason <text>` retires a task as retire does, but lets an unmerged branch through and keeps it; its first step adds the note `<date> abandoned: <reason>` to the live ledger, as the last line of its own `## Notes`, never under a child report copied into it, so the ledger is archived with it; a dry run and a check that stops the abandon write no note, and a ledger that holds an abandon note already gets no second one; when a retire archived the ledger already, it adds no note, leaves that copy as it is, finishes as a retire run again does and warns that the reason is not saved (`abandonTask` in `tools/ledger/retire.ts`); `ledger task gate abandon` asks the operator to confirm first; the Failure gate in `rules/10-operating-model.md` states the review limits, that a failed subagent is reported and not retried, and that a merge conflict goes back to build | none |

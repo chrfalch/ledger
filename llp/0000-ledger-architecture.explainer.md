@@ -1368,13 +1368,26 @@ pick. The host lets no plugin write another's state, so ledger-t3 answers
 the ledger plugin's read of `clearApproved` instead; each read uses the
 pick up. Otherwise the plugin refuses `/ledger:next` too.
 
-The agent asks the clear-point question after each review verdict with work
-left. It also asks when the session context passes the plugin setting
-`clearPointTokens`, by default 150,000 tokens; 0 turns it off. At the end of
-such a turn, `markClearPoint` in `register.ts` notes the size, unless the
-task is finished. The next prompt that is not a slash command then carries
-`clearPointReminder` from `ledger.ts`. The reminder comes again
-only after the context grows by another `clearPointTokens`.
+No clear-point question is required: after a review verdict with work left,
+the agent updates the ledger and continues. When the session context passes
+the plugin setting `clearPointTokens`, by default 300,000 tokens, the agent
+finishes the step it is on, ends its turn, and ends its reply with one line
+that suggests the operator type `/ledger:next`; 0 turns it off. The agent
+learns it mid-turn: after each tool call of the main session, the plugin's
+unfiltered `tool.call` hook in `register.ts` reads the context size, and past
+the size `midTurnClearPoint` adds `midTurnClearPointReminder` from `ledger.ts`
+to that tool's result. Only then does it list the agents and read the arm and
+the session, the latter with a 3-second timeout. A running agent, an armed
+switch, no unfinished task of its own or a failed lookup keeps the rest of the
+turn quiet, its end included: once a running agent has made the turn quiet,
+the advice stays off for that turn even after the agent finishes. So a quiet
+turn checks each at most once. Tool calls that overlap check one at a time, so
+they cannot both pass one clear point, and a denied call or an error result
+carries no advice. A crossing no tool call reports is noted at the turn end by
+`markClearPoint`, unless the task is finished, and the next prompt that is not
+a slash command carries `clearPointReminder`. Either way the crossing is told
+once, and the reminder comes again only after the context grows by another
+`clearPointTokens`.
 
 The agent may start `/ledger:go`; Claude Code
 then asks the operator for permission. A subagent may not start `/ledger:go`,

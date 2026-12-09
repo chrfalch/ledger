@@ -87,6 +87,7 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
   let sessionId = 'session-1'
   let sessionAfterClear: string | undefined
   let agentStatuses: AgentStatus[] = []
+  let agentLists = 0
 
   const takeBreak = (call: Breakable): boolean => {
     const left = broken.get(call) ?? 0
@@ -106,7 +107,10 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
     breakIfBroken('usage')
     return { value: { startedAt: 0, context: { tokens: contextTokens, window: 1_000_000 }, rateLimits: [] } }
   })
-  on('agent.list', async () => ({ value: agentStatuses.map(agentWith) }))
+  on('agent.list', async () => {
+    agentLists += 1
+    return { value: agentStatuses.map(agentWith) }
+  })
   on('fs.stat', async (_, e) => (missing.includes(e.path) ? { deny: `ENOENT: no such file or directory, stat '${e.path}'` } : { value: { kind: 'directory', size: 0, mtimeMs: 0, isLink: false } }))
   on('process.run', async (_, e: { argv: string[]; init?: { cwd?: string; timeoutMs?: number } }) => {
     const [program = '', ...args] = e.argv
@@ -233,6 +237,8 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
     listAgents: (...statuses: AgentStatus[]) => {
       agentStatuses = statuses
     },
+    /** How many times `$.agent.list()` ran. */
+    agentLists: () => agentLists,
     /** Makes the next `times` calls of `call` throw. */
     breakCall: (call: Breakable, times = Number.POSITIVE_INFINITY) => {
       broken.set(call, times)

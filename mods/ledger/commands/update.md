@@ -40,20 +40,10 @@ in a task worktree, and that is its ledger. Update it:
 3. Roll each finished step into one line:
    `ledger notes step <n> --note "<one line>"`. Keep the ledger under about 4k
    tokens.
-4. If a review verdict just came in and work remains, a rejected verdict
-   included, end the turn with the clear-point question. Ask it with
-   AskUserQuestion. The question says the ledger is updated and what each
-   option does. Its options, in this order:
-   - "Save, clear and continue (Recommended)": run `/ledger:next` with the
-     Skill tool. It saves, clears the session and continues from the next
-     step.
-   - "Not now": continue in this session.
-   - "Close": tell the operator to type `/ledger:close`. Only the operator
-     can run it.
-
-   Otherwise, end your reply with one line saying the ledger is updated.
-   After the last review verdict there is no clear point: accept the work
-   and finish.
+4. Write one line saying the ledger is updated. Then, if a review verdict just
+   came in and work remains, a rejected verdict included, continue with the
+   next step. After the last review verdict, accept the work and finish. Leave
+   the last line of your reply for the size advice, if any.
 
 If `ledger show` fails, there is no ledger: create nothing. Tell the operator to use
 `/ledger:task <what the task is>`. This command only saves an open task.

@@ -32,10 +32,12 @@ iOS has the same problem. Do you approve?
 **You:** yes
 
 **Agent:** (writes the plan into the ledger, writes the test and sees it fail,
-makes the fix, gets it reviewed, updates the ledger)
+makes the fix and gets it reviewed. During the review, the session passes
+300,000 tokens. The agent finishes the review, updates the ledger and ends its
+turn.)
 
-**Agent:** (asks) Ledger updated. Save, clear the session and continue from
-step 3?
+**Agent:** Step 2 is reviewed and the ledger is updated. The session has passed
+300,000 tokens; type `/ledger:next` to save, clear and continue from step 3.
 
 At this point the ledger holds:
 
@@ -54,14 +56,14 @@ At this point the ledger holds:
 Step 3: researcher, medium effort. Does SDWebImage clear the disk cache on iOS?
 ```
 
-**You:** (pick) Save, clear and continue (Recommended)
+**You:** `/ledger:next`
 
-The agent runs `/ledger:next`. The session clears. A hook reads the ledger
+The session clears. A hook reads the ledger
 into the fresh session, and `go image-clear-disk-cache` is sent for you.
 
 **Agent:** Continuing `image-clear-disk-cache` from step 3: check iOS.
 
-You did three things: typed the task, typed `yes`, and picked "Save, clear and continue".
+You did three things: typed the task, typed `yes`, and typed `/ledger:next`.
 
 ## Put a second task in the backlog, start it later
 
