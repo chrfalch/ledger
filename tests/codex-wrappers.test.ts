@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
@@ -37,17 +37,53 @@ for (const agent of WRAPPERS) {
     assert.ok(!body.includes('does not apply to a background command'), 'no claim that timeout skips background commands');
   });
 
-  test(`Codex wrapper ${agent} waits in the foreground and never ends its turn while Codex runs`, () => {
+  test(`Codex wrapper ${agent} waits by the codex-wait note and reads only the output tail`, () => {
     const wait = /\*\*Wait for Codex to end\.\*\*[\s\S]*?(?=\n\d+\. \*\*|$)/.exec(splitAgent(agent).body)?.[0] ?? '';
     assert.ok(wait, 'the body has a "Wait for Codex to end" step');
-    assert.match(wait, /`codex-run wait <dir>`/);
-    assert.match(wait, /`timeout: 600000`/);
-    assert.match(wait, /`state: running`/);
-    assert.match(wait, /\bagain\b/);
-    assert.match(wait, /\bnever end (your|the) turn\b/i);
-    assert.match(wait, /`failed`[\s\S]*`killed`[\s\S]*\bblocked\b/);
+    assert.match(wait, /`~\/\.claude\/notes\/codex-wait\.md`/);
+    assert.ok(!wait.includes('timeout: 600000'), 'the wait step leaves the timeout to the note');
+    assert.ok(!wait.includes('state: running'), 'the wait step leaves the loop to the note');
+    assert.doesNotMatch(splitAgent(agent).body, /full output/i);
   });
 }
+
+test('the codex-wait note holds the wait steps: foreground, --wait, loop, never end the turn, blocked, tail', () => {
+  const note = readFileSync(path.join(REPO, 'notes', 'codex-wait.md'), 'utf8');
+  assert.match(note, /^---\nneeds: codex\n---\n/);
+  assert.match(note, /Never run `codex` directly/);
+  assert.match(note, /`codex-run wait --wait \d+ <dir>`/);
+  assert.match(note, /`timeout: 600000`/);
+  assert.match(note, /`state: running`/);
+  assert.match(note, /\bagain\b/);
+  assert.match(note, /\bnever end (your|the) turn\b/i);
+  assert.match(note, /`failed`[\s\S]*`killed`[\s\S]*\bblocked\b/);
+  assert.match(note, /`tail -n 200 <dir>\/output`/);
+  assert.doesNotMatch(note, /\bMonitor\b|done-file|run_in_background/);
+});
+
+test('only the codex-wait note writes out the wait steps', () => {
+  const hits = ['agents', 'rules', 'notes'].flatMap((dir) =>
+    readdirSync(path.join(REPO, dir))
+      .filter((name) => name.endsWith('.md'))
+      .map((name) => `${dir}/${name}`)
+      .filter((file) => /timeout: 600000|state: running/.test(readFileSync(path.join(REPO, file), 'utf8'))),
+  );
+  assert.deepEqual(hits, ['notes/codex-wait.md']);
+});
+
+test('astra-implementer reads the diff stat and per-file diffs, never the full diff', () => {
+  const { body } = splitAgent('astra-implementer');
+  assert.match(body, /`git diff --stat`/);
+  assert.match(body, /`git diff -- <file>`/);
+  assert.doesNotMatch(body, /`git diff`/);
+});
+
+test('runner waits for long commands by exit notice, not by polling', () => {
+  const text = readFileSync(path.join(REPO, 'agents', 'runner.md'), 'utf8');
+  assert.doesNotMatch(text, /\bpoll/i);
+  assert.match(text, /`timeout`/);
+  assert.match(text, /600000/);
+});
 
 test('astra-reviewer runs only codex exec read-only, never codex review', () => {
   assert.ok(!splitAgent('astra-reviewer').body.includes('codex review'));
@@ -71,6 +107,7 @@ test('rule 60 sends the wrappers\' wait through codex-run', () => {
   assert.match(text, /`codex-run start`/);
   assert.match(text, /`codex-run wait`/);
   assert.match(text, /`failed` or `killed`[^.]*blocked/);
+  assert.match(text, /`~\/\.claude\/notes\/codex-wait\.md`/);
   assert.doesNotMatch(text, /done-file|\bMonitor\b/);
 });
 

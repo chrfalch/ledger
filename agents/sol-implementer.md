@@ -45,23 +45,10 @@ If unstated, treat as routine.
    for hard). Always pass `-m`; the Codex config default can be any model.
    If Codex answers `model_not_found` for gpt-6.2-sol, report BLOCKED and say
    the Codex CLI needs an upgrade.
-3. **Wait for Codex to end.** A Codex run often takes longer than Bash's
-   10-minute foreground limit, at high reasoning especially.
-   `codex-run` starts Codex apart from your shell, so Codex keeps running if
-   your shell is stopped. It waits in steps that fit in one Bash call.
-   - Write the prompt to a file. Never run `codex` directly.
-   - Start Codex with
-     `codex-run start <prompt-file> -- exec -m gpt-6.2-sol -c model_reasoning_effort=<effort>`.
-     It passes the prompt to Codex on stdin, prints the run directory `<dir>`,
-     and returns at once.
-   - Run `codex-run wait <dir>` as a normal Bash call with `timeout: 600000`.
-     It waits up to 9 minutes, then prints `state:`, the exit status and the
-     end of the output.
-   - While it prints `state: running`, run `codex-run wait <dir>` again.
-     Never end your turn while the state is running.
-   - On `state: done`, the full output is in `<dir>/output`.
-   - When the state is `failed` or `killed`, Codex did not finish. Report it
-     as blocked, with the output tail that `codex-run wait` printed.
+3. **Wait for Codex to end.** Start Codex with
+   `codex-run start <prompt-file> -- exec -m gpt-6.2-sol -c model_reasoning_effort=<effort>`,
+   then read `~/.claude/notes/codex-wait.md` and follow it. Read only the
+   output tail it names.
 4. **Verify minimally.** Run the project's type check / lint / relevant test suite,
    and diff-check for scope violations — check this harder on high-reasoning
    runs. You are

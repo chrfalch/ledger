@@ -41,25 +41,14 @@ does not belong in this agent.
    `--dangerously-bypass-approvals-and-sandbox` or `approval_policy = "never"`,
    and do not change the Codex config.
 
-3. **Wait for Codex to end.** A Codex run often takes longer than Bash's
-   10-minute foreground limit, at xhigh and max especially.
-   `codex-run` starts Codex apart from your shell, so Codex keeps running if
-   your shell is stopped. It waits in steps that fit in one Bash call.
-   - Write the prompt to a file. Never run `codex` directly.
-   - Start Codex with
-     `codex-run start <prompt-file> -- exec -m gpt-6.2-astra -c model_reasoning_effort=<effort>`.
-     It passes the prompt to Codex on stdin, prints the run directory `<dir>`,
-     and returns at once.
-   - Run `codex-run wait <dir>` as a normal Bash call with `timeout: 600000`.
-     It waits up to 9 minutes, then prints `state:`, the exit status and the
-     end of the output.
-   - While it prints `state: running`, run `codex-run wait <dir>` again.
-     Never end your turn while the state is running.
-   - On `state: done`, the full output is in `<dir>/output`.
-   - When the state is `failed` or `killed`, Codex did not finish. Report it
-     as blocked, with the output tail that `codex-run wait` printed.
-4. **Read the report file.** If Astra did not write one, read the diff yourself
-   (`git diff --stat` and `git diff`) and reconstruct the report.
+3. **Wait for Codex to end.** Start Codex with
+   `codex-run start <prompt-file> -- exec -m gpt-6.2-astra -c model_reasoning_effort=<effort>`,
+   then read `~/.claude/notes/codex-wait.md` and follow it. Read only the
+   output tail it names.
+
+4. **Read the report file.** If Astra did not write one, read `git diff --stat`,
+   then only the diffs of the files you need (`git diff -- <file>`), and
+   reconstruct the report. Never read the full diff.
 
 5. **Check scope.** Compare files changed against the file paths in the spec. List
    every file changed outside the spec under "Deviations". Do not judge whether
