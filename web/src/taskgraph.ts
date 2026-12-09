@@ -34,11 +34,8 @@ export type GhostNode = Node<Ghost, 'ghost'>;
 export type GraphNode<T extends GraphTask> = TaskNode<T> | GhostNode;
 /** A node before `layoutGraph` places it; an open nest has no size until then either. */
 type Unplaced<N> = N extends unknown ? Omit<N, 'position'> : never;
-/** alsoParent: a child's edge to the parent it also waits for, drawn once, as the wait; points: its route, once laid out. */
+/** alsoParent: a child's edge to the parent it also waits for, drawn once, as the wait; points: the route ELK found, once laid out. The graph draws React Flow's own curve between the cards instead. */
 export type GraphEdge = Edge<{ kind: GraphEdgeKind; alsoParent: boolean; points?: XYPosition[] }>;
-
-/** The React Flow edge type that draws a wait along the route `layoutGraph` found for it. */
-export const ROUTED_EDGE = 'routed';
 
 /** A heading row starts at `top`; the last node under it ends above `bottom`. */
 export interface Heading {
@@ -1026,7 +1023,7 @@ function arranged<T extends GraphTask>(
     const route = routes.get(e.id);
     if (!route) return e;
     const at = route.origin === LEVELS ? shift : position.get(route.origin)!;
-    return { ...e, type: ROUTED_EDGE, data: { ...e.data!, points: route.points.map(({ x, y }) => ({ x: x + at.x, y: y + at.y })) } };
+    return { ...e, data: { ...e.data!, points: route.points.map(({ x, y }) => ({ x: x + at.x, y: y + at.y })) } };
   });
   return { ...graph, nodes, edges, bands, unlinked, width };
 }
@@ -1105,24 +1102,6 @@ export async function fittedWidthBound(graph: TaskGraph<GraphTask>, aspect: numb
     if (miss < best.miss) best = { bound, miss };
   }
   return best.bound;
-}
-
-const towards = (from: XYPosition, to: XYPosition, by: number) => {
-  const length = Math.hypot(to.x - from.x, to.y - from.y);
-  return length ? { x: from.x + ((to.x - from.x) * by) / length, y: from.y + ((to.y - from.y) * by) / length } : from;
-};
-
-/** An SVG path along `points`, each corner a soft cubic curve of at most `radius`, and less where a leg is too short for it. */
-export function roundedPath(points: readonly XYPosition[], radius = 16) {
-  const corners = points.slice(1, -1).map((at, i) => {
-    const [before, after] = [points[i], points[i + 2]];
-    const r = Math.min(radius, Math.hypot(at.x - before.x, at.y - before.y) / 2, Math.hypot(after.x - at.x, after.y - at.y) / 2);
-    const [enter, leave] = [towards(at, before, r), towards(at, after, r)];
-    const [inner, outer] = [towards(enter, at, r / 2), towards(leave, at, r / 2)];
-    return `L ${enter.x} ${enter.y} C ${inner.x} ${inner.y} ${outer.x} ${outer.y} ${leave.x} ${leave.y}`;
-  });
-  const [first, last] = [points[0], points.at(-1)!];
-  return [`M ${first.x} ${first.y}`, ...corners, `L ${last.x} ${last.y}`].join(' ');
 }
 
 // a second tap on the selected card clears the selection

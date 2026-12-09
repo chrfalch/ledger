@@ -22,7 +22,6 @@ import {
   paneWatchAfter,
   problemsLabel,
   relayoutKey,
-  roundedPath,
   SCROLL,
   controlScrollFor,
   searchFocus,
@@ -894,6 +893,11 @@ describe('layoutGraph', () => {
     const graph = await laidOutOf(board);
     assert.ok(drawnEdges(graph).length > 20, `${drawnEdges(graph).length} arrows`);
     for (const e of drawnEdges(graph)) assert.ok(boxOf(graph, e.target).top > boxOf(graph, e.source).bottom, e.id);
+  });
+
+  test('a drawn arrow keeps React Flow default curve, from the bottom centre of its source to the top centre of its target', async () => {
+    const graph = await laidOutOf(board);
+    for (const e of drawnEdges(graph)) assert.equal(e.type, undefined, e.id);
   });
 
   test('each drawn arrow is routed from the bottom of its source to the top of its target', async () => {
@@ -2090,15 +2094,6 @@ describe('relayoutKey', () => {
     assert.equal(shapeKey(after), shapeKey(before), 'the same cards, nests, arrows and Not linked groups');
     assert.notEqual(await fittedWidthBound(after, 0.75), await fittedWidthBound(before, 0.75), 'the bound found');
     assert.notEqual(relayoutKey(after, doneShown), relayoutKey(before, doneShown));
-  });
-});
-
-describe('Corners of a wait', () => {
-  test('a corner is a soft curve that starts at least 16 units before the bend', () => {
-    const path = roundedPath([{ x: 0, y: 0 }, { x: 0, y: 100 }, { x: 100, y: 100 }]);
-    const bend = /^M 0 0 L 0 ([\d.]+) C/.exec(path);
-    assert.ok(bend, `a cubic curve at the bend: ${path}`);
-    assert.ok(Number(bend[1]) <= 84, `the straight leg ends 16 or more units short of the bend: ${path}`);
   });
 });
 

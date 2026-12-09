@@ -1,4 +1,4 @@
-import { BaseEdge, Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, useOptionsStore, useReactFlow, useViewportStore, type EdgeProps, type Node, type NodeProps } from '@xyflow/react';
+import { Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, useOptionsStore, useReactFlow, useViewportStore, type Node, type NodeProps } from '@xyflow/react';
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import type { BoardTask, TaskBoard } from '../../tools/ledger/board.ts';
 import { cardState, type CardState, type StateFilter } from './cardstate.ts';
@@ -22,8 +22,6 @@ import {
   paneWatchAfter,
   problemsLabel,
   relayoutKey,
-  ROUTED_EDGE,
-  roundedPath,
   SCROLL,
   controlScrollFor,
   searchFocus,
@@ -38,7 +36,6 @@ import {
   type Ghost,
   type GhostNode,
   type GraphBand,
-  type GraphEdge,
   type GraphOverlay,
   type GraphProblems,
   type Heading,
@@ -239,12 +236,6 @@ function sizedWithHandles(width: number, height: number): Pick<Node, 'measured' 
 
 const nodeTypes = { task: TaskCardNode, ghost: GhostCardNode, band: BandHeadingNode, groupHeading: GroupHeadingNode };
 
-/** A wait drawn along the route the layout found for it, its corners rounded. */
-function RoutedEdge({ data, markerEnd, style }: EdgeProps<GraphEdge>) {
-  return data?.points ? <BaseEdge path={roundedPath(data.points)} markerEnd={markerEnd} style={style} /> : null;
-}
-
-const edgeTypes = { [ROUTED_EDGE]: RoutedEdge };
 
 const FIT = { padding: 0.08, maxZoom: 1 };
 
@@ -727,7 +718,6 @@ function GraphView({ board, layout, panelOpen, selected, onSelect, onlyParent, o
                   nodes={nodes}
                   edges={focused.edges}
                   nodeTypes={nodeTypes}
-                  edgeTypes={edgeTypes}
                   onPaneClick={() => onSelect(undefined)}
                   onNodeMouseEnter={(_, node) => node.type === 'task' && dispatchHover({ type: 'enter', slug: node.id, shownKey })}
                   onNodeMouseLeave={() => dispatchHover({ type: 'leave' })}
