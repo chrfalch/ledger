@@ -1,5 +1,5 @@
 ---
-description: Switch the operator override on for N minutes, 30 by default. While it is on, the hooks that refuse tool calls let them through and log each one; the next session start lists them. `off` ends it, `status` says how long is left.
+description: Turn the operator override on for N minutes, 30 by default; refusing hooks let tool calls through and log them for the next session start. `off` ends it, `status` shows the time left.
 argument-hint: "[<minutes>|off|status]"
 ---
 

@@ -1,5 +1,5 @@
 ---
-description: Mark a task parked, with the date and a reason. With the slug of another task it only marks that task. Without a slug it writes the latest results to this task's ledger, parks it, then clears the session.
+description: Mark a task parked, with the date and a reason. Another task's slug only marks that task; without one it writes this task's ledger, parks it and clears the session.
 argument-hint: "[<slug>] <reason>"
 ---
 

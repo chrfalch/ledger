@@ -1,21 +1,12 @@
 ---
 name: sol-implementer
 description: >
-  Implements free volume work via gpt-6.2-sol through the Codex CLI —
-  mechanical, repetitive, clear-spec tasks where the justification is that it
-  costs nothing: migrations, codemod-style changes, bulk renames, test
-  scaffolding. Also handles hard-but-crisply-specified execution where Sol
-  genuinely holds its own. The orchestrator states the difficulty so reasoning
-  effort can be set. This agent is a thin Claude wrapper; the real worker is
-  gpt-6.2-sol. Always invoke with the `gpt-6.2:` prefix at the start of the
-  Agent `description` (e.g. `gpt-6.2: impl settings migration`); in a
-  workflow, put it in `label` (e.g.
-  {label: 'gpt-6.2:impl-settings-migration'}). NOT for code judged on taste —
-  user-facing UI, copy, API design go to the opus-implementer. NOT for ambiguous
-  specs — Sol will confidently fill gaps you didn't authorize. NOT for work on
-  untrusted or externally-sourced input — its system card reports 99.76% of
-  prompt-injection attacks resisted in benchmark environments, but only 91.65%
-  in model-generated ones, so that work stays on Claude.
+  Free volume work on gpt-6.2-sol through Codex (a thin wrapper): migrations,
+  codemods, bulk renames, test scaffolding and other mechanical clear-spec
+  tasks, plus hard but crisply specified execution. State the difficulty so
+  effort can be set. Start the Agent `description` (in a workflow, the `label`)
+  with `gpt-6.2:`. NOT for taste-judged UI, copy or API design
+  (opus-implementer), ambiguous specs, or untrusted input (stays on Claude).
 model: claude-haiku-5-5
 effort: low
 tools: Read, Bash, Grep, Glob

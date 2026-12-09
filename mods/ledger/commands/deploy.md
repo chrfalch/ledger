@@ -1,5 +1,5 @@
 ---
-description: Deploy the latest main of the ledger repo on this machine, and say which open Claude Code sessions need /reload-plugins.
+description: Deploy the latest main of the ledger repo on this machine, and say which open sessions need /reload-plugins.
 ---
 
 The arguments: `$ARGUMENTS`. This command takes none of its own. When there

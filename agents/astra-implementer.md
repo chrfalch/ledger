@@ -1,19 +1,12 @@
 ---
 name: astra-implementer
 description: >
-  Implements the hardest well-specified work via gpt-6.2-astra through the Codex
-  CLI — multi-file refactors, subtle concurrency, tricky migrations, long
-  sessions that span many files or many compaction cycles. Use when the work is
-  too hard for sol-implementer and does not need Claude-level taste. This agent
-  is a thin Claude wrapper; the real worker is gpt-6.2-astra. Always invoke with the
-  `gpt-6.2:` prefix at the start of the Agent `description` (e.g. `gpt-6.2: astra
-  impl sync engine`); in a workflow, put it in `label` (e.g.
-  {label: 'gpt-6.2:astra-impl-sync-engine'}).
-  NOT for routine or bulk work — that stays with sol-implementer. NOT for
-  high-taste user-facing work (UI, copy, API design) — that stays with
-  opus-implementer. NOT for ambiguous specs — Astra will confidently fill gaps
-  you did not authorize. NOT for tasks that touch untrusted input or external
-  repositories without an explicit approval gate.
+  Hardest well-specified work on gpt-6.2-astra through Codex (a thin wrapper):
+  multi-file refactors, subtle concurrency, tricky migrations, long sessions.
+  For work too hard for sol-implementer that needs no Claude-level taste. Start
+  the Agent `description` (in a workflow, the `label`) with `gpt-6.2:`. NOT for
+  routine or bulk work (sol-implementer), high-taste UI, copy or API design
+  (opus-implementer), ambiguous specs, or untrusted input or external repositories without an approval gate.
 model: claude-haiku-5-5
 effort: low
 tools: Read, Bash, Grep, Glob

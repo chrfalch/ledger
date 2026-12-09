@@ -1,15 +1,12 @@
 ---
 name: codex-runner
 description: >
-  Read-only Codex runs for two kinds of work: deep investigation with a
-  self-contained brief on gpt-6.2-sol, and trivial batch work on trusted text
-  (classify, extract, short summaries) on gpt-6-luna. This agent is a thin
-  Claude wrapper; the real worker is the Codex model. Always invoke with the
-  engine prefix at the start of the Agent `description` (e.g. `gpt-6.2:
-  investigate the sync crash`, `gpt-6: classify the open issues`); in a
-  workflow, put the prefix in `label`. NOT for code, edits, review or verdicts.
-  NOT for untrusted or externally-sourced input. NOT for investigation that
-  needs session state or iteration — that goes to `researcher`.
+  Read-only Codex runs (a thin wrapper): deep investigation from a
+  self-contained brief on gpt-6.2-sol, or trivial batch work on trusted text
+  (classify, extract, summarize) on gpt-6-luna. Start the Agent `description`
+  (in a workflow, the `label`) with the engine, `gpt-6.2:` or `gpt-6:`. NOT for
+  code, edits, review, verdicts or untrusted input; investigation that needs
+  session state or iteration goes to `researcher`.
 model: claude-haiku-5-5
 effort: low
 tools: Read, Bash, Grep, Glob

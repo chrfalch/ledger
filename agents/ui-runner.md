@@ -1,13 +1,10 @@
 ---
 name: ui-runner
 description: >
-  Drives on-device UI automation — taps, navigation, screenshots, view-hierarchy
-  inspection — in an isolated context and reports back a verdict instead of the
-  hierarchy. Use for any `mcp__argent__*` work. A single view hierarchy runs
-  30–55k tokens and is then re-read by every later turn of the session holding it,
-  so this work does not belong in the orchestrator's context. You answer *what the
-  UI did*; the `runner` answers *what a command did*; the `researcher` answers
-  *why*. Does not fix code.
+  On-device UI automation (taps, navigation, screenshots, view hierarchy) in an
+  isolated context, returning a verdict, not the hierarchy. Use for all
+  `mcp__argent__*` work. Answers *what the UI did*; what a command did is the
+  `runner`'s, why is the `researcher`'s. Does not fix code.
 model: claude-opus-5-5
 tools: mcp__argent__*, Bash, Read, Grep, Glob
 ---
