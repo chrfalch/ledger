@@ -69,7 +69,7 @@ type TaskRow = {
   clearPoints: number | null;
   source: { sessions: Origin; questions: Origin };
 };
-type LaneRow = { agent: string; model: string; runs: number; costUsd: number; unpricedTokens: number; timeMs: number };
+type LaneRow = { agent: string; model: string; runs: number; turns: number; costUsd: number; unpricedTokens: number; timeMs: number };
 
 type ReportOptions = { pace?: string; now?: string; store?: LedgerStore };
 
@@ -398,6 +398,34 @@ test('a message counts once however many content lines repeat its usage, and onl
   assertUsd(lane.costUsd, 4, 'one message of 1M input tokens');
 });
 
+test('a lane counts as turns the API calls of its runs in the window, once per message id, and the text report shows them', async (t) => {
+  const h = home(t);
+  const usage = { input_tokens: 1 };
+  mainSession(h, 'turns', [
+    { type: 'assistant', timestamp: '2026-11-01T12:00:00.000Z', message: { id: 'old', model: OPUS, usage, content: [] } },
+    operator(0),
+    reply(1, { id: 'first', usage, content: [{ type: 'thinking', thinking: '...' }] }),
+    reply(1, { id: 'first', usage, content: [{ type: 'tool_use', id: 't1', name: 'Read', input: {} }] }),
+    toolResult(2, 't1'),
+    reply(3, { id: 'second', usage }),
+    reply(4, { id: 'synthetic', model: '<synthetic>', usage: { input_tokens: 0 } }),
+  ]);
+  subagent(h, { session: 'turns', id: 'run', agentType: 'runner', model: 'sonnet', mtime: IN_WINDOW, lines: [reply(10, { model: SONNET, usage })] });
+
+  const { lanes } = await reportJson(h);
+  assert.deepEqual(
+    lanes.map(({ agent, turns }) => [agent, turns]),
+    [
+      ['orchestrator', 2],
+      ['runner', 1],
+    ],
+    'the repeated id once, the call before the window and the synthetic one that used no tokens not at all',
+  );
+  const text = ok(await report(h, WINDOW));
+  assert.match(text, /^ {2}orchestrator\s+claude-opus-5-5\s+1 run\s+2 turns\s+\$/m);
+  assert.match(text, /^ {2}runner\s+claude-sonnet\S*\s+1 run\s+1 turn\s+\$/m);
+});
+
 test('an unpriced model reports its tokens and no cost, and the text report names it', async (t) => {
   const h = home(t);
   mainSession(h, 'unknown', [operator(0), reply(1, { model: 'claude-mystery-9', usage: { input_tokens: 300_000, output_tokens: 100_000 } }), reply(2, { usage: { input_tokens: MILLION } })]);
@@ -591,7 +619,7 @@ test("questions and clear points come from the task's meter in the window, else 
   assert.match(text, /^ {2}asked\s+\$0\.00\s+agent 3m\s+operator 3m\s+2 questions\s+— clear points\s+sessions and questions from transcripts$/m);
   assert.match(text, /^ {2}metered\s+\$0\.00\s+agent 2m\s+operator 1m\s+2 questions\s+1 clear point\s+sessions and questions from meter$/m);
   assert.match(text, /^Cost and time per lane$/m);
-  assert.match(text, /^ {2}orchestrator\s+claude-opus-5-5\s+2 runs\s+\$0\.00\s+5m$/m);
+  assert.match(text, /^ {2}orchestrator\s+claude-opus-5-5\s+2 runs\s+0 turns\s+\$0\.00\s+5m$/m);
 });
 
 test('a task takes a session its meter names by a session event alone, one that started outside its worktree and moved in later', async (t) => {
@@ -631,5 +659,5 @@ test('the text report shows none for empty cost sections, and costs and times in
   const h = home(t);
   assert.match(ok(await report(h, WINDOW)), /^Cost and time per task\n {2}none\n\nCost and time per lane\n {2}none$/m);
   mainSession(h, 'long', [operator(0), reply(1, { usage: { input_tokens: 3_087_500 } }), reply(125)]);
-  assert.match(ok(await report(h, WINDOW)), /^ {2}orchestrator\s+claude-opus-5-5\s+1 run\s+\$12\.35\s+2h 05m$/m);
+  assert.match(ok(await report(h, WINDOW)), /^ {2}orchestrator\s+claude-opus-5-5\s+1 run\s+1 turn\s+\$12\.35\s+2h 05m$/m);
 });

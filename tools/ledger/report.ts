@@ -40,7 +40,7 @@ export type TaskCost = {
   source: { sessions: MeterSource; questions: MeterSource };
 };
 /** The runs of one agent on one model: a main session is the orchestrator's run, timed without its operator wait. */
-export type LaneCost = { agent: string; model: string; runs: number; costUsd: number; unpricedTokens: number; timeMs: number };
+export type LaneCost = { agent: string; model: string; runs: number; turns: number; costUsd: number; unpricedTokens: number; timeMs: number };
 export type RoutingReport = {
   window: { since: string; until: string };
   agents: AgentRow[];
@@ -240,6 +240,8 @@ type Spend = {
   costUsd: number;
   unpricedTokens: number;
   unpricedModels: Set<string>;
+  /** Its API calls: messages that used tokens, once per id, as a synthetic message makes no call. */
+  turns: number;
   /** The model of its last message that used tokens, else of its last message, as a synthetic one names a model of its own and uses none. */
   model?: string;
   first?: number;
@@ -273,12 +275,13 @@ function usageOf(value: unknown): Usage | undefined {
   };
 }
 
-/** Adds the cost of `message` to `spend` unless `counted` holds its id, as a transcript repeats it on the line of each content block. */
+/** Adds the cost and turn of `message` to `spend` unless `counted` holds its id, as a transcript repeats it on the line of each content block. */
 function addCost(spend: Spend, message: Record<string, unknown>, counted: Set<string>): void {
   const usage = usageOf(message.usage);
   const id = nonEmpty(message.id);
   if (usage === undefined || tokensOf(usage) === 0 || (id !== undefined && counted.has(id))) return;
   if (id !== undefined) counted.add(id);
+  spend.turns += 1;
   const model = nonEmpty(message.model) ?? '?';
   spend.model = model;
   const cost = usdCost(model, usage);
@@ -296,7 +299,7 @@ function addCost(spend: Spend, message: Record<string, unknown>, counted: Set<st
  * is an operator message, ends a turn or asks the operator, though their cost counts.
  */
 function spendOf(lines: readonly string[], window: Window, counted: Set<string>): Spend {
-  const spend: Spend = { costUsd: 0, unpricedTokens: 0, unpricedModels: new Set(), operatorWaitMs: 0, questions: 0, cwds: new Set() };
+  const spend: Spend = { costUsd: 0, unpricedTokens: 0, unpricedModels: new Set(), turns: 0, operatorWaitMs: 0, questions: 0, cwds: new Set() };
   const asked = new Map<string, number>();
   let turnEnd: number | undefined;
   let lastModel: string | undefined;
@@ -368,8 +371,9 @@ function laneRows(sessions: Iterable<SessionSpend>): LaneCost[] {
   const lanes = new Map<string, LaneCost>();
   const add = (agent: string, model: string, spend: Spend, timeMs: number): void => {
     const key = JSON.stringify([agent, model]);
-    const lane = lanes.get(key) ?? { agent, model, runs: 0, costUsd: 0, unpricedTokens: 0, timeMs: 0 };
+    const lane = lanes.get(key) ?? { agent, model, runs: 0, turns: 0, costUsd: 0, unpricedTokens: 0, timeMs: 0 };
     lane.runs += 1;
+    lane.turns += spend.turns;
     lane.costUsd += spend.costUsd;
     lane.unpricedTokens += spend.unpricedTokens;
     lane.timeMs += timeMs;
@@ -553,7 +557,7 @@ export function reportText({ window, agents, cachedReadsPerAcceptedStep: perStep
       sourceText(task.source),
     ]),
   );
-  const laneLines = columns(lanes.map(({ agent, model, runs, costUsd, unpricedTokens, timeMs }) => [agent, model, plural(runs, 'run'), usd(costUsd, unpricedTokens), duration(timeMs)]));
+  const laneLines = columns(lanes.map(({ agent, model, runs, turns, costUsd, unpricedTokens, timeMs }) => [agent, model, plural(runs, 'run'), plural(turns, 'turn'), usd(costUsd, unpricedTokens), duration(timeMs)]));
   return [
     `Window: ${localTime(new Date(window.since))} to ${localTime(new Date(window.until))}, local time`,
     '',

@@ -5,4 +5,4 @@ needs: argent
 ## UI automation
 
 All `mcp__argent__*` work goes to `ui-runner`, never in-thread: one view
-hierarchy is 30–55k tokens, re-read on every later turn.
+hierarchy is 30–55k tokens. Give it steps with expected results.
