@@ -1112,13 +1112,14 @@ const towards = (from: XYPosition, to: XYPosition, by: number) => {
   return length ? { x: from.x + ((to.x - from.x) * by) / length, y: from.y + ((to.y - from.y) * by) / length } : from;
 };
 
-/** An SVG path along `points`, each corner rounded to at most `radius`, and less where a leg is too short for it. */
-export function roundedPath(points: readonly XYPosition[], radius = 8) {
+/** An SVG path along `points`, each corner a soft cubic curve of at most `radius`, and less where a leg is too short for it. */
+export function roundedPath(points: readonly XYPosition[], radius = 16) {
   const corners = points.slice(1, -1).map((at, i) => {
     const [before, after] = [points[i], points[i + 2]];
     const r = Math.min(radius, Math.hypot(at.x - before.x, at.y - before.y) / 2, Math.hypot(after.x - at.x, after.y - at.y) / 2);
     const [enter, leave] = [towards(at, before, r), towards(at, after, r)];
-    return `L ${enter.x} ${enter.y} Q ${at.x} ${at.y} ${leave.x} ${leave.y}`;
+    const [inner, outer] = [towards(enter, at, r / 2), towards(leave, at, r / 2)];
+    return `L ${enter.x} ${enter.y} C ${inner.x} ${inner.y} ${outer.x} ${outer.y} ${leave.x} ${leave.y}`;
   });
   const [first, last] = [points[0], points.at(-1)!];
   return [`M ${first.x} ${first.y}`, ...corners, `L ${last.x} ${last.y}`].join(' ');
