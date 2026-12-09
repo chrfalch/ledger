@@ -29,7 +29,7 @@ declare module 'claude-code' {
      */
     'ledger-t3': {
       threadTitle: { sessionId: string; title: string; renamed: boolean } | null
-      dispatchOffer: { sessionId: string; slug: string; pick: DispatchPick; task: DispatchTask; from?: string; parent?: string } | null
+      dispatchOffer: { sessionId: string; slug: string; pick: DispatchPick; task: DispatchTask; from?: string; parent?: string; alternatives?: (DispatchPick | { host: string; here: true })[] } | null
       dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string; task: DispatchTask } | { slug: string; token: '--here' } | null
       hereNeedsOperator: { sessionId: string; slug: string } | null
       selfLaunch: { sessionId: string; target: string; environmentId: string } | null

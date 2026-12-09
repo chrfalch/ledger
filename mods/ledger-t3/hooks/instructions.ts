@@ -114,8 +114,14 @@ value:
 3. "Close", described as starting nothing. If picked, say that nothing
    changed, and stop.
 
-Run \`--dispatch\` or \`--here\` only for the option the operator picked: the
-hook refuses any other.`
+The operator may also type another machine's name in the Other box, such as
+"start in <machine> instead". That answer counts as the pick of that machine:
+if it names this machine, run \`/ledger:go <task> --here\`; otherwise run
+\`/ledger:go <task> --dispatch\`. The hook refuses a name that \`ledger dispatch
+pick\` does not list as eligible.
+
+Run \`--dispatch\` or \`--here\` only for the pick the operator made: the hook
+refuses any other.`
 
 // bin/ledger and T3 errors may end without a period.
 const sentence = (text: string): string => text.replace(/[.\s]*$/, '.')

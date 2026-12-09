@@ -231,7 +231,7 @@ async function offerMachine($: EngineInterface, { sessionId, target }: GoStart):
     await writeOffer($, null)
     return { text: await launchOn($, pick, task) }
   }
-  await writeOffer($, { sessionId, slug: target, pick, task })
+  await writeOffer($, { sessionId, slug: target, pick, task, alternatives: picked.alternatives })
   const local = picked.candidates.find(candidate => candidate.here)
   const remote = picked.candidates.find(candidate => candidate.host === pick.host)
   return { lines: [dispatchLine(pick.host, remote, local)] }
@@ -422,7 +422,21 @@ async function dispatchPicked($: EngineInterface, asked: ToolCallResult<'AskUser
     launchTarget(offer.task) !== launchTarget(shown.task)
   if (replaced) return null
   if (labelsOf(startOnOption(shown.pick.host)).includes(picked.answer)) return { slug: shown.slug, token: DISPATCH, environmentId: shown.pick.environmentId, task: shown.task }
-  return shown.from === undefined && labelsOf(START_HERE_OPTION).includes(picked.answer) ? { slug: shown.slug, token: HERE } : null
+  if (labelsOf(START_HERE_OPTION).includes(picked.answer)) return shown.from === undefined ? { slug: shown.slug, token: HERE } : null
+  const named = namedMachine(picked.answer, shown)
+  if (named === undefined) return null
+  if (named.here) return shown.from === undefined ? { slug: shown.slug, token: HERE } : null
+  await writeOffer($, { ...shown, pick: named })
+  return { slug: shown.slug, token: DISPATCH, environmentId: named.environmentId, task: shown.task }
+}
+
+/**
+ * The machine an answer such as "start in lab instead", "Start on lab" or "lab" names, of the machines `shown` offered
+ * as alternatives; undefined for any other text. Only an eligible machine from `ledger dispatch pick` counts.
+ */
+function namedMachine(answer: string, shown: Offer): NonNullable<Offer['alternatives']>[number] | undefined {
+  const named = /^(?:start\s+)?(?:(?:in|on|at)\s+)?(.+?)(?:\s+instead)?[.!]?$/i.exec(answer.trim())?.[1]?.toLowerCase()
+  return shown.alternatives?.find(alternative => alternative.host.toLowerCase() === named)
 }
 
 /**

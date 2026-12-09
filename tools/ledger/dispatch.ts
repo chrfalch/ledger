@@ -67,6 +67,8 @@ export type PickMachineResult = {
   /** Why the pick asks though dispatch.auto is on: no machine has the memory for a heavy task, or this machine is away with no other candidate. */
   askReason?: string;
   candidates: MachineCandidate[];
+  /** Every eligible machine as a pick, `pick` first, so that an operator's answer may name another one. */
+  alternatives: MachinePick[];
   excluded: MachineExclusion[];
 };
 
@@ -320,6 +322,7 @@ export function pickMachine({ thisHost, repoKey, aliases, records, settings, liv
     ask: fallback || !settings.auto,
     ...(fallback ? { askReason: askReasons.join(' ') } : {}),
     candidates: selections.map(({ candidate }) => candidate),
+    alternatives: selections.map(({ pick }) => pick),
     excluded,
   };
 }
