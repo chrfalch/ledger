@@ -295,6 +295,20 @@ test('the Plan gate of rule 10 records the autonomy level the approval picks, wh
   ));
 });
 
+test('plan approval triggers at more than three files or a design choice in rule 10, the operating-model note and LLP 0001 step 3 and D3', () => {
+  const llp = readFileSync(path.join(REPO, 'llp/0001-ledger-workflow.plan.md'), 'utf8').replace(/\s+/g, ' ');
+  const texts: [string, string][] = [
+    ['rule 10', section(ruleSource('10-operating-model.md'), '### Plan gate').replace(/\s+/g, ' ')],
+    ['operating-model note', flatNote('operating-model.md')],
+    ['LLP 0001 step 3', llp.slice(llp.indexOf('3. **Plan.**'), llp.indexOf('4. **Red, build'))],
+    ['LLP 0001 D3', llp.slice(llp.indexOf('- **D3**'), llp.indexOf('- **D4**'))],
+  ];
+  for (const [name, text] of texts) {
+    assert.ok(text.includes('more than three files or a design choice'), `${name} does not state the threshold`);
+    assert.ok(!/more than one file|several files/.test(text), `${name} keeps the old threshold`);
+  }
+});
+
 test('the Plan gate of rule 10 points to the llp note, which reads the design refs and puts lasting decisions in an LLP the reviewer checks (D47)', () => {
   const rule = ruleSource('10-operating-model.md');
   assert.ok(section(rule, '### Plan gate').includes('`~/.claude/notes/llp.md`'), 'the Plan gate does not point to the LLP note');

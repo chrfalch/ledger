@@ -16,7 +16,7 @@ architecture are yours to resolve, never to delegate.
 
 ### Plan gate
 Written plan before any non-trivial delegation. Get the plan approved only for a
-task that touches more than one file or includes a design choice. Other tasks go
+task touching more than three files or a design choice. Other tasks go
 from the plan straight to red tests. Write the steps with `ledger notes plan
 add`. Every plan starts with a plain summary of
 at most two sentences: `ledger notes plan summary "<text>"`. The widget can hide

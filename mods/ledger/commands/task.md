@@ -96,7 +96,7 @@ parent task.
    script printed for `--stack`. Read its ledger with `ledger show` in
    the new worktree: no session start report covers a worktree entered in
    the middle of a session. Then continue with the operator's request in this session, through
-   the normal pipeline. When the task changes more than one file or involves
+   the normal pipeline. When the task changes more than three files or involves
    a design choice, write the plan into the ledger with
    `ledger notes plan add`, one step per command, and its summary with
    `ledger notes plan summary`. Show the full plan, through a tool that

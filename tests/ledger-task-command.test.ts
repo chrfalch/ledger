@@ -24,7 +24,7 @@ test('/ledger:task continues in this session when there is no current ledger', (
 test('/ledger:task without a current ledger reads the new ledger and follows the plan gate', () => {
   const step8 = read('mods/ledger/commands/task.md').match(/ 8\. If there is no current ledger.*/)?.[0] ?? '';
   assert.match(step8, /EnterWorktree.*Read its ledger with `ledger show` in the new worktree/);
-  assert.match(step8, /When the task changes more than one file or involves a design choice, write the plan into the ledger with `ledger notes plan add`, one step per command, and its summary with `ledger notes plan summary`\. Show the full plan, through a tool that shows a message in full if the host has one, then get it approved with the widget question that `ledger task gate plan` prints\./);
+  assert.match(step8, /When the task changes more than three files or involves a design choice, write the plan into the ledger with `ledger notes plan add`, one step per command, and its summary with `ledger notes plan summary`\. Show the full plan, through a tool that shows a message in full if the host has one, then get it approved with the widget question that `ledger task gate plan` prints\./);
   assert.doesNotMatch(read('mods/ledger/commands/task.md'), /send_to_user/);
 });
 
@@ -162,9 +162,9 @@ test('the parent task rule states both directions', () => {
   assert.match(planGate(), /two or more parts that ship separately/);
 });
 
-test('the Plan gate asks for approval only for a task with more than one file or a design choice', () => {
+test('the Plan gate asks for approval only for a task with more than three files or a design choice', () => {
   const gate = planGate();
-  assert.match(gate, /Get the plan approved only for a task that touches more than one file or includes a design choice\./);
+  assert.match(gate, /Get the plan approved only for a task touching more than three files or a design choice\./);
   assert.match(gate, /Other tasks go from the plan straight to red tests\./);
   assert.match(gate, /Then ask with `ledger task gate plan`; its question carries\s+the summary and the step count\./);
   assert.match(gate, /Every plan starts with a plain summary of\s+at most two sentences: `ledger notes plan summary "<text>"`\./);
