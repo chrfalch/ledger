@@ -892,6 +892,12 @@ report to its parent.
 passes review, the tool shortens its step report to one line. When the ledger
 is still over the size limit, `ledger notes check` fails and names what to
 shorten.
+Added 2026-12-08: past the ~4k-token target, the agent first moves bulky
+parts, such as long reports, logs and lists, to the worktree's
+`.claude/evidence/` and cites them there. It splits the task into child tasks
+only when the work itself splits into separable parts. Reason: a split made
+only to save room turns one piece of work into several tasks, each with its
+own plan and review.
 
 **Decision D32 (2026-11-19):** deploy adds the `ledger` commands to Claude
 Code's allowed commands, so the agent can write the ledger often with no
@@ -1166,7 +1172,9 @@ Decided 2026-11-19:
   once. `stage` and `label` stay on their own: `stage` also writes the meter
   log and may reinstall packages, and `label` changes other tasks too.
 - **D31** Step reports shrink to one line when the step passes review; `ledger
-  notes check` fails over the size limit (section 10).
+  notes check` fails over the size limit (section 10). Past ~4k tokens, bulky
+  parts move to `.claude/evidence/` first; a split into child tasks follows
+  only when the work splits.
 - **D32** Deploy allows the `ledger` commands, so writes need no permission
   prompt, and a few read-only tools; it removes retired rules; agent Macs
   also get the agent overlay (section 10).
@@ -1844,7 +1852,7 @@ Decided 2026-12-06:
 | Session start list | can be out of date when another session changes tasks | read the tree from the store at session start (D8, D9) |
 | Failure handling (D22–D25, D71) | each `ledger notes stage review pass` or `fail` adds an event with its time, verdict, `--runs` and `--split` to the record's `reviews`, the `- reviews:` line under `## Location`, and a sync merge keeps the events each side added (`tools/ledger/record.ts`, `tools/ledger/record-merge.ts`); each `ledger notes stage review fail` adds one to the record's `reviewRounds`, the `- review rounds: <n>` line under `## Location` (`tools/ledger/record.ts`); the second asks for the next round at higher effort and for the operator to be told, and from the third on the task is blocked on "review rejected three times" and the output says to ask the operator, while the stage moves as given (`recordStage` in `tools/ledger/notes.ts`); from the third on, a task that is blocked already keeps its block reason, one that is parked or waiting is refused, as it cannot move to blocked, a lost one is refused as by every `ledger notes` write, and a backlog task is not blocked, nor does the output say it is; `ledger task abandon [<slug>] --reason <text>` retires a task as retire does, but lets an unmerged branch through and keeps it; its first step adds the note `<date> abandoned: <reason>` to the live ledger, as the last line of its own `## Notes`, never under a child report copied into it, so the ledger is archived with it; a dry run and a check that stops the abandon write no note, and a ledger that holds an abandon note already gets no second one; when a retire archived the ledger already, it adds no note, leaves that copy as it is, finishes as a retire run again does and warns that the reason is not saved (`abandonTask` in `tools/ledger/retire.ts`); `ledger task gate abandon` asks the operator to confirm first; the Failure gate in `rules/10-operating-model.md` states the review limits, that a failed subagent is reported and not retried, and that a merge conflict goes back to build | none |
 | Command groups (D30) | `task`, `notes`, `tree`, `store`, `worktrees` groups, with `go`, `list` and `show` as short forms (`tools/ledger/cli.ts`); the old names exit as unknown commands | none |
-| Report size (D31) | every `ledger notes` write shortens the report of each reviewed or done step to one line; `ledger notes check` fails over 16,000 characters and names the three largest sections (`tools/ledger/notes.ts`) | none |
+| Report size (D31) | every `ledger notes` write shortens the report of each reviewed or done step to one line; `ledger notes check` fails over 16,000 characters and names the three largest sections (`tools/ledger/notes.ts`); past ~4k tokens, `notes/ledger-checkpoint.md` has the agent move bulky parts to `.claude/evidence/` first and split into child tasks only when the work splits | none |
 | Deploy permissions (D32) | `settings.policy.json` allows `ledger notes`, `go`, `list`, `show`, `tree show`, `tree next`, `tree ready` and every `task` command except `retire` and `abandon`, the `--help` of `ledger`, `ledger task` and `ledger tree`, the read-only T3 Code tools and `mcp__argent`; deploy merges the list into `~/.claude/settings.json` and removes each rule of `RETIRED_ALLOW_RULES` (`tools/apply-policy.ts`); `bin/deploy --kind agent\|human` saves `machineKind` in `~/.claude/ledger-settings.json`, and on an agent Mac deploy links `hooks/agent/` and merges `settings.policy.agent.json` after the base policy, a human Mac loses those hooks, and a Mac with no kind keeps them as they are (`tools/deploy.ts`); `ledger drift` names where a Mac differs (`tools/ledger/drift.ts`) | none |
 | Merge and goal gates (D4, D15) | `ledger task gate merge` asks *Merge now* and `ledger task gate goal` asks *Goal met* (`tools/ledger/gates.ts`); the PR check's line for a PR whose checks and review passed names the merge gate (`tools/ledger/pr-check.ts`); `ledger task done [<slug>]` marks a task done: one with no PR at once, one with a PR only once gh says it is merged, and it refuses a backlog task and every move the state table refuses (`doneTask` in `tools/ledger/write.ts`); the Merge and Goal met bullets in `rules/10-operating-model.md` run it, then End of task | none |
 | Session name (D43) | renamed to the task's slug on every task change: the prompt hook titles each `go <slug>` the session does not already claim, unless the title is already that; the turn end renames to the worktree's task, else to the task the session claimed, whenever the title differs from the last one it set, and retries a T3 thread rename that has not yet succeeded | none |

@@ -16,9 +16,10 @@ The **task ledger** records the task. See `ledger --help`.
 - Update the ledger with `/ledger:update` at every pipeline boundary. The
   boundaries are after plan approval, after red tests, after each implementer
   report and after each review verdict. Write decisions as you make them.
-- Keep the ledger under ~4k tokens. Past that, split into child tasks. A
-  fact still true next week goes in a rule file or auto memory, not the
-  ledger.
+- Keep the ledger under ~4k tokens. Past that, first move long reports, logs
+  and lists to `.claude/evidence/` and cite them. Split into child tasks only
+  when the work itself splits. A fact still true next week goes in a rule
+  file or auto memory, not the ledger.
 - **Clear point.** A clear point is a question asked with the question widget
   (AskUserQuestion). Ask it after each review verdict with work left, a
   rejected verdict too. Ask it on a size reminder. Update the ledger first.
