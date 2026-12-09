@@ -36,24 +36,12 @@ review, any constraints, and the Claude reviewer's verdict. Run Astra at
    model_reasoning_effort=high`. Always pass `-s read-only` and `-m`. Astra
    must not edit files during a review.
 
-3. **Wait for Codex to end.** A Codex run often takes longer than Bash's
-   10-minute foreground limit.
-   `codex-run` starts Codex apart from your shell, so Codex keeps running if
-   your shell is stopped. It waits in steps that fit in one Bash call.
-   - Write the prompt to a file. Never run `codex` directly.
-   - Start Codex with
-     `codex-run start <prompt-file> -- exec -s read-only -m gpt-6.2-astra -c model_reasoning_effort=high`,
-     with `xhigh` in place of `high` when the delegation says so.
-     It passes the prompt to Codex on stdin, prints the run directory `<dir>`,
-     and returns at once.
-   - Run `codex-run wait <dir>` as a normal Bash call with `timeout: 600000`.
-     It waits up to 9 minutes, then prints `state:`, the exit status and the
-     end of the output.
-   - While it prints `state: running`, run `codex-run wait <dir>` again.
-     Never end your turn while the state is running.
-   - On `state: done`, the full output is in `<dir>/output`.
-   - When the state is `failed` or `killed`, Codex did not finish. Give the
-     verdict `blocked` (see Report format).
+3. **Wait for Codex to end.** Start Codex with
+   `codex-run start <prompt-file> -- exec -s read-only -m gpt-6.2-astra -c model_reasoning_effort=high`,
+   with `xhigh` in place of `high` when the delegation says so. Then read
+   `~/.claude/notes/codex-wait.md` and follow it, reading only the output tail
+   it names. On `failed` or `killed`, give the verdict `blocked` (see Report
+   format).
 
 4. **Compare against the Claude verdict.** After Astra returns, list where the two
    reviews agree and where they disagree. Do not resolve disagreements; the

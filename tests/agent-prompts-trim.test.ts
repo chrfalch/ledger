@@ -83,9 +83,13 @@ const BODY_FLOORS = {
   'ui-runner': 334,
 } as const;
 
+// A wrapper that points to the shared wait note follows it as part of its prompt, so its words count.
+const CODEX_WAIT_NOTE = 'notes/codex-wait.md';
+
 for (const [agent, floor] of Object.entries(BODY_FLOORS)) {
   test(`${agent} body keeps at least its ${floor} words`, () => {
-    const count = words(split(`agents/${agent}.md`).body);
+    const { body } = split(`agents/${agent}.md`);
+    const count = words(body) + (body.includes(CODEX_WAIT_NOTE) ? words(read(CODEX_WAIT_NOTE)) : 0);
     assert.ok(count >= floor, `${agent} body is ${count} words`);
   });
 }

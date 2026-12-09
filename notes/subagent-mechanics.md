@@ -40,13 +40,9 @@ Read before you set thinking options or `max_tokens` on a subagent, or change a 
 - Every Codex run goes through a wrapper agent. The orchestrator never runs `codex exec` or `codex review` itself, not even in the background.
 <!-- /needs -->
 <!-- needs: codex -->
-- Inside a wrapper, a Codex run can exceed Bash's 10-minute foreground limit. The
-  wrapper starts Codex with `codex-run start`, which runs Codex apart from the
-  wrapper's shell and returns at once. It then calls `codex-run wait` in the
-  foreground, again and again while the run is still going. The wrapper never
-  returns before Codex ends. When the state is `failed` or `killed`, the wrapper
-  reports blocked, with the output tail that `codex-run wait` printed. Each
-  wrapper agent file gives the wait steps.
+- A wrapper starts Codex with `codex-run start`, calls `codex-run wait` until the
+  run ends, and reports `failed` or `killed` as blocked; the steps are in
+  `~/.claude/notes/codex-wait.md`.
 - Parallel Codex implementers use `isolation: 'worktree'`.
 - Workflow budgets count Claude tokens only. Sol and Luna are plan-covered; track Astra spend via
   Codex thread metadata (`model` / `reasoningEffort`) until the plan allowance is

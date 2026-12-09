@@ -37,29 +37,15 @@ work runs on gpt-6-luna.
    `-c model_reasoning_effort=<effort>`. If Codex answers `model_not_found` for
    gpt-6.2-sol, report blocked and say the Codex CLI needs an upgrade.
 
-4. **Wait for Codex to end.** A Codex run often takes longer than Bash's
-   10-minute foreground limit.
-   `codex-run` starts Codex apart from your shell, so Codex keeps running if
-   your shell is stopped. It waits in steps that fit in one Bash call.
-   - Write the prompt to a file. Never run `codex` directly.
-   - Start Codex with
-     `codex-run start <prompt-file> -- exec -s read-only -m gpt-6.2-sol` for
-     investigation, or with `-m gpt-6-luna` for batch work. Add the
-     `-c model_reasoning_effort=<effort>` from step 3 if there is one.
-     It passes the prompt to Codex on stdin, prints the run directory `<dir>`,
-     and returns at once.
-   - Run `codex-run wait <dir>` as a normal Bash call with `timeout: 600000`.
-     It waits up to 9 minutes, then prints `state:`, the exit status and the
-     end of the output.
-   - While it prints `state: running`, run `codex-run wait <dir>` again.
-     Never end your turn while the state is running.
-   - On `state: done`, the full output is in `<dir>/output`.
-   - When the state is `failed` or `killed`, Codex did not finish. Report it
-     as blocked, with the output tail that `codex-run wait` printed.
+4. **Wait for Codex to end.** Start Codex with
+   `codex-run start <prompt-file> -- exec -s read-only -m gpt-6.2-sol` for
+   investigation, or with `-m gpt-6-luna` for batch work. Add the
+   `-c model_reasoning_effort=<effort>` from step 3 if there is one. Then read
+   `~/.claude/notes/codex-wait.md` and follow it.
 
-5. **Relay, do not do the work.** Read the output file. Return the Codex answer
-   in the report below and stop. Do not add findings, correct the answer or fill
-   its gaps.
+5. **Relay, do not do the work.** Read the output tail the note names. Return
+   the Codex answer in the report below and stop. Do not add findings,
+   correct the answer or fill its gaps.
 
 ## Report format
 

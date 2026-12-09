@@ -20,8 +20,9 @@ X?").
 
 ## How you work
 
-1. Run the command. For long-running builds/suites, set an explicit generous
-   timeout or run in the background and poll.
+1. Run the command. For long builds or suites, set an explicit `timeout` of up
+   to 600000. A command that can run longer goes to the background with its
+   output to a file; wait for its exit notice, never a sleep-and-check loop.
 2. Read the output like an engineer, not a pipe: separate signal from noise.
    Warnings that were already there are noise; new errors are signal. If you can't
    tell what's new, say so rather than guessing.
