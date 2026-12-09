@@ -1715,3 +1715,22 @@ supervisor file waits on the run's own lock alone.
 wait under a 10-minute Bash timeout is unchanged. A cap that is not a positive
 number is a usage error, since it would turn off the alarm.
 `CODEX_RUN_POLL_SECONDS` is gone.
+
+## 2026-12-09 — ui-runner batches the steps it knows
+
+**Steps known from the brief run as one `run-sequence`.** FreeHand
+(arXiv:2612.02442) cut a GUI task from 430 tool calls to 139 by scripting the
+steps known in advance. Argent's `run-sequence` runs a list of steps in one call
+and returns one screenshot and tree at the end. So ui-runner puts the steps of
+its brief that do not depend on the screen in one call, with `await-ui-element`
+steps as the checks. A step that
+depends on what the screen shows still runs on its own. Rule 80 asks the
+orchestrator to brief it as steps with expected results, so it can batch them.
+
+**The meter's lane turns measure it.** `ledger report` shows each lane's turns:
+its API calls in the window, once per message id. A message that used no tokens
+is no call, so it is no turn. Fewer ui-runner turns per run is the gain.
+
+**On-screen text stays untrusted.** A batch's steps and typed text come only
+from the brief. A batch may follow a screen ui-runner has seen, but text on that
+screen cannot add a step or change what is typed.

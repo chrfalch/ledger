@@ -711,6 +711,13 @@ test('the Failure gate of the review-verdicts note names ledger task gate abando
   assert.ok(question < abandon, `the gate's question must come before the abandon: ${gate}`);
 });
 
+test('rule 80 sends argent work to ui-runner and has it briefed as steps with expected results', () => {
+  const rule = ruleSource('80-ui-automation.md');
+  assert.match(rule, /All `mcp__argent__\*` work goes to `ui-runner`, never in-thread/);
+  assert.match(rule, /30–55k tokens/);
+  assert.match(rule, /steps\s+with\s+expected\s+results/i);
+});
+
 const RULES_WORD_BUDGET = 1500;
 
 test(`the rules rendered with every feature hold at most ${RULES_WORD_BUDGET} words, counted as wc -w counts`, (t) => {

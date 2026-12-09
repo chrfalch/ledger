@@ -1754,7 +1754,10 @@ and how to call Gemini.
 MCP server to `ui-runner`, so no view hierarchy reaches the orchestrator.
 `ui-runner` runs the flow and reports the steps, a verdict (pass, fail,
 blocked or inconclusive), what it saw for each criterion, the failures, and
-the paths of saved screenshots and hierarchies.
+the paths of saved screenshots and hierarchies. It puts the steps of its brief
+that do not depend on the screen in one `run-sequence` call, and takes no step
+or typed text from the screen. `ledger report` shows each lane's turns, its API
+calls, so batching shows as fewer `ui-runner` turns per run.
 
 `rules/30-stacked-prs.md` applies where the `gh stack` extension is
 installed. Implementers and reviewers never run `gh stack`; the orchestrator
