@@ -602,3 +602,74 @@ test('when this machine is away and no remote is eligible, this machine stays th
     'A heavy task needs 32 GB of memory, and no machine that can take it has that much: this machine has 16 GB. This machine is away until 17:00 by its dispatch.hosts schedule, and no other machine can take the task.',
   );
 });
+
+test('a machine left out only for a soft reason is overridable, with the full pick a launch there needs', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const away = { ...config, timeZone: 'UTC', away: [awayWindow(['thu'], '07:00', '17:00')] };
+  const records = [record('desk'), record('away'), record('low', { freeGb: 80 }), record('no-level', { diskWarnGb: undefined }), record('open')];
+  const result = pickMachine({ ...input, records, settings: { ...defaults, auto: true, hosts: { away, low: config, 'no-level': config, open: config } },
+    live: live({ desk: environment(2), away: environment(0), low: environment(0), 'no-level': environment(0), open: environment(1) }) });
+  const remotePick = (host: string) => ({ host, here: false, environmentId: host, projectId: 'project', runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider });
+  assert.deepEqual(result.overridable, [
+    { pick: remotePick('away'), reason: 'away until 17:00' },
+    { pick: remotePick('low'), reason: 'low disk: 80 GB free, warning level 99.5 GB' },
+    { pick: remotePick('no-level'), reason: 'no disk level in its record' },
+  ]);
+  assert.deepEqual(result.excluded, result.overridable.map(({ pick, reason }) => ({ host: pick.host, reason })));
+  assert.equal(result.pick.host, 'open');
+  assert.deepEqual(result.alternatives.map(({ host }) => host), ['open', 'desk']);
+  assert.equal(result.ask, false);
+});
+
+test('a heavy task lists a remote with too little or unknown memory as overridable', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const records = [record('desk', { memoryGb: 64 }), record('mini', { memoryGb: 16 }), record('blank')];
+  const result = pickMachine({ ...input, heavy: true, records, settings: { ...defaults, hosts: { mini: config, blank: config } },
+    live: live({ desk: environment(0), mini: environment(0), blank: environment(0) }) });
+  assert.deepEqual(result.overridable.map(({ pick, reason }) => [pick.host, 'projectId' in pick && pick.projectId, reason]), [
+    ['mini', 'project', 'too little memory for a heavy task: 16 GB, needs 32 GB'],
+    ['blank', 'project', 'no memory size in its record, needed for a heavy task'],
+  ]);
+});
+
+test('a machine that also fails a hard check is not overridable, and excluded gives the hard reason', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const away = { ...config, timeZone: 'UTC', away: [awayWindow(['thu'], '07:00', '17:00')] };
+  const old = new Date(+now - 30 * 86_400_000).toISOString();
+  const records = [
+    record('no-id', { environment: undefined, freeGb: 1 }), record('unlisted', { freeGb: 1 }), record('no-mode'), record('offline', { freeGb: 1 }),
+    record('wrong-project', { freeGb: 1 }), record('away-offline'), record('stale', { writtenAt: old }), record('stale-low', { writtenAt: old, freeGb: 1 }),
+  ];
+  const hosts = { 'no-mode': { capacity: 2 }, offline: config, 'wrong-project': config, 'away-offline': away, stale: config, 'stale-low': config };
+  const result = pickMachine({ ...input, records, settings: { ...defaults, hosts },
+    live: live({ offline: { ...environment(0), reachable: false }, 'wrong-project': environment(0, null), 'away-offline': { ...environment(0), reachable: false } }) });
+  assert.deepEqual(result.overridable, []);
+  assert.deepEqual(Object.fromEntries(result.excluded.map(({ host, reason }) => [host, reason.replace(/\d+ h ago$/, 'n h ago')])), {
+    'no-id': 'no T3 environment id', unlisted: 'not in dispatch.hosts', 'no-mode': 'no runtimeMode in dispatch.hosts', offline: 'T3 link not reachable',
+    'wrong-project': 'no T3 project for ' + repoKey, 'away-offline': 'T3 link not reachable', stale: 'stale record: written n h ago', 'stale-low': 'stale record: written n h ago',
+  });
+});
+
+test('with no live T3 data no machine is overridable', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const result = pickMachine({ ...input, records: [record('mini', { freeGb: 1 })], settings: { ...defaults, hosts: { mini: config } } });
+  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'no live T3 data' }]);
+  assert.deepEqual(result.overridable, []);
+});
+
+test('dispatch pick --json lists the overridable machines with their picks and reasons', async (t) => {
+  const h = home(t);
+  const app = repoFixtures(t, h).addRepo(path.join(h, 'repo'));
+  backlogTask(h, app, { slug: 'idea' });
+  writeSettings(h, { hosts: { mini: config } });
+  const store = openStore(ledgerPaths(h), 'file');
+  store.hosts.write(record('mini', { freeGb: 80 }));
+  store.close?.();
+  writeFileSync(path.join(h, '.claude/ledger-live.json'), JSON.stringify(live({ mini: environment(0, repoKeyOf(app)) })));
+  const result = JSON.parse(ok(await runInProcessWith(h, app, { clock: fakeClock(now.toISOString()) }, 'dispatch', 'pick', 'idea', '--json')));
+  assert.deepEqual(result.overridable, [{
+    pick: { host: 'mini', here: false, environmentId: 'mini', projectId: 'project', runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider },
+    reason: 'low disk: 80 GB free, warning level 99.5 GB',
+  }]);
+  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'low disk: 80 GB free, warning level 99.5 GB' }]);
+});

@@ -1835,6 +1835,20 @@ Decided 2026-12-06:
   `text` changes. Decided on 2026-12-08. Reason: everything a session reads
   stays in its context, and a session often needs only the plan or the next
   step.
+- **D80** A machine the operator names overrides soft exclusions; hard ones
+  still refuse; `--on` is operator-only. `ledger dispatch pick` lists each
+  machine left out only for a soft reason, such as an away window, low disk
+  or too little memory, as `overridable`, with its full pick. A typed answer
+  to the question where to start a task names a machine when exactly one
+  known host is a whole word of it, it has no question mark and no word
+  turns a machine down; it then
+  starts there, and the reply says the reason it overrode. A machine left
+  out for a hard reason, which T3 cannot launch on, is never started. The
+  operator's `/ledger:go <slug> --on <host>` starts the task there with no
+  question, or here as `--here` does when `<host>` is this machine; the
+  model's is refused. Decided on 2026-12-09. Reason: only the operator may
+  choose a machine, and a machine the operator names should win unless it
+  physically cannot launch the task.
 
 ## 15. From today to this spec
 

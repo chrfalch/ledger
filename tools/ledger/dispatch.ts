@@ -70,6 +70,8 @@ export type PickMachineResult = {
   /** Every eligible machine as a pick, `pick` first, so that an operator's answer may name another one. */
   alternatives: MachinePick[];
   excluded: MachineExclusion[];
+  /** The machines in `excluded` only for a reason an operator who names one may override, each with the pick a launch there needs. */
+  overridable: { pick: RemoteMachinePick; reason: string }[];
 };
 
 type PickMachineInput = {
@@ -225,10 +227,22 @@ function compareCandidates(left: MachineCandidate, right: MachineCandidate): num
 }
 
 type Selection = { candidate: MachineCandidate; pick: MachinePick };
-type RemoteResult = Selection | { excluded: MachineExclusion };
+/** A machine left out, with the pick a launch there needs when only a soft reason left it out. */
+type RemoteResult = Selection | { excluded: MachineExclusion; overridable?: RemoteMachinePick };
 
 const bySelection = (left: Selection, right: Selection): number => compareCandidates(left.candidate, right.candidate);
 
+/** Why `record` has too little free disk, or no level to tell; undefined when its disk is fine. */
+function diskProblem({ freeGb, diskWarnGb }: HostRecord): string | undefined {
+  if (freeGb === undefined || diskWarnGb === undefined) return 'no disk level in its record';
+  return freeGb <= diskWarnGb ? `low disk: ${freeGb} GB free, warning level ${diskWarnGb} GB` : undefined;
+}
+
+/**
+ * The machine of `record` as a candidate and its pick; else the first reason it is left out. A soft reason, such as an
+ * away window or low disk, still gives the pick, so that an operator who names the machine may start a task there; a
+ * hard one means T3 cannot launch there at all.
+ */
 function remoteSelection(
   record: HostRecord,
   repoKey: string,
@@ -238,38 +252,36 @@ function remoteSelection(
   now: Date,
   heavy: boolean,
 ): RemoteResult {
+  const excluded = (reason: string) => ({ excluded: { host: record.host, reason } });
   const age = now.getTime() - Date.parse(record.writtenAt);
   const reachable = live !== undefined && record.environment !== undefined && own(live.environments, record.environment)?.reachable === true;
-  if (age > STALE_AFTER_MS && !reachable) return { excluded: { host: record.host, reason: `stale record: written ${Math.floor(age / 3_600_000)} h ago` } };
-  if (record.environment === undefined) return { excluded: { host: record.host, reason: 'no T3 environment id' } };
+  // Hard, as a record counts as stale only while its environment is not reachable.
+  if (age > STALE_AFTER_MS && !reachable) return excluded(`stale record: written ${Math.floor(age / 3_600_000)} h ago`);
+  if (record.environment === undefined) return excluded('no T3 environment id');
   const hostSettings = own(settings.hosts, record.host);
-  if (hostSettings === undefined) return { excluded: { host: record.host, reason: 'not in dispatch.hosts' } };
-  const away = awayUntil(hostSettings, now);
-  if (away !== undefined) return { excluded: { host: record.host, reason: `away until ${away}` } };
+  if (hostSettings === undefined) return excluded('not in dispatch.hosts');
   const { runtimeMode } = hostSettings;
-  if (runtimeMode === undefined) return { excluded: { host: record.host, reason: 'no runtimeMode in dispatch.hosts' } };
-  if (live === undefined) return { excluded: { host: record.host, reason: 'no live T3 data' } };
+  if (runtimeMode === undefined) return excluded('no runtimeMode in dispatch.hosts');
+  if (live === undefined) return excluded('no live T3 data');
   const environment = own(live.environments, record.environment);
-  if (environment === undefined || !environment.reachable) return { excluded: { host: record.host, reason: 'T3 link not reachable' } };
+  if (environment === undefined || !environment.reachable) return excluded('T3 link not reachable');
   const project = environment.projects.find((item) => item.repoKey !== null && repoKeys.has(item.repoKey.toLowerCase()));
-  if (project === undefined) return { excluded: { host: record.host, reason: `no T3 project for ${repoKey}` } };
-  if (record.freeGb === undefined || record.diskWarnGb === undefined) return { excluded: { host: record.host, reason: 'no disk level in its record' } };
-  if (record.freeGb <= record.diskWarnGb) {
-    return { excluded: { host: record.host, reason: `low disk: ${record.freeGb} GB free, warning level ${record.diskWarnGb} GB` } };
-  }
-  const tooSmall = heavy ? heavyProblem(record.memoryGb, settings.heavyMinMemoryGb) : undefined;
-  if (tooSmall !== undefined) return { excluded: { host: record.host, reason: tooSmall } };
+  if (project === undefined) return excluded(`no T3 project for ${repoKey}`);
+  const pick: RemoteMachinePick = {
+    host: record.host,
+    here: false,
+    environmentId: record.environment,
+    projectId: project.id,
+    runtimeMode,
+    model: settings.model,
+    provider: settings.provider,
+  };
+  const away = awayUntil(hostSettings, now);
+  const soft = (away === undefined ? undefined : `away until ${away}`) ?? diskProblem(record) ?? (heavy ? heavyProblem(record.memoryGb, settings.heavyMinMemoryGb) : undefined);
+  if (soft !== undefined) return { ...excluded(soft), overridable: pick };
   return {
-    candidate: { host: record.host, here: false, ...loaded(environment.busy, capacityOf(record, hostSettings.capacity)), freeGb: record.freeGb, lowDisk: false },
-    pick: {
-      host: record.host,
-      here: false,
-      environmentId: record.environment,
-      projectId: project.id,
-      runtimeMode,
-      model: settings.model,
-      provider: settings.provider,
-    },
+    candidate: { host: record.host, here: false, ...loaded(environment.busy, capacityOf(record, hostSettings.capacity)), freeGb: record.freeGb ?? null, lowDisk: false },
+    pick,
   };
 }
 
@@ -298,13 +310,16 @@ export function pickMachine({ thisHost, repoKey, aliases, records, settings, liv
   };
   const eligible: Selection[] = [];
   const excluded: MachineExclusion[] = [];
+  const overridable: PickMachineResult['overridable'] = [];
   const repoKeys = new Set([repoKey, ...aliases].map((key) => key.toLowerCase()));
 
   for (const record of records) {
     if (record.host === thisHost) continue;
     const result = remoteSelection(record, repoKey, repoKeys, settings, currentLive, now, heavy);
-    if ('excluded' in result) excluded.push(result.excluded);
-    else eligible.push(result);
+    if ('excluded' in result) {
+      excluded.push(result.excluded);
+      if (result.overridable !== undefined) overridable.push({ pick: result.overridable, reason: result.excluded.reason });
+    } else eligible.push(result);
   }
 
   const localTooSmall = heavy && heavyProblem(localRecord?.memoryGb, settings.heavyMinMemoryGb) !== undefined;
@@ -324,5 +339,6 @@ export function pickMachine({ thisHost, repoKey, aliases, records, settings, liv
     candidates: selections.map(({ candidate }) => candidate),
     alternatives: selections.map(({ pick }) => pick),
     excluded,
+    overridable,
   };
 }

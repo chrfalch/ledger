@@ -1,6 +1,6 @@
 import type { EngineInterface, PluginState, ToolCallResult } from 'claude-code'
 
-import { launchTarget, ledgerJson, message, type DispatchTask, type LocalPick, type Picked, type TreeRun } from './cli'
+import { launchTarget, ledgerJson, message, type DispatchPick, type DispatchTask, type LocalPick, type Picked, type TreeRun } from './cli'
 import {
   askHereMessage,
   childAskHereMessage,
@@ -25,6 +25,13 @@ import {
   offerChangedMessage,
   offerKeptMessage,
   offeredTaskChangedMessage,
+  onByModelMessage,
+  onExcludedMessage,
+  onOwnTaskMessage,
+  onTakeOverMessage,
+  onUnknownMessage,
+  ON_USAGE,
+  overrideNote,
   parentRunFailedMessage,
   parentRunLines,
   pickWithoutTaskMessage,
@@ -33,7 +40,7 @@ import {
   startedCleanupFailedMessage,
   startOnOption,
 } from './instructions'
-import { launchT3Thread, readLiveMachines, type LaunchSite, type LiveMachines } from './t3'
+import { environmentLinks, launchT3Thread, readLiveMachines, type LaunchSite, type LiveMachines } from './t3'
 
 type GoStart = NonNullable<PluginState['ledger']['goStart']>
 type Stop = NonNullable<Extract<GoStart, { phase: 'start' }>['stop']>
@@ -62,15 +69,28 @@ export const offerWritten = (): Offer | null | undefined => latestOffer
 
 const DISPATCH = '--dispatch'
 const HERE = '--here'
+const ON = '--on'
 type GoToken = typeof DISPATCH | typeof HERE
 const GO_TOKENS: readonly GoToken[] = [DISPATCH, HERE]
 
 /**
- * A /ledger:go whose token answers the question where to start its task, from this mod's hook until the ledger mod
- * returned. `environmentId` and `task` are the machine and the task the operator's pick approved for a model's --dispatch.
- * `from` is the parent's thread that launched the task, which the ledger mod passes on to `ledger go`.
+ * A /ledger:go whose token answers the question where to start its task, or with --on names the machine `host` for it
+ * instead, from this mod's hook until the ledger mod returned. `environmentId` and `task` are the machine and the task the
+ * operator's pick approved for a model's --dispatch. `from` is the parent's thread that launched the task, which the
+ * ledger mod passes on to `ledger go`.
  */
-export type GoRun = { target: string; token: GoToken; by: 'operator' | 'model'; environmentId?: string; task?: DispatchTask; from?: string }
+export type GoRun = { target: string; by: 'operator' | 'model'; environmentId?: string; task?: DispatchTask; from?: string } & GoChoice
+
+/**
+ * What the token of a /ledger:go stands for: an answer to the question where to start its task, or `--on <host>`, with
+ * `elsewhere` when T3 or the host records show `host` is another machine.
+ */
+type GoChoice = { token: GoToken } | { token: typeof ON; host: string; elsewhere: boolean }
+
+/** The --on runs that turned out to name this machine, which go on as --here runs, their stop for a person included. */
+const hereRuns = new WeakSet<GoRun>()
+
+const goesHere = (run: GoRun | undefined): run is GoRun => run !== undefined && (run.token === HERE || hereRuns.has(run))
 
 const withFrom = (target: string, from: string | undefined): string => (from === undefined ? target : `${target} --from ${from}`)
 
@@ -85,35 +105,78 @@ function isTask(task: unknown): task is DispatchTask {
 const targetOf = (task: unknown): string | undefined => (isTask(task) ? launchTarget(task) : undefined)
 
 const FROM_LAST = /\s+--from\s+(\S+)$/
+const ON_WORD = /(?:^|\s)--on(?:\s|$)/
+const ON_LAST = /(?:^|\s+)--on\s+([^\s-]\S*)$/
+const TAKE_OVER = '--take-over'
 
 /**
- * The task /ledger:go names, the token after it that answers the question where to start it, and after that the `--from`
- * of a child its parent's thread launched.
+ * The task /ledger:go names, the token after it that answers the question where to start it or `--on <host>`, and after
+ * that the `--from` of a child its parent's thread launched. An `--on` with no host after it, not last, or beside
+ * another token is `misused`, with the first word as the task.
  */
-function goToken(given: string): { target: string; token?: GoToken; from?: string } {
+function goToken(given: string): { target: string; choice?: { token: GoToken } | { token: typeof ON; host: string }; from?: string; misused?: true } {
   const fromOption = FROM_LAST.exec(given)
   const rest = fromOption === null ? given : given.slice(0, fromOption.index)
+  const from = fromOption?.[1] === undefined ? {} : { from: fromOption[1] }
+  if (ON_WORD.test(rest)) {
+    const on = ON_LAST.exec(rest)
+    const target = on === null ? '' : rest.slice(0, on.index).trim()
+    const beside = target.split(/\s+/).some(word => GO_TOKENS.some(token => token === word))
+    if (on?.[1] === undefined || beside) return { target: rest.trim().split(/\s+/)[0] ?? '', misused: true }
+    return { target, choice: { token: ON, host: on[1] }, ...from }
+  }
   const token = GO_TOKENS.find(each => rest === each || rest.endsWith(` ${each}`))
   if (token === undefined) return { target: given }
-  return { target: rest.slice(0, -token.length).trim(), token, ...(fromOption?.[1] === undefined ? {} : { from: fromOption[1] }) }
+  return { target: rest.slice(0, -token.length).trim(), choice: { token }, ...from }
 }
 
 /**
  * The arguments the ledger mod's /ledger:go gets, less the token, and the run that token stands for. The model may run a
- * token only right after the operator picked its option, for that task, once per pick; else the text says so. The pick is
- * used up only at the start of the run, so a run the ledger mod stops before then keeps it.
+ * token only right after the operator picked its option, for that task, once per pick, and --on never; else the text
+ * says so. The pick is used up only at the start of the run, so a run the ledger mod stops before then keeps it.
  */
 export async function takeGoToken($: EngineInterface, args: string, by: GoRun['by']): Promise<{ args: string; run?: GoRun } | { text: string }> {
   // "I fixed it" answers the latest run only, so the stop of an earlier run approves nothing.
   await $.state.set(hereNeedsOperator, null)
-  const { target, token, from } = goToken(args.trim())
-  if (token === undefined) return { args }
-  const passed = { args: withFrom(target, from), run: { target, token, by, ...(from === undefined ? {} : { from }) } }
+  const { target, choice, from, misused } = goToken(args.trim())
+  if (misused) return { text: by === 'model' ? onByModelMessage(target) : ON_USAGE }
+  if (choice === undefined) return { args }
+  if (choice.token === ON && by === 'model') return { text: onByModelMessage(target) }
+  const resolved = choice.token === ON ? await onChoice($, target, choice.host) : choice
+  if ('text' in resolved) return resolved
+  const passed = { args: withFrom(target, from), run: { target, by, ...resolved, ...(from === undefined ? {} : { from }) } }
   if (by === 'operator') return passed
   const { value: approved } = await $.state.get(dispatchApproved)
-  if (approved?.slug !== target || approved.token !== token) return { text: DISPATCH_UNPICKED }
+  if (approved?.slug !== target || approved.token !== choice.token) return { text: DISPATCH_UNPICKED }
   if (approved.token === HERE) return passed
   return isTask(approved.task) ? { ...passed, run: { ...passed.run, environmentId: approved.environmentId, task: approved.task } } : { text: DISPATCH_UNPICKED }
+}
+
+/**
+ * What an operator's --on `host` stands for: --here when `host` is this machine, so that the run is a --here run in every
+ * way, its stop for a person and its retry too. A take-over starts the task here, so it is a --here run too unless `host`
+ * is known to be another machine, which it refuses. takeGoStart settles an --on that is not known either way.
+ */
+async function onChoice($: EngineInterface, target: string, host: string): Promise<GoChoice | { text: string }> {
+  const here = await isThisMachine($, host)
+  const takeOver = target === TAKE_OVER || target.endsWith(` ${TAKE_OVER}`)
+  if (here === true || (here === undefined && takeOver)) return { token: HERE }
+  return takeOver ? { text: onTakeOverMessage(target.slice(0, -TAKE_OVER.length).trim(), host) } : { token: ON, host, elsewhere: here === false }
+}
+
+/**
+ * Whether `host` is this machine, by the host record that names the T3 environment of this session; else false when a T3
+ * link of another machine has that label; undefined when neither tells.
+ */
+async function isThisMachine($: EngineInterface, host: string): Promise<boolean | undefined> {
+  const links = await environmentLinks($)
+  if (links === undefined) return undefined
+  const named = (name: unknown): boolean => typeof name === 'string' && name.toLowerCase() === host.toLowerCase()
+  const hosts = await ledgerJson<{ hosts: { host: string; environment?: string }[] }>($, ['hosts'])
+  const here = hosts.ok ? hosts.hosts.find(({ environment }) => environment === links.here)?.host : undefined
+  if (here !== undefined) return named(here)
+  const linked = links.linked.some(link => typeof link === 'object' && link !== null && 'label' in link && named(link.label))
+  return linked ? false : undefined
 }
 
 /**
@@ -124,7 +187,7 @@ export async function takeGoToken($: EngineInterface, args: string, by: GoRun['b
  */
 export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun | undefined): Promise<GoStart> {
   if (run.phase === 'stopped') {
-    if (goRun?.token !== HERE) return run
+    if (!goesHere(goRun)) return run
     await $.state.set(hereNeedsOperator, { sessionId: run.sessionId, slug: goRun.target })
     return { ...run, retry: `/ledger:go ${goRun.target} ${HERE}${goRun.from === undefined ? '' : ` --from ${goRun.from}`}` }
   }
@@ -132,6 +195,16 @@ export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun
   if (unused !== undefined) return { ...run, stop: { text: unused } }
   // The ledger mod would start the task here if this hook threw, which is not what the operator picked.
   if (goRun?.token === DISPATCH) return { ...run, stop: { text: await launchOffered($, run, goRun).catch(error => dispatchFailedMessage(run.target, message(error))) } }
+  if (goRun?.token === ON) {
+    const { host } = goRun
+    // The session's own task runs here, so only a machine known to be another one keeps it from going on as --here.
+    const ownStop = goRun.elsewhere ? { text: onOwnTaskMessage(run.target, host) } : undefined
+    const stop = run.ownTask ? ownStop : await startOn($, run, host).catch((error: unknown) => ({ text: launchFailedMessage(run.target, host, message(error)) }))
+    if (stop !== undefined) return { ...run, stop }
+    hereRuns.add(goRun)
+    await takeOffer($, run.sessionId, run.target)
+    return run
+  }
   const parentRun = goRun === undefined && !run.ownTask && !run.takeOver ? await runParent($, run) : undefined
   if (parentRun !== undefined) return { ...run, stop: parentRun }
   const live = run.ownTask || run.takeOver ? undefined : await readLiveMachines($)
@@ -204,7 +277,10 @@ async function launchOffered($: EngineInterface, { sessionId, target }: GoStart,
   const text = await launchOn($, offer.pick, offer.task, outcome, offer.from).catch((error: unknown) =>
     outcome.launched ? startedCleanupFailedMessage(target, offer.pick.host, message(error)) : dispatchFailedMessage(target, message(error)),
   )
-  if (outcome.launched) return offer.parent === undefined ? text : withLaunchNote($, text, offer.parent, offer.task, outcome, offer.pick.environmentId)
+  if (outcome.launched) {
+    const started = withOverride(text, offer.pick.host, offer.overridden)
+    return offer.parent === undefined ? started : withLaunchNote($, started, offer.parent, offer.task, outcome, offer.pick.environmentId)
+  }
   const kept = await writeOffer($, offer).then(() => true, () => false)
   return kept ? offerKeptMessage(text, offer.pick.host) : text
 }
@@ -231,11 +307,52 @@ async function offerMachine($: EngineInterface, { sessionId, target }: GoStart):
     await writeOffer($, null)
     return { text: await launchOn($, pick, task) }
   }
-  await writeOffer($, { sessionId, slug: target, pick, task, alternatives: picked.alternatives })
+  await writeOffer($, { sessionId, slug: target, pick, task, alternatives: picked.alternatives, overridable: picked.overridable })
   const local = picked.candidates.find(candidate => candidate.here)
   const remote = picked.candidates.find(candidate => candidate.host === pick.host)
   return { lines: [dispatchLine(pick.host, remote, local)] }
 }
+
+/**
+ * The operator's /ledger:go --on `host`: undefined, to go on here, when the pick names `host` as this machine, which
+ * onChoice could not tell; else the text of the launch there, with no question whatever dispatch.auto says, or why
+ * nothing started. A machine `ledger dispatch pick` left out for a soft reason starts the task too, and the text names
+ * that reason.
+ */
+async function startOn($: EngineInterface, { target }: GoStart, host: string): Promise<Stop | undefined> {
+  // A refresh that fails leaves the live file to age out, and the pick then gives each other machine why it is left out.
+  await readLiveMachines($)
+  const picked = await ledgerJson<Picked>($, ['dispatch', 'pick', target])
+  if (!picked.ok) return { text: machineCheckFailedMessage(target, picked.error) }
+  if (picked.pick === null) return { text: notInBacklogMessage(target) }
+  const known = namable(picked)
+  const named = known.find(({ pick }) => pick.host.toLowerCase() === host.toLowerCase())
+  if (named === undefined) {
+    const excluded = picked.excluded?.find(machine => machine.host.toLowerCase() === host.toLowerCase())
+    return { text: excluded === undefined ? onUnknownMessage(target, host, known.map(({ pick }) => pick.host)) : onExcludedMessage(target, excluded.host, excluded.reason) }
+  }
+  const { pick, reason } = named
+  if (pick.here) return undefined
+  if (!isTask(picked.task)) return { text: pickWithoutTaskMessage(target, pick.host) }
+  await $.state.set(dispatchApproved, null)
+  await writeOffer($, null)
+  const outcome: LaunchOutcome = { launched: false }
+  const text = await launchOn($, pick, picked.task, outcome).catch((error: unknown) =>
+    outcome.launched ? startedCleanupFailedMessage(target, pick.host, message(error)) : launchFailedMessage(target, pick.host, message(error)),
+  )
+  return { text: outcome.launched ? withOverride(text, pick.host, reason) : text }
+}
+
+const withOverride = (text: string, host: string, reason: string | undefined): string => (reason === undefined ? text : `${text} ${overrideNote(host, reason)}`)
+
+/** A machine an operator may name for a task; `reason` is why `ledger dispatch pick` left it out, which naming it overrides. */
+type Namable = { pick: DispatchPick | { host: string; here: true }; reason?: string }
+
+/** The machines an operator may name: each eligible one, and each one `ledger dispatch pick` left out only for a soft reason. */
+const namable = ({ alternatives = [], overridable = [] }: { alternatives?: Namable['pick'][]; overridable?: Required<Namable>[] }): Namable[] => [
+  ...alternatives.map(pick => ({ pick })),
+  ...overridable,
+]
 
 /**
  * /ledger:go of a parent in a T3 thread: starts each child `ledger tree run` names in a T3 thread of its own, which asks
@@ -425,18 +542,31 @@ async function dispatchPicked($: EngineInterface, asked: ToolCallResult<'AskUser
   if (labelsOf(START_HERE_OPTION).includes(picked.answer)) return shown.from === undefined ? { slug: shown.slug, token: HERE } : null
   const named = namedMachine(picked.answer, shown)
   if (named === undefined) return null
-  if (named.here) return shown.from === undefined ? { slug: shown.slug, token: HERE } : null
-  await writeOffer($, { ...shown, pick: named })
-  return { slug: shown.slug, token: DISPATCH, environmentId: named.environmentId, task: shown.task }
+  const { pick, reason } = named
+  if (pick.here) return shown.from === undefined ? { slug: shown.slug, token: HERE } : null
+  await writeOffer($, { ...shown, pick, overridden: reason })
+  return { slug: shown.slug, token: DISPATCH, environmentId: pick.environmentId, task: shown.task }
 }
 
 /**
- * The machine an answer such as "start in lab instead", "Start on lab" or "lab" names, of the machines `shown` offered
- * as alternatives; undefined for any other text. Only an eligible machine from `ledger dispatch pick` counts.
+ * A question mark, or a word that turns a machine down, as "not lab" does, or picks "Close": an answer with one asks or
+ * refuses, and names no machine.
  */
-function namedMachine(answer: string, shown: Offer): NonNullable<Offer['alternatives']>[number] | undefined {
-  const named = /^(?:start\s+)?(?:(?:in|on|at)\s+)?(.+?)(?:\s+instead)?[.!]?$/i.exec(answer.trim())?.[1]?.toLowerCase()
-  return shown.alternatives?.find(alternative => alternative.host.toLowerCase() === named)
+const NOT_A_PICK = /\?|\b(?:not|no|don['’]?t|never|avoid|except|without|isn['’]?t|instead of|close)\b/i
+
+/** The words of an answer that may be host names: `.` and `-` may join their parts, but a `.` that ends a sentence is no part. */
+const ANSWER_WORD = /\w(?:[\w.-]*\w)?/g
+
+/**
+ * The machine an answer such as "use lab please", "start in lab instead" or "lab" names: the one machine `shown` lets the
+ * operator name whose host is a word of the answer, in any case. An answer that names two, asks, as "is lab free?" does,
+ * or turns a machine down, as "lab, not mini" does, names none, as does one that names none.
+ */
+function namedMachine(answer: string, shown: Offer): Namable | undefined {
+  if (NOT_A_PICK.test(answer)) return undefined
+  const words = new Set(answer.toLowerCase().match(ANSWER_WORD))
+  const named = namable(shown).filter(({ pick }) => words.has(pick.host.toLowerCase()))
+  return named.length === 1 ? named[0] : undefined
 }
 
 /**
