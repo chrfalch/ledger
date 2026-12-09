@@ -65,6 +65,9 @@ design, copy. Rationale and benchmarks: `~/.claude/notes/model-routing-rationale
 <!-- needs: codex-runner -->
 | codex-runner      | gpt-6.2-sol / gpt-6-luna | routine | read-only Codex investigation and batch work | code, edits, review, verdicts, untrusted input |
 <!-- /needs -->
+<!-- needs: gemini-4-neon, researcher, t3 -->
+| Neon analyst      | gemini-4-neon via `delegate_task` | high | low-level planning facts, second opinion beside `researcher` | review gate, untrusted input, decide |
+<!-- /needs -->
 
 <!-- needs: runner, reviewer -->
 Pipeline: investigate → resolve ambiguity → plan → ledger → red tests → implement

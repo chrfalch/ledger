@@ -718,6 +718,33 @@ test('rule 80 sends argent work to ui-runner and has it briefed as steps with ex
   assert.match(rule, /steps\s+with\s+expected\s+results/i);
 });
 
+const PLANNING_POINTER = /planning question[^\n]*`~\/\.claude\/notes\/gemini\.md`/;
+
+test('rule 40 sends low-level planning questions to the gemini note, whose Planning analyst runs blind beside researcher and never on untrusted input', (t) => {
+  assert.match(render(t, deployFeatures({})).get('40-model-routing.md') ?? '', PLANNING_POINTER);
+  const analyst = section(noteSource('gemini.md'), '### Planning analyst').replace(/\s+/g, ' ');
+  for (const phrase of ['`researcher`', 'blind', 'untrusted input']) {
+    assert.ok(analyst.includes(phrase), `the Planning analyst lacks: ${phrase}\n${analyst}`);
+  }
+});
+
+test('the low-level planning pointer and Planning analyst need researcher, not opus-implementer', (t) => {
+  const withoutResearcher = deployFeatures({}).filter((feature) => feature !== 'researcher');
+  assert.doesNotMatch(render(t, withoutResearcher).get('40-model-routing.md') ?? '', /planning question/i);
+  assert.doesNotMatch(noteSource('gemini.md', withoutResearcher), /Planning analyst|low-level|planning question/i);
+  const withoutOpus = deployFeatures({}).filter((feature) => feature !== 'opus-implementer');
+  assert.match(render(t, withoutOpus).get('40-model-routing.md') ?? '', PLANNING_POINTER);
+});
+
+test('the gemini note lets the orchestrator only propose the switch, never for risky code, and logs every Neon run', () => {
+  const gemini = noteSource('gemini.md').replace(/\s+/g, ' ');
+  for (const phrase of [
+    'Propose only; the operator switches.',
+    'deletes files, builds sandboxes, handles auth or parses untrusted input',
+    '`ledger notes note "neon: <role> <outcome>"`',
+  ]) assert.ok(gemini.includes(phrase), `notes/gemini.md lacks: ${phrase}`);
+});
+
 const RULES_WORD_BUDGET = 1500;
 
 test(`the rules rendered with every feature hold at most ${RULES_WORD_BUDGET} words, counted as wc -w counts`, (t) => {

@@ -26,8 +26,10 @@ Before routing work these lanes do not cover, read `~/.claude/notes/model-routin
 <!-- needs: codex-runner, gpt-6.2-sol -->
 - Deep investigation with a self-contained brief → `codex-runner`.
 <!-- /needs -->
-- When a usage-pace line appears, read `~/.claude/notes/usage-pace.md`.
+- Usage-pace line → read `~/.claude/notes/usage-pace.md`.
 <!-- needs: gemini-4-neon, opus-implementer, opus-5.5, t3 -->
-- When the operator asks for Neon, or the ledger records the Neon switch, read
-  `~/.claude/notes/gemini.md`.
+- Neon request or recorded Neon switch → read `~/.claude/notes/gemini.md`.
+<!-- /needs -->
+<!-- needs: gemini-4-neon, researcher, t3 -->
+- Low-level planning question → read `~/.claude/notes/gemini.md`.
 <!-- /needs -->
