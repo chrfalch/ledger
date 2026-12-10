@@ -1,6 +1,6 @@
 ---
 description: Show a parent task with each child's labels, status and next step; `--label <label>`, repeatable, keeps children with every label. `add <child>` adds a child with the parent's labels; `remove <child>` keeps its labels. `<slug>@<path>` names a task in another repo.
-argument-hint: "<slug> [--label <label>]… | <slug> add <child> | <slug> remove <child>"
+argument-hint: "<slug> [--label <label>]… | <slug> add|remove <child>"
 ---
 
 The ledger mod's hook answers this command, so this text reaches you only when

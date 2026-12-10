@@ -54,6 +54,11 @@ export type GoStart =
       /** The run ends another session's claim with --take-over. */
       takeOver: boolean
       /**
+       * The operator asked with --new-thread that the task start in a new session, on the machine best suited to it. A
+       * mod that can do that stops the run; without one, the run goes on in this session.
+       */
+      newThread?: true
+      /**
        * Set by a mod that takes the run over; then `ledger go` does not run, and nothing is armed. With `lines`, go.md gets
        * the mod's `task:` and `ledger:` fields, then these lines, which that mod's own instructions explain. With `text`,
        * the run answers with it, as when the mod started the task elsewhere.
@@ -68,6 +73,21 @@ export type GoStart =
       /** Set by a mod: the command go.md's "I fixed it" runs, in place of `/ledger:go <task>`. */
       retry?: string
     }
+
+/**
+ * The add-on contract for /ledger:quick, handed over in `ledger.quickStart` the same way as GoStart. A mod that starts the
+ * work elsewhere, such as in a new session, sets `stop`. With `text`, the command answers with it and does nothing else.
+ * With `lines`, quick.md gets a `request:` field, then these lines, which that mod's own instructions explain, as when it
+ * must ask the operator first. Without a stop, this session does the work as quick work with no task.
+ */
+export type QuickStart = {
+  sessionId: string
+  /** The work as the operator asked for it. */
+  request: string
+  /** This session's folder. */
+  cwd: string
+  stop?: { lines: string[] } | { text: string }
+}
 
 declare module 'claude-code' {
   interface PluginState {
@@ -88,8 +108,8 @@ declare module 'claude-code' {
      * prompt. `sessionStart`: whether a person was at the prompt when session `sessionId` started. `prOpened`: a tool
      * call of session `sessionId` may have opened a PR, which its turn end records on the task. `lookupStopped`: the session
      * lookup of /ledger:next or /ledger:close exited 6 in this turn, so its turn end does not look the session up again.
-     * `goStart`: the latest /ledger:go run as the add-on contract GoStart hands it to other mods. A StateRead gives
-     * undefined when the value was never written.
+     * `goStart`: the latest /ledger:go run as the add-on contract GoStart hands it to other mods. `quickStart`: the latest
+     * /ledger:quick run, as QuickStart hands it. A StateRead gives undefined when the value was never written.
      */
     ledger: {
       armed: LedgerArmed | null
@@ -107,6 +127,7 @@ declare module 'claude-code' {
       prOpened: { sessionId: string } | null
       lookupStopped: boolean
       goStart: GoStart | null
+      quickStart: QuickStart | null
     }
   }
 }

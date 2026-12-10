@@ -129,7 +129,7 @@ export function world(on: On, replies: Record<string, Reply>, { cwd: startCwd, m
     if (e.plugin === 'ledger' && e.key === 'armed' && e.value !== null) (isComplete(e.value) ? completed : armed).push(e.value)
     return next(e)
   })
-  for (const command of ['ledger:go', 'ledger:next', 'ledger:close', 'ledger:park']) {
+  for (const command of ['ledger:go', 'ledger:next', 'ledger:close', 'ledger:park', 'ledger:quick']) {
     on('command.run', { command }, async (_, e) => {
       breakIfBroken('markdown')
       markdown = { command, args: e.args }

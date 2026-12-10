@@ -272,6 +272,15 @@ test('tree run --json of a slug that names no task fails with exit 1 and the cod
   assert.deepEqual(JSON.parse(ran.stdout), { ok: false, error: `No task ledger has the slug nowhere in the repo at ${app}.`, code: 'no-such-task' });
 });
 
+test('tree show --json of a slug that names no task fails with exit 1 and the code no-such-task, as tree run does', async (t) => {
+  const { h, app } = setup(t);
+
+  const ran = await json(h, app, {}, 'tree', 'show', 'nowhere');
+
+  assert.equal(ran.status, 1);
+  assert.deepEqual(JSON.parse(ran.stdout), { ok: false, error: `No task ledger has the slug nowhere in the repo at ${app}.`, code: 'no-such-task' });
+});
+
 test('tree run --json of a retired task fails with no code, as the slug still names a task', async (t) => {
   const { h, app, t3Home } = setup(t);
   backlogParent(h, app, ['part']);

@@ -1,6 +1,6 @@
 ---
-description: Write a backlog ledger for a separate task; `/ledger:go <slug>` starts it. With no current ledger, it starts the task at once and continues in this session. `--stack` makes its worktree and branch now, stacked on the current branch; `--here [<slug>]` gives the current linked worktree a ledger. Labels the operator names go on the task.
-argument-hint: "<what the task is> [labels: <label>, …] | --here [<slug>]"
+description: Write a backlog ledger for a separate task; this session never starts it. `/ledger:go <slug>` starts it; `--start` starts it in a new session. `--stack` makes its worktree and branch now, stacked on the current branch; `--here [<slug>]` gives the current linked worktree a ledger. Labels the operator names go on the task.
+argument-hint: "<what the task is> [labels: <label>, …] [--start] | --here [<slug>]"
 ---
 
 The operator asks for a separate task: $ARGUMENTS
@@ -22,6 +22,16 @@ linked worktree this session is in, not a new worktree:
 
 Otherwise, if that request is empty, ask what the task is and stop.
 
+If the request ends with `--start`, take that word off it. The operator wants
+the task started now, in a new session where one can be opened. If the request
+also has `--stack`, or the work builds on the current branch, do not write the
+task. Reply in one line that `--start` cannot start a stacked task, because a
+new session starts only a backlog task, and stop. Otherwise write the
+task as the steps below say, but skip step 6 and its start line. Then run
+`/ledger:go <slug> --new-thread` with the Skill tool, and follow what it
+says. `<slug>` is the new task, or the parent task when the request needs
+one. Do not start the task or enter its worktree yourself before that run.
+
 If the request clearly holds two or more parts that ship separately, as
 separate PRs or separate merges, it needs a parent task. Write the parent
 task's backlog ledger first, then the ledger of each child task, each with
@@ -35,8 +45,10 @@ task, first to last. When a child task cannot start until another task is
 retired, run `bin/ledger tree depends <child> <task>...`. A task in another
 repository is `<slug>@<path>`, or `<slug>@<address>` such as
 `api@github.com/acme/api`. Never promote the parent task.
-Steps 6 to 8 do not apply, except that a current ledger gets one decision that
-names the parent task, written with `ledger notes decide`.
+Step 6 does not apply, except that a current ledger gets one decision that
+names the parent task, written with `ledger notes decide`. A current ledger is
+one that `ledger show` finds in the working directory of this session, outside
+the main checkout.
 Reply with `/ledger:go <parent>` as the start line: it starts the first child
 task. If the split shows up while you plan the current ledger's task, the Plan
 gate applies instead: the current task becomes the first child task of a new
@@ -47,7 +59,7 @@ parent task.
    like.
 3. Add `--stack` only if the work builds on the current branch. Without it,
    the script writes only a backlog ledger, with no worktree or branch;
-   step 8 or `/ledger:go <slug>` makes them later. With it, the script makes the
+   `/ledger:go <slug>` makes them later. With it, the script makes the
    worktree and branch at once.
 4. Before running the script, check the task repo for `llp/`. If it exists,
    read its file names and `llp/current/` if present; `llp/current/` is
@@ -81,26 +93,9 @@ parent task.
    Use `docs` when the work changes only documentation. Use `investigation`
    when the result is a report or an answer, with no code change. Use `code`
    for anything else. The kind sets the stages the task goes through.
-6. Check for a current ledger: `ledger show` succeeds in the working directory
-   of this session. In the main checkout, treat it as none.
-7. If there is a current ledger, the script already added one line under its
-   Decisions that names the new task, and printed that ledger on its `noted`
-   line. Reply with the `start:` line the script printed, and nothing else of
-   substance. Do not plan the task and do not start it in this session.
-8. If there is no current ledger, there is no old task to clear. Without
-   `--stack`, start the task now: run `bin/ledger go <slug>` as in step 5,
-   with nothing else. It makes the worktree and branch, and makes the ledger
-   the active ledger of that worktree. If it fails, reply with its error and
-   stop. Then move this session into the new worktree with the EnterWorktree tool. Set `path`
-   to the path on the `worktree` line that `ledger go` printed, or that the
-   script printed for `--stack`. Read its ledger with `ledger show` in
-   the new worktree: no session start report covers a worktree entered in
-   the middle of a session. Then continue with the operator's request in this session, through
-   the normal pipeline. When the task changes more than three files or involves
-   a design choice, write the plan into the ledger with
-   `ledger notes plan add`, one step per command, and its summary with
-   `ledger notes plan summary`. Show the full plan, through a tool that
-   shows a message in full if the host has one, then
-   get it approved with the widget question that `ledger task gate plan`
-   prints. Then run `ledger notes plan approve`. When the answer picked an
-   autonomy level, also run `ledger notes autonomy <level>` with that level.
+6. Reply with the `start:` line the script printed, and nothing else of
+   substance. Do this with or without a current ledger. With one, the script
+   also added a line under its Decisions that names the new task, and printed
+   that ledger on its `noted` line. Never start the task in this session: do
+   not plan it, and do not move this session into its worktree. The
+   `start:` line starts it later.

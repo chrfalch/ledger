@@ -22,8 +22,10 @@ Most of the time you do four things. You start the task, approve the plan with
 `yes`, type `/ledger:next` when the session grows large, and tick "retire"
 after the PR merges. The full loop:
 
-1. Start a task in one sentence: `Start a new task: …`. If another task is
-   open, the reply ends with a `start:` line, `/ledger:go <name>`. Type it.
+1. Start a task in one sentence: `Start a new task: …`. The agent asks one
+   question. "Start now" starts the task in a new session. "Backlog" only writes
+   it, and the reply ends with a `start:` line, `/ledger:go <name>`. Type it
+   when you want to start it.
 2. Approve the plan. Answer `yes`, or ask to change a step.
 3. The agent works. It writes failing tests first, makes the fix, and gets it
    reviewed.
@@ -76,7 +78,8 @@ examples.
 
 | You type | What happens |
 |---|---|
-| `Start a new task: items in the offline queue disappear if the app is killed during a sync.` | The orchestrator runs `/ledger:task`. When another task is open, it replies with a `start:` line for you to type. The orchestrator then investigates, writes a plan, and asks you to approve it. Only a small single-file change is made without a plan. |
+| `Start a new task: items in the offline queue disappear if the app is killed during a sync.` | The orchestrator asks one question. "Start now (Recommended)" runs `/ledger:task <request> --start`, and the task starts in a new session. There the orchestrator investigates, writes a plan, and asks you to approve it. "Backlog" runs `/ledger:task <request>` and replies with a `start:` line for you to type. Only a small single-file change is made without a plan. |
+| `This is a quick one: fix the typo in the README.` | The orchestrator runs `/ledger:quick` and makes no task. The work runs in this session, or in a new session when another plugin starts it there. |
 | `yes` | Approves the plan. The orchestrator writes the plan into the task's ledger and starts on step 1. |
 | `Change step 2: keep the old API and add the new one next to it.` | The orchestrator rewrites the plan and asks again. |
 | `What are we working on?` | It answers from the ledger: the goal, what is done, and the next step. If several tasks are open, it lists each one. |
@@ -306,7 +309,9 @@ without a prompt box, such as SDK hosts, still show them.
 | `/ledger` | Prints each task ledger's goal, current step and next step. A parent task in this repo's backlog is listed too, marked `(backlog)`, with its child tasks under it; so is that task's own parent task in the backlog. Other backlog tasks are not listed. |
 | `/ledger <name>` | Prints each ledger whose name contains `<name>`, in any case. More than one ledger can match. |
 | `/ledger:help` | Prints one line for each `/ledger` command. |
-| `/ledger:task <description>` | Starts a separate task. The agent picks a short name, writes the goal, and runs `ledger task new`. The command writes a ledger with the goal filled in to the backlog, `~/.claude/ledger-backlog/<repo>/<name>.md`, with no branch or worktree yet. When no task is open, the session moves into the new worktree and continues there. The agent makes that branch and worktree at once, the same way `/ledger:go` does. When another task is open, the ledger stays in the backlog, and the reply ends with a `start:` line, `/ledger:go <name>`. Type it to clear the session and continue in the new task. Either way, you do not open a new terminal. `--stack` makes the branch and worktree at once, on top of the current branch. |
+| `/ledger:task <description>` | Writes a separate task. The agent picks a short name, writes the goal, and runs `ledger task new`. The command writes a ledger with the goal filled in to the backlog, `~/.claude/ledger-backlog/<repo>/<name>.md`, with no branch or worktree yet. `/ledger:task` never starts the task, also when no other task is open. The reply ends with a `start:` line, `/ledger:go <name>`. Type it to clear the session and continue in the new task. You do not open a new terminal. `--stack` makes the branch and worktree at once, on top of the current branch. |
+| `/ledger:task <description> --start` | Writes the task as above, then runs `/ledger:go <name> --new-thread`, so the task starts in a new session. This session never starts it. |
+| `/ledger:quick <request>` | Does a small change with no task. Another plugin may start it in a new session, and then the reply shows where. Without one, this session does it. |
 | `/ledger:task --here [<slug>]` | Gives the linked worktree this session is in a ledger, instead of a new worktree. Without a slug, the task takes the branch name without its owner prefix. It refuses the main checkout and a worktree that already has a ledger. The reply is the path of the new ledger. |
 | `/ledger:update` | Writes the step status, the subagent reports, the decisions and the next step to the task's ledger. Its reply says only that the ledger is updated. With no ledger in the working directory, the agent creates nothing and tells you to use `/ledger:task`. |
 | `/ledger:close` | Writes the ledger the same way, then clears the session. Type `go` later to continue. It never starts a task: with no ledger in the worktree, it prints why and does nothing. |
@@ -317,6 +322,7 @@ without a prompt box, such as SDK hosts, still show them.
 | You type | What happens |
 |---|---|
 | `/ledger:go <slug>` | Switches to the task named `<slug>`; `/ledger` shows each name. If the session has a task ledger, the agent writes it first. The session then clears and `go <slug>` is sent, so the fresh session moves into that task's worktree. If that task was parked, the mark is removed. A backlog task first gets its branch and worktree. When no task has that name, the agent makes it: it writes the goal from the conversation, then makes the ledger, branch and worktree. If no ledger exists at the end of the turn, for example because it had to ask you what the task is, the session does not clear. The branch starts at the `--base` ref given when the task was written. Without one, it starts at the commit that `origin/HEAD` points to. Nothing fetches first, so that commit is from your last `git fetch`. Without `origin/HEAD`, the branch starts at the branch that the main checkout is on. A backlog task starts only from a session in its repo. From another repo, `/ledger:go` names the repo and changes nothing. For a parent task, `/ledger:go` starts its next child task instead: the first one under `## Children` that is not started yet and is still in the backlog. A child task in another repo is promoted there, and the session stays where it is. When you leave a task whose steps are all done, it first says how to retire it, and deletes its build folders as every finished turn does. |
+| `/ledger:go <slug> --new-thread` | Asks for the task to start in a new session, on the machine best suited to it. Another plugin does that. Without one, it switches here, as `/ledger:go <slug>` does. It cannot go with `--here`, `--dispatch` or `--on`. |
 | `/ledger:park [<slug>] <reason>` | Marks a task parked, with the date and the reason. With the slug of another task, it only marks that task. Without a slug, it writes this task's ledger, parks it, then clears the session. |
 
 ### Big work

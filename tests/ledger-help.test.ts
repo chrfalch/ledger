@@ -24,7 +24,7 @@ test('/ledger:deploy deploys the latest main and tells the operator what to relo
 });
 
 // The ledger-t3 mod brings everything T3 Code does; the core mod must read the same where T3 Code is not installed.
-for (const command of ['go', 'next', 'deploy']) {
+for (const command of ['go', 'next', 'deploy', 'task', 'quick']) {
   test(`/ledger:${command} never mentions T3 Code or its tools`, () => {
     const body = readFileSync(path.join(REPO, `mods/ledger/commands/${command}.md`), 'utf8');
     for (const word of ['T3', 't3_thread', 't3-code']) assert.ok(!body.includes(word), `${command}.md mentions ${word}`);

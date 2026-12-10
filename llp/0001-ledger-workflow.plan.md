@@ -645,6 +645,10 @@ needed, more than two files change, or the work runs past a few exchanges.
 Without such a statement, the agent offers to make a task before its first
 edit.
 
+The agent runs `/ledger:quick <request>` for quick work. Without an add-on,
+the work happens in this session. In T3, it runs in a new thread on the
+picked machine (D81).
+
 ## 7. The lifecycle
 
 Each step names the command the tool provides and the widget the agent shows.
@@ -654,7 +658,9 @@ Every widget also has **Close**.
    A split plan makes the parent first, then each child, in order. In a repo
    with an `llp/` folder, the agent reads the document titles, picks the LLPs
    the task touches and passes their numbers with `--design-refs`; with none,
-   the record says none (D46).
+   the record says none (D46). `/ledger:task <request> --start` writes the
+   task and starts it at once with `/ledger:go <slug> --new-thread`, which
+   in T3 starts it in a new thread (D81).
 2. **Start.** `ledger go <slug>`. A backlog task gets its worktree and branch.
    A parent starts its next child (section 5.3). The start also (D18):
    - installs the repo's packages in the worktree, so the first test run
@@ -885,7 +891,7 @@ The agent changes a task only through `ledger` commands. **Decision D30
 | `ledger worktrees` | as today | Worktree and build folders |
 | `ledger hosts` | `[--json]`, `remove <name> [--json]` | Reads the record each machine keeps of itself; `remove` removes the record of another machine (D63) |
 | `ledger fleet` | `show [--json]`, `set <key> <value> [--json]`, `unset <key> [--json]` | Shows or changes the dispatch settings every machine shares; `set` and `unset` need root mode (D75) |
-| `ledger dispatch` | `pick <slug>[@<key>] [--repo <path>] [--json]` | Picks the machine to start a backlog task on; `<slug>@<key>` finds the task by its key as `ledger go` does, but neither pulls nor clones, else tries a folder of that name (D68). A slug no task has, or a `<slug>@<key>` whose repo has no checkout here, picks no machine and gives the reason |
+| `ledger dispatch` | `pick <slug>[@<key>] [--repo <path>] [--json]`, `pick --quick [--repo <path>] [--json]` | Picks the machine to start a backlog task on, or with `--quick` the machine for quick work in the repo of the current or `--repo` checkout (D81); `<slug>@<key>` finds the task by its key as `ledger go` does, but neither pulls nor clones, else tries a folder of that name (D68). A slug no task has, or a `<slug>@<key>` whose repo has no checkout here, picks no machine and gives the reason |
 
 `ledger go`, `ledger list` and `ledger show` stay as short forms of the `task`
 commands. `hook` and `session` are for Claude Code and stay out of the normal
@@ -1020,8 +1026,10 @@ version is gone: with no worktree copy, nothing can drift.)
 Decided 2026-11-19:
 
 - **D1** Store: a technical setting, outside this spec (section 4).
-- **D2** Quick work: the operator declares it; the agent reminds when it grows;
-  nothing is blocked (section 6).
+- **D2** (revised by D81 on 2026-12-10: the agent runs `/ledger:quick` for
+  quick work, and in T3 the work may run in a new thread) Quick work: the
+  operator declares it; the agent reminds when it grows; nothing is blocked
+  (section 6).
 - **D3** Plan approval only for tasks with more than three files or a design
   choice. Other tasks go from plan straight to red. Amended 2026-12-08 by the
   operator: the trigger was any second file, which asked for approval of small
@@ -1515,7 +1523,9 @@ Decided 2026-12-02:
 - **D68** (revised by D71 on 2026-12-06: the fleet command is gone, and
   `/ledger:go` of a parent picks a machine for each child; its question
   keeps "Close", and it launches the child itself; a `t3_thread_launch`
-  the model calls needs the operator's answer, also with `dispatch.auto`)
+  the model calls needs the operator's answer, also with `dispatch.auto`;
+  revised by D81 on 2026-12-10: in a `--new-thread` run, "Start here" opens
+  a new T3 thread on this machine, and nothing starts in this session)
   `/ledger:go` and
   `/ledger-t3:fleet` may start a backlog task on
   another machine. In T3, the ledger-t3 add-on's hook first asks T3 Code
@@ -1849,6 +1859,47 @@ Decided 2026-12-06:
   model's is refused. Decided on 2026-12-09. Reason: only the operator may
   choose a machine, and a machine the operator names should win unless it
   physically cannot launch the task.
+- **D81** A plain request for a new task gets one widget question. "Start
+  now (Recommended)" runs `/ledger:task <request> --start`. "Backlog" runs
+  `/ledger:task <request>`, which only writes the task. `/ledger:task` never
+  starts a task, also with no current ledger; only `--start` and
+  `/ledger:go <slug>` start one. Quick work runs
+  `/ledger:quick <request>`. `--start` writes the backlog task, then runs
+  `/ledger:go <slug> --new-thread`. `--new-thread` sets `newThread: true` on
+  the goStart hand-off, and go refuses it beside `--here`, `--dispatch` or
+  `--on`. `/ledger:quick` hands a `quickStart` record to the add-ons. An
+  add-on may stop it with a message, or with lines for the command to read.
+  `ledger dispatch pick --quick [--repo <path>]` picks a machine for quick
+  work, which has no task. The core names no T3 tool (D67). Without an
+  add-on that stops the hand-off, `--new-thread` switches in this session as
+  `/ledger:go` did before, and quick work happens in this session. In T3,
+  ledger-t3 starts a `--new-thread` task and quick work in a new T3 thread on
+  the picked machine. When the pick is this machine, the new thread opens on
+  this machine too. It asks where to start only when `dispatch.auto` is off.
+  A launch that fails or cannot happen stops with a plain message. The work
+  never falls back to this session. A session outside a T3 thread has no
+  `T3CODE_THREAD_ID`; there ledger-t3 sets no stop. In a T3 thread, a
+  `--new-thread` run of a parent stops and tells the operator to run
+  `/ledger:go <parent>` in the thread that should run its children. The
+  relayed `--here` launch cannot carry a parent run, so ledger-t3 opens no
+  thread for it. The quick-work message tells the new thread to do the work
+  itself. A session that got that message as a prompt does its own
+  `/ledger:quick` in this session. With `dispatch.auto` on, a model's
+  `/ledger:quick` launches the request text with no operator question. The
+  `t3_thread_launch` guard (D72) lets ledger-t3's own quick-work launch
+  through and refuses one from a subagent. It checks only the quick-work
+  first line: other free-text launches were never guarded.
+  Two limits are accepted. First, core's quick hand-off fails open. A throw
+  in the session id or cwd lookup, or a failed `quickStart` write, runs the
+  work in this session. Core cannot tell T3 apart (D67). Second, in a T3
+  thread, quick work outside a git checkout gets no pick, so it runs here.
+  `--start` with `--stack` is refused: a stacked task is active at once,
+  and a new session starts only a backlog task.
+  Quick work keeps the rules of D2, but may run in a new thread. Decided on
+  2026-12-10. Reason: a new task took two steps, one to write it and one to
+  start it. A new thread keeps the asking thread free for the next request.
+  A silent start in this session would take that thread after the operator
+  asked for a new one.
 
 ## 15. From today to this spec
 

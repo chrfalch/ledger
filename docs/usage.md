@@ -25,7 +25,7 @@ investigate -> resolve ambiguity -> plan -> ledger -> red tests -> implement
             -> verify -> review -> next step (if more remains) -> you accept
 ```
 
-Four things need you: starting the task (and typing the `start:` line that a new task prints when another task is open), plan approval, typing `/ledger:next` when the session grows large, and typing `/ledger:retire` after the merge.
+Four things need you: starting the task (the "Start now" answer, or typing the `start:` line that a backlog task prints), plan approval, typing `/ledger:next` when the session grows large, and typing `/ledger:retire` after the merge.
 
 ## A worked example
 
@@ -38,33 +38,37 @@ There's a bug: items in the offline queue disappear if the app is killed
 during a sync. Repo is ~/repos/acme/mobile.
 ```
 
-This is a new task, so the orchestrator invokes
-`/ledger:task` before it plans anything. The command writes a ledger from
+This is a request for a new task, so the orchestrator asks you one question
+before it plans anything:
+
+- "Start now (Recommended)" runs `/ledger:task <request> --start`. The task
+  starts in a new session where one can be opened. See
+  [Starting a task in a new session](#starting-a-task-in-a-new-session).
+- "Backlog" runs `/ledger:task <request>`.
+
+For a small change that needs no task, say so, such as "this is a quick one".
+The orchestrator then runs `/ledger:quick <request>` instead. See
+[Quick work](#quick-work).
+
+In this example, you pick "Backlog". The command writes a ledger from
 `~/.claude/ledger.template.md`, with the goal filled in. The ledger goes to the
 backlog, `~/.claude/ledger-backlog/github.com%2Facme%2Fmobile/offline-queue-loss.md`. There is no
 branch or worktree yet.
 
-No task is open, so the session has nothing to clear. The command starts the
-task at once. It makes a branch and a worktree, and moves the ledger into the
-worktree. The branch starts at the `--base` ref given when the task was
-written. Without one, it starts at the commit that `origin/HEAD` points to.
-Nothing fetches first, so that commit is from your last `git fetch`. Without
-`origin/HEAD`, the branch starts at the branch that the main checkout is on.
-The command then moves the session into the new worktree with the
-EnterWorktree tool. The orchestrator continues there without `/ledger:go`.
-
-When another task is open, the command does not start the new task in this
-session. The ledger stays in the backlog, and the command replies with one
-line:
+With or without an open task, the command does not start the new task. The
+ledger stays in the backlog, and the command replies with one line:
 
 ```
 start:   /ledger:go offline-queue-loss
 ```
 
-You type that line. `/ledger:go` makes the branch and the worktree the same
-way, and moves the ledger into the worktree. A worktree with a lockfile and no
-`node_modules` gets its packages installed, with bun, pnpm, yarn or npm by the
-lockfile. The task is claimed for the session, so a second session is warned.
+You type that line. `/ledger:go` makes a branch and a worktree, and moves the
+ledger into the worktree. The branch starts at the `--base` ref given when the
+task was written. Without one, it starts at the commit that `origin/HEAD`
+points to. Nothing fetches first, so that commit is from your last `git fetch`.
+Without `origin/HEAD`, the branch starts at the branch that the main checkout
+is on. A worktree with a lockfile and no `node_modules` gets its packages
+installed, with bun, pnpm, yarn or npm by the lockfile. The task is claimed for the session, so a second session is warned.
 The session then clears and continues in the task's worktree.
 
 ### 2. The orchestrator investigates
@@ -752,6 +756,40 @@ the path:
   `--repo` names a key that no live task of that slug has. It then stops as
   it did before.
 
+#### Starting a task in a new session
+
+`/ledger:task <request> --start` writes the task to the backlog, as
+`/ledger:task <request>` does. It then runs `/ledger:go <slug> --new-thread`,
+which decides where the task starts. When the request needs a parent task,
+`<slug>` is the parent.
+
+`/ledger:go <slug> --new-thread` asks for the task to start in a new
+session, on the machine best suited to it. It cannot go with `--here`,
+`--dispatch` or `--on`: go then starts nothing and says why.
+
+Without T3 Code, no plugin opens a new session. `--new-thread` then switches
+in this session, as `/ledger:go <slug>` does.
+
+In T3 Code, the ledger-t3 add-on starts the task in a new T3 thread. It picks
+the machine as the next section says. When the pick is this machine, the new
+thread opens on this machine too, so the thread you asked in stays free. With
+`"auto": false`, it first asks where to start the task:
+
+- "Start on `<host>` (Recommended)" starts a new T3 thread on that machine.
+- "Start here" starts a new T3 thread on this machine. The question leaves
+  it out when the pick is this machine, or when T3 has no project for the
+  repo on this machine.
+- "Close" starts nothing.
+
+With `"auto": true`, it starts the new thread without asking. When the
+launch fails, or no machine can take the task, it stops with a plain
+message. The task then does not start in this session either.
+
+A parent task is different: its children report to the thread that runs
+its `/ledger:go`. In T3 Code, `--new-thread` of a parent starts nothing and
+says so. Run `/ledger:go <parent>` in the thread that should run the
+children.
+
 #### Starting a task on another machine
 
 In T3 Code, `/ledger:go` can start a backlog task on another of your
@@ -852,6 +890,11 @@ that cannot, and `task` names the task a start there would start, with
 The command only reads the live file, which `/ledger:go` writes. When that file is missing or more than 5 minutes old, it picks this
 machine.
 
+`ledger dispatch pick --quick [--repo <path>] --json` picks a machine for
+quick work, which has no task. It uses the repo of the current folder, or of
+`--repo`, and names it in `quick`, with `main` and `key`, in place of `task`.
+Outside a git repository, `pick` is `null`.
+
 A machine can go offline while it has an active task. When a fresh live file
 says T3 Code cannot reach a host, `ledger list` shows its tasks as
 `active on <host> — host offline (<host>)`, and `ledger show` adds
@@ -860,6 +903,28 @@ says T3 Code cannot reach a host, `ledger list` shows its tasks as
 host: its worktree and claim are there. Continue it there once the machine is
 back. A link status other than reachable or unreachable, such as an expired
 link, says nothing about the machine, so its tasks show no mark.
+
+#### Quick work
+
+Quick work is a small change that needs no task. You declare it in plain
+words, such as "this is a quick one". The orchestrator then runs
+`/ledger:quick <request>`. It makes no task and no ledger. When the work
+grows, the orchestrator says so and offers to make a task for it. It grows
+when a plan is needed, when more than two files change, or when it runs past
+a few exchanges.
+
+Without T3 Code, the work happens in this session.
+
+In T3 Code, the ledger-t3 add-on runs `ledger dispatch pick --quick` for
+the repo of this session. It starts the work in a new T3 thread on the
+picked machine, this machine included, so the thread you asked in stays
+free. With `"auto": false`, it first asks "Do the quick work on
+`<host>`?", with "Start on `<host>` (Recommended)" and "Close". With
+`"auto": true`, it starts the new thread without asking. The reply gives the
+link to the new thread. When the launch fails or cannot happen, it stops
+with a plain message, and the work does not happen in this session either.
+Outside a git repository, the pick names no machine, and the work happens in
+this session.
 
 ### Parent tasks
 

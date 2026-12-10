@@ -45,7 +45,9 @@ export const THREAD = 'thread-1'
  * no person was at the prompt; the turn end names the session after its task, or completes the arm, as the add-on contract
  * in the ledger mod's types says, and clears after an answer unless the arm is typed. /ledger:go, typed or through the
  * Skill tool, looks the session up, where a lookup that fails names no task of its own, and hands `ledger.goStart` to the
- * hooks before `ledger go` and at a stop for a person, as that contract says. Each question box writes
+ * hooks before `ledger go` and at a stop for a person, as that contract says, with `newThread` for --new-thread.
+ * /ledger:quick, typed or through the Skill tool, hands `ledger.quickStart` to the hooks, and ends with the text a hook's
+ * stop set, or runs quick.md with the request and the lines it set; a subagent's Skill call is refused. Each question box writes
  * `ledger.clearApproved`, true only when the operator picked the clear point; /ledger:next through the Skill tool runs only
  * while it reads true, and uses it up; the turn end drops it. The kit compiles `register` again from its source, so it
  * names nothing outside its own body.
@@ -81,10 +83,12 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
     type GoStart = NonNullable<PluginState['ledger']['goStart']>
     type Ran = { exitCode: number; stdout: string }
     const TAKE_OVER = '--take-over'
-    const goTarget = (args: string | undefined): { target: string; takeOver: boolean } => {
-      const given = (args ?? '').trim()
+    const NEW_THREAD = '--new-thread'
+    const goTarget = (args: string | undefined): { target: string; takeOver: boolean; newThread?: true } => {
+      const words = (args ?? '').trim().split(/\s+/)
+      const given = words.filter(word => word !== NEW_THREAD).join(' ')
       const takeOver = given.endsWith(` ${TAKE_OVER}`)
-      return { target: takeOver ? given.slice(0, -TAKE_OVER.length).trim() : given, takeOver }
+      return { target: takeOver ? given.slice(0, -TAKE_OVER.length).trim() : given, takeOver, ...(words.includes(NEW_THREAD) ? { newThread: true as const } : {}) }
     }
     const goArgs = (target: string, ledger: string | undefined, lines: string[]): string => [`task: ${target}`, `ledger: ${ledger ?? 'none'}`, ...lines].join('\n')
     const ownSlug = (lookup: Ran): string | undefined => {
@@ -101,7 +105,7 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
     const isStarted = (go: Ran): boolean => go.exitCode === 0 && JSON.parse(go.stdout).main === '/repo'
 
     on('command.run', { command: 'ledger:go' }, async ($, e, next) => {
-      const { target, takeOver } = goTarget(e.args)
+      const { target, takeOver, newThread } = goTarget(e.args)
       const sessionId = await $.session.id()
       const lookup = await $.process.run([BIN, 'session', await $.session.cwd(), '--json'], {}).catch(() => NOT_RUN)
       const ledger = ownSlug(lookup)
@@ -110,7 +114,7 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
         const { value: run } = await $.state.get({ plugin: 'ledger', key: 'goStart' })
         return next({ ...e, args: stoppedArgs(run ?? { phase: 'stopped', sessionId, target }, target, undefined, lookup).args })
       }
-      await $.state.set({ plugin: 'ledger', key: 'goStart' }, { phase: 'start', sessionId, target, ownTask: ledger === target, takeOver })
+      await $.state.set({ plugin: 'ledger', key: 'goStart' }, { phase: 'start', sessionId, target, ownTask: ledger === target, takeOver, ...(newThread ? { newThread } : {}) })
       const { value: start } = await $.state.get({ plugin: 'ledger', key: 'goStart' })
       if (start?.phase === 'start' && start.stop !== undefined) {
         const stopped = stopArgs(start.stop, target, ledger)
@@ -128,6 +132,14 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
       else if (go.exitCode === 2) await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'go', slug: target, sessionId, ...typed, isNew: true, main: '/repo' })
       else return { text: `Could not start task ${target}.` }
       return next({ ...e, args: goArgs(target, ledger, 'typed' in typed ? continueTyped(target) : []) })
+    })
+    on('command.run', { command: 'ledger:quick' }, async ($, e, next) => {
+      const run = { sessionId: await $.session.id(), request: (e.args ?? '').trim(), cwd: await $.session.cwd() }
+      await $.state.set({ plugin: 'ledger', key: 'quickStart' }, run)
+      const { value } = await $.state.get({ plugin: 'ledger', key: 'quickStart' })
+      const stop = value?.stop
+      if (stop === undefined) return next(e)
+      return 'text' in stop ? { text: stop.text } : next({ ...e, args: [`request: ${run.request}`, ...stop.lines].join('\n') })
     })
     on('command.run', { command: 'ledger:next' }, async ($, e, next) => {
       const worktree = await $.session.cwd()
@@ -160,10 +172,20 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
         await $.state.set({ plugin: 'ledger', key: 'clearApproved' }, false)
         return next(e)
       }
+      if (e.skill === 'ledger:quick') {
+        if (e.agentId !== undefined) return { deny: 'Only the main session can start quick work with /ledger:quick.' }
+        const run = { sessionId: await $.session.id(), request: (e.args ?? '').trim(), cwd: await $.session.cwd() }
+        await $.state.set({ plugin: 'ledger', key: 'quickStart' }, run)
+        const { value } = await $.state.get({ plugin: 'ledger', key: 'quickStart' })
+        const stop = value?.stop
+        if (stop === undefined) return next(e)
+        if ('lines' in stop) return next({ ...e, args: [`request: ${run.request}`, ...stop.lines].join('\n') })
+        return { result: { success: true, commandName: 'ledger:quick', status: 'inline' as const }, context: [stop.text] }
+      }
       if (e.skill !== 'ledger:go') return next(e)
       if (e.agentId !== undefined) return { deny: 'Only the main session can switch tasks with /ledger:go.' }
       if (/^(task|ledger):/.test(e.args ?? '')) return { deny: '/ledger:go takes a task slug.' }
-      const { target, takeOver } = goTarget(e.args)
+      const { target, takeOver, newThread } = goTarget(e.args)
       const sessionId = await $.session.id()
       const lookup = await $.process.run([BIN, 'session', await $.session.cwd(), '--json'], {}).catch(() => NOT_RUN)
       const ledger = ownSlug(lookup)
@@ -172,7 +194,7 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
         const { value: run } = await $.state.get({ plugin: 'ledger', key: 'goStart' })
         return next({ ...e, args: stoppedArgs(run ?? { phase: 'stopped', sessionId, target }, target, undefined, lookup).args })
       }
-      await $.state.set({ plugin: 'ledger', key: 'goStart' }, { phase: 'start', sessionId, target, ownTask: ledger === target, takeOver })
+      await $.state.set({ plugin: 'ledger', key: 'goStart' }, { phase: 'start', sessionId, target, ownTask: ledger === target, takeOver, ...(newThread ? { newThread } : {}) })
       const { value: start } = await $.state.get({ plugin: 'ledger', key: 'goStart' })
       if (start?.phase === 'start' && start.stop !== undefined) {
         const stopped = stopArgs(start.stop, target, ledger)
@@ -338,7 +360,7 @@ export function world(
     return { value: undefined }
   })
   if (home !== undefined) on('env.get', async (_, e) => ({ value: e.name === 'HOME' ? home : undefined }))
-  for (const command of ['ledger:go', 'ledger:next']) {
+  for (const command of ['ledger:go', 'ledger:next', 'ledger:quick']) {
     on('command.run', { command }, async (_, e) => {
       markdown = { command, args: e.args }
       return { text: '' }

@@ -1,7 +1,8 @@
 import type { EngineInterface, PluginState } from 'claude-code'
 
 type Offer = NonNullable<PluginState['ledger-t3']['dispatchOffer']>
-export type DispatchPick = Offer['pick']
+export type DispatchPick = Extract<Offer['pick'], { here: false }>
+export type HereSite = Extract<Offer['pick'], { here: true }>
 export type DispatchTask = Offer['task']
 
 /**
@@ -52,13 +53,14 @@ export async function ledgerJson<T>($: EngineInterface, args: string[]): Promise
 export type DispatchCandidate = { host: string; here: boolean; busy: number | null; capacity: number }
 
 /**
- * `ledger dispatch pick --json`: no pick for a task not in the backlog; else the machine, why the pick asks though
- * dispatch.auto is on, each candidate's load, the task a launch there starts, and the machines left out, with the pick of
- * each one an operator who names it may override.
+ * `ledger dispatch pick --json`: no pick, with why, for a task not in the backlog or quick work outside a checkout; else
+ * the machine, why the pick asks though dispatch.auto is on, each candidate's load, and the machines left out, with the
+ * pick of each one an operator who names it may override; then `of`: the task a launch there starts, or the repo of the
+ * quick work.
  */
-export type Picked =
-  | { pick: null }
-  | {
+type MachinePicked<Of> =
+  | { pick: null; reason?: string }
+  | ({
       pick: DispatchPick | LocalPick
       ask: boolean
       askReason?: string
@@ -66,8 +68,12 @@ export type Picked =
       alternatives?: (DispatchPick | LocalPick)[]
       excluded?: { host: string; reason: string }[]
       overridable?: { pick: DispatchPick; reason: string }[]
-      task: DispatchTask
-    }
+    } & Of)
+
+export type Picked = MachinePicked<{ task: DispatchTask }>
+
+/** `ledger dispatch pick --quick --json`: as Picked, with the main checkout and the repo key of the quick work. */
+export type QuickPicked = MachinePicked<{ quick: { main: string; key: string } }>
 
 /** This machine, as `ledger dispatch pick` picks it, with the thread's settings; `runtimeMode` when its host has one set. */
 export type LocalPick = { host: string; here: true; model: string; provider: string; runtimeMode?: string }

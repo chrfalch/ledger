@@ -551,7 +551,8 @@ task to clear, so the backlog step has no use. The command writes the backlog
 ledger, runs `bin/cc-task-new --promote <slug>`, and moves the session into
 the new worktree with `EnterWorktree`. The work still continues in the same
 session when no task is open, and the script keeps one way to make a
-worktree.
+worktree. Superseded on 2026-12-10 by D81 in LLP 0001: `/ledger:task` never
+starts a task. `/ledger:go <slug>` or `--start` starts it.
 
 ## 2026-10-21 — Backlog parents in `/ledger`, retiring a backlog task, and deeper trees
 

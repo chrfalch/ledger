@@ -3,7 +3,7 @@
 Everything read is paid for again on every later turn.
 
 - Read the whole file when you need most of it, else a range.
-- Never re-read a file already in this session's context. Scroll back instead.
+- Never re-read a file already in context; scroll back.
 - Narrow output at the source (`grep -n`, `head`, `--name-only`).
 - Run `ledger show --section <name>` only for a part you need, or when a
   `/ledger:` command says to.

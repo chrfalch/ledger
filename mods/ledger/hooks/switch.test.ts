@@ -2,7 +2,7 @@ import type { PluginState } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 import { done, ledgerOf, MAIN, ran, refused, removedSession, session, task, turnEnd, world, worktreeOf } from './fake-ledger.test-helper'
-import { continueTypedArgs, GO_FROM_SUBAGENT, lookupFailedMessage, NEXT_FROM_SUBAGENT, nextAfterSwitchMessage, noLedgerMessage, notClearedMessage, oneSwitchPerTurnMessage, removedFolderMessage, typedOnlyMessage } from './ledger'
+import { continueTypedArgs, GO_FROM_SUBAGENT, lookupFailedMessage, newThreadMixMessage, NEXT_FROM_SUBAGENT, nextAfterSwitchMessage, noLedgerMessage, notClearedMessage, oneSwitchPerTurnMessage, removedFolderMessage, typedOnlyMessage } from './ledger'
 
 const CWD = worktreeOf('epic')
 const SESSION = `session ${CWD} --json`
@@ -1981,6 +1981,84 @@ for (const [kind, args, fields] of [
     await $.command.run({ command: 'ledger:go', args })
 
     expect(written[0]?.value).toEqual({ phase: 'start', sessionId: 'session-1', ...fields })
+  })
+}
+
+test('ledger.goStart of a /ledger:go without --new-thread has no newThread field', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [GO_KID]: started('kid') }, { cwd: CWD })
+  const written = goStarts(on, w)
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect('newThread' in (written[0]?.value as object)).toBe(false)
+})
+
+test('a typed /ledger:go kid --new-thread hands newThread: true on ledger.goStart, and with no mod on it starts the task here as before', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [GO_KID]: started('kid') }, { cwd: CWD })
+  const written = goStarts(on, w)
+
+  await $.command.run({ command: 'ledger:go', args: 'kid --new-thread' })
+
+  expect(written).toEqual([{ value: { phase: 'start', sessionId: 'session-1', target: 'kid', ownTask: false, takeOver: false, newThread: true }, before: ['session'] }])
+  expect(w.argvs()).toEqual([['session', CWD, '--json'], GO_KID.split(' ')])
+  expect(w.markdown()).toEqual({ command: 'ledger:go', args: 'task: kid\nledger: epic' })
+  expect(w.armed).toEqual([GO_KID_ARM])
+})
+
+test('a /ledger:go kid --new-thread through the Skill tool hands newThread: true on ledger.goStart, and with no mod on it starts the task here', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic(), [GO_KID]: started('kid') }, { cwd: CWD })
+  const written = goStarts(on, w)
+
+  await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid --new-thread' })
+
+  expect(written[0]?.value).toEqual({ phase: 'start', sessionId: 'session-1', target: 'kid', ownTask: false, takeOver: false, newThread: true })
+  expect(w.skills).toEqual([{ skill: 'ledger:go', args: 'task: kid\nledger: epic' }])
+  expect(w.armed).toEqual([GO_KID_ARM])
+})
+
+test('a /ledger:go kid --new-thread --take-over hands both on ledger.goStart', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic() }, { cwd: CWD })
+  const written = goStarts(on, w)
+
+  await $.command.run({ command: 'ledger:go', args: 'kid --new-thread --take-over' })
+
+  expect(written[0]?.value).toEqual({ phase: 'start', sessionId: 'session-1', target: 'kid', ownTask: false, takeOver: true, newThread: true })
+})
+
+test('a mod that stops a /ledger:go --new-thread with a text answers with it and starts nothing here', async ($, on) => {
+  const w = world(on, { [SESSION]: ownEpic() }, { cwd: CWD })
+  stopsGo(on, { text: 'Started kid in a new session.' })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --new-thread' })
+  await $.turn.complete(turnEnd)
+
+  expect(text).toBe('Started kid in a new session.')
+  expect(w.markdown()).toBeUndefined()
+  expect(w.argvs().filter(([command]) => command === 'go')).toEqual([])
+  expect(w.armed).toEqual([])
+  expect(w.events).not.toContain('clear')
+})
+
+for (const [args, word] of [
+  ['kid --new-thread --here', '--here'],
+  ['kid --here --new-thread', '--here'],
+  ['kid --new-thread --dispatch', '--dispatch'],
+  ['kid --new-thread --on mini', '--on'],
+] as const) {
+  test(`/ledger:go ${args} is refused, as only one of them may pick where the task starts`, async ($, on) => {
+    const w = world(on, { [SESSION]: ownEpic() }, { cwd: CWD })
+    const written = goStarts(on, w)
+
+    const typed = await $.command.run({ command: 'ledger:go', args })
+    const skill = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args })
+
+    expect(typed.text).toBe(newThreadMixMessage(word))
+    expect(skill.deny).toBe(newThreadMixMessage(word))
+    expect(written).toEqual([])
+    expect(w.calls).toEqual([])
+    expect(w.markdown()).toBeUndefined()
+    expect(w.skills).toEqual([])
+    expect(w.armed).toEqual([])
   })
 }
 

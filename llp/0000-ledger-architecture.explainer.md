@@ -623,6 +623,42 @@ with `t3_thread_send` and denies the box; when the send fails, or the child
 has no `startedBy`, the box shows. The parent's agent answers as D71 in LLP
 0001 says. A retired child's wake line ends `Run /ledger:go <parent>.`
 
+**A new-thread run.** `/ledger:go <slug> --new-thread` sets `newThread:
+true` on `goStart` (D81 in LLP 0001). The core refuses it beside `--here`,
+`--dispatch` or `--on`, and so does `takeGoToken`. In `takeGoStart`, a run
+outside a T3 thread, with no `T3CODE_THREAD_ID` and no T3 links, gets no
+stop, so go switches here as before. In a T3 thread, a parent never reaches
+`runParent`, which would record this thread on it: `refuseParent` reads
+`ledger tree show <slug> --json`, which writes nothing, and stops a task
+with children with a text that says where to run `/ledger:go <parent>`.
+Any other run goes to `offerNewThread`, which stops it every time. It runs
+the pick as `offerMachine` does, but a pick of this machine launches too:
+`hereSite` gives this machine's T3 project of the task's repo. The offer
+holds that site in `newThread.here`, and go.md gets a `new-thread:` line
+after `dispatch:`, then `reason:` when the pick has an `askReason`. The
+`skill.prompt` handler then puts `DISPATCH_NEW_THREAD_IN_T3` before go.md.
+"Start here" approves `--dispatch` to that site (`pickedHere`), and the
+hook refuses `--here`. A pick that fails, no project here, a failed launch,
+the session's own task and a take-over each stop with
+`noNewThreadMessage`.
+
+**Quick work.** `takeQuickStart` takes the core's `quickStart` hand-off
+(The plugin, below). It sets no stop outside T3, outside a checkout, or in a
+session marked `quickThread`: `noteQuickThread`, at each prompt, marks the
+session whose prompt, after any relay line, starts with the quick-work line
+(`isQuickWork`). Else it runs `ledger dispatch pick --quick --repo <cwd>`.
+With `dispatch.auto`, `launchQuick` launches `quickWorkMessage(request)` at
+once, on this machine too, through `launchPassed`. The model's
+`/ledger:quick` then launches the request with no operator question. A pick
+that asks stores `ledger-t3.quickOffer` and stops with a `quick-machine:`
+line, then `reason:`; `QUICK_IN_T3` goes before quick.md. The operator's
+"Start on <host>" answer to a question with "quick work" in it launches the
+work (`answerQuickOffer`); any answer uses the offer up, and `forgetPicks`
+drops it at the turn's end. The `t3_thread_launch` hook passes a message
+whose first line is the quick-work line only as the add-on's own launch of
+that exact message (`takeSelfLaunch`), never from a subagent. It checks no
+other free-text launch.
+
 `offlineHosts` in `dispatch.ts` gives the hosts whose environment a fresh live
 file lists as not reachable. `listView` in `tools/ledger/views.ts` and
 `ledger show` mark their tasks `host offline`, and `notGoneHere` in
@@ -1163,14 +1199,15 @@ add-on's hooks wrap the core's: the add-on is the outer layer. It:
   `/ledger:deploy` with a `skill.prompt` handler.
 - Takes over the hand-off below through `ledger.armed`.
 - Picks the machine for a backlog task through `ledger.goStart`, and may
-  start the task on another machine (Dispatch, above).
+  start the task on another machine (Dispatch, above). It does the same for
+  quick work through `ledger.quickStart`.
 - Answers `/ledger-t3:status` with the T3 threads of this machine and of
   each reachable linked one, those that need the operator first, each with
   its ledger task. `statusText` in `mods/ledger-t3/hooks/status.ts` builds
   the list, and it only reads (D51 in LLP 0001).
 
-The contracts it reads are the `ArmCompletion` and `GoStart` types in
-`mods/ledger/types/index.d.ts`.
+The contracts it reads are the `ArmCompletion`, `GoStart` and `QuickStart`
+types in `mods/ledger/types/index.d.ts`.
 
 **Clearing the session.** `/ledger:next`, `/ledger:close` and `/ledger:go` end
 a session. When one of them runs, `register.ts` arms a clear in the plugin's
@@ -1265,6 +1302,14 @@ was. A read that fails after the write ends a start with an error, without
 `ledger go`, because a mod may already have started the task on another
 machine; a stop for a person then gets no retry.
 
+`/ledger:quick <request>` hands off the same way (`handOff`): `startQuick`
+writes `ledger.quickStart` with `{sessionId, request, cwd}`, the `QuickStart`
+type, and reads it back. A mod's `stop` with `text` ends the command with
+it. With `lines`, quick.md gets a `request:` line, then those lines. Without
+a stop, quick.md does the work in this session. A write that fails does the
+work here; a read that fails after it does nothing here. The Skill tool's
+`/ledger:quick` from a subagent is refused (`QUICK_FROM_SUBAGENT`).
+
 `/ledger:park <reason>` arms a clear too. At the end of its turn, the plugin
 runs `ledger task park <slug> --reason <reason>` for the session's task, then
 clears, and nothing starts. When the park fails, the plugin says so and does
@@ -1335,17 +1380,14 @@ gives the worktree, and says to send a subagent there by its absolute path, or
 to open a session there and type `go <slug>` (`startedElsewhereMessage` in
 `ledger.ts`).
 
-**Starting a task in the session.** `/ledger:task` with no current ledger, or
-in a main checkout, starts the new task in the same session, with no clear
-(`mods/ledger/commands/task.md`). Without `--stack`, it runs
-`ledger go <slug>`; with `--stack`, the worktree exists already. It then moves
-the session into the new worktree with the `EnterWorktree` tool and reads the
-ledger with `ledger show`, as no session-start report covers a worktree
-entered in the middle of a session. Then
-it goes on with the operator's request. With a current ledger, the new task
-stays in the backlog: `ledger task new` adds a line under the current task's
-Decisions that names it, and the reply is the command that starts it.
-`tests/ledger-task-command.test.ts` pins both cases.
+**Writing a task never starts it.** `/ledger:task` only writes the task
+(`mods/ledger/commands/task.md`, D81 in LLP 0001). This is so with or without
+a current ledger. The reply is the `start:` line that `ledger task new`
+prints. With a current ledger, `ledger task new` also adds a line under its
+Decisions that names the new task. `/ledger:go <slug>` starts the task.
+`/ledger:task <request> --start` writes the task, then runs
+`/ledger:go <slug> --new-thread`. `tests/ledger-task-command.test.ts` pins
+this.
 
 **Commands answered as text.** The plugin answers `/ledger:all` with
 `ledger list --archived`, `/ledger:archive` with `ledger task archive`, and
