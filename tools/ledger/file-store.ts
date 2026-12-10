@@ -43,7 +43,7 @@ function aliasEntries(aliases: string): [string, unknown][] | undefined {
 export const readFileAliases = (file: string): Map<string, string> => checkedAliases(aliasEntries(file) ?? []).aliases;
 
 /** A folder that is exactly the encoding of a key with a slash names that key; any other is an old folder-name key. */
-function repoOf(folder: string): string {
+export function repoOf(folder: string): string {
   try {
     const key = decodeURIComponent(folder);
     return key.includes('/') && encodeURIComponent(key) === folder ? key : folder;

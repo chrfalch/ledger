@@ -2079,6 +2079,47 @@ Known limits of task records:
   differs, as it opens git storage for writing (`openForMigrate` in
   `tools/ledger/migrate.ts`).
 
+### Activity log
+
+Each machine logs what happened to its tasks in
+`~/.claude/ledger-activity.jsonl`, for the console of `ledger serve`.
+`tools/ledger/activity-log.ts` writes and reads it. The log is outside
+`~/.claude/ledger-data/` and outside every folder `ledger serve` watches, so
+it is never synced and an append never reloads the task list.
+
+A line is one JSON object:
+`{"v":1,"at":<ISO time>,"repo":<repo key>,"slug":<slug>,"source":"command"|"sync","command":<command words>,"exit":<exit code>,"result":<result>}`.
+`result` is `ok` for exit 0. Otherwise it is the first line of the error, cut
+to 120 characters, or `failed` when the command set its exit code with no
+error. A reader skips a line it cannot read and a line of another version.
+
+A command line writes the entries when it ends, after its store is closed,
+with its exit code. It writes one for each task whose stored state it changed,
+once for each source:
+
+- `command`: the command wrote a backlog or active ledger, or an archive
+  copy: a create, update, write, removal or move (`noticingChanges` wraps the
+  store the command opens, whatever its storage). A move logs the task under
+  both repo keys. A conversion of Markdown to a record, label colours, host
+  records, fleet settings and meter logs log nothing. Nor does a storage
+  switch, whose copies go to a store the command does not open as its own.
+- `sync`: a pull of git storage brought in a change of the task's ledger.
+  `ledger store pull`, `ledger store sync`, and the pull of a session start
+  or of a command that found no task note it. The changed tasks are those
+  that `git diff` names between HEAD before the pull and after it, so a
+  commit made here is on both sides and is never logged as a sync.
+
+A read logs nothing, and nor do `hook` and `statusline` unless they change a
+task. `command` holds only the words that name the command, such as
+`notes stage`, never an argument or option value, so no goal, note or secret
+reaches the log. `hook` is logged as `hook`, without its event.
+
+Before an append, a log over 512 KB is renamed to
+`ledger-activity.jsonl.1`, in place of an older one, so the two stay near
+1 MB. A log that cannot be written is skipped, so logging never fails a
+command. `LEDGER_ACTIVITY=off` turns logging off; the tests set it, and a
+test of the log turns it back on.
+
 ## Task life today
 
 1. `ledger task new` writes a backlog ledger from the template.

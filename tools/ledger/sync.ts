@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { taskOfClonePath } from './activity-log.js';
 import {
   ancestry,
   ASK_THE_OPERATOR,
@@ -57,7 +58,7 @@ import { withLockIfFree } from './lock.js';
 import { realPath, type LedgerPaths } from './paths.js';
 import { mergeCreated, mergeRecords } from './record-merge.js';
 import { parseRecord, readRecordJson, readStoredRecord, recordJson, renderRecord, validateRecord, type TaskRecord } from './record.js';
-import { runClock } from './run-io.js';
+import { runActivity, runClock } from './run-io.js';
 import { ADDED_LINES_LOG, CHANGED_PATHS_LOG, MESSAGES_LOG, messageLocations, secretLocations } from './secret-scan.js';
 import { ownHosts, readStorage, validHost } from './settings.js';
 import { readable } from './store.js';
@@ -576,9 +577,10 @@ function rebaseOnto({ clone, where, remote }: Sync, { upstream, incoming }: { up
     );
   }
   if (made.length === 0) {
+    const before = activityHead(clone, deadline);
     // Nothing needs a rebase, whose state a git stopped by the deadline leaves half written.
     const forwarded = cloneGit(clone, ['merge', '--quiet', '--ff-only', '--no-autostash', '--no-verify-signatures', incoming], { deadline });
-    if (forwarded.ok) return;
+    if (forwarded.ok) return notePulled(clone, before, deadline);
     if (forwarded.timedOut) throw new SyncProblem('timeout', `The pull from ${remote.shown} ran out of time; the next sync pulls again.`);
     throw new SyncProblem('conflict', `The pull from ${remote.shown} failed, so nothing was pushed.\n${forwarded.stderr}\n${ASK_THE_OPERATOR}`);
   }
@@ -606,7 +608,10 @@ function rebaseOnto({ clone, where, remote }: Sync, { upstream, incoming }: { up
   } catch (error) {
     stopped = error;
   }
-  if (stopped === undefined && rebased.ok) return keepRemoteMoves({ clone, where, remote }, { upstream, incoming }, before, deadline);
+  if (stopped === undefined && rebased.ok) {
+    keepRemoteMoves({ clone, where, remote }, { upstream, incoming }, before, deadline);
+    return notePulled(clone, before, deadline);
+  }
   cloneGit(clone, ['rebase', '--abort'], { deadline });
   clearLeftoverRebase(clone, deadline);
   if (rebased.timedOut || isTimeout(stopped)) throw undoneInTime(remote);
@@ -614,6 +619,29 @@ function rebaseOnto({ clone, where, remote }: Sync, { upstream, incoming }: { up
   if (stopped !== undefined) throw stoppedSettling(remote, stopped);
   if (conflicted.length === 0) throw new SyncProblem('git', `The pull from ${remote.shown} failed, so it was undone and nothing was pushed; the next sync pulls again.\n${rebased.stderr.trimEnd()}`);
   throw handMerge({ where, remote }, upstream, { conflicted, deletions, clashes, stale: staleRecords(clone, before, { before, incoming }, deadline) });
+}
+
+/** HEAD, for notePulled to diff against once the pull is made; undefined while no activity is logged, or when git fails. */
+function activityHead(clone: string, deadline?: number): string | undefined {
+  if (runActivity() === undefined) return undefined;
+  const head = cloneGit(clone, ['rev-parse', 'HEAD'], { deadline });
+  return head.ok ? head.stdout.trim() : undefined;
+}
+
+/**
+ * Notes for the activity log each task whose ledger the pull changed, from `before`, HEAD before the pull, to HEAD now:
+ * the commits made here are on both sides, so only what the pull brought counts. Without `before`, and when the diff
+ * fails, it notes nothing, as the pull went through all the same.
+ */
+function notePulled(clone: string, before: string | undefined, deadline?: number): void {
+  const activity = runActivity();
+  if (activity === undefined || before === undefined) return;
+  const changed = cloneGit(clone, ['diff', '--name-only', '-z', '--no-renames', before, 'HEAD', '--', 'backlog', 'active', 'archive'], { deadline });
+  if (!changed.ok) return;
+  for (const file of nulSeparated(changed.stdout)) {
+    const task = taskOfClonePath(file);
+    if (task !== undefined) activity.note({ ...task, source: 'sync' });
+  }
 }
 
 /**
