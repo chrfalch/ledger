@@ -818,3 +818,31 @@ test('the end of a session releases every claim of that session, by the id the e
   expect(w.argvs()).toEqual([releaseAllArgv()])
   expect(w.events).toEqual([])
 })
+
+test('the end of a session in a T3 thread releases no claim, as T3 ends the process at every run end', async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')) }, { cwd: CWD })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? 'T-thread' : undefined }))
+
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+  expect(w.argvs()).toEqual([])
+  expect(w.events).toEqual([])
+})
+
+test('the end of a session with an empty T3CODE_THREAD_ID releases every claim of that session, as outside T3', async ($, on) => {
+  const w = world(on, {}, { cwd: CWD })
+  on('env.get', async () => ({ value: '' }))
+
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+  expect(w.argvs()).toEqual([releaseAllArgv()])
+})
+
+test('a /clear in a T3 thread releases every claim of the session it ends', async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')) }, { cwd: CWD })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? 'T-thread' : undefined }))
+
+  await $.session.end({ reason: 'clear', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+  expect(w.argvs()).toEqual([releaseAllArgv()])
+})
