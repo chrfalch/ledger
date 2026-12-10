@@ -13,12 +13,14 @@ import {
   isStatusValue,
   lostMark,
   lostText,
+  movedText,
   parseClaim,
   parseDependencies,
   parseDesignRefs,
   parseLabels,
   parseLedger,
   parseLost,
+  parseMoved,
   parseOrder,
   parseRef,
   parseStatus,
@@ -31,6 +33,7 @@ import {
   type Claim,
   type Dependency,
   type Lost,
+  type Moved,
   type Section,
   type Status,
   type TaskRef,
@@ -91,6 +94,8 @@ export type TaskRecord = {
   worktree?: string;
   /** The host label of the machine whose worktree an active task is in. */
   host?: string;
+  /** Set by `ledger task move` until `ledger go` on the new host gives the task its worktree there. */
+  moved?: Moved;
   branch?: string;
   base?: { ref: string; commit?: string };
   main?: string;
@@ -141,6 +146,7 @@ const FIELDS = [
   'repo',
   'worktree',
   'host',
+  'moved',
   'branch',
   'base',
   'main',
@@ -201,7 +207,7 @@ function tidy(lines: readonly string[]): string[] {
   return kept;
 }
 
-type LocationKey = 'main' | 'worktree' | 'host' | 'branch' | 'base' | 'designRefs' | 'parent' | 'title' | 'kind' | 'labels' | 'autonomy' | 'state' | 'stage' | 'reviewRounds' | 'reviews' | 'order' | 'dependencies' | 'claim' | 'thread' | 'environment' | 'startedBy' | 'pr' | 'repo' | 'status' | 'lost';
+type LocationKey = 'main' | 'worktree' | 'host' | 'branch' | 'base' | 'designRefs' | 'parent' | 'title' | 'kind' | 'labels' | 'autonomy' | 'state' | 'stage' | 'reviewRounds' | 'reviews' | 'order' | 'dependencies' | 'claim' | 'thread' | 'environment' | 'startedBy' | 'pr' | 'repo' | 'status' | 'lost' | 'moved';
 
 /**
  * A `- <name>: <value>` bullet under ## Location. `template` is the value ledger.template.md gives it, which reads as
@@ -301,6 +307,7 @@ const BULLETS: Bullet[] = [
     write: (record) => (record.lost === undefined ? undefined : lostText(record.lost, record.worktree)),
   },
   bullet('host', 'host', asText, asText),
+  bullet('moved', 'moved', parseMoved, movedText),
   bullet('branch', 'branch', asText, asText, { template: '<name>' }),
   bullet('base', 'base', parseBase, ({ ref, commit }) => (commit === undefined ? ref : `${ref} @ ${commit}`), { template: '<branch/commit>' }),
   bullet('design refs', 'designRefs', parseDesignRefs, (refs) => (refs === 'none' ? refs : refs.join(',')), {
@@ -713,6 +720,7 @@ const isRecord = shape(
     labels: isLabels,
     status: shape({ value: isOne(...STATUS_VALUES) }, { date: isDate, detail: isTrimmedLine }),
     lost: shape({ date: isText }),
+    moved: shape({ from: isText, at: isTime, commit: isText }),
   },
 );
 

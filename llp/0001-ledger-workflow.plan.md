@@ -882,6 +882,7 @@ The agent changes a task only through `ledger` commands. **Decision D30
 | | `go <slug>` | Starts a task (section 7, step 2) |
 | | `park <slug> --reason …` / `unpark <slug>` | Parked state |
 | | `block <slug> --on …` / `unblock <slug>` | Blocked state (D7) |
+| | `move <slug> --to <host>` | Hands an active task to another machine: pushes its branch, then names that machine as its host; `ledger go` there makes the worktree (D87) |
 | | `retire [<slug>] [--dry-run]` | Archives a done task (D21) |
 | | `abandon [<slug>] --reason …` | Archives a task with no merge (D25) |
 | | `show [<slug>]` / `list` | Reads a task, or the live tasks |
@@ -904,7 +905,7 @@ The agent changes a task only through `ledger` commands. **Decision D30
 | `ledger worktrees` | as today | Worktree and build folders |
 | `ledger hosts` | `[--json]`, `remove <name> [--json]`, `short-name [<name>] [--clear] [--json]` | Reads the record each machine keeps of itself; `remove` removes the record of another machine (D63); `short-name` shows, sets or clears this machine's short name (D83) |
 | `ledger fleet` | `show [--json]`, `set <key> <value> [--json]`, `unset <key> [--json]` | Shows or changes the dispatch settings every machine shares; `set` and `unset` need root mode (D75) |
-| `ledger dispatch` | `pick <slug>[@<key>] [--repo <path>] [--json]`, `pick --quick [--repo <path>] [--json]` | Picks the machine to start a backlog task on, or with `--quick` the machine for quick work in the repo of the current or `--repo` checkout (D81); `<slug>@<key>` finds the task by its key as `ledger go` does, but neither pulls nor clones, else tries a folder of that name (D68). A slug no task has, or a `<slug>@<key>` whose repo has no checkout here, picks no machine and gives the reason |
+| `ledger dispatch` | `pick <slug>[@<key>] [--repo <path>] [--json]`, `pick <slug> --move [--json]`, `pick --quick [--repo <path>] [--json]` | Picks the machine to start a backlog task on, with `--move` the machine to move an active task to, naming in `movedTo` the other machine a move already handed it to (D87), or with `--quick` the machine for quick work in the repo of the current or `--repo` checkout (D81); `<slug>@<key>` finds the task by its key as `ledger go` does, but neither pulls nor clones, else tries a folder of that name (D68). A slug no task has, or a `<slug>@<key>` whose repo has no checkout here, picks no machine and gives the reason |
 
 `ledger go`, `ledger list` and `ledger show` stay as short forms of the `task`
 commands. `hook` and `session` are for Claude Code and stay out of the normal
@@ -2078,6 +2079,90 @@ Decided 2026-12-06:
   Decided on 2026-12-10. Reason: a task started on a Mac with
   Xcode 27.2 when it needed 27.3, and this showed only after `ledger go`
   had made the worktree.
+- **D87** `ledger task move <slug> --to <host>` hands an active task to
+  another machine. It runs on the machine the task is on, because only the
+  machine in `- host:` may write the record. It refuses a worktree with
+  uncommitted or untracked files, and lists them. It refuses a record with
+  no branch, a detached HEAD, and a worktree on another branch than the
+  record names. It refuses a parent task, and so does
+  `ledger dispatch pick <slug> --move`: a parent's work is in its child
+  tasks, and each child moves on its own. It never makes a commit of
+  its own. It pushes the task branch to origin first. Only after the push
+  does it change the record: `- host:` names the new machine, a
+  `- moved: from <old> at <time>, branch <commit>` line marks the move, and
+  a note says to run `ledger go <slug>` there. The claim, worktree, thread and
+  environment lines stay as they are. Then it syncs git storage before it
+  returns. A failed sync leaves the move as it is, and the result gives the
+  reason in `unsynced`. On the new machine, `ledger go <slug>`
+  sees the mark. When its copy still names another machine as the host,
+  go pulls the store once and looks again before it refuses. It pulls for
+  no other elsewhere task: a lost task, one whose worktree is gone, and one
+  whose record names no host are refused as found. A go that clones the
+  repo of the task does not pull a second time.
+  Go refuses, and changes nothing, when `origin/<branch>` lacks the commit of
+  the mark. It makes the worktree from `origin/<branch>`. A git failure after
+  the folder is made, such as a failing post-checkout hook, removes it
+  again. Then one record write names the worktree, main, thread and
+  environment of that machine, removes the mark, and takes the claim over
+  with no `--take-over`. With no session known, that write leaves the old
+  claim as it is. A branch of that name
+  there is used when it has no commit the pushed one lacks. Until that go,
+  the task counts as not on the new machine either, and its commands say to
+  run `ledger go <slug>` there; `ledger store repair` does not list it as
+  missing. A machine with no host label is never the new host. Go by
+  `<slug>@<key>` there tries that machine's own checkout of the repo before
+  the `- main:` of the record, and clones the repo when it has none. The
+  old worktree stays on the old machine.
+  When the task comes back to a machine it was on, go there uses the old
+  worktree again, at any path, if it is a linked worktree of the repo on
+  the task branch: it fetches and fast-forwards it. Uncommitted or
+  untracked files, commits the pushed branch lacks, or another task whose
+  record names that worktree make go refuse, and the record stays as it
+  was.
+  Before go on the new machine, `ledger task move` there hands the task on
+  again, the machine it came from included. It skips the worktree checks
+  and the push, as the branch is on origin, and rewrites the mark with
+  itself as the machine the task left, and the same commit.
+  In T3, `/ledger:go <slug> --on <host>`
+  of an active task here runs the move, then starts a T3 thread on that
+  machine as for a backlog task. `ledger dispatch pick <slug> --move` gives
+  the hook that machine; a refused move is shown as it is, and nothing
+  starts. When the plain pick finds no backlog task, or fails, as for a
+  task active on another machine, and the move pick gives a reason, the
+  hook shows that reason; when both picks fail, the machine check failed.
+  When only the move pick fails, the message says so and gives its error.
+  A task moved to this machine and not yet taken up by go is one to move
+  on: the hook moves it to the named machine with no push, then starts the
+  thread there. A move on a store with no remote (file or SQLite storage)
+  still starts the thread; its result notes `localStore`, as the other
+  machine sees the move only if it shares that store.
+  A move whose store sync failed starts no thread, as the thread there
+  could not see the move; the message says to sync and type the same
+  `--on` again. A move that gives no answer, as when it times out, starts
+  no thread either; the message says the move may stand, and that
+  `ledger show <slug>` tells. The hook gives the move the longest timeout,
+  as the go hook gives `ledger go`. For a task already moved to that
+  machine, it starts the thread
+  with no second move. The session's own task moves too, when `--on` names
+  a machine known to be another one. The message then tells that session
+  to stop work on the task, as its worktree is stale. The session needs no
+  other change: once the record names the other machine, the task is no
+  longer the session's own, and its claims are no longer touched from
+  here. Decided on 2026-12-10. Reason: a task could only
+  continue on the machine that started it. The old machine writes the move
+  because a record written by any other machine is put back at the next
+  sync. A commit made for the operator could hold work they did not mean to
+  commit, so they commit or remove it first. The push comes first so that
+  no record names a machine that cannot get the branch. T3 can report a
+  new thread as started that never runs. So the ledger never depends on
+  the thread: the record alone tells the new machine what to do, and
+  `/ledger:go <slug>` there by hand does the same as the thread. The move
+  syncs the store at once, and go pulls once, because the `--on` thread on
+  the new machine starts before a background push of the store would land.
+  Go ends the move and takes the claim in one write, so a go that stops
+  midway never leaves a record with no mark that the old session still
+  holds. A move can be undone before go, as a move to a machine that is offline or
+  wrong would otherwise stay stuck: only the new host may write the record.
 
 ## 15. From today to this spec
 

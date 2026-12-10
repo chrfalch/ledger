@@ -311,6 +311,7 @@ export function world(
   let cwd = startCwd
   let sessionId = 'session-1'
   const calls: string[][] = []
+  const timeouts: Record<string, number | undefined> = {}
   const runs: string[][] = []
   const events: string[] = []
   const organized: string[] = []
@@ -338,6 +339,7 @@ export function world(
     const folder = e.init?.cwd
     if (folder !== undefined && missing.includes(folder)) return { deny: `ENOENT: no such file or directory, posix_spawn '${folder}'` }
     calls.push(args)
+    timeouts[args.join(' ')] = e.init?.timeoutMs
     const liveFallback = args.length === 4 && args[0] === 'dispatch' && args[1] === 'live' && args[3] === '--json' ? replies['dispatch live *'] : undefined
     return replies[args.join(' ')] ?? liveFallback ?? { deny: `no reply for: ledger ${args.join(' ')}` }
   })
@@ -439,6 +441,8 @@ export function world(
   return {
     /** Each bin/ledger call, as the argument list after bin/ledger. */
     calls,
+    /** The timeout of the last bin/ledger call of each argument list, joined by spaces; undefined for the default one. */
+    timeouts,
     /** Each process the hook asked to run, bin/ledger or not, as its full argv. */
     runs,
     events,

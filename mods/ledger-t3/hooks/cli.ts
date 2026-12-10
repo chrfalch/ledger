@@ -18,8 +18,15 @@ export const relayedGo = (task: DispatchTask, from?: string): string => `/ledger
 
 export const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-/** A `--json` answer of bin/ledger: the fields of `{"ok":true,...}`, or the error of `{"ok":false,...}` with its code when it names one. */
-export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string; code?: string }
+/** The longest `$.process.run` allows, which the ledger mod gives `ledger go` too: a push and a store sync can outlast the default. */
+export const LONG_TIMEOUT_MS = 600_000
+
+/**
+ * A `--json` answer of bin/ledger: the fields of `{"ok":true,...}`, or the error of `{"ok":false,...}` with its code when it
+ * names one. `unanswered` marks an error that is no answer of bin/ledger, as when it timed out or printed no JSON: what it
+ * did, if anything, is unknown.
+ */
+export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string; code?: string; unanswered?: true }
 
 const parentFolder = (folder: string): string => folder.slice(0, folder.lastIndexOf('/')) || '/'
 
@@ -34,20 +41,20 @@ export async function runFolder($: EngineInterface, cwd: string): Promise<string
   }
 }
 
-/** Runs `ledger <args> --json` with bin/ledger, which sits beside the mods, in the session folder. */
-export async function ledgerJson<T>($: EngineInterface, args: string[]): Promise<Answer<T>> {
+/** Runs `ledger <args> --json` with bin/ledger, which sits beside the mods, in the session folder; with no `timeoutMs`, for the default time. */
+export async function ledgerJson<T>($: EngineInterface, args: string[], timeoutMs?: number): Promise<Answer<T>> {
   try {
     const cwd = await $.session.cwd()
     const here = await runFolder($, cwd)
     if (here === undefined) return { ok: false, error: `bin/ledger ${args[0]} did not run: no folder was found at ${cwd} or above it.` }
-    const { stdout } = await $.process.run([`${$.plugin.root}/../../bin/ledger`, ...args, '--json'], { cwd: here })
+    const { stdout } = await $.process.run([`${$.plugin.root}/../../bin/ledger`, ...args, '--json'], { cwd: here, timeoutMs })
     const answer: unknown = JSON.parse(stdout)
-    if (typeof answer !== 'object' || answer === null || !('ok' in answer)) return { ok: false, error: `bin/ledger ${args[0]} printed no JSON object.` }
+    if (typeof answer !== 'object' || answer === null || !('ok' in answer)) return { ok: false, error: `bin/ledger ${args[0]} printed no JSON object.`, unanswered: true }
     if (answer.ok === true) return answer as Answer<T>
     const error = 'error' in answer ? String(answer.error) : 'unknown error'
     return 'code' in answer && typeof answer.code === 'string' ? { ok: false, error, code: answer.code } : { ok: false, error }
   } catch (error) {
-    return { ok: false, error: message(error) }
+    return { ok: false, error: message(error), unanswered: true }
   }
 }
 
@@ -72,7 +79,15 @@ type MachinePicked<Of> =
       overridable?: { pick: DispatchPick; reason: string }[]
     } & Of)
 
-export type Picked = MachinePicked<{ task: DispatchTask }>
+/** With --move, for a task to move rather than start: `movedTo` names the machine a move already handed it to. */
+export type Picked = MachinePicked<{ task: DispatchTask; movedTo?: string }>
+
+/**
+ * `ledger task move --json`: the machine the task left, the one it now names as its host, and the branch it pushed;
+ * `unsynced` is why the store did not sync, so `to` cannot see the move yet. `localStore` says that the store has no
+ * remote, so `to` sees the move only if it shares this store.
+ */
+export type Moved = { slug: string; from: string; to: string; branch: string; unsynced?: string; localStore?: string }
 
 /** `ledger dispatch pick --quick --json`: as Picked, with the main checkout and the repo key of the quick work. */
 export type QuickPicked = MachinePicked<{ quick: { main: string; key: string } }>

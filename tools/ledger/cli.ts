@@ -38,6 +38,7 @@ import { migrateStorage } from './migrate.js';
 import { migrateActive } from './migrate-active.js';
 import { migrateRecords } from './migrate-records.js';
 import { isFolderName, messageOf, migrateRepoIds } from './migrate-repo-ids.js';
+import { moveTarget, moveTask, moveText } from './move.js';
 import { pendingMoves, pendingText } from './pending.js';
 import { repairStore, SEARCH_DEPTH, type RepairContext } from './repair.js';
 import { readPace, reportText, reportWindow, routingReport } from './report.js';
@@ -120,7 +121,7 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, keyOf, mainsHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedCheckout, storedRepo, taskRef, theTask, type Task } from './tasks.js';
+import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedCheckout, storedRepo, taskRef, theTask, type Task } from './tasks.js';
 import { archiveView, listView, parentView, writtenBranch, type ArchiveRow } from './views.js';
 import {
   blockTask,
@@ -331,9 +332,10 @@ class NoCheckoutHere extends Failure {}
 
 /**
  * This machine's checkout of the repo whose key, alias or label `repo` is, with that repo's key; the `- main:` of the
- * ledger of `slug` in that repo is the stored path checkoutHere tries first, and with no checkout here of a repo that has
- * the task, it is cloned, or with `readOnly` that fails. Else, for an absolute path, which another machine may have
- * written as the path of its own checkout, this machine's checkout of the repo whose ledger of `slug` names it (D65).
+ * ledger of `slug` in that repo is the stored path checkoutHere tries first, and last for a task moved here (D87). With
+ * no checkout here of a repo that has the task, it is cloned, or with `readOnly` that fails. Else, for an absolute path,
+ * which another machine may have written as the path of its own checkout, this machine's checkout of the repo whose
+ * ledger of `slug` names it (D65).
  */
 function repoHere({ cwd, paths, store }: Context, slug: string, repo: string, { labels, readOnly }: { labels: boolean; readOnly: boolean }): GoRepo | undefined {
   const [key] = isRepoKey(repo) ? namedRepos(store, repo, mainCheckout(cwd), { labels }) : [];
@@ -341,9 +343,13 @@ function repoHere({ cwd, paths, store }: Context, slug: string, repo: string, { 
     const tasks = findTasks(store);
     const task = tasks.find((candidate) => candidate.slug === slug && candidate.place !== 'archive' && candidate.repoKeys.includes(key));
     const stored = storedRepo(store, tasks, key);
-    const checkout = checkoutHere(store, stored, task?.main, checkoutsOf(cwd));
+    // The main of a task moved here is the checkout of the machine it left, which a shared disk can show here too.
+    const arriving = task !== undefined && movedHere(store, task);
+    const checkout = arriving
+      ? (checkoutHere(store, stored, undefined, checkoutsOf(cwd)) ?? checkoutHere(store, stored, task.main, []))
+      : checkoutHere(store, stored, task?.main, checkoutsOf(cwd));
     if (checkout !== undefined) return { main: checkout, key };
-    if (task !== undefined && !task.elsewhere) {
+    if (task !== undefined && (!task.elsewhere || arriving)) {
       if (readOnly) throw new NoCheckoutHere(`${slug} is a task of the repo ${key}, which has no checkout on this machine. ledger go ${slug}@${key} clones it.`, 3);
       // checkoutForGo clones nothing for a folder-name key, so there is no clone to save.
       if (!isFolderName(stored.keys[0])) checkBeforeClone(store, tasks, task);
@@ -701,7 +707,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
 
   const program = new Command('ledger').description('Read and change the task ledgers on this machine.').enablePositionalOptions().exitOverride();
   program.configureOutput({ writeOut: (text) => void stdout.write(text), writeErr: (text) => void stderr.write(text) });
-  const taskGroup = program.command('task').description('Make, start, claim, park, block, retire, abandon and read tasks, and record their PRs.');
+  const taskGroup = program.command('task').description('Make, start, claim, move, park, block, retire, abandon and read tasks, and record their PRs.');
   taskGroup
     .command('new')
     .description('Write a backlog ledger for a new task, from ~/.claude/ledger.template.md. /ledger:go <slug> starts it.')
@@ -786,6 +792,15 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .argument('<slug>', 'the task in this repo, or <slug>@<path> for the repo at <path>')
     .option('--json', JSON_HELP)
     .action((slug: string) => show(unblockTask(context, slug), unblockText));
+  taskGroup
+    .command('move')
+    .description(
+      'Hand an active task to another machine: push its branch to origin, then name that machine as its host with a "- moved:" line under ## Location, and leave a note. Run it on the machine the task is on; its worktree must have no uncommitted or untracked files. Then ledger go <slug> on the other machine makes the worktree there from the pushed branch and takes the claim over.',
+    )
+    .argument('<slug>', 'the task in this repo, or <slug>@<path> for the repo at <path>')
+    .requiredOption('--to <host>', 'the host label of the other machine, as ledger hosts lists it')
+    .option('--json', JSON_HELP)
+    .action((slug: string, { to }: { to: string }) => show(moveTask(context, slug, to), moveText));
   taskGroup
     .command('pr')
     .description(
@@ -1555,10 +1570,12 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .argument('[slug]', 'the task, or <slug>@<key> to name its repo by its key as ledger go does, with no pull or clone: with no checkout here, it picks no machine when the key has a live task of that slug not active on another machine, else tries a folder of that name; for a parent, the child task that ledger go would start')
     .option('--quick', 'pick for quick work: a small change with no task, in the repo of the checkout')
     .option('--repo <path>', 'a folder in the checkout of the task, or of the quick work')
+    .option('--move', 'pick for ledger task move: for an active task on this machine, given as ledger task move takes it, or one a move already handed to another machine, which "movedTo" names')
     .option('--json', JSON_HELP)
-    .action((name: string | undefined, { repo, quick = false }: { repo?: string; quick?: boolean }) => {
+    .action((name: string | undefined, { repo, quick = false, move = false }: { repo?: string; quick?: boolean; move?: boolean }) => {
       if (name !== undefined && quick) fail('ledger dispatch pick takes a slug or --quick, not both.', 2);
       if (name === undefined && !quick) fail('ledger dispatch pick needs a slug, or --quick for quick work with no task.', 2);
+      if (quick && move) fail('ledger dispatch pick --move picks for a task, not for quick work.', 2);
       const noPick = (reason: string) => (json ? console.log(JSON.stringify({ ok: true, pick: null, reason })) : print(reason));
       const reading = (store ??= openToRead(paths, readStorage(home)));
       const showPick = <T extends PickMachineResult>(result: T) =>
@@ -1595,6 +1612,13 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       const { slug, atRepo } = slugAndRepo(name, repo);
       const unknown = `No task ledger has the slug ${slug}.`;
       if (!store) return noPick(unknown);
+      if (move) {
+        const target = moveTarget({ paths, cwd: repo === undefined ? cwd : path.resolve(cwd, repo), store }, name);
+        if ('reason' in target) return noPick(target.reason);
+        const { task, ref, tasks, movedTo } = target;
+        const key = keyOf(task);
+        return showPick({ ...pickFor(key, task.repoKeys, storedRepo(store, tasks, key).noRemote, ref.main), task: { slug: ref.slug, main: ref.main, key }, ...(movedTo === undefined ? {} : { movedTo }) });
+      }
       let named: GoRepo | undefined;
       try {
         named = atRepo === undefined ? undefined : goRepo({ paths, cwd, store }, slug, atRepo, { asKey: true, readOnly: true });

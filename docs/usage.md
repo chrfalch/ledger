@@ -975,6 +975,114 @@ host: its worktree and claim are there. Continue it there once the machine is
 back. A link status other than reachable or unreachable, such as an expired
 link, says nothing about the machine, so its tasks show no mark.
 
+#### Moving a task to another machine
+
+`ledger task move <slug> --to <host>` hands an active task to another of your
+machines. Run it on the machine the task is on: only that machine may change
+the task's record. `<host>` is the other machine's host label, as
+`ledger hosts` lists it, in any case.
+
+The move first checks the task's worktree. It stops when the worktree has
+uncommitted or untracked files, and lists them. Commit or remove them, then
+move the task again. The move makes no commit of its own. It also stops for
+a parked task, and for one in the backlog. It stops when the record names no
+branch, when HEAD is detached, or when the worktree is on another branch than
+the record names. The message names both branches. It stops for a parent
+task: its work is in its child tasks, so move each child instead.
+
+Then it pushes the task branch to `origin`. When the push fails, it stops
+with git's error, and the record stays as it was. After the push, the record
+names the other machine in `- host:`. A `- moved: from <host> at <time>,
+branch <commit>` line marks the move, and a note says to run
+`ledger go <slug>` there. The claim stays as it is. The old worktree stays on
+this machine. With git storage, the move then syncs the store before it
+returns, so the other machine can see the move at once. When that sync
+fails, the move still stands, and the message gives the reason. The other
+machine cannot see the move until the store syncs: run `ledger store sync`
+here, then `ledger go <slug>` there. File and SQLite storage have no remote
+to sync. The message then says that the other machine sees the move only if
+it shares this store, as on a shared disk.
+
+On the other machine, run `ledger go <slug>`. When its copy of the record
+still names the machine the task left, go pulls the store once and looks
+again. Go pulls only for a record that names another machine. A task that is
+lost, or whose worktree is gone, gets no pull. Go fetches the branch and
+checks that `origin/<branch>` has the commit the `- moved:` line names;
+otherwise it stops, and the record stays as it was. It makes the worktree
+from `origin/<branch>`. A branch of that name already there is used when it
+has no commit the pushed one lacks; otherwise go stops and says so. When git
+fails after it made the worktree folder, go removes the folder again. Go
+then writes that machine's worktree, main checkout, T3 thread and
+environment into the record, and removes the `- moved:` line. In the same
+write, it takes the claim over with no `--take-over`. A go that knows no
+session, or that runs outside the repo, claims nothing, and the old claim
+stays. Until go, commands such as `ledger task claim` and `ledger task park`
+there refuse the task, and say to run `ledger go <slug>` first.
+`ledger store repair` there does not list the task as missing.
+
+`ledger go <slug>@<key>` there uses that machine's own checkout of the repo.
+The `- main:` line names the checkout of the machine the task left, so go
+uses it only when that machine has no checkout of its own. With no checkout
+of the repo at all, go clones it first, as for any task of a repo the
+machine does not have.
+
+A task can move back to a machine it was on before. That machine still has
+the old worktree, on the task branch, at whatever path it has. Go there uses
+that worktree again: it fetches the branch and fast-forwards the worktree to
+`origin/<branch>`. Go stops, and the record stays as it was, when that
+worktree has uncommitted or untracked files, or commits the pushed branch
+lacks. It stops too when another task's record names that worktree. With no
+such worktree, a folder at the task's worktree path stops go too.
+
+To undo a move before go runs on the other machine, run
+`ledger task move <slug> --to <host>` on that machine. It skips the worktree
+checks and the push, as the branch is on `origin` already. It names the new
+host, and rewrites the `- moved:` line with this machine as the one the task
+left, and the same commit. The new host may be the machine the task came
+from: go there then uses its old worktree again.
+
+In T3 Code, `/ledger:go <slug> --on <host>` does both steps for an active
+task on this machine. It runs `ledger task move`, then starts a new T3
+thread on that machine, as for a backlog task. That thread runs
+`/ledger:go <slug>@<key> --here`. When the move refuses, you see its
+message, and nothing starts. A task already moved to that machine is not
+moved again: the thread just starts. So you can type the same command again
+after a start that failed. A backlog task starts on that machine as before,
+with no move. On a machine a move handed the task to, before go there, the
+command hands the task on to the machine you name, with no push, and starts
+it there.
+
+When the store did not sync after the move, no thread starts, as the thread
+there could not see the move. The message says so, and gives the reason.
+Run `ledger store sync`, then type the same command again. When
+`ledger task move` gives no answer, as when it times out, the move may stand
+or not. `ledger show <slug>` tells you: the record then names the other
+machine. Type the same command again either way. It moves the task only if
+no move stands. In both cases you can also start the task by hand: once the
+other machine can see the move, open a session there and type
+`/ledger:go <slug>`. With file or SQLite storage, the thread starts, and the
+message says that the other machine sees the move only if it shares this
+store.
+
+The command also moves the task of the session you type it in. Its message
+then tells that session to stop work on the task: the task continues on the
+other machine, and the worktree here is stale. Do not edit or commit there.
+When the move refuses, the session keeps its task.
+
+T3 can report a new thread as started that never runs. If no thread for the
+task shows up on that machine, open a session there and type
+`/ledger:go <slug>`. The record already names that machine, so this does the
+same as the thread.
+
+`ledger dispatch pick <slug> --move --json` picks the machine for such a
+move, as `pick` does for a backlog task. It works for an active task on this
+machine, for one moved to this machine that `ledger go` has not taken up
+yet, and for one that a move already handed to another machine, which
+`movedTo` names. For a backlog task and for a parent task, `pick` is `null`,
+and `reason` says why. The plain pick finds no backlog task for an active
+task, and fails for a task active on another machine. Then
+`/ledger:go <slug> --on <host>` shows the reason this pick gives.
+
 #### Quick work
 
 Quick work is a small change that needs no task. You declare it in plain

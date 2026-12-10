@@ -3,12 +3,14 @@ import type { EngineInterface, PluginState, ToolCallResult } from 'claude-code'
 import {
   launchTarget,
   ledgerJson,
+  LONG_TIMEOUT_MS,
   message,
   relayedGo,
   type DispatchPick,
   type DispatchTask,
   type HereSite,
   type LocalPick,
+  type Moved,
   type Picked,
   type QuickPicked,
   type TreeRun,
@@ -34,6 +36,11 @@ import {
   launchNeedsSetupMessage,
   launchUnpickedMessage,
   machineCheckFailedMessage,
+  movedElsewhereMessage,
+  movedOnMessage,
+  movedUnsyncedMessage,
+  movePickFailedMessage,
+  moveUnansweredMessage,
   newThreadLine,
   newThreadMixMessage,
   NO_MACHINE_HERE,
@@ -42,12 +49,12 @@ import {
   noNewThreadMessage,
   nothingToStartMessage,
   notInBacklogMessage,
+  notMovedMessage,
   offerChangedMessage,
   offerKeptMessage,
   offeredTaskChangedMessage,
   onByModelMessage,
   onExcludedMessage,
-  onOwnTaskMessage,
   onTakeOverMessage,
   onUnknownMessage,
   ON_USAGE,
@@ -257,9 +264,9 @@ export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun
   if (goRun?.token === DISPATCH) return { ...run, stop: { text: await launchOffered($, run, goRun).catch(error => dispatchFailedMessage(run.target, message(error))) } }
   if (goRun?.token === ON) {
     const { host } = goRun
-    // The session's own task runs here, so only a machine known to be another one keeps it from going on as --here.
-    const ownStop = goRun.elsewhere ? { text: onOwnTaskMessage(run.target, host) } : undefined
-    const stop = run.ownTask ? ownStop : await startOn($, run, host).catch((error: unknown) => ({ text: launchFailedMessage(run.target, host, message(error)) }))
+    // The session's own task goes on here as --here unless `host` is known to be another machine, which it moves to.
+    const here = run.ownTask && !goRun.elsewhere
+    const stop = here ? undefined : await startOn($, run, host).catch((error: unknown) => ({ text: launchFailedMessage(run.target, host, message(error)) }))
     if (stop !== undefined) return { ...run, stop }
     hereRuns.add(goRun)
     await takeOffer($, run.sessionId, run.target)
@@ -479,13 +486,20 @@ function hereSite(live: LiveMachines, { pick, alternatives = [] }: { pick: Dispa
  * The operator's /ledger:go --on `host`: undefined, to go on here, when the pick names `host` as this machine, which
  * onChoice could not tell; else the text of the launch there, with no question whatever dispatch.auto says, or why
  * nothing started. A machine `ledger dispatch pick` left out for a soft reason starts the task too, and the text names
- * that reason.
+ * that reason. A task active here, the session's own too, is moved to `host` with `ledger task move` first; one an
+ * earlier --on moved there already is not moved again. When the pick finds no backlog task, or fails, as for a task
+ * active on another machine, why the move pick picks none is why nothing starts. A move pick that fails after a pick
+ * that found no backlog task says so, with its error.
  */
-async function startOn($: EngineInterface, { target }: GoStart, host: string): Promise<Stop | undefined> {
+async function startOn($: EngineInterface, { target, ownTask }: GoStart, host: string): Promise<Stop | undefined> {
   // A refresh that fails leaves the live file to age out, and the pick then gives each other machine why it is left out.
   await readLiveMachines($)
-  const picked = await ledgerJson<Picked>($, ['dispatch', 'pick', target])
+  const backlog = await ledgerJson<Picked>($, ['dispatch', 'pick', target])
+  const moving = backlog.ok && backlog.pick !== null ? undefined : await ledgerJson<Picked>($, ['dispatch', 'pick', target, '--move'])
+  if (moving?.ok === true && moving.pick === null && moving.reason !== undefined) return { text: notMovedMessage(target, moving.reason) }
+  const picked = moving?.ok === true && moving.pick !== null ? moving : backlog
   if (!picked.ok) return { text: machineCheckFailedMessage(target, picked.error) }
+  if (moving?.ok === false) return { text: movePickFailedMessage(target, host, moving.error) }
   if (picked.pick === null) return { text: notInBacklogMessage(target) }
   const known = namable(picked)
   const named = known.find(({ pick }) => pick.host.toLowerCase() === host.toLowerCase())
@@ -498,11 +512,29 @@ async function startOn($: EngineInterface, { target }: GoStart, host: string): P
   if (!isTask(picked.task)) return { text: pickWithoutTaskMessage(target, pick.host) }
   await $.state.set(dispatchApproved, null)
   await writeOffer($, null)
+  // After a move, nothing may throw before the text that says the task moved, as a throw here reads "Nothing was started".
+  const move = picked === moving ? await moveTo($, target, picked.task.slug, pick.host, picked.movedTo) : undefined
+  if (move !== undefined && 'text' in move) return move
+  const unsynced = move?.moved?.unsynced
+  if (move?.moved !== undefined && unsynced !== undefined) return { text: movedUnsyncedMessage(target, picked.task.slug, pick.host, { ...move.moved, unsynced }, ownTask) }
   const outcome: LaunchOutcome = { launched: false }
   const text = await launchOn($, pick, picked.task, outcome).catch((error: unknown) =>
     outcome.launched ? startedCleanupFailedMessage(target, pick.host, message(error)) : launchFailedMessage(target, pick.host, message(error)),
   )
-  return { text: outcome.launched ? withOverride(text, pick.host, reason) : text }
+  const started = outcome.launched ? withOverride(text, pick.host, reason) : text
+  return { text: move === undefined ? started : movedOnMessage(target, picked.task.slug, pick.host, { started, launched: outcome.launched, ownTask }, move.moved) }
+}
+
+/**
+ * Hands `target`, the task `slug`, to `host` with `ledger task move`, before a launch there; nothing to do when an
+ * earlier --on moved it there, `movedTo`. Else why not, which a refusal of the move gives as it is. A move that gave no
+ * answer may stand.
+ */
+async function moveTo($: EngineInterface, target: string, slug: string, host: string, movedTo: string | undefined): Promise<{ moved?: Moved } | { text: string }> {
+  if (movedTo !== undefined) return movedTo.toLowerCase() === host.toLowerCase() ? {} : { text: movedElsewhereMessage(target, movedTo, host) }
+  const moved = await ledgerJson<Moved>($, ['task', 'move', target, '--to', host], LONG_TIMEOUT_MS)
+  if (moved.ok) return { moved }
+  return { text: moved.unanswered ? moveUnansweredMessage(target, slug, host, moved.error) : moved.error }
 }
 
 const withOverride = (text: string, host: string, reason: string | undefined): string => (reason === undefined ? text : `${text} ${overrideNote(host, reason)}`)

@@ -31,9 +31,14 @@ export const SEARCH_DEPTH = 6;
 
 const onOtherMachine = ({ host }: Task): boolean => host !== undefined && host !== UNKNOWN_HOST;
 
-/** The active tasks of this machine, neither parked nor lost, whose recorded folder is gone: --to refuses a parked one. */
+/**
+ * The active tasks of this machine, neither parked nor lost, whose recorded folder is gone: --to refuses a parked one. A
+ * task moved here names the folder of the machine it left until ledger go here gives it one, so its folder is not missing.
+ */
 const missingTasks = (store: LedgerStore): Task[] =>
-  activeTasks(store).filter((task) => task.status !== 'parked' && task.status !== 'lost' && task.worktree !== undefined && !isFolder(task.worktree) && !onOtherMachine(task));
+  activeTasks(store).filter(
+    (task) => task.status !== 'parked' && task.status !== 'lost' && task.ledger.location.moved === undefined && task.worktree !== undefined && !isFolder(task.worktree) && !onOtherMachine(task),
+  );
 
 /** The key the repo at `main` has now, when `main` is still a main checkout. */
 function keyNow(main: string): string | undefined {

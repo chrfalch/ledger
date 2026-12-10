@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fail, needsOperator } from './failure.js';
 import { exists, isFolder, type TimedText } from './files.js';
-import { isReadableSlug, parseLedger, serializeLedger, type Child, type Dependency, type Ledger, type StatusValue, type TaskRef } from './format.js';
+import { isReadableSlug, parseLedger, serializeLedger, type Child, type Dependency, type Ledger, type Location, type StatusValue, type TaskRef } from './format.js';
 import { mainCheckout, remoteUrls, worktrees, type Worktree } from './git.js';
 import { mainOfTaskWorktree, parseArchiveName, samePath } from './paths.js';
 import { parseRecord } from './record.js';
@@ -172,6 +172,13 @@ export const UNKNOWN_HOST = 'unknown host';
 /** Without `checkoutOf`, active records become tasks from the store and the file system alone, with no git call. */
 type ActiveContext = { aliases: ReadonlyMap<string, string>; checkoutOf?: ReturnType<typeof checkoutFinder>; host: string | undefined; ownHosts: ReadonlySet<string> };
 
+/**
+ * Whether the move that `location` marks handed its task to this machine: its host is one of this machine's labels. A
+ * machine with no host label is never the one a move names, as its ledger go would not take the task up.
+ */
+const isMovedHere = (location: Location, host: string | undefined, ownHosts: ReadonlySet<string> | undefined): boolean =>
+  location.moved !== undefined && location.host !== undefined && host !== undefined && (location.host === host || (ownHosts?.has(location.host) ?? false));
+
 const activeContext = (store: LedgerStore, { git = true } = {}): ActiveContext => ({
   aliases: store.aliases.read(),
   ...(git ? { checkoutOf: checkoutFinder() } : {}),
@@ -193,11 +200,14 @@ function activeOf(entry: StoredLedger, { aliases, checkoutOf, host: thisHost, ow
   const main = (worktree === undefined ? undefined : mainOfTaskWorktree(worktree)) ?? location.main ?? (folder && checkoutOf !== undefined ? mainCheckout(worktree) : undefined);
   const otherHost = location.host !== undefined && thisHost !== undefined && !ownHosts.has(location.host);
   const resolved = (key: string): string => aliases.get(key) ?? key;
-  // A lost task's old path may hold another task's worktree now, which must never count as this task's.
-  const here = !otherHost && folder && location.lost === undefined && exists(path.join(worktree, '.git'));
+  // A lost task's old path may hold another task's worktree now, which must never count as this task's. A moved task's
+  // path is the worktree of the machine it left, which this one may see on a shared disk, until ledger go here makes its own.
+  const here = !otherHost && folder && location.lost === undefined && location.moved === undefined && exists(path.join(worktree, '.git'));
   const checkout = here && checkoutOf !== undefined && main !== undefined && resolved(repoKey(main)) === resolved(entry.repo) ? checkoutOf(main, worktree) : undefined;
   const elsewhere = checkoutOf === undefined ? !here : checkout === undefined;
-  const host = otherHost ? location.host : elsewhere && location.host === undefined ? UNKNOWN_HOST : undefined;
+  // A machine with no host label is never the one a move hands the task to.
+  const movedAway = location.moved !== undefined && location.host !== undefined && !isMovedHere(location, thisHost, ownHosts);
+  const host = otherHost || movedAway ? location.host : elsewhere && location.host === undefined ? UNKNOWN_HOST : undefined;
   const found = { file: entry.location, name: entry.name, place: 'active', repo: entry.repo, aliases, fallbackSlug: entry.name, mainOf: () => main, branch: checkout?.branch, worktree, elsewhere, host } as const;
   return toTask(found, entry);
 }
@@ -220,8 +230,19 @@ export function activeTasks(store: LedgerStore, repo?: string): Task[] {
     .map((entry) => activeOf(entry, context));
 }
 
-/** Why an elsewhere task is not written or gone to here. */
-export const notOnThisMachine = ({ slug, worktree, host }: Pick<Task, 'slug' | 'worktree' | 'host'>): string => {
+/**
+ * Whether `task` is an active task that `ledger task move` on another machine handed to this one: its record names this
+ * machine and still has the moved mark, as its worktree is made only when ledger go runs here.
+ */
+export const movedHere = ({ host, ownHosts }: LedgerStore, { place, ledger: { location } }: Task): boolean => place === 'active' && isMovedHere(location, host, ownHosts);
+
+/**
+ * Why an elsewhere task is not written or gone to here; for one a move handed to this machine, that ledger go comes first.
+ * activeOf names the host of each moved task that is not movedHere, so a moved mark with no host is one movedHere.
+ */
+export const notOnThisMachine = ({ slug, worktree, host, ledger }: Pick<Task, 'slug' | 'worktree' | 'host'> & Partial<Pick<Task, 'ledger'>>): string => {
+  const moved = host === undefined ? ledger?.location.moved : undefined;
+  if (moved !== undefined) return `${slug} was moved here from ${moved.from}, and its worktree on this machine is not made yet. Run ledger go ${slug} first.`;
   const where = `the worktree ${worktree ?? 'its ledger names'}`;
   return host === undefined
     ? `${slug} is active in ${where}, which is not on this machine. Work on it there.`

@@ -67,6 +67,23 @@ for a task that records no worktree. A `- lost:` line counts as the mark only
 in the exact form written for the recorded worktree. Any other `- lost:` line
 is a note and is kept as it is.
 
+A moved mark does not change the status, but it changes where the task is.
+`ledger task move <slug> --to <host>` writes it on the machine the task
+leaves, as the Location line
+`- moved: from <old host> at <ISO time>, branch <commit>`, and sets
+`- host:` to the new machine (`moveTask` in `tools/ledger/move.ts`). While the
+mark is there, the task counts as on no machine: its worktree line names the
+old machine's folder, and the new machine has none yet. A machine with no
+host label is never the new host (`movedHere` in `tools/ledger/tasks.ts`).
+`ledger go <slug>` on the new machine pulls the store once only when its
+copy names another machine as the host. It gives the task its worktree
+there (`arriveMoved`): a linked worktree of the repo on the task branch, at
+any path, is taken up again unless another task names it, and else one is
+made, which a git failure removes again. Then one record write removes the
+mark and, with a session known, takes the claim over, so the record never
+loses its mark while the old session still holds it. A parent task never moves: its child tasks move
+one by one. A `- moved:` line in any other form is a note.
+
 ## Components
 
 ### The ledger command
@@ -629,7 +646,20 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    machine; either run then goes on as a `--here` run, its stop for a
    person and its retry included. Any other host runs
    `startOn`, which runs the pick and launches on that machine with no
-   question, whatever `dispatch.auto` says. A host of `overridable` adds
+   question, whatever `dispatch.auto` says. When the pick finds no backlog
+   task, or fails, as for a task active on another machine, `startOn` runs
+   `ledger dispatch pick <slug> --move`. For an active task here, the
+   session's own task included, it runs
+   `ledger task move <slug> --to <host>` before the launch (`moveTo`), with
+   the longest timeout. A refused move shows the refusal, and nothing
+   starts. A move that gives no answer starts nothing, and the text says
+   the move may stand. A move whose store sync failed starts nothing
+   either, as the thread there could not see it, and the text says to sync
+   and type the same `--on` again. A task that an earlier `--on` moved to
+   that host launches with no second move; one moved to another host
+   starts nothing. When the move pick picks no machine and gives a reason,
+   the text gives that reason; when both picks fail, the machine check
+   failed. A host of `overridable` adds
    the reason to the text. A host the pick left out for a hard reason, or
    one it does not know, starts nothing, and the text gives the reason or
    the hosts that can start the task. A take-over starts the task here,
