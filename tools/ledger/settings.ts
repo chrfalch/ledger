@@ -55,8 +55,8 @@ export type RuntimeMode = (typeof RUNTIME_MODES)[number];
 const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 export type Weekday = (typeof WEEKDAYS)[number];
 export type AwayWindow = { days: Weekday[]; from: string; to: string };
-/** A host in dispatch.hosts: `runtimeMode` lets dispatch start tasks there; `capacity` sets how many threads it runs at full load; `away` and `timeZone` set weekly windows when it is unavailable. */
-export type DispatchHost = { runtimeMode?: RuntimeMode; capacity?: number; away?: AwayWindow[]; timeZone?: string };
+/** A host in dispatch.hosts: `runtimeMode` lets dispatch start tasks there; `capacity` sets how many threads it runs at full load; `away` and `timeZone` set weekly windows when it is unavailable; `disabled` keeps new tasks off it until the operator enables it again. */
+export type DispatchHost = { runtimeMode?: RuntimeMode; capacity?: number; away?: AwayWindow[]; timeZone?: string; disabled?: boolean };
 export type DispatchSettings = {
   auto: boolean;
   model: string;
@@ -70,7 +70,7 @@ export type DispatchSettings = {
 
 /** The keys `ledger fleet set` may name: those of DispatchSettings, and those of a DispatchHost under hosts.<host>. */
 export const DISPATCH_KEYS = ['auto', 'model', 'provider', 'hosts', 'heavyRepos', 'heavyMinMemoryGb'] as const satisfies readonly (keyof DispatchSettings)[];
-export const DISPATCH_HOST_KEYS = ['runtimeMode', 'capacity', 'away', 'timeZone'] as const satisfies readonly (keyof DispatchHost)[];
+export const DISPATCH_HOST_KEYS = ['runtimeMode', 'capacity', 'away', 'timeZone', 'disabled'] as const satisfies readonly (keyof DispatchHost)[];
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isWeekday = (value: unknown): value is Weekday => WEEKDAYS.some((day) => day === value);
@@ -138,13 +138,14 @@ export function parseDispatchSettings(dispatch: unknown, where: string): Dispatc
   const entries = Object.entries(hosts).map(([host, config]) => {
     const key = `dispatch.hosts.${host}`;
     if (!isHostLabel(host)) return invalid(key, SET_HOST);
-    if (!isObject(config) || (config.runtimeMode === undefined && config.capacity === undefined && config.away === undefined)) {
-      return invalid(key, 'a JSON object with at least one of runtimeMode, capacity or away');
+    if (!isObject(config) || (config.runtimeMode === undefined && config.capacity === undefined && config.away === undefined && config.disabled === undefined)) {
+      return invalid(key, 'a JSON object with at least one of runtimeMode, capacity, away or disabled');
     }
     const runtimeMode = RUNTIME_MODES.find(mode => mode === config.runtimeMode);
     if (config.runtimeMode !== undefined && runtimeMode === undefined) return invalid(`${key}.runtimeMode`, RUNTIME_MODES.map(mode => JSON.stringify(mode)).join(' or '));
-    const { capacity, timeZone } = config;
+    const { capacity, timeZone, disabled } = config;
     if (capacity !== undefined && !(typeof capacity === 'number' && Number.isInteger(capacity) && capacity > 0)) return invalid(`${key}.capacity`, 'a whole number of threads above 0, such as 4');
+    if (disabled !== undefined && typeof disabled !== 'boolean') return invalid(`${key}.disabled`, 'true or false');
     if (timeZone !== undefined && !isTimeZone(timeZone)) return invalid(`${key}.timeZone`, 'a time zone that Intl accepts, such as "Europe/Oslo"');
     const away = config.away === undefined ? undefined : parseAwayWindows(config.away, `${key}.away`, invalid);
     return [
@@ -154,6 +155,7 @@ export function parseDispatchSettings(dispatch: unknown, where: string): Dispatc
         ...(capacity === undefined ? {} : { capacity }),
         ...(timeZone === undefined ? {} : { timeZone }),
         ...(away === undefined ? {} : { away }),
+        ...(disabled === undefined ? {} : { disabled }),
       },
     ] as const;
   });

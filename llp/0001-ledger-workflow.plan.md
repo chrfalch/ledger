@@ -1553,8 +1553,9 @@ Decided 2026-12-02:
      `runtimeMode`.
   4. The live file is fresh and lists its environment as reachable.
   5. It has a T3 project whose repo key is the task's key or an alias.
-  6. Its record's free space is above its own warning level, `diskWarnGb`.
-  7. For a heavy task, its record has at least `dispatch.heavyMinMemoryGb`
+  6. `dispatch.hosts` does not mark it `disabled` (D82).
+  7. Its record's free space is above its own warning level, `diskWarnGb`.
+  8. For a heavy task, its record has at least `dispatch.heavyMinMemoryGb`
      of memory. The default is 32 GB.
 
   Each machine left out gets the reason of the first check it fails. A task is heavy when its repo key or an alias is in
@@ -1900,6 +1901,24 @@ Decided 2026-12-06:
   start it. A new thread keeps the asking thread free for the next request.
   A silent start in this session would take that thread after the operator
   asked for a new one.
+- **D82** The operator can disable a machine for new tasks.
+  `dispatch.hosts.<host>.disabled` in the fleet settings (D75) is true or
+  false; a host entry may hold only it. `ledger hosts disable <host>` sets
+  it, adding the entry when it is missing, and `ledger hosts enable <host>`
+  removes it, and the entry when it is then empty. Both need root mode, and
+  refuse a host with neither a host record nor an entry in
+  `dispatch.hosts`; this machine may be disabled. Disabled is a soft reason
+  (D80): `ledger dispatch pick` leaves the machine out as `disabled by the
+  operator` and lists it as overridable, before an away window, low disk or
+  too little memory, and after every hard check. A disabled machine here
+  ranks after every eligible remote, and is the pick, with a question, only
+  when none is. Running tasks are unaffected, and `ledger hosts` marks a
+  disabled host. Known risk: an older ledger version fails validation on a
+  host entry that holds only `disabled`, and drops `disabled` when it
+  writes the fleet settings, so the new version must run on every machine
+  before a host is disabled. Decided on 2026-12-10. Reason: the operator had
+  no way to keep one machine out of new work short of removing its
+  dispatch entry, which also loses its runtime mode and capacity.
 
 ## 15. From today to this spec
 

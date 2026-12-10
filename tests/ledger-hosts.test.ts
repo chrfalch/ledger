@@ -599,6 +599,35 @@ test('ledger hosts shows the machine kind after the host, and — for a record w
   );
 });
 
+test('ledger hosts marks a host the fleet settings disable, and --json gives disabled: true for it alone', async (t) => {
+  const h = storageHome(t, 'file');
+  withStore(h, 'file', (store) => {
+    store.hosts.write(record('air', { writtenAt: at(-30_000) }));
+    store.hosts.write({ ...full, writtenAt: at(-3 * HOUR) });
+    store.fleet.write({ hosts: { air: { disabled: true }, 'mini-m4': { capacity: 2, disabled: false } } }, new Date(T0));
+  });
+  assert.equal(
+    ok(await runInProcessWith(h, h, { clock: fakeClock(T0) }, 'hosts')),
+    [
+      'air      disabled  env —      — GB free    0 claims  0 repos  written just now',
+      'mini-m4            env 3ce6…  412 GB free  2 claims  2 repos  written 3h ago    (this machine)',
+      '',
+    ].join('\n'),
+  );
+  const listed = JSON.parse(ok(await runInProcessWith(h, h, { clock: fakeClock(T0) }, 'hosts', '--json'))) as { hosts: ListedHost[] };
+  assert.deepEqual(listed.hosts.map(({ host, disabled }) => [host, disabled]), [['air', true], ['mini-m4', undefined]]);
+  assert.equal('disabled' in listed.hosts[1], false);
+});
+
+test('ledger hosts still lists the records when the dispatch settings break a rule, and marks no host disabled', async (t) => {
+  const h = storageHome(t, 'file');
+  writeFileSync(settingsFile(h), JSON.stringify({ storage: 'file', host: 'mini-m4', dispatch: { hosts: { air: { disabled: true }, 'mini-m4': { capacity: 0 } } } }));
+  withStore(h, 'file', (store) => store.hosts.write(record('air', { writtenAt: at(-30_000) })));
+  assert.equal(ok(await runInProcessWith(h, h, { clock: fakeClock(T0) }, 'hosts')), 'air  env —  — GB free  0 claims  0 repos  written just now\n');
+  const listed = JSON.parse(ok(await runInProcessWith(h, h, { clock: fakeClock(T0) }, 'hosts', '--json'))) as { hosts: ListedHost[] };
+  assert.deepEqual(listed.hosts, [{ ...record('air'), writtenAt: at(-30_000), ageSeconds: 30 }]);
+});
+
 // --- The hardware ---
 
 test('a host record keeps its hardware after the disk level, and ignores a chip, core count or memory that is not valid', () => {

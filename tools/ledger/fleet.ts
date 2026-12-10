@@ -141,6 +141,14 @@ export function withoutSetting(dispatch: Record<string, unknown>, key: string): 
   return copy;
 }
 
+/** A copy of `dispatch` without hosts.<host>.disabled, or without the whole entry when no other host key is left in it. */
+export function withoutDisabled(dispatch: Record<string, unknown>, host: string): Record<string, unknown> {
+  const hosts = owned(dispatch, 'hosts');
+  const entry = isObject(hosts) ? owned(hosts, host) : undefined;
+  const keepsEntry = isObject(entry) && DISPATCH_HOST_KEYS.some((key) => key !== 'disabled' && Object.hasOwn(entry, key));
+  return withoutSetting(dispatch, keepsEntry ? `hosts.${host}.disabled` : `hosts.${host}`);
+}
+
 const isDispatchKey = (key: string): key is (typeof DISPATCH_KEYS)[number] => DISPATCH_KEYS.some((known) => known === key);
 
 /** Of `dispatch`, the settings it names as the dispatch rules read them, not filled in with defaults; fails unless it passes them. */
