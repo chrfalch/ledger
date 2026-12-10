@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { BoardTask } from '../../tools/ledger/board.ts';
 import { cardState } from '../../web/src/cardstate.ts';
-import { demoTimeline, PARENT, REPO_KEY } from './timeline.ts';
+import { demoTimeline, PARENT, REPO_KEY, TERMINAL_COLUMNS, TERMINAL_ROWS, terminalRows } from './timeline.ts';
 
-const { frames, durationMs } = demoTimeline();
+const { frames, durationMs, log } = demoTimeline();
 const tasksOf = (frame: (typeof frames)[number]): BoardTask[] => frame.boards[REPO_KEY].tasks;
 const children = (tasks: BoardTask[]) => tasks.filter((t) => t.slug !== PARENT);
 const isDone = (task: BoardTask) => cardState(task) === 'done';
@@ -88,5 +88,79 @@ describe('demoTimeline', () => {
   test('the whole run, with the final hold, lasts 25 to 35 seconds', () => {
     assert.ok(durationMs >= 25_000 && durationMs <= 35_000, `${durationMs} ms`);
     assert.ok(durationMs - frames.at(-1)!.atMs >= 3_000, 'the final frame is held under 3 s');
+  });
+});
+
+/** Each ledger command the terminal may show, checked against `bin/ledger <command> --help`, with the flags it takes. */
+const LEDGER_COMMANDS: Record<string, string[]> = {
+  go: [],
+  'task new': ['--goal'],
+  'task pr': ['--task'],
+  'task done': [],
+  'task retire': [],
+  'tree add': [],
+  'tree depends': [],
+  'tree ready': [],
+  'notes step': ['--status', '--task'],
+};
+
+const commands = log.flatMap((entry) => (entry.kind === 'cmd' ? entry.text.split(/\n| && /).map((command) => ({ atMs: entry.atMs, command })) : []));
+const frameAt = (atMs: number) => frames.findLast((frame) => frame.atMs <= atMs)!;
+const firstFrameWhere = (shows: (tasks: BoardTask[]) => boolean) => frames.find((frame) => shows(tasksOf(frame)));
+const rowText = (row: ReturnType<typeof terminalRows>[number]) => row.spans.map(({ text }) => text).join('');
+
+describe('the terminal under the graph', () => {
+  test('its log is in time order, opens with the operator asking for the app, and ends before the run does', () => {
+    assert.ok(log.length > 10, `only ${log.length} lines`);
+    assert.equal(log[0].atMs, 0);
+    assert.equal(log[0].kind, 'prompt');
+    for (let i = 1; i < log.length; i++) assert.ok(log[i].atMs >= log[i - 1].atMs, `line ${i} is before line ${i - 1}`);
+    assert.ok(log.at(-1)!.atMs <= durationMs - 2_000, 'the last line has under 2 s on screen');
+  });
+
+  test('every ledger command is one ledger has, with only flags that command takes', () => {
+    const ledger = commands.filter(({ command }) => command.startsWith('ledger '));
+    assert.ok(ledger.length >= 20, `only ${ledger.length} ledger commands`);
+    for (const { command } of ledger) {
+      const words = command.split(' ');
+      const name = [3, 2, 1].map((n) => words.slice(1, 1 + n).join(' ')).find((candidate) => candidate in LEDGER_COMMANDS);
+      assert.ok(name, `${command}: no such ledger command`);
+      for (const flag of command.replace(/"[^"]*"/g, '""').match(/--[a-z-]+/g) ?? []) assert.ok(LEDGER_COMMANDS[name].includes(flag), `${command}: ledger ${name} takes no ${flag}`);
+    }
+  });
+
+  test('a command that changes a task shows when the graph changes, or up to 1 s after it, once a task', () => {
+    const changes: [RegExp, (slug: string, url?: string) => (tasks: BoardTask[]) => boolean][] = [
+      [/^ledger tree add \S+ (\S+)$/, (slug) => (tasks) => tasks.some((t) => t.slug === slug)],
+      [/^ledger go (\S+)$/, (slug) => (tasks) => tasks.some((t) => t.slug === slug && isStarted(t))],
+      [/^ledger task pr (\S+) --task (\S+)$/, (slug, url) => (tasks) => tasks.some((t) => t.slug === slug && t.pr?.url === url)],
+      [/^ledger task retire (\S+)$/, (slug) => (tasks) => tasks.some((t) => t.slug === slug && isDone(t))],
+    ];
+    const slugs = children(tasksOf(frames.at(-1)!)).map((t) => t.slug);
+    for (const [pattern, shows] of changes) {
+      const matched = commands.flatMap(({ atMs, command }) => {
+        const match = command.match(pattern);
+        return match ? [{ atMs, command, slug: match.at(-1)!, url: match.length > 2 ? match[1] : undefined }] : [];
+      });
+      assert.deepEqual(matched.map(({ slug }) => slug).filter((slug) => slug !== PARENT).sort(), [...slugs].sort(), `${pattern}: not once a child`);
+      for (const { atMs, command, slug, url } of matched) {
+        const changed = firstFrameWhere(shows(slug, url));
+        assert.ok(changed, `${command}: the graph never shows it`);
+        assert.ok(shows(slug, url)(tasksOf(frameAt(atMs))), `${command} at ${atMs} ms shows before the graph does, at ${changed.atMs} ms`);
+        assert.ok(atMs - changed.atMs <= 1_000, `${command} at ${atMs} ms lags the graph, at ${changed.atMs} ms`);
+      }
+    }
+  });
+
+  test('every row fits the width of the terminal', () => {
+    assert.ok(log.some((entry) => terminalRows(entry).length > 0), 'no rows');
+    for (const entry of log) for (const row of terminalRows(entry)) assert.ok(rowText(row).length <= TERMINAL_COLUMNS, `${rowText(row).length} columns: ${rowText(row)}`);
+  });
+
+  test('every row stays on screen at least 5 s before newer rows push it out', () => {
+    const shownAt = log.flatMap((entry) => terminalRows(entry).map(() => entry.atMs));
+    assert.ok(TERMINAL_ROWS >= 8 && shownAt.length > TERMINAL_ROWS, `${shownAt.length} rows in a terminal of ${TERMINAL_ROWS}`);
+    for (let i = 0; i + TERMINAL_ROWS < shownAt.length; i++)
+      assert.ok(shownAt[i + TERMINAL_ROWS] - shownAt[i] >= 5_000, `row ${i}, at ${shownAt[i]} ms, is gone at ${shownAt[i + TERMINAL_ROWS]} ms`);
   });
 });
