@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { HostRecord } from '../tools/ledger/hosts.js';
@@ -887,4 +887,90 @@ test('when this machine is disabled and no remote is eligible, this machine stay
   assert.equal(result.ask, true);
   assert.equal(result.askReason, reason, 'disabled stands in for the away window, as it does for a remote');
   assert.deepEqual(result.overridable.map(({ pick, reason }) => [pick.host, reason]), [['mini', 'disabled by the operator']]);
+});
+
+// --- Requirements ---
+
+test('a task that requires an Xcode excludes a remote that fails it for good, and leaves out one with no Xcode list as overridable', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const records = [record('desk', { xcode: ['27.3'] }), record('old', { xcode: ['27.2.0'] }), record('none', { xcode: [] }), record('blank'), record('new', { xcode: ['27.3.0'] })];
+  const hosts = { old: config, none: config, blank: config, new: config };
+  const result = pickMachine({ ...input, requires: ['xcode>=27.3'], records, settings: { ...defaults, auto: true, hosts },
+    live: live({ desk: environment(1), old: environment(0), none: environment(0), blank: environment(0), new: environment(0) }) });
+  assert.deepEqual(Object.fromEntries(result.excluded.map(({ host, reason }) => [host, reason])), {
+    old: 'needs xcode>=27.3, has 27.2.0', none: 'needs xcode>=27.3, has none', blank: 'xcode unknown',
+  });
+  assert.deepEqual(result.overridable.map(({ pick, reason }) => [pick.host, reason]), [['blank', 'xcode unknown']]);
+  assert.deepEqual(result.candidates.map(({ host }) => host), ['new', 'desk']);
+  assert.equal(result.ask, false);
+});
+
+test('when this machine fails a requirement it ranks after each remote that meets it, and is the pick with a question only when none does', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const settings = { ...defaults, auto: true, hosts: { mini: config } };
+  const pick = (mini: Partial<HostRecord>) =>
+    pickMachine({ ...input, requires: ['xcode>=27.3'], records: [record('desk', { xcode: ['27.2'] }), record('mini', mini)], settings, live: live({ desk: environment(0), mini: environment(3) }) });
+
+  const elsewhere = pick({ xcode: ['27.3'] });
+  assert.deepEqual(elsewhere.candidates.map(({ host }) => host), ['mini', 'desk']);
+  assert.equal(elsewhere.pick.host, 'mini');
+  assert.equal(elsewhere.ask, false);
+  assert.equal(elsewhere.askReason, undefined);
+
+  const nowhere = pick({ xcode: ['27.2'] });
+  assert.equal(nowhere.pick.here, true);
+  assert.equal(nowhere.ask, true);
+  assert.match(nowhere.askReason ?? '', /needs xcode>=27\.3, has 27\.2/);
+});
+
+test('this machine with no Xcode list ranks last for a task with requirements, and the question says its Xcode is unknown', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const result = pickMachine({ ...input, requires: ['xcode>=27.3'], records: [record('desk'), record('mini', { xcode: ['27.2'] })],
+    settings: { ...defaults, auto: true, hosts: { mini: config } }, live: live({ desk: environment(0), mini: environment(0) }) });
+  assert.equal(result.pick.here, true);
+  assert.equal(result.ask, true);
+  assert.match(result.askReason ?? '', /Xcode versions .*cannot be checked/);
+  assert.doesNotMatch(result.askReason ?? '', /does not meet/);
+});
+
+test('a task whose - requires: line does not read excludes no remote, ranks this machine last, and always asks, naming the line', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const records = [record('desk', { xcode: ['27.3'] }), record('mini', { xcode: ['27.3'] })];
+  const settings = { ...defaults, auto: true, hosts: { mini: config } };
+  const result = pickMachine({ ...input, badRequires: 'xcode >= 27.3', records, settings, live: live({ desk: environment(0), mini: environment(3) }) });
+  assert.deepEqual(result.excluded, []);
+  assert.deepEqual(result.candidates.map(({ host }) => host), ['mini', 'desk']);
+  assert.equal(result.ask, true);
+  assert.match(result.askReason ?? '', /- requires: xcode >= 27\.3/);
+  assert.match(result.askReason ?? '', /ledger task requires/);
+
+  const alone = pickMachine({ ...input, badRequires: 'xcode >= 27.3', records: [record('desk')], settings, live: live({ desk: environment(0) }) });
+  assert.equal(alone.pick.here, true);
+  assert.equal(alone.ask, true);
+  assert.match(alone.askReason ?? '', /- requires: xcode >= 27\.3/);
+});
+
+test('a task with no requirements picks as before, whatever Xcode each machine has', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const records = [record('desk', { xcode: [] }), record('mini', { xcode: ['26.0'] }), record('blank')];
+  const args = { ...input, records, settings: { ...defaults, auto: true, hosts: { mini: config, blank: config } }, live: live({ desk: environment(2), mini: environment(0), blank: environment(1) }) };
+  const before = pickMachine(args);
+  assert.deepEqual(pickMachine({ ...args, requires: [] }), before);
+  assert.deepEqual(before.candidates.map(({ host }) => host), ['mini', 'blank', 'desk']);
+  assert.deepEqual(before.excluded, []);
+});
+
+test('dispatch pick CLI reads the requirements of the task', async (t) => {
+  const { h, app, pick } = withMini(t);
+  const file = backlogTask(h, app, { slug: 'idea' });
+  writeFileSync(file, readFileSync(file, 'utf8').replace('- worktree: <path>', '- worktree: <path>\n- requires: xcode>=27.3'));
+  const result = await pick('idea', app);
+  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'xcode unknown' }]);
+  assert.equal(result.pick.here, true);
+  assert.equal(result.ask, true);
+
+  writeFileSync(file, readFileSync(file, 'utf8').replace('- requires: xcode>=27.3', '- requires: Xcode>=27.3'));
+  const unreadable = await pick('idea', app);
+  assert.equal(unreadable.ask, true);
+  assert.match(unreadable.askReason, /- requires: Xcode>=27\.3/);
 });

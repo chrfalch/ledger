@@ -12,7 +12,7 @@ import { ledgerPaths } from '../tools/ledger/paths.js';
 import { findTasks, sameTask, storedRepoOf, type RepoOf } from '../tools/ledger/tasks.js';
 import { nextToStart } from '../tools/ledger/write.js';
 import { REPO } from './helpers.js';
-import { activeFile, archivedTask, backlogTask, git, home, ledger, LEDGER_BIN, ledgerText, ok, putActive, readLedgerFile, repoFixtures, repoKeyOf, runInProcess, spawn, storeFolder, THIS_HOST, useFakeGit, worktreeOf, writeLedgerFile } from './ledger-core-fixtures.js';
+import { activeFile, archivedTask, backlogTask, git, home, ledger, LEDGER_BIN, ledgerText, ok, putActive, readLedgerFile, repoFixtures, repoKeyOf, runInProcess, runInProcessWith, spawn, storeFolder, THIS_HOST, useFakeGit, worktreeOf, writeLedgerFile } from './ledger-core-fixtures.js';
 
 const TEMPLATE = readFileSync(path.join(REPO, 'ledger.template.md'), 'utf8');
 
@@ -421,6 +421,146 @@ test('ledger go fails when the branch exists, and leaves the backlog ledger and 
   failed(await runInProcess(h, app, 'go', 'taken-later'), /branch/);
   assert.equal(existsSync(backlogFile(h, app, 'taken-later')), true);
   assert.equal(existsSync(worktreeOf(app, 'taken-later')), false);
+});
+
+/** Host records for this machine and others, each with the Xcode versions given; undefined writes a record with no Xcode list. */
+function hostXcodes(h: string, hosts: Record<string, string[] | undefined>): void {
+  const store = fileStore(ledgerPaths(h));
+  for (const [host, xcode] of Object.entries(hosts)) {
+    store.hosts.write({ host, claims: [], repos: {}, writtenAt: '2026-12-10T10:00:00.000Z', ...(xcode === undefined ? {} : { xcode }) });
+  }
+}
+
+/** `ledger go` with this machine's Xcode versions as `xcode`, comma-separated; an empty one leaves them unknown. */
+const goWithXcode = (h: string, app: string, xcode: string, ...args: string[]) => runInProcessWith(h, app, { env: { LEDGER_TEST_XCODE: xcode } }, 'go', ...args);
+
+/** A backlog task whose Location has the line `- requires: <value>`, as a person may write it. */
+function requiringTask(h: string, app: string, slug: string, value: string, fields: { parent?: string } = {}): void {
+  const file = backlogTask(h, app, { slug, ...fields });
+  writeFileSync(file, readFileSync(file, 'utf8').replace('- worktree: <path>', `- worktree: <path>\n- requires: ${value}`));
+}
+
+test('ledger go refuses with exit 6 a task whose requirement this machine fails, names the hosts that meet it, and makes no worktree', async (t) => {
+  const { h, app } = setup(t);
+  ok(await runInProcess(h, app, 'task', 'new', 'needs-xcode', '--requires', 'xcode>=27.3'));
+  const before = read(backlogFile(h, app, 'needs-xcode'));
+  hostXcodes(h, { studio: ['27.3.0'], mini: ['27.4'], old: ['26.4'], blank: undefined });
+
+  const ran = await goWithXcode(h, app, '27.2', 'needs-xcode');
+
+  failed(ran, /xcode>=27\.3/, 6);
+  assert.match(ran.stderr, /27\.2/);
+  assert.match(ran.stderr, /mini, studio/);
+  assert.doesNotMatch(ran.stderr, /\bold\b|\bblank\b/);
+  assert.equal(existsSync(worktreeOf(app, 'needs-xcode')), false);
+  assert.equal(read(backlogFile(h, app, 'needs-xcode')), before);
+});
+
+test('ledger go says no known host meets a requirement that no host record meets', async (t) => {
+  const { h, app } = setup(t);
+  ok(await runInProcess(h, app, 'task', 'new', 'needs-xcode', '--requires', 'xcode=27.3.1'));
+  hostXcodes(h, { studio: ['27.3'] });
+  const ran = await goWithXcode(h, app, '27.3', 'needs-xcode');
+  failed(ran, /no known host meets it/, 6);
+  assert.equal(existsSync(worktreeOf(app, 'needs-xcode')), false);
+});
+
+test('ledger go checks the Xcode versions this machine has now, not those its stored host record names', async (t) => {
+  const { h, app } = setup(t);
+  ok(await runInProcess(h, app, 'task', 'new', 'installed-since', '--requires', 'xcode>=27.3'));
+  ok(await runInProcess(h, app, 'task', 'new', 'removed-since', '--requires', 'xcode>=27.3'));
+  hostXcodes(h, { [THIS_HOST]: ['27.2'] });
+  const started = await goWithXcode(h, app, '27.2,27.3', 'installed-since');
+  ok(started);
+  assert.equal(started.stderr, '');
+  assert.equal(existsSync(worktreeOf(app, 'installed-since')), true);
+
+  hostXcodes(h, { [THIS_HOST]: ['27.3'] });
+  failed(await goWithXcode(h, app, '27.2', 'removed-since'), /needs xcode>=27\.3, has 27\.2/, 6);
+  assert.equal(existsSync(worktreeOf(app, 'removed-since')), false);
+});
+
+test('ledger go warns and starts the task when the Xcode versions of this machine cannot be read', async (t) => {
+  const { h, app } = setup(t);
+  ok(await runInProcess(h, app, 'task', 'new', 'unknown-here', '--requires', 'xcode>=27.3'));
+  hostXcodes(h, { [THIS_HOST]: ['27.3'] });
+  const ran = await goWithXcode(h, app, '', 'unknown-here');
+  ok(ran);
+  assert.match(ran.stderr, /^warning: .*Xcode versions.*xcode>=27\.3/m);
+  assert.equal(existsSync(worktreeOf(app, 'unknown-here')), true);
+});
+
+test('ledger go of a task with no requirement says nothing of the Xcode versions of this machine', async (t) => {
+  const { h, app } = setup(t);
+  ok(await runInProcess(h, app, 'task', 'new', 'no-needs', '--goal', 'Needs nothing.'));
+  const ran = await goWithXcode(h, app, '', 'no-needs');
+  ok(ran);
+  assert.doesNotMatch(ran.stderr, /Xcode/);
+  assert.equal(existsSync(worktreeOf(app, 'no-needs')), true);
+});
+
+test('ledger go <slug>@<key> warns at most once that it cannot read the Xcode versions, for a key that names no remote', async (t) => {
+  const { h, app } = setup(t);
+  const folder = path.join(h, '.claude/ledger-backlog/lib');
+  mkdirSync(folder, { recursive: true });
+  const text = ledgerText({ slug: 'old-key', main: path.join(h, 'gone/lib'), branch: 'old-key' });
+  writeFileSync(path.join(folder, 'old-key.md'), text.replace('- worktree: <path>', '- worktree: <path>\n- requires: xcode>=27.3'));
+
+  const ran = await goWithXcode(h, app, '', 'old-key@lib');
+
+  failed(ran, /old-key/, 3);
+  assert.ok(ran.stderr.split('\n').filter((line) => /^warning: .*Xcode versions/.test(line)).length <= 1, ran.stderr);
+});
+
+test('ledger go --json prints the warning that the Xcode versions cannot be read on stderr, when it checks', async (t) => {
+  const { h, app } = setup(t);
+  ok(await runInProcess(h, app, 'task', 'new', 'unknown-json', '--requires', 'xcode>=27.3'));
+  const ran = await goWithXcode(h, app, '', 'unknown-json', '--json');
+  assert.equal(JSON.parse(ok(ran)).ok, true);
+  assert.match(ran.stderr, /^warning: .*Xcode versions.*xcode>=27\.3/m);
+});
+
+test('ledger task new --stack refuses with exit 6 a requirement this machine fails, and makes no worktree and no ledger; with unknown Xcode versions it warns and goes on', async (t) => {
+  const { h, app } = setup(t);
+  const ran = await runInProcessWith(h, app, { env: { LEDGER_TEST_XCODE: '27.2' } }, 'task', 'new', 'needs-new', '--requires', 'xcode>=99', '--stack');
+  failed(ran, /needs xcode>=99, has 27\.2/, 6);
+  assert.equal(existsSync(worktreeOf(app, 'needs-new')), false);
+  assert.equal(existsSync(activeFile(h, app, 'needs-new')), false);
+  assert.equal(existsSync(backlogFile(h, app, 'needs-new')), false);
+
+  const unknown = await runInProcessWith(h, app, { env: { LEDGER_TEST_XCODE: '' } }, 'task', 'new', 'needs-new', '--requires', 'xcode>=99', '--stack');
+  ok(unknown);
+  assert.match(unknown.stderr, /^warning: .*Xcode versions.*xcode>=99/m);
+  assert.equal(existsSync(worktreeOf(app, 'needs-new')), true);
+});
+
+test('ledger task new --here refuses with exit 6 a requirement this machine fails, and adds no ledger', async (t) => {
+  const { h, app } = setup(t);
+  const worktree = worktreeOf(app, 'side');
+  assert.equal(addWorktree(app, worktree, 'me/side', 'main'), undefined);
+  failed(await runInProcessWith(h, worktree, { env: { LEDGER_TEST_XCODE: '27.2' } }, 'task', 'new', '--here', '--requires', 'xcode>=99'), /needs xcode>=99, has 27\.2/, 6);
+  assert.equal(existsSync(activeFile(h, app, 'side')), false);
+});
+
+test('ledger go refuses with exit 6 a task whose - requires: line does not read, names the line and ledger task requires, and makes no worktree', async (t) => {
+  const { h, app } = setup(t);
+  for (const [slug, value] of [['spaced', 'xcode >= 27.3'], ['capital', 'Xcode>=27.3'], ['trailing', 'xcode>=27.3,'], ['unclosed', '<oops'], ['second', 'xcode>=27.3\n- requires: xcode>=27.4']] as const) {
+    requiringTask(h, app, slug, value);
+    const ran = await goWithXcode(h, app, '27.3', slug);
+    failed(ran, /ledger task requires/, 6);
+    assert.ok(ran.stderr.includes(`- requires: ${value.split('\n- requires: ').at(-1)}`), ran.stderr);
+    assert.equal(existsSync(worktreeOf(app, slug)), false, slug);
+  }
+});
+
+test('ledger go of a parent checks the requirements of the backlog child it would start', async (t) => {
+  const { h, app, addTask } = setup(t);
+  addTask(app, { slug: 'epic', children: ['- first'] });
+  requiringTask(h, app, 'first', 'xcode>=27.3', { parent: 'epic' });
+  failed(await goWithXcode(h, app, '27.2', 'epic'), /first.*needs xcode>=27\.3, has 27\.2/, 6);
+  assert.equal(existsSync(worktreeOf(app, 'first')), false);
+  ok(await goWithXcode(h, app, '27.3', 'epic'));
+  assert.equal(existsSync(worktreeOf(app, 'first')), true);
 });
 
 test('ledger go removes the new worktree and branch again when a later step fails, and keeps the backlog ledger', (t) => {

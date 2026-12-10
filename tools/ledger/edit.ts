@@ -3,6 +3,7 @@ import { fail } from './failure.js';
 import {
   claimText,
   findSection,
+  isNamed,
   isPlaceholder,
   LOST_BULLET,
   lostMark,
@@ -19,6 +20,7 @@ import {
   type Status,
   type StatusValue,
 } from './format.js';
+import { requiresText } from './requires.js';
 
 /**
  * Line edits of a ledger. Each one returns the new text, changes only the lines it names, and gives every line it adds
@@ -65,6 +67,8 @@ export type Filled = {
   kind?: string;
   /** The `- labels:` bullet, written as `kind` is; none for an empty list. */
   labels?: readonly string[];
+  /** The `- requires:` bullet, written as `labels` is. */
+  requires?: readonly string[];
 };
 
 const PLACEHOLDER_TITLE = /^# Task ledger[ \t]*[—-][ \t]*<.*>$/;
@@ -97,6 +101,7 @@ export function fillLedger(text: string, fields: Filled): string {
   const bullets: [string, string | undefined][] = [
     ['kind', fields.kind],
     ['labels', fields.labels?.length ? fields.labels.join(', ') : undefined],
+    ['requires', fields.requires?.length ? requiresText(fields.requires) : undefined],
   ];
   return bullets.reduce((text, [name, value]) => (value === undefined ? text : (setLocationBullet(text, name, value) ?? text)), filled);
 }
@@ -186,6 +191,26 @@ export function setLocationBullet(text: string, name: string, value: string | un
   const lines = [...ledger.lines];
   lines[named[0]] = replaced(lines[named[0]], `- ${name}: ${value}`);
   return lines.join('\n');
+}
+
+/**
+ * `text` without any `- <name>:` bullet under ## Location or under a copy of that heading, which a record writes in its
+ * notes for the Location lines it cannot place, such as a third `- requires:` line; a copy that held only such bullets
+ * goes too. Undefined when the ledger has no ## Location.
+ */
+export function withoutLocationBullets(text: string, name: string): string | undefined {
+  const ledger = parseLedger(text);
+  const [own, ...copies] = ledger.sections.filter(({ heading }) => isNamed(heading, 'Location'));
+  if (own === undefined) return undefined;
+  const isBullet = (index: number): boolean => plain(ledger.lines[index]).trim().startsWith(`- ${name}:`);
+  const isBlank = (index: number): boolean => plain(ledger.lines[index]).trim() === '';
+  const dropped = [own, ...copies].flatMap(({ start, end }, at) => {
+    const body = Array.from({ length: end - start - 1 }, (_, offset) => start + 1 + offset);
+    const bullets = body.filter(isBullet);
+    const emptied = at > 0 && bullets.length > 0 && body.every((index) => isBullet(index) || isBlank(index));
+    return emptied ? [start, ...bullets] : bullets;
+  });
+  return without(ledger, (index) => dropped.includes(index));
 }
 
 /**

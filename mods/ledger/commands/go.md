@@ -86,6 +86,12 @@ retry: ask the operator as above. When the repo cannot be cloned at all, the
 exit is 3, not 6: the repo has no remote, or the folder to clone into holds
 something else. Its message says what to do.
 
+A requirement this machine fails is such a cause too: the task's
+`- requires:` line names an Xcode this machine lacks. The line names the
+hosts that meet it. So is a `- requires:` line that does not read. Do not
+change or remove the `- requires:` line to get past it: ask the operator as
+above.
+
 If there is a `new:` line, make the task in this turn with these new-task
 steps, before anything else. Its ledger is not this session's ledger, so the
 ledger steps below still apply.

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { isMachineKind, type MachineKind } from '../machine-kind.js';
 import { byCodeUnit } from './store.js';
 import { fail } from './failure.js';
+import { isVersion, sortedVersions } from './requires.js';
 import { holdsSecret } from './secret-scan.js';
 import { isDnsName, isHostLabel, isShortName, type DispatchHost } from './settings.js';
 import { plural } from './views.js';
@@ -28,6 +29,8 @@ export type HostRecord = {
   perfCores?: number;
   /** The memory in whole GB of 2^30 bytes, as a Mac is sold with. */
   memoryGb?: number;
+  /** The version of each Xcode in /Applications, oldest first; empty on a machine with none. Absent when unknown (D86). */
+  xcode?: string[];
   /** The slug of each active task of the machine that a session holds a live claim on. */
   claims: string[];
   /** The main checkout of each repo the machine works in, by repo key. */
@@ -53,7 +56,7 @@ export const checkedHost = (host: string): string =>
   isHostLabel(host) ? host : fail(`"${host}" is no host label, so it names no host record. A host label is lowercase letters, digits and hyphens.`);
 
 /** `record` with its keys in one order, its claims and repos sorted, and no key for what it lacks, so two equal records are equal JSON. */
-function normalized({ host, shortName, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, reposFolder, serveHub, ledgerCommit, writtenAt }: HostRecord): HostRecord {
+function normalized({ host, shortName, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, xcode, claims, repos, reposFolder, serveHub, ledgerCommit, writtenAt }: HostRecord): HostRecord {
   return {
     host,
     ...(shortName === undefined ? {} : { shortName }),
@@ -65,6 +68,7 @@ function normalized({ host, shortName, kind, environment, environmentMissing, fr
     ...(chip === undefined ? {} : { chip }),
     ...(perfCores === undefined ? {} : { perfCores }),
     ...(memoryGb === undefined ? {} : { memoryGb }),
+    ...(xcode === undefined ? {} : { xcode: sortedVersions(xcode) }),
     claims: [...claims].sort(byCodeUnit),
     repos: Object.fromEntries(Object.entries(repos).sort(([a], [b]) => byCodeUnit(a, b))),
     ...(reposFolder === undefined ? {} : { reposFolder }),
@@ -83,6 +87,8 @@ const isPaths = (value: unknown): value is Record<string, string> =>
   isObject(value) && Object.entries(value).every(([key, main]) => key !== '' && typeof main === 'string' && path.isAbsolute(main));
 const positiveInteger = (value: unknown): number | undefined => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined);
 const nonemptyText = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
+const versions = (value: unknown): string[] | undefined =>
+  Array.isArray(value) && value.every((each) => typeof each === 'string' && isVersion(each)) ? value : undefined;
 
 /** `value` when it is a git commit of 7 to 40 hex digits, as git rev-parse --short gives one. */
 export const hexCommit = (value: unknown): string | undefined => (typeof value === 'string' && /^[0-9a-f]{7,40}$/i.test(value) ? value : undefined);
@@ -105,7 +111,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     return undefined;
   }
   if (!isObject(value)) return undefined;
-  const { host, shortName, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, reposFolder, serveHub, ledgerCommit, writtenAt } = value;
+  const { host, shortName, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, xcode, claims, repos, reposFolder, serveHub, ledgerCommit, writtenAt } = value;
   if (typeof host !== 'string' || !isHostLabel(host) || !isTime(writtenAt) || !isPaths(repos)) return undefined;
   if (kind !== undefined && !isMachineKind(kind)) return undefined;
   if (!Array.isArray(claims) || !claims.every(isWord)) return undefined;
@@ -124,6 +130,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     chip: nonemptyText(chip),
     perfCores: positiveInteger(perfCores),
     memoryGb: positiveInteger(memoryGb),
+    xcode: versions(xcode),
     claims,
     repos,
     reposFolder: typeof reposFolder === 'string' && path.isAbsolute(reposFolder) ? reposFolder : undefined,
@@ -145,7 +152,10 @@ export function hostRecordToWrite(record: HostRecord): string {
   }
   const host = checkedHost(record.host);
   const read = parseHostRecord(text);
-  const lost = read === undefined || [...HARDWARE, 'reposFolder' as const, 'serveHub' as const, 'ledgerCommit' as const, 'shortName' as const].some((key) => read[key] !== record[key]);
+  const lost =
+    read === undefined ||
+    [...HARDWARE, 'reposFolder' as const, 'serveHub' as const, 'ledgerCommit' as const, 'shortName' as const].some((key) => read[key] !== record[key]) ||
+    JSON.stringify(read.xcode) !== JSON.stringify(record.xcode && sortedVersions(record.xcode));
   return lost ? fail(`the record of host ${host} would not read back: one of its fields breaks the rules of a host record`) : text;
 }
 
@@ -175,17 +185,24 @@ function environmentText({ environment, environmentMissing }: Pick<HostRecord, '
   return environmentMissing === 'unreadable' ? `${MISSING} (id unreadable)` : MISSING;
 }
 
-/** One line a record, in aligned columns, with the line of `thisHost` marked; a kind column only once a record has a kind, a disabled column only once a host is disabled, and hardware columns only once one has hardware. */
+function xcodeText(xcode: readonly string[] | undefined): string {
+  if (xcode === undefined) return `Xcode ${MISSING}`;
+  return xcode.length === 0 ? 'no Xcode' : `Xcode ${xcode.join(', ')}`;
+}
+
+/** One line a record, in aligned columns, with the line of `thisHost` marked; a kind, hardware or Xcode column only once a record has one, and a disabled column only once a host is disabled. */
 export function hostsText(hosts: readonly ListedHost[], thisHost: string | undefined): string {
   if (hosts.length === 0) return 'No machine has written a record yet. Each machine writes its own when a session starts.';
   const showKind = hosts.some(({ kind }) => kind !== undefined);
   const showDisabled = hosts.some(({ disabled }) => disabled);
   const showHardware = hosts.some((record) => HARDWARE.some((key) => record[key] !== undefined));
-  const rows = hosts.map(({ host, kind, disabled, chip, perfCores, memoryGb, environment, environmentMissing, freeGb, claims, repos, ageSeconds }) => [
+  const showXcode = hosts.some(({ xcode }) => xcode !== undefined);
+  const rows = hosts.map(({ host, kind, disabled, chip, perfCores, memoryGb, xcode, environment, environmentMissing, freeGb, claims, repos, ageSeconds }) => [
     host,
     ...(showKind ? [kind ?? MISSING] : []),
     ...(showDisabled ? [disabled ? 'disabled' : ''] : []),
     ...(showHardware ? [chip ?? MISSING, `${perfCores ?? MISSING} perf cores`, `${memoryGb ?? MISSING} GB memory`] : []),
+    ...(showXcode ? [xcodeText(xcode)] : []),
     `env ${environmentText({ environment, environmentMissing })}`,
     `${freeGb ?? MISSING} GB free`,
     plural(claims.length, 'claim'),

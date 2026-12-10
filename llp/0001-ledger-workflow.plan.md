@@ -230,7 +230,8 @@ progress. Every rule in this spec must work the same with each store.
 store, one per host: `hosts/<host>.json` in the git clone. The record holds
 the host label, the T3 environment or why it has none (D64), the free disk
 space in whole GB, its own low-disk warning level in GB, its chip, its
-performance cores and its memory in GB, the slug of each of
+performance cores and its memory in GB, the version of each Xcode it has
+(D86), the slug of each of
 its active tasks that a session holds a live claim on, the main checkout of each repo it works in by repo key, and
 when it was written. A hardware field that cannot be measured is left out.
 The record also carries `ledgerCommit`, the short commit of the ledger
@@ -246,7 +247,7 @@ clone for it. It runs one in the ledger checkout, `git rev-parse --short
 HEAD`, for the commit. Closing
 the store commits the record, and the push takes it to every machine. It
 writes only when there is no record yet, when the host, environment, reason
-for no environment, warning level, hardware, ledger commit, short name, claims or repos changed, when free space
+for no environment, warning level, hardware, Xcode versions, ledger commit, short name, claims or repos changed, when free space
 moved by 5 GB or more or came or went, or when the record is more than a day old. The
 time of writing alone is never a change. `ledger hosts` lists
 every record with its age, and only reads the store. `ledger hosts remove
@@ -1574,6 +1575,10 @@ Decided 2026-12-02:
   8. For a heavy task, its record has at least `dispatch.heavyMinMemoryGb`
      of memory. The default is 32 GB.
 
+  A task with a `- requires:` line adds the checks of D86: right after
+  check 5, its record does not fail a requirement, and after check 8, its
+  record has an Xcode list.
+
   Each machine left out gets the reason of the first check it fails. A task is heavy when its repo key or an alias is in
   `dispatch.heavyRepos`, in any case, or when its main checkout here has an
   `ios/*.xcworkspace`, an `ios/*.xcodeproj` or a `*.xcodeproj` at its root.
@@ -2029,6 +2034,50 @@ Decided 2026-12-06:
   touches, and overrides it by telling the orchestrator, so the widget
   path stays. A pick with an ask reason, such as an away window or too
   little memory, still needs a person.
+- **D86** A task can name what a machine must have to start it: a
+  `- requires:` line under `## Location`, such as `xcode>=27.3`, with a
+  comma between two or more. A requirement is `xcode`, then `>=` or `=`,
+  then a version of dotted numbers. Versions compare part by part as
+  numbers, and a missing part is 0, so 27.3 equals 27.3.0. Any other name
+  or shape is refused, and nothing is written. A line a person wrote that
+  does not read, such as `xcode >= 27.3` or `<oops`, and a second
+  `- requires:` line are kept as written, and the task fails closed: no
+  machine is known to meet it until it is fixed. A whole placeholder,
+  `<...>`, and an empty line are no requirement. `ledger task new --requires
+  <requirement>`, repeatable, writes the line, and `ledger task requires
+  <slug> [<requirement>...]` sets it, or clears it when none is given. The
+  host record (D63) holds `xcode`, the version of each Xcode the machine
+  has, from the version.plist of each `/Applications/Xcode*.app`; Xcodes.app
+  does not count. A machine with no Xcode has an empty list; a record with
+  no list is of a machine whose Xcodes are unknown. A requirement is met
+  when one installed Xcode meets it. `ledger dispatch pick` leaves out a
+  remote machine that fails a requirement for a hard reason, such as
+  `needs xcode>=27.3, has 27.2`, and one with no list for the soft reason
+  `xcode unknown` (D80). This machine is never left out: when it fails,
+  or has no list, it ranks last and the pick asks, as for a heavy task
+  (D68). A line that does not read excludes no remote, ranks this machine
+  last and makes the pick ask, wherever it falls, with a reason that names
+  the line. `ledger go` checks the backlog task it starts, a parent's child
+  included, right before it makes the worktree. Before it clones a repo,
+  also one named by key, it checks a task with no children, only to save a
+  needless clone; it skips a parent, whose child the clone may show, as a
+  wrong refusal is worse than a needless clone.
+  It reads the Xcode versions this machine has now, not its stored record,
+  which may be older than an install. It exits 6 when this machine fails a
+  requirement, and names the hosts whose records meet them all, or says
+  that no known host meets it. It exits 6 for a line that does not read
+  too, and names the line and `ledger task requires`, which replaces every
+  `- requires:` line. When the Xcode versions of this machine cannot be
+  read, it prints a warning once, before the worktree, and the task starts.
+  `ledger task new --requires` with `--stack` or `--here` runs the same
+  check before it writes anything. A task with no `- requires:` line works
+  as before. A ledger from before D86 refuses a record that holds `requires` or `badRequires`, as its
+  record check refuses a key it does not know, so every machine must run a
+  ledger with D86 before any task uses `--requires`: the same rule as for
+  labels (#182), not D76's, whose record an older ledger still reads.
+  Decided on 2026-12-10. Reason: a task started on a Mac with
+  Xcode 27.2 when it needed 27.3, and this showed only after `ledger go`
+  had made the worktree.
 
 ## 15. From today to this spec
 
@@ -2060,6 +2109,7 @@ Decided 2026-12-06:
 | Thread settle (D61) | a claim in T3 records `- thread: <id>` (`inThread` in `tools/ledger/claims.ts`); a retire or abandon prints `settle-thread <id>` after it deletes the active ledger, before any hint or parent wake (`settle-thread` in `tools/ledger/retire.ts`); the hooks settle each such thread after `/ledger:retire` and after a successful Bash call whose only command, after any `cd`, is `ledger task retire` or `abandon` without `--dry-run`, and unsettle the calling thread when a `go <slug>` prompt or `/ledger:go` claims a task (`settleT3Thread` and `unsettleT3Thread` in `mods/ledger/hooks/t3.ts`) | none |
 | Thread links (D62, D64) | a claim in T3 records `- environment: <id>` from `userdata/environment-id` of `$T3CODE_HOME`, else of `~/.t3`, beside `- thread:`, and drops it when there is no id (`readT3Environment`, `t3Environment` and `inThread` in `tools/ledger/claims.ts`); `ledger list --json` rows carry `thread` and `environment` (`listed` in `tools/ledger/cli.ts`); a go prompt is the first paragraph after an optional T3 relay line (`goSlug` in `mods/ledger/hooks/register.ts`) | none |
 | Host records (D63, D64) | the `Hosts` interface in `tools/ledger/store.ts`, kept as `~/.claude/ledger-host-records/<host>.json`, the `hosts` table of `~/.claude/ledgers.db`, or `hosts/<host>.json` in the git clone (`tools/ledger/hosts.ts`); each store refuses a record that would not read back or in which the pre-push scan would find a secret (`hostRecordToWrite` in `tools/ledger/hosts.ts`, `holdsSecret` in `tools/ledger/secret-scan.ts`); the session start writes this machine's record after its pull when `needsWrite` says so, and closing the store commits it (`noteThisHost` in `tools/ledger/this-host.ts`, `noteHost` in `tools/ledger/hooks.ts`), with only a warning and no recorded sync problem when that commit runs out of time, hits a network error or waits too long for the clone lock (`close` in `tools/ledger/git-store.ts`, `clearsByItself` in `tools/ledger/clone.ts`); `ledger store migrate` copies the records the target lacks and, with `--remove-source`, removes them from the source (`tools/ledger/migrate.ts`); a record with no environment keeps why in `environmentMissing`, `no-t3` or `unreadable` (`readT3Environment` in `tools/ledger/claims.ts`, `parseHostRecord` in `tools/ledger/hosts.ts`); `ledger hosts` lists them, with the reason in the env column (`hostsText` in `tools/ledger/hosts.ts`, `tools/ledger/cli.ts`) | none |
+| Requirements (D86) | the `- requires:` bullet and `requires` field (`tools/ledger/record.ts`, `parseLocation` in `tools/ledger/format.ts`), parsed and compared in `tools/ledger/requires.ts`; `ledger task new --requires` and `ledger task requires` (`createTask` and `setRequirements` in `tools/ledger/write.ts`); the host record's `xcode` list (`installedXcodes` in `tools/ledger/this-host.ts`, `parseHostRecord` in `tools/ledger/hosts.ts`); the pick leaves out a remote that fails a requirement, and ranks this machine last (`remoteSelection` and `pickMachine` in `tools/ledger/dispatch.ts`); `ledger go` exits 6 right before the worktree, and before a clone for a task with no children (`requirementsHere` and `checkBeforeClone` in `tools/ledger/write.ts`) | none |
 | Clear points (D13) | rule text; operator types `/ledger:next` | one line of advice past the size, no question after a review; agent starts `/ledger:next` after the widget choice |
 | Start step (D18) | `ledger go` installs packages, claims the task, and files its active record under the repo's key, naming its worktree (`promote` in `tools/ledger/write.ts`) | none |
 | Session start list | can be out of date when another session changes tasks | read the tree from the store at session start (D8, D9) |

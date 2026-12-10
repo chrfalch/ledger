@@ -6,6 +6,7 @@ import type { HostRecord } from './hosts.js';
 import { isFolderName } from './migrate-repo-ids.js';
 import { cloneFolder, cloneUrl } from './repo-clone.js';
 import { isRepoKey } from './repo-key.js';
+import { badRequiresText, hostFit, type HostFit } from './requires.js';
 import type { DispatchHost, DispatchSettings, RuntimeMode, Weekday } from './settings.js';
 import { byCodeUnit } from './store.js';
 
@@ -110,6 +111,10 @@ type PickMachineInput = {
   settings: DispatchSettings;
   live?: LiveData;
   heavy: boolean;
+  /** What a machine must have to start the task (D86); none for quick work. */
+  requires?: readonly string[];
+  /** The value of a `- requires:` line of the task that does not read: no machine is known to meet it. */
+  badRequires?: string;
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -336,8 +341,9 @@ function projectSetup(record: HostRecord, environment: string, repo: TaskRepo, l
 
 /**
  * The machine of `record` as a candidate and its pick; else the first reason it is left out. A soft reason, such as the
- * operator's disabled flag, an away window or low disk, still gives the pick, so that an operator who names the machine
- * may start a task there; a hard one means T3 cannot launch there at all.
+ * operator's disabled flag, an away window, low disk or an Xcode list its record lacks, still gives the pick, so that an
+ * operator who names the machine may start a task there; a hard one means T3 cannot launch there at all, or the machine
+ * fails a requirement.
  */
 function remoteSelection(
   record: HostRecord,
@@ -346,6 +352,7 @@ function remoteSelection(
   live: LiveData | undefined,
   now: Date,
   heavy: boolean,
+  requires: readonly string[],
 ): RemoteResult {
   const excluded = (reason: string) => ({ excluded: { host: record.host, reason } });
   const age = now.getTime() - Date.parse(record.writtenAt);
@@ -363,6 +370,8 @@ function remoteSelection(
   const project = environment.projects.find(isProjectOf(repo));
   const target = project === undefined ? projectSetup(record, record.environment, repo, live) : { projectId: project.id };
   if ('problem' in target) return excluded(`no T3 project for ${repo.key}, and ${target.problem}`);
+  const fit = hostFit(requires, record.xcode);
+  if (fit.status === 'unmet') return excluded(fit.reason);
   const pick: RemoteMachinePick = {
     host: record.host,
     here: false,
@@ -377,7 +386,8 @@ function remoteSelection(
     (hostSettings.disabled === true ? 'disabled by the operator' : undefined) ??
     (away === undefined ? undefined : `away until ${away}`) ??
     diskProblem(record) ??
-    (heavy ? heavyProblem(record.memoryGb, settings.heavyMinMemoryGb) : undefined);
+    (heavy ? heavyProblem(record.memoryGb, settings.heavyMinMemoryGb) : undefined) ??
+    (fit.status === 'unknown' ? fit.reason : undefined);
   if (soft !== undefined) return { ...excluded(soft), overridable: pick };
   return {
     candidate: { host: record.host, here: false, ...loaded(environment.busy, capacityOf(record, hostSettings.capacity)), freeGb: record.freeGb ?? null, lowDisk: false },
@@ -385,12 +395,22 @@ function remoteSelection(
   };
 }
 
+/** Why a pick of this machine for a task it does not meet by `fit` asks; undefined when it meets it. */
+function localFitReason(fit: HostFit): string | undefined {
+  if (fit.status === 'met') return undefined;
+  if (fit.status === 'unknown') {
+    return 'The Xcode versions of this machine cannot be checked, as its host record has no Xcode list, and no other machine that can take the task is known to meet what it requires.';
+  }
+  return `By its host record this machine does not meet what the task requires (${fit.reason}), and no other machine that can take the task does.`;
+}
+
 /**
  * The machine for a new task: the eligible one with the lowest load, as compareCandidates orders them. When this
- * machine is disabled, lacks the memory for a `heavy` task or is in an away window, it ranks after every eligible
- * remote, and is the pick, with a question, only when no remote is eligible.
+ * machine is disabled, lacks the memory for a `heavy` task, is in an away window, or does not meet `requires` by its
+ * record, it ranks after every eligible remote, and is the pick, with a question, only when no remote is eligible. A
+ * `badRequires` line ranks it last too, and the pick always asks.
  */
-export function pickMachine({ thisHost, repoKey, aliases, noRemote, records, settings, live, now, heavy }: PickMachineInput): PickMachineResult {
+export function pickMachine({ thisHost, repoKey, aliases, noRemote, records, settings, live, now, heavy, requires = [], badRequires }: PickMachineInput): PickMachineResult {
   const currentLive = live !== undefined && isFresh(live.writtenAt, now) ? live : undefined;
   const localRecord = records.find((record) => record.host === thisHost);
   const localEnvironment = currentLive === undefined ? undefined : own(currentLive.environments, currentLive.here);
@@ -415,7 +435,7 @@ export function pickMachine({ thisHost, repoKey, aliases, noRemote, records, set
 
   for (const record of records) {
     if (record.host === thisHost) continue;
-    const result = remoteSelection(record, repo, settings, currentLive, now, heavy);
+    const result = remoteSelection(record, repo, settings, currentLive, now, heavy, requires);
     if ('excluded' in result) {
       excluded.push(result.excluded);
       if (result.overridable !== undefined) overridable.push({ pick: result.overridable, reason: result.excluded.reason });
@@ -425,19 +445,25 @@ export function pickMachine({ thisHost, repoKey, aliases, noRemote, records, set
   const localTooSmall = heavy && heavyProblem(localRecord?.memoryGb, settings.heavyMinMemoryGb) !== undefined;
   const localAway = awayUntil(own(settings.hosts, thisHost), now);
   const localDisabled = own(settings.hosts, thisHost)?.disabled === true;
-  const localLast = localDisabled || localTooSmall || localAway !== undefined;
+  const localFit = hostFit(requires, localRecord?.xcode);
+  const localLast = localDisabled || localTooSmall || localAway !== undefined || localFit.status !== 'met' || badRequires !== undefined;
   const selections = localLast ? [...eligible.sort(bySelection), localSelection] : [localSelection, ...eligible].sort(bySelection);
   const fallback = localLast && eligible.length === 0;
   const memory = localRecord?.memoryGb === undefined ? 'the record of this machine has no memory size' : `this machine has ${localRecord.memoryGb} GB`;
+  const fitReason = localFitReason(localFit);
   // Disabled stands alone, as for a remote: the operator turned it off, so why else it cannot take the task is noise.
   const askReasons = localDisabled ? [`This machine is disabled by the operator (ledger hosts enable ${thisHost} turns it back on), and no other machine can take the task.`] : [
     ...(localTooSmall ? [`A heavy task needs ${settings.heavyMinMemoryGb} GB of memory, and no machine that can take it has that much: ${memory}.`] : []),
     ...(localAway !== undefined ? [`This machine is away until ${localAway} by its dispatch.hosts schedule, and no other machine can take the task.`] : []),
+    ...(fitReason === undefined ? [] : [fitReason]),
   ];
+  // Asked wherever the pick falls, as ledger go refuses the task on every machine until the line is fixed.
+  const badReason = badRequires === undefined ? undefined : `No machine is known to meet what the task requires: ${badRequiresText(badRequires)}`;
+  const askReason = [...(fallback ? askReasons : []), ...(badReason === undefined ? [] : [badReason])].join(' ');
   return {
     pick: selections[0].pick,
-    ask: fallback || !settings.auto,
-    ...(fallback ? { askReason: askReasons.join(' ') } : {}),
+    ask: fallback || !settings.auto || badReason !== undefined,
+    ...(askReason === '' ? {} : { askReason }),
     candidates: selections.map(({ candidate }) => candidate),
     alternatives: selections.map(({ pick }) => pick),
     excluded,
