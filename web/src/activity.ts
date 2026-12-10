@@ -1,5 +1,5 @@
 import type { ActivityEntry } from '../../tools/ledger/activity-log.ts';
-import type { BoardTask } from '../../tools/ledger/board.ts';
+import type { BoardTask, TaskBoard } from '../../tools/ledger/board.ts';
 import { stateShown, type StateFilter } from './cardstate.ts';
 import { taskShown, viewTasks, type LabelFilter } from './labelfilter.ts';
 import type { StatusFilter } from './statusfilter.ts';
@@ -35,15 +35,43 @@ export function isActivityEntry(value: unknown): value is ActivityEntry {
 /** `hello` carries the whole recent list, on every reconnect too; `entry` is one `activity` event. */
 export type ActivityEvent = { type: 'hello'; entries: unknown } | { type: 'entry'; entry: unknown };
 
+const identityOf = ({ v, at, repo, slug, source, command, exit, result, host }: ActivityEntry) => JSON.stringify([v, at, repo, slug, source, command, exit, result, host]);
+
+/**
+ * The list after `event`. A reconnect's hello holds the server's last entries only, so the entries held from before its
+ * oldest are kept ahead of it; one of the same time as its oldest is kept unless the hello holds it too, as a run's
+ * entries share a time and the hello may start among them.
+ */
 export function activityAfter(entries: readonly ActivityEntry[], event: ActivityEvent): readonly ActivityEntry[] {
-  if (event.type === 'hello') return Array.isArray(event.entries) ? event.entries.filter(isActivityEntry).slice(-ACTIVITY_CAP) : [];
-  return isActivityEntry(event.entry) ? [...entries, event.entry].slice(-ACTIVITY_CAP) : entries;
+  if (event.type === 'entry') return isActivityEntry(event.entry) ? [...entries, event.entry].slice(-ACTIVITY_CAP) : entries;
+  if (!Array.isArray(event.entries)) return [];
+  const hello = event.entries.filter(isActivityEntry);
+  const oldest = hello[0]?.at;
+  if (oldest === undefined) return [];
+  const resent = new Set(hello.map(identityOf));
+  const earlier = entries.filter((e) => e.at <= oldest && !resent.has(identityOf(e)));
+  return [...earlier, ...hello].slice(-ACTIVITY_CAP);
+}
+
+/** The key of the board that lists the tasks of a repo key; see `boardRepoOf`. */
+export type RepoOf = (repo: string) => string;
+
+/**
+ * The key of the board that lists the tasks of `repo`: `repo` itself, or the board's key where `repo` is an old key that
+ * some of the board's tasks are still filed under, as an entry of such a task names it. A key no board knows stays.
+ */
+export function boardRepoOf(boards: Record<string, Pick<TaskBoard, 'aliases'>>): RepoOf {
+  const current = new Map(Object.entries(boards).flatMap(([key, { aliases = [] }]) => aliases.map((alias) => [alias, key] as const)));
+  return (repo) => (Object.hasOwn(boards, repo) ? repo : (current.get(repo) ?? repo));
 }
 
 /** The entries of the selected task of this repo, while the filter is on and a task is selected; else all of them. */
-export function shownActivity(entries: readonly ActivityEntry[], { repo, selected, onlySelected }: { repo: string; selected: string | undefined; onlySelected: boolean }) {
+export function shownActivity(
+  entries: readonly ActivityEntry[],
+  { repo, selected, onlySelected, repoOf }: { repo: string; selected: string | undefined; onlySelected: boolean; repoOf: RepoOf },
+) {
   if (!onlySelected || selected === undefined) return entries;
-  return entries.filter((e) => e.repo === repo && e.slug === selected);
+  return entries.filter((e) => e.slug === selected && repoOf(e.repo) === repo);
 }
 
 const twoDigits = (n: number) => String(n).padStart(2, '0');
@@ -72,11 +100,12 @@ export interface EntryLine {
   result: string;
 }
 
-export function entryLine(entry: ActivityEntry, repo: string): EntryLine {
+export function entryLine(entry: ActivityEntry, repo: string, repoOf: RepoOf): EntryLine {
   const sync = entry.source === 'sync';
+  const entryRepo = repoOf(entry.repo);
   return {
     time: clockTime(entry.at),
-    repo: entry.repo === repo ? undefined : entry.repo,
+    repo: entryRepo === repo ? undefined : entryRepo,
     slug: entry.slug,
     action: sync ? (entry.host ? `⇣ sync from ${entry.host}` : '⇣ sync') : entry.command,
     sync,
@@ -127,7 +156,7 @@ export function boardKeys(boards: Record<string, { tasks: readonly { slug: strin
 }
 
 /** Whether the entry's task is on its repo's board, so selecting it shows something. */
-export const onBoard = (entry: ActivityEntry, keys: ReadonlySet<string>) => keys.has(taskKey(entry.repo, entry.slug));
+export const onBoard = (entry: ActivityEntry, keys: ReadonlySet<string>, repoOf: RepoOf) => keys.has(taskKey(repoOf(entry.repo), entry.slug));
 
 export interface ViewFilters {
   parent: string | undefined;

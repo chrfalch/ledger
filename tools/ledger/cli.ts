@@ -1832,7 +1832,6 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   try {
     await program.parseAsync(argv, { from: 'user' });
   } catch (error) {
-    activity?.failed(error);
     if (error instanceof CommanderError) {
       if (json && error.exitCode !== 0) printJson({}, error.message);
       return error.exitCode;

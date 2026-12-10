@@ -1,16 +1,18 @@
 // @ref LLP 0000#activity-log — one line per change to a task's stored state, for the console of ledger serve.
-import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readSync, renameSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, fstatSync, mkdirSync, openSync, readSync, renameSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { repoOf } from './file-store.js';
+import { parseLedger } from './format.js';
 import { parseArchiveName } from './paths.js';
+import { isHostLabel } from './settings.js';
 import type { LedgerStore } from './store.js';
 
 export type ActivitySource = 'command' | 'sync';
 
 /**
  * One line of the log. `command` holds only the words that name the command, never an argument or option value, so no
- * goal, note or secret reaches it. `result` is `ok` for exit 0, else the first line of the error. `host`, the machine
- * that made a sync change, is for where that is known without a lookup of its own; no writer knows it yet.
+ * goal, note or secret reaches it. `result` is the word `resultOf` gives for `exit`. `host`, the machine that made a
+ * sync change, is for where that is known without a lookup of its own; no writer knows it yet.
  */
 export type ActivityEntry = { v: 1; at: string; repo: string; slug: string; source: ActivitySource; command: string; exit: number; result: string; host?: string };
 
@@ -23,24 +25,23 @@ const rotatedFile = (home: string): string => `${activityLogFile(home)}.1`;
 
 /** Past this size the log becomes ledger-activity.jsonl.1 before the next append, so the two stay near 1 MB. */
 const ROTATE_BYTES = 512 * 1024;
-const RESULT_LIMIT = 120;
 
 export const activityOff = (env: NodeJS.ProcessEnv): boolean => env.LEDGER_ACTIVITY === 'off';
+
+/** By exit code, as the table of LLP 0000 (Exit codes) gives their meanings. */
+const RESULTS = ['ok', 'failed', 'not found or refused', 'held or in another repo', 'no main line', 'install failed', 'needs operator'];
+
+/** The word for the exit code `exit`; never the error, whose text can hold an argument value, such as a path. */
+export const resultOf = (exit: number): string => RESULTS[exit] ?? `exit ${exit}`;
 
 /** What one command line changed: each task whose stored state it changed, once a source, in the order first changed. */
 export class RunActivity {
   readonly #changes = new Map<string, TaskChange>();
   #command = '';
-  #error: string | undefined;
 
   /** The words that name the command, without its arguments and options. */
   named(command: string): void {
     this.#command = command;
-  }
-
-  /** The error the command line ended on. */
-  failed(error: unknown): void {
-    this.#error = error instanceof Error ? error.message : String(error);
   }
 
   note(change: TaskChange): void {
@@ -50,7 +51,7 @@ export class RunActivity {
 
   /** Appends an entry for each change, all with the time `at` and the exit code `exit` the command line ended with. */
   log(home: string, at: Date, exit: number): void {
-    const result = exit === 0 ? 'ok' : resultOf(this.#error);
+    const result = resultOf(exit);
     const command = this.#command;
     appendActivity(
       home,
@@ -59,10 +60,22 @@ export class RunActivity {
   }
 }
 
-/** A run that set a failing exit code with no error to show, as one that printed its problems, has nothing better to say. */
-function resultOf(error: string | undefined): string {
-  const line = (error ?? '').split('\n')[0].trim();
-  return line === '' ? 'failed' : [...line].slice(0, RESULT_LIMIT).join('');
+/**
+ * `file` opened with `flags` when it is a regular file or a link to one; else undefined. Without O_NONBLOCK, opening a
+ * named pipe would wait for its other end, and the type is read from the open file, so nothing can swap it in between.
+ */
+function openRegular(file: string, flags: number): number | undefined {
+  let fd: number;
+  try {
+    fd = openSync(file, flags | constants.O_NONBLOCK);
+  } catch {
+    return undefined;
+  }
+  try {
+    if (fstatSync(fd).isFile()) return fd;
+  } catch {}
+  closeSync(fd);
+  return undefined;
 }
 
 /** Appends `entries` in one write; a log that cannot be written is skipped, as logging must never fail a command. */
@@ -72,8 +85,14 @@ function appendActivity(home: string, entries: readonly ActivityEntry[]): void {
     const file = activityLogFile(home);
     mkdirSync(path.dirname(file), { recursive: true });
     const seen = statSync(file, { bigint: true, throwIfNoEntry: false });
-    if (seen !== undefined && seen.size > ROTATE_BYTES) rotateActivityLog(home, seen);
-    appendFileSync(file, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(''));
+    if (seen?.isFile() && seen.size > ROTATE_BYTES) rotateActivityLog(home, seen);
+    const fd = openRegular(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
+    if (fd === undefined) return;
+    try {
+      appendFileSync(fd, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(''));
+    } finally {
+      closeSync(fd);
+    }
   } catch {}
 }
 
@@ -110,51 +129,97 @@ export function noticingChanges(store: LedgerStore, changed: (repo: string, slug
     if (done) for (const [repo, slug] of tasks) changed(repo, slug);
     return done;
   };
-  const archived = (name: string): string => parseArchiveName(name)?.slug ?? name;
-  const ledgers = <C extends LedgerStore['backlog']>(collection: C): C => ({
-    ...collection,
-    write: (repo, slug, text) => {
-      collection.write(repo, slug, text);
-      changed(repo, slug);
-    },
-    create: (repo, slug, text) => ifChanged(collection.create(repo, slug, text), [repo, slug]),
-    update: (repo, slug, change) => ifChanged(collection.update(repo, slug, change), [repo, slug]),
-    remove: (repo, slug, expected) => ifChanged(collection.remove(repo, slug, expected), [repo, slug]),
-    move: (repo, slug, to) => ifChanged(collection.move(repo, slug, to), [repo, slug], [to, slug]),
-  });
+  const ledgers = <C extends LedgerStore['backlog']>(collection: C): C =>
+    overriding<C, LedgerStore['backlog']>(collection, {
+      write: (repo, slug, text) => {
+        collection.write(repo, slug, text);
+        changed(repo, slug);
+      },
+      create: (repo, slug, text) => ifChanged(collection.create(repo, slug, text), [repo, slug]),
+      update: (repo, slug, change) => ifChanged(collection.update(repo, slug, change), [repo, slug]),
+      remove: (repo, slug, expected) => ifChanged(collection.remove(repo, slug, expected), [repo, slug]),
+      move: (repo, slug, to) => ifChanged(collection.move(repo, slug, to), [repo, slug], [to, slug]),
+    });
   const { archive } = store;
-  return {
-    ...store,
+  // Guarded, as logging must never fail a command whose write is made.
+  const slugOfCopy = (name: string, text: () => string | undefined): string => {
+    let ledgerSlug: string | undefined;
+    try {
+      const read = text();
+      ledgerSlug = read === undefined ? undefined : parseLedger(read).slug;
+    } catch {}
+    return archivedSlug(name, ledgerSlug);
+  };
+  // Read before a removal or move, as the copy is gone from where it was after one.
+  const storedSlug = (repo: string, name: string): string => slugOfCopy(name, () => archive.read(repo, name)?.text);
+  return overriding(store, {
     backlog: ledgers(store.backlog),
     active: ledgers(store.active),
-    archive: {
-      ...archive,
+    archive: overriding(archive, {
       write: (repo, name, text, evidenceFrom) => {
         archive.write(repo, name, text, evidenceFrom);
-        changed(repo, archived(name));
+        changed(repo, slugOfCopy(name, () => text));
       },
-      remove: (repo, name, expected) => ifChanged(archive.remove(repo, name, expected), [repo, archived(name)]),
-      move: (repo, name, to) => ifChanged(archive.move(repo, name, to), [repo, archived(name)], [to, archived(name)]),
-    },
-  };
+      remove: (repo, name, expected) => {
+        const slug = storedSlug(repo, name);
+        return ifChanged(archive.remove(repo, name, expected), [repo, slug]);
+      },
+      move: (repo, name, to) => {
+        const slug = storedSlug(repo, name);
+        return ifChanged(archive.move(repo, name, to), [repo, slug], [to, slug]);
+      },
+    }),
+  });
 }
+
+/**
+ * `target` with the properties of `own` in place of its own. Every other property is read from `target` whatever its
+ * shape, inherited or a getter, and a method of it is bound to it, so a class's private fields still work.
+ */
+function overriding<T extends U, U extends object = T>(target: T, own: Partial<U>): T {
+  return new Proxy(target, {
+    get(_, key) {
+      if (Object.hasOwn(own, key)) return own[key as keyof U];
+      const value: unknown = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+/**
+ * The slug of the archive copy `name`: `ledgerSlug`, the one its ledger names, as `ledger list` gives it; else, for a
+ * ledger that names none or as a record reads it, '', the one in its name. Only the ledger tells, as a second copy of
+ * kid made on one day is <date>-kid-2, and so is a copy of kid-2.
+ */
+export const archivedSlug = (name: string, ledgerSlug: string | undefined): string =>
+  ledgerSlug !== undefined && ledgerSlug !== '' ? ledgerSlug : (parseArchiveName(name)?.slug ?? name);
 
 const COLLECTIONS = new Set(['backlog', 'active', 'archive']);
 
-/** The task whose ledger is at `file`, a path in the git storage clone; undefined for any other file, such as a meter log. */
-export function taskOfClonePath(file: string): { repo: string; slug: string } | undefined {
+/**
+ * The task whose ledger is at `file`, a path in the git storage clone; undefined for any other file, such as a meter
+ * log. `ledgerSlugOf` gives the slug the ledger of an archive copy names, as `archivedSlug` takes it.
+ */
+export function taskOfClonePath(file: string, ledgerSlugOf: (copy: string) => string | undefined = () => undefined): { repo: string; slug: string } | undefined {
   const parts = file.split('/');
   if (parts.length !== 3 || !COLLECTIONS.has(parts[0])) return undefined;
   const [collection, folder, base] = parts;
   const name = /^(.+)\.(?:json|md)$/.exec(base)?.[1];
   if (name === undefined) return undefined;
-  const slug = collection === 'archive' ? parseArchiveName(name)?.slug : name;
-  return slug === undefined ? undefined : { repo: repoOf(folder), slug };
+  if (collection !== 'archive') return { repo: repoOf(folder), slug: name };
+  return parseArchiveName(name) === undefined ? undefined : { repo: repoOf(folder), slug: archivedSlug(name, ledgerSlugOf(file)) };
 }
 
 const isSource = (value: unknown): value is ActivitySource => value === 'command' || value === 'sync';
 
-/** `line` as an entry, of its entry fields alone, as entries reach other devices; undefined for a line that is no entry of this version. */
+/** Command names, as commander gives them, one space apart: what `named` gets, never an argument or option value. */
+const COMMAND_WORDS = /^[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*$/;
+
+/**
+ * `line` as an entry, of its entry fields alone, as entries reach other devices; undefined for a line that is no entry of
+ * this version, or whose command is not command words. Its result is made again from its exit code, and a host that is
+ * no host label is left out, so no text a hand-made line holds there leaves this machine.
+ */
 function parsedEntry(line: string): ActivityEntry | undefined {
   let value: unknown;
   try {
@@ -164,10 +229,10 @@ function parsedEntry(line: string): ActivityEntry | undefined {
   }
   if (typeof value !== 'object' || value === null) return undefined;
   const entry = value as Record<string, unknown>;
-  const { at, repo, slug, source, command, exit, result, host } = entry;
-  if (entry.v !== 1 || typeof at !== 'string' || typeof repo !== 'string' || typeof slug !== 'string' || typeof command !== 'string' || typeof result !== 'string') return undefined;
-  if (!isSource(source) || typeof exit !== 'number' || !Number.isInteger(exit) || (host !== undefined && typeof host !== 'string')) return undefined;
-  return { v: 1, at, repo, slug, source, command, exit, result, ...(host === undefined ? {} : { host }) };
+  const { at, repo, slug, source, command, exit, host } = entry;
+  if (entry.v !== 1 || typeof at !== 'string' || typeof repo !== 'string' || typeof slug !== 'string' || typeof command !== 'string' || !COMMAND_WORDS.test(command)) return undefined;
+  if (!isSource(source) || typeof exit !== 'number' || !Number.isInteger(exit)) return undefined;
+  return { v: 1, at, repo, slug, source, command, exit, result: resultOf(exit), ...(typeof host === 'string' && isHostLabel(host) ? { host } : {}) };
 }
 
 const entriesIn = (text: string): ActivityEntry[] => text.split('\n').flatMap((line) => parsedEntry(line) ?? []);
@@ -179,15 +244,11 @@ type FileRead = ActivityPosition & { entries: ActivityEntry[] };
 
 /**
  * The whole lines of `file` from the byte `startOf` gives for the file found there, and the offset after them; undefined
- * where `startOf` gives undefined, and for a file that is missing or cannot be read.
+ * where `startOf` gives undefined, and for a file that is missing, cannot be read or is no regular file.
  */
 function readFrom(file: string, startOf: (identity: string, size: number) => number | undefined): FileRead | undefined {
-  let fd: number;
-  try {
-    fd = openSync(file, 'r');
-  } catch {
-    return undefined;
-  }
+  const fd = openRegular(file, constants.O_RDONLY);
+  if (fd === undefined) return undefined;
   try {
     const stats = fstatSync(fd, { bigint: true });
     const identity = identityOf(stats);

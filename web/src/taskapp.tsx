@@ -160,9 +160,9 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
     setPanelSize(size);
   };
   // Another repo's task opens in the view shown now, not that repo's default view.
-  const openActivity = (entry: ActivityEntry) => {
-    if (entry.repo === repo.repo) select(entry.slug);
-    else onOpenElsewhere({ ...freshAddress(entry.repo), tab: view, task: entry.slug, panel: true }, entry);
+  const openActivity = (entry: ActivityEntry, entryRepo: string) => {
+    if (entryRepo === repo.repo) select(entry.slug);
+    else onOpenElsewhere({ ...freshAddress(entryRepo), tab: view, task: entry.slug, panel: true }, entry);
   };
   const showOnlyParent = (slug: string) => {
     setOnlyParent(slug);

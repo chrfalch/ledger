@@ -1236,7 +1236,7 @@ test('activity: hello carries the last 200 entries of the log, oldest first, acr
 });
 
 test('activity: hello carries every entry of a short log and none without a log; a server not given the home carries no activity', async (t) => {
-  const few = [activity('one'), activity('two', { exit: 1, result: 'It failed.' })];
+  const few = [activity('one'), activity('two', { exit: 1, result: 'failed' })];
   const { server } = await harness(t, undefined, { activityHome: activityHome(t, { log: few }) });
   assert.deepEqual((await helloOf(server)).activity, few);
 

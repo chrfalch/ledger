@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { activityLogFile, readActivityAfter, readRecentActivity, rotateActivityLog, taskOfClonePath, type ActivityEntry } from '../tools/ledger/activity-log.js';
+import { pathToFileURL } from 'node:url';
+import { activityLogFile, noticingChanges, readActivityAfter, readRecentActivity, rotateActivityLog, RunActivity, taskOfClonePath, type ActivityEntry } from '../tools/ledger/activity-log.js';
 import { fail } from '../tools/ledger/failure.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { REPO } from './helpers.js';
-import { backlogTask, fakeRepository, home, ok, repoKeyOf, runInProcessWith, useFakeGit, type Ran } from './ledger-core-fixtures.js';
-import { answerGh, APP_KEY, hookContextHere, ledgerOkHere, machine, quietEnv, remote, runHere, setUpHere, type Machine } from './ledger-git-fixtures.js';
+import { backlogTask, fakeRepository, git, home, ledgerText, ok, repoKeyOf, runInProcessWith, useFakeGit, type Ran } from './ledger-core-fixtures.js';
+import { answerGh, APP, APP_KEY, hookContextHere, ledgerOkHere, machine, quietEnv, remote, runHere, setUpHere, type Machine } from './ledger-git-fixtures.js';
 import { memoryStore } from './memory-store.js';
 
 const ON = { LEDGER_ACTIVITY: 'on' };
@@ -37,7 +39,7 @@ function setup(t: TestContext, { storeFor }: { storeFor?: (h: string) => LedgerS
   backlogTask(h, app, { slug: 'alpha' }, { store });
   backlogTask(h, app, { slug: 'beta' }, { store });
   const run = (args: string[], env: NodeJS.ProcessEnv = ON, input?: string): Promise<Ran> => runInProcessWith(h, app, { env, store, input }, ...args);
-  return { h, app, repo: repoKeyOf(app), run };
+  return { h, app, repo: repoKeyOf(app), run, store };
 }
 
 const entry = (fields: Partial<ActivityEntry> & Pick<ActivityEntry, 'slug'>): string =>
@@ -49,15 +51,29 @@ test('a write logs one entry for the task it changed: its repo, slug, command wo
   assert.deepEqual(logged(h).map(withoutTime), [{ v: 1, repo, slug: 'alpha', source: 'command', command: 'notes note', exit: 0, result: 'ok' }]);
 });
 
-test('a run that changes a task several times logs it once, and each task a run changes gets its own entry', async (t) => {
-  const { h, repo, run } = setup(t);
-  ok(await run(['notes', 'batch', '--task', 'beta'], ON, JSON.stringify([['note', 'One.'], ['note', 'Two.'], ['next', 'Three.']])));
-  ok(await run(['task', 'new', 'gamma', '--goal', 'A third task.']));
+test('a run that changes a task several times logs it once', async (t) => {
+  const { h, repo, run, store } = setup(t, { storeFor: (h) => memoryStore({ home: h }) });
+  ok(await run(['notes', 'plan', 'add', 'Write the tests.', '--owner', 'opus-implementer', '--task', 'alpha'], { LEDGER_ACTIVITY: 'off' }));
+  ok(await run(['task', 'retire', 'alpha']));
+  // Two writes to alpha: its archive copy, and the removal of its backlog ledger.
+  assert.equal(store?.backlog.has(repo, 'alpha'), false);
+  assert.equal(store?.archive.list(repo).length, 1);
   assert.deepEqual(
-    logged(h).map(({ repo: logRepo, slug, command }) => [logRepo, slug, command]),
+    logged(h).map(({ slug, command }) => [slug, command]),
+    [['alpha', 'task retire']],
+  );
+});
+
+test('a run that changes two tasks logs an entry for each', async (t) => {
+  const { h, repo, run } = setup(t);
+  ok(await run(['tree', 'add', 'alpha', 'beta']));
+  assert.deepEqual(
+    logged(h)
+      .map(({ repo: logRepo, slug, command }) => [logRepo, slug, command])
+      .sort(),
     [
-      [repo, 'beta', 'notes batch'],
-      [repo, 'gamma', 'task new'],
+      [repo, 'alpha', 'tree add'],
+      [repo, 'beta', 'tree add'],
     ],
   );
 });
@@ -85,8 +101,8 @@ test('no argument or option value reaches the log, only the command words', asyn
   );
 });
 
-test('a run that fails after it changed a task logs it with the exit code and the first line of the error, cut to 120 characters', async (t) => {
-  const message = `${'Label colours could not be written '.repeat(8)}\nA second line that the log leaves out.`;
+test('a run that fails after it changed a task logs it with the exit code and a result word, never the error text', async (t) => {
+  const message = 'Label colours could not be written to /Users/someone/secret-folder-7c1e/labels.json.';
   const storeFor = (h: string): LedgerStore => {
     const memory = memoryStore({ home: h });
     return { ...memory, labels: { ...memory.labels, register: () => fail(message) } };
@@ -94,10 +110,38 @@ test('a run that fails after it changed a task logs it with the exit code and th
   const { h, repo, run } = setup(t, { storeFor });
   const ran = await run(['notes', 'label', 'add', 'urgent', '--task', 'alpha']);
   assert.equal(ran.status, 1, ran.stderr);
-  const [only, ...more] = logged(h);
-  assert.deepEqual(more, []);
-  assert.deepEqual(withoutTime(only), { v: 1, repo, slug: 'alpha', source: 'command', command: 'notes label add', exit: 1, result: message.split('\n')[0].slice(0, 120) });
-  assert.equal(only.result.length, 120);
+  assert.deepEqual(logged(h).map(withoutTime), [{ v: 1, repo, slug: 'alpha', source: 'command', command: 'notes label add', exit: 1, result: 'failed' }]);
+  assert.doesNotMatch(readFileSync(activityLogFile(h), 'utf8'), /secret-folder|colours/);
+});
+
+test('the result of an entry is a word chosen by its exit code', (t) => {
+  const h = home(t);
+  const results = [0, 1, 2, 3, 4, 5, 6, 7, 130].map((exit) => {
+    const activity = new RunActivity();
+    activity.note({ repo: 'github.com/me/app', slug: `exit-${exit}`, source: 'command' });
+    activity.log(h, new Date('2026-12-01T10:00:00.000Z'), exit);
+    return [exit, logged(h).at(-1)?.result];
+  });
+  assert.deepEqual(results, [
+    [0, 'ok'],
+    [1, 'failed'],
+    [2, 'not found or refused'],
+    [3, 'held or in another repo'],
+    [4, 'no main line'],
+    [5, 'install failed'],
+    [6, 'needs operator'],
+    [7, 'exit 7'],
+    [130, 'exit 130'],
+  ]);
+});
+
+test('an entry read from the log takes its result from its exit code, so no text a line holds there leaves the machine', (t) => {
+  const h = home(t);
+  writeFileSync(activityLogFile(h), entry({ slug: 'one', exit: 3, result: 'No checkout of /Users/someone/private/app' }) + entry({ slug: 'two', exit: 0, result: 'whatever' }));
+  assert.deepEqual(
+    readActivityAfter(h).entries.map(({ result }) => result),
+    ['held or in another repo', 'ok'],
+  );
 });
 
 test('a run refused before it wrote logs nothing', async (t) => {
@@ -112,6 +156,77 @@ test('LEDGER_ACTIVITY=off logs nothing', async (t) => {
   const { h, run } = setup(t);
   ok(await run(['notes', 'note', 'A note.', '--task', 'alpha'], { LEDGER_ACTIVITY: 'off' }));
   assert.equal(existsSync(activityLogFile(h)), false);
+});
+
+test('a store whose collections inherit their methods is wrapped whole: reads and writes work, and the writes are logged', async (t) => {
+  // Each method on a prototype, where an object spread does not copy it.
+  const inheriting = <T extends object>(from: T): T => Object.create(from) as T;
+  const storeFor = (h: string): LedgerStore => {
+    const memory = memoryStore({ home: h });
+    return inheriting({ ...memory, backlog: inheriting(memory.backlog), active: inheriting(memory.active), archive: inheriting(memory.archive) });
+  };
+  const { h, repo, run } = setup(t, { storeFor });
+  assert.match(ok(await run(['show', 'alpha'])), /Goal of alpha\./);
+  ok(await run(['notes', 'note', 'A note.', '--task', 'alpha']));
+  assert.deepEqual(
+    logged(h).map(({ repo: logRepo, slug }) => [logRepo, slug]),
+    [[repo, 'alpha']],
+  );
+});
+
+test('noticingChanges names an archive copy by the slug its ledger holds, as a later copy of one day is <date>-<slug>-2', (t) => {
+  const repo = 'github.com/me/app';
+  const changed: string[] = [];
+  const noticed = noticingChanges(memoryStore({ home: home(t) }), (_, slug) => changed.push(slug));
+  noticed.archive.write(repo, '2026-12-01-alpha', ledgerText({ slug: 'alpha' }));
+  noticed.archive.write(repo, '2026-12-01-alpha-2', ledgerText({ slug: 'alpha' }));
+  noticed.archive.write(repo, '2026-12-01-kid-2', ledgerText({ slug: 'kid-2' }));
+  noticed.archive.move(repo, '2026-12-01-alpha-2', 'github.com/me/moved');
+  noticed.archive.remove('github.com/me/moved', '2026-12-01-alpha-2');
+  assert.deepEqual(changed, ['alpha', 'alpha', 'kid-2', 'alpha', 'alpha', 'alpha']);
+});
+
+/** Runs `code`, a module, in a child Node, so that a read or write that blocks stops the child and not the test. */
+function inChild(code: string): { status: number | null; stdout: string; stderr: string } {
+  const { status, stdout, stderr } = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], { cwd: REPO, encoding: 'utf8', timeout: 10_000 });
+  return { status, stdout, stderr };
+}
+
+const ACTIVITY_LOG_MODULE = JSON.stringify(pathToFileURL(path.join(REPO, 'tools/ledger/activity-log.ts')).href);
+
+test('a named pipe at the log, or at ledger-activity.jsonl.1, is neither written nor read, and blocks nothing', { skip: process.platform === 'win32' && 'no mkfifo' }, (t) => {
+  const h = home(t);
+  const file = activityLogFile(h);
+  execFileSync('mkfifo', [file]);
+  execFileSync('mkfifo', [`${file}.1`]);
+  const ran = inChild(`
+    import { RunActivity, readActivityAfter } from ${ACTIVITY_LOG_MODULE};
+    const home = ${JSON.stringify(h)};
+    const activity = new RunActivity();
+    activity.note({ repo: 'github.com/me/app', slug: 'alpha', source: 'command' });
+    activity.log(home, new Date(), 0);
+    console.log(JSON.stringify(readActivityAfter(home)));
+  `);
+  assert.equal(ran.status, 0, `ran out of time or failed: ${ran.stderr}`);
+  assert.deepEqual(JSON.parse(ran.stdout), { entries: [] });
+  assert.ok(statSync(file).isFIFO());
+});
+
+test('a log that is a link to a regular file is written and read through the link', (t) => {
+  const h = home(t);
+  const file = activityLogFile(h);
+  const target = path.join(h, 'elsewhere.jsonl');
+  writeFileSync(target, entry({ slug: 'one' }));
+  symlinkSync(target, file);
+  const activity = new RunActivity();
+  activity.named('notes note');
+  activity.note({ repo: 'github.com/me/app', slug: 'two', source: 'command' });
+  activity.log(h, new Date('2026-12-01T10:00:00.000Z'), 0);
+  assert.deepEqual(
+    readActivityAfter(h).entries.map(({ slug }) => slug),
+    ['one', 'two'],
+  );
+  assert.ok(lstatSync(file).isSymbolicLink());
 });
 
 test('a log over 512 KB becomes ledger-activity.jsonl.1, in place of an older one, before the next entry is written', async (t) => {
@@ -304,6 +419,57 @@ test('an entry read from the log holds only the fields of an entry, as entries r
   ]);
 });
 
+test('a reader drops an entry whose command is not command words, and leaves out a host that is no host label', (t) => {
+  const h = home(t);
+  writeFileSync(
+    activityLogFile(h),
+    [
+      entry({ slug: 'kept' }),
+      entry({ slug: 'path', command: 'notes note /Users/someone/secret' }),
+      entry({ slug: 'quoted', command: 'notes note "A secret"' }),
+      entry({ slug: 'capital', command: 'notes note Secret' }),
+      entry({ slug: 'spaced', command: 'notes  note' }),
+      entry({ slug: 'none', command: '' }),
+      entry({ slug: 'host', source: 'sync', host: 'studio-2' }),
+      entry({ slug: 'no-host', source: 'sync', host: 'Someone’s Mac at /Users/someone' }),
+    ].join(''),
+  );
+  assert.deepEqual(
+    readActivityAfter(h).entries.map(({ slug, host }) => [slug, host]),
+    [
+      ['kept', undefined],
+      ['host', 'studio-2'],
+      ['no-host', undefined],
+    ],
+  );
+});
+
+/** The command names under `words` that `ledger <words> --help` lists. */
+async function subcommands(h: string, words: string[]): Promise<string[]> {
+  const help = ok(await runInProcessWith(h, h, {}, ...words, '--help'));
+  // The block ends at its first blank line, before any examples.
+  const listed = (help.split('\nCommands:\n')[1] ?? '').split('\n\n')[0];
+  return [...listed.matchAll(/^ {2}([a-z][^\s[<]*)/gm)].map(([, name]) => name).filter((name) => name !== 'help');
+}
+
+test('a reader keeps the entry of every command ledger has, the hidden ones included', async (t) => {
+  const h = home(t);
+  const commands: string[][] = [['hook'], ['session']];
+  const walk = async (words: string[]): Promise<void> => {
+    for (const name of await subcommands(h, words)) {
+      commands.push([...words, name]);
+      await walk([...words, name]);
+    }
+  };
+  await walk([]);
+  assert.ok(commands.some((words) => words.join(' ') === 'notes label add'));
+  writeFileSync(activityLogFile(h), commands.map((words) => entry({ slug: 'one', command: words.join(' ') })).join(''));
+  assert.deepEqual(
+    readActivityAfter(h).entries.map(({ command }) => command),
+    commands.map((words) => words.join(' ')),
+  );
+});
+
 test('readActivityAfter skips a log it cannot read', (t) => {
   const h = home(t);
   mkdirSync(activityLogFile(h));
@@ -362,6 +528,12 @@ test('taskOfClonePath maps a record or Markdown ledger of the git clone to its r
   }
 });
 
+test('taskOfClonePath names an archive copy whose ledger names no slug by its name', () => {
+  const folder = encodeURIComponent('github.com/me/app');
+  assert.deepEqual(taskOfClonePath(`archive/${folder}/2026-11-02-untitled.md`, () => ''), { repo: 'github.com/me/app', slug: 'untitled' });
+  assert.deepEqual(taskOfClonePath(`archive/${folder}/2026-11-02-fix-login-2.json`, () => 'fix-login'), { repo: 'github.com/me/app', slug: 'fix-login' });
+});
+
 /** Machine b set up after a pushed the tasks first and second; then a changed second and pushed, which b has not pulled. */
 async function behind(t: TestContext): Promise<{ a: Machine; b: Machine }> {
   const bare = remote(t);
@@ -405,6 +577,75 @@ test('a pull logs no sync entry for a change this machine made, and a pull that 
       ['third', 'sync', 'store pull'],
     ],
   );
+});
+
+test('a second retire of a task on one day logs the task by its slug, on the machine that retired it and on the one that pulls it', async (t) => {
+  const bare = remote(t);
+  const a = machine(t, bare);
+  await setUpHere(a);
+  await ledgerOkHere(a, 'store', 'sync');
+  const b = machine(t, bare);
+  answerGh(b.h, { visibility: 'PRIVATE', isEmpty: false });
+  await setUpHere(b);
+  const createAndRetire = async (create: string[]): Promise<void> => {
+    await ledgerOkHere(a, 'task', 'new', 'alpha', ...create);
+    await ledgerOkHere(a, 'notes', 'plan', 'add', 'Write the tests.', '--owner', 'opus-implementer', '--task', 'alpha');
+    ok(await runHere(a, ['task', 'retire', 'alpha'], { env: loggingEnv(a) }));
+  };
+  await createAndRetire(['--goal', 'First.']);
+  await createAndRetire(['--revive', '--goal', 'Again.']);
+  await ledgerOkHere(a, 'store', 'sync');
+  ok(await runHere(b, ['store', 'pull'], { env: loggingEnv(b) }));
+  assert.deepEqual(
+    logged(a.h).map(({ slug, source }) => [slug, source]),
+    [
+      ['alpha', 'command'],
+      ['alpha', 'command'],
+    ],
+  );
+  assert.deepEqual(
+    logged(b.h).map(({ slug, source }) => [slug, source]),
+    [['alpha', 'sync']],
+  );
+});
+
+/** `env` with a git first on its PATH that notes each call in the file it returns, then runs the git `env` finds. */
+function countingGit(h: string, env: NodeJS.ProcessEnv): { env: NodeJS.ProcessEnv; calls: () => string[] } {
+  const real = execFileSync('sh', ['-c', 'command -v git'], { env, encoding: 'utf8' }).trim();
+  const bin = path.join(h, 'counting-bin');
+  const log = path.join(h, 'git-calls.txt');
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  return { env: { ...env, PATH: `${bin}${path.delimiter}${env.PATH ?? ''}` }, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : []) };
+}
+
+test('a pull reads the slugs of all the archive copies it brought in one git call, and names a copy whose ledger names none by its name', async (t) => {
+  const bare = remote(t);
+  const a = machine(t, bare);
+  await setUpHere(a);
+  await ledgerOkHere(a, 'store', 'sync');
+  const b = machine(t, bare);
+  answerGh(b.h, { visibility: 'PRIVATE', isEmpty: false });
+  await setUpHere(b);
+  for (const slug of ['alpha', 'beta', 'gamma']) {
+    await ledgerOkHere(a, 'task', 'new', slug, '--goal', 'A task.');
+    await ledgerOkHere(a, 'notes', 'plan', 'add', 'Write the tests.', '--owner', 'opus-implementer', '--task', slug);
+    await ledgerOkHere(a, 'task', 'retire', slug);
+  }
+  writeFileSync(path.join(a.clone, 'archive', APP, '2026-11-02-untitled.md'), '## Goal\nA copy with no title.\n');
+  git(a.h, a.clone, 'add', '--', 'archive');
+  git(a.h, a.clone, 'commit', '--quiet', '-m', 'An archive copy with no title');
+  await ledgerOkHere(a, 'store', 'sync');
+
+  const counting = countingGit(b.h, loggingEnv(b));
+  ok(await runHere(b, ['store', 'pull'], { env: counting.env }));
+  assert.deepEqual(
+    logged(b.h)
+      .map(({ slug }) => slug)
+      .sort(),
+    ['alpha', 'beta', 'gamma', 'untitled'],
+  );
+  assert.equal(counting.calls().filter((call) => /^-C \S+ (?:show|cat-file) /.test(call)).length, 1, counting.calls().join('\n'));
 });
 
 test('the pull of a session start logs its sync entries under the hook command', async (t) => {

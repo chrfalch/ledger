@@ -638,10 +638,58 @@ function notePulled(clone: string, before: string | undefined, deadline?: number
   if (activity === undefined || before === undefined) return;
   const changed = cloneGit(clone, ['diff', '--name-only', '-z', '--no-renames', before, 'HEAD', '--', 'backlog', 'active', 'archive'], { deadline });
   if (!changed.ok) return;
-  for (const file of nulSeparated(changed.stdout)) {
-    const task = taskOfClonePath(file);
+  const files = nulSeparated(changed.stdout);
+  // HEAD holds a copy the pull added or changed, and `before` one it removed.
+  const slugs = ledgerSlugsIn(
+    clone,
+    files.filter((file) => file.startsWith('archive/')),
+    ['HEAD', before],
+    deadline,
+  );
+  for (const file of files) {
+    const task = taskOfClonePath(file, (copy) => slugs.get(copy));
     if (task !== undefined) activity.note({ ...task, source: 'sync' });
   }
+}
+
+/** The most time the activity log's read of archive copies takes from a pull, as the log is no part of the pull. */
+const COPY_READ_MS = 2000;
+
+/**
+ * The slug the ledger of each of `copies` names, as the first of `commits` that holds the copy has it: all read by one
+ * `git cat-file --batch`. A copy that cannot be read, or whose ledger names no slug, is left out, so the log names it by
+ * its file name; a git that fails or runs out of time leaves out the copies it did not give.
+ */
+function ledgerSlugsIn(clone: string, copies: string[], commits: string[], deadline?: number): Map<string, string> {
+  const slugs = new Map<string, string>();
+  // The batch takes one object name a line.
+  const asked = copies.filter((copy) => !copy.includes('\n')).flatMap((copy) => commits.map((commit) => ({ copy, name: `${commit}:${copy}` })));
+  if (asked.length === 0) return slugs;
+  const read = cloneGit(clone, ['cat-file', '--batch'], { input: asked.map(({ name }) => `${name}\n`).join(''), timeoutMs: COPY_READ_MS, deadline });
+  // Bytes, as the batch gives each object's size in bytes; a copy that is no UTF-8 shifts them, which the check below finds.
+  const out = Buffer.from(read.stdout, 'utf8');
+  const found = new Set<string>();
+  let at = 0;
+  for (const { copy } of asked) {
+    const end = out.indexOf(0x0a, at);
+    if (end < 0) break;
+    // "<name> missing" for a copy the commit does not hold; no content follows it.
+    const [, type, size] = /^[0-9a-f]+ (\S+) (\d+)$/.exec(out.subarray(at, end).toString('utf8')) ?? [];
+    at = end + 1;
+    if (size === undefined) continue;
+    const content = out.subarray(at, at + Number(size));
+    at += Number(size) + 1;
+    if (out[at - 1] !== 0x0a) break;
+    if (type !== 'blob' || found.has(copy)) continue;
+    found.add(copy);
+    try {
+      const slug = recordIn(content.toString('utf8'), copy)?.slug;
+      if (slug) slugs.set(copy, slug);
+    } catch {
+      // The pull is made: a copy that cannot be read is named by its file name.
+    }
+  }
+  return slugs;
 }
 
 /**

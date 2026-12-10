@@ -2090,9 +2090,17 @@ the task list. The server watches the log on its own; see LLP 0003.
 
 A line is one JSON object:
 `{"v":1,"at":<ISO time>,"repo":<repo key>,"slug":<slug>,"source":"command"|"sync","command":<command words>,"exit":<exit code>,"result":<result>}`.
-`result` is `ok` for exit 0. Otherwise it is the first line of the error, cut
-to 120 characters, or `failed` when the command set its exit code with no
-error. A reader skips a line it cannot read and a line of another version.
+`result` is a fixed word chosen by the exit code, as the table in
+[Exit codes](#exit-codes) gives its meaning: `ok` (0), `failed` (1),
+`not found or refused` (2), `held or in another repo` (3), `no main line` (4),
+`install failed` (5), `needs operator` (6), and `exit <n>` for any other code.
+It is never the error text, which can hold an argument value such as a path.
+A reader makes `result` again from `exit` and does not take it from the line,
+so no other text there leaves the machine. For the same reason a reader
+drops a line whose `command` is not command names, lowercase words one
+space apart, and leaves out a `host` that is not a host label. [confirmed]
+(tests/ledger-activity.test.ts) A reader skips a line it cannot read and a
+line of another version.
 
 A command line writes the entries when it ends, after its store is closed,
 with its exit code. It writes one for each task whose stored state it changed,
@@ -2100,15 +2108,26 @@ once for each source:
 
 - `command`: the command wrote a backlog or active ledger, or an archive
   copy: a create, update, write, removal or move (`noticingChanges` wraps the
-  store the command opens, whatever its storage). A move logs the task under
-  both repo keys. A conversion of Markdown to a record, label colours, host
+  store the command opens, whatever its storage). The wrapper replaces only
+  the writes and reads every other property from the store itself, so a
+  store whose methods are inherited, a getter or a class's keeps them all.
+  A move logs the task under both repo keys. An archive copy logs the slug
+  its ledger names, as `ledger list` shows it, and only its name when the
+  ledger cannot be read or names no slug: a second retire of `alpha` on one day makes
+  `<date>-alpha-2`, the same name as a copy of `alpha-2`. A conversion of
+  Markdown to a record, label colours, host
   records, fleet settings and meter logs log nothing. Nor does a storage
   switch, whose copies go to a store the command does not open as its own.
 - `sync`: a pull of git storage brought in a change of the task's ledger.
   `ledger store pull`, `ledger store sync`, and the pull of a session start
   or of a command that found no task note it. The changed tasks are those
   that `git diff` names between HEAD before the pull and after it, so a
-  commit made here is on both sides and is never logged as a sync.
+  commit made here is on both sides and is never logged as a sync. An
+  archive copy's slug is read from the copy at HEAD, or before the pull for
+  one the pull removed, as for a command. One `git cat-file --batch` reads
+  every copy the pull changed, within 2 seconds and the pull's own time
+  limit; a copy it did not read is named by its name. [confirmed]
+  (tests/ledger-activity.test.ts)
 
 A read logs nothing, and nor do `hook` and `statusline` unless they change a
 task. `command` holds only the words that name the command, such as
@@ -2122,7 +2141,12 @@ over `.1`, a command first renames the log to
 `ledger-activity.jsonl.rotating-<pid>` and moves it on to `.1` only if it is
 still the file it saw full, else back. [confirmed]
 (tests/ledger-activity.test.ts) A log that cannot be written is
-skipped, so logging never fails a command. `LEDGER_ACTIVITY=off` turns logging off; the tests set it,
+skipped, so logging never fails a command. The log and `.1` are written and
+read only when each is a regular file or a link to one. Each is opened
+without blocking and its type checked on the open file, so a named pipe,
+socket or folder there stops neither a command nor `ledger serve`, and
+nothing can swap the file between the check and the use. [confirmed]
+(tests/ledger-activity.test.ts) `LEDGER_ACTIVITY=off` turns logging off; the tests set it,
 and a test of the log turns it back on.
 
 A reader that follows the log, as `ledger serve` does, keeps a position:

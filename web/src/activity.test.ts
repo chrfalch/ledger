@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { ActivityEntry } from '../../tools/ledger/activity-log.ts';
-import type { BoardTask } from '../../tools/ledger/board.ts';
+import type { BoardTask, TaskBoard } from '../../tools/ledger/board.ts';
 import {
   ACTIVITY_CAP,
   activityAfter,
   ActivityStore,
   atEnd,
   boardKeys,
+  boardRepoOf,
   clampHeight,
   clockTime,
   CONSOLE_MIN_HEIGHT,
@@ -69,6 +70,30 @@ describe('activityAfter', () => {
     assert.deepEqual(activityAfter(before, { type: 'hello', entries: resent }), resent);
   });
 
+  test('a reconnect hello keeps the entries older than its oldest, so a long list keeps its history', () => {
+    const second = (n: number) => new Date(2026, 11, 10, 8, 0, n).toISOString();
+    const shown = Array.from({ length: 300 }, (_, i) => entry({ at: second(i), slug: `t${i}` }));
+    const later = Array.from({ length: 20 }, (_, i) => entry({ at: second(300 + i), slug: `new${i}` }));
+    const hello = [...shown.slice(120), ...later];
+    assert.equal(hello.length, 200);
+    assert.deepEqual(activityAfter(shown, { type: 'hello', entries: hello }), [...shown, ...later]);
+  });
+
+  test('a reconnect hello keeps an entry of the same time as its oldest that it cut off, and no entry twice', () => {
+    const [a, b, c] = ['a', 'b', 'c'].map((slug) => entry({ slug }));
+    const d = entry({ slug: 'd', at: at(15) });
+    assert.deepEqual(activityAfter([a, b, c], { type: 'hello', entries: [b, c, d] }), [a, b, c, d]);
+  });
+
+  test('a reconnect hello keeps the cap', () => {
+    const second = (n: number) => new Date(2026, 11, 10, 8, 0, n).toISOString();
+    const shown = Array.from({ length: ACTIVITY_CAP }, (_, i) => entry({ at: second(i), slug: `t${i}` }));
+    const list = activityAfter(shown, { type: 'hello', entries: [entry({ at: second(ACTIVITY_CAP), slug: 'newest' })] });
+    assert.equal(list.length, ACTIVITY_CAP);
+    assert.equal(list[0].slug, 't1');
+    assert.equal(list.at(-1)?.slug, 'newest');
+  });
+
   test('a hello without activity, from an older server, empties the list', () => {
     assert.deepEqual(activityAfter([entry()], { type: 'hello', entries: undefined }), []);
     assert.deepEqual(activityAfter([entry()], { type: 'hello', entries: 'nope' }), []);
@@ -108,6 +133,33 @@ describe('activityAfter', () => {
   });
 });
 
+type Boards = Record<string, Pick<TaskBoard, 'aliases'> & { tasks: { slug: string }[] }>;
+
+const OLD_KEY = 'github.com/acme/old-ledger';
+const boards: Boards = { 'github.com/acme/ledger': { aliases: [OLD_KEY], tasks: [{ slug: 'a' }] }, 'github.com/acme/other': { tasks: [{ slug: 'b' }] } };
+const repoOf = boardRepoOf(boards);
+
+describe('boardRepoOf', () => {
+  test('a board key is its own board', () => {
+    assert.equal(repoOf('github.com/acme/ledger'), 'github.com/acme/ledger');
+    assert.equal(repoOf('github.com/acme/other'), 'github.com/acme/other');
+  });
+
+  test('an old key of a board is that board', () => {
+    assert.equal(repoOf(OLD_KEY), 'github.com/acme/ledger');
+  });
+
+  test('a key no board knows stays as it is', () => {
+    assert.equal(repoOf('github.com/acme/gone'), 'github.com/acme/gone');
+    assert.equal(repoOf('constructor'), 'constructor');
+  });
+
+  test('a board key is never taken for another board’s old key', () => {
+    const named = boardRepoOf({ 'github.com/acme/new': { aliases: ['github.com/acme/ledger'] }, 'github.com/acme/ledger': {} });
+    assert.equal(named('github.com/acme/ledger'), 'github.com/acme/ledger');
+  });
+});
+
 describe('shownActivity', () => {
   const repo = 'github.com/acme/ledger';
   const entries = [
@@ -115,19 +167,20 @@ describe('shownActivity', () => {
     entry({ slug: 'b' }),
     entry({ slug: 'a', repo: 'github.com/acme/other' }),
     entry({ slug: 'a', source: 'sync' }),
+    entry({ slug: 'a', repo: OLD_KEY }),
   ];
 
-  test('with the filter on, only the selected task of this repo', () => {
-    const shown = shownActivity(entries, { repo, selected: 'a', onlySelected: true });
-    assert.deepEqual(shown, [entries[0], entries[3]]);
+  test('with the filter on, only the selected task of this repo, under its old key too', () => {
+    const shown = shownActivity(entries, { repo, selected: 'a', onlySelected: true, repoOf });
+    assert.deepEqual(shown, [entries[0], entries[3], entries[4]]);
   });
 
   test('with the filter off, every entry', () => {
-    assert.equal(shownActivity(entries, { repo, selected: 'a', onlySelected: false }), entries);
+    assert.equal(shownActivity(entries, { repo, selected: 'a', onlySelected: false, repoOf }), entries);
   });
 
   test('with nothing selected, every entry, filter or not', () => {
-    assert.equal(shownActivity(entries, { repo, selected: undefined, onlySelected: true }), entries);
+    assert.equal(shownActivity(entries, { repo, selected: undefined, onlySelected: true, repoOf }), entries);
   });
 });
 
@@ -135,7 +188,7 @@ describe('entryLine', () => {
   const repo = 'github.com/acme/ledger';
 
   test('a command that worked', () => {
-    assert.deepEqual(entryLine(entry(), repo), {
+    assert.deepEqual(entryLine(entry(), repo, repoOf), {
       time: '14:03:11',
       repo: undefined,
       slug: 'activity-console',
@@ -146,19 +199,21 @@ describe('entryLine', () => {
     });
   });
 
-  test('names the repo only when it is not the one shown', () => {
-    assert.equal(entryLine(entry({ repo: 'github.com/acme/other' }), repo).repo, 'github.com/acme/other');
+  test('names the repo only when it is not the one shown, by its board', () => {
+    assert.equal(entryLine(entry({ repo: 'github.com/acme/other' }), repo, repoOf).repo, 'github.com/acme/other');
+    assert.equal(entryLine(entry({ repo: OLD_KEY }), repo, repoOf).repo, undefined);
+    assert.equal(entryLine(entry({ repo: OLD_KEY }), 'github.com/acme/other', repoOf).repo, 'github.com/acme/ledger');
   });
 
-  test('a failed command carries its error', () => {
-    const line = entryLine(entry({ exit: 2, result: 'No task named x' }), repo);
+  test('a failed command carries its result', () => {
+    const line = entryLine(entry({ exit: 2, result: 'not found or refused' }), repo, repoOf);
     assert.equal(line.failed, true);
-    assert.equal(line.result, 'No task named x');
+    assert.equal(line.result, 'not found or refused');
   });
 
   test('a sync names the machine it came from, when known', () => {
     assert.deepEqual(
-      [entryLine(entry({ source: 'sync', host: 'studio' }), repo), entryLine(entry({ source: 'sync' }), repo)].map(({ sync, action }) => ({ sync, action })),
+      [entryLine(entry({ source: 'sync', host: 'studio' }), repo, repoOf), entryLine(entry({ source: 'sync' }), repo, repoOf)].map(({ sync, action }) => ({ sync, action })),
       [
         { sync: true, action: '⇣ sync from studio' },
         { sync: true, action: '⇣ sync' },
@@ -255,20 +310,25 @@ describe('ActivityStore', () => {
 });
 
 describe('onBoard', () => {
-  const keys = boardKeys({ 'github.com/acme/ledger': { tasks: [{ slug: 'a' }] } });
+  const keys = boardKeys(boards);
 
   test('the task is on its repo board', () => {
-    assert.equal(onBoard(entry({ slug: 'a' }), keys), true);
+    assert.equal(onBoard(entry({ slug: 'a' }), keys, repoOf), true);
+  });
+
+  test('the task of an entry under an old key of its repo is on that repo’s board', () => {
+    assert.equal(onBoard(entry({ slug: 'a', repo: OLD_KEY }), keys, repoOf), true);
   });
 
   test('a task no board holds, or of a repo not served', () => {
-    assert.equal(onBoard(entry({ slug: 'gone' }), keys), false);
-    assert.equal(onBoard(entry({ slug: 'a', repo: 'github.com/acme/other' }), keys), false);
+    assert.equal(onBoard(entry({ slug: 'gone' }), keys, repoOf), false);
+    assert.equal(onBoard(entry({ slug: 'a', repo: 'github.com/acme/other' }), keys, repoOf), false);
+    assert.equal(onBoard(entry({ slug: 'a', repo: 'github.com/acme/unknown' }), keys, repoOf), false);
   });
 
   test('a repo and slug that only run together are not mistaken for another task', () => {
-    const tricky = boardKeys({ 'github.com/acme/led': { tasks: [{ slug: 'ger a' }] } });
-    assert.equal(onBoard(entry({ slug: 'a' }), tricky), false);
+    const tricky: Boards = { 'github.com/acme/led': { tasks: [{ slug: 'ger a' }] } };
+    assert.equal(onBoard(entry({ slug: 'a' }), boardKeys(tricky), boardRepoOf(tricky)), false);
   });
 });
 

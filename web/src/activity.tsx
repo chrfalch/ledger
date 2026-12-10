@@ -3,6 +3,7 @@ import type { TaskBoard } from '../../tools/ledger/board.ts';
 import {
   atEnd,
   boardKeys,
+  boardRepoOf,
   clampHeight,
   CONSOLE_KEY,
   CONSOLE_MIN_HEIGHT,
@@ -41,13 +42,13 @@ const RESIZE_STEP = 24;
 
 const dayName = (at: string) => new Date(at).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 
-function lineTitle(entry: ActivityEntry, onItsBoard: boolean) {
+function lineTitle(entry: ActivityEntry, entryRepo: string, onItsBoard: boolean) {
   const how = entry.source === 'sync' ? [`sync${entry.host ? ` from ${entry.host}` : ''}`, entry.command] : [entry.command];
   return [
     new Date(entry.at).toLocaleString(),
-    `${repoLabel(entry.repo)}/${entry.slug}`,
+    `${repoLabel(entryRepo)}/${entry.slug}`,
     ...how,
-    entry.exit === 0 ? 'ok' : `exit ${entry.exit}: ${entry.result}`,
+    entry.exit === 0 || entry.result === `exit ${entry.exit}` ? entry.result : `exit ${entry.exit}: ${entry.result}`,
     ...(onItsBoard ? [] : ['not on the board']),
   ]
     .filter(Boolean)
@@ -102,8 +103,8 @@ interface Props {
   repo: string;
   boards: Record<string, TaskBoard>;
   selected: string | undefined;
-  /** Shows the entry's task; called only for a task its repo's board holds. */
-  onOpen: (entry: ActivityEntry) => void;
+  /** Shows the entry's task, of the board `repo`; called only for a task that board holds. */
+  onOpen: (entry: ActivityEntry, repo: string) => void;
   /** Whether the view's filters leave out this task of the repo shown. */
   filteredOut: (slug: string) => boolean;
   /** The line to focus once shown: the one that opened this repo, as the repo's views replace the ones it was in. */
@@ -114,12 +115,13 @@ interface Props {
 export function ActivityConsole({ activity, repo, boards, selected, onOpen, filteredOut, focusEntry }: Props) {
   const entries = useSyncExternalStore(activity.subscribe, activity.entries);
   const onBoardKeys = useMemo(() => boardKeys(boards), [boards]);
+  const repoOf = useMemo(() => boardRepoOf(boards), [boards]);
   const listId = useId();
   const [prefs, setPrefs] = useState(storedPrefs);
   useEffect(() => storePrefs(prefs), [prefs]);
   const [onlySelected, setOnlySelected] = useState(true);
   const filtering = onlySelected && selected !== undefined;
-  const shown = useMemo(() => shownActivity(entries, { repo, selected, onlySelected }), [entries, repo, selected, onlySelected]);
+  const shown = useMemo(() => shownActivity(entries, { repo, selected, onlySelected, repoOf }), [entries, repo, selected, onlySelected, repoOf]);
   const newest = shown.at(-1);
 
   // What came in while the console was open counts as seen.
@@ -135,9 +137,10 @@ export function ActivityConsole({ activity, repo, boards, selected, onOpen, filt
     return () => clearTimeout(timer);
   }, [note]);
   const open = (entry: ActivityEntry) => {
-    if (!onBoard(entry, onBoardKeys)) return setNote({ text: `${entry.slug} is not on the ${repoLabel(entry.repo)} board` });
-    onOpen(entry);
-    setNote(entry.repo === repo && filteredOut(entry.slug) ? { text: `${entry.slug} is hidden by the current filters` } : undefined);
+    const entryRepo = repoOf(entry.repo);
+    if (!onBoard(entry, onBoardKeys, repoOf)) return setNote({ text: `${entry.slug} is not on the ${repoLabel(entryRepo)} board` });
+    onOpen(entry, entryRepo);
+    setNote(entryRepo === repo && filteredOut(entry.slug) ? { text: `${entry.slug} is hidden by the current filters` } : undefined);
   };
 
   const lineKeys = useMemo(() => entryKeys(shown), [shown]);
@@ -230,7 +233,7 @@ export function ActivityConsole({ activity, repo, boards, selected, onOpen, filt
           <span className="activity-title">Activity</span>
           {unseen > 0 && <span className="activity-unseen">{unseen} new</span>}
           {!prefs.open && (
-            <span className="activity-preview">{newest ? <Line line={entryLine(newest, repo)} /> : <span className="activity-time">No activity yet</span>}</span>
+            <span className="activity-preview">{newest ? <Line line={entryLine(newest, repo, repoOf)} /> : <span className="activity-time">No activity yet</span>}</span>
           )}
         </button>
         <span className="activity-note" role="status">
@@ -265,18 +268,19 @@ export function ActivityConsole({ activity, repo, boards, selected, onOpen, filt
           {shown.length === 0 && <li className="activity-empty">{filtering ? `No activity for ${selected} yet.` : 'No activity yet.'}</li>}
           {shown.flatMap((entry, i) => {
             const key = lineKeys[i];
-            const onItsBoard = onBoard(entry, onBoardKeys);
-            const current = entry.repo === repo && entry.slug === selected;
+            const entryRepo = repoOf(entry.repo);
+            const onItsBoard = onBoard(entry, onBoardKeys, repoOf);
+            const current = entryRepo === repo && entry.slug === selected;
             const line = (
               <li key={key}>
                 <button
                   className={['activity-line', current && !filtering && 'current', !onItsBoard && 'gone'].filter(Boolean).join(' ')}
-                  title={lineTitle(entry, onItsBoard)}
+                  title={lineTitle(entry, entryRepo, onItsBoard)}
                   tabIndex={key === tabStop ? 0 : -1}
                   onFocus={() => setFocusedKey(key)}
                   onClick={() => open(entry)}
                 >
-                  <Line line={entryLine(entry, repo)} />
+                  <Line line={entryLine(entry, repo, repoOf)} />
                 </button>
               </li>
             );

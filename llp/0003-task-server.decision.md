@@ -112,6 +112,13 @@ order. The server adds an entry to those it holds and sends it in one step,
 so a page that opens `/events` gets each entry once, in `hello` or as an
 event. [confirmed] (tests/ledger-serve-changes.test.ts)
 
+The page holds up to 500 entries. A reconnect's `hello` does not replace
+them: the page keeps those from before the oldest entry of the `hello`,
+then the `hello`, each entry once (`activityAfter` in `web/src/activity.ts`).
+More than 200 entries written while the page was away leave a gap: those
+older than the `hello` are never sent to it. [confirmed]
+(web/src/activity.test.ts)
+
 It watches the log's folder, `~/.claude`, without its subfolders, apart from
 the store watch. It does not watch the log file itself: the log may not
 exist yet, and a rotation renames it. A change to the log or to `.1` reads
@@ -128,8 +135,19 @@ the server restarts. [observed] (serve.ts)
 The stream goes to every page, including pages on other devices through the
 Tailscale hub (Who can reach it, below). An entry can leave this machine.
 That is why the log holds only the command words, never an argument or
-option value, and why an entry is rebuilt from its known fields before it
-is sent. [observed] (activity-log.ts)
+option value, and a result word chosen by the exit code, never the error
+text, and why an entry is rebuilt from its known fields, its result made
+again from its exit code, before it is sent. [confirmed]
+(tests/ledger-activity.test.ts)
+
+An entry names its task by the repo key the ledger is filed under, which
+can be an old key that is now an alias of another. A board's `aliases`
+lists the old keys that some of its tasks are still filed under, and the
+console reads an entry's repo through them (`boardRepoOf` in
+`web/src/activity.ts`): to tell whether the task is on a board, to show it,
+and to switch to its repo. An old key that no task is filed under any more
+is not known to the page, so its entries stay apart. [confirmed]
+(web/src/activity.test.ts)
 
 ### Review state
 
@@ -353,7 +371,9 @@ the new task list only once every board's sources are read, so a slow `git`
 delays it. [observed] (tools/ledger/board.ts, tools/ledger/serve.ts)
 
 `hello` and `snapshot` carry `boards`, each repo's board by its key, beside
-`tasks`. [observed] (tools/ledger/serve.ts)
+`tasks`. [observed] (tools/ledger/serve.ts) A board whose tasks include some
+still filed under an old key of the repo names those keys in `aliases`.
+[confirmed] (tests/board.test.ts)
 
 `GET /` serves the page. The first request builds it with the checkout's own
 Vite into `~/.cache/ledger/web/<hash>/`. The hash covers `web/`,
