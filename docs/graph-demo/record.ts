@@ -7,7 +7,8 @@ import { chromium } from 'playwright';
 import { startDemoServer } from './serve.ts';
 import { demoTimeline } from './timeline.ts';
 
-const VIEWPORT = { width: 1240, height: 900 };
+/** Just over the finished tree at zoom 1, so it fills the frame. */
+const VIEWPORT = { width: 960, height: 680 };
 const FPS = 12;
 /** Widths to try, largest first, until the GIF fits under MAX_BYTES. */
 const GIF_WIDTHS = [VIEWPORT.width, 1000, 800];
@@ -25,7 +26,12 @@ const OUT = fileURLToPath(new URL('../ledger-graph-demo.gif', import.meta.url));
  */
 const STAGE_SCRIPT = `
 const style = document.createElement('style');
-style.textContent = '.react-flow__viewport { transition: transform 500ms ease-in-out; }';
+style.textContent = \`
+.react-flow__viewport { transition: transform 500ms ease-in-out; }
+.topbar, .graph-toolbar, .board-filter, .react-flow__controls, .react-flow__attribution, .graph-band > h2, .graph-group { display: none !important; }
+.graph-band { border-color: transparent !important; background: transparent !important; }
+.task-graph-flow { margin-top: 0 !important; border-top: 0 !important; }
+\`;
 document.addEventListener('DOMContentLoaded', () => document.head.append(style));
 const numbers = (element) => (element.style.transform.match(/-?[\\d.]+/g) ?? []).map(Number);
 const MARGIN = 16;
