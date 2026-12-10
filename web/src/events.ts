@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { TaskBoard } from '../../tools/ledger/board.ts';
+import { ActivityStore } from './activity.ts';
 import { updatedRepos } from './live.ts';
 
 /** The state of the event stream from `ledger serve`; `lost` means the browser gave up reconnecting. */
@@ -19,14 +20,17 @@ export interface LiveBoards {
   changedAt: Date | undefined;
   connection: Connection;
   server: ServerInfo | undefined;
+  /** The recent changes to tasks, as `hello` and each later `activity` event carry them; the same store for the page's life. */
+  activity: ActivityStore;
 }
 
 /** An event without `boards` comes from a server that could not list the tasks; the boards shown stay. */
 type BoardsEvent = { boards?: Record<string, TaskBoard> };
 
-/** The task boards `ledger serve` sends in `hello`, which every reconnect repeats, and in each later `snapshot`. */
+/** The task boards `ledger serve` sends in `hello`, which every reconnect repeats, and in each later `snapshot`; and its activity, in `hello` and each later `activity`. */
 export function useLiveBoards(): LiveBoards {
-  const [state, setState] = useState<LiveBoards>({ boards: undefined, updated: new Set(), changedAt: undefined, connection: 'connecting', server: undefined });
+  const [state, setState] = useState<Omit<LiveBoards, 'activity'>>({ boards: undefined, updated: new Set(), changedAt: undefined, connection: 'connecting', server: undefined });
+  const [activity] = useState(() => new ActivityStore());
 
   useEffect(() => {
     const source = new EventSource('events');
@@ -44,15 +48,17 @@ export function useLiveBoards(): LiveBoards {
     const read = <T>(event: Event) => JSON.parse((event as MessageEvent<string>).data) as T;
 
     source.addEventListener('hello', (event) => {
-      const { pid, startedAt, boards } = read<ServerInfo & BoardsEvent>(event);
+      const { pid, startedAt, boards, activity: entries } = read<ServerInfo & BoardsEvent & { activity?: unknown }>(event);
       setState((shown) => ({ ...shown, server: { pid, startedAt } }));
+      activity.receive({ type: 'hello', entries });
       receive({ boards });
     });
     source.addEventListener('snapshot', (event) => receive(read<BoardsEvent>(event)));
+    source.addEventListener('activity', (event) => activity.receive({ type: 'entry', entry: read<unknown>(event) }));
     source.addEventListener('open', () => setConnection('live'));
     source.addEventListener('error', () => setConnection(source.readyState === EventSource.CLOSED ? 'lost' : 'reconnecting'));
     return () => source.close();
-  }, []);
+  }, [activity]);
 
-  return state;
+  return { ...state, activity };
 }

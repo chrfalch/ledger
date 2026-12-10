@@ -1,5 +1,7 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import type { TaskBoard } from '../../tools/ledger/board.ts';
+import { filteredOut, type ActivityEntry, type ActivityStore } from './activity.ts';
+import { ActivityConsole } from './activity.tsx';
 import { useAddress } from './address.ts';
 import { ConnectionDot } from './connection.tsx';
 import { useLiveBoards, type LiveBoards } from './events.ts';
@@ -45,13 +47,16 @@ function RepoPicker({ boards, live }: { boards: Record<string, TaskBoard>; live:
   // What the chosen repo opens with; TaskOnlyApp owns the state from then on.
   const [initial, setInitial] = useState(loaded.address);
   const [unknownTask, setUnknownTask] = useState(loaded.unknownTask);
+  const [openedFrom, setOpenedFrom] = useState<ActivityEntry>();
   const shown = repos.find((r) => r.repo === initial.repo) ?? repos[0];
   if (!shown) return <p className="muted empty canvas-note">Ledger has no tasks yet.</p>;
 
-  const chooseRepo = (next: string) => {
-    setInitial(freshAddress(next));
+  const openAddress = (address: Address, from?: ActivityEntry) => {
+    setInitial(address);
     setUnknownTask(undefined);
+    setOpenedFrom(from);
   };
+  const chooseRepo = (next: string) => openAddress(freshAddress(next));
   // The addressed repo can leave in a live update; the repo shown instead starts afresh, not with its state.
   if (shown.repo !== initial.repo) chooseRepo(shown.repo);
   const forgetUnknownTask = () => setUnknownTask(undefined);
@@ -92,6 +97,10 @@ function RepoPicker({ boards, live }: { boards: Record<string, TaskBoard>; live:
       repos={loaded.repos}
       unknownTask={unknownTask}
       onPickTask={forgetUnknownTask}
+      boards={boards}
+      activity={live.activity}
+      openedFrom={openedFrom}
+      onOpenElsewhere={openAddress}
     />
   );
 }
@@ -104,6 +113,12 @@ interface Props {
   repos: AddressRepo[];
   unknownTask: string | undefined;
   onPickTask: () => void;
+  boards: Record<string, TaskBoard>;
+  activity: ActivityStore;
+  /** The activity entry whose click opened this repo, if one did. */
+  openedFrom: ActivityEntry | undefined;
+  /** Opens another repo at this address, from the activity entry clicked; TaskOnlyApp shows one repo only. */
+  onOpenElsewhere: (address: Address, from: ActivityEntry) => void;
 }
 
 /** A link to a parent task opens on that task and its children only. */
@@ -111,7 +126,7 @@ const linkedParent = (slug: string | undefined, board: TaskBoard): string | unde
   board.tasks.some((t) => t.slug === slug && t.children.length > 0) ? slug : undefined;
 
 /** One repo's board, tree and graph, with the detail panel beside them. */
-export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask, onPickTask }: Props) {
+export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask, onPickTask, boards, activity, openedFrom, onOpenElsewhere }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const layout = useLayout(rootRef);
   const [panelSize, setPanelSize] = useState<PanelSize>(() => initialPanelSize(initial));
@@ -144,6 +159,11 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
     if (size === 'closed') panelToggle.current?.focus();
     setPanelSize(size);
   };
+  // Another repo's task opens in the view shown now, not that repo's default view.
+  const openActivity = (entry: ActivityEntry) => {
+    if (entry.repo === repo.repo) select(entry.slug);
+    else onOpenElsewhere({ ...freshAddress(entry.repo), tab: view, task: entry.slug, panel: true }, entry);
+  };
   const showOnlyParent = (slug: string) => {
     setOnlyParent(slug);
     if (view === 'tree') setView('graph');
@@ -172,53 +192,64 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
         {notice}
       </header>
       <main className="canvas">
-        {view === 'tree' ? (
-          <TaskTreeView
-            board={board}
-            selected={selected}
-            onSelect={select}
-            filter={statusFilter}
-            onFilter={setStatusFilter}
-            labelFilter={labelFilter}
-            onLabelFilter={setLabelFilter}
-            collapsed={collapsed}
-            onCollapse={setCollapsed}
-          />
-        ) : view === 'graph' ? (
-          <TaskGraphView
-            board={board}
-            layout={layout}
-            panelOpen={panelOpen}
-            selected={selected}
-            onSelect={select}
-            onlyParent={parent}
-            onOnlyParent={setOnlyParent}
-            filter={statusFilter}
-            onFilter={setStatusFilter}
-            stateFilter={stateFilter}
-            onStateFilter={setStateFilter}
-            labelFilter={labelFilter}
-            onLabelFilter={setLabelFilter}
-            query={query}
-            onQuery={setQuery}
-          />
-        ) : (
-          <TaskBoardView
-            board={board}
-            selected={selected}
-            onSelect={select}
-            onlyParent={parent}
-            onOnlyParent={setOnlyParent}
-            filter={statusFilter}
-            onFilter={setStatusFilter}
-            stateFilter={stateFilter}
-            onStateFilter={setStateFilter}
-            labelFilter={labelFilter}
-            onLabelFilter={setLabelFilter}
-            query={query}
-            onQuery={setQuery}
-          />
-        )}
+        <div className="canvas-view">
+          {view === 'tree' ? (
+            <TaskTreeView
+              board={board}
+              selected={selected}
+              onSelect={select}
+              filter={statusFilter}
+              onFilter={setStatusFilter}
+              labelFilter={labelFilter}
+              onLabelFilter={setLabelFilter}
+              collapsed={collapsed}
+              onCollapse={setCollapsed}
+            />
+          ) : view === 'graph' ? (
+            <TaskGraphView
+              board={board}
+              layout={layout}
+              panelOpen={panelOpen}
+              selected={selected}
+              onSelect={select}
+              onlyParent={parent}
+              onOnlyParent={setOnlyParent}
+              filter={statusFilter}
+              onFilter={setStatusFilter}
+              stateFilter={stateFilter}
+              onStateFilter={setStateFilter}
+              labelFilter={labelFilter}
+              onLabelFilter={setLabelFilter}
+              query={query}
+              onQuery={setQuery}
+            />
+          ) : (
+            <TaskBoardView
+              board={board}
+              selected={selected}
+              onSelect={select}
+              onlyParent={parent}
+              onOnlyParent={setOnlyParent}
+              filter={statusFilter}
+              onFilter={setStatusFilter}
+              stateFilter={stateFilter}
+              onStateFilter={setStateFilter}
+              labelFilter={labelFilter}
+              onLabelFilter={setLabelFilter}
+              query={query}
+              onQuery={setQuery}
+            />
+          )}
+        </div>
+        <ActivityConsole
+          activity={activity}
+          repo={repo.repo}
+          boards={boards}
+          selected={selected}
+          onOpen={openActivity}
+          filteredOut={(slug) => filteredOut(board.tasks, slug, view, { parent, status: statusFilter, state: stateFilter, labels: labelFilter })}
+          focusEntry={openedFrom}
+        />
       </main>
       {panelOpen && (
         <section id={PANEL_ID} className="panel" aria-label="Details">
