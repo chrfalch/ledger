@@ -12,6 +12,10 @@ implementation, and return short reports.
 
 <img src="docs/ledger-demo.svg" width="800" alt="A Claude Code session with ledger. You type /ledger:go offline-queue-loss. The agent moves into the task's worktree, loads the ledger and proposes a three-step plan. You type yes, and the plan goes into the ledger. Helper agents find the cause, write a test that fails, write the fix and review it. The agent stops at a clear point. You type /ledger:next, and a fresh session loads the ledger and finishes step 3. The agent asks to commit and open a pull request. You type yes, and the pull request opens.">
 
+`ledger serve` also draws your tasks as a graph in the browser, here while an agent plans a parent task and works through its children:
+
+<img src="docs/ledger-graph-demo.gif" width="800" alt="The ledger task graph in a browser, above a terminal where a Claude Code session drives it; each command appears in the terminal as its change appears in the graph. You ask for a small to-do list app, split into tasks. The parent task todo-app, Build a small to-do list app, appears and fills with seven child tasks, one at a time, as the agent runs ledger task new, ledger tree add and ledger tree depends for each, with arrows from each task to the tasks that wait for it: data-model first, then add-items, due-dates and sync side by side, then complete-items and reminders, and release last. You answer yes. data-model starts with ledger go; helper agents report its new tests failing, then passing, and the reviewer accepts it. It goes through step 1 and step 2, opens PR 12 with gh pr create and ledger task pr, and turns green as Done when ledger task retire runs. ledger tree ready lists add-items, due-dates and sync, which then work at the same time, and their arrows turn green as each one is done. complete-items and reminders follow, then release. When all seven are done, todo-app turns Done too, and the agent reports 7 child tasks and 7 PRs merged.">
+
 ## How you use it
 
 Most of the time you do four things. You start the task, approve the plan with
