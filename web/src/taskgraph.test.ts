@@ -583,6 +583,20 @@ describe('taskGraph', () => {
     test('only-parent shows the parent and every child, those past the limit too', () => {
       assert.deepEqual(shownTasks(graphOf(tasks, { onlyParent: 'parent' })), ['kid', 'old', 'parent']);
     });
+
+    test('only-parent draws a child that is itself a parent as an open nest with its children', () => {
+      const nested = [
+        task('top', { children: [child('mid'), child('side')] }),
+        task('mid', { parent: 'top', children: [child('leaf'), child('leaf2')] }),
+        task('side', { parent: 'top' }),
+        task('leaf', { parent: 'mid' }),
+        task('leaf2', { parent: 'mid' }),
+      ];
+      const graph = graphOf(nested, { onlyParent: 'top' });
+      assert.deepEqual(shownTasks(graph), ['leaf', 'leaf2', 'mid', 'side', 'top']);
+      const mid = graph.nodes.find((n) => n.type === 'task' && n.data.task.slug === 'mid');
+      assert.deepEqual(mid?.type === 'task' && mid.data.nest, { children: 2, collapsed: false });
+    });
   });
 
   describe('focus', () => {

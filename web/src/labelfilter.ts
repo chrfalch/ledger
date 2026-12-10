@@ -21,11 +21,15 @@ export const taskShown = (task: Pick<BoardTask, 'column' | 'labels'>, status: St
 // a view offers only the labels of tasks it can show, so no chip ticks away every card
 /**
  * The tasks a view shows before any filter. The tree shows every task. The board leaves out retired
- * children past the limit, unless "Only <slug> and its children" shows them.
+ * children past the limit, unless "Only <slug> and its children" shows them. That focus shows the
+ * whole subtree, so a child that is itself a parent comes with its own children.
  */
 export function viewTasks<T extends Pick<BoardTask, 'slug' | 'parent' | 'pastLimit'>>(tasks: T[], view: 'board' | 'tree', onlyParent: string | undefined): T[] {
   if (view === 'tree') return tasks;
-  return onlyParent ? tasks.filter((t) => t.slug === onlyParent || t.parent?.slug === onlyParent) : tasks.filter((t) => !t.pastLimit);
+  if (!onlyParent) return tasks.filter((t) => !t.pastLimit);
+  const inside = new Set([onlyParent]);
+  for (const slug of inside) for (const t of tasks) if (t.parent && !t.parent.elsewhere && t.parent.slug === slug) inside.add(t.slug);
+  return tasks.filter((t) => inside.has(t.slug));
 }
 
 // the column chips and the summary line count every column, so ticking one changes no count
