@@ -1525,7 +1525,10 @@ Decided 2026-12-02:
   keeps "Close", and it launches the child itself; a `t3_thread_launch`
   the model calls needs the operator's answer, also with `dispatch.auto`;
   revised by D81 on 2026-12-10: in a `--new-thread` run, "Start here" opens
-  a new T3 thread on this machine, and nothing starts in this session)
+  a new T3 thread on this machine, and nothing starts in this session;
+  revised by D82 on 2026-12-10: a machine with no T3 project for the repo
+  is a candidate when T3 can set one up there, and the add-on sets it up
+  before the launch)
   `/ledger:go` and
   `/ledger-t3:fleet` may start a backlog task on
   another machine. In T3, the ledger-t3 add-on's hook first asks T3 Code
@@ -1534,7 +1537,7 @@ Decided 2026-12-02:
   answers.
   It writes the result to `~/.claude/ledger-live.json`, the live file:
   `{writtenAt, here, environments: {<id>: {reachable, busy, projects:
-  [{id, repoKey}]}}}`. `busy` counts threads that are running, starting,
+  [{id, repoKey, title?, projectIcon?, faviconPath?}]}}}`. `busy` counts threads that are running, starting,
   preparing or queued; a waiting thread waits on a person and does not
   count. The link status `reachable` marks a machine reachable, and
   `unreachable` marks it not reachable; any other status leaves its
@@ -1552,7 +1555,8 @@ Decided 2026-12-02:
   3. `dispatch.hosts` in the fleet settings (D75) names it with a
      `runtimeMode`.
   4. The live file is fresh and lists its environment as reachable.
-  5. It has a T3 project whose repo key is the task's key or an alias.
+  5. It has a T3 project whose repo key is the task's key or an alias, or
+     T3 can set one up there (D82).
   6. Its record's free space is above its own warning level, `diskWarnGb`.
   7. For a heavy task, its record has at least `dispatch.heavyMinMemoryGb`
      of memory. The default is 32 GB.
@@ -1636,9 +1640,8 @@ Decided 2026-12-02:
   retry command, `--here` included. A task active on a host whose
   environment a fresh live file lists as not reachable shows
   `host offline` in `ledger list` and `ledger show`;
-  `ledger go` refuses it and never moves it. No machine clones a repo for a
-  task started from another machine: a machine with no T3 project for the
-  repo is no candidate. The core plugin runs no pick and knows neither
+  `ledger go` refuses it and never moves it. A machine with no T3 project
+  for the repo gets one before the launch, as D82 says. The core plugin runs no pick and knows neither
   `--dispatch` nor `--here`. It hands each `/ledger:go` to the add-on in the
   state key `ledger.goStart` (the `GoStart` type): once after its checks,
   before `ledger go`, where the add-on may stop the run with go.md lines or
@@ -1656,8 +1659,7 @@ Decided 2026-12-02:
   The allow list stays on each machine and is not synced, because which
   machines this machine may start work on, and with what runtime mode, is
   this machine's choice. A task never moves off an offline host, because its
-  worktree and claim are there. Cloning on a remote machine waits for its
-  own task. The hook queues `go <slug>` because a model that skipped that
+  worktree and claim are there. The hook queues `go <slug>` because a model that skipped that
   step left a dispatched thread stopped, with no person there to type it.
 - **D69** (revised by D71 on 2026-12-06: a child that its parent's run
   started sends the question itself to that thread; any other child sends
@@ -1900,6 +1902,59 @@ Decided 2026-12-06:
   start it. A new thread keeps the asking thread free for the next request.
   A silent start in this session would take that thread after the operator
   asked for a new one.
+- **D82** A machine with no T3 project for the task's repo can still take
+  the task, when T3 can set one up there. `ledger dispatch pick` then gives
+  that machine a `setup` in place of a project: the repo's keys, the
+  folder, whether to clone, the clone address when it clones, and a title
+  and icon. The folder is the checkout the machine's host record names,
+  else `<reposFolder>/<repo label>` there, the folder `ledger go` would
+  clone to. Each host record now carries its `reposFolder` for this. The
+  title and icon are those of the repo's project on another machine, this
+  one first; the title falls back to the repo name. Such a machine ranks as
+  any other. It stays out, with a reason, when it has no checkout and the
+  repo has no remote or one that is a local path, when its record has no
+  `reposFolder`, or when the key names no folder inside it. Right before
+  `t3_thread_launch`, ledger-t3's own code lists that machine's projects
+  again. A project of the repo there, in any folder, is used as it is. A
+  project in the folder is used only for a repo with no remote, when T3
+  names no repo for it. Any other project there, of another repo or of
+  none, launches nothing, as that folder is no checkout of the repo. A
+  list that is not whole launches nothing too. Otherwise it registers the
+  folder with `t3_project_create`, then reads the new project back, for up
+  to 3 seconds until T3 names its repo, and checks that the repo is this
+  one, or none for a repo with no remote. A setup that clones registers
+  first, and clones with `t3_project_clone` only when that fails, then
+  registers and checks again. A folder that T3 reads as anything but a
+  checkout of the repo loses the project the register made, unless the
+  list showed that project, and launches nothing. It sets the icon with
+  `t3_project_update`. A failed clone or register launches nothing, says
+  which machine and why, with both errors when the clone followed a failed
+  register, and tries no other machine. A failed icon still launches and
+  says so. Only `/ledger:go <slug> --dispatch` launches the operator's pick
+  of such a machine: the hook refuses the model's own `t3_thread_launch`
+  for it, and keeps the pick. The approval records that its pick needs a
+  setup, so a later offer of the task cannot turn that refusal off. Each
+  host record names its `reposFolder` on every write, the hub address's
+  too. Decided on 2026-12-10. Reason: a task could start only on
+  a machine where someone had already made the project by hand, so a free
+  machine sat idle. The setup runs in hook code, not in text the model
+  follows, so it happens the same way every time and only for the machine
+  the pick chose; the model's own launch would name a project of its
+  choosing. Ranking it the same keeps the pick about room, not about what
+  was set up before. A setup failure usually needs a person, such as for
+  access to the repo, and a silent move to another machine would hide it.
+  The host record names only the repos of active tasks, so the folder may
+  hold a checkout from an earlier `ledger go`, or from a clone whose
+  register failed. A clone into it would fail every time, so the register
+  comes first, and the next launch after such a failure uses that checkout.
+  A partial list could hide the repo's project, and a setup beside it would
+  make a second one. T3 answers a create before it names the new project's
+  repo, so only the read-back can tell what the folder holds; it also
+  catches a host record whose folder now holds another repo. A project with
+  no repo in the folder of a repo with a remote is no checkout of it, so it
+  is never used. An approval read against the latest offer could let a
+  hand-made launch through after a newer pick of the task named a machine
+  with a project.
 
 ## 15. From today to this spec
 

@@ -31,6 +31,8 @@ import {
   labelsOf,
   launchedMessage,
   launchFailedMessage,
+  launchNeedsSetupMessage,
+  launchUnpickedMessage,
   machineCheckFailedMessage,
   newThreadLine,
   newThreadMixMessage,
@@ -55,6 +57,8 @@ import {
   parentRunFailedMessage,
   parentRunLines,
   pickWithoutTaskMessage,
+  projectSetUpNote,
+  projectSetupFailedMessage,
   quickNotStartedMessage,
   quickMachineLine,
   quickStartedMessage,
@@ -66,7 +70,7 @@ import {
   startedCleanupFailedMessage,
   startOnOption,
 } from './instructions'
-import { environmentLinks, launchT3Thread, readLiveMachines, type LaunchSite, type LiveMachines } from './t3'
+import { environmentLinks, launchT3Thread, readLiveMachines, setupProject, stripTrailingSlash, type LaunchSite, type LiveMachines } from './t3'
 
 type GoStart = NonNullable<PluginState['ledger']['goStart']>
 type StartRun = Extract<GoStart, { phase: 'start' }>
@@ -314,13 +318,29 @@ type LaunchOutcome = { launched: boolean; threadId?: string }
  */
 async function launchOn($: EngineInterface, site: LaunchSite, task: DispatchTask, outcome: LaunchOutcome = { launched: false }, from?: string): Promise<string> {
   const launched = await launchPassed($, site, { title: task.slug, text: relayedGo(task, from), pass: { target: launchTarget(task) } }, outcome)
-  return 'error' in launched ? launchFailedMessage(task.slug, site.host, launched.error) : launchedMessage(task, site.host, launched.thread, from)
+  if ('thread' in launched) return withNote(launchedMessage(task, site.host, launched.thread, from), launched.note)
+  return launchFailedMessage(task.slug, site.host, 'error' in launched ? launched.error : launched.notSetUp)
 }
+
+const withNote = (text: string, note: string | undefined): string => (note === undefined ? text : `${text} ${note}`)
 
 type SelfLaunchKey = { target: string } | { message: string }
 
 /**
- * Starts `text` in a new T3 thread at `site`. The pick and the offer are used up by now, so `pass` lets this launch by the
+ * The project of `site` to launch in: the one the pick named, or the one T3 sets up there first, with a note on that setup
+ * for the launch's text; why there is none, when the setup failed.
+ */
+async function siteProject($: EngineInterface, site: LaunchSite): Promise<{ projectId: string; note?: string } | { notSetUp: string }> {
+  if (!('setup' in site)) return { projectId: site.projectId }
+  const { setup, host } = site
+  const project = await setupProject($, site.environmentId, setup)
+  if ('error' in project) return { notSetUp: projectSetupFailedMessage(setup.repoKey, host, project.error) }
+  return { projectId: project.projectId, ...(project.setUp === undefined ? {} : { note: projectSetUpNote(setup, host, project.setUp) }) }
+}
+
+/**
+ * Starts `text` in a new T3 thread at `site`, after T3 set up the project there when the pick asks for one; `notSetUp`, with
+ * nothing launched, when that failed. The pick and the offer are used up by now, so `pass` lets this launch by the
  * t3_thread_launch hook, which the engine runs for it. `outcome.launched` turns true once T3 started the thread, with the
  * thread's id when T3 gave one, so that a caller knows a thread runs even when the cleanup after it throws.
  */
@@ -329,13 +349,16 @@ async function launchPassed(
   site: LaunchSite,
   { title, text, pass }: { title: string; text: string; pass: SelfLaunchKey },
   outcome: LaunchOutcome,
-): Promise<{ thread: string } | { error: string }> {
+): Promise<{ thread: string; note?: string } | { error: string } | { notSetUp: string }> {
+  const project = await siteProject($, site)
+  if ('notSetUp' in project) return project
   await $.state.set(selfLaunch, { sessionId: await $.session.id(), environmentId: site.environmentId, ...pass })
   try {
-    const launched = await launchT3Thread($, site, title, text)
+    const launched = await launchT3Thread($, { ...site, projectId: project.projectId }, title, text)
     outcome.launched = !('error' in launched)
-    if (!('error' in launched) && launched.threadId !== undefined) outcome.threadId = launched.threadId
-    return launched
+    if ('error' in launched) return launched
+    if (launched.threadId !== undefined) outcome.threadId = launched.threadId
+    return { thread: launched.thread, ...(project.note === undefined ? {} : { note: project.note }) }
   } finally {
     await $.state.set(selfLaunch, null)
   }
@@ -548,8 +571,6 @@ async function withLaunchNote($: EngineInterface, text: string, parent: string, 
   return noted.ok ? text : `${text} ${launchNotRecordedMessage(task.slug, parent, noted.error)}`
 }
 
-const stripTrailingSlash = (folder: string): string => (folder.length > 1 ? folder.replace(/\/+$/, '') || '/' : folder)
-
 /** This machine as the launch site of work in the repo `key`: its T3 project of that repo, or none when T3 lists none. */
 function localSite(live: LiveMachines, { host, model, provider, runtimeMode }: LocalPick, repo: { key: string }): HereSite | undefined {
   const key = repo.key.toLowerCase()
@@ -564,18 +585,21 @@ function localSite(live: LiveMachines, { host, model, provider, runtimeMode }: L
 /**
  * Uses up the approval of a model's T3 launch of /ledger:go `target` --here on the machine `environmentId`: the operator's
  * "Start on <host>" pick of that machine, for the task the pick resolved. It holds only while this session's latest offer
- * is of that task, as a newer pick of another task, or of none, ends the pick. False, using up nothing, when there is none.
+ * is of that task, as a newer pick of another task, or of none, ends the pick. Why the launch is refused, using up
+ * nothing, when there is none, or when the approved pick sets up the project there first, which only /ledger:go
+ * --dispatch does: the model's launch names a project of its own choosing. The approval says so itself, as a later offer
+ * of the task may pick another machine, or name this one no more.
  */
-export async function takeDispatch($: EngineInterface, target: string, environmentId: unknown): Promise<boolean> {
+export async function takeDispatch($: EngineInterface, target: string, environmentId: unknown): Promise<string | undefined> {
   const sessionId = await $.session.id()
   const { value: approved } = await $.state.get(dispatchApproved)
   const { value: offer } = await $.state.get(dispatchOffer)
-  const offered = offer?.sessionId === sessionId && targetOf(offer.task) === target
-  const picked = offered && approved?.token === DISPATCH && targetOf(approved.task) === target && approved.environmentId === environmentId
-  if (!picked) return false
+  if (offer?.sessionId !== sessionId || targetOf(offer.task) !== target) return launchUnpickedMessage(target)
+  if (approved?.token !== DISPATCH || targetOf(approved.task) !== target || approved.environmentId !== environmentId) return launchUnpickedMessage(target)
+  if (approved.setupOn !== undefined) return launchNeedsSetupMessage(approved.slug, approved.setupOn)
   await $.state.set(dispatchApproved, null)
   await writeOffer($, null)
-  return true
+  return undefined
 }
 
 /** The first line T3 Code puts on a message another thread's agent sent, as t3_thread_launch and t3_thread_send do. */
@@ -664,15 +688,24 @@ async function dispatchPicked($: EngineInterface, asked: ToolCallResult<'AskUser
     offer.pick.environmentId !== shown.pick.environmentId ||
     launchTarget(offer.task) !== launchTarget(shown.task)
   if (replaced) return null
-  if (labelsOf(startOnOption(shown.pick.host)).includes(picked.answer)) return { slug: shown.slug, token: DISPATCH, environmentId: shown.pick.environmentId, task: shown.task }
+  if (labelsOf(startOnOption(shown.pick.host)).includes(picked.answer)) return dispatchApproval(shown, shown.pick)
   if (labelsOf(START_HERE_OPTION).includes(picked.answer)) return pickedHere($, shown)
   const named = namedMachine(picked.answer, shown)
   if (named === undefined) return null
   const { pick, reason } = named
   if (pick.here) return pickedHere($, shown)
   await writeOffer($, { ...shown, pick, overridden: reason })
-  return { slug: shown.slug, token: DISPATCH, environmentId: pick.environmentId, task: shown.task }
+  return dispatchApproval(shown, pick)
 }
+
+/** The operator's pick of `pick` for the task of `shown`, as --dispatch approves it. */
+const dispatchApproval = (shown: Offer, pick: DispatchPick | HereSite): Approval => ({
+  slug: shown.slug,
+  token: DISPATCH,
+  environmentId: pick.environmentId,
+  task: shown.task,
+  ...('setup' in pick ? { setupOn: pick.host } : {}),
+})
 
 /**
  * What a pick of this machine approves: --here, or for a --new-thread run --dispatch to a new thread here, which the offer
@@ -796,7 +829,8 @@ async function launchQuick($: EngineInterface, site: LaunchSite, request: string
   const outcome: LaunchOutcome = { launched: false }
   try {
     const launched = await launchPassed($, site, { title: quickTitle(request), text, pass: { message: text } }, outcome)
-    return 'error' in launched ? quickNotStartedMessage(`On ${site.host}, T3 answered: ${launched.error}`) : quickStartedMessage(site.host, launched.thread)
+    if ('thread' in launched) return withNote(quickStartedMessage(site.host, launched.thread), launched.note)
+    return quickNotStartedMessage('error' in launched ? `On ${site.host}, T3 answered: ${launched.error}` : launched.notSetUp)
   } catch (error) {
     return outcome.launched ? quickStartedMessage(site.host, outcome.threadId ?? 'a new thread') : quickNotStartedMessage(message(error))
   }

@@ -1,4 +1,5 @@
-import { launchTarget, relayedGo, type DispatchCandidate, type DispatchTask } from './cli'
+import { launchTarget, relayedGo, type DispatchCandidate, type DispatchTask, type ProjectSetup } from './cli'
+import type { SetUp } from './t3'
 
 /** The line the ledger mod puts in the arguments of go.md and next.md when nothing starts the new session by itself. */
 export const CONTINUE_TYPED = 'continue: typed'
@@ -176,7 +177,7 @@ Every pick starts the task in a new thread. Never run
 \`--dispatch\` only for the pick the operator made. ${ON_ONLY_OPERATOR}`
 
 // bin/ledger and T3 errors may end without a period.
-const sentence = (text: string): string => text.replace(/[.\s]*$/, '.')
+export const sentence = (text: string): string => text.replace(/[.\s]*$/, '.')
 
 /** A model's /ledger:go --on, which only the operator may type. */
 export const onByModelMessage = (target: string): string =>
@@ -261,6 +262,16 @@ export const launchedMessage = (task: DispatchTask, host: string, thread: string
 export const launchFailedMessage = (slug: string, host: string, error: string): string =>
   `Could not start ${slug} on ${host}. ${sentence(error)} No new T3 thread was opened. Nothing was started.`
 
+/** Why a launch on `host`, which had no T3 project for the repo, did not start: T3 could not set one up there. */
+export const projectSetupFailedMessage = (repoKey: string, host: string, error: string): string =>
+  `T3 could not set up a project for ${repoKey} on ${host}: ${error}`
+
+/** Said after a launch on `host` that T3 first set up the project of the repo for; `iconError` when its icon was not set. */
+export const projectSetUpNote = ({ repoKey, workspaceRoot }: ProjectSetup, host: string, { cloned, iconError }: SetUp): string => {
+  const made = cloned ? `cloned ${repoKey} to ${workspaceRoot} and made it a project` : `made a project of the checkout ${workspaceRoot}`
+  return `On ${host}, T3 first ${made}.${iconError === undefined ? '' : ` Its icon was not set. ${sentence(iconError)}`}`
+}
+
 export const dispatchFailedMessage = (target: string, error: string): string =>
   `Could not start ${target} on the machine offered for it. ${sentence(error)} Nothing was started.`
 
@@ -288,6 +299,10 @@ export const offeredTaskChangedMessage = (target: string): string =>
 
 export const pickWithoutTaskMessage = (target: string, host: string): string =>
   `ledger dispatch pick picked ${host} for ${target} but named no task to start there, so nothing was started here or there.`
+
+/** Why a model's own T3 launch of the operator's pick of `host` for `slug` is refused: `host` has no project of the repo yet. */
+export const launchNeedsSetupMessage = (slug: string, host: string): string =>
+  `${host} has no T3 project for the repo of ${slug} yet, and a launch made by hand would start ${slug} in whatever project it names. Nothing was launched, and the operator's pick of ${host} still stands. Run /ledger:go ${slug} --dispatch: it sets the project up on ${host} first, then starts ${slug} there.`
 
 export const launchUnpickedMessage = (target: string): string =>
   `A thread that runs /ledger:go ${target} --here starts ${target} on its machine, and the operator did not pick that machine for ${target}, or the machine offered for it changed after the pick. Nothing was launched. Run ledger dispatch pick for it again and ask the operator where to start it. The launch's message names the task as <task.slug>@<task.key> from the pick.`

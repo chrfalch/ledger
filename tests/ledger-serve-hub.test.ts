@@ -531,6 +531,35 @@ test('setThisHostServeHub writes a record for this machine when it has none yet'
   assert.equal(store.hosts.read('mini-m4')?.serveHub, HUB_URL);
 });
 
+test('setThisHostServeHub names the repos folder of this machine in its record, also in one written before records named it, and none for an invalid setting', (t) => {
+  const h = home(t);
+  settings(h, { host: 'mini-m4' });
+  const store = fileStore(ledgerPaths(h));
+  store.hosts.write(record('mini-m4', { freeGb: 12 }));
+  assert.equal(setThisHostServeHub(store, h, HUB_URL), true);
+  assert.equal(store.hosts.read('mini-m4')?.reposFolder, path.join(h, 'repos'));
+
+  const fresh = home(t);
+  settings(fresh, { host: 'mini-m4', reposFolder: '~/src' });
+  const freshStore = fileStore(ledgerPaths(fresh));
+  assert.equal(setThisHostServeHub(freshStore, fresh, HUB_URL), true);
+  assert.equal(freshStore.hosts.read('mini-m4')?.reposFolder, path.join(fresh, 'src'));
+
+  const invalid = home(t);
+  settings(invalid, { host: 'mini-m4', reposFolder: 'src' });
+  const invalidStore = fileStore(ledgerPaths(invalid));
+  assert.equal(setThisHostServeHub(invalidStore, invalid, HUB_URL), true);
+  assert.deepEqual(invalidStore.hosts.read('mini-m4'), { host: 'mini-m4', claims: [], repos: {}, serveHub: HUB_URL, writtenAt: invalidStore.hosts.read('mini-m4')?.writtenAt });
+
+  const turned = home(t);
+  settings(turned, { host: 'mini-m4', reposFolder: '~/src' });
+  const turnedStore = fileStore(ledgerPaths(turned));
+  assert.equal(setThisHostServeHub(turnedStore, turned, HUB_URL), true);
+  settings(turned, { host: 'mini-m4', reposFolder: 'src' });
+  assert.equal(setThisHostServeHub(turnedStore, turned, undefined), true);
+  assert.equal(turnedStore.hosts.read('mini-m4')?.reposFolder, undefined, 'a setting that turned invalid drops the folder the record named');
+});
+
 test('checkThisHostServeHub fails as setThisHostServeHub would on a machine with no host label, and writes nothing either way', (t) => {
   const h = home(t);
   settings(h, { host: 'Not A Label' });

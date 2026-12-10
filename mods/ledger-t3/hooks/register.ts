@@ -36,7 +36,6 @@ import {
   instructionLeftOutMessage,
   isQuickWork,
   LAUNCH_FROM_SUBAGENT,
-  launchUnpickedMessage,
   NEW_THREAD_FIELD,
   newTaskNotQueuedMessage,
   notQueuedInT3Message,
@@ -534,8 +533,8 @@ export const register: Register = on => {
   }).catch(async ($, e, next) => next(e))
 
   // The receiving machine runs a launch's /ledger:go --here with no pick of its own, so only this mod's own launch passes,
-  // or a launch to the machine the operator picked. Any other task start is refused: its thread records no started-by,
-  // so the child's questions would never reach the parent.
+  // or a launch to the machine the operator picked, when T3 has the task's project there already. Any other task start is
+  // refused: its thread records no started-by, so the child's questions would never reach the parent.
   on('tool.call', { tool: 'mcp__t3-code__t3_thread_launch' }, async ($, e, next) => {
     const message = typeof e.message === 'string' ? e.message.trim() : undefined
     // Quick work has no pick a model could answer, so only this mod's own launch of it passes.
@@ -547,7 +546,8 @@ export const register: Register = on => {
     // Before the approval is checked, so that a subagent cannot use up the main session's pick.
     if (e.agentId !== undefined) return { deny: LAUNCH_FROM_SUBAGENT }
     if (await takeSelfLaunch($, { target }, e.environmentId)) return next(e)
-    return (await takeDispatch($, target, e.environmentId)) ? next(e) : { deny: launchUnpickedMessage(target) }
+    const refused = await takeDispatch($, target, e.environmentId)
+    return refused === undefined ? next(e) : { deny: refused }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
 
   // A child task its parent's thread started asks that thread, which answers for the operator, and waits for its reply.

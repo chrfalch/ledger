@@ -32,6 +32,36 @@ test('dispatch live refuses a snapshot of the wrong shape and writes nothing', a
   }
 });
 
+const withProject = (fields: object) => ({ 'env-desk': { ...environments['env-desk'], projects: [{ id: 'p-desk', repoKey: 'github.com/me/app', ...fields }] } });
+
+test('dispatch live keeps the title, icon and favicon path of a project', async (t) => {
+  const h = home(t);
+  const fields = { title: 'App', projectIcon: { kind: 'lucide', name: 'rocket', color: '#ff8800' }, faviconPath: 'public/favicon.ico' };
+  for (const projectIcon of [fields.projectIcon, { kind: 'emoji', emoji: 'x' }, { kind: 'monogram', text: 'AP' }]) {
+    ok(await run(h, h, 'dispatch', 'live', JSON.stringify({ here: 'env-desk', environments: withProject({ ...fields, projectIcon }) }), '--json'));
+    assert.deepEqual(JSON.parse(readFileSync(liveFile(h), 'utf8')).environments, withProject({ ...fields, projectIcon }));
+  }
+});
+
+test('dispatch live refuses a project whose title, icon or favicon path has the wrong type', async (t) => {
+  const h = home(t);
+  for (const fields of [
+    { title: 3 }, { faviconPath: 5 }, { projectIcon: 'rocket' }, { projectIcon: { name: 'rocket' } },
+    { projectIcon: { kind: 'svg' } }, { projectIcon: { kind: 'emoji', emoji: 4 } }, { projectIcon: { kind: 'lucide', name: ['rocket'] } },
+    { projectIcon: { kind: 'monogram', text: 1 } }, { projectIcon: { kind: 'lucide', color: 0 } },
+  ]) {
+    const ran = await run(h, h, 'dispatch', 'live', JSON.stringify({ here: 'env-desk', environments: withProject(fields) }), '--json');
+    assert.notEqual(ran.status, 0, JSON.stringify(fields));
+    assert.equal(existsSync(liveFile(h)), false);
+  }
+});
+
+test('dispatch live treats a null title, icon or favicon path of a project as absent', async (t) => {
+  const h = home(t);
+  ok(await run(h, h, 'dispatch', 'live', JSON.stringify({ here: 'env-desk', environments: withProject({ title: null, projectIcon: null, faviconPath: null }) }), '--json'));
+  assert.deepEqual(JSON.parse(readFileSync(liveFile(h), 'utf8')).environments, withProject({}));
+});
+
 /** A task active on the machine mini, whose host record names the T3 environment env-mini, and its ledger file. */
 function awayOnMini(t: TestContext): { h: string; app: string; file: string } {
   const h = home(t);

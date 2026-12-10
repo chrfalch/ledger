@@ -731,7 +731,9 @@ the path:
 - `"reposFolder"` in `~/.claude/ledger-settings.json`, such as
   `{"reposFolder": "~/src"}`, sets the folder to clone into. Without it, the
   folder is `~/repos`. It must be an absolute path, or one that starts with
-  `~`.
+  `~`. This machine's host record names the folder, so that a task started
+  from another machine can be cloned here; see
+  [Starting a task on another machine](#starting-a-task-on-another-machine).
 - The address comes from the repository's key. A key such as
   `github.com/me/app` gives `https://github.com/me/app.git`. A key that is a
   path gives that path. To clone over ssh, map the https address with git's
@@ -803,8 +805,12 @@ A machine can take the task only when all of these hold:
 - Its host record has a T3 environment id.
 - The dispatch settings name it under `"hosts"`.
 - T3 Code reaches it.
-- It has a T3 project for the task's repository. No machine clones a
-  repository for a task started from another machine yet.
+- It has a T3 project for the task's repository, or T3 can make one there.
+  T3 can when the machine's host record names its checkout of the
+  repository. It can also when the repository has a remote on a server, not
+  a local path, and the record names the machine's repos folder. A record
+  that an older ledger wrote names no repos folder, and neither does one
+  whose `"reposFolder"` setting is invalid.
 - Its free disk space is above its own low-disk warning level, which is 10%
   of its disk unless `LEDGER_DISK_WARN_GB` sets it.
 
@@ -812,6 +818,42 @@ This machine can always take the task. Of the machines that can, a machine
 that is not low on disk comes before one that is. Next, the one with the
 fewest running threads wins. Running, starting, preparing and queued threads
 count; a thread that waits for you does not. A tie goes to this machine.
+
+A machine with no T3 project for the repository ranks like any other. Before
+the add-on starts the thread there, it asks T3 Code for that machine's
+projects again. A project of the repository now there, in any folder, is
+used as it is. Otherwise the add-on looks at the folder for the repository:
+the checkout the host record names there, else `<reposFolder>/<repo label>`.
+A project in that folder of another repository, or one T3 names no
+repository for, stops the start: that folder is no checkout of the
+repository. The one exception is a repository with no remote, which T3
+names no repository for, so its project there is used. A slash at the end
+of a folder does not count.
+
+Otherwise T3 makes a project of that folder. When it cannot, and the host
+record names no checkout there, T3 clones the repository into the folder,
+from the address `ledger go` would use, and makes the project after that.
+The add-on then reads the new project back from T3, which names its
+repository a moment after it makes it. It reads again for up to three
+seconds. When T3 names another repository, or, for a repository with a
+remote, still names none, the folder is no checkout of the repository: the
+add-on removes the project T3 just made, and nothing starts. This also
+catches a host record that names a
+folder which now holds another repository. The project gets the title and
+icon of the repository's project on another machine, this one first, else
+the repository's name as its title. The message after the launch says T3 set
+up the project.
+
+When T3 cannot list all of that machine's projects, or the clone or the new
+project fails, nothing starts. The message names the machine and T3's
+answer; when both the new project and the clone after it fail, it gives both
+answers. The task does not move to another machine. When only the icon
+fails, the thread still starts, and the message says the icon was not set.
+
+When you pick a machine whose project T3 must set up first, only
+`/ledger:go <slug> --dispatch` starts the task there. The add-on refuses a
+T3 launch that Claude makes by hand, as that launch would name a project of
+its own choosing.
 
 The dispatch settings are fleet settings: the ledger store keeps one copy
 for every machine, and git storage pushes it to each of them. They look like

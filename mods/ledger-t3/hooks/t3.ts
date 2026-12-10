@@ -1,6 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
-import { ledgerJson, message, type DispatchPick } from './cli'
+import { ledgerJson, message, type ProjectIcon, type ProjectSetup } from './cli'
+import { sentence } from './instructions'
 
 type T3Answer = { value: Record<string, unknown> } | { error: string }
 
@@ -27,7 +28,7 @@ export async function callT3($: EngineInterface, tool: string, args: Record<stri
   }
 }
 
-type LiveProject = { id: string; repoKey: string | null; workspaceRoot?: string }
+type LiveProject = { id: string; repoKey: string | null; workspaceRoot?: string; title?: string; projectIcon?: ProjectIcon; faviconPath?: string }
 type LiveEnvironment = { reachable: boolean; busy: number | null; projects: LiveProject[] }
 export type LiveMachines = { here: string; environments: Record<string, LiveEnvironment> }
 
@@ -43,40 +44,73 @@ const LINK_REACHABLE = new Map<unknown, boolean>([
 /** Waiting threads wait on a person, so they leave a machine free. */
 const BUSY_STATUSES = ['running', 'starting', 'preparing', 'queued']
 
+/** `{[key]: value}` when `value` is a nonempty string, else nothing; T3 gives null for a field a project lacks. */
+const textField = <Key extends string>(key: Key, value: unknown): { [K in Key]?: string } =>
+  // A computed key widens the object to a string index, which this one key is not.
+  (typeof value === 'string' && value !== '' ? { [key]: value } : {}) as { [K in Key]?: string }
+
+const ICON_KINDS: readonly ProjectIcon['kind'][] = ['lucide', 'emoji', 'monogram']
+
+/** T3's icon of a project, with only the fields `ledger dispatch live` takes: one it does not take would refuse the whole snapshot. */
+function iconField(icon: unknown): { projectIcon?: ProjectIcon } {
+  const kind = isRecord(icon) ? ICON_KINDS.find(each => each === icon.kind) : undefined
+  if (!isRecord(icon) || kind === undefined) return {}
+  return { projectIcon: { kind, ...textField('name', icon.name), ...textField('emoji', icon.emoji), ...textField('text', icon.text), ...textField('color', icon.color) } }
+}
+
+/** The repo key T3 names for `project`, in lowercase; null when it names none. */
+function repoKeyOf(project: Record<string, unknown>): string | null {
+  const identity = project.repositoryIdentity
+  return isRecord(identity) && typeof identity.canonicalKey === 'string' && identity.canonicalKey !== '' ? identity.canonicalKey.toLowerCase() : null
+}
+
 function liveProject(project: unknown): LiveProject[] {
   if (!isRecord(project) || typeof project.id !== 'string' || project.id === '') return []
-  const identity = project.repositoryIdentity
-  const key = isRecord(identity) && typeof identity.canonicalKey === 'string' && identity.canonicalKey !== '' ? identity.canonicalKey.toLowerCase() : null
   const root = typeof project.workspaceRoot === 'string' && project.workspaceRoot !== '' ? project.workspaceRoot : undefined
-  return [{ id: project.id, repoKey: key, ...(root === undefined ? {} : { workspaceRoot: root }) }]
+  return [
+    {
+      id: project.id,
+      repoKey: repoKeyOf(project),
+      ...(root === undefined ? {} : { workspaceRoot: root }),
+      ...textField('title', project.title),
+      ...iconField(project.projectIcon),
+      ...textField('faviconPath', project.faviconPath),
+    },
+  ]
 }
 
 /** Bounds the pages read, so that a server whose next cursor never ends cannot keep the hook waiting. */
 const MAX_PROJECT_PAGES = 20
 
+const isCursor = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0
+
 /**
- * Every project T3 lists for `target`, page by page; a page that fails ends the list with the projects before it. T3's
- * cursor is a whole number of 0 or more, and its next cursor is null or missing on the last page.
+ * Every project T3 lists for `target`, page by page; a page that fails ends the list with the projects before it, and
+ * `error` says why the list is not whole, as it does when the pages run past the bound. T3's cursor is a whole number of 0
+ * or more, and its next cursor is null on the last page. Any other next cursor ends the list too: as its last page, or,
+ * when `strict`, as a list that is not whole.
  */
-async function liveProjects($: EngineInterface, target: { environmentId?: string }): Promise<LiveProject[]> {
+async function liveProjects($: EngineInterface, target: { environmentId?: string }, { strict = false } = {}): Promise<{ projects: LiveProject[]; error?: string }> {
   const projects: LiveProject[] = []
   let cursor: number | undefined
   for (let page = 0; page < MAX_PROJECT_PAGES; page++) {
     const answer = await callT3($, 't3_project_list', { ...target, limit: 100, ...(cursor === undefined ? {} : { cursor }) })
-    if ('error' in answer || !Array.isArray(answer.value.projects)) break
+    if ('error' in answer) return { projects, error: answer.error }
+    if (!Array.isArray(answer.value.projects)) return { projects, error: 't3_project_list answered with no list of projects' }
     projects.push(...answer.value.projects.flatMap(liveProject))
     const next = answer.value.nextCursor
-    if (typeof next !== 'number' || !Number.isInteger(next) || next < 0) break
+    if (next === null || (!strict && !isCursor(next))) return { projects }
+    if (!isCursor(next)) return { projects, error: `t3_project_list answered with a next cursor that is no whole number of 0 or more: ${JSON.stringify(next) ?? 'none'}` }
     cursor = next
   }
-  return projects
+  return { projects, error: `T3 listed more than ${MAX_PROJECT_PAGES} pages of projects` }
 }
 
 /** `target` names a linked environment; none is this machine's. A call that fails leaves its busy count unknown or its projects out. */
 async function liveEnvironment($: EngineInterface, target: { environmentId?: string }): Promise<LiveEnvironment> {
   const [threads, projects] = await Promise.all([
     callT3($, 't3_thread_list', { ...target, allProjects: true, statuses: BUSY_STATUSES, limit: 1 }),
-    liveProjects($, target),
+    liveProjects($, target).then(({ projects }) => projects),
   ])
   const total = 'value' in threads ? threads.value.total : undefined
   return {
@@ -136,13 +170,134 @@ export async function liveFileFresh($: EngineInterface): Promise<boolean> {
   }
 }
 
-/** Where launchT3Thread starts a thread: a picked machine, or this one, where with no runtime mode set T3 uses its default. */
-export type LaunchSite = Omit<DispatchPick, 'here' | 'runtimeMode'> & { runtimeMode?: string }
+/** A machine to start a thread on, and the thread's settings; with no runtime mode set, T3 uses its default. */
+type ThreadSite = { host: string; environmentId: string; model: string; provider: string; runtimeMode?: string }
+
+/** Where a launch starts a thread: a picked machine, or this one, in its project of the repo, or with the setup of one there. */
+export type LaunchSite = ThreadSite & ({ projectId: string } | { setup: ProjectSetup })
+
+/** What a launch's setup did on the machine: whether T3 cloned the repo, and why the project got no icon when it did not. */
+export type SetUp = { cloned: boolean; iconError?: string }
+
+export const stripTrailingSlash = (folder: string): string => (folder.length > 1 ? folder.replace(/\/+$/, '') || '/' : folder)
+
+/** A repo with no remote has the path of its checkout as its key, and T3 names no repo for a project of it. */
+const hasNoRemote = ({ repoKey }: ProjectSetup): boolean => repoKey.startsWith('/')
+
+/** Whether T3's repo key of a project, null for none, makes it a project of the repo of `setup`. */
+const isOfRepo = (setup: ProjectSetup, repoKey: string | null): boolean => (repoKey === null ? hasNoRemote(setup) : setup.repoKeys.includes(repoKey))
+
+/**
+ * The T3 project of the repo of `setup` on the machine `environmentId`, which had none at the pick: its folder registered,
+ * after a clone when `setup` asks for one, and then given its icon. Another session may have set one up since, so a
+ * project T3 lists there now for the repo is used as it is, wherever its folder; so is one in its folder with no repo, for
+ * a repo with no remote. Any other project in its folder stops the setup, as that folder is no checkout of the repo. A
+ * list that is not whole stops it too, as the project may be on a page T3 did not give. `setUp` when this call made the
+ * project, with an `iconError` when only its icon failed, which leaves it fit to launch in.
+ */
+export async function setupProject(
+  $: EngineInterface,
+  environmentId: string,
+  setup: ProjectSetup,
+): Promise<{ projectId: string; setUp?: SetUp } | { error: string }> {
+  const listed = await liveProjects($, { environmentId }, { strict: true })
+  if (listed.error !== undefined) return { error: `the list of its projects failed. ${listed.error}` }
+  const { projects } = listed
+  const folder = stripTrailingSlash(setup.workspaceRoot)
+  const project =
+    projects.find(({ repoKey }) => repoKey !== null && isOfRepo(setup, repoKey)) ??
+    projects.find(({ workspaceRoot }) => workspaceRoot !== undefined && stripTrailingSlash(workspaceRoot) === folder)
+  if (project !== undefined) {
+    if (isOfRepo(setup, project.repoKey)) return { projectId: project.id }
+    const holder = project.repoKey === null ? 'a T3 project with no repo' : `the project of ${project.repoKey}`
+    return { error: `${setup.workspaceRoot} is already ${holder}, so it is no checkout of ${setup.repoKey}` }
+  }
+  const registered = await registerFolder($, environmentId, setup, new Set(projects.map(({ id }) => id)))
+  if ('error' in registered) return registered
+  const { id, cloned } = registered
+  const { projectIcon, faviconPath } = setup
+  const look = { ...(projectIcon === undefined ? {} : { projectIcon }), ...(faviconPath === undefined ? {} : { faviconPath }) }
+  if (Object.keys(look).length === 0) return { projectId: id, setUp: { cloned } }
+  const updated = await callT3($, 't3_project_update', { environmentId, projectId: id, ...look })
+  return { projectId: id, setUp: 'error' in updated ? { cloned, iconError: updated.error } : { cloned } }
+}
+
+/**
+ * The project T3 registers of the folder of `setup`, and whether it cloned the repo there first. A setup that clones tries
+ * the register first: the host record names only the repos of active tasks, so the folder may hold a checkout of the repo
+ * already, and a clone into it would fail every time. Only a register that fails, as for a missing folder, leads to the
+ * clone.
+ */
+async function registerFolder(
+  $: EngineInterface,
+  environmentId: string,
+  setup: ProjectSetup,
+  listed: ReadonlySet<string>,
+): Promise<{ id: string; cloned: boolean } | { error: string }> {
+  const existing = await register($, environmentId, setup, listed)
+  if ('id' in existing) return { id: existing.id, cloned: false }
+  if ('error' in existing) return existing
+  if (!setup.clone) return { error: existing.notCreated }
+  if (setup.cloneUrl === undefined) return { error: 'the setup names no address to clone the repo from' }
+  const cloned = await callT3($, 't3_project_clone', { environmentId, remoteUrl: setup.cloneUrl, destinationPath: setup.workspaceRoot })
+  if ('error' in cloned) return { error: `${sentence(cloned.error)} T3 tried the clone because it could not make a project of ${setup.workspaceRoot}: ${existing.notCreated}` }
+  const created = await register($, environmentId, setup, listed)
+  if ('id' in created) return { id: created.id, cloned: true }
+  return { error: 'error' in created ? created.error : created.notCreated }
+}
+
+/** The waits before each read again of a new project whose repo T3 has not named yet: 3 s in all. */
+const IDENTITY_WAITS_MS = [250, 750, 2000]
+
+/**
+ * The project `t3_project_create` makes of the folder of `setup`, once T3 reads it back as a project of the repo. The create
+ * answers before T3 names the repo, so a read that names none is tried again after each of IDENTITY_WAITS_MS, unless the
+ * repo has no remote, for which T3 names none. A project T3 reads as anything else is removed, unless T3 listed it before
+ * the create, as then it is not this setup's to remove. `notCreated` when the create itself failed, as for a missing folder.
+ */
+async function register(
+  $: EngineInterface,
+  environmentId: string,
+  setup: ProjectSetup,
+  listed: ReadonlySet<string>,
+): Promise<{ id: string } | { notCreated: string } | { error: string }> {
+  const created = await callT3($, 't3_project_create', { environmentId, title: setup.title, workspaceRoot: setup.workspaceRoot })
+  if ('error' in created) return { notCreated: created.error }
+  const id = liveProject(created.value)[0]?.id
+  if (id === undefined) return { error: 't3_project_create named no project id' }
+  const read = await readRepoKey($, environmentId, id, hasNoRemote(setup) ? [] : IDENTITY_WAITS_MS)
+  const wrong = 'error' in read ? `T3 could not read back the project it made of ${setup.workspaceRoot}: ${read.error}` : notOfRepo(setup, read.repoKey)
+  if (wrong === undefined) return { id }
+  if (listed.has(id)) return { error: wrong }
+  const deleted = await callT3($, 't3_project_delete', { environmentId, projectId: id })
+  return { error: 'error' in deleted ? `${wrong}, and the project T3 made of it was not removed: ${deleted.error}` : wrong }
+}
+
+/** Why the project T3 made of the folder of `setup`, which it reads as of the repo `repoKey`, is no project of the repo of `setup`; undefined when it is one. */
+function notOfRepo(setup: ProjectSetup, repoKey: string | null): string | undefined {
+  if (isOfRepo(setup, repoKey)) return undefined
+  return `${setup.workspaceRoot} holds something other than a checkout of ${setup.repoKey}: T3 reads ${repoKey === null ? 'no repo' : `a checkout of ${repoKey}`} there`
+}
+
+/** The repo key T3 names for the project `projectId`, read again after each of `waits` while it names none; null when it never does. */
+async function readRepoKey($: EngineInterface, environmentId: string, projectId: string, waits: readonly number[]): Promise<{ repoKey: string | null } | { error: string }> {
+  const read = async (): Promise<{ repoKey: string | null } | { error: string }> => {
+    const answer = await callT3($, 't3_project_read', { environmentId, projectId })
+    return 'error' in answer ? answer : { repoKey: repoKeyOf(answer.value) }
+  }
+  let last = await read()
+  for (const wait of waits) {
+    if ('error' in last || last.repoKey !== null) return last
+    await $.clock.sleep(wait)
+    last = await read()
+  }
+  return last
+}
 
 /** Starts `message` in a new T3 Code thread titled `title` at `site`; the thread's link and its id when T3 gives one, or why it did not start. */
 export async function launchT3Thread(
   $: EngineInterface,
-  site: LaunchSite,
+  site: ThreadSite & { projectId: string },
   title: string,
   message: string,
 ): Promise<{ thread: string; threadId?: string } | { error: string }> {

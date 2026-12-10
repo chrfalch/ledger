@@ -271,6 +271,7 @@ test('the session start writes the record of this machine: host, T3 environment,
     diskWarnGb: 0,
     claims: ['alpha', 'zeta'],
     repos: { [repoKeyOf(m.app)]: m.app, [repoKeyOf(m.lib)]: m.lib, [repoKeyOf(m.web)]: m.web },
+    reposFolder: path.join(m.h, 'repos'),
     writtenAt: T0,
   });
   assert.deepEqual(Object.keys(written?.repos ?? {}), Object.keys(written?.repos ?? {}).sort());
@@ -281,7 +282,7 @@ test('outside T3 and outside a repo the record has no environment, and only the 
   const m = thisMachine(t);
   m.addTask(m.app, { slug: 'zeta' });
   ok(await sessionStart(m.h, m.h, fakeClock(T0), { LEDGER_TEST_FREE_BYTES: '0' }));
-  assert.deepEqual(storedRecord(m.h), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 0, diskWarnGb: 0, claims: [], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: T0 });
+  assert.deepEqual(storedRecord(m.h), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 0, diskWarnGb: 0, claims: [], repos: { [repoKeyOf(m.app)]: m.app }, reposFolder: path.join(m.h, 'repos'), writtenAt: T0 });
 });
 
 test('the session start writes the record again only when free space moved by 5 GB or more, or the claims changed', async (t) => {
@@ -299,15 +300,15 @@ test('the session start writes the record again only when free space moved by 5 
 
   assert.equal((await start('412000000000'))?.writtenAt, T0);
   clock.advance(step);
-  assert.deepEqual(await start('416999999999'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, diskWarnGb: 0, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: T0 }, 'written for 4 GB more');
+  assert.deepEqual(await start('416999999999'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, diskWarnGb: 0, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, reposFolder: path.join(m.h, 'repos'), writtenAt: T0 }, 'written for 4 GB more');
   clock.advance(step);
-  assert.deepEqual(await start('417000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 417, diskWarnGb: 0, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(2 * step) });
+  assert.deepEqual(await start('417000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 417, diskWarnGb: 0, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, reposFolder: path.join(m.h, 'repos'), writtenAt: at(2 * step) });
   clock.advance(step);
-  assert.deepEqual(await start('412000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, diskWarnGb: 0, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(3 * step) });
+  assert.deepEqual(await start('412000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, diskWarnGb: 0, claims: ['zeta'], repos: { [repoKeyOf(m.app)]: m.app }, reposFolder: path.join(m.h, 'repos'), writtenAt: at(3 * step) });
 
   clock.advance(step);
   ok(await runInProcessWith(m.h, m.app, { clock }, 'task', 'release', 'zeta', '--session', 's1'));
-  assert.deepEqual(await start('412000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, diskWarnGb: 0, claims: [], repos: { [repoKeyOf(m.app)]: m.app }, writtenAt: at(4 * step) });
+  assert.deepEqual(await start('412000000000'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 412, diskWarnGb: 0, claims: [], repos: { [repoKeyOf(m.app)]: m.app }, reposFolder: path.join(m.h, 'repos'), writtenAt: at(4 * step) });
 });
 
 test('the session start writes the record again once it is a day old, or when free space or the environment comes or goes', async (t) => {
@@ -566,7 +567,7 @@ test('the session start records the machine kind, writes the record again when i
   };
   assert.equal((await start())?.kind, undefined);
   setSettings(m.h, { machineKind: 'agent' });
-  assert.deepEqual(await start(), { host: 'mini-m4', kind: 'agent', environmentMissing: 'no-t3', freeGb: 0, diskWarnGb: 0, claims: [], repos: {}, writtenAt: at(60_000) });
+  assert.deepEqual(await start(), { host: 'mini-m4', kind: 'agent', environmentMissing: 'no-t3', freeGb: 0, diskWarnGb: 0, claims: [], repos: {}, reposFolder: path.join(m.h, 'repos'), writtenAt: at(60_000) });
   setSettings(m.h, { machineKind: 'human' });
   assert.equal((await start())?.kind, 'human');
   setSettings(m.h, { machineKind: 'robot' });
@@ -630,7 +631,7 @@ test('the session start records the chip, performance cores and memory, and writ
     return storedRecord(m.h);
   };
   const m4 = { LEDGER_TEST_CHIP: 'Apple M4 Pro', LEDGER_TEST_PERF_CORES: '10', LEDGER_TEST_MEMORY_GB: '48' };
-  assert.deepEqual(await start(m4), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 0, diskWarnGb: 0, chip: 'Apple M4 Pro', perfCores: 10, memoryGb: 48, claims: [], repos: {}, writtenAt: T0 });
+  assert.deepEqual(await start(m4), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 0, diskWarnGb: 0, chip: 'Apple M4 Pro', perfCores: 10, memoryGb: 48, claims: [], repos: {}, reposFolder: path.join(m.h, 'repos'), writtenAt: T0 });
   assert.equal((await start(m4))?.writtenAt, T0, 'written again with nothing changed');
   assert.equal((await start({ ...m4, LEDGER_TEST_MEMORY_GB: '64' }))?.writtenAt, at(2 * 60_000));
   assert.equal((await start({ ...m4, LEDGER_TEST_MEMORY_GB: '64', LEDGER_TEST_PERF_CORES: '12' }))?.writtenAt, at(3 * 60_000));
@@ -928,6 +929,34 @@ test('ledger hosts in git storage starts no sync', async (t) => {
   });
   assert.match(ok(await runInProcessWith(h, h, {}, 'hosts')), /^mini-m4 /);
   assert.deepEqual(started, [], 'listing started a sync');
+});
+
+test('a host record keeps an absolute repos folder after its repos, ignores any other, and reads fine without one', () => {
+  const withFolder = { ...full, reposFolder: '/Users/me/src' };
+  assert.deepEqual(parseHostRecord(hostRecordJson(withFolder)), withFolder);
+  assert.deepEqual(Object.keys(parseHostRecord(hostRecordJson(withFolder)) ?? {}).slice(-3), ['repos', 'reposFolder', 'writtenAt']);
+  assert.deepEqual(parseHostRecord(hostRecordJson(full)), full);
+  for (const reposFolder of ['src', '~/src', '', 7, null]) {
+    assert.deepEqual(parseHostRecord(JSON.stringify({ ...full, reposFolder })), full, JSON.stringify(reposFolder));
+  }
+});
+
+test('a host record whose repos folder would not read back is refused', (t) => {
+  const h = storageHome(t, 'file');
+  withStore(h, 'file', (store) => assert.throws(() => store.hosts.write({ ...full, reposFolder: 'src' }), Failure));
+});
+
+test('the session start records the repos folder of this machine, and writes the record again when it changes', async (t) => {
+  const m = thisMachine(t);
+  const clock = fakeClock(T0);
+  const start = async (): Promise<HostRecord | undefined> => {
+    ok(await sessionStart(m.h, m.h, clock, { LEDGER_TEST_FREE_BYTES: '0' }));
+    clock.advance(60_000);
+    return storedRecord(m.h);
+  };
+  assert.deepEqual([(await start())?.reposFolder, storedRecord(m.h)?.writtenAt], [path.join(m.h, 'repos'), T0]);
+  setSettings(m.h, { reposFolder: '~/src' });
+  assert.deepEqual([(await start())?.reposFolder, storedRecord(m.h)?.writtenAt], [path.join(m.h, 'src'), at(60_000)]);
 });
 
 test('a host record whose repo key is empty or whose main checkout is no absolute path is no record', () => {
