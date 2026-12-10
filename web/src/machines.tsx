@@ -74,7 +74,7 @@ interface RowProps {
 
 function MachineRow({ machine, now, open, onToggle, differs, leadingCommit }: RowProps) {
   const detailsId = useId();
-  const { host, kind, ledgerCommit, freeGb, diskWarnGb, writtenAt } = machine;
+  const { host, shortName, kind, ledgerCommit, freeGb, diskWarnGb, writtenAt } = machine;
   const age = recordAge(writtenAt, now);
   return (
     <li className="machine">
@@ -82,7 +82,10 @@ function MachineRow({ machine, now, open, onToggle, differs, leadingCommit }: Ro
         <span className="machine-disclosure" aria-hidden="true">
           {open ? '▾' : '▸'}
         </span>
-        <span className="machine-host">{host}</span>
+        <span className="machine-host">
+          {host}
+          {shortName && <span className="muted"> · {shortName}</span>}
+        </span>
         <span className="machine-kind muted">{kind}</span>
         <span className="machine-commit">
           {ledgerCommit ? <code>{ledgerCommit}</code> : <span className="muted">—</span>}

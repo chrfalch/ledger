@@ -16,7 +16,7 @@ import { openStore } from '../tools/ledger/open-store.js';
 import { sqliteFile } from '../tools/ledger/sqlite-store.js';
 import { ledgerPaths, type LedgerPaths } from '../tools/ledger/paths.js';
 import { isSecretLike, prePushHook } from '../tools/ledger/secret-scan.js';
-import type { Storage } from '../tools/ledger/settings.js';
+import { readShortName, type Storage } from '../tools/ledger/settings.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { fakeClock, git, home, ledgerText, noSqlite, ok, putActive, repoFixtures, repoKeyOf, runInProcessWith, type FakeClock, type Ran } from './ledger-core-fixtures.js';
 import { REPO } from './helpers.js';
@@ -768,6 +768,122 @@ test('ledger hosts --json gives the ledger commit of a record that has one', asy
     ok: true,
     hosts: [{ ...full, ledgerCommit: COMMIT, writtenAt: at(-60_000), ageSeconds: 60 }],
   });
+});
+
+// --- The short name ---
+
+const GOOD_SHORT_NAMES = ['MBPM4', 'MiniM5-1', 'mini_m4.2', 'a', '7', 'x'.repeat(16)];
+const BAD_SHORT_NAMES: unknown[] = [12, null, true, '', ' MBPM4', 'MBPM4 ', 'Mini M4', 'Mini\tM4', 'MBPM4\n', 'x'.repeat(17), '-mini', '.mini', 'Mac✓', 'mini/m4'];
+
+/** Writes `shortName`, of any JSON type, into the settings file of `h`, keeping what it holds. */
+function setShortNameSetting(h: string, shortName: unknown): void {
+  const current: object = existsSync(settingsFile(h)) ? JSON.parse(readFileSync(settingsFile(h), 'utf8')) : {};
+  writeFileSync(settingsFile(h), JSON.stringify({ ...current, shortName }));
+}
+
+const settingsOf = (h: string): Record<string, unknown> => JSON.parse(readFileSync(settingsFile(h), 'utf8'));
+
+test('a host record keeps a short name of 1 to 16 letters, digits, dots, hyphens and underscores after its host, and drops any other', () => {
+  assert.deepEqual(Object.keys(parseHostRecord(JSON.stringify({ ...record('air', { kind: 'agent' }), shortName: 'MBPM4' })) ?? {}), ['host', 'shortName', 'kind', 'claims', 'repos', 'writtenAt']);
+  for (const good of GOOD_SHORT_NAMES) assert.deepEqual(parseHostRecord(JSON.stringify({ ...record('air'), shortName: good })), record('air', { shortName: good }), good);
+  for (const bad of BAD_SHORT_NAMES) assert.deepEqual(parseHostRecord(JSON.stringify({ ...record('air'), shortName: bad })), record('air'), JSON.stringify(bad));
+});
+
+test('a host record whose short name would not read back is refused, and the record there stays', (t) => {
+  const h = storageHome(t, 'file');
+  withStore(h, 'file', (store) => {
+    store.hosts.write({ ...full, shortName: 'MiniM4' });
+    assert.throws(() => store.hosts.write({ ...full, shortName: 'Mini M4' }), Failure);
+  });
+  withStore(h, 'file', (store) => assert.deepEqual(store.hosts.read('mini-m4'), { ...full, shortName: 'MiniM4' }));
+});
+
+test('readShortName gives "shortName" of the settings file trimmed, and none without it or for one that breaks the rules', (t) => {
+  const h = storageHome(t, 'file');
+  assert.equal(readShortName(h), undefined, 'no shortName');
+  for (const good of GOOD_SHORT_NAMES) {
+    setShortNameSetting(h, good);
+    assert.equal(readShortName(h), good, good);
+  }
+  setShortNameSetting(h, '  MiniM5-2\n');
+  assert.equal(readShortName(h), 'MiniM5-2', 'trimmed');
+  for (const bad of BAD_SHORT_NAMES.filter((value) => typeof value !== 'string' || value.trim() !== 'MBPM4')) {
+    setShortNameSetting(h, bad);
+    assert.equal(readShortName(h), undefined, JSON.stringify(bad));
+  }
+  assert.equal(readShortName(home(t)), undefined, 'no settings file');
+});
+
+test('the session start records the short name of the settings, and writes the record again when it changes or is cleared', async (t) => {
+  const m = thisMachine(t);
+  const clock = fakeClock(T0);
+  const start = async (): Promise<HostRecord | undefined> => {
+    ok(await sessionStart(m.h, m.h, clock, { LEDGER_TEST_FREE_BYTES: '0' }));
+    clock.advance(60_000);
+    return storedRecord(m.h);
+  };
+  const written = { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 0, diskWarnGb: 0, claims: [], repos: {} } as const;
+  assert.deepEqual(await start(), { ...written, writtenAt: T0 });
+  setShortNameSetting(m.h, 'MiniM4');
+  assert.deepEqual(await start(), { ...written, shortName: 'MiniM4', writtenAt: at(60_000) });
+  assert.equal((await start())?.writtenAt, at(60_000), 'written again with nothing changed');
+  setShortNameSetting(m.h, 'MiniM5-1');
+  assert.deepEqual(await start(), { ...written, shortName: 'MiniM5-1', writtenAt: at(3 * 60_000) });
+  setShortNameSetting(m.h, 'Mini M5');
+  assert.deepEqual(await start(), { ...written, writtenAt: at(4 * 60_000) }, 'a short name that breaks the rules is left out');
+});
+
+test('ledger hosts short-name sets the short name of this machine, keeps the other settings, and gives it to the record of this machine at once', async (t) => {
+  const h = storageHome(t, 'file');
+  withStore(h, 'file', (store) => store.hosts.write(full));
+  const run = async (...args: string[]): Promise<unknown> => JSON.parse(ok(await runInProcessWith(h, h, { clock: fakeClock(T0) }, 'hosts', 'short-name', ...args, '--json')));
+  assert.deepEqual(await run(), { ok: true });
+  assert.deepEqual(await run(' MBPM4 '), { ok: true, shortName: 'MBPM4', changed: true });
+  assert.deepEqual(settingsOf(h), { storage: 'file', host: 'mini-m4', shortName: 'MBPM4' });
+  assert.deepEqual(storedRecord(h), { ...full, shortName: 'MBPM4', writtenAt: T0 });
+  assert.deepEqual(await run(), { ok: true, shortName: 'MBPM4' });
+  assert.deepEqual(await run('MBPM4'), { ok: true, shortName: 'MBPM4', changed: false });
+  assert.deepEqual(await run('--clear'), { ok: true, changed: true });
+  assert.deepEqual(settingsOf(h), { storage: 'file', host: 'mini-m4' });
+  assert.deepEqual(storedRecord(h), { ...full, writtenAt: T0 });
+  assert.deepEqual(await run('--clear'), { ok: true, changed: false });
+});
+
+test('ledger hosts short-name says what it did, in words', async (t) => {
+  const h = storageHome(t, 'file');
+  const run = async (...args: string[]): Promise<string> => ok(await runInProcessWith(h, h, {}, 'hosts', 'short-name', ...args));
+  assert.equal(await run(), 'This machine has no short name. Set one with ledger hosts short-name <name>.\n');
+  assert.equal(await run('MiniM5-1'), 'Set the short name of this machine to MiniM5-1.\n');
+  assert.equal(await run(), 'The short name of this machine is MiniM5-1.\n');
+  assert.equal(await run('MiniM5-1'), 'The short name of this machine is already MiniM5-1, so nothing changed.\n');
+  assert.equal(await run('--clear'), 'Cleared the short name of this machine.\n');
+  assert.equal(await run('--clear'), 'This machine had no short name, so nothing changed.\n');
+});
+
+test('ledger hosts short-name with no record of this machine yet sets the short name and writes no record', async (t) => {
+  const h = storageHome(t, 'file');
+  ok(await runInProcessWith(h, h, {}, 'hosts', 'short-name', 'MBPM4'));
+  assert.equal(readShortName(h), 'MBPM4');
+  assert.equal(storedRecord(h), undefined);
+});
+
+test('ledger hosts short-name refuses a name that breaks the rules, and a name with --clear, and changes nothing', async (t) => {
+  const h = storageHome(t, 'file');
+  setShortNameSetting(h, 'MiniM4');
+  withStore(h, 'file', (store) => store.hosts.write({ ...full, shortName: 'MiniM4' }));
+  for (const [args, message] of [
+    [['Mini M4'], /"Mini M4" is no short name.*1 to 16/],
+    [['x'.repeat(17)], /is no short name/],
+    [['MBPM4', '--clear'], /a name or --clear, not both/],
+  ] as const) {
+    const ran = await runInProcessWith(h, h, {}, 'hosts', 'short-name', ...args, '--json');
+    assert.equal(ran.status, 1, args.join(' '));
+    const answer = JSON.parse(ran.stdout) as { ok: boolean; error: string };
+    assert.equal(answer.ok, false);
+    assert.match(answer.error, message);
+  }
+  assert.equal(readShortName(h), 'MiniM4');
+  assert.deepEqual(storedRecord(h), { ...full, shortName: 'MiniM4' });
 });
 
 test('ledger hosts remove removes the record of another machine, and --json names it', async (t) => {

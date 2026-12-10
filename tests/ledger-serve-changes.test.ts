@@ -1392,6 +1392,13 @@ test('machines: hello carries each record ledger hosts --json lists, rebuilt fro
   );
 });
 
+test('machines: a record keeps its short name, and a short name that breaks the rules is dropped from it', async (t) => {
+  const named = machine('air', { shortName: 'MBPM4' });
+  const listed = hostsListing([named, machine('mini', { shortName: 'Mini M4' })]);
+  const { server } = await harness(t, withHosts(() => listed), { machines: true });
+  assert.deepEqual((await helloOf(server)).machines, [named, machine('mini')]);
+});
+
 test('machines: without the option the server runs no ledger hosts, and hello carries no machines', async (t) => {
   const { server, runner } = await harness(t, withHosts(() => hostsListing([machine('air')])));
   const hello = await helloOf(server);

@@ -20,6 +20,7 @@ import {
   countOf,
   GITIGNORE,
   type GitRun,
+  HOST_TRAILER,
   installGitignore,
   installHook,
   isAncestor,
@@ -60,7 +61,7 @@ import { mergeCreated, mergeRecords } from './record-merge.js';
 import { parseRecord, readRecordJson, readStoredRecord, recordJson, renderRecord, validateRecord, type TaskRecord } from './record.js';
 import { runActivity, runClock } from './run-io.js';
 import { ADDED_LINES_LOG, CHANGED_PATHS_LOG, MESSAGES_LOG, messageLocations, secretLocations } from './secret-scan.js';
-import { ownHosts, readStorage, validHost } from './settings.js';
+import { isHostLabel, ownHosts, readStorage, validHost } from './settings.js';
 import { readable } from './store.js';
 import { newestCopyFirst, revivedCopy } from './tasks.js';
 import { plural } from './views.js';
@@ -559,7 +560,7 @@ const undoneInTime = ({ shown }: Remote): SyncProblem => new SyncProblem('timeou
  * cleared if it holds no work, and is otherwise a problem a person must fix. When the remote has nothing new, there is
  * nothing to rebase, and a merge stays a merge; otherwise a merge made here stops it, as a rebase would drop it.
  */
-function rebaseOnto({ clone, where, remote }: Sync, { upstream, incoming }: { upstream: string; incoming: string }, deadline?: number): void {
+function rebaseOnto({ clone, where, remote, ownHosts: own }: Sync, { upstream, incoming }: { upstream: string; incoming: string }, deadline?: number): void {
   if (incoming === '' || isAncestor(clone, incoming, 'HEAD', deadline)) return;
   // "<commit> <parent>...", one line for each commit made here.
   const made = must(cloneGit(clone, ['rev-list', '--parents', 'HEAD', '--not', incoming], { deadline })).split('\n').filter(Boolean);
@@ -580,7 +581,7 @@ function rebaseOnto({ clone, where, remote }: Sync, { upstream, incoming }: { up
     const before = activityHead(clone, deadline);
     // Nothing needs a rebase, whose state a git stopped by the deadline leaves half written.
     const forwarded = cloneGit(clone, ['merge', '--quiet', '--ff-only', '--no-autostash', '--no-verify-signatures', incoming], { deadline });
-    if (forwarded.ok) return notePulled(clone, before, deadline);
+    if (forwarded.ok) return notePulled(clone, { before, incoming, own }, deadline);
     if (forwarded.timedOut) throw new SyncProblem('timeout', `The pull from ${remote.shown} ran out of time; the next sync pulls again.`);
     throw new SyncProblem('conflict', `The pull from ${remote.shown} failed, so nothing was pushed.\n${forwarded.stderr}\n${ASK_THE_OPERATOR}`);
   }
@@ -610,7 +611,7 @@ function rebaseOnto({ clone, where, remote }: Sync, { upstream, incoming }: { up
   }
   if (stopped === undefined && rebased.ok) {
     keepRemoteMoves({ clone, where, remote }, { upstream, incoming }, before, deadline);
-    return notePulled(clone, before, deadline);
+    return notePulled(clone, { before, incoming, own }, deadline);
   }
   cloneGit(clone, ['rebase', '--abort'], { deadline });
   clearLeftoverRebase(clone, deadline);
@@ -629,16 +630,23 @@ function activityHead(clone: string, deadline?: number): string | undefined {
 }
 
 /**
- * Notes for the activity log each task whose ledger the pull changed, from `before`, HEAD before the pull, to HEAD now:
- * the commits made here are on both sides, so only what the pull brought counts. Without `before`, and when the diff
- * fails, it notes nothing, as the pull went through all the same.
+ * A pull to `incoming`, the commit fetched, from `before`, HEAD before it; `own` holds the host labels of this machine.
+ * `before` is undefined while no activity is logged.
  */
-function notePulled(clone: string, before: string | undefined, deadline?: number): void {
+type Pull = { before: string | undefined; incoming: string; own: ReadonlySet<string> };
+
+/**
+ * Notes for the activity log each task whose ledger the pull changed, from `before` to HEAD now: the commits made here
+ * are on both sides, so only what the pull brought counts. Each names the machine of its change, as pulledHosts gives
+ * it. Without `before`, and when the diff fails, it notes nothing, as the pull went through all the same.
+ */
+function notePulled(clone: string, { before, incoming, own }: Pull, deadline?: number): void {
   const activity = runActivity();
   if (activity === undefined || before === undefined) return;
   const changed = cloneGit(clone, ['diff', '--name-only', '-z', '--no-renames', before, 'HEAD', '--', 'backlog', 'active', 'archive'], { deadline });
   if (!changed.ok) return;
   const files = nulSeparated(changed.stdout);
+  if (files.length === 0) return;
   // HEAD holds a copy the pull added or changed, and `before` one it removed.
   const slugs = ledgerSlugsIn(
     clone,
@@ -646,14 +654,39 @@ function notePulled(clone: string, before: string | undefined, deadline?: number
     ['HEAD', before],
     deadline,
   );
+  const hosts = pulledHosts(clone, { before, incoming, own }, deadline);
   for (const file of files) {
     const task = taskOfClonePath(file, (copy) => slugs.get(copy));
-    if (task !== undefined) activity.note({ ...task, source: 'sync' });
+    if (task !== undefined) activity.note({ ...task, source: 'sync', host: hosts.get(file) });
   }
 }
 
-/** The most time the activity log's read of archive copies takes from a pull, as the log is no part of the pull. */
+/** The most time the activity log's reads of archive copies and of the hosts of pulled commits takes from a pull, as the log is no part of the pull. */
 const COPY_READ_MS = 2000;
+
+/**
+ * The host label of the machine that changed each ledger file the pull brought, by one git log: the one the HOST_TRAILER
+ * of the newest commit that changed it names, of those `incoming` holds and `before` lacks. So a commit made here, or
+ * one a rebase made of it, never counts. A file whose commit names none, one that is no host label or one of `own`,
+ * gets undefined; every file does when git fails.
+ */
+function pulledHosts(clone: string, { before, incoming, own }: Pull & { before: string }, deadline?: number): Map<string, string | undefined> {
+  const hosts = new Map<string, string | undefined>();
+  const format = `--format=%x01%(trailers:key=${HOST_TRAILER},valueonly,separator=%x2C)`;
+  const log = cloneGit(
+    clone,
+    ['log', '--no-show-signature', '--topo-order', '--no-renames', '-z', '--name-only', format, incoming, '--not', before, '--', 'backlog', 'active', 'archive'],
+    { deadline, timeoutMs: COPY_READ_MS },
+  );
+  if (!log.ok) return hosts;
+  // Each commit is "\x01<trailer values>\0" and then, for one that changed a file, "\n" and each path it changed with "\0" after it.
+  for (const commit of log.stdout.split('\x01').slice(1)) {
+    const [named, ...changed] = commit.split('\0');
+    const host = isHostLabel(named) && !own.has(named) ? named : undefined;
+    for (const file of changed.map((each) => each.replace(/^\n/, ''))) if (file !== '' && !hosts.has(file)) hosts.set(file, host);
+  }
+  return hosts;
+}
 
 /**
  * The slug the ledger of each of `copies` names, as the first of `commits` that holds the copy has it: all read by one

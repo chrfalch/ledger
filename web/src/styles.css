@@ -948,7 +948,7 @@ details .items { margin-top: 8px; }
 .activity-line.current { border-left-color: var(--accent); }
 .activity-line.gone { opacity: 0.55; }
 :is(.activity-line, .activity-preview) > span + span { margin-left: 2ch; }
-.activity-time, .activity-repo { color: var(--muted); }
+.activity-time, .activity-repo, .activity-host { color: var(--muted); }
 .activity-task { font-weight: 600; color: var(--text); }
 .activity-action.sync { color: var(--sky); }
 .activity-result { color: var(--green); }

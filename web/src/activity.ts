@@ -2,6 +2,7 @@ import type { ActivityEntry } from '../../tools/ledger/activity-log.ts';
 import type { BoardTask, TaskBoard } from '../../tools/ledger/board.ts';
 import { stateShown, type StateFilter } from './cardstate.ts';
 import { taskShown, viewTasks, type LabelFilter } from './labelfilter.ts';
+import type { Machine } from './machines.ts';
 import type { StatusFilter } from './statusfilter.ts';
 import { taskTree, type TreeEntry, type TreeTask } from './tree.ts';
 import type { TaskTab } from './urlstate.ts';
@@ -89,25 +90,38 @@ export function startsDay(at: string, previousAt: string | undefined, now: Date)
   return dayOf(new Date(at)) !== dayOf(previousAt === undefined ? now : new Date(previousAt));
 }
 
+/** The name the console calls a machine by, from its host label; see `machineNames`. */
+export type MachineName = (host: string) => string;
+
+/** A machine goes by its short name; one without, or not in `machines`, by its host label. */
+export function machineNames(machines: readonly Pick<Machine, 'host' | 'shortName'>[] = []): MachineName {
+  const short = new Map(machines.flatMap(({ host, shortName }) => (shortName ? [[host, shortName] as const] : [])));
+  return (host) => short.get(host) ?? host;
+}
+
 export interface EntryLine {
   time: string;
   /** Set only when the entry is of another repo than the one shown. */
   repo: string | undefined;
   slug: string;
+  /** The machine that ran the command, where the entry names it; a sync names its machine in `action` instead. */
+  machine?: string;
   action: string;
   sync: boolean;
   failed: boolean;
   result: string;
 }
 
-export function entryLine(entry: ActivityEntry, repo: string, repoOf: RepoOf): EntryLine {
+export function entryLine(entry: ActivityEntry, repo: string, repoOf: RepoOf, nameOf: MachineName = machineNames()): EntryLine {
   const sync = entry.source === 'sync';
   const entryRepo = repoOf(entry.repo);
+  const machine = entry.host ? nameOf(entry.host) : undefined;
   return {
     time: clockTime(entry.at),
     repo: entryRepo === repo ? undefined : entryRepo,
     slug: entry.slug,
-    action: sync ? (entry.host ? `⇣ sync from ${entry.host}` : '⇣ sync') : entry.command,
+    ...(sync || machine === undefined ? {} : { machine }),
+    action: sync ? (machine ? `⇣ sync from ${machine}` : '⇣ sync') : entry.command,
     sync,
     failed: entry.exit !== 0,
     result: entry.result,

@@ -9,6 +9,7 @@ import {
   CONSOLE_MIN_HEIGHT,
   consoleMaxHeight,
   entryLine,
+  machineNames,
   onBoard,
   readConsolePrefs,
   shownActivity,
@@ -18,7 +19,9 @@ import {
   type ActivityStore,
   type ConsolePrefs,
   type EntryLine,
+  type MachineName,
 } from './activity.ts';
+import type { Machine } from './machines.ts';
 import { repoLabel } from './taskboard.tsx';
 
 function storedPrefs() {
@@ -42,8 +45,15 @@ const RESIZE_STEP = 24;
 
 const dayName = (at: string) => new Date(at).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 
-function lineTitle(entry: ActivityEntry, entryRepo: string, onItsBoard: boolean) {
-  const how = entry.source === 'sync' ? [`sync${entry.host ? ` from ${entry.host}` : ''}`, entry.command] : [entry.command];
+/** The line shows a short name alone, so its hover gives the host label too. */
+function machineTitle(host: string, nameOf: MachineName) {
+  const name = nameOf(host);
+  return name === host ? host : `${name} (${host})`;
+}
+
+function lineTitle(entry: ActivityEntry, entryRepo: string, onItsBoard: boolean, nameOf: MachineName) {
+  const machine = entry.host ? machineTitle(entry.host, nameOf) : undefined;
+  const how = entry.source === 'sync' ? [`sync${machine ? ` from ${machine}` : ''}`, entry.command] : [machine ? `${entry.command} on ${machine}` : entry.command];
   return [
     new Date(entry.at).toLocaleString(),
     `${repoLabel(entryRepo)}/${entry.slug}`,
@@ -91,6 +101,7 @@ function Line({ line }: { line: EntryLine }) {
         {line.repo && <span className="activity-repo">{repoLabel(line.repo)}/</span>}
         {line.slug}
       </span>
+      {line.machine && <span className="activity-host">{line.machine}</span>}
       <span className={line.sync ? 'activity-action sync' : 'activity-action'}>{line.action}</span>
       <span className={line.failed ? 'activity-result failed' : 'activity-result'}>{line.result}</span>
     </>
@@ -102,6 +113,8 @@ interface Props {
   /** The repo the page shows: its entries name only the task. */
   repo: string;
   boards: Record<string, TaskBoard>;
+  /** The cluster's machines, which give each line's machine its short name. */
+  machines: readonly Machine[] | undefined;
   selected: string | undefined;
   /** Shows the entry's task, of the board `repo`; called only for a task that board holds. */
   onOpen: (entry: ActivityEntry, repo: string) => void;
@@ -112,10 +125,11 @@ interface Props {
 }
 
 /** A terminal-like log of the changes to tasks under the view: a slim bar with the newest line, or the scrolling list. */
-export function ActivityConsole({ activity, repo, boards, selected, onOpen, filteredOut, focusEntry }: Props) {
+export function ActivityConsole({ activity, repo, boards, machines, selected, onOpen, filteredOut, focusEntry }: Props) {
   const entries = useSyncExternalStore(activity.subscribe, activity.entries);
   const onBoardKeys = useMemo(() => boardKeys(boards), [boards]);
   const repoOf = useMemo(() => boardRepoOf(boards), [boards]);
+  const nameOf = useMemo(() => machineNames(machines), [machines]);
   const listId = useId();
   const [prefs, setPrefs] = useState(storedPrefs);
   useEffect(() => storePrefs(prefs), [prefs]);
@@ -233,7 +247,7 @@ export function ActivityConsole({ activity, repo, boards, selected, onOpen, filt
           <span className="activity-title">Activity</span>
           {unseen > 0 && <span className="activity-unseen">{unseen} new</span>}
           {!prefs.open && (
-            <span className="activity-preview">{newest ? <Line line={entryLine(newest, repo, repoOf)} /> : <span className="activity-time">No activity yet</span>}</span>
+            <span className="activity-preview">{newest ? <Line line={entryLine(newest, repo, repoOf, nameOf)} /> : <span className="activity-time">No activity yet</span>}</span>
           )}
         </button>
         <span className="activity-note" role="status">
@@ -275,12 +289,12 @@ export function ActivityConsole({ activity, repo, boards, selected, onOpen, filt
               <li key={key}>
                 <button
                   className={['activity-line', current && !filtering && 'current', !onItsBoard && 'gone'].filter(Boolean).join(' ')}
-                  title={lineTitle(entry, entryRepo, onItsBoard)}
+                  title={lineTitle(entry, entryRepo, onItsBoard, nameOf)}
                   tabIndex={key === tabStop ? 0 : -1}
                   onFocus={() => setFocusedKey(key)}
                   onClick={() => open(entry)}
                 >
-                  <Line line={entryLine(entry, repo, repoOf)} />
+                  <Line line={entryLine(entry, repo, repoOf, nameOf)} />
                 </button>
               </li>
             );

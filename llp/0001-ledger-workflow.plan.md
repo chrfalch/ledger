@@ -238,13 +238,15 @@ checkout the machine runs, so the Machines view shows which machines a deploy
 has reached. A commit that git cannot read is left out. A ledger from before
 the field drops it when it writes its record again, so the field is complete
 only once every machine is deployed.
+It can carry `shortName`, the name views of the machines show in place of the
+host label (D83).
 The session start writes the record after its pull, so
 the record costs the pull no time. It runs no extra git call in the store
 clone for it. It runs one in the ledger checkout, `git rev-parse --short
 HEAD`, for the commit. Closing
 the store commits the record, and the push takes it to every machine. It
 writes only when there is no record yet, when the host, environment, reason
-for no environment, warning level, hardware, ledger commit, claims or repos changed, when free space
+for no environment, warning level, hardware, ledger commit, short name, claims or repos changed, when free space
 moved by 5 GB or more or came or went, or when the record is more than a day old. The
 time of writing alone is never a change. `ledger hosts` lists
 every record with its age, and only reads the store. `ledger hosts remove
@@ -896,7 +898,7 @@ The agent changes a task only through `ledger` commands. **Decision D30
 | `ledger tree` | `show [<slug>]`, `add`, `remove`, `start`, `order`, `depends`, `next` | Parents, children, order, dependencies; `add` copies the parent's labels (D16, D54) |
 | `ledger store` | `migrate`, `repair`, `check`, `sync` | The store (D1, D9) |
 | `ledger worktrees` | as today | Worktree and build folders |
-| `ledger hosts` | `[--json]`, `remove <name> [--json]` | Reads the record each machine keeps of itself; `remove` removes the record of another machine (D63) |
+| `ledger hosts` | `[--json]`, `remove <name> [--json]`, `short-name [<name>] [--clear] [--json]` | Reads the record each machine keeps of itself; `remove` removes the record of another machine (D63); `short-name` shows, sets or clears this machine's short name (D83) |
 | `ledger fleet` | `show [--json]`, `set <key> <value> [--json]`, `unset <key> [--json]` | Shows or changes the dispatch settings every machine shares; `set` and `unset` need root mode (D75) |
 | `ledger dispatch` | `pick <slug>[@<key>] [--repo <path>] [--json]`, `pick --quick [--repo <path>] [--json]` | Picks the machine to start a backlog task on, or with `--quick` the machine for quick work in the repo of the current or `--repo` checkout (D81); `<slug>@<key>` finds the task by its key as `ledger go` does, but neither pulls nor clones, else tries a folder of that name (D68). A slug no task has, or a `<slug>@<key>` whose repo has no checkout here, picks no machine and gives the reason |
 
@@ -1926,6 +1928,23 @@ Decided 2026-12-06:
   before a host is disabled. Decided on 2026-12-10. Reason: the operator had
   no way to keep one machine out of new work short of removing its
   dispatch entry, which also loses its runtime mode and capacity.
+- **D83** Each activity entry names the machine that made the change, and a
+  machine can have a short name for views. `ledger hosts short-name
+  [<name>] [--clear]`, run on the machine, sets `"shortName"` in its own
+  `~/.claude/ledger-settings.json` and on its host record (D63), which other
+  machines get with their next sync. A command entry names this machine's
+  host label. Each commit of ledger changes carries a `Ledger-Host: <host
+  label>` trailer, and a sync entry names the machine of the newest pulled
+  commit that changed the ledger; a commit with no trailer, one that is no
+  host label, or this machine's own label, names none. The activity console of `ledger serve`
+  shows the short name, else the host label (LLP 0000, Activity log; LLP
+  0003). Decided on 2026-12-10. Reason: the console did not say which
+  machine changed a task. Each machine keeps its own activity log, and its
+  entries are tagged, not merged into one log: the log stays outside the
+  store, so it is never synced and an append never reloads the task list
+  (LLP 0000). The short name lives in local settings, not in the fleet
+  settings (D75), because the session start builds the host record from
+  the machine's local facts.
 
 ## 15. From today to this spec
 
