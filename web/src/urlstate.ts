@@ -4,7 +4,7 @@ import { knownLabels, type LabelFilter } from './labelfilter.ts';
 import { findTaskRepo } from './live.ts';
 import { COLUMNS, isColumn, type StatusFilter } from './statusfilter.ts';
 
-export type TaskTab = 'board' | 'tree' | 'graph';
+export type TaskTab = 'board' | 'tree' | 'graph' | 'machines';
 
 const DEFAULT_TAB: TaskTab = 'board';
 

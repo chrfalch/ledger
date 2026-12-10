@@ -7,6 +7,8 @@ import { ConnectionDot } from './connection.tsx';
 import { useLiveBoards, type LiveBoards } from './events.ts';
 import { countedTasks, knownLabels, viewTasks } from './labelfilter.ts';
 import { initialPanelSize, openedSize, PanelBar, PanelToggle, useLayout, type PanelSize } from './layout.tsx';
+import type { Machine } from './machines.ts';
+import { MachinesView } from './machines.tsx';
 import { NextUpQueue, repoLabel, TaskBoardView, TaskDetail, taskPanelHeading } from './taskboard.tsx';
 import { TaskGraphView } from './taskgraph.tsx';
 import { TaskTreeView } from './tasktree.tsx';
@@ -17,6 +19,7 @@ const TASK_VIEWS: readonly { id: TaskTab; label: string }[] = [
   { id: 'board', label: 'Board' },
   { id: 'tree', label: 'Tree' },
   { id: 'graph', label: 'Graph' },
+  { id: 'machines', label: 'Machines' },
 ];
 
 const PANEL_ID = 'details-panel';
@@ -98,6 +101,7 @@ function RepoPicker({ boards, live }: { boards: Record<string, TaskBoard>; live:
       unknownTask={unknownTask}
       onPickTask={forgetUnknownTask}
       boards={boards}
+      machines={live.machines}
       activity={live.activity}
       openedFrom={openedFrom}
       onOpenElsewhere={openAddress}
@@ -114,6 +118,7 @@ interface Props {
   unknownTask: string | undefined;
   onPickTask: () => void;
   boards: Record<string, TaskBoard>;
+  machines: readonly Machine[] | undefined;
   activity: ActivityStore;
   /** The activity entry whose click opened this repo, if one did. */
   openedFrom: ActivityEntry | undefined;
@@ -125,8 +130,8 @@ interface Props {
 const linkedParent = (slug: string | undefined, board: TaskBoard): string | undefined =>
   board.tasks.some((t) => t.slug === slug && t.children.length > 0) ? slug : undefined;
 
-/** One repo's board, tree and graph, with the detail panel beside them. */
-export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask, onPickTask, boards, activity, openedFrom, onOpenElsewhere }: Props) {
+/** One repo's board, tree and graph, and the cluster's machines, with the detail panel beside them. */
+export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask, onPickTask, boards, machines, activity, openedFrom, onOpenElsewhere }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const layout = useLayout(rootRef);
   const [panelSize, setPanelSize] = useState<PanelSize>(() => initialPanelSize(initial));
@@ -166,7 +171,7 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
   };
   const showOnlyParent = (slug: string) => {
     setOnlyParent(slug);
-    if (view === 'tree') setView('graph');
+    if (view === 'tree' || view === 'machines') setView('graph');
   };
 
   return (
@@ -193,7 +198,9 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
       </header>
       <main className="canvas">
         <div className="canvas-view">
-          {view === 'tree' ? (
+          {view === 'machines' ? (
+            <MachinesView machines={machines} />
+          ) : view === 'tree' ? (
             <TaskTreeView
               board={board}
               selected={selected}
@@ -241,13 +248,14 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
             />
           )}
         </div>
+        {/* The machines view shows no task, so no filter of it hides one. */}
         <ActivityConsole
           activity={activity}
           repo={repo.repo}
           boards={boards}
           selected={selected}
           onOpen={openActivity}
-          filteredOut={(slug) => filteredOut(board.tasks, slug, view, { parent, status: statusFilter, state: stateFilter, labels: labelFilter })}
+          filteredOut={(slug) => view !== 'machines' && filteredOut(board.tasks, slug, view, { parent, status: statusFilter, state: stateFilter, labels: labelFilter })}
           focusEntry={openedFrom}
         />
       </main>

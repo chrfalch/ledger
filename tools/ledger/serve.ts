@@ -11,6 +11,7 @@ import { clonePaths } from './clone.js';
 import { fail, Failure } from './failure.js';
 import { fileStoreRoots } from './file-store.js';
 import { parsePrFacts, pinnedPrFactsArgs, prQuery } from './git.js';
+import { parseHostRecord, type HostRecord } from './hosts.js';
 import { isLabel } from './labels.js';
 import { holdLock, lockHolder } from './lock.js';
 import { ledgerBin, ledgerPaths } from './paths.js';
@@ -37,6 +38,7 @@ const GH_TIMEOUT_MS = 30_000;
 const MAX_BODY_BYTES = 16 * 1024;
 const LIST_ARGS = ['list', '--archived', '--json', '--no-pr-check'];
 const PULL_ARGS = ['store', 'pull', '--json'];
+const HOSTS_ARGS = ['hosts', '--json'];
 
 export type CliRun = { code: number; stdout: string; stderr: string };
 /** A `read` only reads, such as `ledger list`, and so must not push; any other command is a `write`. */
@@ -83,6 +85,8 @@ export type ChangeOptions = {
   boardSources?: BoardSources;
   /** With it, hello carries the last 200 entries of this home's activity log, and each entry added later is sent as `activity`. */
   activityHome?: string;
+  /** With it, hello and snapshot carry `machines`, the host record of each machine, read with ledger hosts --json at each load of the list. */
+  machines?: boolean;
 };
 
 export type LedgerServer = {
@@ -325,6 +329,22 @@ function listingOf(ran: CliRun): Listing {
 
 const tasksOf = (ran: CliRun): unknown[] => listingOf(ran).tasks;
 
+/**
+ * The records of what `ledger hosts --json` printed, each rebuilt from the fields a host record has, since a page on
+ * another device gets them; a record that breaks the rules of one is left out. Throws why there are none.
+ */
+function machinesOf(ran: CliRun): HostRecord[] {
+  if (ran.code !== 0) throw new Error(exitText(HOSTS_ARGS, ran));
+  let listed: unknown;
+  try {
+    listed = JSON.parse(ran.stdout);
+  } catch {
+    throw new Error(`${commandOf(HOSTS_ARGS)} printed no JSON.`);
+  }
+  if (!isRecord(listed) || !Array.isArray(listed.hosts)) throw new Error(`${commandOf(HOSTS_ARGS)} printed no host list.`);
+  return listed.hosts.flatMap((host: unknown) => parseHostRecord(JSON.stringify(host)) ?? []);
+}
+
 type PolledTask = { repo: string; slug: string; pr: string; waiting: boolean; elsewhere: boolean; main?: string; kind?: string; stage?: string };
 
 /**
@@ -356,7 +376,7 @@ function mergedWrites({ slug, main, stage }: PolledTask & { main: string }): str
 
 type Background = { cli: (args: string[], kind: CliKind) => Promise<CliRun>; broadcast: (event: string, data: unknown) => void; signal: AbortSignal };
 
-type Shown = { tasks: unknown[]; boards?: Record<string, TaskBoard> };
+type Shown = { tasks: unknown[]; boards?: Record<string, TaskBoard>; machines?: HostRecord[] };
 type Snapshot = Shown & { version: number };
 type Followed = {
   /** The task list held now, with the boards when there are board sources, which each later `snapshot` is compared with; undefined while no load has worked. */
@@ -379,7 +399,7 @@ const unfollowed: Followed = { snapshot: () => undefined, loaded: () => Promise.
  * the task done, until done goes through, and sends each try as `write`. Stops every timer, watcher and write once `signal` aborts.
  */
 function followChanges(
-  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, firstPrPollMs = prEveryMs, debounceMs = DEBOUNCE_MS, watchPath = watchPaths, schedule = scheduleTimeout, boardSources, activityHome }: ChangeOptions,
+  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, firstPrPollMs = prEveryMs, debounceMs = DEBOUNCE_MS, watchPath = watchPaths, schedule = scheduleTimeout, boardSources, activityHome, machines: readsMachines = false }: ChangeOptions,
   { cli, broadcast, signal }: Background,
 ): Followed {
   const timers = new Set<() => void>();
@@ -482,24 +502,36 @@ function followChanges(
     );
   };
 
+  let machines: HostRecord[] = [];
   let held: { version: number; shown: Shown; text: string } | undefined;
   /** Sends the listed tasks, with their review states, and the boards built of them, as `snapshot` when they differ from those held. */
   const publish = (): void => {
     if (listed === undefined || signal.aborted) return;
     const tasks = withReviewStates(listed.tasks);
-    const shown: Shown = boardSources === undefined ? { tasks } : { tasks, boards: boardsOf(tasks, listed) };
+    const shown: Shown = { tasks, ...(boardSources === undefined ? {} : { boards: boardsOf(tasks, listed) }), ...(readsMachines ? { machines } : {}) };
     const text = canonical(shown);
     if (held?.text === text) return;
     held = { version: (held?.version ?? 0) + 1, shown, text };
     broadcast('snapshot', { version: held.version, ...shown });
   };
+  /** None when ledger hosts fails, so that the tasks still go out. */
+  const readMachines = async (): Promise<HostRecord[]> => {
+    try {
+      return machinesOf(await cli(HOSTS_ARGS, 'read'));
+    } catch (error) {
+      report('Could not read the machines', error);
+      return [];
+    }
+  };
   const load = async (): Promise<void> => {
+    const machinesRead = readsMachines ? readMachines() : undefined;
     let listing: Listing;
     try {
       listing = listingOf(await cli(LIST_ARGS, 'read'));
     } catch (error) {
       return report('Could not read the task list', error);
     }
+    if (machinesRead !== undefined) machines = await machinesRead;
     if (signal.aborted) return;
     listed = { ...listing, polled: polledTasks(listing.tasks) };
     if (boardSources !== undefined) await collectSources(false);
@@ -1140,7 +1172,7 @@ export async function serve({ port, home, cwd, env, print }: { port: number; hom
       port,
       lockPath: serverLockPath(home),
       run: cliRunner({ cwd, env }),
-      changes: { storePaths: storePaths(home), print, gh: ghRunner(env), firstPrPollMs: 0, boardSources: localBoardSources(env), activityHome: home },
+      changes: { storePaths: storePaths(home), print, gh: ghRunner(env), firstPrPollMs: 0, boardSources: localBoardSources(env), activityHome: home, machines: true },
       webDist: pageBuilder({ cache: pageCache(home), print, env }),
       hub: hubListener(home, port),
     });

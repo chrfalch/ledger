@@ -32,6 +32,8 @@ export type HostRecord = {
   repos: Record<string, string>;
   /** The https address other machines reach `ledger serve` of this one at, through Tailscale Serve; ledger serve install --tailscale sets it. */
   serveHub?: string;
+  /** The short commit of the ledger checkout the machine runs, so that a view of the machines shows which ones a deploy has not reached. */
+  ledgerCommit?: string;
   writtenAt: string;
 };
 
@@ -47,7 +49,7 @@ export const checkedHost = (host: string): string =>
   isHostLabel(host) ? host : fail(`"${host}" is no host label, so it names no host record. A host label is lowercase letters, digits and hyphens.`);
 
 /** `record` with its keys in one order, its claims and repos sorted, and no key for what it lacks, so two equal records are equal JSON. */
-function normalized({ host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, serveHub, writtenAt }: HostRecord): HostRecord {
+function normalized({ host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, serveHub, ledgerCommit, writtenAt }: HostRecord): HostRecord {
   return {
     host,
     ...(kind === undefined ? {} : { kind }),
@@ -61,6 +63,7 @@ function normalized({ host, kind, environment, environmentMissing, freeGb, diskW
     claims: [...claims].sort(byCodeUnit),
     repos: Object.fromEntries(Object.entries(repos).sort(([a], [b]) => byCodeUnit(a, b))),
     ...(serveHub === undefined ? {} : { serveHub }),
+    ...(ledgerCommit === undefined ? {} : { ledgerCommit }),
     writtenAt,
   };
 }
@@ -74,6 +77,9 @@ const isPaths = (value: unknown): value is Record<string, string> =>
   isObject(value) && Object.entries(value).every(([key, main]) => key !== '' && typeof main === 'string' && path.isAbsolute(main));
 const positiveInteger = (value: unknown): number | undefined => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined);
 const nonemptyText = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
+
+/** `value` when it is a git commit of 7 to 40 hex digits, as git rev-parse --short gives one. */
+export const hexCommit = (value: unknown): string | undefined => (typeof value === 'string' && /^[0-9a-f]{7,40}$/i.test(value) ? value : undefined);
 
 /** https://<DNS name>, with the https port of Tailscale Serve where it is not 443, so that each address has one spelling. */
 function hubAddress(value: unknown): string | undefined {
@@ -93,7 +99,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     return undefined;
   }
   if (!isObject(value)) return undefined;
-  const { host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, serveHub, writtenAt } = value;
+  const { host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, serveHub, ledgerCommit, writtenAt } = value;
   if (typeof host !== 'string' || !isHostLabel(host) || !isTime(writtenAt) || !isPaths(repos)) return undefined;
   if (kind !== undefined && !isMachineKind(kind)) return undefined;
   if (!Array.isArray(claims) || !claims.every(isWord)) return undefined;
@@ -114,6 +120,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     claims,
     repos,
     serveHub: hubAddress(serveHub),
+    ledgerCommit: hexCommit(ledgerCommit),
     writtenAt,
   });
 }
@@ -130,7 +137,7 @@ export function hostRecordToWrite(record: HostRecord): string {
   }
   const host = checkedHost(record.host);
   const read = parseHostRecord(text);
-  const lost = read === undefined || [...HARDWARE, 'serveHub' as const].some((key) => read[key] !== record[key]);
+  const lost = read === undefined || [...HARDWARE, 'serveHub' as const, 'ledgerCommit' as const].some((key) => read[key] !== record[key]);
   return lost ? fail(`the record of host ${host} would not read back: one of its fields breaks the rules of a host record`) : text;
 }
 

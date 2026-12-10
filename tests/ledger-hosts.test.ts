@@ -8,6 +8,7 @@ import { FORMAT, GITIGNORE, isAllowed, limitCloneGitCalls } from '../tools/ledge
 import { Failure } from '../tools/ledger/failure.js';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { gitStore, onBackgroundSyncForTests } from '../tools/ledger/git-store.js';
+import { replaceGitForTests } from '../tools/ledger/git.js';
 import { hostRecordJson, parseHostRecord, type HostRecord, type ListedHost } from '../tools/ledger/hosts.js';
 import { limitLockWaits } from '../tools/ledger/lock.js';
 import { migrateStorage } from '../tools/ledger/migrate.js';
@@ -18,6 +19,7 @@ import { isSecretLike, prePushHook } from '../tools/ledger/secret-scan.js';
 import type { Storage } from '../tools/ledger/settings.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { fakeClock, git, home, ledgerText, noSqlite, ok, putActive, repoFixtures, repoKeyOf, runInProcessWith, type FakeClock, type Ran } from './ledger-core-fixtures.js';
+import { REPO } from './helpers.js';
 import { answerGh, GITHUB_TOKEN, hookContextHere, ledgerOkHere, machine, quietEnv, remote, remoteFiles, setUpHere, token, type Machine } from './ledger-git-fixtures.js';
 
 const STORAGES = ['file', 'sqlite', 'git'] as const;
@@ -664,6 +666,79 @@ test('ledger hosts shows the chip, performance cores and memory once a record ha
       '',
     ].join('\n'),
   );
+});
+
+// --- The ledger commit ---
+
+const COMMIT = 'a1b2c3d';
+
+test('a host record keeps a ledger commit of 7 to 40 hex digits after its hub address, and drops any other', () => {
+  const hub = 'https://air.tail1234.ts.net';
+  assert.deepEqual(Object.keys(parseHostRecord(JSON.stringify({ ledgerCommit: COMMIT, ...record('air'), serveHub: hub })) ?? {}), ['host', 'claims', 'repos', 'serveHub', 'ledgerCommit', 'writtenAt']);
+  for (const good of [COMMIT, 'A1B2C3D', 'f'.repeat(40)]) assert.deepEqual(parseHostRecord(JSON.stringify({ ...record('air'), ledgerCommit: good })), record('air', { ledgerCommit: good }), good);
+  for (const bad of [1234567, null, true, '', 'a1b2c3', 'f'.repeat(41), 'a1b2c3g', ' a1b2c3d', 'a1b2c3d\n', 'v1.2.3-4']) {
+    assert.deepEqual(parseHostRecord(JSON.stringify({ ...record('air'), ledgerCommit: bad })), record('air'), JSON.stringify(bad));
+  }
+});
+
+test('a host record whose ledger commit would not read back is refused, and the record there stays', (t) => {
+  const h = storageHome(t, 'file');
+  withStore(h, 'file', (store) => {
+    store.hosts.write({ ...full, ledgerCommit: COMMIT });
+    assert.throws(() => store.hosts.write({ ...full, ledgerCommit: 'not a commit' }), Failure);
+  });
+  withStore(h, 'file', (store) => assert.deepEqual(store.hosts.read('mini-m4'), { ...full, ledgerCommit: COMMIT }));
+});
+
+test('the session start records the commit of the ledger checkout, and writes the record again when it changes', async (t) => {
+  const m = thisMachine(t);
+  const clock = fakeClock(T0);
+  const start = async (commit: string): Promise<HostRecord | undefined> => {
+    ok(await sessionStart(m.h, m.h, clock, { LEDGER_TEST_FREE_BYTES: '0', LEDGER_TEST_COMMIT: commit }));
+    clock.advance(60_000);
+    return storedRecord(m.h);
+  };
+  const written = { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 0, diskWarnGb: 0, claims: [], repos: {} };
+  assert.deepEqual(await start(COMMIT), { ...written, ledgerCommit: COMMIT, writtenAt: T0 });
+  assert.equal((await start(COMMIT))?.writtenAt, T0, 'written again with nothing changed');
+  assert.deepEqual(await start('e4f5a6b'), { ...written, ledgerCommit: 'e4f5a6b', writtenAt: at(2 * 60_000) });
+  assert.deepEqual(await start(''), { ...written, writtenAt: at(3 * 60_000) }, 'a commit that cannot be read is left out');
+});
+
+// Outside thisMachine, whose repos run on a fake git that knows no ledger checkout.
+test('with no test value the session start records the short commit of the checkout this ledger runs from', async (t) => {
+  const h = storageHome(t, 'file');
+  ok(await sessionStart(h, h, fakeClock(T0), { LEDGER_TEST_FREE_BYTES: '0', LEDGER_TEST_COMMIT: undefined }));
+  const head = git(h, REPO, 'rev-parse', '--short', 'HEAD');
+  assert.match(head, /^[0-9a-f]{7,40}$/);
+  assert.equal(storedRecord(h)?.ledgerCommit, head);
+});
+
+test('when git cannot read the commit of the ledger checkout, the session start still writes the record, without it', async (t) => {
+  const h = storageHome(t, 'file');
+  const checkout = path.resolve(REPO);
+  let refused = 0;
+  const previous = replaceGitForTests((folder, args, env, timeout) => {
+    if (path.resolve(folder) === checkout && args.join(' ') === 'rev-parse --short HEAD') {
+      refused += 1;
+      return { ok: false, stdout: '', stderr: `fatal: not a git repository: ${folder}` };
+    }
+    const ran = spawnSync('git', ['-C', folder, ...args], { encoding: 'utf8', env, timeout });
+    return { ok: ran.status === 0, stdout: ran.stdout ?? '', stderr: ran.stderr ?? '' };
+  });
+  t.after(() => replaceGitForTests(previous));
+  ok(await sessionStart(h, h, fakeClock(T0), { LEDGER_TEST_FREE_BYTES: '0', LEDGER_TEST_COMMIT: undefined }));
+  assert.equal(refused, 1, 'git was asked for the commit');
+  assert.deepEqual(storedRecord(h), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 0, diskWarnGb: 0, claims: [], repos: {}, writtenAt: T0 });
+});
+
+test('ledger hosts --json gives the ledger commit of a record that has one', async (t) => {
+  const h = storageHome(t, 'file');
+  withStore(h, 'file', (store) => store.hosts.write({ ...full, ledgerCommit: COMMIT, writtenAt: at(-60_000) }));
+  assert.deepEqual(JSON.parse(ok(await runInProcessWith(h, h, { clock: fakeClock(T0) }, 'hosts', '--json'))), {
+    ok: true,
+    hosts: [{ ...full, ledgerCommit: COMMIT, writtenAt: at(-60_000), ageSeconds: 60 }],
+  });
 });
 
 test('ledger hosts remove removes the record of another machine, and --json names it', async (t) => {

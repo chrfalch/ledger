@@ -5,7 +5,6 @@ import { readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { isatty } from 'node:tty';
-import { fileURLToPath } from 'node:url';
 import { activityOff, noticingChanges, RunActivity } from './activity-log.js';
 import { recordOf, stageOf, statusLineText, taskTitle } from './awareness.js';
 import { AUTONOMY_LEVEL_NAMES } from './autonomy.js';
@@ -31,7 +30,7 @@ import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type Paint
 import { limitLockWaits } from './lock.js';
 import { addMeterEvent, askedEvent, meteredText, meterTarget, sessionEvent, type Asked, type SessionOptions } from './meter.js';
 import type { MeterEvent } from './meter-log.js';
-import { ledgerBin, ledgerPaths, realPath, type LedgerPaths } from './paths.js';
+import { ledgerBin, ledgerPaths, ledgerRepo as LEDGER_REPO, realPath, type LedgerPaths } from './paths.js';
 import { parentThread, parseThreadAt, type T3Thread } from './parent-thread.js';
 import { forgetRepoKeys, isRepoKey, repoKey, repoLabel } from './repo-key.js';
 import { checkoutForGo } from './repo-clone.js';
@@ -416,9 +415,6 @@ function statusLine(paths: LedgerPaths, folder: string): string {
     store?.close?.();
   }
 }
-
-/** The checkout that holds this bin/ledger, whose bin/deploy `ledger deploy` runs. */
-const LEDGER_REPO = fileURLToPath(new URL('../..', import.meta.url));
 
 function deploy(args: string[]): number {
   const script = path.join(LEDGER_REPO, 'bin/deploy');

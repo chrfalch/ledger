@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 /** The bin/ledger of this checkout, which messages name so a reader can run it without `ledger` on PATH. */
 export const ledgerBin = fileURLToPath(new URL('../../bin/ledger', import.meta.url));
 
+/** The checkout that holds this bin/ledger, whose bin/deploy `ledger deploy` runs. */
+export const ledgerRepo = fileURLToPath(new URL('../..', import.meta.url));
+
 /** The folders the ledger system uses under one HOME. Where the store keeps its ledgers is the store's own business. */
 export function ledgerPaths(home: string) {
   return {

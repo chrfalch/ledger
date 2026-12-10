@@ -233,11 +233,18 @@ space in whole GB, its own low-disk warning level in GB, its chip, its
 performance cores and its memory in GB, the slug of each of
 its active tasks that a session holds a live claim on, the main checkout of each repo it works in by repo key, and
 when it was written. A hardware field that cannot be measured is left out.
+The record also carries `ledgerCommit`, the short commit of the ledger
+checkout the machine runs, so the Machines view shows which machines a deploy
+has reached. A commit that git cannot read is left out. A ledger from before
+the field drops it when it writes its record again, so the field is complete
+only once every machine is deployed.
 The session start writes the record after its pull, so
-the record costs the pull no time. It runs no extra git call for it. Closing
+the record costs the pull no time. It runs no extra git call in the store
+clone for it. It runs one in the ledger checkout, `git rev-parse --short
+HEAD`, for the commit. Closing
 the store commits the record, and the push takes it to every machine. It
 writes only when there is no record yet, when the host, environment, reason
-for no environment, warning level, hardware, claims or repos changed, when free space
+for no environment, warning level, hardware, ledger commit, claims or repos changed, when free space
 moved by 5 GB or more or came or went, or when the record is more than a day old. The
 time of writing alone is never a change. `ledger hosts` lists
 every record with its age, and only reads the store. `ledger hosts remove
