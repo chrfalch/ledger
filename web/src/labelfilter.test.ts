@@ -78,6 +78,21 @@ describe('viewTasks', () => {
     assert.deepEqual(slugs(viewTasks(tasks, 'board', 'epic')), ['epic', 'kid', 'old-kid']);
   });
 
+  test('"Only <slug> and its children" also shows the children of a child that is a parent, at any depth', () => {
+    const nested = [...tasks, task('grandkid', { parent: 'kid' }), task('old-great', { parent: 'grandkid', pastLimit: true }), task('stranger', { parent: 'other' })];
+    assert.deepEqual(slugs(viewTasks(nested, 'board', 'epic')), ['epic', 'kid', 'old-kid', 'grandkid', 'old-great']);
+  });
+
+  test('"Only <slug> and its children" leaves out a task whose parent of the same slug is in another repo', () => {
+    const away = { ...task('visitor'), parent: { slug: 'kid', elsewhere: true, repo: 'github.com/acme/api' } };
+    assert.deepEqual(slugs(viewTasks([...tasks, away], 'board', 'epic')), ['epic', 'kid', 'old-kid']);
+  });
+
+  test('"Only <slug> and its children" ends on a parent loop', () => {
+    const loop = [task('a', { parent: 'b' }), task('b', { parent: 'a' }), task('c', { parent: 'b' })];
+    assert.deepEqual(slugs(viewTasks(loop, 'board', 'a')), ['a', 'b', 'c']);
+  });
+
   test('the tree shows every task, whatever the parent focus', () => {
     assert.deepEqual(slugs(viewTasks(tasks, 'tree', 'epic')), ['epic', 'kid', 'old-kid', 'other']);
   });
