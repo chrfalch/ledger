@@ -1143,10 +1143,15 @@ The child task records the parent's thread as
 
 Such a child task sends each question to the parent's thread, not to you. The
 message names the child task, its thread, the question and its options. The
-child thread then waits for the answer. When the send fails, or takes longer
-than 3 seconds, the child task shows you the question box instead. A send that
-has not started by then does not start later. A child task you started yourself
-shows you the box as usual.
+child thread then waits for the answer. The child task has 15 seconds to find
+its task and send the question. When the send fails, or takes longer than that,
+the child task shows you the question box instead. A send that has not started
+by then does not start later. A child task you started yourself shows you the
+box as usual.
+
+Each try to send a question to the parent's thread writes one line to
+`~/.claude/ledger-t3.log`. The line says where the question went and how long
+that took. When the question came to you instead, the line also says why.
 
 The parent's agent answers a question that has a "(Recommended)" option with
 that option. It logs the answer in the parent ledger. These questions always
