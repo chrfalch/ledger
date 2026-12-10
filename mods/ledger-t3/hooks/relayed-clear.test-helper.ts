@@ -1,4 +1,5 @@
 import type { On } from 'claude-code'
+import { mock } from 'claude-code/testing'
 
 import { type FakeMachines, LEDGER, MAIN, done, sessionAt, task, world, worktreeOf } from './fake-ledger.test-helper'
 
@@ -20,8 +21,12 @@ export const relayed = (thread: string, ...lines: string[]) => [`[T3 Code: the a
 export const answer = (question: string, label: string) => `Answer to "${question}": ${label}`
 export const PICKED_CLEAR = relayed(PARENT, answer(CLEAR_QUESTION, 'Save, clear and continue (Recommended)'))
 
-/** A session in the worktree of `part`, a child of `epic` that the parent's thread T-epic on mini started, in T3 thread T-part. */
+/**
+ * A session in the worktree of `part`, a child of `epic` that the parent's thread T-epic on mini started, in T3 thread
+ * T-part. Its clock times each relay to the parent's thread.
+ */
 export function childWorld(on: On) {
+  mock.clock(on)
   on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? 'T-part' : undefined }))
   const ledger = { ...task('part'), parent: { slug: 'epic', main: MAIN }, startedBy: { thread: PARENT, environment: 'env-mini' } }
   const session = done({ folder: CWD, removed: false, main: MAIN, repo: 'repo', own: true, title: 'part', ledgers: [ledger] })

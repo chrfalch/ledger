@@ -176,41 +176,101 @@ async function titleClaimedThread($: EngineInterface, slug: string): Promise<voi
 type Questions = Parameters<typeof childQuestionMessage>[3]
 
 /**
- * Sends the questions of the question box of the session's own task to the T3 thread of the parent's run that started the
- * task, which answers them for the operator. That thread, or undefined when the box is the operator's: the task was not
- * started so, the send failed, or `limit` aborted before the send, as the box shows by then.
+ * Where a question went: the parent's thread, or the operator's box. A box that came after a relay attempt has the
+ * reason to log; one for a task no parent's run started has none, as it never was a relay.
  */
-async function askParent($: EngineInterface, questions: Questions, limit: AbortSignal): Promise<string | undefined> {
+type ParentAsk = { relayed: true; thread: string; slug: string } | { relayed: false; reason?: string }
+
+/**
+ * How far a relay got, so a time limit can say where it hit. Before the session's T3 thread is known the question may be
+ * no relay at all, so nothing is logged then.
+ */
+type RelayProgress = { stage: 'thread' | 'lookup' | 'found' | 'sending'; expired: boolean }
+
+/**
+ * Sends the questions of the question box of the session's own task to the T3 thread of the parent's run that started the
+ * task, which answers them for the operator. No send starts once `progress` has expired, as the box shows by then.
+ */
+async function askParent($: EngineInterface, questions: Questions, progress: RelayProgress): Promise<ParentAsk> {
   try {
     const thisThread = await $.env.get('T3CODE_THREAD_ID')
-    if (thisThread === undefined || thisThread === '') return undefined
+    if (thisThread === undefined || thisThread === '') return { relayed: false }
+    progress.stage = 'lookup'
     const session = await readSession($, await $.session.cwd())
     const task = session?.own === true && session.ledgers.length === 1 ? session.ledgers[0] : undefined
     const startedBy = task?.startedBy
-    if (task === undefined || startedBy === undefined || startedBy.thread === thisThread) return undefined
+    if (task === undefined || startedBy === undefined || startedBy.thread === thisThread) return { relayed: false }
+    progress.stage = 'found'
     const here = (await environmentLinks($))?.here
     // Unknown links leave the environment in: a send to this machine by its id beats one to the wrong machine.
     const elsewhere = startedBy.environment !== here ? startedBy.environment : undefined
-    if (limit.aborted) return undefined
-    const sent = await sendToT3Thread($, startedBy.thread, childQuestionMessage(task.slug, thisThread, here, questions), elsewhere)
-    return sent ? startedBy.thread : undefined
+    const text = childQuestionMessage(task.slug, thisThread, here, questions)
+    if (progress.expired) return { relayed: false }
+    progress.stage = 'sending'
+    const sent = await sendToT3Thread($, startedBy.thread, text, elsewhere)
+    return sent ? { relayed: true, thread: startedBy.thread, slug: task.slug } : { relayed: false, reason: `the send to ${startedBy.thread} failed` }
+  } catch (error) {
+    const found = progress.stage === 'found' || progress.stage === 'sending'
+    return { relayed: false, reason: found ? `error: ${message(error)}` : undefined }
+  }
+}
+
+/**
+ * The longest a question waits on its relay to the parent's thread; the operator gets the box after that. It leaves room
+ * for a slow lookup or send on a busy machine, yet never lets an unanswered send hold the box.
+ */
+const PARENT_ASK_LIMIT_MS = 15_000
+
+const LIMIT_HIT: Record<RelayProgress['stage'], string | undefined> = {
+  thread: undefined,
+  lookup: 'while finding the task',
+  found: 'before the send',
+  sending: 'during the send; the question may still reach the parent',
+}
+
+/** The parent's thread that the question went to, or undefined for the operator's box; a relay attempt logs either. */
+async function askParentWithin($: EngineInterface, questions: Questions): Promise<string | undefined> {
+  const progress: RelayProgress = { stage: 'thread', expired: false }
+  let expire = () => {}
+  const expired = new Promise<ParentAsk>(resolve => {
+    expire = () => {
+      progress.expired = true
+      const when = LIMIT_HIT[progress.stage]
+      resolve({ relayed: false, reason: when === undefined ? undefined : `time limit of ${PARENT_ASK_LIMIT_MS} ms ${when}` })
+    }
+  })
+  const start = await $.clock.now().catch(() => undefined)
+  const timer = start === undefined ? undefined : await relayLimit($, expire)
+  // A relay with no time limit could hold the box for good.
+  if (start === undefined || timer === undefined) return undefined
+  const asked = await Promise.race([askParent($, questions, progress), expired])
+  try {
+    timer.cancel()
+  } catch {
+    // A failed cancel must not also show the operator a question the parent's thread already has.
+  }
+  await logRelay($, asked, start)
+  return asked.relayed ? asked.thread : undefined
+}
+
+/** The timer that calls `expire` at the relay's time limit; undefined when the clock cannot set one. */
+async function relayLimit($: EngineInterface, expire: () => void) {
+  try {
+    return await $.clock.after(PARENT_ASK_LIMIT_MS, expire)
   } catch {
     return undefined
   }
 }
 
-/** The longest a question waits on its send to the parent's thread; the operator gets the box after that. */
-const PARENT_ASK_LIMIT_MS = 3000
-
-async function askParentWithin($: EngineInterface, questions: Questions): Promise<string | undefined> {
-  const limit = new AbortController()
-  const expired = new Promise<undefined>(resolve => limit.signal.addEventListener('abort', () => resolve(undefined)))
-  const timer = setTimeout(() => limit.abort(), PARENT_ASK_LIMIT_MS)
+/** A relay attempt's line; one that cannot be written must not change where the question went. */
+async function logRelay($: EngineInterface, asked: ParentAsk, start: number): Promise<void> {
+  if (!asked.relayed && asked.reason === undefined) return
   try {
-    return await Promise.race([askParent($, questions, limit.signal), expired])
-  } finally {
-    clearTimeout(timer)
-  }
+    const ms = (await $.clock.now()) - start
+    await log($, asked.relayed
+      ? `Relayed a question of ${asked.slug} to the parent's thread ${asked.thread} in ${ms} ms.`
+      : `A question went to the operator, not the parent's thread: ${asked.reason} (after ${ms} ms).`)
+  } catch {}
 }
 
 const SETTLE_THREAD = /^settle-thread (\S+)$/

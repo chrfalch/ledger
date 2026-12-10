@@ -271,7 +271,8 @@ export const MCP_TOOL_HOOKS: { name: string; tier: 'user'; register: Register } 
  * `sendHangs`.
  * `files` are the files fs.read and fs.exists find, by path, which fs.stat calls files and fs.write writes. `missing` are folders
  * fs.stat does not find, where no process starts and no file is written. `folderKind` is the kind fs.stat answers for any
- * other path; 'directory' unless given. With `home`, env.get answers it for HOME.
+ * other path; 'directory' unless given. With `home`, env.get answers it for HOME. With `cwdRefused`, session.cwd is
+ * refused with that error.
  * `failState` names the ledger-t3 state keys whose write of a value, not of null, is refused.
  */
 export function world(
@@ -290,6 +291,7 @@ export function world(
     sendHangs = false,
     failState = [],
     home,
+    cwdRefused,
   }: {
     cwd: string
     t3?: 'renames' | 'fails'
@@ -303,6 +305,7 @@ export function world(
     sendHangs?: boolean
     failState?: string[]
     home?: string
+    cwdRefused?: string
   },
 ) {
   let cwd = startCwd
@@ -325,7 +328,7 @@ export function world(
   let questionAnswer: { answers: Record<string, string> } = { answers: {} }
   let beforeAnswer: (() => Promise<void>) | undefined
 
-  on('session.cwd', async () => ({ value: cwd }))
+  on('session.cwd', async () => (cwdRefused === undefined ? { value: cwd } : { deny: cwdRefused }))
   on('session.id', async () => ({ value: sessionId }))
   on('session.start', async (_, e) => ({ cwd: e.cwd }))
   on('process.run', async (_, e) => {
