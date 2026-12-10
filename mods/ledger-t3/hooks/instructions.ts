@@ -108,11 +108,11 @@ export const newThreadLine = (host: string, noProjectFor?: string): string =>
 export const REASON_FIELD = 'reason:'
 
 const ANSWER_LIMITS = `The machine may be one \`ledger dispatch pick\` left out for a reason a person may override, such
-as an away window, low disk or too little memory for a heavy task; the
-reply then says that reason. The hook refuses an answer that names two
-machines, one that asks, such as "is <machine> free?", one that turns a
-machine down, such as "not <machine>", "don't use <machine>" or "Close", and
-a machine T3 cannot start the task on. Ask again after any of them.`
+as the operator's disabled flag, an away window, low disk or too little
+memory for a heavy task; the reply then says that reason. The hook refuses
+an answer that names two machines, one that asks, such as "is <machine>
+free?", one that turns a machine down, such as "not <machine>", "don't use
+<machine>" or "Close", and a machine T3 cannot start the task on. Ask again after any of them.`
 
 const ON_ONLY_OPERATOR = `Never run \`/ledger:go <task> --on <machine>\`: only the
 operator may type it, to start the task on that machine with no question.`
@@ -215,7 +215,7 @@ export const onTakeOverMessage = (target: string, host: string): string =>
 
 /** An operator's /ledger:go --on a machine `ledger dispatch pick` left out for a reason that naming it does not override. */
 export const onExcludedMessage = (target: string, host: string, reason: string): string =>
-  `Could not start ${target} on ${host}: ${reason}. Naming a machine overrides only a reason such as an away window, low disk or too little memory, and T3 cannot start a task on ${host} now. Nothing was started.`
+  `Could not start ${target} on ${host}: ${reason}. Naming a machine overrides only a reason such as the operator's disabled flag, an away window, low disk or too little memory, and T3 cannot start a task on ${host} now. Nothing was started.`
 
 /** An operator's /ledger:go --on a machine `ledger dispatch pick` does not know; `hosts` are those that can start the task. */
 export const onUnknownMessage = (target: string, host: string, hosts: readonly string[]): string =>
@@ -448,6 +448,6 @@ export const statusFailedMessage = (error: string): string => `Could not list th
 /** The lines /ledger:help gains in T3 Code. */
 export const HELP_IN_T3 = [
   '- `/ledger-t3:status` — In T3, list the threads on every machine linked in T3 that answers, with what needs you first: a question, a permission prompt, a failure or a thread gone quiet. Each thread shows its ledger task. It only reads, and changes nothing.',
-  '- In T3, `/ledger:go <slug> --on <machine>` starts a backlog task in a new T3 thread on that machine, with no question. It also starts it on a machine that `ledger dispatch pick` leaves out for an away window, low disk or too little memory, and says so; it refuses a machine T3 cannot start it on.',
+  '- In T3, `/ledger:go <slug> --on <machine>` starts a backlog task in a new T3 thread on that machine, with no question. It also starts it on a machine that `ledger dispatch pick` leaves out because the operator disabled it, or for an away window, low disk or too little memory, and says so; it refuses a machine T3 cannot start it on.',
   '- In T3, `/ledger:deploy` also reloads the open Claude threads in T3, and `/ledger:deploy --machine <name>` starts the deploy on another machine linked in T3, where the operator approves it.',
 ].join('\n')

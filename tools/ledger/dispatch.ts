@@ -239,9 +239,9 @@ function diskProblem({ freeGb, diskWarnGb }: HostRecord): string | undefined {
 }
 
 /**
- * The machine of `record` as a candidate and its pick; else the first reason it is left out. A soft reason, such as an
- * away window or low disk, still gives the pick, so that an operator who names the machine may start a task there; a
- * hard one means T3 cannot launch there at all.
+ * The machine of `record` as a candidate and its pick; else the first reason it is left out. A soft reason, such as the
+ * operator's disabled flag, an away window or low disk, still gives the pick, so that an operator who names the machine
+ * may start a task there; a hard one means T3 cannot launch there at all.
  */
 function remoteSelection(
   record: HostRecord,
@@ -277,7 +277,11 @@ function remoteSelection(
     provider: settings.provider,
   };
   const away = awayUntil(hostSettings, now);
-  const soft = (away === undefined ? undefined : `away until ${away}`) ?? diskProblem(record) ?? (heavy ? heavyProblem(record.memoryGb, settings.heavyMinMemoryGb) : undefined);
+  const soft =
+    (hostSettings.disabled === true ? 'disabled by the operator' : undefined) ??
+    (away === undefined ? undefined : `away until ${away}`) ??
+    diskProblem(record) ??
+    (heavy ? heavyProblem(record.memoryGb, settings.heavyMinMemoryGb) : undefined);
   if (soft !== undefined) return { ...excluded(soft), overridable: pick };
   return {
     candidate: { host: record.host, here: false, ...loaded(environment.busy, capacityOf(record, hostSettings.capacity)), freeGb: record.freeGb ?? null, lowDisk: false },
@@ -287,8 +291,8 @@ function remoteSelection(
 
 /**
  * The machine for a new task: the eligible one with the lowest load, as compareCandidates orders them. When this
- * machine lacks the memory for a `heavy` task or is in an away window, it ranks after every eligible remote, and is the
- * pick, with a question, only when no remote is eligible.
+ * machine is disabled, lacks the memory for a `heavy` task or is in an away window, it ranks after every eligible
+ * remote, and is the pick, with a question, only when no remote is eligible.
  */
 export function pickMachine({ thisHost, repoKey, aliases, records, settings, live, now, heavy }: PickMachineInput): PickMachineResult {
   const currentLive = live !== undefined && isFresh(live.writtenAt, now) ? live : undefined;
@@ -324,11 +328,13 @@ export function pickMachine({ thisHost, repoKey, aliases, records, settings, liv
 
   const localTooSmall = heavy && heavyProblem(localRecord?.memoryGb, settings.heavyMinMemoryGb) !== undefined;
   const localAway = awayUntil(own(settings.hosts, thisHost), now);
-  const localLast = localTooSmall || localAway !== undefined;
+  const localDisabled = own(settings.hosts, thisHost)?.disabled === true;
+  const localLast = localDisabled || localTooSmall || localAway !== undefined;
   const selections = localLast ? [...eligible.sort(bySelection), localSelection] : [localSelection, ...eligible].sort(bySelection);
   const fallback = localLast && eligible.length === 0;
   const memory = localRecord?.memoryGb === undefined ? 'the record of this machine has no memory size' : `this machine has ${localRecord.memoryGb} GB`;
-  const askReasons = [
+  // Disabled stands alone, as for a remote: the operator turned it off, so why else it cannot take the task is noise.
+  const askReasons = localDisabled ? [`This machine is disabled by the operator (ledger hosts enable ${thisHost} turns it back on), and no other machine can take the task.`] : [
     ...(localTooSmall ? [`A heavy task needs ${settings.heavyMinMemoryGb} GB of memory, and no machine that can take it has that much: ${memory}.`] : []),
     ...(localAway !== undefined ? [`This machine is away until ${localAway} by its dispatch.hosts schedule, and no other machine can take the task.`] : []),
   ];

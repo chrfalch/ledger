@@ -349,6 +349,100 @@ test('ledger fleet show names the local settings file without a store copy, and 
   assert.match(ok(await fleetCommand(h, 'show')), /ledger-settings\.json/);
 });
 
+// --- ledger hosts disable and enable ---
+
+const hostsCommand = (h: string, ...args: string[]): Promise<Ran> => runInProcessWith(h, h, { clock: fakeClock(T0), env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '1' } }, 'hosts', ...args);
+const writeHostRecord = (h: string, host: string): void => withStore(h, 'file', (store) => store.hosts.write({ host, claims: [], repos: {}, writtenAt: T0 }));
+
+test('ledger fleet set takes hosts.<host>.disabled, and its help names it', async (t) => {
+  const h = storageHome(t, 'file');
+  rootOn(h);
+  ok(await fleetCommand(h, 'set', 'dispatch.hosts.mini.disabled', 'true'));
+  assert.deepEqual(fleet(h, 'file')?.dispatch, { hosts: { mini: { disabled: true } } });
+  assert.match(ok(await fleetCommand(h, 'set', '--help')), /hosts\.<host>\.<[^>]*\|disabled>/);
+});
+
+test('ledger hosts disable and enable refuse without root mode, exit 6, and write nothing', async (t) => {
+  const h = storageHome(t, 'file');
+  writeHostRecord(h, 'mini');
+  for (const command of ['disable', 'enable']) {
+    const ran = await hostsCommand(h, command, 'mini');
+    assert.equal(ran.status, 6, ran.stderr);
+    assert.equal(ran.stderr.trim(), ROOT_NEEDED);
+    const answer = JSON.parse((await hostsCommand(h, command, 'mini', '--json')).stdout) as { ok: boolean; error: string; needsOperator: boolean };
+    assert.deepEqual([answer.ok, answer.error, answer.needsOperator], [false, ROOT_NEEDED, true]);
+  }
+  assert.equal(fleet(h, 'file'), undefined);
+});
+
+test('ledger hosts disable and enable refuse a host with no record and no dispatch.hosts entry, name ledger hosts, and write nothing', async (t) => {
+  const h = storageHome(t, 'file');
+  rootOn(h);
+  for (const command of ['disable', 'enable']) {
+    const ran = await hostsCommand(h, command, 'nowhere', '--json');
+    assert.equal(ran.status, 1, ran.stderr);
+    const answer = JSON.parse(ran.stdout) as { ok: boolean; error: string };
+    assert.equal(answer.ok, false);
+    assert.match(answer.error, /nowhere/);
+    assert.match(answer.error, /ledger hosts/);
+  }
+  assert.equal(fleet(h, 'file'), undefined);
+});
+
+test('ledger hosts disable sets disabled, adding the host entry when it is missing, for this machine too', async (t) => {
+  const h = storageHome(t, 'file', { dispatch: { hosts: { lab: { runtimeMode: 'auto', capacity: 2 } } } });
+  rootOn(h);
+  writeHostRecord(h, 'mini');
+  writeHostRecord(h, 'desk');
+  assert.match(ok(await hostsCommand(h, 'disable', 'mini')), /mini/);
+  assert.deepEqual(json<unknown>(await hostsCommand(h, 'disable', 'lab', '--json')), { ok: true, disabled: 'lab', changed: true });
+  ok(await hostsCommand(h, 'disable', 'desk'));
+  const dispatch = { hosts: { lab: { runtimeMode: 'auto', capacity: 2, disabled: true }, mini: { disabled: true }, desk: { disabled: true } } };
+  assert.deepEqual(fleet(h, 'file')?.dispatch, dispatch);
+
+  withStore(h, 'file', (store) => store.fleet.write(dispatch, new Date(T1)));
+  assert.deepEqual(json<unknown>(await hostsCommand(h, 'disable', 'lab', '--json')), { ok: true, disabled: 'lab', changed: false });
+  assert.match(ok(await hostsCommand(h, 'disable', 'mini')), /mini is already disabled/);
+  assert.deepEqual(fleet(h, 'file'), { writtenAt: T1, dispatch }, 'disable wrote the fleet settings with nothing to change');
+});
+
+test('ledger hosts enable removes disabled, also when false, removes a host entry it leaves empty, and writes nothing for a host that is not disabled', async (t) => {
+  const h = storageHome(t, 'file');
+  rootOn(h);
+  writeHostRecord(h, 'studio');
+  assert.match(ok(await hostsCommand(h, 'enable', 'studio')), /studio was not disabled/);
+  assert.deepEqual(json<unknown>(await hostsCommand(h, 'enable', 'studio', '--json')), { ok: true, enabled: 'studio', changed: false });
+  assert.equal(fleet(h, 'file'), undefined, 'enable wrote the fleet settings with nothing to change');
+
+  const hosts = { lab: { runtimeMode: 'auto', disabled: true }, mini: { disabled: true }, off: { capacity: 2, disabled: false }, gone: { disabled: false }, open: { capacity: 1 } };
+  ok(await fleetCommand(h, 'set', 'hosts', JSON.stringify(hosts)));
+  assert.deepEqual(json<unknown>(await hostsCommand(h, 'enable', 'lab', '--json')), { ok: true, enabled: 'lab', changed: true });
+  assert.match(ok(await hostsCommand(h, 'enable', 'mini')), /mini/);
+  assert.deepEqual(json<unknown>(await hostsCommand(h, 'enable', 'off', '--json')), { ok: true, enabled: 'off', changed: true });
+  assert.deepEqual(json<unknown>(await hostsCommand(h, 'enable', 'gone', '--json')), { ok: true, enabled: 'gone', changed: true });
+  const dispatch = { hosts: { lab: { runtimeMode: 'auto' }, off: { capacity: 2 }, open: { capacity: 1 } } };
+  assert.deepEqual(fleet(h, 'file')?.dispatch, dispatch);
+
+  withStore(h, 'file', (store) => store.fleet.write(dispatch, new Date(T1)));
+  assert.deepEqual(json<unknown>(await hostsCommand(h, 'enable', 'open', '--json')), { ok: true, enabled: 'open', changed: false });
+  assert.deepEqual(fleet(h, 'file'), { writtenAt: T1, dispatch }, 'enable wrote the fleet settings with nothing to change');
+});
+
+test('a host that ledger hosts disable turned off is left out of dispatch pick as overridable', async (t) => {
+  const h = storageHome(t, 'file', { dispatch: { hosts: { mini: { runtimeMode: 'auto' } } } });
+  rootOn(h);
+  withStore(h, 'file', (store) => store.hosts.write({ host: 'mini', environment: 'mini', claims: [], repos: {}, freeGb: 120, diskWarnGb: 50, writtenAt: T0 }));
+  ok(await hostsCommand(h, 'disable', 'mini'));
+  writeFileSync(path.join(h, '.claude/ledger-live.json'), JSON.stringify({ writtenAt: T0, here: 'desk', environments: { mini: { reachable: true, busy: 0, projects: [{ id: 'project', repoKey: 'github.com/me/app' }] } } }));
+  const repo = path.join(h, 'app');
+  mkdirSync(repo);
+  git(h, repo, 'init', '--quiet');
+  git(h, repo, 'remote', 'add', 'origin', 'https://github.com/me/app.git');
+  const picked = json<{ excluded: unknown; overridable: { reason: string }[] }>(await runInProcessWith(h, repo, { clock: fakeClock(T0) }, 'dispatch', 'pick', '--quick', '--json'));
+  assert.deepEqual(picked.excluded, [{ host: 'mini', reason: 'disabled by the operator' }]);
+  assert.deepEqual(picked.overridable.map(({ reason }) => reason), ['disabled by the operator']);
+});
+
 // --- storage migration ---
 
 const migrateTo = (h: string, to: Storage, ...args: string[]): Promise<Ran> =>

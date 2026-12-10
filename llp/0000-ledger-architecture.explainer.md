@@ -476,7 +476,15 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    `hosts` may also have `away` windows, each with `days`, `from` and `to`,
    read in the host's optional `timeZone`, else this machine's zone. During an away window, a remote host is left out
    with reason `away until <to>`, and this machine ranks last and asks when
-   no other machine can take the task. A started task never moves. A host's
+   no other machine can take the task. A host in `hosts` may also have
+   `disabled`, true or false, and an entry may hold only it. `ledger hosts
+   disable <host>` sets it to true, adding the entry when it is missing, and
+   `ledger hosts enable <host>` removes it, and the entry when nothing else
+   is left in it (D82 in LLP 0001). Both write through `changeFleet` in root
+   mode, and write nothing when nothing would change. A disabled remote host
+   is left out with reason `disabled by the operator`, and a disabled
+   machine here ranks last and asks, as in an away window. A started task
+   never moves. A host's
    `capacity` overrides `capacityOf`, which gives half the performance cores
    or one thread per 8 GB of memory, whichever is less, and at least 1. A
    record without both counts 1. A remote record older than 48 h is left
@@ -491,7 +499,8 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    environment id, not in `dispatch.hosts`, no `runtimeMode`, no live T3
    data, a T3 link that is not reachable, no T3 project for the repo, or a
    stale record, which counts only while its environment is not reachable.
-   A soft reason leaves the machine able to launch: an away window, low
+   A soft reason leaves the machine able to launch: disabled by the
+   operator, which comes first, an away window, low
    disk, no disk level in its record, or too little or unknown memory for
    a heavy task. `overridable` lists each machine left out only for soft
    reasons, with its full pick and the reason, so that a machine the

@@ -4,7 +4,7 @@ import { isMachineKind, type MachineKind } from '../machine-kind.js';
 import { byCodeUnit } from './store.js';
 import { fail } from './failure.js';
 import { holdsSecret } from './secret-scan.js';
-import { isDnsName, isHostLabel } from './settings.js';
+import { isDnsName, isHostLabel, type DispatchHost } from './settings.js';
 import { plural } from './views.js';
 
 /** What a machine says of itself in the store (D63), so that every machine sees what each is doing and where. */
@@ -141,11 +141,15 @@ export function hostRecordToWrite(record: HostRecord): string {
   return lost ? fail(`the record of host ${host} would not read back: one of its fields breaks the rules of a host record`) : text;
 }
 
-/** A record as `ledger hosts` lists it: with the whole seconds since it was written. */
-export type ListedHost = HostRecord & { ageSeconds: number };
+/** A record as `ledger hosts` lists it: with the whole seconds since it was written, and `disabled` when dispatch.hosts disables its host. */
+export type ListedHost = HostRecord & { ageSeconds: number; disabled?: true };
 
-export const listedHosts = (records: readonly HostRecord[], now: Date): ListedHost[] =>
-  records.map((record) => ({ ...record, ageSeconds: Math.max(0, Math.floor((now.getTime() - Date.parse(record.writtenAt)) / 1000)) }));
+export const listedHosts = (records: readonly HostRecord[], now: Date, dispatchHosts: Readonly<Record<string, DispatchHost>>): ListedHost[] =>
+  records.map((record) => ({
+    ...record,
+    ageSeconds: Math.max(0, Math.floor((now.getTime() - Date.parse(record.writtenAt)) / 1000)),
+    ...(Object.hasOwn(dispatchHosts, record.host) && dispatchHosts[record.host].disabled === true ? { disabled: true as const } : {}),
+  }));
 
 const MISSING = '—';
 
@@ -163,14 +167,16 @@ function environmentText({ environment, environmentMissing }: Pick<HostRecord, '
   return environmentMissing === 'unreadable' ? `${MISSING} (id unreadable)` : MISSING;
 }
 
-/** One line a record, in aligned columns, with the line of `thisHost` marked; a kind column only once a record has a kind, and hardware columns only once one has hardware. */
+/** One line a record, in aligned columns, with the line of `thisHost` marked; a kind column only once a record has a kind, a disabled column only once a host is disabled, and hardware columns only once one has hardware. */
 export function hostsText(hosts: readonly ListedHost[], thisHost: string | undefined): string {
   if (hosts.length === 0) return 'No machine has written a record yet. Each machine writes its own when a session starts.';
   const showKind = hosts.some(({ kind }) => kind !== undefined);
+  const showDisabled = hosts.some(({ disabled }) => disabled);
   const showHardware = hosts.some((record) => HARDWARE.some((key) => record[key] !== undefined));
-  const rows = hosts.map(({ host, kind, chip, perfCores, memoryGb, environment, environmentMissing, freeGb, claims, repos, ageSeconds }) => [
+  const rows = hosts.map(({ host, kind, disabled, chip, perfCores, memoryGb, environment, environmentMissing, freeGb, claims, repos, ageSeconds }) => [
     host,
     ...(showKind ? [kind ?? MISSING] : []),
+    ...(showDisabled ? [disabled ? 'disabled' : ''] : []),
     ...(showHardware ? [chip ?? MISSING, `${perfCores ?? MISSING} perf cores`, `${memoryGb ?? MISSING} GB memory`] : []),
     `env ${environmentText({ environment, environmentMissing })}`,
     `${freeGb ?? MISSING} GB free`,
