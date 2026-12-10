@@ -4,7 +4,7 @@ import { isMachineKind, type MachineKind } from '../machine-kind.js';
 import { byCodeUnit } from './store.js';
 import { fail } from './failure.js';
 import { holdsSecret } from './secret-scan.js';
-import { isDnsName, isHostLabel } from './settings.js';
+import { isDnsName, isHostLabel, type DispatchHost } from './settings.js';
 import { plural } from './views.js';
 
 /** What a machine says of itself in the store (D63), so that every machine sees what each is doing and where. */
@@ -34,6 +34,8 @@ export type HostRecord = {
   reposFolder?: string;
   /** The https address other machines reach `ledger serve` of this one at, through Tailscale Serve; ledger serve install --tailscale sets it. */
   serveHub?: string;
+  /** The short commit of the ledger checkout the machine runs, so that a view of the machines shows which ones a deploy has not reached. */
+  ledgerCommit?: string;
   writtenAt: string;
 };
 
@@ -49,7 +51,7 @@ export const checkedHost = (host: string): string =>
   isHostLabel(host) ? host : fail(`"${host}" is no host label, so it names no host record. A host label is lowercase letters, digits and hyphens.`);
 
 /** `record` with its keys in one order, its claims and repos sorted, and no key for what it lacks, so two equal records are equal JSON. */
-function normalized({ host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, reposFolder, serveHub, writtenAt }: HostRecord): HostRecord {
+function normalized({ host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, reposFolder, serveHub, ledgerCommit, writtenAt }: HostRecord): HostRecord {
   return {
     host,
     ...(kind === undefined ? {} : { kind }),
@@ -64,6 +66,7 @@ function normalized({ host, kind, environment, environmentMissing, freeGb, diskW
     repos: Object.fromEntries(Object.entries(repos).sort(([a], [b]) => byCodeUnit(a, b))),
     ...(reposFolder === undefined ? {} : { reposFolder }),
     ...(serveHub === undefined ? {} : { serveHub }),
+    ...(ledgerCommit === undefined ? {} : { ledgerCommit }),
     writtenAt,
   };
 }
@@ -77,6 +80,9 @@ const isPaths = (value: unknown): value is Record<string, string> =>
   isObject(value) && Object.entries(value).every(([key, main]) => key !== '' && typeof main === 'string' && path.isAbsolute(main));
 const positiveInteger = (value: unknown): number | undefined => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined);
 const nonemptyText = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
+
+/** `value` when it is a git commit of 7 to 40 hex digits, as git rev-parse --short gives one. */
+export const hexCommit = (value: unknown): string | undefined => (typeof value === 'string' && /^[0-9a-f]{7,40}$/i.test(value) ? value : undefined);
 
 /** https://<DNS name>, with the https port of Tailscale Serve where it is not 443, so that each address has one spelling. */
 function hubAddress(value: unknown): string | undefined {
@@ -96,7 +102,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     return undefined;
   }
   if (!isObject(value)) return undefined;
-  const { host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, reposFolder, serveHub, writtenAt } = value;
+  const { host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, reposFolder, serveHub, ledgerCommit, writtenAt } = value;
   if (typeof host !== 'string' || !isHostLabel(host) || !isTime(writtenAt) || !isPaths(repos)) return undefined;
   if (kind !== undefined && !isMachineKind(kind)) return undefined;
   if (!Array.isArray(claims) || !claims.every(isWord)) return undefined;
@@ -118,6 +124,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     repos,
     reposFolder: typeof reposFolder === 'string' && path.isAbsolute(reposFolder) ? reposFolder : undefined,
     serveHub: hubAddress(serveHub),
+    ledgerCommit: hexCommit(ledgerCommit),
     writtenAt,
   });
 }
@@ -134,15 +141,19 @@ export function hostRecordToWrite(record: HostRecord): string {
   }
   const host = checkedHost(record.host);
   const read = parseHostRecord(text);
-  const lost = read === undefined || [...HARDWARE, 'reposFolder' as const, 'serveHub' as const].some((key) => read[key] !== record[key]);
+  const lost = read === undefined || [...HARDWARE, 'reposFolder' as const, 'serveHub' as const, 'ledgerCommit' as const].some((key) => read[key] !== record[key]);
   return lost ? fail(`the record of host ${host} would not read back: one of its fields breaks the rules of a host record`) : text;
 }
 
-/** A record as `ledger hosts` lists it: with the whole seconds since it was written. */
-export type ListedHost = HostRecord & { ageSeconds: number };
+/** A record as `ledger hosts` lists it: with the whole seconds since it was written, and `disabled` when dispatch.hosts disables its host. */
+export type ListedHost = HostRecord & { ageSeconds: number; disabled?: true };
 
-export const listedHosts = (records: readonly HostRecord[], now: Date): ListedHost[] =>
-  records.map((record) => ({ ...record, ageSeconds: Math.max(0, Math.floor((now.getTime() - Date.parse(record.writtenAt)) / 1000)) }));
+export const listedHosts = (records: readonly HostRecord[], now: Date, dispatchHosts: Readonly<Record<string, DispatchHost>>): ListedHost[] =>
+  records.map((record) => ({
+    ...record,
+    ageSeconds: Math.max(0, Math.floor((now.getTime() - Date.parse(record.writtenAt)) / 1000)),
+    ...(Object.hasOwn(dispatchHosts, record.host) && dispatchHosts[record.host].disabled === true ? { disabled: true as const } : {}),
+  }));
 
 const MISSING = '—';
 
@@ -160,14 +171,16 @@ function environmentText({ environment, environmentMissing }: Pick<HostRecord, '
   return environmentMissing === 'unreadable' ? `${MISSING} (id unreadable)` : MISSING;
 }
 
-/** One line a record, in aligned columns, with the line of `thisHost` marked; a kind column only once a record has a kind, and hardware columns only once one has hardware. */
+/** One line a record, in aligned columns, with the line of `thisHost` marked; a kind column only once a record has a kind, a disabled column only once a host is disabled, and hardware columns only once one has hardware. */
 export function hostsText(hosts: readonly ListedHost[], thisHost: string | undefined): string {
   if (hosts.length === 0) return 'No machine has written a record yet. Each machine writes its own when a session starts.';
   const showKind = hosts.some(({ kind }) => kind !== undefined);
+  const showDisabled = hosts.some(({ disabled }) => disabled);
   const showHardware = hosts.some((record) => HARDWARE.some((key) => record[key] !== undefined));
-  const rows = hosts.map(({ host, kind, chip, perfCores, memoryGb, environment, environmentMissing, freeGb, claims, repos, ageSeconds }) => [
+  const rows = hosts.map(({ host, kind, disabled, chip, perfCores, memoryGb, environment, environmentMissing, freeGb, claims, repos, ageSeconds }) => [
     host,
     ...(showKind ? [kind ?? MISSING] : []),
+    ...(showDisabled ? [disabled ? 'disabled' : ''] : []),
     ...(showHardware ? [chip ?? MISSING, `${perfCores ?? MISSING} perf cores`, `${memoryGb ?? MISSING} GB memory`] : []),
     `env ${environmentText({ environment, environmentMissing })}`,
     `${freeGb ?? MISSING} GB free`,

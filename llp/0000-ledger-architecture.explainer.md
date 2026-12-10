@@ -155,7 +155,9 @@ each:
   `--minutes`, from 1 to 240; run again, it sets a new end time.
 - `serve`: a local HTTP server on 127.0.0.1 that serves every task as JSON
   and pushes changes as Server-Sent Events (`tools/ledger/serve.ts`). It reads
-  tasks only through the CLI, and those reads never ask GitHub. It writes label edits a page
+  tasks only through the CLI, and those reads never ask GitHub. It also runs
+  `ledger hosts --json` and sends each host record as `machines` in the
+  `hello` and `snapshot` events, for the page's Machines tab. It writes label edits a page
   asks for, and on its own only the stage and done status of a task whose PR
   merged. It also serves the task board page at `GET /`. Vite builds the page
   from `web/` into a cache outside the repo, `~/.cache/ledger/web/`. To build
@@ -434,7 +436,12 @@ in for a measurement when they are set, and an empty one leaves the field out.
 The record holds `reposFolder`, the absolute folder `ledger go` clones into
 on that machine (`readReposFolder`), so that another machine can tell T3
 where to clone a repo there; an invalid setting leaves it out. `setThisHostServeHub`
-sets it too, so a record an older ledger wrote gets it on that write as well. The hub Mac's record also holds `serveHub`, its `https://<tailnet name>`
+sets it too, so a record an older ledger wrote gets it on that write as well.
+The record also holds `ledgerCommit`, the short commit of the ledger checkout
+the CLI runs from, read with one `git rev-parse` there; a deploy changes it, so
+the next session start writes the record again. `LEDGER_TEST_COMMIT` stands in
+for it the same way.
+The hub Mac's record also holds `serveHub`, its `https://<tailnet name>`
 address, which `setThisHostServeHub` writes on `ledger serve install
 --tailscale` and clears on uninstall. `noteThisHost` and `addRepoToThisHost`
 keep it: all three read, merge and write the record under
@@ -475,7 +482,15 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    `hosts` may also have `away` windows, each with `days`, `from` and `to`,
    read in the host's optional `timeZone`, else this machine's zone. During an away window, a remote host is left out
    with reason `away until <to>`, and this machine ranks last and asks when
-   no other machine can take the task. A started task never moves. A host's
+   no other machine can take the task. A host in `hosts` may also have
+   `disabled`, true or false, and an entry may hold only it. `ledger hosts
+   disable <host>` sets it to true, adding the entry when it is missing, and
+   `ledger hosts enable <host>` removes it, and the entry when nothing else
+   is left in it (D82 in LLP 0001). Both write through `changeFleet` in root
+   mode, and write nothing when nothing would change. A disabled remote host
+   is left out with reason `disabled by the operator`, and a disabled
+   machine here ranks last and asks, as in an away window. A started task
+   never moves. A host's
    `capacity` overrides `capacityOf`, which gives half the performance cores
    or one thread per 8 GB of memory, whichever is less, and at least 1. A
    record without both counts 1. A remote record older than 48 h is left
@@ -491,13 +506,14 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    data, a T3 link that is not reachable, no T3 project for the repo and no
    way to set one up, or a
    stale record, which counts only while its environment is not reachable.
-   A soft reason leaves the machine able to launch: an away window, low
+   A soft reason leaves the machine able to launch: disabled by the
+   operator, which comes first, an away window, low
    disk, no disk level in its record, or too little or unknown memory for
    a heavy task. `overridable` lists each machine left out only for soft
    reasons, with its full pick and the reason, so that a machine the
    operator names can start the task (D80 in LLP 0001).
    A remote pick names `projectId`, its T3 project of the repo, or, when it
-   has none, `setup` (`ProjectSetup`, D82 in LLP 0001). `projectSetup` in
+   has none, `setup` (`ProjectSetup`, D83 in LLP 0001). `projectSetup` in
    `remoteSelection` builds it: `repoKeys`, the key and its aliases in
    lowercase, the key first, and `workspaceRoot` with `clone`.
    `workspaceOn` takes the machine's checkout from its record's `repos`,

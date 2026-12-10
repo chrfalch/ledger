@@ -1360,3 +1360,92 @@ test('activity: a log folder that cannot be watched is printed, and hello still 
     printed.join('\n'),
   );
 });
+
+// --- Machines ---
+
+const HOSTS_ARGS = ['hosts', '--json'];
+
+const machine = (host: string, more: Record<string, unknown> = {}) => ({ host, claims: [], repos: {}, writtenAt: '2026-12-03T10:00:00.000Z', ...more });
+
+/** What `ledger hosts --json` prints for `hosts`, each with the age `ageSeconds`. */
+const hostsListing = (hosts: object[], ageSeconds = 60): CliRun => ({ code: 0, stdout: JSON.stringify({ ok: true, hosts: hosts.map((host) => ({ ...host, ageSeconds })) }), stderr: '' });
+
+/** Sets up a runner that lists one task, and answers ledger hosts --json with what `hosts` gives at the time. */
+const withHosts =
+  (hosts: () => CliRun) =>
+  (runner: ReturnType<typeof scriptedRunner>): void => {
+    runner.state.list = listing([task('fix-login')]);
+    runner.state.answer = (args) => (args.join(' ') === HOSTS_ARGS.join(' ') ? hosts() : undefined);
+  };
+
+test('machines: hello carries each record ledger hosts --json lists, rebuilt from its known fields, beside the tasks', async (t) => {
+  const air = machine('air', { chip: 'Apple M4', serveHub: 'https://air.tail1234.ts.net', ledgerCommit: 'a1b2c3d' });
+  const listed = { code: 0, stdout: JSON.stringify({ ok: true, hosts: [{ ...air, ageSeconds: 90, token: 'held back' }, { ...machine('Not A Label'), ageSeconds: 5 }, 'mini'] }), stderr: '' };
+  const { server, runner } = await harness(t, withHosts(() => listed), { machines: true });
+  const hello = await helloOf(server);
+  assert.deepEqual(hello.tasks, [task('fix-login')]);
+  assert.deepEqual(hello.machines, [air]);
+  assert.deepEqual(
+    runner.calls.flatMap((args, at) => (args.join(' ') === HOSTS_ARGS.join(' ') ? [runner.kinds[at]] : [])),
+    ['read'],
+    'one read of ledger hosts for the first load',
+  );
+});
+
+test('machines: without the option the server runs no ledger hosts, and hello carries no machines', async (t) => {
+  const { server, runner } = await harness(t, withHosts(() => hostsListing([machine('air')])));
+  const hello = await helloOf(server);
+  assert.equal('machines' in hello, false);
+  assert.equal(runner.count(HOSTS_ARGS), 0);
+});
+
+test('machines: each load of the list reads them again; a changed record alone sends a snapshot, and a changed age alone sends none', async (t) => {
+  let hosts = hostsListing([machine('air', { freeGb: 100 })]);
+  const { server, runner, clock, watcher } = await harness(t, withHosts(() => hosts), { ...NO_PULL, machines: true });
+  const stream = await openEvents(server);
+  t.after(() => stream.close());
+  await until(() => stream.events('hello').length === 1, 'hello');
+  assert.deepEqual((stream.events('hello')[0] as Record<string, unknown>).machines, [machine('air', { freeGb: 100 })]);
+
+  hosts = hostsListing([machine('air', { freeGb: 40 }), machine('mini')]);
+  watcher.change('/store', 'hosts/air.json');
+  await clock.advance(500);
+  await until(() => stream.events('snapshot').length === 1, 'the snapshot');
+  assert.deepEqual(stream.events('snapshot')[0], { version: 2, tasks: [task('fix-login')], machines: [machine('air', { freeGb: 40 }), machine('mini')] });
+
+  hosts = hostsListing([machine('air', { freeGb: 40 }), machine('mini')], 3_600);
+  watcher.change('/store', 'active/app/fix-login.md');
+  await clock.advance(500);
+  await until(() => runner.count(HOSTS_ARGS) === 3, 'the third read');
+  await settle();
+  assert.equal(stream.events('snapshot').length, 1, 'no snapshot for an age alone');
+  assert.equal((await helloOf(server)).version, 2);
+});
+
+test('machines: when ledger hosts fails or prints no host list, hello carries none, the tasks still arrive, and the failure is printed', async (t) => {
+  const answers: [CliRun, RegExp][] = [
+    [{ code: 1, stdout: JSON.stringify({ ok: false, error: 'The store is locked.' }), stderr: '' }, /^Could not read the machines: ledger hosts exited 1: The store is locked\.$/],
+    [{ code: 0, stdout: 'not json', stderr: '' }, /^Could not read the machines: ledger hosts printed no JSON\.$/],
+    [{ code: 0, stdout: '{"ok":true}', stderr: '' }, /^Could not read the machines: ledger hosts printed no host list\.$/],
+  ];
+  for (const [answer, said] of answers) {
+    const { server, printed } = await harness(t, withHosts(() => answer), { machines: true });
+    const hello = await helloOf(server);
+    assert.deepEqual([hello.version, hello.tasks, hello.machines], [1, [task('fix-login')], []], answer.stdout);
+    assert.equal(printed.length, 1, printed.join('\n'));
+    assert.match(printed[0] ?? '', said);
+  }
+});
+
+test('machines: a failed read after a good one sends a snapshot with none', async (t) => {
+  let hosts = hostsListing([machine('air')]);
+  const { server, clock, watcher } = await harness(t, withHosts(() => hosts), { ...NO_PULL, machines: true });
+  const stream = await openEvents(server);
+  t.after(() => stream.close());
+  await until(() => stream.events('hello').length === 1, 'hello');
+  hosts = { code: 1, stdout: '', stderr: 'error: the store is locked' };
+  watcher.change('/store', 'hosts/air.json');
+  await clock.advance(500);
+  await until(() => stream.events('snapshot').length === 1, 'the snapshot');
+  assert.deepEqual(stream.events('snapshot')[0], { version: 2, tasks: [task('fix-login')], machines: [] });
+});

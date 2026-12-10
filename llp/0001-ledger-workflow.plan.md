@@ -233,11 +233,18 @@ space in whole GB, its own low-disk warning level in GB, its chip, its
 performance cores and its memory in GB, the slug of each of
 its active tasks that a session holds a live claim on, the main checkout of each repo it works in by repo key, and
 when it was written. A hardware field that cannot be measured is left out.
+The record also carries `ledgerCommit`, the short commit of the ledger
+checkout the machine runs, so the Machines view shows which machines a deploy
+has reached. A commit that git cannot read is left out. A ledger from before
+the field drops it when it writes its record again, so the field is complete
+only once every machine is deployed.
 The session start writes the record after its pull, so
-the record costs the pull no time. It runs no extra git call for it. Closing
+the record costs the pull no time. It runs no extra git call in the store
+clone for it. It runs one in the ledger checkout, `git rev-parse --short
+HEAD`, for the commit. Closing
 the store commits the record, and the push takes it to every machine. It
 writes only when there is no record yet, when the host, environment, reason
-for no environment, warning level, hardware, claims or repos changed, when free space
+for no environment, warning level, hardware, ledger commit, claims or repos changed, when free space
 moved by 5 GB or more or came or went, or when the record is more than a day old. The
 time of writing alone is never a change. `ledger hosts` lists
 every record with its age, and only reads the store. `ledger hosts remove
@@ -1526,7 +1533,7 @@ Decided 2026-12-02:
   the model calls needs the operator's answer, also with `dispatch.auto`;
   revised by D81 on 2026-12-10: in a `--new-thread` run, "Start here" opens
   a new T3 thread on this machine, and nothing starts in this session;
-  revised by D82 on 2026-12-10: a machine with no T3 project for the repo
+  revised by D83 on 2026-12-10: a machine with no T3 project for the repo
   is a candidate when T3 can set one up there, and the add-on sets it up
   before the launch)
   `/ledger:go` and
@@ -1556,9 +1563,10 @@ Decided 2026-12-02:
      `runtimeMode`.
   4. The live file is fresh and lists its environment as reachable.
   5. It has a T3 project whose repo key is the task's key or an alias, or
-     T3 can set one up there (D82).
-  6. Its record's free space is above its own warning level, `diskWarnGb`.
-  7. For a heavy task, its record has at least `dispatch.heavyMinMemoryGb`
+     T3 can set one up there (D83).
+  6. `dispatch.hosts` does not mark it `disabled` (D82).
+  7. Its record's free space is above its own warning level, `diskWarnGb`.
+  8. For a heavy task, its record has at least `dispatch.heavyMinMemoryGb`
      of memory. The default is 32 GB.
 
   Each machine left out gets the reason of the first check it fails. A task is heavy when its repo key or an alias is in
@@ -1641,7 +1649,7 @@ Decided 2026-12-02:
   environment a fresh live file lists as not reachable shows
   `host offline` in `ledger list` and `ledger show`;
   `ledger go` refuses it and never moves it. A machine with no T3 project
-  for the repo gets one before the launch, as D82 says. The core plugin runs no pick and knows neither
+  for the repo gets one before the launch, as D83 says. The core plugin runs no pick and knows neither
   `--dispatch` nor `--here`. It hands each `/ledger:go` to the add-on in the
   state key `ledger.goStart` (the `GoStart` type): once after its checks,
   before `ledger go`, where the add-on may stop the run with go.md lines or
@@ -1902,7 +1910,25 @@ Decided 2026-12-06:
   start it. A new thread keeps the asking thread free for the next request.
   A silent start in this session would take that thread after the operator
   asked for a new one.
-- **D82** A machine with no T3 project for the task's repo can still take
+- **D82** The operator can disable a machine for new tasks.
+  `dispatch.hosts.<host>.disabled` in the fleet settings (D75) is true or
+  false; a host entry may hold only it. `ledger hosts disable <host>` sets
+  it, adding the entry when it is missing, and `ledger hosts enable <host>`
+  removes it, and the entry when it is then empty. Both need root mode, and
+  refuse a host with neither a host record nor an entry in
+  `dispatch.hosts`; this machine may be disabled. Disabled is a soft reason
+  (D80): `ledger dispatch pick` leaves the machine out as `disabled by the
+  operator` and lists it as overridable, before an away window, low disk or
+  too little memory, and after every hard check. A disabled machine here
+  ranks after every eligible remote, and is the pick, with a question, only
+  when none is. Running tasks are unaffected, and `ledger hosts` marks a
+  disabled host. Known risk: an older ledger version fails validation on a
+  host entry that holds only `disabled`, and drops `disabled` when it
+  writes the fleet settings, so the new version must run on every machine
+  before a host is disabled. Decided on 2026-12-10. Reason: the operator had
+  no way to keep one machine out of new work short of removing its
+  dispatch entry, which also loses its runtime mode and capacity.
+- **D83** A machine with no T3 project for the task's repo can still take
   the task, when T3 can set one up there. `ledger dispatch pick` then gives
   that machine a `setup` in place of a project: the repo's keys, the
   folder, whether to clone, the clone address when it clones, and a title

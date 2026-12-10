@@ -825,3 +825,66 @@ test('dispatch pick says when the pick sets up the T3 project first, and --json 
   assert.deepEqual(result.pick, { ...remoteFields('mini'), setup: { repoKey: key, repoKeys: [key.toLowerCase()], workspaceRoot: '/Users/mini/app', clone: false, title: 'App' } });
   assert.equal(ok(await run()).trim(), `Pick: mini (sets up the T3 project for ${key} first)`);
 });
+
+// --- Disabled machines ---
+
+test('dispatch settings allow a host with only disabled, and refuse a disabled that is no boolean', (t) => {
+  const h = home(t);
+  const hosts = { mini: { disabled: true }, desk: { ...config, disabled: false } };
+  writeSettings(h, { hosts });
+  assert.deepEqual(settings.readDispatchSettings(h), { ...defaults, hosts });
+  for (const [dispatch, message] of [
+    [{ hosts: { mini: { disabled: 'yes' } } }, /dispatch\.hosts\.mini\.disabled.*true or false/],
+    [{ hosts: { mini: { disabled: 1 } } }, /dispatch\.hosts\.mini\.disabled.*true or false/],
+    [{ hosts: { mini: {} } }, /dispatch\.hosts\.mini.*runtimeMode, capacity, away or disabled/],
+  ] as const) {
+    writeSettings(h, dispatch);
+    assert.throws(() => settings.readDispatchSettings(h), message, JSON.stringify(dispatch));
+  }
+});
+
+test('a disabled remote is left out as overridable, before an away window or low disk, and only after every hard check', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const away = [awayWindow(['thu'], '07:00', '17:00')];
+  const records = [record('desk'), record('off', { freeGb: 1 }), record('off-offline'), record('off-no-mode'), record('open')];
+  const hosts = {
+    off: { ...config, timeZone: 'UTC', away, disabled: true },
+    'off-offline': { ...config, disabled: true },
+    'off-no-mode': { disabled: true },
+    open: { ...config, disabled: false },
+  };
+  const result = pickMachine({ ...input, records, settings: { ...defaults, auto: true, hosts },
+    live: live({ desk: environment(2), off: environment(0), 'off-offline': { ...environment(0), reachable: false }, 'off-no-mode': environment(0), open: environment(1) }) });
+  assert.deepEqual(result.excluded, [
+    { host: 'off', reason: 'disabled by the operator' },
+    { host: 'off-offline', reason: 'T3 link not reachable' },
+    { host: 'off-no-mode', reason: 'no runtimeMode in dispatch.hosts' },
+  ]);
+  assert.deepEqual(result.overridable, [{
+    pick: { host: 'off', here: false, environmentId: 'off', projectId: 'project', runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider },
+    reason: 'disabled by the operator',
+  }]);
+  assert.equal(result.pick.host, 'open');
+  assert.equal(result.ask, false);
+});
+
+test('when this machine is disabled, pickMachine picks an eligible remote even when busier and ranks this machine last', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const result = pickMachine({ ...input, records: [record('desk'), record('other')], settings: { ...defaults, auto: true, hosts: { desk: { disabled: true }, other: config } },
+    live: live({ desk: environment(0), other: environment(3) }) });
+  assert.deepEqual(result.candidates.map(({ host }) => host), ['other', 'desk']);
+  assert.equal(result.pick.host, 'other');
+  assert.equal(result.ask, false);
+  assert.equal(result.askReason, undefined);
+});
+
+test('when this machine is disabled and no remote is eligible, this machine stays the pick and asks with the disabled reason', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const reason = 'This machine is disabled by the operator (ledger hosts enable desk turns it back on), and no other machine can take the task.';
+  const hosts = { desk: { timeZone: 'UTC', away: [awayWindow(['thu'], '07:00', '17:00')], disabled: true }, mini: { ...config, disabled: true } };
+  const result = pickMachine({ ...input, records: [record('desk'), record('mini')], settings: { ...defaults, auto: true, hosts }, live: live({ desk: environment(0), mini: environment(0) }) });
+  assert.equal(result.pick.here, true);
+  assert.equal(result.ask, true);
+  assert.equal(result.askReason, reason, 'disabled stands in for the away window, as it does for a remote');
+  assert.deepEqual(result.overridable.map(({ pick, reason }) => [pick.host, reason]), [['mini', 'disabled by the operator']]);
+});

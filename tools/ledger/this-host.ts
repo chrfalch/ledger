@@ -5,9 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { claimClock, liveClaim, readT3Environment } from './claims.js';
 import { diskSpace, diskWarnLevel } from './disk.js';
-import { hostRecordToWrite, type HostRecord } from './hosts.js';
+import { shortCommit } from './git.js';
+import { hexCommit, hostRecordToWrite, type HostRecord } from './hosts.js';
 import { withLock } from './lock.js';
-import { absoluteMain } from './paths.js';
+import { absoluteMain, ledgerRepo } from './paths.js';
 import { fail } from './failure.js';
 import { runClock, runEnv } from './run-io.js';
 import { readMachineKind, readReposFolder } from './settings.js';
@@ -77,6 +78,15 @@ function reposFolderOf(home: string): string | undefined {
 }
 
 /**
+ * The commit this ledger runs from, which a deploy changes, so that the next session start writes the record again. Its one
+ * git call runs in the ledger checkout, not in the store clone.
+ */
+function runningCommit(env: NodeJS.ProcessEnv): Pick<HostRecord, 'ledgerCommit'> {
+  const commit = measured(env, 'LEDGER_TEST_COMMIT', hexCommit, () => hexCommit(shortCommit(ledgerRepo, 'HEAD')));
+  return commit === undefined ? {} : { ledgerCommit: commit };
+}
+
+/**
  * What this machine's record says now: of `loaded`, the tasks as storedTasks found them, the active ones whose worktree
  * is here give the claims and the repos, and `sessionRepo` is the repo the session starts in. Undefined without a host
  * label.
@@ -105,6 +115,7 @@ function thisHostRecord(store: LedgerStore, home: string, loaded: readonly Task[
     ...(free === undefined ? {} : { freeGb: Math.floor(free / GB) }),
     ...(total === undefined ? {} : { diskWarnGb: Math.round(diskWarnLevel(total, env).bytes / GB * 10) / 10 }),
     ...hardware(env),
+    ...runningCommit(env),
     claims: tasks.filter((task) => liveClaim(task.ledger.location.claim, clock) !== undefined).map(({ slug }) => slug),
     repos: Object.fromEntries(repos),
     ...(reposFolder === undefined ? {} : { reposFolder }),
@@ -117,7 +128,7 @@ const lowDisk = ({ freeGb, diskWarnGb }: HostRecord): boolean | null =>
   freeGb === undefined || diskWarnGb === undefined ? null : freeGb <= diskWarnGb;
 
 const facts = (record: HostRecord): string => {
-  const { host, kind, environment, environmentMissing, diskWarnGb, chip, perfCores, memoryGb, claims, repos, reposFolder } = record;
+  const { host, kind, environment, environmentMissing, diskWarnGb, chip, perfCores, memoryGb, ledgerCommit, claims, repos, reposFolder } = record;
   return JSON.stringify([
     host,
     kind ?? null,
@@ -128,6 +139,7 @@ const facts = (record: HostRecord): string => {
     chip ?? null,
     perfCores ?? null,
     memoryGb ?? null,
+    ledgerCommit ?? null,
     [...claims].sort(),
     Object.entries(repos).sort(),
     reposFolder ?? null,

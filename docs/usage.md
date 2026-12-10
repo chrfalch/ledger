@@ -813,8 +813,11 @@ A machine can take the task only when all of these hold:
   whose `"reposFolder"` setting is invalid.
 - Its free disk space is above its own low-disk warning level, which is 10%
   of its disk unless `LEDGER_DISK_WARN_GB` sets it.
+- You have not disabled it.
 
-This machine can always take the task. Of the machines that can, a machine
+This machine can always take the task, unless you disabled it: it then comes
+after every other machine that can take the task, and is picked only when
+none can, after a question. Of the machines that can, a machine
 that is not low on disk comes before one that is. Next, the one with the
 fewest running threads wins. Running, starting, preparing and queued threads
 count; a thread that waits for you does not. A tie goes to this machine.
@@ -899,6 +902,26 @@ storage only in root mode; see [Switching storage](#switching-storage).
 - `"model"` and `"provider"` choose the model of the new thread. The defaults
   are `"claude-opus-5-5"` and `"claudeAgent"`.
 - `"auto"`, `false` by default, makes `/ledger:go` ask first.
+
+To keep new tasks off one machine, disable it, and enable it again later:
+
+```bash
+ledger hosts disable mac-mini
+ledger hosts enable mac-mini
+```
+
+`disable` sets `"disabled": true` under `hosts.mac-mini`, and adds that entry
+when it is missing. `enable` removes the flag again, and the entry too when
+nothing else is left in it. Both need root mode, as `set` does, and accept a
+host that has a host record or an entry under `"hosts"`. Tasks already
+running on the machine go on. A disabled machine is never picked on its own,
+but when you name it, with `--on` or in your answer to where to start a
+task, the task starts there and the reply says it was disabled by the
+operator. `ledger hosts` marks each disabled machine.
+
+Update ledger on every machine before you disable one: an older version
+refuses a host entry that holds only `"disabled"`, and drops the flag when
+it writes the fleet settings.
 
 When another machine wins, `/ledger:go` asks where to start the task, and
 names the running threads there and here:

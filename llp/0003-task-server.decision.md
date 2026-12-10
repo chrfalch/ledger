@@ -23,10 +23,11 @@ vllp is no longer the viewer, and the server stays local only.
 
 ### Reads go through the CLI
 
-The server learns about tasks only by running `ledger` commands:
+The server learns about tasks and machines only by running `ledger` commands:
 `ledger list --archived --json --no-pr-check`,
-`ledger show --repo=<repo> --no-pr-check --json -- <slug>` and
-`ledger tree show --json -- <slug>`. `tree show` never asks GitHub, so it
+`ledger show --repo=<repo> --no-pr-check --json -- <slug>`,
+`ledger tree show --json -- <slug>` and `ledger hosts --json`. `tree show`
+never asks GitHub, so it
 takes no `--no-pr-check`. It never reads store files with rules of
 its own, so the store format stays private to the CLI. [observed] (operator,
 task goal)
@@ -98,6 +99,21 @@ each later `snapshot` is compared with, read first if the server has none
 yet, and the recent activity that each later `activity` event follows. A
 page that read `GET /tasks` and then opened `/events` could miss a change
 made between the two.
+`hello` and each `snapshot` also carry `machines`, for the Machines view: the
+host record of each machine (LLP 0001, D63). The server reads them with
+`ledger hosts --json` at each load of the task list. A record can leave this
+machine, so each is rebuilt from the fields a host record has, and a key
+beyond them is dropped. `ageSeconds` is dropped too, as it changes at each
+read and would make each pull send a `snapshot`. A page counts the age from
+`writtenAt`. When `ledger hosts` fails or prints no host list, `machines` is
+empty and the tasks still go out. [confirmed]
+(tests/ledger-serve-changes.test.ts)
+The page's Machines tab, beside Board, Tree and Graph, lists these records
+with no fetch of its own. It shows the same list in every repo: one row a
+machine with its kind, ledger commit, record age and marks for a stale
+record (none written for over 24 h), low disk and a commit that differs from
+the one most machines run. A row opens to every field of the record.
+[confirmed] (web/src/machines.test.ts)
 Webhooks (GitHub through a relay or Tailscale Funnel) stay a later option and
 are unverified. [observed] (operator, 2026-12-02)
 

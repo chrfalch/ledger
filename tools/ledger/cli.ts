@@ -5,7 +5,6 @@ import { readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { isatty } from 'node:tty';
-import { fileURLToPath } from 'node:url';
 import { activityOff, noticingChanges, RunActivity } from './activity-log.js';
 import { recordOf, stageOf, statusLineText, taskTitle } from './awareness.js';
 import { AUTONOMY_LEVEL_NAMES } from './autonomy.js';
@@ -19,7 +18,7 @@ import { driftLines } from './drift.js';
 import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
-import { changeFleet, fleetText, SETTABLE, settingKey, settingValue, shownFleet, withoutSetting, withSetting } from './fleet.js';
+import { changeFleet, fleetText, SETTABLE, settingKey, settingValue, shownFleet, withoutDisabled, withoutSetting, withSetting } from './fleet.js';
 import { parseLedger, planProgress, withTitleSlug } from './format.js';
 import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, PR_GATE, prQuestion, RETRO_GATE, retroQuestion } from './gates.js';
 import { checkoutRoot, limitGitCalls, mainCheckout, prFacts, prQuery, resetGitLimits, type PrFacts } from './git.js';
@@ -31,7 +30,7 @@ import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type Paint
 import { limitLockWaits } from './lock.js';
 import { addMeterEvent, askedEvent, meteredText, meterTarget, sessionEvent, type Asked, type SessionOptions } from './meter.js';
 import type { MeterEvent } from './meter-log.js';
-import { ledgerBin, ledgerPaths, realPath, type LedgerPaths } from './paths.js';
+import { ledgerBin, ledgerPaths, ledgerRepo as LEDGER_REPO, realPath, type LedgerPaths } from './paths.js';
 import { parentThread, parseThreadAt, type T3Thread } from './parent-thread.js';
 import { forgetRepoKeys, isRepoKey, repoKey, repoLabel } from './repo-key.js';
 import { checkoutForGo } from './repo-clone.js';
@@ -98,7 +97,7 @@ import { openStore, openToRead } from './open-store.js';
 import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
-import { dispatchOrigin, ownHosts, readDispatchSettings, readHost, readLinkBaseOrNone, readStorage, resolveLinkBase, shownSettingsFile, STORAGES, type Storage } from './settings.js';
+import { dispatchOrigin, ownHosts, readDispatchSettings, readHost, readLinkBaseOrNone, readStorage, resolveLinkBase, shownSettingsFile, STORAGES, type DispatchHost, type Storage } from './settings.js';
 import { linkedLedger, linkTarget, namedRepos, ownLedger, sectionText, shownLedger } from './show.js';
 import { launchctl, installServeAgent, pause, serveAgentStatus, tailscale, uninstallServeAgent, type ServeAgentHost } from './serve-agent.js';
 import { markdownTaskLink, taskLink, taskNamer } from './task-link.js';
@@ -416,9 +415,6 @@ function statusLine(paths: LedgerPaths, folder: string): string {
     store?.close?.();
   }
 }
-
-/** The checkout that holds this bin/ledger, whose bin/deploy `ledger deploy` runs. */
-const LEDGER_REPO = fileURLToPath(new URL('../..', import.meta.url));
 
 function deploy(args: string[]): number {
   const script = path.join(LEDGER_REPO, 'bin/deploy');
@@ -1610,13 +1606,23 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const hosts = program
     .command('hosts')
     .description(
-      "List what each machine last recorded of itself, one line a machine: its chip, performance cores and memory, its T3 environment, free disk space, live claims, repos, and how long ago it wrote. A machine writes its record when a Claude Code session starts there, and only when one of those changed, free space by 5 GB or more, or a day passed. With git storage the list holds every machine whose record the last pull brought; other storage holds only this machine's. ledger hosts remove <name> removes the record of a machine that is gone.",
+      "List what each machine last recorded of itself, one line a machine: its chip, performance cores and memory, its T3 environment, free disk space, live claims, repos, and how long ago it wrote. A machine writes its record when a Claude Code session starts there, and only when one of those changed, free space by 5 GB or more, or a day passed. With git storage the list holds every machine whose record the last pull brought; other storage holds only this machine's. ledger hosts remove <name> removes the record of a machine that is gone. Marks each machine that new tasks skip (ledger hosts disable) as disabled, unless the dispatch settings break a rule.",
     )
-    .option('--json', 'print one JSON object: {"ok":true,"hosts":[...]}, each record with "ageSeconds", the whole seconds since it was written')
+    .option('--json', 'print one JSON object: {"ok":true,"hosts":[...]}, each record with "ageSeconds", the whole seconds since it was written, and "disabled":true for a machine that new tasks skip')
     .action(() => {
       const reading = openToRead(paths, readStorage(paths.home));
+      const readDispatchHosts = (): Record<string, DispatchHost> => {
+        try {
+          return readDispatchSettings(home, reading?.fleet).hosts;
+        } catch (error) {
+          // The list is how the operator looks at the machines, so settings that break a rule only hide the disabled marks.
+          if (error instanceof Failure) return {};
+          throw error;
+        }
+      };
       try {
-        show({ hosts: listedHosts(reading?.hosts.list() ?? [], runClock().now()) }, ({ hosts }) => hostsText(hosts, reading?.host));
+        const dispatchHosts = readDispatchHosts();
+        show({ hosts: listedHosts(reading?.hosts.list() ?? [], runClock().now(), dispatchHosts) }, ({ hosts }) => hostsText(hosts, reading?.host));
       } finally {
         reading?.close?.();
       }
@@ -1633,10 +1639,50 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       records.remove(name);
       show({ removed: name }, () => `Removed the record of the host ${name}.`);
     });
+  const needsRootForFleet = (now: Date): void => {
+    if (!rootState(home, now).on) needsOperator('Changing fleet settings needs root mode. Ask the operator to type /ledger:root, then run this again.');
+  };
+  const changeFleetSettings = (change: (dispatch: Record<string, unknown>) => Record<string, unknown>): Record<string, unknown> => {
+    const now = runClock().now();
+    needsRootForFleet(now);
+    return changeFleet(home, context.store.fleet, now, change);
+  };
+  /** The dispatch.hosts entry of `name` in effect, once root mode is on and `name` is a host with a record or an entry there. */
+  const switchedHost = (name: string): DispatchHost | undefined => {
+    needsRootForFleet(runClock().now());
+    const { hosts: dispatchHosts } = readDispatchSettings(home, context.store.fleet);
+    const entry = Object.hasOwn(dispatchHosts, name) ? dispatchHosts[name] : undefined;
+    if (entry === undefined && context.store.hosts.read(name) === undefined) fail(`There is no host ${name}: it has no record and no entry in dispatch.hosts. ledger hosts lists each host with a record.`);
+    return entry;
+  };
+  const switchHelp = 'Tasks already running there are unaffected. Writes dispatch.hosts in the fleet settings, so every machine sees it, and needs root mode, which only the operator switches on with /ledger:root.';
+  hosts
+    .command('disable')
+    .description(
+      `Keep new tasks off a machine: ledger dispatch pick leaves it out, and starts a task there only when the operator names it. This machine may be disabled too; it is then picked only when no other machine can take the task, with a question. ${switchHelp}`,
+    )
+    .argument('<name>', 'the host label, as ledger hosts lists it, or a host in dispatch.hosts')
+    .option('--json', 'print one JSON object: {"ok":true,"disabled":"<name>","changed":true|false}, changed false when it was disabled already, or {"ok":false,"error":"..."}')
+    .action((name: string) => {
+      if (switchedHost(name)?.disabled === true) return show({ disabled: name, changed: false }, () => `${name} is already disabled, so nothing changed.`);
+      changeFleetSettings((current) => withSetting(current, `hosts.${name}.disabled`, true));
+      show({ disabled: name, changed: true }, () => `Disabled ${name}: dispatch starts no new task there until ledger hosts enable ${name}. Tasks running there go on.`);
+    });
+  hosts
+    .command('enable')
+    .description(`Let new tasks start on a machine again after ledger hosts disable. Removes the disabled setting of the machine, and its whole dispatch.hosts entry when nothing else is in it. ${switchHelp}`)
+    .argument('<name>', 'the host label, as ledger hosts lists it, or a host in dispatch.hosts')
+    .option('--json', 'print one JSON object: {"ok":true,"enabled":"<name>","changed":true|false}, changed false when it had no disabled setting, or {"ok":false,"error":"..."}')
+    .action((name: string) => {
+      const disabled = switchedHost(name)?.disabled;
+      if (disabled === undefined) return show({ enabled: name, changed: false }, () => `${name} was not disabled, so nothing changed.`);
+      changeFleetSettings((current) => withoutDisabled(current, name));
+      show({ enabled: name, changed: true }, () => (disabled ? `Enabled ${name}: dispatch may pick it for new tasks again.` : `${name} was not disabled; removed its "disabled": false.`));
+    });
   const fleetGroup = program
     .command('fleet')
     .description(
-      'Show or change the dispatch settings every machine shares: whether a task starts on another machine without asking, the model and provider of the thread it starts, each machine under hosts with its runtimeMode, capacity and away hours, and which repos are heavy. They are kept in the ledger store, so git storage syncs them to every machine; "dispatch" in ~/.claude/ledger-settings.json counts only while the store holds none. Change them only when the operator asks.',
+      'Show or change the dispatch settings every machine shares: whether a task starts on another machine without asking, the model and provider of the thread it starts, each machine under hosts with its runtimeMode, capacity, away hours and whether it is disabled, and which repos are heavy. They are kept in the ledger store, so git storage syncs them to every machine; "dispatch" in ~/.claude/ledger-settings.json counts only while the store holds none. Change them only when the operator asks.',
     );
   fleetGroup
     .command('show')
@@ -1646,11 +1692,6 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       store ??= openToRead(paths, readStorage(home));
       show(shownFleet(dispatchOrigin(home, store?.fleet)), (shown) => fleetText(shown, shownSettingsFile(home)));
     });
-  const changeFleetSettings = (change: (dispatch: Record<string, unknown>) => Record<string, unknown>): Record<string, unknown> => {
-    const now = runClock().now();
-    if (!rootState(home, now).on) needsOperator('Changing fleet settings needs root mode. Ask the operator to type /ledger:root, then run this again.');
-    return changeFleet(home, context.store.fleet, now, change);
-  };
   const fleetChange = 'Needs root mode, which only the operator switches on with /ledger:root. Change a setting only when the operator asks.';
   fleetGroup
     .command('set')

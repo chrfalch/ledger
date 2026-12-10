@@ -198,7 +198,7 @@ function sessionLedgerContext(input: HookInput, context: HookContext, deadline: 
   const found = sessionLedgers(context.store, cwd, (checkout) => (stored = storedTasks(context.store, checkout)));
   const main = mainCheckout(cwd);
   const tasks = stored ?? storedTasks(context.store, main);
-  // storedTasks read every active record and found the key of `main`, so the record costs no read or git call of its own;
+  // storedTasks read every active record and found the key of `main`, so the record costs no store read or store git call of its own;
   // closing the store commits it and pushes it.
   noteHost(context, tasks, main);
   // Last, so a worktree listing that hangs costs the hint and not the ledgers.
