@@ -444,6 +444,24 @@ test('a reader drops an entry whose command is not command words, and leaves out
   );
 });
 
+test('a reader drops an entry whose time or slug is not one', (t) => {
+  const h = home(t);
+  writeFileSync(
+    activityLogFile(h),
+    [
+      entry({ slug: 'kept' }),
+      entry({ slug: '/Users/someone/secret' }),
+      entry({ slug: 'a secret' }),
+      entry({ slug: 'bad-time', at: 'private text' }),
+      entry({ slug: 'no-zone', at: '2026-12-10 10:00' }),
+    ].join(''),
+  );
+  assert.deepEqual(
+    readActivityAfter(h).entries.map(({ slug }) => slug),
+    ['kept'],
+  );
+});
+
 /** The command names under `words` that `ledger <words> --help` lists. */
 async function subcommands(h: string, words: string[]): Promise<string[]> {
   const help = ok(await runInProcessWith(h, h, {}, ...words, '--help'));

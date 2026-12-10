@@ -666,7 +666,9 @@ function ledgerSlugsIn(clone: string, copies: string[], commits: string[], deadl
   const asked = copies.filter((copy) => !copy.includes('\n')).flatMap((copy) => commits.map((commit) => ({ copy, name: `${commit}:${copy}` })));
   if (asked.length === 0) return slugs;
   const read = cloneGit(clone, ['cat-file', '--batch'], { input: asked.map(({ name }) => `${name}\n`).join(''), timeoutMs: COPY_READ_MS, deadline });
-  // Bytes, as the batch gives each object's size in bytes; a copy that is no UTF-8 shifts them, which the check below finds.
+  // The batch gives each object's size in bytes. cloneGit decodes its output as UTF-8, so a copy that is no UTF-8 would
+  // shift every size after it: then every copy is named by its file name.
+  if (read.stdout.includes('\uFFFD')) return slugs;
   const out = Buffer.from(read.stdout, 'utf8');
   const found = new Set<string>();
   let at = 0;

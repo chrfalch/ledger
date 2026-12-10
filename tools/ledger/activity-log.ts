@@ -214,6 +214,8 @@ const isSource = (value: unknown): value is ActivitySource => value === 'command
 
 /** Command names, as commander gives them, one space apart: what `named` gets, never an argument or option value. */
 const COMMAND_WORDS = /^[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*$/;
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /**
  * `line` as an entry, of its entry fields alone, as entries reach other devices; undefined for a line that is no entry of
@@ -230,7 +232,7 @@ function parsedEntry(line: string): ActivityEntry | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const entry = value as Record<string, unknown>;
   const { at, repo, slug, source, command, exit, host } = entry;
-  if (entry.v !== 1 || typeof at !== 'string' || typeof repo !== 'string' || typeof slug !== 'string' || typeof command !== 'string' || !COMMAND_WORDS.test(command)) return undefined;
+  if (entry.v !== 1 || typeof at !== 'string' || !ISO_TIME.test(at) || typeof repo !== 'string' || typeof slug !== 'string' || !SLUG.test(slug) || typeof command !== 'string' || !COMMAND_WORDS.test(command)) return undefined;
   if (!isSource(source) || typeof exit !== 'number' || !Number.isInteger(exit)) return undefined;
   return { v: 1, at, repo, slug, source, command, exit, result: resultOf(exit), ...(typeof host === 'string' && isHostLabel(host) ? { host } : {}) };
 }
