@@ -209,7 +209,9 @@ label of `show` or `task retire` that more than one repo has; a retire or
 abandon stopped by a check of its plan, by two tasks with one slug or one
 worktree, by the main checkout as its worktree or by `--repo` on an active
 task; `task done` for a PR that is not merged or a `gh` that is not installed
-or not signed in; `task new` for a retired slug without `--revive`;
+or not signed in; `task new` for a retired slug without `--revive`; `go` of a backlog task
+whose `- requires:` line this machine fails, or that does not read (D86 in
+LLP 0001);
 `store migrate` into a target that already holds a ledger, or whose copy git
 storage will not commit until a person acts; `store migrate --active` that leaves a
 ledger to merge or name by hand, or whose record the store will not commit
@@ -452,6 +454,20 @@ the record again. `ledger hosts short-name`, run on the machine, sets or
 clears it in the settings file, and `setThisHostShortName` puts it on the
 stored record at once; a machine with no record yet gets it at its next
 session start.
+The record also holds `xcode`, the version of each Xcode on the machine,
+oldest first (D86 in LLP 0001). On a Mac, `installedXcodes` in
+`tools/ledger/this-host.ts` reads `CFBundleShortVersionString` from
+`Contents/version.plist` of each `/Applications/Xcode*.app`, with a regex,
+and with `plutil -extract` only when the regex finds nothing, as in a
+binary plist. It skips
+`Xcodes.app` and an app with no such plist, so an app named
+`Xcode-27.3.0-release.candidate.app` counts as the version its plist gives.
+On another platform the list is empty. A record with no `xcode` key is of a
+machine whose Xcodes are unknown, which is not the same as an empty list.
+`LEDGER_TEST_XCODE`, a comma-separated list of versions, stands in for the
+probe, and an empty one leaves the field out, as for the hardware. A change
+of the list writes the record again. `ledger hosts` shows the list once a
+record has one.
 The hub Mac's record also holds `serveHub`, its `https://<tailnet name>`
 address, which `setThisHostServeHub` writes on `ledger serve install
 --tailscale` and clears on uninstall. `noteThisHost` and `addRepoToThisHost`
@@ -542,6 +558,42 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    is one the pick's `noRemote` marks, or whose key is a folder name, no
    repo key, or an absolute path: a remote that is a local path or a
    `file://` URL exists only on its own machine.
+   A task's `- requires:` line, such as `xcode>=27.3`, goes to the pick as
+   `requires` (D86 in LLP 0001). `hostFit` in `tools/ledger/requires.ts`
+   checks it against the `xcode` list of a record. A remote that fails it
+   is left out for a hard reason, such as `needs xcode>=27.3, has 27.2`.
+   A remote whose record has no `xcode` list is left out for the soft
+   reason `xcode unknown`. This machine is never left out: when its record
+   fails the requirements or has no list, it ranks last, and the pick asks
+   with an `askReason` when no other machine can take the task, as for a
+   heavy task. A task with no `- requires:` line picks as before.
+   A `- requires:` line that does not read, or a second line, is kept as
+   written: `badRequires` in the record and in `Location`, read by
+   `readRequiresLine` in `tools/ledger/requires.ts` in both, and written
+   back as a line of its own. A whole `<...>` placeholder is no line.
+   The pick gets it as `badRequires`, excludes no remote for it, ranks this
+   machine last, and always asks, with an `askReason` that names the line.
+   `ledger go` checks the same, so a start outside dispatch is checked too.
+   `requirementsHere` in `tools/ledger/write.ts` checks the backlog task
+   that `goTarget` picks, a parent's child too, right before `promote` makes
+   its worktree, also after a clone. Before a clone, `checkBeforeClone`
+   checks a task with no children, only to save a needless clone. It skips
+   a parent, as the child it starts may be one only the clone shows, and a
+   wrong refusal is worse than a needless clone. `goTask` runs it before it
+   clones for a task of another repo, and `repoHere` in
+   `tools/ledger/cli.ts` before `--repo <key>` or `<slug>@<key>` clones. It
+   probes this machine's Xcode versions now with `thisHostXcodes` in
+   `tools/ledger/this-host.ts`, which honors `LEDGER_TEST_XCODE`, as the
+   stored record may be older than an install. When this machine fails a
+   requirement, go exits 6 and names the unmet requirement and the hosts
+   whose stored records meet them all, or says that no known host meets
+   it. A `badRequires` line exits 6 and names the line and `ledger task
+   requires`. When the probe cannot read the versions, the check before the
+   worktree prints a warning to stderr at once, also with `--json`, and the
+   task starts; the check before a clone prints none, so a run warns once,
+   for the task it starts. A task that is active already is not checked, as its
+   worktree exists. `ledger task new --requires` with `--stack` or `--here`
+   runs the same check before it writes anything.
 3. `startGo` in `mods/ledger/hooks/register.ts` writes `ledger.goStart`
    with phase `start` after its checks. The add-on's `state.set` hook on
    that key calls `takeGoStart` in `mods/ledger-t3/hooks/dispatch.ts`, which

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { Failure } from '../tools/ledger/failure.js';
@@ -402,12 +402,13 @@ test('when two repos with no remote and the folder name app both have the slug, 
  * A with a backlog task lib-task of lib, whose origin is on GitHub, and B synced after it; A's checkout of lib is gone, its
  * bare origin `origin` stays. B's git sends https://github.com/me/lib.git to that origin, so no test reaches GitHub.
  */
-async function libOnA(t: TestContext): Promise<{ a: Machine; b: Machine; origin: string }> {
+async function libOnA(t: TestContext, taskOptions: string[] = [], more: (a: Machine, lib: string) => Promise<void> = async () => {}): Promise<{ a: Machine; b: Machine; origin: string }> {
   const a = await machineA(t);
   const lib = repository(a.h, path.join(a.h, 'repos', 'lib'));
   const origin = path.join(a.h, 'remotes', 'lib.git');
   git(a.h, lib, 'remote', 'set-url', 'origin', 'https://github.com/me/lib.git');
-  ok(await runHere(a, ['task', 'new', 'lib-task', '--goal', 'In lib.'], { cwd: lib }));
+  ok(await runHere(a, ['task', 'new', 'lib-task', '--goal', 'In lib.', ...taskOptions], { cwd: lib }));
+  await more(a, lib);
   const b = await machineB(t, a);
   rmSync(lib, { recursive: true, force: true });
   appendFileSync(path.join(b.h, '.gitconfig'), `[url "${origin}"]\n\tinsteadOf = https://github.com/me/lib.git\n`);
@@ -427,6 +428,129 @@ test('when B has no checkout of the repo of A\'s task, ledger go clones it from 
   assert.ok(existsSync(path.join(clone, '.claude/worktrees/lib-task')), `not started in the clone:\n${output(ran)}`);
   assert.equal(git(b.h, clone, 'config', '--get', 'remote.origin.url'), 'https://github.com/me/lib.git');
 });
+
+test('ledger go exits 6 before it clones the repo of a task whose requirement B fails, and clones it once B meets it', async (t) => {
+  const { b } = await libOnA(t, ['--requires', 'xcode>=27.3']);
+  const clone = path.join(b.h, 'repos', 'me', 'lib');
+
+  const text = needsOperator(await runHere(b, ['go', 'lib-task'], { env: { ...quietEnv(b), LEDGER_TEST_XCODE: '27.2' } }));
+
+  assert.match(text, /needs xcode>=27\.3, has 27\.2/);
+  assert.equal(existsSync(clone), false, 'the repo was cloned');
+
+  const ran = await runHere(b, ['go', 'lib-task'], { env: { ...quietEnv(b), LEDGER_TEST_XCODE: '27.3' } });
+  assert.equal(ran.status, 0, output(ran));
+  assert.ok(existsSync(path.join(clone, '.claude/worktrees/lib-task')), `not started in the clone:\n${output(ran)}`);
+});
+
+/** Whether any host record names a checkout of lib. */
+async function libInHostRecords(b: Machine): Promise<boolean> {
+  const { hosts } = JSON.parse(await ledgerOkHere(b, 'hosts', '--json')) as { hosts: { repos: Record<string, string> }[] };
+  return hosts.some(({ repos }) => repos[LIB_KEY] !== undefined);
+}
+
+test('ledger go <slug>@<key> and --repo <key> exit 6 before they clone the repo of a task whose requirement B fails, and record no clone', async (t) => {
+  const { b } = await libOnA(t, ['--requires', 'xcode>=27.3']);
+  const clone = path.join(b.h, 'repos', 'me', 'lib');
+  const env = { ...quietEnv(b), LEDGER_TEST_XCODE: '27.2' };
+
+  for (const args of [['go', `lib-task@${LIB_KEY}`], ['go', 'lib-task', '--repo', LIB_KEY]]) {
+    const text = needsOperator(await runHere(b, args, { cwd: b.h, env }));
+    assert.match(text, /needs xcode>=27\.3, has 27\.2/, args.join(' '));
+    assert.equal(existsSync(clone), false, `${args.join(' ')} cloned the repo`);
+    assert.equal(await libInHostRecords(b), false, `${args.join(' ')} recorded a clone`);
+  }
+});
+
+test('ledger go of a parent in a repo B has no checkout of exits 6 and starts no child, when the child it would start has a requirement B fails', async (t) => {
+  // A machine each, as the first go clones the repo before it refuses.
+  for (const [args, cwd] of [[['go', 'lib-epic'], 'app'], [['go', `lib-epic@${LIB_KEY}`], 'h']] as const) {
+    const { b } = await libOnA(t, ['--requires', 'xcode>=27.3'], async (a, lib) => {
+      ok(await runHere(a, ['task', 'new', 'lib-epic', '--goal', 'A tree in lib.'], { cwd: lib }));
+      ok(await runHere(a, ['tree', 'add', 'lib-epic', 'lib-task'], { cwd: lib }));
+    });
+    const clone = path.join(b.h, 'repos', 'me', 'lib');
+    const text = needsOperator(await runHere(b, [...args], { cwd: b[cwd], env: { ...quietEnv(b), LEDGER_TEST_XCODE: '27.2' } }));
+    assert.match(text, /lib-task.*needs xcode>=27\.3, has 27\.2/, args.join(' '));
+    assert.equal(existsSync(path.join(clone, '.claude/worktrees/lib-task')), false, `${args.join(' ')} started lib-task`);
+    assert.ok(text.includes(`The clone ${clone} stays, and no worktree was made.`), text);
+    assert.doesNotMatch(text, /Nothing changed/, args.join(' '));
+  }
+});
+
+test('ledger go of a parent whose ledger names no main still checks the requirement of the child it starts in the clone', async (t) => {
+  const { b } = await libOnA(t, ['--requires', 'xcode>=27.3'], async (a, lib) => {
+    ok(await runHere(a, ['task', 'new', 'lib-epic', '--goal', 'A tree in lib.'], { cwd: lib }));
+    ok(await runHere(a, ['tree', 'add', 'lib-epic', 'lib-task'], { cwd: lib }));
+  });
+  const record = path.join(b.clone, 'backlog', encodeURIComponent(LIB_KEY), 'lib-epic.json');
+  const { main, ...withoutMain } = JSON.parse(readFileSync(record, 'utf8')) as { main?: string };
+  assert.ok(main !== undefined, 'the parent names a main');
+  writeFileSync(record, JSON.stringify(withoutMain));
+
+  const text = needsOperator(await runHere(b, ['go', 'lib-epic'], { env: { ...quietEnv(b), LEDGER_TEST_XCODE: '27.2' } }));
+
+  assert.match(text, /lib-task.*needs xcode>=27\.3, has 27\.2/);
+  assert.equal(existsSync(path.join(b.h, 'repos', 'me', 'lib', '.claude/worktrees/lib-task')), false, 'the child was started');
+});
+
+/**
+ * libOnA with lib-epic, a parent in lib whose first child is kid of app and whose second is lib-task, each made with its
+ * task options given. Before the clone, the store alone cannot place kid, as its line names A's checkout of app, so the
+ * next child it gives is lib-task; the clone shows kid, the child go starts. B, with Xcode 27.2, has worked in its app.
+ */
+async function treeAcrossRepos(t: TestContext, { kid = [], libTask = [] }: { kid?: string[]; libTask?: string[] }): Promise<{ b: Machine; env: NodeJS.ProcessEnv }> {
+  const { b } = await libOnA(t, libTask, async (a, lib) => {
+    ok(await runHere(a, ['task', 'new', 'kid', '--goal', 'In app.', ...kid]));
+    ok(await runHere(a, ['task', 'new', 'lib-epic', '--goal', 'A tree in lib.'], { cwd: lib }));
+    for (const child of [`kid@${a.app}`, 'lib-task']) ok(await runHere(a, ['tree', 'add', 'lib-epic', child], { cwd: lib }));
+  });
+  const env = { ...quietEnv(b), LEDGER_TEST_NO_HOST_RECORD: '', LEDGER_TEST_XCODE: '27.2' };
+  await hookContextHere(b, b.app, env);
+  return { b, env };
+}
+
+for (const [how, args, cwd] of [
+  ['by slug', ['go', 'lib-epic'], 'app'],
+  ['as <slug>@<key>', ['go', `lib-epic@${LIB_KEY}`], 'h'],
+] as const) {
+  test(`ledger go of a parent ${how} in a repo B has no checkout of checks the child it starts after the clone, not the one the store gave before it`, async (t) => {
+    const { b, env } = await treeAcrossRepos(t, { kid: ['--requires', 'xcode>=27.3'] });
+
+    const text = needsOperator(await runHere(b, [...args], { cwd: b[cwd], env }));
+
+    assert.match(text, /kid.*needs xcode>=27\.3, has 27\.2/);
+    assert.equal(existsSync(worktreeOf(b, 'kid')), false, 'kid was started');
+  });
+
+  test(`ledger go of a parent ${how} in a repo B has no checkout of starts the child the clone shows, though the store gave a child whose requirement B fails`, async (t) => {
+    const { b, env } = await treeAcrossRepos(t, { libTask: ['--requires', 'xcode>=27.3'] });
+
+    const ran = await runHere(b, [...args], { cwd: b[cwd], env });
+
+    assert.equal(ran.status, 0, output(ran));
+    assert.ok(existsSync(worktreeOf(b, 'kid')), `kid was not started:\n${output(ran)}`);
+  });
+}
+
+/** The lines of `stderr` that warn that the Xcode versions of this machine cannot be read. */
+const xcodeWarnings = (stderr: string): number => stderr.split('\n').filter((line) => /^warning: .*Xcode versions/.test(line)).length;
+
+for (const [how, args, cwd] of [
+  ['by slug', ['go', 'lib-task'], 'app'],
+  ['as <slug>@<key>', ['go', `lib-task@${LIB_KEY}`], 'h'],
+  ['with --repo <key>', ['go', 'lib-task', '--repo', LIB_KEY], 'h'],
+] as const) {
+  test(`ledger go ${how} warns once that it cannot read the Xcode versions when it clones the repo of a task with a requirement`, async (t) => {
+    const { b } = await libOnA(t, ['--requires', 'xcode>=27.3']);
+
+    const ran = await runHere(b, [...args], { cwd: b[cwd], env: { ...quietEnv(b), LEDGER_TEST_XCODE: '' } });
+
+    assert.equal(ran.status, 0, output(ran));
+    assert.equal(xcodeWarnings(ran.stderr), 1, output(ran));
+    assert.ok(existsSync(path.join(b.h, 'repos', 'me', 'lib', '.claude/worktrees/lib-task')), `not started in the clone:\n${output(ran)}`);
+  });
+}
 
 test('ledger go --repo <key> clones the repo of that key when B has no checkout of it, and starts the task there', async (t) => {
   const { b } = await libOnA(t);

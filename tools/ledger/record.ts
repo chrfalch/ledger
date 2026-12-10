@@ -2,6 +2,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { fail, Failure } from './failure.js';
 import { isLabel } from './labels.js';
+import { readRequirement, readRequiresLine, requiresText } from './requires.js';
 import {
   claimText,
   findSection,
@@ -74,6 +75,10 @@ export type TaskRecord = {
   parent?: TaskRef;
   order?: number;
   dependencies?: Dependency[];
+  /** What a machine must have to start the task, each as written, such as xcode>=27.3; absent for none (D86). */
+  requires?: string[];
+  /** A `- requires:` line that does not read, or a second one, as written, so that the task starts on no machine (D86). */
+  badRequires?: string;
   claim?: Claim;
   /** The T3 Code thread of the session that last claimed the task, which a retire settles. */
   thread?: string;
@@ -126,6 +131,8 @@ const FIELDS = [
   'parent',
   'order',
   'dependencies',
+  'requires',
+  'badRequires',
   'claim',
   'thread',
   'environment',
@@ -269,6 +276,16 @@ const stateBullet: Bullet = {
   },
 };
 
+/**
+ * The `- requires:` lines, read as readRequiresLine reads them, so that the task fails closed (D86): its requirements,
+ * then a line that does not read or a second line, each written back as a line of its own. A Location line is read by
+ * the first bullet of its name, so the second one only writes.
+ */
+const REQUIRES_BULLETS: Bullet[] = [
+  { name: 'requires', written: true, read: readRequiresLine, write: ({ requires }) => (requires === undefined ? undefined : requiresText(requires)) },
+  { name: 'requires', written: true, read: () => false, write: ({ badRequires }) => badRequires },
+];
+
 const BULLETS: Bullet[] = [
   bullet('main', 'main', asText, asText),
   bullet('worktree', 'worktree', asText, asText, { template: '<path>' }),
@@ -301,6 +318,7 @@ const BULLETS: Bullet[] = [
   bullet('reviews', 'reviews', parseReviews, showReviews),
   bullet('order', 'order', parseOrder, String),
   bullet('depends on', 'dependencies', parseDependencies, showDependencies),
+  ...REQUIRES_BULLETS,
   bullet('claim', 'claim', parseClaim, claimText),
   bullet('thread', 'thread', asText, asText),
   bullet('environment', 'environment', asText, asText),
@@ -644,6 +662,10 @@ const isLabels = passes(
   (value) => Array.isArray(value) && value.length > 0 && value.every((label) => typeof label === 'string' && isLabel(label)) && new Set(value).size === value.length,
   'is not a list of one or more distinct labels',
 );
+const isRequires = passes(
+  (value) => Array.isArray(value) && value.length > 0 && value.every((each) => typeof each === 'string' && readRequirement(each) !== undefined),
+  'is not a list of one or more requirements, such as xcode>=27.3',
+);
 const isDesignRefs = passes((value) => value === 'none' || (Array.isArray(value) && value.every((ref) => typeof ref === 'string')), 'is not "none" or a list of strings');
 function shape(required: Record<string, Check>, optional: Record<string, Check> = {}): Check {
   return (value, where) => {
@@ -684,6 +706,8 @@ const isRecord = shape(
     reviews: listOfChecks(shape({ at: isTime, verdict: isOne(...REVIEW_VERDICTS), runs: isCount, split: isBoolean })),
     childNotes: listOfChecks(isText),
     dependencies: listOfChecks(shape({ slug: isSlug }, { repo: isKey })),
+    requires: isRequires,
+    badRequires: isTrimmedLine,
     base: shape({ ref: isText }, { commit: isText }),
     designRefs: isDesignRefs,
     labels: isLabels,

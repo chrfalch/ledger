@@ -18,6 +18,7 @@ import {
   withChildMain,
   withDesignRefsBullet,
   withoutClaim,
+  withoutLocationBullets,
 } from './edit.js';
 import { fail, Failure, needsOperator } from './failure.js';
 import { exists, isFolder, readText, writeAtomic } from './files.js';
@@ -46,6 +47,8 @@ import { samePath, taskWorktree, type LedgerPaths } from './paths.js';
 import { isFolderName, withHint } from './migrate-repo-ids.js';
 import { hasStage, isKind, KINDS, type Kind } from './kinds.js';
 import { labelsOf } from './labels.js';
+import { badRequiresText, hostFit, requirementsOf, requiresText, type RequiresLines } from './requires.js';
+import { thisHostXcodes } from './this-host.js';
 import { ownNotes, parseRecord, renderRecord, storedText } from './record.js';
 import { githubRepo, remoteKey, repoKey, repoLabel } from './repo-key.js';
 import { runClock, runConsole, runEnv } from './run-io.js';
@@ -338,10 +341,10 @@ export function registerLabels(store: LedgerStore, labels: readonly string[]): v
   if (labels.length > 0) store.labels.register(labels, runClock().now().toISOString());
 }
 
-export type TaskOptions = { goal?: string; designRefs?: string; kind?: string; label?: string[]; stack?: boolean; here?: boolean; repo?: string; revive?: boolean };
+export type TaskOptions = { goal?: string; designRefs?: string; kind?: string; label?: string[]; requires?: string[]; stack?: boolean; here?: boolean; repo?: string; revive?: boolean };
 
-export function createTask(context: Context, slug: string | undefined, { goal: rawGoal, designRefs: refs, kind = 'code', label = [], stack = false, here = false, repo, revive = false }: TaskOptions): CreatedTask {
-  const { paths, cwd, store } = context;
+export function createTask(context: Context, slug: string | undefined, { goal: rawGoal, designRefs: refs, kind = 'code', label = [], requires: given = [], stack = false, here = false, repo, revive = false }: TaskOptions): CreatedTask {
+  const { paths, cwd } = context;
   if (here && stack) fail('--here adds a ledger to this worktree, so it takes no --stack.');
   if (here && repo !== undefined) fail('--here adds a ledger to this worktree, so it takes no --repo.');
   if (stack && repo !== undefined) fail('--stack builds on the current branch, so it takes no --repo.');
@@ -349,9 +352,12 @@ export function createTask(context: Context, slug: string | undefined, { goal: r
   if (refs !== undefined && !/^\d+(?:,\d+)*$/.test(refs)) fail(`--design-refs takes LLP numbers, comma-separated, such as 3,12. "${refs}" is not.`);
   if (!isKind(kind)) fail(`--kind takes one of ${KINDS}. "${kind}" is not.`);
   const labels = labelsOf(label);
+  const requires = requirementsOf(given);
   const goal = rawGoal === undefined || oneLine(rawGoal) === '' ? undefined : oneLine(rawGoal);
+  // Only once every option reads, as the first use of the store creates a SQLite store.
+  const { store } = context;
   if (here) {
-    const created = hereTask(context, slug, goal, refs, kind, labels);
+    const created = hereTask(context, slug, goal, refs, kind, labels, requires);
     registerLabels(store, labels);
     return created;
   }
@@ -373,12 +379,13 @@ export function createTask(context: Context, slug: string | undefined, { goal: r
   if (stack) {
     const base = currentBranch(cwd) ?? fail(`--stack needs a branch, but HEAD is detached in ${cwd}.`);
     const root = checkoutRoot(cwd) ?? cwd;
-    const started = startWorktree(context, main, slug, slug, base, (filled) => revived(fillLedger(template, { slug, goal, ...filled, designRefs: designRefs(root, refs), kind, labels })));
+    requirementsHere(store, slug, { requires }, 'Nothing changed. Without --stack, ledger task new puts it in the backlog, for a machine that meets it.');
+    const started = startWorktree(context, main, slug, slug, base, (filled) => revived(fillLedger(template, { slug, goal, ...filled, designRefs: designRefs(root, refs), kind, labels, requires })));
     created = { slug, main, status: 'active', ...started };
   } else {
     checkTarget(main, slug, slug);
     pauseForTest();
-    if (!store.backlog.create(key, slug, revived(fillLedger(template, { slug, goal, main, designRefs: designRefs(main, refs), kind, labels })))) taken();
+    if (!store.backlog.create(key, slug, revived(fillLedger(template, { slug, goal, main, designRefs: designRefs(main, refs), kind, labels, requires })))) taken();
     created = { slug, main, status: 'backlog', ledger: backlog };
   }
   registerLabels(store, labels);
@@ -391,7 +398,7 @@ export function createTask(context: Context, slug: string | undefined, { goal: r
   return { ...created, start };
 }
 
-function hereTask(context: Context, given: string | undefined, goal: string | undefined, refs: string | undefined, kind: Kind, labels: string[]): CreatedTask {
+function hereTask(context: Context, given: string | undefined, goal: string | undefined, refs: string | undefined, kind: Kind, labels: string[], requires: string[]): CreatedTask {
   const { paths, cwd, store } = context;
   const main = repoOf(cwd);
   const worktree = checkoutRoot(cwd) ?? fail(`${cwd} is not inside a git repository.`);
@@ -410,7 +417,8 @@ function hereTask(context: Context, given: string | undefined, goal: string | un
     refuseBacklog(context, repoKey(main), slug);
     const commit = commitOf(cwd, 'HEAD') ?? fail(`This worktree has no commit yet: ${worktree}`);
     const location = { worktree, branch: branch ?? 'detached HEAD', base: `HEAD @ ${short(cwd, commit)}` };
-    return { slug, ...location, ledger: createActive(context, main, slug, onThisHost(store, fillLedger(readTemplate(paths, refs), { slug, goal, ...location, designRefs: designRefs(worktree, refs), kind, labels }))) };
+    requirementsHere(store, slug, { requires });
+    return { slug, ...location, ledger: createActive(context, main, slug, onThisHost(store, fillLedger(readTemplate(paths, refs), { slug, goal, ...location, designRefs: designRefs(worktree, refs), kind, labels, requires }))) };
   });
   noteStamped(context);
   excludeEvidence(main);
@@ -549,6 +557,45 @@ function notGoneHere({ paths, store }: Context, task: Task): string {
 
 type GoOptions = { session?: string; takeOver?: boolean; startedBy?: Required<T3Thread> };
 
+/**
+ * Exits 6 when this machine fails a requirement of the task `slug` (D86), by the Xcode versions it has now, as its
+ * stored record may be older than an install, and names the hosts whose records meet them all. A `- requires:` line
+ * that does not read, or a second one, exits 6 too, as the task would otherwise require nothing. `left`, the last
+ * sentence, says what the refusal leaves. Gives the requirements it leaves unchecked, as the Xcode versions of this
+ * machine cannot be read.
+ */
+function refuseUnmet(store: LedgerStore, slug: string, { requires = [], badRequires }: RequiresLines, left = 'Nothing changed.'): string[] {
+  if (badRequires !== undefined) needsOperator(`${slug} cannot start: ${badRequiresText(badRequires, slug)} ${left}`);
+  if (requires.length === 0) return [];
+  const fit = hostFit(requires, thisHostXcodes());
+  if (fit.status === 'met') return [];
+  if (fit.status === 'unknown') return requires;
+  const meeting = store.hosts.list().filter(({ host, xcode }) => host !== store.host && hostFit(requires, xcode).status === 'met').map(({ host }) => host);
+  return needsOperator(
+    meeting.length === 0
+      ? `${slug} cannot start on this machine: ${fit.reason}, and no known host meets it. Install what it needs on a machine, then start it there. ${left}`
+      : `${slug} cannot start on this machine: ${fit.reason}. Hosts whose records meet its requirements: ${meeting.join(', ')}. Start it on one of them, or install what it needs here. ${left}`,
+  );
+}
+
+/**
+ * refuseUnmet right before a worktree or an active ledger is made for `slug`, so that no task starts unchecked. Warns
+ * at once of what it leaves unchecked, so that a later failure or --json does not lose the warning.
+ */
+function requirementsHere(store: LedgerStore, slug: string, lines: RequiresLines, left?: string): void {
+  const unchecked = refuseUnmet(store, slug, lines, left);
+  if (unchecked.length > 0) runConsole().error(`warning: could not read the Xcode versions of this machine, so ${requiresText(unchecked)}, which ${slug} requires, is not checked.`);
+}
+
+/**
+ * refuseUnmet, before go clones the repo of `task` (D86), to save a needless clone. Only for a task with no children:
+ * the child a parent starts may be one only the clone shows, and a wrong refusal is worse than a needless clone. goTask
+ * checks the task it starts before its worktree, and alone warns of what it leaves unchecked, so the warning comes once.
+ */
+export function checkBeforeClone(store: LedgerStore, tasks: Task[], task: Task): void {
+  if (task.place === 'backlog' && namedChildren(task, tasks).length === 0) refuseUnmet(store, task.slug, task.ledger.location);
+}
+
 /** The task goTarget picked, the chain of tasks down to it from the one named, and its live ledger, if it has one. */
 type GoTarget = { chain: Ref[]; picked: Ref; live: Task | undefined; repoOfNamed: RepoOf };
 
@@ -605,6 +652,8 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
     tasks = findTasks(store);
   }
   const { chain, picked, live, repoOfNamed } = goTarget(context, tasks, named, repo?.key);
+  const others = live === undefined && repo === undefined ? tasksOfOtherRepos(tasks, picked) : [];
+  if (others.length === 1) checkBeforeClone(store, tasks, others[0]);
   const clone = live === undefined && repo === undefined ? cloneOfAnotherRepo(context, tasks, picked) : undefined;
   if (clone !== undefined) {
     const started = goTask(context, picked.slug, clone, { session, takeOver, startedBy });
@@ -614,6 +663,9 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
   if (found.elsewhere) fail(notGoneHere(context, found));
   const target = repo === undefined && found.place === 'backlog' ? { slug: picked.slug, main: checkoutToStart(store, found, picked.main) } : picked;
   if (found.place === 'active' && (found.main === undefined || !samePath(found.main, target.main))) fail(takenText(target.slug, found.worktree, found.file));
+  if (found.place === 'backlog') {
+    requirementsHere(store, found.slug, found.ledger.location, repo?.cloned === undefined ? undefined : `The clone ${repo.main} stays, and no worktree was made.`);
+  }
   const place =
     found.place === 'active' && found.worktree !== undefined
       ? { ledger: found.file, worktree: found.worktree, ...(found.branch === undefined ? {} : { branch: found.branch }), promoted: false }
@@ -1571,6 +1623,22 @@ export function setDependencies(context: Context, childName: string, names: stri
   updateLedger(context, child, (text) => setLocationBullet(text, 'depends on', stored.length === 0 ? undefined : showDependencies(stored)) ?? fail(`${child.file} has no ## Location section.`));
   return { action: 'depends', child: childRef, dependencies };
 }
+
+export type RequiresResult = { slug: string; requires: string[] };
+
+/** `ledger task requires <slug> [<requirement>...]`: replaces what a machine must have to start the task (D86); none clears it. */
+export function setRequirements(context: Context, name: string, given: string[]): RequiresResult {
+  const requires = requirementsOf(given);
+  const task = theTask(findTasks(context.store), taskRef(context.cwd, name, context.store), { live: true });
+  updateLedger(context, task, (text) => {
+    // Every line goes first, as a second - requires: line would make the task fail closed.
+    const cleared = withoutLocationBullets(text, 'requires') ?? fail(`${task.file} has no ## Location section.`);
+    return requires.length === 0 ? cleared : setLocationBullet(cleared, 'requires', requiresText(requires));
+  });
+  return { slug: task.slug, requires };
+}
+
+export const requirementsText = ({ slug, requires }: RequiresResult): string => `${slug} requires ${requires.length === 0 ? 'nothing' : requiresText(requires)}.`;
 
 export function dependsText({ cwd }: Context, { child, dependencies }: DependsResult): string {
   const waits = dependencies.length === 0 ? 'no task' : dependencies.map(dependencyName(cwd)).join(', ');

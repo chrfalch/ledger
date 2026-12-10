@@ -2,6 +2,7 @@ import { statSync } from 'node:fs';
 import path from 'node:path';
 import { isLabel } from './labels.js';
 import { absoluteMain } from './paths.js';
+import { readRequiresLine } from './requires.js';
 
 // Not starting with a dot, so a slug never names ., .. or a hidden folder when it becomes a worktree folder.
 const READABLE_SLUG = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
@@ -58,6 +59,10 @@ export type Location = {
   status?: Status;
   order?: number;
   dependencies?: Dependency[];
+  /** What a machine must have to start the task, such as xcode>=27.3 (D86). */
+  requires?: string[];
+  /** A `- requires:` line that does not read, or a second one, kept so that the task starts on no machine until it is fixed. */
+  badRequires?: string;
   lost?: Lost;
 };
 
@@ -193,7 +198,7 @@ export const isParkedMarker = (line: string): boolean => PARKED.test(line.trim()
 export const plainLine = (line: string): string => line.replace(/\r$/, '').trimEnd();
 
 /** `## Plan (approved 2026-11-01)` is the Plan section: a heading may add a parenthesised note. */
-const isNamed = (heading: string, name: string): boolean => heading === name || heading.startsWith(`${name} (`);
+export const isNamed = (heading: string, name: string): boolean => heading === name || heading.startsWith(`${name} (`);
 
 export const findSection = (sections: readonly Section[], name: string): Section | undefined => sections.find(({ heading }) => isNamed(heading, name));
 
@@ -338,6 +343,11 @@ function parseLocation(plain: string[], range: number[], home: string | undefine
   for (const index of range) {
     const [, name, raw] = FIELD.exec(plain[index].trim()) ?? [];
     const value = raw?.trim();
+    // Before the placeholder skip, as only a whole <...> is a placeholder here: a line cut short must not require nothing.
+    if (name === 'requires' && value) {
+      readRequiresLine(location, value);
+      continue;
+    }
     if (name === undefined || !value || value.startsWith('<')) continue;
     if (name === 'main' && location.mainLine === undefined) {
       location.mainLine = index;

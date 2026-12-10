@@ -1,6 +1,6 @@
 // @ref LLP 0001#4-storage — D63: the session start writes this machine's record only when it changed, as each write is a commit with git storage.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { claimClock, liveClaim, readT3Environment } from './claims.js';
@@ -11,6 +11,7 @@ import { withLock } from './lock.js';
 import { absoluteMain, ledgerRepo } from './paths.js';
 import { fail } from './failure.js';
 import { runClock, runEnv } from './run-io.js';
+import { isVersion, sortedVersions } from './requires.js';
 import { readMachineKind, readReposFolder, readShortName } from './settings.js';
 import type { LedgerStore } from './store.js';
 import type { Task } from './tasks.js';
@@ -86,6 +87,41 @@ function runningCommit(env: NodeJS.ProcessEnv): Pick<HostRecord, 'ledgerCommit'>
   return commit === undefined ? {} : { ledgerCommit: commit };
 }
 
+const XCODE_APP = /^Xcode.*\.app$/;
+const SHORT_VERSION = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]*)<\/string>/;
+
+/** The version in an app's version.plist; undefined when it has none or it cannot be read. */
+function plistVersion(app: string): string | undefined {
+  const plist = path.join(app, 'Contents', 'version.plist');
+  try {
+    // plutil only for a plist the regex cannot read, such as a binary one, so a probe of XML plists starts no process.
+    const version = SHORT_VERSION.exec(readFileSync(plist, 'utf8'))?.[1] ?? (process.platform === 'darwin' ? plutilVersion(plist) : undefined);
+    const trimmed = version?.trim();
+    return trimmed !== undefined && isVersion(trimmed) ? trimmed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const plutilVersion = (plist: string): string =>
+  execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', plist], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2_000 });
+
+/** The version of each Xcode in `apps`, oldest first: of each Xcode*.app with a version.plist but Xcodes.app, an app that installs Xcodes. */
+export function installedXcodes(apps = '/Applications'): string[] {
+  const names = readdirSync(apps).filter((name) => XCODE_APP.test(name) && name !== 'Xcodes.app');
+  return sortedVersions(names.flatMap((name) => plistVersion(path.join(apps, name)) ?? []));
+}
+
+/** Comma-separated versions, such as 27.2,27.3; undefined for no text or a version that does not read. */
+function testXcodes(text: string): string[] | undefined {
+  const versions = text.split(',').map((each) => each.trim());
+  return text.trim() !== '' && versions.every(isVersion) ? sortedVersions(versions) : undefined;
+}
+
+/** The Xcode versions of this machine now, as its host record holds them; undefined when they cannot be read. */
+export const thisHostXcodes = (env: NodeJS.ProcessEnv = runEnv()): string[] | undefined =>
+  measured(env, 'LEDGER_TEST_XCODE', testXcodes, () => (process.platform === 'darwin' ? installedXcodes() : []));
+
 /**
  * What this machine's record says now: of `loaded`, the tasks as storedTasks found them, the active ones whose worktree
  * is here give the claims and the repos, and `sessionRepo` is the repo the session starts in. Undefined without a host
@@ -108,6 +144,7 @@ function thisHostRecord(store: LedgerStore, home: string, loaded: readonly Task[
   const total = testBytes(env.LEDGER_TEST_TOTAL_BYTES) ?? space?.totalBytes;
   const kind = readMachineKind(home);
   const reposFolder = reposFolderOf(home);
+  const xcode = thisHostXcodes(env);
   return {
     host: store.host,
     ...(kind === undefined ? {} : { kind }),
@@ -115,6 +152,7 @@ function thisHostRecord(store: LedgerStore, home: string, loaded: readonly Task[
     ...(free === undefined ? {} : { freeGb: Math.floor(free / GB) }),
     ...(total === undefined ? {} : { diskWarnGb: Math.round(diskWarnLevel(total, env).bytes / GB * 10) / 10 }),
     ...hardware(env),
+    ...(xcode === undefined ? {} : { xcode }),
     ...runningCommit(env),
     claims: tasks.filter((task) => liveClaim(task.ledger.location.claim, clock) !== undefined).map(({ slug }) => slug),
     repos: Object.fromEntries(repos),
@@ -128,7 +166,7 @@ const lowDisk = ({ freeGb, diskWarnGb }: HostRecord): boolean | null =>
   freeGb === undefined || diskWarnGb === undefined ? null : freeGb <= diskWarnGb;
 
 const facts = (record: HostRecord): string => {
-  const { host, shortName, kind, environment, environmentMissing, diskWarnGb, chip, perfCores, memoryGb, ledgerCommit, claims, repos, reposFolder } = record;
+  const { host, shortName, kind, environment, environmentMissing, diskWarnGb, chip, perfCores, memoryGb, xcode, ledgerCommit, claims, repos, reposFolder } = record;
   return JSON.stringify([
     host,
     shortName ?? null,
@@ -140,6 +178,7 @@ const facts = (record: HostRecord): string => {
     chip ?? null,
     perfCores ?? null,
     memoryGb ?? null,
+    xcode ?? null,
     ledgerCommit ?? null,
     [...claims].sort(),
     Object.entries(repos).sort(),

@@ -100,6 +100,16 @@ for (const storage of STORAGES) {
     withStore(h, storage, (store) => assert.deepEqual(store.hosts.read('mini-m4'), measured));
   });
 
+  test(`${storage} store: a host record with its Xcode versions, or with none, reads back as written`, { skip }, (t) => {
+    const h = storageHome(t, storage);
+    const withXcode = { ...full, memoryGb: 48, xcode: ['26.4', '27.2', '27.3.0'] };
+    withStore(h, storage, (store) => {
+      store.hosts.write(withXcode);
+      store.hosts.write(record('studio', { xcode: [] }));
+    });
+    withStore(h, storage, (store) => assert.deepEqual(store.hosts.list(), [withXcode, record('studio', { xcode: [] })]));
+  });
+
   test(`${storage} store: a host record whose host is no host label is refused, and nothing is written`, { skip }, (t) => {
     const h = storageHome(t, storage);
     withStore(h, storage, (store) => {
@@ -885,6 +895,98 @@ test('ledger hosts short-name refuses a name that breaks the rules, and a name w
   }
   assert.equal(readShortName(h), 'MiniM4');
   assert.deepEqual(storedRecord(h), { ...full, shortName: 'MiniM4' });
+});
+
+// --- The Xcode inventory ---
+
+test('a host record keeps its Xcode versions after the hardware, sorted by version with no repeat, and ignores a list that is not valid', () => {
+  const shuffled = { xcode: ['27.3', '26.4', '27.10', '27.3'], memoryGb: 16, writtenAt: at(0), repos: {}, claims: [], host: 'air' };
+  const parsed = parseHostRecord(JSON.stringify(shuffled));
+  assert.deepEqual(Object.keys(parsed ?? {}), ['host', 'memoryGb', 'xcode', 'claims', 'repos', 'writtenAt']);
+  assert.deepEqual(parsed?.xcode, ['26.4', '27.3', '27.10']);
+  assert.deepEqual(parseHostRecord(JSON.stringify({ ...record('air'), xcode: [] })), record('air', { xcode: [] }));
+  for (const xcode of ['27.3', [27.3], ['27.a'], ['27.3', ''], null]) {
+    assert.deepEqual(parseHostRecord(JSON.stringify({ ...record('air'), xcode })), record('air'), JSON.stringify(xcode));
+  }
+});
+
+test('a host record whose Xcode list would not read back is refused, and the record there stays', (t) => {
+  const h = storageHome(t, 'file');
+  withStore(h, 'file', (store) => {
+    store.hosts.write(full);
+    for (const xcode of [['27.a'], [' 27.3']]) assert.throws(() => store.hosts.write({ ...full, xcode }), Failure, JSON.stringify(xcode));
+  });
+  withStore(h, 'file', (store) => assert.deepEqual(store.hosts.read('mini-m4'), full));
+});
+
+test('the session start records the Xcode versions LEDGER_TEST_XCODE names, writes the record again when they change, and records none when it is empty', async (t) => {
+  const m = thisMachine(t);
+  const clock = fakeClock(T0);
+  const start = async (xcode: string): Promise<HostRecord | undefined> => {
+    ok(await sessionStart(m.h, m.h, clock, { LEDGER_TEST_FREE_BYTES: '0', LEDGER_TEST_XCODE: xcode }));
+    clock.advance(60_000);
+    return storedRecord(m.h);
+  };
+  assert.deepEqual(await start('27.3, 27.2.0'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 0, diskWarnGb: 0, xcode: ['27.2.0', '27.3'], claims: [], repos: {}, reposFolder: path.join(m.h, 'repos'), writtenAt: T0 });
+  assert.equal((await start('27.2.0,27.3'))?.writtenAt, T0, 'written again with nothing changed');
+  assert.deepEqual(await start('27.3'), { host: 'mini-m4', environmentMissing: 'no-t3', freeGb: 0, diskWarnGb: 0, xcode: ['27.3'], claims: [], repos: {}, reposFolder: path.join(m.h, 'repos'), writtenAt: at(2 * 60_000) });
+  const unknown = await start('');
+  assert.deepEqual([unknown?.xcode, unknown?.writtenAt], [undefined, at(3 * 60_000)]);
+});
+
+test('with no test value the session start records the Xcode versions of this machine, a list on any platform', async (t) => {
+  const m = thisMachine(t);
+  ok(await sessionStart(m.h, m.h, fakeClock(T0), { LEDGER_TEST_FREE_BYTES: '0', LEDGER_TEST_XCODE: undefined }));
+  const written = storedRecord(m.h);
+  assert.ok(Array.isArray(written?.xcode), JSON.stringify(written));
+});
+
+test('the Xcode versions of a folder of apps are those of each Xcode*.app with a version.plist, Xcodes.app left out', async (t) => {
+  const { installedXcodes } = await import('../tools/ledger/this-host.js');
+  const apps = home(t);
+  const app = (name: string, version?: string): void => {
+    mkdirSync(path.join(apps, name, 'Contents'), { recursive: true });
+    if (version === undefined) return;
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n\t<key>BuildVersion</key>\n\t<string>2</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>${version}</string>\n</dict>\n</plist>\n`;
+    writeFileSync(path.join(apps, name, 'Contents/version.plist'), plist);
+  };
+  app('Xcode-27.3.0-release.candidate.app', '27.3');
+  app('Xcode.app', '26.4');
+  app('Xcode-27.2.0.app', '27.2');
+  app('Xcodes.app', '2.0');
+  app('Xcode-broken.app');
+  app('Simulator.app', '27.2');
+  assert.deepEqual(installedXcodes(apps), ['26.4', '27.2', '27.3']);
+  assert.deepEqual(installedXcodes(path.join(apps, 'Xcode-broken.app')), []);
+});
+
+test('on macOS, an Xcode whose version.plist is binary counts by the version plutil reads from it', { skip: process.platform !== 'darwin' }, async (t) => {
+  const { installedXcodes } = await import('../tools/ledger/this-host.js');
+  const apps = home(t);
+  const plist = path.join(apps, 'Xcode-27.3.app/Contents/version.plist');
+  mkdirSync(path.dirname(plist), { recursive: true });
+  writeFileSync(plist, '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n\t<key>CFBundleShortVersionString</key>\n\t<string>27.3</string>\n</dict>\n</plist>\n');
+  assert.equal(spawnSync('/usr/bin/plutil', ['-convert', 'binary1', plist]).status, 0);
+  assert.doesNotMatch(readFileSync(plist, 'latin1'), /<string>/);
+  assert.deepEqual(installedXcodes(apps), ['27.3']);
+});
+
+test('ledger hosts shows the Xcode versions once a record has them, none for an empty list, and — for a record without', async (t) => {
+  const h = storageHome(t, 'file');
+  withStore(h, 'file', (store) => {
+    store.hosts.write(record('air', { xcode: [], writtenAt: at(-30_000) }));
+    store.hosts.write({ ...full, xcode: ['27.2', '27.3'], writtenAt: at(-3 * HOUR) });
+    store.hosts.write(record('zed', { writtenAt: at(-30_000) }));
+  });
+  assert.equal(
+    ok(await runInProcessWith(h, h, { clock: fakeClock(T0) }, 'hosts')),
+    [
+      'air      no Xcode          env —      — GB free    0 claims  0 repos  written just now',
+      'mini-m4  Xcode 27.2, 27.3  env 3ce6…  412 GB free  2 claims  2 repos  written 3h ago    (this machine)',
+      'zed      Xcode —           env —      — GB free    0 claims  0 repos  written just now',
+      '',
+    ].join('\n'),
+  );
 });
 
 test('ledger hosts remove removes the record of another machine, and --json names it', async (t) => {

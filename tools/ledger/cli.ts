@@ -19,7 +19,7 @@ import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
 import { changeFleet, fleetText, SETTABLE, settingKey, settingValue, shownFleet, withoutDisabled, withoutSetting, withSetting } from './fleet.js';
-import { parseLedger, planProgress, withTitleSlug } from './format.js';
+import { parseLedger, planProgress, withTitleSlug, type Location } from './format.js';
 import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, PR_GATE, prQuestion, RETRO_GATE, retroQuestion } from './gates.js';
 import { checkoutRoot, limitGitCalls, mainCheckout, prFacts, prQuery, resetGitLimits, type PrFacts } from './git.js';
 import { logHookFailure, oneLine } from './hook-failures.js';
@@ -37,7 +37,7 @@ import { checkoutForGo } from './repo-clone.js';
 import { migrateStorage } from './migrate.js';
 import { migrateActive } from './migrate-active.js';
 import { migrateRecords } from './migrate-records.js';
-import { messageOf, migrateRepoIds } from './migrate-repo-ids.js';
+import { isFolderName, messageOf, migrateRepoIds } from './migrate-repo-ids.js';
 import { pendingMoves, pendingText } from './pending.js';
 import { repairStore, SEARCH_DEPTH, type RepairContext } from './repair.js';
 import { readPace, reportText, reportWindow, routingReport } from './report.js';
@@ -145,8 +145,11 @@ import {
   recordPr,
   recordPrText,
   recordOpenedPr,
+  checkBeforeClone,
+  requirementsText,
   runningLines,
   setDependencies,
+  setRequirements,
   treeRun,
   unblockTask,
   unblockText,
@@ -187,6 +190,7 @@ function listed(task: Task, retiredCopyOf?: string) {
     ...(ledger.location.environment === undefined ? {} : { environment: ledger.location.environment }),
     ...(ledger.location.dependencies?.length ? { dependsOn: dependenciesOf(task) } : {}),
     labels: ledger.location.labels ?? [],
+    ...(ledger.location.requires === undefined ? {} : { requires: ledger.location.requires }),
     ...(ledger.location.designRefs === undefined ? {} : { designRefs: ledger.location.designRefs }),
     ...(parent === undefined ? {} : { parent: { slug: parent.slug, ...(parentMain === undefined ? {} : { main: parentMain }) } }),
     updated: new Date(task.mtimeMs).toISOString(),
@@ -341,6 +345,8 @@ function repoHere({ cwd, paths, store }: Context, slug: string, repo: string, { 
     if (checkout !== undefined) return { main: checkout, key };
     if (task !== undefined && !task.elsewhere) {
       if (readOnly) throw new NoCheckoutHere(`${slug} is a task of the repo ${key}, which has no checkout on this machine. ledger go ${slug}@${key} clones it.`, 3);
+      // checkoutForGo clones nothing for a folder-name key, so there is no clone to save.
+      if (!isFolderName(stored.keys[0])) checkBeforeClone(store, tasks, task);
       const clone = checkoutForGo(store, paths.home, slug, stored);
       if (clone !== undefined) return clone;
     }
@@ -435,6 +441,7 @@ const PR_CHECK_HELP = 'do not ask GitHub about PRs, and so never mark a task don
 const sessionOption = (): Option => new Option('--session <id>', 'the Claude Code session; by default $CLAUDE_CODE_SESSION_ID');
 const ACTIVE_SLUG = 'the active task in this repo, or <slug>@<path> for the repo at <path>; by default the task of the worktree you are in';
 const repeated = (value: string, previous: string[] = []): string[] => [...previous, value];
+const REQUIREMENT_HELP = 'xcode>=<version> or xcode=<version>, such as xcode>=27.3';
 const labelOption = (description: string): Option => new Option('--label <label>', description).argParser(repeated);
 const labelFilter = (what: string): Option => labelOption(`keep only the ${what} that carry this label; repeat it to keep those that carry each label named`);
 type LabelOption = { label?: string[] };
@@ -585,7 +592,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const goCommand = (command: Command): Command =>
     command
       .description(
-        "Start a task: a backlog task gets its worktree, and a branch from the ledger's \"- base:\" or the default branch; a parent starts its first backlog child. Claims the task for this session in this repo only; a live claim of another session exits 3 unless --take-over. Restores missing packages: on macOS it clones node_modules and ios/Pods from the main checkout when the lockfile there is the same, else it installs node_modules; a failed install exits 5 and keeps the worktree. With no checkout here of the task's repo, it clones the repo into <reposFolder>/<repo label> (<owner>/<name>, or the last folder of a path key); \"reposFolder\" in ~/.claude/ledger-settings.json, ~/repos without it. A repo with no remote, or a key whose folder would fall outside reposFolder, exits 3. Exits 6 when a person must act first, such as when git storage is not set up, a clone failed, or tasks of several repos share the slug (rerun with --repo).",
+        "Start a task: a backlog task gets its worktree, and a branch from the ledger's \"- base:\" or the default branch; a parent starts its first backlog child. Claims the task for this session in this repo only; a live claim of another session exits 3 unless --take-over. Restores missing packages: on macOS it clones node_modules and ios/Pods from the main checkout when the lockfile there is the same, else it installs node_modules; a failed install exits 5 and keeps the worktree. With no checkout here of the task's repo, it clones the repo into <reposFolder>/<repo label> (<owner>/<name>, or the last folder of a path key); \"reposFolder\" in ~/.claude/ledger-settings.json, ~/repos without it. A repo with no remote, or a key whose folder would fall outside reposFolder, exits 3. Exits 6 when a person must act first, such as when git storage is not set up, a clone failed, tasks of several repos share the slug (rerun with --repo), or the backlog task it starts has a \"- requires:\" line that the Xcode versions this machine has now fail, or that does not read; it checks that task right before its worktree, and, to save a needless clone, a task with no children before a clone too.",
       )
       .argument('<slug>', 'the task; <slug>@<path> names its repo as --repo <path> does')
       .option('--repo <repo>', "start the task of another repo: the path of a folder in its checkout, or its key, alias or label, which names this machine's checkout of it; a path that is no checkout here may be another machine's, which a ledger of the task names")
@@ -703,12 +710,20 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .option('--design-refs <n,n>', 'the LLP numbers for the "- design refs:" line, comma-separated')
     .option('--kind <kind>', `the kind of task for the "- kind:" line, which sets its stages: ${KINDS}; code by default`)
     .addOption(labelOption('a label for the "- labels:" line, such as sdk-59: 1 to 40 lowercase letters, digits, dots, underscores and hyphens; repeat it for each label'))
+    .addOption(new Option('--requires <requirement>', `what a machine must have to start the task, for the "- requires:" line: ${REQUIREMENT_HELP}; repeat it for each`).argParser(repeated))
     .option('--stack', 'make the worktree and branch at once, on top of the current branch')
     .option('--here', 'add a ledger to this linked worktree instead; prints no start line')
     .option('--repo <path>', 'write the task for the repo that holds <path>')
     .option('--revive', 'use a slug that a retired task of this repo had; without it, such a slug is refused')
     .option('--json', JSON_HELP)
     .action((slug: string | undefined, options: TaskOptions) => show(createTask(context, slug, options), createdText));
+  taskGroup
+    .command('requires')
+    .description('Set what a machine must have to start a task: its "- requires:" line. ledger go refuses with exit 6 when the Xcode versions this machine has now fail it. dispatch pick leaves out another machine whose host record fails it; when the record of this machine fails it, the pick ranks this machine last and asks. Name none to clear the list.')
+    .argument('<slug>', 'the task in this repo, or <slug>@<path> for the repo at <path>')
+    .argument('[requirement...]', REQUIREMENT_HELP)
+    .option('--json', JSON_HELP)
+    .action((slug: string, requires: string[]) => show(setRequirements(context, slug, requires), requirementsText));
   goCommand(taskGroup.command('go'));
   taskGroup
     .command('claim')
@@ -1550,7 +1565,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         show(result, ({ pick, askReason, excluded }) =>
           [`Pick: ${pick.host}${'setup' in pick ? ` (sets up the T3 project for ${pick.setup.repoKey} first)` : ''}`, ...(askReason === undefined ? [] : [askReason]), ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'),
         );
-      const pickFor = (key: string, aliases: readonly string[], noRemote: boolean, main: string | undefined) => {
+      const pickFor = (key: string, aliases: readonly string[], noRemote: boolean, main: string | undefined, { requires, badRequires }: Pick<Location, 'requires' | 'badRequires'> = {}) => {
         const now = runClock().now();
         const settings = readDispatchSettings(home, reading?.fleet);
         return pickMachine({
@@ -1563,6 +1578,8 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
           live: readLiveData(home, now),
           now,
           heavy: isHeavyTask([key, ...aliases], settings.heavyRepos, main),
+          requires,
+          badRequires,
         });
       };
       if (name === undefined) {
@@ -1592,7 +1609,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       // A retired task has no live ledger, so its archive copy answers with its status.
       const task = live ?? theTask(tasks, picked);
       if (task.status !== 'backlog') return noPick(`${task.slug} is ${task.status}, not in the backlog`);
-      showPick({ ...pickFor(keyOf(task), task.repoKeys, storedRepo(store, tasks, keyOf(task)).noRemote, picked.main), task: { slug: picked.slug, main: picked.main, key: keyOf(task) } });
+      showPick({ ...pickFor(keyOf(task), task.repoKeys, storedRepo(store, tasks, keyOf(task)).noRemote, picked.main, task.ledger.location), task: { slug: picked.slug, main: picked.main, key: keyOf(task) } });
     });
   dispatch
     .command('live', { hidden: true })
