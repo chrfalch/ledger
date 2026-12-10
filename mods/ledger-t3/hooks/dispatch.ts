@@ -176,7 +176,8 @@ function goToken(given: string): { target: string; choice?: { token: GoToken } |
 /**
  * The arguments the ledger mod's /ledger:go gets, less the token, and the run that token stands for. The model may run a
  * token only right after the operator picked its option, for that task, once per pick, and --on never; else the text
- * says so. The pick is used up only at the start of the run, so a run the ledger mod stops before then keeps it.
+ * says so. A parent run's offer that the orchestrator may start stands in for the operator's pick of --dispatch. The pick
+ * and the offer are used up only at the start of the run, so a run the ledger mod stops before then keeps them.
  */
 export async function takeGoToken($: EngineInterface, args: string, by: GoRun['by']): Promise<{ args: string; run?: GoRun } | { text: string }> {
   // "I fixed it" answers the latest run only, so the stop of an earlier run approves nothing.
@@ -191,9 +192,22 @@ export async function takeGoToken($: EngineInterface, args: string, by: GoRun['b
   const passed = { args: withFrom(target, from), run: { target, by, ...resolved, ...(from === undefined ? {} : { from }) } }
   if (by === 'operator') return passed
   const { value: approved } = await $.state.get(dispatchApproved)
-  if (approved?.slug !== target || approved.token !== choice.token) return { text: DISPATCH_UNPICKED }
+  if (approved?.slug !== target || approved.token !== choice.token) {
+    const offer = choice.token === DISPATCH ? await orchestratorOffer($, target) : undefined
+    return offer === undefined ? { text: DISPATCH_UNPICKED } : { ...passed, run: { ...passed.run, environmentId: offer.pick.environmentId, task: offer.task } }
+  }
   if (approved.token === HERE) return passed
   return isTask(approved.task) ? { ...passed, run: { ...passed.run, environmentId: approved.environmentId, task: approved.task } } : { text: DISPATCH_UNPICKED }
+}
+
+/**
+ * This session's offer of `target` when a parent run marked it as one the orchestrator may start itself. State, not
+ * latestOffer: this runs in an event of its own, after the event that wrote the offer, as launchOffered's read does.
+ */
+async function orchestratorOffer($: EngineInterface, target: string): Promise<Offer | undefined> {
+  const { value: offer } = await $.state.get(dispatchOffer)
+  if (offer?.orchestratorMayStart !== true || offer.slug !== target || !isTask(offer.task)) return undefined
+  return offer.sessionId === (await $.session.id()) ? offer : undefined
 }
 
 /**
@@ -387,8 +401,9 @@ async function takeOffer($: EngineInterface, sessionId: string, target: string):
 
 /**
  * Starts the task on the machine this session offered for it; a model's run, only while that offer is the machine and the
- * task the operator picked. A launch that fails puts the same offer back for the rest of the turn, but not the pick, so
- * that only the operator's new answer to the same question starts it again.
+ * task the operator picked, or a parent run let the orchestrator start. A launch that fails puts the offer back for the
+ * rest of the turn, but not the pick nor the mark that lets the orchestrator start it, so that only the operator's new
+ * answer to the same question starts it again.
  */
 async function launchOffered($: EngineInterface, { sessionId, target }: GoStart, goRun: GoRun): Promise<string> {
   const offer = await takeOffer($, sessionId, target)
@@ -403,7 +418,7 @@ async function launchOffered($: EngineInterface, { sessionId, target }: GoStart,
     const started = withOverride(text, offer.pick.host, offer.overridden)
     return offer.parent === undefined ? started : withLaunchNote($, started, offer.parent, offer.task, outcome, offer.pick.environmentId)
   }
-  const kept = await writeOffer($, offer).then(() => true, () => false)
+  const kept = await writeOffer($, operatorsOffer(offer)).then(() => true, () => false)
   return kept ? offerKeptMessage(text, offer.pick.host) : text
 }
 
@@ -421,7 +436,12 @@ async function offerMachine($: EngineInterface, { sessionId, target, newThread }
   const picked = await ledgerJson<Picked>($, ['dispatch', 'pick', target])
   if (!picked.ok) return { text: machineCheckFailedMessage(target, picked.error) }
   if (picked.pick === null) return newThread ? { text: noNewThreadMessage(target, picked.reason ?? `${target} is not in the backlog`) } : undefined
-  if (picked.pick.here && !newThread) return picked.ask && picked.askReason !== undefined ? { text: askHereMessage(target, picked.askReason) } : undefined
+  if (picked.pick.here && !newThread) {
+    if (!picked.ask || picked.askReason === undefined) return undefined
+    // An earlier offer of the turn, which the model might start itself, must not outlive a go that stops for the operator.
+    await writeOffer($, null)
+    return { text: askHereMessage(target, picked.askReason) }
+  }
   const { task } = picked
   if (!isTask(task)) {
     await writeOffer($, null)
@@ -526,8 +546,10 @@ type ParentRun = { sessionId: string; parent: string; from: string; live: LiveMa
 
 /**
  * Starts a child of a parent run in a new T3 thread where `ledger dispatch pick` picks, here or on another machine; or,
- * when the pick needs the operator, offers that machine for the question the line asks. An offer stands for one task at a
- * time, so a later child that needs the operator waits for the next run. The line says what became of the child.
+ * when the pick asks, offers that machine. A pick that asks with no reason, only as dispatch.auto is off, is the
+ * orchestrator's to start, so its offer says so; one with a reason is the operator's, by the question the line asks. An
+ * offer stands for one task at a time, so a later child whose pick asks waits for the next run. The line says what
+ * became of the child.
  */
 async function startChild($: EngineInterface, run: ParentRun, child: DispatchTask): Promise<string> {
   const target = launchTarget(child)
@@ -543,11 +565,13 @@ async function startChild($: EngineInterface, run: ParentRun, child: DispatchTas
   }
   if (!picked.ask) return await launchChild($, run, pick, task)
   if (run.offered) return childPickLaterMessage(task, pick.host, run.parent)
-  await writeOffer($, { sessionId: run.sessionId, slug: launchTarget(task), pick, task, from: run.from, parent: run.parent })
+  const { askReason, alternatives, overridable } = picked
+  const mayStart = askReason === undefined ? { orchestratorMayStart: true as const } : {}
+  await writeOffer($, { sessionId: run.sessionId, slug: launchTarget(task), pick, task, from: run.from, parent: run.parent, alternatives, overridable, ...mayStart })
   run.offered = true
   const local = picked.candidates.find(candidate => candidate.here)
   const remote = picked.candidates.find(candidate => candidate.host === pick.host)
-  return childPickMessage(task, pick.host, remote, local, run.parent)
+  return childPickMessage(task, pick.host, remote, local, run.parent, askReason)
 }
 
 /**
@@ -654,10 +678,16 @@ export async function approveRelayedHere($: EngineInterface, { target, from }: R
  * itself after the operator was away is not the operator's.
  */
 function operatorAnswer(asked: ToolCallResult<'AskUserQuestion'>): { question: string; answer: string } | undefined {
-  if (asked.deny !== undefined || asked.isError === true || asked.result.afkTimeoutMs !== undefined) return undefined
+  if (!answeredByOperator(asked)) return undefined
   const answers = Object.entries<unknown>(asked.result.answers).flatMap(([question, answer]) => (typeof answer === 'string' ? [{ question, answer }] : []))
   return answers.length === 1 ? answers[0] : undefined
 }
+
+/** Every question the operator answered in a question box, however many the box asked. */
+const answeredQuestions = (asked: ToolCallResult<'AskUserQuestion'>): string[] => (answeredByOperator(asked) ? Object.keys(asked.result.answers) : [])
+
+const answeredByOperator = (asked: ToolCallResult<'AskUserQuestion'>): boolean =>
+  asked.deny === undefined && asked.isError !== true && asked.result.afkTimeoutMs === undefined
 
 /** Marks that may close a `<slug>@<repo>` in a sentence, such as a backtick or a question mark; they are no part of its repo. */
 const CLOSING_MARKS = /[`'")\].,:;!?]+$/
@@ -676,11 +706,11 @@ function namesTask(question: string, { slug: target, task }: Offer): boolean {
 /**
  * The token the operator's whole answer to a question that names the task of `shown` picks for it: "Start on <host>", or
  * "Start here" when /ledger:go of the task itself offered it. None for any other answer, an answer to a question about
- * another task, or when a new offer replaced `shown` before the answer.
+ * another task, or when a new offer replaced `shown` before the answer. Any answer about the task, in a box of several
+ * questions too, makes the offer the operator's, so that after "Close" the orchestrator may not start it itself.
  */
 async function dispatchPicked($: EngineInterface, asked: ToolCallResult<'AskUserQuestion'>, shown: Offer | null | undefined): Promise<Approval> {
-  const picked = operatorAnswer(asked)
-  if (!picked || !shown || shown.sessionId !== (await $.session.id()) || !namesTask(picked.question, shown)) return null
+  if (!shown || shown.sessionId !== (await $.session.id()) || !answeredQuestions(asked).some(question => namesTask(question, shown))) return null
   const offer = latestOffer
   const replaced =
     offer?.sessionId !== shown.sessionId ||
@@ -688,14 +718,24 @@ async function dispatchPicked($: EngineInterface, asked: ToolCallResult<'AskUser
     offer.pick.environmentId !== shown.pick.environmentId ||
     launchTarget(offer.task) !== launchTarget(shown.task)
   if (replaced) return null
+  if (shown.orchestratorMayStart) await writeOffer($, operatorsOffer(shown))
+  const picked = operatorAnswer(asked)
+  if (!picked || !namesTask(picked.question, shown)) return null
   if (labelsOf(startOnOption(shown.pick.host)).includes(picked.answer)) return dispatchApproval(shown, shown.pick)
   if (labelsOf(START_HERE_OPTION).includes(picked.answer)) return pickedHere($, shown)
   const named = namedMachine(picked.answer, shown)
   if (named === undefined) return null
   const { pick, reason } = named
   if (pick.here) return pickedHere($, shown)
-  await writeOffer($, { ...shown, pick, overridden: reason })
+  await writeOffer($, { ...operatorsOffer(shown), pick, overridden: reason })
   return dispatchApproval(shown, pick)
+}
+
+/** `offer` without the mark that lets the orchestrator start it, so that only an operator's answer starts it. */
+function operatorsOffer(offer: Offer): Offer {
+  const owned = { ...offer }
+  delete owned.orchestratorMayStart
+  return owned
 }
 
 /** The operator's pick of `pick` for the task of `shown`, as --dispatch approves it. */
@@ -762,6 +802,8 @@ export async function approveAnswer($: EngineInterface, asked: ToolCallResult<'A
 /** A pick that was not written approves nothing. */
 export async function dropApproval($: EngineInterface): Promise<void> {
   await $.state.set(dispatchApproved, null).catch(() => undefined)
+  // The operator answered, so the orchestrator may no longer start the offered task on its own.
+  if (latestOffer?.orchestratorMayStart) await writeOffer($, operatorsOffer(latestOffer)).catch(() => writeOffer($, null)).catch(() => undefined)
 }
 
 /** A pick answers the question of its turn only. Each reset is its own try, so that no failure leaves another standing. */

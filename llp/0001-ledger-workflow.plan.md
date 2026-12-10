@@ -1727,7 +1727,10 @@ Decided 2026-12-02:
 
 Decided 2026-12-06:
 
-- **D71** In T3, `/ledger:go` of a parent runs its children, and the
+- **D71** (revised by D85 on 2026-12-10: when a child's pick asks with no
+  reason, the orchestrator may start it with `/ledger:go <child>@<key>
+  --dispatch` and no operator answer, unless the operator told it to ask)
+  In T3, `/ledger:go` of a parent runs its children, and the
   separate `/ledger-t3:fleet` command is removed. It runs
   `ledger tree run <parent> --json`. That command records the parent's
   `- thread:`, `- environment:` and `- main:` Location bullets, also for a
@@ -2000,6 +2003,29 @@ Decided 2026-12-06:
   is never used. An approval read against the latest offer could let a
   hand-made launch through after a newer pick of the task named a machine
   with a project.
+- **D85** In a parent run, the orchestrator may approve a child's pick of
+  a machine itself when the pick asks with no reason, that is only because
+  `dispatch.auto` is off. This revises D71. `startChild` marks the offer it
+  writes for such a pick with `orchestratorMayStart`. The model's
+  `/ledger:go <child>@<key> --dispatch` for this session's offer, with the
+  same target and that mark, then runs with no operator answer. It
+  launches as the operator's pick does: on the offered machine, with any
+  project setup there first (D84), the `launched` note in the parent
+  ledger, and the offer used up. The `child:` line tells the agent to run
+  it itself, and to ask the "Start on <host>" question only when the
+  operator told it to ask about machines, or named another machine for
+  that child. Any operator answer to that question, "Close" included,
+  removes the mark, and the operator's pick then applies as before. A pick
+  with an ask reason stays the operator's: a remote one asks the question,
+  and one of this machine still says only the operator can start it. A
+  plain `/ledger:go <slug>` offer, a `--new-thread` offer, any `--on` and
+  any `--here` from the model are refused as before, and a parent run
+  still offers one child at a time. The model's own `t3_thread_launch`
+  still needs the operator's pick. Decided on 2026-12-10. Reason: the
+  operator wants an orchestrator to push a task tree through with no
+  touches, and overrides it by telling the orchestrator, so the widget
+  path stays. A pick with an ask reason, such as an away window or too
+  little memory, still needs a person.
 
 ## 15. From today to this spec
 

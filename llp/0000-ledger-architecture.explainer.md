@@ -691,9 +691,25 @@ single task starts as before, and a new slug reaches the new-task flow.
 `startChild` runs `ledger dispatch pick` for each child. A pick that needs no
 answer launches the thread with `/ledger:go <child>@<key> --here --from
 <thread>@<environment>`, and `withLaunchNote` writes the `launched` note. A
-pick that asks stores the session's offer with the parent and the `--from`,
-one child per run; the operator's "Start on <host>" answer launches it as
-above. A text answer runs no model turn, so `runParent` stops the go with
+pick that asks stores the session's offer with the parent, the `--from`
+and the pick's `alternatives` and `overridable`, one child per run. The
+operator's "Start on <host>" answer launches it as above. An answer in the
+Other box that names a remote machine of `alternatives` or `overridable`
+launches it there, and for an overridable machine the text names the reason
+the pick left it out. An answer that names this machine launches nothing,
+as the session stays on the parent. When that pick asks with no
+`askReason`, only because `dispatch.auto` is off, the offer also carries
+`orchestratorMayStart`, and its `child:` line (`childPickMessage`) tells
+the agent to run `/ledger:go <child>@<key> --dispatch` itself.
+`takeGoToken` lets that model run through with no `dispatchApproved` when
+the session's offer has the mark and the same target (`orchestratorOffer`),
+and `launchOffered` launches it on the pick, as for the operator's pick.
+Any operator answer to a question about that offer, in a box of several
+questions too, removes the mark (`dispatchPicked`), so after "Close" the
+agent cannot start it. A failed launch puts the offer back without the
+mark, and a later `/ledger:go` in the turn that stops for the operator on a
+pick of this machine clears the offer. A pick with an `askReason` keeps no
+mark: the operator answers it (D85 in LLP 0001). A text answer runs no model turn, so `runParent` stops the go with
 lines for go.md: `parent-run: <parent>`, a `child:` line for each child it
 tried and a `running:` line for the children already running
 (`parentRunLines` in `instructions.ts`). The add-on's `skill.prompt`

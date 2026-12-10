@@ -43,7 +43,9 @@ declare module 'claude-code' {
      * `dispatchOffer`: the machine /ledger:go of session `sessionId` offered in this turn to start task `slug` on, which a
      * launch there starts as `task`; `from` and `parent` for a child of a parent run, whose launch tells the child which
      * thread started it, `<thread>@<environment>`, and is noted in the ledger of `parent`, and whose "Start here" approves
-     * no /ledger:go --here, as the session stays on the parent. `alternatives` and `overridable` are the other machines an
+     * no /ledger:go --here, as the session stays on the parent. `orchestratorMayStart` marks such a child's offer whose pick
+     * asks only because dispatch.auto is off, with no reason to ask: the model may run /ledger:go <slug> --dispatch for it
+     * with no operator answer, until an operator's answer about it. `alternatives` and `overridable` are the other machines an
      * operator's typed answer may name, as `ledger dispatch pick` lists them; `overridden` is why the pick left out the
      * offered machine, which the operator named all the same. `newThread` for a /ledger:go --new-thread run, whose task starts
      * only in a new T3 thread, wherever the operator picks: then `pick` may be this machine, and `here` is this machine's
@@ -73,6 +75,7 @@ declare module 'claude-code' {
         task: DispatchTask
         from?: string
         parent?: string
+        orchestratorMayStart?: true
         alternatives?: (DispatchPick | { host: string; here: true })[]
         overridable?: { pick: DispatchPick; reason: string }[]
         overridden?: string
