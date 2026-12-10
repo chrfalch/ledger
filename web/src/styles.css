@@ -705,6 +705,48 @@ button.task-chip:hover { border-color: var(--accent); }
 }
 .tree-row.status-retired .tree-open { font-weight: 500; color: var(--muted); }
 
+/* Machines */
+
+.machines { position: absolute; inset: 0; overflow-y: auto; padding: 10px 16px 16px; container-type: inline-size; }
+.machines-bar { margin: 0 0 8px; }
+.machine-list { list-style: none; margin: 0; padding: 0; }
+.machine-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 16em) 4em minmax(0, 11em) 6em 1fr;
+  align-items: baseline;
+  gap: 4px 12px;
+  width: 100%;
+  padding: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+  line-height: 18px;
+  cursor: pointer;
+}
+.machine-row:hover { background: var(--surface-muted); }
+.machine-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.machine-disclosure { font-size: 11px; color: var(--muted); }
+.machine-row:hover .machine-disclosure { color: var(--accent); }
+.machine-host { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.machine-kind, .machine-age { font-size: 12px; white-space: nowrap; }
+.machine-kind { overflow: hidden; text-overflow: ellipsis; }
+.machine-commit { display: flex; align-items: baseline; gap: 6px; }
+.machine-marks { display: flex; flex-wrap: wrap; gap: 4px; }
+.machine-details { margin: 2px 0 12px 34px; font-size: 12px; }
+.machine-details[hidden] { display: none; }
+.machine-details dd { overflow-wrap: anywhere; }
+.machine-details a { color: var(--accent); text-decoration: none; }
+.machine-details a:hover { text-decoration: underline; }
+/* Narrow: the host gets a line of its own and the rest wraps under it; each label sits over its value. */
+@container (max-width: 560px) {
+  .machine-row { position: relative; display: flex; flex-wrap: wrap; column-gap: 10px; padding-left: 28px; }
+  .machine-disclosure { position: absolute; left: 8px; }
+  .machine-host { flex-basis: 100%; }
+  .machine-details { grid-template-columns: minmax(0, 1fr); gap: 0; margin-left: 28px; }
+  .machine-details dd { margin-bottom: 6px; }
+}
+
 /* Detail panel */
 
 .panel {
@@ -1030,6 +1072,7 @@ details .items { margin-top: 8px; }
   .sheet-list { gap: 0; }
   .sheet-list .link { min-height: 40px; display: inline-flex; align-items: center; }
   .tree-row { padding-block: 11px; }
+  .machine-row { padding-block: 11px; }
   .tree-disclosure { position: relative; }
   .tree-disclosure::after { content: ''; position: absolute; inset: -11px -6px; }
   .react-flow__controls-button { width: 40px; height: 40px; }

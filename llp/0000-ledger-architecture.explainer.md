@@ -155,7 +155,9 @@ each:
   `--minutes`, from 1 to 240; run again, it sets a new end time.
 - `serve`: a local HTTP server on 127.0.0.1 that serves every task as JSON
   and pushes changes as Server-Sent Events (`tools/ledger/serve.ts`). It reads
-  tasks only through the CLI, and those reads never ask GitHub. It writes label edits a page
+  tasks only through the CLI, and those reads never ask GitHub. It also runs
+  `ledger hosts --json` and sends each host record as `machines` in the
+  `hello` and `snapshot` events, for the page's Machines tab. It writes label edits a page
   asks for, and on its own only the stage and done status of a task whose PR
   merged. It also serves the task board page at `GET /`. Vite builds the page
   from `web/` into a cache outside the repo, `~/.cache/ledger/web/`. To build
@@ -431,6 +433,10 @@ or all physical cores where there are no performance cores. Elsewhere,
 bytes. A measurement that fails leaves its field out. The test variables
 `LEDGER_TEST_CHIP`, `LEDGER_TEST_PERF_CORES` and `LEDGER_TEST_MEMORY_GB` stand
 in for a measurement when they are set, and an empty one leaves the field out.
+The record also holds `ledgerCommit`, the short commit of the ledger checkout
+the CLI runs from, read with one `git rev-parse` there; a deploy changes it, so
+the next session start writes the record again. `LEDGER_TEST_COMMIT` stands in
+for it the same way.
 The hub Mac's record also holds `serveHub`, its `https://<tailnet name>`
 address, which `setThisHostServeHub` writes on `ledger serve install
 --tailscale` and clears on uninstall. `noteThisHost` and `addRepoToThisHost`

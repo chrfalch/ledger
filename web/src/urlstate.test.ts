@@ -4,7 +4,7 @@ import { freshAddress, knownParent, parseAddress, serializeAddress, type Address
 
 const task = (slug: string, status = 'active', updated = '2026-11-20', labels?: string[]) => ({ slug, status, updated, ...(labels && { labels }) });
 
-const TABS = ['board', 'tree', 'graph'] as const;
+const TABS = ['board', 'tree', 'graph', 'machines'] as const;
 const repos: AddressRepo[] = [
   { name: 'alpha', tabs: TABS, tasks: [task('alpha-task', 'active', '2026-11-20', ['sdk-59', 'ios']), task('shared', 'retired', '2026-11-26', ['android'])] },
   { name: 'beta', tabs: TABS, tasks: [task('only-task', 'active', '2026-11-20', ['beta-only']), task('shared', 'retired', '2026-11-25')] },
@@ -71,6 +71,7 @@ describe('parseAddress', () => {
     test('a tab no repo has', () => assert.equal(parse('?tab=bogus').address.tab, 'board'));
     test('keeps the tree tab', () => assert.equal(parse('?repo=beta&tab=tree').address.tab, 'tree'));
     test('keeps the graph tab', () => assert.equal(parse('?repo=beta&tab=graph').address.tab, 'graph'));
+    test('keeps the machines tab', () => assert.equal(parse('?repo=beta&tab=machines').address.tab, 'machines'));
     test('a parent the repo has no task for', () => {
       assert.equal(parse('?parent=nope').address.parent, undefined);
       assert.equal(parse('?repo=beta&parent=alpha-task').address.parent, undefined);
@@ -139,6 +140,12 @@ describe('serializeAddress', () => {
     const graph: Address = { ...freshAddress('beta'), tab: 'graph' };
     assert.equal(serialize(graph), '?repo=beta&tab=graph');
     assert.deepEqual(parse(serialize(graph)).address, graph);
+  });
+
+  test('round-trips the machines tab', () => {
+    const machines: Address = { ...freshAddress('alpha'), tab: 'machines' };
+    assert.equal(serialize(machines), '?tab=machines');
+    assert.deepEqual(parse(serialize(machines)).address, machines);
   });
 
   test('writes an old ?task= link back as it was', () => {

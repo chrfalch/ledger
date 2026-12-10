@@ -118,6 +118,8 @@ export function commandEnv(home: string): NodeJS.ProcessEnv {
     LEDGER_TEST_CHIP: '',
     LEDGER_TEST_PERF_CORES: '',
     LEDGER_TEST_MEMORY_GB: '',
+    // Unknown, so that the commit of this checkout never changes a host record.
+    LEDGER_TEST_COMMIT: '',
     // Inside the fake HOME, so that no test cleans the session folders of the real /tmp/claude-<uid>.
     LEDGER_SCRATCH_ROOT: path.join(home, 'tmp-claude'),
     // So that no clean-up of the scratch runs on after its test, in a HOME the test removes; a test runs clean-scratch itself.
