@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { ledgerJson, message, relayedGo, type DispatchPick, type DispatchTask } from './cli'
+import { ledgerJson, message, type DispatchPick } from './cli'
 
 type T3Answer = { value: Record<string, unknown> } | { error: string }
 
@@ -139,24 +139,20 @@ export async function liveFileFresh($: EngineInterface): Promise<boolean> {
 /** Where launchT3Thread starts a thread: a picked machine, or this one, where with no runtime mode set T3 uses its default. */
 export type LaunchSite = Omit<DispatchPick, 'here' | 'runtimeMode'> & { runtimeMode?: string }
 
-/**
- * Starts `/ledger:go <slug>@<key> --here` in a new T3 Code thread on the picked machine; the thread's link and its id when
- * T3 gives one, or why it did not start. A bare `go <slug>` would make the model there run /ledger:go, which picks a
- * machine again and can send the task on; a slug without its repo could start a task of the same slug in another repo there.
- */
+/** Starts `message` in a new T3 Code thread titled `title` at `site`; the thread's link and its id when T3 gives one, or why it did not start. */
 export async function launchT3Thread(
   $: EngineInterface,
   site: LaunchSite,
-  task: DispatchTask,
-  from?: string,
+  title: string,
+  message: string,
 ): Promise<{ thread: string; threadId?: string } | { error: string }> {
   const launched = await callT3($, 't3_thread_launch', {
     environmentId: site.environmentId,
     projectId: site.projectId,
-    title: task.slug,
+    title,
     modelSelection: { instanceId: site.provider, model: site.model },
     ...(site.runtimeMode === undefined ? {} : { runtimeMode: site.runtimeMode }),
-    message: relayedGo(task, from),
+    message,
   })
   if ('error' in launched) return launched
   const { link, threadId } = launched.value

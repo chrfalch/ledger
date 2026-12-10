@@ -24,6 +24,7 @@ import {
   lookupFailedMessage,
   midTurnClearPointReminder,
   needsOperatorLine,
+  newThreadMixMessage,
   NEXT_FROM_SUBAGENT,
   nextAfterSwitchMessage,
   noLedgerMessage,
@@ -35,6 +36,9 @@ import {
   PARK_USAGE,
   parkArgs,
   parkFailedMessage,
+  QUICK_FROM_SUBAGENT,
+  QUICK_USAGE,
+  quickStartUnreadMessage,
   removedFolderMessage,
   retireHint,
   ROOT_USAGE,
@@ -59,6 +63,7 @@ type GoArm = Extract<Armed, { mode: 'go' }>
 type NextArm = Extract<Armed, { mode: 'next' }>
 type PreviousTask = NonNullable<GoArm['previous']>
 type GoStart = NonNullable<PluginState['ledger']['goStart']>
+type QuickStart = NonNullable<PluginState['ledger']['quickStart']>
 
 const armed = { plugin: 'ledger', key: 'armed' } as const
 const titled = { plugin: 'ledger', key: 'titled' } as const
@@ -75,6 +80,7 @@ const sessionStart = { plugin: 'ledger', key: 'sessionStart' } as const
 const prOpened = { plugin: 'ledger', key: 'prOpened' } as const
 const lookupStopped = { plugin: 'ledger', key: 'lookupStopped' } as const
 const goStart = { plugin: 'ledger', key: 'goStart' } as const
+const quickStart = { plugin: 'ledger', key: 'quickStart' } as const
 
 /** `ledger go` exits 2 when no task has the slug. */
 const NO_SUCH_TASK = 2
@@ -91,6 +97,20 @@ function withoutFrom(given: string): { rest: string; from?: string } {
   const found = FROM_OPTION.exec(given)
   if (found === null) return { rest: given }
   return { rest: `${given.slice(0, found.index)}${given.slice(found.index + found[0].length)}`.trim(), from: found[1] }
+}
+
+const NEW_THREAD = '--new-thread'
+
+/** The words with which another mod's /ledger:go picks where the task starts, a pick --new-thread leaves to that mod. */
+const PLACE_WORDS = ['--here', '--dispatch', '--on']
+
+/** `given` without --new-thread, or why it cannot go with the other words. */
+function withoutNewThread(given: string): { rest: string; newThread: boolean } | { text: string } {
+  const parts = given.split(/\s+/)
+  if (!parts.includes(NEW_THREAD)) return { rest: given, newThread: false }
+  const place = parts.find(part => PLACE_WORDS.includes(part))
+  if (place !== undefined) return { text: newThreadMixMessage(place) }
+  return { rest: parts.filter(part => part !== NEW_THREAD).join(' '), newThread: true }
 }
 
 /** bin/ledger writes a claim's activity at most this often, so a touch sooner would change nothing. */
@@ -180,14 +200,18 @@ function goFields({ worktree, promoted, chain, parent, children = [], unparked, 
  * claim of the session that holds the task, or why a person must act first, for go.md to ask the operator. Then the clear
  * is not armed, and a clear this turn already armed stays.
  * The model may take over only the held task the operator picked "Take over" for, once per pick. Another mod may stop the
- * run before `ledger go`, or name its retry after a stop for a person, through `ledger.goStart`.
+ * run before `ledger go`, such as one that starts the task of a --new-thread run in a new session, or name its retry after
+ * a stop for a person, through `ledger.goStart`.
  */
 async function startGo(
   $: EngineInterface,
   input: string,
   by: 'operator' | 'model',
 ): Promise<{ target: string; fields: GoFields; args: string; arm: GoArm } | { askArgs: string } | { text: string }> {
-  const { rest: given, from: named } = withoutFrom(input.trim())
+  const { rest: withThread, from: named } = withoutFrom(input.trim())
+  const thread = withoutNewThread(withThread)
+  if ('text' in thread) return thread
+  const { rest: given, newThread } = thread
   const takeOver = given === TAKE_OVER || given.endsWith(` ${TAKE_OVER}`)
   const target = takeOver ? given.slice(0, -TAKE_OVER.length).trim() : given
   if (target === '') return { text: GO_USAGE }
@@ -210,7 +234,7 @@ async function startGo(
     const own = ownTask(session)
     const here = session.main
     const ledger = own && ownName(own, here)
-    const start = await handGoStart($, { phase: 'start', sessionId, target, ownTask: ledger === target, takeOver })
+    const start = await handGoStart($, { phase: 'start', sessionId, target, ownTask: ledger === target, takeOver, ...(newThread ? { newThread: true as const } : {}) })
     if ('unread' in start) return { text: goStartUnreadMessage(target, start.unread) }
     const stop = start.phase === 'start' ? start.stop : undefined
     if (stop !== undefined) return 'text' in stop ? stop : { askArgs: [goArgs(target, ledger, {}), ...stop.lines].join('\n') }
@@ -245,20 +269,41 @@ async function startGo(
 }
 
 /**
- * Writes `ledger.goStart` and reads it back, so that another mod's `state.set` hook can change it: GoStart in the types.
- * A write that fails reached no mod. A read that fails after the write leaves `unread`, as a mod may have acted on it.
+ * Writes `run` and reads it back, so that another mod's `state.set` hook can change it: GoStart and QuickStart in the
+ * types. A write that fails reached no mod. A read that fails after the write leaves `unread`, as a mod may have acted on
+ * it. The engine takes only a literal state reference at each call site, so the caller writes and reads.
  */
-async function handGoStart($: EngineInterface, run: GoStart): Promise<GoStart | { unread: string }> {
+async function handOff<T>(run: T, write: () => Promise<unknown>, read: () => Promise<T | null | undefined>): Promise<T | { unread: string }> {
   try {
-    await $.state.set(goStart, run)
+    await write()
   } catch {
     return run
   }
   try {
-    return (await $.state.get(goStart)).value ?? run
+    return (await read()) ?? run
   } catch (error) {
     return { unread: message(error) }
   }
+}
+
+const handGoStart = ($: EngineInterface, run: GoStart) =>
+  handOff(run, () => $.state.set(goStart, run), async () => (await $.state.get(goStart)).value)
+
+const handQuickStart = ($: EngineInterface, run: QuickStart) =>
+  handOff(run, () => $.state.set(quickStart, run), async () => (await $.state.get(quickStart)).value)
+
+/**
+ * Everything /ledger:quick does before quick.md runs: hand the request to other mods. An answer ends the command: the
+ * text of a mod that took the work elsewhere, or why it did not run. `args` are quick.md's, with a mod's lines after the
+ * request. With neither, quick.md does the work in this session.
+ */
+async function startQuick($: EngineInterface, args: string | undefined): Promise<Answered | { args: string } | undefined> {
+  const request = (args ?? '').trim()
+  if (request === '') return { text: QUICK_USAGE, ok: false }
+  const run = await handQuickStart($, { sessionId: await $.session.id(), request, cwd: await $.session.cwd() })
+  if ('unread' in run) return { text: quickStartUnreadMessage(run.unread), ok: false }
+  if (run.stop === undefined) return undefined
+  return 'text' in run.stop ? { text: run.stop.text, ok: true } : { args: [`request: ${request}`, ...run.stop.lines].join('\n') }
 }
 
 /** go.md's question for a cause only a person can clear, with the retry another mod named for this run. */
@@ -1017,6 +1062,23 @@ export const register: Register = (on, options) => {
     await disarm($, started.arm)
     return { ...ran, deny: goDeniedMessage(started.target, started.fields, ran.deny) }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: lookupFailedMessage(next.error.message ?? next.error.kind) }))
+
+  // handOff never throws, so a hook that fails did so before the hand-off: no mod got the request, and the work goes on here.
+  on('command.run', { command: 'ledger:quick' }, async ($, e, next) => {
+    const answer = await startQuick($, e.args)
+    if (answer === undefined) return next(e)
+    return 'args' in answer ? next({ ...e, args: answer.args }) : { text: answer.text }
+  }).catch(async ($, e, next) => next(e))
+
+  on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
+    if (skillName(e.skill) !== 'ledger:quick') return next(e)
+    // A mod may start the work in a new session on the operator's behalf, which is the main session's to ask for.
+    if (e.agentId !== undefined) return { deny: QUICK_FROM_SUBAGENT }
+    const answer = await startQuick($, e.args)
+    if (answer === undefined) return next(e)
+    if ('args' in answer) return next({ ...e, args: answer.args })
+    return answer.ok ? { result: { success: true, commandName: 'ledger:quick', status: 'inline' as const }, context: [answer.text] } : { deny: answer.text }
+  }).catch(async ($, e, next) => next(e))
 
   // The model may start /ledger:next only right after the operator picked the clear-point option, and once per pick.
   on('tool.call', { tool: 'Skill' }, async ($, e, next) => {

@@ -207,6 +207,47 @@ test('dispatch pick --json lists every eligible machine, this one too, as an alt
   assert.ok(result.alternatives.some(({ host }: { host: string }) => host === 'mini'));
 });
 
+test('dispatch pick --quick picks for the repo of the checkout, with no task', async (t) => {
+  const { h, app } = withMini(t);
+  writeFileSync(path.join(h, '.claude/ledger-live.json'), JSON.stringify(live({ mini: environment(0, repoKeyOf(app)) })));
+  const quick = async (cwd: string, ...args: string[]) =>
+    JSON.parse(ok(await runInProcessWith(h, cwd, { clock: fakeClock(now.toISOString()) }, 'dispatch', 'pick', '--quick', '--json', ...args)));
+
+  const result = await quick(app);
+  assert.deepEqual(result.quick, { main: app, key: repoKeyOf(app) });
+  assert.equal('task' in result, false);
+  assert.equal(result.pick.host, 'mini');
+  assert.equal(result.ask, false);
+  assert.deepEqual(result.alternatives[0], result.pick);
+
+  const nested = path.join(app, 'src');
+  mkdirSync(nested);
+  assert.deepEqual((await quick(h, '--repo', nested)).quick, { main: app, key: repoKeyOf(app) });
+
+  writeSettings(h, { auto: false, hosts: { mini: config } });
+  assert.equal((await quick(app)).ask, true);
+});
+
+test('dispatch pick --quick picks no machine, with the reason, in a folder outside any checkout', async (t) => {
+  const { h } = withMini(t);
+  const loose = path.join(h, 'loose');
+  mkdirSync(loose);
+  const result = JSON.parse(ok(await runInProcessWith(h, loose, {}, 'dispatch', 'pick', '--quick', '--json')));
+  assert.equal(result.ok, true);
+  assert.equal(result.pick, null);
+  assert.match(result.reason, /not in a git repository/);
+});
+
+test('dispatch pick takes a slug or --quick, not both and not neither', async (t) => {
+  const { h, app } = withMini(t);
+  backlogTask(h, app, { slug: 'idea' });
+  for (const args of [['idea', '--quick'], []]) {
+    const ran = await runInProcessWith(h, app, {}, 'dispatch', 'pick', ...args, '--json');
+    assert.equal(ran.status, 2, JSON.stringify(ran));
+    assert.match(ran.stdout + ran.stderr, /slug.*--quick|--quick.*slug/, JSON.stringify(ran));
+  }
+});
+
 const LIB_KEY = 'github.com/me/lib';
 
 test('dispatch pick <slug>@<key> picks for the task of the repo of that key, not of a folder here named like the key', async (t) => {

@@ -95,6 +95,28 @@ export const START_HERE_OPTION = 'Start here'
 /** The field go.md gets for another machine picked for a backlog task. */
 export const DISPATCH_FIELD = 'dispatch:'
 
+/** The field go.md gets beside `dispatch:` for a /ledger:go --new-thread run: the name of this machine. */
+export const NEW_THREAD_FIELD = 'new-thread:'
+
+const NO_PROJECT_HERE = 'T3 has no project here'
+
+/** The `new-thread:` line: this machine, and the repo key `noProjectFor` when T3 has no project here to open a thread in. */
+export const newThreadLine = (host: string, noProjectFor?: string): string =>
+  `${NEW_THREAD_FIELD} ${host}${noProjectFor === undefined ? '' : ` (${NO_PROJECT_HERE} for ${noProjectFor})`}`
+
+/** The field go.md gets after `new-thread:` when the pick of this machine asks for a reason, as an away window. */
+export const REASON_FIELD = 'reason:'
+
+const ANSWER_LIMITS = `The machine may be one \`ledger dispatch pick\` left out for a reason a person may override, such
+as an away window, low disk or too little memory for a heavy task; the
+reply then says that reason. The hook refuses an answer that names two
+machines, one that asks, such as "is <machine> free?", one that turns a
+machine down, such as "not <machine>", "don't use <machine>" or "Close", and
+a machine T3 cannot start the task on. Ask again after any of them.`
+
+const ON_ONLY_OPERATOR = `Never run \`/ledger:go <task> --on <machine>\`: only the
+operator may type it, to start the task on that machine with no question.`
+
 /** What T3 Code adds before go.md when its arguments hold a `dispatch:` line. */
 export const DISPATCH_IN_T3 = `This session runs in T3 Code, which the ledger-t3 mod serves. The arguments below hold a \`dispatch:\` line. It names another machine that suits the backlog task better than this one, with how many threads run there and here, of how many each runs at full load: \`<machine> (running threads: <n> of <capacity> there, <n> of <capacity> here)\`. Nothing was started, and the session does not clear.
 
@@ -117,17 +139,41 @@ value:
 The operator may also type a machine's name in the Other box, such as "use
 <machine> please". An answer that names exactly one machine counts as the
 pick of that machine: if it names this machine, run \`/ledger:go <task>
---here\`; otherwise run \`/ledger:go <task> --dispatch\`. The machine may be
-one \`ledger dispatch pick\` left out for a reason a person may override, such
-as an away window, low disk or too little memory for a heavy task; the
-reply then says that reason. The hook refuses an answer that names two
-machines, one that asks, such as "is <machine> free?", one that turns a
-machine down, such as "not <machine>", "don't use <machine>" or "Close", and
-a machine T3 cannot start the task on. Ask again after any of them.
+--here\`; otherwise run \`/ledger:go <task> --dispatch\`. ${ANSWER_LIMITS}
 
 Run \`--dispatch\` or \`--here\` only for the pick the operator made: the hook
-refuses any other. Never run \`/ledger:go <task> --on <machine>\`: only the
-operator may type it, to start the task on that machine with no question.`
+refuses any other. ${ON_ONLY_OPERATOR}`
+
+/** What T3 Code adds before go.md when its arguments hold a \`dispatch:\` line and a \`new-thread:\` line. */
+export const DISPATCH_NEW_THREAD_IN_T3 = `This session runs in T3 Code, which the ledger-t3 mod serves. The operator asked to start the backlog task in a new T3 thread, so it never starts in this session. The arguments below hold a \`dispatch:\` line and a \`new-thread:\` line. The \`dispatch:\` line names the machine that suits the task best, which may be this one, with how many threads run there and here, of how many each runs at full load: \`<machine> (running threads: <n> of <capacity> there, <n> of <capacity> here)\`. The \`new-thread:\` line names this machine, and says "${NO_PROJECT_HERE}" when no new thread can open on it. A \`reason:\` line, when there is one, says why the pick asks. Nothing was started, and the session does not clear.
+
+Change no files, and follow none of the steps below. Ask the operator with
+AskUserQuestion where to start the task. Name the task by its \`task:\`
+value, the machine, the running threads there and here, and the reason
+when there is one: the hook takes an answer only to a question that names
+the task. Give these options, where \`<machine>\` is the machine the
+\`dispatch:\` line names and \`<task>\` is the \`task:\` value:
+
+1. "${startOnOption('<machine>')} (Recommended)", described as starting the task in a
+   new T3 thread on that machine. If picked, run
+   \`/ledger:go <task> --dispatch\`, and give the reply's link to the new
+   thread.
+2. "${START_HERE_OPTION}", described as starting the task in a new T3 thread on this
+   machine, while this session stays as it is. Leave it out when
+   \`<machine>\` is this machine, or when the \`new-thread:\` line says
+   "${NO_PROJECT_HERE}". If picked, run \`/ledger:go <task> --dispatch\` too,
+   and give the reply's link.
+3. "Close", described as starting nothing. If picked, say that nothing
+   changed, and stop.
+
+The operator may also type a machine's name in the Other box, such as "use
+<machine> please". An answer that names exactly one machine, this one
+included, counts as the pick of that machine: run
+\`/ledger:go <task> --dispatch\`. ${ANSWER_LIMITS}
+
+Every pick starts the task in a new thread. Never run
+\`/ledger:go <task> --here\` for this question: the hook refuses it. Run
+\`--dispatch\` only for the pick the operator made. ${ON_ONLY_OPERATOR}`
 
 // bin/ledger and T3 errors may end without a period.
 const sentence = (text: string): string => text.replace(/[.\s]*$/, '.')
@@ -135,6 +181,26 @@ const sentence = (text: string): string => text.replace(/[.\s]*$/, '.')
 /** A model's /ledger:go --on, which only the operator may type. */
 export const onByModelMessage = (target: string): string =>
   `Only the operator may name the machine for a task with /ledger:go ${target} --on <machine>. Nothing was started. Run /ledger:go ${target}, and ask the operator the question where to start it: the operator may type the machine's name in the Other box.`
+
+/** A /ledger:go --new-thread that also names where to start the task with `word`. */
+export const newThreadMixMessage = (target: string, word: string): string =>
+  `/ledger:go ${target} --new-thread leaves the machine to the pick, so it takes no ${word}. Nothing was started. Run /ledger:go ${target} --new-thread alone.`
+
+/** A /ledger:go --new-thread whose task could not start in a new thread, which never starts it in this session. */
+export const noNewThreadMessage = (target: string, why: string): string =>
+  `Could not start ${target} in a new T3 thread. ${sentence(why)} No new T3 thread was opened. Nothing was started.`
+
+export const NO_MACHINE_HERE = 'T3 names no machine for this session.'
+
+/** A --new-thread run of a parent, whose children report to the thread its /ledger:go runs in. */
+export const parentNewThreadMessage = (parent: string): string =>
+  noNewThreadMessage(
+    parent,
+    `${parent} is a parent task, and its children report to the thread that runs /ledger:go ${parent}. ledger-t3 cannot open that thread for it`,
+  ) + ` Run /ledger:go ${parent} in the T3 thread that should run its children: a new thread you open, or this one.`
+
+export const parentCheckFailedMessage = (target: string, error: string): string =>
+  noNewThreadMessage(target, `Could not check whether ${target} is a parent task: ${error}`)
 
 export const ON_USAGE =
   '/ledger:go takes --on and its machine last, before any --from, and with no --here or --dispatch: /ledger:go <task> --on <machine>. Nothing was started.'
@@ -193,7 +259,7 @@ export const launchedMessage = (task: DispatchTask, host: string, thread: string
   `Started ${task.slug} on ${host}: a new T3 thread there runs ${relayedGo(task, from)}: ${thread}. This session and its task are unchanged, and nothing was claimed here.`
 
 export const launchFailedMessage = (slug: string, host: string, error: string): string =>
-  `Could not start ${slug} on ${host}. ${sentence(error)} Nothing was started.`
+  `Could not start ${slug} on ${host}. ${sentence(error)} No new T3 thread was opened. Nothing was started.`
 
 export const dispatchFailedMessage = (target: string, error: string): string =>
   `Could not start ${target} on the machine offered for it. ${sentence(error)} Nothing was started.`
@@ -225,6 +291,65 @@ export const pickWithoutTaskMessage = (target: string, host: string): string =>
 
 export const launchUnpickedMessage = (target: string): string =>
   `A thread that runs /ledger:go ${target} --here starts ${target} on its machine, and the operator did not pick that machine for ${target}, or the machine offered for it changed after the pick. Nothing was launched. Run ledger dispatch pick for it again and ask the operator where to start it. The launch's message names the task as <task.slug>@<task.key> from the pick.`
+
+/**
+ * The first line of the message that starts quick work in a new T3 thread, before the operator's request. The model there
+ * would otherwise follow the rule to run /ledger:quick for quick work, which hands the work on again.
+ */
+const QUICK_WORK_LINE =
+  'This is quick work with no task: do it here, in this thread, and make no task or ledger for it. Do not run /ledger:quick or start another thread for it.'
+
+export const quickWorkMessage = (request: string): string => `${QUICK_WORK_LINE}\n${request}`
+
+export const isQuickWork = (message: string): boolean => message.split(/\r?\n/, 1)[0]?.trimEnd() === QUICK_WORK_LINE
+
+/** The title of a quick-work thread: the first line of the request, cut to a length a thread list shows. */
+export const quickTitle = (request: string): string => {
+  const first = request.split(/\r?\n/, 1)[0] ?? ''
+  return first.length > 60 ? `${first.slice(0, 59).trimEnd()}…` : first
+}
+
+/**
+ * Whether `asked` is the question QUICK_IN_T3 has the model ask about quick work on `host`: it says "quick work" and has
+ * the option "Start on <host>". Another question that only says "quick work" leaves the offer for that one.
+ */
+export const isQuickQuestion = (asked: { question: string; options: readonly { label: string }[] }, host: string): boolean =>
+  /quick work/i.test(asked.question) && asked.options.some(({ label }) => labelsOf(startOnOption(host)).includes(label))
+
+export const quickStartedMessage = (host: string, thread: string): string =>
+  `Started the quick work on ${host} in a new T3 thread: ${thread}. It has no task, and this session is unchanged.`
+
+export const quickNotStartedMessage = (why: string): string =>
+  `Could not start the quick work in a new T3 thread. ${sentence(why)} No new T3 thread was opened. Nothing was started.`
+
+/** The field quick.md gets when the pick for quick work asks: the machine, and how many threads run there and here. */
+export const QUICK_MACHINE_FIELD = 'quick-machine:'
+
+export const quickMachineLine = (host: string, there: DispatchCandidate | undefined, here: DispatchCandidate | undefined): string =>
+  `${QUICK_MACHINE_FIELD} ${host} (running threads: ${loadText(there)} there, ${loadText(here)} here)`
+
+/** What T3 Code adds before quick.md when its arguments hold a `quick-machine:` line: the question, whose answer the hook acts on. */
+export const QUICK_IN_T3 = `This session runs in T3 Code, which the ledger-t3 mod serves. The arguments below hold a \`quick-machine:\` line. It names the machine picked for this quick work, which may be this one, with how many threads run there and here, of how many each runs at full load: \`<machine> (running threads: <n> of <capacity> there, <n> of <capacity> here)\`. A \`reason:\` line, when there is one, says why the pick asks. Nothing was started.
+
+Change no files, follow none of the steps below, and do not do the work in
+this session. Ask the operator with AskUserQuestion: "Do the quick work on
+<machine>?", with the running threads there and here, and the reason when
+there is one. The hook takes an answer only to a question that says "quick
+work" and has the option "${startOnOption('<machine>')}". Give two options, where
+\`<machine>\` is the machine the line names:
+
+1. "${startOnOption('<machine>')} (Recommended)", described as doing the work in a new
+   T3 thread on that machine, with no task, while this session stays as it
+   is.
+2. "Close", described as starting nothing.
+
+The hook acts on the answer itself. After "${startOnOption('<machine>')}", the answer
+holds the link to the new thread: give it to the operator. Any other answer
+starts nothing: say so, and stop. Do not launch a thread for the work
+yourself: the hook refuses it.`
+
+export const QUICK_LAUNCH_REFUSED =
+  'Only /ledger:quick launches a T3 thread for quick work, on the machine its pick or the operator chose. Nothing was launched. Run /ledger:quick <request> instead.'
 
 /** What a child task's session gets after `ledger task pr` in T3 Code: watch the PR from this thread until it merges. */
 export const prWatchInstruction = (url: string): string => `This child task runs in T3 Code, so this thread watches its PR. Load watch_pull_request with ToolSearch. Call it for ${url} with until "merged", then end the turn. Do not poll.

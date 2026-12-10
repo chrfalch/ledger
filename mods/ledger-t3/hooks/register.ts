@@ -3,18 +3,22 @@ import type { EngineInterface, PluginState, Register } from 'claude-code'
 import { dropClearPicked, endClearAsked, noteClearAsked, takeClearPicked, takeRelayedClear } from './clear-point'
 import { message } from './cli'
 import {
+  answerQuickOffer,
   approveAnswer,
   approveRelayedHere,
   dropApproval,
   forgetPicks,
   isRunOf,
+  noteQuickThread,
   offerWritten,
+  quickOfferShown,
   RELAYED_HERE,
   relayedHere,
   startsTask,
   takeDispatch,
   takeGoStart,
   takeGoToken,
+  takeQuickStart,
   takeSelfLaunch,
   type GoRun,
 } from './dispatch'
@@ -26,11 +30,14 @@ import {
   DEPLOY_IN_T3,
   DISPATCH_FIELD,
   DISPATCH_IN_T3,
+  DISPATCH_NEW_THREAD_IN_T3,
   goCheckFailedMessage,
   HELP_IN_T3,
   instructionLeftOutMessage,
+  isQuickWork,
   LAUNCH_FROM_SUBAGENT,
   launchUnpickedMessage,
+  NEW_THREAD_FIELD,
   newTaskNotQueuedMessage,
   notQueuedInT3Message,
   PARENT_RUN_FIELD,
@@ -38,6 +45,10 @@ import {
   prWatchInstruction,
   queuedByMessage,
   queueInstruction,
+  QUICK_IN_T3,
+  QUICK_LAUNCH_REFUSED,
+  QUICK_MACHINE_FIELD,
+  quickNotStartedMessage,
   statusFailedMessage,
   UNTRACKED_TASK_LAUNCH,
 } from './instructions'
@@ -401,9 +412,16 @@ export const register: Register = on => {
   on('skill.prompt', async ($, e, next) => {
     const prompt = await next(e)
     if (e.skill === 'ledger:deploy') return { ...prompt, text: `${DEPLOY_IN_T3}\n\n${prompt.text}` }
+    if (e.skill === 'ledger:quick') {
+      const asks = prompt.text.split('\n').some(line => line.startsWith(`${QUICK_MACHINE_FIELD} `))
+      return asks ? { ...prompt, text: `${QUICK_IN_T3}\n\n${prompt.text}` } : prompt
+    }
     if (e.skill !== 'ledger:go' && e.skill !== 'ledger:next') return prompt
     const lines = prompt.text.split('\n')
-    if (e.skill === 'ledger:go' && lines.some(line => line.startsWith(`${DISPATCH_FIELD} `))) return { ...prompt, text: `${DISPATCH_IN_T3}\n\n${prompt.text}` }
+    if (e.skill === 'ledger:go' && lines.some(line => line.startsWith(`${DISPATCH_FIELD} `))) {
+      const question = lines.some(line => line.startsWith(`${NEW_THREAD_FIELD} `)) ? DISPATCH_NEW_THREAD_IN_T3 : DISPATCH_IN_T3
+      return { ...prompt, text: `${question}\n\n${prompt.text}` }
+    }
     const parent = e.skill === 'ledger:go' ? lines.find(line => line.startsWith(`${PARENT_RUN_FIELD} `))?.slice(PARENT_RUN_FIELD.length + 1) : undefined
     if (parent !== undefined) return { ...prompt, text: `${parentRunInT3(parent)}\n\n${prompt.text}` }
     if (!lines.includes(CONTINUE_TYPED)) return prompt
@@ -491,6 +509,14 @@ export const register: Register = on => {
     return next({ ...e, value: await takeGoStart($, e.value, run) })
   })
 
+  // Any failure of takeQuickStart stops the work, as a thread may have opened for it. Only a throw of the write itself
+  // skips this hook, and the quick work then goes on in this session.
+  on('state.set', { plugin: 'ledger', key: 'quickStart' }, async ($, e, next) => {
+    if (!e.value) return next(e)
+    const stop = await takeQuickStart($, e.value).catch((error: unknown) => ({ text: quickNotStartedMessage(message(error)) }))
+    return next(stop === undefined ? e : { ...e, value: { ...e.value, stop } })
+  })
+
   // The hook answers /ledger-t3:status itself, so that code, not the model, builds the list; status.md is its fallback.
   on('command.run', { command: 'ledger-t3:status' }, async $ => ({ text: await statusText($) })).catch(async ($, e, next) => ({
     text: statusFailedMessage(next.error.message ?? next.error.kind),
@@ -512,11 +538,15 @@ export const register: Register = on => {
   // so the child's questions would never reach the parent.
   on('tool.call', { tool: 'mcp__t3-code__t3_thread_launch' }, async ($, e, next) => {
     const message = typeof e.message === 'string' ? e.message.trim() : undefined
+    // Quick work has no pick a model could answer, so only this mod's own launch of it passes.
+    if (message !== undefined && isQuickWork(message)) {
+      return e.agentId === undefined && (await takeSelfLaunch($, { message }, e.environmentId)) ? next(e) : { deny: QUICK_LAUNCH_REFUSED }
+    }
     const target = message === undefined ? undefined : RELAYED_HERE.exec(message)?.[1]
     if (target === undefined) return message !== undefined && startsTask(message) ? { deny: UNTRACKED_TASK_LAUNCH } : next(e)
     // Before the approval is checked, so that a subagent cannot use up the main session's pick.
     if (e.agentId !== undefined) return { deny: LAUNCH_FROM_SUBAGENT }
-    if (await takeSelfLaunch($, target, e.environmentId)) return next(e)
+    if (await takeSelfLaunch($, { target }, e.environmentId)) return next(e)
     return (await takeDispatch($, target, e.environmentId)) ? next(e) : { deny: launchUnpickedMessage(target) }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
 
@@ -562,11 +592,20 @@ export const register: Register = on => {
     return asked
   })
 
+  // The operator's answer to the quick-work question launches the work itself, and hands the model the launch's text.
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    const shown = e.agentId === undefined && e.answers === undefined ? await quickOfferShown($) : undefined
+    const asked = await next(e)
+    const text = await answerQuickOffer($, asked, e.questions, shown)
+    return text === undefined ? asked : { ...asked, context: [...(asked.context ?? []), text] }
+  }).catch(async ($, e, next) => next(e))
+
   // T3 delivers a launch on another machine, or the parent's reply to a relayed question, as a plain prompt after its
   // relay line, which only the model can act on. T3 writes that line, not the model, so the parent's relayed pick of the
-  // clear point may approve /ledger:next.
+  // clear point may approve /ledger:next. A launch of quick work marks the session, so that it does the work itself.
   on('prompt.submit', async ($, e, next) => {
     const clear = await takeRelayedClear($, e.text).catch(() => undefined)
+    if (e.command === undefined) await noteQuickThread($, e.text).catch(() => undefined)
     const relayed = e.command === undefined ? relayedHere(e.text) : undefined
     const here = relayed === undefined ? undefined : await approveRelayedHere($, relayed)
     const lines = [clear, here].filter(line => line !== undefined)

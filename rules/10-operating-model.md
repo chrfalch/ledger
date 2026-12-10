@@ -67,13 +67,19 @@ you cite files in it or it passes ~4k tokens, read `~/.claude/notes/ledger-check
 - Before a merge, goal, retro or finalize question, or a retire, read
   `~/.claude/notes/end-of-task.md`.
 
+### New work
+- A plain new-task request: ask one widget question. "Start now (Recommended)"
+  writes and starts it, in a new session where possible. Run
+  `/ledger:task <request> --start`. "Backlog" only writes it: run
+  `/ledger:task <request>`.
+- Quick work: run `/ledger:quick <request>`.
+
 ### Delegation contract
 Every delegation gives the complete spec, acceptance criteria, file paths,
 constraints, the test-first step and the effort level; the subagent has none of
 your context. Ask for a structured report and say "concise". Each claim is
-tagged `[observed]` (seen in a file, command output or tool result),
-`[confirmed]` (checked by a test or a second source) or `[inferred]` (not
-checked). Never add "verify your work".
+tagged `[observed]`, `[confirmed]` or `[inferred]`;
+`~/.claude/notes/delegation.md` defines them. Never add "verify your work".
 Before delegating to Codex, or touching a commit you did not make, read
 `~/.claude/notes/delegation.md`.
 

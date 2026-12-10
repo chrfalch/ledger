@@ -12,46 +12,42 @@ const read = (file: string) => readFileSync(path.join(REPO, file), 'utf8').repla
 /** A rule section and the named notes after it, as the trim moved most of each section's text into notes. */
 const withNotes = (section: string, ...names: string[]) => [section, ...names.map((name) => read(`notes/${name}.md`))].join(' ');
 
-test('/ledger:task continues in this session when there is no current ledger', () => {
+// D81: plain /ledger:task only writes the task, with or without a current ledger; /ledger:go or --start starts it.
+test('plain /ledger:task with no current ledger only writes the task and never starts it in this session', () => {
   const task = read('mods/ledger/commands/task.md');
-  assert.match(task, /`ledger show` succeeds in the working directory/);
-  const step8 = task.match(/ 8\. If there is no current ledger.*/)?.[0] ?? '';
-  assert.match(step8, /there is no old task to clear/);
-  assert.match(step8, /move this session into the new worktree with the EnterWorktree tool/i);
-  assert.match(task, /continue with the operator's request in this session/);
+  assert.doesNotMatch(task, /bin\/ledger go|EnterWorktree|no old task to clear|in this session, through the normal pipeline|ledger task gate plan/);
+  assert.doesNotMatch(task, /If there is no current ledger/);
+  const reply = task.match(/ 6\. Reply with the `start:` line.*/)?.[0] ?? '';
+  assert.match(reply, /with or without a current ledger/);
+  assert.match(reply, /Never start the task in this session/);
 });
 
-test('/ledger:task without a current ledger reads the new ledger and follows the plan gate', () => {
-  const step8 = read('mods/ledger/commands/task.md').match(/ 8\. If there is no current ledger.*/)?.[0] ?? '';
-  assert.match(step8, /EnterWorktree.*Read its ledger with `ledger show` in the new worktree/);
-  assert.match(step8, /When the task changes more than three files or involves a design choice, write the plan into the ledger with `ledger notes plan add`, one step per command, and its summary with `ledger notes plan summary`\. Show the full plan, through a tool that shows a message in full if the host has one, then get it approved with the widget question that `ledger task gate plan` prints\./);
-  assert.doesNotMatch(read('mods/ledger/commands/task.md'), /send_to_user/);
+test('/ledger:task with a current ledger leaves the task in the backlog and notes it there', () => {
+  const reply = read('mods/ledger/commands/task.md').match(/ 6\. Reply with the `start:` line.*/)?.[0] ?? '';
+  assert.match(reply, /under its Decisions/);
+  assert.match(reply, /`noted` line/);
 });
 
-test('/ledger:task without a current ledger starts the backlog task with ledger go, then enters the worktree it printed', () => {
-  const step8 = read('mods/ledger/commands/task.md').match(/ 8\. If there is no current ledger.*/)?.[0] ?? '';
-  assert.match(step8, /without `--stack`, .*`bin\/ledger go <slug>`.*EnterWorktree/i);
-  assert.doesNotMatch(step8, /Before that/);
-  assert.match(step8, /Set `path` to the path on the `worktree` line that `ledger go` printed/);
-});
-
-test('/ledger:task with a current ledger leaves the task in the backlog', () => {
-  const step7 = read('mods/ledger/commands/task.md').match(/ 7\. If there is a current ledger.*? 8\. /)?.[0] ?? '';
-  assert.match(step7, /under its Decisions/);
-  assert.match(step7, /Reply with the `start:` line/);
-  assert.doesNotMatch(step7, /ledger go/);
-});
-
-test('/ledger:task describes both cases in its frontmatter', () => {
+test('/ledger:task says in its frontmatter that it never starts the task', () => {
   const description = read('mods/ledger/commands/task.md').match(/description: (.*?) argument-hint:/)?.[1] ?? '';
   assert.match(description, /backlog ledger/);
-  assert.match(description, /With no current ledger, it starts the task at once and continues in this session/);
+  assert.match(description, /this session never starts it/);
+  assert.doesNotMatch(description, /at once and continues in this session/);
 });
 
-test('/ledger:help says /ledger:task starts the task at once without a current ledger', () => {
+test('/ledger:help says /ledger:task never starts the task', () => {
   const line = HELP.split('\n').find(l => l.startsWith('- `/ledger:task`')) ?? '';
   assert.match(line, /backlog/);
-  assert.match(line, /With no current ledger, it starts the task at once and continues in this session/);
+  assert.match(line, /It never starts the task/);
+  assert.doesNotMatch(line, /at once and continues in this session/);
+});
+
+test('plain ledger task new in a main checkout with no current ledger writes a backlog task, makes no worktree and prints the start line', (t) => {
+  const { h, app, backlogFile, worktreeOf } = kindSetup(t);
+  const stdout = ok(ledger(h, app, 'task', 'new', 'fresh'));
+  assert.equal(hasLedgerFile(backlogFile('fresh')), true);
+  assert.equal(existsSync(worktreeOf('fresh')), false);
+  assert.match(stdout, /^start: {3}\/ledger:go fresh$/m);
 });
 
 /** The bullet of the named note that opens with `start`, up to the next bullet or heading. */
@@ -95,22 +91,19 @@ test('the new-work rule makes work outside the ledger goal a new task', () => {
   assert.match(bullet, /If unclear, ask in one line/);
 });
 
-test('the usage guide covers the case with no open task', () => {
+test('the usage guide says a backlog task waits for its start: line, with or without an open task', () => {
   const usage = read('docs/usage.md');
-  assert.match(usage, /EnterWorktree/);
-  assert.match(usage, /without `\/ledger:go`/);
+  assert.doesNotMatch(usage, /The orchestrator continues there without `\/ledger:go`/);
+  assert.doesNotMatch(usage, /`start:` line that a new task prints when another task is open/);
+  assert.match(usage, /With or without an open task, the command does not start the new task/);
 });
 
-test('the usage guide presents the start: line only for the case with another task open', () => {
-  const usage = read('docs/usage.md');
-  assert.doesNotMatch(usage, /plan approval, typing the `start:` line that a new task prints, and/);
-  assert.match(usage, /`start:` line that a new task prints when another task is open/);
-});
-
-test('the README says /ledger:task continues in this session when no task is open', () => {
+test('the README and the installation guide say /ledger:task never starts the task', () => {
   const readme = read('README.md');
-  assert.doesNotMatch(readme, /with the goal filled in\. The reply tells you to type `\/clear`, then `go <name>`/);
-  assert.match(readme, /When no task is open, the session moves into the new worktree and continues there/);
+  assert.doesNotMatch(readme, /When no task is open, the session moves into the new worktree and continues there/);
+  assert.match(readme, /`\/ledger:task` never starts the task/);
+  assert.doesNotMatch(read('docs/installation.md'), /When no task is open, `\/ledger:task` makes them at once/);
+  assert.doesNotMatch(read('docs/examples.md'), /No task is open, so the task starts at once/);
 });
 
 test('the README no longer says /ledger:update starts a task', () => {
@@ -355,6 +348,53 @@ test('no ledger mod command names a removed script', () => {
   for (const file of ['go.md', 'task.md', 'update.md', 'close.md', 'next.md', 'park.md']) {
     assert.doesNotMatch(read(`mods/ledger/commands/${file}`), /cc-task-new|cc-ledger-parent|cc-ledgers|cc-worktree-retire|cc-ledger-dashboard/, file);
   }
+});
+
+test('/ledger:task --start writes the task, then follows /ledger:go <slug> --new-thread, and starts nothing itself before it', () => {
+  const task = read('mods/ledger/commands/task.md');
+  const start = task.match(/If the request ends with `--start`.*?(?= If the request clearly holds)/)?.[0] ?? '';
+  assert.match(start, /run `\/ledger:go <slug> --new-thread` with the Skill tool, and follow what it says/);
+  assert.match(start, /skip step 6/);
+  assert.match(start, /Do not start the task or enter its worktree yourself before that run/);
+  assert.match(task.match(/argument-hint: (.*?) ---/)?.[1] ?? '', /--start/);
+});
+
+// --stack writes the task as active, and a new-thread start takes only a backlog task.
+test('/ledger:task refuses --start with --stack in one plain line before it writes the task', () => {
+  const task = read('mods/ledger/commands/task.md');
+  const start = task.match(/If the request ends with `--start`.*?(?= If the request clearly holds)/)?.[0] ?? '';
+  assert.match(start, /also has `--stack`, or the work builds on the current branch, do not write the task/);
+  assert.match(start, /Reply in one line that `--start` cannot start a stacked task[^.]*backlog task[^.]*, and stop\./);
+  assert.doesNotMatch(task.match(/^--- description: (.*?) argument-hint:/)?.[1] ?? '', /refuse|cannot/);
+});
+
+test('/ledger:go documents --new-thread, which goes on here when no plugin takes it', () => {
+  const go = read('mods/ledger/commands/go.md');
+  assert.match(go.match(/argument-hint: (.*?) ---/)?.[1] ?? '', /--new-thread/);
+  assert.match(go, /`--new-thread`[^.]*new session/);
+});
+
+test('/ledger:quick does the request here as quick work with no task when the hook lets it run', () => {
+  const quick = read('mods/ledger/commands/quick.md');
+  assert.match(quick, /^--- description: .*? argument-hint: <request> ---/);
+  assert.match(quick, /Make no task and no ledger/);
+});
+
+test('/ledger:help lists /ledger:quick and the --start and --new-thread options', () => {
+  const line = (command: string) => HELP.split('\n').find(l => l.startsWith(`- \`/ledger:${command}`)) ?? '';
+  assert.match(line('quick'), /no task/);
+  assert.match(line('task'), /--start/);
+  assert.match(line('go'), /--new-thread/);
+});
+
+test('rule 10 asks one question for a new task and runs /ledger:quick for quick work, naming no T3 tool', () => {
+  const work = read('rules/10-operating-model.md').match(/### New work.*?### /)?.[0] ?? '';
+  const labels = ['"Start now (Recommended)"', '"Backlog"'].map(label => work.indexOf(label));
+  assert.ok(labels.every(at => at >= 0) && labels[0] < labels[1], `labels at ${labels}`);
+  assert.match(work, /"Start now \(Recommended\)"[^.]*\. [^.]*`\/ledger:task <request> --start`/);
+  assert.match(work, /"Backlog"[^.]*`\/ledger:task <request>`/);
+  assert.match(work, /`\/ledger:quick <request>`/);
+  assert.doesNotMatch(work, /T3|t3_/);
 });
 
 function kindSetup(t: TestContext) {

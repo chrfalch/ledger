@@ -236,11 +236,12 @@ commands:
   when it is in the backlog, marked `(backlog)`, or active in another
   worktree.
 - `/ledger:task` writes a backlog ledger for a separate task, with no git
-  worktree or branch yet. `/ledger:go <slug>` makes them and starts the task.
-  When no task is open, `/ledger:task` makes them at once and continues in
-  the same session. `/ledger:task --stack` makes them at once, on top of the current branch.
+  worktree or branch yet. It never starts the task. `/ledger:go <slug>` makes
+  them and starts the task. `/ledger:task --stack` makes them at once, on top of the current branch.
   `/ledger:task --here [<slug>]` adds a ledger to the linked worktree
   the session is in, without a new branch or worktree.
+  `/ledger:task <description> --start` writes the task, then runs
+  `/ledger:go <slug> --new-thread` to start it in a new session.
 - `/ledger:update` writes the latest results to the current task's ledger. When
   there is no ledger, it creates nothing and points you to `/ledger:task`.
 - `/ledger:close` writes the latest results to the current task's ledger, then
@@ -255,7 +256,11 @@ commands:
   starts at the `--base` ref given when the task was written. Without one, it
   starts at the commit that `origin/HEAD` points to, as of the last fetch.
   Without `origin/HEAD`, it starts at the branch the main checkout is on. It
-  refuses a backlog task of another repo.
+  refuses a backlog task of another repo. `--new-thread` lets another plugin
+  start the task in a new session; without one, the switch goes on here.
+- `/ledger:quick <request>` does a small change with no task. Another plugin
+  may start it in a new session, and then shows where. Without one, the
+  session does it.
 - `/ledger:park [<slug>] <reason>` marks a task parked, with the date and the
   reason, as the first line under `## Next step`. `/ledger` then shows it as
   parked. Without a slug it does the same as `/ledger:close` for the current

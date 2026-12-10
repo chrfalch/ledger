@@ -12,8 +12,12 @@ No task is open. You are in the main checkout.
 
 **You:** `/ledger:task Fix: expo-image clearDiskCache() does not delete cached files on Android`
 
-No task is open, so the task starts at once. The agent runs `ledger task new`,
-then `ledger go`, which prints:
+The agent runs `ledger task new`, which writes the task to the backlog and
+prints a `start:` line. `/ledger:task` never starts the task.
+
+**You:** `/ledger:go image-clear-disk-cache`
+
+`ledger go` prints:
 
 ```
 worktree ~/repos/expo/expo/.claude/worktrees/image-clear-disk-cache
@@ -22,7 +26,7 @@ base     main @ 4f2a9c1
 ledger   ~/.claude/ledger-active/github.com%2Fexpo%2Fexpo/image-clear-disk-cache.json
 ```
 
-The session moves into the new worktree and continues there.
+The session clears and continues in the new worktree.
 
 **Agent:** The researcher found the cause. On Android, `clearDiskCache()`
 clears the Glide memory cache only. The disk cache is never touched. Plan:

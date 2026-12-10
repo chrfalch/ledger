@@ -1,7 +1,11 @@
 ---
 description: Write this task's ledger, clear the session and continue in task <slug>, first making it from this conversation if no task has that name. A backlog task first gets its worktree, branch and packages; a parent continues in its next unstarted child; a child in another repo is promoted there, and this session stays.
-argument-hint: <slug>
+argument-hint: <slug> [--new-thread]
 ---
+
+`--new-thread` asks for the task to start in a new session, on the machine
+best suited to it. Another plugin does that, and then this text does not run.
+Without such a plugin, the switch goes on here, as below.
 
 The ledger hook replaces the argument with two or more lines:
 

@@ -59,7 +59,14 @@ export const installFailedMessage = (target: string, error: string): string =>
 
 export const parkFailedMessage = (slug: string, error: string): string => `/ledger:park could not mark ${slug} parked: ${sentence(error)} The session was not cleared.`
 
-export const GO_USAGE = 'Usage: /ledger:go <slug>. Run /ledger to see the slug of each task.'
+export const quickStartUnreadMessage = (error: string): string =>
+  `Could not read back how the other plugins took /ledger:quick. ${sentence(error)} One may already have started it elsewhere, such as in a new session, so it was not done here. Check that before you ask again.`
+
+export const GO_USAGE = 'Usage: /ledger:go <slug> [--new-thread]. Run /ledger to see the slug of each task.'
+
+export const QUICK_USAGE = 'Usage: /ledger:quick <request>. It does a small change with no task.'
+
+export const newThreadMixMessage = (word: string): string => `/ledger:go takes --new-thread or ${word}, not both: each picks where the task starts. ${UNCHANGED}`
 
 export const PARK_USAGE =
   "Usage: /ledger:park [<slug>] <reason>. Without a slug it writes this task's ledger, parks it and clears the session. Run /ledger to see each slug."
@@ -71,6 +78,8 @@ export const ROOT_USAGE = 'Usage: /ledger:root [<minutes>|off|status]. With no a
 export const GO_FROM_SUBAGENT = `Only the main session can switch tasks with /ledger:go. ${UNCHANGED}`
 
 export const NEXT_FROM_SUBAGENT = `Only the main session can clear and continue with /ledger:next. ${UNCHANGED}`
+
+export const QUICK_FROM_SUBAGENT = 'Only the main session can start quick work with /ledger:quick. Nothing was started.'
 
 export function slugExpectedMessage(args: string): string {
   const slug = /^task: (.*)/.exec(args)?.[1] ?? '<slug>'
@@ -288,11 +297,12 @@ export const skillFailedMessage = (command: string, error: string): string => `/
 
 export const HELP = [
   "- `/ledger` — Show the goal, current step and next step of each task ledger this session works on: its own, or in a main checkout those of every linked worktree. `/ledger <name>` shows those whose slug holds <name>.",
-  '- `/ledger:task` — Add a separate task to the backlog: a ledger only, with no branch or worktree yet. `/ledger:go <slug>` starts it. With no current ledger, it starts the task at once and continues in this session. `--here` adds a ledger to this worktree instead. Labels you name, such as sdk-59, go on the task; `ledger notes label add|remove` changes them later.',
+  '- `/ledger:task` — Add a separate task to the backlog: a ledger only, with no branch or worktree yet. It never starts the task: `/ledger:go <slug>` starts it. `--start` starts it in a new session, with `/ledger:go <slug> --new-thread`. `--here` adds a ledger to this worktree instead. Labels you name, such as sdk-59, go on the task; `ledger notes label add|remove` changes them later.',
   "- `/ledger:update` — Write the latest results to this task's ledger. Without one, it points to `/ledger:task`.",
   "- `/ledger:next` — Write this task's ledger, clear the session, and continue from the next step. When every step is done, it first says how to retire the task. For a child task, it hands control back to its parent and names no other child task.",
   "- `/ledger:close` — Write this task's ledger, then clear the session.",
-  "- `/ledger:go <slug>` — Write this task's ledger, clear the session, and continue in the task named <slug>. When no task has that name, the agent first makes it, with a goal written from the conversation. A backlog task first gets its branch and worktree, which works only from a session in its repository. A child task is marked started in its parent ledger. A parent task starts its first child task not yet started instead; a parent task in the backlog with none left stays there. A child task in another repository gets its worktree there, and the session stays here; so does a task named `<slug>@<path>`, of the repository that holds <path>. When every step of this task is done, it first says how to retire it.",
+  "- `/ledger:go <slug>` — Write this task's ledger, clear the session, and continue in the task named <slug>. When no task has that name, the agent first makes it, with a goal written from the conversation. A backlog task first gets its branch and worktree, which works only from a session in its repository. A child task is marked started in its parent ledger. A parent task starts its first child task not yet started instead; a parent task in the backlog with none left stays there. A child task in another repository gets its worktree there, and the session stays here; so does a task named `<slug>@<path>`, of the repository that holds <path>. When every step of this task is done, it first says how to retire it. `--new-thread` lets another plugin start the task in a new session, on the machine best suited to it; without one, the switch goes on here.",
+  '- `/ledger:quick <request>` — Do a small change with no task. Another plugin may start it in a new session, and then shows where; without one, this session does it.',
   "- `/ledger:park [<slug>] <reason>` — Mark a task parked. Without a slug it writes this task's ledger, parks it, then clears the session.",
   "- `/ledger:parent <slug>` — Show a parent task and each child's labels, status and next step; `--label <label>` shows only the children that carry it. `<slug> add <child>` and `<slug> remove <child>` change its children. `<slug>@<path>` names a task in the repository that holds <path>.",
   "- `/ledger:worktrees` — Show each linked git worktree's size, last commit, dirty files, ledger and PR; `--label <label>` keeps those whose task carries it. `prune <name>` deletes the build folders of one worktree, and `prune --all` those of every linked worktree; `--dry-run` only lists them. `prune-orphans` deletes the Xcode build folders of worktrees that no longer exist. When every step of a task is done, the turn's end deletes the build folders of its worktree, once per finish.",

@@ -14,7 +14,7 @@ import { claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask
 import { limitCloneGitCalls } from './clone.js';
 import { systemClock, type Clock } from './clock.js';
 import { deployLatest } from './deploy-latest.js';
-import { isHeavyTask, offlineHosts, pickMachine, readLiveData, writeLiveData } from './dispatch.js';
+import { isHeavyTask, offlineHosts, pickMachine, readLiveData, writeLiveData, type PickMachineResult } from './dispatch.js';
 import { driftLines } from './drift.js';
 import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { exists } from './files.js';
@@ -106,7 +106,7 @@ import { checkThisHostServeHub, setThisHostServeHub } from './this-host.js';
 import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runActivity, runClock, runConsole, runEnv } from './run-io.js';
 import { DEFAULT_PORT, hubPortHolder, serve } from './serve.js';
-import { forgetCreatedCopies, type LedgerStore } from './store.js';
+import { forgetCreatedCopies, keyAndAliases, type LedgerStore } from './store.js';
 import { initSync, pullAfterMiss, pullLedgers, syncInBackground, syncLedgers } from './sync.js';
 import {
   autoPrune,
@@ -354,6 +354,7 @@ function parent(context: Context, name: string) {
   const ref = taskRef(context.cwd, name, context.store);
   const { main } = ref;
   const tasks = findTasks(context.store);
+  if (findNamedOfOneRepo(tasks, ref).length === 0) throw new Failure(`No task ledger has the slug ${ref.slug} in the repo at ${ref.main}.`, 1, 'no-such-task');
   const task = theTask(tasks, ref);
   const children = childrenOf(task, main, tasks, repoKey, mainsHere(context.store, tasks, checkoutsOf(context.cwd, main)));
   return { task, main, children, progress: parentProgress(task, main, tasks) };
@@ -1183,7 +1184,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     );
   treeGroup
     .command('show')
-    .description('Show a parent task and the status of each child task.')
+    .description('Show a parent task and the status of each child task. A slug that names no task fails with the code no-such-task.')
     .argument('<slug>', parentSlug)
     .addOption(labelFilter('child tasks'))
     .option('--json', JSON_HELP)
@@ -1534,18 +1535,48 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       const link = { slug, repo, url: taskLink(base, repo, slug), markdown: markdownTaskLink(base, repo, slug) };
       show(link, ({ url, markdown }) => (urlOnly ? url : markdown));
     });
-  const dispatch = program.command('dispatch').description('Choose a machine for a backlog task.');
+  const dispatch = program.command('dispatch').description('Choose a machine for a backlog task or for quick work.');
   dispatch
     .command('pick')
     .description('Pick a machine using its disk space and live T3 activity.')
-    .argument('<slug>', 'the task, or <slug>@<key> to name its repo by its key as ledger go does, with no pull or clone: with no checkout here, it picks no machine when the key has a live task of that slug not active on another machine, else tries a folder of that name; for a parent, the child task that ledger go would start')
-    .option('--repo <path>', 'a folder in the checkout of the task')
+    .argument('[slug]', 'the task, or <slug>@<key> to name its repo by its key as ledger go does, with no pull or clone: with no checkout here, it picks no machine when the key has a live task of that slug not active on another machine, else tries a folder of that name; for a parent, the child task that ledger go would start')
+    .option('--quick', 'pick for quick work: a small change with no task, in the repo of the checkout')
+    .option('--repo <path>', 'a folder in the checkout of the task, or of the quick work')
     .option('--json', JSON_HELP)
-    .action((name: string, { repo }: { repo?: string }) => {
+    .action((name: string | undefined, { repo, quick = false }: { repo?: string; quick?: boolean }) => {
+      if (name !== undefined && quick) fail('ledger dispatch pick takes a slug or --quick, not both.', 2);
+      if (name === undefined && !quick) fail('ledger dispatch pick needs a slug, or --quick for quick work with no task.', 2);
       const noPick = (reason: string) => (json ? console.log(JSON.stringify({ ok: true, pick: null, reason })) : print(reason));
+      const reading = (store ??= openToRead(paths, readStorage(home)));
+      const showPick = <T extends PickMachineResult>(result: T) =>
+        show(result, ({ pick, askReason, excluded }) =>
+          [`Pick: ${pick.host}`, ...(askReason === undefined ? [] : [askReason]), ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'),
+        );
+      const pickFor = (key: string, aliases: readonly string[], main: string | undefined) => {
+        const now = runClock().now();
+        const settings = readDispatchSettings(home, reading?.fleet);
+        return pickMachine({
+          thisHost: reading?.host ?? readHost(home),
+          repoKey: key,
+          aliases,
+          records: reading?.hosts.list() ?? [],
+          settings,
+          live: readLiveData(home, now),
+          now,
+          heavy: isHeavyTask([key, ...aliases], settings.heavyRepos, main),
+        });
+      };
+      if (name === undefined) {
+        const folder = repo === undefined ? cwd : path.resolve(cwd, repo);
+        const main = mainCheckout(folder);
+        if (main === undefined) return noPick(`${folder} is not in a git repository, so it has no repo to pick a machine for.`);
+        const repoAliases = reading?.aliases.read() ?? new Map<string, string>();
+        const found = repoKey(main);
+        const key = repoAliases.get(found) ?? found;
+        return showPick({ ...pickFor(key, keyAndAliases(repoAliases, key), main), quick: { main, key } });
+      }
       const { slug, atRepo } = slugAndRepo(name, repo);
       const unknown = `No task ledger has the slug ${slug}.`;
-      store ??= openToRead(paths, readStorage(home));
       if (!store) return noPick(unknown);
       let named: GoRepo | undefined;
       try {
@@ -1561,21 +1592,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       // A retired task has no live ledger, so its archive copy answers with its status.
       const task = live ?? theTask(tasks, picked);
       if (task.status !== 'backlog') return noPick(`${task.slug} is ${task.status}, not in the backlog`);
-      const now = runClock().now();
-      const settings = readDispatchSettings(home, store.fleet);
-      const result = pickMachine({
-        thisHost: store.host ?? readHost(home),
-        repoKey: keyOf(task),
-        aliases: task.repoKeys,
-        records: store.hosts.list(),
-        settings,
-        live: readLiveData(home, now),
-        now,
-        heavy: isHeavyTask([keyOf(task), ...task.repoKeys], settings.heavyRepos, picked.main),
-      });
-      show({ ...result, task: { slug: picked.slug, main: picked.main, key: keyOf(task) } }, ({ pick, askReason, excluded }) =>
-        [`Pick: ${pick.host}`, ...(askReason === undefined ? [] : [askReason]), ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'),
-      );
+      showPick({ ...pickFor(keyOf(task), task.repoKeys, picked.main), task: { slug: picked.slug, main: picked.main, key: keyOf(task) } });
     });
   dispatch
     .command('live', { hidden: true })
