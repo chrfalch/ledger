@@ -225,6 +225,40 @@ export function readMachineKind(home: string): MachineKind | undefined {
   return isMachineKind(machineKind) ? machineKind : undefined;
 }
 
+const SHORT_NAME_RULE = '1 to 16 letters, digits, dots, hyphens and underscores, starting with a letter or digit, such as "MiniM5-1"';
+
+/** A short name: a leading hyphen would read as an option on the command line that sets it. */
+export const isShortName = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$/.test(value);
+
+/** `text` trimmed, when that is a short name; fails for anything else. */
+export function checkedShortName(text: string): string {
+  const shortName = text.trim();
+  return isShortName(shortName) ? shortName : fail(`${JSON.stringify(text)} is no short name. A short name is ${SHORT_NAME_RULE}.`);
+}
+
+/**
+ * What a view of the machines calls this one in place of its host label: "shortName" in ~/.claude/ledger-settings.json,
+ * trimmed; undefined without it or for one that breaks the rules, so a bad value costs only the name.
+ */
+export function readShortName(home: string): string | undefined {
+  const { shortName } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
+  const trimmed = typeof shortName === 'string' ? shortName.trim() : undefined;
+  return isShortName(trimmed) ? trimmed : undefined;
+}
+
+/** Sets "shortName" in the settings file, or removes it for undefined, and keeps every other key; gives whether the file changed. Reads under the lock, as setLinkBase does. */
+export function setShortName(home: string, shortName: string | undefined): boolean {
+  const checked = shortName === undefined ? undefined : checkedShortName(shortName);
+  const file = settingsFile(home);
+  mkdirSync(path.dirname(file), { recursive: true });
+  return withLock(file, () => {
+    const { shortName: current, ...rest } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
+    if (current === checked) return false;
+    writeAtomic(file, `${JSON.stringify(checked === undefined ? rest : { ...rest, shortName: checked }, null, 2)}\n`);
+    return true;
+  });
+}
+
 /** Why readHost fails; undefined when it gives a host label. */
 export function hostProblem(home: string): string | undefined {
   try {

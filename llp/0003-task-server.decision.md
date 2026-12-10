@@ -106,11 +106,18 @@ machine, so each is rebuilt from the fields a host record has, and a key
 beyond them is dropped. `ageSeconds` is dropped too, as it changes at each
 read and would make each pull send a `snapshot`. A page counts the age from
 `writtenAt`. When `ledger hosts` fails or prints no host list, `machines` is
-empty and the tasks still go out. [confirmed]
-(tests/ledger-serve-changes.test.ts)
+empty and the tasks still go out. A record keeps its `shortName` (LLP 0001,
+D83), and one that breaks the rule of a short name is dropped from it.
+[confirmed] (tests/ledger-serve-changes.test.ts)
+A change of a host record reaches pages at the next load of the task list.
+With git and SQLite storage, the store watch sees the write, so that is at
+once. With file storage, the watch leaves out the host records folder, so a
+new short name shows at the next pull, up to about a minute later.
+[observed] (`storePaths` in tools/ledger/serve.ts)
 The page's Machines tab, beside Board, Tree and Graph, lists these records
 with no fetch of its own. It shows the same list in every repo: one row a
-machine with its kind, ledger commit, record age and marks for a stale
+machine, named `host · shortName` when it has a short name, with its kind,
+ledger commit, record age and marks for a stale
 record (none written for over 24 h), low disk and a commit that differs from
 the one most machines run. A row opens to every field of the record.
 [confirmed] (web/src/machines.test.ts)
@@ -164,6 +171,15 @@ console reads an entry's repo through them (`boardRepoOf` in
 and to switch to its repo. An old key that no task is filed under any more
 is not known to the page, so its entries stay apart. [confirmed]
 (web/src/activity.test.ts)
+
+An entry can name the machine that made the change (LLP 0000, Activity log),
+and the console shows it on the line: the machine's short name from
+`machines`, else its host label. A command line shows it beside the slug,
+and a sync line says `⇣ sync from <name>`. The names follow the latest
+`machines`, so a new short name renames the lines already shown too
+(`machineNames` in `web/src/activity.ts`). [confirmed]
+(web/src/activity.test.ts) The hover gives `<short name> (<host label>)`.
+[observed] (web/src/activity.tsx)
 
 ### Review state
 

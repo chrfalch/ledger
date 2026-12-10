@@ -633,12 +633,16 @@ export function hiddenMoveRemovals(clone: string, moves: AliasMove[]): string[] 
   return removals.length === 0 ? [] : hiddenIndexPaths(clone, removals);
 }
 
+/** The git trailer of a ledger commit that names the host label of the machine that made it, so a pull can say whose change it brought. */
+export const HOST_TRAILER = 'Ledger-Host';
+
 export type CommitOptions = {
   message?: string;
   deadline?: number;
   /**
-   * This machine's host label. A changed active record that HEAD has naming another host is that machine's to change,
-   * so it is put back as HEAD has it, never committed; without a host label, so is one that names any host.
+   * This machine's host label, which the commit names in its HOST_TRAILER. A changed active record that HEAD has naming
+   * another host is that machine's to change, so it is put back as HEAD has it, never committed; without a host label,
+   * so is one that names any host.
    */
   host?: string;
   /** The labels this machine stamped before "host" changed: a record that names one is this machine's too. */
@@ -671,7 +675,8 @@ export function commitChanges(clone: string, { message = 'Update ledgers', deadl
   if (changed.length === 0) return false;
   must(cloneGit(clone, ['add', '-A', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: changed.join('\0'), env: { GIT_LITERAL_PATHSPECS: '1' }, deadline }));
   if (nulSeparated(must(cloneGit(clone, ['diff', '--cached', '--name-only', '-z'], { deadline }))).length === 0) return false;
-  must(committingGit(clone, ['commit', '--quiet', '--no-verify', '-m', message], deadline));
+  const trailer = host === undefined ? [] : ['-m', `${HOST_TRAILER}: ${host}`];
+  must(committingGit(clone, ['commit', '--quiet', '--no-verify', '-m', message, ...trailer], deadline));
   return true;
 }
 

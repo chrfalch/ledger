@@ -69,6 +69,15 @@ describe('parseMachines', () => {
     assert.deepEqual(parseMachines([...bad, FULL]), [FULL]);
   });
 
+  test('keeps the short name of a machine', () => {
+    const named = machine({ shortName: 'MiniM5-1' });
+    assert.deepEqual(parseMachines([named]), [named]);
+  });
+
+  test('drops an entry whose short name is no text', () => {
+    for (const shortName of [7, null, true, ['MBPM4']]) assert.deepEqual(parseMachines([{ ...machine(), shortName }]), [], JSON.stringify(shortName));
+  });
+
   test('reads anything but a list as no machines', () => {
     for (const value of [undefined, null, {}, 'studio', 3, { machines: [FULL] }]) assert.deepEqual(parseMachines(value), []);
   });

@@ -441,10 +441,21 @@ The record also holds `ledgerCommit`, the short commit of the ledger checkout
 the CLI runs from, read with one `git rev-parse` there; a deploy changes it, so
 the next session start writes the record again. `LEDGER_TEST_COMMIT` stands in
 for it the same way.
+A record can hold `shortName`, such as `MiniM4`, which views of the machines
+show in place of the host label (D83 in LLP 0001). It is `"shortName"` in the
+machine's own `~/.claude/ledger-settings.json`, trimmed: 1 to 16 letters,
+digits, dots, hyphens and underscores, starting with a letter or digit
+(`isShortName` in `tools/ledger/settings.ts`). A value that breaks the rule is
+left out, of the settings read and of a record read. `noteThisHost` and
+`addRepoToThisHost` read it under the record lock, so a change of it writes
+the record again. `ledger hosts short-name`, run on the machine, sets or
+clears it in the settings file, and `setThisHostShortName` puts it on the
+stored record at once; a machine with no record yet gets it at its next
+session start.
 The hub Mac's record also holds `serveHub`, its `https://<tailnet name>`
 address, which `setThisHostServeHub` writes on `ledger serve install
 --tailscale` and clears on uninstall. `noteThisHost` and `addRepoToThisHost`
-keep it: all three read, merge and write the record under
+keep it: these four writers read, merge and write the record under
 `~/.claude/ledger-host-record.lock`. A Mac with no `linkBase` of its own links task names to it (LLP
 0003, "Task links").
 
@@ -513,7 +524,7 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    reasons, with its full pick and the reason, so that a machine the
    operator names can start the task (D80 in LLP 0001).
    A remote pick names `projectId`, its T3 project of the repo, or, when it
-   has none, `setup` (`ProjectSetup`, D83 in LLP 0001). `projectSetup` in
+   has none, `setup` (`ProjectSetup`, D84 in LLP 0001). `projectSetup` in
    `remoteSelection` builds it: `repoKeys`, the key and its aliases in
    lowercase, the key first, and `workspaceRoot` with `clone`.
    `workspaceOn` takes the machine's checkout from its record's `repos`,
@@ -2209,7 +2220,8 @@ Each machine logs what happened to its tasks in
 the task list. The server watches the log on its own; see LLP 0003.
 
 A line is one JSON object:
-`{"v":1,"at":<ISO time>,"repo":<repo key>,"slug":<slug>,"source":"command"|"sync","command":<command words>,"exit":<exit code>,"result":<result>}`.
+`{"v":1,"at":<ISO time>,"repo":<repo key>,"slug":<slug>,"source":"command"|"sync","command":<command words>,"exit":<exit code>,"result":<result>,"host":<host label>}`.
+`host`, the machine that made the change, is left out where it is not known.
 `result` is a fixed word chosen by the exit code, as the table in
 [Exit codes](#exit-codes) gives its meaning: `ok` (0), `failed` (1),
 `not found or refused` (2), `held or in another repo` (3), `no main line` (4),
@@ -2238,6 +2250,7 @@ once for each source:
   Markdown to a record, label colours, host
   records, fleet settings and meter logs log nothing. Nor does a storage
   switch, whose copies go to a store the command does not open as its own.
+  `host` is this machine's host label, when it has one.
 - `sync`: a pull of git storage brought in a change of the task's ledger.
   `ledger store pull`, `ledger store sync`, and the pull of a session start
   or of a command that found no task note it. The changed tasks are those
@@ -2247,7 +2260,39 @@ once for each source:
   one the pull removed, as for a command. One `git cat-file --batch` reads
   every copy the pull changed, within 2 seconds and the pull's own time
   limit; a copy it did not read is named by its name. [confirmed]
-  (tests/ledger-activity.test.ts)
+  (tests/ledger-activity.test.ts) `host` is the machine that the newest
+  pulled commit to change the ledger names, as below.
+
+A commit of ledger changes ends with the trailer `Ledger-Host: <host label>`
+(`HOST_TRAILER` in `tools/ledger/clone.ts`), the label of the machine that
+made it: `commitChanges` adds it when it is given this machine's host label,
+as every commit of a command or a sync is. [confirmed]
+(tests/ledger-git-store.test.ts) Other machines read the trailer, so its key
+and value are part of the commit format of git storage: a change to either
+needs every machine deployed together. A pull reads the trailers with one
+`git log` of the commits it brought that changed a ledger, `<incoming> --not
+<before>`, newest first, within 2 seconds and the pull's own time limit, as
+the copy read (`pulledHosts` in `tools/ledger/sync.ts`). Each changed file
+takes the trailer of the newest of those commits that changed it. The range
+leaves out the commits made here and their rebased copies. A file gets no
+`host` when that commit names no machine, names something that is no host
+label, or names one of `ownHosts`, so a sync is never put on this machine.
+[confirmed] (tests/ledger-activity.test.ts) Every file gets none when the
+`git log` fails or runs out of time. [observed] (tools/ledger/sync.ts)
+
+Known limits of `host` on a sync entry:
+
+- A commit from a ledger before the trailer names no machine, so a fleet
+  names every machine only once each one runs this version.
+- `git log --name-only` lists no file for a merge commit, so a change made
+  only in a merge names no machine. [inferred]
+- The commit of `keepArchiveCopies`, which restores the remote's text,
+  carries no trailer, so a pull whose newest commit of a ledger is that one
+  names no machine for it. The set-up commit of a new git storage and the
+  format upgrade carry none either, but change no ledger. [observed]
+  (tools/ledger/sync.ts, tools/ledger/clone.ts)
+- Only the newest pulled commit of a file counts, so a pull that brings
+  changes of one ledger from two machines names only the later one.
 
 A read logs nothing, and nor do `hook` and `statusline` unless they change a
 task. `command` holds only the words that name the command, such as

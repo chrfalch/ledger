@@ -11,7 +11,7 @@ import { withLock } from './lock.js';
 import { absoluteMain, ledgerRepo } from './paths.js';
 import { fail } from './failure.js';
 import { runClock, runEnv } from './run-io.js';
-import { readMachineKind, readReposFolder } from './settings.js';
+import { readMachineKind, readReposFolder, readShortName } from './settings.js';
 import type { LedgerStore } from './store.js';
 import type { Task } from './tasks.js';
 
@@ -128,9 +128,10 @@ const lowDisk = ({ freeGb, diskWarnGb }: HostRecord): boolean | null =>
   freeGb === undefined || diskWarnGb === undefined ? null : freeGb <= diskWarnGb;
 
 const facts = (record: HostRecord): string => {
-  const { host, kind, environment, environmentMissing, diskWarnGb, chip, perfCores, memoryGb, ledgerCommit, claims, repos, reposFolder } = record;
+  const { host, shortName, kind, environment, environmentMissing, diskWarnGb, chip, perfCores, memoryGb, ledgerCommit, claims, repos, reposFolder } = record;
   return JSON.stringify([
     host,
+    shortName ?? null,
     kind ?? null,
     environment ?? null,
     environmentMissing ?? null,
@@ -180,13 +181,13 @@ function rewrite(store: LedgerStore, home: string, host: string, next: (stored: 
 /** Writes this machine's record when `needsWrite` says so; gives whether it wrote. A record the store refuses fails, and the earlier one stays. */
 export function noteThisHost(store: LedgerStore, home: string, tasks: readonly Task[], sessionRepo?: RepoAt): boolean {
   const built = thisHostRecord(store, home, tasks, sessionRepo);
-  return built !== undefined && rewrite(store, home, built.host, (stored) => ({ ...built, serveHub: stored?.serveHub }));
+  return built !== undefined && rewrite(store, home, built.host, (stored) => ({ ...built, shortName: readShortName(home), serveHub: stored?.serveHub }));
 }
 
 /** Like noteThisHost, but keeps the repos the stored record already names, so that a checkout the session start found is not dropped. */
 export function addRepoToThisHost(store: LedgerStore, home: string, tasks: readonly Task[], repo: RepoAt): boolean {
   const built = thisHostRecord(store, home, tasks, repo);
-  return built !== undefined && rewrite(store, home, built.host, (stored) => ({ ...built, repos: { ...stored?.repos, ...built.repos }, serveHub: stored?.serveHub }));
+  return built !== undefined && rewrite(store, home, built.host, (stored) => ({ ...built, shortName: readShortName(home), repos: { ...stored?.repos, ...built.repos }, serveHub: stored?.serveHub }));
 }
 
 const labelForHub = (store: LedgerStore): string =>
@@ -222,6 +223,22 @@ export function setThisHostServeHub(store: LedgerStore, home: string, serveHub: 
     // As the session-start write does, so that other machines never clone into a folder this one no longer names.
     if (reposFolder === undefined) delete record.reposFolder;
     store.hosts.write(record);
+    return true;
+  });
+}
+
+/**
+ * Gives this machine's stored record `shortName`, or removes it for undefined, and keeps the rest, so that the change
+ * shows before the next session start. A machine with no record yet gets none: its next session start writes a whole
+ * one. Gives whether the record changed.
+ */
+export function setThisHostShortName(store: LedgerStore, home: string, shortName: string | undefined): boolean {
+  const { host } = store;
+  if (host === undefined) return false;
+  return withRecordLock(home, () => {
+    const stored = store.hosts.read(host);
+    if (stored === undefined || stored.shortName === shortName) return false;
+    store.hosts.write({ ...stored, shortName, writtenAt: runClock().now().toISOString() });
     return true;
   });
 }

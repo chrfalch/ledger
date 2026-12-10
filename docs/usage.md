@@ -556,6 +556,12 @@ other machines can read it:
   `~/.claude/ledger-hosts.json`. After you change `"host"`, the tasks it started
   under an older name are still its own, and the next change to each one writes
   the new name.
+- `ledger hosts short-name MiniM4`, run on the machine, gives it a short name
+  for views of the machines; `--clear` removes it, and no name prints it. A
+  short name is 1 to 16 letters, digits, dots, hyphens and underscores,
+  starting with a letter or digit. It is kept as `"shortName"` in that
+  machine's `~/.claude/ledger-settings.json`, and other machines see it after
+  their next sync.
 - On another machine, `ledger list` shows the task as `active on <host>`, and
   it replaces a backlog ledger with the same repo and slug. `ledger show
   <slug>` prints one line that says the ledger is read-only and names the host,
