@@ -554,7 +554,10 @@ options:
 - **Stop** changes nothing.
 
 The model may take over only the held task, right after the operator picks
-"Take over" for it. The claim ends at close, park, retire and session end.
+"Take over" for it. The claim ends at close, park, retire and session end. In a
+T3 thread, every run ends its process and the next run resumes the session, so
+there only a `/clear` ends the claim with the session; otherwise it lasts until
+release, park, an armed switch or its expiry.
 
 The claim is a line under `## Location` in the task's ledger:
 `- claim: session <id> since <iso>, active <iso>`. The claim is taken once,

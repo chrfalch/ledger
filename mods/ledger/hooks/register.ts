@@ -1269,8 +1269,11 @@ export const register: Register = (on, options) => {
   })
 
   // A /clear ends the session too, so the claims of an armed clear may already be gone; a second release changes nothing.
+  // T3 Code ends the process at every run end and resumes the same session in the next run, so in a T3 thread the claims
+  // stay until a /clear, a release, a park, an armed switch or their expiry.
   on('session.end', async ($, e, next) => {
-    await releaseClaims($, e.sessionId)
+    const thread = await $.env.get('T3CODE_THREAD_ID').catch(() => undefined)
+    if (e.reason === 'clear' || thread === undefined || thread === '') await releaseClaims($, e.sessionId)
     return next(e)
   }).catch(async ($, e, next) => next(e))
 }
