@@ -16,6 +16,7 @@ import {
   entryLine,
   filteredOut,
   isActivityEntry,
+  machineNames,
   onBoard,
   readConsolePrefs,
   shownActivity,
@@ -219,6 +220,52 @@ describe('entryLine', () => {
         { sync: true, action: '⇣ sync' },
       ],
     );
+  });
+});
+
+describe('machineNames', () => {
+  const machines = [{ host: 'chrfalch-mbp', shortName: 'MBPM4' }, { host: 'chrfalch-mini' }];
+
+  test('a machine goes by its short name', () => {
+    assert.equal(machineNames(machines)('chrfalch-mbp'), 'MBPM4');
+  });
+
+  test('a machine without a short name, or not listed, goes by its host label', () => {
+    assert.equal(machineNames(machines)('chrfalch-mini'), 'chrfalch-mini');
+    assert.equal(machineNames(machines)('studio'), 'studio');
+    assert.equal(machineNames()('studio'), 'studio');
+  });
+
+  test('a changed list gives the names it holds now', () => {
+    assert.equal(machineNames([{ host: 'chrfalch-mbp', shortName: 'Air' }])('chrfalch-mbp'), 'Air');
+    assert.equal(machineNames([{ host: 'chrfalch-mbp' }])('chrfalch-mbp'), 'chrfalch-mbp');
+  });
+});
+
+describe('entryLine names the machine', () => {
+  const repo = 'github.com/acme/ledger';
+  const named = machineNames([{ host: 'chrfalch-mbp', shortName: 'MBPM4' }, { host: 'chrfalch-mini', shortName: 'Mini' }]);
+
+  test('of a command, by its short name, else its host label', () => {
+    assert.equal(entryLine(entry({ host: 'chrfalch-mbp' }), repo, repoOf, named).machine, 'MBPM4');
+    assert.equal(entryLine(entry({ host: 'studio' }), repo, repoOf, named).machine, 'studio');
+  });
+
+  test('of a sync, in its action alone', () => {
+    const line = entryLine(entry({ source: 'sync', host: 'chrfalch-mini' }), repo, repoOf, named);
+    assert.equal(line.action, '⇣ sync from Mini');
+    assert.equal('machine' in line, false);
+  });
+
+  test('not at all when the entry names none', () => {
+    assert.equal('machine' in entryLine(entry(), repo, repoOf, named), false);
+    assert.equal(entryLine(entry({ source: 'sync' }), repo, repoOf, named).action, '⇣ sync');
+  });
+
+  test('by the names of the machines held now', () => {
+    const renamed = machineNames([{ host: 'chrfalch-mbp', shortName: 'Air' }]);
+    assert.equal(entryLine(entry({ host: 'chrfalch-mbp' }), repo, repoOf, renamed).machine, 'Air');
+    assert.equal(entryLine(entry({ source: 'sync', host: 'chrfalch-mbp' }), repo, repoOf, renamed).action, '⇣ sync from Air');
   });
 });
 

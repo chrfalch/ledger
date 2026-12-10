@@ -4,12 +4,14 @@ import { isMachineKind, type MachineKind } from '../machine-kind.js';
 import { byCodeUnit } from './store.js';
 import { fail } from './failure.js';
 import { holdsSecret } from './secret-scan.js';
-import { isDnsName, isHostLabel, type DispatchHost } from './settings.js';
+import { isDnsName, isHostLabel, isShortName, type DispatchHost } from './settings.js';
 import { plural } from './views.js';
 
 /** What a machine says of itself in the store (D63), so that every machine sees what each is doing and where. */
 export type HostRecord = {
   host: string;
+  /** What a view of the machines calls the machine in place of its host label, such as "MiniM4": "shortName" in its ledger-settings.json. */
+  shortName?: string;
   /** What the machine is for: "machineKind" in its ledger-settings.json. */
   kind?: MachineKind;
   /** The T3 environment of the machine, which a link to one of its threads needs. */
@@ -49,9 +51,10 @@ export const checkedHost = (host: string): string =>
   isHostLabel(host) ? host : fail(`"${host}" is no host label, so it names no host record. A host label is lowercase letters, digits and hyphens.`);
 
 /** `record` with its keys in one order, its claims and repos sorted, and no key for what it lacks, so two equal records are equal JSON. */
-function normalized({ host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, serveHub, ledgerCommit, writtenAt }: HostRecord): HostRecord {
+function normalized({ host, shortName, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, serveHub, ledgerCommit, writtenAt }: HostRecord): HostRecord {
   return {
     host,
+    ...(shortName === undefined ? {} : { shortName }),
     ...(kind === undefined ? {} : { kind }),
     ...(environment === undefined ? {} : { environment }),
     ...(environmentMissing === undefined ? {} : { environmentMissing }),
@@ -99,7 +102,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     return undefined;
   }
   if (!isObject(value)) return undefined;
-  const { host, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, serveHub, ledgerCommit, writtenAt } = value;
+  const { host, shortName, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, serveHub, ledgerCommit, writtenAt } = value;
   if (typeof host !== 'string' || !isHostLabel(host) || !isTime(writtenAt) || !isPaths(repos)) return undefined;
   if (kind !== undefined && !isMachineKind(kind)) return undefined;
   if (!Array.isArray(claims) || !claims.every(isWord)) return undefined;
@@ -109,6 +112,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
   const level = typeof diskWarnGb === 'number' && Number.isFinite(diskWarnGb) && diskWarnGb >= 0 ? diskWarnGb : undefined;
   return normalized({
     host,
+    shortName: isShortName(shortName) ? shortName : undefined,
     kind,
     environment,
     environmentMissing,
@@ -137,7 +141,7 @@ export function hostRecordToWrite(record: HostRecord): string {
   }
   const host = checkedHost(record.host);
   const read = parseHostRecord(text);
-  const lost = read === undefined || [...HARDWARE, 'serveHub' as const, 'ledgerCommit' as const].some((key) => read[key] !== record[key]);
+  const lost = read === undefined || [...HARDWARE, 'serveHub' as const, 'ledgerCommit' as const, 'shortName' as const].some((key) => read[key] !== record[key]);
   return lost ? fail(`the record of host ${host} would not read back: one of its fields breaks the rules of a host record`) : text;
 }
 

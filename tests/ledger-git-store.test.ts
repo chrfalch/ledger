@@ -447,6 +447,19 @@ test('task, park, parent add and retire under git storage each commit in the clo
   assert.equal(existsSync(a.status), false);
 });
 
+test('a commit of git storage names its machine in a Ledger-Host trailer after its message, and a machine with no host label adds none', async (t) => {
+  const a = machine(t, remote(t));
+  await setUpHere(a);
+  const settings = path.join(a.h, '.claude/ledger-settings.json');
+  writeFileSync(settings, JSON.stringify({ storage: 'git', host: 'machine-a' }));
+  await ledgerOkHere(a, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
+  assert.equal(git(a.h, a.clone, 'log', '-1', '--format=%B'), 'Update ledgers\n\nLedger-Host: machine-a');
+
+  writeFileSync(settings, JSON.stringify({ storage: 'git', host: 'Not a label' }));
+  await ledgerOkHere(a, 'task', 'new', 'idea', '--goal', 'An idea.');
+  assert.equal(git(a.h, a.clone, 'log', '-1', '--format=%B'), 'Update ledgers');
+});
+
 test('a retire under git storage that cannot delete the backlog ledger keeps its archive copy, says so, and a retry finishes', { skip: process.getuid?.() === 0 }, async (t) => {
   const a = machine(t, remote(t));
   await setUpHere(a);

@@ -47,8 +47,28 @@ const entry = (fields: Partial<ActivityEntry> & Pick<ActivityEntry, 'slug'>): st
 
 test('a write logs one entry for the task it changed: its repo, slug, command words, exit 0 and ok', async (t) => {
   const { h, repo, run } = setup(t);
+  writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ host: 'work-laptop' }));
   ok(await run(['notes', 'note', 'A note.', '--task', 'alpha']));
-  assert.deepEqual(logged(h).map(withoutTime), [{ v: 1, repo, slug: 'alpha', source: 'command', command: 'notes note', exit: 0, result: 'ok' }]);
+  assert.deepEqual(logged(h).map(withoutTime), [{ v: 1, repo, slug: 'alpha', source: 'command', command: 'notes note', exit: 0, result: 'ok', host: 'work-laptop' }]);
+});
+
+test('a command entry names the host label of the machine that ran it', async (t) => {
+  const { h, run } = setup(t);
+  writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ host: 'work-laptop' }));
+  ok(await run(['notes', 'note', 'A note.', '--task', 'alpha']));
+  assert.deepEqual(
+    logged(h).map(({ slug, host }) => [slug, host]),
+    [['alpha', 'work-laptop']],
+  );
+});
+
+test('a command entry has no host where the store knows no host label of this machine', async (t) => {
+  const { h, run } = setup(t, { storeFor: (h) => memoryStore({ home: h }) });
+  ok(await run(['notes', 'note', 'A note.', '--task', 'alpha']));
+  assert.deepEqual(
+    logged(h).map((logEntry) => [logEntry.slug, 'host' in logEntry]),
+    [['alpha', false]],
+  );
 });
 
 test('a run that changes a task several times logs it once', async (t) => {
@@ -664,6 +684,103 @@ test('a pull reads the slugs of all the archive copies it brought in one git cal
     ['alpha', 'beta', 'gamma', 'untitled'],
   );
   assert.equal(counting.calls().filter((call) => /^-C \S+ (?:show|cat-file) /.test(call)).length, 1, counting.calls().join('\n'));
+});
+
+/** Writes the settings of `m`: git storage, under the host label `host`. */
+const hostOf = (m: Machine, host: string): void => writeFileSync(path.join(m.h, '.claude/ledger-settings.json'), JSON.stringify({ storage: 'git', host }));
+
+/** Machines a and b, with the host labels machine-a and machine-b, after b set up from what a pushed: the tasks first and second. */
+async function namedMachines(t: TestContext): Promise<{ a: Machine; b: Machine }> {
+  const bare = remote(t);
+  const a = machine(t, bare);
+  await setUpHere(a);
+  hostOf(a, 'machine-a');
+  await ledgerOkHere(a, 'task', 'new', 'first', '--goal', 'First.');
+  await ledgerOkHere(a, 'task', 'new', 'second', '--goal', 'Second.');
+  await ledgerOkHere(a, 'store', 'sync');
+  const b = machine(t, bare);
+  answerGh(b.h, { visibility: 'PRIVATE', isEmpty: false });
+  await setUpHere(b);
+  hostOf(b, 'machine-b');
+  return { a, b };
+}
+
+/** Commits on `m`, by hand, an archive copy with no title named `name`, with `trailer` after the message. */
+function commitCopy(m: Machine, name: string, text: string, trailer?: string): void {
+  mkdirSync(path.join(m.clone, 'archive', APP), { recursive: true });
+  writeFileSync(path.join(m.clone, 'archive', APP, `${name}.md`), `## Goal\n${text}\n`);
+  git(m.h, m.clone, 'add', '--', 'archive');
+  git(m.h, m.clone, 'commit', '--quiet', '-m', `Copy ${name}`, ...(trailer === undefined ? [] : ['-m', trailer]));
+}
+
+const slugsAndHosts = (h: string): [string, string, string | undefined][] =>
+  logged(h)
+    .map(({ slug, source, host }): [string, string, string | undefined] => [slug, source, host])
+    .sort(([x], [y]) => x.localeCompare(y));
+
+test('a sync entry names the machine whose commit brought the change, read for the whole pull in one git call', async (t) => {
+  const { a, b } = await namedMachines(t);
+  await ledgerOkHere(a, 'notes', 'note', 'Changed on a.', '--task', 'second');
+  await ledgerOkHere(a, 'task', 'new', 'third', '--goal', 'Third.');
+  await ledgerOkHere(a, 'store', 'sync');
+  const counting = countingGit(b.h, loggingEnv(b));
+  ok(await runHere(b, ['store', 'pull'], { env: counting.env }));
+  assert.deepEqual(slugsAndHosts(b.h), [
+    ['second', 'sync', 'machine-a'],
+    ['third', 'sync', 'machine-a'],
+  ]);
+  assert.equal(counting.calls().filter((call) => /^-C \S+ log .*%\(trailers/.test(call)).length, 1, counting.calls().join('\n'));
+});
+
+test('a pull that rebases the commits of this machine names the other machine for what it pulled, never this one', async (t) => {
+  const { a, b } = await namedMachines(t);
+  const lines = Array.from({ length: 10 }, (_, index) => `Line ${index + 1}.`);
+  commitCopy(a, '2026-11-02-shared', lines.join('\n'), 'Ledger-Host: machine-a');
+  await ledgerOkHere(a, 'store', 'sync');
+  await ledgerOkHere(b, 'store', 'pull');
+  commitCopy(a, '2026-11-02-shared', ['Changed on a.', ...lines.slice(1)].join('\n'), 'Ledger-Host: machine-a');
+  await ledgerOkHere(a, 'notes', 'note', 'Changed on a.', '--task', 'second');
+  await ledgerOkHere(a, 'store', 'sync');
+  // The pull puts the copy back as the remote has it, in a commit of b's newer than a's.
+  commitCopy(b, '2026-11-02-shared', [...lines.slice(0, -1), 'Changed on b.'].join('\n'), 'Ledger-Host: machine-b');
+  ok(await runHere(b, ['notes', 'note', 'Changed on b.', '--task', 'first'], { env: loggingEnv(b) }));
+  ok(await runHere(b, ['store', 'pull'], { env: loggingEnv(b) }));
+  assert.deepEqual(slugsAndHosts(b.h), [
+    ['first', 'command', 'machine-b'],
+    ['second', 'sync', 'machine-a'],
+    ['shared', 'sync', 'machine-a'],
+  ]);
+});
+
+test('a sync entry names the machine of the newest pulled commit that changed the file', async (t) => {
+  const { a, b } = await namedMachines(t);
+  commitCopy(a, '2026-11-02-older-c', 'One.', 'Ledger-Host: machine-c');
+  commitCopy(a, '2026-11-03-older-d', 'One.', 'Ledger-Host: machine-d');
+  commitCopy(a, '2026-11-02-older-c', 'Two.', 'Ledger-Host: machine-d');
+  commitCopy(a, '2026-11-03-older-d', 'Two.', 'Ledger-Host: machine-c');
+  await ledgerOkHere(a, 'store', 'sync');
+  ok(await runHere(b, ['store', 'pull'], { env: loggingEnv(b) }));
+  assert.deepEqual(slugsAndHosts(b.h), [
+    ['older-c', 'sync', 'machine-d'],
+    ['older-d', 'sync', 'machine-c'],
+  ]);
+});
+
+test('a sync entry has no host where the newest commit of its change has no Ledger-Host trailer, one that is no host label, or this machine\'s own', async (t) => {
+  const { a, b } = await namedMachines(t);
+  commitCopy(a, '2026-11-02-bare', 'A copy.');
+  commitCopy(a, '2026-11-02-odd', 'A copy.', 'Ledger-Host: Someone’s Mac');
+  commitCopy(a, '2026-11-02-own', 'A copy.', 'Ledger-Host: machine-b');
+  commitCopy(a, '2026-11-02-named-before', 'One.', 'Ledger-Host: machine-c');
+  commitCopy(a, '2026-11-02-named-before', 'Two.');
+  await ledgerOkHere(a, 'store', 'sync');
+  ok(await runHere(b, ['store', 'pull'], { env: loggingEnv(b) }));
+  const entries = logged(b.h);
+  assert.deepEqual(entries.map(({ slug }) => slug).sort(), ['bare', 'named-before', 'odd', 'own']);
+  assert.deepEqual(
+    entries.filter((logEntry) => 'host' in logEntry),
+    [],
+  );
 });
 
 test('the pull of a session start logs its sync entries under the hook command', async (t) => {

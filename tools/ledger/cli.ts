@@ -97,11 +97,11 @@ import { openStore, openToRead } from './open-store.js';
 import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
-import { dispatchOrigin, ownHosts, readDispatchSettings, readHost, readLinkBaseOrNone, readStorage, resolveLinkBase, shownSettingsFile, STORAGES, type DispatchHost, type Storage } from './settings.js';
+import { checkedShortName, dispatchOrigin, ownHosts, readDispatchSettings, readHost, readLinkBaseOrNone, readShortName, readStorage, resolveLinkBase, setShortName, shownSettingsFile, STORAGES, type DispatchHost, type Storage } from './settings.js';
 import { linkedLedger, linkTarget, namedRepos, ownLedger, sectionText, shownLedger } from './show.js';
 import { launchctl, installServeAgent, pause, serveAgentStatus, tailscale, uninstallServeAgent, type ServeAgentHost } from './serve-agent.js';
 import { markdownTaskLink, taskLink, taskNamer } from './task-link.js';
-import { checkThisHostServeHub, setThisHostServeHub } from './this-host.js';
+import { checkThisHostServeHub, setThisHostServeHub, setThisHostShortName } from './this-host.js';
 import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runActivity, runClock, runConsole, runEnv } from './run-io.js';
 import { DEFAULT_PORT, hubPortHolder, serve } from './serve.js';
@@ -540,7 +540,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const console = runConsole();
   const paths = ledgerPaths(home);
   const activity = runActivity();
-  const noticed = (opened: LedgerStore): LedgerStore => (activity === undefined ? opened : noticingChanges(opened, (repo, slug) => activity.note({ repo, slug, source: 'command' })));
+  const noticed = (opened: LedgerStore): LedgerStore => (activity === undefined ? opened : noticingChanges(opened, (repo, slug) => activity.note({ repo, slug, source: 'command', host: opened.host })));
   let store = given && noticed(given);
   const context: Context = {
     paths,
@@ -1634,6 +1634,30 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       if (records.read(name) === undefined) fail(`There is no record of the host ${name}. ledger hosts lists each host with a record.`);
       records.remove(name);
       show({ removed: name }, () => `Removed the record of the host ${name}.`);
+    });
+  hosts
+    .command('short-name')
+    .description(
+      'Show, set or clear the short name of this machine, such as MiniM4, which a view of the machines shows in place of its host label. Sets "shortName" in ~/.claude/ledger-settings.json and in the record of this machine, which other machines get with their next sync. Run it on the machine it names.',
+    )
+    .argument('[name]', '1 to 16 letters, digits, dots, hyphens and underscores, starting with a letter or digit; without it, prints the short name')
+    .option('--clear', 'remove the short name, so views show the host label')
+    .option('--json', 'print one JSON object: {"ok":true,"shortName":"<name>"}, without "shortName" for none; a set or --clear adds "changed":true|false')
+    .action((name: string | undefined, { clear = false }: { clear?: boolean }) => {
+      if (name !== undefined && clear) fail('Give a name or --clear, not both.');
+      if (name === undefined && !clear) {
+        const shortName = readShortName(home);
+        return show(shortName === undefined ? {} : { shortName }, () =>
+          shortName === undefined ? 'This machine has no short name. Set one with ledger hosts short-name <name>.' : `The short name of this machine is ${shortName}.`,
+        );
+      }
+      const shortName = name === undefined ? undefined : checkedShortName(name);
+      const changed = setShortName(home, shortName);
+      setThisHostShortName(context.store, home, shortName);
+      if (shortName === undefined) {
+        return show({ changed }, () => (changed ? 'Cleared the short name of this machine.' : 'This machine had no short name, so nothing changed.'));
+      }
+      show({ shortName, changed }, () => (changed ? `Set the short name of this machine to ${shortName}.` : `The short name of this machine is already ${shortName}, so nothing changed.`));
     });
   const needsRootForFleet = (now: Date): void => {
     if (!rootState(home, now).on) needsOperator('Changing fleet settings needs root mode. Ask the operator to type /ledger:root, then run this again.');

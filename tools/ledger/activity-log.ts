@@ -11,12 +11,12 @@ export type ActivitySource = 'command' | 'sync';
 
 /**
  * One line of the log. `command` holds only the words that name the command, never an argument or option value, so no
- * goal, note or secret reaches it. `result` is the word `resultOf` gives for `exit`. `host`, the machine that made a
- * sync change, is for where that is known without a lookup of its own; no writer knows it yet.
+ * goal, note or secret reaches it. `result` is the word `resultOf` gives for `exit`. `host` is the host label of the
+ * machine that made the change, where it is known: this one for a command, and for a sync the one its commit names.
  */
 export type ActivityEntry = { v: 1; at: string; repo: string; slug: string; source: ActivitySource; command: string; exit: number; result: string; host?: string };
 
-export type TaskChange = { repo: string; slug: string; source: ActivitySource };
+export type TaskChange = { repo: string; slug: string; source: ActivitySource; host?: string };
 
 // Outside ~/.claude/ledger-data and every folder ledger serve watches, so an append is never synced and never reloads the store.
 export const activityLogFile = (home: string): string => path.join(home, '.claude', 'ledger-activity.jsonl');
@@ -55,7 +55,7 @@ export class RunActivity {
     const command = this.#command;
     appendActivity(
       home,
-      [...this.#changes.values()].map(({ repo, slug, source }) => ({ v: 1, at: at.toISOString(), repo, slug, source, command, exit, result })),
+      [...this.#changes.values()].map(({ repo, slug, source, host }) => ({ v: 1, at: at.toISOString(), repo, slug, source, command, exit, result, ...(host === undefined ? {} : { host }) })),
     );
   }
 }

@@ -253,6 +253,7 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
           activity={activity}
           repo={repo.repo}
           boards={boards}
+          machines={machines}
           selected={selected}
           onOpen={openActivity}
           filteredOut={(slug) => view !== 'machines' && filteredOut(board.tasks, slug, view, { parent, status: statusFilter, state: stateFilter, labels: labelFilter })}
