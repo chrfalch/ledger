@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { activityLogFile, type ActivityEntry } from '../tools/ledger/activity-log.js';
 import { buildBoards, type BoardRow, type RepoSources } from '../tools/ledger/board.js';
 import {
   startServer,
@@ -73,10 +74,10 @@ function fakeClock() {
 
 /** A watcher that reports changes only when the test calls `change`; a target named in `failing` cannot be watched. */
 function fakeWatcher(failing: string[] = []) {
-  const watched = new Map<string, { onChange: (file?: string) => void; onError: (error: Error) => void; closed: boolean }>();
-  const watchPath: PathWatcher = (target, onChange, onError) => {
+  const watched = new Map<string, { onChange: (file?: string) => void; onError: (error: Error) => void; closed: boolean; recursive: boolean }>();
+  const watchPath: PathWatcher = (target, onChange, onError, recursive = true) => {
     if (failing.includes(target)) throw new Error(`ENOENT: no such file or directory, watch '${target}'`);
-    const entry = { onChange, onError, closed: false };
+    const entry = { onChange, onError, closed: false, recursive };
     watched.set(target, entry);
     return { close: () => void (entry.closed = true) };
   };
@@ -200,6 +201,8 @@ function openEvents(server: LedgerServer): Promise<EventStream> {
       const events = (name: string): unknown[] =>
         text
           .split('\n\n')
+          // The last part is an event still arriving, or nothing.
+          .slice(0, -1)
           .filter((block) => block.startsWith(`event: ${name}\n`))
           .map((block) => JSON.parse(block.slice(block.indexOf('data: ') + 'data: '.length)) as unknown);
       resolve({ received: () => text, events, close: () => request.destroy() });
@@ -1187,4 +1190,173 @@ test('review states: the first PR poll runs once the first list is loaded, and t
   await settle();
   await clock.advance(180_000);
   assert.equal(asked.length, 3);
+});
+
+const activity = (slug: string, more: Partial<ActivityEntry> = {}): ActivityEntry => ({
+  v: 1,
+  at: '2026-12-01T10:00:00.000Z',
+  repo: 'github.com/me/app',
+  slug,
+  source: 'command',
+  command: 'notes note',
+  exit: 0,
+  result: 'ok',
+  ...more,
+});
+
+const lines = (...entries: ActivityEntry[]): string => entries.map((entry) => `${JSON.stringify(entry)}\n`).join('');
+
+/** A home whose activity log holds `log` and whose ledger-activity.jsonl.1 holds `rotated`; either is left out when not given. */
+function activityHome(t: TestContext, { log, rotated }: { log?: ActivityEntry[]; rotated?: ActivityEntry[] } = {}): string {
+  const h = home(t);
+  if (rotated !== undefined) writeFileSync(`${activityLogFile(h)}.1`, lines(...rotated));
+  if (log !== undefined) writeFileSync(activityLogFile(h), lines(...log));
+  return h;
+}
+
+const logFolder = (h: string): string => path.dirname(activityLogFile(h));
+
+/** Past the short delay with which the server reads the log after it changes. */
+const LOG_READ_MS = 200;
+
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function streamOf(t: TestContext, server: LedgerServer): Promise<EventStream> {
+  const stream = await openEvents(server);
+  t.after(() => stream.close());
+  await until(() => stream.events('hello').length === 1, 'hello');
+  return stream;
+}
+
+test('activity: hello carries the last 200 entries of the log, oldest first, across ledger-activity.jsonl.1 and the log', async (t) => {
+  const all = Array.from({ length: 250 }, (_, index) => activity(`task-${index}`));
+  const h = activityHome(t, { rotated: all.slice(0, 150), log: all.slice(150) });
+  const { server } = await harness(t, undefined, { activityHome: h });
+  assert.deepEqual((await helloOf(server)).activity, all.slice(50));
+});
+
+test('activity: hello carries every entry of a short log and none without a log; a server not given the home carries no activity', async (t) => {
+  const few = [activity('one'), activity('two', { exit: 1, result: 'failed' })];
+  const { server } = await harness(t, undefined, { activityHome: activityHome(t, { log: few }) });
+  assert.deepEqual((await helloOf(server)).activity, few);
+
+  const { server: empty } = await harness(t, undefined, { activityHome: activityHome(t) });
+  assert.deepEqual((await helloOf(empty)).activity, []);
+
+  const { server: without } = await harness(t);
+  assert.equal('activity' in (await helloOf(without)), false);
+});
+
+test('activity: entries appended to the log go to open streams as activity events, each once and in order, and read no task list', async (t) => {
+  const h = activityHome(t, { log: [activity('one')] });
+  const { server, runner, clock, watcher } = await harness(t, undefined, { ...NO_PULL, activityHome: h });
+  const stream = await streamOf(t, server);
+  assert.equal(watcher.watched.get(logFolder(h))?.recursive, false, 'the log folder alone, not what is under it');
+
+  const two = activity('two');
+  const three = activity('three', { source: 'sync', command: 'store pull', host: 'other-mac' });
+  appendFileSync(activityLogFile(h), lines(two, three));
+  watcher.change(logFolder(h), 'ledger-activity.jsonl');
+  watcher.change(logFolder(h), 'ledger-activity.jsonl');
+  await clock.advance(LOG_READ_MS);
+  await until(() => stream.events('activity').length === 2, 'the two entries');
+
+  await clock.advance(1_000);
+  await pause(50);
+  assert.deepEqual(stream.events('activity'), [two, three]);
+  assert.equal(runner.count(LIST_ARGS), 1, 'the first load alone');
+  assert.equal(stream.events('snapshot').length, 0);
+  assert.deepEqual((await helloOf(server)).activity, [activity('one'), two, three]);
+});
+
+test('activity: a change to another file in the folder of the log reads nothing, and one the platform names no file for reads the log', async (t) => {
+  const h = activityHome(t, { log: [activity('one')] });
+  const { server, clock, watcher } = await harness(t, undefined, { ...NO_PULL, activityHome: h });
+  const stream = await streamOf(t, server);
+
+  appendFileSync(activityLogFile(h), lines(activity('two')));
+  watcher.change(logFolder(h), 'settings.json');
+  watcher.change(logFolder(h), 'ledger-data');
+  await clock.advance(1_000);
+  await pause(50);
+  assert.equal(stream.events('activity').length, 0);
+
+  watcher.change(logFolder(h));
+  await clock.advance(LOG_READ_MS);
+  await until(() => stream.events('activity').length === 1, 'the entry');
+  assert.deepEqual(stream.events('activity'), [activity('two')]);
+});
+
+test('activity: a log made after the server starts is sent from its first entry', async (t) => {
+  const h = activityHome(t);
+  const { server, clock, watcher } = await harness(t, undefined, { ...NO_PULL, activityHome: h });
+  const stream = await streamOf(t, server);
+  assert.deepEqual((stream.events('hello')[0] as Record<string, unknown>).activity, []);
+
+  writeFileSync(activityLogFile(h), lines(activity('one'), activity('two')));
+  watcher.change(logFolder(h), 'ledger-activity.jsonl');
+  await clock.advance(LOG_READ_MS);
+  await until(() => stream.events('activity').length === 2, 'the entries');
+  assert.deepEqual(stream.events('activity'), [activity('one'), activity('two')]);
+});
+
+test('activity: a rotation between two reads sends the rest of the rotated log and then the new log, each entry once', async (t) => {
+  const h = activityHome(t, { log: [activity('one')] });
+  const file = activityLogFile(h);
+  const { server, clock, watcher } = await harness(t, undefined, { ...NO_PULL, activityHome: h });
+  const stream = await streamOf(t, server);
+
+  appendFileSync(file, lines(activity('two')));
+  renameSync(file, `${file}.1`);
+  // Longer than the rotated log, so a reader that went by size alone would read on from the old offset.
+  writeFileSync(file, lines(activity('three'), activity('four'), activity('five')));
+  watcher.change(logFolder(h), 'ledger-activity.jsonl.1');
+  watcher.change(logFolder(h), 'ledger-activity.jsonl');
+  await clock.advance(LOG_READ_MS);
+  await until(() => stream.events('activity').length === 4, 'the entries');
+  await pause(50);
+  assert.deepEqual(
+    stream.events('activity'),
+    ['two', 'three', 'four', 'five'].map((slug) => activity(slug)),
+  );
+  assert.deepEqual(
+    ((await helloOf(server)).activity as ActivityEntry[]).map(({ slug }) => slug),
+    ['one', 'two', 'three', 'four', 'five'],
+  );
+});
+
+test('activity: lines that are no entry are skipped, and a log that cannot be read breaks neither the server nor the stream', async (t) => {
+  const h = activityHome(t, { log: [activity('one')] });
+  const file = activityLogFile(h);
+  const { server, clock, watcher } = await harness(t, undefined, { ...NO_PULL, activityHome: h });
+  const stream = await streamOf(t, server);
+  const changed = async (): Promise<void> => {
+    watcher.change(logFolder(h), 'ledger-activity.jsonl');
+    await clock.advance(LOG_READ_MS);
+  };
+
+  appendFileSync(file, `not json\n${JSON.stringify({ v: 1, slug: 'partial' })}\n${lines(activity('two'))}`);
+  await changed();
+  await until(() => stream.events('activity').length === 1, 'the entry');
+
+  rmSync(file);
+  mkdirSync(file);
+  await changed();
+  assert.equal((await fetch(`${server.url}/health`)).status, 200);
+
+  rmSync(file, { recursive: true });
+  writeFileSync(file, lines(activity('three')));
+  await changed();
+  await until(() => stream.events('activity').length === 2, 'the entry of the new log');
+  assert.deepEqual(stream.events('activity'), [activity('two'), activity('three')]);
+});
+
+test('activity: a log folder that cannot be watched is printed, and hello still carries the log', async (t) => {
+  const h = activityHome(t, { log: [activity('one')] });
+  const { server, printed } = await harness(t, undefined, { activityHome: h, failing: [logFolder(h)] });
+  assert.deepEqual((await helloOf(server)).activity, [activity('one')]);
+  assert.ok(
+    printed.some((line) => line.startsWith(`Not watching ${logFolder(h)}: ENOENT`)),
+    printed.join('\n'),
+  );
 });

@@ -36,6 +36,7 @@ type ExpectedTask = {
 type ExpectedBoard = {
   schema: 'ledger.task-board/1';
   repo: string;
+  aliases?: string[];
   asOf: string;
   defaultBranch: string;
   retired: { shown: number; total: number; limit: number };
@@ -199,6 +200,16 @@ describe('buildBoards', () => {
     assert.equal(boards[PLAIN]?.repo, PLAIN, 'a repo not on GitHub is named by its key');
     assert.equal(boards[PLAIN]?.defaultBranch, 'trunk');
     assert.deepEqual({ tasks: boards[EMPTY]?.tasks, asOf: boards[EMPTY]?.asOf }, { tasks: [], asOf: '' });
+  });
+
+  test('names the old keys its tasks are still filed under, once each, and has none when they are filed under its key', () => {
+    const OLD = 'github.com/owner/old-name';
+    const boards = buildBoards({
+      tasks: [row('one'), row('moved', { repo: OLD, currentRepo: REPO }), row('also-moved', { repo: OLD, currentRepo: REPO }), row('elsewhere', { repo: 'github.com/owner/else' })],
+      repos: { [REPO]: { defaultBranch: 'main' }, 'github.com/owner/else': { defaultBranch: 'main' } },
+    });
+    assert.deepEqual(boards[REPO]?.aliases, [OLD]);
+    assert.equal(boards['github.com/owner/else']?.aliases, undefined);
   });
 
   describe('design refs', () => {

@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { isatty } from 'node:tty';
 import { fileURLToPath } from 'node:url';
+import { activityOff, noticingChanges, RunActivity } from './activity-log.js';
 import { recordOf, stageOf, statusLineText, taskTitle } from './awareness.js';
 import { AUTONOMY_LEVEL_NAMES } from './autonomy.js';
 import { autoClean, cleanScratch } from './cleanup.js';
@@ -103,7 +104,7 @@ import { launchctl, installServeAgent, pause, serveAgentStatus, tailscale, unins
 import { markdownTaskLink, taskLink, taskNamer } from './task-link.js';
 import { checkThisHostServeHub, setThisHostServeHub } from './this-host.js';
 import { sqliteFile } from './sqlite-store.js';
-import { Collected, inRun, runClock, runConsole, runEnv } from './run-io.js';
+import { Collected, inRun, runActivity, runClock, runConsole, runEnv } from './run-io.js';
 import { DEFAULT_PORT, hubPortHolder, serve } from './serve.js';
 import { forgetCreatedCopies, type LedgerStore } from './store.js';
 import { initSync, pullAfterMiss, pullLedgers, syncInBackground, syncLedgers } from './sync.js';
@@ -510,9 +511,20 @@ function resetRunState(): void {
   forgetCreatedCopies();
 }
 
-function run(argv: string[], io: RunInputs): Promise<number> {
+async function run(argv: string[], io: RunInputs): Promise<number> {
   resetRunState();
-  return inRun({ env: io.env, console: new Console({ stdout: io.stdout, stderr: io.stderr }), clock: io.clock }, () => commandLine(argv, io));
+  const activity = activityOff(io.env) ? undefined : new RunActivity();
+  return inRun({ env: io.env, console: new Console({ stdout: io.stdout, stderr: io.stderr }), clock: io.clock, activity }, async () => {
+    let exit = 1;
+    try {
+      exit = await commandLine(argv, io);
+      return exit;
+    } finally {
+      // After commandLine closed the store. Each entry is a change the store wrote, not one git storage has committed: a
+      // commit that fails at close only warns, leaves the exit code as it was, and is made by the next command or sync.
+      activity?.log(io.home, io.clock.now(), exit);
+    }
+  });
 }
 
 /** The commands under `root` that the first of `words` name, one inside the other, such as plan and its add. */
@@ -530,13 +542,15 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   // Shadows the global console, so that each command prints to the streams of this run.
   const console = runConsole();
   const paths = ledgerPaths(home);
-  let store = given;
+  const activity = runActivity();
+  const noticed = (opened: LedgerStore): LedgerStore => (activity === undefined ? opened : noticingChanges(opened, (repo, slug) => activity.note({ repo, slug, source: 'command' })));
+  let store = given && noticed(given);
   const context: Context = {
     paths,
     cwd,
     // Opened on first use, so help and deploy work with a broken settings file, and its error reaches the handler below.
     get store() {
-      return (store ??= openStore(paths, readStorage(paths.home)));
+      return (store ??= noticed(openStore(paths, readStorage(paths.home))));
     },
   };
   // From argv rather than the parsed options, so a command line commander refuses still gets a JSON answer.
@@ -1810,6 +1824,11 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .description('Say whether the override is on, and for how many more minutes.')
     .action(() => print(rootStateText(rootState(paths.home, runClock().now()))));
 
+  activity?.named(
+    commandsNamed(program, argv)
+      .map((command) => command.name())
+      .join(' '),
+  );
   try {
     await program.parseAsync(argv, { from: 'user' });
   } catch (error) {
@@ -1829,7 +1848,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     printJson({}, error instanceof Error ? error.message : String(error));
     return 1;
   } finally {
-    if (store !== given) store?.close?.();
+    if (given === undefined) store?.close?.();
   }
   return exitCode;
 }

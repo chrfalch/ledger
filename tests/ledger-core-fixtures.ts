@@ -122,6 +122,8 @@ export function commandEnv(home: string): NodeJS.ProcessEnv {
     LEDGER_SCRATCH_ROOT: path.join(home, 'tmp-claude'),
     // So that no clean-up of the scratch runs on after its test, in a HOME the test removes; a test runs clean-scratch itself.
     LEDGER_TEST_NO_BACKGROUND_CLEAN: '1',
+    // Off, so that a write leaves the HOME as tests compare it; a test of the activity log switches it on.
+    LEDGER_ACTIVITY: 'off',
   };
   delete env.CLAUDE_CODE_SESSION_ID;
   // A test run inside a T3 Code thread would otherwise record that thread on every claim.

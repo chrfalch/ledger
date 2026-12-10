@@ -51,6 +51,8 @@ export type TaskBoard = {
   schema: 'ledger.task-board/1';
   /** "owner/name" for a GitHub repo, else its key. */
   repo: string;
+  /** The old keys of the repo that some of its tasks are still filed under, as the activity log names such a task. */
+  aliases?: string[];
   /** The newest `updated` of the repo's tasks, so the same store gives the same board. */
   asOf: string;
   defaultBranch: string;
@@ -292,9 +294,11 @@ function buildBoard(key: string, sources: RepoSources, { rows, isFinished, label
     .map((task) => ({ ...task, pastLimit: true }));
   const shown = [...live, ...retired.slice(0, RETIRED_LIMIT), ...older];
   const colours = colourOfLabels(shown, labelColours);
+  const aliases = [...new Set(mine.map((row) => row.repo).filter((repo) => repo !== key))].sort(byCodeUnit);
   return {
     schema: 'ledger.task-board/1',
     repo: githubSlug ?? key,
+    ...(aliases.length === 0 ? {} : { aliases }),
     asOf: tasks.map((task) => task.updated).sort(byCodeUnit).at(-1) ?? '',
     defaultBranch: sources.defaultBranch,
     retired: { shown: Math.min(retired.length, RETIRED_LIMIT), total: retired.length, limit: RETIRED_LIMIT },

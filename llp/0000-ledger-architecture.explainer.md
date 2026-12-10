@@ -2079,6 +2079,92 @@ Known limits of task records:
   differs, as it opens git storage for writing (`openForMigrate` in
   `tools/ledger/migrate.ts`).
 
+### Activity log
+
+Each machine logs what happened to its tasks in
+`~/.claude/ledger-activity.jsonl`, for the console of `ledger serve`.
+`tools/ledger/activity-log.ts` writes and reads it. The log is outside
+`~/.claude/ledger-data/` and outside every folder of the store that
+`ledger serve` watches, so it is never synced and an append never reloads
+the task list. The server watches the log on its own; see LLP 0003.
+
+A line is one JSON object:
+`{"v":1,"at":<ISO time>,"repo":<repo key>,"slug":<slug>,"source":"command"|"sync","command":<command words>,"exit":<exit code>,"result":<result>}`.
+`result` is a fixed word chosen by the exit code, as the table in
+[Exit codes](#exit-codes) gives its meaning: `ok` (0), `failed` (1),
+`not found or refused` (2), `held or in another repo` (3), `no main line` (4),
+`install failed` (5), `needs operator` (6), and `exit <n>` for any other code.
+It is never the error text, which can hold an argument value such as a path.
+A reader makes `result` again from `exit` and does not take it from the line,
+so no other text there leaves the machine. For the same reason a reader
+drops a line whose `command` is not command names, lowercase words one
+space apart, and leaves out a `host` that is not a host label. [confirmed]
+(tests/ledger-activity.test.ts) A reader skips a line it cannot read and a
+line of another version.
+
+A command line writes the entries when it ends, after its store is closed,
+with its exit code. It writes one for each task whose stored state it changed,
+once for each source:
+
+- `command`: the command wrote a backlog or active ledger, or an archive
+  copy: a create, update, write, removal or move (`noticingChanges` wraps the
+  store the command opens, whatever its storage). The wrapper replaces only
+  the writes and reads every other property from the store itself, so a
+  store whose methods are inherited, a getter or a class's keeps them all.
+  A move logs the task under both repo keys. An archive copy logs the slug
+  its ledger names, as `ledger list` shows it, and only its name when the
+  ledger cannot be read or names no slug: a second retire of `alpha` on one day makes
+  `<date>-alpha-2`, the same name as a copy of `alpha-2`. A conversion of
+  Markdown to a record, label colours, host
+  records, fleet settings and meter logs log nothing. Nor does a storage
+  switch, whose copies go to a store the command does not open as its own.
+- `sync`: a pull of git storage brought in a change of the task's ledger.
+  `ledger store pull`, `ledger store sync`, and the pull of a session start
+  or of a command that found no task note it. The changed tasks are those
+  that `git diff` names between HEAD before the pull and after it, so a
+  commit made here is on both sides and is never logged as a sync. An
+  archive copy's slug is read from the copy at HEAD, or before the pull for
+  one the pull removed, as for a command. One `git cat-file --batch` reads
+  every copy the pull changed, within 2 seconds and the pull's own time
+  limit; a copy it did not read is named by its name. [confirmed]
+  (tests/ledger-activity.test.ts)
+
+A read logs nothing, and nor do `hook` and `statusline` unless they change a
+task. `command` holds only the words that name the command, such as
+`notes stage`, never an argument or option value, so no goal, note or secret
+reaches the log. `hook` is logged as `hook`, without its event.
+
+Before an append, a log over 512 KB is renamed to
+`ledger-activity.jsonl.1`, in place of an older one, so the two stay near
+1 MB. So that two commands that both see the log full never move a fresh log
+over `.1`, a command first renames the log to
+`ledger-activity.jsonl.rotating-<pid>` and moves it on to `.1` only if it is
+still the file it saw full, else back. [confirmed]
+(tests/ledger-activity.test.ts) A log that cannot be written is
+skipped, so logging never fails a command. The log and `.1` are written and
+read only when each is a regular file or a link to one. Each is opened
+without blocking and its type checked on the open file, so a named pipe,
+socket or folder there stops neither a command nor `ledger serve`, and
+nothing can swap the file between the check and the use. [confirmed]
+(tests/ledger-activity.test.ts) `LEDGER_ACTIVITY=off` turns logging off; the tests set it,
+and a test of the log turns it back on.
+
+A reader that follows the log, as `ledger serve` does, keeps a position:
+the file, by device and inode, and the byte after the last whole line it
+read (`readActivityAfter`). When the log is another file, the rest of the
+old one is read from `.1` and the new one from its start. An offset that is
+no byte of the file reads it from its start, as for a log rewritten in place.
+A log rotated twice between two reads loses the rest of the first and all of
+the second. [confirmed] (tests/ledger-activity.test.ts)
+
+Known limits [inferred]: a third command that starts a log in the instant
+another gives a log back loses its lines to it, and a reader that read those
+lines then reads the log given back from its start again. A new file that
+reuses the inode number of the file a reader was in is taken for that file,
+and read on from the old offset. A command that dies between its two
+renames leaves `ledger-activity.jsonl.rotating-<pid>`, which nothing reads
+or removes.
+
 ## Task life today
 
 1. `ledger task new` writes a backlog ledger from the template.
