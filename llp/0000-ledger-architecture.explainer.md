@@ -2084,8 +2084,9 @@ Known limits of task records:
 Each machine logs what happened to its tasks in
 `~/.claude/ledger-activity.jsonl`, for the console of `ledger serve`.
 `tools/ledger/activity-log.ts` writes and reads it. The log is outside
-`~/.claude/ledger-data/` and outside every folder `ledger serve` watches, so
-it is never synced and an append never reloads the task list.
+`~/.claude/ledger-data/` and outside every folder of the store that
+`ledger serve` watches, so it is never synced and an append never reloads
+the task list. The server watches the log on its own; see LLP 0003.
 
 A line is one JSON object:
 `{"v":1,"at":<ISO time>,"repo":<repo key>,"slug":<slug>,"source":"command"|"sync","command":<command words>,"exit":<exit code>,"result":<result>}`.
@@ -2116,9 +2117,29 @@ reaches the log. `hook` is logged as `hook`, without its event.
 
 Before an append, a log over 512 KB is renamed to
 `ledger-activity.jsonl.1`, in place of an older one, so the two stay near
-1 MB. A log that cannot be written is skipped, so logging never fails a
-command. `LEDGER_ACTIVITY=off` turns logging off; the tests set it, and a
-test of the log turns it back on.
+1 MB. So that two commands that both see the log full never move a fresh log
+over `.1`, a command first renames the log to
+`ledger-activity.jsonl.rotating-<pid>` and moves it on to `.1` only if it is
+still the file it saw full, else back. [confirmed]
+(tests/ledger-activity.test.ts) A log that cannot be written is
+skipped, so logging never fails a command. `LEDGER_ACTIVITY=off` turns logging off; the tests set it,
+and a test of the log turns it back on.
+
+A reader that follows the log, as `ledger serve` does, keeps a position:
+the file, by device and inode, and the byte after the last whole line it
+read (`readActivityAfter`). When the log is another file, the rest of the
+old one is read from `.1` and the new one from its start. An offset that is
+no byte of the file reads it from its start, as for a log rewritten in place.
+A log rotated twice between two reads loses the rest of the first and all of
+the second. [confirmed] (tests/ledger-activity.test.ts)
+
+Known limits [inferred]: a third command that starts a log in the instant
+another gives a log back loses its lines to it, and a reader that read those
+lines then reads the log given back from its start again. A new file that
+reuses the inode number of the file a reader was in is taken for that file,
+and read on from the old offset. A command that dies between its two
+renames leaves `ledger-activity.jsonl.rotating-<pid>`, which nothing reads
+or removes.
 
 ## Task life today
 

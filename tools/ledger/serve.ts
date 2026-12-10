@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
+import { activityLogFile, readActivityAfter, type ActivityEntry, type ActivityPosition } from './activity-log.js';
 import { boardRows, buildBoards, liveRepos, repoKeyOf, type RepoSources, type TaskBoard } from './board.js';
 import { localBoardSources, type BoardSources } from './board-sources.js';
 import { clonePaths } from './clone.js';
@@ -28,6 +29,9 @@ const MAX_GH_RUNS = 2;
 const PULL_EVERY_MS = 60_000;
 const PR_EVERY_MS = 180_000;
 const DEBOUNCE_MS = 500;
+/** Shorter than DEBOUNCE_MS: an append reads one file, and the console should feel live. */
+const ACTIVITY_DELAY_MS = 150;
+const ACTIVITY_HELD = 200;
 /** A gh that hangs would hold one of the two gh slots, and with it every later PR poll. */
 const GH_TIMEOUT_MS = 30_000;
 const MAX_BODY_BYTES = 16 * 1024;
@@ -52,8 +56,11 @@ export type PrChange = { repo: string; slug: string; url: string; state: string;
 
 /** Calls `callback` once after `ms`, unless the function it gives back is called first. */
 export type Schedule = (callback: () => void, ms: number) => () => void;
-/** Watches `target` and everything under it; `file` is the changed path relative to it, when the platform says. */
-export type PathWatcher = (target: string, onChange: (file?: string) => void, onError: (error: Error) => void) => { close(): void };
+/**
+ * Watches `target` and everything under it, or with `recursive` false the folder `target` and its own entries alone;
+ * `file` is the changed path relative to it, when the platform says.
+ */
+export type PathWatcher = (target: string, onChange: (file?: string) => void, onError: (error: Error) => void, recursive?: boolean) => { close(): void };
 
 export type ChangeOptions = {
   /** What the store keeps its tasks in: `storePaths` of the server's home. */
@@ -74,6 +81,8 @@ export type ChangeOptions = {
    * With it, hello and snapshot carry `boards`, the task board of each of those repos by its key, beside `tasks`.
    */
   boardSources?: BoardSources;
+  /** With it, hello carries the last 200 entries of this home's activity log, and each entry added later is sent as `activity`. */
+  activityHome?: string;
 };
 
 export type LedgerServer = {
@@ -258,7 +267,7 @@ const scheduleTimeout: Schedule = (callback, ms) => {
   return () => clearTimeout(timer);
 };
 
-const watchRecursively: PathWatcher = (target, onChange, onError) => watch(target, { recursive: true }, (_event, file) => onChange(file ?? undefined)).on('error', onError);
+const watchPaths: PathWatcher = (target, onChange, onError, recursive = true) => watch(target, { recursive }, (_event, file) => onChange(file ?? undefined)).on('error', onError);
 
 /** Runs at most `max` pieces of work at once, and the rest in the order they came; once `signal` aborts, it refuses those waiting and any new. */
 function limiter(max: number, signal: AbortSignal): <T>(work: () => Promise<T>) => Promise<T> {
@@ -356,6 +365,8 @@ type Followed = {
   loaded: () => Promise<void>;
   /** Listed tasks with the review state that the last PR poll gives each, as the held list carries them. */
   withReviewStates: (tasks: unknown[]) => unknown[];
+  /** The last entries of the activity log, oldest first; undefined when the server follows no log. */
+  activity?: () => ActivityEntry[];
 };
 
 const unfollowed: Followed = { snapshot: () => undefined, loaded: () => Promise.resolve(), withReviewStates: (tasks) => tasks };
@@ -368,7 +379,7 @@ const unfollowed: Followed = { snapshot: () => undefined, loaded: () => Promise.
  * the task done, until done goes through, and sends each try as `write`. Stops every timer, watcher and write once `signal` aborts.
  */
 function followChanges(
-  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, firstPrPollMs = prEveryMs, debounceMs = DEBOUNCE_MS, watchPath = watchRecursively, schedule = scheduleTimeout, boardSources }: ChangeOptions,
+  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, firstPrPollMs = prEveryMs, debounceMs = DEBOUNCE_MS, watchPath = watchPaths, schedule = scheduleTimeout, boardSources, activityHome }: ChangeOptions,
   { cli, broadcast, signal }: Background,
 ): Followed {
   const timers = new Set<() => void>();
@@ -659,7 +670,58 @@ function followChanges(
     snapshot: () => held && { version: held.version, ...held.shown },
     loaded: () => (held === undefined ? (refreshing ?? refresh()) : Promise.resolve()),
     withReviewStates,
+    activity: activityHome === undefined ? undefined : followActivity(activityHome, { watchPath, schedule, report }, { broadcast, signal }),
   };
+}
+
+/**
+ * Holds the last 200 entries of the activity log of `home` and sends each entry added later as `activity`, a short
+ * while after the log changes. It watches the log's folder alone rather than the log: the log may not exist yet, and a
+ * rotation renames it. The store watch never sees the log, so an append reads no task list.
+ */
+function followActivity(
+  home: string,
+  { watchPath, schedule, report }: { watchPath: PathWatcher; schedule: Schedule; report: (what: string, error: unknown) => void },
+  { broadcast, signal }: Pick<Background, 'broadcast' | 'signal'>,
+): () => ActivityEntry[] {
+  const file = activityLogFile(home);
+  const folder = path.dirname(file);
+  const names = new Set([path.basename(file), `${path.basename(file)}.1`]);
+  let recent: ActivityEntry[] = [];
+  let position: ActivityPosition | undefined;
+  let cancelRead: (() => void) | undefined;
+  const hold = (): ActivityEntry[] => {
+    const { entries, position: next } = readActivityAfter(home, position);
+    position = next;
+    recent = [...recent, ...entries].slice(-ACTIVITY_HELD);
+    return entries;
+  };
+  // Holding and sending in one step, so that a stream gets each entry either in its hello or as an event, never both.
+  const read = (): void => {
+    cancelRead = undefined;
+    if (!signal.aborted) for (const entry of hold()) broadcast('activity', entry);
+  };
+  const changed = (name?: string): void => {
+    if (name === undefined || names.has(name)) cancelRead ??= schedule(read, ACTIVITY_DELAY_MS);
+  };
+  try {
+    const watcher = watchPath(
+      folder,
+      changed,
+      (error) => {
+        report(`Stopped watching ${folder}`, error);
+        watcher.close();
+      },
+      false,
+    );
+    signal.addEventListener('abort', () => watcher.close(), { once: true });
+  } catch (error) {
+    report(`Not watching ${folder}`, error);
+  }
+  signal.addEventListener('abort', () => cancelRead?.(), { once: true });
+  // After the watch starts, so that an append between the two is read now or after its change.
+  hold();
+  return () => recent;
 }
 
 const showArgs = ({ repo, slug }: TaskName): string[] => ['show', `--repo=${repo}`, '--no-pr-check', '--json', '--', slug];
@@ -962,7 +1024,7 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
     sendJson(response, 200, { ok: true, added: stringsIn(add?.added), removed: stringsIn(remove?.removed), labels: stringsIn((remove ?? add)?.labels) });
   };
 
-  /** Sends hello with the task list each later snapshot is compared with, so a page needs no GET /tasks before it. */
+  /** Sends hello with the task list each later snapshot is compared with, and the activity each later `activity` event follows, so a page needs no GET /tasks before it. */
   const openStream = async (response: ServerResponse): Promise<void> => {
     response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store' }).flushHeaders();
     let open = true;
@@ -974,7 +1036,8 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
     if (!open || stopping.signal.aborted) return;
     // In one step with the read of the list, so that no snapshot can be sent between hello and the stream's first event.
     streams.add(response);
-    response.write(eventText('hello', { pid: process.pid, startedAt, version: 0, ...followed.snapshot() }));
+    const activity = followed.activity?.();
+    response.write(eventText('hello', { pid: process.pid, startedAt, version: 0, ...followed.snapshot(), ...(activity === undefined ? {} : { activity }) }));
   };
 
   const page: PageBuild | undefined = typeof webDist === 'string' ? () => Promise.resolve(webDist) : webDist;
@@ -1077,7 +1140,7 @@ export async function serve({ port, home, cwd, env, print }: { port: number; hom
       port,
       lockPath: serverLockPath(home),
       run: cliRunner({ cwd, env }),
-      changes: { storePaths: storePaths(home), print, gh: ghRunner(env), firstPrPollMs: 0, boardSources: localBoardSources(env) },
+      changes: { storePaths: storePaths(home), print, gh: ghRunner(env), firstPrPollMs: 0, boardSources: localBoardSources(env), activityHome: home },
       webDist: pageBuilder({ cache: pageCache(home), print, env }),
       hub: hubListener(home, port),
     });

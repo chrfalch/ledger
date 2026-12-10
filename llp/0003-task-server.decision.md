@@ -31,6 +31,14 @@ takes no `--no-pr-check`. It never reads store files with rules of
 its own, so the store format stays private to the CLI. [observed] (operator,
 task goal)
 
+One exception: the server reads the activity log,
+`~/.claude/ledger-activity.jsonl` (LLP 0000, Activity log), itself, as a
+second local source beside the CLI. The log is not the store. It is an
+append-only file of this machine that never syncs, and
+`tools/ledger/activity-log.ts`, the module the CLI writes it with, also reads
+it for the server, so no rule of its format is written twice. See Activity
+stream below. [observed] (tools/ledger/serve.ts)
+
 `--no-pr-check` exists for the server. Plain `ledger list` and `ledger show`
 ask GitHub about each task's PR and can mark it done (`markMergedDone`). A
 server that polls would otherwise write on every read. [observed]
@@ -87,10 +95,41 @@ repo's PR list reaches open pages at the next PR poll. [observed]
 (tools/ledger/serve.ts)
 A page needs only `/events`: the `hello` event carries the task list that
 each later `snapshot` is compared with, read first if the server has none
-yet. A page that read `GET /tasks` and then opened `/events` could miss a
-change made between the two.
+yet, and the recent activity that each later `activity` event follows. A
+page that read `GET /tasks` and then opened `/events` could miss a change
+made between the two.
 Webhooks (GitHub through a relay or Tailscale Funnel) stay a later option and
 are unverified. [observed] (operator, 2026-12-02)
+
+### Activity stream
+
+The server streams the activity log to pages, for the console. `hello`
+carries `activity`: the last 200 entries of `ledger-activity.jsonl.1` and the
+log, oldest first, each of the fields of an entry alone: a key the log
+holds beyond them is dropped. Each entry added later goes out
+as an `activity` event whose data is the entry, one event per entry, in
+order. The server adds an entry to those it holds and sends it in one step,
+so a page that opens `/events` gets each entry once, in `hello` or as an
+event. [confirmed] (tests/ledger-serve-changes.test.ts)
+
+It watches the log's folder, `~/.claude`, without its subfolders, apart from
+the store watch. It does not watch the log file itself: the log may not
+exist yet, and a rotation renames it. A change to the log or to `.1` reads
+the log about 150 ms later, so a burst of appends is one read. [observed]
+(serve.ts) The store watch never sees the log, so an append reads no task
+list and sends no `snapshot`. The server keeps its own position in the log
+and reads on with `readActivityAfter`, which follows a rotation (LLP 0000,
+Activity log). A line that is no entry is skipped, and a log that cannot be
+read sends nothing until it can be read again. [confirmed]
+(tests/ledger-serve-changes.test.ts) A watch that reports an error is
+closed and not restarted, as the store watch is, so the stream stops until
+the server restarts. [observed] (serve.ts)
+
+The stream goes to every page, including pages on other devices through the
+Tailscale hub (Who can reach it, below). An entry can leave this machine.
+That is why the log holds only the command words, never an argument or
+option value, and why an entry is rebuilt from its known fields before it
+is sent. [observed] (activity-log.ts)
 
 ### Review state
 

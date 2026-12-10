@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, copyFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { activityLogFile, readActivityAfter, readRecentActivity, taskOfClonePath, type ActivityEntry } from '../tools/ledger/activity-log.js';
+import { activityLogFile, readActivityAfter, readRecentActivity, rotateActivityLog, taskOfClonePath, type ActivityEntry } from '../tools/ledger/activity-log.js';
 import { fail } from '../tools/ledger/failure.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { REPO } from './helpers.js';
@@ -173,49 +173,180 @@ test('readRecentActivity reads the log alone when there is no ledger-activity.js
   );
 });
 
-test('readActivityAfter gives the entries after a byte offset and the offset to read from next', (t) => {
+test('readActivityAfter gives the entries after a position and the position to read from next', (t) => {
   const h = home(t);
   const file = activityLogFile(h);
-  assert.deepEqual(readActivityAfter(h, 0), { entries: [], offset: 0 });
+  assert.deepEqual(readActivityAfter(h), { entries: [], position: undefined });
 
   writeFileSync(file, entry({ slug: 'one' }) + 'garbage\n' + entry({ slug: 'two' }));
-  const first = readActivityAfter(h, 0);
+  const first = readActivityAfter(h);
   assert.deepEqual(
     first.entries.map(({ slug }) => slug),
     ['one', 'two'],
   );
-  assert.equal(first.offset, statSync(file).size);
-  assert.deepEqual(readActivityAfter(h, first.offset), { entries: [], offset: first.offset });
+  assert.equal(first.position?.offset, statSync(file).size);
+  assert.deepEqual(readActivityAfter(h, first.position), { entries: [], position: first.position });
 
   // A line still being written is left for the next read.
   const three = entry({ slug: 'three' });
   appendFileSync(file, three + three.slice(0, 20));
-  const second = readActivityAfter(h, first.offset);
+  const second = readActivityAfter(h, first.position);
   assert.deepEqual(
     second.entries.map(({ slug }) => slug),
     ['three'],
   );
-  assert.equal(second.offset, first.offset + Buffer.byteLength(three));
+  assert.equal(second.position?.offset, (first.position?.offset ?? 0) + Buffer.byteLength(three));
   appendFileSync(file, three.slice(20));
   assert.deepEqual(
-    readActivityAfter(h, second.offset).entries.map(({ slug }) => slug),
+    readActivityAfter(h, second.position).entries.map(({ slug }) => slug),
     ['three'],
   );
 });
 
-test('readActivityAfter reads from the start of a log shorter than the offset, as after a rotation', (t) => {
+test('readActivityAfter with no position reads ledger-activity.jsonl.1 and then the log', (t) => {
   const h = home(t);
   const file = activityLogFile(h);
-  writeFileSync(file, entry({ slug: 'one' }).repeat(5));
-  const { offset } = readActivityAfter(h, 0);
-  writeFileSync(`${file}.1`, readFileSync(file));
-  writeFileSync(file, entry({ slug: 'new' }));
-  const after = readActivityAfter(h, offset);
+  writeFileSync(`${file}.1`, entry({ slug: 'one' }));
+  assert.deepEqual(
+    readActivityAfter(h).entries.map(({ slug }) => slug),
+    ['one'],
+  );
+  writeFileSync(file, entry({ slug: 'two' }));
+  const { entries, position } = readActivityAfter(h);
+  assert.deepEqual(
+    entries.map(({ slug }) => slug),
+    ['one', 'two'],
+  );
+  assert.equal(position?.offset, statSync(file).size);
+});
+
+test('readActivityAfter reads a log that is not the one it read from its start, after the rest of that one from ledger-activity.jsonl.1', (t) => {
+  const h = home(t);
+  const file = activityLogFile(h);
+  writeFileSync(file, entry({ slug: 'one' }));
+  const { position } = readActivityAfter(h);
+  appendFileSync(file, entry({ slug: 'two' }));
+  renameSync(file, `${file}.1`);
+  // Longer than the offset, so only the file's identity tells that it is another log.
+  writeFileSync(file, ['three', 'four', 'five'].map((slug) => entry({ slug })).join(''));
+  const after = readActivityAfter(h, position);
   assert.deepEqual(
     after.entries.map(({ slug }) => slug),
+    ['two', 'three', 'four', 'five'],
+  );
+  assert.equal(after.position?.offset, statSync(file).size);
+  assert.deepEqual(readActivityAfter(h, after.position).entries, []);
+});
+
+test('readActivityAfter reads the rest of a log rotated before the next was written, then the next from its start', (t) => {
+  const h = home(t);
+  const file = activityLogFile(h);
+  writeFileSync(file, entry({ slug: 'one' }));
+  const { position } = readActivityAfter(h);
+  appendFileSync(file, entry({ slug: 'two' }));
+  renameSync(file, `${file}.1`);
+  const rotated = readActivityAfter(h, position);
+  assert.deepEqual(
+    rotated.entries.map(({ slug }) => slug),
+    ['two'],
+  );
+  writeFileSync(file, entry({ slug: 'three' }));
+  assert.deepEqual(
+    readActivityAfter(h, rotated.position).entries.map(({ slug }) => slug),
+    ['three'],
+  );
+});
+
+test('readActivityAfter loses the rest of a log rotated twice since it read it, and reads nothing twice', (t) => {
+  const h = home(t);
+  const file = activityLogFile(h);
+  writeFileSync(file, entry({ slug: 'one' }));
+  const { position } = readActivityAfter(h);
+  appendFileSync(file, entry({ slug: 'lost' }));
+  renameSync(file, `${file}.1`);
+  writeFileSync(file, entry({ slug: 'also-lost' }));
+  renameSync(file, `${file}.1`);
+  writeFileSync(file, entry({ slug: 'three' }));
+  assert.deepEqual(
+    readActivityAfter(h, position).entries.map(({ slug }) => slug),
+    ['three'],
+  );
+});
+
+test('readActivityAfter reads the log from its start for an offset that is no whole byte count within it, as for a log rewritten in place', (t) => {
+  const h = home(t);
+  const file = activityLogFile(h);
+  writeFileSync(file, entry({ slug: 'one' }) + entry({ slug: 'two' }));
+  const { position } = readActivityAfter(h);
+  assert.ok(position !== undefined);
+  for (const offset of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, position.offset + 1]) {
+    const after = readActivityAfter(h, { ...position, offset });
+    assert.deepEqual(
+      after.entries.map(({ slug }) => slug),
+      ['one', 'two'],
+      String(offset),
+    );
+    assert.deepEqual(after.position, position, String(offset));
+  }
+  writeFileSync(file, entry({ slug: 'new' }));
+  assert.deepEqual(
+    readActivityAfter(h, position).entries.map(({ slug }) => slug),
     ['new'],
   );
-  assert.equal(after.offset, statSync(file).size);
+});
+
+test('an entry read from the log holds only the fields of an entry, as entries reach other devices', (t) => {
+  const h = home(t);
+  writeFileSync(activityLogFile(h), `${entry({ slug: 'one' }).trimEnd().slice(0, -1)},"goal":"A secret goal.","args":["--goal"]}\n${entry({ slug: 'two', host: 'other-mac' })}`);
+  assert.deepEqual(readActivityAfter(h).entries, [
+    { v: 1, at: '2026-12-01T10:00:00.000Z', repo: 'github.com/me/app', slug: 'one', source: 'command', command: 'notes note', exit: 0, result: 'ok' },
+    { v: 1, at: '2026-12-01T10:00:00.000Z', repo: 'github.com/me/app', slug: 'two', source: 'command', command: 'notes note', exit: 0, result: 'ok', host: 'other-mac' },
+  ]);
+});
+
+test('readActivityAfter skips a log it cannot read', (t) => {
+  const h = home(t);
+  mkdirSync(activityLogFile(h));
+  assert.deepEqual(readActivityAfter(h), { entries: [], position: undefined });
+});
+
+/** The names of the log, ledger-activity.jsonl.1 and anything else of the log's in its folder. */
+const logFiles = (h: string): string[] =>
+  readdirSync(path.dirname(activityLogFile(h)))
+    .filter((name) => name.startsWith(path.basename(activityLogFile(h))))
+    .sort();
+
+test('rotateActivityLog renames the log it was given to ledger-activity.jsonl.1, in place of an older one', (t) => {
+  const h = home(t);
+  const file = activityLogFile(h);
+  writeFileSync(`${file}.1`, entry({ slug: 'oldest' }));
+  writeFileSync(file, entry({ slug: 'old' }));
+  rotateActivityLog(h, statSync(file, { bigint: true }));
+  assert.equal(readFileSync(`${file}.1`, 'utf8'), entry({ slug: 'old' }));
+  assert.deepEqual(logFiles(h), ['ledger-activity.jsonl.1']);
+});
+
+test('rotateActivityLog keeps a log that another process wrote after it rotated the one given, so that one stays in ledger-activity.jsonl.1', (t) => {
+  const h = home(t);
+  const file = activityLogFile(h);
+  writeFileSync(file, entry({ slug: 'full' }));
+  const seen = statSync(file, { bigint: true });
+  // Another process saw the same full log, rotated it first and wrote a fresh one.
+  renameSync(file, `${file}.1`);
+  writeFileSync(file, entry({ slug: 'fresh' }));
+  const fresh = statSync(file, { bigint: true }).ino;
+
+  rotateActivityLog(h, seen);
+  assert.equal(readFileSync(`${file}.1`, 'utf8'), entry({ slug: 'full' }));
+  assert.equal(readFileSync(file, 'utf8'), entry({ slug: 'fresh' }));
+  assert.equal(statSync(file, { bigint: true }).ino, fresh, 'the same file, so a reader keeps its place in it');
+  assert.deepEqual(logFiles(h), ['ledger-activity.jsonl', 'ledger-activity.jsonl.1']);
+
+  // Rotated by another process that has not written a fresh log yet: nothing to do.
+  renameSync(file, `${file}.1`);
+  rotateActivityLog(h, seen);
+  assert.equal(readFileSync(`${file}.1`, 'utf8'), entry({ slug: 'fresh' }));
+  assert.deepEqual(logFiles(h), ['ledger-activity.jsonl.1']);
 });
 
 test('taskOfClonePath maps a record or Markdown ledger of the git clone to its repo and slug, and anything else to nothing', () => {

@@ -520,7 +520,8 @@ async function run(argv: string[], io: RunInputs): Promise<number> {
       exit = await commandLine(argv, io);
       return exit;
     } finally {
-      // After commandLine closed the store, so each entry stands for a change git storage has committed.
+      // After commandLine closed the store. Each entry is a change the store wrote, not one git storage has committed: a
+      // commit that fails at close only warns, leaves the exit code as it was, and is made by the next command or sync.
       activity?.log(io.home, io.clock.now(), exit);
     }
   });

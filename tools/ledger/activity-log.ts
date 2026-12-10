@@ -1,5 +1,5 @@
 // @ref LLP 0000#activity-log — one line per change to a task's stored state, for the console of ledger serve.
-import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readSync, renameSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { repoOf } from './file-store.js';
 import { parseArchiveName } from './paths.js';
@@ -71,9 +71,33 @@ function appendActivity(home: string, entries: readonly ActivityEntry[]): void {
   try {
     const file = activityLogFile(home);
     mkdirSync(path.dirname(file), { recursive: true });
-    if ((statSync(file, { throwIfNoEntry: false })?.size ?? 0) > ROTATE_BYTES) renameSync(file, rotatedFile(home));
+    const seen = statSync(file, { bigint: true, throwIfNoEntry: false });
+    if (seen !== undefined && seen.size > ROTATE_BYTES) rotateActivityLog(home, seen);
     appendFileSync(file, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(''));
   } catch {}
+}
+
+type FileIdentity = { dev: bigint; ino: bigint };
+
+const identityOf = ({ dev, ino }: FileIdentity): string => `${dev}:${ino}`;
+
+/**
+ * Renames the log, the file `seen`, to ledger-activity.jsonl.1. Two processes can both see it full, and the second must
+ * not move the first one's fresh log over it in .1: so the log is taken under a name of this process's own first, and
+ * given back unless it is still `seen`.
+ */
+export function rotateActivityLog(home: string, seen: FileIdentity): void {
+  const file = activityLogFile(home);
+  // One process rotates one file at a time, so its id makes the name its own.
+  const taken = `${file}.rotating-${process.pid}`;
+  try {
+    renameSync(file, taken);
+  } catch (error) {
+    // Another process rotated it, and has not started the next log yet.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  renameSync(taken, identityOf(statSync(taken, { bigint: true })) === identityOf(seen) ? rotatedFile(home) : file);
 }
 
 /**
@@ -128,9 +152,9 @@ export function taskOfClonePath(file: string): { repo: string; slug: string } | 
   return slug === undefined ? undefined : { repo: repoOf(folder), slug };
 }
 
-const SOURCES: ReadonlySet<unknown> = new Set<ActivitySource>(['command', 'sync']);
+const isSource = (value: unknown): value is ActivitySource => value === 'command' || value === 'sync';
 
-/** `line` as an entry; undefined for a line that is no entry of this version. */
+/** `line` as an entry, of its entry fields alone, as entries reach other devices; undefined for a line that is no entry of this version. */
 function parsedEntry(line: string): ActivityEntry | undefined {
   let value: unknown;
   try {
@@ -140,46 +164,73 @@ function parsedEntry(line: string): ActivityEntry | undefined {
   }
   if (typeof value !== 'object' || value === null) return undefined;
   const entry = value as Record<string, unknown>;
-  const strings = ['at', 'repo', 'slug', 'command', 'result'].every((field) => typeof entry[field] === 'string');
-  const fits = entry.v === 1 && strings && SOURCES.has(entry.source) && Number.isInteger(entry.exit) && (entry.host === undefined || typeof entry.host === 'string');
-  return fits ? (entry as ActivityEntry) : undefined;
+  const { at, repo, slug, source, command, exit, result, host } = entry;
+  if (entry.v !== 1 || typeof at !== 'string' || typeof repo !== 'string' || typeof slug !== 'string' || typeof command !== 'string' || typeof result !== 'string') return undefined;
+  if (!isSource(source) || typeof exit !== 'number' || !Number.isInteger(exit) || (host !== undefined && typeof host !== 'string')) return undefined;
+  return { v: 1, at, repo, slug, source, command, exit, result, ...(host === undefined ? {} : { host }) };
 }
 
 const entriesIn = (text: string): ActivityEntry[] => text.split('\n').flatMap((line) => parsedEntry(line) ?? []);
 
-function textOf(file: string): string {
+/** How far a reader has read: in the file `identity` names, by device and inode, to the byte `offset`. */
+export type ActivityPosition = { identity: string; offset: number };
+
+type FileRead = ActivityPosition & { entries: ActivityEntry[] };
+
+/**
+ * The whole lines of `file` from the byte `startOf` gives for the file found there, and the offset after them; undefined
+ * where `startOf` gives undefined, and for a file that is missing or cannot be read.
+ */
+function readFrom(file: string, startOf: (identity: string, size: number) => number | undefined): FileRead | undefined {
+  let fd: number;
   try {
-    return readFileSync(file, 'utf8');
+    fd = openSync(file, 'r');
   } catch {
-    return '';
+    return undefined;
   }
+  try {
+    const stats = fstatSync(fd, { bigint: true });
+    const identity = identityOf(stats);
+    const size = Number(stats.size);
+    const start = startOf(identity, size);
+    if (start === undefined) return undefined;
+    const bytes = Buffer.alloc(size - start);
+    const read = readSync(fd, bytes, 0, bytes.length, start);
+    // A line still being written is left for the next read.
+    const whole = bytes.subarray(0, bytes.subarray(0, read).lastIndexOf(0x0a) + 1);
+    return { identity, offset: start + whole.length, entries: entriesIn(whole.toString('utf8')) };
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** `offset` where it is a byte of a file of `size` bytes; else 0, as a file shorter than the offset was rewritten in place. */
+const startIn = (offset: number, size: number): number => (Number.isSafeInteger(offset) && offset >= 0 && offset <= size ? offset : 0);
+
+/**
+ * The entries after `after`, and the position to read from next; with no position, every entry of
+ * ledger-activity.jsonl.1 and the log. A log that is not the file `after` names was rotated: the rest of that file is
+ * read from .1, and the new log from its start. If the log was rotated twice since `after`, the rest of the file it
+ * names and all of the log in between are lost. A new file that reuses the inode of the one `after` names is taken for
+ * that one, and read on from its offset.
+ */
+export function readActivityAfter(home: string, after?: ActivityPosition): { entries: ActivityEntry[]; position: ActivityPosition | undefined } {
+  const log = readFrom(activityLogFile(home), (identity, size) => (identity === after?.identity ? startIn(after.offset, size) : 0));
+  const positionOf = (read: FileRead): ActivityPosition => ({ identity: read.identity, offset: read.offset });
+  if (log !== undefined && log.identity === after?.identity) return { entries: log.entries, position: positionOf(log) };
+  // Opened after the log, so a rotation in between leaves .1 the log just read, which is then not read twice.
+  const rotated = readFrom(rotatedFile(home), (identity, size) => {
+    if (identity === log?.identity) return undefined;
+    if (after === undefined) return 0;
+    return identity === after.identity ? startIn(after.offset, size) : undefined;
+  });
+  const last = log ?? rotated;
+  return { entries: [...(rotated?.entries ?? []), ...(log?.entries ?? [])], position: last === undefined ? after : positionOf(last) };
 }
 
 /** The last `count` entries of ledger-activity.jsonl.1 and the log together, oldest first. */
 export function readRecentActivity(home: string, count: number): ActivityEntry[] {
-  if (count <= 0) return [];
-  return [...entriesIn(textOf(rotatedFile(home))), ...entriesIn(textOf(activityLogFile(home)))].slice(-count);
-}
-
-/**
- * The entries of the log after byte `offset`, and the offset after the last whole line, from which to read next: a
- * line still being written is left for then. A log shorter than `offset` was rotated, so it is read from its start.
- */
-export function readActivityAfter(home: string, offset: number): { entries: ActivityEntry[]; offset: number } {
-  let fd: number;
-  try {
-    fd = openSync(activityLogFile(home), 'r');
-  } catch {
-    return { entries: [], offset: 0 };
-  }
-  try {
-    const { size } = fstatSync(fd);
-    const start = offset <= size ? offset : 0;
-    const bytes = Buffer.alloc(size - start);
-    const read = readSync(fd, bytes, 0, bytes.length, start);
-    const whole = bytes.subarray(0, bytes.subarray(0, read).lastIndexOf(0x0a) + 1);
-    return { entries: entriesIn(whole.toString('utf8')), offset: start + whole.length };
-  } finally {
-    closeSync(fd);
-  }
+  return count <= 0 ? [] : readActivityAfter(home).entries.slice(-count);
 }

@@ -10,8 +10,8 @@ import { systemClock, type Clock } from './clock.js';
 export type RunIo = { env: NodeJS.ProcessEnv; console: Console; clock: Clock; activity?: RunActivity };
 
 // Run-scoped rather than passed down: most of the code that reads these has no Context, git calls in particular. Only
-// env, console and clock are kept apart per run; the time limits and caches each run resets are shared, so runs in one
-// process must not overlap in time.
+// env, console, clock and activity are kept apart per run; the time limits and caches each run resets are shared, so
+// runs in one process must not overlap in time.
 const current = new AsyncLocalStorage<RunIo>();
 
 export const inRun = <T>(io: RunIo, run: () => T): T => current.run(io, run);
