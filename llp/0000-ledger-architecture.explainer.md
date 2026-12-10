@@ -433,6 +433,10 @@ or all physical cores where there are no performance cores. Elsewhere,
 bytes. A measurement that fails leaves its field out. The test variables
 `LEDGER_TEST_CHIP`, `LEDGER_TEST_PERF_CORES` and `LEDGER_TEST_MEMORY_GB` stand
 in for a measurement when they are set, and an empty one leaves the field out.
+The record holds `reposFolder`, the absolute folder `ledger go` clones into
+on that machine (`readReposFolder`), so that another machine can tell T3
+where to clone a repo there; an invalid setting leaves it out. `setThisHostServeHub`
+sets it too, so a record an older ledger wrote gets it on that write as well.
 The record also holds `ledgerCommit`, the short commit of the ledger checkout
 the CLI runs from, read with one `git rev-parse` there; a deploy changes it, so
 the next session start writes the record again. `LEDGER_TEST_COMMIT` stands in
@@ -467,7 +471,9 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    command, and `writeLiveData` in `tools/ledger/dispatch.ts` writes the live
    file, `~/.claude/ledger-live.json`:
    `{writtenAt, here, environments: {<id>: {reachable, busy, projects: [{id,
-   repoKey}]}}}`. `readLiveData` returns it only for 5 minutes after
+   repoKey, title?, projectIcon?, faviconPath?}]}}}`. `parseLiveData` drops
+   a null title, icon or favicon path, which T3 gives for a project with
+   none. `readLiveData` returns it only for 5 minutes after
    `writtenAt`. Outside T3, nothing is written and go starts the task here.
 2. `ledger dispatch pick` calls `pickMachine` in `tools/ledger/dispatch.ts`
    with the host records, `readDispatchSettings` in
@@ -508,7 +514,8 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    machine left out with its first reason, and a hard reason comes before
    a soft one. A hard reason means T3 cannot launch there: no T3
    environment id, not in `dispatch.hosts`, no `runtimeMode`, no live T3
-   data, a T3 link that is not reachable, no T3 project for the repo, or a
+   data, a T3 link that is not reachable, no T3 project for the repo and no
+   way to set one up, or a
    stale record, which counts only while its environment is not reachable.
    A soft reason leaves the machine able to launch: disabled by the
    operator, which comes first, an away window, low
@@ -516,6 +523,25 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    a heavy task. `overridable` lists each machine left out only for soft
    reasons, with its full pick and the reason, so that a machine the
    operator names can start the task (D80 in LLP 0001).
+   A remote pick names `projectId`, its T3 project of the repo, or, when it
+   has none, `setup` (`ProjectSetup`, D84 in LLP 0001). `projectSetup` in
+   `remoteSelection` builds it: `repoKeys`, the key and its aliases in
+   lowercase, the key first, and `workspaceRoot` with `clone`.
+   `workspaceOn` takes the machine's checkout from its record's `repos`,
+   with `clone` false, else `cloneFolder(reposFolder, key)`, the folder
+   `ledger go` would clone to, with `clone` true and `cloneUrl` from the
+   repo key. `title`, `projectIcon` and `faviconPath` come from the repo's
+   project in another environment, this machine's first, and the title
+   falls back to the repo name. A `faviconPath` that is absolute, or that
+   climbs out of the repo after `path.normalize`, is dropped, as it names a
+   file on the source machine. When the machine cannot get a setup, the
+   reason is `no T3 project for <key>, and <key> has no remote to clone`,
+   `..., and its repos folder is unknown (its ledger is older than this
+   check, or its reposFolder setting is invalid)`, or `..., and <key> names
+   no folder inside its repos folder <reposFolder>`. A repo with no remote
+   is one the pick's `noRemote` marks, or whose key is a folder name, no
+   repo key, or an absolute path: a remote that is a local path or a
+   `file://` URL exists only on its own machine.
 3. `startGo` in `mods/ledger/hooks/register.ts` writes `ledger.goStart`
    with phase `start` after its checks. The add-on's `state.set` hook on
    that key calls `takeGoStart` in `mods/ledger-t3/hooks/dispatch.ts`, which
@@ -561,7 +587,37 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    stops /ledger:go with a message that offers a retry or `--here`. When T3
    cannot list the links, go starts the task here.
    A `--here` run uses the offer up and starts here. A `--dispatch` run
-   stops with the text of the launch: `launchT3Thread` in `t3.ts` calls
+   stops with the text of the launch. Every launch goes through
+   `launchPassed` in `dispatch.ts`. For a site with `setup`, it first runs
+   `setupProject` in `t3.ts`. That lists the target's projects again, as
+   another session may have set one up since. A list that fails on any
+   page, runs past `MAX_PROJECT_PAGES`, or gives a `nextCursor` that is
+   neither null nor a whole number of 0 or more, launches nothing; the live
+   snapshot instead takes such a cursor as its last page. It uses a project
+   whose repo key is one of `repoKeys`, in any folder. Else a project in
+   `workspaceRoot`, compared after `stripTrailingSlash`, is used only when
+   the repo key is an absolute path, a repo with no remote, and T3 names no
+   repo key for it; one of another repo there, or one with no repo key for
+   a repo with a remote, launches nothing.
+   Otherwise `registerFolder` calls `register`, whose `t3_project_create`
+   on `workspaceRoot` answers with `repositoryIdentity` null: T3 fills it
+   in a moment later. So `register` reads it back with `t3_project_read`,
+   again after each of `IDENTITY_WAITS_MS` (3 s in all, through
+   `$.clock.sleep`) while it is null, and keeps the project only when its
+   `canonicalKey` is one of `repoKeys`, or null for a repo with no remote,
+   which is read once. Any other project, or one whose read fails, is
+   removed with `t3_project_delete`, unless the list showed it, and
+   launches nothing. This holds for every create, so a host record that
+   names a folder now holding another repo launches nothing too.
+   When `clone` is true the register comes first, as the folder may hold a
+   checkout already that the host record does not name. Only a create that
+   fails leads to `t3_project_clone` and a second `register`; when the
+   clone fails too, the error keeps both T3 answers. Then
+   `t3_project_update` sets the icon and favicon. A failed list, clone or
+   create launches nothing, and the text is `projectSetupFailedMessage`,
+   with the machine and T3's error; no other machine is tried. A failed update still launches, and the note says the
+   icon was not set. A setup that made the project adds `projectSetUpNote`
+   to the launch text. Then `launchT3Thread` in `t3.ts` calls
    `t3_thread_launch` with `/ledger:go <slug>@<key> --here`, where
    `<slug>@<key>` is the `task` the pick printed, with the key of its repo, so the machine that gets
    the task does not pick again, and starts that task of that repo. A
@@ -575,7 +631,14 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    holds only while the session's latest offer is of that task: a newer pick
    of another task, or one that names no task, ends it. An answer approves an
    offer only when its question names the offer's slug.
-   Each launch it allows uses that approval or offer up. Only the main
+   Each launch it allows uses that approval or offer up. When the approved
+   pick has `setup`, `takeDispatch` refuses the model's launch with
+   `launchNeedsSetupMessage` and uses nothing up, as that launch names a
+   project of the model's choosing; `/ledger:go <slug> --dispatch` sets the
+   project up and launches. The approval records this itself, as `setupOn`
+   with the host, when the operator's answer approves the pick: a later
+   offer of the same task may pick another machine, or no longer name the
+   approved one. Only the main
    session takes part: the `t3_thread_launch` hook refuses a subagent's launch of
    `/ledger:go <slug>@<key> --here` before it checks the approval, so the main
    session's approval stays.

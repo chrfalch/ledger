@@ -3,6 +3,8 @@ import type { EngineInterface, PluginState } from 'claude-code'
 type Offer = NonNullable<PluginState['ledger-t3']['dispatchOffer']>
 export type DispatchPick = Extract<Offer['pick'], { here: false }>
 export type HereSite = Extract<Offer['pick'], { here: true }>
+export type ProjectSetup = Extract<DispatchPick, { setup: unknown }>['setup']
+export type ProjectIcon = NonNullable<ProjectSetup['projectIcon']>
 export type DispatchTask = Offer['task']
 
 /**

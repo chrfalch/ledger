@@ -11,7 +11,7 @@ import { withLock } from './lock.js';
 import { absoluteMain, ledgerRepo } from './paths.js';
 import { fail } from './failure.js';
 import { runClock, runEnv } from './run-io.js';
-import { readMachineKind, readShortName } from './settings.js';
+import { readMachineKind, readReposFolder, readShortName } from './settings.js';
 import type { LedgerStore } from './store.js';
 import type { Task } from './tasks.js';
 
@@ -68,6 +68,15 @@ function hardware(env: NodeJS.ProcessEnv): Pick<HostRecord, 'chip' | 'perfCores'
   };
 }
 
+/** The repos folder of this machine; undefined for a "reposFolder" setting that is invalid, which `ledger go` reports, so that the record is still written. */
+function reposFolderOf(home: string): string | undefined {
+  try {
+    return readReposFolder(home);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The commit this ledger runs from, which a deploy changes, so that the next session start writes the record again. Its one
  * git call runs in the ledger checkout, not in the store clone.
@@ -98,6 +107,7 @@ function thisHostRecord(store: LedgerStore, home: string, loaded: readonly Task[
   const free = testBytes(env.LEDGER_TEST_FREE_BYTES) ?? space?.freeBytes;
   const total = testBytes(env.LEDGER_TEST_TOTAL_BYTES) ?? space?.totalBytes;
   const kind = readMachineKind(home);
+  const reposFolder = reposFolderOf(home);
   return {
     host: store.host,
     ...(kind === undefined ? {} : { kind }),
@@ -108,6 +118,7 @@ function thisHostRecord(store: LedgerStore, home: string, loaded: readonly Task[
     ...runningCommit(env),
     claims: tasks.filter((task) => liveClaim(task.ledger.location.claim, clock) !== undefined).map(({ slug }) => slug),
     repos: Object.fromEntries(repos),
+    ...(reposFolder === undefined ? {} : { reposFolder }),
     writtenAt: clock.now.toISOString(),
   };
 }
@@ -117,7 +128,7 @@ const lowDisk = ({ freeGb, diskWarnGb }: HostRecord): boolean | null =>
   freeGb === undefined || diskWarnGb === undefined ? null : freeGb <= diskWarnGb;
 
 const facts = (record: HostRecord): string => {
-  const { host, shortName, kind, environment, environmentMissing, diskWarnGb, chip, perfCores, memoryGb, ledgerCommit, claims, repos } = record;
+  const { host, shortName, kind, environment, environmentMissing, diskWarnGb, chip, perfCores, memoryGb, ledgerCommit, claims, repos, reposFolder } = record;
   return JSON.stringify([
     host,
     shortName ?? null,
@@ -132,6 +143,7 @@ const facts = (record: HostRecord): string => {
     ledgerCommit ?? null,
     [...claims].sort(),
     Object.entries(repos).sort(),
+    reposFolder ?? null,
   ]);
 };
 
@@ -182,8 +194,9 @@ const labelForHub = (store: LedgerStore): string =>
   store.host ??
   fail('This machine has no host label, so no host record can carry its hub address. Set "host" in ~/.claude/ledger-settings.json to lowercase letters, digits and hyphens, such as "work-laptop".');
 
-const withServeHub = (host: string, stored: HostRecord | undefined, serveHub: string | undefined): HostRecord => ({
+const withServeHub = (host: string, stored: HostRecord | undefined, serveHub: string | undefined, reposFolder?: string): HostRecord => ({
   ...(stored ?? { host, claims: [], repos: {} }),
+  ...(reposFolder === undefined ? {} : { reposFolder }),
   serveHub,
   writtenAt: runClock().now().toISOString(),
 });
@@ -196,7 +209,8 @@ export function checkThisHostServeHub(store: LedgerStore, serveHub: string): voi
 
 /**
  * Sets the hub address of ledger serve install --tailscale on this machine's record, or removes it for undefined, and
- * keeps the rest; a machine with no record yet gets one. Gives whether the record changed.
+ * keeps the rest; a machine with no record yet gets one. Each write names the repos folder of a valid setting, so that a
+ * record an older ledger wrote gets it here too. Gives whether the record changed.
  */
 export function setThisHostServeHub(store: LedgerStore, home: string, serveHub: string | undefined): boolean {
   if (store.host === undefined && serveHub === undefined) return false;
@@ -204,7 +218,11 @@ export function setThisHostServeHub(store: LedgerStore, home: string, serveHub: 
   return withRecordLock(home, () => {
     const stored = store.hosts.read(host);
     if (stored?.serveHub === serveHub) return false;
-    store.hosts.write(withServeHub(host, stored, serveHub));
+    const reposFolder = reposFolderOf(home);
+    const record = withServeHub(host, stored, serveHub, reposFolder);
+    // As the session-start write does, so that other machines never clone into a folder this one no longer names.
+    if (reposFolder === undefined) delete record.reposFolder;
+    store.hosts.write(record);
     return true;
   });
 }

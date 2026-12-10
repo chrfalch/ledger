@@ -1,5 +1,30 @@
-/** Another machine `ledger dispatch pick` chose for a backlog task: its T3 environment and project, and the thread's settings. */
-export type DispatchPick = { host: string; here: false; environmentId: string; projectId: string; runtimeMode: string; model: string; provider: string }
+export type ProjectIcon = { kind: 'lucide' | 'emoji' | 'monogram'; name?: string; emoji?: string; text?: string; color?: string }
+
+/**
+ * How the mod makes the T3 project of a repo on a machine that has none, before it launches there: it clones `cloneUrl` to
+ * `workspaceRoot` when `clone` says so and the folder holds no checkout of the repo yet, registers that folder as `title`,
+ * and gives it the icon of the repo's project elsewhere; `faviconPath` is relative to `workspaceRoot`. `repoKeys` are the
+ * repo's key and its aliases in lowercase, the key first: a project T3 lists with any of them is of the repo.
+ */
+export type ProjectSetup = {
+  repoKey: string
+  repoKeys: string[]
+  cloneUrl?: string
+  workspaceRoot: string
+  clone: boolean
+  title: string
+  projectIcon?: ProjectIcon
+  faviconPath?: string
+}
+
+/**
+ * Another machine `ledger dispatch pick` chose for a backlog task: its T3 environment, its project of the task's repo or the
+ * setup of one when it has none, and the thread's settings.
+ */
+export type DispatchPick = { host: string; here: false; environmentId: string; runtimeMode: string; model: string; provider: string } & (
+  | { projectId: string }
+  | { setup: ProjectSetup }
+)
 
 /** This machine as the site of a launch in a new T3 thread: its T3 environment and its project of the repo. */
 export type HereSite = { host: string; here: true; environmentId: string; projectId: string; runtimeMode?: string; model: string; provider: string }
@@ -26,7 +51,8 @@ declare module 'claude-code' {
      * `dispatchApproved`: the token of the option the operator's last answer in a question box picked for that offer, as
      * it stood when the box was called, so the model may start /ledger:go <slug> <token> once; for --dispatch, only while
      * the offer still names the machine `environmentId`, or launch a T3 thread there whose message is
-     * /ledger:go <task.slug>@<task.key> --here.
+     * /ledger:go <task.slug>@<task.key> --here. `setupOn` is the host of that machine when its pick sets up the task's
+     * project there first, which only --dispatch does, so the model's own launch there is refused.
      * `hereNeedsOperator`: the task whose /ledger:go <slug> --here in session `sessionId` stopped in this turn on a cause only
      * a person can clear, when it is the latest /ledger:go; the operator's "I fixed it" in the next question box approves
      * --here for it once more.
@@ -52,7 +78,7 @@ declare module 'claude-code' {
         overridden?: string
         newThread?: { here?: HereSite }
       } | null
-      dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string; task: DispatchTask } | { slug: string; token: '--here' } | null
+      dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string; task: DispatchTask; setupOn?: string } | { slug: string; token: '--here' } | null
       hereNeedsOperator: { sessionId: string; slug: string } | null
       selfLaunch: ({ sessionId: string; environmentId: string } & ({ target: string } | { message: string })) | null
       quickOffer: { sessionId: string; request: string; site: DispatchPick | HereSite } | null

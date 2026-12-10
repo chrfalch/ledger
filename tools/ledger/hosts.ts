@@ -32,6 +32,8 @@ export type HostRecord = {
   claims: string[];
   /** The main checkout of each repo the machine works in, by repo key. */
   repos: Record<string, string>;
+  /** The absolute folder `ledger go` clones a repo into on the machine, so that another machine can tell T3 where to clone one there. */
+  reposFolder?: string;
   /** The https address other machines reach `ledger serve` of this one at, through Tailscale Serve; ledger serve install --tailscale sets it. */
   serveHub?: string;
   /** The short commit of the ledger checkout the machine runs, so that a view of the machines shows which ones a deploy has not reached. */
@@ -51,7 +53,7 @@ export const checkedHost = (host: string): string =>
   isHostLabel(host) ? host : fail(`"${host}" is no host label, so it names no host record. A host label is lowercase letters, digits and hyphens.`);
 
 /** `record` with its keys in one order, its claims and repos sorted, and no key for what it lacks, so two equal records are equal JSON. */
-function normalized({ host, shortName, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, serveHub, ledgerCommit, writtenAt }: HostRecord): HostRecord {
+function normalized({ host, shortName, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, reposFolder, serveHub, ledgerCommit, writtenAt }: HostRecord): HostRecord {
   return {
     host,
     ...(shortName === undefined ? {} : { shortName }),
@@ -65,6 +67,7 @@ function normalized({ host, shortName, kind, environment, environmentMissing, fr
     ...(memoryGb === undefined ? {} : { memoryGb }),
     claims: [...claims].sort(byCodeUnit),
     repos: Object.fromEntries(Object.entries(repos).sort(([a], [b]) => byCodeUnit(a, b))),
+    ...(reposFolder === undefined ? {} : { reposFolder }),
     ...(serveHub === undefined ? {} : { serveHub }),
     ...(ledgerCommit === undefined ? {} : { ledgerCommit }),
     writtenAt,
@@ -102,7 +105,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     return undefined;
   }
   if (!isObject(value)) return undefined;
-  const { host, shortName, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, serveHub, ledgerCommit, writtenAt } = value;
+  const { host, shortName, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, claims, repos, reposFolder, serveHub, ledgerCommit, writtenAt } = value;
   if (typeof host !== 'string' || !isHostLabel(host) || !isTime(writtenAt) || !isPaths(repos)) return undefined;
   if (kind !== undefined && !isMachineKind(kind)) return undefined;
   if (!Array.isArray(claims) || !claims.every(isWord)) return undefined;
@@ -123,6 +126,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     memoryGb: positiveInteger(memoryGb),
     claims,
     repos,
+    reposFolder: typeof reposFolder === 'string' && path.isAbsolute(reposFolder) ? reposFolder : undefined,
     serveHub: hubAddress(serveHub),
     ledgerCommit: hexCommit(ledgerCommit),
     writtenAt,
@@ -141,7 +145,7 @@ export function hostRecordToWrite(record: HostRecord): string {
   }
   const host = checkedHost(record.host);
   const read = parseHostRecord(text);
-  const lost = read === undefined || [...HARDWARE, 'serveHub' as const, 'ledgerCommit' as const, 'shortName' as const].some((key) => read[key] !== record[key]);
+  const lost = read === undefined || [...HARDWARE, 'reposFolder' as const, 'serveHub' as const, 'ledgerCommit' as const, 'shortName' as const].some((key) => read[key] !== record[key]);
   return lost ? fail(`the record of host ${host} would not read back: one of its fields breaks the rules of a host record`) : text;
 }
 

@@ -25,12 +25,18 @@ function holders(store: LedgerStore, keys: readonly string[]): string {
 }
 
 /** The address to clone the repo of `key` from: the folder a key that is a path names, else https on the host the key names. */
-const cloneUrl = (key: string): string => (path.isAbsolute(key) ? key : `https://${key}.git`);
+export const cloneUrl = (key: string): string => (path.isAbsolute(key) ? key : `https://${key}.git`);
 
 /** Whether `target` is a folder below `folder`, not `folder` itself. */
 function isBelow(folder: string, target: string): boolean {
   const relative = path.relative(folder, target);
   return relative !== '' && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
+}
+
+/** The folder in `reposFolder` that a clone of the repo of `key` goes to: the folder of its label; undefined for a key whose label names no folder below it. */
+export function cloneFolder(reposFolder: string, key: string): string | undefined {
+  const main = path.join(reposFolder, repoLabel(key));
+  return isRepoKey(key) && isBelow(reposFolder, main) ? main : undefined;
 }
 
 /**
@@ -47,8 +53,7 @@ export function checkoutForGo(store: LedgerStore, home: string, slug: string, { 
   const byPath = `Run: ledger go ${slug} --repo <path of its checkout>`;
   if (noRemote) fail(`${slug} is a task of the repo ${label}, which has no remote, so this machine cannot clone it. ${holders(store, keys)} Copy a checkout of it to this machine. ${byPath}`, 3);
   const reposFolder = readReposFolder(home);
-  const main = path.join(reposFolder, label);
-  if (!isRepoKey(key) || !isBelow(reposFolder, main)) fail(`${slug} is a task of the repo ${key}, which names no folder in ${reposFolder}, so this machine cannot clone it there. ${byPath}`, 3);
+  const main = cloneFolder(reposFolder, key) ?? fail(`${slug} is a task of the repo ${key}, which names no folder in ${reposFolder}, so this machine cannot clone it there. ${byPath}`, 3);
   let cloned: string | undefined;
   if (exists(main)) {
     if (!isCheckoutOf(main, keys)) fail(`${slug} is a task of the repo ${label}, and this machine has no known checkout of it. ${main} is no checkout of it, so it cannot be cloned there. Move that folder away, or clone the repo elsewhere. ${byPath}`, 3);

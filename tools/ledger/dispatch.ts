@@ -3,12 +3,20 @@ import path from 'node:path';
 import { fail } from './failure.js';
 import { writeAtomic } from './files.js';
 import type { HostRecord } from './hosts.js';
+import { isFolderName } from './migrate-repo-ids.js';
+import { cloneFolder, cloneUrl } from './repo-clone.js';
+import { isRepoKey } from './repo-key.js';
 import type { DispatchHost, DispatchSettings, RuntimeMode, Weekday } from './settings.js';
 import { byCodeUnit } from './store.js';
+
+export type ProjectIcon = { kind: 'lucide' | 'emoji' | 'monogram'; name?: string; emoji?: string; text?: string; color?: string };
 
 export type LiveProject = {
   id: string;
   repoKey: string | null;
+  title?: string;
+  projectIcon?: ProjectIcon;
+  faviconPath?: string;
 };
 
 export type LiveEnvironment = {
@@ -35,15 +43,32 @@ export type MachineCandidate = {
   lowDisk: boolean;
 };
 
+/** How T3 makes the project of a task's repo on a machine that has none, before it launches there. */
+export type ProjectSetup = {
+  repoKey: string;
+  /** The repo key and its aliases in lowercase, the key first: a project T3 lists with any of them is of this repo. */
+  repoKeys: string[];
+  /** Only with `clone`. */
+  cloneUrl?: string;
+  /** The folder of the project on that machine: the checkout its host record names, else where the clone goes. */
+  workspaceRoot: string;
+  /** Whether to clone the repo to `workspaceRoot` first: false when it is a checkout there already. */
+  clone: boolean;
+  title: string;
+  projectIcon?: ProjectIcon;
+  /** Relative to `workspaceRoot`. */
+  faviconPath?: string;
+};
+
+/** A remote machine as the pick: in its T3 project of the task's repo, or with the setup of one when it has none. */
 export type RemoteMachinePick = {
   host: string;
   here: false;
   environmentId: string;
-  projectId: string;
   runtimeMode: RuntimeMode;
   model: string;
   provider: string;
-};
+} & ({ projectId: string } | { setup: ProjectSetup });
 
 export type LocalMachinePick = {
   host: string;
@@ -78,6 +103,8 @@ type PickMachineInput = {
   thisHost: string;
   repoKey: string;
   aliases: readonly string[];
+  /** Whether the repo had no remote where its ledgers were written, so that no other machine can clone it. */
+  noRemote: boolean;
   now: Date;
   records: readonly HostRecord[];
   settings: DispatchSettings;
@@ -96,9 +123,20 @@ function isFresh(writtenAt: unknown, now: Date): writtenAt is string {
   return age >= 0 && age <= 300_000;
 }
 
+const ICON_KINDS: ReadonlySet<unknown> = new Set<ProjectIcon['kind']>(['lucide', 'emoji', 'monogram']);
+const isOptionalText = (value: unknown): boolean => value === undefined || typeof value === 'string';
+
+function projectIcon(value: unknown): value is ProjectIcon {
+  return isObject(value) && ICON_KINDS.has(value.kind) && [value.name, value.emoji, value.text, value.color].every(isOptionalText);
+}
+
 function liveProject(value: unknown): value is LiveProject {
   if (!isObject(value)) return false;
-  return isNonempty(value.id) && (value.repoKey === null || isNonempty(value.repoKey));
+  return isNonempty(value.id)
+    && (value.repoKey === null || isNonempty(value.repoKey))
+    && isOptionalText(value.title)
+    && isOptionalText(value.faviconPath)
+    && (value.projectIcon === undefined || projectIcon(value.projectIcon));
 }
 
 function liveEnvironment(value: unknown): value is LiveEnvironment {
@@ -110,6 +148,16 @@ function liveEnvironment(value: unknown): value is LiveEnvironment {
     && value.projects.every(liveProject);
 }
 
+const LOOK_FIELDS: ReadonlySet<string> = new Set(['title', 'projectIcon', 'faviconPath']);
+
+/** `environment` less each null title, icon or favicon path of its projects, as T3 gives for a project with none, so that one does not refuse the whole snapshot. */
+function withoutNullLooks(environment: unknown): unknown {
+  if (!isObject(environment) || !Array.isArray(environment.projects)) return environment;
+  const projects = environment.projects.map((project: unknown) =>
+    isObject(project) ? Object.fromEntries(Object.entries(project).filter(([key, field]) => field !== null || !LOOK_FIELDS.has(key))) : project);
+  return { ...environment, projects };
+}
+
 export function parseLiveData(text: string, now: Date): LiveData | undefined {
   let value: unknown;
   try {
@@ -118,8 +166,9 @@ export function parseLiveData(text: string, now: Date): LiveData | undefined {
     return undefined;
   }
   if (!isObject(value) || !isFresh(value.writtenAt, now) || !isNonempty(value.here) || !isObject(value.environments)) return undefined;
-  if (!Object.values(value.environments).every(liveEnvironment)) return undefined;
-  return value as LiveData;
+  const environments = Object.fromEntries(Object.entries(value.environments).map(([id, environment]) => [id, withoutNullLooks(environment)]));
+  if (!Object.values(environments).every(liveEnvironment)) return undefined;
+  return { ...value, environments } as LiveData;
 }
 
 const liveFile = (home: string): string => path.join(home, '.claude', 'ledger-live.json');
@@ -238,6 +287,53 @@ function diskProblem({ freeGb, diskWarnGb }: HostRecord): string | undefined {
   return freeGb <= diskWarnGb ? `low disk: ${freeGb} GB free, warning level ${diskWarnGb} GB` : undefined;
 }
 
+/** The repo of the task: its key, that key and then its aliases in lowercase, and whether it has no remote. */
+type TaskRepo = { key: string; keys: ReadonlySet<string>; noRemote: boolean };
+
+const isProjectOf = (repo: TaskRepo) => (project: LiveProject): boolean => project.repoKey !== null && repo.keys.has(project.repoKey.toLowerCase());
+
+/** Where the machine of `record` gets the repo: the checkout its record names, else a clone in its repos folder; else why it cannot. */
+function workspaceOn(record: HostRecord, repo: TaskRepo): Pick<ProjectSetup, 'workspaceRoot' | 'clone'> | { problem: string } {
+  const checkout = Object.entries(record.repos).find(([key]) => repo.keys.has(key.toLowerCase()))?.[1];
+  if (checkout !== undefined) return { workspaceRoot: checkout, clone: false };
+  // A key that is a path names a remote on this machine only, which the target cannot clone from.
+  if (repo.noRemote || isFolderName(repo.key) || !isRepoKey(repo.key) || path.isAbsolute(repo.key)) return { problem: `${repo.key} has no remote to clone` };
+  const { reposFolder } = record;
+  if (reposFolder === undefined) return { problem: 'its repos folder is unknown (its ledger is older than this check, or its reposFolder setting is invalid)' };
+  const folder = cloneFolder(reposFolder, repo.key);
+  return folder === undefined ? { problem: `${repo.key} names no folder inside its repos folder ${reposFolder}` } : { workspaceRoot: folder, clone: true };
+}
+
+/** Whether `faviconPath` names a file inside the repo: relative, and with no `..` that climbs out of it. */
+function isInsideRepo(faviconPath: string): boolean {
+  const normal = path.normalize(faviconPath);
+  return !path.isAbsolute(normal) && normal !== '..' && !normal.startsWith(`..${path.sep}`);
+}
+
+/** The setup of a T3 project for `repo` in `environment`, which has none, with the look of a project for it in another environment; else why it cannot have one. */
+function projectSetup(record: HostRecord, environment: string, repo: TaskRepo, live: LiveData): { setup: ProjectSetup } | { problem: string } {
+  const workspace = workspaceOn(record, repo);
+  if ('problem' in workspace) return workspace;
+  const order = new Set([live.here, ...Object.keys(live.environments).sort(byCodeUnit)]);
+  const source = [...order]
+    .filter((id) => id !== environment)
+    .flatMap((id) => own(live.environments, id)?.projects ?? [])
+    .find(isProjectOf(repo));
+  const { title, projectIcon, faviconPath } = source ?? {};
+  return {
+    setup: {
+      repoKey: repo.key,
+      repoKeys: [...repo.keys],
+      ...(workspace.clone ? { cloneUrl: cloneUrl(repo.key) } : {}),
+      ...workspace,
+      title: title?.trim() ? title : path.basename(repo.key),
+      ...(projectIcon === undefined ? {} : { projectIcon }),
+      // A path outside the repo names a file on the source machine, which the target need not have.
+      ...(faviconPath && isInsideRepo(faviconPath) ? { faviconPath } : {}),
+    },
+  };
+}
+
 /**
  * The machine of `record` as a candidate and its pick; else the first reason it is left out. A soft reason, such as the
  * operator's disabled flag, an away window or low disk, still gives the pick, so that an operator who names the machine
@@ -245,8 +341,7 @@ function diskProblem({ freeGb, diskWarnGb }: HostRecord): string | undefined {
  */
 function remoteSelection(
   record: HostRecord,
-  repoKey: string,
-  repoKeys: ReadonlySet<string>,
+  repo: TaskRepo,
   settings: DispatchSettings,
   live: LiveData | undefined,
   now: Date,
@@ -265,13 +360,14 @@ function remoteSelection(
   if (live === undefined) return excluded('no live T3 data');
   const environment = own(live.environments, record.environment);
   if (environment === undefined || !environment.reachable) return excluded('T3 link not reachable');
-  const project = environment.projects.find((item) => item.repoKey !== null && repoKeys.has(item.repoKey.toLowerCase()));
-  if (project === undefined) return excluded(`no T3 project for ${repoKey}`);
+  const project = environment.projects.find(isProjectOf(repo));
+  const target = project === undefined ? projectSetup(record, record.environment, repo, live) : { projectId: project.id };
+  if ('problem' in target) return excluded(`no T3 project for ${repo.key}, and ${target.problem}`);
   const pick: RemoteMachinePick = {
     host: record.host,
     here: false,
     environmentId: record.environment,
-    projectId: project.id,
+    ...target,
     runtimeMode,
     model: settings.model,
     provider: settings.provider,
@@ -294,7 +390,7 @@ function remoteSelection(
  * machine is disabled, lacks the memory for a `heavy` task or is in an away window, it ranks after every eligible
  * remote, and is the pick, with a question, only when no remote is eligible.
  */
-export function pickMachine({ thisHost, repoKey, aliases, records, settings, live, now, heavy }: PickMachineInput): PickMachineResult {
+export function pickMachine({ thisHost, repoKey, aliases, noRemote, records, settings, live, now, heavy }: PickMachineInput): PickMachineResult {
   const currentLive = live !== undefined && isFresh(live.writtenAt, now) ? live : undefined;
   const localRecord = records.find((record) => record.host === thisHost);
   const localEnvironment = currentLive === undefined ? undefined : own(currentLive.environments, currentLive.here);
@@ -315,11 +411,11 @@ export function pickMachine({ thisHost, repoKey, aliases, records, settings, liv
   const eligible: Selection[] = [];
   const excluded: MachineExclusion[] = [];
   const overridable: PickMachineResult['overridable'] = [];
-  const repoKeys = new Set([repoKey, ...aliases].map((key) => key.toLowerCase()));
+  const repo: TaskRepo = { key: repoKey, keys: new Set([repoKey, ...aliases].map((key) => key.toLowerCase())), noRemote };
 
   for (const record of records) {
     if (record.host === thisHost) continue;
-    const result = remoteSelection(record, repoKey, repoKeys, settings, currentLive, now, heavy);
+    const result = remoteSelection(record, repo, settings, currentLive, now, heavy);
     if ('excluded' in result) {
       excluded.push(result.excluded);
       if (result.overridable !== undefined) overridable.push({ pick: result.overridable, reason: result.excluded.reason });

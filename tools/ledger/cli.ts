@@ -1534,7 +1534,9 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const dispatch = program.command('dispatch').description('Choose a machine for a backlog task or for quick work.');
   dispatch
     .command('pick')
-    .description('Pick a machine using its disk space and live T3 activity.')
+    .description(
+      "Pick a machine using its disk space and live T3 activity. A machine whose T3 has no project for the task's repo can be the pick, with a setup that makes the project there first; docs/usage.md says when.",
+    )
     .argument('[slug]', 'the task, or <slug>@<key> to name its repo by its key as ledger go does, with no pull or clone: with no checkout here, it picks no machine when the key has a live task of that slug not active on another machine, else tries a folder of that name; for a parent, the child task that ledger go would start')
     .option('--quick', 'pick for quick work: a small change with no task, in the repo of the checkout')
     .option('--repo <path>', 'a folder in the checkout of the task, or of the quick work')
@@ -1546,15 +1548,16 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       const reading = (store ??= openToRead(paths, readStorage(home)));
       const showPick = <T extends PickMachineResult>(result: T) =>
         show(result, ({ pick, askReason, excluded }) =>
-          [`Pick: ${pick.host}`, ...(askReason === undefined ? [] : [askReason]), ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'),
+          [`Pick: ${pick.host}${'setup' in pick ? ` (sets up the T3 project for ${pick.setup.repoKey} first)` : ''}`, ...(askReason === undefined ? [] : [askReason]), ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'),
         );
-      const pickFor = (key: string, aliases: readonly string[], main: string | undefined) => {
+      const pickFor = (key: string, aliases: readonly string[], noRemote: boolean, main: string | undefined) => {
         const now = runClock().now();
         const settings = readDispatchSettings(home, reading?.fleet);
         return pickMachine({
           thisHost: reading?.host ?? readHost(home),
           repoKey: key,
           aliases,
+          noRemote,
           records: reading?.hosts.list() ?? [],
           settings,
           live: readLiveData(home, now),
@@ -1569,7 +1572,8 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         const repoAliases = reading?.aliases.read() ?? new Map<string, string>();
         const found = repoKey(main);
         const key = repoAliases.get(found) ?? found;
-        return showPick({ ...pickFor(key, keyAndAliases(repoAliases, key), main), quick: { main, key } });
+        // repoKey gives the path of the checkout only when no remote names the repo.
+        return showPick({ ...pickFor(key, keyAndAliases(repoAliases, key), found === main, main), quick: { main, key } });
       }
       const { slug, atRepo } = slugAndRepo(name, repo);
       const unknown = `No task ledger has the slug ${slug}.`;
@@ -1588,12 +1592,12 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       // A retired task has no live ledger, so its archive copy answers with its status.
       const task = live ?? theTask(tasks, picked);
       if (task.status !== 'backlog') return noPick(`${task.slug} is ${task.status}, not in the backlog`);
-      showPick({ ...pickFor(keyOf(task), task.repoKeys, picked.main), task: { slug: picked.slug, main: picked.main, key: keyOf(task) } });
+      showPick({ ...pickFor(keyOf(task), task.repoKeys, storedRepo(store, tasks, keyOf(task)).noRemote, picked.main), task: { slug: picked.slug, main: picked.main, key: keyOf(task) } });
     });
   dispatch
     .command('live', { hidden: true })
     .description('Write ~/.claude/ledger-live.json from what T3 knows of the linked machines. The go hook runs it before each /ledger:go.')
-    .argument('<snapshot>', 'JSON {"here":<environment id>,"environments":{<id>:{"reachable":...,"busy":...,"projects":[{"id":...,"repoKey":...}]}}}')
+    .argument('<snapshot>', 'JSON {"here":<environment id>,"environments":{<id>:{"reachable":...,"busy":...,"projects":[{"id":...,"repoKey":...}]}}}; a project may also have "title", "faviconPath" and "projectIcon": {"kind":"lucide"|"emoji"|"monogram"} with "name", "emoji", "text" or "color", which a setup copies')
     .option('--json', JSON_HELP)
     .action((snapshot: string) => {
       const file = writeLiveData(home, snapshot, runClock().now());

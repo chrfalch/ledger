@@ -475,8 +475,15 @@ export function world(
   }
 }
 
-export type FakeProject = { id: string; repositoryIdentity: { canonicalKey: string } | null; workspaceRoot?: string }
-export type FakeProjectPage = { projects: FakeProject[]; nextCursor: number | null } | { error: string }
+export type FakeProject = {
+  id: string
+  repositoryIdentity: { canonicalKey: string } | null
+  workspaceRoot?: string
+  title?: string | null
+  projectIcon?: Record<string, unknown> | null
+  faviconPath?: string | null
+}
+export type FakeProjectPage = { projects: FakeProject[]; nextCursor: unknown } | { error: string }
 export type FakeThread = { threadId: string; title?: string; status: string; updatedAt: string; blockedOnThreadWait?: boolean; relationshipToParent?: string }
 
 export const threadLink = (environment: string, { threadId, title = threadId }: FakeThread): string => `[${title}](t3-thread://v2/${environment}/${threadId})`
@@ -490,6 +497,13 @@ export const threadLink = (environment: string, { threadId, title = threadId }: 
  * `currentThread` as the calling thread. `threadListFails` makes an environment's list fail from the page that starts at
  * `atCursor`, 0 being the first. `pending` is, by environment id, then thread id, what t3_pending_request `list` answers
  * and what `read` answers by request id, or the error `list` fails with; a thread with none lists `{requestIds: []}`.
+ * `clone`, `create` and `update` are what t3_project_clone, t3_project_create and t3_project_update answer in place of their
+ * default. `folders` are the folders that exist, by environment id, then path, each with the repo key of its checkout, or
+ * null for a folder that holds no repo. By default a clone works and adds its folder, create makes the project `p-created`
+ * of a folder that exists and fails for any other, and update and t3_project_delete work. As real T3 does, create answers
+ * with no repositoryIdentity, the new project joins the list, and t3_project_read answers a listed project with its
+ * identity; the first `identityLag` reads answer it with none, as T3 fills it in a moment later, and `read` makes each
+ * read fail.
  */
 export type FakeMachines = {
   here: string
@@ -504,9 +518,26 @@ export type FakeMachines = {
   threadListFails?: Record<string, { atCursor: number; message: string }>
   currentThread?: string
   pending?: Record<string, Record<string, { list: object; read?: Record<string, object> } | { listError: string }>>
+  clone?: { error: string }
+  create?: Record<string, unknown> | { error: string }
+  update?: { error: string }
+  folders?: Record<string, Record<string, string | null>>
+  identityLag?: number
+  read?: { error: string }
 }
 
-const MACHINE_TOOLS = new Set(['t3_environment_links', 't3_thread_list', 't3_project_list', 't3_thread_launch', 't3_pending_request'])
+const MACHINE_TOOLS = new Set([
+  't3_environment_links',
+  't3_thread_list',
+  't3_project_list',
+  't3_thread_launch',
+  't3_pending_request',
+  't3_project_clone',
+  't3_project_create',
+  't3_project_update',
+  't3_project_delete',
+  't3_project_read',
+])
 const BUSY_STATUSES = ['running', 'starting', 'preparing', 'queued']
 
 function machineAnswer(machines: FakeMachines, tool: string, args: Record<string, unknown>): { content: { type: 'text'; text: string }[]; isError: boolean } {
@@ -558,6 +589,35 @@ function machineAnswer(machines: FakeMachines, tool: string, args: Record<string
       const page = (typeof cursor === 'number' ? pages[cursor] : undefined) ?? { error: `no page for ${JSON.stringify(args)}` }
       return 'error' in page ? answer({ code: 'internal_error', message: page.error }, true) : answer(page)
     }
+    case 't3_project_clone': {
+      if (machines.clone !== undefined) return answer({ code: 'orchestration_error', message: machines.clone.error }, true)
+      const key = String(args.remoteUrl).replace(/^https:\/\//, '').replace(/\.git$/, '')
+      machines.folders = { ...machines.folders, [environment]: { ...machines.folders?.[environment], [String(args.destinationPath)]: key } }
+      return answer({ destinationPath: args.destinationPath })
+    }
+    case 't3_project_create': {
+      if (machines.create !== undefined) return 'error' in machines.create ? answer({ code: 'orchestration_error', message: machines.create.error }, true) : answer(machines.create)
+      const folders = machines.folders?.[environment] ?? {}
+      const root = String(args.workspaceRoot)
+      if (!(root in folders)) return answer({ code: 'invalid_request', message: `workspace root does not exist: ${root}` }, true)
+      const key = folders[root]
+      const made = { id: 'p-created', title: String(args.title), workspaceRoot: root, repositoryIdentity: key === null || key === undefined ? null : { canonicalKey: key } }
+      machines.projects = { ...machines.projects, [environment]: [...(machines.projects[environment] ?? []), made] }
+      return answer({ ...made, repositoryIdentity: null })
+    }
+    case 't3_project_read': {
+      if (machines.read !== undefined) return answer({ code: 'internal_error', message: machines.read.error }, true)
+      const project = machines.projects[environment]?.find(({ id }) => id === args.projectId)
+      if (project === undefined) return answer({ code: 'not_found', message: `no project ${String(args.projectId)}` }, true)
+      if ((machines.identityLag ?? 0) === 0) return answer(project)
+      machines.identityLag = (machines.identityLag ?? 0) - 1
+      return answer({ ...project, repositoryIdentity: null })
+    }
+    case 't3_project_update':
+      return machines.update === undefined ? answer({ id: args.projectId }) : answer({ code: 'invalid_request', message: machines.update.error }, true)
+    case 't3_project_delete':
+      machines.projects = { ...machines.projects, [environment]: (machines.projects[environment] ?? []).filter(({ id }) => id !== args.projectId) }
+      return answer({ deleted: args.projectId })
     default: {
       const launch = machines.launch ?? { error: 'no launch in this test' }
       return 'error' in launch ? answer({ code: 'orchestration_error', message: launch.error }, true) : answer({ ...launch, projectId: args.projectId, runId: null, status: null })

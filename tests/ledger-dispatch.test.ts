@@ -20,7 +20,8 @@ const record = (host: string, fields: Partial<HostRecord> = {}): HostRecord =>
 const environment = (busy: number | null, key: string | null = repoKey) =>
   ({ reachable: true, busy, projects: [{ id: 'project', repoKey: key }] });
 const live = (environments: Record<string, ReturnType<typeof environment>>) => ({ writtenAt: now.toISOString(), here: 'desk', environments });
-const input = { thisHost: 'desk', repoKey, aliases: [oldKey], now, heavy: false };
+const input = { thisHost: 'desk', repoKey, aliases: [oldKey], noRemote: false, now, heavy: false };
+const unknownReposFolder = `no T3 project for ${repoKey}, and its repos folder is unknown (its ledger is older than this check, or its reposFolder setting is invalid)`;
 const writeSettings = (h: string, dispatch: unknown) =>
   writeFileSync(settings.settingsFile(h), JSON.stringify({ host: 'desk', dispatch }));
 
@@ -59,7 +60,7 @@ test('remote exclusions give the first failing check', async () => {
   }) });
   assert.deepEqual(Object.fromEntries(result.excluded.map(({ host, reason }) => [host, reason])), {
     'no-id': 'no T3 environment id', unlisted: 'not in dispatch.hosts', unknown: 'T3 link not reachable', offline: 'T3 link not reachable',
-    'wrong-project': 'no T3 project for ' + repoKey, 'no-level': 'no disk level in its record', 'no-free': 'no disk level in its record',
+    'wrong-project': unknownReposFolder, 'no-level': 'no disk level in its record', 'no-free': 'no disk level in its record',
     low: 'low disk: 80 GB free, warning level 99.5 GB', equal: 'low disk: 50 GB free, warning level 50 GB',
   });
   assert.deepEqual(result.candidates.map(({ host }) => host), ['desk']);
@@ -687,7 +688,7 @@ test('a machine that also fails a hard check is not overridable, and excluded gi
   assert.deepEqual(result.overridable, []);
   assert.deepEqual(Object.fromEntries(result.excluded.map(({ host, reason }) => [host, reason.replace(/\d+ h ago$/, 'n h ago')])), {
     'no-id': 'no T3 environment id', unlisted: 'not in dispatch.hosts', 'no-mode': 'no runtimeMode in dispatch.hosts', offline: 'T3 link not reachable',
-    'wrong-project': 'no T3 project for ' + repoKey, 'away-offline': 'T3 link not reachable', stale: 'stale record: written n h ago', 'stale-low': 'stale record: written n h ago',
+    'wrong-project': unknownReposFolder, 'away-offline': 'T3 link not reachable', stale: 'stale record: written n h ago', 'stale-low': 'stale record: written n h ago',
   });
 });
 
@@ -713,6 +714,116 @@ test('dispatch pick --json lists the overridable machines with their picks and r
     reason: 'low disk: 80 GB free, warning level 99.5 GB',
   }]);
   assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'low disk: 80 GB free, warning level 99.5 GB' }]);
+});
+
+// --- Setting up a T3 project on a machine that has none for the repo ---
+
+const MINI_REPOS = '/Users/mini/repos';
+const project = (id: string, key: string | null, fields: object = {}) => ({ id, repoKey: key, ...fields });
+const envWith = (busy: number | null, ...projects: ReturnType<typeof project>[]) => ({ reachable: true, busy, projects });
+const remoteFields = (host: string) => ({ host, here: false, environmentId: host, runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider });
+const cloned = { repoKey, repoKeys: [repoKey, oldKey], cloneUrl: `https://${repoKey}.git`, workspaceRoot: `${MINI_REPOS}/chrfalch/ledger`, clone: true, title: 'ledger' };
+const { cloneUrl: _cloneUrl, ...inCheckout } = cloned;
+
+test('a machine with no T3 project for the repo is eligible, with a setup that clones the repo into its repos folder', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const icon = { kind: 'lucide', name: 'book', color: '#336699' } as const;
+  const result = pickMachine({ ...input, settings: { ...defaults, auto: true, hosts: { mini: config } },
+    records: [record('desk'), record('mini', { reposFolder: MINI_REPOS })],
+    live: live({
+      desk: envWith(1, project('p-desk', repoKey, { title: 'Ledger', projectIcon: icon, faviconPath: 'web/favicon.svg' })),
+      mini: envWith(0),
+    }) });
+  assert.deepEqual(result.pick, { ...remoteFields('mini'), setup: { ...cloned, title: 'Ledger', projectIcon: icon, faviconPath: 'web/favicon.svg' } });
+  assert.ok(!('projectId' in result.pick));
+  assert.deepEqual(result.candidates.map(({ host }) => host), ['mini', 'desk'], 'a setup pick ranks as one with a project');
+  assert.deepEqual(result.excluded, []);
+});
+
+test('a setup on a machine whose host record names a checkout of the repo, or of an alias, uses that checkout and clones nothing', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const setupOf = (fields: Partial<HostRecord>) => {
+    const { pick } = pickMachine({ ...input, settings: { ...defaults, hosts: { mini: config } }, records: [record('desk'), record('mini', fields)],
+      live: live({ desk: environment(3, null), mini: envWith(0, project('other', 'github.com/me/else')) }) });
+    return 'setup' in pick ? pick.setup : undefined;
+  };
+  assert.deepEqual(setupOf({ reposFolder: MINI_REPOS, repos: { [oldKey]: '/Users/mini/src/old' } }), { ...inCheckout, workspaceRoot: '/Users/mini/src/old', clone: false }, 'no clone address with no clone');
+  assert.equal(setupOf({ repos: { [repoKey.toUpperCase()]: '/Users/mini/code/ledger' } })?.workspaceRoot, '/Users/mini/code/ledger', 'no reposFolder needed beside a checkout');
+});
+
+test('a setup copies the title and icon of a project for the repo in another environment: this machine first, then the others by id', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const setupOf = (environments: Record<string, ReturnType<typeof envWith>>) => {
+    const { pick } = pickMachine({ ...input, settings: { ...defaults, hosts: { mini: config } }, records: [record('desk', { freeGb: 1 }), record('mini', { reposFolder: MINI_REPOS })],
+      live: live({ mini: envWith(0), ...environments }) });
+    return 'setup' in pick ? pick.setup : undefined;
+  };
+  const alpha = envWith(0, project('p-alpha', oldKey.toUpperCase(), { title: 'Alpha title', projectIcon: { kind: 'monogram', text: 'A' } }));
+  const zed = envWith(0, project('p-zed', repoKey, { title: 'Zed title' }));
+  const desk = envWith(0, project('p-desk', repoKey, { title: 'Here title', projectIcon: { kind: 'emoji', emoji: 'x' } }));
+  assert.deepEqual(setupOf({ zed, alpha, desk }), { ...cloned, title: 'Here title', projectIcon: { kind: 'emoji', emoji: 'x' } });
+  assert.deepEqual(setupOf({ zed, alpha }), { ...cloned, title: 'Alpha title', projectIcon: { kind: 'monogram', text: 'A' } });
+  assert.deepEqual(setupOf({ zed: envWith(0, project('p-zed', repoKey)) }), cloned, 'a source project with no title gives the name of the repo');
+  assert.deepEqual(setupOf({}), cloned, 'no source project gives the name of the repo');
+});
+
+test('a setup copies the favicon path of the source project only when it is relative', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const setupOf = (faviconPath: string) => {
+    const { pick } = pickMachine({ ...input, settings: { ...defaults, hosts: { mini: config } }, records: [record('desk', { freeGb: 1 }), record('mini', { reposFolder: MINI_REPOS })],
+      live: live({ desk: envWith(0, project('p-desk', repoKey, { faviconPath })), mini: envWith(0) }) });
+    return 'setup' in pick ? pick.setup : undefined;
+  };
+  assert.deepEqual(setupOf('public/icon.png'), { ...cloned, faviconPath: 'public/icon.png' });
+  assert.deepEqual(setupOf('public/../web/icon.png'), { ...cloned, faviconPath: 'public/../web/icon.png' });
+  assert.deepEqual(setupOf('/Users/desk/repos/ledger/public/icon.png'), cloned);
+  for (const outside of ['../icon.png', '..', 'public/../../icon.png', './../icon.png']) assert.deepEqual(setupOf(outside), cloned, `${outside} leaves the repo`);
+});
+
+test('a machine that cannot get a T3 project for the repo stays excluded, and the reason says why', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const pickFor = (key: string, fields: Partial<HostRecord>, noRemote: boolean) =>
+    pickMachine({ ...input, repoKey: key, aliases: [], noRemote, settings: { ...defaults, hosts: { mini: config } }, records: [record('mini', fields)], live: live({ mini: envWith(0) }) });
+  const reasonFor = (key: string, fields: Partial<HostRecord>, noRemote = false) => {
+    const result = pickFor(key, fields, noRemote);
+    assert.deepEqual(result.overridable, []);
+    return result.excluded.find(({ host }) => host === 'mini')?.reason;
+  };
+  assert.equal(reasonFor('ledger', { reposFolder: MINI_REPOS }), 'no T3 project for ledger, and ledger has no remote to clone');
+  assert.equal(reasonFor('/Users/desk/ledger', { reposFolder: MINI_REPOS }, true), 'no T3 project for /Users/desk/ledger, and /Users/desk/ledger has no remote to clone');
+  assert.equal(reasonFor('/Users/desk/ledger', { reposFolder: MINI_REPOS }), 'no T3 project for /Users/desk/ledger, and /Users/desk/ledger has no remote to clone', 'a remote that is a local path exists only on its machine');
+  assert.equal(reasonFor(repoKey, {}), unknownReposFolder);
+  assert.equal(reasonFor('github.com/', { reposFolder: MINI_REPOS }), `no T3 project for github.com/, and github.com/ names no folder inside its repos folder ${MINI_REPOS}`);
+
+  for (const [key, noRemote] of [['ledger', false], ['/Users/desk/ledger', true]] as const) {
+    const { pick } = pickFor(key, { repos: { [key]: '/Users/mini/ledger' } }, noRemote);
+    assert.equal('setup' in pick && pick.setup.workspaceRoot, '/Users/mini/ledger', `${key}: a checkout there needs no remote`);
+    assert.equal('setup' in pick && 'cloneUrl' in pick.setup, false);
+  }
+});
+
+test('a machine left out only for a soft reason is overridable with its setup pick', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const result = pickMachine({ ...input, settings: { ...defaults, hosts: { low: config } }, records: [record('desk'), record('low', { freeGb: 80, reposFolder: MINI_REPOS })],
+    live: live({ desk: environment(0), low: envWith(0) }) });
+  assert.deepEqual(result.overridable, [{ pick: { ...remoteFields('low'), setup: cloned }, reason: 'low disk: 80 GB free, warning level 99.5 GB' }]);
+});
+
+test('dispatch pick says when the pick sets up the T3 project first, and --json carries the setup', async (t) => {
+  const h = home(t);
+  const app = repoFixtures(t, h).addRepo(path.join(h, 'repo'));
+  backlogTask(h, app, { slug: 'idea' });
+  writeSettings(h, { auto: true, hosts: { mini: config } });
+  const store = openStore(ledgerPaths(h), 'file');
+  const key = repoKeyOf(app);
+  store.hosts.write(record('mini', { reposFolder: MINI_REPOS, repos: { [key]: '/Users/mini/app' } }));
+  store.close?.();
+  writeFileSync(path.join(h, '.claude/ledger-live.json'), JSON.stringify(live({ desk: envWith(2, project('p-desk', key, { title: 'App' })), mini: envWith(0) })));
+  const run = (...args: string[]) => runInProcessWith(h, app, { clock: fakeClock(now.toISOString()) }, 'dispatch', 'pick', 'idea', ...args);
+
+  const result = JSON.parse(ok(await run('--json')));
+  assert.deepEqual(result.pick, { ...remoteFields('mini'), setup: { repoKey: key, repoKeys: [key.toLowerCase()], workspaceRoot: '/Users/mini/app', clone: false, title: 'App' } });
+  assert.equal(ok(await run()).trim(), `Pick: mini (sets up the T3 project for ${key} first)`);
 });
 
 // --- Disabled machines ---
