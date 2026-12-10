@@ -12,6 +12,10 @@ implementation, and return short reports.
 
 <img src="docs/ledger-demo.svg" width="800" alt="A Claude Code session with ledger. You type /ledger:go offline-queue-loss. The agent moves into the task's worktree, loads the ledger and proposes a three-step plan. You type yes, and the plan goes into the ledger. Helper agents find the cause, write a test that fails, write the fix and review it. The agent stops at a clear point. You type /ledger:next, and a fresh session loads the ledger and finishes step 3. The agent asks to commit and open a pull request. You type yes, and the pull request opens.">
 
+`ledger serve` also draws your tasks as a graph in the browser, here while an agent plans a parent task and works through its children:
+
+<img src="docs/ledger-graph-demo.gif" width="800" alt="The ledger task graph in a browser. The parent task todo-app, Build a small to-do list app, appears and fills with seven child tasks, one at a time, with arrows from each task to the tasks that wait for it: data-model first, then add-items, due-dates and sync side by side, then complete-items and reminders, and release last. data-model starts, goes through step 1 and step 2, opens PR 12 and turns green as Done. add-items, due-dates and sync then work at the same time, and their arrows turn green as each one is done. complete-items and reminders follow, then release. When all seven are done, todo-app turns Done too.">
+
 ## How you use it
 
 Most of the time you do four things. You start the task, approve the plan with

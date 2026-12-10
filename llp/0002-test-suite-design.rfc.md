@@ -288,7 +288,7 @@ whole program.
 
 Until those files are renamed, the full-run files are listed in
 `tools/quick-tests.ts`. `npm test` runs every `tests/*.test.ts` and
-`web/src/*.test.ts` file not on that list. A new real-process file must be added to the list by hand. The
+`web/src/*.test.ts` file, and the graph demo's `docs/graph-demo/*.test.ts`, not on that list. A new real-process file must be added to the list by hand. The
 script stops `npm test` if a listed file no longer exists, so a rename to
 `*.e2e.test.ts` forces the list to be updated.
 

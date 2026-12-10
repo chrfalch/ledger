@@ -10,10 +10,11 @@
   },
   "scripts": {
     "build:web": "vite build",
+    "demo:graph": "tsx docs/graph-demo/record.ts",
     "eval:rules": "tsx tools/eval-rules.ts",
     "llp": "tsx tools/llp-refs.ts",
     "test": "files=$(tsx tools/quick-tests.ts) && tsx --test $files",
-    "test:full": "tsx --test tests/*.test.ts web/src/*.test.ts",
+    "test:full": "tsx --test tests/*.test.ts web/src/*.test.ts docs/graph-demo/*.test.ts",
     "typecheck": "tsc --noEmit && tsc -p web --noEmit"
   },
   "dependencies": {
@@ -35,6 +36,7 @@
     "@types/node": "^26.6.3",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "playwright": "^1.65.2",
     "typescript": "^7.0.2"
   }
 }

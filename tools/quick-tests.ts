@@ -22,7 +22,7 @@ if (missing.length > 0) {
   process.exit(1);
 }
 
-const TEST_FOLDERS = ['tests', 'web/src'];
+const TEST_FOLDERS = ['tests', 'web/src', 'docs/graph-demo'];
 
 const quick = TEST_FOLDERS.flatMap((folder) =>
   readdirSync(folder)
