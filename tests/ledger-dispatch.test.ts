@@ -974,3 +974,30 @@ test('dispatch pick CLI reads the requirements of the task', async (t) => {
   assert.equal(unreadable.ask, true);
   assert.match(unreadable.askReason, /- requires: Xcode>=27\.3/);
 });
+
+test('dispatch pick --move CLI reads the requirements of the task, so it does not pick a machine that fails them', async (t) => {
+  const { h, app, fixtures } = withMini(t);
+  const store = openStore(ledgerPaths(h), 'file');
+  store.hosts.write(record('mini', { xcode: ['27.2'] }));
+  store.close?.();
+  fixtures.addTask(app, { slug: 'busy' });
+  const requires = (line: string): void => {
+    const active = openStore(ledgerPaths(h), 'file');
+    assert.ok(active.active.update(repoKeyOf(app), 'busy', (text) => text.replace(/\n- requires: .*/, '').replace('- worktree: ', `- requires: ${line}\n- worktree: `)));
+    active.close?.();
+  };
+  const movePick = async () => {
+    writeFileSync(path.join(h, '.claude/ledger-live.json'), JSON.stringify(live({ mini: environment(0, repoKeyOf(app)) })));
+    return JSON.parse(ok(await runInProcessWith(h, app, { clock: fakeClock(now.toISOString()) }, 'dispatch', 'pick', 'busy', '--move', '--json')));
+  };
+
+  requires('xcode>=27.3');
+  const result = await movePick();
+  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'needs xcode>=27.3, has 27.2' }], JSON.stringify(result));
+  assert.notEqual(result.pick.host, 'mini');
+
+  requires('Xcode>=27.3');
+  const unreadable = await movePick();
+  assert.equal(unreadable.ask, true, JSON.stringify(unreadable));
+  assert.match(unreadable.askReason, /- requires: Xcode>=27\.3/);
+});

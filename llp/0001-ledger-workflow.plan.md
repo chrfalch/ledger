@@ -2113,6 +2113,12 @@ Decided 2026-12-06:
   `<slug>@<key>` there tries that machine's own checkout of the repo before
   the `- main:` of the record, and clones the repo when it has none. The
   old worktree stays on the old machine.
+  A move checks the requirements of the task (D86) three times. The move
+  pick leaves out a machine as the plain pick does. The move refuses with
+  exit 6, before the push, a host whose record fails them or a
+  `- requires:` line that does not read; a record with no Xcode list only
+  warns. Go on the new machine checks the Xcode versions it has now before
+  it makes the worktree; a refusal leaves the mark and the old claim.
   When the task comes back to a machine it was on, go there uses the old
   worktree again, at any path, if it is a linked worktree of the repo on
   the task branch: it fetches and fast-forwards it. Uncommitted or

@@ -1,12 +1,13 @@
 import { claimLedger, inThread } from './claims.js';
 import { setLocationBullet } from './edit.js';
-import { fail } from './failure.js';
+import { fail, needsOperator } from './failure.js';
 import { exists, isFolder } from './files.js';
-import { movedText, type Claim, type Moved } from './format.js';
+import { movedText, type Claim, type Location, type Moved } from './format.js';
 import { addWorktree, branchExists, changedFiles, checkoutWorktree, commitOf, commitsAhead, containsCommit, currentBranch, deleteBranchAt, fastForward, fetchBranch, pushBranch, removeLinkedWorktree, removeWorktree, shortCommit, worktrees } from './git.js';
 import { samePath, taskWorktree } from './paths.js';
 import { addOwnNotes, parseRecord, renderRecord } from './record.js';
-import { runClock } from './run-io.js';
+import { badRequiresText, hostFit, requiresText } from './requires.js';
+import { runClock, runConsole } from './run-io.js';
 import { hostProblem, readStorage } from './settings.js';
 import type { LedgerStore } from './store.js';
 import { syncLedgers } from './sync.js';
@@ -33,6 +34,18 @@ function newHost(store: LedgerStore, slug: string, name: string): string {
   if (found !== undefined) return found.host;
   const known = others.length === 0 ? 'No other machine has written a host record yet; each writes one when a session starts there.' : `Known hosts: ${others.map(({ host }) => host).join(', ')}.`;
   return fail(`No machine has the host label "${name}", so ${slug} was not moved. ${known}`);
+}
+
+/**
+ * Exits 6 when the host record of `host` fails a requirement of `slug` (D86), or its `- requires:` line does not read, as
+ * ledger go there would refuse it after the push. A record with no Xcode list is no refusal, as the operator named the
+ * host, and the pick leaves it out only as overridable; a warning says so, and ledger go there checks it.
+ */
+function checkRequirements(store: LedgerStore, slug: string, host: string, { requires = [], badRequires }: Pick<Location, 'requires' | 'badRequires'>): void {
+  if (badRequires !== undefined) needsOperator(`${slug} was not moved: ${badRequiresText(badRequires, slug)}`);
+  const fit = hostFit(requires, store.hosts.list().find((record) => record.host === host)?.xcode);
+  if (fit.status === 'unmet') needsOperator(`${slug} was not moved: by its host record, ${host} does not meet what it requires (${fit.reason}). Move it to a machine that meets it, or install what it needs on ${host}.`);
+  if (fit.status === 'unknown') runConsole().error(`warning: the host record of ${host} has no Xcode list, so ${requiresText(requires)}, which ${slug} requires, is not checked before the move. ledger go there checks it.`);
 }
 
 /** Why the parent task `task` does not move, for a move to `to`; undefined for a task with no child tasks. */
@@ -102,6 +115,7 @@ export function moveTask(context: Context, name: string, to: string): MoveResult
   const source: { worktree: string } | { moved: Moved } = arriving === undefined ? { worktree: checkMovable(task) } : { moved: arriving };
   const from = store.host ?? fail(`${hostProblem(paths.home) ?? 'This machine has no host label.'} A move names the machine it leaves, so ${slug} was not moved.`);
   const host = newHost(store, slug, to);
+  checkRequirements(store, slug, host, task.ledger.location);
   const branch = task.ledger.location.branch ?? fail(`${task.file} names no branch, so ${slug} has no branch to push and was not moved.`);
   const commit = 'moved' in source ? source.moved.commit : pushTaskBranch(slug, source.worktree, branch);
   const moved: Moved = { from, at: runClock().now().toISOString(), commit };

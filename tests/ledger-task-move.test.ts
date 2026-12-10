@@ -9,7 +9,7 @@ import { openStore } from '../tools/ledger/open-store.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { git, ok } from './ledger-core-fixtures.js';
-import { answerGh, APP_KEY, failed, hookContextHere, ledgerOkHere, machine, quietEnv, remote, runHere, setUpHere, type Machine } from './ledger-git-fixtures.js';
+import { answerGh, APP_KEY, failed, hookContextHere, ledgerOkHere, machine, needsOperator, quietEnv, remote, runHere, setUpHere, type Machine } from './ledger-git-fixtures.js';
 
 // Every test pushes its task branch to the one app origin of this file, so each uses a slug of its own.
 
@@ -205,6 +205,55 @@ test('ledger task move refuses a task whose record names no branch, and pushes n
   await unmoved(a, slug);
 });
 
+/** Writes the host record of machine-b on `m`, with `xcode` as its Xcode list, or with none when undefined. */
+const machineBWith = (m: Machine, xcode: string[] | undefined): void =>
+  fileStore(ledgerPaths(m.h)).hosts.write({ host: 'machine-b', claims: [], repos: {}, writtenAt: new Date().toISOString(), ...(xcode === undefined ? {} : { xcode }) });
+
+test('ledger task move refuses a host whose record fails what the task requires, exits 6, and pushes nothing', async (t) => {
+  const slug = 'move-requires-unmet';
+  const { a } = await startedOnA(t, slug);
+  machineBWith(a, ['27.2']);
+  await ledgerOkHere(a, 'task', 'requires', slug, 'xcode>=27.3');
+
+  const message = needsOperator(await runHere(a, ['task', 'move', slug, '--to', 'machine-b']));
+
+  assert.match(message, /machine-b/);
+  assert.match(message, /needs xcode>=27\.3, has 27\.2/);
+  assert.equal(remoteCommit(a, slug), '', 'the branch was pushed');
+  await unmoved(a, slug);
+});
+
+test('ledger task move refuses a task whose - requires: line does not read, exits 6, and pushes nothing', async (t) => {
+  const slug = 'move-requires-bad';
+  const { a } = await startedOnA(t, slug);
+  machineBWith(a, ['27.3']);
+  assert.ok(fileStore(ledgerPaths(a.h)).active.update(APP_KEY, slug, (text) => setLocationBullet(text, 'requires', 'Xcode>=27.3')));
+
+  const message = needsOperator(await runHere(a, ['task', 'move', slug, '--to', 'machine-b']));
+
+  assert.match(message, /- requires: Xcode>=27\.3/);
+  assert.match(message, /ledger task requires/);
+  assert.equal(remoteCommit(a, slug), '', 'the branch was pushed');
+  await unmoved(a, slug);
+});
+
+for (const [kind, xcode] of [['meets what the task requires', ['27.3']], ['has no Xcode list', undefined]] as const) {
+  test(`ledger task move moves a task to a host whose record ${kind}`, async (t) => {
+    const slug = `move-requires-${xcode === undefined ? 'unknown' : 'met'}`;
+    const { a, commit } = await startedOnA(t, slug);
+    machineBWith(a, xcode === undefined ? undefined : [...xcode]);
+    await ledgerOkHere(a, 'task', 'requires', slug, 'xcode>=27.3');
+
+    const ran = await runHere(a, ['task', 'move', slug, '--to', 'machine-b']);
+
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(remoteCommit(a, slug), commit);
+    assert.equal((await locationOf(a, slug)).host, 'machine-b');
+    if (xcode === undefined) assert.match(ran.stderr, /warning: .*machine-b.*xcode>=27\.3/);
+    else assert.doesNotMatch(ran.stderr, /warning/);
+  });
+}
+
 test('ledger task move and dispatch pick --move refuse a parent task, active or in the backlog, and say to move its child instead', async (t) => {
   const { a } = await startedOnA(t, 'move-parent');
   await ledgerOkHere(a, 'task', 'new', 'move-parent-plan', '--goal', 'Plan the login rework.');
@@ -395,6 +444,27 @@ test('ledger go on B ends the move in the same record write that gives B\'s sess
     const { moved, claim } = parseLedger(text).location;
     assert.ok(moved !== undefined || claim?.session === 'b-session', `a write ended the move while ${claim?.session ?? 'no session'} held the claim:\n${text}`);
   }
+});
+
+test('ledger go on B refuses a moved task when B fails what it requires, exits 6, makes no worktree, and changes nothing', async (t) => {
+  const slug = 'move-arrive-unmet';
+  const { a, b } = await onAAndB(t, slug);
+  await ledgerOkHere(a, 'task', 'requires', slug, 'xcode>=27.3');
+  await ledgerOkHere(a, 'task', 'move', slug, '--to', 'machine-b');
+  await ledgerOkHere(a, 'store', 'sync');
+  await ledgerOkHere(b, 'store', 'sync');
+
+  const message = needsOperator(await runHere(b, ['go', slug, '--session', 'b-session'], { env: { ...quietEnv(b), LEDGER_TEST_XCODE: '27.2' } }));
+
+  assert.match(message, /needs xcode>=27\.3, has 27\.2/);
+  assert.equal(existsSync(worktreeOf(b, slug)), false, 'a worktree was made');
+  const { location } = parseLedger(await shown(b, slug));
+  assert.equal(location.moved?.from, 'machine-a');
+  assert.equal(location.claim?.session, 'a-session');
+
+  const ran = await runHere(b, ['go', slug, '--session', 'b-session'], { env: { ...quietEnv(b), LEDGER_TEST_XCODE: '27.3' } });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.ok(existsSync(worktreeOf(b, slug)), 'no worktree on B');
 });
 
 test('ledger go on B with no session known ends the move and makes the worktree, and the claim of A\'s session stays', async (t) => {

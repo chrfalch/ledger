@@ -1617,7 +1617,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         if ('reason' in target) return noPick(target.reason);
         const { task, ref, tasks, movedTo } = target;
         const key = keyOf(task);
-        return showPick({ ...pickFor(key, task.repoKeys, storedRepo(store, tasks, key).noRemote, ref.main), task: { slug: ref.slug, main: ref.main, key }, ...(movedTo === undefined ? {} : { movedTo }) });
+        return showPick({ ...pickFor(key, task.repoKeys, storedRepo(store, tasks, key).noRemote, ref.main, task.ledger.location), task: { slug: ref.slug, main: ref.main, key }, ...(movedTo === undefined ? {} : { movedTo }) });
       }
       let named: GoRepo | undefined;
       try {

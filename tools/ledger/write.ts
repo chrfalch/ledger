@@ -679,7 +679,7 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
   if (found.elsewhere && movedFrom === undefined) fail(notGoneHere(context, found));
   const target = repo === undefined && found.place === 'backlog' ? { slug: picked.slug, main: checkoutToStart(store, found, picked.main) } : picked;
   if (found.place === 'active' && movedFrom === undefined && (found.main === undefined || !samePath(found.main, target.main))) fail(takenText(target.slug, found.worktree, found.file));
-  if (found.place === 'backlog') {
+  if (found.place === 'backlog' || movedFrom !== undefined) {
     requirementsHere(store, found.slug, found.ledger.location, repo?.cloned === undefined ? undefined : `The clone ${repo.main} stays, and no worktree was made.`);
   }
   const cwdMain = mainCheckout(cwd);
