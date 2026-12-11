@@ -6,9 +6,9 @@ import * as path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
+import { deployHereWith, deployHereWithoutClaude } from './deploy-here.js';
 import { freshHome, REPO, runWithoutClaude, snapshot } from './helpers.js';
 import { git, home as fixtureHome, ledgerText, repoKeyOf, repository, worktreeOf } from './ledger-core-fixtures.js';
-import { DEPLOY } from './deploy-shared.js';
 
 /** A HOME whose old task list names the .claude/ledger.md of a linked worktree of ~/repos/app, from before active records. */
 function homeWithUnmovedLedger(t: TestContext, markdown = ledgerText({ slug: 'task' })) {
@@ -27,7 +27,7 @@ function homeWithUnmovedLedger(t: TestContext, markdown = ledgerText({ slug: 'ta
 test('deploy moves each .claude/ledger.md into the ledger store once, and prints what moved', (t) => {
   const { home, file, folder } = homeWithUnmovedLedger(t);
 
-  const deployed = runWithoutClaude(home, DEPLOY, '--no-codex');
+  const deployed = deployHereWithoutClaude(home, '--no-codex');
 
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.match(deployed.stdout, /^ledgers +moved .*\.claude\/ledger\.md to active app task/m);
@@ -38,7 +38,7 @@ test('deploy moves each .claude/ledger.md into the ledger store once, and prints
 test('deploy --dry-run moves no .claude/ledger.md', (t) => {
   const { home, file } = homeWithUnmovedLedger(t);
 
-  const deployed = runWithoutClaude(home, DEPLOY, '--dry-run', '--no-codex');
+  const deployed = deployHereWithoutClaude(home, '--dry-run', '--no-codex');
 
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.ok(existsSync(file));
@@ -47,7 +47,7 @@ test('deploy --dry-run moves no .claude/ledger.md', (t) => {
 test('a deploy whose move of the ledgers leaves one says so, names the command to run again, and still exits 0', (t) => {
   const { home, file } = homeWithUnmovedLedger(t, '## Goal\nA ledger whose heading names no slug.\n');
 
-  const deployed = runWithoutClaude(home, DEPLOY, '--no-codex');
+  const deployed = deployHereWithoutClaude(home, '--no-codex');
 
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.match(deployed.stdout, /^ledgers +left .*its heading names no task slug/m);
@@ -68,7 +68,7 @@ test('--migrate runs each pending move, prints what moved, and deploys no files'
   const { home, file, folder, app } = homeWithUnmovedLedger(t);
   const markdown = addMarkdownBacklogLedger(home, app);
 
-  const migrated = runWithoutClaude(home, DEPLOY, '--migrate');
+  const migrated = deployHereWithoutClaude(home, '--migrate');
 
   assert.equal(migrated.status, 0, migrated.stderr);
   assert.match(migrated.stdout, /^ledgers +moved .*\.claude\/ledger\.md to active app task/m);
@@ -84,7 +84,7 @@ test('--migrate --dry-run prints the pending moves and changes nothing', (t) => 
   const { home, file } = homeWithUnmovedLedger(t);
   const before = snapshot(home);
 
-  const migrated = runWithoutClaude(home, DEPLOY, '--migrate', '--dry-run');
+  const migrated = deployHereWithoutClaude(home, '--migrate', '--dry-run');
 
   assert.equal(migrated.status, 0, migrated.stderr);
   assert.ok(migrated.stdout.split('\n').some((line) => line.includes(`${file} → active app task`)), migrated.stdout);
@@ -99,7 +99,7 @@ test('--migrate moves every task it can, names each task that stays and why, exi
   mkdirSync(path.join(stuck, '.claude'));
   writeFileSync(path.join(stuck, '.claude/ledger.md'), '## Goal\nA ledger whose heading names no slug.\n');
 
-  const migrated = runWithoutClaude(home, DEPLOY, '--migrate');
+  const migrated = deployHereWithoutClaude(home, '--migrate');
 
   assert.equal(migrated.status, 6, migrated.stdout);
   assert.equal(existsSync(file), false);
@@ -141,7 +141,7 @@ for (const dry of [false, true]) {
   test(`--migrate${dry ? ' --dry-run' : ''} names the finished tasks that stay under a gone folder name as nothing to do, and exits 0`, (t) => {
     const { home, gone } = homeWithFinishedLeftovers(t);
 
-    const migrated = runWithoutClaude(home, DEPLOY, '--migrate', ...(dry ? ['--dry-run'] : []));
+    const migrated = deployHereWithoutClaude(home, '--migrate', ...(dry ? ['--dry-run'] : []));
 
     assert.equal(migrated.status, 0, migrated.stdout);
     assert.deepEqual(migrated.stdout.trimEnd().split('\n'), finishedLines(gone));
@@ -151,7 +151,7 @@ for (const dry of [false, true]) {
 test('--migrate names the tasks that need a person apart from the finished tasks that stay, and exits 6 as it can move none', (t) => {
   const { home, gone } = homeWithFinishedLeftovers(t, { stuck: true });
 
-  const migrated = runWithoutClaude(home, DEPLOY, '--migrate');
+  const migrated = deployHereWithoutClaude(home, '--migrate');
 
   assert.equal(migrated.status, 6, migrated.stdout);
   assert.deepEqual(migrated.stdout.trimEnd().split('\n'), [
@@ -165,7 +165,7 @@ test('--migrate names the tasks that need a person apart from the finished tasks
 test('--migrate --dry-run names the tasks that need a person and exits 0, as it moves nothing anyway', (t) => {
   const { home } = homeWithFinishedLeftovers(t, { stuck: true });
 
-  const migrated = runWithoutClaude(home, DEPLOY, '--migrate', '--dry-run');
+  const migrated = deployHereWithoutClaude(home, '--migrate', '--dry-run');
 
   assert.equal(migrated.status, 0, migrated.stdout);
   assert.match(migrated.stdout, /^moves {4}1 task needs a person to move it:$/m);
@@ -174,7 +174,7 @@ test('--migrate --dry-run names the tasks that need a person and exits 0, as it 
 test('--migrate that moves a task names each task that stays once, under one line for the finished ones, and exits 6 as one still needs a person', (t) => {
   const { home } = homeWithFinishedLeftovers(t, { movable: true, stuck: true });
 
-  const migrated = runWithoutClaude(home, DEPLOY, '--migrate');
+  const migrated = deployHereWithoutClaude(home, '--migrate');
 
   assert.equal(migrated.status, 6, migrated.stdout);
   const lines = migrated.stdout.split('\n');
@@ -197,7 +197,7 @@ test('--migrate words its leftovers as ledger store migrate --pending does', (t)
   const { home } = homeWithFinishedLeftovers(t, { stuck: true });
 
   const pending = runWithoutClaude(home, [path.join(REPO, 'bin/ledger')], 'store', 'migrate', '--pending');
-  const migrated = runWithoutClaude(home, DEPLOY, '--migrate', '--dry-run');
+  const migrated = deployHereWithoutClaude(home, '--migrate', '--dry-run');
 
   assert.equal(pending.status, 0, pending.stderr);
   const unindented = (lines: string[]): string[] => lines.filter((line) => !line.startsWith(' '));
@@ -215,7 +215,7 @@ for (const dry of [false, true]) {
   test(`plain deploy${dry ? ' --dry-run' : ''} prints nothing for finished tasks that stay under a gone folder name`, (t) => {
     const { home } = homeWithFinishedLeftovers(t);
 
-    const deployed = runWithoutClaude(home, DEPLOY, '--no-codex', ...(dry ? ['--dry-run'] : []));
+    const deployed = deployHereWithoutClaude(home, '--no-codex', ...(dry ? ['--dry-run'] : []));
 
     assert.equal(deployed.status, 0, deployed.stderr);
     assert.doesNotMatch(deployed.stdout, /^moves /m);
@@ -225,9 +225,10 @@ for (const dry of [false, true]) {
 
 /**
  * Runs deploy --migrate against a stub bin/ledger: --pending lists one records move, and the move exits `status`. After
- * the move, --pending lists nothing, unless `sticky`; with `once`, it lists nothing after its first answer.
+ * the move, --pending lists nothing, unless `sticky`; with `once`, it lists nothing after its first answer. With
+ * `spawned`, deploy runs as a process of its own.
  */
-function migrateWithStubLedger(t: TestContext, status: number, { sticky = false, once = false } = {}) {
+function migrateWithStubLedger(t: TestContext, status: number, { sticky = false, once = false, spawned = false } = {}) {
   const repo = mkdtempSync(path.join(tmpdir(), 'ledger-stub-repo-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   mkdirSync(path.join(repo, 'bin'));
@@ -250,12 +251,19 @@ function migrateWithStubLedger(t: TestContext, status: number, { sticky = false,
     ].join('\n'),
     { mode: 0o755 },
   );
-  const ran = deployMigrate(t, repo);
+  const ran = deployMigrate(t, repo, spawned);
   return { ...ran, moved: /^ledgers +ran store migrate --records$/m.test(ran.stdout) };
 }
 
-/** Runs deploy --migrate with the bin/ledger of `repo`. */
-function deployMigrate(t: TestContext, repo: string) {
+/**
+ * Runs deploy --migrate with the bin/ledger of `repo`. In this process deploy is given that ledger; `spawned`, deploy
+ * finds it itself through DEPLOY_REPO, as bin/deploy sets it.
+ */
+function deployMigrate(t: TestContext, repo: string, spawned = false) {
+  if (!spawned) {
+    const ledger = (home: string, args: string[]) => spawnSync(path.join(repo, 'bin/ledger'), args, { cwd: home, encoding: 'utf8' });
+    return deployHereWith(freshHome(t), { ledger }, '--migrate');
+  }
   const deployModule = JSON.stringify(path.join(REPO, 'tools/deploy.ts'));
   return spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `const { main } = await import(${deployModule}); main(['--migrate']);`], {
     cwd: REPO,
@@ -307,7 +315,8 @@ function migrateWithScriptedLedger(t: TestContext, script: { pending: string[]; 
 }
 
 test('--migrate exits 0 when a move exits 1 and leaves nothing it could move', (t) => {
-  const ran = migrateWithStubLedger(t, 1);
+  // Spawned, so that it also shows deploy runs the bin/ledger of the repo DEPLOY_REPO names.
+  const ran = migrateWithStubLedger(t, 1, { spawned: true });
   assert.equal(ran.status, 0, ran.stdout);
   assert.ok(ran.moved, ran.stdout);
 });
@@ -376,7 +385,7 @@ test('plain deploy moves the .claude/ledger.md files, then names the other pendi
   const { home, file, app } = homeWithUnmovedLedger(t);
   const markdown = addMarkdownBacklogLedger(home, app);
 
-  const deployed = runWithoutClaude(home, DEPLOY, '--no-codex');
+  const deployed = deployHereWithoutClaude(home, '--no-codex');
 
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.equal(existsSync(file), false);
@@ -388,7 +397,7 @@ test('plain deploy moves the .claude/ledger.md files, then names the other pendi
 
 test('plain deploy with no other pending moves gives no --migrate hint', (t) => {
   const { home } = homeWithUnmovedLedger(t);
-  const deployed = runWithoutClaude(home, DEPLOY, '--no-codex');
+  const deployed = deployHereWithoutClaude(home, '--no-codex');
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.doesNotMatch(deployed.stdout, /--migrate/);
 });
@@ -396,7 +405,7 @@ test('plain deploy with no other pending moves gives no --migrate hint', (t) => 
 test('deploy --dry-run lists the moves still to do', (t) => {
   const { home, file } = homeWithUnmovedLedger(t);
 
-  const deployed = runWithoutClaude(home, DEPLOY, '--dry-run', '--no-codex');
+  const deployed = deployHereWithoutClaude(home, '--dry-run', '--no-codex');
 
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.match(deployed.stdout, /^moves +still to do:$/m);

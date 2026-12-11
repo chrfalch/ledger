@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import { existsSync, lstatSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { freshHome, REPO, run } from './helpers.js';
-import { DEPLOY, markdownNames, rulesIn, agentsIn } from './deploy-shared.js';
+import { deployHere } from './deploy-here.js';
+import { freshHome, REPO } from './helpers.js';
+import { markdownNames, rulesIn, agentsIn } from './deploy-shared.js';
 
 test('filtered deploy generates only the requested rules and models', (t) => {
   const home = freshHome(t);
 
-  run(home, DEPLOY);
-  run(home, DEPLOY, '--no-argent', '--models', 'opus-5.5,sonnet-5.5');
+  deployHere(home);
+  deployHere(home, '--no-argent', '--models', 'opus-5.5,sonnet-5.5');
   const deployedRules = rulesIn(home);
 
   assert.ok(
@@ -40,9 +41,9 @@ test('full deploy after a filtered deploy restores dropped rules', (t) => {
   const home = freshHome(t);
   const allRules = markdownNames(path.join(REPO, 'rules'));
 
-  run(home, DEPLOY);
-  run(home, DEPLOY, '--no-argent', '--models', 'opus-5.5,sonnet-5.5');
-  run(home, DEPLOY);
+  deployHere(home);
+  deployHere(home, '--no-argent', '--models', 'opus-5.5,sonnet-5.5');
+  deployHere(home);
   assert.deepEqual(
     rulesIn(home),
     allRules,
@@ -52,11 +53,11 @@ test('full deploy after a filtered deploy restores dropped rules', (t) => {
 
 test('--revert removes deployed rules, agents, and manifest', (t) => {
   const home = freshHome(t);
-  run(home, DEPLOY);
-  run(home, DEPLOY, '--no-argent', '--models', 'opus-5.5,sonnet-5.5');
-  run(home, DEPLOY);
+  deployHere(home);
+  deployHere(home, '--no-argent', '--models', 'opus-5.5,sonnet-5.5');
+  deployHere(home);
 
-  const result = run(home, DEPLOY, '--revert');
+  const result = deployHere(home, '--revert');
 
   assert.deepEqual(
     {
@@ -74,7 +75,7 @@ test("deploy preserves a teammate's own CLAUDE.md", (t) => {
   const home = freshHome(t, true);
   const claudeMd = path.join(home, '.claude', 'CLAUDE.md');
 
-  run(home, DEPLOY);
+  deployHere(home);
   assert.ok(
     readFileSync(claudeMd, 'utf8') === 'MY OWN CONTRACT\n' &&
       !lstatSync(claudeMd).isSymbolicLink(),
@@ -86,10 +87,10 @@ test('deploy retires an old CLAUDE.md symlink into the repository', (t) => {
   const home = freshHome(t, true);
   const claudeMd = path.join(home, '.claude', 'CLAUDE.md');
 
-  run(home, DEPLOY);
+  deployHere(home);
   unlinkSync(claudeMd);
   symlinkSync(path.join(REPO, 'CLAUDE.md'), claudeMd);
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
   assert.ok(
     !existsSync(claudeMd) && result.stdout.includes('retire'),
     `an old CLAUDE.md symlink into this repo is retired: ${result.stdout.slice(-200)}`,
@@ -99,7 +100,7 @@ test('deploy retires an old CLAUDE.md symlink into the repository', (t) => {
 test('--agents deploys only the named agents', (t) => {
   const home = freshHome(t);
 
-  const selected = run(home, DEPLOY, '--agents', 'runner,reviewer');
+  const selected = deployHere(home, '--agents', 'runner,reviewer');
   assert.deepEqual(
     { status: selected.status, agents: agentsIn(home) },
     { status: 0, agents: ['reviewer', 'runner'] },
@@ -109,9 +110,9 @@ test('--agents deploys only the named agents', (t) => {
 
 test('--agents rejects an unknown agent name', (t) => {
   const home = freshHome(t);
-  run(home, DEPLOY, '--agents', 'runner,reviewer');
+  deployHere(home, '--agents', 'runner,reviewer');
 
-  const unknownAgent = run(home, DEPLOY, '--agents', 'no-such-agent');
+  const unknownAgent = deployHere(home, '--agents', 'no-such-agent');
   assert.ok(
     unknownAgent.status !== 0 && unknownAgent.stderr.includes('unknown agent'),
     '--agents rejects an unknown name',
@@ -120,10 +121,10 @@ test('--agents rejects an unknown agent name', (t) => {
 
 test('--models rejects an unknown model name', (t) => {
   const home = freshHome(t);
-  run(home, DEPLOY, '--agents', 'runner,reviewer');
-  run(home, DEPLOY, '--agents', 'no-such-agent');
+  deployHere(home, '--agents', 'runner,reviewer');
+  deployHere(home, '--agents', 'no-such-agent');
 
-  const unknownModel = run(home, DEPLOY, '--models', 'no-such-model');
+  const unknownModel = deployHere(home, '--models', 'no-such-model');
   assert.ok(
     unknownModel.status !== 0 && unknownModel.stderr.includes('unknown feature'),
     '--models rejects an unknown name',
@@ -133,11 +134,11 @@ test('--models rejects an unknown model name', (t) => {
 test('nonterminal deploy refuses to replace an owned file', (t) => {
   const home = freshHome(t);
   const owned = path.join(home, '.claude', 'ledger.template.md');
-  run(home, DEPLOY, '--agents', 'runner,reviewer');
+  deployHere(home, '--agents', 'runner,reviewer');
   unlinkSync(owned);
   writeFileSync(owned, 'MINE\n');
 
-  const refused = run(home, DEPLOY);
+  const refused = deployHere(home);
   assert.ok(
     refused.status === 6 &&
       refused.stderr.includes('--force') &&
@@ -149,12 +150,12 @@ test('nonterminal deploy refuses to replace an owned file', (t) => {
 test('--force replaces an owned file and backs it up after refusal', (t) => {
   const home = freshHome(t);
   const owned = path.join(home, '.claude', 'ledger.template.md');
-  run(home, DEPLOY, '--agents', 'runner,reviewer');
+  deployHere(home, '--agents', 'runner,reviewer');
   unlinkSync(owned);
   writeFileSync(owned, 'MINE\n');
-  run(home, DEPLOY);
+  deployHere(home);
 
-  const forced = run(home, DEPLOY, '--force');
+  const forced = deployHere(home, '--force');
   const backups = path.join(home, '.claude', 'backups');
   const preserved = readdirSync(backups).some((deployment) => {
     if (!deployment.startsWith('deploy-')) return false;

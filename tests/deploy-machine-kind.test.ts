@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { test } from 'node:test';
+import { deployHere } from './deploy-here.js';
 import { freshHome, REPO, run, snapshot } from './helpers.js';
 import { DEPLOY, driftLines } from './deploy-shared.js';
 
@@ -22,7 +23,7 @@ function preToolUseCommands(home: string): string[] {
 }
 
 function deployed(home: string, ...args: string[]) {
-  const result = run(home, DEPLOY, '--no-codex', '--no-githooks', ...args);
+  const result = deployHere(home, '--no-codex', '--no-githooks', ...args);
   assert.equal(result.status, 0, result.stderr);
   return result;
 }
@@ -31,7 +32,7 @@ test('--kind takes only agent or human; another value fails and writes nothing',
   const home = freshHome(t);
   const before = snapshot(home);
   for (const args of [['--kind', 'robot'], ['--kind'], ['--kind=']]) {
-    const result = run(home, DEPLOY, ...args);
+    const result = deployHere(home, ...args);
     assert.notEqual(result.status, 0, args.join(' '));
     assert.match(result.stderr, /--kind/);
   }
@@ -59,7 +60,7 @@ test('deploy without --kind uses the saved kind', (t) => {
 test('--dry-run --kind agent writes nothing, the kind included', (t) => {
   const home = freshHome(t);
   const before = snapshot(home);
-  const result = run(home, DEPLOY, '--dry-run', '--kind', 'agent');
+  const result = deployHere(home, '--dry-run', '--kind', 'agent');
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /link\s+~\/\.claude\/hooks\/chrfalch-gate\.sh/);
   assert.deepEqual(snapshot(home), before);
@@ -144,7 +145,7 @@ for (const [what, text, mode] of [['is not JSON', '{ not json', 0o644], ['holds 
     for (const kind of [[], ['--kind', 'agent']]) {
       const before = snapshot(home);
       chmodSync(ledgerSettings(home), mode);
-      const result = run(home, DEPLOY, '--no-codex', '--no-githooks', ...kind);
+      const result = deployHere(home, '--no-codex', '--no-githooks', ...kind);
       chmodSync(ledgerSettings(home), 0o644);
       assert.notEqual(result.status, 0, kind.join(' '));
       assert.match(result.stderr, /\.claude\/ledger-settings\.json/);
@@ -163,6 +164,7 @@ test('--kind saves the kind in a HOME with no ~/.claude yet', (t) => {
 test('a deploy whose policy step fails saves no machine kind', (t) => {
   const home = freshHome(t);
   writeFileSync(path.join(home, '.claude/settings.json'), '{ not json');
+  // Spawned, so that the failed policy step is a process that exits non-zero, as in use.
   const result = run(home, DEPLOY, '--no-codex', '--no-githooks', '--kind', 'agent');
   assert.notEqual(result.status, 0);
   assert.equal(existsSync(ledgerSettings(home)), false);
@@ -191,7 +193,7 @@ test('bin/deploy refuses a bad --kind before it runs git or npm', (t) => {
 
 test('the drift hook names a failed ledger drift with its exit code', (t) => {
   const home = freshHome(t);
-  const result = run(home, DEPLOY, '--no-githooks', '--kind', 'human');
+  const result = deployHere(home, '--no-githooks', '--kind', 'human');
   assert.equal(result.status, 0, result.stderr);
   const ledger = path.join(home, '.claude/bin/ledger');
   unlinkSync(ledger);

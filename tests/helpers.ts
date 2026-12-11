@@ -162,7 +162,7 @@ export function failClaude(home: string, step: 'add' | 'remove' | 'install' | 'u
   writeFileSync(path.join(stubState(home), `fail-${step}`), '');
 }
 
-const PATH_WITHOUT_CLAUDE = PATH_WITHOUT_STUB.split(path.delimiter)
+export const PATH_WITHOUT_CLAUDE = PATH_WITHOUT_STUB.split(path.delimiter)
   .filter((directory) => directory && !existsSync(path.join(directory, 'claude')))
   .join(path.delimiter);
 
@@ -203,12 +203,17 @@ export function runWithoutClaude(home: string, command: readonly [string, ...str
   return spawn(home, PATH_WITHOUT_CLAUDE, command, args);
 }
 
+/** The environment run() gives a command under `home`, with `searchPath` as its PATH. */
+export function runEnv(home: string, searchPath = process.env.PATH ?? ''): NodeJS.ProcessEnv {
+  // Deploy detects T3 Code from HOME or T3CODE_HOME; a test home decides alone.
+  return { ...process.env, HOME: home, PATH: searchPath, GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'), T3CODE_HOME: undefined };
+}
+
 function spawn(home: string, searchPath: string, command: readonly [string, ...string[]], args: string[]) {
   const [executable, ...prefix] = command;
   const result = spawnSync(executable, [...prefix, ...args], {
     cwd: REPO,
-    // Deploy detects T3 Code from HOME or T3CODE_HOME; a test home decides alone.
-    env: { ...process.env, HOME: home, PATH: searchPath, GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'), T3CODE_HOME: undefined },
+    env: runEnv(home, searchPath),
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf8',
   });

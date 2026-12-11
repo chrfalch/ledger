@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { freshHome, REPO, run, snapshot } from './helpers.js';
-import { DEPLOY, markdownNames, rulesIn, ruleHashes, t3TextIn } from './deploy-shared.js';
+import { deployHere } from './deploy-here.js';
+import { freshHome, REPO, snapshot } from './helpers.js';
+import { markdownNames, rulesIn, ruleHashes, t3TextIn } from './deploy-shared.js';
 
 test('a rule file of your own that the manifest does not name is asked about, refused without a terminal, and backed up with --force', (t) => {
   const home = freshHome(t);
@@ -15,17 +16,17 @@ test('a rule file of your own that the manifest does not name is asked about, re
   writeFileSync(path.join(home, 'my-writing.md'), 'FOREIGN\n');
   symlinkSync(path.join(home, 'my-writing.md'), foreign);
 
-  const dry = run(home, DEPLOY, '--dry-run');
+  const dry = deployHere(home, '--dry-run');
   assert.equal(dry.status, 0, dry.stderr);
   assert.match(dry.stdout, /^REPLACE\s+~\/\.claude\/rules\/10-operating-model\.md\s+\(a file of your own: deploy would ask, then back it up\)$/m);
   assert.match(dry.stdout, /^REPLACE\s+~\/\.claude\/rules\/20-writing\.md\s+\(a file of your own: deploy would ask, then back it up\)$/m);
 
-  const refused = run(home, DEPLOY);
+  const refused = deployHere(home);
   assert.equal(refused.status, 6, refused.stderr);
   assert.match(refused.stderr, /10-operating-model\.md is a file of your own, not a symlink[^]*--force/);
   assert.equal(readFileSync(own, 'utf8'), 'MINE\n');
 
-  const forced = run(home, DEPLOY, '--force');
+  const forced = deployHere(home, '--force');
   assert.equal(forced.status, 0, forced.stderr);
   assert.ok(lstatSync(own).isFile() && readFileSync(own, 'utf8') !== 'MINE\n', 'the rule is replaced by the generated copy');
   assert.ok(lstatSync(foreign).isFile(), 'the foreign link is replaced by the generated copy');
@@ -45,7 +46,7 @@ test('a refusal over a rule file of your own leaves no other rule copied', (t) =
   const last = markdownNames(path.join(REPO, 'rules')).at(-1) ?? '';
   writeFileSync(path.join(rules, last), 'MINE\n');
 
-  const refused = run(home, DEPLOY);
+  const refused = deployHere(home);
   assert.equal(refused.status, 6, refused.stderr);
   assert.deepEqual(rulesIn(home), [last]);
   assert.equal(readFileSync(path.join(rules, last), 'utf8'), 'MINE\n');
@@ -60,13 +61,13 @@ test('a refusal over a file of your own outside the rules writes nothing, and th
     symlinkSync(path.join(REPO, 'ledger.template.md'), path.join(home, '.claude', 'CLAUDE.md'));
     const before = snapshot(home);
 
-    const refused = run(home, DEPLOY);
+    const refused = deployHere(home);
     assert.equal(refused.status, 6, refused.stderr);
     assert.ok(refused.stderr.includes(`~/${own} is a file of your own`), refused.stderr);
     assert.deepEqual(snapshot(home), before, `a refusal over ~/${own} writes nothing`);
 
     unlinkSync(file);
-    const deployed = run(home, DEPLOY);
+    const deployed = deployHere(home);
     assert.equal(deployed.status, 0, `after clearing ~/${own}: ${deployed.stderr}`);
     assert.deepEqual(rulesIn(home), markdownNames(path.join(REPO, 'rules')));
   }
@@ -83,11 +84,11 @@ test('deploy replaces the rule symlinks of an older plain deploy with files, and
   writeFileSync(path.join(home, '.claude', '.ledger-manifest'), `${linked.join('\n')}\n`);
   const before = ruleHashes();
 
-  const dry = run(home, DEPLOY, '--dry-run');
+  const dry = deployHere(home, '--dry-run');
   assert.equal(dry.status, 0, dry.stderr);
   assert.doesNotMatch(dry.stdout, /^REPLACE/m);
 
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout, /\[y\/N\]/);
   assert.deepEqual(ruleHashes(), before, 'deploy does not write through the old links into the repo');
@@ -108,7 +109,7 @@ function rulesBackedUp(home: string): string[] {
 
 test('deploy backs up a rule copy edited since it wrote it, says where, then replaces it, and --dry-run names it and writes nothing', (t) => {
   const home = freshHome(t);
-  assert.equal(run(home, DEPLOY).status, 0);
+  assert.equal(deployHere(home).status, 0);
   const rule = path.join(home, '.claude', 'rules', '20-writing.md');
   const generated = readFileSync(rule, 'utf8');
   const edited = `${generated}A line of my own.\n`;
@@ -116,14 +117,14 @@ test('deploy backs up a rule copy edited since it wrote it, says where, then rep
   const before = snapshot(home);
 
   // --models changes the routing rule, which is no edit: only the rule edited by hand may be backed up.
-  const dry = run(home, DEPLOY, '--dry-run', '--models', 'opus-5.5');
+  const dry = deployHere(home, '--dry-run', '--models', 'opus-5.5');
   assert.equal(dry.status, 0, dry.stderr);
   assert.deepEqual(dry.stdout.split('\n').filter((line) => line.startsWith('REPLACE')), [
     'REPLACE  ~/.claude/rules/20-writing.md   (it may hold edits of your own: deploy would back it up)',
   ]);
   assert.deepEqual(snapshot(home), before, '--dry-run writes nothing');
 
-  const deployed = run(home, DEPLOY, '--models', 'opus-5.5');
+  const deployed = deployHere(home, '--models', 'opus-5.5');
   assert.equal(deployed.status, 0, deployed.stderr);
   const saved = backedUp(home, deployed.stdout);
   assert.deepEqual(Object.keys(saved), ['~/.claude/rules/20-writing.md'], deployed.stdout);
@@ -135,14 +136,14 @@ test('deploy backs up a rule copy edited since it wrote it, says where, then rep
 
 test('with a manifest from before rule hashes, deploy backs up a rule copy only where it differs from the copy it writes, and never a link', (t) => {
   const home = freshHome(t);
-  assert.equal(run(home, DEPLOY).status, 0);
+  assert.equal(deployHere(home).status, 0);
   rmSync(path.join(home, '.claude', '.ledger-manifest.sha256'), { force: true });
   const rules = path.join(home, '.claude', 'rules');
   unlinkSync(path.join(rules, '10-operating-model.md'));
   symlinkSync(path.join(REPO, 'rules', '10-operating-model.md'), path.join(rules, '10-operating-model.md'));
   writeFileSync(path.join(rules, '20-writing.md'), 'MY OWN WRITING RULES\n');
 
-  const deployed = run(home, DEPLOY);
+  const deployed = deployHere(home);
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.deepEqual(Object.keys(backedUp(home, deployed.stdout)), ['~/.claude/rules/20-writing.md'], deployed.stdout);
   assert.deepEqual(rulesBackedUp(home), ['20-writing.md']);
@@ -150,12 +151,12 @@ test('with a manifest from before rule hashes, deploy backs up a rule copy only 
 
 test('--revert after a deploy that backed up an edited rule copy removes the manifest and its rule hashes, and puts the edited copy back', (t) => {
   const home = freshHome(t);
-  assert.equal(run(home, DEPLOY).status, 0);
+  assert.equal(deployHere(home).status, 0);
   const rule = path.join(home, '.claude', 'rules', '20-writing.md');
   writeFileSync(rule, 'MY OWN WRITING RULES\n');
-  assert.equal(run(home, DEPLOY).status, 0);
+  assert.equal(deployHere(home).status, 0);
 
-  const reverted = run(home, DEPLOY, '--revert');
+  const reverted = deployHere(home, '--revert');
   assert.equal(reverted.status, 0, reverted.stderr);
   assert.deepEqual(readdirSync(path.join(home, '.claude')).filter((name) => name.startsWith('.ledger-manifest')), []);
   assert.deepEqual(rulesIn(home), ['20-writing.md']);
@@ -164,18 +165,18 @@ test('--revert after a deploy that backed up an edited rule copy removes the man
 
 test('a deploy that no longer selects an edited rule copy backs it up before it removes it, and removes an unedited one without a backup', (t) => {
   const home = freshHome(t);
-  assert.equal(run(home, DEPLOY).status, 0);
+  assert.equal(deployHere(home).status, 0);
   writeFileSync(path.join(home, '.claude', 'rules', '80-ui-automation.md'), 'MY OWN UI RULES\n');
 
-  const narrowed = run(home, DEPLOY, '--no-argent');
+  const narrowed = deployHere(home, '--no-argent');
   assert.equal(narrowed.status, 0, narrowed.stderr);
   assert.deepEqual(Object.keys(backedUp(home, narrowed.stdout)), ['~/.claude/rules/80-ui-automation.md'], narrowed.stdout);
   assert.deepEqual(rulesBackedUp(home), ['80-ui-automation.md']);
   assert.ok(!rulesIn(home).includes('80-ui-automation.md'));
 
   const unedited = freshHome(t);
-  assert.equal(run(unedited, DEPLOY).status, 0);
-  const plain = run(unedited, DEPLOY, '--no-argent');
+  assert.equal(deployHere(unedited).status, 0);
+  const plain = deployHere(unedited, '--no-argent');
   assert.equal(plain.status, 0, plain.stderr);
   assert.deepEqual(rulesBackedUp(unedited), []);
 });
@@ -186,7 +187,7 @@ function deployWithReadOnlyBin(home: string, ...args: string[]) {
   mkdirSync(bin, { recursive: true });
   chmodSync(bin, 0o555);
   try {
-    return run(home, DEPLOY, ...args);
+    return deployHere(home, ...args);
   } finally {
     chmodSync(bin, 0o755);
   }
@@ -206,21 +207,21 @@ test('a link that fails after the rule copies are written exits with its error a
   const written = [...rulesIn(home).map((name) => path.join(home, '.claude', 'rules', name)), path.join(home, '.claude', 'ledger.template.md')];
   assert.deepEqual(written.filter((file) => !recorded.includes(file)), [], 'the manifest names every file the failed deploy wrote');
 
-  const retried = run(home, DEPLOY);
+  const retried = deployHere(home);
   assert.equal(retried.status, 0, retried.stderr);
 });
 
 test('a deploy that fails partway keeps what the deploy before it recorded, and the rule copies it wrote are not taken for edits', (t) => {
   if (process.getuid?.() === 0) return t.skip('root writes into a read-only folder');
   const home = freshHome(t);
-  assert.equal(run(home, DEPLOY).status, 0);
+  assert.equal(deployHere(home).status, 0);
   unlinkSync(path.join(home, '.local', 'bin', 'ledger'));
 
   // --no-argent leaves the UI automation rule of the deploy before in place, unwritten.
   const failed = deployWithReadOnlyBin(home, '--no-argent');
   assert.equal(failed.status, 1, `${failed.stdout}${failed.stderr}`);
 
-  const full = run(home, DEPLOY);
+  const full = deployHere(home);
   assert.equal(full.status, 0, full.stderr);
   assert.deepEqual(backedUp(home, full.stdout), {}, full.stdout);
 });

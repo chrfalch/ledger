@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { claudeCalls, claudeLists, failClaude, freshHome, REPO, run, runWithoutClaude } from './helpers.js';
-import { DEPLOY, REPO_ARGUMENT, LIST_MARKETPLACES, LIST_PLUGINS, INSTALL_LEDGER, changesState, registeredAt, installed, LEDGER_AT_USER } from './deploy-mods-shared.js';
+import { deployHere, deployHereWithoutClaude } from './deploy-here.js';
+import { claudeCalls, claudeLists, failClaude, freshHome, REPO } from './helpers.js';
+import { REPO_ARGUMENT, LIST_MARKETPLACES, LIST_PLUGINS, INSTALL_LEDGER, changesState, registeredAt, installed, LEDGER_AT_USER } from './deploy-mods-shared.js';
 
 const ADD = `plugin marketplace add ${REPO_ARGUMENT} --scope user`;
 
@@ -19,7 +20,7 @@ test('the repo ships a marketplace that lists the ledger mod and the ledger-t3 m
 test('deploy adds this repo as a marketplace, then installs the ledger mod and nothing else', (t) => {
   const home = freshHome(t);
 
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(claudeCalls(home), [LIST_MARKETPLACES, ADD, LIST_PLUGINS, INSTALL_LEDGER]);
@@ -29,10 +30,10 @@ test('deploy adds this repo as a marketplace, then installs the ledger mod and n
 
 test('a second deploy finds the marketplace and the mod and changes neither', (t) => {
   const home = freshHome(t);
-  run(home, DEPLOY);
+  deployHere(home);
   const before = claudeCalls(home).length;
 
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(claudeCalls(home).slice(before), [LIST_MARKETPLACES, LIST_PLUGINS]);
@@ -41,7 +42,7 @@ test('a second deploy finds the marketplace and the mod and changes neither', (t
 test('--dry-run names the ledger mod and neither adds nor installs', (t) => {
   const home = freshHome(t);
 
-  const result = run(home, DEPLOY, '--dry-run');
+  const result = deployHere(home, '--dry-run');
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(claudeCalls(home).filter(changesState), []);
@@ -51,7 +52,7 @@ test('--dry-run names the ledger mod and neither adds nor installs', (t) => {
 test('--no-mods runs no claude command and says the step was skipped', (t) => {
   const home = freshHome(t);
 
-  const result = run(home, DEPLOY, '--no-mods');
+  const result = deployHere(home, '--no-mods');
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(claudeCalls(home), []);
@@ -61,7 +62,7 @@ test('--no-mods runs no claude command and says the step was skipped', (t) => {
 test('without claude on PATH deploy skips the mods step and succeeds', (t) => {
   const home = freshHome(t);
 
-  const result = runWithoutClaude(home, DEPLOY);
+  const result = deployHereWithoutClaude(home);
 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^mods {5}skipped/m);
@@ -72,7 +73,7 @@ for (const step of ['add', 'install'] as const) {
     const home = freshHome(t);
     failClaude(home, step);
 
-    const result = run(home, DEPLOY);
+    const result = deployHere(home);
 
     assert.equal(result.status, 1, result.stdout);
     assert.notEqual(result.stderr.trim(), '');
@@ -81,10 +82,10 @@ for (const step of ['add', 'install'] as const) {
 
 test('--revert runs no claude command and prints how to remove the mods', (t) => {
   const home = freshHome(t);
-  run(home, DEPLOY);
+  deployHere(home);
   const before = claudeCalls(home).length;
 
-  const result = run(home, DEPLOY, '--revert');
+  const result = deployHere(home, '--revert');
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(claudeCalls(home).slice(before), []);
@@ -97,7 +98,7 @@ test('deploy reports the ledger mod as already installed', (t) => {
   const home = freshHome(t);
   claudeLists(home, { marketplaces: registeredAt(REPO_ARGUMENT), plugins: installed(LEDGER_AT_USER) });
 
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(claudeCalls(home), [LIST_MARKETPLACES, LIST_PLUGINS]);
@@ -127,7 +128,7 @@ for (const [how, setUp] of withT3Found) {
   test(`with T3 Code on by ${how}, deploy installs the ledger mod, then the ledger-t3 mod`, (t) => {
     const { home, args } = setUp(t);
 
-    const result = run(home, DEPLOY, ...args);
+    const result = deployHere(home, ...args);
 
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(claudeCalls(home), [LIST_MARKETPLACES, ADD, LIST_PLUGINS, INSTALL_LEDGER, INSTALL_LEDGER_T3]);
@@ -140,7 +141,7 @@ for (const [how, args] of [['not found', []], ['turned off by --no-t3', ['--no-t
     if (args.length > 0) mkdirSync(path.join(home, '.t3'));
     claudeLists(home, { marketplaces: registeredAt(REPO_ARGUMENT), plugins: installed(LEDGER_AT_USER, LEDGER_T3_AT_USER) });
 
-    const result = run(home, DEPLOY, ...args);
+    const result = deployHere(home, ...args);
 
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(claudeCalls(home), [LIST_MARKETPLACES, LIST_PLUGINS, UNINSTALL_LEDGER_T3]);
@@ -157,7 +158,7 @@ for (const [how, plugins] of otherLedgerT3Installs) {
     const home = freshHome(t);
     claudeLists(home, { marketplaces: registeredAt(REPO_ARGUMENT), plugins: installed(LEDGER_AT_USER, ...plugins) });
 
-    const result = run(home, DEPLOY);
+    const result = deployHere(home);
 
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(claudeCalls(home), [LIST_MARKETPLACES, LIST_PLUGINS]);

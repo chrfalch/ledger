@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { freshHome, REPO, run } from './helpers.js';
-import { DEPLOY, markdownNames, rulesIn, agentsIn, ruleHashes, rulesAndNotesIn, driftLines } from './deploy-shared.js';
+import { deployHere } from './deploy-here.js';
+import { freshHome, REPO } from './helpers.js';
+import { markdownNames, rulesIn, agentsIn, ruleHashes, rulesAndNotesIn, driftLines } from './deploy-shared.js';
 
 function geminiProse(home: string) {
   const deployed = rulesAndNotesIn(home);
@@ -17,24 +18,24 @@ test('a filtered deploy keeps Gemini through Antigravity only with T3 Code, and 
     return home;
   };
   const kept = withT3();
-  run(kept, DEPLOY, '--no-argent');
+  deployHere(kept, '--no-argent');
   assert.deepEqual(geminiProse(kept), { neonRow: true, delegateTask: true });
 
   const dropped = withT3();
-  const result = run(dropped, DEPLOY, '--no-antigravity');
+  const result = deployHere(dropped, '--no-antigravity');
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /rules    generated with their notes, not linked/);
   assert.deepEqual(geminiProse(dropped), { neonRow: false, delegateTask: false });
 
   const withoutT3 = freshHome(t);
-  run(withoutT3, DEPLOY, '--no-argent');
+  deployHere(withoutT3, '--no-argent');
   assert.deepEqual(geminiProse(withoutT3), { neonRow: false, delegateTask: false });
 });
 
 test('--no-codex omits Codex agents and prose', (t) => {
   const home = freshHome(t);
 
-  run(home, DEPLOY, '--no-codex');
+  deployHere(home, '--no-codex');
   const mechanics = readFileSync(
     path.join(home, '.claude', 'rules', '60-subagent-mechanics.md'),
     'utf8',
@@ -61,7 +62,7 @@ test('--no-codex omits Codex agents and prose', (t) => {
 test('plain deploy links every agent, the Codex agents included', (t) => {
   const home = freshHome(t);
 
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
   const deployedAgents = agentsIn(home);
 
   assert.deepEqual(
@@ -100,7 +101,7 @@ test('filtered deploy over linked rules does not modify repository sources', (t)
   writeFileSync(path.join(home, '.claude', '.ledger-manifest'), `${linked.join('\n')}\n`);
   const before = ruleHashes();
 
-  const result = run(home, DEPLOY, '--models', 'opus-5.5');
+  const result = deployHere(home, '--models', 'opus-5.5');
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(linked.filter((file) => !lstatSync(file).isFile()), [], 'every linked rule is now a file');
   const after = ruleHashes();
@@ -115,9 +116,8 @@ test('filtered deploy over linked rules does not modify repository sources', (t)
 
 test('narrow deployment leaves no rule references to undeployed agent lanes', (t) => {
   const home = freshHome(t);
-  run(
+  deployHere(
     home,
-    DEPLOY,
     '--agents',
     'opus-implementer',
     '--models',
@@ -154,7 +154,7 @@ test('narrow deployment leaves no rule references to undeployed agent lanes', (t
 
 test('deploy installs usage hooks and preserves the prompt ledger hook', (t) => {
   const home = freshHome(t);
-  const result = run(home, DEPLOY, '--no-codex', '--no-githooks');
+  const result = deployHere(home, '--no-codex', '--no-githooks');
   assert.equal(result.status, 0, result.stderr);
   for (const name of ['statusline.sh', 'usage-pace.sh', 'logged.sh']) {
     const file = path.join(home, '.claude/hooks', name);
@@ -170,7 +170,7 @@ test('deploy installs usage hooks and preserves the prompt ledger hook', (t) => 
 
 test('deploy links bin/ledger into ~/.claude/bin and wires the ledger hooks to it, not to the bash scripts', (t) => {
   const home = freshHome(t);
-  const result = run(home, DEPLOY, '--no-codex', '--no-githooks');
+  const result = deployHere(home, '--no-codex', '--no-githooks');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readlinkSync(path.join(home, '.claude/bin/ledger')), path.join(REPO, 'bin/ledger'));
   type Entry = { matcher?: string; hooks: { command: string }[] };
@@ -207,7 +207,7 @@ test('deploy removes a manifest hook link into the repo whose hook is gone, and 
   const home = freshHome(t);
   const { retired, ownFile, ownLink, ownTarget } = staleHooks(home);
 
-  const result = run(home, DEPLOY, '--no-codex', '--no-githooks');
+  const result = deployHere(home, '--no-codex', '--no-githooks');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(lstatSync(retired, { throwIfNoEntry: false }), undefined);
   assert.equal(readFileSync(ownFile, 'utf8'), '#!/bin/bash\n');
@@ -219,7 +219,7 @@ test('--dry-run names a manifest hook link whose hook is gone, and removes nothi
   const home = freshHome(t);
   const { retired } = staleHooks(home);
 
-  const dry = run(home, DEPLOY, '--dry-run', '--no-codex', '--no-githooks');
+  const dry = deployHere(home, '--dry-run', '--no-codex', '--no-githooks');
   assert.equal(dry.status, 0, dry.stderr);
   assert.deepEqual(dry.stdout.split('\n').filter((line) => line.startsWith('remove ')), ['remove   ~/.claude/hooks/retired-gate.sh   (no longer in the repo)']);
   assert.ok(lstatSync(retired).isSymbolicLink());
@@ -238,12 +238,12 @@ test('deploy removes a manifest notes link into the repo whose note is gone, and
   symlinkSync(ownTarget, ownLink);
   writeFileSync(path.join(home, '.claude/.ledger-manifest'), `${[retired, ownFile, ownLink].join('\n')}\n`);
 
-  const dry = run(home, DEPLOY, '--dry-run', '--no-codex', '--no-githooks');
+  const dry = deployHere(home, '--dry-run', '--no-codex', '--no-githooks');
   assert.equal(dry.status, 0, dry.stderr);
   assert.deepEqual(dry.stdout.split('\n').filter((line) => line.startsWith('remove ')), ['remove   ~/.claude/notes/retired-reference.md   (no longer in the repo)']);
   assert.ok(lstatSync(retired).isSymbolicLink());
 
-  const result = run(home, DEPLOY, '--no-codex', '--no-githooks');
+  const result = deployHere(home, '--no-codex', '--no-githooks');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(lstatSync(retired, { throwIfNoEntry: false }), undefined);
   assert.equal(readFileSync(ownFile, 'utf8'), '# Mine\n');
@@ -253,7 +253,7 @@ test('deploy removes a manifest notes link into the repo whose note is gone, and
 
 test('the drift hook reports a deployed hook link whose hook left the repo', (t) => {
   const home = freshHome(t);
-  const deployed = run(home, DEPLOY, '--no-githooks', '--kind', 'human');
+  const deployed = deployHere(home, '--no-githooks', '--kind', 'human');
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.deepEqual(driftLines(home), [], 'a fresh deploy has no drift');
 
@@ -263,7 +263,7 @@ test('the drift hook reports a deployed hook link whose hook left the repo', (t)
 
 test('the drift hook adds what ledger drift prints, and skips it without the ledger command', (t) => {
   const home = freshHome(t);
-  const deployed = run(home, DEPLOY, '--no-githooks');
+  const deployed = deployHere(home, '--no-githooks');
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.deepEqual(driftLines(home), ['  machine kind not set: run bin/deploy --kind agent or --kind human']);
   unlinkSync(path.join(home, '.claude/bin/ledger'));

@@ -4,14 +4,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { readModsLines } from '../tools/deploy-mods-lines.js';
-import { claudeCalls, claudeConfig, claudeInstallPath, claudeLists, failClaude, freshHome, REPO, run, runWithoutClaude } from './helpers.js';
-import { DEPLOY, REPO_ARGUMENT, LIST_MARKETPLACES, LIST_PLUGINS, INSTALL_LEDGER, changesState, registeredAt, installed, LEDGER_AT_USER } from './deploy-mods-shared.js';
+import { deployHere, deployHereWithoutClaude } from './deploy-here.js';
+import { claudeCalls, claudeConfig, claudeInstallPath, claudeLists, failClaude, freshHome, REPO, run } from './helpers.js';
+import { REPO_ARGUMENT, LIST_MARKETPLACES, LIST_PLUGINS, INSTALL_LEDGER, changesState, registeredAt, installed, LEDGER_AT_USER } from './deploy-mods-shared.js';
 
 test('deploy installs the ledger mod when the marketplace is already registered', (t) => {
   const home = freshHome(t);
   claudeLists(home, { marketplaces: registeredAt(REPO_ARGUMENT), plugins: installed() });
 
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(claudeCalls(home), [LIST_MARKETPLACES, LIST_PLUGINS, INSTALL_LEDGER]);
@@ -21,7 +22,7 @@ test('--dry-run makes no changes when the ledger mod is already installed', (t) 
   const home = freshHome(t);
   claudeLists(home, { marketplaces: registeredAt(REPO_ARGUMENT), plugins: installed(LEDGER_AT_USER) });
 
-  const result = run(home, DEPLOY, '--dry-run');
+  const result = deployHere(home, '--dry-run');
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(claudeCalls(home).filter(changesState), []);
@@ -34,7 +35,7 @@ test('deploy installs the ledger mod at user scope when it is installed only at 
     plugins: installed({ id: 'ledger@ledger', scope: 'local' }),
   });
 
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(claudeCalls(home), [LIST_MARKETPLACES, LIST_PLUGINS, INSTALL_LEDGER]);
@@ -44,7 +45,7 @@ test('a marketplace already added from this repo is reported and not added again
   const home = freshHome(t);
   claudeLists(home, { marketplaces: registeredAt(REPO_ARGUMENT) });
 
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^mods {5}marketplace ledger already added$/m);
@@ -55,7 +56,7 @@ test('a marketplace named ledger at another path is reported with the fix and le
   const home = freshHome(t);
   claudeLists(home, { marketplaces: registeredAt('/elsewhere/ledger') });
 
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
 
   assert.equal(result.status, 0, result.stderr);
   assert.ok(
@@ -74,7 +75,7 @@ for (const [list, command] of [['marketplaces', LIST_MARKETPLACES], ['plugins', 
     const home = freshHome(t);
     claudeLists(home, { marketplaces: registeredAt(REPO_ARGUMENT), [list]: 'Loading plugins...' });
 
-    const result = run(home, DEPLOY);
+    const result = deployHere(home);
 
     assert.equal(result.status, 1, result.stdout);
     assert.ok(result.stderr.includes(`claude ${command}`), result.stderr);
@@ -102,7 +103,7 @@ for (const [list, command] of [['marketplaces', LIST_MARKETPLACES], ['plugins', 
     const home = freshHome(t);
     claudeLists(home, { marketplaces: registeredAt(REPO_ARGUMENT), [list]: '{"error":"not signed in"}' });
 
-    const result = run(home, DEPLOY);
+    const result = deployHere(home);
 
     assert.equal(result.status, 1, result.stdout);
     assert.ok(result.stderr.includes(`claude ${command}`), result.stderr);
@@ -116,7 +117,7 @@ const CONFIGURE_LEDGER = 'plugin configure ledger@ledger --json';
 
 const deployWithStaleCopy = (t: TestContext): string => {
   const home = freshHome(t);
-  run(home, DEPLOY);
+  deployHere(home);
   appendFileSync(path.join(claudeInstallPath(home, 'ledger@ledger'), '.claude-plugin/plugin.json'), '\n');
   return home;
 };
@@ -125,7 +126,7 @@ test('deploy reinstalls the ledger mod when its installed copy differs from mods
   const home = deployWithStaleCopy(t);
   const before = claudeCalls(home).length;
 
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(claudeCalls(home).slice(before), [LIST_MARKETPLACES, LIST_PLUGINS, CONFIGURE_LEDGER, UNINSTALL_LEDGER, INSTALL_LEDGER]);
@@ -139,7 +140,7 @@ test('deploy reinstalls the ledger mod when its installed copy is missing', (t) 
   const missing = { ...LEDGER_AT_USER, installPath: path.join(home, 'no-such-copy') };
   claudeLists(home, { marketplaces: registeredAt(REPO_ARGUMENT), plugins: installed(missing) });
 
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(claudeCalls(home), [LIST_MARKETPLACES, LIST_PLUGINS, CONFIGURE_LEDGER, UNINSTALL_LEDGER, INSTALL_LEDGER]);
@@ -150,7 +151,7 @@ test('a reinstall carries each saved config value to the new install', (t) => {
   const home = deployWithStaleCopy(t);
   claudeConfig(home, 'ledger@ledger', { clearPointTokens: '12345' });
 
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
 
   assert.equal(result.status, 0, result.stderr);
   assert.equal(claudeCalls(home).at(-1), `${INSTALL_LEDGER} --config clearPointTokens=12345`);
@@ -160,7 +161,7 @@ test('--dry-run with a stale installed copy names the reinstall and makes no cha
   const home = deployWithStaleCopy(t);
   const before = claudeCalls(home).length;
 
-  const result = run(home, DEPLOY, '--dry-run');
+  const result = deployHere(home, '--dry-run');
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(claudeCalls(home).slice(before).filter(changesState), []);
@@ -171,7 +172,7 @@ test('a failing install after the uninstall tells the operator to run deploy aga
   const home = deployWithStaleCopy(t);
   failClaude(home, 'install');
 
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
 
   assert.equal(result.status, 1, result.stdout);
   assert.ok(claudeCalls(home).includes(UNINSTALL_LEDGER));
@@ -180,14 +181,14 @@ test('a failing install after the uninstall tells the operator to run deploy aga
 
 // ledger deploy --latest reads these lines to say what changed; a wording change the reader misses would report nothing.
 const readsBack: [string, (t: TestContext) => { stdout: string }, ReturnType<typeof readModsLines>][] = [
-  ['an install', (t) => run(freshHome(t), DEPLOY), { installed: ['ledger@ledger'], reinstalled: [], warnings: [] }],
-  ['a reinstall', (t) => run(deployWithStaleCopy(t), DEPLOY), { installed: [], reinstalled: ['ledger@ledger'], warnings: [] }],
+  ['an install', (t) => deployHere(freshHome(t)), { installed: ['ledger@ledger'], reinstalled: [], warnings: [] }],
+  ['a reinstall', (t) => deployHere(deployWithStaleCopy(t)), { installed: [], reinstalled: ['ledger@ledger'], warnings: [] }],
   [
     'a marketplace at another path',
     (t) => {
       const home = freshHome(t);
       claudeLists(home, { marketplaces: registeredAt('/elsewhere/ledger') });
-      return run(home, DEPLOY);
+      return deployHere(home);
     },
     {
       installed: [],
@@ -198,7 +199,7 @@ const readsBack: [string, (t: TestContext) => { stdout: string }, ReturnType<typ
       ],
     },
   ],
-  ['no claude CLI', (t) => runWithoutClaude(freshHome(t), DEPLOY), { installed: [], reinstalled: [], warnings: ['skipped (no claude CLI on PATH)'] }],
+  ['no claude CLI', (t) => deployHereWithoutClaude(freshHome(t)), { installed: [], reinstalled: [], warnings: ['skipped (no claude CLI on PATH)'] }],
 ];
 
 for (const [change, deployed, expected] of readsBack) {

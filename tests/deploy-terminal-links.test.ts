@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { freshHome, REPO, run, snapshot } from './helpers.js';
+import { deployHere, deployHereWith } from './deploy-here.js';
+import { freshHome, REPO, snapshot } from './helpers.js';
 import { DEPLOY } from './deploy-shared.js';
 
 test('plain deploy links the ledger and codex-run terminal commands', (t) => {
   const home = freshHome(t);
-  const result = run(home, DEPLOY);
+  const result = deployHere(home);
   assert.equal(result.status, 0, result.stderr);
   const command = path.join(home, '.local/bin/ledger');
   assert.ok(lstatSync(command).isSymbolicLink());
@@ -19,7 +20,7 @@ test('plain deploy links the ledger and codex-run terminal commands', (t) => {
 
 test('--dry-run names the ledger terminal link without creating it', (t) => {
   const home = freshHome(t);
-  const result = run(home, DEPLOY, '--dry-run');
+  const result = deployHere(home, '--dry-run');
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /link\s+~\/\.local\/bin\/ledger/);
   assert.equal(existsSync(path.join(home, '.local/bin/ledger')), false);
@@ -33,11 +34,7 @@ test('deploy reports a missing terminal command directory on PATH', (t) => {
       const searchPath = (process.env.PATH ?? '').split(':')
         .filter((entry) => entry.replace(/\/+$/, '') !== directory);
       if (suffix !== undefined) searchPath.push(suffix);
-      const result = spawnSync(DEPLOY[0], dry ? ['--dry-run'] : [], {
-        cwd: REPO,
-        env: { ...process.env, HOME: home, PATH: searchPath.join(':'), GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig') },
-        encoding: 'utf8',
-      });
+      const result = deployHereWith(home, { env: { PATH: searchPath.join(':') } }, ...(dry ? ['--dry-run'] : []));
       assert.equal(result.status, 0, result.stderr);
       if (suffix === undefined) {
         assert.match(result.stdout, /^path\s+~\/\.local\/bin is not on PATH; add to your shell profile: export PATH="\$HOME\/\.local\/bin:\$PATH"$/m);
@@ -48,11 +45,11 @@ test('deploy reports a missing terminal command directory on PATH', (t) => {
 
 test('--revert removes the ledger and codex-run terminal links', (t) => {
   const home = freshHome(t);
-  assert.equal(run(home, DEPLOY).status, 0);
+  assert.equal(deployHere(home).status, 0);
   const command = path.join(home, '.local/bin/ledger');
   assert.ok(lstatSync(command).isSymbolicLink());
   assert.ok(lstatSync(path.join(home, '.local/bin/codex-run')).isSymbolicLink());
-  const result = run(home, DEPLOY, '--revert');
+  const result = deployHere(home, '--revert');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(lstatSync(command, { throwIfNoEntry: false }), undefined);
   assert.equal(lstatSync(path.join(home, '.local/bin/codex-run'), { throwIfNoEntry: false }), undefined);
@@ -101,7 +98,7 @@ test('ledger ownership: own file survives revert when the prompt is declined', a
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
   }
   assert.ok(!manifest.includes(command), 'declined own file must not be in the manifest');
-  const reverted = run(home, DEPLOY, '--revert');
+  const reverted = deployHere(home, '--revert');
   assert.equal(reverted.status, 0, reverted.stderr);
   assert.ok(lstatSync(command).isFile());
   assert.equal(readFileSync(command, 'utf8'), 'MINE\n');
@@ -115,7 +112,7 @@ test('ledger ownership: nonterminal deploy refuses a foreign symlink', (t) => {
   writeFileSync(target, 'FOREIGN\n');
   symlinkSync(target, command);
 
-  const refused = run(home, DEPLOY);
+  const refused = deployHere(home);
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /--force/);
   assert.equal(readlinkSync(command), target);
@@ -123,10 +120,10 @@ test('ledger ownership: nonterminal deploy refuses a foreign symlink', (t) => {
 
 test('--dry-run after a filtered deploy does not report selected rules as removed', (t) => {
   const home = freshHome(t);
-  const deployed = run(home, DEPLOY, '--no-codex');
+  const deployed = deployHere(home, '--no-codex');
   assert.equal(deployed.status, 0, deployed.stderr);
 
-  const dry = run(home, DEPLOY, '--dry-run');
+  const dry = deployHere(home, '--dry-run');
   assert.equal(dry.status, 0, dry.stderr);
   assert.doesNotMatch(dry.stdout, /^remove/m);
 });
@@ -139,7 +136,7 @@ test('ledger ownership: first deploy accepts a symlink through a repo alias', (t
   mkdirSync(path.dirname(command), { recursive: true });
   symlinkSync(path.join(alias, 'bin/ledger'), command);
 
-  const deployed = run(home, DEPLOY);
+  const deployed = deployHere(home);
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.equal(readlinkSync(command), path.join(REPO, 'bin/ledger'));
 });
@@ -152,7 +149,7 @@ test('ledger ownership: dry-run reports REPLACE for a foreign symlink', (t) => {
   writeFileSync(target, 'FOREIGN\n');
   symlinkSync(target, command);
 
-  const dry = run(home, DEPLOY, '--dry-run');
+  const dry = deployHere(home, '--dry-run');
   assert.equal(dry.status, 0, dry.stderr);
   assert.match(dry.stdout, /^REPLACE\s+~\/\.local\/bin\/ledger/m);
 });
@@ -165,7 +162,7 @@ test('ledger ownership: force backs up a foreign symlink before replacing it', (
   writeFileSync(target, 'FOREIGN\n');
   symlinkSync(target, command);
 
-  const forced = run(home, DEPLOY, '--force');
+  const forced = deployHere(home, '--force');
   assert.equal(forced.status, 0, forced.stderr);
   assert.equal(readlinkSync(command), path.join(REPO, 'bin/ledger'));
   const backups = path.join(home, '.claude/backups');
@@ -185,7 +182,7 @@ test('ledger ownership: previous manifest permits silent symlink replacement', (
   symlinkSync(path.join(home, 'old-repo/bin/ledger'), command);
   writeFileSync(path.join(home, '.claude/.ledger-manifest'), `${command}\n`);
 
-  const deployed = run(home, DEPLOY);
+  const deployed = deployHere(home);
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.doesNotMatch(deployed.stdout, /\[y\/N\]/);
   assert.equal(readlinkSync(command), path.join(REPO, 'bin/ledger'));
@@ -199,7 +196,7 @@ test('--dry-run leaves the temporary home unchanged', (t) => {
   const home = freshHome(t);
   const before = snapshot(home);
 
-  run(home, DEPLOY, '--dry-run');
+  deployHere(home, '--dry-run');
 
   assert.deepEqual(snapshot(home), before, '--dry-run changed nothing on disk');
 });
@@ -209,7 +206,7 @@ test('a filtered --dry-run leaves the temporary home unchanged', (t) => {
     const home = freshHome(t);
     const before = snapshot(home);
 
-    const result = run(home, DEPLOY, '--dry-run', ...flags);
+    const result = deployHere(home, '--dry-run', ...flags);
 
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(snapshot(home), before, `--dry-run ${flags.join(' ')} changed nothing on disk`);
@@ -221,11 +218,7 @@ test('a filtered --dry-run that fails removes its temporary rules directory', (t
   const temp = mkdtempSync(path.join(tmpdir(), 'ledger-tmpdir-'));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
 
-  const result = spawnSync(DEPLOY[0], ['--dry-run', '--models', 'unknown'], {
-    cwd: REPO,
-    env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'), TMPDIR: temp },
-    encoding: 'utf8',
-  });
+  const result = deployHereWith(home, { env: { TMPDIR: temp } }, '--dry-run', '--models', 'unknown');
 
   assert.notEqual(result.status, 0, result.stdout);
   // tsx keeps its own tsx-<uid> directory in TMPDIR, so only deploy's entries are checked.

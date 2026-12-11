@@ -112,8 +112,43 @@ export function parseDeployArguments(argv: string[]): { options: DeployOptions; 
   return { options: opts, help: false };
 }
 
+// Run as a command, never imported: deploy runs on Node 20.12, and the ledger's SQLite storage needs 22.13.
+const LEDGER = path.join(REPO, 'bin/ledger');
+
+/** How deploy runs bin/ledger and tools/apply-policy.ts, and where the other commands it runs print their errors. */
+export interface Children {
+  /** Runs bin/ledger with `args` from `home`. */
+  ledger(home: string, args: string[]): SpawnSyncReturns<string>;
+  /** Runs tools/apply-policy.ts with `args`, and gives its exit code. */
+  policy(args: string[]): number;
+  /** The stderr of each other command: this process's own, or a pipe whose text deploy writes to process.stderr. */
+  stderr: 'inherit' | 'pipe';
+}
+
+const AS_COMMANDS: Children = {
+  ledger: (home, args) => spawnSync(LEDGER, args, { cwd: home, encoding: 'utf8' }),
+  // A command, so that a policy file that fails to parse keeps the CLI's own diagnostics and stack.
+  policy: (args) => {
+    const policy = spawnSync(process.execPath, ['--import', 'tsx', path.join(REPO, 'tools/apply-policy.ts'), ...args], { cwd: REPO, stdio: 'inherit' });
+    if (policy.error) throw policy.error;
+    return policy.status ?? 1;
+  },
+  stderr: 'inherit',
+};
+
+let children = AS_COMMANDS;
+
+/** Lets a test run deploy inside its own process, where what it prints must reach the streams the test reads. Gives the function that puts the commands back. */
+export function replaceChildrenForTests(replacement: Children): () => void {
+  children = replacement;
+  return () => {
+    children = AS_COMMANDS;
+  };
+}
+
 function command(program: string, args: string[], allowFailure = false): string {
-  const result = spawnSync(program, args, { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] });
+  const result = spawnSync(program, args, { encoding: 'utf8', stdio: ['inherit', 'pipe', children.stderr] });
+  if (result.stderr) process.stderr.write(result.stderr);
   if (!allowFailure && (result.error || result.status !== 0)) {
     throw new DeployError(result.error?.message ?? '', result.status ?? 1);
   }
@@ -127,7 +162,8 @@ const modId = (name: string): string => `${name}@${MARKETPLACE}`;
 const MOD_COMMANDS = MODS.map(({ name }) => `/${name}`).join(', ');
 
 function runClaude(args: string[]): string {
-  const result = spawnSync('claude', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+  const result = spawnSync('claude', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', children.stderr] });
+  if (result.stderr) process.stderr.write(result.stderr);
   if (result.error || result.status !== 0) {
     throw new DeployError(`deploy: claude ${args.join(' ')} failed${result.error ? `: ${result.error.message}` : ''}`);
   }
@@ -251,9 +287,6 @@ function reinstall(mod: string, name: string): void {
   console.log(modsLines.reinstalled(mod, name));
 }
 
-// Run as a command, never imported: deploy runs on Node 20.12, and the ledger's SQLite storage needs 22.13.
-const LEDGER = path.join(REPO, 'bin/ledger');
-
 // A copy of MOVE_KINDS and Move in tools/ledger/pending.ts, which deploy must not import (see LEDGER); keep them in step.
 const MOVE_KINDS = ['repo-ids', 'active', 'records'] as const;
 type MoveKind = (typeof MOVE_KINDS)[number];
@@ -275,7 +308,7 @@ export const MIGRATE_HINT = 'Run bin/deploy --migrate to move them.';
 
 /** Runs bin/ledger from HOME, not this repo: the repo's own worktrees are found through the task records, as every other repo's are. */
 export function runLedger(home: string, args: string[]): SpawnSyncReturns<string> {
-  return spawnSync(LEDGER, args, { cwd: home, encoding: 'utf8' });
+  return children.ledger(home, args);
 }
 
 export const printedLines = (ran: SpawnSyncReturns<string>): string[] => `${ran.stdout ?? ''}${ran.stderr ?? ''}`.split('\n').filter((line) => line.trim() !== '');
@@ -836,15 +869,12 @@ export function deploy(opts: DeployOptions): number {
     rmSync(out, { recursive: true, force: true });
   }
   if (!opts.dry) record(wrote);
-  // Policy parse failures must retain the standalone CLI's diagnostics and stack.
   const policyArgs = ['--backup-dir', backup];
   if (opts.dry) policyArgs.push('--dry-run');
   if (opts.noCodex) policyArgs.push('--no-codex');
   if (opts.codex) policyArgs.push('--codex');
   if (machine) policyArgs.push('--kind', machine);
-  const policy = spawnSync(process.execPath, ['--import', 'tsx', path.join(REPO, 'tools/apply-policy.ts'), ...policyArgs], { cwd: REPO, stdio: 'inherit' });
-  if (policy.error) throw policy.error;
-  const status = policy.status ?? 1;
+  const status = children.policy(policyArgs);
   if (status !== 0) return status;
   if (opts.kind && !opts.dry) saveMachineKind(home, opts.kind);
   deployMods(opts, features);
