@@ -11,36 +11,38 @@ import { migrateActive } from '../tools/ledger/migrate-active.js';
 import { openStore } from '../tools/ledger/open-store.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { parseRecord, renderRecord } from '../tools/ledger/record.js';
-import type { Storage } from '../tools/ledger/settings.js';
 import { sqliteFile } from '../tools/ledger/sqlite-store.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { REPO } from './helpers.js';
-import { asCli, git, home, runInProcess, ledgerText, lineWith, noSqlite, ok, repoKeyOf, repository, THIS_HOST, touch, worktreeOf } from './ledger-core-fixtures.js';
+import { asCli, git, home, runInProcess, runInProcessWith, ledgerText, lineWith, noSqlite, ok, repoKeyOf, repository, THIS_HOST, touch, worktreeOf, type Ran } from './ledger-core-fixtures.js';
+import { matrixStore, runStore, type MatrixStorage } from './memory-fixtures.js';
 
 const ODD = '## Odd\nan odd line\n';
 
-/** A HOME with `storage` set up and the repo ~/repos/app, whose origin is a local bare repo. */
-function setup(t: TestContext, storage: Storage) {
+/** A HOME with `storage` set up and the repo ~/repos/app, whose origin is a local bare repo; for the memory store, file storage is set. */
+function setup(t: TestContext, storage: MatrixStorage) {
   const h = home(t);
-  if (storage !== 'file') writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage }));
+  if (storage === 'sqlite' || storage === 'git') writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage }));
   if (storage === 'git') {
     const clone = path.join(h, '.claude/ledger-data');
     git(h, h, 'init', '--quiet', clone);
     writeFileSync(path.join(clone, '.ledger-data'), `${JSON.stringify({ format: FORMAT })}\n`);
   }
   const paths = ledgerPaths(h);
-  openStore(paths, storage, { backgroundSync: false }).close?.();
+  matrixStore(h, storage).close?.();
   const app = repository(h, path.join(h, 'repos/app'));
   /** Runs `read` on the store as it is now, opened read-only. */
   const read = <T>(work: (store: LedgerStore) => T): T => {
-    const store = openStore(paths, storage, { backgroundSync: false, readOnly: true });
+    const store = storage === 'memory' ? matrixStore(h, storage) : openStore(paths, storage, { backgroundSync: false, readOnly: true });
     try {
       return work(store);
     } finally {
       store.close?.();
     }
   };
-  return { h, app, key: repoKeyOf(app), read };
+  /** ledger store migrate --active, on the store of `storage`. */
+  const migrateHere = (cwd: string, ...args: string[]): Promise<Ran> => runInProcessWith(h, cwd, { store: runStore(h, storage) }, 'store', 'migrate', '--active', ...args);
+  return { h, app, key: repoKeyOf(app), read, migrateHere };
 }
 
 /** A linked worktree <app>/.claude/worktrees/<slug> that keeps its ledger as .claude/ledger.md, with one evidence file. */
@@ -57,15 +59,15 @@ function legacyWorktree(h: string, app: string, slug: string, markdown = `${ledg
 
 const migrate = (h: string, cwd: string, ...args: string[]) => runInProcess(h, cwd, 'store', 'migrate', '--active', ...args);
 
-for (const storage of ['file', 'sqlite', 'git'] as const) {
+for (const storage of ['file', 'sqlite', 'memory'] as const) {
   const skip = storage === 'sqlite' && noSqlite;
 
   test(`${storage} store: migrate --active moves a worktree's .claude/ledger.md into an active record for that worktree, keeps its evidence, and a second run moves nothing`, { skip }, async (t) => {
-    const { h, app, key, read } = setup(t, storage);
+    const { h, app, key, read, migrateHere } = setup(t, storage);
     const { folder, file, markdown, evidence } = legacyWorktree(h, app, 'task');
     touch(file, '2026-10-01T12:00:00Z');
 
-    const out = ok(await migrate(h, app));
+    const out = ok(await migrateHere(app));
 
     assert.equal(lineWith(out, file), `moved ${file} to active app task: 1 line to general notes`);
     assert.match(out, /^Moved 1 ledger\.$/m);
@@ -81,18 +83,18 @@ for (const storage of ['file', 'sqlite', 'git'] as const) {
     assert.match(stored.ledger?.text ?? '', /## Next step\nNext step of task\./);
     assert.equal(stored.ledger?.mtimeMs, Date.parse('2026-10-01T12:00:00Z'));
 
-    const again = ok(await migrate(h, app));
+    const again = ok(await migrateHere(app));
     assert.doesNotMatch(again, /moved /);
     assert.match(again, /^Moved 0 ledgers\.$/m);
     assert.equal(read((store) => store.active.read(key, 'task')?.text), stored.ledger?.text);
   });
 
-  if (storage !== 'git') test(`${storage} store: migrate --active --dry-run names each ledger it would move and changes nothing`, { skip }, async (t) => {
-    const { h, app, key, read } = setup(t, storage);
+  if (storage !== 'memory') test(`${storage} store: migrate --active --dry-run names each ledger it would move and changes nothing`, { skip }, async (t) => {
+    const { h, app, key, read, migrateHere } = setup(t, storage);
     const { file, markdown } = legacyWorktree(h, app, 'task');
     const before = statSync(file).mtimeMs;
 
-    const out = ok(await migrate(h, app, '--dry-run'));
+    const out = ok(await migrateHere(app, '--dry-run'));
 
     assert.match(out, /dry run, nothing changed/);
     assert.equal(lineWith(out, file), `would move ${file} to active app task: 1 line to general notes`);
@@ -103,19 +105,19 @@ for (const storage of ['file', 'sqlite', 'git'] as const) {
   });
 
   test(`${storage} store: migrate --active leaves a ledger whose slug or worktree is taken, names why, and exits 6, also in a dry run, as a person must merge the two`, { skip }, async (t) => {
-    const { h, app, key, read } = setup(t, storage);
+    const { h, app, key, read, migrateHere } = setup(t, storage);
     const sameSlug = legacyWorktree(h, app, 'same-slug');
     const sameWorktree = legacyWorktree(h, app, 'same-worktree');
     const inBacklog = legacyWorktree(h, app, 'in-backlog');
     const clean = legacyWorktree(h, app, 'clean');
-    const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+    const store = matrixStore(h, storage);
     store.active.write(key, 'same-slug', ledgerText({ slug: 'same-slug', worktree: path.join(h, 'elsewhere') }));
     store.active.write(key, 'other', ledgerText({ slug: 'other', worktree: sameWorktree.folder }));
     store.backlog.write(key, 'in-backlog', ledgerText({ slug: 'in-backlog', main: app }));
     store.close?.();
 
     for (const args of [['--dry-run'], []]) {
-      const ran = await migrate(h, app, ...args);
+      const ran = await migrateHere(app, ...args);
       assert.equal(ran.status, 6, `${args.join(' ')}\n${ran.stdout}\n${ran.stderr}`);
       assert.match(lineWith(ran.stdout, sameSlug.file), /^left .*: the active task same-slug exists already/);
       assert.match(lineWith(ran.stdout, sameWorktree.file), /^left .*: the active task other names this worktree already/);
@@ -128,11 +130,11 @@ for (const storage of ['file', 'sqlite', 'git'] as const) {
     assert.equal(read((store) => store.active.byWorktree(sameSlug.folder)), undefined);
   });
 
-  if (storage !== 'git') test(`${storage} store: migrate --active turns the parked marker under Next step into the record's status`, { skip }, async (t) => {
-    const { h, app, key, read } = setup(t, storage);
+  if (storage !== 'memory') test(`${storage} store: migrate --active turns the parked marker under Next step into the record's status`, { skip }, async (t) => {
+    const { h, app, key, read, migrateHere } = setup(t, storage);
     legacyWorktree(h, app, 'resting', ledgerText({ slug: 'resting', next: 'Parked: 2026-11-01 — waiting on review.\nResume at step 2.' }));
 
-    ok(await migrate(h, app));
+    ok(await migrateHere(app));
 
     const record = parseRecord(read((store) => store.active.read(key, 'resting')?.text) ?? '');
     assert.deepEqual(record.status, { value: 'parked', date: '2026-11-01', detail: 'waiting on review.' });
@@ -352,16 +354,17 @@ test('migrate --active keeps a .claude/ledger.md whose record the store refuses 
   assert.ok(read((store) => store.active.has(key, 'task')));
 });
 
-for (const storage of ['file', 'git'] as const) {
+// Git storage too: the record the first store wrote is committed as it closes, and the rerun's commit expects it.
+for (const storage of ['file', 'memory', 'git'] as const) {
   test(`${storage} store: a rerun of migrate --active after one that wrote the record but kept the file removes the file, and keeps the record`, async (t) => {
-    const { h, app, key, read } = setup(t, storage);
+    const { h, app, key, read, migrateHere } = setup(t, storage);
     const { folder, file, markdown } = legacyWorktree(h, app, 'task');
     const text = renderRecord({ ...parseRecord(markdown), worktree: folder, host: THIS_HOST });
-    const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+    const store = matrixStore(h, storage);
     store.active.write(key, 'task', text);
     store.close?.();
 
-    const out = ok(await migrate(h, app));
+    const out = ok(await migrateHere(app));
 
     assert.match(lineWith(out, file), /^moved /);
     assert.equal(existsSync(file), false);

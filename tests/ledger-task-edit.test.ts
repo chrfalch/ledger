@@ -2,43 +2,34 @@ import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { FORMAT } from '../tools/ledger/clone.js';
 import { fillLedger, setGoal } from '../tools/ledger/edit.js';
 import { Failure } from '../tools/ledger/failure.js';
 import { parseLedger } from '../tools/ledger/format.js';
-import { openStore } from '../tools/ledger/open-store.js';
-import { ledgerPaths } from '../tools/ledger/paths.js';
 import { parseRecord } from '../tools/ledger/record.js';
-import type { Storage } from '../tools/ledger/settings.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { REPO, snapshot } from './helpers.js';
-import { archivedTask, backlogTask, git, home, ledgerText, noSqlite, ok, repoFixtures, repoKeyOf, runInProcessWith, type Ran } from './ledger-core-fixtures.js';
+import { archivedTask, backlogTask, home, ledgerText, noSqlite, ok, repoFixtures, repoKeyOf, runInProcessWith, type Ran } from './ledger-core-fixtures.js';
+import { matrixSnapshot, matrixStore, runStore } from './memory-fixtures.js';
 
-const STORAGES = ['file', 'sqlite', 'git'] as const;
+const STORAGES = ['file', 'sqlite', 'memory'] as const;
+type Row = (typeof STORAGES)[number];
 
-type Setup = { h: string; app: string; storage: Storage; addRepo: (main: string) => string; run: (cwd: string, ...args: string[]) => Promise<Ran> };
+type Setup = { h: string; app: string; storage: Row; addRepo: (main: string) => string; run: (cwd: string, ...args: string[]) => Promise<Ran> };
 
-/** The repo ~/repos/app in a HOME that keeps its ledgers in `storage`; real git for git storage, whose clone the fake git does not run. */
-function setup(t: TestContext, storage: Storage = 'file'): Setup {
+/** The repo ~/repos/app, in the fake git, in a HOME that keeps its ledgers in `storage`. */
+function setup(t: TestContext, storage: Row = 'file'): Setup {
   const h = home(t);
   copyFileSync(path.join(REPO, 'ledger.template.md'), path.join(h, '.claude/ledger.template.md'));
-  if (storage !== 'file') writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage }));
-  if (storage === 'git') {
-    const clone = path.join(h, '.claude/ledger-data');
-    git(h, h, 'init', '--quiet', clone);
-    writeFileSync(path.join(clone, '.ledger-data'), `${JSON.stringify({ format: FORMAT })}\n`);
-  }
-  const realGit = storage === 'git';
-  const { addRepo } = repoFixtures(t, h, { realGit });
+  if (storage === 'sqlite') writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage }));
+  const { addRepo } = repoFixtures(t, h);
   const app = addRepo(path.join(h, 'repos/app'));
-  if (realGit) writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\n');
-  const run = (cwd: string, ...args: string[]): Promise<Ran> => runInProcessWith(h, cwd, { env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '1' } }, ...args);
+  const run = (cwd: string, ...args: string[]): Promise<Ran> => runInProcessWith(h, cwd, { store: runStore(h, storage), env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '1' } }, ...args);
   return { h, app, storage, addRepo, run };
 }
 
 /** Runs `use` on the store of `s`, closed after. */
 function withStore<T>({ h, storage }: Setup, use: (store: LedgerStore) => T): T {
-  const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+  const store = matrixStore(h, storage);
   try {
     return use(store);
   } finally {
@@ -187,9 +178,9 @@ for (const storage of STORAGES) {
     const s = setup(t, storage);
     await newTask(s, 'kid');
     for (const goal of UNREADABLE_GOALS) {
-      const before = snapshot(s.h);
+      const before = matrixSnapshot(s.h, s.storage);
       refused(await s.run(s.app, 'task', 'edit', 'kid', '--goal', goal), /goal/);
-      assert.deepEqual(snapshot(s.h), before, goal);
+      assert.deepEqual(matrixSnapshot(s.h, s.storage), before, goal);
     }
     assert.equal(parseLedger(ledgerOf(s, 'kid')).goal, 'Goal of kid.');
   });
@@ -200,11 +191,11 @@ for (const storage of STORAGES) {
     putBacklog(s, 'kid', `${withLocationLine(ledgerOf(s, 'kid').replace('- kind: code', '- kind: docs'), '- stage: build')}\n${FENCED_NOTES}`);
     const record = parseRecord(ledgerOf(s, 'kid'));
     assert.deepEqual([record.kind, record.stage, record.notes.includes('a tilde block')], ['docs', 'build', true]);
-    const before = snapshot(s.h);
+    const before = matrixSnapshot(s.h, s.storage);
 
     for (const goal of FENCE_GOALS) {
       refused(await s.run(s.app, 'task', 'edit', 'kid', '--goal', goal), /goal/);
-      assert.deepEqual(snapshot(s.h), before, goal);
+      assert.deepEqual(matrixSnapshot(s.h, s.storage), before, goal);
     }
   });
 
@@ -247,42 +238,42 @@ for (const storage of STORAGES) {
   test(`${storage} store: ledger task edit with neither --goal nor --kind exits 1, names both, and changes nothing`, { skip }, async (t) => {
     const s = setup(t, storage);
     await newTask(s, 'kid');
-    const before = snapshot(s.h);
+    const before = matrixSnapshot(s.h, s.storage);
 
     refused(await s.run(s.app, 'task', 'edit', 'kid'), /--goal.*--kind|--kind.*--goal/);
 
-    assert.deepEqual(snapshot(s.h), before);
+    assert.deepEqual(matrixSnapshot(s.h, s.storage), before);
   });
 
   test(`${storage} store: ledger task edit refuses a goal with no text, and changes nothing`, { skip }, async (t) => {
     const s = setup(t, storage);
     await newTask(s, 'kid');
-    const before = snapshot(s.h);
+    const before = matrixSnapshot(s.h, s.storage);
 
     refused(await s.run(s.app, 'task', 'edit', 'kid', '--goal', '  \n '), /goal/);
 
-    assert.deepEqual(snapshot(s.h), before);
+    assert.deepEqual(matrixSnapshot(s.h, s.storage), before);
   });
 
   test(`${storage} store: ledger task edit refuses an unknown kind, names the kinds, and changes nothing`, { skip }, async (t) => {
     const s = setup(t, storage);
     await newTask(s, 'kid');
-    const before = snapshot(s.h);
+    const before = matrixSnapshot(s.h, s.storage);
 
     refused(await s.run(s.app, 'task', 'edit', 'kid', '--kind', 'nonsense', '--goal', 'A new goal.'), /code, docs, investigation/);
 
-    assert.deepEqual(snapshot(s.h), before);
+    assert.deepEqual(matrixSnapshot(s.h, s.storage), before);
   });
 
   test(`${storage} store: ledger task edit refuses a kind without the current stage of the task, names both, and writes nothing, the goal included`, { skip }, async (t) => {
     const s = setup(t, storage);
     await newTask(s, 'kid');
     putBacklog(s, 'kid', withLocationLine(ledgerOf(s, 'kid'), '- stage: red'));
-    const before = snapshot(s.h);
+    const before = matrixSnapshot(s.h, s.storage);
 
     refused(await s.run(s.app, 'task', 'edit', 'kid', '--kind', 'docs', '--goal', 'A new goal.'), /\bred\b[^]*\bdocs\b/);
 
-    assert.deepEqual(snapshot(s.h), before);
+    assert.deepEqual(matrixSnapshot(s.h, s.storage), before);
   });
 
   test(`${storage} store: ledger task edit takes a kind that has the current stage of the task`, { skip }, async (t) => {
@@ -318,23 +309,23 @@ for (const storage of STORAGES) {
 
   test(`${storage} store: ledger task edit of a slug no task has exits 1 and names it`, { skip }, async (t) => {
     const s = setup(t, storage);
-    // A store makes its database or sets up its clone when a command first opens it, which is no write of the edit.
+    // The SQLite store makes its database when a command first opens it, which is no write of the edit.
     ok(await s.run(s.app, 'list'));
-    const before = snapshot(s.h);
+    const before = matrixSnapshot(s.h, s.storage);
 
     refused(await s.run(s.app, 'task', 'edit', 'ghost', '--goal', 'A goal.'), /\bghost\b/);
 
-    assert.deepEqual(snapshot(s.h), before);
+    assert.deepEqual(matrixSnapshot(s.h, s.storage), before);
   });
 
   test(`${storage} store: ledger task edit of a retired task exits 1, says it is retired, and changes no archive copy`, { skip }, async (t) => {
     const s = setup(t, storage);
     withStore(s, (store) => archivedTask(s.h, s.app, '2026-11-02', { slug: 'kid' }, 'kid', { store }));
-    const before = snapshot(s.h);
+    const before = matrixSnapshot(s.h, s.storage);
 
     refused(await s.run(s.app, 'task', 'edit', 'kid', '--kind', 'docs'), /\bkid\b.*retired/);
 
-    assert.deepEqual(snapshot(s.h), before);
+    assert.deepEqual(matrixSnapshot(s.h, s.storage), before);
   });
 
   test(`${storage} store: ledger task edit --json prints the slug and the values given`, { skip }, async (t) => {
@@ -375,12 +366,12 @@ for (const storage of STORAGES) {
   test(`${storage} store: ledger task edit with the goal and kind the task has already succeeds, writes nothing, and says so`, { skip }, async (t) => {
     const s = setup(t, storage);
     await newTask(s, 'kid');
-    const before = snapshot(s.h);
+    const before = matrixSnapshot(s.h, s.storage);
 
     const stdout = ok(await s.run(s.app, 'task', 'edit', 'kid', '--goal', 'Goal of kid.', '--kind', 'code'));
     const object = parsed(await s.run(s.app, 'task', 'edit', 'kid', '--goal', 'Goal of kid.', '--json'));
 
-    assert.deepEqual(snapshot(s.h), before);
+    assert.deepEqual(matrixSnapshot(s.h, s.storage), before);
     assert.match(stdout, /\bkid\b.*nothing/i);
     assert.equal(object.ok, true);
     assert.equal(object.changed, false);
@@ -391,11 +382,11 @@ for (const storage of STORAGES) {
   test(`${storage} store: ledger task edit --kind code of a task with no kind line writes nothing, as such a task is code`, { skip }, async (t) => {
     const s = setup(t, storage);
     putBacklog(s, 'kid', ledgerText({ slug: 'kid', main: s.app, branch: 'kid' }));
-    const before = snapshot(s.h);
+    const before = matrixSnapshot(s.h, s.storage);
 
     const object = parsed(await s.run(s.app, 'task', 'edit', 'kid', '--kind', 'code', '--json'));
 
     assert.equal(object.changed, false);
-    assert.deepEqual(snapshot(s.h), before);
+    assert.deepEqual(matrixSnapshot(s.h, s.storage), before);
   });
 }

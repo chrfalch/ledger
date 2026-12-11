@@ -20,8 +20,9 @@ import { sqliteFile } from '../tools/ledger/sqlite-store.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { backlogTasks } from '../tools/ledger/tasks.js';
 import { REPO } from './helpers.js';
-import { archivedTask, asCli, git, home, ledgerText, noSqlite, ok, repoKeyOf, repository, runInProcess, type Ran } from './ledger-core-fixtures.js';
+import { archivedTask, asCli, git, home, ledgerText, noSqlite, ok, repoKeyOf, repository, runInProcess, runInProcessWith, type Ran } from './ledger-core-fixtures.js';
 import { APP_KEY, machine, remote, runHere, setUpHere, today } from './ledger-git-fixtures.js';
+import { matrixStore, runStore } from './memory-fixtures.js';
 
 type Storage = 'file' | 'sqlite';
 
@@ -1432,8 +1433,12 @@ const failingAliasWrite = (store: LedgerStore): LedgerStore => ({
   },
 });
 
-/** HOME, the repo app, its key and how to run ledger there, for each storage. */
-async function worldOf(t: TestContext, storage: Storage | 'git'): Promise<{ h: string; app: string; key: string; repair: Run }> {
+/** HOME, the repo app, its key and how to run ledger there, for each storage; the memory store's HOME has file storage set. */
+async function worldOf(t: TestContext, storage: Storage | 'memory' | 'git'): Promise<{ h: string; app: string; key: string; repair: Run }> {
+  if (storage === 'memory') {
+    const world = setup(t);
+    return { ...world, repair: (cwd, ...args) => runInProcessWith(world.h, cwd, { store: runStore(world.h, storage) }, ...args) };
+  }
   if (storage !== 'git') {
     const world = setup(t, storage);
     return { ...world, repair: forStorage(world.h) };
@@ -1443,14 +1448,15 @@ async function worldOf(t: TestContext, storage: Storage | 'git'): Promise<{ h: s
   return { h: m.h, app: m.app, key: APP_KEY, repair: (cwd, ...args) => runHere(m, args, { cwd }) };
 }
 
-for (const storage of ['file', 'sqlite', 'git'] as const) {
-  test(`${storage} store: store repair --remote run again after the alias write failed moves what is left and records the alias`, { skip: storage === 'sqlite' && noSqlite }, async (t) => {
+// The memory store takes the place of git storage, but in the test of a key that git storage files as a folder.
+for (const storage of ['file', 'sqlite', 'memory', 'git'] as const) {
+  if (storage !== 'git') test(`${storage} store: store repair --remote run again after the alias write failed moves what is left and records the alias`, { skip: storage === 'sqlite' && noSqlite }, async (t) => {
     const { h, app, key, repair } = await worldOf(t, storage);
     await start(repair, app, 'fix-login');
     ok(await repair(app, 'task', 'new', 'idea', '--goal', 'Later.'));
     const newKey = renameOrigin(h, app);
     asCli(t, h);
-    const store = () => openStore(ledgerPaths(h), storage, { backgroundSync: false });
+    const store = () => matrixStore(h, storage);
 
     const first = repairWith(failingAliasWrite(store()), h, app, { remote: key });
     assert.notEqual(first.status, 0, first.stdout);
@@ -1468,7 +1474,7 @@ for (const storage of ['file', 'sqlite', 'git'] as const) {
     }
   });
 
-  test(`${storage} store: store repair --remote of the encoding of this repo's key, one repo folder in a file store, refuses and removes no task`, { skip: storage === 'sqlite' && noSqlite }, async (t) => {
+  if (storage !== 'memory') test(`${storage} store: store repair --remote of the encoding of this repo's key, one repo folder in a file store, refuses and removes no task`, { skip: storage === 'sqlite' && noSqlite }, async (t) => {
     const { h, app, key, repair } = await worldOf(t, storage);
     await start(repair, app, 'fix-login');
     ok(await repair(app, 'task', 'new', 'idea', '--goal', 'Later.'));

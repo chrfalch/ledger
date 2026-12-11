@@ -1,9 +1,12 @@
 import { copyFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
+import { openStore } from '../tools/ledger/open-store.js';
+import { ledgerPaths } from '../tools/ledger/paths.js';
+import type { Storage } from '../tools/ledger/settings.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import type { FakeGit } from './fixtures/fake-git.js';
-import { REPO } from './helpers.js';
+import { REPO, snapshot } from './helpers.js';
 import { fakeRepository, home, repoFixtures, runInProcessWith, useFakeGit, type InProcessOptions, type Ran, type RepoFixtures } from './ledger-core-fixtures.js';
 import { memoryStore } from './memory-store.js';
 
@@ -53,3 +56,39 @@ export function memoryMachines(t: TestContext, hosts: { a?: string; b?: string }
   const b = machine(home(t), hosts.b ?? 'host-b', first);
   return { a, b, fake: a.fake };
 }
+
+/**
+ * A row of a store matrix: a "storage" setting, or the memory store, which takes the place of git storage where a test
+ * checks ledger logic rather than the clone.
+ */
+export type MatrixStorage = Storage | 'memory';
+
+/** The store of the HOME `h` in `storage`, as a command opens it; each memory store of `h` reads what another wrote. */
+export const matrixStore = (h: string, storage: MatrixStorage): LedgerStore =>
+  storage === 'memory' ? memoryStore({ home: h, hostLabels: true }) : openStore(ledgerPaths(h), storage, { backgroundSync: false });
+
+/** The store to give an in-process run in `storage`: a memory store of `h`, or none, so that it opens the one its settings name. */
+export const runStore = (h: string, storage: MatrixStorage): LedgerStore | undefined => (storage === 'memory' ? matrixStore(h, storage) : undefined);
+
+/** What `store` holds, by its own reads: for a test that a command wrote nothing, as snapshot() is for files. */
+export function storeSnapshot(store: LedgerStore): Record<string, unknown> {
+  const ledgers = (place: 'backlog' | 'active' | 'archive'): unknown[][] =>
+    store[place].repos().flatMap((repo) => store[place].list(repo).map(({ name, text, mtimeMs }) => [repo, name, text, mtimeMs]));
+  const evidence = (repo: string, name: string): [string, string | undefined][] =>
+    store.archive.evidenceFiles(repo, name).map((file) => [file, store.archive.readEvidence(repo, name, file)?.toString('base64')]);
+  return {
+    backlog: ledgers('backlog'),
+    active: ledgers('active'),
+    archive: ledgers('archive'),
+    evidence: store.archive.repos().flatMap((repo) => store.archive.list(repo).map(({ name }) => [repo, name, evidence(repo, name)])),
+    aliases: [...store.aliases.read()],
+    labels: [...store.labels.read()],
+    hosts: store.hosts.list(),
+    fleet: store.fleet.read(),
+    meter: store.meter.logs().map(({ repo, slug }) => [repo, slug, store.meter.read(repo, slug)]),
+  };
+}
+
+/** snapshot() of the HOME `h`, and in the memory store what it holds. */
+export const matrixSnapshot = (h: string, storage: MatrixStorage): Record<string, unknown> =>
+  storage === 'memory' ? { files: snapshot(h), store: storeSnapshot(matrixStore(h, storage)) } : { files: snapshot(h) };

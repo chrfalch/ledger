@@ -9,7 +9,6 @@ import { Failure } from '../tools/ledger/failure.js';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { limitLockWaitForTests, LockWait } from '../tools/ledger/lock.js';
 import { migrateStorage } from '../tools/ledger/migrate.js';
-import { openStore } from '../tools/ledger/open-store.js';
 import { ledgerPaths, type LedgerPaths } from '../tools/ledger/paths.js';
 import { switchRootOn } from '../tools/ledger/root.js';
 import { prePushHook } from '../tools/ledger/secret-scan.js';
@@ -17,6 +16,7 @@ import type { Storage } from '../tools/ledger/settings.js';
 import { sqliteStore } from '../tools/ledger/sqlite-store.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { fakeClock, git, home, ledgerText, noSqlite, ok, runInProcessWith, type Ran } from './ledger-core-fixtures.js';
+import { matrixStore, runStore, type MatrixStorage } from './memory-fixtures.js';
 import { memoryStore } from './memory-store.js';
 import { answerGh, gitRan, ledgerOkHere, machine, needsOperator, remote, remoteFiles, remoteText, runHere, setUpHere, token, type Machine } from './ledger-git-fixtures.js';
 
@@ -37,15 +37,15 @@ function makeClone(h: string): void {
 }
 
 /** A HOME whose ledgers are kept in `storage`, with `local` as its own settings beside it. */
-function storageHome(t: TestContext, storage: Storage, local: Record<string, unknown> = {}): string {
+function storageHome(t: TestContext, storage: MatrixStorage, local: Record<string, unknown> = {}): string {
   const h = home(t);
-  writeFileSync(settingsFile(h), JSON.stringify({ storage, host: 'desk', ...local }));
+  writeFileSync(settingsFile(h), JSON.stringify({ ...(storage === 'memory' ? {} : { storage }), host: 'desk', ...local }));
   if (storage === 'git') makeClone(h);
   return h;
 }
 
-function withStore<T>(h: string, storage: Storage, use: (store: LedgerStore) => T): T {
-  const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+function withStore<T>(h: string, storage: MatrixStorage, use: (store: LedgerStore) => T): T {
+  const store = matrixStore(h, storage);
   try {
     return use(store);
   } finally {
@@ -53,7 +53,7 @@ function withStore<T>(h: string, storage: Storage, use: (store: LedgerStore) => 
   }
 }
 
-const fleet = (h: string, storage: Storage) => withStore(h, storage, (store) => store.fleet.read());
+const fleet = (h: string, storage: MatrixStorage) => withStore(h, storage, (store) => store.fleet.read());
 
 // --- the store ---
 
@@ -207,29 +207,33 @@ for (const storage of ['file', 'git'] as const) {
 
 // --- ledger fleet ---
 
-const fleetCommand = (h: string, ...args: string[]): Promise<Ran> => runInProcessWith(h, h, { clock: fakeClock(T0), env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '1' } }, 'fleet', ...args);
+/** ledger fleet on `store`, or without one on the store the settings of `h` name. */
+const fleetOn = (h: string, store: LedgerStore | undefined, ...args: string[]): Promise<Ran> =>
+  runInProcessWith(h, h, { clock: fakeClock(T0), store, env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '1' } }, 'fleet', ...args);
+const fleetCommand = (h: string, ...args: string[]): Promise<Ran> => fleetOn(h, undefined, ...args);
 const rootOn = (h: string): void => void switchRootOn(h, new Date(T0), 30);
 const json = <T>(ran: Ran): T => JSON.parse(ok(ran)) as T;
 type Shown = { ok: true; source: 'store' | 'local file' | 'defaults'; dispatch: Record<string, unknown> };
 
-for (const storage of STORAGES) {
+// The memory store takes the place of git storage, but in the test that checks what git storage commits.
+for (const storage of ['file', 'sqlite', 'memory', 'git'] as const) {
   const skip = storage === 'sqlite' && noSqlite;
 
-  test(`ledger fleet set and unset with ${storage} storage refuse without root mode, exit 6, and write nothing`, { skip }, async (t) => {
+  if (storage !== 'git') test(`ledger fleet set and unset with ${storage} storage refuse without root mode, exit 6, and write nothing`, { skip }, async (t) => {
     const h = storageHome(t, storage, { dispatch: { auto: true } });
     const before = readFileSync(settingsFile(h), 'utf8');
     for (const args of [['set', 'auto', 'false'], ['unset', 'auto']]) {
-      const ran = await fleetCommand(h, ...args);
+      const ran = await fleetOn(h, runStore(h, storage), ...args);
       assert.equal(ran.status, 6, ran.stderr);
       assert.equal(ran.stderr.trim(), ROOT_NEEDED);
-      const answer = JSON.parse((await fleetCommand(h, ...args, '--json')).stdout) as { ok: boolean; error: string; needsOperator: boolean };
+      const answer = JSON.parse((await fleetOn(h, runStore(h, storage), ...args, '--json')).stdout) as { ok: boolean; error: string; needsOperator: boolean };
       assert.deepEqual([answer.ok, answer.error, answer.needsOperator], [false, ROOT_NEEDED, true]);
     }
     assert.equal(fleet(h, storage), undefined);
     assert.equal(readFileSync(settingsFile(h), 'utf8'), before);
   });
 
-  test(`ledger fleet set with ${storage} storage in root mode writes the store, starting from the local dispatch key, and show names the store`, { skip }, async (t) => {
+  if (storage !== 'memory') test(`ledger fleet set with ${storage} storage in root mode writes the store, starting from the local dispatch key, and show names the store`, { skip }, async (t) => {
     const h = storageHome(t, storage, { dispatch: { auto: true, model: 'local-model' } });
     rootOn(h);
     const away = [{ days: ['mon'], from: '07:00', to: '17:00' }];
