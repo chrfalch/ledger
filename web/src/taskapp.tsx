@@ -267,7 +267,7 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
           {queued ? (
             <NextUpQueue tasks={countedTasks(board.tasks, parent, labelFilter)} onSelect={select} />
           ) : (
-            <TaskDetail board={board} selected={selected} onSelect={select} onOnlyParent={showOnlyParent} />
+            <TaskDetail repo={repo.repo} board={board} boards={boards} selected={selected} onSelect={select} onOnlyParent={showOnlyParent} />
           )}
         </section>
       )}

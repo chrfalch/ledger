@@ -29,6 +29,8 @@ export type BoardTask = {
   step: { number: string; text: string; status: string } | null;
   updated: string;
   archived: string | null;
+  /** The task is active in a worktree on another machine, so this machine cannot change it. */
+  onOtherMachine: boolean;
   /** `elsewhere`: the parent is a task of another repo, named by its lower-case key, or its checkout when Ledger has no row for it. */
   parent: { slug: string; elsewhere: boolean; repo: string | null } | null;
   /** Every child, retired ones too; `repo` is the key of a child in another repo. */
@@ -80,6 +82,8 @@ export type BoardRow = {
   labels: string[];
   designRefs?: string[] | 'none';
   parent?: { slug: string; main?: string };
+  /** The children as `ledger tree show` orders them. */
+  children?: { slug: string; main?: string }[];
   updated: string;
   goal: string;
   next: string;
@@ -152,6 +156,22 @@ function currentStep(current: BoardRow['current']): BoardTask['step'] {
   return { number: current.number, text: current.step, status: current.status };
 }
 
+const isNamedChild = (entry: unknown): entry is { slug: string; main?: string } =>
+  typeof entry === 'object' && entry !== null && typeof (entry as { slug?: unknown }).slug === 'string' && ['string', 'undefined'].includes(typeof (entry as { main?: unknown }).main);
+
+/** The children named in `listed`'s order, then the others, each kept in its order; an entry with no main matches by slug alone. */
+function inListedOrder<T extends { slug: string; main?: string }>(children: T[], listed: unknown): T[] {
+  const named = Array.isArray(listed) ? listed.filter(isNamedChild) : [];
+  const rank = (child: T): number => {
+    const at = named.findIndex(({ slug, main }) => slug === child.slug && (main === undefined || child.main === undefined || main === child.main));
+    return at === -1 ? named.length : at;
+  };
+  return children
+    .map((child, index) => ({ child, index, rank: rank(child) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ child }) => child);
+}
+
 function columnOf({ status, reviewState }: BoardRow, pr: BoardTask['pr']): TaskColumn {
   const column = COLUMN_OF[status] ?? 'active';
   if (column !== 'active') return column;
@@ -217,12 +237,17 @@ function buildBoard(key: string, sources: RepoSources, { rows, isFinished, label
     return main === undefined || checkouts.has(main) ? null : main;
   };
 
-  const childrenOf = new Map<string, BoardTask['children']>();
+  type Child = BoardTask['children'][number] & { main?: string };
+  const childrenOf = new Map<string, Child[]>();
   for (const row of rows) {
     if (row.parent === undefined || parentRepo(row.parent) !== null) continue;
-    const child = { slug: row.slug, status: row.status, repo: isMine(row) ? null : repoOf(row) };
+    const child = { slug: row.slug, status: row.status, repo: isMine(row) ? null : repoOf(row), main: row.main };
     childrenOf.set(row.parent.slug, [...(childrenOf.get(row.parent.slug) ?? []), child]);
   }
+  const childrenOfRow = (row: BoardRow): BoardTask['children'] => {
+    const byRepoAndSlug = (childrenOf.get(row.slug) ?? []).sort((a, b) => byCodeUnit(a.repo ?? '', b.repo ?? '') || byCodeUnit(a.slug, b.slug));
+    return inListedOrder(byRepoAndSlug, row.children).map(({ slug, status, repo }) => ({ slug, status, repo }));
+  };
 
   const byNumber = new Map<number, GithubPr>();
   const byBranch = new Map<string, GithubPr>();
@@ -270,8 +295,9 @@ function buildBoard(key: string, sources: RepoSources, { rows, isFinished, label
       step: currentStep(row.current),
       updated: row.updated,
       archived: row.archived ?? null,
+      onOtherMachine: row.elsewhere === true,
       parent: row.parent === undefined ? null : { slug: row.parent.slug, elsewhere: parentRepo(row.parent) !== null, repo: parentRepo(row.parent) },
-      children: (childrenOf.get(row.slug) ?? []).sort((a, b) => byCodeUnit(a.repo ?? '', b.repo ?? '') || byCodeUnit(a.slug, b.slug)),
+      children: childrenOfRow(row),
       dependsOn: (row.dependsOn ?? []).map((dependency) => ({ slug: dependency.slug, repo: sameKey(dependency.repo, key) ? null : dependency.repo, done: isFinished(dependency.slug, dependency.repo) })),
       branch: row.branch || null,
       worktree: row.worktree === undefined || row.status === 'retired' || row.elsewhere ? null : (sources.worktrees?.[row.worktree] ?? null),
