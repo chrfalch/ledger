@@ -311,6 +311,11 @@ export function fakeRepository(fake: FakeGit, h: string, main: string, origin = 
   return main;
 }
 
+/** Declares to `fake` a repository at the address `url` that a clone copies, with main at the commit of every fake repository. */
+export function fakeServer(fake: FakeGit, url: string): void {
+  (fake.state.servers ??= {})[url] = { head: 'main', branches: { main: FAKE_REPOSITORY_COMMIT }, commits: { [FAKE_REPOSITORY_COMMIT]: { subject: 'first', date: '2026-11-01' } } };
+}
+
 /** Declares `folder` to `fake` as in no repository, as is a HOME with no repo; gives `folder`. */
 export function fakeOutside(fake: FakeGit, folder: string): string {
   const outside = (fake.state.outside ??= []);

@@ -1,26 +1,25 @@
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { parseLedger, parseMoved } from '../tools/ledger/format.js';
-import { git, ok } from './ledger-core-fixtures.js';
-import { ledgerOkHere, runHere } from './ledger-git-fixtures.js';
-import { worktreeOf, settingsOf, locationOf, startedOnA, type MovePick, movePick, onAAndB, movedToB } from './ledger-task-move-shared.js';
+import { ok } from './ledger-core-fixtures.js';
+import { gone } from './ledger-cross-machine-go-shared.js';
+import { worktreeOf, settingsOf, locationOf, headOf, startedOnA, type MovePick, movePick, onAAndB, movedToB } from './ledger-task-move-shared.js';
 
 // ------------------------------------------------------------------------------------------- dispatch pick --move
 
 test('ledger dispatch pick --move picks a machine for an active task here, and names the host a move already handed it to', async (t) => {
   const slug = 'move-pick';
   const { a } = await startedOnA(t, slug);
-  await ledgerOkHere(a, 'task', 'new', 'move-pick-backlog', '--goal', 'Not started.');
+  ok(await a.run(a.app, 'task', 'new', 'move-pick-backlog', '--goal', 'Not started.'));
 
   const before = await movePick(a, slug);
   assert.notEqual(before.pick, null, JSON.stringify(before));
   assert.equal(before.task?.slug, slug);
   assert.equal(before.movedTo, undefined);
-  assert.equal((JSON.parse(await ledgerOkHere(a, 'dispatch', 'pick', slug, '--json')) as MovePick).pick, null, 'a pick without --move picks for the backlog only');
+  assert.equal((JSON.parse(ok(await a.run(a.app, 'dispatch', 'pick', slug, '--json'))) as MovePick).pick, null, 'a pick without --move picks for the backlog only');
 
-  await ledgerOkHere(a, 'task', 'move', slug, '--to', 'machine-b');
+  ok(await a.run(a.app, 'task', 'move', slug, '--to', 'machine-b'));
   const after = await movePick(a, slug);
   assert.notEqual(after.pick, null, JSON.stringify(after));
   assert.equal(after.task?.slug, slug);
@@ -33,16 +32,16 @@ test('ledger dispatch pick --move picks a machine for an active task here, and n
 
 test('ledger go <slug>@<key> on B, as the T3 thread a move starts runs it, makes the worktree of the moved task', async (t) => {
   const slug = 'move-by-key';
-  const { a, b, commit } = await movedToB(t, slug);
+  const { a, b, fake, commit } = await movedToB(t, slug);
   const { task } = await movePick(a, slug);
   assert.ok(task !== undefined);
   // The record's main is A's checkout, which B on a disk of its own cannot see.
-  rmSync(a.app, { recursive: true, force: true });
+  gone(fake, a.app);
 
-  const ran = await runHere(b, ['go', `${slug}@${task.key}`, '--session', 'b-session']);
+  const ran = await b.run(b.app, 'go', `${slug}@${task.key}`, '--session', 'b-session');
 
   assert.equal(ran.status, 0, `stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
-  assert.equal(git(b.h, worktreeOf(b, slug), 'rev-parse', 'HEAD'), commit);
+  assert.equal(headOf(worktreeOf(b, slug)), commit);
   assert.equal((await locationOf(b, slug)).claim?.session, 'b-session');
 });
 
@@ -53,31 +52,31 @@ test('ledger go <slug>@<key> on B uses B\'s own checkout for a moved task, not A
   assert.ok(task !== undefined);
 
   // A's checkout, and the worktree the task left there, are on this disk too, as on a disk that both machines share.
-  const ran = await runHere(b, ['go', `${slug}@${task.key}`, '--session', 'b-session'], { cwd: b.h });
+  const ran = await b.run(b.h, 'go', `${slug}@${task.key}`, '--session', 'b-session');
 
   assert.equal(ran.status, 0, `stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
-  assert.equal(git(b.h, worktreeOf(b, slug), 'rev-parse', 'HEAD'), commit);
+  assert.equal(headOf(worktreeOf(b, slug)), commit);
   assert.equal((await locationOf(b, slug)).worktree, worktreeOf(b, slug));
 });
 
 test('ledger go <slug>@<key> on B with no checkout of the repo clones it, then makes the worktree of the moved task in the clone', async (t) => {
   const slug = 'move-clone';
-  const { a, b, commit } = await movedToB(t, slug);
+  const { a, b, fake, commit } = await movedToB(t, slug);
   const { task } = await movePick(a, slug);
   assert.ok(task !== undefined);
-  settingsOf(b, { storage: 'git', host: 'machine-b', reposFolder: '~/src' });
+  settingsOf(b, { host: 'machine-b', reposFolder: '~/src' });
   // B on a disk of its own cannot see A's checkout, and B has none of its own.
-  rmSync(a.app, { recursive: true, force: true });
-  rmSync(b.app, { recursive: true, force: true });
+  gone(fake, a.app);
+  gone(fake, b.app);
   const clone = path.join(b.h, 'src', 'app');
 
-  const ran = await runHere(b, ['go', `${slug}@${task.key}`, '--session', 'b-session'], { cwd: b.h });
+  const ran = await b.run(b.h, 'go', `${slug}@${task.key}`, '--session', 'b-session');
 
   assert.equal(ran.status, 0, `stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
   assert.match(ran.stdout, new RegExp(`cloned .* ${clone}`));
   const worktree = path.join(clone, '.claude/worktrees', slug);
-  assert.equal(git(b.h, worktree, 'rev-parse', 'HEAD'), commit);
-  const { location } = parseLedger(ok(await runHere(b, ['show', slug], { cwd: clone })));
+  assert.equal(headOf(worktree), commit);
+  const { location } = parseLedger(ok(await b.run(clone, 'show', slug)));
   assert.equal(location.worktree, worktree);
   assert.equal(location.moved, undefined);
   // A go that runs outside the repo claims nothing, as with no session known, so the claim A kept stays.
@@ -88,7 +87,7 @@ test('for a task active on A that was never moved, dispatch pick on B fails as l
   const slug = 'move-pick-elsewhere';
   const { b } = await onAAndB(t, slug);
 
-  const plain = await runHere(b, ['dispatch', 'pick', slug, '--json']);
+  const plain = await b.run(b.app, 'dispatch', 'pick', slug, '--json');
   const moving = await movePick(b, slug);
 
   assert.equal(plain.status, 1, plain.stdout);
@@ -103,11 +102,11 @@ test('for a task active on A that was never moved, dispatch pick on B fails as l
 
 test('ledger store repair on B passes by a task moved to B that ledger go there has not taken up, and offers no --lost for it', async (t) => {
   const slug = 'move-repair';
-  const { a, b } = await movedToB(t, slug);
+  const { a, b, fake } = await movedToB(t, slug);
   // B on a disk of its own cannot see the worktree the task left on A.
-  rmSync(a.app, { recursive: true, force: true });
+  gone(fake, a.app);
 
-  const ran = await runHere(b, ['store', 'repair']);
+  const ran = await b.run(b.app, 'store', 'repair');
 
   assert.equal(ran.status, 0, `stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
   assert.doesNotMatch(ran.stdout, new RegExp(slug));
