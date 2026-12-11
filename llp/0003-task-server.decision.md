@@ -887,6 +887,18 @@ cannot load in the page, so it is copied, with a comment that names its
 source: `NEW_SLUG` from tools/ledger/format.ts, the goal rule of `goalText`
 in tools/ledger/write.ts, `TAGS` from tools/ledger/notes.ts, and
 `MAX_NOTE_ITEMS`, which is `MAX_NOTES` in tools/ledger/serve.ts. [observed] (web/src/taskedit.ts)
+As the page imports those modules, the hash that says when the page must be
+built again follows the page's relative imports out of web/, so a change to a
+shared rule builds the page again. [observed] (`sourceHash` in
+tools/ledger/web-build.ts) [confirmed] (tests/web-build.test.ts)
+
+`record` also carries `place`: `active`, `backlog` or `archive`. `ledger show`
+reads an archive copy first when the slug reads as an archive name, such as
+`2026-12-01-fix-login`, and a new slug may have that shape, while the write
+routes change the live task. So the page refuses to change or delete a copy
+whose `place` is `archive`, rather than edit one ledger and write another.
+[observed] (`shownLedger` in tools/ledger/show.ts, `read` in
+web/src/writeapi.ts) [confirmed] (tests/ledger-serve-editor.test.ts)
 
 Some limits are accepted. Leaving a task with unsaved edits, by Cancel,
 Escape, closing the panel or selecting another task, drops those edits
