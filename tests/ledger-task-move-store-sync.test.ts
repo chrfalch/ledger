@@ -44,6 +44,19 @@ test('ledger task move whose store push fails still moves the task, and says B m
   assert.equal((await locationWithGit(a, slug)).host, 'machine-b');
 });
 
+test('ledger task move without --json says when the store did not sync, and that B must wait for it', async (t) => {
+  const slug = 'move-store-unpushed-text';
+  const { a } = await onAAndBOnGitStorage(t, slug);
+  storeUnreachable(a);
+
+  const ran = await runHere(a, ['task', 'move', slug, '--to', 'machine-b']);
+
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /store/);
+  assert.match(ran.stdout, /machine-b cannot see the move until/);
+  assert.match(ran.stdout, /ledger store sync/);
+});
+
 test('ledger task move on a store with no remote moves the task, and says B sees the move only if it shares this store', async (t) => {
   const slug = 'move-local-store';
   const { a } = await startedOnA(t, slug);

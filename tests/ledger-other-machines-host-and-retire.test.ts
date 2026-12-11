@@ -338,8 +338,6 @@ test('after "host" changes, notes, park, go and retire of a task this machine st
   assert.equal(a.store.active.has(key, SLUG), false);
 });
 
-// ------------------------------------------------------------------------------------------------------ retire halfway
-
 /** A started task of host-a on a memory store with the fake git; `worktree` is its worktree. */
 async function startedInMemory(t: TestContext) {
   const a = memorySetup(t);

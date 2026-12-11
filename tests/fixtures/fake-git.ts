@@ -191,7 +191,8 @@ function push(here: Here, remote: string, refspec: string): Answer {
   if (before !== undefined && !history(here, sha).includes(before)) return failed(`! [rejected]        ${branch} -> ${branch} (non-fast-forward)`);
   if (to.server !== undefined) for (const each of history(here, sha)) to.server.commits[each] ??= commitAt(here, each);
   to.branches[branch] = sha;
-  refsOf(here.repo)[`refs/remotes/${remote}/${branch}`] = sha;  return done();
+  refsOf(here.repo)[`refs/remotes/${remote}/${branch}`] = sha;
+  return done();
 }
 
 /** Whether `ancestor` is in the history of `descendant`; it fails, as git does, also when either names no commit. */

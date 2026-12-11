@@ -145,6 +145,18 @@ test('ledger store sync warns once for a record of another machine whose removal
   assert.equal(git(b.h, b.clone, 'status', '--porcelain'), '');
 });
 
+test('ledger store sync --quiet puts back a record of another machine without a warning', async (t) => {
+  const { b } = await twoMachines(t);
+  const committed = headText(b, recordOf());
+  editRecord(path.join(b.clone, recordOf()), (text) => text.replace('## Next step\n', '## Next step\nEdited on host B.\n'));
+
+  const synced = await runHere(b, ['store', 'sync', '--quiet']);
+
+  assert.equal(synced.status, 0, synced.stderr);
+  assert.equal(synced.stderr, '');
+  assert.equal(readFileSync(path.join(b.clone, recordOf()), 'utf8'), committed);
+});
+
 test('ledger store sync commits nothing when git cannot look up HEAD while it puts back a record of another machine', async (t) => {
   const { bare, b } = await twoMachines(t);
   const committed = headText(b, recordOf());
