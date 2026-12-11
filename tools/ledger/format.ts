@@ -287,7 +287,7 @@ export function planProgress({ lines, sections }: Ledger): PlanProgress {
 }
 
 /** The fence run that opens a CommonMark code fence; a backtick fence's info text holds no backtick. */
-function openingFence(line: string): string | undefined {
+export function openingFence(line: string): string | undefined {
   const [, run, info] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
   return run === undefined || (run[0] === '`' && info.includes('`')) ? undefined : run;
 }

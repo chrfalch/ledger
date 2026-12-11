@@ -111,7 +111,7 @@ the ledgers are kept, and `worktrees` for linked worktrees. `ledger go`,
 `ledger list` and `ledger show` are short for `ledger task go`,
 `ledger task list` and `ledger task show`. `task list`, `task archive`,
 `task show`, `task gate`, `tree show` and `worktrees` only read. `task new`, `task go`,
-`task park`, `task unpark`, `task block`, `task unblock`, `task pr`, `task done`, `task retire` and the other `tree` commands change
+`task edit`, `task park`, `task unpark`, `task block`, `task unblock`, `task pr`, `task done`, `task retire` and the other `tree` commands change
 ledgers; each edit changes only the lines it names.
 
 | You type | What happens |
@@ -134,6 +134,7 @@ ledgers; each edit changes only the lines it names.
 | `ledger task unpark <slug>` | Removes the parked status line. |
 | `ledger task block <slug> --on <text>` | Marks an active task blocked: it writes `- status: blocked <date> — <text>`, naming what the task waits for. Refused for a task that is parked, waiting, done or lost. |
 | `ledger task unblock <slug>` | Removes the blocked status line. |
+| `ledger task edit <slug> [--goal <text>] [--kind <kind>] [--json]` | Changes the goal or the kind of a task that is not retired. `--goal` replaces the text of `## Goal`, written on one line. `--kind` replaces the `- kind:` line, or adds one; a task with no such line is a code task. It refuses a kind that does not have the stage the task is at, and writes nothing. A value the task has already writes nothing. One of the two options is required. |
 | `ledger task pr <url> [--task <slug>]` | Records the task's PR: it writes `- pr: <url>`, moves the task to its pr stage and marks it waiting. The link must be `https://github.com/<owner>/<repo>/pull/<number>`. Without `--task`, it records the PR of the worktree you are in. Refused for a task that is parked, blocked, done or lost. A code task cannot become waiting without this link. |
 | `ledger task done [<slug>]` | Marks a task done: it writes `- status: done <date>`. A task with no PR becomes done this way after you answer "Goal met". A task with a PR becomes done only when gh says the PR is merged. Refused for a backlog task and for one that is parked, blocked, lost or done already. It prints the finalize question to ask next. |
 | `ledger task retire [<slug>] [--dry-run] [--force]` | Retires a task. Without a slug, it retires the task of the worktree you are in. It copies the ledger to `~/.claude/ledger-archive/<repo>/<date>-<slug>.md`, and `.claude/evidence/` to the folder of the same name. Then it removes the worktree, or the backlog ledger. It marks the task `(retired <date>)` in its parent and copies its `## Report` to the parent's `## Child reports`. It deletes the branch when the branch is merged: no commits ahead of the default branch, or a merged PR that ends at HEAD. Uncommitted changes, an unmerged branch and child tasks that are not retired each need `--force`. Evidence that cannot be archived whole stops it even with `--force`: a `.claude/evidence` that is not a folder or cannot be read, a symbolic link in it that leaves it, or an archive copy whose evidence differs. `--dry-run` prints the checks and steps; it fetches origin's default branch and changes nothing else. It exits 6, with nothing changed, when one of these checks stops it, when two tasks share the slug or the worktree, or when the worktree is the main checkout, as a person must decide first; a slug no task has exits 1. |
@@ -225,7 +226,26 @@ points its own name at 127.0.0.1 from reading your tasks.
 | `GET /tasks/<repo>/<slug>` | What `ledger show <slug> --repo <repo> --json` prints. Write the repo key URL-encoded, such as `github.com%2Fme%2Fapp`. |
 | `GET /trees/<slug>` | What `ledger tree show <slug> --json` prints. |
 | `GET /events` | A stream of Server-Sent Events: `hello` with the task list when the stream opens, `snapshot` with the task list each time it changes, `pr` when a PR changes state, and `write` for each write the server runs. |
-| `POST /tasks/<repo>/<slug>/labels` | Adds and removes labels with `ledger notes label add` and `remove`. The body is JSON, such as `{"add":["sdk-59"],"remove":["ios"]}`. The request needs `Content-Type: application/json` and an `X-Ledger-Request` header. A request with an `Origin` header is refused unless it is `http://127.0.0.1:<port>` or `http://localhost:<port>`. Any other method gets 405. |
+| `GET /tasks/<repo>/<slug>/dispatch` | What `ledger dispatch pick` prints for the task: the machine it would start on. It writes nothing. |
+| `POST /tasks/<repo>` | `ledger task new`, in the one checkout of the repo on this machine. Body: `{"slug","goal"}`, and optionally `"kind"`, `"labels":[…]` and `"requires":[…]`. A goal that starts with `#`, is a placeholder such as `<goal>`, or opens a code fence is refused. |
+| `POST /tasks/<repo>/<slug>/edit` | `ledger task edit`. Body: `{"goal"}`, `{"kind"}` or both. |
+| `POST /tasks/<repo>/<slug>/park` | `ledger task park`. Body: `{"reason"}`. |
+| `POST /tasks/<repo>/<slug>/unpark` | `ledger task unpark`. Body: `{}`. |
+| `POST /tasks/<repo>/<slug>/block` | `ledger task block`. Body: `{"on"}`. |
+| `POST /tasks/<repo>/<slug>/unblock` | `ledger task unblock`. Body: `{}`. |
+| `POST /tasks/<repo>/<slug>/requires` | `ledger task requires`. Body: `{"requirements":[…]}`; an empty list clears them. |
+| `POST /tasks/<repo>/<slug>/tree/add` | `ledger tree add`. Body: `{"child"}`, the slug of a task in the same repo. |
+| `POST /tasks/<repo>/<slug>/tree/remove` | `ledger tree remove`. Body: `{"child"}`, as for `tree/add`. |
+| `POST /tasks/<repo>/<slug>/tree/order` | `ledger tree order`. Body: `{"children":[…]}`, slugs of tasks in the same repo. |
+| `POST /tasks/<repo>/<slug>/tree/depends` | `ledger tree depends`. Body: `{"on":[…]}`, each a slug, `<slug>@<absolute path>` or `<slug>@<repo key>`; an empty list clears them. |
+| `POST /tasks/<repo>/<slug>/notes` | `ledger notes batch`. Body: `{"items":[["note","…"],…]}`, at most 50 items. An item is `decide`, `constraint`, `question`, `note`, `next`, or `remove` of a decision, constraint, question or note. |
+| `POST /tasks/<repo>/<slug>/discard` | `ledger task discard`, which deletes a backlog task without archiving it. Body: `{}`. |
+| `POST /tasks/<repo>/<slug>/labels` | `ledger notes label add`, then `remove`. Body: `{"add":[…],"remove":[…]}`, such as `{"add":["sdk-59"],"remove":["ios"]}`. |
+
+Every `POST` route is a write. A write needs `Content-Type: application/json`
+and an `X-Ledger-Request` header. A write with an `Origin` header is refused
+unless it is `http://127.0.0.1:<port>` or `http://localhost:<port>`. Each route
+takes one method; any other method gets 405.
 
 A page needs only `/events`. Its `hello` event carries `tasks`, the task list
 that each later `snapshot` is compared with, so no change between the two is
@@ -233,18 +253,19 @@ lost. Before the server has read the list once, `hello` waits for that read; if
 the read fails, `hello` has no `tasks`, and the first `snapshot` follows once a
 read works.
 
-A label edit that fails gives one of these codes:
+A write that fails gives one of these codes:
 
 | Code | Why |
 |---|---|
-| 400 | The body is not a JSON object with `add` and `remove` lists of labels. |
+| 400 | The body does not have the keys and types its route takes, or a string in it holds a NUL character. |
 | 403 | The `X-Ledger-Request` header is missing, the `Origin` is another site, or the `Host` is not this server. |
-| 404 | The task is retired. |
-| 409 | The task has no checkout on this machine, or has two, or its worktree is not on this machine. |
+| 404 | The task is retired, or the path names no route. |
+| 409 | The task has no checkout on this machine, or has two, or its worktree is not on this machine. A `discard` of a task that is not in the backlog also gets 409. |
+| 409 with `"needsOperator":true` | The CLI exited 6, which means the operator must decide. A `discard` while two backlog ledgers have the slug also gets it. |
 | 413 | The body is larger than 16 KiB. |
 | 415 | The `Content-Type` is not `application/json`. |
-| 422 | `ledger notes label` failed; the body says why. |
-| 502 | The CLI could not show the task, such as when no task has that name. |
+| 422 | The write command failed with another exit code; the body says why. |
+| 502 | The CLI could not show or list the task, such as when no task has that name. |
 
 Every read runs the `ledger` command. `list` and `show` run with
 `--no-pr-check`, and `tree show` never asks GitHub. So a read never marks a

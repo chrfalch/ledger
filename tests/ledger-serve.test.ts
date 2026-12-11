@@ -157,18 +157,18 @@ test('a command that prints no JSON, or cannot be started, gives 502', async (t)
 test('an unknown route gives 404 and another method 405, both as JSON, and neither runs a command', async (t) => {
   const run = stubRunner();
   const server = await serving(t, run);
-  for (const route of ['/', '/nope', '/tasks/app', '/tasks/app/fix-login/more', '/trees', '/tasks/', '/trees/a%E0']) {
+  for (const route of ['/', '/nope', '/tasks/app/fix-login/more', '/trees', '/tasks/', '/trees/a%E0']) {
     const { status, type, body } = await request(server, route);
     assert.equal(status, 404, route);
     assert.match(type ?? '', /^application\/json/, route);
     assert.equal(body.ok, false, route);
   }
-  for (const [method, route] of [['POST', '/tasks'], ['DELETE', '/tasks/app/fix-login'], ['PUT', '/health']] as const) {
+  for (const [method, route, allowed] of [['POST', '/tasks', 'GET'], ['GET', '/tasks/app', 'POST'], ['DELETE', '/tasks/app/fix-login', 'GET'], ['PUT', '/health', 'GET']] as const) {
     const { status, type, body, allow } = await request(server, route, method);
     assert.equal(status, 405, `${method} ${route}`);
     assert.match(type ?? '', /^application\/json/);
     assert.equal(body.ok, false);
-    assert.equal(allow, 'GET');
+    assert.equal(allow, allowed);
   }
   assert.deepEqual(run.calls, []);
 });

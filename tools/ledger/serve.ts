@@ -8,10 +8,11 @@ import { activityLogFile, readActivityAfter, type ActivityEntry, type ActivityPo
 import { boardRows, buildBoards, liveRepos, repoKeyOf, type RepoSources, type TaskBoard } from './board.js';
 import { localBoardSources, type BoardSources } from './board-sources.js';
 import { clonePaths } from './clone.js';
-import { fail, Failure } from './failure.js';
+import { fail, Failure, NEEDS_OPERATOR } from './failure.js';
 import { fileStoreRoots } from './file-store.js';
 import { parsePrFacts, pinnedPrFactsArgs, prQuery } from './git.js';
 import { parseHostRecord, type HostRecord } from './hosts.js';
+import { isRepoKeyShape } from './format.js';
 import { isLabel } from './labels.js';
 import { holdLock, lockHolder } from './lock.js';
 import { ledgerBin, ledgerPaths } from './paths.js';
@@ -43,8 +44,10 @@ const HOSTS_ARGS = ['hosts', '--json'];
 export type CliRun = { code: number; stdout: string; stderr: string };
 /** A `read` only reads, such as `ledger list`, and so must not push; any other command is a `write`. */
 export type CliKind = 'read' | 'write';
+/** What a command gets besides its words: text on stdin, and the folder it runs in, for a command that takes its repo from that alone. */
+export type CliInput = { stdin?: string; cwd?: string };
 /** Runs the ledger command line with `args`, without `ledger` itself, and gives what it printed; stops it once `signal` aborts. */
-export type CliRunner = (args: string[], signal: AbortSignal, kind: CliKind) => Promise<CliRun>;
+export type CliRunner = (args: string[], signal: AbortSignal, kind: CliKind, input?: CliInput) => Promise<CliRun>;
 
 /** What GitHub says of a PR; a PR whose draft flag is left out gets no review state, and one whose thread count is left out is ready. */
 export type PrState = { state: string; mergedAt: string | null; isDraft?: boolean; unresolvedThreads?: number };
@@ -223,9 +226,11 @@ export function storePaths(home: string): string[] {
  */
 export function cliRunner({ cwd, env }: { cwd: string; env: NodeJS.ProcessEnv }): CliRunner {
   const readEnv = { ...env, LEDGER_NO_BACKGROUND_SYNC: '1' };
-  return (args, signal, kind) =>
+  return (args, signal, kind, { stdin, cwd: folder = cwd } = {}) =>
     new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [ledgerBin, ...args], { cwd, env: kind === 'read' ? readEnv : env, signal, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(process.execPath, [ledgerBin, ...args], { cwd: folder, env: kind === 'read' ? readEnv : env, signal, stdio: ['pipe', 'pipe', 'pipe'] });
+      // A command that exits before it reads its stdin breaks the pipe; its exit code, not the write, says what went wrong.
+      child.stdin.on('error', () => {}).end(stdin);
       let stdout = '';
       let stderr = '';
       child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
@@ -767,12 +772,10 @@ function readArgs([route, first, second, ...more]: string[]): string[] | undefin
   return undefined;
 }
 
-/** The task /tasks/<repo>/<slug>/labels names, `repo` as ledger show --repo takes it; undefined for any other path. */
-function labelsRoute([route, repo, slug, last, ...more]: string[]): TaskName | undefined {
-  return route === 'tasks' && repo !== undefined && slug !== undefined && last === 'labels' && more.length === 0 ? { repo, slug } : undefined;
-}
+/** Why a request is refused; `needsOperator` for what only a person can settle, such as a command that exited 6, not a retry. */
+type Refusal = { status: number; error: string; needsOperator?: true };
 
-type Refusal = { status: number; error: string };
+const operatorRefusal = (args: string[], ran: CliRun): Refusal => ({ status: 409, error: exitText(args, ran), needsOperator: true });
 type LabelEdit = { add: string[]; remove: string[] };
 
 /** Who may write: the pages of `origins`, and with `originless`, a command such as curl, which sends no Origin. */
@@ -830,6 +833,147 @@ function labelEdit(text: string): LabelEdit | string {
   return { add, remove };
 }
 
+/** A field of a write's body: the values it takes, and how a refusal names them. */
+type Field<T> = { fits: (value: unknown) => value is T; what: string };
+type Shape = Record<string, Field<unknown>>;
+type BodyOf<S extends Shape> = { [K in keyof S]: S[K] extends Field<infer T> ? T : never };
+
+const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string');
+const TEXT: Field<string> = { fits: (value): value is string => typeof value === 'string', what: 'a string' };
+const TEXTS: Field<string[]> = { fits: isStrings, what: 'a list of strings' };
+const ITEMS: Field<string[][]> = {
+  fits: (value): value is string[][] => Array.isArray(value) && value.every((item) => isStrings(item) && item.length > 0),
+  what: 'a list of notes items, each a list of strings with at least one',
+};
+const optional = <T>({ fits, what }: Field<T>): Field<T | undefined> => ({ fits: (value): value is T | undefined => value === undefined || fits(value), what });
+
+const holdsNul = (value: unknown): boolean => (typeof value === 'string' ? value.includes('\u0000') : Array.isArray(value) && value.some(holdsNul));
+
+/** The body `text` as `shape` reads it; a string says why it is no such body. */
+function bodyAs<S extends Shape>(shape: S, text: string): BodyOf<S> | string {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return 'The body is not JSON.';
+  }
+  if (!isRecord(body)) return 'The body is not a JSON object.';
+  const keys = Object.keys(shape);
+  const unknownKeys = Object.keys(body).filter((key) => !keys.includes(key));
+  if (unknownKeys.length > 0) return `The body takes ${keys.length === 0 ? 'no key' : `${keys.join(', ')} only`}, not ${unknownKeys.join(', ')}.`;
+  const misfit = Object.entries(shape).find(([key, { fits }]) => !fits(body[key]));
+  if (misfit !== undefined) return `${misfit[0]} must be ${misfit[1].what}.`;
+  // A command line cannot carry a NUL: Node refuses to start the command, which would give 502 instead of saying why.
+  const withNul = keys.find((key) => holdsNul(body[key]));
+  if (withNul !== undefined) return `${withNul} holds a NUL character (\\u0000), which a command cannot take.`;
+  return body as BodyOf<S>;
+}
+
+/** `places`: the place of each live ledger with the task's slug in its repo, under the repo's key or an old key of it. */
+type Target = TaskName & { main: string; places: unknown[] };
+/** What a write runs: its command line, with its stdin and folder. */
+type Run = { args: string[] } & CliInput;
+/**
+ * A write a page may ask of a task: `parse` gives what it runs on the task, or why the body is refused, before any command
+ * runs; `conflict`, why the task as it is now refuses it.
+ */
+type TaskWrite = { parse: (text: string) => ((task: Target) => Run) | string; conflict?: (task: Target) => Refusal | undefined };
+
+function taskWrite<S extends Shape>(
+  shape: S,
+  run: (body: BodyOf<S>, task: Target) => Run,
+  { refusal, conflict }: { refusal?: (body: BodyOf<S>) => string | undefined; conflict?: TaskWrite['conflict'] } = {},
+): TaskWrite {
+  return {
+    conflict,
+    parse: (text) => {
+      const body = bodyAs(shape, text);
+      if (typeof body === 'string') return body;
+      return refusal?.(body) ?? ((task) => run(body, task));
+    },
+  };
+}
+
+const refOf = ({ slug, main }: Target): string => `${slug}@${main}`;
+const valued = (option: string, value: string | undefined): string[] => (value === undefined ? [] : [`${option}=${value}`]);
+/** Tree add, remove and order read a bare child slug in the folder they run in, so each child is named by its parent's checkout. */
+const childOf = (child: string, task: Target): string => `${child}@${task.main}`;
+const otherRepo = (children: string[]): string | undefined => {
+  const named = children.find((child) => child.includes('@'));
+  return named && `${named} names a repo, and a child here is a task of its parent's repo, named by its slug alone.`;
+};
+
+/**
+ * Why a task that `names` holds is refused: tree depends reads the text after @ as a folder first, from the folder the
+ * server runs in, so only an absolute path or an address, whose host has a dot, names the same repo wherever it runs.
+ */
+function relativeRepo(names: string[]): string | undefined {
+  const named = names.find((name) => {
+    const at = name.indexOf('@');
+    if (at === -1) return false;
+    const where = name.slice(at + 1);
+    return !path.isAbsolute(where) && !(isRepoKeyShape(where) && where.split('/')[0].includes('.'));
+  });
+  return named && `${named} names its repo by a path that is not absolute. Name it by an absolute path or an address, such as api@github.com/acme/api.`;
+}
+
+const NOTE_WORDS = ['decide', 'constraint', 'question', 'note', 'next', 'remove'];
+const REMOVABLE = ['decision', 'constraint', 'question', 'note'];
+const MAX_NOTES = 50;
+
+/** Why a page may not write `items`: plan, step, report, stage, autonomy and label items stay with the agent and the operator. */
+function notesRefusal(items: string[][]): string | undefined {
+  if (items.length === 0) return 'items names no notes item.';
+  if (items.length > MAX_NOTES) return `items holds ${items.length} notes items, and one write takes at most ${MAX_NOTES}.`;
+  const refused = items.find(([word, kind]) => !NOTE_WORDS.includes(word) || (word === 'remove' && !REMOVABLE.includes(kind)));
+  return refused && `${JSON.stringify(refused)} is refused: a page writes only ${NOTE_WORDS.join(', ')} items, and removes only a ${REMOVABLE.join(', ')}.`;
+}
+
+/**
+ * Why task discard may not run on `task`. It takes the first backlog ledger with the slug that it finds under any key of
+ * the repo, so while two have the slug, it may delete one the page did not mean.
+ */
+function discardConflict({ slug, repo, places }: Target): Refusal | undefined {
+  if (places.some((place) => place !== 'backlog')) return { status: 409, error: `${slug} in the repo ${repo} is not in the backlog, and only a backlog task is discarded.` };
+  if (places.length > 1) {
+    return { status: 409, error: `${places.length} backlog ledgers of the repo ${repo} have the slug ${slug}, and which one to discard is unclear. Nothing was deleted.`, needsOperator: true };
+  }
+  return undefined;
+}
+
+/**
+ * The writes a page may ask of a task, by the words after /tasks/<repo>/<slug>/. Each puts a user's text only after -- or in
+ * --option=value, but notes: notes batch reads each item as the words of a command, options too, so notesRefusal guards it.
+ */
+const TASK_WRITES = new Map<string, TaskWrite>([
+  [
+    'edit',
+    taskWrite({ goal: optional(TEXT), kind: optional(TEXT) }, ({ goal, kind }, task) => ({ args: ['task', 'edit', ...valued('--goal', goal), ...valued('--kind', kind), '--json', '--', refOf(task)] }), {
+      refusal: ({ goal, kind }) => (goal === undefined && kind === undefined ? 'The body names no goal or kind to change.' : undefined),
+    }),
+  ],
+  // task discard takes its repo from the folder it runs in alone: it has no <slug>@<path>.
+  ['discard', taskWrite({}, (_body, { slug, main }) => ({ args: ['task', 'discard', '--json', '--', slug], cwd: main }), { conflict: discardConflict })],
+  ['park', taskWrite({ reason: TEXT }, ({ reason }, task) => ({ args: ['task', 'park', `--reason=${reason}`, '--json', '--', refOf(task)] }))],
+  ['unpark', taskWrite({}, (_body, task) => ({ args: ['task', 'unpark', '--json', '--', refOf(task)] }))],
+  ['block', taskWrite({ on: TEXT }, ({ on }, task) => ({ args: ['task', 'block', `--on=${on}`, '--json', '--', refOf(task)] }))],
+  ['unblock', taskWrite({}, (_body, task) => ({ args: ['task', 'unblock', '--json', '--', refOf(task)] }))],
+  ['requires', taskWrite({ requirements: TEXTS }, ({ requirements }, task) => ({ args: ['task', 'requires', '--json', '--', refOf(task), ...requirements] }))],
+  ['tree/add', taskWrite({ child: TEXT }, ({ child }, task) => ({ args: ['tree', 'add', '--json', '--', refOf(task), childOf(child, task)] }), { refusal: ({ child }) => otherRepo([child]) })],
+  ['tree/remove', taskWrite({ child: TEXT }, ({ child }, task) => ({ args: ['tree', 'remove', '--json', '--', refOf(task), childOf(child, task)] }), { refusal: ({ child }) => otherRepo([child]) })],
+  [
+    'tree/order',
+    taskWrite({ children: TEXTS }, ({ children }, task) => ({ args: ['tree', 'order', '--json', '--', refOf(task), ...children.map((child) => childOf(child, task))] }), {
+      refusal: ({ children }) => (children.length === 0 ? 'children names no child.' : otherRepo(children)),
+    }),
+  ],
+  // Unlike a child, a task the child waits for may be in another repo: tree depends reads a bare slug in the child's repo.
+  ['tree/depends', taskWrite({ on: TEXTS }, ({ on }, task) => ({ args: ['tree', 'depends', '--json', '--', refOf(task), ...on] }), { refusal: ({ on }) => relativeRepo(on) })],
+  ['notes', taskWrite({ items: ITEMS }, ({ items }, task) => ({ args: ['notes', 'batch', `--task=${refOf(task)}`, '--json'], stdin: JSON.stringify(items) }), { refusal: ({ items }) => notesRefusal(items) })],
+]);
+
+const NEW_TASK = { slug: TEXT, goal: TEXT, kind: optional(TEXT), labels: optional(TEXTS), requires: optional(TEXTS) };
+
 function jsonObject(text: string): Record<string, unknown> {
   try {
     const value: unknown = JSON.parse(text);
@@ -841,11 +985,14 @@ function jsonObject(text: string): Record<string, unknown> {
 
 const stringsIn = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []);
 
-/** The decoded segments of a request path; undefined for an empty or badly encoded one. */
-function segmentsOf(url = '/'): string[] | undefined {
+/** The segments of a request path, as sent and decoded. */
+type Segments = { raw: string[]; decoded: string[] };
+
+/** Undefined for an empty or badly encoded path. */
+function segmentsOf(url = '/'): Segments | undefined {
   try {
-    const segments = new URL(url, `http://${HOST}`).pathname.slice(1).split('/').map(decodeURIComponent);
-    return segments.includes('') ? undefined : segments;
+    const raw = new URL(url, `http://${HOST}`).pathname.slice(1).split('/');
+    return raw.includes('') ? undefined : { raw, decoded: raw.map(decodeURIComponent) };
   } catch {
     return undefined;
   }
@@ -949,7 +1096,7 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
   const streams = new Set<ServerResponse>();
   const stopping = new AbortController();
   const cliSlot = limiter(MAX_CLI_RUNS, stopping.signal);
-  const cli = (args: string[], kind: CliKind): Promise<CliRun> => cliSlot(() => run(args, stopping.signal, kind));
+  const cli = (args: string[], kind: CliKind, input?: CliInput): Promise<CliRun> => cliSlot(() => run(args, stopping.signal, kind, input));
   let followed = unfollowed;
 
   const broadcast = (event: string, data: unknown): void => {
@@ -957,7 +1104,12 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
     for (const stream of streams) stream.write(text);
   };
 
-  const read = async (response: ServerResponse, args: string[], shape: (output: unknown) => unknown = (output) => output): Promise<void> => {
+  /** Sends what `args` printed, as `shape` gives it; with `operatorExit`, an exit 6 gets 409 with needsOperator, as a write's does. */
+  const read = async (
+    response: ServerResponse,
+    args: string[],
+    { shape = (output) => output, operatorExit = false }: { shape?: (output: unknown) => unknown; operatorExit?: boolean } = {},
+  ): Promise<void> => {
     const command = commandOf(args);
     let ran: CliRun;
     try {
@@ -965,6 +1117,7 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
     } catch (error) {
       return sendJson(response, 502, { ok: false, error: `Could not run ${command}: ${error instanceof Error ? error.message : String(error)}` });
     }
+    if (operatorExit && ran.code === NEEDS_OPERATOR) return refuse(response, operatorRefusal(args, ran));
     if (ran.code !== 0) {
       const reason = jsonError(ran.stdout);
       return sendJson(response, 502, { ok: false, error: `${command} exited ${ran.code}${reason === undefined ? '.' : `: ${reason}`}`, stderr: tail(ran.stderr) });
@@ -980,8 +1133,23 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
   const listingWithReviewStates = (listing: unknown): unknown =>
     isRecord(listing) && Array.isArray(listing.tasks) ? { ...listing, tasks: followed.withReviewStates(listing.tasks) } : listing;
 
+  /** The task list of `ledger list`, or why it could not be read. */
+  const listed = async (): Promise<unknown[] | Refusal> => {
+    try {
+      const ran = await cli(LIST_ARGS, 'read');
+      return ran.code === NEEDS_OPERATOR ? operatorRefusal(LIST_ARGS, ran) : tasksOf(ran);
+    } catch (error) {
+      return { status: 502, error: messageOf(error) };
+    }
+  };
+  const liveRows = (tasks: unknown[], matches: (row: Record<string, unknown>) => boolean): Record<string, unknown>[] =>
+    tasks.filter((task): task is Record<string, unknown> => isRecord(task) && task.place !== 'archive' && matches(task));
+  const mainsOf = (rows: Record<string, unknown>[]): string[] => [...new Set(rows.flatMap(({ main }) => (typeof main === 'string' ? [main] : [])))];
+  /** The key a row's repo has now: a renamed repo's rows keep their old key as `repo`. */
+  const currentKey = ({ repo, currentRepo }: Record<string, unknown>): unknown => currentRepo ?? repo;
+
   /** The task as its writes name it: by its main checkout, the `main` of its live row in `ledger list`, as followChanges names it. */
-  const writeTarget = async (named: TaskName): Promise<(TaskName & { main: string }) | Refusal> => {
+  const writeTarget = async (named: TaskName): Promise<Target | Refusal> => {
     const args = showArgs(named);
     let shown: CliRun;
     try {
@@ -990,52 +1158,77 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
       return { status: 502, error: `Could not run ${commandOf(args)}: ${messageOf(error)}` };
     }
     // Not 404: show exits non-zero for a missing task and for other failures alike, and says which only in its text.
+    if (shown.code === NEEDS_OPERATOR) return operatorRefusal(args, shown);
     if (shown.code !== 0) return { status: 502, error: exitText(args, shown) };
     const { repo } = jsonObject(shown.stdout);
     if (typeof repo !== 'string') return { status: 502, error: `${commandOf(args)} printed no repo.` };
-    let tasks: unknown[];
-    try {
-      tasks = tasksOf(await cli(LIST_ARGS, 'read'));
-    } catch (error) {
-      return { status: 502, error: messageOf(error) };
-    }
+    const tasks = await listed();
+    if (!Array.isArray(tasks)) return tasks;
     const { slug } = named;
-    const live = tasks.filter((task) => isRecord(task) && task.repo === repo && task.slug === slug && task.place !== 'archive');
-    if (live.length === 0) return { status: 404, error: `${slug} in the repo ${repo} is retired, and a retired task's labels do not change.` };
-    if (live.some((task) => isRecord(task) && task.elsewhere === true)) {
-      return { status: 409, error: `${slug} in the repo ${repo} is active in a worktree that is not on this machine, so its labels cannot be written here.` };
+    const live = liveRows(tasks, (task) => task.repo === repo && task.slug === slug);
+    if (live.length === 0) return { status: 404, error: `${slug} in the repo ${repo} is retired, and a retired task does not change.` };
+    if (live.some((task) => task.elsewhere === true)) {
+      return { status: 409, error: `${slug} in the repo ${repo} is active in a worktree that is not on this machine, so it cannot be changed here.` };
     }
-    const mains = [...new Set(live.flatMap((task) => (isRecord(task) && typeof task.main === 'string' ? [task.main] : [])))];
+    const mains = mainsOf(live);
     const [main, other] = mains;
-    if (main === undefined) return { status: 409, error: `${slug} in the repo ${repo} has no checkout on this machine, so its labels cannot be written here.` };
+    if (main === undefined) return { status: 409, error: `${slug} in the repo ${repo} has no checkout on this machine, so it cannot be changed here.` };
     if (other !== undefined) return { status: 409, error: `${slug} in the repo ${repo} is listed with the checkouts ${mains.join(' and ')}, so which one to write is unclear.` };
-    return { repo, slug, main };
+    // Under the old keys too: task discard looks for the slug under every key of the repo.
+    const keys = new Set(live.map(currentKey));
+    const places = liveRows(tasks, (task) => task.slug === slug && keys.has(currentKey(task))).map((task) => task.place);
+    return { repo, slug, main, places };
+  };
+
+  /** The one main checkout on this machine that the live tasks of the repo with the key `repo` name, where a new task of it is written. */
+  const repoMain = async (repo: string): Promise<string | Refusal> => {
+    const tasks = await listed();
+    if (!Array.isArray(tasks)) return tasks;
+    // A renamed repo's board goes by the key it moved to, its rows' currentRepo.
+    const rows = liveRows(tasks, (task) => task.repo === repo || task.currentRepo === repo);
+    // The main of a task on another machine is a path there.
+    const mains = mainsOf(rows.filter((task) => task.elsewhere !== true));
+    const [main, other] = mains;
+    if (main === undefined && mainsOf(rows).length > 0) {
+      return { status: 409, error: `The live tasks of the repo ${repo} that name a checkout are on other machines, so a task of it cannot be made here.` };
+    }
+    if (main === undefined) return { status: 409, error: `No live task of the repo ${repo} names a checkout on this machine, so a task of it cannot be made here.` };
+    if (other !== undefined) return { status: 409, error: `The live tasks of the repo ${repo} name the checkouts ${mains.join(' and ')}, so which one to write is unclear.` };
+    return main;
   };
 
   type Written = { ok: true; output: Record<string, unknown> } | ({ ok: false } & Refusal);
   const writtenOf = (command: string[], ran: CliRun): Written => {
+    if (ran.code === NEEDS_OPERATOR) return { ok: false, ...operatorRefusal(command, ran) };
     if (ran.code !== 0) return { ok: false, status: 422, error: exitText(command, ran) };
     const output = jsonObject(ran.stdout);
     return output.ok === true ? { ok: true, output } : { ok: false, status: 422, error: `${commandOf(command)} printed no result: it exited 0 without printing {"ok":true,...}.` };
   };
-  /** Runs `command`, one write to `task`, and sends the try as `write`; gives what it printed as JSON, or why it failed. */
-  const write = async (task: TaskName, command: string[]): Promise<Written> => {
-    const written = await cli(command, 'write').then(
-      (ran) => writtenOf(command, ran),
-      (error: unknown): Written => ({ ok: false, status: 502, error: `Could not run ${commandOf(command)}: ${messageOf(error)}` }),
+  /** Runs `args`, one write to `task`, and sends the try as `write`; gives what it printed as JSON, or why it failed. */
+  const write = async (task: TaskName, { args, ...input }: Run): Promise<Written> => {
+    const written = await cli(args, 'write', input).then(
+      (ran) => writtenOf(args, ran),
+      (error: unknown): Written => ({ ok: false, status: 502, error: `Could not run ${commandOf(args)}: ${messageOf(error)}` }),
     );
-    if (!stopping.signal.aborted) broadcast('write', writeEvent(task, command, written.ok ? undefined : written.error));
+    if (!stopping.signal.aborted) broadcast('write', writeEvent(task, args, written.ok ? undefined : written.error));
     return written;
   };
 
-  const refuse = (response: ServerResponse, { status, error }: Refusal, more: Record<string, unknown> = {}): void => sendJson(response, status, { ok: false, error, ...more });
+  const refuse = (response: ServerResponse, { status, error, needsOperator }: Refusal, more: Record<string, unknown> = {}): void =>
+    sendJson(response, status, { ok: false, error, ...(needsOperator ? { needsOperator } : {}), ...more });
+  const sendWritten = (response: ServerResponse, written: Written): void => (written.ok ? sendJson(response, 200, written.output) : refuse(response, written));
+
+  /** The body of a write, once its headers show a page that may write sent it; or why it is refused. */
+  const writeBody = async (request: IncomingMessage, writers: Writers): Promise<string | Refusal> => {
+    const refused = writeRefusal(request, writers);
+    if (refused !== undefined) return refused;
+    return (await bodyOf(request, MAX_BODY_BYTES)) ?? { status: 413, error: `The body is over ${MAX_BODY_BYTES} bytes.` };
+  };
 
   /** Adds the labels the body names to the task, then removes those it names; the remove runs only after an add that went through. */
   const editLabels = async (request: IncomingMessage, response: ServerResponse, named: TaskName, writers: Writers): Promise<void> => {
-    const refused = writeRefusal(request, writers);
-    if (refused !== undefined) return refuse(response, refused);
-    const text = await bodyOf(request, MAX_BODY_BYTES);
-    if (text === undefined) return refuse(response, { status: 413, error: `The body is over ${MAX_BODY_BYTES} bytes.` });
+    const text = await writeBody(request, writers);
+    if (typeof text !== 'string') return refuse(response, text);
     const edit = labelEdit(text);
     if (typeof edit === 'string') return refuse(response, { status: 400, error: edit });
     const task = await writeTarget(named);
@@ -1045,7 +1238,7 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
     for (const verb of ['add', 'remove'] as const) {
       const labels = edit[verb];
       if (labels.length === 0) continue;
-      const written = await write(task, ['notes', 'label', verb, `--task=${task.slug}@${task.main}`, '--json', '--', ...labels]);
+      const written = await write(task, { args: ['notes', 'label', verb, `--task=${refOf(task)}`, '--json', '--', ...labels] });
       if (!written.ok) {
         const { add } = outputs;
         return add === undefined ? refuse(response, written) : refuse(response, { ...written, error: `${written.error} The add before it went through.` }, { added: stringsIn(add.added) });
@@ -1054,6 +1247,55 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
     }
     const { add, remove } = outputs;
     sendJson(response, 200, { ok: true, added: stringsIn(add?.added), removed: stringsIn(remove?.removed), labels: stringsIn((remove ?? add)?.labels) });
+  };
+
+  const changeTask = async (request: IncomingMessage, response: ServerResponse, named: TaskName, change: TaskWrite, writers: Writers): Promise<void> => {
+    const text = await writeBody(request, writers);
+    if (typeof text !== 'string') return refuse(response, text);
+    const run = change.parse(text);
+    if (typeof run === 'string') return refuse(response, { status: 400, error: run });
+    const task = await writeTarget(named);
+    if ('error' in task) return refuse(response, task);
+    const conflict = change.conflict?.(task);
+    if (conflict !== undefined) return refuse(response, conflict);
+    sendWritten(response, await write(task, run(task)));
+  };
+
+  /** Writes a backlog task of the repo with the key `repo`, in the one checkout of it on this machine; task new refuses a bad slug itself. */
+  const newTask = async (request: IncomingMessage, response: ServerResponse, repo: string, writers: Writers): Promise<void> => {
+    const text = await writeBody(request, writers);
+    if (typeof text !== 'string') return refuse(response, text);
+    const body = bodyAs(NEW_TASK, text);
+    if (typeof body === 'string') return refuse(response, { status: 400, error: body });
+    const main = await repoMain(repo);
+    if (typeof main !== 'string') return refuse(response, main);
+    const { slug, goal, kind, labels = [], requires = [] } = body;
+    const options = [...valued('--kind', kind), ...labels.map((label) => `--label=${label}`), ...requires.map((requirement) => `--requires=${requirement}`)];
+    // Run in the main checkout: run in a task's worktree, task new notes the new task as a decision of that task.
+    sendWritten(response, await write({ repo, slug }, { args: ['task', 'new', `--repo=${main}`, `--goal=${goal}`, ...options, '--json', '--', slug], cwd: main }));
+  };
+
+  /** dispatch pick opens the store to read and writes nothing, so it is a read, with no write checks. */
+  const pickMachine = async (response: ServerResponse, named: TaskName): Promise<void> => {
+    const task = await writeTarget(named);
+    if ('error' in task) return refuse(response, task);
+    await read(response, ['dispatch', 'pick', '--json', `--repo=${task.main}`, '--', task.slug], { operatorExit: true });
+  };
+
+  type Route = { method: 'GET' | 'POST'; serve: (request: IncomingMessage, response: ServerResponse, writers: Writers) => Promise<void> };
+  /**
+   * The route of a task write or a task's dispatch pick, `repo` as ledger show --repo takes it, or a repo key for a new task;
+   * undefined for any other path. The route words are matched as sent, so that an encoded slash cannot join two words into one.
+   */
+  const taskRoute = ({ raw: [root, , , ...words], decoded: [, repo, slug] }: Segments): Route | undefined => {
+    if (root !== 'tasks' || repo === undefined) return undefined;
+    if (slug === undefined) return { method: 'POST', serve: (request, response, writers) => newTask(request, response, repo, writers) };
+    const named = { repo, slug };
+    const word = words.join('/');
+    if (word === 'labels') return { method: 'POST', serve: (request, response, writers) => editLabels(request, response, named, writers) };
+    if (word === 'dispatch') return { method: 'GET', serve: (_request, response) => pickMachine(response, named) };
+    const change = TASK_WRITES.get(word);
+    return change && { method: 'POST', serve: (request, response, writers) => changeTask(request, response, named, change, writers) };
   };
 
   /** Sends hello with the task list each later snapshot is compared with, and the activity each later `activity` event follows, so a page needs no GET /tasks before it. */
@@ -1081,16 +1323,16 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
       return void sendPage(response, page).catch(() => response.destroy());
     }
     const segments = segmentsOf(request.url);
-    const labelled = segments && labelsRoute(segments);
-    if (labelled !== undefined) {
-      if (request.method !== 'POST') return sendJson(response, 405, { ok: false, error: `${request.url} takes POST only.` }, { Allow: 'POST' });
-      return void editLabels(request, response, labelled, writers).catch(() => response.destroy());
+    const routed = segments && taskRoute(segments);
+    if (routed !== undefined) {
+      if (request.method !== routed.method) return sendJson(response, 405, { ok: false, error: `${request.url} takes ${routed.method} only.` }, { Allow: routed.method });
+      return void routed.serve(request, response, writers).catch(() => response.destroy());
     }
-    const args = segments && readArgs(segments);
-    const route = segments?.join('/');
+    const args = segments && readArgs(segments.decoded);
+    const route = segments?.decoded.join('/');
     if (args === undefined && route !== 'health' && route !== 'events') return sendJson(response, 404, { ok: false, error: `No route ${request.url}.` });
     if (request.method !== 'GET') return sendJson(response, 405, { ok: false, error: `${request.url} takes GET only.` }, { Allow: 'GET' });
-    if (args !== undefined) return void read(response, args, route === 'tasks' ? listingWithReviewStates : undefined);
+    if (args !== undefined) return void read(response, args, { shape: route === 'tasks' ? listingWithReviewStates : undefined });
     if (route === 'health') return sendJson(response, 200, { ok: true, pid: process.pid, startedAt, clients: streams.size });
     void openStream(response).catch(() => response.destroy());
   };
