@@ -331,6 +331,19 @@ test('an environment bullet reads as the environment field and round-trips; none
   assert.throws(() => validateRecord({ ...JSON.parse(JSON.stringify(FULL)), environment: 3 }), /environment/);
 });
 
+test('a question bullet reads as the questionOpen field and round-trips; none is no line, and one that is no open mark is a note', () => {
+  const markdown = ledgerText({ slug: 'fix-login', main: '/repos/app' }).replace('- design refs: none\n', '- design refs: none\n- question: open since 2026-11-20T10:00:00.000Z\n');
+  const record = parseRecord(markdown);
+  assert.equal(record.questionOpen, '2026-11-20T10:00:00.000Z');
+  assert.equal(renderRecord(record), markdown);
+  assert.deepEqual(parseRecord(renderRecord(record)), record);
+  assert.deepEqual(validateRecord(JSON.parse(JSON.stringify(record))), record);
+  assert.equal(parseRecord(TEMPLATE).questionOpen, undefined);
+  assert.doesNotMatch(renderRecord({ ...record, questionOpen: undefined }), /question:/);
+  assert.equal(parseRecord(markdown.replace('open since 2026-11-20T10:00:00.000Z', 'open since 2026-11-20T10:00:00Z')).questionOpen, undefined);
+  assert.throws(() => validateRecord({ ...JSON.parse(JSON.stringify(FULL)), questionOpen: 'yesterday' }), /questionOpen/);
+});
+
 const REVIEWS_LINE = '- reviews: 2026-12-01T09:00:00.000Z changes-required, 3 runs, split; 2026-12-02T09:30:00.250Z changes-required, 1 run; 2026-12-03T10:00:00.000Z approve, 1 run, split';
 const withReviews = (value: string): string => ledgerText({ slug: 'fix-login', main: '/repos/app' }).replace('- design refs: none\n', `- design refs: none\n- reviews: ${value}\n`);
 

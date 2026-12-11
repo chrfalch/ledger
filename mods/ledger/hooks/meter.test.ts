@@ -170,7 +170,11 @@ test("a meter call is bounded by a short timeout, and a timed-out one hands back
 
   const answer = await $.tool.call(askQuestion)
 
-  expect(ran).toEqual([{ argv: ['task', 'meter'], timeoutMs: METER_TIMEOUT_MS }])
+  expect(ran).toEqual([
+    { argv: ['task', 'question'], timeoutMs: METER_TIMEOUT_MS },
+    { argv: ['task', 'question'], timeoutMs: METER_TIMEOUT_MS },
+    { argv: ['task', 'meter'], timeoutMs: METER_TIMEOUT_MS },
+  ])
   expect(answer.deny).toBeUndefined()
   expect(answer.result?.answers).toEqual({ [QUESTION]: 'release' })
 })

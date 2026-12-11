@@ -690,7 +690,7 @@ test('a session in task epic that finds kid held and stops touches and releases 
   await $.command.run({ command: 'ledger:close', args: '' })
   await $.turn.complete(turnEnd)
 
-  expect(w.argvs().filter(argv => argv[0] === 'task' && argv[1] !== 'claim' && argv[1] !== 'meter')).toEqual([touchAllArgv(), releaseAllArgv()])
+  expect(w.argvs().filter(argv => argv[0] === 'task' && argv[1] !== 'claim' && argv[1] !== 'meter' && argv[1] !== 'question')).toEqual([touchAllArgv(), releaseAllArgv()])
   expect(w.events.at(-1)).toBe('clear')
 })
 

@@ -565,7 +565,7 @@ test('"Not yet" approves no /ledger:next, and takes back an earlier pick', async
 
   expect(unpicked.deny).toBe(typedOnlyMessage('ledger:next', ''))
   expect(takenBack.deny).toBe(typedOnlyMessage('ledger:next', ''))
-  expect(w.calls).toEqual([])
+  expect(w.argvs().filter(([, command]) => command !== 'question')).toEqual([])
   expect(w.armed).toEqual([])
 })
 
@@ -704,7 +704,7 @@ test('/ledger:next through the Skill tool from a subagent is refused even after 
   const answer = await $.tool.call({ tool: 'Skill', skill: 'ledger:next', agentId: 'a1' })
 
   expect(answer.deny).toBe(NEXT_FROM_SUBAGENT)
-  expect(w.calls).toEqual([])
+  expect(w.argvs().filter(([, command]) => command !== 'question')).toEqual([])
   expect(w.armed).toEqual([])
 })
 

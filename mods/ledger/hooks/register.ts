@@ -932,6 +932,16 @@ async function addToMeter($: EngineInterface, box: Parameters<typeof offers>[0],
 }
 
 /**
+ * Runs `ledger task question <args>` for the session's task, which marks under ## Location that the session waits on the
+ * operator. Never throws, and waits no longer than a meter call, so it cannot change what the box hands back.
+ */
+async function runQuestionCommand($: EngineInterface, args: string[]): Promise<void> {
+  try {
+    await ledgerText($, ['task', 'question', ...args, '--session', await $.session.id()], METER_TIMEOUT_MS)
+  } catch {}
+}
+
+/**
  * Whether the operator's whole answer is "Take over": one that also names another option is no pick, as it ends a claim.
  * In a box with several questions the answer may belong to another one, so only a box with one answer counts.
  */
@@ -1107,8 +1117,14 @@ export const register: Register = (on, options) => {
     // A clock that fails leaves the box out of the meter, and must not take back the operator's pick.
     const meterTime = async (): Promise<number | undefined> => (byOperator ? $.clock.now().catch(() => undefined) : undefined)
     const askedAt = await meterTime()
-    const asked = await next(e)
-    const returnedAt = await meterTime()
+    // The box does not wait for the open call; the close waits for it, so a slow open cannot land after the close.
+    const opened = byOperator ? runQuestionCommand($, ['open', ...(askedAt === undefined ? [] : ['--at', new Date(askedAt).toISOString()])]) : undefined
+    let returnedAt: number | undefined
+    // The answer time is taken before the close, so Ledger's own time does not count as the operator's.
+    const asked = await next(e).finally(async () => {
+      returnedAt = await meterTime()
+      if (opened !== undefined) await opened.then(() => runQuestionCommand($, ['close']))
+    })
     await $.state.set(clearApproved, byOperator && picksClearPoint(asked))
     await $.state.set(takeOverApproved, byOperator && picksTakeOver(asked) ? await heldSlug($) : null)
     if (askedAt !== undefined && returnedAt !== undefined) await addToMeter($, e, asked, askedAt, returnedAt)

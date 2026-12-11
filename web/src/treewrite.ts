@@ -18,7 +18,7 @@ export type DependencyGroup = { repo: string | null; choices: TaskName[] };
 const WRITE_HEADERS = { 'Content-Type': 'application/json', 'X-Ledger-Request': '1' };
 
 const repoPath = (repo: string) => `tasks/${encodeURIComponent(repo)}`;
-const taskPath = (repo: string, slug: string) => `${repoPath(repo)}/${encodeURIComponent(slug)}`;
+export const taskPath = (repo: string, slug: string) => `${repoPath(repo)}/${encodeURIComponent(slug)}`;
 
 export const addChildRequest = (repo: string, parent: string, child: string): WriteRequest => ({ path: `${taskPath(repo, parent)}/tree/add`, body: { child } });
 

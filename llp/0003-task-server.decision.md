@@ -352,6 +352,12 @@ launches a dispatch. A page cannot have it write plan, step, report, stage or
 autonomy notes; the only stage it writes is its own `pr pass` above.
 [observed] (operator, 2026-12-02; task goal)
 
+The page's Start does not ask the server to start a task either. It copies a
+`/ledger:go <slug>@<key> --on <machine>` command, which the operator pastes
+into a T3 thread. The server is a plain process, and only a Claude session
+with the T3 tools can launch a thread. [observed] (operator; `goCommand` in
+web/src/runcontrol.ts)
+
 A write that the CLI refuses with exit 6, which waits for the operator, gets
 409 with `"needsOperator":true`. Any other failed exit gets 422. This holds
 for labels too. Exit 6 of the `ledger show` and `ledger list` reads that find
@@ -467,6 +473,81 @@ a task's children by that list. A child is matched by slug, and also by
 main when both name one. Children that the list does not name come after
 the named ones, by repo and slug. [confirmed] (tests/board.test.ts)
 [observed] (`childrenField` in tools/ledger/cli.ts)
+
+### Run controls on the page
+
+The task panel has a Run section. It shows where a task runs and whether
+its session waits for the operator. It can park and resume a task through
+the writes above, and copy the command that starts it. [observed]
+(web/src/runcontrol.tsx)
+
+- The board gives a task with a worktree its `machine`: the `host` of its
+  row for a task on another machine, else the host label of the machine
+  that runs the server. `ledger serve` reads that label from its settings,
+  as `validHost` gives it. A task with no worktree, such as a backlog,
+  done or retired task, has no machine.
+  [confirmed] (tests/board.test.ts, tests/ledger-serve-changes.test.ts)
+- The section shows the machine, by its short name where its host record
+  has one, and the link to the task's T3 thread when Ledger recorded the
+  thread and its environment.
+- A task whose session waits on a question box shows "Question waiting
+  since <time>", which links to the thread when both ids are known. Its
+  card on the board, its row in the tree and its node in the graph show a
+  small "question" mark too. The board gives the mark only to an active or
+  blocked task, because a session that ends while its box shows leaves the
+  mark behind on a task no session runs. [confirmed] (tests/board.test.ts)
+- A backlog task and a parked task get Start. Start runs
+  `GET .../dispatch` and shows the machine that `ledger dispatch pick`
+  picks, or why it picks none. A task with a worktree, such as a parked
+  one, is offered only the machine of its worktree, because the worktree
+  does not move with it and `dispatch pick` gives no pick for a parked
+  task. Else the operator can choose another machine: the machines the
+  pick names, each one it left out with its reason, and every machine of
+  the host records. The default is the pick. Copy puts
+  `/ledger:go <slug>@<key> --on <machine>` on the clipboard. The task goes
+  by its repo key, as the T3 mod's own launches name it, so a thread of any
+  repo finds it. With no machine known at all, the command has no `--on`,
+  and Ledger picks when it runs. The command also shows in a field that
+  can be selected, for a browser that does not copy. A line under it says
+  that nothing starts until the command is pasted into a T3 thread.
+  [confirmed] (web/src/runcontrol.test.ts) [observed]
+  (`launchTarget` in mods/ledger-t3/hooks/cli.ts)
+- An active task gets Park, which asks for a reason. Park stays disabled
+  while the reason is blank, because `ledger task park` refuses it. A
+  blocked, waiting, lost or done task gets no Park, because the state
+  table lets only an active task become parked. [confirmed]
+  (web/src/runcontrol.test.ts) [observed] (tools/ledger/states.ts)
+- A parked task gets Resume, which posts `unpark`. After it goes through,
+  the panel opens Start, the way to start a session for the task.
+- Park and Resume follow the rules of the tree edits above: the same
+  error texts, the controls disabled while a request runs and until the
+  board shows the new status or 15 seconds pass, no fetch of the board,
+  and an error that stays until the next write, a dismissal, or another
+  task.
+- A retired task, and a task whose worktree is on another machine
+  (`onOtherMachine`, for any status), get no Start, Park or Resume. They
+  still show their machine, thread and question mark.
+
+The mark of a waiting question is a `- question: open since <time>` line
+under `## Location`. The ledger mod's AskUserQuestion hook sets it with
+`ledger task question open` when the operator's question box of the main
+session opens. It does not wait for that command, so the box never waits on
+Ledger, and the mark can be written just after the box shows. After the box
+returns, it waits for the open to end and then clears the mark with
+`ledger task question close`, so a close never comes before its open. The
+meter takes the answer time before that close. A subagent's box, and a box
+whose answers the model wrote into the call, mark nothing. `open` and
+`close` change nothing while another session holds the claim, so a session
+that lost the task cannot close the question of the one that took it. A
+claim of the task by another session clears it, and so do `ledger task
+park`, `ledger task done` and a release by the claiming session. `ledger list
+--json` gives it as `questionOpen`. [confirmed]
+(tests/ledger-question.test.ts, mods/ledger/hooks/question.test.ts)
+
+A record of the store that has `questionOpen` is refused by an older Ledger,
+because the record check refuses a field it does not know. So every machine
+on git storage needs the new version before a question is marked. [observed]
+(`shape` in tools/ledger/record.ts)
 
 ### Who can reach it
 

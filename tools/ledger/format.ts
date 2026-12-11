@@ -55,6 +55,8 @@ export type Location = {
   thread?: string;
   environment?: string;
   startedBy?: string;
+  /** Since when the session that holds the claim waits on the operator's answer to a question box. */
+  questionOpen?: string;
   pr?: string;
   status?: Status;
   order?: number;
@@ -141,6 +143,16 @@ export function parseClaim(text: string): Claim | undefined {
 }
 
 export const claimText = ({ session, since, active }: Claim): string => `session ${session} since ${since}, active ${active}`;
+
+const QUESTION_OPEN = /^open since (\S+)$/;
+
+/** The time of a `- question:` bullet, `open since <time>` with the time as toISOString writes it; undefined for any other text. */
+export function parseQuestionOpen(text: string): string | undefined {
+  const at = QUESTION_OPEN.exec(text)?.[1];
+  return at !== undefined && !Number.isNaN(Date.parse(at)) && new Date(at).toISOString() === at ? at : undefined;
+}
+
+export const questionOpenText = (at: string): string => `open since ${at}`;
 
 /**
  * The value of a `- lost:` bullet that is exactly what `lostText` writes for the recorded `worktree`, so rendering the
@@ -382,6 +394,7 @@ function parseLocation(plain: string[], range: number[], home: string | undefine
       const [, slug, main] = REF.exec(value) ?? [];
       if (slug !== undefined) location.parent = { slug, ...(main === undefined ? {} : { main }), line: index };
     } else if (name === 'claim') location.claim ??= parseClaim(value);
+    else if (name === 'question') location.questionOpen ??= parseQuestionOpen(value);
     else if (name === 'status' && bullet === undefined) {
       const status = parseStatus(value);
       if (status !== undefined) bullet = { status, line: index };

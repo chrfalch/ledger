@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import type { BoardTask, TaskBoard } from '../../tools/ledger/board.ts';
 import {
   addChildRequest,
@@ -12,152 +12,25 @@ import {
   type Expected,
   type TaskName,
   type WriteRequest,
-  type WriteResult,
 } from './treewrite.ts';
+import { useWrites, WriteNotice, type Writes } from './writestate.tsx';
 
 type Section = 'waits' | 'children';
-type Failure = Extract<WriteResult, { ok: false }>;
-type Notice = { section: Section; failure: Failure } | { section: Section; stale: true };
-type Pending = { slug: string; section: Section; expected: Expected };
 
-/** How long a section waits for the snapshot that shows its write before it lets go and says the board is behind. */
-const PENDING_MS = 15_000;
-
-const pendingKey = (slug: string, section: Section) => `${section}\n${slug}`;
-
-export interface TreeEdit {
+export interface TreeEdit extends Writes<Section, Expected> {
   /** Ledger's key of the repo of the task shown. */
   repo: string;
-  /** Whether a section's controls are held: a write runs, or the board does not show the section's last write yet. */
-  held: (section: Section) => boolean;
-  /** Runs one write, unless one runs already; false when it did not go through. */
-  run: (section: Section, write: () => Promise<WriteResult>, expected: Expected) => Promise<boolean>;
   send: (section: Section, request: WriteRequest, expected: Expected) => Promise<boolean>;
-  /** What a section shows under its controls. */
-  status: (section: Section) => 'running' | 'pending' | Notice | undefined;
-  dismiss: () => void;
 }
 
-/**
- * The tree writes of the panel of the task `slug` on a board with `tasks`. After a write, its section stays held until the
- * board shows the result, since tree order and tree depends replace a whole list. A notice stays until the next write, a
- * dismissal, or another task.
- */
+/** The tree writes of the panel of the task `slug` on a board with `tasks`; tree order and tree depends replace a whole list. */
 export function useTreeEdit(repo: string, tasks: readonly BoardTask[], slug: string | undefined): TreeEdit {
-  const [running, setRunning] = useState<{ slug: string; section: Section }>();
-  // State changes only at the next render, so it cannot stop a second click that comes before it.
-  const runningNow = useRef(false);
-  const [pending, setPending] = useState<ReadonlyMap<string, Pending>>(new Map());
-  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  const [notice, setNotice] = useState<Notice>();
-  const [shownSlug, setShownSlug] = useState(slug);
-  const slugNow = useRef(slug);
-  slugNow.current = slug;
-  if (shownSlug !== slug) {
-    setShownSlug(slug);
-    setNotice(undefined);
-  }
-
-  const settled = (p: Pending) => {
-    const task = tasks.find((t) => t.slug === p.slug);
-    return task !== undefined && reflects(task, repo, p.expected);
-  };
-  const end = (keys: string[]) => {
-    for (const key of keys) {
-      clearTimeout(timers.current.get(key));
-      timers.current.delete(key);
-    }
-    setPending((now) => new Map([...now].filter(([key]) => !keys.includes(key))));
-  };
-
-  useEffect(() => {
-    const done = [...pending].filter(([, p]) => settled(p)).map(([key]) => key);
-    if (done.length > 0) end(done);
-  });
-  // A write that ends after the panel is gone must not start a timer that nothing clears.
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    const started = timers.current;
-    return () => {
-      mounted.current = false;
-      started.forEach(clearTimeout);
-    };
-  }, []);
-
-  const waiting = (section: Section) => {
-    const p = slug === undefined ? undefined : pending.get(pendingKey(slug, section));
-    return p !== undefined && !settled(p);
-  };
-
-  const run: TreeEdit['run'] = async (section, write, expected) => {
-    if (slug === undefined || runningNow.current) return false;
-    runningNow.current = true;
-    setRunning({ slug, section });
-    setNotice(undefined);
-    let result: WriteResult;
-    try {
-      result = await write();
-    } finally {
-      runningNow.current = false;
-      setRunning(undefined);
-    }
-    if (!mounted.current) return result.ok;
-    if (!result.ok) {
-      if (slugNow.current === slug) setNotice({ section, failure: result });
-      return false;
-    }
-    const key = pendingKey(slug, section);
-    clearTimeout(timers.current.get(key));
-    timers.current.set(
-      key,
-      setTimeout(() => {
-        end([key]);
-        if (slugNow.current === slug) setNotice({ section, stale: true });
-      }, PENDING_MS),
-    );
-    setPending((now) => new Map(now).set(key, { slug, section, expected }));
-    return true;
-  };
-
-  return {
-    repo,
-    held: (section) => running !== undefined || waiting(section),
-    run,
-    send: (section, request, expected) => run(section, () => postWrite(request), expected),
-    status: (section) => (running !== undefined && running.slug === slug && running.section === section ? 'running' : waiting(section) ? 'pending' : notice?.section === section ? notice : undefined),
-    dismiss: () => setNotice(undefined),
-  };
+  const writes = useWrites<BoardTask, Section, Expected>(tasks, slug, (task, expected) => reflects(task, repo, expected));
+  return { ...writes, repo, send: (section, request, expected) => writes.run(section, () => postWrite(request), expected) };
 }
 
-/** Under a section's controls: its write running, the wait for the board, or the last failure or stale wait. */
 export function WriteStatus({ edit, section }: { edit: TreeEdit; section: Section }) {
-  const status = edit.status(section);
-  if (status === undefined) return null;
-  if (status === 'running' || status === 'pending') {
-    return (
-      <p className="write-busy" role="status">
-        {status === 'running' ? 'Asking Ledger…' : 'Waiting for the board to show the change…'}
-      </p>
-    );
-  }
-  return (
-    <div className={'failure' in status ? 'write-error' : 'write-error write-stale'} role={'failure' in status ? 'alert' : 'status'}>
-      {'failure' in status ? (
-        <div>
-          <p>{status.failure.error}</p>
-          {status.failure.needsOperator && <p className="write-error-note">A person must act on this in Ledger first; trying again will not help.</p>}
-        </div>
-      ) : (
-        <div>
-          <p>Ledger took the change, but the board has not shown it after {PENDING_MS / 1000} seconds. Check it on the board before the next change here.</p>
-        </div>
-      )}
-      <button aria-label="Dismiss this message" title="Dismiss" onClick={edit.dismiss}>
-        ×
-      </button>
-    </div>
-  );
+  return <WriteNotice status={edit.status(section)} onDismiss={edit.dismiss} />;
 }
 
 export function RemoveButton({ label, disabled, onClick }: { label: string; disabled: boolean; onClick: () => void }) {

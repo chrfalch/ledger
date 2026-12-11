@@ -145,6 +145,11 @@ function CardFooter({ task, start, shortName, progress, pill }: ReturnType<typeo
     <span className="medium-head">
       {shortName !== task.slug && <span className="medium-start">{start}</span>}
       {progress && <span className="medium-chip">{progress}</span>}
+      {task.questionOpen && (
+        <span className="medium-chip question-chip" title="A question waits for an answer; the task panel links its thread">
+          question
+        </span>
+      )}
       <span className="medium-pill">{pill}</span>
     </span>
   );

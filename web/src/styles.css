@@ -890,6 +890,11 @@ button.task-chip:hover { border-color: var(--accent); }
 .tree-move .tree-icon { margin-left: 0; }
 :is(.tree-edit-button, .tree-icon):disabled { opacity: 0.5; cursor: default; }
 .write-busy { color: var(--muted); font-size: 12px; }
+.question-badge { font-size: 12px; line-height: 22px; padding: 0 10px; white-space: normal; }
+.run-start { display: grid; gap: 4px; margin-top: 8px; }
+.run-start p { margin: 0; }
+.run-start .tree-edit { margin-top: 0; }
+.tree-edit .run-command { flex: 1 1 200px; font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
 .write-error {
   display: flex;
   align-items: flex-start;
@@ -1170,6 +1175,7 @@ details .items { margin-top: 8px; }
 .medium-start { flex: none; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: color-mix(in srgb, var(--area) 70%, var(--text)); }
 .medium-name { font-size: 14px; font-weight: 700; color: color-mix(in srgb, var(--area) 45%, var(--text)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .medium-chip { flex: none; font-size: 10.5px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--muted); white-space: nowrap; }
+.question-chip { border-color: color-mix(in srgb, var(--amber) 40%, transparent); background: var(--amber-bg); color: var(--amber); font-weight: 600; }
 .medium-pill { flex: none; margin-left: auto; font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--area); color: white; white-space: nowrap; }
 .medium-title { font-size: 12.5px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 

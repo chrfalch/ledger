@@ -1,9 +1,13 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { BoardTask, DesignRef, TaskBoard, TaskColumn } from '../../tools/ledger/board.ts';
+import { machineNames } from './activity.ts';
 import { cardState, stateCounts, stateShown, toggleState, waitState, type CardState, type StateFilter } from './cardstate.ts';
 import { boardLabels, countedTasks, labelShown, labelTextColour, taskShown, toggleLabel, viewTasks, type LabelFilter } from './labelfilter.ts';
+import type { Machine } from './machines.ts';
 import { nextUp } from './nextup.ts';
 import { prTag, type PullRequest } from './prtag.ts';
+import { runControls } from './runcontrol.ts';
+import { RunControls, useRunControl } from './runcontrol.tsx';
 import { searchCount, searchMark, type SearchMark } from './search.ts';
 import { childColumn, columnShown, toggleColumn, type StatusFilter } from './statusfilter.ts';
 import { CARD_HEIGHT, unblocksOf, waitsFor } from './taskgraph.ts';
@@ -203,6 +207,29 @@ export function ThreadTag({ task }: { task: Pick<BoardTask, 'thread' | 'environm
   );
 }
 
+const dateTime = (iso: string) => {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+};
+
+/** The task's session waits on the operator's answer to a question box; the tag opens its thread when Ledger knows it. */
+export function QuestionTag({ task, since = false }: { task: Pick<BoardTask, 'questionOpen' | 'thread' | 'environment'>; since?: boolean }) {
+  if (!task.questionOpen) return null;
+  const at = dateTime(task.questionOpen);
+  const url = threadUrl(task);
+  const text = since ? `Question waiting since ${at}` : 'question waiting';
+  const className = `pill tone-warn${since ? ' question-badge' : ''}`;
+  return url ? (
+    <a className={className} href={url} title={`A question has waited for an answer since ${at}. Open the task's thread in T3 Code`} onClick={(e) => e.stopPropagation()}>
+      {text}
+    </a>
+  ) : (
+    <span className={className} title={`A question has waited for an answer since ${at}. Ledger knows no thread of the task to open`}>
+      {text}
+    </span>
+  );
+}
+
 /** One segment per column the children are in, sized by count. */
 function ChildProgress({ children, board }: { children: BoardTask['children']; board: Pick<TaskBoard, 'tasks'> }) {
   const counts = TASK_COLUMNS.map(({ id, title }) => ({ id, title, count: children.filter((c) => childColumn(c, board.tasks) === id).length })).filter(
@@ -259,6 +286,7 @@ export function TaskCard({ task, board, selected, onSelect, onOnlyParent, search
             ready
           </span>
         )}
+        <QuestionTag task={task} />
       </div>
       <code className="task-slug">{task.slug}</code>
       {parked && <p className="board-text small">Parked {parked}</p>}
@@ -538,6 +566,7 @@ function NextUpRow({ task, state, unblocks, onSelect }: NextUpRowProps) {
       </button>
       {unblocks > 0 && <UnblocksTag count={unblocks} />}
       {(state === 'review' || state === 'ready-for-review') && task.pr && <PrTag pr={task.pr} column={task.column} />}
+      <QuestionTag task={task} />
       <ThreadTag task={task} />
     </li>
   );
@@ -585,14 +614,17 @@ interface DetailProps {
   board: TaskBoard;
   /** Every repo's board, by Ledger's repo key: a task may wait for a task of another repo. */
   boards: Record<string, TaskBoard>;
+  /** The cluster's machines, which a task's machine and the Start choices are named by. */
+  machines: readonly Machine[] | undefined;
   selected: string | undefined;
   onSelect: (slug: string | undefined) => void;
   onOnlyParent: (slug: string) => void;
 }
 
-export function TaskDetail({ repo, board, boards, selected, onSelect, onOnlyParent }: DetailProps) {
+export function TaskDetail({ repo, board, boards, machines, selected, onSelect, onOnlyParent }: DetailProps) {
   const ref = useRef<HTMLElement>(null);
   const edit = useTreeEdit(repo, board.tasks, selected);
+  const run = useRunControl(repo, board.tasks, selected);
   useEffect(() => {
     ref.current?.scrollTo({ top: 0 });
   }, [selected]);
@@ -638,6 +670,8 @@ export function TaskDetail({ repo, board, boards, selected, onSelect, onOnlyPare
   const waits = waitsFor(task);
   const unblocks = unblocksOf(task, board.tasks);
   const editable = canEditTree(task);
+  const controls = runControls(task);
+  const thread = threadUrl(task);
   const reorderable = canReorder(task.children, board.tasks);
   const move = (child: string, direction: 'up' | 'down') => {
     const order = reorderable ? moveChild(task.children, child, direction) : undefined;
@@ -701,14 +735,6 @@ export function TaskDetail({ repo, board, boards, selected, onSelect, onOnlyPare
             </dd>
           </>
         )}
-        {threadUrl(task) && (
-          <>
-            <dt>Thread</dt>
-            <dd>
-              <ThreadTag task={task} />
-            </dd>
-          </>
-        )}
         {task.parent && (
           <>
             <dt>Parent</dt>
@@ -720,6 +746,36 @@ export function TaskDetail({ repo, board, boards, selected, onSelect, onOnlyPare
         )}
       </dl>
       {parked && <p>Parked {parked}</p>}
+
+      {(task.machine || thread || task.questionOpen || controls.start || controls.park || controls.resume) && (
+        <>
+          <h3>Run</h3>
+          {task.questionOpen && (
+            <p>
+              <QuestionTag task={task} since />
+            </p>
+          )}
+          {(task.machine || thread) && (
+            <dl className="facts">
+              {task.machine && (
+                <>
+                  <dt>Machine</dt>
+                  <dd title={task.machine}>{machineNames(machines)(task.machine)}</dd>
+                </>
+              )}
+              {thread && (
+                <>
+                  <dt>Thread</dt>
+                  <dd>
+                    <ThreadTag task={task} />
+                  </dd>
+                </>
+              )}
+            </dl>
+          )}
+          <RunControls key={task.slug} run={run} task={task} machines={machines} />
+        </>
+      )}
 
       <h3>Goal</h3>
       <p className="task-goal">{task.goal || <span className="muted">No goal written.</span>}</p>
