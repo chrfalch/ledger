@@ -59,6 +59,9 @@ const kindProblem = (kind: string): string | undefined => (isKind(kind) ? undefi
 // The CLI reads a task with no kind as code.
 const kindOf = (record: TaskRecord): string => record.kind ?? 'code';
 
+// tools/ledger/states.ts lets only an active task become parked or blocked; it reads a backlog ledger as active.
+const HOLDABLE = ['active', 'backlog'];
+
 /** A parked line without a reason still parks the task, so the status says so too. */
 function holdOf({ status, parkedReason, blockedOn }: TaskRecord): Hold {
   if (status === 'parked' || parkedReason !== null) return { state: 'parked', reason: parkedReason ?? '' };
@@ -100,7 +103,7 @@ export function draftWrites(record: TaskRecord, draft: TaskDraft): TaskWrite[] |
   const writes: TaskWrite[] = [];
 
   const goal = oneLine(draft.goal);
-  const goalChanged = goal !== (record.goal ?? '');
+  const goalChanged = goal !== oneLine(record.goal ?? '');
   if (goalChanged && goal === '') return 'The goal cannot be empty.';
   const kind = draft.kind.trim();
   const kindChanged = kind !== kindOf(record);
@@ -122,14 +125,18 @@ export function draftWrites(record: TaskRecord, draft: TaskDraft): TaskWrite[] |
     writes.push({ word: 'requires', body: { requirements } });
   }
 
-  const next = draft.next.trim();
-  if (next !== (record.next ?? '')) {
+  const next = oneLine(draft.next);
+  if (next !== oneLine(record.next ?? '')) {
     // ledger notes next replaces the next step, and nothing clears it.
     if (next === '') return 'The next step can be changed, but not cleared.';
     writes.push({ word: 'notes', body: { items: [['next', '--', next]] } });
   }
 
-  const hold = holdWrites(holdOf(record), draft.hold);
+  const before = holdOf(record);
+  const hold = holdWrites(before, draft.hold);
+  if (Array.isArray(hold) && hold.some(({ word }) => word === 'park' || word === 'block') && before.state === 'none' && !HOLDABLE.includes(record.status)) {
+    return `The task is ${record.status}, so it cannot be parked or blocked. Only an active task can.`;
+  }
   return typeof hold === 'string' ? hold : [...writes, ...hold];
 }
 

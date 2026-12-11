@@ -190,6 +190,25 @@ describe('draftWrites', () => {
     test('a block without what it waits for', () => assert.match(refusal(edited({ hold: { state: 'blocked', on: '' } })), /blocked/i));
 
     test('a valid change beside an invalid one writes nothing', () => assert.equal(typeof edited({ goal: 'Fine.', hold: { state: 'parked', reason: '' } }), 'string'));
+
+    for (const status of ['waiting', 'done', 'lost', 'retired']) {
+      test(`a park or block of a ${status} task, beside a goal change, as only an active task can be held`, () => {
+        assert.match(refusal(edited({ goal: 'New goal.', hold: { state: 'parked', reason: 'Later.' } }, record({ status }))), new RegExp(status));
+        assert.match(refusal(edited({ hold: { state: 'blocked', on: 'design' } }, record({ status }))), new RegExp(status));
+      });
+    }
+  });
+
+  test('a backlog task can be parked', () => {
+    assert.deepEqual(edited({ hold: { state: 'parked', reason: 'Later.' } }, record({ status: 'backlog' })), [{ word: 'park', body: { reason: 'Later.' } }]);
+  });
+
+  test('a stored goal or next step with doubled spaces or line breaks is no change when untouched', () => {
+    assert.deepEqual(edited({}, record({ goal: 'Fix  login.\nNow.', next: 'Write\nthe test.' })), []);
+  });
+
+  test('a next step over several lines is joined into one', () => {
+    assert.deepEqual(edited({ next: 'Write\nthe  test.' }), [{ word: 'notes', body: { items: [['next', '--', 'Write the test.']] } }]);
   });
 });
 
