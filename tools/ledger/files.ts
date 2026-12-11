@@ -16,6 +16,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
   type Dirent,
   type Stats,
@@ -155,6 +156,19 @@ export function folderEntries(folder: string): Dirent[] {
   } catch {
     return [];
   }
+}
+
+/**
+ * Sets the access and modified times of `file` to `ms`, to the microsecond. Node 22 on macOS keeps a set time only to the
+ * whole microsecond, and a whole millisecond as a double in seconds is often just below it, so the time read back can be
+ * 1 µs early. It is set again half a microsecond later when that happens.
+ */
+export function setModifiedTime(file: string, ms: number): void {
+  const microsecond = Math.floor(ms * 1000);
+  utimesSync(file, ms / 1000, ms / 1000);
+  if (Math.floor(statSync(file).mtimeMs * 1000) >= microsecond) return;
+  const seconds = (microsecond + 0.5) / 1e6;
+  utimesSync(file, seconds, seconds);
 }
 
 export type TimedText = { text: string; mtimeMs: number; birthtimeMs: number };

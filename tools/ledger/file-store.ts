@@ -1,7 +1,7 @@
-import { closeSync, constants, cpSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync, type Dirent, type Stats } from 'node:fs';
+import { closeSync, constants, cpSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync, type Dirent, type Stats } from 'node:fs';
 import path from 'node:path';
 import { fail, Failure } from './failure.js';
-import { createFile, folderEntries, holdsAnything, isEntryName, isFolder, isReadableFile, isTaken, moveAside, putBack, readText, readTimedText, sameTree, treeEntries, writeAtomic, type TimedText } from './files.js';
+import { createFile, folderEntries, holdsAnything, isEntryName, isFolder, isReadableFile, isTaken, moveAside, putBack, readText, readTimedText, sameTree, setModifiedTime, treeEntries, writeAtomic, type TimedText } from './files.js';
 import { fleetSettingsIn, fleetSettingsToWrite, stillHolds, type FleetSettings } from './fleet.js';
 import { checkedHost, hostRecordToWrite, parseHostRecord, type HostRecord } from './hosts.js';
 import { isLabel, labelColourJson, newLabelColours, parseLabelColour, type LabelColour } from './labels.js';
@@ -206,10 +206,7 @@ function collection(root: string, legacyMarkdown = true): FileCollection {
     unreadable: (repo) => names(repo, readableEntries).filter((name) => readable(() => read(repo, name)) === undefined),
     read,
     has: (repo, name) => isReadableFile(location(repo, name)),
-    setModified: (repo, name, mtimeMs) => {
-      const time = new Date(mtimeMs);
-      withLock(files(repo, name).record, () => utimesSync(location(repo, name), time, time));
-    },
+    setModified: (repo, name, mtimeMs) => withLock(files(repo, name).record, () => setModifiedTime(location(repo, name), mtimeMs)),
     ...(legacyMarkdown && {
       markdownNames: (repo) => names(repo).filter((name) => location(repo, name) === files(repo, name).markdown && isReadableFile(files(repo, name).markdown)),
       hiddenMarkdown: (repo) => names(repo).filter((name) => hidesMarkdown(repo, name)),
@@ -223,8 +220,7 @@ function collection(root: string, legacyMarkdown = true): FileCollection {
           const found = isTaken(record) ? undefined : markdownToReplace(markdown);
           if (found === undefined) return false;
           if (!createFile(record, recordJson(recordToWrite(found.text, markdown), found.created), found.mode)) return false;
-          // In seconds, not a Date, which would cut the time to whole milliseconds.
-          utimesSync(record, found.mtimeMs / 1000, found.mtimeMs / 1000);
+          setModifiedTime(record, found.mtimeMs);
           rmSync(markdown);
           return true;
         });

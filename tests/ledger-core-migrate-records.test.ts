@@ -59,6 +59,12 @@ function seen(store: LedgerStore) {
   return { ledgers, markdown };
 }
 
+/**
+ * The ledgers of `seen` with their modified times to the microsecond: a file keeps nanoseconds, but utimes on Node 22
+ * (libuv 1.51) sets whole microseconds, so a conversion that keeps the time keeps it to the microsecond.
+ */
+const toTheMicrosecond = (ledgers: ReturnType<typeof seen>['ledgers']) => ledgers.map(({ mtimeMs, ...rest }) => ({ ...rest, microsecond: Math.floor(mtimeMs * 1000) }));
+
 const migrate = (h: string, ...args: string[]) => runInProcess(h, h, 'store', 'migrate', '--records', ...args);
 
 /** Puts a Markdown ledger from before records under the backlog name `name`, beside any record of that name. */
@@ -94,7 +100,7 @@ for (const storage of ['file', 'sqlite'] as const) {
     assert.match(out, /Converted 2 ledgers\.$/m);
     const after = seen(store());
     assert.deepEqual(after.markdown, []);
-    assert.deepEqual(after.ledgers, before.ledgers);
+    assert.deepEqual(toTheMicrosecond(after.ledgers), toTheMicrosecond(before.ledgers));
     assert.equal(after.ledgers.find(({ name }) => name === '2026-11-01-done')?.mtimeMs, ARCHIVED_AT);
     assert.equal(after.ledgers.find(({ name }) => name === 'stray')?.text, rendered(STRAY));
 

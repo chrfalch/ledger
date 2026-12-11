@@ -475,6 +475,31 @@ function storeContract(
     assert.equal(after?.mtimeMs, Date.parse('2026-11-01T12:00:00Z'));
   });
 
+  // Most whole milliseconds are a hair low as a double in seconds, and utimes on Node 22 (libuv 1.51) cuts a time to
+  // whole microseconds; so many in a row, as one alone passes or fails by its value.
+  test(`${name}: setModified keeps each of a run of whole milliseconds, as a copy from SQLite gives them`, { skip }, (t) => {
+    const store = makeStore(t);
+    store.backlog.write('app', 'copy', text('copy'));
+    const start = Date.parse('2026-12-11T15:03:40.000Z');
+    const changed = Array.from({ length: 1000 }, (_, step) => start + step).filter((ms) => {
+      store.backlog.setModified?.('app', 'copy', ms);
+      return new Date(store.backlog.read('app', 'copy')?.mtimeMs ?? 0).toISOString() !== new Date(ms).toISOString();
+    });
+    assert.deepEqual(changed, []);
+  });
+
+  if (markdown) test(`${name}: toRecord keeps the modified time of the Markdown it converts to the microsecond`, { skip }, (t) => {
+    const h = home(t);
+    const store = open(h);
+    const names = Array.from({ length: 200 }, (_, step) => `old-${step}`);
+    for (const each of names) plantMarkdown(h, store, 'backlog', 'app', each, STRAY);
+    const microsecond = (each: string): number => Math.floor((store.backlog.read('app', each)?.mtimeMs ?? 0) * 1000);
+    const before = names.map(microsecond);
+    for (const each of names) store.backlog.toRecord?.('app', each);
+    assert.deepEqual(store.backlog.markdownNames?.('app'), []);
+    assert.deepEqual(names.map(microsecond), before);
+  });
+
   test(`${name}: a record wins over a Markdown ledger of the same name`, { skip: skipMarkdown }, (t) => {
     const h = home(t);
     const store = open(h);
