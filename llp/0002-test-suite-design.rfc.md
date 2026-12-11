@@ -305,7 +305,15 @@ processes. Those are the cases this RFC keeps in the full run:
 - the git store;
 - locks between processes;
 - killing a hung process;
-- `bin/ledger` itself.
+- `bin/ledger` itself;
+- the page of `ledger serve` in a browser (added 2026-12-11).
+
+The page's behaviour exists only where React runs it in a browser: focus,
+disabled controls, a dialog's close, and a save that ends after its editor
+is gone. So tests/ledger-serve-editor.test.ts builds the page with Vite and
+drives it in headless Chromium. The CLI under the server stays a fake, in
+the same process. The build and the browser launch cost seconds, so the
+file runs in the full run only, as `tools/quick-tests.ts` lists it.
 
 Existing test files move one at a time.
 

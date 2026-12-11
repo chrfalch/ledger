@@ -782,8 +782,13 @@ notes. A New task button in the toolbar makes a backlog task. [observed]
 2026-12-11.
 
 `ledger show --json` gives a `record` field with the fields a person can
-change: `goal`, `kind`, `status`, `labels`, `requires`, `next`, `decisions`,
-`constraints`, `questions`, `notes`, `parkedReason` and `blockedOn`. Each
+change: `goal`, `kind`, `status`, `state`, `labels`, `requires`, `next`,
+`decisions`, `constraints`, `questions`, `notes`, `parkedReason` and
+`blockedOn`. `status` is where the task is kept, so a backlog task is
+`backlog`. `state` is the task's state as `stateOf` in tools/ledger/states.ts
+gives it, so a backlog task parked without a reason is `parked`. `requires`
+holds each stored `- requires:` line as it is, a line that does not read
+too, so the editor shows it and a person can remove it. Each
 entry of the four note sections carries `number`, the 1-based number that
 `ledger notes remove` takes. A note also carries `removable`. It is false for
 a copied heading, which starts with `#`, and for the note that says the
@@ -796,30 +801,51 @@ from a legacy ledger. [observed] (`shownRecord` in tools/ledger/show.ts)
 tests/ledger-core-sqlite.test.ts)
 
 The editor adds no route. It writes only through the routes of What the
-server writes above, so every check and refusal there applies to it.
-[observed] (web/src/writeapi.ts) Before any request, the page checks the
-CLI's own rules: each label, the kind, each requirement, the slug of a new
-task, and that only an active or backlog task is parked or blocked.
-tools/ledger/states.ts lets only an active task become parked or blocked, and
-it reads a backlog ledger as active. A draft that breaks a rule sends nothing,
+server writes above, so every check and refusal there applies to it. The page
+has one client of those routes, web/src/writeapi.ts. The editor and the tree
+controls both post through it, with the same header and the same reading of
+a refusal, a refusal that needs the operator, and a request with no answer.
+[observed] (web/src/writeapi.ts, web/src/treewrite.ts) Before any request,
+the page checks the CLI's own rules: each label, the kind, each requirement,
+the slug and goal of a new task, and that only an active task is parked or
+blocked. tools/ledger/states.ts lets only an active task become parked or
+blocked. The page goes by `state`, not `status`: a backlog task with no
+status line is active and can be parked, and a waiting one cannot. A draft
+that breaks a rule sends nothing,
 and the page says why. The CLI stays the authority: the page's checks only
 spare a person a refused request. [confirmed] (web/src/taskedit.test.ts)
 
-One Save runs the writes of the fields first, then one `notes` write for the
-note changes, one request at a time. It stops at the first write that is
-refused. There is no rollback, because each write is its own CLI command. So
-the page names the writes that went through before it stopped, or says that
-nothing was saved, and reads the task again, so the next Save does not send
+One Save first reads the task again. A staged note removal names its entry
+by number, and another writer, such as a session, can move that number to
+another entry. So when the record differs from the one the form opened with,
+Save writes nothing. The page says the task changed elsewhere and reloads the
+form with the new record. It keeps each field the person changed, and drops
+the staged note changes, saying so. [confirmed] (`saveTask` and `rebaseDraft`
+in web/src/taskedit.ts, web/src/taskedit.test.ts,
+tests/ledger-serve-editor.test.ts)
+
+Then it runs the writes of the fields, then one `notes` write for the note
+changes, one request at a time. It stops at the first write that does not go
+through. There is no rollback, because each write is its own CLI command. So
+the page names the writes that went through before it stopped. A labels
+write refused after its add went through names the labels it added. A write
+that got no answer may have gone through, so the page says it is not known
+whether that one was saved. Only when no write went through does it say that
+nothing was saved. It reads the task again, so the next Save does not send
 them twice. In the `notes` write, removes go first, highest number first,
-because each remove renumbers the entries after it in its section. [confirmed]
-(web/src/taskedit.test.ts, web/src/writeapi.test.ts) [observed]
-(web/src/taskeditor.tsx)
+because each remove renumbers the entries after it in its section. A save
+whose editor closed before it ended shows its result in a message on the
+page. [confirmed] (`stopLines` in web/src/taskedit.ts,
+web/src/taskedit.test.ts, web/src/writeapi.test.ts,
+tests/ledger-serve-editor.test.ts) [observed] (web/src/taskeditor.tsx,
+web/src/notices.tsx)
 
 Retire and abandon stay in the CLI. This holds the call of 2026-12-02 in What
 the server writes, decided again for the editor: both archive the task and
 settle its worktree and PR. For a task that is not in the backlog, the editor
 shows `/ledger:retire <slug>` to copy. For every backlog task it offers
-Discard, after a confirm step. The page does not judge whether the ledger is
+Discard, after a confirm step, a task of a legacy Markdown ledger too, by the
+board's status, as it has no record. The page does not judge whether the ledger is
 empty: `ledger task discard` refuses one that is not, and the page shows that
 refusal. [observed] (`deleteAction` in web/src/taskedit.ts,
 web/src/taskeditor.tsx)
@@ -828,15 +854,16 @@ Web code may import rules from modules in tools/ that import nothing from
 `node:`: tools/ledger/labels.ts, requires.ts and kinds.ts. So the page and the
 CLI share one copy of those rules. A rule whose module imports from `node:`
 cannot load in the page, so it is copied, with a comment that names its
-source: `NEW_SLUG` from tools/ledger/format.ts, `TAGS` from
-tools/ledger/notes.ts, and `MAX_NOTE_ITEMS`, which is `MAX_NOTES` in
-tools/ledger/serve.ts. [observed] (web/src/taskedit.ts)
+source: `NEW_SLUG` from tools/ledger/format.ts, the goal rule of `goalText`
+in tools/ledger/write.ts, `TAGS` from tools/ledger/notes.ts, and
+`MAX_NOTE_ITEMS`, which is `MAX_NOTES` in tools/ledger/serve.ts. [observed] (web/src/taskedit.ts)
 
-One limit is accepted. A staged note removal names its entry by the number
-read when the editor opened or last saved. When another writer, such as a
-session, changes the task's notes while the editor is open, that number can
-name another entry. The save then removes that entry, or is refused when the
-number is gone. [inferred] (`noteWrites` in web/src/taskedit.ts)
+One limit is accepted. Leaving a task with unsaved edits, by Cancel, Escape,
+closing the panel or selecting another task, drops those edits without a
+warning. [observed] (web/src/taskeditor.tsx) A second limit is narrower:
+another writer can still change the notes between Save's first read and its
+`notes` write, which takes well under a second. [inferred] (`saveTask` in
+web/src/taskedit.ts)
 
 ### Kept running by launchd
 

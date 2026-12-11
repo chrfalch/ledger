@@ -276,8 +276,8 @@ Do not `cat` the ledger. The SessionStart hook has already put it in context.
 [The task server](../README.md#the-task-server). You can change a task there
 too.
 
-Select a task and press **Edit**. A retired task has no Edit button. The
-panel turns into a form. In it you can change the goal, the kind, the labels,
+Select a task and press **Edit**. A retired task has no Edit button; the
+panel says it is already retired. The panel turns into a form. In it you can change the goal, the kind, the labels,
 the requirements and the next step. You can park the task with a reason, or
 block it on something. You can add and remove decisions, constraints,
 questions and notes.
@@ -286,19 +286,26 @@ Press **Save** to write your changes. The page first checks them by the same
 rules as the CLI. If something is wrong, it says what, and writes nothing. A
 save makes several writes, one after another. If one is refused, the save
 stops there. The page then lists what was saved before it stopped. Fix the
-problem and press Save again. It sends only what is left.
+problem and press Save again. It sends only what is left. If the page lost
+touch with the server during a write, it says it does not know whether that
+write was saved.
+
+If you close the panel or pick another task while a save runs, its result
+shows in a message at the bottom of the page. A form you leave with changes
+you did not save is closed without a warning, and those changes are lost.
 
 Some notes have no remove button. These are copied headings and the note that
 says the task was revived from the archive. `ledger notes remove` refuses
 them too.
 
-A note you mark for removal is named by its number. If a session changes the
-task's notes while the form is open, that number can point at another note.
-Close the editor and open it again to read the task fresh before you remove
-notes.
+Save reads the task again before it writes. If a session changed the task
+since the form opened, Save writes nothing and says so. The form then shows
+the task as it is now, with the fields you changed kept. Notes you marked for
+removal or added are dropped, because their numbers may have moved, so make
+those changes again.
 
-**New task**, in the toolbar, makes a backlog task. Give it a repo, a slug and
-a goal. A kind, labels and requirements are optional.
+**New task**, in the toolbar, makes a backlog task. Give it a repo and a slug.
+A goal, a kind, labels and requirements are optional.
 
 To delete a backlog task, press **Discard** and confirm. Discard deletes the
 ledger with no copy in the archive. It works only on an empty task: one with
@@ -309,7 +316,8 @@ Retire and abandon run only from the CLI, because they archive the task and
 clean up its worktree and PR.
 
 A task whose ledger is still in the old Markdown form cannot be edited in the
-page. Change it with the CLI.
+page. Change it with the CLI. A backlog task of that form can still be
+discarded.
 
 The page reads a task with `ledger show <slug> --json`. Its `record` field
 holds the fields the editor changes. Each decision, constraint, question and
