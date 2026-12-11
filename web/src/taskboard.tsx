@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { BoardTask, DesignRef, TaskBoard, TaskColumn } from '../../tools/ledger/board.ts';
 import { machineNames } from './activity.ts';
-import { cardState, stateCounts, stateShown, toggleState, waitState, type CardState, type StateFilter } from './cardstate.ts';
+import { cardState, childState, stateCounts, stateShown, toggleState, waitState, type CardState, type StateFilter } from './cardstate.ts';
 import { boardLabels, countedTasks, labelShown, labelTextColour, taskShown, toggleLabel, viewTasks, type LabelFilter } from './labelfilter.ts';
 import type { Machine } from './machines.ts';
 import { nextUp } from './nextup.ts';
@@ -10,7 +10,7 @@ import { runControls } from './runcontrol.ts';
 import { RunControls, useRunControl } from './runcontrol.tsx';
 import { searchCount, searchMark, type SearchMark } from './search.ts';
 import { childColumn, columnShown, toggleColumn, type StatusFilter } from './statusfilter.ts';
-import { CARD_HEIGHT, unblocksOf, waitsFor } from './taskgraph.ts';
+import { blockedBy, CARD_HEIGHT, unblocksOf, waitsFor } from './taskgraph.ts';
 import { threadUrl } from './threadlink.ts';
 import { AddChild, AddDependency, MoveButtons, RemoveButton, SetParent, useTreeEdit, WriteStatus } from './treeedit.tsx';
 import { canEditTree, canReorder, canSetParent, dependsAfterRemoving, dependsRequest, moveChild, orderChildrenRequest, removeChildRequest, type TaskName } from './treewrite.ts';
@@ -27,7 +27,7 @@ export const TASK_COLUMNS: { id: TaskColumn; title: string; rule: string; empty:
     empty: 'No task has passed its review yet.',
   },
   { id: 'parked', title: 'Parked', rule: 'Has a worktree, set aside with a reason.', empty: 'Nothing is parked.' },
-  { id: 'retired', title: 'Done', rule: 'Finished and archived; its worktree is gone.', empty: 'Nothing is done yet.' },
+  { id: 'retired', title: 'Done', rule: 'Marked done in Ledger, or retired and archived with its worktree gone.', empty: 'Nothing is done yet.' },
 ];
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -36,6 +36,7 @@ const STATE_TITLES: { state: CardState; title: string }[] = [
   { state: 'done', title: 'Done' },
   { state: 'review', title: 'In review' },
   { state: 'ready-for-review', title: 'Ready for review' },
+  { state: 'ready-to-close', title: 'Ready to close' },
   { state: 'working', title: 'Working' },
   { state: 'parked', title: 'Parked' },
   { state: 'ready', title: 'Ready' },
@@ -54,7 +55,7 @@ function DoneProgress({ counts }: { counts: StateCounts }) {
   return (
     <span className="state-count">
       <span className="state-progress" aria-hidden="true">
-        <span className="column-mark state-done" style={{ width: `${counts.total ? (100 * counts.done) / counts.total : 0}%` }} />
+        <span className="state-progress-done" style={{ width: `${counts.total ? (100 * counts.done) / counts.total : 0}%` }} />
       </span>
       {counts.done} of {counts.total} done
     </span>
@@ -107,6 +108,12 @@ export function StatusFilterBar({ tasks, filter, onFilter }: FilterProps & { tas
       ))}
     </div>
   );
+}
+
+/** A task's state as its mark and its word; a blocked task's says how many tasks it waits for. */
+export function StatePill({ task, state }: { task: BoardTask; state: CardState }) {
+  const blockers = state === 'blocked' ? blockedBy(task).length : 0;
+  return <span className="medium-pill">{blockers ? `Blocked by ${blockers}` : STATE_TITLES.find((s) => s.state === state)?.title}</span>;
 }
 
 /** One of Ledger's task labels, in its colour; grey when Ledger gives none. */
@@ -218,7 +225,7 @@ export function QuestionTag({ task, since = false }: { task: Pick<BoardTask, 'qu
   const at = dateTime(task.questionOpen);
   const url = threadUrl(task);
   const text = since ? `Question waiting since ${at}` : 'question waiting';
-  const className = `pill tone-warn${since ? ' question-badge' : ''}`;
+  const className = `pill question-chip${since ? ' question-badge' : ''}`;
   return url ? (
     <a className={className} href={url} title={`A question has waited for an answer since ${at}. Open the task's thread in T3 Code`} onClick={(e) => e.stopPropagation()}>
       {text}
@@ -280,12 +287,7 @@ export function TaskCard({ task, board, selected, onSelect, onOnlyParent, search
         <button className="board-open task-title" title={task.goal}>
           {task.title || task.slug}
         </button>
-        {/* a ready card says so in a solid teal pill on the board */}
-        {state === 'ready' && (
-          <span className="pill ready-pill" title="Waits for nothing unfinished, so it can start">
-            ready
-          </span>
-        )}
+        <StatePill task={task} state={state} />
         <QuestionTag task={task} />
       </div>
       <code className="task-slug">{task.slug}</code>
@@ -293,7 +295,7 @@ export function TaskCard({ task, board, selected, onSelect, onOnlyParent, search
       <div className="board-tags">
         {task.labels?.map((label) => <LabelTag key={label} label={label} colours={board.labelColours} />)}
         {task.status === 'lost' && <span className="pill tone-bad" title="Ledger lists a worktree that is no longer on disk.">worktree lost</span>}
-        {task.branch && task.branch !== task.slug && task.column !== 'retired' && task.column !== 'backlog' && (
+        {task.branch && task.branch !== task.slug && task.status !== 'retired' && task.column !== 'backlog' && (
           <span className="tag branch-tag" title={wt?.path ?? task.branch}>
             {task.branch}
           </span>
@@ -512,7 +514,7 @@ export function TaskBoardView({ board, selected, onSelect, onlyParent, onOnlyPar
                 )}
                 {hidden > 0 && (
                   <p className="muted small board-empty">
-                    The newest {board.retired.limit} of {board.retired.total} are shown.
+                    The newest {board.retired.limit} of {board.retired.total} retired tasks are shown.
                   </p>
                 )}
               </div>
@@ -574,18 +576,19 @@ function NextUpRow({ task, state, unblocks, onSelect }: NextUpRowProps) {
 
 /** With nothing selected, the tasks to pick up next, out of the tasks the parent and label filters let through. */
 export function NextUpQueue({ tasks, onSelect }: { tasks: BoardTask[]; onSelect: (slug: string) => void }) {
-  const { ready, review, readyForReview, working } = nextUp(tasks);
+  const { ready, review, readyForReview, readyToClose, working } = nextUp(tasks);
   const unranked = (rows: BoardTask[]) => rows.map((task) => ({ task, unblocks: 0 }));
   const groups = [
     { state: 'ready', title: 'Ready next', rows: ready },
     { state: 'review', title: 'In review', rows: unranked(review) },
     { state: 'ready-for-review', title: 'Ready for review', rows: unranked(readyForReview) },
+    { state: 'ready-to-close', title: 'Ready to close', rows: unranked(readyToClose) },
     { state: 'working', title: 'Working', rows: unranked(working) },
   ] as const;
   const shown = groups.filter((g) => g.rows.length > 0);
   return (
     <aside className="detail next-up">
-      {shown.length === 0 && <p className="muted small">Nothing is ready to start, ready for review, in review or being worked on.</p>}
+      {shown.length === 0 && <p className="muted small">Nothing is ready to start, ready for review, ready to close, in review or being worked on.</p>}
       {shown.map(({ state, title, rows }) => (
         <section key={state}>
           <h3>
@@ -650,15 +653,19 @@ export function TaskDetail({ repo, board, boards, machines, selected, onSelect, 
           Select a task to read its goal and changed files.
         </p>
         <dl className="facts">
-          {TASK_COLUMNS.map(({ id, title }) => (
-            <div key={id} style={{ display: 'contents' }}>
-              <dt>{title}</dt>
-              <dd>
-                {board.tasks.filter((t) => t.column === id && !t.pastLimit).length}
-                {id === 'retired' && board.retired.total > board.retired.shown && <span className="muted"> of {board.retired.total}, newest shown</span>}
-              </dd>
-            </div>
-          ))}
+          {TASK_COLUMNS.map(({ id, title }) => {
+            const count = board.tasks.filter((t) => t.column === id && !t.pastLimit).length;
+            const hidden = id === 'retired' ? board.retired.total - board.retired.shown : 0;
+            return (
+              <div key={id} style={{ display: 'contents' }}>
+                <dt>{title}</dt>
+                <dd>
+                  {count}
+                  {hidden > 0 && <span className="muted"> of {count + hidden}, newest shown</span>}
+                </dd>
+              </div>
+            );
+          })}
         </dl>
         <p className="muted small">
           Refresh with <code>npm run taskboard -- &lt;repo&gt;</code>; the viewer rebuilds when the file changes.
@@ -861,7 +868,7 @@ export function TaskDetail({ repo, board, boards, machines, selected, onSelect, 
           <ul className="sheet-list">
             {task.children.map((c) => (
               <li key={`${c.repo ?? ''}/${c.slug}`}>
-                <span className={`column-mark task-${childColumn(c, board.tasks)} inline-mark`} aria-hidden="true" />{' '}
+                <span className={`column-mark state-${childState(c, board.tasks)} inline-mark`} aria-hidden="true" />{' '}
                 {c.repo ? <code>{c.slug}</code> : slugLink(c.slug)} <span className="muted small">{c.status}</span>
                 {c.repo && <span className="muted small"> · in {repoLabel(c.repo)}</span>}
                 {/* A tree write names a child by its slug in the parent's repo only, and tree remove refuses a retired child or one on another machine. */}

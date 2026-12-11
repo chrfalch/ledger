@@ -887,6 +887,76 @@ So a reload or a shared link opens the panel as it was. Any other value reads
 as no key.
 [observed] (web/src/layout.tsx, web/src/taskapp.tsx, web/src/urlstate.ts)
 
+#### Card states and colours
+
+A card's colour and its band once came from two functions that disagreed.
+The colour followed the column, and the band read the status too, so a task
+marked done but still in its column was drawn Working inside Done. A backlog
+parent counted as Working once any child left the backlog, so it stayed
+Working when its children were all done or parked. [observed]
+(web/src/cardstate.ts, web/src/taskgraph.ts)
+
+One function, `cardState`, now gives both. A task whose status is done is
+Done, whatever its column. A backlog parent has no work of its own, so its
+children decide. It is Working while a direct child is in motion: not done,
+retired, in the backlog or parked. It is Ready to close when every child is
+done or retired, and Parked when every unfinished child is parked. Otherwise
+its own waits make it Blocked or Ready, as for any backlog task. The graph's
+bands are the card states, so a card's colour and its place always agree.
+[confirmed] (web/src/cardstate.ts, web/src/cardstate.test.ts,
+web/src/taskgraph.ts)
+
+The board files a task marked done in the Done column, the `retired` one,
+whatever its PR or review state. It used to file it in Active, or in Ready for
+review while its PR was open, so its card read Done while its parent's progress
+bar and the column filters counted it active. One finished task must not read
+Done on its card and Active in a count. A child or tree row not on the board
+takes its column from its status the same way. [confirmed]
+(tools/ledger/board.ts, tests/board.test.ts, web/src/statusfilter.ts,
+web/src/statusfilter.test.ts)
+
+So the Done column holds tasks that are not yet retired. The rules that mean
+retired read the status, not the column. The cap of the newest retired tasks
+never cuts a done task, and the count of older retired tasks left out does not
+include one. [confirmed] (tools/ledger/board.ts, tests/board.test.ts) A done
+task can still be edited, and its card still names its branch, as its
+worktree is still there. [observed] (web/src/taskeditor.tsx,
+web/src/taskboard.tsx)
+
+One limit is accepted. Children are read by their raw status, so a nested
+backlog parent whose own children move is not in motion for its parent: the
+outer parent can read Ready or Blocked while work goes on two levels down.
+[observed] (web/src/cardstate.ts)
+
+The colours say who acts next. Amber waits on the operator: Ready for review,
+Ready to close and the question chip. The live states, Ready, Working and In
+review, take a tint of their colour. The held states, Blocked and Parked, are
+dashed and take no tint. A Done card recedes into the background, its name
+grey and its border faint. [observed] (web/src/styles.css)
+
+Every pill shows a mark and a word, so no state rests on colour alone. The
+mark is a ring that fills along the way from Ready to In review, full for
+Ready to close, a tick for Done, a barred ring for Blocked and pause bars for
+Parked. A blocked card's pill says how many tasks it waits for. The same mark
+stands wherever a state is named: the summary toggles, the graph's group
+headings, the Next up headings and the tree. [observed] (web/src/styles.css,
+web/src/taskboard.tsx, web/src/taskgraph.tsx)
+
+Each state's pill colours are custom properties, `--pill-bg` and `--pill-fg`,
+and every pair and the question chip reach 4.5:1 or better in light and dark.
+A test reads the style sheet, works out each pair in both themes and holds
+that line. [confirmed] (web/src/contrast.test.ts)
+
+An open pull request is a footer chip, "PR n", and never takes the pill's
+place, so the pill always names the state. [observed] (web/src/taskgraph.tsx)
+
+The arrows are grey, so no arrow reads as a card's state. An open wait is the
+stronger line, as it still holds work back; a met wait is thinner and paler,
+grey with a faint tint of the Done green.
+Within a selected card's highlighted chain, the waits upstream and downstream
+are drawn alike, met or open: each takes the chain's colour at one width.
+[observed] (web/src/styles.css)
+
 ### Editing a task in the page
 
 The detail panel has an Edit button on every task that is not retired. It

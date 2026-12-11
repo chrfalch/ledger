@@ -1,14 +1,13 @@
 import { Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, useOptionsStore, useReactFlow, useViewportStore, type Node, type NodeProps } from '@xyflow/react';
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import type { BoardTask, TaskBoard } from '../../tools/ledger/board.ts';
-import { cardState, type CardState, type StateFilter } from './cardstate.ts';
+import { cardState, type StateFilter } from './cardstate.ts';
 import type { LabelFilter } from './labelfilter.ts';
 import { isCompact, type Layout } from './layout.tsx';
 import type { StatusFilter } from './statusfilter.ts';
-import { filterControls, repoLabel, StateSummary } from './taskboard.tsx';
+import { filterControls, repoLabel, StatePill, StateSummary } from './taskboard.tsx';
 import {
   BAND_PADDING,
-  blockedBy,
   fitKey,
   fitKeyOf,
   fittedWidthBound,
@@ -35,7 +34,6 @@ import {
   type BandHeading,
   type Ghost,
   type GhostNode,
-  type GraphBand,
   type GraphOverlay,
   type GraphProblems,
   type Heading,
@@ -81,24 +79,6 @@ function NestBox({ task, board, selected, onSelect, onToggleNest, children }: { 
 
 const CardActionsContext = createContext<CardActions | null>(null);
 
-const BAND_MARK: Record<GraphBand, string> = {
-  done: 'task-retired',
-  progress: 'task-active',
-  'ready-for-review': 'task-ready',
-  review: 'task-review',
-  ready: 'state-ready',
-  blocked: 'band-blocked',
-};
-
-const STATE_WORD: Record<CardState, string> = {
-  done: 'Done',
-  review: 'In review',
-  'ready-for-review': 'Ready for review',
-  working: 'Working',
-  parked: 'Parked',
-  blocked: 'Blocked',
-  ready: 'Ready',
-};
 const SHARED_START_MIN = 5;
 
 // A native listener, not onWheelCapture: React's wheel listeners are passive and cannot cancel the scroll
@@ -134,23 +114,22 @@ function cardFacts(task: BoardTask, board: TaskBoard) {
   const shortName = sharedStartsOf(board).has(start) && task.slug.length > start.length + 1 ? task.slug.slice(start.length + 1) : task.slug;
   const finished = task.children.filter((c) => c.status === 'done' || c.status === 'retired').length;
   const progress = task.children.length ? `${finished}/${task.children.length} done` : task.step ? `step ${task.step.number}` : null;
-  const prOpen = task.pr && task.pr.state !== 'MERGED' && task.pr.state !== 'CLOSED';
-  const blockers = state === 'blocked' ? blockedBy(task).length : 0;
-  const pill = prOpen ? `PR ${task.pr!.number}` : blockers ? `Blocked by ${blockers}` : STATE_WORD[state];
-  return { state, start, shortName, progress, pill };
+  const openPr = task.pr && task.pr.state !== 'MERGED' && task.pr.state !== 'CLOSED' ? task.pr.number : null;
+  return { state, start, shortName, progress, openPr };
 }
 
-function CardFooter({ task, start, shortName, progress, pill }: ReturnType<typeof cardFacts> & { task: BoardTask }) {
+function CardFooter({ task, state, start, shortName, progress, openPr }: ReturnType<typeof cardFacts> & { task: BoardTask }) {
   return (
     <span className="medium-head">
       {shortName !== task.slug && <span className="medium-start">{start}</span>}
       {progress && <span className="medium-chip">{progress}</span>}
+      {openPr !== null && <span className="medium-chip">PR {openPr}</span>}
       {task.questionOpen && (
         <span className="medium-chip question-chip" title="A question waits for an answer; the task panel links its thread">
           question
         </span>
       )}
-      <span className="medium-pill">{pill}</span>
+      <StatePill task={task} state={state} />
     </span>
   );
 }
@@ -192,7 +171,7 @@ const ghostWhere = ({ elsewhere, repo }: Pick<Ghost, 'elsewhere' | 'repo'>) => (
 function GhostCardNode({ data: { slug, elsewhere, repo, band } }: NodeProps<GhostNode>) {
   const where = ghostWhere({ elsewhere, repo });
   return (
-    <div className={`graph-ghost area-${BAND_MARK[band]}`} title={`${slug}${where ? ` in ${where}` : ''}: not shown on this graph`}>
+    <div className={`graph-ghost area-state-${band}`} title={`${slug}${where ? ` in ${where}` : ''}: not shown on this graph`}>
       <Handle type="target" position={Position.Top} isConnectable={false} />
       <code>{slug}</code>
       {where && <span className="muted">{where}</span>}
@@ -214,7 +193,7 @@ function BandHeadingNode({ data: { title, count, tally } }: NodeProps<BandNode>)
 function GroupHeadingNode({ data: { band, title, count } }: NodeProps<GroupNode>) {
   return (
     <h3 className="graph-group">
-      <span className={`column-mark ${BAND_MARK[band]}`} aria-hidden="true" />
+      <span className={`column-mark state-${band}`} aria-hidden="true" />
       {title} <span className="muted">{count}</span>
     </h3>
   );
