@@ -15,6 +15,7 @@ import {
   saveTask,
   saveWrites,
   TAGS,
+  type DeleteAction,
   type Hold,
   type NoteChange,
   type NoteSection,
@@ -73,6 +74,7 @@ export function EditableTaskDetail({ repo, ...detail }: DetailProps & { repo: st
       />
     );
   }
+  const discard = task && deleteAction({ status: task.status }, task.slug);
   const actions =
     task &&
     (task.column === 'retired' ? (
@@ -82,6 +84,10 @@ export function EditableTaskDetail({ repo, ...detail }: DetailProps & { repo: st
         <button className="focus-button" autoFocus={backFromEditor} onClick={() => setEditing(task.slug)}>
           Edit
         </button>
+        {discard?.action === 'discard' && (
+          // Keyed so a confirm step left open does not carry over to the next task shown.
+          <DiscardControl key={`${repo}/${task.slug}`} name={{ repo, slug: task.slug }} action={discard} busy={false} onDeleted={() => detail.onSelect(undefined)} />
+        )}
       </div>
     ));
   return <TaskDetail repo={repo} {...detail} actions={actions} />;
@@ -528,35 +534,9 @@ interface DeleteProps {
 }
 
 /** Discard for a backlog task, after a confirm step; for any other task, the retire command, which runs in the CLI. */
-function DeleteSection({ name, status, busy, onBusy = () => {}, onDeleted }: DeleteProps) {
+function DeleteSection({ name, status, ...discard }: DeleteProps) {
   const action = deleteAction({ status }, name.slug);
-  const [confirming, setConfirming] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [problem, setProblem] = useState<string>();
   const [copied, setCopied] = useState('');
-  const [backFromConfirm, setBackFromConfirm] = useFocusOnce<true>();
-  const mounted = useMounted();
-  const textId = useId();
-
-  const discard = async (write: TaskWrite) => {
-    setDeleting(true);
-    onBusy(true);
-    const result = await pageClient.write(name, write);
-    // With the editor gone, the panel may show another task now, which onDeleted would clear.
-    if (!mounted.current) {
-      const notice = result.outcome === 'ok' ? 'Deleted.' : result.outcome === 'failed' ? discardProblem(result) : `Not deleted. ${discardProblem(result)}`;
-      return postNotice(`${name.slug}: ${notice}`, result.outcome !== 'ok');
-    }
-    setDeleting(false);
-    onBusy(false);
-    if (result.outcome === 'ok') onDeleted();
-    else setProblem(discardProblem(result));
-  };
-  const cancel = () => {
-    setConfirming(false);
-    setProblem(undefined);
-    setBackFromConfirm(true);
-  };
 
   return (
     <section className="delete-section">
@@ -584,36 +564,75 @@ function DeleteSection({ name, status, busy, onBusy = () => {}, onDeleted }: Del
             </span>
           </div>
         </>
-      ) : confirming ? (
-        <div
-          className="confirm-box"
-          role="alertdialog"
-          aria-label={`Discard ${name.slug}`}
-          aria-describedby={textId}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape' && !deleting) cancel();
-          }}
-        >
-          <p id={textId}>{action.confirm}</p>
-          {problem !== undefined && (
-            <p className="edit-problem" role="alert">
-              {problem}
-            </p>
-          )}
-          <div className="editor-buttons">
-            <button type="button" className="quiet-button" disabled={deleting} onClick={cancel} autoFocus>
-              Cancel
-            </button>
-            <button type="button" className="danger-button" disabled={deleting || busy} onClick={() => void discard(action.write)}>
-              {deleting ? 'Deleting…' : 'Delete'}
-            </button>
-          </div>
-        </div>
       ) : (
-        <button type="button" className="danger-button" disabled={busy} autoFocus={backFromConfirm} onClick={() => setConfirming(true)}>
-          Discard
-        </button>
+        <DiscardControl name={name} action={action} {...discard} />
       )}
     </section>
+  );
+}
+
+type DiscardProps = Omit<DeleteProps, 'status'> & { action: Extract<DeleteAction, { action: 'discard' }> };
+
+/** The Discard button, which turns into a confirm step that deletes the task. */
+function DiscardControl({ name, action, busy, onBusy = () => {}, onDeleted }: DiscardProps) {
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const [backFromConfirm, setBackFromConfirm] = useFocusOnce<true>();
+  const mounted = useMounted();
+  const textId = useId();
+
+  const discard = async (write: TaskWrite) => {
+    setDeleting(true);
+    onBusy(true);
+    const result = await pageClient.write(name, write);
+    // With the control gone, the panel may show another task now, which onDeleted would clear.
+    if (!mounted.current) {
+      const notice = result.outcome === 'ok' ? 'Deleted.' : result.outcome === 'failed' ? discardProblem(result) : `Not deleted. ${discardProblem(result)}`;
+      return postNotice(`${name.slug}: ${notice}`, result.outcome !== 'ok');
+    }
+    setDeleting(false);
+    onBusy(false);
+    if (result.outcome === 'ok') onDeleted();
+    else setProblem(discardProblem(result));
+  };
+  const cancel = () => {
+    setConfirming(false);
+    setProblem(undefined);
+    setBackFromConfirm(true);
+  };
+
+  if (!confirming) {
+    return (
+      <button type="button" className="danger-button" disabled={busy} autoFocus={backFromConfirm} onClick={() => setConfirming(true)}>
+        Discard
+      </button>
+    );
+  }
+  return (
+    <div
+      className="confirm-box"
+      role="alertdialog"
+      aria-label={`Discard ${name.slug}`}
+      aria-describedby={textId}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !deleting) cancel();
+      }}
+    >
+      <p id={textId}>{action.confirm}</p>
+      {problem !== undefined && (
+        <p className="edit-problem" role="alert">
+          {problem}
+        </p>
+      )}
+      <div className="editor-buttons">
+        <button type="button" className="quiet-button" disabled={deleting} onClick={cancel} autoFocus>
+          Cancel
+        </button>
+        <button type="button" className="danger-button" disabled={deleting || busy} onClick={() => void discard(action.write)}>
+          {deleting ? 'Deleting…' : 'Delete'}
+        </button>
+      </div>
+    </div>
   );
 }
