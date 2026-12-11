@@ -17,7 +17,9 @@ function outcome(home: string, { status, stdout, stderr }: Ran) {
       .replaceAll(home, '<home>')
       .replaceAll(encodeURIComponent(home), '<home>')
       .replace(/deploy-\d{4}-\d{2}-\d{2}-\d{6}/g, 'deploy-<time>')
-      .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g, '<time>');
+      .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g, '<time>')
+      // A git reflog line's time: the two runs can fall in different seconds.
+      .replace(/> \d{9,} [+-]\d{4}(?=[\t\n])/g, '> <time>');
   const files: Record<string, string> = {};
   const visit = (directory: string): void => {
     for (const name of readdirSync(directory).sort()) {
