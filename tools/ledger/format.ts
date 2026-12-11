@@ -64,6 +64,7 @@ export type Location = {
   /** A `- requires:` line that does not read, or a second one, kept so that the task starts on no machine until it is fixed. */
   badRequires?: string;
   lost?: Lost;
+  moved?: Moved;
 };
 
 export const STATUS_VALUES = ['parked', 'blocked', 'waiting', 'done'] as const;
@@ -74,6 +75,12 @@ export type Status = { value: StatusValue; date?: string; detail?: string };
 
 /** An active task whose folder is gone for good, by `ledger store repair --lost`. */
 export type Lost = { date: string };
+
+/**
+ * The mark `ledger task move` leaves on an active task until `ledger go` on its new host gives it a worktree there:
+ * the host it left, when, and the commit of its branch it pushed, as toISOString and git rev-parse write them.
+ */
+export type Moved = { from: string; at: string; commit: string };
 
 export type ChildMark = { kind: 'retired' | 'started'; date: string };
 
@@ -147,6 +154,17 @@ export function parseLost(text: string, worktree: string | undefined): Lost | un
 export const lostText = ({ date }: Lost, worktree: string | undefined): string => (worktree === undefined ? date : `${date} — folder ${worktree} not found`);
 
 export const LOST_BULLET = '- lost: ';
+
+// A SHA-1 repo names a commit with up to 40 hex digits, a SHA-256 repo with up to 64.
+const MOVED = /^from (\S+) at (\S+), branch ([0-9a-f]{7,64})$/;
+
+/** The value of a `- moved:` bullet, `from <host> at <time>, branch <commit>`; undefined for any other text. */
+export function parseMoved(text: string): Moved | undefined {
+  const [, from, at, commit] = MOVED.exec(text) ?? [];
+  return from !== undefined && !Number.isNaN(Date.parse(at)) && new Date(at).toISOString() === at ? { from, at, commit } : undefined;
+}
+
+export const movedText = ({ from, at, commit }: Moved): string => `from ${from} at ${at}, branch ${commit}`;
 
 /** The lost mark a Location line is: only the exact line setLostMark writes, with no other spacing or indent. */
 export const lostMark = (line: string, worktree: string | undefined): Lost | undefined =>
@@ -356,6 +374,7 @@ function parseLocation(plain: string[], range: number[], home: string | undefine
     else if (name === 'worktree') location.worktree ??= unquoted(value);
     else if (name === 'host' || name === 'branch' || name === 'pr' || name === 'thread' || name === 'environment') location[name] ??= value;
     else if (name === 'started by') location.startedBy ??= value;
+    else if (name === 'moved') location.moved ??= parseMoved(value);
     else if (name === 'base' && location.base === undefined) {
       const [ref, commit] = value.split(/[ \t]+@[ \t]+/);
       location.base = commit === undefined ? { ref } : { ref, commit };

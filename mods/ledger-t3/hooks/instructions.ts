@@ -1,4 +1,4 @@
-import { launchTarget, relayedGo, type DispatchCandidate, type DispatchTask, type ProjectSetup } from './cli'
+import { launchTarget, relayedGo, type DispatchCandidate, type DispatchTask, type Moved, type ProjectSetup } from './cli'
 import type { SetUp } from './t3'
 
 /** The line the ledger mod puts in the arguments of go.md and next.md when nothing starts the new session by itself. */
@@ -206,10 +206,6 @@ export const parentCheckFailedMessage = (target: string, error: string): string 
 export const ON_USAGE =
   '/ledger:go takes --on and its machine last, before any --from, and with no --here or --dispatch: /ledger:go <task> --on <machine>. Nothing was started.'
 
-/** An operator's /ledger:go --on another machine of the session's own task, which runs on this machine. */
-export const onOwnTaskMessage = (target: string, host: string): string =>
-  `${target} is this session's own task, which runs on this machine, so it cannot start on ${host}. Nothing was started.`
-
 /** An operator's /ledger:go --take-over --on another machine: a take-over starts the task on this machine. */
 export const onTakeOverMessage = (target: string, host: string): string =>
   `A take-over starts ${target} on this machine, so it cannot name ${host}. Nothing was started. Type /ledger:go ${target} --take-over to take it over here.`
@@ -391,6 +387,56 @@ export const childPickFailedMessage = (target: string, error: string): string =>
   `Could not check which machine should start ${target}. ${sentence(error)} Nothing was started for it.`
 
 export const notInBacklogMessage = (target: string): string => `ledger dispatch pick found no backlog task ${target}, so nothing was started for it.`
+
+/** An operator's --on for a task not in the backlog, which `ledger dispatch pick --move` found no machine to move to, as `why` says. */
+export const notMovedMessage = (target: string, why: string): string => `${target} was not moved: ${sentence(why)} Nothing was started.`
+
+/** An operator's --on `host` for a task not in the backlog, whose `ledger dispatch pick --move` failed with `error`. */
+export const movePickFailedMessage = (target: string, host: string, error: string): string =>
+  `Could not check the machines ${target} can move to. ${sentence(error)} Nothing was moved or started. Type /ledger:go ${target} --on ${host} to try again.`
+
+/** An operator's --on `host` for a task that an earlier --on moved to `movedTo`, another machine. */
+export const movedElsewhereMessage = (target: string, movedTo: string, host: string): string =>
+  `${target} was moved to ${movedTo} already, so it cannot start on ${host}. Nothing was moved or started. Type /ledger:go ${target} --on ${movedTo} to start it there, or open a session on ${movedTo} and type /ledger:go ${target} there.`
+
+const movedLine = (slug: string, host: string, { from, branch }: Moved): string => `Moved ${slug} from ${from} to ${host}: its branch ${branch} is pushed, and its ledger names ${host} as its host.`
+
+/** For the session's own task, `ownTask`, why this session must stop work on it: its worktree here no longer gets the task's work. */
+const stopLine = (slug: string, host: string, ownTask: boolean): string =>
+  ownTask ? ` Stop work on ${slug} in this session: the task continues on ${host}, and its worktree here is stale. Do not edit or commit there.` : ''
+
+/** How to start the task `slug` on `host` with no T3 thread from here. */
+const byHand = (slug: string, host: string): string => `open a session on ${host} and type /ledger:go ${slug} there`
+
+/**
+ * What an operator's --on `host` did with the active task `slug`: moved it there now (`moved`), or found an earlier --on
+ * had; then `started`, the text of the launch there, which T3 took or not as `launched` says. T3 can report a thread as
+ * started that never runs, so the text names the start by hand that needs no thread from here. A move on a store with no
+ * remote names `moved.localStore`, as `host` sees the move only if it shares this store. For the session's own task,
+ * `ownTask`, it ends with why this session must stop work on it.
+ */
+export function movedOnMessage(target: string, slug: string, host: string, { started, launched, ownTask }: { started: string; launched: boolean; ownTask: boolean }, moved?: Moved): string {
+  const move = moved === undefined ? `${slug} was moved to ${host} already, so it was not moved again.` : movedLine(slug, host, moved)
+  const localStore = moved?.localStore === undefined ? '' : ` ${sentence(moved.localStore)}`
+  const after = launched
+    ? `T3 can accept a new thread and still not start it. If no T3 thread for ${slug} shows up on ${host}, ${byHand(slug, host)}.`
+    : `${slug} stays moved to ${host}. Type /ledger:go ${target} --on ${host} to try a new T3 thread there again, or ${byHand(slug, host)}.`
+  return `${move}${localStore} ${started} ${after}${stopLine(slug, host, ownTask)}`
+}
+
+/**
+ * An operator's --on `host` that moved the active task `slug` there, but whose store sync failed, as `moved.unsynced`
+ * says. A thread on `host` would not find the move, so none was started. A later --on starts one with no second move.
+ */
+export const movedUnsyncedMessage = (target: string, slug: string, host: string, moved: Moved & { unsynced: string }, ownTask: boolean): string =>
+  `${movedLine(slug, host, moved)} The ledger store did not sync: ${sentence(moved.unsynced)} ${host} cannot see the move until the store syncs. No T3 thread was started on ${host}, as it would not find the move. Run ledger store sync on this machine. Then type /ledger:go ${target} --on ${host} to start ${slug} there: it does not move ${slug} again. Or, once the store has synced, ${byHand(slug, host)}.${stopLine(slug, host, ownTask)}`
+
+/**
+ * An operator's --on `host` whose `ledger task move` of the task `slug` gave no answer, as when it timed out: the move
+ * may stand or not, and the same --on is right either way, as it moves the task only when no move stands.
+ */
+export const moveUnansweredMessage = (target: string, slug: string, host: string, error: string): string =>
+  `ledger task move ${target} --to ${host} gave no answer: ${sentence(error)} The move may already stand: ledger show ${target} names ${host} as its host if it does. No T3 thread was started. Type /ledger:go ${target} --on ${host} again: it moves ${target} only if no move stands, then starts it there. Or, once ledger show ${slug} names ${host} as its host, ${byHand(slug, host)}.`
 
 /**
  * What to do about a child of a parent run whose pick of `host` asks, after the other children of the run launched. With

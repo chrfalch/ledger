@@ -14,6 +14,7 @@ import { limitPrCheckTimeForTests } from '../tools/ledger/pr-check.js';
 import { readRecordJson, renderRecord } from '../tools/ledger/record.js';
 import { runEnv } from '../tools/ledger/run-io.js';
 import { limitBusyWaitForTests } from '../tools/ledger/sqlite-store.js';
+import type { LedgerStore } from '../tools/ledger/store.js';
 import { allowRemoteForTests } from '../tools/ledger/sync.js';
 import { processFolder, replay, type Replay } from './git-fixture-copies.js';
 import { REPO } from './helpers.js';
@@ -179,7 +180,8 @@ async function stopBackgroundSyncs(h: string): Promise<void> {
 
 export const quietEnv = (m: Machine): NodeJS.ProcessEnv => ({ ...machineEnv(m), LEDGER_TEST_NO_BACKGROUND_SYNC: '1' });
 
-export type RunOptions = { cwd?: string; env?: NodeJS.ProcessEnv; input?: string };
+/** `store`, for runHere only, is the store the command uses in place of the one the settings name. */
+export type RunOptions = { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; store?: LedgerStore };
 
 export function run(m: Machine, args: string[], options: RunOptions = {}): Ran {
   const result = spawnSync(LEDGER_BIN, args, { cwd: options.cwd ?? m.app, env: options.env ?? quietEnv(m), input: options.input, encoding: 'utf8' });
@@ -206,7 +208,7 @@ const noteBackgroundSync = (pid: number): void => {
  * `run` inside this process, with what the preloaded module gives a spawned command: the bare repository of `m` as the
  * test remote, the limits the environment lowers, and a note of each background sync. Its runs must not overlap.
  */
-export async function runHere(m: Machine, args: string[], { cwd = m.app, env = quietEnv(m), input }: RunOptions = {}): Promise<Ran> {
+export async function runHere(m: Machine, args: string[], { cwd = m.app, env = quietEnv(m), input, store }: RunOptions = {}): Promise<Ran> {
   allowRemoteForTests(m.bare);
   onBackgroundSyncForTests(noteBackgroundSync);
   const restores: (() => void)[] = Object.entries(LIMITS).flatMap(([variable, limit]) => {
@@ -215,7 +217,7 @@ export async function runHere(m: Machine, args: string[], { cwd = m.app, env = q
     return [() => limit(replaced)];
   });
   try {
-    return await runInProcessWith(m.h, cwd, { env, input }, ...args);
+    return await runInProcessWith(m.h, cwd, { env, input, ...(store === undefined ? {} : { store }) }, ...args);
   } finally {
     for (const restore of restores) restore();
     clearRunLimits();

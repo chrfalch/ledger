@@ -1,6 +1,7 @@
 import type { On, PluginState } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
+import { LONG_TIMEOUT_MS } from './cli'
 import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, ran, refused, session, started, task, turnEnd, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
 import { launchedMessage, launchUnpickedMessage, machineCheckFailedMessage, relayedHereMessage } from './instructions'
 
@@ -449,6 +450,198 @@ test('the operator\'s /ledger:go kid --on a machine the pick does not know refus
   for (const host of ['mini', 'desk', 'lab']) expect(text).toContain(host)
   expect(w.launches).toEqual([])
   expect(goCalls(w)).toEqual([])
+})
+
+const ACTIVE = done({ pick: null, reason: 'kid is active, not in the backlog' })
+const MOVE_PICK = 'dispatch pick kid --move --json'
+const MOVE = 'task move kid --to lab --json'
+const moveArgv = ['task', 'move', 'kid', '--to', 'lab', '--json']
+const movedToLab = done({ slug: 'kid', main: MAIN, ledger: 'kid', from: 'desk', to: 'lab', branch: 'kid', commit: 'abc1234def5678', at: '2026-12-10T10:00:00.000Z' })
+const moveCalls = (w: ReturnType<typeof world>) => w.calls.filter(([command, action]) => command === 'task' && action === 'move')
+/** As pickedWith, from `ledger dispatch pick --move`: for a task active here, or with `movedTo` one a move already handed to that machine. */
+const movePicked = (movedTo?: string) =>
+  done({ pick: remote, ask: true, candidates, excluded: [{ host: 'old', reason: OLD_OFFLINE }], task: KID, alternatives: [remote, LAB, DESK], overridable: [], ...(movedTo === undefined ? {} : { movedTo }) })
+
+test('the backlog task of an operator\'s /ledger:go kid --on lab launches there with no move', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedWith() }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(w.launches).toEqual([LAB_LAUNCH])
+  expect(pickCalls(w)).toEqual([pickArgv])
+  expect(moveCalls(w)).toEqual([])
+})
+
+test('the operator\'s /ledger:go kid --on lab of a task active here moves it to lab with ledger task move, then launches it there', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: ACTIVE, [MOVE_PICK]: movePicked(), [MOVE]: movedToLab }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(moveCalls(w)).toEqual([moveArgv])
+  expect(w.launches).toEqual([LAB_LAUNCH])
+  expect(text).toContain('Moved kid from desk to lab')
+  expect(text).toContain(launched.link)
+  expect(text).toContain('If no T3 thread for kid shows up on lab, open a session on lab and type /ledger:go kid there.')
+  expect(goCalls(w)).toEqual([])
+  expect(w.markdown()).toBeUndefined()
+})
+
+test('a move that ledger task move refuses shows its refusal as it is, and launches nothing', plugins, async ($, on) => {
+  const refusal = 'The worktree /repo/.claude/worktrees/kid has uncommitted or untracked files, so kid was not moved.'
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: ACTIVE, [MOVE_PICK]: movePicked(), [MOVE]: refused(refusal) }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(text).toBe(refusal)
+  expect(w.launches).toEqual([])
+  expect(goCalls(w)).toEqual([])
+})
+
+test('the operator\'s /ledger:go kid --on lab of a task already moved to lab launches it there with no second move', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: refused('kid is active in the worktree /repo/.claude/worktrees/kid on lab, which is not on this machine'), [MOVE_PICK]: movePicked('lab') }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(moveCalls(w)).toEqual([])
+  expect(w.launches).toEqual([LAB_LAUNCH])
+  expect(text).toContain('kid was moved to lab already')
+  expect(text).toContain(launched.link)
+  expect(text).toContain('/ledger:go kid there')
+})
+
+test('the operator\'s /ledger:go kid --on mini of a task already moved to lab refuses, names lab, and moves and launches nothing', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: refused('kid is not on this machine'), [MOVE_PICK]: movePicked('lab') }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on mini' })
+
+  expect(text).toContain('kid was moved to lab already')
+  expect(text).toContain('/ledger:go kid --on lab')
+  expect(moveCalls(w)).toEqual([])
+  expect(w.launches).toEqual([])
+})
+
+test('a launch that fails after a move says the task stays moved, and how to start it there', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: ACTIVE, [MOVE_PICK]: movePicked(), [MOVE]: movedToLab }, { cwd: CWD, machines: machines({ launch: { error: 'lab refused the runtime mode' } }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(moveCalls(w)).toEqual([moveArgv])
+  expect(text).toContain('Moved kid from desk to lab')
+  expect(text).toContain('lab refused the runtime mode')
+  expect(text).toContain('/ledger:go kid --on lab')
+  expect(text).toContain('/ledger:go kid there')
+})
+
+/** Why the CLI's plain pick fails, as ledger go would, and its move pick picks none, for a task active on old that no move handed on. */
+const ON_OLD = `kid is active in the worktree ${worktreeOf('kid')} on old, which is not on this machine, and this machine has only a read-only copy of its ledger. Continue the task on old.`
+
+test('an --on of a task active on another machine and never moved shows why ledger dispatch pick --move picked none, and moves nothing', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: refused(ON_OLD), [MOVE_PICK]: done({ pick: null, reason: ON_OLD }) }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(text).toContain(ON_OLD)
+  expect(text).toContain('Nothing was started')
+  expect(text).not.toContain('Could not check which machine')
+  expect(moveCalls(w)).toEqual([])
+  expect(w.launches).toEqual([])
+})
+
+test('when both picks fail, an --on says the machine check failed, with the plain pick\'s error, and moves nothing', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: refused('the store is locked'), [MOVE_PICK]: refused('the store is locked') }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(text).toBe(machineCheckFailedMessage('kid', 'the store is locked'))
+  expect(moveCalls(w)).toEqual([])
+  expect(w.launches).toEqual([])
+})
+
+for (const [kind, reply, error] of [
+  ['fails', refused('the store is locked'), 'the store is locked'],
+  ['gives no answer', { deny: 'timed out' }, 'timed out'],
+] as [string, Reply, string][]) {
+  test(`when the plain pick finds no backlog task and the move pick ${kind}, an --on says the move pick failed, with its error, and moves nothing`, plugins, async ($, on) => {
+    const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: ACTIVE, [MOVE_PICK]: reply }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+    const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+    expect(text).toContain('Could not check the machines kid can move to')
+    expect(text).toContain(error)
+    expect(text).toContain('/ledger:go kid --on lab')
+    expect(text).not.toContain('no backlog task')
+    expect(moveCalls(w)).toEqual([])
+    expect(w.launches).toEqual([])
+  })
+}
+
+const movedUnsynced = done({ slug: 'kid', main: MAIN, ledger: 'kid', from: 'desk', to: 'lab', branch: 'kid', commit: 'abc1234def5678', at: '2026-12-10T10:00:00.000Z', unsynced: 'git push failed: no such remote' })
+
+test('a move whose store sync failed says so, and that lab cannot see the move until the store syncs', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: ACTIVE, [MOVE_PICK]: movePicked(), [MOVE]: movedUnsynced }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(text).toContain('Moved kid from desk to lab')
+  expect(text).toContain('git push failed: no such remote')
+  expect(text).toContain('lab cannot see the move until')
+})
+
+test('a move whose store sync failed starts no thread on lab, which could not see it, and says to type the same --on once the store syncs', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: ACTIVE, [MOVE_PICK]: movePicked(), [MOVE]: movedUnsynced }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(moveCalls(w)).toEqual([moveArgv])
+  expect(w.launches).toEqual([])
+  expect(text).toContain('No T3 thread was started on lab')
+  expect(text).toContain('ledger store sync')
+  expect(text).toContain('/ledger:go kid --on lab')
+  expect(text).not.toContain(launched.link)
+})
+
+test('a move that gives no answer, as when it times out, says the move may stand, how to check, and to type the same --on again, and launches nothing', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: ACTIVE, [MOVE_PICK]: movePicked(), [MOVE]: { deny: 'timed out' } }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(w.timeouts[MOVE]).toBe(LONG_TIMEOUT_MS)
+  expect(w.launches).toEqual([])
+  expect(text).toContain('timed out')
+  expect(text).toContain('may already stand')
+  expect(text).toContain('ledger show kid')
+  expect(text).toContain('/ledger:go kid --on lab')
+})
+
+test('a move that gives no answer also says to start kid on lab by hand once ledger show names lab', plugins, async ($, on) => {
+  world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: ACTIVE, [MOVE_PICK]: movePicked(), [MOVE]: { deny: 'timed out' } }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(text).toContain('Or, once ledger show kid names lab as its host, open a session on lab and type /ledger:go kid there.')
+})
+
+test('a move whose store sync failed also says to start kid on lab by hand once the store has synced', plugins, async ($, on) => {
+  world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: ACTIVE, [MOVE_PICK]: movePicked(), [MOVE]: movedUnsynced }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(text).toContain('Or, once the store has synced, open a session on lab and type /ledger:go kid there.')
+})
+
+const LOCAL_STORE = 'This ledger store has no remote to sync, so lab sees the move only if it shares this store.'
+
+test('a move on a store with no remote still launches on lab, and says lab sees the move only if it shares this store', plugins, async ($, on) => {
+  const movedLocal = done({ slug: 'kid', main: MAIN, ledger: 'kid', from: 'desk', to: 'lab', branch: 'kid', commit: 'abc1234def5678', at: '2026-12-10T10:00:00.000Z', localStore: LOCAL_STORE })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: ACTIVE, [MOVE_PICK]: movePicked(), [MOVE]: movedLocal }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(moveCalls(w)).toEqual([moveArgv])
+  expect(w.launches).toEqual([LAB_LAUNCH])
+  expect(text).toContain('Moved kid from desk to lab')
+  expect(text).toContain(LOCAL_STORE)
+  expect(text).toContain(launched.link)
 })
 
 test('a model\'s /ledger:go kid --on lab is refused, and tells it to ask the operator instead', plugins, async ($, on) => {
@@ -1550,6 +1743,45 @@ for (const [kind, args, goArgv] of [
   })
 }
 
+const EPIC = { slug: 'epic', main: MAIN, key: REPO_KEY }
+const EPIC_LAUNCH = { ...LAUNCH, title: 'epic', message: '/ledger:go epic@github.com/me/repo --here' }
+const EPIC_MOVE = 'task move epic --to mini --json'
+/** The replies of the operator's /ledger:go epic --on mini in epic's own session, up to the move, which `move` answers. */
+const ownMoveReplies = (move: Reply): Record<string, Reply> => ({
+  [SESSION]: session(CWD, task('epic')),
+  [LIVE]: wroteLive,
+  [HOSTS]: hostRecords,
+  'dispatch pick epic --json': done({ pick: null, reason: 'epic is active, not in the backlog' }),
+  'dispatch pick epic --move --json': done({ pick: remote, ask: true, candidates, excluded: [], task: EPIC, alternatives: [remote, DESK] }),
+  [EPIC_MOVE]: move,
+})
+
+test('the operator\'s /ledger:go --on another machine of the session\'s own task moves it there, launches it, and tells this session to stop work on it', plugins, async ($, on) => {
+  const moved = done({ slug: 'epic', main: MAIN, ledger: 'epic', from: 'desk', to: 'mini', branch: 'epic', commit: 'abc1234def5678', at: '2026-12-10T10:00:00.000Z' })
+  const w = world(on, ownMoveReplies(moved), { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'epic --on mini' })
+
+  expect(moveCalls(w)).toEqual([['task', 'move', 'epic', '--to', 'mini', '--json']])
+  expect(w.launches).toEqual([EPIC_LAUNCH])
+  expect(text).toContain('Moved epic from desk to mini')
+  expect(text).toContain(launched.link)
+  expect(text).toContain('Stop work on epic in this session')
+  expect(text).toContain('If no T3 thread for epic shows up on mini, open a session on mini and type /ledger:go epic there.')
+  expect(goCalls(w)).toEqual([])
+})
+
+test('a refused move of the session\'s own task shows the refusal as it is, launches nothing, and leaves the session on its task', plugins, async ($, on) => {
+  const refusal = `The worktree ${CWD} has uncommitted or untracked files, so epic was not moved.`
+  const w = world(on, ownMoveReplies(refused(refusal)), { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'epic --on mini' })
+
+  expect(text).toBe(refusal)
+  expect(w.launches).toEqual([])
+  expect(goCalls(w)).toEqual([])
+})
+
 test('the operator\'s /ledger:go kid --take-over --on another machine is refused, as a take-over starts the task here', plugins, async ($, on) => {
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [HOSTS]: hostRecords, [PICK]: pickedWith() }, { cwd: CWD, machines: machines({ launch: launched }) })
 
@@ -1613,13 +1845,31 @@ test('with ledger hosts failing, the operator\'s /ledger:go --on <this machine> 
   expect(pickCalls(w)).toEqual([])
 })
 
-test('with ledger hosts failing, the operator\'s /ledger:go --on a linked machine of the session\'s own task is refused, and starts nothing', plugins, async ($, on) => {
+test('with ledger hosts failing, the operator\'s /ledger:go --on a linked machine of the session\'s own task tries a pick and a move pick, and when both fail moves nothing and starts nothing', plugins, async ($, on) => {
   const goArgv = ['go', 'epic', '--session', 'session-1', '--json']
-  const w = world(on, { [SESSION]: session(CWD, task('epic')), [HOSTS]: hostsFail, [goArgv.join(' ')]: started('epic') }, { cwd: CWD, machines: machines({ launch: launched }) })
+  const w = world(
+    on,
+    {
+      [SESSION]: session(CWD, task('epic')),
+      [LIVE]: wroteLive,
+      [HOSTS]: hostsFail,
+      'dispatch pick epic --json': refused('the store is locked'),
+      'dispatch pick epic --move --json': refused('the store is locked'),
+      [goArgv.join(' ')]: started('epic'),
+    },
+    { cwd: CWD, machines: machines({ launch: launched }) },
+  )
 
   const { text } = await $.command.run({ command: 'ledger:go', args: 'epic --on mini' })
 
+  expect(pickCalls(w)).toEqual([
+    ['dispatch', 'pick', 'epic', '--json'],
+    ['dispatch', 'pick', 'epic', '--move', '--json'],
+  ])
+  expect(text).toContain('Could not check which machine should start epic')
+  expect(text).toContain('the store is locked')
   expect(text).toContain('Nothing was started')
+  expect(moveCalls(w)).toEqual([])
   expect(goCalls(w)).toEqual([])
   expect(w.launches).toEqual([])
 })

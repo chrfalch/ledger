@@ -52,6 +52,7 @@ import { thisHostXcodes } from './this-host.js';
 import { ownNotes, parseRecord, renderRecord, storedText } from './record.js';
 import { githubRepo, remoteKey, repoKey, repoLabel } from './repo-key.js';
 import { runClock, runConsole, runEnv } from './run-io.js';
+import { arriveMoved } from './move.js';
 import { holdsUnmovedLedger } from './unmoved.js';
 import { plural } from './views.js';
 import { prunedFields, shedWorktree } from './worktrees.js';
@@ -78,6 +79,7 @@ import {
   isCheckoutOf,
   keyOf,
   mainsHere,
+  movedHere,
   recordedCheckout,
   standInRepoOf,
   storedMainHere,
@@ -93,6 +95,7 @@ import {
   sameTask,
   taskRef,
   theTask,
+  UNKNOWN_HOST,
   wasChildOf,
   type ChildStatus,
   type ListedChild,
@@ -460,7 +463,8 @@ function promote(context: Context, slug: string, main: string, repo: string): St
  * that now marks the task started; `unparked` the parked status it removed. `packages` names the package folders it cloned
  * from the main checkout, and the install command it ran.
  * `tookOverFrom` is the live claim of another session it took over; `unclaimed` says why the session given was not claimed.
- * `cloned` is the address it cloned the repo from, as this machine had no checkout of it.
+ * `cloned` is the address it cloned the repo from, as this machine had no checkout of it. `movedFrom` is the host that
+ * moved the task here, which this go gave its worktree.
  */
 export type GoResult = {
   slug: string;
@@ -477,6 +481,7 @@ export type GoResult = {
   marked?: { parent: Ref; ledger: string };
   packages: PackagesRestored;
   cloned?: string;
+  movedFrom?: string;
   tookOverFrom?: Claim;
   unclaimed?: string;
   warnings: string[];
@@ -555,7 +560,8 @@ function notGoneHere({ paths, store }: Context, task: Task): string {
   return notOnThisMachine(task);
 }
 
-type GoOptions = { session?: string; takeOver?: boolean; startedBy?: Required<T3Thread> };
+/** `pulled` says this go pulled the store already, as for the clone of another repo it goes on in: a go pulls once at most. */
+type GoOptions = { session?: string; takeOver?: boolean; startedBy?: Required<T3Thread>; pulled?: boolean };
 
 /**
  * Exits 6 when this machine fails a requirement of the task `slug` (D86), by the Xcode versions it has now, as its
@@ -607,11 +613,13 @@ type GoTarget = { chain: Ref[]; picked: Ref; live: Task | undefined; repoOfNamed
 export function goTarget(context: Context, tasks: Task[], named: Ref, key: string | undefined): GoTarget {
   const { cwd, store } = context;
   const task = liveLedger(tasks, named, key === undefined ? repoKey : standInRepoOf(named.main, key));
-  if (task?.elsewhere) fail(notGoneHere(context, task));
+  const moved = task !== undefined && movedHere(store, task);
+  if (task?.elsewhere && !moved) fail(notGoneHere(context, task));
   // A task found by folder name or by the key --repo gave is filed under a key that is not its checkout's, and so are its children without a path.
   const repoOfNamed = task === undefined ? repoKey : standInRepoOf(named.main, keyOf(task));
   let chain: Ref[] = [];
-  if (task !== undefined && namedChildren(task, tasks).length > 0) {
+  // A moved parent is gone to itself, as its worktree comes only with this go; its children wait for the next.
+  if (task !== undefined && !moved && namedChildren(task, tasks).length > 0) {
     const blocked: Blocked[] = [];
     chain = firstToStart(tasks, { task, ref: named }, blocked, [named], repoOfNamed, mainsHere(store, tasks, [named.main])) ?? [];
     if (chain.length === 0 && task.place === 'backlog') {
@@ -640,14 +648,20 @@ export function goTarget(context: Context, tasks: Task[], named: Ref, key: strin
  * `- started by:` Location bullet; a go without it drops that bullet, so a task the operator takes over no longer sends
  * its questions to the thread that started it.
  */
-export function goTask(context: Context, slug: string, repo: GoRepo | undefined, { session, takeOver = false, startedBy }: GoOptions = {}): GoResult {
+export function goTask(context: Context, slug: string, repo: GoRepo | undefined, { session, takeOver = false, startedBy, pulled = false }: GoOptions = {}): GoResult {
   const { cwd, store } = context;
   if (!isReadableSlug(slug)) fail(notASlug(slug));
   const named = { slug, main: repo?.main ?? repoOf(cwd) };
   let tasks = findTasks(store);
   // A live task of another repo, or a retired one of this repo, is refused as found, with no pull. A repo named with
   // --repo is the one meant, so a live task of another repo does not stand in for a pull.
-  if (findNamed(tasks, named).length === 0 && (repo !== undefined || !tasks.some((task) => task.slug === slug && task.place !== 'archive'))) {
+  const missed = findNamed(tasks, named).length === 0 && (repo !== undefined || !tasks.some((task) => task.slug === slug && task.place !== 'archive'));
+  const known = missed ? undefined : liveLedger(tasks, named, repo?.key === undefined ? repoKey : standInRepoOf(named.main, repo.key));
+  // A move to this machine that it has not pulled yet still names the machine the task left. A lost task, one whose
+  // worktree is gone, and one whose record names no host are refused as found: no pull can bring their worktree here.
+  const onOtherMachine = known?.host !== undefined && known.host !== UNKNOWN_HOST;
+  const pulls = !pulled && (missed || onOtherMachine);
+  if (pulls) {
     pullAfterMiss(context.paths);
     tasks = findTasks(store);
   }
@@ -656,27 +670,34 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
   if (others.length === 1) checkBeforeClone(store, tasks, others[0]);
   const clone = live === undefined && repo === undefined ? cloneOfAnotherRepo(context, tasks, picked) : undefined;
   if (clone !== undefined) {
-    const started = goTask(context, picked.slug, clone, { session, takeOver, startedBy });
+    const started = goTask(context, picked.slug, clone, { session, takeOver, startedBy, pulled: pulled || pulls });
     return chain.length === 0 ? started : { ...started, chain };
   }
   const found = live ?? refuseMissing(store, tasks, picked);
-  if (found.elsewhere) fail(notGoneHere(context, found));
+  // The main and worktree a moved task's record names are those of the machine it left.
+  const movedFrom = movedHere(store, found) ? found.ledger.location.moved?.from : undefined;
+  if (found.elsewhere && movedFrom === undefined) fail(notGoneHere(context, found));
   const target = repo === undefined && found.place === 'backlog' ? { slug: picked.slug, main: checkoutToStart(store, found, picked.main) } : picked;
-  if (found.place === 'active' && (found.main === undefined || !samePath(found.main, target.main))) fail(takenText(target.slug, found.worktree, found.file));
-  if (found.place === 'backlog') {
+  if (found.place === 'active' && movedFrom === undefined && (found.main === undefined || !samePath(found.main, target.main))) fail(takenText(target.slug, found.worktree, found.file));
+  if (found.place === 'backlog' || movedFrom !== undefined) {
     requirementsHere(store, found.slug, found.ledger.location, repo?.cloned === undefined ? undefined : `The clone ${repo.main} stays, and no worktree was made.`);
   }
-  const place =
-    found.place === 'active' && found.worktree !== undefined
-      ? { ledger: found.file, worktree: found.worktree, ...(found.branch === undefined ? {} : { branch: found.branch }), promoted: false }
-      : { ...promote(context, target.slug, target.main, found.repo), promoted: true };
   const cwdMain = mainCheckout(cwd);
   const inCwdRepo = cwdMain !== undefined && samePath(cwdMain, target.main);
   // A session stays in its own repo, and its touch and release reach only that repo, so a claim elsewhere would hold until it expires.
   const claimFor = inCwdRepo ? session : undefined;
+  // A move keeps the claim of the machine it left until a go here, which ends the move and takes the claim over in one write.
+  const arrived = movedFrom === undefined ? undefined : arriveMoved(context, found, target.main, claimFor);
+  const place =
+    arrived !== undefined
+      ? { ledger: found.file, worktree: arrived.worktree, branch: arrived.branch, promoted: false }
+      : found.place === 'active' && found.worktree !== undefined
+        ? { ledger: found.file, worktree: found.worktree, ...(found.branch === undefined ? {} : { branch: found.branch }), promoted: false }
+        : { ...promote(context, target.slug, target.main, found.repo), promoted: true };
   const record = place.promoted ? { repo: repoKey(target.main), name: target.slug } : found;
-  const { tookOverFrom } = claimFor === undefined ? {} : claimLedger(context, { slug: target.slug, file: place.ledger, repo: record.repo, name: record.name }, claimFor, { takeOver });
-  if (claimFor === undefined && found.place === 'active') refuseIfHeld(context, found, takeOver);
+  const { tookOverFrom } =
+    arrived ?? (claimFor === undefined ? {} : claimLedger(context, { slug: target.slug, file: place.ledger, repo: record.repo, name: record.name }, claimFor, { takeOver }));
+  if (claimFor === undefined && found.place === 'active' && arrived === undefined) refuseIfHeld(context, found, takeOver);
   const unclaimed = session !== undefined && !inCwdRepo ? `the task is in another repo, so a session in ${target.main} claims it with ledger go ${target.slug}` : undefined;
 
   const { active } = context.store;
@@ -719,19 +740,21 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
     ...(marked === undefined ? {} : { marked }),
     packages,
     ...(repo?.cloned === undefined ? {} : { cloned: repo.cloned }),
+    ...(movedFrom === undefined ? {} : { movedFrom }),
     ...(tookOverFrom === undefined ? {} : { tookOverFrom }),
     ...(unclaimed === undefined ? {} : { unclaimed }),
     warnings: [...warnings, ...installWarnings],
   };
 }
 
-export function goText(context: Context, { main, cloned: clonedFrom, ledger, worktree, branch, base, chain, unparked, marked, packages, tookOverFrom, unclaimed }: GoResult): string {
+export function goText(context: Context, { main, cloned: clonedFrom, ledger, worktree, branch, base, chain, unparked, marked, packages, movedFrom, tookOverFrom, unclaimed }: GoResult): string {
   const { installed } = packages;
   const cloned = clonedText(packages);
   const name = nameFrom(context.cwd);
   return [
     ...(clonedFrom === undefined ? [] : [`cloned   ${clonedFrom} to ${main}`]),
     ...(base === undefined ? [`worktree ${worktree}`, ...(branch === undefined ? [] : [`branch   ${branch}`]), `ledger   ${ledger}`] : startedLines({ worktree, branch: branch ?? '', base, ledger })),
+    ...(movedFrom === undefined ? [] : [`moved    from ${movedFrom}`]),
     ...(chain.length === 0 ? [] : [`chain    ${chain.map(name).join(' ')}`]),
     ...(unparked === undefined ? [] : [`unparked ${unparked.date} — ${unparked.reason}`]),
     ...(marked === undefined ? [] : [`marked   ${marked.ledger}`]),

@@ -171,14 +171,17 @@ export type ClaimResult = { slug: string; ledger: string; claim: Claim; tookOver
 /** `from` names the session this one continues, such as the one before a /clear: its claim passes over with no take-over. */
 export type ClaimOptions = { takeOver: boolean; from?: string };
 
-/** Claims `task` for `session`; refuses with Held while a session other than `session` or `from` holds it live, unless `takeOver`. */
-export function claimLedger(context: Context, task: ClaimedLedger, session: string, { takeOver, from }: ClaimOptions): ClaimResult {
+/**
+ * Claims `task` for `session`; refuses with Held while a session other than `session` or `from` holds it live, unless
+ * `takeOver`. `change`, of the record's text, goes in the same write as the claim, so neither is written without the other.
+ */
+export function claimLedger(context: Context, task: ClaimedLedger, session: string, { takeOver, from }: ClaimOptions, change = (text: string): string => text): ClaimResult {
   return lockedClaim(context, task, claimClock(context.paths.home), ({ text, live, now: at }) => {
     const other = live === undefined || live.session === session || live.session === from ? undefined : live;
     if (other !== undefined && !takeOver) throw new Held(other);
     const time = stamp(at);
     const claim = { session, since: live?.session === session ? live.since : time, active: time };
-    return { result: { slug: task.slug, ledger: task.file, claim, ...(other === undefined ? {} : { tookOverFrom: other }) }, text: inThread(claimed(task, text, claim)) };
+    return { result: { slug: task.slug, ledger: task.file, claim, ...(other === undefined ? {} : { tookOverFrom: other }) }, text: inThread(claimed(task, change(text), claim)) };
   });
 }
 

@@ -7,6 +7,17 @@ argument-hint: <slug> [--new-thread]
 best suited to it. Another plugin does that, and then this text does not run.
 Without such a plugin, the switch goes on here, as below.
 
+`--on <machine>`, which only the operator types, asks another plugin to
+start the task in a new session on that machine. For an active task on this
+machine, that plugin first moves it there with `ledger task move`. Its
+message then starts with `Moved <task> from <this machine> to <machine>`, or
+says the task was moved there already. The plugin shows that message
+itself, and this text does not run. A new session can be reported as
+started and still never run. If the operator says no session for the task
+showed up on that machine, tell them to open one there and type
+`/ledger:go <task>`. The task's record already names that machine, so that
+does the same.
+
 The ledger hook replaces the argument with two or more lines:
 
 ```

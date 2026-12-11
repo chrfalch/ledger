@@ -166,6 +166,21 @@ export function addWorktree(main: string, folder: string, branch: string, commit
   return result.ok ? undefined : result.stderr || 'git worktree add failed';
 }
 
+/** The existing `branch`, checked out in a new worktree; git's error text when that fails. */
+export function checkoutWorktree(main: string, folder: string, branch: string): string | undefined {
+  const result = run(main, ['worktree', 'add', '--quiet', folder, branch]);
+  return result.ok ? undefined : result.stderr || 'git worktree add failed';
+}
+
+/**
+ * Pushes `branch` to the same branch of `remote` and makes that its upstream; git's error text when it fails. It never
+ * asks for credentials on the terminal, which no agent could answer.
+ */
+export function pushBranch(folder: string, remote: string, branch: string): string | undefined {
+  const result = run(folder, ['push', '--quiet', '--set-upstream', remote, `refs/heads/${branch}:refs/heads/${branch}`], { ...runEnv(), GIT_TERMINAL_PROMPT: '0' });
+  return result.ok ? undefined : result.stderr || 'git push failed';
+}
+
 /** Undoes addWorktree; best effort, because it only runs after another failure. */
 export function removeWorktree(main: string, folder: string, branch: string): void {
   run(main, ['worktree', 'remove', '--force', folder]);
@@ -211,6 +226,9 @@ export function commitsAhead(folder: string, base: string, head = 'HEAD'): numbe
   const count = line(folder, 'rev-list', '--count', `${base}..${head}`);
   return count !== undefined && /^\d+$/.test(count) ? Number(count) : undefined;
 }
+
+/** Whether `ref` has `commit` in its history; false also when git does not know `commit`. */
+export const containsCommit = (folder: string, ref: string, commit: string): boolean => run(folder, ['merge-base', '--is-ancestor', commit, ref]).ok;
 
 const porcelain = (folder: string, ...flags: string[]): string[] | undefined => git(folder, 'status', '--porcelain', ...flags)?.split('\n').filter((entry) => entry !== '');
 
