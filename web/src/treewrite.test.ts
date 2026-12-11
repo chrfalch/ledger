@@ -102,6 +102,14 @@ describe('addNewChild', () => {
     });
   });
 
+  test('when the answer to the add is lost, it says it is not known whether the task was added, and to check the board', async () => {
+    const client = fakeClient(OK, { status: 502, body: '<html>Bad gateway</html>' });
+    assert.deepEqual(await addNewChild(REPO, 'fix-login', { slug: 'add-tests', goal: 'g' }, client), {
+      outcome: 'failed',
+      error: 'add-tests was made in the backlog, but it is not known whether it was added as a child of fix-login: ledger serve sent an answer the page cannot read (HTTP 502). Check the board.',
+    });
+  });
+
   test('a partial failure that waits for a person still says so', async () => {
     const client = fakeClient(OK, json(409, { ok: false, error: 'Exit 6.', needsOperator: true }));
     assert.deepEqual(await addNewChild(REPO, 'fix-login', { slug: 'add-tests', goal: 'g' }, client), {

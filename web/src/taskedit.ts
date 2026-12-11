@@ -35,14 +35,10 @@ const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 const either = (words: readonly string[]): string => `${words.slice(0, -1).join(', ')} or ${words.at(-1)}`;
 
-const sameSet = (a: readonly string[], b: readonly string[]): boolean => {
-  const set = new Set(a);
-  return set.size === new Set(b).size && b.every((each) => set.has(each));
-};
-
 /** `given` without blanks, each once, in the order given; labels are lowercased, as the CLI lowers them. */
 const labelsOf = (given: readonly string[]): string[] => [...new Set(given.map((label) => label.trim().toLowerCase()).filter((label) => label !== ''))];
-const requirementsOf = (given: readonly string[]): string[] => [...new Set(given.map((text) => text.trim()).filter((text) => text !== ''))];
+const requirementLines = (given: readonly string[]): string[] => given.map((text) => text.trim()).filter((text) => text !== '');
+const requirementsOf = (given: readonly string[]): string[] => [...new Set(requirementLines(given))];
 
 function labelProblem(labels: readonly string[]): string | undefined {
   const bad = labels.find((label) => !isLabel(label));
@@ -55,7 +51,7 @@ function requirementProblem(requires: readonly string[]): string | undefined {
 }
 
 /** goalText in tools/ledger/write.ts, a module the page cannot load: the ledger would not read such a goal back as the goal. */
-function goalProblem(goal: string): string | undefined {
+export function goalProblem(goal: string): string | undefined {
   const fence = /^(`{3,}|~{3,})(.*)$/.exec(goal);
   const opensFence = fence !== null && !(fence[1].startsWith('`') && fence[2].includes('`'));
   if (!goal.startsWith('#') && !/^<.*>$/.test(goal) && !opensFence) return undefined;
@@ -128,8 +124,9 @@ export function draftWrites(record: TaskRecord, draft: TaskDraft): TaskWrite[] |
   if (badLabel !== undefined) return badLabel;
   if (add.length > 0 || remove.length > 0) writes.push({ word: 'labels', body: { add, remove } });
 
-  const requirements = requirementsOf(draft.requires);
-  if (!sameSet(requirements, record.requires)) {
+  // A stored line can hold a requirement twice, so only a list compare sees one of them removed.
+  if (!same(requirementLines(draft.requires), record.requires)) {
+    const requirements = requirementsOf(draft.requires);
     const badRequirement = requirementProblem(requirements);
     if (badRequirement !== undefined) return badRequirement;
     writes.push({ word: 'requires', body: { requirements } });
@@ -287,6 +284,12 @@ export function failureMessage(failure: ApiFailure | Unavailable): string {
   return failure.outcome === 'needsOperator' ? `${error} The operator needs to settle this at the command line.` : error;
 }
 
+/** Why a discard did not go through, as a person reads it. One whose answer never came may still have deleted the task. */
+export function discardProblem(failure: ApiFailure): string {
+  const message = failureMessage(failure);
+  return failure.outcome === 'failed' ? `${message} It is not known whether the task was deleted. Check the board.` : message;
+}
+
 /** What a write changes, as a person names it. */
 export function writeName(write: TaskWrite): string {
   switch (write.word) {
@@ -314,19 +317,20 @@ export function writeName(write: TaskWrite): string {
 const listed = (names: readonly string[]): string => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 
 /**
- * What a person reads when a save stopped: why, then what went through. A labels write refused after its add went
- * through names the labels it added. A write whose answer never came may have gone through, so it is not called unsaved.
+ * What a person reads when a save stopped: the write that stopped it and why, what that write may have done, then the
+ * writes before it. A write is never called unsaved: one CLI command can change the task before it is refused, as
+ * notes label add writes the labels before it registers them, and a write whose answer never came may have gone
+ * through. A labels write refused after its add went through names the labels it added.
  */
 export function stopLines({ applied, stopped }: WritesRun): string[] {
   if (stopped === undefined) return [];
   const { write, failure } = stopped;
-  const added = failure.outcome === 'failed' ? [] : (failure.added ?? []);
-  const saved = [...applied.map(writeName), ...(added.length === 0 ? [] : [`the new ${added.length === 1 ? 'label' : 'labels'} ${added.join(', ')}`])];
-  const lines = [failureMessage(failure)];
-  if (saved.length > 0) lines.push(`Saved before it stopped: ${listed(saved)}.`);
-  if (failure.outcome === 'failed') lines.push(`It is not known whether this was saved: ${writeName(write)}.`);
-  else if (saved.length === 0) lines.push('Nothing was saved.');
-  return lines;
+  const before = applied.length === 0 ? 'No change was saved before it.' : `Saved before it: ${listed(applied.map(writeName))}.`;
+  if (failure.outcome === 'failed') return [failureMessage(failure), `It is not known whether this was saved: ${writeName(write)}.`, before];
+  const added = failure.added ?? [];
+  const partly =
+    added.length === 0 ? 'It may have changed part of the task before it was refused.' : `It saved the new ${added.length === 1 ? 'label' : 'labels'} ${added.join(', ')} before it was refused.`;
+  return [`The ledger refused ${writeName(write)}: ${failureMessage(failure)}`, partly, before];
 }
 
 /** The writes of one save, in order, and the notes write among them, if any. */
@@ -344,10 +348,15 @@ export function saveWrites(record: TaskRecord, draft: TaskDraft, changes: readon
   return { writes: [...fields, ...notes], notes: notes[0] };
 }
 
+/** Said when staged note changes are dropped, as another writer may have moved the entries they name by number. */
+export const NOTES_DROPPED = 'Your note changes were dropped, as the notes may have moved. Make them again.';
+
+const noteSectionsOf = ({ decisions, constraints, questions, notes }: TaskRecord) => ({ decisions, constraints, questions, notes });
+
 /**
  * How a save ended. `changed`: the task was not as the form opened it, so nothing was written. `stopped`: a write did not
- * go through; `notesKept` says whether the staged note changes are still unsent. `lost`: the writes ran, but the task
- * could not be read after them.
+ * go through; `notesKept` says whether the staged note changes are still unsent and still name the entries they named.
+ * `lost`: the writes ran, but the task could not be read after them.
  */
 export type SaveResult =
   | { outcome: 'saved'; record: TaskRecord }
@@ -373,5 +382,6 @@ export async function saveTask(client: Pick<TaskClient, 'read' | 'writeAll'>, ta
   }
   if (run.stopped === undefined) return { outcome: 'saved', record: after.data };
   const notesSent = save.notes !== undefined && (run.applied.includes(save.notes) || (run.stopped.write === save.notes && run.stopped.failure.outcome === 'failed'));
-  return { outcome: 'stopped', record: after.data, lines: stopLines(run), notesKept: !notesSent };
+  const notesMoved = save.notes !== undefined && !notesSent && !same(noteSectionsOf(after.data), noteSectionsOf(opened));
+  return { outcome: 'stopped', record: after.data, lines: notesMoved ? [...stopLines(run), NOTES_DROPPED] : stopLines(run), notesKept: !notesSent && !notesMoved };
 }

@@ -5,9 +5,11 @@ import { TaskDetail } from './taskboard.tsx';
 import {
   canHold,
   deleteAction,
+  discardProblem,
   draftOf,
   failureMessage,
   KINDS,
+  NOTES_DROPPED,
   noteWrites,
   rebaseDraft,
   saveTask,
@@ -140,7 +142,6 @@ function TaskEditor({ name, status, onClose, onDeleted }: EditorProps & { status
 }
 
 const CHANGED = 'The task changed elsewhere since you opened it, so nothing was saved. The form shows it as it is now, with your edits kept.';
-const NOTES_DROPPED = 'Your note changes were dropped, as the notes may have moved. Make them again.';
 
 /** What a person reads of a save that ended, and whether it went wrong. `staged` says the person had note changes staged. */
 function resultLines(result: SaveResult, staged: boolean): { lines: string[]; failed: boolean } {
@@ -263,8 +264,8 @@ function TaskForm({ name, initial, onClose, onDeleted, onLost }: FormProps) {
         <div className="editor-footer">
           {message?.failed && (
             <div className="edit-problem" role="alert">
-              {message.lines.map((line) => (
-                <p key={line}>{line}</p>
+              {message.lines.map((line, index) => (
+                <p key={index}>{line}</p>
               ))}
             </div>
           )}
@@ -340,7 +341,6 @@ const SECTIONS: { section: NoteSection; title: string; entries: (record: TaskRec
 const addedDetail = (change: Extract<NoteChange, { add: NoteSection }>): string =>
   change.add === 'decision' ? `New · Because ${change.because} · ${change.tag}` : change.add === 'constraint' ? `New · From ${change.source}` : 'New';
 
-/** The decisions, constraints, questions and notes of the task, with the removes and adds the person has made but not saved. */
 const stagedKeys = new WeakMap<NoteChange, number>();
 let lastStagedKey = 0;
 
@@ -351,6 +351,7 @@ function stagedKey(change: NoteChange): number {
   return key;
 }
 
+/** The decisions, constraints, questions and notes of the task, with the removes and adds the person has made but not saved. */
 function NoteSections({ record, changes, onChange }: { record: TaskRecord; changes: NoteChange[]; onChange: (changes: NoteChange[]) => void }) {
   const [adding, setAdding] = useState<NoteSection>();
   const [backFromAdder, setBackFromAdder] = useFocusOnce<NoteSection>();
@@ -526,11 +527,14 @@ function DeleteSection({ name, status, busy, onBusy = () => {}, onDeleted }: Del
     onBusy(true);
     const result = await pageClient.write(name, write);
     // With the editor gone, the panel may show another task now, which onDeleted would clear.
-    if (!mounted.current) return postNotice(`${name.slug}: ${result.outcome === 'ok' ? 'Deleted.' : `Not deleted. ${failureMessage(result)}`}`, result.outcome !== 'ok');
+    if (!mounted.current) {
+      const notice = result.outcome === 'ok' ? 'Deleted.' : result.outcome === 'failed' ? discardProblem(result) : `Not deleted. ${discardProblem(result)}`;
+      return postNotice(`${name.slug}: ${notice}`, result.outcome !== 'ok');
+    }
     setDeleting(false);
     onBusy(false);
     if (result.outcome === 'ok') onDeleted();
-    else setProblem(failureMessage(result));
+    else setProblem(discardProblem(result));
   };
   const cancel = () => {
     setConfirming(false);

@@ -160,6 +160,39 @@ test('discarding a backlog task asks first: Cancel writes nothing, Delete runs t
   assert.deepEqual(run.lastWrite(), { args: ['task', 'discard', '--json', '--', 'tidy-docs'], kind: 'write', cwd: MAIN });
 });
 
+test('a discard whose answer is lost says it is not known whether the task was deleted, and to check the board', async (t) => {
+  const run = editorRunner();
+  const page = await editing(t, run, 'tidy-docs');
+  await page.route('**/discard', (route) => route.abort());
+  await page.getByRole('button', { name: 'Discard' }).click();
+  const confirm = page.getByRole('alertdialog', { name: 'Discard tidy-docs' });
+  await confirm.getByRole('button', { name: 'Delete' }).click();
+  await confirm.getByRole('alert').getByText('It is not known whether the task was deleted. Check the board.', { exact: false }).waitFor();
+  assert.equal(await page.getByText('not deleted', { exact: false }).count(), 0);
+});
+
+test('parking a backlog task keeps it in the backlog, so it can still be discarded, and so does unparking it', async (t) => {
+  const run = editorRunner();
+  const page = await editing(t, run, 'tidy-docs');
+  const form = page.getByRole('form', { name: 'Edit tidy-docs' });
+  await form.getByRole('radio', { name: 'Parked' }).check();
+  await form.getByRole('textbox', { name: 'Reason' }).fill('Later.');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await form.getByRole('status').getByText('Saved.').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Discard' }).count(), 1, 'parked');
+  await form.getByRole('radio', { name: 'Not held' }).check();
+  await form.getByRole('button', { name: 'Save' }).click();
+  await form.getByRole('status').getByText('Saved.').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Discard' }).count(), 1, 'unparked');
+  assert.deepEqual(
+    run.writes().map((args) => args.slice(0, 2)),
+    [
+      ['task', 'park'],
+      ['task', 'unpark'],
+    ],
+  );
+});
+
 test('an active task shows the retire command to copy, and no discard button', async (t) => {
   const run = editorRunner();
   const page = await editing(t, run);
@@ -206,8 +239,9 @@ test('a write the CLI refuses shows its error, and names the writes that went th
   await form.getByRole('textbox', { name: 'Reason' }).fill('Later.');
   await form.getByRole('button', { name: 'Save' }).click();
   const alert = form.getByRole('alert');
-  await alert.getByText(`ledger task park exited 1: ${error}`).waitFor();
-  await alert.getByText('Saved before it stopped: the goal.').waitFor();
+  await alert.getByText(`The ledger refused parking the task: ledger task park exited 1: ${error}`).waitFor();
+  await alert.getByText('It may have changed part of the task before it was refused.').waitFor();
+  await alert.getByText('Saved before it: the goal.').waitFor();
   await until(() => run.writes().length === 2, 'the edit and the park');
   assert.equal(await form.getByRole('textbox', { name: 'Reason' }).inputValue(), 'Later.', 'what was not saved stays in the form');
 });
@@ -219,8 +253,10 @@ test('a write that needs the operator says it must be settled at the command lin
   const form = page.getByRole('form', { name: 'Edit fix-login' });
   await form.getByRole('combobox', { name: 'Kind' }).selectOption('investigation');
   await form.getByRole('button', { name: 'Save' }).click();
-  await form.getByRole('alert').getByText(`ledger task edit exited 6: ${error} The operator needs to settle this at the command line.`).waitFor();
-  await form.getByRole('alert').getByText('Nothing was saved.').waitFor();
+  const alert = form.getByRole('alert');
+  await alert.getByText(`The ledger refused the kind: ledger task edit exited 6: ${error} The operator needs to settle this at the command line.`).waitFor();
+  await alert.getByText('No change was saved before it.').waitFor();
+  assert.equal(await alert.getByText('Nothing was saved').count(), 0, 'the refused command may have written part of the task');
 });
 
 test('a task whose ledger has no record says the page cannot change it', async (t) => {
@@ -259,6 +295,32 @@ test('a task changed elsewhere since the form opened is not saved: the form show
   assert.deepEqual(run.writes(), [['task', 'edit', '--goal=Users can log in again.', '--json', '--', ref('fix-login')]]);
 });
 
+test('a save stopped at a field write, after the notes changed elsewhere, drops the staged note changes and says so', async (t) => {
+  const run = editorRunner({
+    answer: (args) => {
+      if (args[1] !== 'park') return undefined;
+      // A session adds a note at the top while the save runs, so note 1 names another note in the record read after the stop.
+      run.records.get('fix-login')?.notes.unshift({ text: 'Written by a session.', removable: true });
+      return refusal('The task is claimed by another session.');
+    },
+  });
+  const page = await editing(t, run);
+  const form = page.getByRole('form', { name: 'Edit fix-login' });
+  await form.getByRole('radio', { name: 'Parked' }).check();
+  await form.getByRole('textbox', { name: 'Reason' }).fill('Later.');
+  await form.getByRole('button', { name: 'Remove note 1' }).click();
+  await form.getByRole('button', { name: 'Save' }).click();
+  const alert = form.getByRole('alert');
+  await alert.getByText('Your note changes were dropped', { exact: false }).waitFor();
+  await alert.getByText('The ledger refused parking the task', { exact: false }).waitFor();
+  await form.getByRole('list', { name: 'Notes' }).getByText('Written by a session.').waitFor();
+  assert.equal(await form.getByRole('button', { name: 'Undo remove note 1' }).count(), 0, 'the staged remove is dropped');
+  assert.deepEqual(
+    run.writes().map((args) => args.slice(0, 2)),
+    [['task', 'park']],
+  );
+});
+
 test('a labels write whose remove is refused after its add went through lists the added label as saved', async (t) => {
   const run = editorRunner({ answer: (args) => (args[1] === 'label' && args[2] === 'remove' ? refusal('stale is not a label of fix-login.') : undefined) });
   const page = await editing(t, run);
@@ -267,8 +329,8 @@ test('a labels write whose remove is refused after its add went through lists th
   await form.getByRole('textbox', { name: 'Add a label' }).fill('android');
   await form.getByRole('textbox', { name: 'Add a label' }).press('Enter');
   await form.getByRole('button', { name: 'Save' }).click();
-  await form.getByRole('alert').getByText('Saved before it stopped: the new label android.').waitFor();
-  assert.equal(await form.getByText('Nothing was saved.').count(), 0);
+  await form.getByRole('alert').getByText('It saved the new label android before it was refused.').waitFor();
+  assert.equal(await form.getByText('Nothing was saved').count(), 0);
   assert.deepEqual(
     run.writes().map((args) => args.slice(0, 3)),
     [
@@ -409,6 +471,19 @@ test('editing the requirements runs task requires with the whole list, and a sto
   await form.getByRole('button', { name: 'Remove requirement swift>=6' }).click();
   await form.getByRole('textbox', { name: 'Add a requirement' }).fill('xcode>=27.3');
   await form.getByRole('textbox', { name: 'Add a requirement' }).press('Enter');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await form.getByRole('status').getByText('Saved.').waitFor();
+  assert.deepEqual(run.writes(), [['task', 'requires', '--json', '--', ref('fix-login'), 'xcode>=27.3']]);
+});
+
+test('removing one of a requirement stored twice removes only that one, and Save writes the one left', async (t) => {
+  const run = editorRunner();
+  const stored = run.records.get('fix-login');
+  if (stored) stored.requires = ['xcode>=27.3', 'xcode>=27.3'];
+  const page = await editing(t, run);
+  const form = page.getByRole('form', { name: 'Edit fix-login' });
+  await form.getByRole('button', { name: 'Remove requirement xcode>=27.3' }).first().click();
+  assert.equal(await form.getByRole('list', { name: 'Requirements' }).getByRole('listitem').count(), 1);
   await form.getByRole('button', { name: 'Save' }).click();
   await form.getByRole('status').getByText('Saved.').waitFor();
   assert.deepEqual(run.writes(), [['task', 'requires', '--json', '--', ref('fix-login'), 'xcode>=27.3']]);

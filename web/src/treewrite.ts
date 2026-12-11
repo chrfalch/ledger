@@ -23,7 +23,12 @@ export async function addNewChild(repo: string, parent: string, task: { slug: st
   const made = await client.create(repo, { slug, goal: task.goal.trim() });
   if (made.outcome !== 'ok') return made;
   const added = await client.post(addChildRequest(repo, parent, slug));
-  return added.outcome === 'ok' ? added : { ...added, error: `${slug} was made in the backlog, but it was not added as a child of ${parent}: ${added.error}` };
+  if (added.outcome === 'ok') return added;
+  const error =
+    added.outcome === 'failed'
+      ? `${slug} was made in the backlog, but it is not known whether it was added as a child of ${parent}: ${added.error} Check the board.`
+      : `${slug} was made in the backlog, but it was not added as a child of ${parent}: ${added.error}`;
+  return { ...added, error };
 }
 
 const isLive = ({ status }: { status: string }) => status !== 'retired';

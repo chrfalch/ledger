@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import { Failure } from '../../tools/ledger/failure.ts';
+import { goalText } from '../../tools/ledger/write.ts';
 import {
   canHold,
   deleteAction,
+  discardProblem,
   draftOf,
   draftWrites,
   failureMessage,
+  goalProblem,
   newTaskBody,
+  NOTES_DROPPED,
   noteWrites,
   rebaseDraft,
   saveTask,
@@ -147,8 +152,19 @@ describe('draftWrites', () => {
     assert.deepEqual(edited({ requires: [] }), [{ word: 'requires', body: { requirements: [] } }]);
   });
 
-  test('the same requirements in another order, or repeated, is no change', () => {
-    assert.deepEqual(edited({ requires: ['xcode>=27.3', ' xcode>=27.3'] }), []);
+  test('white space around a requirement is no change', () => assert.deepEqual(edited({ requires: [' xcode>=27.3 '] }), []));
+
+  test('requirements are compared as a list: another order is a change', () => {
+    const from = record({ requires: ['xcode>=27.3', 'xcode=28'] });
+    assert.deepEqual(edited({ requires: ['xcode=28', 'xcode>=27.3'] }, from), [{ word: 'requires', body: { requirements: ['xcode=28', 'xcode>=27.3'] } }]);
+  });
+
+  test('a stored requirement given twice is no change while both stay', () => {
+    assert.deepEqual(edited({}, record({ requires: ['xcode>=27.3', 'xcode>=27.3'] })), []);
+  });
+
+  test('removing one of a stored requirement given twice writes the one left', () => {
+    assert.deepEqual(edited({ requires: ['xcode>=27.3'] }, record({ requires: ['xcode>=27.3', 'xcode>=27.3'] })), [{ word: 'requires', body: { requirements: ['xcode>=27.3'] } }]);
   });
 
   test('the next step writes a notes item that takes the text after --', () => {
@@ -399,6 +415,18 @@ describe('deleteAction', () => {
   }
 });
 
+describe('discardProblem', () => {
+  test('a refusal is the error of the server', () => {
+    assert.equal(discardProblem({ outcome: 'refused', status: 422, error: 'tidy-docs has notes.' }), 'tidy-docs has notes.');
+  });
+
+  test('a discard whose answer never came says it is not known whether the task was deleted, and to check the board', () => {
+    const problem = discardProblem({ outcome: 'failed', error: 'Could not reach ledger serve: offline.' });
+    assert.equal(problem, 'Could not reach ledger serve: offline. It is not known whether the task was deleted. Check the board.');
+    assert.doesNotMatch(problem, /not deleted/i);
+  });
+});
+
 describe('newTaskBody', () => {
   test('a slug and goal make the body', () => assert.deepEqual(newTaskBody({ slug: 'new-task', goal: ' Do  it. ' }), { slug: 'new-task', goal: 'Do it.' }));
 
@@ -431,6 +459,22 @@ describe('newTaskBody', () => {
   }
 
   test('takes a goal with backticks in a fence that is no fence', () => assert.equal(typeof newTaskBody({ slug: 'new-task', goal: '```a`b' }), 'object'));
+
+  describe('the goal rule copied from goalText in tools/ledger/write.ts', () => {
+    const cliRefuses = (goal: string): boolean => {
+      try {
+        goalText(goal);
+        return false;
+      } catch (error) {
+        if (error instanceof Failure) return true;
+        throw error;
+      }
+    };
+
+    for (const goal of ['', 'Users cannot log in.', 'Fix #12 on the login page.', '#x', '# Heading', '```', '```ts', '~~~', '~~~ md', '```a`b', '<placeholder>', '<a> and <b>', 'Use <b> tags.']) {
+      test(`agrees with the CLI on ${JSON.stringify(goal)}`, () => assert.equal(goalProblem(goal) !== undefined, cliRefuses(goal)));
+    }
+  });
   test('refuses a kind that is none', () => assert.match(refusal(newTaskBody({ slug: 'new-task', goal: 'Do it.', kind: 'bug' })), /code, docs or investigation/));
   test('refuses a label that is none', () => assert.match(refusal(newTaskBody({ slug: 'new-task', goal: 'Do it.', labels: ['a b'] })), /"a b"/));
   test('refuses a requirement that is none', () => assert.match(refusal(newTaskBody({ slug: 'new-task', goal: 'Do it.', requires: ['swift>=6'] })), /"swift>=6"/));
@@ -547,28 +591,69 @@ describe('saveTask', () => {
     assert.equal(await kept(NOTES, refused), true);
     assert.equal(await kept(NOTES, { outcome: 'failed', error: 'offline' }), false, 'a notes write whose outcome is not known may have gone through');
   });
+
+  test('a stop before the notes write drops the note changes, and says so, when the notes read after it differ from those the form opened with', async () => {
+    const refused = { outcome: 'refused', status: 422, error: 'No.' } as const;
+    const stopsAtEdit = () => ({ applied: [], stopped: { write: EDIT, failure: refused } });
+    const sections: Partial<TaskRecord>[] = [
+      { notes: [{ text: 'New from a session.', number: 1, removable: true }, ...opened.notes.map((note) => ({ ...note, number: 2 }))] },
+      { decisions: [{ text: 'Keep it.', reason: 'it works', tag: 'observed', number: 1 }] },
+      { constraints: [{ text: 'No new dependencies.', source: 'the operator', number: 1 }] },
+      { questions: [{ id: 1, text: 'Which port?', number: 1 }] },
+    ];
+    for (const moved of sections) {
+      const saved = await saveTask(stubClient([ok(opened), ok({ ...opened, goal: 'Other.', ...moved })], stopsAtEdit).client, TASK, opened, save);
+      if (saved.outcome !== 'stopped') return assert.fail(saved.outcome);
+      assert.equal(saved.notesKept, false, JSON.stringify(moved));
+      assert.equal(saved.lines.at(-1), NOTES_DROPPED);
+    }
+
+    const otherFields = await saveTask(stubClient([ok(opened), ok({ ...opened, goal: 'Other.', labels: ['web'] })], stopsAtEdit).client, TASK, opened, save);
+    if (otherFields.outcome !== 'stopped') return assert.fail(otherFields.outcome);
+    assert.equal(otherFields.notesKept, true, 'a change outside the note sections keeps them');
+    assert.ok(!otherFields.lines.includes(NOTES_DROPPED));
+
+    const noNotes = await saveTask(stubClient([ok(opened), ok({ ...opened, ...sections[0] })], stopsAtEdit).client, TASK, opened, { writes: [EDIT], notes: undefined });
+    assert.ok(noNotes.outcome === 'stopped' && !noNotes.lines.includes(NOTES_DROPPED), 'with no note changes staged, none are dropped');
+  });
 });
 
 describe('stopLines', () => {
-  test('a labels write refused after its add went through lists the labels it added as saved', () => {
-    const run: WritesRun = { applied: [EDIT], stopped: { write: LABELS, failure: { outcome: 'refused', status: 422, error: 'stale is not a label. The add before it went through.', added: ['android'] } } };
-    assert.deepEqual(stopLines(run), ['stale is not a label. The add before it went through.', 'Saved before it stopped: the goal and the new label android.']);
+  const PARK: TaskWrite = { word: 'park', body: { reason: 'Later.' } };
+
+  test('a refused write is named with its error, and the writes before it as saved', () => {
+    const run: WritesRun = { applied: [EDIT, LABELS], stopped: { write: PARK, failure: { outcome: 'refused', status: 422, error: 'The task is claimed.' } } };
+    assert.deepEqual(stopLines(run), [
+      'The ledger refused parking the task: The task is claimed.',
+      'It may have changed part of the task before it was refused.',
+      'Saved before it: the goal and the labels.',
+    ]);
   });
 
-  test('with only the add of the labels saved, it still never says nothing was saved', () => {
-    const run: WritesRun = { applied: [], stopped: { write: LABELS, failure: { outcome: 'needsOperator', error: 'Settle it.', added: ['android', 'web'] } } };
-    const lines = stopLines(run);
-    assert.equal(lines.at(-1), 'Saved before it stopped: the new labels android, web.');
-    assert.ok(!lines.includes('Nothing was saved.'));
-  });
-
-  test('a write whose outcome is not known says so, and not that nothing was saved', () => {
-    const run: WritesRun = { applied: [], stopped: { write: LABELS, failure: { outcome: 'failed', error: 'Could not reach ledger serve: offline.' } } };
-    assert.deepEqual(stopLines(run), ['Could not reach ledger serve: offline.', 'It is not known whether this was saved: the labels.']);
-  });
-
-  test('a refusal of the first write says nothing was saved', () => {
+  test('a refusal of the first write says no change was saved before it, and never that nothing was saved, as one command can write part of the task before it is refused', () => {
     const run: WritesRun = { applied: [], stopped: { write: EDIT, failure: { outcome: 'refused', status: 422, error: 'No.' } } };
-    assert.deepEqual(stopLines(run), ['No.', 'Nothing was saved.']);
+    const lines = stopLines(run);
+    assert.deepEqual(lines, ['The ledger refused the goal: No.', 'It may have changed part of the task before it was refused.', 'No change was saved before it.']);
+    assert.ok(lines.every((line) => !/^Nothing was saved/.test(line)));
+  });
+
+  test('a refusal that needs the operator is named the same way, with what the operator must do', () => {
+    const run: WritesRun = { applied: [], stopped: { write: EDIT, failure: { outcome: 'needsOperator', error: 'Two ledgers have the slug.' } } };
+    assert.equal(stopLines(run)[0], 'The ledger refused the goal: Two ledgers have the slug. The operator needs to settle this at the command line.');
+  });
+
+  test('a labels write refused after its add went through names the labels it added', () => {
+    const run: WritesRun = { applied: [EDIT], stopped: { write: LABELS, failure: { outcome: 'refused', status: 422, error: 'stale is not a label.', added: ['android'] } } };
+    assert.deepEqual(stopLines(run), ['The ledger refused the labels: stale is not a label.', 'It saved the new label android before it was refused.', 'Saved before it: the goal.']);
+  });
+
+  test('a labels write that added several labels names each', () => {
+    const run: WritesRun = { applied: [], stopped: { write: LABELS, failure: { outcome: 'needsOperator', error: 'Settle it.', added: ['android', 'web'] } } };
+    assert.equal(stopLines(run)[1], 'It saved the new labels android, web before it was refused.');
+  });
+
+  test('a write whose outcome is not known says so, and names the writes before it', () => {
+    const run: WritesRun = { applied: [EDIT], stopped: { write: LABELS, failure: { outcome: 'failed', error: 'Could not reach ledger serve: offline.' } } };
+    assert.deepEqual(stopLines(run), ['Could not reach ledger serve: offline.', 'It is not known whether this was saved: the labels.', 'Saved before it: the goal.']);
   });
 });

@@ -33,10 +33,17 @@ export function ListField({ label, item, items, onChange, normalise = (text) => 
       <legend className="edit-label">{label}</legend>
       {items.length > 0 && (
         <ul className={`list-field-items ${look}`} aria-label={label}>
-          {items.map((value) => (
-            <li key={value}>
+          {items.map((value, index) => (
+            // A stored list can hold a value twice; each copy keeps its own key.
+            <li key={`${items.slice(0, index).filter((each) => each === value).length} ${value}`}>
               <span>{value}</span>
-              <button type="button" className="remove-item" aria-label={`Remove ${item} ${value}`} title={`Remove ${value}`} onClick={() => onChange(items.filter((each) => each !== value))}>
+              <button
+                type="button"
+                className="remove-item"
+                aria-label={`Remove ${item} ${value}`}
+                title={`Remove ${value}`}
+                onClick={() => onChange(items.filter((_, at) => at !== index))}
+              >
                 ×
               </button>
             </li>

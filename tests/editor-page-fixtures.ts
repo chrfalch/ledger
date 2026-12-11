@@ -108,12 +108,16 @@ export function editorRunner({ answer }: { answer?: (args: string[]) => CliRun |
     notes: stored.notes.map((entry, index) => ({ ...entry, number: index + 1 })),
   });
 
-  /** Moves the active task `slug` to `state`, as task park, block, unpark and unblock do. */
+  /**
+   * Moves the task `slug` to `state`, as task park, block, unpark and unblock do. A backlog task keeps the status
+   * backlog, as `ledger show` gives a task's place before its state (taskStatus in tools/ledger/tasks.ts).
+   */
   const setState = (slug: string, state: ActiveState, hold: Pick<Stored, 'parkedReason' | 'blockedOn'> = { parkedReason: null, blockedOn: null }): void => {
     const record = records.get(slug);
     const listed = rows.get(slug);
-    if (record) Object.assign(record, { status: state, state, ...hold });
-    if (listed) listed.status = state;
+    const status = listed?.place === 'backlog' ? 'backlog' : state;
+    if (record) Object.assign(record, { status, state, ...hold });
+    if (listed) listed.status = status;
   };
 
   const applyNotes = (record: Stored, items: string[][]): void => {
