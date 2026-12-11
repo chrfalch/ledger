@@ -178,7 +178,7 @@ function collection(root: string, legacyMarkdown = true): FileCollection {
     if (found === undefined) return undefined;
     const { record, created } = storedIn(file, found.text);
     const birthtimeMs = created === undefined ? found.birthtimeMs : Date.parse(created);
-    return { repo, name, location: file, mtimeMs: found.mtimeMs, birthtimeMs, text: renderRecord(record) };
+    return { repo, name, location: file, mtimeMs: found.mtimeMs, birthtimeMs, text: renderRecord(record), ...(file.endsWith(RECORD) ? { record } : {}) };
   };
   const hidesMarkdown = (repo: string, name: string): boolean => {
     const { record, markdown } = files(repo, name);

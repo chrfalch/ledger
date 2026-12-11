@@ -588,9 +588,11 @@ interface DetailProps {
   selected: string | undefined;
   onSelect: (slug: string | undefined) => void;
   onOnlyParent: (slug: string) => void;
+  /** Controls shown under the task's title. */
+  actions?: ReactNode;
 }
 
-export function TaskDetail({ repo, board, boards, selected, onSelect, onOnlyParent }: DetailProps) {
+export function TaskDetail({ repo, board, boards, selected, onSelect, onOnlyParent, actions }: DetailProps) {
   const ref = useRef<HTMLElement>(null);
   const edit = useTreeEdit(repo, board.tasks, selected);
   useEffect(() => {
@@ -650,6 +652,7 @@ export function TaskDetail({ repo, board, boards, selected, onSelect, onOnlyPare
   return (
     <aside ref={ref} className="detail">
       <h2>{task.title || task.slug}</h2>
+      {actions}
       <dl className="facts">
         <dt>Task</dt>
         <dd>

@@ -214,6 +214,8 @@ ledger serve --port 8080
 
 Open http://127.0.0.1:7420/ for the task board. The first open builds the page,
 which needs Node 20.19+ or 22.12+.
+You can also edit and make tasks there; see
+[Editing a task in the page](docs/usage.md#editing-a-task-in-the-page).
 
 It listens on 127.0.0.1 only. A request whose `Host` header is not
 `127.0.0.1:<port>` or `localhost:<port>` gets 403. This stops a web page that
@@ -223,7 +225,7 @@ points its own name at 127.0.0.1 from reading your tasks.
 |---|---|
 | `GET /health` | `{"ok":true,…}` with the server's process id, start time and number of open event streams. |
 | `GET /tasks` | What `ledger list --archived --json` prints. |
-| `GET /tasks/<repo>/<slug>` | What `ledger show <slug> --repo <repo> --json` prints. Write the repo key URL-encoded, such as `github.com%2Fme%2Fapp`. |
+| `GET /tasks/<repo>/<slug>` | What `ledger show <slug> --repo <repo> --json` prints. Its `record` field holds the fields the page can edit, or `null` for a ledger in the old Markdown form. Write the repo key URL-encoded, such as `github.com%2Fme%2Fapp`. |
 | `GET /trees/<slug>` | What `ledger tree show <slug> --json` prints. |
 | `GET /events` | A stream of Server-Sent Events: `hello` with the task list when the stream opens, `snapshot` with the task list each time it changes, `pr` when a PR changes state, and `write` for each write the server runs. |
 | `GET /tasks/<repo>/<slug>/dispatch` | What `ledger dispatch pick` prints for the task: the machine it would start on. It writes nothing. |

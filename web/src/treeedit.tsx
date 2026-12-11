@@ -7,17 +7,14 @@ import {
   dependencyChoices,
   dependsAfterAdding,
   dependsRequest,
-  postWrite,
   reflects,
   type Expected,
   type TaskName,
-  type WriteRequest,
-  type WriteResult,
 } from './treewrite.ts';
+import { pageClient, type ApiFailure, type ApiResult, type WriteRequest } from './writeapi.ts';
 
 type Section = 'waits' | 'children';
-type Failure = Extract<WriteResult, { ok: false }>;
-type Notice = { section: Section; failure: Failure } | { section: Section; stale: true };
+type Notice = { section: Section; failure: ApiFailure } | { section: Section; stale: true };
 type Pending = { slug: string; section: Section; expected: Expected };
 
 /** How long a section waits for the snapshot that shows its write before it lets go and says the board is behind. */
@@ -31,7 +28,7 @@ export interface TreeEdit {
   /** Whether a section's controls are held: a write runs, or the board does not show the section's last write yet. */
   held: (section: Section) => boolean;
   /** Runs one write, unless one runs already; false when it did not go through. */
-  run: (section: Section, write: () => Promise<WriteResult>, expected: Expected) => Promise<boolean>;
+  run: (section: Section, write: () => Promise<ApiResult>, expected: Expected) => Promise<boolean>;
   send: (section: Section, request: WriteRequest, expected: Expected) => Promise<boolean>;
   /** What a section shows under its controls. */
   status: (section: Section) => 'running' | 'pending' | Notice | undefined;
@@ -95,15 +92,15 @@ export function useTreeEdit(repo: string, tasks: readonly BoardTask[], slug: str
     runningNow.current = true;
     setRunning({ slug, section });
     setNotice(undefined);
-    let result: WriteResult;
+    let result: ApiResult;
     try {
       result = await write();
     } finally {
       runningNow.current = false;
       setRunning(undefined);
     }
-    if (!mounted.current) return result.ok;
-    if (!result.ok) {
+    if (!mounted.current) return result.outcome === 'ok';
+    if (result.outcome !== 'ok') {
       if (slugNow.current === slug) setNotice({ section, failure: result });
       return false;
     }
@@ -124,7 +121,7 @@ export function useTreeEdit(repo: string, tasks: readonly BoardTask[], slug: str
     repo,
     held: (section) => running !== undefined || waiting(section),
     run,
-    send: (section, request, expected) => run(section, () => postWrite(request), expected),
+    send: (section, request, expected) => run(section, () => pageClient.post(request), expected),
     status: (section) => (running !== undefined && running.slug === slug && running.section === section ? 'running' : waiting(section) ? 'pending' : notice?.section === section ? notice : undefined),
     dismiss: () => setNotice(undefined),
   };
@@ -146,7 +143,7 @@ export function WriteStatus({ edit, section }: { edit: TreeEdit; section: Sectio
       {'failure' in status ? (
         <div>
           <p>{status.failure.error}</p>
-          {status.failure.needsOperator && <p className="write-error-note">A person must act on this in Ledger first; trying again will not help.</p>}
+          {status.failure.outcome === 'needsOperator' && <p className="write-error-note">A person must act on this in Ledger first; trying again will not help.</p>}
         </div>
       ) : (
         <div>

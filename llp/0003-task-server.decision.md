@@ -772,6 +772,162 @@ So a reload or a shared link opens the panel as it was. Any other value reads
 as no key.
 [observed] (web/src/layout.tsx, web/src/taskapp.tsx, web/src/urlstate.ts)
 
+### Editing a task in the page
+
+The detail panel has an Edit button on every task that is not retired. It
+turns the panel into the task's editor: its goal, kind, labels, requirements,
+next step, park or block, and its decisions, constraints, questions and
+notes. A New task button in the toolbar makes a backlog task. [observed]
+(web/src/taskeditor.tsx, web/src/newtask.tsx) The calls below were made on
+2026-12-11.
+
+`ledger show --json` gives a `record` field with the fields a person can
+change: `goal`, `kind`, `status`, `state`, `labels`, `requires`, `next`,
+`decisions`, `constraints`, `questions`, `notes`, `parkedReason`,
+`blockedOn` and `place`. `status` is where the task is kept, so a backlog task is
+`backlog`. `state` is the task's state as `stateOf` in tools/ledger/states.ts
+gives it, so a backlog task parked without a reason is `parked`. `requires`
+holds each stored `- requires:` line as it is, a line that does not read
+too, so the editor shows it and a person can remove it. Each
+entry of the four note sections carries `number`, the 1-based number that
+`ledger notes remove` takes. A note also carries `removable`. It is false for
+a copied heading, which starts with `#`, and for the note that says the
+task was revived from an archive copy, because `ledger notes remove` refuses
+both. For a legacy Markdown ledger, `record` is null, and the page says to
+change that task with the CLI. The ledger is stored as records, so the page
+reads fields and never parses Markdown, and only the store can tell a record
+from a legacy ledger. [observed] (`shownRecord` in tools/ledger/show.ts)
+[confirmed] (tests/ledger-core-json.test.ts,
+tests/ledger-core-sqlite.test.ts)
+
+The form shows each requirement once, in the order first given, as `task
+requires` stores them. So the list it shows is the list Save sends. A stored
+list that holds a requirement twice is no change until the person changes
+the list. [observed] (`requirementsOf` in tools/ledger/requires.ts)
+[confirmed] (`draftOf` and `draftWrites` in web/src/taskedit.ts,
+web/src/taskedit.test.ts, tests/ledger-serve-editor.test.ts)
+
+The editor adds no route. It writes only through the routes of What the
+server writes above, so every check and refusal there applies to it. The page
+has one client of those routes, web/src/writeapi.ts. The editor and the tree
+controls both post through it, with the same header and the same reading of
+a refusal, a refusal that needs the operator, and a request with no answer.
+[observed] (web/src/writeapi.ts, web/src/treewrite.ts) Before any request,
+the page checks the CLI's own rules: each label, the kind, each requirement,
+the slug and goal of a new task, and that only an active task is parked or
+blocked. tools/ledger/states.ts lets only an active task become parked or
+blocked. The page goes by `state`, not `status`: a backlog task with no
+status line is active and can be parked, and a waiting one cannot. A draft
+that breaks a rule sends nothing,
+and the page says why. The CLI stays the authority: the page's checks only
+spare a person a refused request. [confirmed] (web/src/taskedit.test.ts)
+
+One Save first reads the task again. A staged note removal names its entry
+by number, and another writer, such as a session, can move that number to
+another entry. So when the record differs from the one the form opened with,
+Save writes nothing. The page says the task changed elsewhere and reloads the
+form with the new record. It keeps each field the person changed, except a
+park or block that the task's state no longer allows, as when it is waiting now.
+The page names that edit, with its text, and says why it was dropped. It
+drops the staged note changes too, saying so. [confirmed] (`saveTask` and
+`rebaseDraft` in web/src/taskedit.ts, web/src/taskedit.test.ts,
+tests/ledger-serve-editor.test.ts)
+
+Then it runs the writes of the fields, then one `notes` write, one request
+at a time. The `notes` write holds the staged note changes, then a changed
+next step. `notes batch` makes all its items or none, so a refused note
+change does not leave the next step saved. Save stops at the first write
+that does not go through. There is no rollback, because each write is its
+own CLI command. So
+the page names the write that stopped it, with its error, and the writes that
+went through before it. It never says the write that stopped it saved
+nothing: one CLI command can change the task before it is refused, as
+`notes label add` writes the labels before it registers them. A labels
+write refused after its add went through names the labels it added. A write
+that got no answer may have gone through, so the page says it is not known
+whether that one was saved. It reads the task again, so the next Save does
+not send them twice. If the note sections it reads then differ from those
+the form opened with, it drops the staged note changes that were not sent,
+saying so, as the read before Save does. In the `notes` write, removes go
+first, highest number first, because each remove renumbers the entries
+after it in its section. A save
+whose editor closed before it ended shows its result in a message on the
+page. [confirmed] (`stopLines` and `saveTask` in web/src/taskedit.ts,
+web/src/taskedit.test.ts, web/src/writeapi.test.ts,
+tests/ledger-serve-editor.test.ts) [observed] (web/src/taskeditor.tsx,
+web/src/notices.tsx)
+
+A field write can move the notes. `task requires` drops each `- requires:`
+line that a record keeps under a copy of the Location heading in its notes,
+and the copy too when nothing else is left in it, so each note after it gets
+a new number. So when a field write ran before a `notes` write with note
+changes, Save reads the task again first. If the note sections differ from
+those the form opened with, it does not send the note changes. It sends a
+changed next step alone, names the writes that were saved, and drops the
+staged note changes, saying so. If that read fails, it sends no `notes`
+write, and says the note changes were not sent. [observed]
+(`withoutLocationBullets` in tools/ledger/edit.ts) [confirmed] (`saveTask`
+in web/src/taskedit.ts, web/src/taskedit.test.ts,
+tests/ledger-serve-editor.test.ts)
+
+Retire and abandon stay in the CLI. This holds the call of 2026-12-02 in What
+the server writes, decided again for the editor: both archive the task and
+settle its worktree and PR. For a task that is not in the backlog, the editor
+shows `/ledger:retire <slug>` to copy. For every backlog task it offers
+Discard, after a confirm step, a task of a legacy Markdown ledger too, by the
+board's status, as it has no record. The page does not judge whether the ledger is
+empty: `ledger task discard` refuses one that is not, and the page shows that
+refusal. [observed] (`deleteAction` in web/src/taskedit.ts,
+web/src/taskeditor.tsx)
+
+Web code may import rules from modules in tools/ that import nothing from
+`node:`: tools/ledger/labels.ts, requires.ts and kinds.ts. So the page and the
+CLI share one copy of those rules. A rule whose module imports from `node:`
+cannot load in the page, so it is copied, with a comment that names its
+source: `NEW_SLUG` from tools/ledger/format.ts, the goal rule of `goalText`
+in tools/ledger/write.ts, `TAGS` from tools/ledger/notes.ts, and
+`MAX_NOTE_ITEMS`, which is `MAX_NOTES` in tools/ledger/serve.ts. [observed] (web/src/taskedit.ts)
+As the page imports the shared modules, labels.ts, requires.ts and kinds.ts
+among them, the hash that says when the page must be built again follows the
+page's relative imports out of web/, so a change to a shared rule builds the
+page again. It skips type imports and test files, which put nothing in the
+page. [observed] (`sourceHash` in
+tools/ledger/web-build.ts) [confirmed] (tests/web-build.test.ts)
+
+`record` also carries `place`: `active`, `backlog` or `archive`. `ledger show`
+reads an archive copy first when the slug reads as an archive name, such as
+`2026-12-01-fix-login`, and a new slug may have that shape, while the write
+routes change the live task. So the page refuses to change or delete a copy
+whose `place` is `archive`, rather than edit one ledger and write another.
+[observed] (`shownLedger` in tools/ledger/show.ts, `read` in
+web/src/writeapi.ts) [confirmed] (tests/ledger-serve-editor.test.ts)
+
+Some limits are accepted. Leaving a task with unsaved edits, by Cancel,
+Escape, closing the panel or selecting another task, drops those edits
+without a warning. [observed] (web/src/taskeditor.tsx) Another writer can
+still change the notes between the last read before Save's `notes` write and
+that write, which takes well under a second. [inferred] (`saveTask` in
+web/src/taskedit.ts) An answer with a success status whose JSON body lacks
+`ok: true` is read as a refusal, though the write may have gone through.
+[observed] (`resultOf` in web/src/writeapi.ts) When `tree add` for a new
+child fails after it wrote the links, as while it gives the parent's labels
+to the child's descendants, the page says the child was not added, though it
+may have been. [observed] (`addChildTask` in tools/ledger/write.ts,
+`addNewChild` in web/src/treewrite.ts) The page's checks before a request
+are a convenience and not complete, as it leaves the slug and goal of a new
+child, and a kind the task's current stage does not allow, to the CLI, whose
+refusal it shows. [observed] (`addNewChild` in web/src/treewrite.ts,
+`draftWrites` in web/src/taskedit.ts, `editTask` in tools/ledger/write.ts)
+A task whose next step starts with the legacy `Parked: <date> — <reason>`
+marker loses that line of its next step when it is unparked, as the CLI's own
+unpark drops the line its status is read from; the page only calls it.
+[observed] (`unpark` in tools/ledger/edit.ts, `parseParked` in
+tools/ledger/format.ts) Two identical `- requires:` lines show as one, so the
+page cannot remove one of them alone. [observed] (`draftOf` in
+web/src/taskedit.ts) A discard whose CLI process is killed after it deleted
+the task can be shown as not deleted. [inferred] (`discardProblem` in
+web/src/taskedit.ts)
+
 ### Kept running by launchd
 
 `ledger serve install` writes `~/Library/LaunchAgents/ledger.serve.plist` and

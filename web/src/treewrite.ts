@@ -1,75 +1,34 @@
 import type { BoardTask } from '../../tools/ledger/board.ts';
+import { pageClient, taskPath, type ApiResult, type TaskClient, type WriteRequest } from './writeapi.ts';
 
 // @ref LLP 0003#tree-edits-on-the-page — the page changes a tree only through the write API; the CLI enforces the rules.
-
-/** A write to ask of `ledger serve`: a path relative to the page, as `events` is, so it works on the local port and on the hub. */
-export type WriteRequest = { path: string; body: unknown };
-
-export type WriteResult = { ok: true } | { ok: false; error: string; needsOperator: boolean };
-
-/** The part of `fetch` a write uses, so a test can give its own. */
-export type Fetch = (url: string, init: { method: 'POST'; headers: Record<string, string>; body: string }) => Promise<{ status: number; text: () => Promise<string> }>;
 
 /** A task on a board, or one a task names: `repo` is null for a task of the board's own repo. */
 export type TaskName = { slug: string; repo: string | null };
 
 export type DependencyGroup = { repo: string | null; choices: TaskName[] };
 
-const WRITE_HEADERS = { 'Content-Type': 'application/json', 'X-Ledger-Request': '1' };
+export const addChildRequest = (repo: string, parent: string, child: string): WriteRequest => ({ path: `${taskPath({ repo, slug: parent })}/tree/add`, body: { child } });
 
-const repoPath = (repo: string) => `tasks/${encodeURIComponent(repo)}`;
-const taskPath = (repo: string, slug: string) => `${repoPath(repo)}/${encodeURIComponent(slug)}`;
+export const removeChildRequest = (repo: string, parent: string, child: string): WriteRequest => ({ path: `${taskPath({ repo, slug: parent })}/tree/remove`, body: { child } });
 
-export const addChildRequest = (repo: string, parent: string, child: string): WriteRequest => ({ path: `${taskPath(repo, parent)}/tree/add`, body: { child } });
-
-export const removeChildRequest = (repo: string, parent: string, child: string): WriteRequest => ({ path: `${taskPath(repo, parent)}/tree/remove`, body: { child } });
-
-export const orderChildrenRequest = (repo: string, parent: string, children: string[]): WriteRequest => ({ path: `${taskPath(repo, parent)}/tree/order`, body: { children } });
+export const orderChildrenRequest = (repo: string, parent: string, children: string[]): WriteRequest => ({ path: `${taskPath({ repo, slug: parent })}/tree/order`, body: { children } });
 
 /** Replaces the whole list of what `slug` waits for; an empty list clears it. */
-export const dependsRequest = (repo: string, slug: string, on: string[]): WriteRequest => ({ path: `${taskPath(repo, slug)}/tree/depends`, body: { on } });
-
-export const newTaskRequest = (repo: string, task: { slug: string; goal: string }): WriteRequest => ({ path: repoPath(repo), body: task });
-
-const failure = (error: string, needsOperator = false): WriteResult => ({ ok: false, error, needsOperator });
-
-function jsonRecord(text: string): Record<string, unknown> | undefined {
-  try {
-    const value: unknown = JSON.parse(text);
-    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Posts `request` and says what came of it; it never throws, so a network failure is a result too. */
-export async function postWrite({ path, body }: WriteRequest, send: Fetch = (url, init) => fetch(url, init)): Promise<WriteResult> {
-  let status: number;
-  let text: string;
-  try {
-    const response = await send(path, { method: 'POST', headers: WRITE_HEADERS, body: JSON.stringify(body) });
-    status = response.status;
-    text = await response.text();
-  } catch (error) {
-    return failure(`Could not reach ledger serve: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  const answer = jsonRecord(text);
-  if (answer === undefined) return failure(`ledger serve answered ${status} with a body that is not JSON.`);
-  if (status === 200 && answer.ok === true) return { ok: true };
-  if (typeof answer.error !== 'string') return failure(`ledger serve refused the change (${status}) and gave no reason.`);
-  if (status === 409 && answer.needsOperator === true) return failure(answer.error, true);
-  // 422 carries the CLI's own refusal, such as a cycle, which reads best as it is.
-  if (status === 422) return failure(answer.error);
-  return failure(`ledger serve refused the change (${status}): ${answer.error}`);
-}
+export const dependsRequest = (repo: string, slug: string, on: string[]): WriteRequest => ({ path: `${taskPath({ repo, slug })}/tree/depends`, body: { on } });
 
 /** Makes a backlog task, then adds it as a child of `parent`: the API has no single write for both. */
-export async function addNewChild(repo: string, parent: string, task: { slug: string; goal: string }, send?: Fetch): Promise<WriteResult> {
+export async function addNewChild(repo: string, parent: string, task: { slug: string; goal: string }, client: Pick<TaskClient, 'create' | 'post'> = pageClient): Promise<ApiResult> {
   const slug = task.slug.trim();
-  const made = await postWrite(newTaskRequest(repo, { slug, goal: task.goal.trim() }), send);
-  if (!made.ok) return made;
-  const added = await postWrite(addChildRequest(repo, parent, slug), send);
-  return added.ok ? added : { ...added, error: `${slug} was made in the backlog, but it was not added as a child of ${parent}: ${added.error}` };
+  const made = await client.create(repo, { slug, goal: task.goal.trim() });
+  if (made.outcome !== 'ok') return made;
+  const added = await client.post(addChildRequest(repo, parent, slug));
+  if (added.outcome === 'ok') return added;
+  const error =
+    added.outcome === 'failed'
+      ? `${slug} was made in the backlog, but it is not known whether it was added as a child of ${parent}: ${added.error} Check the board.`
+      : `${slug} was made in the backlog, but it was not added as a child of ${parent}: ${added.error}`;
+  return { ...added, error };
 }
 
 const isLive = ({ status }: { status: string }) => status !== 'retired';
