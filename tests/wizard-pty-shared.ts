@@ -40,8 +40,10 @@ lassign [wait] pid spawn_id os_error status
 exit $status
 `;
 
+// No pause before a key: a clack prompt reads keys before it draws its text (Prompt.prompt in @clack/core), deploy's
+// [y/N] reads the terminal line by line, and keys sent at once are read in the order sent.
 export function answer(prompt: string, ...keys: string[]): string {
-  return [`wait_for {${prompt}}`, ...keys.map((key) => `send -- "${key}"`)].join('\nsleep 0.2\n');
+  return [`wait_for {${prompt}}`, ...keys.map((key) => `send -- "${key}"`)].join('\n');
 }
 
 export const DEFAULT_SELECTIONS = [

@@ -15,7 +15,7 @@ case "$FAKE_CODEX" in
   fail) for i in $(seq 1 50); do echo "line $i"; done; echo "something broke"; exit 3 ;;
   silent) exit 0 ;;
   stdin) echo "args: $*"; cat ;;
-  brief) sleep 4; echo "survived" ;;
+  brief) sleep 2; echo "survived" ;;
   quick) sleep 1; echo "quick answer" ;;
   daemon) sleep 1; (sleep 5 &); echo "daemon answer" ;;
   sleep) touch "$(dirname "$0")/../codex-started"; sleep 60 ;;
@@ -401,10 +401,10 @@ async function waitForFile(file: string, ms: number): Promise<void> {
 
 test('a start that times out before the run begins cancels it, so Codex never runs', async (t) => {
   const box = sandbox(t, 'mark');
-  delayLauncher(box, 1.5);
+  const ended = delayLauncher(box, 1.5);
   const dir = startTooLate(box);
   assert.ok(existsSync(path.join(dir, 'claimed')), 'start claimed the run before it gave up');
-  await new Promise((resolve) => setTimeout(resolve, 2_500));
+  await waitForFile(ended, 10_000);
   assert.equal(existsSync(path.join(box.root, 'codex-ran')), false, 'Codex ran after start gave up');
 });
 

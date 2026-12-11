@@ -101,7 +101,9 @@ export function machine(t: TestContext, bare: string): Machine {
   t.after(() => stopBackgroundSyncs(h));
   h = home(t);
   const urls = [URL, SSH_URL, URL_WITH_USERINFO].map((url) => `\tinsteadOf = ${url}\n`).join('');
-  writeFileSync(path.join(h, '.gitconfig'), `[url "${bare}"]\n${urls}`);
+  // No automatic maintenance: after a commit, or a push into `bare`, git starts it detached, and a repack it makes can
+  // still write into a HOME the test removes. A push's git on `bare` reads this file too, as it runs with this HOME.
+  writeFileSync(path.join(h, '.gitconfig'), `[url "${bare}"]\n${urls}[maintenance]\n\tauto = false\n`);
   const gh = path.join(h, 'stub-bin/gh');
   writeFileSync(
     gh,
@@ -139,12 +141,14 @@ export const backgroundPids = (h: string): string => path.join(h, 'background-sy
 
 /**
  * The environment of a ledger command on `m`: its git may send the GitHub URLs of these tests to the bare repository,
- * and each background sync it starts is noted, so the test can stop it. The session start writes no host record, so a
- * test of the pull sees only the commits it made; a test of host records sets LEDGER_TEST_NO_HOST_RECORD to ''.
+ * and a write starts the background sync that commandEnv turns off, noted so that the machine's cleanup stops it. The
+ * session start writes no host record, so a test of the pull sees only the commits it made; a test of host records sets
+ * LEDGER_TEST_NO_HOST_RECORD to ''.
  */
 export const machineEnv = (m: Machine): NodeJS.ProcessEnv => ({
   ...commandEnv(m.h),
   LEDGER_TEST_REMOTE: m.bare,
+  LEDGER_TEST_NO_BACKGROUND_SYNC: '',
   LEDGER_TEST_BACKGROUND_PIDS: backgroundPids(m.h),
   LEDGER_TEST_NO_HOST_RECORD: '1',
   NODE_OPTIONS: PRELOAD_OPTIONS,

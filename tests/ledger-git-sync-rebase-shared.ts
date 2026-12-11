@@ -5,8 +5,8 @@ import path from 'node:path';
 import { type TestContext } from 'node:test';
 import { meterLogEvents, type MeterEvent } from '../tools/ledger/meter-log.js';
 import type { Ran } from './ledger-core-fixtures.js';
-import { git, ok } from './ledger-core-fixtures.js';
-import { answerGh, APP, failed, gitRan, ledgerOkHere, machine, needsOperator, plainClone, pushFrom, remote, remoteFiles, remoteHead, remoteLedger, remoteText, runHere, setUpHere, today, type Machine } from './ledger-git-fixtures.js';
+import { git, ok, shortLimits } from './ledger-core-fixtures.js';
+import { answerGh, APP, failed, gitRan, hookContextHere, ledgerOkHere, machine, needsOperator, plainClone, pushFrom, quietEnv, remote, remoteFiles, remoteHead, remoteLedger, remoteText, runHere, setUpHere, today, type Machine } from './ledger-git-fixtures.js';
 
 /**
  * Machine B cloned the remote, then A pushed the ledger `later`. B fetched it, as a pull that was stopped after its
@@ -183,6 +183,13 @@ export const failingGit = (m: Machine, ...failOn: string[]): void => stubGit(m, 
 
 /** Each git command whose arguments contain `stallOn` creates `ran`, then runs until it is stopped, as a git that hangs does. */
 export const stallingGit = (m: Machine, stallOn: string, ran: string): void => stubGit(m, [stallOn], `touch ${JSON.stringify(ran)}; exec sleep 60`);
+
+/**
+ * The session start of `m`, under a hook limit shorter than the 5 s of use, as a stalled git only has to use it up.
+ * At any limit the hook keeps 600 ms after the pull (hooks.ts) and the pull 500 ms to undo its rebase (sync.ts), so 3 s
+ * leaves the steps before the stall about 1.9 s.
+ */
+export const sessionStartOutOfTime = (m: Machine): Promise<string> => hookContextHere(m, m.h, { ...quietEnv(m), ...shortLimits({ hookMs: 3000 }) });
 
 /** A sync that git failed while it settled a conflict, after it undid the pull: exit 1, as the next sync pulls again, and no question for the operator. */
 export function assertPullUndone(ran: Ran): void {

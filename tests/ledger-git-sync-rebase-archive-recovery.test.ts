@@ -3,8 +3,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { git } from './ledger-core-fixtures.js';
-import { failed, hookContextHere, ledgerOkHere, needsOperator, remoteHead, runHere, type Machine } from './ledger-git-fixtures.js';
-import { ASKS_THE_OPERATOR, parentAndChild, archivedKid, failingGit, stallingGit, assertUndone } from './ledger-git-sync-rebase-shared.js';
+import { failed, ledgerOkHere, needsOperator, remoteHead, runHere, type Machine } from './ledger-git-fixtures.js';
+import { ASKS_THE_OPERATOR, parentAndChild, archivedKid, failingGit, sessionStartOutOfTime, stallingGit, assertUndone } from './ledger-git-sync-rebase-shared.js';
 
 /** A retired kid and synced; B then pushed a new task, and A changed kid's archive copy in a commit of its own. */
 async function archiveChangedOnA(t: TestContext): Promise<{ a: Machine; pushed: string; head: string }> {
@@ -55,7 +55,7 @@ test('the session-start pull that runs out of time while it puts back an archive
   const stalled = path.join(a.h, 'stalled');
   stallingGit(a, 'Keep the archive copies', stalled);
 
-  await hookContextHere(a);
+  await sessionStartOutOfTime(a);
 
   assert.ok(existsSync(stalled), 'the pull put back no archive copy, so this proves nothing');
   assertUndone(a, pushed, head);

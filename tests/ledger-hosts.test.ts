@@ -1249,7 +1249,8 @@ test('ledger hosts in git storage starts no sync', async (t) => {
   t.after(() => {
     for (const pid of started) spawnSync('kill', [String(pid)]);
   });
-  assert.match(ok(await runInProcessWith(h, h, {}, 'hosts')), /^mini-m4 /);
+  // Sync on, as in use: with commandEnv's default of off, this check would pass trivially.
+  assert.match(ok(await runInProcessWith(h, h, { env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '' } }, 'hosts')), /^mini-m4 /);
   assert.deepEqual(started, [], 'listing started a sync');
 });
 

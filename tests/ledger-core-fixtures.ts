@@ -125,6 +125,9 @@ export function commandEnv(home: string): NodeJS.ProcessEnv {
     LEDGER_SCRATCH_ROOT: path.join(home, 'tmp-claude'),
     // So that no clean-up of the scratch runs on after its test, in a HOME the test removes; a test runs clean-scratch itself.
     LEDGER_TEST_NO_BACKGROUND_CLEAN: '1',
+    // So that no write with git storage leaves a store sync running on after its test, in a HOME the test removes; a
+    // test of the sync runs with machineEnv, which notes each one and stops it.
+    LEDGER_TEST_NO_BACKGROUND_SYNC: '1',
     // Off, so that a write leaves the HOME as tests compare it; a test of the activity log switches it on.
     LEDGER_ACTIVITY: 'off',
   };

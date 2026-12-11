@@ -21,7 +21,6 @@ import {
   git,
   home,
   LEDGER_BIN,
-  ledger,
   ledgerText,
   noSqlite,
   ok,
@@ -254,16 +253,16 @@ function gitStorage(h: string, format: number): string {
 
 const formatOf = (clone: string): unknown => JSON.parse(readFileSync(path.join(clone, '.ledger-data'), 'utf8'));
 
-test('git storage reads a clone of format 1 as it is, and its first write upgrades it to format 2 in a commit of its own', (t) => {
+test('git storage reads a clone of format 1 as it is, and its first write upgrades it to format 2 in a commit of its own', async (t) => {
   assert.equal(FORMAT, 2);
   const { h, app } = setup(t, { realGit: true });
   const clone = gitStorage(h, 1);
 
-  ok(ledger(h, app, 'list'));
+  ok(await runInProcess(h, app, 'list'));
   assert.deepEqual(formatOf(clone), { format: 1 });
   assert.equal(spawnSync('git', ['-C', clone, 'rev-parse', '--verify', '--quiet', 'HEAD']).status, 1, 'a read made a commit');
 
-  ok(ledger(h, app, 'task', 'new', 'idea', '--goal', 'An idea.'));
+  ok(await runInProcess(h, app, 'task', 'new', 'idea', '--goal', 'An idea.'));
   assert.deepEqual(formatOf(clone), { format: 2 });
   const [first, ...later] = git(h, clone, 'rev-list', '--reverse', 'HEAD').split('\n');
   const commit = (sha: string): string => git(h, clone, 'show', '--name-only', '--format=%s', sha);
@@ -271,13 +270,13 @@ test('git storage reads a clone of format 1 as it is, and its first write upgrad
   assert.ok(later.some((sha) => commit(sha).includes('idea.json')), later.map(commit).join('\n---\n'));
 });
 
-test('git storage with a stray file in a clone of format 1: a read works, and a write fails as its commit would, leaving format 1', (t) => {
+test('git storage with a stray file in a clone of format 1: a read works, and a write fails as its commit would, leaving format 1', async (t) => {
   const { h, app, key } = setup(t, { realGit: true });
   const clone = gitStorage(h, 1);
   writeFileSync(path.join(clone, 'notes.txt'), 'private\n');
 
-  ok(ledger(h, app, 'list'));
-  const ran = ledger(h, app, 'task', 'new', 'idea', '--goal', 'An idea.');
+  ok(await runInProcess(h, app, 'list'));
+  const ran = await runInProcess(h, app, 'task', 'new', 'idea', '--goal', 'An idea.');
 
   assert.equal(ran.status, 6, ran.stderr);
   assert.match(ran.stderr, /notes\.txt/);
@@ -285,11 +284,11 @@ test('git storage with a stray file in a clone of format 1: a read works, and a 
   assert.equal(existsSync(path.join(clone, 'backlog', encodeURIComponent(key), 'idea.json')), false);
 });
 
-test('git storage refuses a clone of a format newer than 2', (t) => {
+test('git storage refuses a clone of a format newer than 2', async (t) => {
   const { h, app } = setup(t, { realGit: true });
   gitStorage(h, 3);
 
-  const ran = ledger(h, app, 'list');
+  const ran = await runInProcess(h, app, 'list');
 
   assert.equal(ran.status, 6, ran.stderr);
   assert.match(ran.stderr, /names a format this ledger does not know/);
@@ -654,7 +653,7 @@ test('ledger task new --here refuses a worktree whose .claude/ledger.md is not m
   assert.ok(existsSync(path.join(loose, '.claude/ledger.md')));
 });
 
-test('git storage of format 1 whose upgrade commit failed upgrades in a commit of its own at the next write', (t) => {
+test('git storage of format 1 whose upgrade commit failed upgrades in a commit of its own at the next write', async (t) => {
   const { h, app } = setup(t, { realGit: true });
   const clone = gitStorage(h, 1);
   git(h, clone, 'add', '.ledger-data');
@@ -662,11 +661,11 @@ test('git storage of format 1 whose upgrade commit failed upgrades in a commit o
   const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
   const stub = path.join(h, 'stub-bin/git');
   writeFileSync(stub, `#!/bin/sh\ncase "$*" in *"commit --quiet --no-verify -m Upgrade"*) exit 1 ;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
-  const failed = ledger(h, app, 'task', 'new', 'first', '--goal', 'A first idea.');
+  const failed = await runInProcess(h, app, 'task', 'new', 'first', '--goal', 'A first idea.');
   rmSync(stub);
   assert.equal(failed.status, 1, failed.stdout);
 
-  ok(ledger(h, app, 'task', 'new', 'second', '--goal', 'A second idea.'));
+  ok(await runInProcess(h, app, 'task', 'new', 'second', '--goal', 'A second idea.'));
 
   const commits = git(h, clone, 'rev-list', 'HEAD').split('\n').map((sha) => git(h, clone, 'show', '--name-only', '--format=%s', sha));
   assert.ok(commits.includes('Upgrade git storage to format 2\n\n.ledger-data'), commits.join('\n---\n'));
