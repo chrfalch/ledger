@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { fail } from './failure.js';
 import {
   claimText,
@@ -76,7 +77,8 @@ const LOCATION_BULLET = /^- (main|worktree|branch|base|design refs):/;
 
 /**
  * Fills the template, or a backlog ledger on its way into a worktree. A given field replaces its bullet's value. A main
- * that is no absolute path fails, as it would name the folder of whoever reads the ledger.
+ * that is no absolute path fails, as it would name the folder of whoever reads the ledger. So does a goal the filled
+ * ledger would not read back, with the rest as the ledger filled without it.
  */
 export function fillLedger(text: string, fields: Filled): string {
   if (fields.main !== undefined && !path.isAbsolute(fields.main)) fail(`The main checkout "${fields.main}" is no absolute path, so no ledger of ${fields.slug} was written.`);
@@ -103,7 +105,8 @@ export function fillLedger(text: string, fields: Filled): string {
     ['labels', fields.labels?.length ? fields.labels.join(', ') : undefined],
     ['requires', fields.requires?.length ? requiresText(fields.requires) : undefined],
   ];
-  return bullets.reduce((text, [name, value]) => (value === undefined ? text : (setLocationBullet(text, name, value) ?? text)), filled);
+  const withBullets = bullets.reduce((text, [name, value]) => (value === undefined ? text : (setLocationBullet(text, name, value) ?? text)), filled);
+  return fields.goal ? checkedGoal(fillLedger(text, { ...fields, goal: undefined }), withBullets, fields.goal) : withBullets;
 }
 
 /** `text` with a `- design refs:` bullet at the end of ## Location when that section has none; undefined without the section. */
@@ -113,6 +116,37 @@ export function withDesignRefsBullet(text: string): string | undefined {
   if (location === undefined) return undefined;
   const hasBullet = ledger.lines.slice(location.start + 1, location.end).some((line) => plain(line).startsWith('- design refs:'));
   return hasBullet ? text : insert(ledger, afterLastText(ledger, location), ['- design refs: <LLP numbers, comma-separated, or none>']);
+}
+
+/**
+ * What a change of the goal leaves as it was: every line outside the text of ## Goal, and the slug, which a title line
+ * under it could give.
+ */
+function besideGoal({ lines, sections, slug }: Ledger): unknown[] | undefined {
+  const goal = findSection(sections, 'Goal');
+  return goal && [slug, lines.slice(0, goal.start + 1), lines.slice(goal.end)];
+}
+
+/**
+ * `text`, which is `before` with `goal` put under ## Goal; it fails unless `text` reads back that goal, and the rest as
+ * `before` does. The new text is read again, not the goal alone checked, as a goal can change how the lines after it
+ * read: one that opens a code fence makes the sections up to the next fence part of the goal.
+ */
+function checkedGoal(before: string, text: string, goal: string): string {
+  const ledger = parseLedger(text);
+  if (ledger.goal === goal && isDeepStrictEqual(besideGoal(ledger), besideGoal(parseLedger(before)))) return text;
+  return fail(`The ledger would not read back the goal "${goal}" as given, or would read other parts of it differently. Nothing was written.`);
+}
+
+/**
+ * `text` with `goal` as all the text of ## Goal, above the blank lines that close it; undefined without the section. It
+ * fails when the ledger would not read it back so.
+ */
+export function setGoal(text: string, goal: string): string | undefined {
+  const ledger = parseLedger(text);
+  const section = findSection(ledger.sections, 'Goal');
+  if (section === undefined) return undefined;
+  return checkedGoal(text, [...ledger.lines.slice(0, section.start + 1), goal + ending(ledger.lines), ...ledger.lines.slice(afterLastText(ledger, section))].join('\n'), goal);
 }
 
 export const addDecision = (text: string, line: string): string => appendTo(parseLedger(text), 'Decisions', [line]);

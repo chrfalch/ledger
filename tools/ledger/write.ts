@@ -12,6 +12,7 @@ import {
   placeChildren,
   removeChildren,
   removeLine,
+  setGoal,
   setLocationBullet,
   setStatus,
   unpark,
@@ -23,7 +24,7 @@ import {
 import { fail, Failure, needsOperator } from './failure.js';
 import { exists, isFolder, readText, writeAtomic } from './files.js';
 import { clonedText, installPackages, type PackagesRestored } from './install.js';
-import { findSection, isNewSlug, isReadableSlug, isRepoKeyShape, parseDependencies, parseLedger, serializeLedger, showDependencies, type Child, type ChildMark, type Claim, type Dependency, type Location, type Status, type StatusValue, type TaskRef } from './format.js';
+import { findSection, isNewSlug, isPlaceholder, isReadableSlug, openingFence, isRepoKeyShape, parseDependencies, parseLedger, serializeLedger, showDependencies, type Child, type ChildMark, type Claim, type Dependency, type Location, type Status, type StatusValue, type TaskRef } from './format.js';
 import {
   addWorktree,
   branchExists,
@@ -45,7 +46,7 @@ import {
 import { withLock } from './lock.js';
 import { samePath, taskWorktree, type LedgerPaths } from './paths.js';
 import { isFolderName, withHint } from './migrate-repo-ids.js';
-import { hasStage, isKind, KINDS, type Kind } from './kinds.js';
+import { FINISHED, hasStage, isKind, KINDS, STAGES, type Kind } from './kinds.js';
 import { labelsOf } from './labels.js';
 import { badRequiresText, hostFit, requirementsOf, requiresText, type RequiresLines } from './requires.js';
 import { thisHostXcodes } from './this-host.js';
@@ -344,6 +345,22 @@ export function registerLabels(store: LedgerStore, labels: readonly string[]): v
   if (labels.length > 0) store.labels.register(labels, runClock().now().toISOString());
 }
 
+function checkKind(kind: string): asserts kind is Kind {
+  if (!isKind(kind)) fail(`--kind takes one of ${KINDS}. "${kind}" is not.`);
+}
+
+/**
+ * A goal as a ledger keeps it: one line; undefined when it has no text. A heading or a placeholder fails, as the ledger
+ * would read back no goal; so does a code fence, which a later fence in the ledger would close, past ## Goal.
+ */
+function goalText(goal: string): string | undefined {
+  const line = oneLine(goal);
+  if (line.startsWith('#') || isPlaceholder(line) || openingFence(line) !== undefined) {
+    fail(`A goal cannot start with #, \`\`\` or ~~~, or be a <placeholder>, as the ledger would not read it back as the goal: "${line}". Nothing was written.`);
+  }
+  return line || undefined;
+}
+
 export type TaskOptions = { goal?: string; designRefs?: string; kind?: string; label?: string[]; requires?: string[]; stack?: boolean; here?: boolean; repo?: string; revive?: boolean };
 
 export function createTask(context: Context, slug: string | undefined, { goal: rawGoal, designRefs: refs, kind = 'code', label = [], requires: given = [], stack = false, here = false, repo, revive = false }: TaskOptions): CreatedTask {
@@ -353,10 +370,10 @@ export function createTask(context: Context, slug: string | undefined, { goal: r
   if (stack && repo !== undefined) fail('--stack builds on the current branch, so it takes no --repo.');
   if (slug !== undefined && !isNewSlug(slug)) fail(slugRule(slug));
   if (refs !== undefined && !/^\d+(?:,\d+)*$/.test(refs)) fail(`--design-refs takes LLP numbers, comma-separated, such as 3,12. "${refs}" is not.`);
-  if (!isKind(kind)) fail(`--kind takes one of ${KINDS}. "${kind}" is not.`);
+  checkKind(kind);
   const labels = labelsOf(label);
   const requires = requirementsOf(given);
-  const goal = rawGoal === undefined || oneLine(rawGoal) === '' ? undefined : oneLine(rawGoal);
+  const goal = rawGoal === undefined ? undefined : goalText(rawGoal);
   // Only once every option reads, as the first use of the store creates a SQLite store.
   const { store } = context;
   if (here) {
@@ -861,6 +878,42 @@ export function unblockTask(context: Context, name: string): UnblockResult {
 
 export const unblockText = ({ slug, blocked }: UnblockResult): string =>
   blocked === undefined ? `${slug} is not blocked.` : `Unblocked ${slug}. It was blocked${blocked.date ? ` on ${blocked.date}` : ''}${blocked.on ? `: ${blocked.on}` : ''}.`;
+
+export type EditOptions = { goal?: string; kind?: string };
+
+/** `goal` and `kind` are the values given; changed is false when the task had them already, and nothing was written. */
+export type EditResult = Ref & { ledger: string; goal?: string; kind?: Kind; changed: boolean };
+
+export function editTask(context: Context, name: string, { goal: rawGoal, kind }: EditOptions): EditResult {
+  if (rawGoal === undefined && kind === undefined) fail('Name what to change: ledger task edit <slug> --goal <text>, --kind <kind>, or both.');
+  if (kind !== undefined) checkKind(kind);
+  const goal = rawGoal === undefined ? undefined : (goalText(rawGoal) ?? fail('--goal needs text: one paragraph, the problem, then what done looks like.'));
+  const { task, ref } = liveTask(context, name);
+  const changed = updateLedger(context, task, (text) => edited(task, text, goal, kind));
+  // Not task.file: a write replaces a backlog ledger kept as Markdown from before records with a record.
+  const ledger = context.store[task.place].location(task.repo, task.name);
+  return { ...ref, ledger, ...(goal === undefined ? {} : { goal }), ...(kind === undefined ? {} : { kind }), changed };
+}
+
+/** `text` with `goal` and `kind`; undefined when it has both already. */
+function edited(task: Task, text: string, goal: string | undefined, kind: Kind | undefined): string | undefined {
+  const { kind: current = 'code', stage } = parseRecord(text);
+  let next = text;
+  if (kind !== undefined && kind !== current) {
+    if (stage !== undefined && stage !== FINISHED && !hasStage(kind, stage)) {
+      fail(`${task.slug} is at stage ${stage}, so it cannot become a ${kind} task. The stages of a ${kind} task are ${STAGES[kind].join(', ')}.`);
+    }
+    next = setLocationBullet(next, 'kind', kind) ?? fail(`${task.file} has no ## Location section.`);
+  }
+  if (goal !== undefined) next = setGoal(next, goal) ?? fail(`${task.file} has no ## Goal section.`);
+  return next === text ? undefined : next;
+}
+
+export function editText({ slug, goal, kind, changed }: EditResult): string {
+  const given = goal === undefined ? 'kind' : kind === undefined ? 'goal' : 'goal and kind';
+  if (!changed) return `${slug} has this ${given} already. Nothing changed.`;
+  return [`Edited ${slug}.`, ...(goal === undefined ? [] : [`goal: ${goal}`]), ...(kind === undefined ? [] : [`kind: ${kind}`])].join('\n');
+}
 
 /** `notice` is the line for stderr: the hint to finalize a task marked done, or why a merged one was not marked. */
 export type MergedCheck = { marked: boolean; notice?: string };

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, renameSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { activityLogFile, type ActivityEntry } from '../tools/ledger/activity-log.js';
 import { cliRunner } from '../tools/ledger/serve.js';
-import { commandEnv, git, home, LEDGER_BIN } from './ledger-core-fixtures.js';
+import { commandEnv, git, home, LEDGER_BIN, ledger, ok, repository } from './ledger-core-fixtures.js';
+import { REPO } from './helpers.js';
 import { backgroundPids, ledgerOk, machine, machineEnv, remote, remoteHead, setUp } from './ledger-git-fixtures.js';
 
 type Serving = { child: ChildProcess; url: string; stderr: () => string };
@@ -122,6 +123,35 @@ test('a command cliRunner runs gets SIGTERM when its signal aborts', { timeout: 
     assert.ok(Date.now() < deadline, 'ledger serve gave its lock back, as it does on SIGTERM');
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+});
+
+test('cliRunner gives a command its stdin, and runs it in the folder it is given', { timeout: 60_000 }, async (t) => {
+  const h = home(t);
+  const app = repository(h, path.join(h, 'app'));
+  copyFileSync(path.join(REPO, 'ledger.template.md'), path.join(h, '.claude', 'ledger.template.md'));
+  for (const slug of ['fix-login', 'spare']) ok(ledger(h, app, 'task', 'new', slug, '--goal', 'Users cannot log in.'));
+  const run = cliRunner({ cwd: h, env: commandEnv(h) });
+  const { signal } = new AbortController();
+
+  // The items of the notes route's test in ledger-serve-writes.test.ts, which runs them on a stub.
+  const items = [
+    ['decide', 'Keep files', '--because', 'they are simple', '--tag', 'observed'],
+    ['constraint', 'The port is fixed', '--source', 'the operator', '--tag', 'confirmed'],
+    ['question', 'Which port?'],
+    ['note', 'Seen on the task page.'],
+    ['remove', 'note', '1'],
+    ['next', 'Review it'],
+  ];
+  const noted = await run(['notes', 'batch', `--task=fix-login@${app}`, '--json'], signal, 'write', { stdin: JSON.stringify(items) });
+  assert.equal(noted.code, 0, noted.stdout + noted.stderr);
+  const shown = ok(ledger(h, app, 'show', 'fix-login'));
+  for (const text of ['Keep files', 'The port is fixed', 'Which port?', 'Review it']) assert.ok(shown.includes(text), text);
+
+  const outside = await run(['task', 'discard', '--json', '--', 'spare'], signal, 'write');
+  assert.notEqual(outside.code, 0, 'discard takes its repo from the folder it runs in');
+  const discarded = await run(['task', 'discard', '--json', '--', 'spare'], signal, 'write', { cwd: app });
+  assert.equal(discarded.code, 0, discarded.stdout + discarded.stderr);
+  assert.equal(ledger(h, app, 'show', 'spare').status, 1);
 });
 
 test('a read cliRunner runs starts no background sync, even while the clone has commits its remote lacks; the same command run as a write does', { timeout: 60_000 }, async (t) => {

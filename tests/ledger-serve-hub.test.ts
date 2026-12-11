@@ -465,6 +465,49 @@ test('on the hub port, a labels POST is served only from the page of https://<hu
   assert.equal(run.calls.length, calls);
 });
 
+test('on the hub port, a park POST is served only from the page of https://<hub>, for a login serve.hub names, with X-Ledger-Request', async (t) => {
+  const run = labelRunner();
+  const server = await serving(t, () => HUB, run);
+  const hub = hubPortOf(server);
+  const park = (headers: Record<string, string>): Promise<Answer> => sendTo(hub, `/tasks/${encodeURIComponent('me/app')}/fix-login/park`, headers, { method: 'POST', body: JSON.stringify({ reason: 'later' }) });
+  assert.equal((await park({ ...viaHub(LOGIN), ...WRITE, Origin: HUB_URL })).status, 200);
+  assert.deepEqual(run.calls.at(-1), ['task', 'park', '--reason=later', '--json', '--', 'fix-login@/repos/app']);
+  const calls = run.calls.length;
+  assert.equal((await park({ ...viaHub(), ...WRITE, Origin: HUB_URL })).status, 403, 'no login');
+  assert.equal((await park({ ...viaHub('stranger@example.com'), ...WRITE, Origin: HUB_URL })).status, 403, 'another login');
+  assert.equal((await park({ ...viaHub(LOGIN), 'Content-Type': 'application/json', Origin: HUB_URL })).status, 403, 'no X-Ledger-Request');
+  assert.equal((await park({ ...viaHub(LOGIN), ...WRITE })).status, 403, 'no Origin');
+  assert.equal((await park({ ...viaHub(LOGIN), ...WRITE, Origin: 'https://evil.example' })).status, 403, 'other origin');
+  assert.equal(run.calls.length, calls);
+});
+
+test('on the hub port, a new task POST is served only from the page of https://<hub>, for a login serve.hub names', async (t) => {
+  const run = labelRunner();
+  const server = await serving(t, () => HUB, run);
+  const hub = hubPortOf(server);
+  const create = (headers: Record<string, string>): Promise<Answer> => sendTo(hub, `/tasks/${encodeURIComponent('github.com/me/app')}`, headers, { method: 'POST', body: JSON.stringify({ slug: 'fix-logout', goal: 'g' }) });
+  assert.equal((await create({ ...viaHub(LOGIN), ...WRITE, Origin: HUB_URL })).status, 200);
+  assert.deepEqual(run.calls.at(-1), ['task', 'new', '--repo=/repos/app', '--goal=g', '--json', '--', 'fix-logout']);
+  const calls = run.calls.length;
+  assert.equal((await create({ ...viaHub(), ...WRITE, Origin: HUB_URL })).status, 403, 'no login');
+  assert.equal((await create({ ...viaHub(LOGIN), ...WRITE })).status, 403, 'no Origin');
+  assert.equal((await create({ ...viaHub(LOGIN), 'Content-Type': 'application/json', Origin: HUB_URL })).status, 403, 'no X-Ledger-Request');
+  assert.equal(run.calls.length, calls);
+});
+
+test('on the hub port, GET .../dispatch is served to a login serve.hub names with no write headers, and to no one else', async (t) => {
+  const run = labelRunner();
+  const server = await serving(t, () => HUB, run);
+  const hub = hubPortOf(server);
+  const route = `/tasks/${encodeURIComponent('me/app')}/fix-login/dispatch`;
+  assert.equal((await sendTo(hub, route, viaHub(LOGIN))).status, 200);
+  assert.deepEqual(run.calls.at(-1), ['dispatch', 'pick', '--json', '--repo=/repos/app', '--', 'fix-login']);
+  const calls = run.calls.length;
+  assert.equal((await sendTo(hub, route, viaHub())).status, 403, 'no login');
+  assert.equal((await sendTo(hub, route, viaHub('stranger@example.com'))).status, 403, 'another login');
+  assert.equal(run.calls.length, calls);
+});
+
 test('without serve.hub, a labels POST from https://<hub> gives 403', async (t) => {
   const run = labelRunner();
   const server = await serving(t, () => undefined, run);

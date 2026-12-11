@@ -404,9 +404,10 @@ task's repo that `ledger go` could not make, a slug that tasks of more than one
 repo with no checkout here share when `ledger go` would clone, and
 `ledger deploy --latest` on a main checkout with changes of its own. It also
 covers a slug that two live ledgers of one repo share, given to
-`ledger notes --task`, to `ledger task park`, `unpark`, `block`, `unblock`,
-`done`, `pr`, `retire`, `abandon` or `gate plan`, `pr` or `finalize`, or to a
-`ledger tree` command; `ledger show <slug>` takes the first match instead.
+`ledger notes --task`, to `ledger task edit`, `park`, `unpark`, `block`,
+`unblock`, `done`, `pr`, `retire`, `abandon` or `gate plan`, `pr` or `finalize`,
+or to a `ledger tree` command; `ledger show <slug>` takes the first match
+instead.
 `ledger task claim` takes the first active match, and exits 6 only when it sees
 two or more matches and none is active. An active task hides its backlog copy
 of the same slug. It covers a worktree that two active tasks name. It

@@ -174,9 +174,13 @@ each:
   and pushes changes as Server-Sent Events (`tools/ledger/serve.ts`). It reads
   tasks only through the CLI, and those reads never ask GitHub. It also runs
   `ledger hosts --json` and sends each host record as `machines` in the
-  `hello` and `snapshot` events, for the page's Machines tab. It writes label edits a page
-  asks for, and on its own only the stage and done status of a task whose PR
-  merged. It also serves the task board page at `GET /`. Vite builds the page
+  `hello` and `snapshot` events, for the page's Machines tab. It runs the task
+  writes a page asks for, such as new, edit, park, block, labels, notes and
+  tree changes. Each first runs CLI reads, then one CLI command that writes. A
+  labels edit that adds and removes runs two write commands (LLP 0003, What
+  the server writes). On its own it writes only the stage and done status of
+  a task whose PR merged. It also serves
+  the task board page at `GET /`. Vite builds the page
   from `web/` into a cache outside the repo, `~/.cache/ledger/web/`. To build
   each repo's board, serve runs `git` in the task worktrees and `gh pr list`.
   On one hub Mac, `ledger serve install --tailscale` lets the operator's other
@@ -239,8 +243,8 @@ or whose target holds an alias it cannot use, or one of the source's aliases
 as an alias of another key; `store repair --remote`
 whose commit git storage refuses until a person acts, or whose re-pointed
 aliases would hide a live task with the slug of one of this repo; a slug two
-live ledgers of the repo share, named to `notes --task`, to `task park`,
-`unpark`, `block`, `unblock`, `done`, `pr`, `retire`, `abandon` or
+live ledgers of the repo share, named to `notes --task`, to `task edit`,
+`park`, `unpark`, `block`, `unblock`, `done`, `pr`, `retire`, `abandon` or
 `gate plan`, `pr` or `finalize`, or to a `tree` command (`theTask`);
 `task claim` that sees two or more matches and none active;
 `store repair` of a slug two active records share, and a worktree two active
@@ -294,8 +298,11 @@ absolute.
 
 `ledger notes stage` keeps the stages in order. `STAGES` in `kinds.ts` lists
 the stages of each kind: code, docs and investigation. `ledger task new
---kind <kind>` sets the kind, code by default, and writes it as `- kind:`. A
-task with no `kind` is code. The record's `stage` is the stage the task is at,
+--kind <kind>` sets the kind, code by default, and writes it as `- kind:`.
+`ledger task edit --kind <kind>` changes the kind later. It refuses a kind
+that does not have the task's current stage. A task at `finished`, or with no
+stage, can take any kind. A task with no `kind` is code. The record's `stage`
+is the stage the task is at,
 and no `stage` means the first. The command's first argument must be that
 stage. Pass and `--skip` move to the next
 stage, or to `finished` after the last. Fail stays, or with `--back` returns

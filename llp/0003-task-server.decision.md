@@ -32,6 +32,12 @@ takes no `--no-pr-check`. It never reads store files with rules of
 its own, so the store format stays private to the CLI. [observed] (operator,
 task goal)
 
+`GET /tasks/<repo>/<slug>/dispatch` runs
+`ledger dispatch pick --json --repo=<main> -- <slug>` as a read. `dispatch
+pick` opens the store read-only and writes nothing, so it needs none of the
+write checks. [observed] (tools/ledger/cli.ts) [confirmed]
+(tests/ledger-serve-writes.test.ts)
+
 One exception: the server reads the activity log,
 `~/.claude/ledger-activity.jsonl` (LLP 0000, Activity log), itself, as a
 second local source beside the CLI. The log is not the store. It is an
@@ -258,15 +264,146 @@ but not that the task still waits. So a task that became active in that
 short window can be marked done. This narrow race is accepted. [observed]
 (tools/ledger/serve.ts, `doneTask` in tools/ledger/write.ts)
 
-It makes one change only when a person asks on a page: adding or removing
-labels, through `ledger notes label add|remove`.
+It makes other changes only when a person asks on a page, with
+`POST /tasks/<repo>/<slug>/<write>` and a JSON body. A request first runs CLI
+reads, then one CLI command that writes. A `labels` request can run two
+commands that write. The reads differ by route:
 
-It never merges, retires, deletes, answers gates or runs `ledger task pr`,
-which deletes packages and build folders. [observed] (operator, 2026-12-02)
+- `POST /tasks/<repo key>`, a new task, runs `ledger list` only.
+- Each route under `/tasks/<repo>/<slug>/` runs `ledger show`, then
+  `ledger list`.
+- A request that the header checks or the body check refuses runs no read.
 
-Each write is sent to open pages as an event. The writes after a merged PR
-are also printed to the terminal; a label edit is not, because the page that
-asked for it already has the answer.
+[confirmed] (tests/ledger-serve-writes.test.ts) The writes are:
+
+- `labels`: `ledger notes label add`, then `ledger notes label remove`. A
+  body with both `add` and `remove` runs both commands. An empty list skips
+  its command. When the add fails, the remove does not run. The add can go
+  through while the remove fails. The answer then gives the error of the
+  remove, and the labels that were added as `added`. [confirmed]
+  (tests/ledger-serve.test.ts) [observed] (`editLabels` in
+  tools/ledger/serve.ts)
+- `edit`: `ledger task edit`, for the goal or the kind.
+- `park`, `unpark`, `block`, `unblock`: `ledger task park|unpark|block|unblock`.
+- `requires`: `ledger task requires`. An empty list clears it.
+- `tree/add`, `tree/remove`, `tree/order`: `ledger tree add|remove|order`.
+  Each child is a slug of the parent's repo, named in the parent's checkout.
+- `tree/depends`: `ledger tree depends`. An empty list clears it.
+- `notes`: `ledger notes batch`, with the items on stdin. An item is
+  `decide`, `constraint`, `question`, `note`, `next`, or `remove` of a
+  decision, constraint, question or note. One write takes at most 50.
+- `discard`: `ledger task discard`, run in the task's checkout, because it
+  takes its repo from its folder alone.
+
+`POST /tasks/<repo key>` makes a backlog task with
+`ledger task new --repo=<main>`. `<main>` is the one checkout on this machine
+that the live tasks of that repo name. A task on another machine is left out,
+because its `main` is a path on that machine. With no checkout, or several,
+the request gets 409. When only tasks on other machines name a checkout, the
+409 says so. [confirmed] (tests/ledger-serve-writes.test.ts)
+
+The server names the task as `<slug>@<main>`, by its main checkout, as for
+labels. Outside `notes`, a person's text goes only after `--` or into
+`--option=value`, so it is never read as an option. A body with an unknown
+key or a wrong type gets 400 before any command runs. A body string that
+holds a NUL character also gets 400, because a command line cannot carry it.
+[confirmed] (tests/ledger-serve-writes.test.ts)
+
+`notes` is the exception. `notes batch` reads each item as the words of a
+`ledger notes` command, so it reads the options in an item too, such as
+`--because`, `--tag`, `--source`, `--blocks` and `--resolve`. Other
+safeguards apply instead. The first word of an item must be one of the six
+words above. `remove` is taken only for a decision, constraint, question or
+note. One write takes at most 50 items. So a page cannot write plan, step,
+report, stage, autonomy or label items. [confirmed]
+(tests/ledger-serve-writes.test.ts) `notes batch` itself refuses `--task`,
+`--json` and `--dry-run` in an item, so an item cannot name another task.
+[observed] (`batchItem` in tools/ledger/cli.ts) A page can resolve a
+question, with `question --resolve <n>`. [observed] (tools/ledger/cli.ts)
+
+The only delete is `ledger task discard`. Before it, the server runs the
+`ledger show` and `ledger list` reads that find the task, as for every write
+to a task. A refused discard runs these reads too, but no write. The server
+looks at every live ledger with the slug, under the key of the repo or an old
+key of it:
+
+- When one of them is not in the backlog, the server refuses with 409,
+  without `needsOperator`. This holds also when another one is in the
+  backlog.
+- When two or more are in the backlog, and no other ledger has the slug, it
+  refuses with 409 and `"needsOperator":true`. A request cannot name one of
+  them, and `task discard` takes the first that it finds.
+
+[confirmed] (tests/ledger-serve-writes.test.ts) [observed]
+(`discardConflict` in tools/ledger/serve.ts)
+
+`task discard` itself deletes only a backlog ledger. It refuses an active
+task, and it never deletes an archive copy. It deletes a leftover copy of a
+retired task. Else it deletes the ledger only when it is empty by its own
+rule: no plan step, decision, report, step report or note, except a note
+that the task was revived from an archive copy. So it deletes a ledger that
+holds a goal, constraints, open or resolved questions, a next step, labels,
+requirements, dependencies, child lines, or a plan summary without steps.
+[observed] (`isEmpty` in tools/ledger/discard.ts)
+
+It never merges, retires, abandons, answers gates, runs `ledger task pr`,
+which deletes packages and build folders, starts a task with `ledger go` or
+launches a dispatch. A page cannot have it write plan, step, report, stage or
+autonomy notes; the only stage it writes is its own `pr pass` above.
+[observed] (operator, 2026-12-02; task goal)
+
+A write that the CLI refuses with exit 6, which waits for the operator, gets
+409 with `"needsOperator":true`. Any other failed exit gets 422. This holds
+for labels too. Exit 6 of the `ledger show` and `ledger list` reads that find
+the task, and of `ledger dispatch pick`, also gets 409 with
+`"needsOperator":true`. Their other failed exits get 502. [confirmed]
+(tests/ledger-serve-writes.test.ts)
+
+`task new` runs in the main checkout. Run in a task's worktree, it would add
+a "New task" decision to that task. The repo is matched by the key its tasks
+are filed under, or by `currentRepo`, the key a renamed repo has now.
+[confirmed] (tests/ledger-serve-writes.test.ts)
+
+`tree/depends` takes a task as a bare slug, as `<slug>@<absolute path>`, or
+as `<slug>@<key>` whose first part has a dot, such as
+`api@github.com/acme/api`. It refuses any other `@` form with 400, because
+the CLI reads the text after `@` as a folder first, from the server's own
+folder. So it also refuses an address in the https, ssh or scp form, such as
+`api@git@github.com:acme/api.git`, which the CLI takes. A page must send the
+key form. [confirmed] (tests/ledger-serve-writes.test.ts) [observed]
+(`repoAfterAt` in tools/ledger/write.ts)
+
+These limits are accepted:
+
+- `GET .../dispatch` first runs the same `ledger show` and `ledger list`
+  reads that find the task for a write. [inferred] (review of the write API,
+  round 1)
+- `discard` and `new` trust the main checkout path that `ledger list` gives,
+  and run there. [inferred] (review of the write API, round 1)
+- A relative folder whose first part has a dot, such as `api@lib.d/api`,
+  passes the `tree/depends` check. When the server's folder holds a folder of
+  that name, the CLI reads the task from it. [observed] (`relativeRepo` in
+  tools/ledger/serve.ts, `repoAfterAt` in tools/ledger/write.ts)
+- `discard` deletes a backlog ledger that is empty by the rule of
+  `task discard` above, which lets a goal, constraints and open questions
+  through. That ledger is not archived, so what it held is lost.
+  [observed] (`isEmpty` in tools/ledger/discard.ts)
+- The server names a bare tree child `<child>@<main>`. The CLI reads `<main>`
+  as a checkout path that a ledger stores. When a live ledger of `<child>` in
+  another repo names `<main>` as its main, such as one written on another
+  machine, the CLI takes the child from that repo, at its checkout on this
+  machine. [observed] (`storedCheckout` in tools/ledger/tasks.ts) [inferred]
+  (the effect on a tree write)
+- A discard has a short window between the server's `ledger list` check and
+  the run of `task discard`. In that window, a second backlog ledger with the
+  same slug can appear, and `task discard` can then delete it instead.
+  [inferred] (tools/ledger/serve.ts)
+
+Each CLI command that writes is sent to open pages as one `write` event, so a
+`labels` request with both `add` and `remove` sends two. [confirmed]
+(tests/ledger-serve-writes.test.ts) The writes after a merged PR are also
+printed to the terminal; a write a page asked for is not, because that page
+already has the answer.
 
 ### Who can reach it
 
@@ -377,12 +514,32 @@ is the shared `tagged-devices` user. A token is still not used: a browser's
 replaces a `Tailscale-User-Login` header a client sends; this is to be checked
 on the hub. [inferred]
 
-A label edit is a `POST` with a JSON body and an `X-Ledger-Request` header.
-A page from another site cannot send that header without the server's
-permission, which it never gives, so such a page cannot change labels in the
-operator's browser. A label edit whose `Origin` header is not
-`http://127.0.0.1:<port>` or `http://localhost:<port>` on the local port, or
-the hub address on the hub port, also gets 403.
+Every write a page asks for is a `POST` with a JSON body. The server checks
+it in this order, and the first three checks run before it reads the body:
+
+- A write needs an `X-Ledger-Request` header, else it gets 403. A page from
+  another site cannot send that header without the server's permission,
+  which it never gives. So such a page cannot write anything in the
+  operator's browser.
+- On the local port, the `Origin` header must be `http://127.0.0.1:<port>`
+  or `http://localhost:<port>`. A write with no `Origin`, such as one from
+  curl, is let through there. On the hub port, the `Origin` must be the hub
+  address. Any other `Origin` gets 403.
+- The `Content-Type` must be `application/json`, else the write gets 415.
+- A body over 16 KiB gets 413.
+
+[confirmed] (tests/ledger-serve-writes.test.ts,
+tests/ledger-serve-hub.test.ts)
+
+Each route takes one method. Another method gets 405, with an `Allow` header
+that names the method the route takes: `POST` for a write, and `GET` for
+`GET /tasks/<repo>/<slug>/dispatch`. So `GET /tasks/<repo>`, the route of a
+new task, gets 405 with `Allow: POST`. A word after `/tasks/<repo>/<slug>/`
+that names no route gets 404. The server matches the route words as they are
+sent. So an encoded slash in a route word, such as `tree%2Fadd`, names no
+route and gets 404. The server decodes `<repo>` and `<slug>`, so a repo key
+such as `me%2Fapp` still names `me/app`. [confirmed]
+(tests/ledger-serve-writes.test.ts, tests/ledger-serve.test.ts)
 
 ### The task graph
 

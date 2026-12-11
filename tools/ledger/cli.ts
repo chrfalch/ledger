@@ -133,6 +133,8 @@ import {
   dependsText,
   doneTask,
   doneText,
+  editTask,
+  editText,
   goTarget,
   goTask,
   goText,
@@ -159,6 +161,7 @@ import {
   waitingLines,
   type Blocked,
   type Context,
+  type EditOptions,
   type GoRepo,
   type ParentAction,
   type TaskOptions,
@@ -801,6 +804,14 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .requiredOption('--to <host>', 'the host label of the other machine, as ledger hosts lists it')
     .option('--json', JSON_HELP)
     .action((slug: string, { to }: { to: string }) => show(moveTask(context, slug, to), moveText));
+  taskGroup
+    .command('edit')
+    .description('Change the goal or the kind of a task that is not retired. A value the task has already writes nothing.')
+    .argument('<slug>', 'the task in this repo, or <slug>@<path> for the repo at <path>')
+    .option('--goal <text>', 'the new text of ## Goal: one paragraph, the problem, then what done looks like')
+    .option('--kind <kind>', `the new kind for the "- kind:" line: ${KINDS}; refused when the task is at a stage that kind does not have`)
+    .option('--json', JSON_HELP)
+    .action((slug: string, options: EditOptions) => show(editTask(context, slug, options), editText));
   taskGroup
     .command('pr')
     .description(
