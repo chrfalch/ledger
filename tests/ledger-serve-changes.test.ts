@@ -1121,7 +1121,7 @@ type PrCards = Record<string, { tasks: { slug: string; pr: { number: number; sta
 const prCardsOf = (boards: PrCards, repo: string) => boards[repo]?.tasks.map(({ slug, pr }) => ({ slug, pr: pr && { number: pr.number, state: pr.state } }));
 
 test('boards: a running task on this machine is named by the host label the server is given, one elsewhere by its own host', async (t) => {
-  const rows = [prRow('here', { status: 'active' }), prRow('there', { status: 'active', elsewhere: true, host: 'studio' })];
+  const rows = [prRow('here', { status: 'active', worktree: '/wt/here' }), prRow('there', { status: 'active', elsewhere: true, host: 'studio' })];
   const { server } = await harness(t, (runner) => (runner.state.list = listing(rows)), { ...NO_PULL, boardSources: async () => ({ defaultBranch: 'main' }), thisHost: 'mini' });
   const boards = (await helloOf(server)).boards as Record<string, { tasks: { slug: string; machine?: string }[] }>;
   assert.deepEqual(boards['github.com/me/app']?.tasks.map(({ slug, machine }) => ({ slug, machine })).sort((a, b) => a.slug.localeCompare(b.slug)), [
