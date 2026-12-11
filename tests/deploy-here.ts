@@ -1,4 +1,3 @@
-import type { SpawnSyncReturns } from 'node:child_process';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { main as applyPolicy } from '../tools/apply-policy.js';
 import { main as deploy, replaceChildrenForTests, type Children } from '../tools/deploy.js';
@@ -87,23 +86,44 @@ function policyHere(args: string[]): number {
   }
 }
 
-let worker: Worker | undefined;
-
-/** Runs a ledger command in tests/fixtures/ledger-worker.mjs, from `home` and with this process's environment, as bin/ledger would run. */
-function ledgerInWorker(home: string, args: string[]): SpawnSyncReturns<string> {
-  if (!worker) {
-    worker = new Worker(new URL('./fixtures/ledger-worker.mjs', import.meta.url));
+/**
+ * A runner of ledger commands, from `home` and with this process's environment, as bin/ledger would run them: through
+ * the runLedger of `module`, in tests/fixtures/ledger-worker.mjs.
+ */
+export function ledgerWorker({ module = new URL('../tools/ledger/cli.ts', import.meta.url).href, timeoutMs = 120_000 } = {}): Children['ledger'] {
+  let running: { worker: Worker; alive: Int32Array } | undefined;
+  const start = (): { worker: Worker; alive: Int32Array } => {
+    const alive = new Int32Array(new SharedArrayBuffer(4));
+    alive[0] = 1;
+    const worker = new Worker(new URL('./fixtures/ledger-worker.mjs', import.meta.url), { workerData: { module, alive } });
     // The worker waits for the next command; it must not keep the test process alive once the tests are done.
     worker.unref();
-  }
-  const done = new Int32Array(new SharedArrayBuffer(4));
-  const { port1, port2 } = new MessageChannel();
-  worker.postMessage({ args, cwd: home, env: { ...process.env }, done, port: port2 }, [port2]);
-  const waited = Atomics.wait(done, 0, 0, 120_000);
-  const reply = receiveMessageOnPort(port1)?.message as { code: number; stdout: string; stderr: string } | { error: string } | undefined;
-  port1.close();
-  if (waited === 'timed-out' || reply === undefined) throw new Error(`ledger ${args.join(' ')} gave no answer in the worker`);
-  if ('error' in reply) throw new Error(`ledger ${args.join(' ')} failed in the worker: ${reply.error}`);
-  const { code, stdout, stderr } = reply;
-  return { pid: 0, output: [null, stdout, stderr], stdout, stderr, status: code, signal: null };
+    // The command it stopped in got the error already; unheard here, it would be thrown in this thread.
+    const forget = (): void => {
+      if (running?.worker === worker) running = undefined;
+    };
+    worker.on('error', forget).on('exit', forget);
+    return { worker, alive };
+  };
+  return (home, args) => {
+    // Read rather than wait for the exit event, which cannot reach this thread between two calls of one deploy.
+    if (!running || Atomics.load(running.alive, 0) === 0) running = start();
+    const { worker } = running;
+    const done = new Int32Array(new SharedArrayBuffer(4));
+    const { port1, port2 } = new MessageChannel();
+    worker.postMessage({ args, cwd: home, env: { ...process.env }, done, port: port2 }, [port2]);
+    const waited = Atomics.wait(done, 0, 0, timeoutMs);
+    const reply = receiveMessageOnPort(port1)?.message as { code: number; stdout: string; stderr: string } | { error: string } | undefined;
+    port1.close();
+    if (waited === 'timed-out') {
+      void worker.terminate();
+      running = undefined;
+    }
+    if (waited === 'timed-out' || reply === undefined) throw new Error(`ledger ${args.join(' ')} gave no answer in the worker`);
+    if ('error' in reply) throw new Error(`ledger ${args.join(' ')} failed in the worker: ${reply.error}`);
+    const { code, stdout, stderr } = reply;
+    return { pid: 0, output: [null, stdout, stderr], stdout, stderr, status: code, signal: null };
+  };
 }
+
+const ledgerInWorker = ledgerWorker();

@@ -225,9 +225,10 @@ for (const dry of [false, true]) {
 
 /**
  * Runs deploy --migrate against a stub bin/ledger: --pending lists one records move, and the move exits `status`. After
- * the move, --pending lists nothing, unless `sticky`; with `once`, it lists nothing after its first answer.
+ * the move, --pending lists nothing, unless `sticky`; with `once`, it lists nothing after its first answer. With
+ * `spawned`, deploy runs as a process of its own.
  */
-function migrateWithStubLedger(t: TestContext, status: number, { sticky = false, once = false } = {}) {
+function migrateWithStubLedger(t: TestContext, status: number, { sticky = false, once = false, spawned = false } = {}) {
   const repo = mkdtempSync(path.join(tmpdir(), 'ledger-stub-repo-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   mkdirSync(path.join(repo, 'bin'));
@@ -250,14 +251,25 @@ function migrateWithStubLedger(t: TestContext, status: number, { sticky = false,
     ].join('\n'),
     { mode: 0o755 },
   );
-  const ran = deployMigrate(t, repo);
+  const ran = deployMigrate(t, repo, spawned);
   return { ...ran, moved: /^ledgers +ran store migrate --records$/m.test(ran.stdout) };
 }
 
-/** Runs deploy --migrate with the bin/ledger of `repo`. */
-function deployMigrate(t: TestContext, repo: string) {
-  const ledger = (home: string, args: string[]) => spawnSync(path.join(repo, 'bin/ledger'), args, { cwd: home, encoding: 'utf8' });
-  return deployHereWith(freshHome(t), { env: { DEPLOY_REPO: repo }, ledger }, '--migrate');
+/**
+ * Runs deploy --migrate with the bin/ledger of `repo`. In this process deploy is given that ledger; `spawned`, deploy
+ * finds it itself through DEPLOY_REPO, as bin/deploy sets it.
+ */
+function deployMigrate(t: TestContext, repo: string, spawned = false) {
+  if (!spawned) {
+    const ledger = (home: string, args: string[]) => spawnSync(path.join(repo, 'bin/ledger'), args, { cwd: home, encoding: 'utf8' });
+    return deployHereWith(freshHome(t), { ledger }, '--migrate');
+  }
+  const deployModule = JSON.stringify(path.join(REPO, 'tools/deploy.ts'));
+  return spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `const { main } = await import(${deployModule}); main(['--migrate']);`], {
+    cwd: REPO,
+    env: { ...process.env, HOME: freshHome(t), DEPLOY_REPO: repo },
+    encoding: 'utf8',
+  });
 }
 
 /** What `ledger store migrate --pending --json` prints, and the code it exits with. */
@@ -303,7 +315,8 @@ function migrateWithScriptedLedger(t: TestContext, script: { pending: string[]; 
 }
 
 test('--migrate exits 0 when a move exits 1 and leaves nothing it could move', (t) => {
-  const ran = migrateWithStubLedger(t, 1);
+  // Spawned, so that it also shows deploy runs the bin/ledger of the repo DEPLOY_REPO names.
+  const ran = migrateWithStubLedger(t, 1, { spawned: true });
   assert.equal(ran.status, 0, ran.stdout);
   assert.ok(ran.moved, ran.stdout);
 });

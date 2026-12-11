@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { deployHere, deployHereWithoutClaude } from './deploy-here.js';
+import { runLedger } from '../tools/deploy.js';
+import { deployHere, deployHereWith, deployHereWithoutClaude, ledgerWorker } from './deploy-here.js';
 import { DEPLOY } from './deploy-shared.js';
 import { freshHome, run, runWithoutClaude } from './helpers.js';
 import { git, home as fixtureHome, ledgerText, repository, worktreeOf } from './ledger-core-fixtures.js';
@@ -62,9 +63,37 @@ for (const [name, makeHome, args, withClaude] of cases) {
   });
 }
 
-test('deploy in this process leaves the environment, working folder, exit code and output streams of this process as they were', (t) => {
-  const before = { env: { ...process.env }, cwd: process.cwd(), exitCode: process.exitCode, stdout: process.stdout.write, stderr: process.stderr.write };
+test('deploy in this process leaves the environment, working folder, stdin, exit code, output streams and commands of this process as they were', (t) => {
+  const state = () => ({
+    env: { ...process.env },
+    cwd: process.cwd(),
+    stdin: Object.getOwnPropertyDescriptor(process, 'stdin'),
+    exitCode: process.exitCode,
+    stdout: process.stdout.write,
+    stderr: process.stderr.write,
+  });
+  const before = state();
   deployHere(freshHome(t), '--agents', 'nobody');
   deployHere(freshHome(t), '--dry-run');
-  assert.deepEqual({ env: { ...process.env }, cwd: process.cwd(), exitCode: process.exitCode, stdout: process.stdout.write, stderr: process.stderr.write }, before);
+  const broken = deployHereWith(freshHome(t), { ledger: () => { throw new Error('the ledger broke'); } }, '--migrate');
+  assert.deepEqual({ status: broken.status, stderr: broken.stderr }, { status: 1, stderr: 'the ledger broke\n' });
+  assert.deepEqual(state(), before);
+  // Deploy runs bin/ledger as a command again: the worker would answer with no pid.
+  assert.notEqual(runLedger(freshHome(t), ['--help']).pid, 0);
 });
+
+const STUB_LEDGER = new URL('./fixtures/ledger-worker-stub.mjs', import.meta.url).href;
+
+for (const [how, reason] of [['exit', /the ledger worker exited/], ['throw', /the stub ledger threw/]] as const) {
+  test(`a ledger worker that stops in a command (${how}) fails that command at once, and the next command gets a fresh worker`, async (t) => {
+    const ledger = ledgerWorker({ module: STUB_LEDGER, timeoutMs: 20_000 });
+    const home = freshHome(t);
+    assert.equal(ledger(home, ['first']).stdout, 'ran first\n');
+    const start = performance.now();
+    assert.throws(() => ledger(home, [how]), reason);
+    assert.equal(ledger(home, ['next']).stdout, 'ran next\n');
+    assert.ok(performance.now() - start < 10_000, `took ${Math.round(performance.now() - start)} ms`);
+    // The stopped worker's own error event reaches this thread after the calls. Unheard, it would fail the test file.
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+}
