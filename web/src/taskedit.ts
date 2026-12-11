@@ -20,6 +20,14 @@ const NEW_SLUG = /^[a-z0-9][a-z0-9-]*$/;
 /** Whether a task is held, and why: a task is parked or blocked, never both. */
 export type Hold = { state: 'none' } | { state: 'parked'; reason: string } | { state: 'blocked'; on: string };
 
+/** The write of notes batch items: the note changes and the next step. */
+export type NotesWrite = Extract<TaskWrite, { word: 'notes' }>;
+
+const isNotes = (write: TaskWrite): write is NotesWrite => write.word === 'notes';
+const isNextItem = ([word]: readonly string[]): boolean => word === 'next';
+/** Whether `write` holds note changes, which name entries by number, and not only the next step. */
+const holdsNoteChanges = (write: NotesWrite): boolean => !write.body.items.every(isNextItem);
+
 /** The fields of a task the editor changes, as the person has them now. */
 export interface TaskDraft {
   goal: string;
@@ -37,8 +45,7 @@ const either = (words: readonly string[]): string => `${words.slice(0, -1).join(
 
 /** `given` without blanks, each once, in the order given; labels are lowercased, as the CLI lowers them. */
 const labelsOf = (given: readonly string[]): string[] => [...new Set(given.map((label) => label.trim().toLowerCase()).filter((label) => label !== ''))];
-const requirementLines = (given: readonly string[]): string[] => given.map((text) => text.trim()).filter((text) => text !== '');
-const requirementsOf = (given: readonly string[]): string[] => [...new Set(requirementLines(given))];
+const requirementsOf = (given: readonly string[]): string[] => [...new Set(given.map((text) => text.trim()).filter((text) => text !== ''))];
 
 function labelProblem(labels: readonly string[]): string | undefined {
   const bad = labels.find((label) => !isLabel(label));
@@ -51,7 +58,7 @@ function requirementProblem(requires: readonly string[]): string | undefined {
 }
 
 /** goalText in tools/ledger/write.ts, a module the page cannot load: the ledger would not read such a goal back as the goal. */
-export function goalProblem(goal: string): string | undefined {
+function goalProblem(goal: string): string | undefined {
   const fence = /^(`{3,}|~{3,})(.*)$/.exec(goal);
   const opensFence = fence !== null && !(fence[1].startsWith('`') && fence[2].includes('`'));
   if (!goal.startsWith('#') && !/^<.*>$/.test(goal) && !opensFence) return undefined;
@@ -80,13 +87,17 @@ export function draftOf(record: TaskRecord): TaskDraft {
     goal: record.goal ?? '',
     kind: kindOf(record),
     labels: [...record.labels],
-    requires: [...record.requires],
+    // Each once, as task requires stores them (requirementsOf in tools/ledger/requires.ts), so the form shows what a save sends.
+    requires: requirementsOf(record.requires),
     next: record.next ?? '',
     hold: holdOf(record),
   };
 }
 
 const holdText = (hold: Hold): string => (hold.state === 'parked' ? oneLine(hold.reason) : hold.state === 'blocked' ? oneLine(hold.on) : '');
+
+/** The notes write that sets the next step: notes next replaces it. */
+const nextWrite = (next: string): NotesWrite => ({ word: 'notes', body: { items: [['next', '--', next]] } });
 
 /**
  * The writes that move a task from `before` to `after`. A parked or blocked task can only become active, so a task that
@@ -102,8 +113,9 @@ function holdWrites(before: Hold, after: Hold): TaskWrite[] | string {
 }
 
 /**
- * The writes that turn `record` into `draft`, in the order they run: none for an unchanged draft. A string says why the
- * draft cannot be saved; then nothing is written.
+ * The writes that turn `record` into `draft`, in the order they run: none for an unchanged draft. A changed next step goes
+ * last, in a notes write, which saveWrites joins with the note changes. A string says why the draft cannot be saved; then
+ * nothing is written.
  */
 export function draftWrites(record: TaskRecord, draft: TaskDraft): TaskWrite[] | string {
   const writes: TaskWrite[] = [];
@@ -124,46 +136,63 @@ export function draftWrites(record: TaskRecord, draft: TaskDraft): TaskWrite[] |
   if (badLabel !== undefined) return badLabel;
   if (add.length > 0 || remove.length > 0) writes.push({ word: 'labels', body: { add, remove } });
 
-  // A stored line can hold a requirement twice, so only a list compare sees one of them removed.
-  if (!same(requirementLines(draft.requires), record.requires)) {
-    const requirements = requirementsOf(draft.requires);
+  // The draft holds each requirement once, so a stored list that holds one twice is no change until the person changes it.
+  const requirements = requirementsOf(draft.requires);
+  if (!same(requirements, requirementsOf(record.requires))) {
     const badRequirement = requirementProblem(requirements);
     if (badRequirement !== undefined) return badRequirement;
     writes.push({ word: 'requires', body: { requirements } });
   }
 
   const next = oneLine(draft.next);
-  if (next !== oneLine(record.next ?? '')) {
-    // ledger notes next replaces the next step, and nothing clears it.
-    if (next === '') return 'The next step can be changed, but not cleared.';
-    writes.push({ word: 'notes', body: { items: [['next', '--', next]] } });
-  }
+  const nextChanged = next !== oneLine(record.next ?? '');
+  // ledger notes next replaces the next step, and nothing clears it.
+  if (nextChanged && next === '') return 'The next step can be changed, but not cleared.';
 
   const hold = holdWrites(holdOf(record), draft.hold);
   if (Array.isArray(hold) && hold.length > 0 && !canHold(record)) return `The task is ${record.state}, so it cannot be parked or blocked. Only an active task can.`;
-  return typeof hold === 'string' ? hold : [...writes, ...hold];
+  if (typeof hold === 'string') return hold;
+  return [...writes, ...hold, ...(nextChanged ? [nextWrite(next)] : [])];
 }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
+/** A draft moved onto the task as another writer left it, and the line that names the edit it could not keep, if any. */
+export interface Rebased {
+  draft: TaskDraft;
+  dropped: string | undefined;
+}
+
+/** What a person reads when the form drops their park or block, as the task is `state` now. */
+function droppedHold(hold: Exclude<Hold, { state: 'none' }>, state: string): string {
+  const text = holdText(hold);
+  const edit = hold.state === 'parked' ? `Your park${text === '' ? '' : ` with the reason "${text}"`}` : `Your block${text === '' ? '' : ` on "${text}"`}`;
+  return `${edit} was dropped, as the task is ${state} now, and only an active task can be parked or blocked.`;
+}
+
 /**
  * `draft`, made from `opened`, moved onto `current`, the task as another writer left it: each field the person changed
- * keeps their value, and the rest is the task's now. Labels keep the person's adds and removes, and a hold the task can
- * no longer take is dropped.
+ * keeps their value, and the rest is the task's now. Labels keep the person's adds and removes. A park or block the task
+ * can no longer take is dropped, and `dropped` says so.
  */
-export function rebaseDraft(opened: TaskRecord, draft: TaskDraft, current: TaskRecord): TaskDraft {
+export function rebaseDraft(opened: TaskRecord, draft: TaskDraft, current: TaskRecord): Rebased {
   const before = draftOf(opened);
   const now = draftOf(current);
   const mine = <K extends keyof TaskDraft>(key: K): TaskDraft[K] => (same(draft[key], before[key]) ? now[key] : draft[key]);
   const removed = before.labels.filter((label) => !draft.labels.includes(label));
   const added = draft.labels.filter((label) => !before.labels.includes(label) && !now.labels.includes(label));
+  const hold = mine('hold');
+  const lost = canHold(current) || hold.state === 'none' ? undefined : hold;
   return {
-    goal: mine('goal'),
-    kind: mine('kind'),
-    labels: [...now.labels.filter((label) => !removed.includes(label)), ...added],
-    requires: mine('requires'),
-    next: mine('next'),
-    hold: canHold(current) ? mine('hold') : now.hold,
+    draft: {
+      goal: mine('goal'),
+      kind: mine('kind'),
+      labels: [...now.labels.filter((label) => !removed.includes(label)), ...added],
+      requires: mine('requires'),
+      next: mine('next'),
+      hold: lost === undefined ? hold : now.hold,
+    },
+    dropped: lost && droppedHold(lost, current.state),
   };
 }
 
@@ -216,7 +245,7 @@ function removeProblem(record: TaskRecord, { remove, number }: NoteRemove): stri
  * highest number first, as each remove renumbers the entries after it in its section. A string says why the changes
  * cannot be saved; then nothing is written.
  */
-export function noteWrites(record: TaskRecord, changes: readonly NoteChange[]): TaskWrite[] | string {
+export function noteWrites(record: TaskRecord, changes: readonly NoteChange[]): NotesWrite[] | string {
   const removes = new Map<string, NoteRemove>();
   const adds: string[][] = [];
   for (const change of changes) {
@@ -299,8 +328,10 @@ export function writeName(write: TaskWrite): string {
       return 'the labels';
     case 'requires':
       return 'the requirements';
-    case 'notes':
-      return write.body.items.every(([word]) => word === 'next') ? 'the next step' : 'the notes';
+    case 'notes': {
+      const next = write.body.items.some(isNextItem);
+      return next && holdsNoteChanges(write) ? 'the notes and the next step' : next ? 'the next step' : 'the notes';
+    }
     case 'park':
       return 'parking the task';
     case 'unpark':
@@ -333,29 +364,77 @@ export function stopLines({ applied, stopped }: WritesRun): string[] {
   return [`The ledger refused ${writeName(write)}: ${failureMessage(failure)}`, partly, before];
 }
 
-/** The writes of one save, in order, and the notes write among them, if any. */
+/**
+ * The writes of one save: those of the fields, in the order they run, then one notes write with the note changes and the
+ * next step. notes batch makes all its items or none, so a refused note change leaves the next step unsaved too.
+ */
 export interface SaveWrites {
-  writes: TaskWrite[];
-  notes: TaskWrite | undefined;
+  fields: TaskWrite[];
+  notes: NotesWrite | undefined;
 }
 
 /** The writes that save `draft` and `changes` onto `record`, or why they cannot be saved. */
 export function saveWrites(record: TaskRecord, draft: TaskDraft, changes: readonly NoteChange[]): SaveWrites | string {
-  const fields = draftWrites(record, draft);
-  if (typeof fields === 'string') return fields;
-  const notes = noteWrites(record, changes);
-  if (typeof notes === 'string') return notes;
-  return { writes: [...fields, ...notes], notes: notes[0] };
+  const writes = draftWrites(record, draft);
+  if (typeof writes === 'string') return writes;
+  const staged = noteWrites(record, changes);
+  if (typeof staged === 'string') return staged;
+  // notes batch makes its items in order, and the next step renumbers no entry, so it can follow the removes and adds.
+  const items = [...staged, ...writes.filter(isNotes)].flatMap(({ body }) => body.items);
+  if (items.length > MAX_NOTE_ITEMS) return `One save takes at most ${MAX_NOTE_ITEMS} note changes, counting the new next step, and this one has ${items.length}. Save them in parts.`;
+  return { fields: writes.filter((write) => !isNotes(write)), notes: items.length === 0 ? undefined : { word: 'notes', body: { items } } };
 }
 
-/** Said when staged note changes are dropped, as another writer may have moved the entries they name by number. */
+/** Said when staged note changes are dropped, as another write may have moved the entries they name by number. */
 export const NOTES_DROPPED = 'Your note changes were dropped, as the notes may have moved. Make them again.';
 
 const noteSectionsOf = ({ decisions, constraints, questions, notes }: TaskRecord) => ({ decisions, constraints, questions, notes });
+const sameNotes = (a: TaskRecord, b: TaskRecord): boolean => same(noteSectionsOf(a), noteSectionsOf(b));
+
+/** `write` without its note changes: the next step alone, or no write. */
+function nextStepOf(write: NotesWrite): NotesWrite | undefined {
+  const items = write.body.items.filter(isNextItem);
+  return items.length === 0 ? undefined : { word: 'notes', body: { items } };
+}
 
 /**
- * How a save ended. `changed`: the task was not as the form opened it, so nothing was written. `stopped`: a write did not
- * go through; `notesKept` says whether the staged note changes are still unsent and still name the entries they named.
+ * How the writes of a save went: what a person reads of them, none when every write went through, and whether the staged
+ * note changes are still unsent and so could go in a later save.
+ */
+interface Sent {
+  lines: string[];
+  unsent: boolean;
+}
+
+/**
+ * Runs the writes of `save`: the fields, then the notes write. A field write can move the notes, as task requires drops
+ * each `- requires:` line a record keeps under a copy of ## Location in them, so after one the task is read again, and
+ * the note changes go only while the note sections are as the form opened them. A changed next step goes either way.
+ */
+async function sendWrites(client: Pick<TaskClient, 'read' | 'writeAll'>, task: TaskName, opened: TaskRecord, { fields, notes }: SaveWrites): Promise<Sent> {
+  const writeAll = async (writes: readonly TaskWrite[]): Promise<WritesRun> => (writes.length === 0 ? { applied: [], stopped: undefined } : client.writeAll(task, writes));
+  const saved = (applied: readonly TaskWrite[]): string => `Saved: ${listed(applied.map(writeName))}.`;
+  const staged = notes !== undefined && holdsNoteChanges(notes);
+  const ran = await writeAll(fields);
+  if (ran.stopped !== undefined || notes === undefined) return { lines: stopLines(ran), unsent: staged };
+  const check = staged && fields.length > 0 ? await client.read(task) : undefined;
+  if (check !== undefined && check.outcome !== 'ok') {
+    const unchecked = `The page did not send ${writeName(notes)}, as it could not read the task again to check the note changes: ${failureMessage(check)}`;
+    return { lines: [unchecked, saved(ran.applied)], unsent: true };
+  }
+  const moved = check !== undefined && !sameNotes(check.data, opened);
+  const sending = moved ? nextStepOf(notes) : notes;
+  const last = await writeAll(sending === undefined ? [] : [sending]);
+  const run: WritesRun = { applied: [...ran.applied, ...last.applied], stopped: last.stopped };
+  if (moved) return { lines: [...(run.stopped === undefined ? [saved(run.applied)] : stopLines(run)), NOTES_DROPPED], unsent: false };
+  // A notes write whose answer never came may have gone through.
+  return { lines: stopLines(run), unsent: staged && run.stopped !== undefined && run.stopped.failure.outcome !== 'failed' };
+}
+
+/**
+ * How a save ended. `changed`: the task was not as the form opened it, so nothing was written. `stopped`: not every
+ * change was saved, as a write did not go through or the note changes were held back; `lines` say what was and was not
+ * saved, and `notesKept` whether the staged note changes are still unsent and still name the entries they named.
  * `lost`: the writes ran, but the task could not be read after them.
  */
 export type SaveResult =
@@ -374,14 +453,13 @@ export async function saveTask(client: Pick<TaskClient, 'read' | 'writeAll'>, ta
   const first = await client.read(task);
   if (first.outcome !== 'ok') return { outcome: 'unread', message: `Nothing was saved, as the page could not read the task first: ${failureMessage(first)}` };
   if (!same(first.data, opened)) return { outcome: 'changed', record: first.data };
-  const run = await client.writeAll(task, save.writes);
+  const { lines, unsent } = await sendWrites(client, task, opened, save);
   const after = await client.read(task);
   if (after.outcome !== 'ok') {
     const unread = `the page could not read the task again: ${failureMessage(after)}`;
-    return { outcome: 'lost', message: run.stopped === undefined ? `Saved, but ${unread}` : [...stopLines(run), `And ${unread}`].join(' ') };
+    return { outcome: 'lost', message: lines.length === 0 ? `Saved, but ${unread}` : [...lines, `And ${unread}`].join(' ') };
   }
-  if (run.stopped === undefined) return { outcome: 'saved', record: after.data };
-  const notesSent = save.notes !== undefined && (run.applied.includes(save.notes) || (run.stopped.write === save.notes && run.stopped.failure.outcome === 'failed'));
-  const notesMoved = save.notes !== undefined && !notesSent && !same(noteSectionsOf(after.data), noteSectionsOf(opened));
-  return { outcome: 'stopped', record: after.data, lines: notesMoved ? [...stopLines(run), NOTES_DROPPED] : stopLines(run), notesKept: !notesSent && !notesMoved };
+  if (lines.length === 0) return { outcome: 'saved', record: after.data };
+  const moved = unsent && !sameNotes(after.data, opened);
+  return { outcome: 'stopped', record: after.data, lines: moved ? [...lines, NOTES_DROPPED] : lines, notesKept: unsent && !moved };
 }

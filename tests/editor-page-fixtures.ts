@@ -68,6 +68,24 @@ const afterDashes = (args: readonly string[]): string[] => (args.includes('--') 
 const slugOf = (taskRef: string): string => taskRef.split('@')[0] ?? taskRef;
 
 /**
+ * `notes` without each `- requires:` line under a copy of ## Location, and without a copy that held only such lines, as
+ * task requires clears them (withoutLocationBullets in tools/ledger/edit.ts). A record keeps such a copy in its notes
+ * for the Location lines it cannot place, such as a third `- requires:` line.
+ */
+function withoutCopiedRequires(notes: Stored['notes']): Stored['notes'] {
+  const sections: Stored['notes'][] = [];
+  for (const note of notes) {
+    if (note.text.startsWith('#') || sections.length === 0) sections.push([note]);
+    else sections.at(-1)?.push(note);
+  }
+  return sections.flatMap(([heading, ...body]) => {
+    if (!/^## Location(?: \(.*)?$/.test(heading.text)) return [heading, ...body];
+    const left = body.filter((note) => !note.text.trim().startsWith('- requires:'));
+    return body.length > 0 && left.length === 0 ? [] : [heading, ...left];
+  });
+}
+
+/**
  * A fake ledger CLI with three tasks of one repo: fix-login, active, tidy-docs, in the backlog, and old-login, retired. It
  * answers list and show from what it holds, applies each write the page sends to it, as the real CLI would, and then
  * tells the server the store changed, so the page gets a snapshot. `answer` can answer a command first, as a refusal
@@ -161,7 +179,7 @@ export function editorRunner({ answer }: { answer?: (args: string[]) => CliRun |
     else if (first === 'task' && (second === 'unpark' || second === 'unblock')) setState(slugOf(words[0] ?? ''), 'active');
     else if (first === 'task' && second === 'requires') {
       const target = record(words[0]);
-      if (target) target.requires = words.slice(1);
+      if (target) Object.assign(target, { requires: words.slice(1), notes: withoutCopiedRequires(target.notes) });
     } else if (first === 'notes' && second === 'label') {
       const target = record(option(args, 'task'));
       if (target === undefined) return {};

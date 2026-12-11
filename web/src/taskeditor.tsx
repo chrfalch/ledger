@@ -141,17 +141,21 @@ function TaskEditor({ name, status, onClose, onDeleted }: EditorProps & { status
   );
 }
 
-const CHANGED = 'The task changed elsewhere since you opened it, so nothing was saved. The form shows it as it is now, with your edits kept.';
-
-/** What a person reads of a save that ended, and whether it went wrong. `staged` says the person had note changes staged. */
-function resultLines(result: SaveResult, staged: boolean): { lines: string[]; failed: boolean } {
+/**
+ * What a person reads of a save that ended, and whether it went wrong. `staged` says the person had note changes staged,
+ * and `dropped` names an edit the form could not keep on the task as it is now.
+ */
+function resultLines(result: SaveResult, staged: boolean, dropped: string | undefined): { lines: string[]; failed: boolean } {
+  const droppedLines = dropped === undefined ? [] : [dropped];
   switch (result.outcome) {
     case 'saved':
       return { lines: ['Saved.'], failed: false };
-    case 'changed':
-      return { lines: [CHANGED, ...(staged ? [NOTES_DROPPED] : [])], failed: true };
+    case 'changed': {
+      const changed = `The task changed elsewhere since you opened it, so nothing was saved. The form shows it as it is now, with your ${dropped === undefined ? '' : 'other '}edits kept.`;
+      return { lines: [changed, ...(staged ? [NOTES_DROPPED] : []), ...droppedLines], failed: true };
+    }
     case 'stopped':
-      return { lines: result.lines, failed: true };
+      return { lines: [...result.lines, ...droppedLines], failed: true };
     case 'unread':
     case 'lost':
       return { lines: [result.message], failed: true };
@@ -182,7 +186,7 @@ function TaskForm({ name, initial, onClose, onDeleted, onLost }: FormProps) {
 
   const busy = saving || discarding;
   const save = saveWrites(record, draft, noteChanges);
-  const changed = typeof save === 'string' || save.writes.length > 0;
+  const changed = typeof save === 'string' || save.fields.length > 0 || save.notes !== undefined;
   const edit = (next: Partial<TaskDraft>) => {
     setDraft((shown) => ({ ...shown, ...next }));
     setMessage(undefined);
@@ -202,13 +206,14 @@ function TaskForm({ name, initial, onClose, onDeleted, onLost }: FormProps) {
 
   const submit = async () => {
     if (typeof save === 'string') return setMessage({ lines: [save], failed: true });
-    if (save.writes.length === 0 || savingNow.current) return;
+    if (!changed || savingNow.current) return;
     savingNow.current = true;
     setSaving(true);
     setMessage(undefined);
     const result = await saveTask(pageClient, name, record, save);
     savingNow.current = false;
-    const shown = resultLines(result, noteChanges.length > 0);
+    const rebased = result.outcome === 'changed' || result.outcome === 'stopped' ? rebaseDraft(record, draft, result.record) : undefined;
+    const shown = resultLines(result, noteChanges.length > 0, rebased?.dropped);
     if (!mounted.current) return postNotice(`${name.slug}: ${shown.lines.join(' ')}`, shown.failed);
     setSaving(false);
     if (result.outcome === 'lost') return onLost(result.message);
@@ -216,7 +221,7 @@ function TaskForm({ name, initial, onClose, onDeleted, onLost }: FormProps) {
     setMessage(shown);
     if (result.outcome === 'unread') return;
     setRecord(result.record);
-    setDraft(result.outcome === 'saved' ? draftOf(result.record) : rebaseDraft(record, draft, result.record));
+    setDraft(rebased?.draft ?? draftOf(result.record));
     // Staged notes are numbered against the record the form had, so they go once that record is gone or they were sent.
     if (result.outcome !== 'stopped' || !result.notesKept) setNoteChanges([]);
   };
