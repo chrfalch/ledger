@@ -1,30 +1,24 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { copyText, fetchPick, goCommand, machineChoices, parkRequest, pickPath, runControls, showsRun, unparkRequest, type Get } from './runcontrol.ts';
-import { postWrite, type Fetch } from './treewrite.ts';
+import { copyText, fetchPick, goCommand, machineChoices, parkWrite, runControls, showsRun, UNPARK } from './runcontrol.ts';
+import { taskClient, type Fetch } from './writeapi.ts';
 
 const REPO = 'github.com/me/app';
 const OTHER = 'github.com/acme/api';
+const TASK = { repo: REPO, slug: 'fix-login' };
 const TASK_PATH = `tasks/${encodeURIComponent(REPO)}/fix-login`;
 
 const json = (status: number, body: unknown) => ({ status, body: JSON.stringify(body) });
 
-/** A fetch that records each request and answers with `answer`; an Error is thrown as a network failure. */
-function fakeFetch(answer: { status: number; body: string } | Error) {
+/** A client whose fetch records each request and answers with `answer`; an Error is thrown as a network failure. */
+function fakeClient(answer: { status: number; body: string } | Error) {
   const sent: { url: string; method: string; body?: unknown }[] = [];
-  const respond = async () => {
+  const fetchFn: Fetch = async (url, init) => {
+    sent.push(init === undefined ? { url, method: 'GET' } : { url, method: init.method, body: JSON.parse(init.body) });
     if (answer instanceof Error) throw answer;
     return { status: answer.status, text: async () => answer.body };
   };
-  const post: Fetch = async (url, init) => {
-    sent.push({ url, method: init.method, body: JSON.parse(init.body) });
-    return respond();
-  };
-  const get: Get = async (url, init) => {
-    sent.push({ url, method: init.method });
-    return respond();
-  };
-  return { post, get, sent };
+  return Object.assign(taskClient(fetchFn), { sent });
 }
 
 describe('runControls', () => {
@@ -70,52 +64,48 @@ describe('goCommand', () => {
   });
 });
 
-describe('park and unpark requests', () => {
-  test('park sends the reason, trimmed, at a path relative to the page', () => {
-    assert.deepEqual(parkRequest(REPO, 'fix-login', '  Waits for the design.  '), { path: `${TASK_PATH}/park`, body: { reason: 'Waits for the design.' } });
+describe('park and unpark writes', () => {
+  test('park sends the reason, trimmed', () => {
+    assert.deepEqual(parkWrite('  Waits for the design.  '), { word: 'park', body: { reason: 'Waits for the design.' } });
   });
 
   test('park needs a reason, as ledger task park does', () => {
-    assert.equal(parkRequest(REPO, 'fix-login', ''), undefined);
-    assert.equal(parkRequest(REPO, 'fix-login', ' \n '), undefined);
+    assert.equal(parkWrite(''), undefined);
+    assert.equal(parkWrite(' \n '), undefined);
   });
 
   test('unpark sends an empty body', () => {
-    assert.deepEqual(unparkRequest(REPO, 'fix-login'), { path: `${TASK_PATH}/unpark`, body: {} });
+    assert.deepEqual(UNPARK, { word: 'unpark', body: {} });
   });
 });
 
 describe('the result of a park or unpark', () => {
-  const park = parkRequest(REPO, 'fix-login', 'later')!;
+  const park = parkWrite('later')!;
 
-  test('200 goes through, posted with the write header', async () => {
-    const send = fakeFetch(json(200, { ok: true }));
-    assert.deepEqual(await postWrite(park, send.post), { ok: true });
-    assert.deepEqual(send.sent, [{ url: `${TASK_PATH}/park`, method: 'POST', body: { reason: 'later' } }]);
+  test('200 goes through, posted at a path relative to the page', async () => {
+    const client = fakeClient(json(200, { ok: true }));
+    assert.deepEqual(await client.write(TASK, park), { outcome: 'ok', data: { ok: true } });
+    assert.deepEqual(client.sent, [{ url: `${TASK_PATH}/park`, method: 'POST', body: { reason: 'later' } }]);
   });
 
   test('409 with needsOperator keeps the text and says a person must act', async () => {
-    const send = fakeFetch(json(409, { ok: false, error: 'ledger task park exited 6: answer the gate.', needsOperator: true }));
-    assert.deepEqual(await postWrite(park, send.post), { ok: false, error: 'ledger task park exited 6: answer the gate.', needsOperator: true });
+    const client = fakeClient(json(409, { ok: false, error: 'ledger task park exited 6: answer the gate.', needsOperator: true }));
+    assert.deepEqual(await client.write(TASK, park), { outcome: 'needsOperator', error: 'ledger task park exited 6: answer the gate.' });
   });
 
   test('422 gives the CLI refusal word for word', async () => {
-    const send = fakeFetch(json(422, { ok: false, error: 'fix-login is waiting, so it cannot become parked.' }));
-    assert.deepEqual(await postWrite(park, send.post), { ok: false, error: 'fix-login is waiting, so it cannot become parked.', needsOperator: false });
+    const client = fakeClient(json(422, { ok: false, error: 'fix-login is waiting, so it cannot become parked.' }));
+    assert.deepEqual(await client.write(TASK, park), { outcome: 'refused', status: 422, error: 'fix-login is waiting, so it cannot become parked.' });
   });
 
   test('another refusal gives its status and error', async () => {
-    const send = fakeFetch(json(409, { ok: false, error: 'fix-login has no checkout on this machine.' }));
-    assert.deepEqual(await postWrite(unparkRequest(REPO, 'fix-login'), send.post), {
-      ok: false,
-      error: 'ledger serve refused the change (409): fix-login has no checkout on this machine.',
-      needsOperator: false,
-    });
+    const client = fakeClient(json(409, { ok: false, error: 'fix-login has no checkout on this machine.' }));
+    assert.deepEqual(await client.write(TASK, UNPARK), { outcome: 'refused', status: 409, error: 'fix-login has no checkout on this machine.' });
   });
 
   test('a network failure is an error, not a throw', async () => {
-    const send = fakeFetch(new TypeError('Failed to fetch'));
-    assert.deepEqual(await postWrite(park, send.post), { ok: false, error: 'Could not reach ledger serve: Failed to fetch', needsOperator: false });
+    const client = fakeClient(new TypeError('Failed to fetch'));
+    assert.deepEqual(await client.write(TASK, park), { outcome: 'failed', error: 'Could not reach ledger serve: Failed to fetch.' });
   });
 });
 
@@ -132,12 +122,10 @@ describe('showsRun', () => {
 });
 
 describe('fetchPick', () => {
-  const path = pickPath(REPO, 'fix-login');
-
   test('asks GET .../dispatch, at a path relative to the page', async () => {
-    const send = fakeFetch(json(200, { ok: true, pick: null, reason: 'x' }));
-    await fetchPick(path, send.get);
-    assert.deepEqual(send.sent, [{ url: `${TASK_PATH}/dispatch`, method: 'GET' }]);
+    const client = fakeClient(json(200, { ok: true, pick: null, reason: 'x' }));
+    await fetchPick(TASK, client);
+    assert.deepEqual(client.sent, [{ url: `${TASK_PATH}/dispatch`, method: 'GET' }]);
   });
 
   test('gives the pick, why it would ask, and every machine it named, the pick first and each left out one with its reason', async () => {
@@ -153,48 +141,46 @@ describe('fetchPick', () => {
         { host: 'old', reason: 'not in dispatch.hosts' },
       ],
     };
-    assert.deepEqual(await fetchPick(path, fakeFetch(json(200, answer)).get), {
-      ok: true,
-      host: 'mini',
-      reason: 'No machine has the memory for a heavy task.',
-      machines: [{ host: 'mini' }, { host: 'studio' }, { host: 'far', leftOut: 'away until 18:00' }, { host: 'old', leftOut: 'not in dispatch.hosts' }],
+    assert.deepEqual(await fetchPick(TASK, fakeClient(json(200, answer))), {
+      outcome: 'ok',
+      pick: {
+        host: 'mini',
+        reason: 'No machine has the memory for a heavy task.',
+        machines: [{ host: 'mini' }, { host: 'studio' }, { host: 'far', leftOut: 'away until 18:00' }, { host: 'old', leftOut: 'not in dispatch.hosts' }],
+      },
     });
   });
 
   test('a pick of no machine gives why', async () => {
     const answer = { ok: true, pick: null, reason: 'fix-login is parked, not in the backlog' };
-    assert.deepEqual(await fetchPick(path, fakeFetch(json(200, answer)).get), { ok: true, host: null, reason: 'fix-login is parked, not in the backlog', machines: [] });
+    assert.deepEqual(await fetchPick(TASK, fakeClient(json(200, answer))), { outcome: 'ok', pick: { host: null, reason: 'fix-login is parked, not in the backlog', machines: [] } });
   });
 
   test('409 with needsOperator keeps the text and says a person must act', async () => {
-    const send = fakeFetch(json(409, { ok: false, error: 'ledger dispatch pick exited 6: fix the settings.', needsOperator: true }));
-    assert.deepEqual(await fetchPick(path, send.get), { ok: false, error: 'ledger dispatch pick exited 6: fix the settings.', needsOperator: true });
+    const client = fakeClient(json(409, { ok: false, error: 'ledger dispatch pick exited 6: fix the settings.', needsOperator: true }));
+    assert.deepEqual(await fetchPick(TASK, client), { outcome: 'needsOperator', error: 'ledger dispatch pick exited 6: fix the settings.' });
   });
 
   test('422 gives the CLI text word for word', async () => {
-    assert.deepEqual(await fetchPick(path, fakeFetch(json(422, { ok: false, error: 'No such task.' })).get), { ok: false, error: 'No such task.', needsOperator: false });
+    assert.deepEqual(await fetchPick(TASK, fakeClient(json(422, { ok: false, error: 'No such task.' }))), { outcome: 'refused', status: 422, error: 'No such task.' });
   });
 
   test('another failure gives its status and error', async () => {
-    const send = fakeFetch(json(502, { ok: false, error: 'ledger dispatch pick exited 1: boom' }));
-    assert.deepEqual(await fetchPick(path, send.get), { ok: false, error: 'ledger serve could not pick a machine (502): ledger dispatch pick exited 1: boom', needsOperator: false });
+    const client = fakeClient(json(502, { ok: false, error: 'ledger dispatch pick exited 1: boom' }));
+    assert.deepEqual(await fetchPick(TASK, client), { outcome: 'refused', status: 502, error: 'ledger dispatch pick exited 1: boom' });
   });
 
   test('a failure with no error text gives its status', async () => {
-    assert.deepEqual(await fetchPick(path, fakeFetch(json(500, { ok: false })).get), { ok: false, error: 'ledger serve could not pick a machine (500) and gave no reason.', needsOperator: false });
+    assert.deepEqual(await fetchPick(TASK, fakeClient(json(500, { ok: false }))), { outcome: 'refused', status: 500, error: 'ledger serve refused the request (HTTP 500).' });
   });
 
   test('a network failure is an error, not a throw', async () => {
-    assert.deepEqual(await fetchPick(path, fakeFetch(new TypeError('Failed to fetch')).get), { ok: false, error: 'Could not reach ledger serve: Failed to fetch', needsOperator: false });
+    assert.deepEqual(await fetchPick(TASK, fakeClient(new TypeError('Failed to fetch'))), { outcome: 'failed', error: 'Could not reach ledger serve: Failed to fetch.' });
   });
 
   test('a body that is not JSON, or a pick it cannot read, is an error', async () => {
-    assert.deepEqual(await fetchPick(path, fakeFetch({ status: 502, body: '<html>' }).get), { ok: false, error: 'ledger serve answered 502 with a body that is not JSON.', needsOperator: false });
-    assert.deepEqual(await fetchPick(path, fakeFetch(json(200, { ok: true, pick: 'mini' })).get), {
-      ok: false,
-      error: 'ledger serve gave a machine pick that this page cannot read.',
-      needsOperator: false,
-    });
+    assert.deepEqual(await fetchPick(TASK, fakeClient({ status: 502, body: '<html>' })), { outcome: 'failed', error: 'ledger serve sent an answer the page cannot read (HTTP 502).' });
+    assert.deepEqual(await fetchPick(TASK, fakeClient(json(200, { ok: true, pick: 'mini' }))), { outcome: 'failed', error: 'ledger serve gave a machine pick that this page cannot read.' });
   });
 });
 

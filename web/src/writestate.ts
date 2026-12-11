@@ -1,12 +1,11 @@
-import type { WriteResult } from './treewrite.ts';
+import type { ApiFailure } from './writeapi.ts';
 
 // @ref LLP 0003#tree-edits-on-the-page — a section stays held until the board shows its write, or 15 seconds pass.
 
 /** How long a section waits for the snapshot that shows its write before it lets go and says the board is behind. */
 export const PENDING_MS = 15_000;
 
-export type Failure = Extract<WriteResult, { ok: false }>;
-export type Notice<S> = { section: S; failure: Failure } | { section: S; stale: true };
+export type Notice<S> = { section: S; failure: ApiFailure } | { section: S; stale: true };
 export type Pending<S, E> = { slug: string; section: S; expected: E };
 /** What a section shows under its controls. */
 export type Status<S> = 'running' | 'pending' | Notice<S> | undefined;

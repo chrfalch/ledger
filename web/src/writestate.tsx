@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import type { WriteResult } from './treewrite.ts';
-import { PENDING_MS, pendingKey, sectionView, settledKeys, type Failure, type Notice, type Pending, type Shows, type Status } from './writestate.ts';
+import type { ApiFailure, ApiResult } from './writeapi.ts';
+import { PENDING_MS, pendingKey, sectionView, settledKeys, type Notice, type Pending, type Shows, type Status } from './writestate.ts';
 
 export interface Writes<S, E> {
   /** Whether a section's controls are held: a write runs, or the board does not show the section's last write yet. */
   held: (section: S) => boolean;
   /** Runs one write, unless one runs already; false when it did not go through. */
-  run: (section: S, write: () => Promise<WriteResult>, expected: E) => Promise<boolean>;
+  run: (section: S, write: () => Promise<ApiResult>, expected: E) => Promise<boolean>;
   /** What a section shows under its controls. */
   status: (section: S) => Status<S>;
   dismiss: () => void;
@@ -62,15 +62,15 @@ export function useWrites<T extends { slug: string }, S extends string, E>(tasks
     runningNow.current = true;
     setRunning({ slug, section });
     setNotice(undefined);
-    let result: WriteResult;
+    let result: ApiResult;
     try {
       result = await write();
     } finally {
       runningNow.current = false;
       setRunning(undefined);
     }
-    if (!mounted.current) return result.ok;
-    if (!result.ok) {
+    if (!mounted.current) return result.outcome === 'ok';
+    if (result.outcome !== 'ok') {
       if (slugNow.current === slug) setNotice({ section, failure: result });
       return false;
     }
@@ -96,7 +96,7 @@ export function useWrites<T extends { slug: string }, S extends string, E>(tasks
 }
 
 /** Under a section's controls: its write running, the wait for the board, or the last failure or stale wait. */
-export function WriteNotice({ status, onDismiss }: { status: Status<unknown> | { failure: Failure }; onDismiss: () => void }) {
+export function WriteNotice({ status, onDismiss }: { status: Status<unknown> | { failure: ApiFailure }; onDismiss: () => void }) {
   if (status === undefined) return null;
   if (status === 'running' || status === 'pending') {
     return (
@@ -110,7 +110,7 @@ export function WriteNotice({ status, onDismiss }: { status: Status<unknown> | {
       {'failure' in status ? (
         <div>
           <p>{status.failure.error}</p>
-          {status.failure.needsOperator && <p className="write-error-note">A person must act on this in Ledger first; trying again will not help.</p>}
+          {status.failure.outcome === 'needsOperator' && <p className="write-error-note">A person must act on this in Ledger first; trying again will not help.</p>}
         </div>
       ) : (
         <div>

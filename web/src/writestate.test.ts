@@ -12,7 +12,7 @@ const tasks: Task[] = [
 ];
 
 const pendingOf = (...writes: Pending<Section, string>[]) => new Map(writes.map((p) => [pendingKey(p.slug, p.section), p]));
-const failure = { ok: false as const, error: 'No.', needsOperator: false };
+const failure = { outcome: 'refused' as const, status: 422, error: 'No.' };
 
 describe('settledKeys', () => {
   test('the writes the board shows end their wait; one it does not show, or whose task is not on the board, waits on', () => {

@@ -14,6 +14,8 @@ const FULL_RUN_ONLY = [
   'tests/chrfalch-gate.test.ts',
   'tests/wizard-pty.test.ts',
   'tests/ledger-serve-process.test.ts',
+  // Builds the page with Vite and drives it in Chromium.
+  'tests/ledger-serve-editor.test.ts',
 ];
 
 const missing = FULL_RUN_ONLY.filter((file) => !existsSync(file));

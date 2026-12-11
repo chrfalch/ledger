@@ -2,8 +2,8 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { BoardTask } from '../../tools/ledger/board.ts';
 import { machineNames } from './activity.ts';
 import type { Machine } from './machines.ts';
-import { copyText, fetchPick, goCommand, machineChoices, parkRequest, pickPath, runControls, showsRun, unparkRequest, type PickResult, type RunExpected } from './runcontrol.ts';
-import { postWrite, type WriteRequest } from './treewrite.ts';
+import { copyText, fetchPick, goCommand, machineChoices, parkWrite, runControls, showsRun, UNPARK, type PickResult, type RunExpected } from './runcontrol.ts';
+import { pageClient, type TaskWrite } from './writeapi.ts';
 import type { Status } from './writestate.ts';
 import { useWrites, WriteNotice } from './writestate.tsx';
 
@@ -14,7 +14,7 @@ export interface RunControl {
   held: boolean;
   status: Status<'run'>;
   /** Runs one park or unpark, unless one runs already; false when it did not go through. */
-  send: (request: WriteRequest, expected: RunExpected) => Promise<boolean>;
+  send: (write: TaskWrite, expected: RunExpected) => Promise<boolean>;
   dismiss: () => void;
 }
 
@@ -25,7 +25,7 @@ export function useRunControl(repo: string, tasks: readonly BoardTask[], slug: s
     repo,
     held: writes.held('run'),
     status: writes.status('run'),
-    send: (request, expected) => writes.run('run', () => postWrite(request), expected),
+    send: (write, expected) => (slug === undefined ? Promise.resolve(false) : writes.run('run', () => pageClient.write({ repo, slug }, write), expected)),
     dismiss: writes.dismiss,
   };
 }
@@ -46,7 +46,7 @@ function StartBox({ repo, task, machines = [], onClose }: StartProps) {
   const [copied, setCopied] = useState<boolean>();
   useEffect(() => {
     let shown = true;
-    void fetchPick(pickPath(repo, task.slug)).then((result) => {
+    void fetchPick({ repo, slug: task.slug }).then((result) => {
       if (shown) setAnswer(result);
     });
     return () => {
@@ -61,11 +61,12 @@ function StartBox({ repo, task, machines = [], onClose }: StartProps) {
       </p>
     );
   }
-  if (!answer.ok) return <WriteNotice status={{ failure: answer }} onDismiss={onClose} />;
+  if (answer.outcome !== 'ok') return <WriteNotice status={{ failure: answer }} onDismiss={onClose} />;
+  const { pick } = answer;
 
   const nameOf = machineNames(machines);
   const label = (host: string) => (nameOf(host) === host ? host : `${nameOf(host)} (${host})`);
-  const choices = machineChoices(answer, task.machine, machines.map((m) => m.host));
+  const choices = machineChoices(pick, task.machine, machines.map((m) => m.host));
   const chosen = choices.some((c) => c.host === picked) ? picked : choices[0]?.host;
   const command = goCommand(repo, task.slug, chosen);
   const copy = async () => setCopied(await copyText(command));
@@ -73,12 +74,12 @@ function StartBox({ repo, task, machines = [], onClose }: StartProps) {
   return (
     <div className="run-start">
       <p className="small">
-        {answer.host ? (
+        {pick.host ? (
           <>
-            Ledger picks <strong>{label(answer.host)}</strong>.{answer.reason && <span className="muted"> {asSentence(answer.reason)}</span>}
+            Ledger picks <strong>{label(pick.host)}</strong>.{pick.reason && <span className="muted"> {asSentence(pick.reason)}</span>}
           </>
         ) : (
-          <>Ledger picks no machine{answer.reason ? `: ${asSentence(answer.reason)}` : '.'}</>
+          <>Ledger picks no machine{pick.reason ? `: ${asSentence(pick.reason)}` : '.'}</>
         )}
       </p>
       <div className="tree-edit">
@@ -118,18 +119,18 @@ function StartBox({ repo, task, machines = [], onClose }: StartProps) {
 }
 
 /** The park form: `ledger task park` needs a reason, so Park stays disabled without one. */
-function ParkForm({ run, task, onDone }: { run: RunControl; task: BoardTask; onDone: () => void }) {
+function ParkForm({ run, onDone }: { run: RunControl; onDone: () => void }) {
   const [reason, setReason] = useState('');
-  const request = parkRequest(run.repo, task.slug, reason);
+  const write = parkWrite(reason);
   const park = async (event: FormEvent) => {
     event.preventDefault();
-    if (request && (await run.send(request, 'parked'))) onDone();
+    if (write && (await run.send(write, 'parked'))) onDone();
   };
   return (
     <form className="tree-edit new-child" onSubmit={park}>
       <input aria-label="Why the task is parked" placeholder="Reason" value={reason} disabled={run.held} onChange={(e) => setReason(e.target.value)} autoFocus />
       <div className="tree-edit-actions">
-        <button type="submit" className="tree-edit-button" disabled={run.held || !request}>
+        <button type="submit" className="tree-edit-button" disabled={run.held || !write}>
           Park
         </button>
         <button type="button" className="tree-edit-button quiet" disabled={run.held} onClick={onDone}>
@@ -154,7 +155,7 @@ export function RunControls({ run, task, machines }: RunControlsProps) {
   const controls = runControls(task);
   const start = controls.start || (resumed && controls.park);
   const resume = async () => {
-    if (!(await run.send(unparkRequest(run.repo, task.slug), 'unparked'))) return;
+    if (!(await run.send(UNPARK, 'unparked'))) return;
     setResumed(true);
     setOpen('start');
   };
@@ -181,7 +182,7 @@ export function RunControls({ run, task, machines }: RunControlsProps) {
         </div>
       )}
       {open === 'start' && start && <StartBox repo={run.repo} task={task} machines={machines} onClose={() => setOpen(undefined)} />}
-      {open === 'park' && controls.park && <ParkForm run={run} task={task} onDone={() => setOpen(undefined)} />}
+      {open === 'park' && controls.park && <ParkForm run={run} onDone={() => setOpen(undefined)} />}
       <WriteNotice status={run.status} onDismiss={run.dismiss} />
     </>
   );

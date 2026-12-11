@@ -108,6 +108,23 @@ for (const storage of ['file', 'sqlite'] as const) {
     assert.match(store().backlog.read(keyOf(h, 'app'), 'fix-login')?.text ?? '', /Users cannot log in\./);
   });
 
+  test(`${storage} store: ledger show --json gives the stored record of a task, with removal numbers`, { skip }, async (t) => {
+    const { h, app } = setup(t, storage);
+    ok(await runInProcess(h, app, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.'));
+    for (const text of ['First note.', 'Second note.']) ok(await runInProcess(h, app, 'notes', 'note', text, '--task', 'fix-login'));
+    ok(await runInProcess(h, app, 'notes', 'decide', 'Keep the form', '--because', 'users know it', '--tag', 'observed', '--task', 'fix-login'));
+    const shown = ok(await runInProcess(h, app, 'show', 'fix-login', '--json'));
+    const { record } = JSON.parse(shown) as { record: Record<string, unknown> };
+    assert.equal(record.goal, 'Users cannot log in.');
+    assert.equal(record.status, 'backlog');
+    const decisions = record.decisions as { text: string; number: number }[];
+    assert.deepEqual(decisions.map(({ text, number }) => ({ text, number })), [{ text: 'Keep the form', number: 1 }]);
+    assert.deepEqual(record.notes, [
+      { text: 'First note.', number: 1, removable: true },
+      { text: 'Second note.', number: 2, removable: true },
+    ]);
+  });
+
   test(`${storage} store: ledger go moves the backlog ledger to an active ledger in the store`, { skip }, async (t) => {
     const { h, app, store } = setup(t, storage);
     ok(await runInProcess(h, app, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.'));

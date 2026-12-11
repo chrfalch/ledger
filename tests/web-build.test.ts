@@ -143,6 +143,48 @@ finish();
   assert.deepEqual(viteRuns(repo), ['one', 'two']);
 });
 
+test('a change to a module outside web/ that the page imports, directly or through another, builds the page again; a change to one it does not import does not', async (t) => {
+  const { repo, cache } = checkout(t);
+  const tools = path.join(repo, 'tools', 'ledger');
+  mkdirSync(tools, { recursive: true });
+  writeFileSync(path.join(repo, 'web', 'main.ts'), "import { isLabel } from '../tools/ledger/labels.ts';");
+  writeFileSync(path.join(tools, 'labels.ts'), "import { fail } from './failure.js';");
+  writeFileSync(path.join(tools, 'failure.ts'), 'one');
+  writeFileSync(path.join(tools, 'cli.ts'), 'one');
+  const build = pageBuilder({ cache, repo, print: () => {}, env: process.env });
+  const first = await build();
+
+  writeFileSync(path.join(tools, 'cli.ts'), 'two');
+  assert.equal(await build(), first);
+
+  writeFileSync(path.join(tools, 'labels.ts'), "import { fail } from './failure.js';\n");
+  const second = await build();
+  assert.notEqual(second, first);
+
+  writeFileSync(path.join(tools, 'failure.ts'), 'two');
+  assert.notEqual(await build(), second);
+});
+
+test('a type import, an import of a test file, and a folder an import names add nothing to what builds the page again', async (t) => {
+  const { repo, cache } = checkout(t);
+  const tools = path.join(repo, 'tools', 'ledger');
+  mkdirSync(path.join(tools, 'rules'), { recursive: true });
+  writeFileSync(path.join(repo, 'web', 'main.ts'), "import type { Board } from '../tools/ledger/board.js';\nimport { rule } from '../tools/ledger/rules';");
+  writeFileSync(path.join(repo, 'web', 'main.test.ts'), "import { sync } from '../tools/ledger/sync.js';");
+  writeFileSync(path.join(tools, 'rules.ts'), 'one');
+  writeFileSync(path.join(tools, 'board.ts'), 'one');
+  writeFileSync(path.join(tools, 'sync.ts'), 'one');
+  const build = pageBuilder({ cache, repo, print: () => {}, env: process.env });
+  const first = await build();
+
+  writeFileSync(path.join(tools, 'board.ts'), 'two');
+  writeFileSync(path.join(tools, 'sync.ts'), 'two');
+  assert.equal(await build(), first);
+
+  writeFileSync(path.join(tools, 'rules.ts'), 'two');
+  assert.notEqual(await build(), first);
+});
+
 test('requests that come during a build share it', async (t) => {
   const { repo, cache } = checkout(t);
   const build = pageBuilder({ cache, repo, print: () => {}, env: process.env });

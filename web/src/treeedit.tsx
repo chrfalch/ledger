@@ -7,12 +7,11 @@ import {
   dependencyChoices,
   dependsAfterAdding,
   dependsRequest,
-  postWrite,
   reflects,
   type Expected,
   type TaskName,
-  type WriteRequest,
 } from './treewrite.ts';
+import { pageClient, type WriteRequest } from './writeapi.ts';
 import { useWrites, WriteNotice, type Writes } from './writestate.tsx';
 
 type Section = 'waits' | 'children';
@@ -26,7 +25,7 @@ export interface TreeEdit extends Writes<Section, Expected> {
 /** The tree writes of the panel of the task `slug` on a board with `tasks`; tree order and tree depends replace a whole list. */
 export function useTreeEdit(repo: string, tasks: readonly BoardTask[], slug: string | undefined): TreeEdit {
   const writes = useWrites<BoardTask, Section, Expected>(tasks, slug, (task, expected) => reflects(task, repo, expected));
-  return { ...writes, repo, send: (section, request, expected) => writes.run(section, () => postWrite(request), expected) };
+  return { ...writes, repo, send: (section, request, expected) => writes.run(section, () => pageClient.post(request), expected) };
 }
 
 export function WriteStatus({ edit, section }: { edit: TreeEdit; section: Section }) {

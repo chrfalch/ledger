@@ -100,7 +100,7 @@ import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
 import { checkedShortName, dispatchOrigin, ownHosts, readDispatchSettings, readHost, readLinkBaseOrNone, readShortName, readStorage, resolveLinkBase, setShortName, shownSettingsFile, STORAGES, type DispatchHost, type Storage } from './settings.js';
-import { linkedLedger, linkTarget, namedRepos, ownLedger, sectionText, shownLedger } from './show.js';
+import { linkedLedger, linkTarget, namedRepos, ownLedger, sectionText, shownLedger, shownRecord } from './show.js';
 import { launchctl, installServeAgent, pause, serveAgentStatus, tailscale, uninstallServeAgent, type ServeAgentHost } from './serve-agent.js';
 import { markdownTaskLink, taskLink, taskNamer } from './task-link.js';
 import { checkThisHostServeHub, setThisHostServeHub, setThisHostShortName } from './this-host.js';
@@ -667,7 +667,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .addOption(new Option('--evidence [file]', "list the archive copy's evidence files, one path per line, or print the bytes of one").conflicts(['json', 'section']))
       .addOption(new Option('--section <name>', 'print only this section of the ledger, such as plan, goal or next; repeat it for more').argParser(repeated))
       .option('--no-pr-check', PR_CHECK_HELP)
-      .option('--json', 'print one JSON object: {"ok":true,"repo":...,"name":...,"location":...,"text":...}')
+      .option('--json', 'print one JSON object with repo, name, location, text and an editable record (null for legacy Markdown)')
       .action((slug: string | undefined, { repo, evidence, section, prCheck }: { repo?: string; evidence?: string | true; section?: string[]; prCheck: boolean }) => {
         // With --json, stdout holds the ledger, or for a failure a person must act on the JSON error every command prints. Any
         // other failure goes to stderr only, as plain text.
@@ -685,7 +685,8 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
             const linkBase = readLinkBaseOrNone(home, context.store.hosts);
             const target = linkBase === undefined ? undefined : { base: linkBase, ...linkTarget(context.store, found) };
             if (json) {
-              const { status } = parseLedger(found.text).location;
+              const ledger = parseLedger(found.text);
+              const { status } = ledger.location;
               printJson({
                 repo: found.repo,
                 name: found.name,
@@ -695,6 +696,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
                 ...(hostOffline ? { hostOffline } : {}),
                 ...(status === undefined ? {} : { status }),
                 text: sections ?? found.text,
+                record: shownRecord(found, ledger),
               });
             } else {
               const name = (slug: string): string => (target === undefined ? slug : markdownTaskLink(target.base, target.repo, slug));

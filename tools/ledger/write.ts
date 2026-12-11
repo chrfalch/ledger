@@ -354,7 +354,7 @@ function checkKind(kind: string): asserts kind is Kind {
  * A goal as a ledger keeps it: one line; undefined when it has no text. A heading or a placeholder fails, as the ledger
  * would read back no goal; so does a code fence, which a later fence in the ledger would close, past ## Goal.
  */
-function goalText(goal: string): string | undefined {
+export function goalText(goal: string): string | undefined {
   const line = oneLine(goal);
   if (line.startsWith('#') || isPlaceholder(line) || openingFence(line) !== undefined) {
     fail(`A goal cannot start with #, \`\`\` or ~~~, or be a <placeholder>, as the ledger would not read it back as the goal: "${line}". Nothing was written.`);
