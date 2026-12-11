@@ -1,14 +1,14 @@
 import path from 'node:path';
 import { fail, needsOperator } from './failure.js';
 import { isFolder } from './files.js';
-import { parseLedger, type Section } from './format.js';
+import { parseLedger, type Ledger, type Section } from './format.js';
 import { mainCheckout } from './git.js';
 import { parseArchiveName } from './paths.js';
 import { KNOWN } from './record.js';
 import { withHint } from './migrate-repo-ids.js';
 import { isRepoKey, repoKey, repoLabel } from './repo-key.js';
 import { keyAndAliases, type Archive, type LedgerStore, type StoredLedger } from './store.js';
-import { asActiveTask, findNamedOfOneRepo, findTasks } from './tasks.js';
+import { asActiveTask, findNamedOfOneRepo, findTasks, taskStatus, type Place } from './tasks.js';
 import { currentTask, markMergedDone, type Context, type MergedCheck } from './write.js';
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -74,14 +74,35 @@ export function ownLedger(context: Context, { prCheck = true }: ShowOptions = {}
  * `host` names the machine whose worktree holds the ledger of an active task that is not on this one. `notice` is the
  * stderr line of the merged-PR check: that showing it marked the task done, or why it did not.
  */
-export type ShownLedger = StoredLedger & { host?: string; notice?: string };
+export type ShownLedger = StoredLedger & { place: Place; host?: string; notice?: string };
+
+const numbered = <T extends object>(entry: T, index: number) => ({ ...entry, number: index + 1 });
+
+export function shownRecord({ record, place }: ShownLedger, ledger: Ledger) {
+  if (record === undefined) return null;
+  const { status } = record;
+  return {
+    goal: record.goal || null,
+    kind: record.kind ?? null,
+    status: taskStatus(place, ledger),
+    labels: record.labels ?? [],
+    requires: record.requires ?? [],
+    next: record.next || null,
+    decisions: record.decisions.map(numbered),
+    constraints: record.constraints.map(numbered),
+    questions: record.questions.map(numbered),
+    notes: record.notes.map((text, index) => numbered({ text }, index)),
+    parkedReason: status?.value === 'parked' ? (status.detail ?? null) : null,
+    blockedOn: status?.value === 'blocked' ? (status.detail ?? null) : null,
+  };
+}
 
 /** `entry`, an active record, marked done when `prCheck` is on and its merged PR makes it so, with the machine its task is on when that is another one. */
 function shownActive(context: Context, entry: StoredLedger, prCheck: boolean): ShownLedger {
   const task = asActiveTask(context.store, entry);
   const { marked, notice }: MergedCheck = prCheck ? markMergedDone(context, task) : { marked: false };
   const shown = marked ? (context.store.active.read(entry.repo, entry.name) ?? entry) : entry;
-  return { ...shown, ...(task.host === undefined ? {} : { host: task.host }), ...(notice === undefined ? {} : { notice }) };
+  return { ...shown, place: 'active', ...(task.host === undefined ? {} : { host: task.host }), ...(notice === undefined ? {} : { notice }) };
 }
 
 /**
@@ -106,16 +127,17 @@ export function shownLedger(
     named === undefined
       ? keyAndAliases(store.aliases.read(), main === undefined ? fail(`Could not tell which repo ${cwd} is in. It is not inside a git repository. Pass --repo <repo>.`) : repoKey(main))
       : namedRepos(store, named, main);
-  const ledgerIn = (keys: readonly string[]): StoredLedger | undefined => {
-    const firstIn = (read: (repo: string) => StoredLedger | undefined): StoredLedger | undefined => keys.map(read).find((found) => found !== undefined);
+  const atPlace = (place: Place, entry: StoredLedger | undefined): ShownLedger | undefined => entry && { ...entry, place };
+  const ledgerIn = (keys: readonly string[]): ShownLedger | undefined => {
+    const firstIn = (read: (repo: string) => ShownLedger | undefined): ShownLedger | undefined => keys.map(read).find((found) => found !== undefined);
     return (
-      (parseArchiveName(slug) === undefined ? undefined : firstIn((repo) => store.archive.read(repo, slug))) ??
+      (parseArchiveName(slug) === undefined ? undefined : firstIn((repo) => atPlace('archive', store.archive.read(repo, slug)))) ??
       (archived ? undefined : firstIn(active)) ??
-      (archived ? undefined : firstIn((repo) => store.backlog.read(repo, slug))) ??
-      newestCopy(store.archive, [...keys], slug)
+      (archived ? undefined : firstIn((repo) => atPlace('backlog', store.backlog.read(repo, slug)))) ??
+      atPlace('archive', newestCopy(store.archive, [...keys], slug))
     );
   };
-  const byFolderName = (): StoredLedger | undefined => {
+  const byFolderName = (): ShownLedger | undefined => {
     const [task] = named === undefined && main !== undefined ? findNamedOfOneRepo(findTasks(store), { slug, main }) : [];
     return task && ledgerIn(task.repoKeys);
   };
