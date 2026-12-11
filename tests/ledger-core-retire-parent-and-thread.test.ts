@@ -1,0 +1,578 @@
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { REPO } from './helpers.js';
+import { archivedTask, asCli, backlogTask, git, ledger, ledgerText, ok, putActive, repoKeyOf, repository, runInProcessWith, spawn, THIS_HOST, worktreeTask, writeLedgerFile } from './ledger-core-fixtures.js';
+import { Failure } from '../tools/ledger/failure.js';
+import { fileStore } from '../tools/ledger/file-store.js';
+import { ledgerPaths } from '../tools/ledger/paths.js';
+import { executeRetire, planRetire, readRetire } from '../tools/ledger/retire.js';
+import { type Context } from '../tools/ledger/write.js';
+import { setup, read, worktreeOf, archiveFolder, archiveList, today, stubGh, failed, needsOperator, retireCommand } from './ledger-core-retire-shared.js';
+
+const buildRoot = (main: string): string => path.join(realpathSync(main), '.claude/worktrees/.build');
+
+test('ledger retire refuses a parent with active children, names them, and --force retires it', (t) => {
+  const { h, app } = setup(t);
+  const epic = worktreeTask(h, app, { slug: 'epic', children: ['- a', '- b (started 2026-11-01)', '- done (retired 2026-11-02)'] });
+  backlogTask(h, app, { slug: 'a', parent: 'epic' });
+  worktreeTask(h, app, { slug: 'b', parent: 'epic' });
+  archivedTask(h, app, '2026-11-02', { slug: 'done', parent: 'epic' });
+  needsOperator(ledger(h, app, 'task', 'retire', 'epic'), /^epic has active children: a, b\. Retire them first, or pass --force\.$/m);
+  assert.ok(existsSync(epic));
+  assert.deepEqual(archiveList(h, app), ['2026-11-02-done.md']);
+  ok(ledger(h, app, 'task', 'retire', 'epic', '--force'));
+  assert.equal(existsSync(worktreeOf(app, 'epic')), false);
+});
+
+test('ledger retire reads child status from disk: children archived with no (retired) mark do not block', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'epic', children: ['- a', '- b (started 2026-11-01)'] });
+  archivedTask(h, app, '2026-11-03', { slug: 'a', parent: 'epic' });
+  archivedTask(h, app, '2026-11-04', { slug: 'b', parent: 'epic' });
+  ok(ledger(h, app, 'task', 'retire', 'epic'));
+  assert.equal(existsSync(worktreeOf(app, 'epic')), false);
+});
+
+test('ledger retire of a backlog parent with an active child is refused too', (t) => {
+  const { h, app } = setup(t);
+  const file = backlogTask(h, app, { slug: 'epic', children: ['- part'] });
+  worktreeTask(h, app, { slug: 'part', parent: 'epic' });
+  needsOperator(ledger(h, app, 'task', 'retire', 'epic'), /^epic has active children: part\. Retire them first, or pass --force\.$/m);
+  assert.ok(existsSync(file));
+});
+
+const HAND_BACK = 'Hand back to epic: continue it in its own session.';
+
+test('ledger retire marks the child retired in its parent, copies its report, and with no parent thread hands back to the parent instead of finalizing it', (t) => {
+  const { h, app } = setup(t);
+  const epic = worktreeTask(h, app, { slug: 'epic', children: ['- part (started 2026-11-01)', '- other'] });
+  worktreeTask(h, app, { slug: 'part', parent: 'epic', report: ['PR #12 merged.', '# not a heading'] });
+  archivedTask(h, app, '2026-11-02', { slug: 'other', parent: 'epic' });
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'part'));
+  const text = read(epic);
+  assert.match(text, new RegExp(`^- part \\(retired ${today()}\\)$`, 'm'));
+  assert.match(text, /^- other$/m);
+  assert.match(text, /## Child reports\n### part\nPR #12 merged\.\n\\# not a heading\n/);
+  assert.ok(stdout.split('\n').includes(HAND_BACK), stdout);
+  assert.doesNotMatch(stdout, /Finalize|finalize|no active children left/);
+});
+
+test('ledger retire keeps a hand-written suffix when it marks the parent line, and hands back to the parent while a sibling is active too', (t) => {
+  const { h, app } = setup(t);
+  const epic = worktreeTask(h, app, { slug: 'epic', children: ['- part (started 2026-11-01; PR #12)', '- sibling'] });
+  worktreeTask(h, app, { slug: 'part', parent: 'epic' });
+  backlogTask(h, app, { slug: 'sibling', parent: 'epic' });
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'part'));
+  assert.match(read(epic), new RegExp(`^- part \\(retired ${today()}; PR #12\\)$`, 'm'));
+  assert.ok(stdout.split('\n').includes(HAND_BACK), stdout);
+  assert.doesNotMatch(stdout, /Start |sibling/);
+});
+
+test('ledger retire marks a child retired in a parent in another repo, copies its report there, and hands back to it', (t) => {
+  const { h, app } = setup(t);
+  const lib = repository(h, path.join(h, 'repos/lib'));
+  writeFileSync(path.join(lib, '.git/info/exclude'), '.claude/\n');
+  const epic = worktreeTask(h, lib, { slug: 'epic', children: [`- part @ ${app}`] });
+  worktreeTask(h, app, { slug: 'part', parent: `epic @ ${lib}`, report: ['Done in app.'] });
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'part'));
+  const text = read(epic);
+  assert.match(text, new RegExp(`^- part @ ${app.replaceAll('/', '\\/')} \\(retired ${today()}\\)$`, 'm'));
+  assert.match(text, new RegExp(`### part@${app.replaceAll('/', '\\/')}\\nDone in app\\.`));
+  assert.ok(stdout.split('\n').includes(HAND_BACK), stdout);
+  assert.doesNotMatch(stdout, /Finalize|finalize|no active children left/);
+});
+
+/** The line that tells the agent to wake the parent's thread, which goes on with /ledger:go of the parent. */
+const wakeLine = (thread: string, child: string, parent: string, environment?: string): string =>
+  `Wake the thread of ${parent}: call t3_thread_send with threadId "${thread}", ${environment === undefined ? '' : `environmentId "${environment}", `}mode "queue" and message "Child ${child} of ${parent} was retired. Run /ledger:go ${parent}."`;
+
+test('ledger retire of a child wakes the thread its parent Location names, with its environment, and tells it to run /ledger:go of the parent', (t) => {
+  const { h, app } = setup(t);
+  const epic = worktreeTask(h, app, { slug: 'epic', children: ['- part', '- sibling'] });
+  worktreeTask(h, app, { slug: 'part', parent: 'epic' });
+  backlogTask(h, app, { slug: 'sibling', parent: 'epic' });
+  withLocation(epic, '- thread: T-loc', '- environment: E-loc');
+  ok(ledger(h, app, 'notes', 'note', '--task', 'epic', 'fleet thread T-fleet'));
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'part'));
+  assert.ok(stdout.split('\n').includes(wakeLine('T-loc', 'part', 'epic', 'E-loc')), stdout);
+  assert.doesNotMatch(stdout, /T-fleet|Hand back|Finalize|\/ledger-t3:fleet|Continue epic from its ledger/);
+});
+
+/** A child `part` of `epic`, which is active on another machine: this machine has only a read-only copy of its ledger. */
+function remoteParent(t: TestContext, ...bullets: string[]) {
+  const { h, app } = setup(t);
+  const parent = ledgerText({ slug: 'epic', main: app, worktree: worktreeOf(app, 'epic'), children: ['- part'] });
+  const epic = putActive(h, app, 'epic', parent.replace('- design refs: none', ['- design refs: none', '- host: other-mac', ...bullets].join('\n')));
+  worktreeTask(h, app, { slug: 'part', parent: 'epic', report: ['Done.'] });
+  return { h, app, epic };
+}
+
+test('ledger retire of a child whose parent is active on another machine still wakes the parent thread, and says to mark it there', (t) => {
+  const { h, app, epic } = remoteParent(t, '- thread: T-far', '- environment: E-far');
+  const before = read(epic);
+  const ran = ledger(h, app, 'task', 'retire', 'part');
+  const stdout = ok(ran);
+  assert.ok(stdout.split('\n').includes(wakeLine('T-far', 'part', 'epic', 'E-far')), stdout);
+  assert.match(ran.stderr, /the parent epic is active on other-mac, and this machine has only a read-only copy of its ledger, so no ## Children line is marked and the report is not copied\. Do both there\./);
+  assert.equal(read(epic), before);
+  assert.equal(existsSync(worktreeOf(app, 'part')), false);
+});
+
+test('ledger retire of a child whose parent on another machine names no thread hands back to the parent', (t) => {
+  const { h, app } = remoteParent(t);
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'part'));
+  assert.ok(stdout.split('\n').includes(HAND_BACK), stdout);
+  assert.doesNotMatch(stdout, /t3_thread_send|Finalize/);
+});
+
+/** A child `part` of the active task `epic`, which has the backlog child `sibling` too and records `bullets` under ## Location. */
+function childOfEpic(t: TestContext, ...bullets: string[]) {
+  const { h, app } = setup(t);
+  withLocation(worktreeTask(h, app, { slug: 'epic', children: ['- part', '- sibling'] }), ...bullets);
+  worktreeTask(h, app, { slug: 'part', parent: 'epic' });
+  backlogTask(h, app, { slug: 'sibling', parent: 'epic' });
+  return { h, app };
+}
+
+test('ledger retire of a child whose parent records its thread only in a fleet thread note wakes nothing and hands back to the parent', (t) => {
+  const { h, app } = childOfEpic(t);
+  ok(ledger(h, app, 'notes', 'note', '--task', 'epic', 'fleet thread T-1 environment E-1'));
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'part'));
+  assert.doesNotMatch(stdout, /t3_thread_send|T-1/);
+  assert.ok(stdout.split('\n').includes(HAND_BACK), stdout);
+});
+
+test('ledger retire of a child whose parent records no thread wakes nothing and hands back to the parent', (t) => {
+  const { h, app } = childOfEpic(t);
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'part'));
+  assert.doesNotMatch(stdout, /t3_thread_send|fleet/);
+  assert.ok(stdout.split('\n').includes(HAND_BACK), stdout);
+});
+
+test("ledger retire run in the parent's own thread wakes nothing", async (t) => {
+  const { h, app } = childOfEpic(t, '- thread: T-1');
+  const stdout = ok(await runInProcessWith(h, app, { env: { T3CODE_THREAD_ID: 'T-1' } }, 'task', 'retire', 'part'));
+  assert.doesNotMatch(stdout, /t3_thread_send|Hand back/);
+  assert.equal(existsSync(worktreeOf(app, 'part')), false);
+});
+
+test('ledger task abandon of a child and ledger retire --dry-run wake no parent thread', (t) => {
+  const { h, app } = childOfEpic(t, '- thread: T-1');
+  assert.doesNotMatch(ok(ledger(h, app, 'task', 'retire', 'part', '--dry-run')), /t3_thread_send/);
+  const abandoned = ledger(h, app, 'task', 'abandon', 'part', '--reason', 'not needed');
+  assert.equal(abandoned.status, 0, abandoned.stderr);
+  assert.doesNotMatch(abandoned.stdout + abandoned.stderr, /t3_thread_send/);
+  assert.equal(existsSync(worktreeOf(app, 'part')), false);
+});
+
+test('ledger task abandon of a child hands back to the parent, with or without a parent thread, and wakes nothing', (t) => {
+  for (const bullets of [[], ['- thread: T-loc', '- environment: E-loc']]) {
+    const { h, app } = setup(t);
+    withLocation(worktreeTask(h, app, { slug: 'epic', children: ['- part'] }), ...bullets);
+    worktreeTask(h, app, { slug: 'part', parent: 'epic' });
+    const abandoned = ledger(h, app, 'task', 'abandon', 'part', '--reason', 'not needed');
+    assert.equal(abandoned.status, 0, abandoned.stderr);
+    assert.ok(abandoned.stdout.split('\n').includes(HAND_BACK), abandoned.stdout);
+    assert.doesNotMatch(abandoned.stdout + abandoned.stderr, /t3_thread_send|T-loc/);
+  }
+});
+
+test('ledger task abandon --dry-run of a child shows the hand-back line it would print', (t) => {
+  const { h, app } = childOfEpic(t, '- thread: T-1');
+  const stdout = ok(ledger(h, app, 'task', 'abandon', 'part', '--reason', 'not needed', '--dry-run'));
+  assert.ok(stdout.split('\n').includes(`Then it prints: ${HAND_BACK}`), stdout);
+  assert.doesNotMatch(stdout, /t3_thread_send/);
+});
+
+test('ledger retire of a child whose parent has no live ledger warns, and still hands back to the parent', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'part', parent: 'epic' });
+  const ran = ledger(h, app, 'task', 'retire', 'part');
+  assert.ok(ok(ran).split('\n').includes(HAND_BACK), ran.stdout);
+  assert.match(ran.stderr, /the parent epic has no live ledger, so no ## Children line is marked and the report is not copied\./);
+});
+
+test('ledger retire of a child whose parent has two live ledgers warns, and still wakes the thread of the parent', (t) => {
+  const { h, app } = setup(t);
+  withLocation(worktreeTask(h, app, { slug: 'epic', children: ['- part'] }), '- thread: T-loc');
+  withLocation(putActive(h, app, 'epic-copy', ledgerText({ slug: 'epic', worktree: worktreeOf(app, 'epic-copy'), children: ['- part'] })), '- thread: T-loc');
+  worktreeTask(h, app, { slug: 'part', parent: 'epic' });
+  const ran = ledger(h, app, 'task', 'retire', 'part');
+  assert.ok(ok(ran).split('\n').includes(wakeLine('T-loc', 'part', 'epic')), ran.stdout);
+  assert.match(ran.stderr, /the parent epic has 2 ledgers \(.*\), so no ## Children line is marked and the report is not copied\./);
+});
+
+test('ledger retire of a child whose parent repo has no checkout here warns, and still wakes the thread of the parent on that machine', (t) => {
+  const { h, app } = setup(t);
+  const far = path.join(h, 'far-machine/lib');
+  const parent = ledgerText({ slug: 'umbrella', main: far, worktree: worktreeOf(far, 'umbrella'), children: [`- part @ ${app}`] });
+  putActive(h, far, 'umbrella', parent.replace('- design refs: none', '- design refs: none\n- host: far-machine\n- thread: T-far\n- environment: E-far'), 'github.com/me/lib');
+  worktreeTask(h, app, { slug: 'part', parent: `umbrella @ ${far}` });
+  const ran = ledger(h, app, 'task', 'retire', 'part');
+  assert.ok(ok(ran).split('\n').includes(wakeLine('T-far', `part @ ${app}`, 'umbrella', 'E-far')), ran.stdout);
+  assert.match(ran.stderr, /no ## Children line of the parent umbrella is marked and the report is not copied/);
+});
+
+/** Adds `bullets` under ## Location of the ledger `file`. */
+function withLocation(file: string, ...bullets: string[]): void {
+  writeLedgerFile(file, read(file).replace('- design refs: none\n', `- design refs: none\n${bullets.map((bullet) => `${bullet}\n`).join('')}`));
+}
+
+const settleLines = (stdout: string): string[] => stdout.split('\n').filter((line) => line.startsWith('settle-thread'));
+
+test('ledger retire settles the T3 thread the ledger records, with one line after it deleted the active ledger, when the task is on this machine', (t) => {
+  for (const host of [[], [`- host: ${THIS_HOST}`]]) {
+    const { h, app } = setup(t);
+    const file = worktreeTask(h, app, { slug: 'fix-login' });
+    withLocation(file, ...host, '- thread: T-1');
+    const lines = ok(ledger(h, app, 'task', 'retire', 'fix-login')).split('\n');
+    assert.deepEqual(settleLines(lines.join('\n')), ['settle-thread T-1']);
+    const removedActive = lines.findIndex((line) => line === `removed  ${file}`);
+    assert.ok(removedActive !== -1 && lines.indexOf('settle-thread T-1') > removedActive, lines.join('\n'));
+  }
+});
+
+test('ledger task retire --help and ledger task abandon --help name settling the T3 thread', (t) => {
+  const { h } = setup(t);
+  for (const verb of ['retire', 'abandon']) assert.match(ok(ledger(h, h, 'task', verb, '--help')).replace(/\s+/g, ' '), /T3 thread/);
+});
+
+test('ledger retire run in the thread it settles still prints the line, as T3 settles the calling thread when its turn ends', async (t) => {
+  const { h, app } = setup(t);
+  withLocation(worktreeTask(h, app, { slug: 'fix-login' }), '- thread: T-1');
+  const stdout = ok(await runInProcessWith(h, app, { env: { T3CODE_THREAD_ID: 'T-1' } }, 'task', 'retire', 'fix-login'));
+  assert.deepEqual(settleLines(stdout), ['settle-thread T-1']);
+});
+
+test('ledger task abandon settles the T3 thread the ledger records too', (t) => {
+  const { h, app } = setup(t);
+  withLocation(worktreeTask(h, app, { slug: 'fix-login' }), '- thread: T-1');
+  assert.deepEqual(settleLines(ok(ledger(h, app, 'task', 'abandon', 'fix-login', '--reason', 'not needed'))), ['settle-thread T-1']);
+});
+
+test('ledger retire --dry-run lists settling the T3 thread as a step after deleting the active ledger, and prints no settle-thread line', (t) => {
+  const { h, app } = setup(t);
+  withLocation(worktreeTask(h, app, { slug: 'fix-login' }), '- thread: T-1');
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'fix-login', '--dry-run'));
+  assert.match(stdout, /^\d+\. delete the active ledger .*\n\d+\. settle the T3 thread T-1$/m);
+  assert.deepEqual(settleLines(stdout), []);
+});
+
+test('ledger retire settles no thread when the ledger records none', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  assert.doesNotMatch(ok(ledger(h, app, 'task', 'retire', 'fix-login', '--dry-run')), /thread/);
+  assert.deepEqual(settleLines(ok(ledger(h, app, 'task', 'retire', 'fix-login'))), []);
+});
+
+test('ledger retire settles no thread that another active task of the repo records, as that task still works in it', (t) => {
+  const { h, app } = setup(t);
+  withLocation(worktreeTask(h, app, { slug: 'fix-login' }), '- thread: T-1');
+  withLocation(worktreeTask(h, app, { slug: 'next-up' }), '- thread: T-1');
+  assert.doesNotMatch(ok(ledger(h, app, 'task', 'retire', 'fix-login', '--dry-run')), /thread/);
+  assert.deepEqual(settleLines(ok(ledger(h, app, 'task', 'retire', 'fix-login'))), []);
+  assert.deepEqual(settleLines(ok(ledger(h, app, 'task', 'retire', 'next-up'))), ['settle-thread T-1']);
+});
+
+test('a retire plan settles no thread of a ledger that names a host while this machine has no host label, as no host can be matched', (t) => {
+  const { h, app } = setup(t);
+  withLocation(worktreeTask(h, app, { slug: 'fix-login' }), `- host: ${THIS_HOST}`, '- thread: T-1');
+  asCli(t, h);
+  const paths = ledgerPaths(h);
+  const kinds = (store: Context['store']): string[] => planRetire(readRetire({ paths, cwd: app, store }, 'fix-login'), { force: false }).actions.map(({ kind }) => kind);
+  assert.ok(kinds(fileStore(paths)).includes('settle-thread'));
+  assert.ok(!kinds({ ...fileStore(paths), host: undefined, ownHosts: undefined }).includes('settle-thread'));
+});
+
+test('ledger retire --force of a task on another machine settles no thread: its T3 thread runs on that machine', (t) => {
+  const { h, app } = setup(t);
+  const worktree = path.join(h, 'other-machine/app/.claude/worktrees/far');
+  putActive(h, app, 'far', ledgerText({ slug: 'far', main: app, worktree }).replace('- design refs: none\n', '- design refs: none\n- host: other-machine\n- thread: T-1\n'));
+  assert.deepEqual(settleLines(ok(ledger(h, app, 'task', 'retire', 'far', '--force'))), []);
+});
+
+test('ledger retire only warns when the parent named in the ledger is not found', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'part', parent: 'nowhere' });
+  const ran = ledger(h, app, 'task', 'retire', 'part');
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stderr, /^warning: .*nowhere/m);
+  assert.equal(existsSync(worktreeOf(app, 'part')), false);
+});
+
+test('ledger retire resolves no slug in the main checkout, an unknown slug and a shared slug to messages', (t) => {
+  const { h, app } = setup(t);
+  failed(ledger(h, app, 'task', 'retire'), new RegExp(`^No task ledger in or above .*Give a slug: ${retireCommand} <slug>\\.$`, 'm'));
+  failed(ledger(h, app, 'task', 'retire', 'nothing'), /^No task ledger is named "nothing"/m);
+  // One repo files one active ledger per slug, so the second is under an old key of the repo, as a conversion can leave it.
+  fileStore(ledgerPaths(h)).aliases.add('app', repoKeyOf(app));
+  for (const [folder, key] of [['one', undefined], ['two', 'app']] as const) {
+    const worktree = worktreeOf(app, folder);
+    git(h, app, 'worktree', 'add', '--quiet', '-b', `me/${folder}`, worktree, 'main');
+    putActive(h, app, 'same', ledgerText({ slug: 'same', worktree, branch: `me/${folder}` }), key);
+  }
+  needsOperator(ledger(h, app, 'task', 'retire', 'same'), /^Several task ledgers are named "same"/m);
+  assert.deepEqual(archiveList(h, app), []);
+});
+
+test('ledger retire refuses the main checkout', (t) => {
+  const { h, app } = setup(t);
+  const file = putActive(h, app, 'in-main', ledgerText({ slug: 'in-main', worktree: app }));
+  needsOperator(ledger(h, app, 'task', 'retire', 'in-main', '--force'), /is the main checkout, not a linked worktree/);
+  needsOperator(ledger(h, app, 'task', 'abandon', 'in-main', '--reason', 'not needed'), /is the main checkout, not a linked worktree/);
+  assert.ok(existsSync(file));
+  assert.deepEqual(archiveList(h, app), []);
+});
+
+test('ownXcodeFolders is the folder <main>/.claude/worktrees/.build/<worktree name> once it exists', async (t) => {
+  // Imported here, so the other tests of this file run while the module is missing.
+  const { ownXcodeFolders } = await import('../tools/ledger/worktrees.js');
+  const { h, app } = setup(t);
+  asCli(t, h);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  const inside = path.join(worktreeOf(app, 'fix-login'), '.claude');
+  assert.deepEqual(ownXcodeFolders(inside), []);
+  mkdirSync(path.join(buildRoot(app), 'fix-login/Debug-sim'), { recursive: true });
+  assert.deepEqual(ownXcodeFolders(inside), [path.join(buildRoot(app), 'fix-login')]);
+});
+
+test('ledger retire deletes the whole build folder bin/cc-dd-path made for the worktree, and no other', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  worktreeTask(h, app, { slug: 'fix-login-2' });
+  const worktree = worktreeOf(app, 'fix-login');
+  const printed = ['Debug-sim', 'Release-sim'].map((config) => ok(spawn(h, worktree, path.join(REPO, 'bin/cc-dd-path'), [config])).trim());
+  assert.deepEqual(printed, [path.join(buildRoot(app), 'fix-login/Debug-sim'), path.join(buildRoot(app), 'fix-login/Release-sim')]);
+  const kept = [ok(spawn(h, worktreeOf(app, 'fix-login-2'), path.join(REPO, 'bin/cc-dd-path'), ['Debug-sim'])).trim(), ok(spawn(h, app, path.join(REPO, 'bin/cc-dd-path'), ['Debug-sim'])).trim()];
+
+  ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  assert.equal(existsSync(path.join(buildRoot(app), 'fix-login')), false);
+  for (const folder of kept) assert.ok(existsSync(folder), folder);
+});
+
+test('ledger retire deletes no build folder, and warns, when .claude/worktrees/.build or a folder above it is a symbolic link', (t) => {
+  for (const linked of ['.claude', '.claude/worktrees', '.claude/worktrees/.build']) {
+    const { h, app } = setup(t);
+    const target = path.join(h, 'elsewhere', linked);
+    mkdirSync(target, { recursive: true });
+    mkdirSync(path.dirname(path.join(app, linked)), { recursive: true });
+    symlinkSync(target, path.join(app, linked));
+    worktreeTask(h, app, { slug: 'fix-login' });
+    const object = path.join(app, '.claude/worktrees/.build/fix-login/Debug-sim/app.o');
+    mkdirSync(path.dirname(object), { recursive: true });
+    writeFileSync(object, 'object');
+    const ran = ledger(h, app, 'task', 'retire', 'fix-login');
+    assert.match(ran.stdout + ran.stderr, /is a symbolic link/, linked);
+    assert.ok(existsSync(object), linked);
+  }
+});
+
+test('ledger retire keeps the build folder of a worktree whose name another worktree shares regardless of case, and warns', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  git(h, app, 'worktree', 'add', '--quiet', '-b', 'me/other', path.join(h, 'elsewhere/Fix-Login'), 'main');
+  const folder = path.join(buildRoot(app), 'fix-login/Debug-sim');
+  mkdirSync(folder, { recursive: true });
+  const ran = ledger(h, app, 'task', 'retire', 'fix-login');
+  assert.match(ran.stdout + ran.stderr, /Fix-Login/);
+  assert.ok(existsSync(folder));
+});
+
+test("ledger retire moves the worktree's own build folder to a trash folder and deletes it without waiting", (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  const own = path.join(buildRoot(app), 'fix-login');
+  const other = path.join(buildRoot(app), '.main');
+  for (const folder of [own, other]) {
+    mkdirSync(path.join(folder, 'Debug-sim/Build'), { recursive: true });
+    writeFileSync(path.join(folder, 'Debug-sim/Build/app.o'), 'object');
+  }
+  // An rm that takes 8 s on anything in the build folders, so a delete in the foreground would hold retire up.
+  writeFileSync(path.join(h, 'stub-bin/rm'), '#!/bin/sh\ncase "$*" in */.claude/worktrees/.build/*) sleep 8 ;; esac\nexec /bin/rm "$@"\n');
+  chmodSync(path.join(h, 'stub-bin/rm'), 0o755);
+  const started = Date.now();
+  const stdout = ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  assert.ok(Date.now() - started < 6000, 'retire does not wait for the delete');
+  assert.match(stdout, new RegExp(`deleted +${own.replaceAll('/', '\\/').replaceAll('.', '\\.')}$`, 'm'));
+  assert.equal(existsSync(own), false);
+  assert.ok(existsSync(other));
+  assert.ok(readdirSync(buildRoot(app)).some((name) => name.startsWith('.cc-trash-')), 'the folder waits in a trash folder');
+});
+
+test('ledger retire never takes an archive <name>.md that is a symbolic link to the live ledger for a copy: it writes a real one', (t) => {
+  const { h, app } = setup(t);
+  const file = worktreeTask(h, app, { slug: 'fix-login' });
+  const later = backlogTask(h, app, { slug: 'later' });
+  const texts = [read(file), read(later)];
+  mkdirSync(archiveFolder(h, app), { recursive: true });
+  symlinkSync(file, path.join(archiveFolder(h, app), '2026-01-02-fix-login.md'));
+  symlinkSync(later, path.join(archiveFolder(h, app), '2026-01-02-later.md'));
+  for (const [slug, text] of [['fix-login', texts[0]], ['later', texts[1]]]) {
+    const stdout = ok(ledger(h, app, 'task', 'retire', slug));
+    assert.doesNotMatch(stdout, /already archived/);
+    const copy = path.join(archiveFolder(h, app), `${today()}-${slug}.json`);
+    assert.ok(lstatSync(copy).isFile(), `${copy} is a file`);
+    assert.equal(read(copy), text);
+  }
+});
+
+/**
+ * A forced retire of `slug`, planned in this process; carrying it out runs `meanwhile` right after the archive copy is
+ * written, or, with `beforeRemoval`, right before the store is asked to delete the backlog or active ledger.
+ */
+function retireWithChange(t: TestContext, h: string, app: string, slug: string, meanwhile: () => void, beforeRemoval = false): () => void {
+  asCli(t, h);
+  const paths = ledgerPaths(h);
+  const real = fileStore(paths);
+  const store = {
+    ...real,
+    archive: {
+      ...real.archive,
+      write: (...args: Parameters<typeof real.archive.write>) => {
+        real.archive.write(...args);
+        if (!beforeRemoval) meanwhile();
+      },
+    },
+    backlog: {
+      ...real.backlog,
+      remove: (...args: Parameters<typeof real.backlog.remove>) => {
+        if (beforeRemoval) meanwhile();
+        return real.backlog.remove(...args);
+      },
+    },
+    active: {
+      ...real.active,
+      remove: (...args: Parameters<typeof real.active.remove>) => {
+        if (beforeRemoval) meanwhile();
+        return real.active.remove(...args);
+      },
+    },
+  };
+  const context: Context = { paths, cwd: app, store };
+  const plan = planRetire(readRetire(context, slug), { force: true });
+  assert.equal(plan.blocked, false);
+  return () => executeRetire(context, plan, { line: () => {}, warn: () => {} });
+}
+
+function stopsWith(run: () => void, pattern: RegExp): void {
+  assert.throws(run, (error) => {
+    assert.ok(error instanceof Failure);
+    assert.equal(error.exitCode, 1);
+    assert.match(error.message, pattern);
+    assert.match(error.message, new RegExp(`Nothing was removed\\. Run ${retireCommand} again\\.$`));
+    return true;
+  });
+}
+
+test('ledger retire stops, even with --force, and keeps the worktree when the ledger changes after the archive copy is written', (t) => {
+  const { h, app } = setup(t);
+  const file = worktreeTask(h, app, { slug: 'fix-login' });
+  const run = retireWithChange(t, h, app, 'fix-login', () => writeLedgerFile(file, `${read(file)}- a late decision\n`));
+  stopsWith(run, /^Stopped before removing the worktree .*\/fix-login: the ledger .*\/fix-login\.json changed after the archive copy .*\/[0-9-]+-fix-login\.json was written\./);
+  assert.ok(existsSync(worktreeOf(app, 'fix-login')));
+  assert.match(read(file), /a late decision/);
+});
+
+test('ledger retire stops, even with --force, and keeps the worktree when the evidence changes after the archive copy is written', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  const evidence = path.join(worktreeOf(app, 'fix-login'), '.claude/evidence');
+  mkdirSync(evidence, { recursive: true });
+  writeFileSync(path.join(evidence, 'red.txt'), 'failing\n');
+  const run = retireWithChange(t, h, app, 'fix-login', () => writeFileSync(path.join(evidence, 'late.txt'), 'late\n'));
+  stopsWith(run, /^Stopped before removing the worktree .*: the evidence .*\/\.claude\/evidence\/ changed after the archive copy .* was written\./);
+  assert.ok(existsSync(path.join(evidence, 'late.txt')));
+});
+
+test('ledger retire stops and keeps the backlog ledger when it changes after the archive copy is written', (t) => {
+  const { h, app } = setup(t);
+  const file = backlogTask(h, app, { slug: 'later' });
+  const run = retireWithChange(t, h, app, 'later', () => writeFileSync(file, `${read(file)}- a late note\n`));
+  stopsWith(run, /^Stopped before removing the backlog ledger .*\/later\.md: the ledger .*\/later\.md changed after the archive copy .*-later\.json was written\./);
+  assert.match(read(file), /a late note/);
+});
+
+test('ledger retire keeps the backlog ledger when it changes between the check and the removal', (t) => {
+  const { h, app } = setup(t);
+  const file = backlogTask(h, app, { slug: 'later' });
+  const run = retireWithChange(t, h, app, 'later', () => writeFileSync(file, `${read(file)}- a late note\n`), true);
+  stopsWith(run, /^Stopped before removing the backlog ledger .*\/later\.md: the ledger .*\/later\.md changed after the archive copy .*-later\.json was written\./);
+  assert.match(read(file), /a late note/);
+});
+
+test('ledger retire leaves the active ledger, and says so, when it changes after the worktree is removed', (t) => {
+  const { h, app } = setup(t);
+  const file = worktreeTask(h, app, { slug: 'fix-login' });
+  const run = retireWithChange(t, h, app, 'fix-login', () => writeLedgerFile(file, `${read(file)}- a late note\n`), true);
+  assert.throws(run, (error) => error instanceof Failure && /^The worktree is removed and the ledger archived, but the active ledger .*fix-login\.json is left: it changed after the archive copy .* was written\. Retire it with .* task retire fix-login --force\.$/.test(error.message));
+  assert.equal(existsSync(worktreeOf(app, 'fix-login')), false);
+  assert.match(read(file), /a late note/);
+});
+
+test('ledger retire refuses a parent whose child has no ledger anywhere, even when its line says retired; --force retires it', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'epic', children: [`- lost @ ${app} (retired 2026-10-01)`] });
+  needsOperator(ledger(h, app, 'task', 'retire', 'epic'), /^Not retired: child lost has no ledger anywhere\. Remove its line under ## Children, or pass --force\.$/m);
+  assert.ok(existsSync(worktreeOf(app, 'epic')));
+  assert.match(ok(ledger(h, app, 'task', 'retire', 'epic', '--dry-run')), /^Retiring it needs --force: child lost has no ledger anywhere\.$/m);
+  ok(ledger(h, app, 'task', 'retire', 'epic', '--force'));
+  assert.equal(existsSync(worktreeOf(app, 'epic')), false);
+});
+
+test('ledger retire asks gh for the default branch when origin/HEAD is not set', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  git(h, app, 'push', '--quiet', 'origin', 'main:trunk');
+  git(h, app, 'remote', 'set-head', 'origin', '-d');
+  stubGh(h, `case "$1 $2" in "repo view") echo '{"defaultBranchRef":{"name":"trunk"}}' ;; *) echo '[]' ;; esac`);
+  const ran = ledger(h, app, 'task', 'retire', 'fix-login', '--dry-run');
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /^branch +me\/fix-login · no commits ahead of origin\/trunk · /m);
+  assert.doesNotMatch(ran.stderr, /default branch/);
+});
+
+test('ledger retire guesses main, with a warning that names the guess, when neither origin/HEAD nor gh names the default branch', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  git(h, app, 'remote', 'set-head', 'origin', '-d');
+  const ran = ledger(h, app, 'task', 'retire', 'fix-login', '--dry-run');
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stderr, /^warning: .*default branch.*gh repo view failed.*guess(es)? main\b/m);
+  assert.match(ran.stdout, /^branch +me\/fix-login · no commits ahead of origin\/main · /m);
+});
+
+test('ledger retire asks gh for merged PRs by head branch and merged state, with a limit far above the default 30', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  const calls = path.join(h, 'gh-calls');
+  stubGh(h, `echo "$@" >> ${JSON.stringify(calls)}\necho '[]'`);
+  ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  const lines = read(calls).trim().split('\n');
+  const prList = lines.find((line) => line.startsWith('pr list ')) ?? assert.fail(lines.join('\n'));
+  assert.match(prList, /--head me\/fix-login\b/);
+  assert.match(prList, /--state merged\b/);
+  const limit = /--limit (\d+)/.exec(prList)?.[1];
+  assert.ok(limit !== undefined && Number(limit) >= 1000, prList);
+  assert.equal(lines.some((line) => line.startsWith('repo view')), false, 'origin/HEAD is set, so gh is not asked for the default branch');
+});
+
+test('ledger retire --dry-run --json names the open PR of a branch that is not merged, and asks for none once it is', (t) => {
+  const { h, app } = setup(t);
+  worktreeTask(h, app, { slug: 'fix-login' });
+  worktreeTask(h, app, { slug: 'shipped' });
+  const calls = path.join(h, 'gh-calls');
+  stubGh(h, `echo "$@" >> ${JSON.stringify(calls)}\ncase "$*" in *"--state all"*) echo '[{"state":"CLOSED","number":11},{"state":"OPEN","number":12}]' ;; *) echo '[]' ;; esac`);
+  git(h, worktreeOf(app, 'fix-login'), 'commit', '--quiet', '--allow-empty', '-m', 'work');
+
+  const open = JSON.parse(ledger(h, app, 'task', 'retire', 'fix-login', '--dry-run', '--json').stdout);
+  assert.equal(open.worktree.merged, false);
+  assert.equal(open.worktree.openPr, 12);
+
+  rmSync(calls);
+  const merged = JSON.parse(ledger(h, app, 'task', 'retire', 'shipped', '--dry-run', '--json').stdout);
+  assert.equal(merged.worktree.merged, true);
+  assert.equal(merged.worktree.openPr, undefined);
+  assert.equal(read(calls).includes('--state all'), false, read(calls));
+});

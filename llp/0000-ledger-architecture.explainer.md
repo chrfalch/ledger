@@ -2372,7 +2372,7 @@ A commit of ledger changes ends with the trailer `Ledger-Host: <host label>`
 (`HOST_TRAILER` in `tools/ledger/clone.ts`), the label of the machine that
 made it: `commitChanges` adds it when it is given this machine's host label,
 as every commit of a command or a sync is. [confirmed]
-(tests/ledger-git-store.test.ts) Other machines read the trailer, so its key
+(tests/ledger-git-store-init-and-writes.test.ts) Other machines read the trailer, so its key
 and value are part of the commit format of git storage: a change to either
 needs every machine deployed together. A pull reads the trailers with one
 `git log` of the commits it brought that changed a ledger, `<incoming> --not

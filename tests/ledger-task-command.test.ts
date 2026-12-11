@@ -207,7 +207,7 @@ test('the writing rule starts an open-answer question with ❓ and keeps the wal
 test('the end-of-task retires leave the worktree only when needed and never retire an unmerged branch', () => {
   const bullet = checkpointBullet('**End of task.**', 'end-of-task');
   assert.match(bullet, /`ExitWorktree` with `keep`, if a retire removes this session's worktree\./);
-  // The dry run names an unmerged branch as a problem; tests/ledger-core-retire.test.ts covers the refusal.
+  // The dry run names an unmerged branch as a problem; tests/ledger-core-retire-worktree-safety.test.ts covers the refusal.
   assert.match(bullet, /Stop on any problem it names, and say what is missing\./);
 });
 
