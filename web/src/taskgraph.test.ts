@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import ELK, { type ElkNode } from 'elkjs/lib/elk.bundled.js';
 import type { BoardTask, TaskColumn } from '../../tools/ledger/board.ts';
+import { CARD_STATES, cardState } from './cardstate.ts';
 import {
   BAND_PADDING,
   blockedBy,
@@ -86,7 +87,7 @@ type GraphNode = TaskGraph<GraphTask>['nodes'][number];
 type LaidOut = LaidOutGraph<GraphTask>;
 type LaidNode = LaidOut['nodes'][number];
 
-/** Each node's kind, slug and repo, and its band: "task one (progress)", "ghost lib in github.com/chrfalch/ledger (progress)". */
+/** Each node's kind, slug and repo, and its band: "task one (working)", "ghost lib in github.com/chrfalch/ledger (working)". */
 const describeNode = (n: GraphNode) =>
   n.type === 'task'
     ? `task ${n.data.task.slug} (${n.data.band})`
@@ -126,7 +127,7 @@ const elkPrototype: InstanceType<typeof ELK> = Object.getPrototypeOf(new ELK());
 
 describe('taskGraph', () => {
   describe('bands', () => {
-    test('a retired or done task is done, a backlog task is ready or blocked by what it waits for, and every other task is in progress', () => {
+    test('a retired or done task is done, a backlog task is ready or blocked by what it waits for, a parked one is parked, and every other task is working', () => {
       const graph = graphOf([
         task('retired', { column: 'retired' }),
         task('done', { status: 'done' }),
@@ -142,18 +143,18 @@ describe('taskGraph', () => {
         task('selfish-stuck', { column: 'backlog', dependsOn: [awaits('selfish-stuck'), awaits('active')] }),
       ]);
       assert.deepEqual(nodesOf(graph).filter((n) => n.startsWith('task')), [
-        'task active (progress)',
+        'task active (working)',
         'task cleared (ready)',
         'task done (done)',
         'task free (ready)',
-        'task lost (progress)',
-        'task parked (progress)',
+        'task lost (working)',
+        'task parked (parked)',
         'task retired (done)',
         'task selfish (ready)',
         'task selfish-stuck (blocked)',
         'task stuck (blocked)',
         'task unknown (blocked)',
-        'task waiting (progress)',
+        'task waiting (working)',
       ]);
     });
 
@@ -165,21 +166,50 @@ describe('taskGraph', () => {
       assert.deepEqual(blockedBy(stuck), ['open', 'far', 'stuck']);
     });
 
-    test('a backlog parent with a child that is not in the backlog is in progress, whatever it waits for', () => {
+    test('a backlog parent takes its band from its children: ready to close when all are finished, working while one moves, parked when the rest are parked', () => {
       const graph = graphOf([
         task('started', { column: 'backlog', children: [child('kid', 'backlog'), child('far', 'active', LEDGER)], dependsOn: [awaits('open')] }),
-        task('finished-kid', { column: 'backlog', children: [child('old', 'retired')] }),
+        task('finished-kid', { column: 'backlog', children: [child('old', 'retired'), child('done-kid', 'done')], dependsOn: [awaits('open')] }),
+        task('set-aside', { column: 'backlog', children: [child('old', 'retired'), child('aside', 'parked')] }),
+        task('half-done', { column: 'backlog', children: [child('old', 'retired'), child('kid', 'backlog')] }),
         task('unstarted', { column: 'backlog', children: [child('kid', 'backlog')] }),
         task('unstarted-blocked', { column: 'backlog', children: [child('kid', 'backlog')], dependsOn: [awaits('open')] }),
         task('open'),
       ]);
       assert.deepEqual(nodesOf(graph), [
-        'task finished-kid (progress)',
-        'task open (progress)',
-        'task started (progress)',
+        'task finished-kid (ready-to-close)',
+        'task half-done (ready)',
+        'task open (working)',
+        'task set-aside (parked)',
+        'task started (working)',
         'task unstarted (ready)',
         'task unstarted-blocked (blocked)',
       ]);
+    });
+
+    test('a task marked done is in the done band and has the done card state, whatever its column', () => {
+      const tasks = [task('merged', { status: 'done' }), task('pr-open', { column: 'ready', status: 'done' }), task('reviewed', { column: 'review', status: 'done' })];
+      assert.deepEqual(nodesOf(graphOf(tasks)), ['task merged (done)', 'task pr-open (done)', 'task reviewed (done)']);
+      for (const t of tasks) assert.equal(cardState(t), 'done', t.slug);
+    });
+
+    test("every card's band is its card state, and the bands are the card states", () => {
+      const tasks = [
+        task('retired', { column: 'retired' }),
+        task('marked-done', { status: 'done' }),
+        task('reviewing', { column: 'review' }),
+        task('opened', { column: 'ready' }),
+        task('closing', { column: 'backlog', children: [child('gone', 'retired')] }),
+        task('busy'),
+        task('moving', { column: 'backlog', children: [child('kid', 'active')] }),
+        task('aside', { column: 'parked' }),
+        task('aside-parent', { column: 'backlog', children: [child('stopped', 'parked')] }),
+        task('free', { column: 'backlog' }),
+        task('stuck', { column: 'backlog', dependsOn: [awaits('busy')] }),
+      ];
+      const nodes = graphOf(tasks).nodes.filter((n) => n.type === 'task');
+      for (const n of nodes) assert.equal(n.data.band, cardState(n.data.task), n.id);
+      assert.deepEqual(new Set(nodes.map((n) => n.data.band)), new Set(CARD_STATES));
     });
 
     test('a task ready for review and one in review each have their own band', () => {
@@ -196,20 +226,24 @@ describe('taskGraph', () => {
   });
 
   describe('not linked', () => {
-    test('groups the bands in the order Done, In progress, Ready for review, In review, Ready to start', async () => {
+    test('groups the bands in the order Done, Working, Ready for review, Ready to close, In review, Ready to start, Parked', async () => {
       const graph = await laidOutOf([
+        task('aside', { column: 'parked' }),
         task('free', { column: 'backlog' }),
         task('reviewing', { column: 'review' }),
+        task('closing', { column: 'backlog', children: [child('gone', 'retired')] }),
         task('opened', { column: 'ready' }),
         task('busy'),
         task('shipped', { column: 'retired' }),
       ]);
       assert.deepEqual(groupsOf(graph), [
         ['done', 'Done', 1],
-        ['progress', 'In progress', 1],
+        ['working', 'Working', 1],
         ['ready-for-review', 'Ready for review', 1],
+        ['ready-to-close', 'Ready to close', 1],
         ['review', 'In review', 1],
         ['ready', 'Ready to start', 1],
+        ['parked', 'Parked', 1],
       ]);
     });
 
@@ -236,8 +270,8 @@ describe('taskGraph', () => {
       assert.deepEqual([graph.unlinked?.title, graph.unlinked?.count], ['Not linked', 5]);
       assert.deepEqual(groupsOf(graph), [
         ['done', 'Done', 2],
-        ['progress', 'In progress', 1],
         ['ready', 'Ready to start', 2],
+        ['parked', 'Parked', 1],
       ]);
       const unlinked = graph.unlinked!;
       assert.ok(graph.bands.at(-1)!.bottom < unlinked.top, 'below the last level');
@@ -252,7 +286,7 @@ describe('taskGraph', () => {
     test('a card whose only arrow runs to a ghost is linked', async () => {
       const graph = await laidOutOf(tasks);
       assert.ok(isInside(nodeOf(graph, 'remote'), levelRow(graph, 1)));
-      assert.equal(graph.unlinked?.groups.find((g) => g.band === 'progress')?.count, 1);
+      assert.equal(graph.unlinked?.groups.find((g) => g.band === 'working'), undefined);
     });
 
     test('cards with no arrow wrap into rows of the grid, below the levels', async () => {
@@ -423,7 +457,7 @@ describe('taskGraph', () => {
 
     test('a task that waits for itself gets no edge', () => {
       const graph = graphOf([task('a', { dependsOn: [{ slug: 'a', repo: null }] })]);
-      assert.deepEqual([nodesOf(graph), edgesOf(graph)], [['task a (progress)'], []]);
+      assert.deepEqual([nodesOf(graph), edgesOf(graph)], [['task a (working)'], []]);
     });
 
     test('a child that waits for its own parent gets one solid edge with an arrow, marked as also the parent, whichever card is selected', () => {
@@ -449,9 +483,9 @@ describe('taskGraph', () => {
   });
 
   describe('ghosts', () => {
-    test("another repo's dependency becomes a ghost in the in-progress band, apart from a same-named task here", () => {
+    test("another repo's dependency becomes a ghost in the working band, apart from a same-named task here", () => {
       const graph = graphOf([task('one', { dependsOn: [{ slug: 'two', repo: LEDGER }, { slug: 'two', repo: null }] }), task('two')]);
-      assert.deepEqual(nodesOf(graph), ['ghost two in github.com/chrfalch/ledger (progress)', 'task one (progress)', 'task two (progress)']);
+      assert.deepEqual(nodesOf(graph), ['ghost two in github.com/chrfalch/ledger (working)', 'task one (working)', 'task two (working)']);
       assert.deepEqual(edgesOf(graph), ['waits: two -> one', 'waits: ~two -> one']);
     });
 
@@ -464,7 +498,7 @@ describe('taskGraph', () => {
       ];
       for (const selected of [undefined, 'kid']) {
         const graph = selecting(selected, tasks, { labels: new Set(['mine']) });
-        assert.deepEqual([nodesOf(graph), edgesOf(graph)], [['task kid (progress)'], []], `selected: ${selected}`);
+        assert.deepEqual([nodesOf(graph), edgesOf(graph)], [['task kid (working)'], []], `selected: ${selected}`);
       }
     });
 
@@ -475,11 +509,11 @@ describe('taskGraph', () => {
       ];
       for (const selected of [undefined, 'kid', 'parent']) {
         const graph = selecting(selected, tasks);
-        assert.deepEqual([nodesOf(graph), edgesOf(graph)], [['task kid (progress)', 'task parent (progress)'], []], `selected: ${selected}`);
+        assert.deepEqual([nodesOf(graph), edgesOf(graph)], [['task kid (working)', 'task parent (working)'], []], `selected: ${selected}`);
       }
     });
 
-    test('a dependency the board does not have is a done ghost when it is done, and in progress when it is not', () => {
+    test('a dependency the board does not have is a done ghost when it is done, and working when it is not', () => {
       const graph = graphOf([
         task('one', {
           dependsOn: [
@@ -491,9 +525,9 @@ describe('taskGraph', () => {
       ]);
       assert.deepEqual(nodesOf(graph), [
         'ghost long-gone (done)',
-        'ghost open in github.com/chrfalch/ledger (progress)',
+        'ghost open in github.com/chrfalch/ledger (working)',
         'ghost shipped in github.com/chrfalch/ledger (done)',
-        'task one (progress)',
+        'task one (working)',
       ]);
     });
 
@@ -502,7 +536,15 @@ describe('taskGraph', () => {
         task('kid', { dependsOn: [{ slug: 'far', repo: LEDGER }, { slug: 'near', repo: LEDGER }] }),
         task('parent', { column: 'backlog', children: [child('far', 'retired', LEDGER), child('near', 'backlog', LEDGER)] }),
       ]);
-      assert.deepEqual(nodesOf(graph), ['ghost far in github.com/chrfalch/ledger (done)', 'ghost near in github.com/chrfalch/ledger (ready)', 'task kid (progress)', 'task parent (progress)']);
+      assert.deepEqual(nodesOf(graph), ['ghost far in github.com/chrfalch/ledger (done)', 'ghost near in github.com/chrfalch/ledger (ready)', 'task kid (working)', 'task parent (ready)']);
+    });
+
+    test("a ghost child marked done or parked takes the band of that status", () => {
+      const graph = graphOf([
+        task('kid', { dependsOn: [{ slug: 'merged', repo: LEDGER }, { slug: 'aside', repo: LEDGER }] }),
+        task('parent', { column: 'backlog', children: [child('merged', 'done', LEDGER), child('aside', 'parked', LEDGER)] }),
+      ]);
+      assert.deepEqual(nodesOf(graph), ['ghost aside in github.com/chrfalch/ledger (parked)', 'ghost merged in github.com/chrfalch/ledger (done)', 'task kid (working)', 'task parent (parked)']);
     });
 
     test('a child that waits for its parent in another repo shares one ghost with it, whatever the case of the repo key', () => {
@@ -516,12 +558,12 @@ describe('taskGraph', () => {
         task('one', { dependsOn: [{ slug: 'release', repo: LEDGER }] }),
         task('two', { dependsOn: [{ slug: 'release', repo: 'github.com/expo/expo' }] }),
       ]);
-      assert.deepEqual(nodesOf(graph).filter((n) => n.startsWith('ghost')), ['ghost release in github.com/chrfalch/ledger (progress)', 'ghost release in github.com/expo/expo (progress)']);
+      assert.deepEqual(nodesOf(graph).filter((n) => n.startsWith('ghost')), ['ghost release in github.com/chrfalch/ledger (working)', 'ghost release in github.com/expo/expo (working)']);
     });
 
-    test('a dependency on a task of this repo the board does not have is a ghost in the in-progress band', () => {
+    test('a dependency on a task of this repo the board does not have is a ghost in the working band', () => {
       const graph = graphOf([task('one', { dependsOn: [{ slug: 'long-gone', repo: null }] })]);
-      assert.deepEqual(nodesOf(graph), ['ghost long-gone (progress)', 'task one (progress)']);
+      assert.deepEqual(nodesOf(graph), ['ghost long-gone (working)', 'task one (working)']);
     });
 
     test('a hidden task waiting on a shown one is a ghost too; an edge between two hidden tasks is left out', () => {
@@ -533,7 +575,7 @@ describe('taskGraph', () => {
         ],
         { status: new Set(['backlog']) },
       );
-      assert.deepEqual(nodesOf(graph), ['ghost hidden (progress)', 'task shown (ready)']);
+      assert.deepEqual(nodesOf(graph), ['ghost hidden (working)', 'task shown (ready)']);
       assert.deepEqual(edgesOf(graph), ['waits: shown -> ~hidden']);
     });
 

@@ -7,7 +7,7 @@ export const COLUMNS: readonly TaskColumn[] = ['backlog', 'active', 'ready', 're
 export const isColumn = (value: unknown): value is TaskColumn => COLUMNS.includes(value as TaskColumn);
 
 export const columnOfStatus = (status: string): TaskColumn =>
-  status === 'backlog' || status === 'parked' || status === 'retired' ? status : 'active';
+  status === 'done' ? 'retired' : status === 'backlog' || status === 'parked' || status === 'retired' ? status : 'active';
 
 // A child row carries only its status; the board knows a same-repo child's PR, and so whether it is ready for review or in review.
 export const childColumn = (child: { slug: string; status: string; repo: string | null }, board: readonly { slug: string; column: TaskColumn }[]): TaskColumn =>

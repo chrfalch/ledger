@@ -556,6 +556,13 @@ describe('buildBoards', () => {
         assert.equal(columnOf({ status: 'active' }, []), 'active');
       });
 
+      test('Done holds a task marked done, whatever its PR or review state, so that its card and every count call it done', () => {
+        assert.equal(columnOf({ status: 'done' }, []), 'retired');
+        assert.equal(columnOf({ status: 'done' }), 'retired', 'its PR is still open');
+        assert.equal(columnOf({ status: 'done', reviewState: 'ready' }), 'retired');
+        assert.equal(columnOf({ status: 'done', reviewState: 'in-review' }), 'retired');
+      });
+
       test('never holds a task that is not active, whatever its PR or review state', () => {
         for (const status of ['backlog', 'parked', 'retired']) {
           assert.equal(columnOf({ status }), status);
@@ -617,6 +624,15 @@ describe('buildBoards', () => {
       );
       assert.equal(board.tasks.at(-1)?.slug, 'old-child');
       assert.equal(board.tasks.some((t) => t.slug === 'orphan'), false);
+      assert.deepEqual(board.retired, { shown: RETIRED_LIMIT, total: RETIRED_LIMIT + 2, limit: RETIRED_LIMIT });
+    });
+
+    test('never cuts a task marked done, though it is in Done, nor counts it as retired', () => {
+      const rows = [row('marked', { status: 'done', updated: '2026-01-01T00:00:00Z' }), ...Array.from({ length: RETIRED_LIMIT + 2 }, (_, n) => retired(n))];
+      const board = boardOf(rows);
+      assert.equal(taskOf(board, 'marked').column, 'retired');
+      assert.equal(taskOf(board, 'marked').pastLimit, false);
+      assert.equal(board.tasks.filter((t) => t.status === 'retired').length, RETIRED_LIMIT);
       assert.deepEqual(board.retired, { shown: RETIRED_LIMIT, total: RETIRED_LIMIT + 2, limit: RETIRED_LIMIT });
     });
   });

@@ -1,12 +1,13 @@
 import type { Edge, Node, XYPosition } from '@xyflow/react';
 import ELK, { type ElkNode, type ElkPort } from 'elkjs/lib/elk.bundled.js';
 import type { BoardTask } from '../../tools/ledger/board.ts';
-import { stateShown, type StateFilter } from './cardstate.ts';
+import { cardState, stateShown, type CardState, type StateFilter } from './cardstate.ts';
 import { taskShown, viewTasks, type LabelFilter } from './labelfilter.ts';
 import { searchMark, type SearchMark } from './search.ts';
 import { columnOfStatus, type StatusFilter } from './statusfilter.ts';
 
-export type GraphBand = 'done' | 'progress' | 'ready-for-review' | 'review' | 'ready' | 'blocked';
+/** A card sits in the band of its card state, so its colour and its place agree. */
+export type GraphBand = CardState;
 export type GraphEdgeKind = 'waits' | 'parent';
 
 export type GraphTask = Pick<BoardTask, 'slug' | 'title' | 'status' | 'column' | 'parent' | 'children' | 'dependsOn' | 'labels' | 'pastLimit' | 'updated'>;
@@ -113,11 +114,13 @@ const MIN_GRID_COLUMNS = 4;
 
 const BANDS: { band: GraphBand; title: string }[] = [
   { band: 'done', title: 'Done' },
-  { band: 'progress', title: 'In progress' },
+  { band: 'working', title: 'Working' },
   { band: 'ready-for-review', title: 'Ready for review' },
+  { band: 'ready-to-close', title: 'Ready to close' },
   { band: 'review', title: 'In review' },
   { band: 'ready', title: 'Ready to start' },
   { band: 'blocked', title: 'Blocked' },
+  { band: 'parked', title: 'Parked' },
 ];
 
 type Waiting = Pick<BoardTask, 'slug' | 'dependsOn'>;
@@ -138,18 +141,6 @@ export const blockedBy = (task: Waiting) =>
   waitsFor(task)
     .filter((d) => !d.done)
     .map((d) => d.slug);
-
-/** A backlog parent counts as started once any child has left the backlog. */
-export const childStarted = (task: Pick<BoardTask, 'children'>) => task.children.some((c) => c.status !== 'backlog');
-
-// done is retired or marked done; ready for review and in review are their columns; a backlog task is in progress once a child has started, else ready when all it waits for is done, else blocked; every other status is in progress
-export function bandOf(task: Waiting & Pick<BoardTask, 'column' | 'status' | 'children'>): GraphBand {
-  if (task.column === 'retired' || task.status === 'done') return 'done';
-  if (task.column === 'ready') return 'ready-for-review';
-  if (task.column === 'review') return 'review';
-  if (task.column !== 'backlog' || childStarted(task)) return 'progress';
-  return blockedBy(task).length ? 'blocked' : 'ready';
-}
 
 /** One end of a relation: a task of this repo, or one elsewhere, in a known repo or not. */
 interface Ref {
@@ -471,7 +462,7 @@ function waitersCounter(edges: readonly { source: string; target: string }[], is
 
 /** How many unfinished `tasks` wait for a task of them, directly or through other unfinished ones: the graph's "unblocks N" when it shows them all. */
 export function unblocksCounter(tasks: readonly (Waiting & Pick<BoardTask, 'column' | 'status' | 'children'>)[]) {
-  const open = new Set(tasks.filter((t) => bandOf(t) !== 'done').map((t) => t.slug));
+  const open = new Set(tasks.filter((t) => cardState(t) !== 'done').map((t) => t.slug));
   const waits = tasks.flatMap((t) => waitsFor(t).flatMap((d) => (d.repo === null ? [{ source: d.slug, target: t.slug }] : [])));
   return waitersCounter(
     waits,
@@ -497,7 +488,7 @@ export function taskGraph<T extends GraphTask>(tasks: readonly T[], { status, st
   const sorted = [...tasks].sort(bySlug);
   const onBoard = new Map(sorted.map((t) => [t.slug, t]));
   const filtered = viewTasks(sorted, 'board', onlyParent).filter((t) => taskShown(t, status, labels) && stateShown(t, state));
-  const unfolded = foldDone ? filtered.filter((t) => bandOf(t) !== 'done') : filtered;
+  const unfolded = foldDone ? filtered.filter((t) => cardState(t) !== 'done') : filtered;
   const nests = nestsOf(unfolded);
   // A collapsed nest stands in for its children: their waits are drawn to and from it.
   const nestParent = new Map([...nests].flatMap(([p, kids]) => kids.map((k) => [k, p] as const)));
@@ -508,18 +499,18 @@ export function taskGraph<T extends GraphTask>(tasks: readonly T[], { status, st
     }),
   );
   const shown = unfolded.filter((t) => !hiddenInto.has(t.slug));
-  const isDoneRef = (r: Ref, done: boolean) => done || (!r.elsewhere && onBoard.has(r.slug) && bandOf(onBoard.get(r.slug)!) === 'done');
+  const isDoneRef = (r: Ref, done: boolean) => done || (!r.elsewhere && onBoard.has(r.slug) && cardState(onBoard.get(r.slug)!) === 'done');
   const shownSlugs = new Set(shown.map((t) => t.slug));
   const isShown = (r: Ref) => !r.elsewhere && (shownSlugs.has(r.slug) || hiddenInto.has(r.slug));
   const idOf = (r: Ref) => (isShown(r) ? (hiddenInto.get(r.slug) ?? r.slug) : ghostId(r));
 
   const childBands = new Map(
-    sorted.flatMap((t) => t.children.map((c) => [ghostId(ref(c.slug, c.repo)), bandOf({ slug: c.slug, column: columnOfStatus(c.status), status: c.status, children: [], dependsOn: [] })])),
+    sorted.flatMap((t) => t.children.map((c) => [ghostId(ref(c.slug, c.repo)), cardState({ slug: c.slug, column: columnOfStatus(c.status), status: c.status, children: [], dependsOn: [] })])),
   );
   // a task a wait names but the graph does not show is a ghost, so filtering hides a card, never a wait; Ledger tells whether it is done, and a child's status where it has not finished
   const ghostOf = (r: Ref, done: boolean): Omit<Ghost, 'unblocks'> => {
     const task = r.elsewhere ? undefined : onBoard.get(r.slug);
-    return { ...r, band: task ? bandOf(task) : done ? 'done' : (childBands.get(ghostId(r)) ?? 'progress') };
+    return { ...r, band: task ? cardState(task) : done ? 'done' : (childBands.get(ghostId(r)) ?? 'working') };
   };
 
   const ghosts = new Map<string, Omit<Ghost, 'unblocks'>>();
@@ -541,9 +532,9 @@ export function taskGraph<T extends GraphTask>(tasks: readonly T[], { status, st
     addGhost(to, false);
     waits.set(linkId(source, target), { source, target });
   }
-  const bandOfNode = new Map<string, GraphBand>([...shown.map((t) => [t.slug, bandOf(t)] as const), ...[...ghosts].map(([id, g]) => [id, g.band] as const)]);
+  const bandOfNode = new Map<string, GraphBand>([...shown.map((t) => [t.slug, cardState(t)] as const), ...[...ghosts].map(([id, g]) => [id, g.band] as const)]);
   const parentLinks = new Set(sorted.flatMap(parentLinksOf).map(({ from, to }) => linkId(idOf(from), idOf(to))));
-  // a wait on a done card or ghost is met, and drawn in the done green
+  // a wait on a done card or ghost is met, and drawn quieter than an open one
   const everyWait = [...waits]
     .map(([id, { source, target }]) => edgeOf('waits', source, target, { alsoParent: parentLinks.has(id), met: bandOfNode.get(source) === 'done' }))
     .sort(byId);

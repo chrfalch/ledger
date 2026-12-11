@@ -128,7 +128,7 @@ export type BoardInput = {
 /** The newest retired tasks a board shows, by count, so that the board depends only on the store. */
 export const RETIRED_LIMIT = 30;
 
-const COLUMN_OF: Record<string, TaskColumn> = { backlog: 'backlog', active: 'active', lost: 'active', parked: 'parked', retired: 'retired' };
+const COLUMN_OF: Record<string, TaskColumn> = { backlog: 'backlog', active: 'active', lost: 'active', parked: 'parked', done: 'retired', retired: 'retired' };
 const LLP_REF = /^(?:LLP\s*)?(\d{1,4})((?:\.\d{3})*)$/i;
 const HEX_COLOUR = /^#[0-9a-f]{6}$/i;
 const GITHUB = 'github.com/';
@@ -335,8 +335,9 @@ function buildBoard(key: string, sources: RepoSources, { rows, isFinished, label
     };
   });
 
-  const retired = tasks.filter((task) => task.column === 'retired').sort(newestFirst);
-  const live = tasks.filter((task) => task.column !== 'retired').sort(newestFirst);
+  // A task marked done is in Done but not yet archived, so the limit on archived tasks never cuts it.
+  const retired = tasks.filter((task) => task.status === 'retired').sort(newestFirst);
+  const live = tasks.filter((task) => task.status !== 'retired').sort(newestFirst);
   // Older retired children of a live parent stay, so that a page that filters on the parent shows all of them.
   const liveSlugs = new Set(live.map((task) => task.slug));
   const older = retired

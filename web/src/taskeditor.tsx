@@ -77,7 +77,7 @@ export function EditableTaskDetail({ repo, ...detail }: DetailProps & { repo: st
   const discard = task && deleteAction({ status: task.status }, task.slug);
   const actions =
     task &&
-    (task.column === 'retired' ? (
+    (task.status === 'retired' ? (
       <p className="detail-actions muted small">This task is already retired, so it cannot be edited.</p>
     ) : (
       <div className="detail-actions">

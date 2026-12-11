@@ -1,7 +1,8 @@
 import type { BoardTask, TaskColumn } from '../../tools/ledger/board.ts';
-import { blockedBy, childStarted } from './taskgraph.ts';
+import { columnOfStatus } from './statusfilter.ts';
+import { blockedBy } from './taskgraph.ts';
 
-export type CardState = 'done' | 'review' | 'ready-for-review' | 'working' | 'parked' | 'blocked' | 'ready';
+export type CardState = 'done' | 'review' | 'ready-for-review' | 'ready-to-close' | 'working' | 'parked' | 'blocked' | 'ready';
 
 const STATE_OF_COLUMN: Record<Exclude<TaskColumn, 'backlog'>, CardState> = {
   retired: 'done',
@@ -11,17 +12,29 @@ const STATE_OF_COLUMN: Record<Exclude<TaskColumn, 'backlog'>, CardState> = {
   parked: 'parked',
 };
 
-// a card's state, and so its colour, follows its column; a backlog task is working once a child has started, as its graph band is, else blocked while it waits for unfinished work, else ready
-export const cardState = (task: Pick<BoardTask, 'slug' | 'column' | 'dependsOn' | 'children'>): CardState => {
+const isFinished = (status: string) => status === 'done' || status === 'retired';
+
+// a backlog parent's state comes from its children, as it has no work of its own
+export const cardState = (task: Pick<BoardTask, 'slug' | 'status' | 'column' | 'dependsOn' | 'children'>): CardState => {
+  if (task.column === 'retired' || task.status === 'done') return 'done';
   if (task.column !== 'backlog') return STATE_OF_COLUMN[task.column];
-  if (childStarted(task)) return 'working';
+  const unfinished = task.children.filter((c) => !isFinished(c.status));
+  if (task.children.length && !unfinished.length) return 'ready-to-close';
+  if (unfinished.some((c) => c.status !== 'backlog' && c.status !== 'parked')) return 'working';
+  if (unfinished.length && unfinished.every((c) => c.status === 'parked')) return 'parked';
   return blockedBy(task).length ? 'blocked' : 'ready';
 };
 
 type Stateful = Parameters<typeof cardState>[0];
 
+// a child row carries only its status; a same-repo child on the board is a task whose state also knows its PR
+export const childState = (child: BoardTask['children'][number], tasks: readonly Stateful[]): CardState => {
+  const task = child.repo === null ? tasks.find((t) => t.slug === child.slug) : undefined;
+  return cardState(task ?? { slug: child.slug, status: child.status, column: columnOfStatus(child.status), dependsOn: [], children: [] });
+};
+
 /** The states in the summary line's order. */
-export const CARD_STATES: readonly CardState[] = ['done', 'review', 'ready-for-review', 'working', 'parked', 'ready', 'blocked'];
+export const CARD_STATES: readonly CardState[] = ['done', 'review', 'ready-for-review', 'ready-to-close', 'working', 'parked', 'ready', 'blocked'];
 export const isCardState = (value: unknown): value is CardState => CARD_STATES.includes(value as CardState);
 
 /** The card states a viewer ticked; none ticked shows every state. */
@@ -37,7 +50,7 @@ export function toggleState(filter: StateFilter, state: CardState): StateFilter 
 
 /** How many of the tasks are in each state, and in all. */
 export function stateCounts(tasks: readonly Stateful[]): Record<CardState, number> & { total: number } {
-  const counts = { done: 0, review: 0, 'ready-for-review': 0, working: 0, parked: 0, ready: 0, blocked: 0, total: tasks.length };
+  const counts = { done: 0, review: 0, 'ready-for-review': 0, 'ready-to-close': 0, working: 0, parked: 0, ready: 0, blocked: 0, total: tasks.length };
   for (const task of tasks) counts[cardState(task)]++;
   return counts;
 }
