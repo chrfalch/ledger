@@ -783,8 +783,8 @@ notes. A New task button in the toolbar makes a backlog task. [observed]
 
 `ledger show --json` gives a `record` field with the fields a person can
 change: `goal`, `kind`, `status`, `state`, `labels`, `requires`, `next`,
-`decisions`, `constraints`, `questions`, `notes`, `parkedReason` and
-`blockedOn`. `status` is where the task is kept, so a backlog task is
+`decisions`, `constraints`, `questions`, `notes`, `parkedReason`,
+`blockedOn` and `place`. `status` is where the task is kept, so a backlog task is
 `backlog`. `state` is the task's state as `stateOf` in tools/ledger/states.ts
 gives it, so a backlog task parked without a reason is `parked`. `requires`
 holds each stored `- requires:` line as it is, a line that does not read
@@ -887,9 +887,11 @@ cannot load in the page, so it is copied, with a comment that names its
 source: `NEW_SLUG` from tools/ledger/format.ts, the goal rule of `goalText`
 in tools/ledger/write.ts, `TAGS` from tools/ledger/notes.ts, and
 `MAX_NOTE_ITEMS`, which is `MAX_NOTES` in tools/ledger/serve.ts. [observed] (web/src/taskedit.ts)
-As the page imports those modules, the hash that says when the page must be
-built again follows the page's relative imports out of web/, so a change to a
-shared rule builds the page again. [observed] (`sourceHash` in
+As the page imports the shared modules, labels.ts, requires.ts and kinds.ts
+among them, the hash that says when the page must be built again follows the
+page's relative imports out of web/, so a change to a shared rule builds the
+page again. It skips type imports and test files, which put nothing in the
+page. [observed] (`sourceHash` in
 tools/ledger/web-build.ts) [confirmed] (tests/web-build.test.ts)
 
 `record` also carries `place`: `active`, `backlog` or `archive`. `ledger show`

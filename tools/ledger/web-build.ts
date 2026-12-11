@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,13 +28,16 @@ async function filesUnder(folder: string): Promise<string[]> {
 }
 
 const SCRIPT = /\.[cm]?[jt]sx?$/;
-/** The specifier of `from '…'`, `import '…'` and `import('…')`: a type import too, which costs a needless build at most. */
+/** The specifier of `from '…'`, `import '…'` and `import('…')`. */
 const IMPORT = /\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(?\s*['"]([^'"]+)['"]/g;
+// A type import puts nothing in the page, and following it would reach most of the CLI through board.ts.
+const TYPE_ONLY = /\b(?:import|export)\s+type\b[^;'"]*?\bfrom\s*['"][^'"]+['"]/g;
+const TEST = /\.test\.[cm]?[jt]sx?$/;
 
 /** The file `specifier` names from `file`: the tools import TypeScript modules by their .js name, as Node.js runs them. */
 function importedFile(file: string, specifier: string): string {
   const target = path.resolve(path.dirname(file), specifier);
-  return [target, target.replace(/\.js$/, '.ts'), `${target}.ts`, `${target}.tsx`].find((candidate) => existsSync(candidate)) ?? target;
+  return [target, target.replace(/\.js$/, '.ts'), `${target}.ts`, `${target}.tsx`].find((candidate) => existsSync(candidate) && statSync(candidate).isFile()) ?? target;
 }
 
 /** `files` and every file their scripts import by a relative path, followed through the imports of each, such as the rule modules of tools/ledger. */
@@ -42,8 +45,8 @@ async function withImports(files: readonly string[]): Promise<string[]> {
   const reached = new Set(files);
   // A Set visits what is added to it while it is iterated, so this walks the imports to the end.
   for (const file of reached) {
-    if (!SCRIPT.test(file) || !existsSync(file)) continue;
-    for (const [, from, imported] of (await readFile(file, 'utf8')).matchAll(IMPORT)) {
+    if (!SCRIPT.test(file) || TEST.test(file) || !existsSync(file) || !statSync(file).isFile()) continue;
+    for (const [, from, imported] of (await readFile(file, 'utf8')).replace(TYPE_ONLY, '').matchAll(IMPORT)) {
       const specifier = from ?? imported;
       if (specifier.startsWith('.')) reached.add(importedFile(file, specifier));
     }
@@ -57,7 +60,8 @@ async function sourceHash(repo: string): Promise<string> {
   const hash = createHash('sha256');
   for (const file of files.map((file) => path.relative(repo, file)).sort(byCodeUnit)) {
     hash.update(`${file}\0`);
-    hash.update(existsSync(path.join(repo, file)) ? await readFile(path.join(repo, file)) : '(none)');
+    const at = path.join(repo, file);
+    hash.update(existsSync(at) && statSync(at).isFile() ? await readFile(at) : '(none)');
     hash.update('\0');
   }
   return hash.digest('hex').slice(0, 16);
