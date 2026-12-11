@@ -17,7 +17,7 @@ import { isLabel } from './labels.js';
 import { holdLock, lockHolder } from './lock.js';
 import { ledgerBin, ledgerPaths } from './paths.js';
 import { reviewStateOf } from './review-state.js';
-import { HTTPS_PORT, hubHost, readHubPort, readServeHub, readStorage, type ServeHub } from './settings.js';
+import { HTTPS_PORT, hubHost, readHubPort, readServeHub, readStorage, validHost, type ServeHub } from './settings.js';
 import { sqliteFile } from './sqlite-store.js';
 import { byCodeUnit } from './store.js';
 import { pageBuilder, pageCache, type PageBuild } from './web-build.js';
@@ -90,6 +90,8 @@ export type ChangeOptions = {
   activityHome?: string;
   /** With it, hello and snapshot carry `machines`, the host record of each machine, read with ledger hosts --json at each load of the list. */
   machines?: boolean;
+  /** The host label of this machine, which the boards name as the machine of each running task not on another machine. */
+  thisHost?: string;
 };
 
 export type LedgerServer = {
@@ -404,7 +406,7 @@ const unfollowed: Followed = { snapshot: () => undefined, loaded: () => Promise.
  * the task done, until done goes through, and sends each try as `write`. Stops every timer, watcher and write once `signal` aborts.
  */
 function followChanges(
-  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, firstPrPollMs = prEveryMs, debounceMs = DEBOUNCE_MS, watchPath = watchPaths, schedule = scheduleTimeout, boardSources, activityHome, machines: readsMachines = false }: ChangeOptions,
+  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, firstPrPollMs = prEveryMs, debounceMs = DEBOUNCE_MS, watchPath = watchPaths, schedule = scheduleTimeout, boardSources, activityHome, machines: readsMachines = false, thisHost }: ChangeOptions,
   { cli, broadcast, signal }: Background,
 ): Followed {
   const timers = new Set<() => void>();
@@ -502,7 +504,7 @@ function followChanges(
         if (repoSources === undefined) return [];
         const theirs = new Set(rows.filter((row) => repoKeyOf(row) === repo).map(taskKey));
         const prs = polledPrs(polled.filter((task) => theirs.has(taskKey(task))));
-        return Object.entries(buildBoards({ tasks: rows, labelColours, repos: { [repo]: repoSources }, prs }));
+        return Object.entries(buildBoards({ tasks: rows, labelColours, repos: { [repo]: repoSources }, prs, thisHost }));
       }),
     );
   };
@@ -1414,7 +1416,7 @@ export async function serve({ port, home, cwd, env, print }: { port: number; hom
       port,
       lockPath: serverLockPath(home),
       run: cliRunner({ cwd, env }),
-      changes: { storePaths: storePaths(home), print, gh: ghRunner(env), firstPrPollMs: 0, boardSources: localBoardSources(env), activityHome: home, machines: true },
+      changes: { storePaths: storePaths(home), print, gh: ghRunner(env), firstPrPollMs: 0, boardSources: localBoardSources(env), activityHome: home, machines: true, thisHost: validHost(home) },
       webDist: pageBuilder({ cache: pageCache(home), print, env }),
       hub: hubListener(home, port),
     });

@@ -6,6 +6,7 @@ import type { FleetSettings } from './fleet.js';
 import type { HostRecord } from './hosts.js';
 import type { LabelColour, LabelRegistry } from './labels.js';
 import type { MeterEvent } from './meter-log.js';
+import type { TaskRecord } from './record.js';
 import { isRepoKey } from './repo-key.js';
 
 /**
@@ -18,6 +19,7 @@ export type StoredLedger = {
   repo: string;
   name: string;
   text: string;
+  record?: TaskRecord;
   mtimeMs: number;
   birthtimeMs: number;
   location: string;

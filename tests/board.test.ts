@@ -21,6 +21,7 @@ type ExpectedTask = {
   step: { number: string; text: string; status: string } | null;
   updated: string;
   archived: string | null;
+  onOtherMachine: boolean;
   parent: { slug: string; elsewhere: boolean; repo: string | null } | null;
   children: { slug: string; status: string; repo: string | null }[];
   dependsOn: { slug: string; repo: string | null; done: boolean }[];
@@ -29,6 +30,8 @@ type ExpectedTask = {
   pr: { number: number; state: string | null; url: string; repo: string | null } | null;
   thread?: string;
   environment?: string;
+  questionOpen?: string;
+  machine?: string;
   pastLimit: boolean;
   designRefs?: { ref: string; number?: string; title?: string; url?: string }[];
   labels?: string[];
@@ -52,14 +55,17 @@ type ExpectedRow = {
   status: string;
   worktree?: string;
   elsewhere?: boolean;
+  host?: string;
   branch: string;
   pr?: string;
   thread?: string;
   environment?: string;
+  questionOpen?: string;
   dependsOn?: { slug: string; repo: string }[];
   labels: string[];
   designRefs?: string[] | 'none';
   parent?: { slug: string; main?: string };
+  children?: { slug: string; main?: string }[];
   updated: string;
   goal: string;
   next: string;
@@ -83,6 +89,7 @@ type ExpectedInput = {
   repos: Record<string, ExpectedSources>;
   /** What serve's PR poll last heard of each PR, by the PR as a row records it. */
   prs?: Record<string, { state: string; isDraft?: boolean }>;
+  thisHost?: string;
 };
 
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
@@ -148,6 +155,7 @@ describe('buildBoards', () => {
           step: { number: '2', text: 'Write the tests', status: 'in progress' },
           updated: '2026-11-24T10:00:00Z',
           archived: null,
+          onOtherMachine: false,
           parent: null,
           children: [],
           dependsOn: [],
@@ -347,6 +355,83 @@ describe('buildBoards', () => {
     ]);
   });
 
+  describe("a parent's children", () => {
+    const kid = (slug: string, more: Partial<BoardRow> = {}) => row(slug, { parent: { slug: 'epic', main: CHECKOUT }, ...more });
+    const childSlugs = (board: TaskBoard) => taskOf(board, 'epic').children.map((c) => c.slug);
+
+    test("come in the order of the parent row's children, then the ones it does not name, by repo and slug", () => {
+      const epic = row('epic', { children: [{ slug: 'cut', main: CHECKOUT }, { slug: 'ask', main: CHECKOUT }] });
+      assert.deepEqual(childSlugs(boardOf([epic, kid('ask'), kid('zed'), kid('cut'), kid('bee')])), ['cut', 'ask', 'bee', 'zed']);
+    });
+
+    test('a parent row with no children field keeps the repo and slug order', () => {
+      assert.deepEqual(childSlugs(boardOf([row('epic'), kid('cut'), kid('ask')])), ['ask', 'cut']);
+    });
+
+    test('a child is matched by slug, and by main where both name one', () => {
+      const epic = row('epic', { children: [{ slug: 'kid', main: '/other' }, { slug: 'kid', main: CHECKOUT }] });
+      const far = kid('kid', { repo: 'github.com/other/repo', main: '/other' });
+      assert.deepEqual(
+        taskOf(boardOf([epic, kid('kid'), far]), 'epic').children.map((c) => c.repo),
+        ['github.com/other/repo', null],
+      );
+      const noMain = row('epic', { children: [{ slug: 'cut' }, { slug: 'ask' }] });
+      assert.deepEqual(childSlugs(boardOf([noMain, kid('ask'), kid('cut')])), ['cut', 'ask'], 'an entry with no main matches by slug');
+    });
+
+    test('a children field that is not a list of named children is ignored, entry by entry', () => {
+      const broken = { ...row('epic'), children: 'cut' } as unknown as BoardRow;
+      assert.deepEqual(childSlugs(boardOf([broken, kid('cut'), kid('ask')])), ['ask', 'cut']);
+      const mixed = { ...row('epic'), children: [{ main: CHECKOUT }, 'ask', { slug: 'cut' }] } as unknown as BoardRow;
+      assert.deepEqual(childSlugs(boardOf([mixed, kid('ask'), kid('cut')])), ['cut', 'ask']);
+    });
+  });
+
+  test('says whether a task is active in a worktree on another machine', () => {
+    const board = boardOf([row('here', { status: 'active' }), row('there', { status: 'active', elsewhere: true, worktree: '/far/wt' })]);
+    assert.equal(taskOf(board, 'here').onOtherMachine, false);
+    assert.equal(taskOf(board, 'there').onOtherMachine, true);
+  });
+
+  test("keeps the time a task's session began to wait on a question box, and leaves out the key when none waits", () => {
+    const board = boardOf([row('asking', { status: 'active', questionOpen: '2026-12-11T09:30:00.000Z' }), row('quiet', { status: 'active' })]);
+    assert.equal(taskOf(board, 'asking').questionOpen, '2026-12-11T09:30:00.000Z');
+    assert.equal('questionOpen' in taskOf(board, 'quiet'), false);
+  });
+
+  test('gives the question mark only to a running task, active or blocked, as a dead session can leave it behind on any other', () => {
+    const at = '2026-12-11T09:30:00.000Z';
+    const statuses = ['active', 'blocked', 'done', 'waiting', 'parked', 'backlog', 'retired'];
+    const board = boardOf(statuses.map((status) => row(status, { status, questionOpen: at, ...(status === 'retired' ? { archived: '2026-11-01' } : {}) })));
+    assert.deepEqual(
+      statuses.filter((status) => 'questionOpen' in taskOf(board, status)),
+      ['active', 'blocked'],
+    );
+  });
+
+  test('names the machine of a task with a worktree: its host when it is on another machine, else the machine the board is built on', () => {
+    const board = boardOf(
+      [
+        row('here', { status: 'active', worktree: '/wt/here' }),
+        row('parked', { status: 'parked', worktree: '/wt/parked' }),
+        row('done', { status: 'done' }),
+        row('there', { status: 'active', elsewhere: true, host: 'studio', worktree: '/far/wt' }),
+        row('later', { status: 'backlog' }),
+        row('old', { status: 'retired', archived: '2026-11-01' }),
+      ],
+      { thisHost: 'mini' },
+    );
+    assert.equal(taskOf(board, 'here').machine, 'mini');
+    assert.equal(taskOf(board, 'parked').machine, 'mini');
+    assert.equal(taskOf(board, 'there').machine, 'studio');
+    for (const slug of ['done', 'later', 'old']) assert.equal('machine' in taskOf(board, slug), false, `${slug} has no worktree`);
+  });
+
+  test('names no machine where none is known: on this machine with no host label, or on another machine with no host', () => {
+    assert.equal('machine' in taskOf(boardOf([row('here', { status: 'active', worktree: '/wt/here' })]), 'here'), false);
+    assert.equal('machine' in taskOf(boardOf([row('there', { status: 'active', elsewhere: true })], { thisHost: 'mini' }), 'there'), false);
+  });
+
   describe('labels', () => {
     test("keeps a task's labels in Ledger's order, and leaves out the key when it has none", () => {
       const board = boardOf([row('one', { labels: ['sdk-59', 'ios'] }), row('two', { labels: [] })], { labelColours: { 'sdk-59': { hex: '#4a90d9' } } });
@@ -471,6 +556,13 @@ describe('buildBoards', () => {
         assert.equal(columnOf({ status: 'active' }, []), 'active');
       });
 
+      test('Done holds a task marked done, whatever its PR or review state, so that its card and every count call it done', () => {
+        assert.equal(columnOf({ status: 'done' }, []), 'retired');
+        assert.equal(columnOf({ status: 'done' }), 'retired', 'its PR is still open');
+        assert.equal(columnOf({ status: 'done', reviewState: 'ready' }), 'retired');
+        assert.equal(columnOf({ status: 'done', reviewState: 'in-review' }), 'retired');
+      });
+
       test('never holds a task that is not active, whatever its PR or review state', () => {
         for (const status of ['backlog', 'parked', 'retired']) {
           assert.equal(columnOf({ status }), status);
@@ -532,6 +624,15 @@ describe('buildBoards', () => {
       );
       assert.equal(board.tasks.at(-1)?.slug, 'old-child');
       assert.equal(board.tasks.some((t) => t.slug === 'orphan'), false);
+      assert.deepEqual(board.retired, { shown: RETIRED_LIMIT, total: RETIRED_LIMIT + 2, limit: RETIRED_LIMIT });
+    });
+
+    test('never cuts a task marked done, though it is in Done, nor counts it as retired', () => {
+      const rows = [row('marked', { status: 'done', updated: '2026-01-01T00:00:00Z' }), ...Array.from({ length: RETIRED_LIMIT + 2 }, (_, n) => retired(n))];
+      const board = boardOf(rows);
+      assert.equal(taskOf(board, 'marked').column, 'retired');
+      assert.equal(taskOf(board, 'marked').pastLimit, false);
+      assert.equal(board.tasks.filter((t) => t.status === 'retired').length, RETIRED_LIMIT);
       assert.deepEqual(board.retired, { shown: RETIRED_LIMIT, total: RETIRED_LIMIT + 2, limit: RETIRED_LIMIT });
     });
   });

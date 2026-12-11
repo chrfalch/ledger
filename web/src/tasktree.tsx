@@ -1,9 +1,9 @@
 import { useMemo } from 'react';
 import type { BoardTask, TaskBoard } from '../../tools/ledger/board.ts';
-import { cardState } from './cardstate.ts';
+import { cardState, childState } from './cardstate.ts';
 import { labelShown, type LabelFilter } from './labelfilter.ts';
-import { columnOfStatus, columnShown, type StatusFilter } from './statusfilter.ts';
-import { DesignRefLink, LabelFilterBar, LabelTag, PrTag, repoLabel, StatusFilterBar, ThreadTag } from './taskboard.tsx';
+import { columnShown, type StatusFilter } from './statusfilter.ts';
+import { DesignRefLink, LabelFilterBar, LabelTag, PrTag, QuestionTag, repoLabel, StatusFilterBar, ThreadTag } from './taskboard.tsx';
 import { taskTree, type TreeEntry } from './tree.ts';
 
 interface Props {
@@ -61,7 +61,7 @@ export function TaskTreeView({ board, selected, onSelect, filter, onFilter, labe
         <li key={`${entry.repo ?? ''}/${entry.slug}`}>
           <div className="tree-row tree-other">
             <span className="tree-disclosure" />
-            <span className={`column-mark state-${cardState({ slug: entry.slug, column: columnOfStatus(entry.status), dependsOn: [], children: [] })} inline-mark`} aria-hidden="true" />
+            <span className={`column-mark state-${childState({ slug: entry.slug, status: entry.status, repo: entry.repo }, [])} inline-mark`} aria-hidden="true" />
             <span className="tree-main">
               <code className="task-slug">{entry.slug}</code>
               <span className="muted small">
@@ -100,6 +100,7 @@ export function TaskTreeView({ board, selected, onSelect, filter, onFilter, labe
             </button>
             <code className="task-slug">{task.slug}</code>
             <span className="muted small">{task.status}</span>
+            <QuestionTag task={task} />
             {task.labels?.map((label) => <LabelTag key={label} label={label} colours={board.labelColours} />)}
             {task.pr && <PrTag pr={task.pr} />}
             <ThreadTag task={task} />
@@ -132,7 +133,7 @@ export function TaskTreeView({ board, selected, onSelect, filter, onFilter, labe
         />
         {columnShown('retired', filter) && olderRetired > 0 && (
           <span className="muted small">
-            The newest {board.retired.limit} of {board.retired.total} done tasks are shown, and older ones whose parent is live.
+            The newest {board.retired.limit} of {board.retired.total} retired tasks are shown, and older ones whose parent is live.
           </span>
         )}
       </div>

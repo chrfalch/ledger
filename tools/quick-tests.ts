@@ -39,6 +39,8 @@ const FULL_RUN_ONLY = [
   'tests/wizard-pty-after-deploy.test.ts',
   'tests/wizard-pty-deploy.test.ts',
   'tests/wizard-pty-migration.test.ts',
+  // Builds the page with Vite and drives it in Chromium.
+  'tests/ledger-serve-editor.test.ts',
 ];
 
 const TEST_FOLDERS = ['tests', 'web/src', 'docs/graph-demo'];

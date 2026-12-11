@@ -51,8 +51,27 @@ describe('nextUp', () => {
     assert.deepEqual(slugs(queue.working), ['busy', 'epic', 'kid']);
   });
 
-  test('nothing to do gives four empty groups', () => {
-    const empty = { ready: [], review: [], readyForReview: [], working: [] };
+  test('a parent whose children are all done waits on the operator, as ready to close, in its own group', () => {
+    const queue = nextUp([
+      task('epic', { children: [{ slug: 'kid', status: 'done', repo: null }, { slug: 'old', status: 'retired', repo: null }] }),
+      task('kid', { column: 'active', status: 'done' }),
+    ]);
+    assert.deepEqual(slugs(queue.readyToClose), ['epic']);
+    assert.deepEqual([queue.ready, queue.review, queue.readyForReview, queue.working], [[], [], [], []]);
+  });
+
+  test('ready to close tasks come newest update first, then by slug', () => {
+    const finished = { children: [{ slug: 'kid', status: 'done', repo: null }] };
+    const queue = nextUp([
+      task('b-epic', { ...finished, updated: '2026-11-20T09:00:00Z' }),
+      task('a-epic', { ...finished, updated: '2026-11-20T09:00:00Z' }),
+      task('new-epic', { ...finished, updated: '2026-11-29T09:00:00Z' }),
+    ]);
+    assert.deepEqual(slugs(queue.readyToClose), ['new-epic', 'a-epic', 'b-epic']);
+  });
+
+  test('nothing to do gives five empty groups', () => {
+    const empty = { ready: [], review: [], readyForReview: [], readyToClose: [], working: [] };
     assert.deepEqual(nextUp([]), empty);
     assert.deepEqual(nextUp([task('shipped', { column: 'retired' }), task('aside', { column: 'parked' })]), empty);
   });

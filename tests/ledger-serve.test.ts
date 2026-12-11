@@ -112,6 +112,28 @@ test('/tasks/<repo>/<slug> gives ledger show --json of that task in that repo, w
   assert.deepEqual(run.calls, [['show', '--repo=github.com/me/app', '--no-pr-check', '--json', '--', 'fix-login']]);
 });
 
+test('/tasks/<repo>/<slug> passes through the editable record from ledger show', async (t) => {
+  const record = {
+    goal: 'Fix login.',
+    kind: 'code',
+    status: 'backlog',
+    labels: ['web'],
+    requires: [],
+    next: null,
+    decisions: [],
+    constraints: [],
+    questions: [],
+    notes: [{ text: 'Check the callback.', number: 1 }],
+    parkedReason: null,
+    blockedOn: null,
+  };
+  const shown = { ok: true, repo: 'github.com/me/app', name: 'fix-login', location: 'backlog', text: '# fix-login\n', record };
+  const server = await serving(t, stubRunner(() => ({ code: 0, stdout: JSON.stringify(shown), stderr: '' })));
+  const { status, body } = await request(server, `/tasks/${encodeURIComponent(shown.repo)}/${shown.name}`);
+  assert.equal(status, 200);
+  assert.deepEqual(body.record, record);
+});
+
 test('/trees/<slug> gives ledger tree show --json of that parent task', async (t) => {
   const tree = { ok: true, slug: 'epic', main: '/repos/app', goal: 'Ship it.', children: [] };
   const run = stubRunner(() => ({ code: 0, stdout: JSON.stringify(tree), stderr: '' }));

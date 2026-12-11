@@ -62,10 +62,12 @@ type Found = {
 /** The status of an active task with `ledger`. */
 export const activeStatus = ({ location }: Ledger): TaskStatus => (location.lost ? 'lost' : (location.status?.value ?? 'active'));
 
+export const taskStatus = (place: Place, ledger: Ledger): TaskStatus => (place === 'archive' ? 'retired' : place === 'backlog' ? 'backlog' : activeStatus(ledger));
+
 function toTask({ file, name, place, repo, aliases, fallbackSlug, mainOf, branch, worktree, elsewhere, host }: Found, { text, mtimeMs, birthtimeMs }: TimedText): Task {
   const ledger = parseLedger(text);
   const currentRepo = aliases.get(repo);
-  const status: TaskStatus = place === 'archive' ? 'retired' : place === 'backlog' ? 'backlog' : activeStatus(ledger);
+  const status = taskStatus(place, ledger);
   const main = mainOf(ledger);
   const knownBranch = branch ?? ledger.location.branch;
   const archived = place === 'archive' ? parseArchiveName(name)?.date : undefined;
@@ -129,6 +131,9 @@ export const revivedNote = (date: string, copy: string): string => `${date} revi
 
 /** The archive copy a note that `revivedNote` wrote names. */
 export const revivedCopy = (note: string): string | undefined => REVIVED.exec(note)?.[1];
+
+/** Whether `ledger notes remove note` takes `note`: it refuses a copied heading and the note that a task revived an archive copy. */
+export const removableNote = (note: string): boolean => !note.startsWith('#') && revivedCopy(note) === undefined;
 
 /**
  * `newest`, the newest archive copy of a backlog ledger's slug in its repo, unless the ledger's `notes` say it revived

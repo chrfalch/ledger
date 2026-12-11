@@ -227,6 +227,9 @@ export function setLocationBullet(text: string, name: string, value: string | un
   return lines.join('\n');
 }
 
+/** Drops the `- question:` bullet: the question box it marks open is that of the session that held the claim. */
+export const withoutQuestion = (text: string): string => setLocationBullet(text, 'question', undefined) ?? text;
+
 /**
  * `text` without any `- <name>:` bullet under ## Location or under a copy of that heading, which a record writes in its
  * notes for the Location lines it cannot place, such as a third `- requires:` line; a copy that held only such bullets

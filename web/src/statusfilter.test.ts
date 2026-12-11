@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { childColumn, COLUMNS, columnShown, isColumn, toggleColumn } from './statusfilter.ts';
+import { childColumn, columnOfStatus, COLUMNS, columnShown, isColumn, toggleColumn } from './statusfilter.ts';
 
 describe('COLUMNS', () => {
   test('reads left to right as a task moves, with Ready for review, then In review, after Active', () => {
@@ -33,6 +33,15 @@ describe('toggleColumn', () => {
   });
 });
 
+describe('columnOfStatus', () => {
+  test('files a task marked done in Done, as the board does, and a lost or waiting one in Active', () => {
+    assert.equal(columnOfStatus('done'), 'retired');
+    assert.equal(columnOfStatus('retired'), 'retired');
+    assert.equal(columnOfStatus('lost'), 'active');
+    assert.equal(columnOfStatus('waiting'), 'active');
+  });
+});
+
 describe('childColumn', () => {
   const board = [
     { slug: 'kid', column: 'review' as const },
@@ -47,5 +56,10 @@ describe('childColumn', () => {
   test('a child of another repo, or one not on the board, falls back to its status', () => {
     assert.equal(childColumn({ slug: 'kid', status: 'active', repo: 'elsewhere' }, board), 'active');
     assert.equal(childColumn({ slug: 'gone', status: 'parked', repo: null }, board), 'parked');
+  });
+
+  test('a child marked done is in Done, on the board or not, so that a progress bar does not count it as active', () => {
+    assert.equal(childColumn({ slug: 'gone', status: 'done', repo: null }, board), 'retired');
+    assert.equal(childColumn({ slug: 'far', status: 'done', repo: 'elsewhere' }, board), 'retired');
   });
 });

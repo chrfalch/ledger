@@ -19,6 +19,7 @@ import {
   withChildMain,
   withDesignRefsBullet,
   withoutClaim,
+  withoutQuestion,
   withoutLocationBullets,
 } from './edit.js';
 import { fail, Failure, needsOperator } from './failure.js';
@@ -353,7 +354,7 @@ function checkKind(kind: string): asserts kind is Kind {
  * A goal as a ledger keeps it: one line; undefined when it has no text. A heading or a placeholder fails, as the ledger
  * would read back no goal; so does a code fence, which a later fence in the ledger would close, past ## Goal.
  */
-function goalText(goal: string): string | undefined {
+export function goalText(goal: string): string | undefined {
   const line = oneLine(goal);
   if (line.startsWith('#') || isPlaceholder(line) || openingFence(line) !== undefined) {
     fail(`A goal cannot start with #, \`\`\` or ~~~, or be a <placeholder>, as the ledger would not read it back as the goal: "${line}". Nothing was written.`);
@@ -829,7 +830,7 @@ export function parkTask(context: Context, name: string, reason: string): ParkRe
   // Before the write too: updateLedger refuses a lost task as one of another machine, which hides why it cannot move.
   checkMove(task, task.ledger.location, 'parked');
   const parked = { date: today(), reason: oneLine(reason) };
-  updateLedger(context, task, (text) => movedTo(task, withoutClaim(text), { value: 'parked', date: parked.date, detail: parked.reason }));
+  updateLedger(context, task, (text) => movedTo(task, withoutQuestion(withoutClaim(text)), { value: 'parked', date: parked.date, detail: parked.reason }));
   return { ...ref, ledger: task.file, parked };
 }
 
@@ -966,7 +967,7 @@ export function doneTask(context: Context, name: string | undefined): DoneResult
     if (state === 'not merged') needsOperator(`${slug}: its PR ${pr} is not merged, so the task is not done. Merge it first, after the question from \`${gateCommand('merge', task, repo)}\`.`);
   }
   updateLedger(context, task, (text) =>
-    parseLedger(text).location.pr === pr ? movedTo(task, text, { value: 'done', date: today() }) : fail(`${slug}: its PR link changed while it was being marked done. Run ledger task done again.`),
+    parseLedger(text).location.pr === pr ? movedTo(task, withoutQuestion(text), { value: 'done', date: today() }) : fail(`${slug}: its PR link changed while it was being marked done. Run ledger task done again.`),
   );
   return { slug, ledger: task.file, finalize: gateCommand('finalize', task, repo) };
 }

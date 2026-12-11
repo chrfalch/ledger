@@ -9,7 +9,10 @@ import { countedTasks, knownLabels, viewTasks } from './labelfilter.ts';
 import { initialPanelSize, openedSize, PanelBar, PanelToggle, useLayout, type PanelSize } from './layout.tsx';
 import type { Machine } from './machines.ts';
 import { MachinesView } from './machines.tsx';
-import { NextUpQueue, repoLabel, TaskBoardView, TaskDetail, taskPanelHeading } from './taskboard.tsx';
+import { NewTaskButton } from './newtask.tsx';
+import { PageNotices } from './notices.tsx';
+import { NextUpQueue, repoLabel, TaskBoardView, taskPanelHeading } from './taskboard.tsx';
+import { EditableTaskDetail } from './taskeditor.tsx';
 import { TaskGraphView } from './taskgraph.tsx';
 import { TaskTreeView } from './tasktree.tsx';
 import { ThemeSwitch } from './theme.tsx';
@@ -123,7 +126,7 @@ interface Props {
   /** The activity entry whose click opened this repo, if one did. */
   openedFrom: ActivityEntry | undefined;
   /** Opens another repo at this address, from the activity entry clicked; TaskOnlyApp shows one repo only. */
-  onOpenElsewhere: (address: Address, from: ActivityEntry) => void;
+  onOpenElsewhere: (address: Address, from?: ActivityEntry) => void;
 }
 
 /** A link to a parent task opens on that task and its children only. */
@@ -169,6 +172,11 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
     if (entryRepo === repo.repo) select(entry.slug);
     else onOpenElsewhere({ ...freshAddress(entryRepo), tab: view, task: entry.slug, panel: true }, entry);
   };
+  // The new task is selected now, and shown once the snapshot that follows the write brings it.
+  const openCreated = (createdIn: string, slug: string) => {
+    if (createdIn === repo.repo) select(slug);
+    else onOpenElsewhere({ ...freshAddress(createdIn), tab: view, task: slug, panel: true });
+  };
   const showOnlyParent = (slug: string) => {
     setOnlyParent(slug);
     if (view === 'tree' || view === 'machines') setView('graph');
@@ -191,10 +199,12 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
               ))}
             </nav>
           </div>
+          <NewTaskButton repos={Object.keys(boards).sort()} repo={repo.repo} onCreated={openCreated} />
           <PanelToggle ref={panelToggle} layout={layout} panelId={PANEL_ID} open={panelOpen} onToggle={() => setPanelSize(panelOpen ? 'closed' : 'half')} />
           <ThemeSwitch />
         </div>
         {notice}
+        <PageNotices />
       </header>
       <main className="canvas">
         <div className="canvas-view">
@@ -267,7 +277,7 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
           {queued ? (
             <NextUpQueue tasks={countedTasks(board.tasks, parent, labelFilter)} onSelect={select} />
           ) : (
-            <TaskDetail board={board} selected={selected} onSelect={select} onOnlyParent={showOnlyParent} />
+            <EditableTaskDetail repo={repo.repo} board={board} boards={boards} machines={machines} selected={selected} onSelect={select} onOnlyParent={showOnlyParent} />
           )}
         </section>
       )}

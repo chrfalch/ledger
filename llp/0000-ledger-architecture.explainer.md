@@ -413,6 +413,11 @@ five parts:
   removes some aliases and adds others in one write, so a stop between the
   two cannot lose an alias.
 
+A ledger the store reads is a `StoredLedger`: its text, and `record`, the
+ledger's fields as a `TaskRecord` of `tools/ledger/record.ts`, when the store
+keeps the ledger as a record. A legacy Markdown ledger has no `record`.
+`ledger show --json` gives the editable fields of it (LLP 0003).
+
 Each ledger is filed under its repo's key. `repoKey` in
 `tools/ledger/repo-key.ts` gives it: the address of the remote `origin`, else
 of the only remote, such as `github.com/chrfalch/ledger`; else the absolute path

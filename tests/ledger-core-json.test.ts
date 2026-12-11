@@ -244,6 +244,129 @@ test('with --json, list and show give the task as done in the JSON, and print th
   assert.match(String(done(shown).text), new RegExp(`^- status: done ${today()}$`, 'm'));
 });
 
+test('show --json gives the editable fields of a parked task, in stored order with removal numbers', async (t) => {
+  const { h, app, addTask } = setup(t);
+  const file = addTask({ slug: 'resting', goal: 'Ship the editor.', next: 'Wire up the editor.' });
+  writeLedgerFile(file, read(file).replace('## Location\n', '## Location\n- kind: code\n'));
+  for (const args of [
+    ['notes', 'label', 'add', 'editor', 'web', '--task', 'resting'],
+    ['task', 'requires', 'resting', 'xcode>=27.3'],
+    ['notes', 'constraint', 'Keep the CLI stable', '--source', 'the operator', '--task', 'resting'],
+    ['notes', 'question', 'Which port?', '--blocks', '2', '--task', 'resting'],
+    ['notes', 'note', 'First note.', '--task', 'resting'],
+    ['notes', 'note', 'Second note.', '--task', 'resting'],
+    ['task', 'park', 'resting', '--reason', 'Waiting for design'],
+  ]) done(await json(h, app, ...args));
+
+  const shown = done(await json(h, app, 'show', 'resting', '--no-pr-check'));
+  assert.deepEqual(shown.record, {
+    goal: 'Ship the editor.',
+    kind: 'code',
+    status: 'parked',
+    state: 'parked',
+    labels: ['editor', 'web'],
+    requires: ['xcode>=27.3'],
+    next: 'Wire up the editor.',
+    decisions: [{ text: 'Keep the old format', reason: 'real ledgers use it', tag: 'observed', number: 1 }],
+    constraints: [{ text: 'Keep the CLI stable', source: 'the operator', number: 1 }],
+    questions: [{ id: 1, text: 'Which port?', blocks: 2, number: 1 }],
+    notes: [{ text: 'First note.', number: 1, removable: true }, { text: 'Second note.', number: 2, removable: true }],
+    parkedReason: 'Waiting for design',
+    blockedOn: null,
+    place: 'active',
+  });
+});
+
+test('show --json gives empty arrays and nulls for a bare backlog record', async (t) => {
+  const { h, app } = setup(t);
+  fileStore(ledgerPaths(h)).backlog.write(repoKeyOf(app), 'bare', '# Task ledger — bare\n');
+  const shown = done(await json(h, app, 'show', 'bare'));
+  assert.deepEqual(shown.record, {
+    goal: null,
+    kind: null,
+    status: 'backlog',
+    state: 'active',
+    labels: [],
+    requires: [],
+    next: null,
+    decisions: [],
+    constraints: [],
+    questions: [],
+    notes: [],
+    parkedReason: null,
+    blockedOn: null,
+    place: 'backlog',
+  });
+});
+
+test('show --json gives where the record is kept, so a live task whose slug reads as an archive name shows as the archive copy it opens', async (t) => {
+  const { h, app, addTask } = setup(t);
+  const store = fileStore(ledgerPaths(h));
+  addTask({ slug: 'live' });
+  store.backlog.write(repoKeyOf(app), 'later', '# Task ledger — later\n');
+  archivedTask(h, app, '2026-10-01', { slug: 'old' }, 'old', { store });
+  store.backlog.write(repoKeyOf(app), '2026-10-01-old', '# Task ledger — 2026-10-01-old\n');
+  const placeOf = async (slug: string) => (done(await json(h, app, 'show', slug, '--no-pr-check')).record as { place: unknown } | null | undefined)?.place;
+  assert.equal(await placeOf('live'), 'active');
+  assert.equal(await placeOf('later'), 'backlog');
+  assert.equal(await placeOf('2026-10-01-old'), 'archive');
+});
+
+test('show --json marks a copied heading among the notes as not removable, as notes remove refuses it', async (t) => {
+  const { h, app, addTask } = setup(t);
+  const file = addTask({ slug: 'copied', goal: 'Keep child reports.' });
+  done(await json(h, app, 'notes', 'note', 'Own note.', '--task', 'copied'));
+  writeLedgerFile(file, read(file).replace('Own note.\n', 'Own note.\n## Child reports\n'));
+  const shown = done(await json(h, app, 'show', 'copied', '--no-pr-check'));
+  const record = shown.record as { notes: unknown[] };
+  assert.deepEqual(record.notes, [
+    { text: 'Own note.', number: 1, removable: true },
+    { text: '## Child reports', number: 2, removable: false },
+  ]);
+  const refused = await json(h, app, 'notes', 'remove', 'note', '2', '--task', 'copied');
+  assert.notEqual(refused.status, 0);
+});
+
+test('show --json gives the blocker of a blocked task', async (t) => {
+  const { h, app, addTask } = setup(t);
+  addTask({ slug: 'held' });
+  done(await json(h, app, 'task', 'block', 'held', '--on', 'API credentials'));
+  const record = done(await json(h, app, 'show', 'held', '--no-pr-check')).record as Record<string, unknown> | null | undefined;
+  assert.equal(record?.status, 'blocked');
+  assert.equal(record?.blockedOn, 'API credentials');
+  assert.equal(record?.parkedReason, null);
+});
+
+test('show --json gives the state of a task apart from its place: a backlog task parked without a reason, and a waiting task', async (t) => {
+  const { h, app, addTask } = setup(t);
+  fileStore(ledgerPaths(h)).backlog.write(repoKeyOf(app), 'later', '# Task ledger — later\n\n## Location\n- status: parked 2026-12-01\n');
+  const later = done(await json(h, app, 'show', 'later')).record as Record<string, unknown> | null | undefined;
+  assert.equal(later?.status, 'backlog');
+  assert.equal(later?.state, 'parked');
+  assert.equal(later?.parkedReason, null);
+
+  locatedTask(addTask, 'review', '- status: waiting 2026-11-21');
+  const review = done(await json(h, app, 'show', 'review', '--no-pr-check')).record as Record<string, unknown> | null | undefined;
+  assert.equal(review?.state, 'waiting');
+});
+
+test('show --json gives a stored requires line that does not read as it is, so a person can remove it', async (t) => {
+  const { h, app, addTask } = setup(t);
+  locatedTask(addTask, 'bad', '- requires: swift>=6');
+  const requiresOf = async () => (done(await json(h, app, 'show', 'bad', '--no-pr-check')).record as { requires: unknown } | null | undefined)?.requires;
+  assert.deepEqual(await requiresOf(), ['swift>=6']);
+  done(await json(h, app, 'task', 'requires', 'bad'));
+  assert.deepEqual(await requiresOf(), []);
+});
+
+test('show --json gives a null record for a legacy Markdown ledger', async (t) => {
+  const { h, app } = setup(t);
+  const file = backlogTask(h, app, { slug: 'old' });
+  assert.equal(existsSync(recordFile(file)), false);
+  const shown = done(await json(h, app, 'show', 'old'));
+  assert.equal(shown.record, null);
+});
+
 test('with --no-pr-check, list and show ask gh nothing and write nothing: a waiting task whose PR is merged stays waiting', async (t) => {
   const { h, app, addTask } = setup(t);
   const calls = path.join(h, 'gh-calls');

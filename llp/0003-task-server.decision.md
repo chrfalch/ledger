@@ -352,6 +352,12 @@ launches a dispatch. A page cannot have it write plan, step, report, stage or
 autonomy notes; the only stage it writes is its own `pr pass` above.
 [observed] (operator, 2026-12-02; task goal)
 
+The page's Start does not ask the server to start a task either. It copies a
+`/ledger:go <slug>@<key> --on <machine>` command, which the operator pastes
+into a T3 thread. The server is a plain process, and only a Claude session
+with the T3 tools can launch a thread. [observed] (operator; `goCommand` in
+web/src/runcontrol.ts)
+
 A write that the CLI refuses with exit 6, which waits for the operator, gets
 409 with `"needsOperator":true`. Any other failed exit gets 422. This holds
 for labels too. Exit 6 of the `ledger show` and `ledger list` reads that find
@@ -404,6 +410,178 @@ Each CLI command that writes is sent to open pages as one `write` event, so a
 (tests/ledger-serve-writes.test.ts) The writes after a merged PR are also
 printed to the terminal; a write a page asked for is not, because that page
 already has the answer.
+
+### Tree edits on the page
+
+The task panel changes a tree only through the writes above. The CLI
+enforces the tree rules, such as a cycle or a child that already has a
+parent; the page does not repeat them. [observed]
+(web/src/treewrite.ts)
+
+- A task becomes a parent when it gets its first child. So a live task
+  shows its Children section with the add control, also with no children.
+- A new child takes two requests: `POST /tasks/<repo key>`, then
+  `tree/add`. The API has no single write for both. When the new task is
+  made and `tree/add` then fails, the page says that the task was made in
+  the backlog but not added as a child, followed by the error.
+- A task moves to a new parent in one step, under the facts of its
+  panel. A live task on this machine gets the control. Its parent now must
+  be of the same repo, and neither retired nor active on another machine,
+  because the server refuses to remove the task from such a parent. The
+  choices are the live tasks of the board on this machine. The task itself,
+  its descendants and its parent now are left out.
+- A move takes two requests: `tree/remove` under the old parent, then
+  `tree/add` under the new one. The remove goes first, because `tree add`
+  refuses a task that has a parent. When the remove fails, nothing else is
+  sent. When the answer to the remove is lost, the page says it is not
+  known whether the task was removed, that it was not added under the new
+  parent, and to check the board. When the add then fails, the page says
+  that the task was removed from the old parent's tree, was not added under
+  the new one, and has no parent now, followed by the error. When the
+  answer to the add is lost, the page says it is not known whether the task
+  was added, and to check the board. "No parent" sends only `tree/remove`.
+- A move whose add fails, or whose add answer is lost, after its remove
+  went through still changed the tree. So the move control stays disabled,
+  as after a write that went through, until the board shows the task out
+  of its old parent's tree. It waits for that, not for no parent, because a
+  lost add may have gone through. The error shows meanwhile. After 15
+  seconds the control is enabled again, and the error stays. A move whose
+  remove answer is lost holds nothing, since nothing is known to have
+  changed.
+- `tree/depends` gets the whole list each time. A task of the same repo is
+  a bare slug. A task of another repo is `<slug>@<key>`, the key form that
+  the server requires. The list leaves out a dependency on the task itself,
+  since `tree depends` refuses any list that names it, and a dependency
+  whose key differs only in case is not offered again.
+- A 409 with `"needsOperator":true` shows the error text and says that a
+  person must act in Ledger first. A 422 shows the CLI refusal word for
+  word. Any other refusal shows its error text, or its HTTP status when it has none. A network failure or
+  a body that is not JSON is an error too. An error stays in its section
+  until the next write, a dismissal, or until the panel shows another task.
+  A failure that comes back after the panel moved to another task is not
+  shown.
+- While a request runs, every tree control of the panel is disabled. A
+  second click before the page draws again is ignored.
+- After a write, the page does not fetch the board again. The next
+  `snapshot` event brings the change. The answer to a write comes before
+  that snapshot, because the server waits for the store to settle and then
+  runs `ledger list`. `tree/order` and `tree/depends` replace a whole list.
+  A second write that the page computed from the old board would undo the
+  first. So the section of the write, for that task, stays disabled until
+  the board shows the result: an added child is there, a removed child is
+  gone, the live children are in the order sent, the dependencies equal
+  the list sent, as a set, or the moved task is under the parent sent. A
+  new child counts as added.
+- When the board has not shown the result after 15 seconds, the section is
+  enabled again. It then says that Ledger took the change but the board has
+  not shown it yet.
+- A retired task gets no controls, and neither does a task that is active
+  in a worktree on another machine (`onOtherMachine` on the board task, from
+  `elsewhere` on its row). The server refuses both.
+  Such a task is also not offered as a new child.
+- Each live child of the same repo can move one place up or down. The page
+  sends `tree/order` with every live child, in the new order. Retired
+  children are not named. No child moves while a live child is of another
+  repo, because a tree write cannot name that child. No child moves either
+  while a live child is active on another machine, because the CLI then
+  refuses the whole order.
+- A retired child, and a child active on another machine, have no remove
+  control, because `tree remove` refuses both. [observed] (`removeChildTask`
+  and `refuseElsewhere` in tools/ledger/write.ts, `theTask` in
+  tools/ledger/tasks.ts)
+
+[confirmed] (web/src/treewrite.test.ts)
+
+The board shows children in their stored order. Each `ledger list` row
+gives its `children` as `ledger tree show` orders them, and the board sorts
+a task's children by that list. A child is matched by slug, and also by
+main when both name one. Children that the list does not name come after
+the named ones, by repo and slug. [confirmed] (tests/board.test.ts)
+[observed] (`childrenField` in tools/ledger/cli.ts)
+
+### Run controls on the page
+
+The task panel has a Run section. It shows where a task runs and whether
+its session waits for the operator. It can park and resume a task through
+the writes above, and copy the command that starts it. [observed]
+(web/src/runcontrol.tsx)
+
+- The board gives a task with a worktree its `machine`: the `host` of its
+  row for a task on another machine, else the host label of the machine
+  that runs the server. `ledger serve` reads that label from its settings,
+  as `validHost` gives it. A task with no worktree, such as a backlog,
+  done or retired task, has no machine.
+  [confirmed] (tests/board.test.ts, tests/ledger-serve-changes.test.ts)
+- The section shows the machine, by its short name where its host record
+  has one, and the link to the task's T3 thread when Ledger recorded the
+  thread and its environment.
+- A task whose session waits on a question box shows "Question waiting
+  since <time>", which links to the thread when both ids are known. Its
+  card on the board, its row in the tree and its node in the graph show a
+  small "question" mark too. The board gives the mark only to an active or
+  blocked task, because a session that ends while its box shows leaves the
+  mark behind on a task no session runs. [confirmed] (tests/board.test.ts)
+- A backlog task and a parked task get Start. Start runs
+  `GET .../dispatch` and shows the machine that `ledger dispatch pick`
+  picks, or why it picks none. A task with a worktree, such as a parked
+  one, is offered only the machine of its worktree, because the worktree
+  does not move with it and `dispatch pick` gives no pick for a parked
+  task. Else the operator can choose another machine: the machines the
+  pick names, each one it left out with its reason, and every machine of
+  the host records. The default is the pick. Copy puts
+  `/ledger:go <slug>@<key> --on <machine>` on the clipboard. The task goes
+  by its repo key, as the T3 mod's own launches name it, so a thread of any
+  repo finds it. With no machine known at all, the command has no `--on`,
+  and Ledger picks when it runs. The command also shows in a field that
+  can be selected, for a browser that does not copy. A line under it says
+  that nothing starts until the command is pasted into a T3 thread.
+  [confirmed] (web/src/runcontrol.test.ts) [observed]
+  (`launchTarget` in mods/ledger-t3/hooks/cli.ts)
+- An active task gets Park, which asks for a reason. Park stays disabled
+  while the reason is blank, because `ledger task park` refuses it. A
+  blocked, waiting, lost or done task gets no Park, because the state
+  table lets only an active task become parked. [confirmed]
+  (web/src/runcontrol.test.ts) [observed] (tools/ledger/states.ts) The
+  Run section goes by the board's `status`, as the board has no `state`.
+  So a backlog task gets no Park here, though the editor of Editing a
+  task in the page parks one whose `state` is active. [observed]
+  (`runControls` in web/src/runcontrol.ts, `canHold` in web/src/taskedit.ts)
+- A parked task gets Resume, which posts `unpark`. After it goes through,
+  the panel opens Start, the way to start a session for the task.
+- Park, Resume and the pick of Start go through the page's one client,
+  web/src/writeapi.ts, as the editor's writes and the tree writes do, so a
+  refusal, a refusal that needs the operator, and a request with no answer
+  read the same everywhere. Park and Resume hold their controls as the
+  tree edits above do, with the same state and the same messages, from
+  one shared mechanism: disabled while a request runs and until the board
+  shows the new status or 15 seconds pass, no fetch of the board, and an
+  error that stays until the next write, a dismissal, or another task.
+  [confirmed] (web/src/runcontrol.test.ts, web/src/writestate.test.ts)
+  [observed] (`useWrites` in web/src/writestate.tsx)
+- A retired task, and a task whose worktree is on another machine
+  (`onOtherMachine`, for any status), get no Start, Park or Resume. They
+  still show their machine, thread and question mark.
+
+The mark of a waiting question is a `- question: open since <time>` line
+under `## Location`. The ledger mod's AskUserQuestion hook sets it with
+`ledger task question open` when the operator's question box of the main
+session opens. It does not wait for that command, so the box never waits on
+Ledger, and the mark can be written just after the box shows. After the box
+returns, it waits for the open to end and then clears the mark with
+`ledger task question close`, so a close never comes before its open. The
+meter takes the answer time before that close. A subagent's box, and a box
+whose answers the model wrote into the call, mark nothing. `open` and
+`close` change nothing while another session holds the claim, so a session
+that lost the task cannot close the question of the one that took it. A
+claim of the task by another session clears it, and so do `ledger task
+park`, `ledger task done` and a release by the claiming session. `ledger list
+--json` gives it as `questionOpen`. [confirmed]
+(tests/ledger-question.test.ts, mods/ledger/hooks/question.test.ts)
+
+A record of the store that has `questionOpen` is refused by an older Ledger,
+because the record check refuses a field it does not know. So every machine
+on git storage needs the new version before a question is marked. [observed]
+(`shape` in tools/ledger/record.ts)
 
 ### Who can reach it
 
@@ -708,6 +886,235 @@ for a hidden panel on a task, and `panel=open` for a shown panel with no task.
 So a reload or a shared link opens the panel as it was. Any other value reads
 as no key.
 [observed] (web/src/layout.tsx, web/src/taskapp.tsx, web/src/urlstate.ts)
+
+#### Card states and colours
+
+A card's colour and its band once came from two functions that disagreed.
+The colour followed the column, and the band read the status too, so a task
+marked done but still in its column was drawn Working inside Done. A backlog
+parent counted as Working once any child left the backlog, so it stayed
+Working when its children were all done or parked. [observed]
+(web/src/cardstate.ts, web/src/taskgraph.ts)
+
+One function, `cardState`, now gives both. A task whose status is done is
+Done, whatever its column. A backlog parent has no work of its own, so its
+children decide. It is Working while a direct child is in motion: not done,
+retired, in the backlog or parked. It is Ready to close when every child is
+done or retired, and Parked when every unfinished child is parked. Otherwise
+its own waits make it Blocked or Ready, as for any backlog task. The graph's
+bands are the card states, so a card's colour and its place always agree.
+[confirmed] (web/src/cardstate.ts, web/src/cardstate.test.ts,
+web/src/taskgraph.ts)
+
+The board files a task marked done in the Done column, the `retired` one,
+whatever its PR or review state. It used to file it in Active, or in Ready for
+review while its PR was open, so its card read Done while its parent's progress
+bar and the column filters counted it active. One finished task must not read
+Done on its card and Active in a count. A child or tree row not on the board
+takes its column from its status the same way. [confirmed]
+(tools/ledger/board.ts, tests/board.test.ts, web/src/statusfilter.ts,
+web/src/statusfilter.test.ts)
+
+So the Done column holds tasks that are not yet retired. The rules that mean
+retired read the status, not the column. The cap of the newest retired tasks
+never cuts a done task, and the count of older retired tasks left out does not
+include one. [confirmed] (tools/ledger/board.ts, tests/board.test.ts) A done
+task can still be edited, and its card still names its branch, as its
+worktree is still there. [observed] (web/src/taskeditor.tsx,
+web/src/taskboard.tsx)
+
+One limit is accepted. Children are read by their raw status, so a nested
+backlog parent whose own children move is not in motion for its parent: the
+outer parent can read Ready or Blocked while work goes on two levels down.
+[observed] (web/src/cardstate.ts)
+
+The colours say who acts next. Amber waits on the operator: Ready for review,
+Ready to close and the question chip. The live states, Ready, Working and In
+review, take a tint of their colour. The held states, Blocked and Parked, are
+dashed and take no tint. A Done card recedes into the background, its name
+grey and its border faint. [observed] (web/src/styles.css)
+
+Every pill shows a mark and a word, so no state rests on colour alone. The
+mark is a ring that fills along the way from Ready to In review, full for
+Ready to close, a tick for Done, a barred ring for Blocked and pause bars for
+Parked. A blocked card's pill says how many tasks it waits for. The same mark
+stands wherever a state is named: the summary toggles, the graph's group
+headings, the Next up headings and the tree. [observed] (web/src/styles.css,
+web/src/taskboard.tsx, web/src/taskgraph.tsx)
+
+Each state's pill colours are custom properties, `--pill-bg` and `--pill-fg`,
+and every pair and the question chip reach 4.5:1 or better in light and dark.
+A test reads the style sheet, works out each pair in both themes and holds
+that line. [confirmed] (web/src/contrast.test.ts)
+
+An open pull request is a footer chip, "PR n", and never takes the pill's
+place, so the pill always names the state. [observed] (web/src/taskgraph.tsx)
+
+The arrows are grey, so no arrow reads as a card's state. An open wait is the
+stronger line, as it still holds work back; a met wait is thinner and paler,
+grey with a faint tint of the Done green.
+Within a selected card's highlighted chain, the waits upstream and downstream
+are drawn alike, met or open: each takes the chain's colour at one width.
+[observed] (web/src/styles.css)
+
+### Editing a task in the page
+
+The detail panel has an Edit button on every task that is not retired. It
+turns the panel into the task's editor: its goal, kind, labels, requirements,
+next step, park or block, and its decisions, constraints, questions and
+notes. A New task button in the toolbar makes a backlog task. It is a
+filled button with a plus, so it stands out from the tabs and toggles beside
+it. [observed] (web/src/taskeditor.tsx, web/src/newtask.tsx) The calls below were made on
+2026-12-11.
+
+`ledger show --json` gives a `record` field with the fields a person can
+change: `goal`, `kind`, `status`, `state`, `labels`, `requires`, `next`,
+`decisions`, `constraints`, `questions`, `notes`, `parkedReason`,
+`blockedOn` and `place`. `status` is where the task is kept, so a backlog task is
+`backlog`. `state` is the task's state as `stateOf` in tools/ledger/states.ts
+gives it, so a backlog task parked without a reason is `parked`. `requires`
+holds each stored `- requires:` line as it is, a line that does not read
+too, so the editor shows it and a person can remove it. Each
+entry of the four note sections carries `number`, the 1-based number that
+`ledger notes remove` takes. A note also carries `removable`. It is false for
+a copied heading, which starts with `#`, and for the note that says the
+task was revived from an archive copy, because `ledger notes remove` refuses
+both. For a legacy Markdown ledger, `record` is null, and the page says to
+change that task with the CLI. The ledger is stored as records, so the page
+reads fields and never parses Markdown, and only the store can tell a record
+from a legacy ledger. [observed] (`shownRecord` in tools/ledger/show.ts)
+[confirmed] (tests/ledger-core-json.test.ts,
+tests/ledger-core-sqlite.test.ts)
+
+The form shows each requirement once, in the order first given, as `task
+requires` stores them. So the list it shows is the list Save sends. A stored
+list that holds a requirement twice is no change until the person changes
+the list. [observed] (`requirementsOf` in tools/ledger/requires.ts)
+[confirmed] (`draftOf` and `draftWrites` in web/src/taskedit.ts,
+web/src/taskedit.test.ts, tests/ledger-serve-editor.test.ts)
+
+The editor adds no route. It writes only through the routes of What the
+server writes above, so every check and refusal there applies to it. The page
+has one client of those routes, web/src/writeapi.ts. The editor and the tree
+controls both post through it, with the same header and the same reading of
+a refusal, a refusal that needs the operator, and a request with no answer.
+[observed] (web/src/writeapi.ts, web/src/treewrite.ts) Before any request,
+the page checks the CLI's own rules: each label, the kind, each requirement,
+the slug and goal of a new task, and that only an active task is parked or
+blocked. tools/ledger/states.ts lets only an active task become parked or
+blocked. The page goes by `state`, not `status`: a backlog task with no
+status line is active and can be parked, and a waiting one cannot. A draft
+that breaks a rule sends nothing,
+and the page says why. The CLI stays the authority: the page's checks only
+spare a person a refused request. [confirmed] (web/src/taskedit.test.ts)
+
+One Save first reads the task again. A staged note removal names its entry
+by number, and another writer, such as a session, can move that number to
+another entry. So when the record differs from the one the form opened with,
+Save writes nothing. The page says the task changed elsewhere and reloads the
+form with the new record. It keeps each field the person changed, except a
+park or block that the task's state no longer allows, as when it is waiting now.
+The page names that edit, with its text, and says why it was dropped. It
+drops the staged note changes too, saying so. [confirmed] (`saveTask` and
+`rebaseDraft` in web/src/taskedit.ts, web/src/taskedit.test.ts,
+tests/ledger-serve-editor.test.ts)
+
+Then it runs the writes of the fields, then one `notes` write, one request
+at a time. The `notes` write holds the staged note changes, then a changed
+next step. `notes batch` makes all its items or none, so a refused note
+change does not leave the next step saved. Save stops at the first write
+that does not go through. There is no rollback, because each write is its
+own CLI command. So
+the page names the write that stopped it, with its error, and the writes that
+went through before it. It never says the write that stopped it saved
+nothing: one CLI command can change the task before it is refused, as
+`notes label add` writes the labels before it registers them. A labels
+write refused after its add went through names the labels it added. A write
+that got no answer may have gone through, so the page says it is not known
+whether that one was saved. It reads the task again, so the next Save does
+not send them twice. If the note sections it reads then differ from those
+the form opened with, it drops the staged note changes that were not sent,
+saying so, as the read before Save does. In the `notes` write, removes go
+first, highest number first, because each remove renumbers the entries
+after it in its section. A save
+whose editor closed before it ended shows its result in a message on the
+page. [confirmed] (`stopLines` and `saveTask` in web/src/taskedit.ts,
+web/src/taskedit.test.ts, web/src/writeapi.test.ts,
+tests/ledger-serve-editor.test.ts) [observed] (web/src/taskeditor.tsx,
+web/src/notices.tsx)
+
+A field write can move the notes. `task requires` drops each `- requires:`
+line that a record keeps under a copy of the Location heading in its notes,
+and the copy too when nothing else is left in it, so each note after it gets
+a new number. So when a field write ran before a `notes` write with note
+changes, Save reads the task again first. If the note sections differ from
+those the form opened with, it does not send the note changes. It sends a
+changed next step alone, names the writes that were saved, and drops the
+staged note changes, saying so. If that read fails, it sends no `notes`
+write, and says the note changes were not sent. [observed]
+(`withoutLocationBullets` in tools/ledger/edit.ts) [confirmed] (`saveTask`
+in web/src/taskedit.ts, web/src/taskedit.test.ts,
+tests/ledger-serve-editor.test.ts)
+
+Retire and abandon stay in the CLI. This holds the call of 2026-12-02 in What
+the server writes, decided again for the editor: both archive the task and
+settle its worktree and PR. For a task that is not in the backlog, the editor
+shows `/ledger:retire <slug>` to copy. For every backlog task it offers
+Discard, after a confirm step, a task of a legacy Markdown ledger too, by the
+board's status, as it has no record. The page does not judge whether the ledger is
+empty: `ledger task discard` refuses one that is not, and the page shows that
+refusal. A backlog task also shows Discard next to Edit in the panel, so
+it can be deleted without opening the editor. It asks for the same
+confirmation as the editor's Delete section. [observed] (`deleteAction` in
+web/src/taskedit.ts, `DiscardControl` in web/src/taskeditor.tsx)
+
+Web code may import rules from modules in tools/ that import nothing from
+`node:`: tools/ledger/labels.ts, requires.ts and kinds.ts. So the page and the
+CLI share one copy of those rules. A rule whose module imports from `node:`
+cannot load in the page, so it is copied, with a comment that names its
+source: `NEW_SLUG` from tools/ledger/format.ts, the goal rule of `goalText`
+in tools/ledger/write.ts, `TAGS` from tools/ledger/notes.ts, and
+`MAX_NOTE_ITEMS`, which is `MAX_NOTES` in tools/ledger/serve.ts. [observed] (web/src/taskedit.ts)
+As the page imports the shared modules, labels.ts, requires.ts and kinds.ts
+among them, the hash that says when the page must be built again follows the
+page's relative imports out of web/, so a change to a shared rule builds the
+page again. It skips type imports and test files, which put nothing in the
+page. [observed] (`sourceHash` in
+tools/ledger/web-build.ts) [confirmed] (tests/web-build.test.ts)
+
+`record` also carries `place`: `active`, `backlog` or `archive`. `ledger show`
+reads an archive copy first when the slug reads as an archive name, such as
+`2026-12-01-fix-login`, and a new slug may have that shape, while the write
+routes change the live task. So the page refuses to change or delete a copy
+whose `place` is `archive`, rather than edit one ledger and write another.
+[observed] (`shownLedger` in tools/ledger/show.ts, `read` in
+web/src/writeapi.ts) [confirmed] (tests/ledger-serve-editor.test.ts)
+
+Some limits are accepted. Leaving a task with unsaved edits, by Cancel,
+Escape, closing the panel or selecting another task, drops those edits
+without a warning. [observed] (web/src/taskeditor.tsx) Another writer can
+still change the notes between the last read before Save's `notes` write and
+that write, which takes well under a second. [inferred] (`saveTask` in
+web/src/taskedit.ts) An answer with a success status whose JSON body lacks
+`ok: true` is read as a refusal, though the write may have gone through.
+[observed] (`resultOf` in web/src/writeapi.ts) When `tree add` for a new
+child fails after it wrote the links, as while it gives the parent's labels
+to the child's descendants, the page says the child was not added, though it
+may have been. [observed] (`addChildTask` in tools/ledger/write.ts,
+`addNewChild` in web/src/treewrite.ts) The page's checks before a request
+are a convenience and not complete, as it leaves the slug and goal of a new
+child, and a kind the task's current stage does not allow, to the CLI, whose
+refusal it shows. [observed] (`addNewChild` in web/src/treewrite.ts,
+`draftWrites` in web/src/taskedit.ts, `editTask` in tools/ledger/write.ts)
+A task whose next step starts with the legacy `Parked: <date> — <reason>`
+marker loses that line of its next step when it is unparked, as the CLI's own
+unpark drops the line its status is read from; the page only calls it.
+[observed] (`unpark` in tools/ledger/edit.ts, `parseParked` in
+tools/ledger/format.ts) Two identical `- requires:` lines show as one, so the
+page cannot remove one of them alone. [observed] (`draftOf` in
+web/src/taskedit.ts) A discard whose CLI process is killed after it deleted
+the task can be shown as not deleted. [inferred] (`discardProblem` in
+web/src/taskedit.ts)
 
 ### Kept running by launchd
 

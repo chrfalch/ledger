@@ -1,13 +1,19 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { BoardTask, DesignRef, TaskBoard, TaskColumn } from '../../tools/ledger/board.ts';
-import { cardState, stateCounts, stateShown, toggleState, waitState, type CardState, type StateFilter } from './cardstate.ts';
+import { machineNames } from './activity.ts';
+import { cardState, childState, stateCounts, stateShown, toggleState, waitState, type CardState, type StateFilter } from './cardstate.ts';
 import { boardLabels, countedTasks, labelShown, labelTextColour, taskShown, toggleLabel, viewTasks, type LabelFilter } from './labelfilter.ts';
+import type { Machine } from './machines.ts';
 import { nextUp } from './nextup.ts';
 import { prTag, type PullRequest } from './prtag.ts';
+import { runControls } from './runcontrol.ts';
+import { RunControls, useRunControl } from './runcontrol.tsx';
 import { searchCount, searchMark, type SearchMark } from './search.ts';
 import { childColumn, columnShown, toggleColumn, type StatusFilter } from './statusfilter.ts';
-import { CARD_HEIGHT, unblocksOf, waitsFor } from './taskgraph.ts';
+import { blockedBy, CARD_HEIGHT, unblocksOf, waitsFor } from './taskgraph.ts';
 import { threadUrl } from './threadlink.ts';
+import { AddChild, AddDependency, MoveButtons, RemoveButton, SetParent, useTreeEdit, WriteStatus } from './treeedit.tsx';
+import { canEditTree, canReorder, canSetParent, dependsAfterRemoving, dependsRequest, moveChild, orderChildrenRequest, removeChildRequest, type TaskName } from './treewrite.ts';
 
 // six columns in the order a task moves through them
 export const TASK_COLUMNS: { id: TaskColumn; title: string; rule: string; empty: string }[] = [
@@ -21,7 +27,7 @@ export const TASK_COLUMNS: { id: TaskColumn; title: string; rule: string; empty:
     empty: 'No task has passed its review yet.',
   },
   { id: 'parked', title: 'Parked', rule: 'Has a worktree, set aside with a reason.', empty: 'Nothing is parked.' },
-  { id: 'retired', title: 'Done', rule: 'Finished and archived; its worktree is gone.', empty: 'Nothing is done yet.' },
+  { id: 'retired', title: 'Done', rule: 'Marked done in Ledger, or retired and archived with its worktree gone.', empty: 'Nothing is done yet.' },
 ];
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -30,6 +36,7 @@ const STATE_TITLES: { state: CardState; title: string }[] = [
   { state: 'done', title: 'Done' },
   { state: 'review', title: 'In review' },
   { state: 'ready-for-review', title: 'Ready for review' },
+  { state: 'ready-to-close', title: 'Ready to close' },
   { state: 'working', title: 'Working' },
   { state: 'parked', title: 'Parked' },
   { state: 'ready', title: 'Ready' },
@@ -48,7 +55,7 @@ function DoneProgress({ counts }: { counts: StateCounts }) {
   return (
     <span className="state-count">
       <span className="state-progress" aria-hidden="true">
-        <span className="column-mark state-done" style={{ width: `${counts.total ? (100 * counts.done) / counts.total : 0}%` }} />
+        <span className="state-progress-done" style={{ width: `${counts.total ? (100 * counts.done) / counts.total : 0}%` }} />
       </span>
       {counts.done} of {counts.total} done
     </span>
@@ -101,6 +108,12 @@ export function StatusFilterBar({ tasks, filter, onFilter }: FilterProps & { tas
       ))}
     </div>
   );
+}
+
+/** A task's state as its mark and its word; a blocked task's says how many tasks it waits for. */
+export function StatePill({ task, state }: { task: BoardTask; state: CardState }) {
+  const blockers = state === 'blocked' ? blockedBy(task).length : 0;
+  return <span className="medium-pill">{blockers ? `Blocked by ${blockers}` : STATE_TITLES.find((s) => s.state === state)?.title}</span>;
 }
 
 /** One of Ledger's task labels, in its colour; grey when Ledger gives none. */
@@ -201,6 +214,29 @@ export function ThreadTag({ task }: { task: Pick<BoardTask, 'thread' | 'environm
   );
 }
 
+const dateTime = (iso: string) => {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+};
+
+/** The task's session waits on the operator's answer to a question box; the tag opens its thread when Ledger knows it. */
+export function QuestionTag({ task, since = false }: { task: Pick<BoardTask, 'questionOpen' | 'thread' | 'environment'>; since?: boolean }) {
+  if (!task.questionOpen) return null;
+  const at = dateTime(task.questionOpen);
+  const url = threadUrl(task);
+  const text = since ? `Question waiting since ${at}` : 'question waiting';
+  const className = `pill question-chip${since ? ' question-badge' : ''}`;
+  return url ? (
+    <a className={className} href={url} title={`A question has waited for an answer since ${at}. Open the task's thread in T3 Code`} onClick={(e) => e.stopPropagation()}>
+      {text}
+    </a>
+  ) : (
+    <span className={className} title={`A question has waited for an answer since ${at}. Ledger knows no thread of the task to open`}>
+      {text}
+    </span>
+  );
+}
+
 /** One segment per column the children are in, sized by count. */
 function ChildProgress({ children, board }: { children: BoardTask['children']; board: Pick<TaskBoard, 'tasks'> }) {
   const counts = TASK_COLUMNS.map(({ id, title }) => ({ id, title, count: children.filter((c) => childColumn(c, board.tasks) === id).length })).filter(
@@ -251,19 +287,15 @@ export function TaskCard({ task, board, selected, onSelect, onOnlyParent, search
         <button className="board-open task-title" title={task.goal}>
           {task.title || task.slug}
         </button>
-        {/* a ready card says so in a solid teal pill on the board */}
-        {state === 'ready' && (
-          <span className="pill ready-pill" title="Waits for nothing unfinished, so it can start">
-            ready
-          </span>
-        )}
+        <StatePill task={task} state={state} />
+        <QuestionTag task={task} />
       </div>
       <code className="task-slug">{task.slug}</code>
       {parked && <p className="board-text small">Parked {parked}</p>}
       <div className="board-tags">
         {task.labels?.map((label) => <LabelTag key={label} label={label} colours={board.labelColours} />)}
         {task.status === 'lost' && <span className="pill tone-bad" title="Ledger lists a worktree that is no longer on disk.">worktree lost</span>}
-        {task.branch && task.branch !== task.slug && task.column !== 'retired' && task.column !== 'backlog' && (
+        {task.branch && task.branch !== task.slug && task.status !== 'retired' && task.column !== 'backlog' && (
           <span className="tag branch-tag" title={wt?.path ?? task.branch}>
             {task.branch}
           </span>
@@ -482,7 +514,7 @@ export function TaskBoardView({ board, selected, onSelect, onlyParent, onOnlyPar
                 )}
                 {hidden > 0 && (
                   <p className="muted small board-empty">
-                    The newest {board.retired.limit} of {board.retired.total} are shown.
+                    The newest {board.retired.limit} of {board.retired.total} retired tasks are shown.
                   </p>
                 )}
               </div>
@@ -536,6 +568,7 @@ function NextUpRow({ task, state, unblocks, onSelect }: NextUpRowProps) {
       </button>
       {unblocks > 0 && <UnblocksTag count={unblocks} />}
       {(state === 'review' || state === 'ready-for-review') && task.pr && <PrTag pr={task.pr} column={task.column} />}
+      <QuestionTag task={task} />
       <ThreadTag task={task} />
     </li>
   );
@@ -543,18 +576,19 @@ function NextUpRow({ task, state, unblocks, onSelect }: NextUpRowProps) {
 
 /** With nothing selected, the tasks to pick up next, out of the tasks the parent and label filters let through. */
 export function NextUpQueue({ tasks, onSelect }: { tasks: BoardTask[]; onSelect: (slug: string) => void }) {
-  const { ready, review, readyForReview, working } = nextUp(tasks);
+  const { ready, review, readyForReview, readyToClose, working } = nextUp(tasks);
   const unranked = (rows: BoardTask[]) => rows.map((task) => ({ task, unblocks: 0 }));
   const groups = [
     { state: 'ready', title: 'Ready next', rows: ready },
     { state: 'review', title: 'In review', rows: unranked(review) },
     { state: 'ready-for-review', title: 'Ready for review', rows: unranked(readyForReview) },
+    { state: 'ready-to-close', title: 'Ready to close', rows: unranked(readyToClose) },
     { state: 'working', title: 'Working', rows: unranked(working) },
   ] as const;
   const shown = groups.filter((g) => g.rows.length > 0);
   return (
     <aside className="detail next-up">
-      {shown.length === 0 && <p className="muted small">Nothing is ready to start, ready for review, in review or being worked on.</p>}
+      {shown.length === 0 && <p className="muted small">Nothing is ready to start, ready for review, ready to close, in review or being worked on.</p>}
       {shown.map(({ state, title, rows }) => (
         <section key={state}>
           <h3>
@@ -578,14 +612,24 @@ export function taskPanelHeading(board: TaskBoard, selected: string | undefined)
 }
 
 interface DetailProps {
+  /** Ledger's key of the board's repo, which a write names. */
+  repo: string;
   board: TaskBoard;
+  /** Every repo's board, by Ledger's repo key: a task may wait for a task of another repo. */
+  boards: Record<string, TaskBoard>;
+  /** The cluster's machines, which a task's machine and the Start choices are named by. */
+  machines: readonly Machine[] | undefined;
   selected: string | undefined;
   onSelect: (slug: string | undefined) => void;
   onOnlyParent: (slug: string) => void;
+  /** Controls shown under the task's title. */
+  actions?: ReactNode;
 }
 
-export function TaskDetail({ board, selected, onSelect, onOnlyParent }: DetailProps) {
+export function TaskDetail({ repo, board, boards, machines, selected, onSelect, onOnlyParent, actions }: DetailProps) {
   const ref = useRef<HTMLElement>(null);
+  const edit = useTreeEdit(repo, board.tasks, selected);
+  const run = useRunControl(repo, board.tasks, selected);
   useEffect(() => {
     ref.current?.scrollTo({ top: 0 });
   }, [selected]);
@@ -609,15 +653,19 @@ export function TaskDetail({ board, selected, onSelect, onOnlyParent }: DetailPr
           Select a task to read its goal and changed files.
         </p>
         <dl className="facts">
-          {TASK_COLUMNS.map(({ id, title }) => (
-            <div key={id} style={{ display: 'contents' }}>
-              <dt>{title}</dt>
-              <dd>
-                {board.tasks.filter((t) => t.column === id && !t.pastLimit).length}
-                {id === 'retired' && board.retired.total > board.retired.shown && <span className="muted"> of {board.retired.total}, newest shown</span>}
-              </dd>
-            </div>
-          ))}
+          {TASK_COLUMNS.map(({ id, title }) => {
+            const count = board.tasks.filter((t) => t.column === id && !t.pastLimit).length;
+            const hidden = id === 'retired' ? board.retired.total - board.retired.shown : 0;
+            return (
+              <div key={id} style={{ display: 'contents' }}>
+                <dt>{title}</dt>
+                <dd>
+                  {count}
+                  {hidden > 0 && <span className="muted"> of {count + hidden}, newest shown</span>}
+                </dd>
+              </div>
+            );
+          })}
         </dl>
         <p className="muted small">
           Refresh with <code>npm run taskboard -- &lt;repo&gt;</code>; the viewer rebuilds when the file changes.
@@ -630,9 +678,23 @@ export function TaskDetail({ board, selected, onSelect, onOnlyParent }: DetailPr
   const parked = parkedReason(task);
   const waits = waitsFor(task);
   const unblocks = unblocksOf(task, board.tasks);
+  const editable = canEditTree(task);
+  const movable = canSetParent(task, board);
+  const controls = runControls(task);
+  const thread = threadUrl(task);
+  const reorderable = canReorder(task.children, board.tasks);
+  const move = (child: string, direction: 'up' | 'down') => {
+    const order = reorderable ? moveChild(task.children, child, direction) : undefined;
+    return order && (() => edit.send('children', orderChildrenRequest(repo, task.slug, order), { action: 'order', children: order }));
+  };
+  const stopWaiting = (w: TaskName) => {
+    const on = dependsAfterRemoving(task, repo, w);
+    return edit.send('waits', dependsRequest(repo, task.slug, on), { action: 'depends', on });
+  };
   return (
     <aside ref={ref} className="detail">
       <h2>{task.title || task.slug}</h2>
+      {actions}
       <dl className="facts">
         <dt>Task</dt>
         <dd>
@@ -684,25 +746,53 @@ export function TaskDetail({ board, selected, onSelect, onOnlyParent }: DetailPr
             </dd>
           </>
         )}
-        {threadUrl(task) && (
-          <>
-            <dt>Thread</dt>
-            <dd>
-              <ThreadTag task={task} />
-            </dd>
-          </>
-        )}
-        {task.parent && (
+        {(task.parent || movable) && (
           <>
             <dt>Parent</dt>
             <dd>
-              {task.parent.elsewhere ? <code>{task.parent.slug}</code> : slugLink(task.parent.slug)}
-              {task.parent.elsewhere && <span className="muted"> (another repo)</span>}
+              {!task.parent ? <span className="muted">none</span> : task.parent.elsewhere ? <code>{task.parent.slug}</code> : slugLink(task.parent.slug)}
+              {task.parent?.elsewhere && <span className="muted"> (another repo)</span>}
             </dd>
           </>
         )}
       </dl>
+      {movable && (
+        <>
+          <SetParent key={task.slug} edit={edit} task={task} board={board} />
+          <WriteStatus edit={edit} section="parent" />
+        </>
+      )}
       {parked && <p>Parked {parked}</p>}
+
+      {(task.machine || thread || task.questionOpen || controls.start || controls.park || controls.resume) && (
+        <>
+          <h3>Run</h3>
+          {task.questionOpen && (
+            <p>
+              <QuestionTag task={task} since />
+            </p>
+          )}
+          {(task.machine || thread) && (
+            <dl className="facts">
+              {task.machine && (
+                <>
+                  <dt>Machine</dt>
+                  <dd title={task.machine}>{machineNames(machines)(task.machine)}</dd>
+                </>
+              )}
+              {thread && (
+                <>
+                  <dt>Thread</dt>
+                  <dd>
+                    <ThreadTag task={task} />
+                  </dd>
+                </>
+              )}
+            </dl>
+          )}
+          <RunControls key={task.slug} run={run} task={task} machines={machines} />
+        </>
+      )}
 
       <h3>Goal</h3>
       <p className="task-goal">{task.goal || <span className="muted">No goal written.</span>}</p>
@@ -735,20 +825,25 @@ export function TaskDetail({ board, selected, onSelect, onOnlyParent }: DetailPr
         </>
       )}
 
-      {waits.length > 0 && (
+      {(waits.length > 0 || editable) && (
         <>
           <h3>Waits for · {waits.length}</h3>
           <div className="task-chips">
             {waits.map((w) => (
-              <TaskChip
-                key={`${w.repo ?? ''}/${w.slug}`}
-                slug={w.slug}
-                state={waitState(w, board.tasks)}
-                repo={w.repo}
-                onSelect={w.repo === null && onBoard.has(w.slug) ? () => onSelect(w.slug) : undefined}
-              />
+              <span key={`${w.repo ?? ''}/${w.slug}`} className="task-chip-edit">
+                <TaskChip slug={w.slug} state={waitState(w, board.tasks)} repo={w.repo} onSelect={w.repo === null && onBoard.has(w.slug) ? () => onSelect(w.slug) : undefined} />
+                {editable && (
+                  <RemoveButton
+                    label={`Stop waiting for ${w.slug}${w.repo ? ` in ${repoLabel(w.repo)}` : ''}`}
+                    disabled={edit.held('waits')}
+                    onClick={() => stopWaiting(w)}
+                  />
+                )}
+              </span>
             ))}
           </div>
+          {editable && <AddDependency key={task.slug} edit={edit} task={task} boards={boards} />}
+          <WriteStatus edit={edit} section="waits" />
         </>
       )}
       {unblocks.length > 0 && (
@@ -762,21 +857,36 @@ export function TaskDetail({ board, selected, onSelect, onOnlyParent }: DetailPr
         </>
       )}
 
-      {task.children.length > 0 && (
+      {(task.children.length > 0 || editable) && (
         <>
           <h3>Children · {task.children.length}</h3>
-          <button className="focus-button" onClick={() => onOnlyParent(task.slug)}>
-            Show only this parent and its children
-          </button>
+          {task.children.length > 0 && (
+            <button className="focus-button" onClick={() => onOnlyParent(task.slug)}>
+              Show only this parent and its children
+            </button>
+          )}
           <ul className="sheet-list">
             {task.children.map((c) => (
               <li key={`${c.repo ?? ''}/${c.slug}`}>
-                <span className={`column-mark task-${childColumn(c, board.tasks)} inline-mark`} aria-hidden="true" />{' '}
+                <span className={`column-mark state-${childState(c, board.tasks)} inline-mark`} aria-hidden="true" />{' '}
                 {c.repo ? <code>{c.slug}</code> : slugLink(c.slug)} <span className="muted small">{c.status}</span>
                 {c.repo && <span className="muted small"> · in {repoLabel(c.repo)}</span>}
+                {/* A tree write names a child by its slug in the parent's repo only, and tree remove refuses a retired child or one on another machine. */}
+                {editable && c.repo === null && c.status !== 'retired' && !board.tasks.find((t) => t.slug === c.slug)?.onOtherMachine && (
+                  <>
+                    <MoveButtons slug={c.slug} disabled={edit.held('children')} up={move(c.slug, 'up')} down={move(c.slug, 'down')} />
+                    <RemoveButton
+                      label={`Remove ${c.slug} from this tree`}
+                      disabled={edit.held('children')}
+                      onClick={() => edit.send('children', removeChildRequest(repo, task.slug, c.slug), { action: 'remove', child: c.slug })}
+                    />
+                  </>
+                )}
               </li>
             ))}
           </ul>
+          {editable && <AddChild key={task.slug} edit={edit} task={task} board={board} />}
+          <WriteStatus edit={edit} section="children" />
         </>
       )}
 

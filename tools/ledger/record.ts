@@ -22,9 +22,11 @@ import {
   parseLost,
   parseMoved,
   parseOrder,
+  parseQuestionOpen,
   parseRef,
   parseStatus,
   plainLine,
+  questionOpenText,
   showDependencies,
   STATUS_VALUES,
   statusText,
@@ -89,6 +91,8 @@ export type TaskRecord = {
   environment?: string;
   /** `<thread>@<environment>`: the T3 thread that started the task with `ledger go --from`, as a parent's run does. */
   startedBy?: string;
+  /** Since when the session that holds the claim waits on the operator's answer to a question box, as toISOString writes it. */
+  questionOpen?: string;
   pr?: string;
   repo?: string;
   worktree?: string;
@@ -142,6 +146,7 @@ const FIELDS = [
   'thread',
   'environment',
   'startedBy',
+  'questionOpen',
   'pr',
   'repo',
   'worktree',
@@ -207,7 +212,7 @@ function tidy(lines: readonly string[]): string[] {
   return kept;
 }
 
-type LocationKey = 'main' | 'worktree' | 'host' | 'branch' | 'base' | 'designRefs' | 'parent' | 'title' | 'kind' | 'labels' | 'autonomy' | 'state' | 'stage' | 'reviewRounds' | 'reviews' | 'order' | 'dependencies' | 'claim' | 'thread' | 'environment' | 'startedBy' | 'pr' | 'repo' | 'status' | 'lost' | 'moved';
+type LocationKey = 'main' | 'worktree' | 'host' | 'branch' | 'base' | 'designRefs' | 'parent' | 'title' | 'kind' | 'labels' | 'autonomy' | 'state' | 'stage' | 'reviewRounds' | 'reviews' | 'order' | 'dependencies' | 'claim' | 'thread' | 'environment' | 'startedBy' | 'questionOpen' | 'pr' | 'repo' | 'status' | 'lost' | 'moved';
 
 /**
  * A `- <name>: <value>` bullet under ## Location. `template` is the value ledger.template.md gives it, which reads as
@@ -330,6 +335,7 @@ const BULLETS: Bullet[] = [
   bullet('thread', 'thread', asText, asText),
   bullet('environment', 'environment', asText, asText),
   bullet('started by', 'startedBy', asText, asText),
+  bullet('question', 'questionOpen', parseQuestionOpen, questionOpenText),
   bullet('pr', 'pr', asText, asText),
   bullet('repo', 'repo', asText, asText),
 ];
@@ -707,6 +713,7 @@ const isRecord = shape(
   {
     ...Object.fromEntries((['title', 'kind', 'autonomy', 'state', 'stage', 'pr', 'repo', 'worktree', 'host', 'branch', 'main', 'thread', 'environment', 'startedBy'] as const).map((key) => [key, isText])),
     claim: shape({ session: isText, since: isClaimStamp, active: isClaimStamp }),
+    questionOpen: isTime,
     parent: isRef,
     order: isWhole,
     reviewRounds: isCount,

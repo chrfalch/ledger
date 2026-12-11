@@ -18,6 +18,10 @@ describe('prTag', () => {
     assert.deepEqual(prTag(pr(11, 'MERGED'), 'review'), { text: 'PR #11 · merged', tone: 'good' });
   });
 
+  test('an open PR of a task in the Done column reads "open", as the task waits for no review', () => {
+    assert.deepEqual(prTag(pr(12, 'OPEN'), 'retired'), { text: 'PR #12 · open', tone: 'info' });
+  });
+
   test('a PR whose state is not known shows only its number', () => {
     assert.deepEqual(prTag(pr(15, null)), { text: 'PR #15', tone: 'neutral' });
   });

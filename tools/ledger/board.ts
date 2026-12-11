@@ -29,6 +29,8 @@ export type BoardTask = {
   step: { number: string; text: string; status: string } | null;
   updated: string;
   archived: string | null;
+  /** The task is active in a worktree on another machine, so this machine cannot change it. */
+  onOtherMachine: boolean;
   /** `elsewhere`: the parent is a task of another repo, named by its lower-case key, or its checkout when Ledger has no row for it. */
   parent: { slug: string; elsewhere: boolean; repo: string | null } | null;
   /** Every child, retired ones too; `repo` is the key of a child in another repo. */
@@ -41,6 +43,10 @@ export type BoardTask = {
   pr: { number: number; state: string | null; url: string; repo: string | null } | null;
   thread?: string;
   environment?: string;
+  /** Since when the task's session waits on the operator's answer to a question box; only an active or blocked task has one. */
+  questionOpen?: string;
+  /** The host label of the machine a task with a worktree runs on, when known; a backlog or retired task has none. */
+  machine?: string;
   /** A retired child older than the newest retired tasks, kept for its live parent. */
   pastLimit: boolean;
   designRefs?: DesignRef[];
@@ -72,14 +78,19 @@ export type BoardRow = {
   worktree?: string;
   /** The task's worktree is on another machine. */
   elsewhere?: boolean;
+  /** The machine of a task whose worktree is on another machine. */
+  host?: string;
   branch: string;
   pr?: string;
   thread?: string;
   environment?: string;
+  questionOpen?: string;
   dependsOn?: { slug: string; repo: string }[];
   labels: string[];
   designRefs?: string[] | 'none';
   parent?: { slug: string; main?: string };
+  /** The children as `ledger tree show` orders them. */
+  children?: { slug: string; main?: string }[];
   updated: string;
   goal: string;
   next: string;
@@ -110,12 +121,14 @@ export type BoardInput = {
    * own repo, so answers for bare numbers fit only a build of one repo's board.
    */
   prs?: Record<string, { state: string; isDraft?: boolean }>;
+  /** The host label of the machine the boards are built on, which a running task not on another machine runs on. */
+  thisHost?: string;
 };
 
 /** The newest retired tasks a board shows, by count, so that the board depends only on the store. */
 export const RETIRED_LIMIT = 30;
 
-const COLUMN_OF: Record<string, TaskColumn> = { backlog: 'backlog', active: 'active', lost: 'active', parked: 'parked', retired: 'retired' };
+const COLUMN_OF: Record<string, TaskColumn> = { backlog: 'backlog', active: 'active', lost: 'active', parked: 'parked', done: 'retired', retired: 'retired' };
 const LLP_REF = /^(?:LLP\s*)?(\d{1,4})((?:\.\d{3})*)$/i;
 const HEX_COLOUR = /^#[0-9a-f]{6}$/i;
 const GITHUB = 'github.com/';
@@ -150,6 +163,22 @@ const prStateOf = ({ state, isDraft }: { state: string; isDraft?: boolean }): st
 function currentStep(current: BoardRow['current']): BoardTask['step'] {
   if (!current?.step || current.step.startsWith('<')) return null;
   return { number: current.number, text: current.step, status: current.status };
+}
+
+const isNamedChild = (entry: unknown): entry is { slug: string; main?: string } =>
+  typeof entry === 'object' && entry !== null && typeof (entry as { slug?: unknown }).slug === 'string' && ['string', 'undefined'].includes(typeof (entry as { main?: unknown }).main);
+
+/** The children named in `listed`'s order, then the others, each kept in its order; an entry with no main matches by slug alone. */
+function inListedOrder<T extends { slug: string; main?: string }>(children: T[], listed: unknown): T[] {
+  const named = Array.isArray(listed) ? listed.filter(isNamedChild) : [];
+  const rank = (child: T): number => {
+    const at = named.findIndex(({ slug, main }) => slug === child.slug && (main === undefined || child.main === undefined || main === child.main));
+    return at === -1 ? named.length : at;
+  };
+  return children
+    .map((child, index) => ({ child, index, rank: rank(child) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ child }) => child);
 }
 
 function columnOf({ status, reviewState }: BoardRow, pr: BoardTask['pr']): TaskColumn {
@@ -202,9 +231,22 @@ function colourOfLabels(tasks: BoardTask[], colours: NonNullable<BoardInput['lab
 const newestFirst = (a: BoardTask, b: BoardTask): number =>
   byCodeUnit(b.archived ?? '', a.archived ?? '') || byCodeUnit(b.updated, a.updated) || byCodeUnit(a.slug, b.slug);
 
-type Shared = { rows: BoardRow[]; isFinished: (slug: string, repo: string) => boolean; labelColours: NonNullable<BoardInput['labelColours']>; prs: NonNullable<BoardInput['prs']> };
+type Shared = {
+  rows: BoardRow[];
+  isFinished: (slug: string, repo: string) => boolean;
+  labelColours: NonNullable<BoardInput['labelColours']>;
+  prs: NonNullable<BoardInput['prs']>;
+  thisHost: string | undefined;
+};
 
-function buildBoard(key: string, sources: RepoSources, { rows, isFinished, labelColours, prs }: Shared): TaskBoard {
+// A session that ends while its question box shows leaves the mark behind, so only a task a session can still run keeps it.
+const ASKING = new Set(['active', 'blocked']);
+
+/** The machine a row's worktree is on. */
+const machineOf = ({ elsewhere, host, worktree }: BoardRow, thisHost: string | undefined): string | undefined =>
+  elsewhere ? host : worktree === undefined ? undefined : thisHost;
+
+function buildBoard(key: string, sources: RepoSources, { rows, isFinished, labelColours, prs, thisHost }: Shared): TaskBoard {
   const githubSlug = githubSlugOf(key);
   const isMine = (row: Pick<BoardRow, 'repo' | 'currentRepo'>): boolean => sameKey(repoKeyOf(row), key);
   const mine = rows.filter(isMine);
@@ -217,12 +259,17 @@ function buildBoard(key: string, sources: RepoSources, { rows, isFinished, label
     return main === undefined || checkouts.has(main) ? null : main;
   };
 
-  const childrenOf = new Map<string, BoardTask['children']>();
+  type Child = BoardTask['children'][number] & { main?: string };
+  const childrenOf = new Map<string, Child[]>();
   for (const row of rows) {
     if (row.parent === undefined || parentRepo(row.parent) !== null) continue;
-    const child = { slug: row.slug, status: row.status, repo: isMine(row) ? null : repoOf(row) };
+    const child = { slug: row.slug, status: row.status, repo: isMine(row) ? null : repoOf(row), main: row.main };
     childrenOf.set(row.parent.slug, [...(childrenOf.get(row.parent.slug) ?? []), child]);
   }
+  const childrenOfRow = (row: BoardRow): BoardTask['children'] => {
+    const byRepoAndSlug = (childrenOf.get(row.slug) ?? []).sort((a, b) => byCodeUnit(a.repo ?? '', b.repo ?? '') || byCodeUnit(a.slug, b.slug));
+    return inListedOrder(byRepoAndSlug, row.children).map(({ slug, status, repo }) => ({ slug, status, repo }));
+  };
 
   const byNumber = new Map<number, GithubPr>();
   const byBranch = new Map<string, GithubPr>();
@@ -260,6 +307,7 @@ function buildBoard(key: string, sources: RepoSources, { rows, isFinished, label
   const tasks = mine.map((row): BoardTask => {
     const pr = prOf(row);
     const designRefs = designRefsOf(row.designRefs, sources.designDocs);
+    const machine = machineOf(row, thisHost);
     return {
       slug: row.slug,
       status: row.status,
@@ -270,22 +318,26 @@ function buildBoard(key: string, sources: RepoSources, { rows, isFinished, label
       step: currentStep(row.current),
       updated: row.updated,
       archived: row.archived ?? null,
+      onOtherMachine: row.elsewhere === true,
       parent: row.parent === undefined ? null : { slug: row.parent.slug, elsewhere: parentRepo(row.parent) !== null, repo: parentRepo(row.parent) },
-      children: (childrenOf.get(row.slug) ?? []).sort((a, b) => byCodeUnit(a.repo ?? '', b.repo ?? '') || byCodeUnit(a.slug, b.slug)),
+      children: childrenOfRow(row),
       dependsOn: (row.dependsOn ?? []).map((dependency) => ({ slug: dependency.slug, repo: sameKey(dependency.repo, key) ? null : dependency.repo, done: isFinished(dependency.slug, dependency.repo) })),
       branch: row.branch || null,
       worktree: row.worktree === undefined || row.status === 'retired' || row.elsewhere ? null : (sources.worktrees?.[row.worktree] ?? null),
       pr,
       ...(row.thread ? { thread: row.thread } : {}),
       ...(row.environment ? { environment: row.environment } : {}),
+      ...(row.questionOpen && ASKING.has(row.status) ? { questionOpen: row.questionOpen } : {}),
+      ...(machine ? { machine } : {}),
       pastLimit: false,
       ...(designRefs === undefined ? {} : { designRefs }),
       ...(row.labels.length > 0 ? { labels: row.labels } : {}),
     };
   });
 
-  const retired = tasks.filter((task) => task.column === 'retired').sort(newestFirst);
-  const live = tasks.filter((task) => task.column !== 'retired').sort(newestFirst);
+  // A task marked done is in Done but not yet archived, so the limit on archived tasks never cuts it.
+  const retired = tasks.filter((task) => task.status === 'retired').sort(newestFirst);
+  const live = tasks.filter((task) => task.status !== 'retired').sort(newestFirst);
   // Older retired children of a live parent stay, so that a page that filters on the parent shows all of them.
   const liveSlugs = new Set(live.map((task) => task.slug));
   const older = retired
@@ -308,7 +360,7 @@ function buildBoard(key: string, sources: RepoSources, { rows, isFinished, label
 }
 
 /** A board of each repo in `input.repos`, by its key, with the tasks of every repo to resolve parents, children and dependencies. */
-export function buildBoards({ tasks, labelColours = {}, repos, prs = {} }: BoardInput): Record<string, TaskBoard> {
-  const shared: Shared = { rows: tasks, isFinished: finishedTasks(tasks), labelColours, prs };
+export function buildBoards({ tasks, labelColours = {}, repos, prs = {}, thisHost }: BoardInput): Record<string, TaskBoard> {
+  const shared: Shared = { rows: tasks, isFinished: finishedTasks(tasks), labelColours, prs, thisHost };
   return Object.fromEntries(Object.entries(repos).map(([key, sources]) => [key, buildBoard(key, sources, shared)]));
 }

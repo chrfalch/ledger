@@ -297,14 +297,18 @@ export function sqliteStore({ home }: { home: string }, { readOnly = false } = {
     const markdownOf = (text: Uint8Array | null): string => Buffer.from(text ?? new Uint8Array()).toString('utf8');
     /** The row of ledgers that `name` is still kept as, which no record hides. */
     const markdownRow = (repo: string, name: string): Row | undefined => one<Row>(`SELECT * FROM ${STORED} WHERE place = ? AND repo = ? AND name = ? AND record IS NULL`, place, repo, name);
-    const stored = ({ repo, name, record, text, created_ms, modified_ms }: Row): StoredLedger => ({
-      repo,
-      name,
-      text: renderRecord(record === null ? parseRecord(markdownOf(text)) : readRecordJson(record, location(repo, name))),
-      mtimeMs: modified_ms,
-      birthtimeMs: created_ms,
-      location: location(repo, name),
-    });
+    const stored = ({ repo, name, record, text, created_ms, modified_ms }: Row): StoredLedger => {
+      const task = record === null ? undefined : readRecordJson(record, location(repo, name));
+      return {
+        repo,
+        name,
+        text: renderRecord(task ?? parseRecord(markdownOf(text))),
+        ...(task === undefined ? {} : { record: task }),
+        mtimeMs: modified_ms,
+        birthtimeMs: created_ms,
+        location: location(repo, name),
+      };
+    };
     return {
       location,
       repoLocation: (repo) => (repo === undefined ? `${file}:${place}` : `${file}:${place}/${repo}`),
