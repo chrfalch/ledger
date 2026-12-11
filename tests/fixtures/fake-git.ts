@@ -152,16 +152,17 @@ function attach(here: Here, worktree: FakeWorktree, sha: string): Answer {
 /** `git worktree add <folder> <name>`: the branch `name` checked out there, which `force` lets two worktrees share, or else the commit `name` names on a detached HEAD. */
 function checkoutWorktree(here: Here, folder: string, name: string, force: boolean): Answer {
   const at = path.resolve(here.root, folder);
-  if (checkouts(here.main, here.repo).some(([root]) => root === at)) return failed(`fatal: '${at}' already exists`);
   const refs = refsOf(here.repo);
-  if (refs[`refs/heads/${name}`] !== undefined) {
-    const holder = holderOf(here, name);
-    if (holder !== undefined && !force) return failed(`fatal: '${name}' is already used by worktree at '${holder}'`);
-    return attach(here, { path: at, branch: name }, refs[`refs/heads/${name}`]);
-  }
-  if (Object.keys(refs).some((ref) => ref.startsWith('refs/remotes/') && ref.endsWith(`/${name}`))) gap(`the fake makes no branch ${name} from a remote branch of that name, as git does`);
-  const sha = resolve(here, name);
-  return sha === undefined ? failed(`fatal: invalid reference: ${name}`) : attach(here, { path: at, head: sha }, sha);
+  const branch = refs[`refs/heads/${name}`];
+  // As git: an unknown name fails before the folder is checked, a taken folder before a branch held elsewhere.
+  if (branch === undefined && Object.keys(refs).some((ref) => ref.startsWith('refs/remotes/') && ref.endsWith(`/${name}`))) gap(`the fake makes no branch ${name} from a remote branch of that name, as git does`);
+  const sha = branch ?? resolve(here, name);
+  if (sha === undefined) return failed(`fatal: invalid reference: ${name}`);
+  if (checkouts(here.main, here.repo).some(([root]) => root === at)) return failed(`fatal: '${at}' already exists`);
+  if (branch === undefined) return attach(here, { path: at, head: sha }, sha);
+  const holder = holderOf(here, name);
+  if (holder !== undefined && !force) return failed(`fatal: '${name}' is already used by worktree at '${holder}'`);
+  return attach(here, { path: at, branch: name }, branch);
 }
 
 function removeWorktree(here: Here, folder: string, force: boolean): Answer {
