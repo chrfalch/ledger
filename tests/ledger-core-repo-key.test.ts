@@ -13,14 +13,25 @@ import { sqliteStore } from '../tools/ledger/sqlite-store.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { archivedTasks, inRepo } from '../tools/ledger/tasks.js';
 import { REPO } from './helpers.js';
-import { asCli, commandEnv, git, home, LEDGER_BIN, runInProcess, ledgerText, lineWith, noSqlite, ok, repository, worktreeOf, worktreeTask, type Ran } from './ledger-core-fixtures.js';
+import { asCli, commandEnv, fakeGitForFile, fakeInit, git, home, LEDGER_BIN, runInProcess, ledgerText, lineWith, noSqlite, ok, worktreeOf, type Ran } from './ledger-core-fixtures.js';
 
 type Storage = 'file' | 'sqlite';
 
 const openStore = (h: string, storage: Storage): LedgerStore => (storage === 'sqlite' ? sqliteStore({ home: h }) : fileStore(ledgerPaths(h)));
 
+/**
+ * The git of every test of this file but those that call useRealGit(): those of what git lists of a repo's remotes, and
+ * those of a process.
+ */
+const { fake, realGit: useRealGit, isReal, repository, worktreeTask } = fakeGitForFile();
+
 /** A main checkout with one commit and the remotes `remotes`, by name and address; nothing is pushed. */
 function repoWithRemotes(h: string, main: string, remotes: Record<string, string>): string {
+  if (!isReal()) {
+    const repo = fake.state.repos[fakeInit(fake, main)] ?? assert.fail(`no fake repository at ${main}`);
+    repo.remotes = Object.fromEntries(Object.entries(remotes).map(([name, url]) => [name, { url, branches: {} }]));
+    return main;
+  }
   mkdirSync(main, { recursive: true });
   git(h, main, 'init', '--quiet', '-b', 'main');
   git(h, main, 'commit', '--quiet', '--allow-empty', '-m', 'first');
@@ -104,6 +115,7 @@ for (const [url, key] of KEYS) {
 // --- The key of a repo ---
 
 test("a repo's key is its origin's address, even with other remotes", (t) => {
+  useRealGit(t);
   const h = home(t);
   asCli(t, h);
   const main = repoWithRemotes(h, path.join(h, 'repos/ledger'), { upstream: 'https://github.com/someone/ledger.git', origin: 'git@github.com:chrfalch/ledger.git' });
@@ -111,6 +123,7 @@ test("a repo's key is its origin's address, even with other remotes", (t) => {
 });
 
 test("a partial clone's key is its origin's address, though git lists the filter after the fetch address", (t) => {
+  useRealGit(t);
   const h = home(t);
   asCli(t, h);
   const main = repoWithRemotes(h, path.join(h, 'repos/ledger'), { fork: 'https://github.com/someone/ledger.git', origin: 'git@github.com:chrfalch/ledger.git' });
@@ -516,6 +529,7 @@ const sessionStartText = (h: string, cwd: string): string => {
 };
 
 test('session-start says once how to convert when ledgers still use folder names', (t) => {
+  useRealGit(t);
   const { h, epic } = hintWorld(t);
   const text = sessionStartText(h, epic);
   assert.equal(text.split('\n').filter((line) => line === HINT).length, 1, text);
@@ -523,11 +537,13 @@ test('session-start says once how to convert when ledgers still use folder names
 });
 
 test('session-start gives the hint also in a session that has no ledger', (t) => {
+  useRealGit(t);
   const { h } = hintWorld(t);
   assert.equal(sessionStartText(h, h), HINT);
 });
 
 test('session-start gives no hint when no ledger uses a folder name', (t) => {
+  useRealGit(t);
   const { h, epic } = hintWorld(t, false);
   assert.doesNotMatch(sessionStartText(h, epic), /migrate --repo-ids/);
   assert.equal(sessionStartText(h, h), '');

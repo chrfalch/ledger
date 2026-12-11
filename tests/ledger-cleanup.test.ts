@@ -7,12 +7,24 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { snapshot } from './helpers.js';
 import { until } from './ledger-git-fixtures.js';
-import { commandEnv, fakeClock, git, home, LEDGER_BIN, ledger, ledgerText, ok, putActive, readLedgerFile, repository, runInProcess, runInProcessWith, storeFolder, worktreeTask, writeLedgerFile, type Fields } from './ledger-core-fixtures.js';
+import { commandEnv, fakeCheckoutAt, fakeClock, fakeGitForFile, git, home, LEDGER_BIN, ledger, ledgerText, ok, putActive, readLedgerFile, runInProcess, runInProcessWith, storeFolder, writeLedgerFile, type Fields } from './ledger-core-fixtures.js';
 import { onScratchMeasuredForTests } from '../tools/ledger/cleanup.js';
 import { addWorktree } from '../tools/ledger/git.js';
 import { withLock } from '../tools/ledger/lock.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The git of every test of this file but those of realHome(), which run a process that runs git. */
+const { fake, realHome, isReal, repository, worktreeTask } = fakeGitForFile();
+
+/** What git status --ignored lists in a worktree whose .claude and build folders .git/info/exclude names. */
+const IGNORED_BUILD = ['!! .claude/', '!! build/'];
+
+/** Points origin of the repo at `main` under the HOME `h` at `url`, as `git remote set-url` does. */
+function setOrigin(h: string, main: string, url: string): void {
+  if (isReal()) git(h, main, 'remote', 'set-url', 'origin', url);
+  else (fakeCheckoutAt(fake, main).repo.remotes?.origin ?? assert.fail(`no origin at ${main}`)).url = url;
+}
 
 /** Where commandEnv points LEDGER_SCRATCH_ROOT: a stand-in for /private/tmp/claude-<uid> inside the test HOME. */
 const scratchRoot = (h: string): string => path.join(h, 'tmp-claude');
@@ -281,14 +293,14 @@ const ONE_PR = `[{"state":"OPEN","number":7,"isCrossRepository":false,"url":"${P
  * The task epic with an ignored build folder in its worktree, in a repo whose origin is `origin`, and a gh that logs
  * each call, lists `prs` for the branch me/epic, and answers `gh repo view` by running `repoView`.
  */
-function openedPr(t: TestContext, prs: string, { origin = 'git@github.com:me/app.git', repoView = `echo '{"defaultBranchRef":{"name":"main"}}'` } = {}) {
-  const h = home(t);
+function openedPr(t: TestContext, prs: string, { origin = 'git@github.com:me/app.git', repoView = `echo '{"defaultBranchRef":{"name":"main"}}'`, h = home(t) } = {}) {
   const main = repository(h, path.join(h, 'repos', 'app'));
-  git(h, main, 'remote', 'set-url', 'origin', origin);
+  setOrigin(h, main, origin);
   writeFileSync(path.join(main, '.git/info/exclude'), '.claude/\nbuild/\n');
   const file = worktreeTask(h, main, { slug: 'epic' });
   const worktree = worktreeOf(main, 'epic');
   bigFile(path.join(worktree, 'build/out.bin'));
+  if (!isReal()) fakeCheckoutAt(fake, worktree).checkout.status = IGNORED_BUILD;
   stubGh(h, `echo "$*" >> '${path.join(h, 'gh-calls')}'\ncase "$*" in "repo view"*) ${repoView} ;; *"pr list --head me/epic "*) echo '${prs}' ;; *) echo '[]' ;; esac`);
   return { h, main, file, worktree };
 }
@@ -408,14 +420,14 @@ test('task auto-pr takes the default branch from origin/HEAD when gh cannot name
   assert.match(readLedgerFile(fallback.file), new RegExp(`^- pr: ${PR}$`, 'm'));
 
   const unknown = openedPr(t, ONE_PR, { repoView: 'exit 1' });
-  git(unknown.h, unknown.main, 'remote', 'set-head', 'origin', '--delete');
+  delete fakeCheckoutAt(fake, unknown.main).repo.originHead;
   const before = readLedgerFile(unknown.file);
   assert.deepEqual(await runInProcess(unknown.h, unknown.worktree, 'task', 'auto-pr', unknown.worktree), { status: 0, stdout: '', stderr: '' });
   assert.equal(readLedgerFile(unknown.file), before);
 });
 
 test('task auto-pr writes nothing and sheds nothing when the worktree changed branch while gh was asked', async (t) => {
-  const { h, file, worktree } = openedPr(t, '[]');
+  const { h, file, worktree } = openedPr(t, '[]', { h: realHome(t) });
   stubGh(h, `case "$*" in "repo view"*) echo '{"defaultBranchRef":{"name":"main"}}' ;; *"pr list --head me/epic "*) git checkout --quiet -b me/other; echo '${ONE_PR}' ;; *) echo '[]' ;; esac`);
   const before = readLedgerFile(file);
 
@@ -427,8 +439,10 @@ test('task auto-pr writes nothing and sheds nothing when the worktree changed br
 test('task auto-pr leaves a task worked in the main checkout alone', async (t) => {
   const h = home(t);
   const main = repository(h, path.join(h, 'repos', 'app'));
-  git(h, main, 'remote', 'set-url', 'origin', 'git@github.com:me/app.git');
-  git(h, main, 'checkout', '--quiet', '-b', 'me/epic');
+  setOrigin(h, main, 'git@github.com:me/app.git');
+  const { repo } = fakeCheckoutAt(fake, main);
+  repo.refs = { ...repo.refs, 'refs/heads/me/epic': repo.refs?.['refs/heads/main'] ?? assert.fail('no main branch') };
+  repo.branch = 'me/epic';
   const file = putActive(h, main, 'epic', ledgerText({ slug: 'epic', worktree: main, branch: 'me/epic', base: 'origin/main @ 1234567' }));
   stubGh(h, `case "$*" in *"pr list --head me/epic "*) echo '[{"state":"OPEN","number":7,"isCrossRepository":false,"url":"${PR}"}]' ;; *) echo '[]' ;; esac`);
   const before = readLedgerFile(file);
@@ -440,8 +454,10 @@ test('task auto-pr leaves a task worked in the main checkout alone', async (t) =
 test('task auto-pr leaves a task whose worktree is on the default branch alone', async (t) => {
   const { h, file, worktree } = openedPr(t, '[]');
   const main = path.dirname(path.dirname(path.dirname(worktree)));
-  git(h, main, 'checkout', '--quiet', '--detach');
-  git(h, worktree, 'checkout', '--quiet', 'main');
+  const { repo } = fakeCheckoutAt(fake, main);
+  repo.head = repo.refs?.['refs/heads/main'] ?? assert.fail('no main branch');
+  delete repo.branch;
+  fakeCheckoutAt(fake, worktree).checkout.branch = 'main';
   stubGh(h, `case "$*" in *"pr list --head main "*) echo '[{"state":"OPEN","number":7,"isCrossRepository":false,"url":"${PR}"}]' ;; *) echo '[]' ;; esac`);
   const before = readLedgerFile(file);
 
@@ -450,7 +466,7 @@ test('task auto-pr leaves a task whose worktree is on the default branch alone',
 });
 
 test('task auto-pr keeps a PR that ledger task pr recorded while it asked gh', async (t) => {
-  const { h, file, worktree } = openedPr(t, '[]');
+  const { h, file, worktree } = openedPr(t, '[]', { h: realHome(t) });
   const theirs = 'https://github.com/me/app/pull/8';
   stubGh(
     h,
@@ -633,7 +649,7 @@ test('clean-scratch deletes nothing while an active ledger cannot be read, as a 
 });
 
 test('auto-clean keeps a session folder whose session claimed a task after the folder was measured', async (t) => {
-  const h = home(t);
+  const h = realHome(t);
   const main = repository(h, path.join(h, 'repos', 'app'));
   worktreeTask(h, main, { slug: 'epic' });
   const old = sessionFolder(h, '-Users-me-app', OTHER, 30);
@@ -871,6 +887,7 @@ test('auto-clean --worktree prunes the build folders of its finished task too, a
   writeLedgerFile(file, finishedText({ slug: 'epic', worktree, branch: 'me/epic', base: 'origin/main @ 1234567' }));
   bigFile(path.join(buildRoot(main), 'gone', 'Debug-sim/Build/app.o'));
   bigFile(path.join(worktree, 'build/out.bin'), 120);
+  fakeCheckoutAt(fake, worktree).checkout.status = IGNORED_BUILD;
   sessionFolder(h, '-Users-me-app', OTHER, 8, 120);
   ok(await cleanScratchNow(h));
 

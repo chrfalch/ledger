@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { systemClock } from '../tools/ledger/clock.js';
@@ -7,6 +7,7 @@ import {
   addWorktree,
   branchExists,
   changedFiles,
+  checkoutWorktree,
   checkedOutBranch,
   checkoutRoot,
   commitOf,
@@ -33,6 +34,7 @@ import {
   repairWorktree,
   replaceGitForTests,
   resetGitLimits,
+  run,
   shortCommit,
   withGitLimits,
   worktrees,
@@ -560,6 +562,147 @@ test('a detached HEAD answers under the fake as under real git', (t) => {
     () => worktrees(main),
     () => deleteBranchAt(main, 'me/task', first),
     () => branchExists(main, 'me/task'),
+  ];
+  for (const call of calls) same(fake, call);
+});
+
+// --- Locked worktrees, which the retire tests lock so that git refuses to remove them ---
+
+test('a locked worktree answers under the fake as under real git: listed as locked, kept by a forced remove and by prune, removable once unlocked', (t) => {
+  const real = realRepo(t);
+  const { main, worktree, first } = real;
+  const fake = fakeGit(declaredAs(real));
+  const listed = (): string => run(main, ['worktree', 'list', '--porcelain']).stdout.trimEnd();
+  const gone = worktreeOf(main, 'gone');
+  const calls: Call[] = [
+    () => run(main, ['worktree', 'lock', worktree]).ok,
+    listed,
+    () => outcome(removeLinkedWorktree(main, worktree, true)),
+    () => run(main, ['worktree', 'unlock', worktree]).ok,
+    () => run(main, ['worktree', 'unlock', worktree]).ok,
+    listed,
+    () => outcome(removeLinkedWorktree(main, worktree, true)),
+    () => worktrees(main),
+    () => outcome(addWorktree(main, gone, 'me/gone', first)),
+    () => run(main, ['worktree', 'lock', gone]).ok,
+  ];
+  for (const call of calls) same(fake, call);
+  rmSync(gone, { recursive: true, force: true });
+  same(fake, () => outcome(pruneWorktrees(main)));
+  same(fake, listed);
+});
+
+// --- Worktrees of a branch that exists, and worktrees moved on disk, as the store repair tests make them ---
+
+test('worktree add of a branch that exists answers under the fake as under real git, with -f while another worktree has it', (t) => {
+  const real = realRepo(t);
+  const { h, main, first } = real;
+  git(h, main, 'branch', 'side', first);
+  const fake = fakeGit(declaredAs(real, { refs: { 'refs/heads/side': first } }));
+  const side = worktreeOf(main, 'side');
+  const again = worktreeOf(main, 'again');
+  const detached = worktreeOf(main, 'detached');
+  const calls: Call[] = [
+    () => outcome(checkoutWorktree(main, side, 'side')),
+    () => currentBranch(side),
+    () => outcome(checkoutWorktree(main, again, 'me/task')),
+    () => outcome(checkoutWorktree(main, again, 'gone')),
+    () => run(main, ['worktree', 'add', '--quiet', '-f', again, 'me/task']).ok,
+    () => currentBranch(again),
+    () => mainFirst(worktrees(main)),
+    () => outcome(checkoutWorktree(main, detached, first)),
+    () => currentBranch(detached),
+    () => commitOf(detached, 'HEAD'),
+  ];
+  for (const call of calls) same(fake, call);
+});
+
+/** realRepo with its task worktree moved on disk to <h>/moved/task, and the fake that declares it so. */
+function movedRepo(t: TestContext): Real & { moved: string; fake: FakeGit } {
+  const real = realRepo(t);
+  const moved = path.join(real.h, 'moved/task');
+  mkdirSync(path.dirname(moved));
+  renameSync(real.worktree, moved);
+  return { ...real, moved, fake: fakeGit(declaredAs(real, { worktrees: [{ path: real.worktree, branch: 'me/task', moved }] })) };
+}
+
+test('a worktree moved on disk answers under the fake as under real git: git finds it from inside, and lists it where it was until worktree repair', (t) => {
+  const { main, moved, fake } = movedRepo(t);
+  const calls: Call[] = [
+    () => checkoutRoot(moved),
+    () => currentBranch(moved),
+    () => mainCheckout(moved),
+    () => inMainCheckout(moved),
+    () => gitDir(moved),
+    () => worktrees(main),
+    () => outcome(repairWorktree(main, moved)),
+    () => worktrees(main),
+    () => checkoutRoot(moved),
+    () => outcome(pruneWorktrees(main)),
+    () => worktrees(main),
+  ];
+  for (const call of calls) same(fake, call);
+});
+
+test('a worktree moved on disk and never repaired is pruned under the fake as under real git', (t) => {
+  const { main, fake } = movedRepo(t);
+  for (const call of [() => outcome(pruneWorktrees(main)), () => worktrees(main), () => branchExists(main, 'me/task')]) same(fake, call);
+});
+
+// --- The files of a commit, which a new worktree has on disk, as the install tests need of a lockfile ---
+
+test('a new worktree has the files of its commit on disk under the fake as under real git', (t) => {
+  const real = realRepo(t);
+  const { h, main, first } = real;
+  const contents = { 'package-lock.json': '{"lockfileVersion":3}\n', 'ios/Podfile.lock': 'PODS: []\n' };
+  for (const [file, text] of Object.entries(contents)) {
+    mkdirSync(path.dirname(path.join(main, file)), { recursive: true });
+    writeFileSync(path.join(main, file), text);
+  }
+  git(h, main, 'add', ...Object.keys(contents));
+  git(h, main, 'commit', '--quiet', '-m', 'lockfiles');
+  const second = git(h, main, 'rev-parse', 'HEAD');
+  const fake = fakeGit(
+    declaredAs(real, {
+      refs: { 'refs/heads/main': second },
+      commits: { [second]: { subject: 'lockfiles', date: git(h, main, 'log', '-1', '--format=%cs'), parent: first, files: Object.keys(contents), contents } },
+    }),
+  );
+  /** The files of `contents` in a new worktree of `start`, which goes again once read, so that the fake makes its own. */
+  const filesOfNew = (branch: string, start: string) => () => {
+    const folder = worktreeOf(main, branch);
+    const error = addWorktree(main, folder, branch, start);
+    const found = Object.keys(contents).map((file) => (existsSync(path.join(folder, file)) ? readFileSync(path.join(folder, file), 'utf8') : 'missing'));
+    rmSync(folder, { recursive: true, force: true });
+    pruneWorktrees(main);
+    run(main, ['branch', '--quiet', '-D', branch]);
+    return [outcome(error), found];
+  };
+  same(fake, filesOfNew('with-files', 'main'));
+  same(fake, filesOfNew('without-files', first));
+});
+
+// --- A main checkout moved on disk, whose worktrees git cannot find from inside until worktree repair ---
+
+test('a main checkout moved on disk answers under the fake as under real git: its worktrees fail from inside until worktree repair there', (t) => {
+  const real = realRepo(t);
+  const main = path.join(real.h, 'moved-app');
+  renameSync(real.main, main);
+  const worktree = worktreeOf(main, 'task');
+  const declared = declaredAs({ ...real, main }, { worktrees: [{ path: real.worktree, branch: 'me/task', moved: worktree }] });
+  const fake = fakeGit(declared);
+  const calls: Call[] = [
+    () => checkoutRoot(main),
+    () => currentBranch(main),
+    () => checkoutRoot(worktree),
+    () => currentBranch(worktree),
+    () => mainCheckout(worktree),
+    () => gitDir(worktree),
+    () => outcome(repairWorktree(main, worktree)),
+    () => checkoutRoot(worktree),
+    () => currentBranch(worktree),
+    () => mainCheckout(worktree),
+    () => mainFirst(worktrees(main)),
   ];
   for (const call of calls) same(fake, call);
 });

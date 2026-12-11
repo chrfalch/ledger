@@ -5,7 +5,19 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { deleteInBackground } from '../tools/ledger/worktrees.js';
 import { snapshot } from './helpers.js';
-import { backlogTask, git, home, runInProcess, lineWith, ok, repository, worktreeTask, type Ran } from './ledger-core-fixtures.js';
+import { backlogTask, fakeCheckoutAt, fakeGitForFile, git, home, runInProcess, lineWith, ok, type Ran } from './ledger-core-fixtures.js';
+import { addWorktree, run } from '../tools/ledger/git.js';
+
+/**
+ * The git of every test of this file but those that call useRealGit(): those of a process, or of a stub git, and those
+ * whose point is which folders git's ignore rules list.
+ */
+const { fake, realGit: useRealGit, isReal, repository, worktreeTask } = fakeGitForFile();
+
+/** Declares what `git status` lists in the checkout `folder`, which real git reads from the disk. */
+function gitLists(folder: string, ...lines: string[]): void {
+  if (!isReal()) fakeCheckoutAt(fake, folder).checkout.status = lines;
+}
 
 /** A HOME with the repo ~/repos/app, whose build output and .claude/ folders git ignores. */
 function setup(t: TestContext) {
@@ -59,12 +71,13 @@ test('ledger worktrees shows each linked worktree with its last commit, dirty fi
   worktreeTask(h, app, { slug: 'epic', children: ['- part'] });
   backlogTask(h, app, { slug: 'part', parent: 'epic' });
   worktreeTask(h, app, { slug: 'child', parent: 'epic' });
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'me/bare', worktreeOf(app, 'bare'), 'main');
+  assert.equal(addWorktree(app, worktreeOf(app, 'bare'), 'me/bare', 'main'), undefined);
   writeFileSync(path.join(worktreeOf(app, 'epic'), 'scratch.txt'), 'x');
+  gitLists(worktreeOf(app, 'epic'), '?? scratch.txt');
   stubGh(h, `case "$*" in *"--head me/epic "*) echo '[{"state":"OPEN","number":3}]' ;; *) echo '[]' ;; esac`);
   const stdout = ok(await runInProcess(h, app, 'worktrees'));
   assert.match(stdout, /^Worktrees · 3 worktrees/m);
-  const date = git(h, app, 'log', '-1', '--format=%cs');
+  const date = run(app, ['log', '-1', '--format=%cs']).stdout.trim();
   const epic = row(stdout, 'epic');
   for (const cell of [date, 'parent of 1', 'OPEN #3']) assert.ok(epic.includes(cell), `${cell} in: ${epic}`);
   assert.match(epic, /\s1\s/);
@@ -82,6 +95,7 @@ test('ledger worktrees shows ? for a PR gh cannot look up, and says why', async 
 });
 
 test("ledger worktrees prune --dry-run lists the ignored build folders and the worktree's folder in .claude/worktrees/.build above 0.05 GB, and changes nothing; prune deletes them", async (t) => {
+  useRealGit(t);
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
@@ -139,8 +153,8 @@ test('ledger worktrees prune exits 1 and deletes no build folder in .claude/work
 test('ledger worktrees prune keeps the build folder of a worktree whose name another worktree shares regardless of case, or whose name is .main', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'me/other', path.join(h, 'elsewhere/Fix-Login'), 'main');
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'me/dot', worktreeOf(app, '.main'), 'main');
+  assert.equal(addWorktree(app, path.join(h, 'elsewhere/Fix-Login'), 'me/other', 'main'), undefined);
+  assert.equal(addWorktree(app, worktreeOf(app, '.main'), 'me/dot', 'main'), undefined);
   for (const name of ['fix-login', '.main']) {
     const object = path.join(buildRoot(app), name, 'Debug-sim/Build/app.o');
     bigFile(object);
@@ -168,6 +182,7 @@ test("ledger worktrees prune skips the worktree's build folder in .claude/worktr
 });
 
 test('ledger worktrees prune never deletes an ignored build folder of the worktree that is a symbolic link, nor what it points to', async (t) => {
+  useRealGit(t);
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const target = path.join(h, 'precious');
@@ -188,6 +203,7 @@ test('ledger worktrees prune exits 1 when a folder could not be deleted, and sti
   worktreeTask(h, app, { slug: 'fix-login' });
   const locked = path.join(worktreeOf(app, 'fix-login'), 'build/locked');
   smallFile(path.join(locked, 'out.o'));
+  gitLists(worktreeOf(app, 'fix-login'), '!! .claude/', '!! build/');
   writeFileSync(path.join(h, 'stub-bin/du'), '#!/bin/sh\nprintf "58594\\t%s\\n" "$2"\n');
   chmodSync(path.join(h, 'stub-bin/du'), 0o755);
   chmodSync(locked, 0o555);
@@ -210,6 +226,7 @@ test('ledger worktrees prune --all --dry-run covers every linked worktree; a wor
   worktreeTask(h, app, { slug: 'two' });
   assert.match(ok(await runInProcess(h, app, 'worktrees', 'prune', '--all', '--dry-run')), /Nothing to prune in any linked worktree\./);
   smallFile(path.join(worktreeOf(app, 'two'), 'build/x'));
+  gitLists(worktreeOf(app, 'two'), '!! .claude/', '!! build/');
   assert.match(ok(await runInProcess(h, app, 'worktrees', 'prune', '--all')), /Nothing to prune in any linked worktree\./);
   assert.ok(existsSync(path.join(worktreeOf(app, 'two'), 'build/x')), 'below the floor, so kept');
 });
@@ -278,6 +295,7 @@ test('ledger worktrees prune-orphans skips an orphan that is a symbolic link, an
 });
 
 test('ledger worktrees prune-orphans exits 1 and deletes nothing when git cannot list the worktrees', async (t) => {
+  useRealGit(t);
   const { h, app, root } = orphanWorld(t);
   const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
   // A git that fails only for `worktree list`, so the CLI still finds the repo.
@@ -294,6 +312,7 @@ test('ledger worktrees prune-orphans exits 1 and deletes nothing when git cannot
 });
 
 test('ledger worktrees prune-orphans stops and exits 1 when git cannot list the worktrees again before a delete', async (t) => {
+  useRealGit(t);
   const { h, app, root } = orphanWorld(t);
   smallFile(path.join(root, 'gone-2/Debug-sim/info.plist'));
   const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
@@ -379,9 +398,10 @@ test('ledger worktrees outside a git repository says so', async (t) => {
  * lib/node_modules, an untracked keep/node_modules that is not ignored, and .claude/evidence and .claude/node_modules.
  * A package-lock.json at the root picks the install that brings node_modules back; `lockfile: false` leaves it out.
  * `kept` is what shed keeps: with `workspace`, a package.json that names workspaces makes it delete the nested
- * node_modules too.
+ * node_modules too. Real git: what shed deletes is what git's ignore rules list.
  */
 function shedWorld(t: TestContext, { workspace = false, lockfile = true } = {}) {
+  useRealGit(t);
   const { h, app } = setup(t);
   writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\nbuild/\nnode_modules/\n.cache/\nPods/\n!/keep/node_modules/\n');
   worktreeTask(h, app, { slug: 'fix-login' });
@@ -476,6 +496,7 @@ test('ledger worktrees shed with no name sheds the worktree it runs in, and --js
 });
 
 test('ledger worktrees shed never deletes a node_modules that is a symbolic link, nor what it points to, and leaves no mark', async (t) => {
+  useRealGit(t);
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');

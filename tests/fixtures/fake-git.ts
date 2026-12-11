@@ -1,14 +1,22 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { GitRunner } from '../../tools/ledger/git.js';
 
 /** One checkout: its branch, or its commit on a detached HEAD, and its `git status --porcelain --ignored` lines in git's order. */
 export type FakeCheckout = { branch?: string; head?: string; status?: string[] };
 
-export type FakeWorktree = FakeCheckout & { path: string };
+/**
+ * A linked worktree at `path`, where git has it. `locked` as after `git worktree lock`: git keeps the worktree on a
+ * forced remove and on prune. `moved` is the folder it was moved to on disk, where git finds it from inside while it
+ * lists it at `path`, until `git worktree repair` there makes that its path.
+ */
+export type FakeWorktree = FakeCheckout & { path: string; locked?: boolean; moved?: string };
 
-/** `files` are all the files the commit has, as paths from the top of the repo. */
-export type FakeCommit = { subject: string; date: string; parent?: string; files?: string[] };
+/**
+ * `files` are all the files the commit has, as paths from the top of the repo; `contents` the text of those a new
+ * worktree of the commit has on disk, as git writes them there. The fake writes no other file.
+ */
+export type FakeCommit = { subject: string; date: string; parent?: string; files?: string[]; contents?: Record<string, string> };
 
 export type FakeRemote = { url: string; branches: Record<string, string> };
 
@@ -49,7 +57,13 @@ const checkouts = (main: string, repo: FakeRepo): [root: string, checkout: FakeC
 function placeOf(state: FakeGitState, folder: string): Here | 'outside' | undefined {
   const target = path.resolve(folder);
   const candidates: [string, Here | 'outside'][] = [
-    ...Object.entries(state.repos).flatMap(([main, repo]) => checkouts(main, repo).map(([root, checkout]): [string, Here] => [root, { main, repo, root, checkout }])),
+    ...Object.entries(state.repos).flatMap(([main, repo]): [string, Here][] => [
+      [main, { main, repo, root: main, checkout: repo }],
+      ...(repo.worktrees ?? []).map((worktree): [string, Here] => {
+        const root = worktree.moved ?? worktree.path;
+        return [root, { main, repo, root, checkout: worktree }];
+      }),
+    ]),
     ...(state.outside ?? []).map((outside): [string, 'outside'] => [outside, 'outside']),
   ];
   return candidates.filter(([at]) => target === at || target.startsWith(at + path.sep)).sort(([a], [b]) => b.length - a.length)[0]?.[1];
@@ -112,18 +126,43 @@ function addWorktree(here: Here, branch: string, folder: string, start: string):
   const sha = resolve(here, start);
   if (sha === undefined) return failed(`fatal: invalid reference: ${start}`);
   refsOf(here.repo)[`refs/heads/${branch}`] = sha;
-  (here.repo.worktrees ??= []).push({ path: at, branch });
-  const gitFolder = gitFolderOf(here.main, at);
+  return attach(here, { path: at, branch }, sha);
+}
+
+/** Adds `worktree` of the commit `sha` to the repo, with its folder, the .git file there, the files of the commit and its git folder, as git makes them. */
+function attach(here: Here, worktree: FakeWorktree, sha: string): Answer {
+  (here.repo.worktrees ??= []).push(worktree);
+  const gitFolder = gitFolderOf(here.main, worktree.path);
   mkdirSync(gitFolder, { recursive: true });
-  mkdirSync(at, { recursive: true });
-  writeFileSync(path.join(at, '.git'), `gitdir: ${gitFolder}\n`);
+  mkdirSync(worktree.path, { recursive: true });
+  writeFileSync(path.join(worktree.path, '.git'), `gitdir: ${gitFolder}\n`);
+  for (const [file, text] of Object.entries(commitAt(here, sha).contents ?? {})) {
+    mkdirSync(path.dirname(path.join(worktree.path, file)), { recursive: true });
+    writeFileSync(path.join(worktree.path, file), text);
+  }
   return done();
+}
+
+/** `git worktree add <folder> <name>`: the branch `name` checked out there, which `force` lets two worktrees share, or else the commit `name` names on a detached HEAD. */
+function checkoutWorktree(here: Here, folder: string, name: string, force: boolean): Answer {
+  const at = path.resolve(here.root, folder);
+  if (checkouts(here.main, here.repo).some(([root]) => root === at)) return failed(`fatal: '${at}' already exists`);
+  const refs = refsOf(here.repo);
+  if (refs[`refs/heads/${name}`] !== undefined) {
+    const holder = holderOf(here, name);
+    if (holder !== undefined && !force) return failed(`fatal: '${name}' is already used by worktree at '${holder}'`);
+    return attach(here, { path: at, branch: name }, refs[`refs/heads/${name}`]);
+  }
+  if (Object.keys(refs).some((ref) => ref.startsWith('refs/remotes/') && ref.endsWith(`/${name}`))) gap(`the fake makes no branch ${name} from a remote branch of that name, as git does`);
+  const sha = resolve(here, name);
+  return sha === undefined ? failed(`fatal: invalid reference: ${name}`) : attach(here, { path: at, head: sha }, sha);
 }
 
 function removeWorktree(here: Here, folder: string, force: boolean): Answer {
   if (path.resolve(here.root, folder) === here.main) return failed(`fatal: '${folder}' is a main working tree`);
   const worktree = linkedAt(here, folder);
   if (worktree === undefined) return failed(`fatal: '${folder}' is not a working tree`);
+  if (worktree.locked) return failed("fatal: cannot remove a locked working tree;\nuse 'remove -f -f' to override or unlock first");
   // As git, ignored files do not keep a worktree, untracked ones do.
   if (!force && (worktree.status ?? []).some((entry) => !entry.startsWith('!! '))) return failed(`fatal: '${folder}' contains modified or untracked files, use --force to delete it`);
   here.repo.worktrees = here.repo.worktrees?.filter((other) => other !== worktree);
@@ -144,7 +183,8 @@ function deleteBranch(here: Here, branch: string): Answer {
 function listWorktrees(here: Here): Answer {
   const blocks = checkouts(here.main, here.repo).map(([root, checkout]) => {
     const head = headOf({ ...here, root, checkout }) ?? gap(`the state declares no commit for the checkout ${root}`);
-    return lines([`worktree ${root}`, `HEAD ${head}`, checkout.branch === undefined ? 'detached' : `branch refs/heads/${checkout.branch}`]);
+    const locked = 'locked' in checkout && checkout.locked === true ? ['locked'] : [];
+    return lines([`worktree ${root}`, `HEAD ${head}`, checkout.branch === undefined ? 'detached' : `branch refs/heads/${checkout.branch}`, ...locked]);
   });
   return done(blocks.join('\n'));
 }
@@ -183,12 +223,27 @@ const status = ({ checkout }: Here, ignored: boolean): Answer => done(lines((che
 
 function repairWorktree(here: Here, folder: string): Answer {
   const at = path.resolve(here.root, folder);
+  const moved = here.repo.worktrees?.find((worktree) => worktree.moved === at);
+  if (moved !== undefined) {
+    if (lostGitFolder(at) !== undefined) writeFileSync(path.join(at, '.git'), `gitdir: ${gitFolderOf(here.main, moved.path)}\n`);
+    moved.path = at;
+    delete moved.moved;
+  }
   if (!checkouts(here.main, here.repo).some(([root]) => root === at)) return failed(`error: ${at}: .git is not a file`);
   return existsSync(at) ? done() : failed(`error: ${at}: not a valid directory`);
 }
 
 function pruneWorktrees(here: Here): Answer {
-  here.repo.worktrees = here.repo.worktrees?.filter((worktree) => existsSync(worktree.path));
+  here.repo.worktrees = here.repo.worktrees?.filter((worktree) => worktree.locked || existsSync(worktree.path));
+  return done();
+}
+
+function lockWorktree(here: Here, folder: string, locked: boolean): Answer {
+  const worktree = linkedAt(here, folder);
+  if (worktree === undefined) return failed(`fatal: '${folder}' is not a working tree`);
+  if (locked && worktree.locked) return failed(`fatal: '${folder}' is already locked`);
+  if (!locked && !worktree.locked) return failed(`fatal: '${folder}' is not locked`);
+  worktree.locked = locked || undefined;
   return done();
 }
 
@@ -232,6 +287,8 @@ const COMMANDS: Command[] = [
   { usage: 'show-ref --verify --quiet *', answer: ({ repo }, ref) => (repo.refs?.[ref] === undefined ? failed() : done()) },
   { usage: 'check-ref-format --branch *', answer: (_, name) => checkBranchName(name), outside: checkBranchName },
   { usage: 'worktree add --quiet -b * * *', answer: addWorktree },
+  { usage: 'worktree add --quiet * *', answer: (here, folder, name) => checkoutWorktree(here, folder, name, false) },
+  { usage: 'worktree add --quiet -f * *', answer: (here, folder, name) => checkoutWorktree(here, folder, name, true) },
   { usage: 'worktree remove *', answer: (here, folder) => removeWorktree(here, folder, false) },
   { usage: 'worktree remove --force *', answer: (here, folder) => removeWorktree(here, folder, true) },
   { usage: 'branch --quiet -D *', answer: deleteBranch },
@@ -245,6 +302,8 @@ const COMMANDS: Command[] = [
   { usage: 'status --porcelain -z --ignored', answer: ({ checkout }) => done((checkout.status ?? []).map((entry) => `${entry}\0`).join('')) },
   { usage: 'worktree repair *', answer: repairWorktree },
   { usage: 'worktree prune', answer: pruneWorktrees },
+  { usage: 'worktree lock *', answer: (here, folder) => lockWorktree(here, folder, true) },
+  { usage: 'worktree unlock *', answer: (here, folder) => lockWorktree(here, folder, false) },
   { usage: 'update-ref -d * *', answer: deleteRef },
   // The fake keeps no config, and git makes no branch section for a branch that tracks nothing.
   { usage: 'config --remove-section *', answer: (_, section) => failed(`fatal: no such section: ${section}`) },
@@ -262,9 +321,21 @@ function commandOf(args: string[]): [Command, string[]] | undefined {
 }
 
 /**
+ * The git folder that the .git file of the linked worktree at `root` names, when that folder is gone, as after its main
+ * checkout moved: git then finds no repository there until worktree repair.
+ */
+function lostGitFolder(root: string): string | undefined {
+  const file = path.join(root, '.git');
+  if (!existsSync(file) || !statSync(file).isFile()) return undefined;
+  const named = /^gitdir: (.*)$/m.exec(readFileSync(file, 'utf8'))?.[1];
+  return named !== undefined && !existsSync(named) ? named : undefined;
+}
+
+/**
  * A git that answers from `state` and starts no process. A command or folder the state does not cover throws an error
  * that names both, so a gap fails the test that hit it rather than passing on a made-up answer. Worktree commands make
- * and remove the worktree's folder, as git does; only prune and repair look at the disk.
+ * and remove the worktree's folder, as git does; only prune and repair, and the .git file of a linked worktree, which
+ * git reads to find its repository, are read from the disk.
  */
 export function fakeGit(declared: FakeGitState): FakeGit {
   const state = structuredClone(declared);
@@ -274,7 +345,9 @@ export function fakeGit(declared: FakeGitState): FakeGit {
     try {
       const [command, values] = commandOf(args) ?? gap('the fake has no such command');
       const place = placeOf(state, folder) ?? gap('the state declares no such folder');
-      return place === 'outside' ? (command.outside ?? notARepo)(...values) : command.answer(place, ...values);
+      if (place === 'outside') return (command.outside ?? notARepo)(...values);
+      const lost = place.root === place.main ? undefined : lostGitFolder(place.root);
+      return lost === undefined ? command.answer(place, ...values) : failed(`fatal: not a git repository: ${lost}`);
     } catch (error) {
       throw new Error(`fake git cannot answer \`git ${args.join(' ')}\` in ${folder}: ${error instanceof Error ? error.message : String(error)}`);
     }

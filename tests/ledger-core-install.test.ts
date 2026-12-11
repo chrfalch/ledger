@@ -4,7 +4,9 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { cloneAnywhereForTests } from '../tools/ledger/install.js';
 import { REPO } from './helpers.js';
-import { activeFile, commandEnv, git, hasLedgerFile, home, ok, readLedgerFile, repository, runInProcessWith, storeFolder, worktreeOf, worktreeTask, type Ran } from './ledger-core-fixtures.js';
+import { activeFile, commandEnv, fakeCheckoutAt, fakeCommit, fakeGitForFile, hasLedgerFile, home, ok, readLedgerFile, runInProcessWith, storeFolder, worktreeOf, type Ran } from './ledger-core-fixtures.js';
+
+const { fake, repository, worktreeTask } = fakeGitForFile();
 
 /** A HOME with ~/.claude/ledger.template.md and the repo ~/repos/app. */
 function setup(t: TestContext) {
@@ -54,11 +56,12 @@ async function run(h: string, cwd: string, { session, env: extra = {}, cloneAnyw
 }
 
 /** Commits `files` to main and pushes them, so a worktree made from origin/main has them at its root. */
-function commitFiles(h: string, app: string, ...files: string[]): void {
+function commitFiles(app: string, ...files: string[]): void {
   for (const file of files) writeFileSync(path.join(app, file), '{}\n');
-  git(h, app, 'add', ...files);
-  git(h, app, 'commit', '--quiet', '-m', 'lockfiles');
-  git(h, app, 'push', '--quiet', 'origin', 'main');
+  const sha = fakeCommit(fake, app, 'lockfiles', files);
+  const { repo } = fakeCheckoutAt(fake, app);
+  (repo.remotes?.origin ?? assert.fail(`no origin at ${app}`)).branches.main = sha;
+  repo.refs = { ...repo.refs, 'refs/remotes/origin/main': sha };
 }
 
 const goJson = async (h: string, app: string, slug: string, session?: string) => JSON.parse(ok(await run(h, app, { ...(session === undefined ? {} : { session }) }, 'go', slug, '--json')));
@@ -74,7 +77,7 @@ for (const [lockfile, command] of [
   test(`ledger go of a backlog task with ${lockfile} runs ${command} once, in the new worktree, and names it in the result`, async (t) => {
     const { h, app } = setup(t);
     stubInstallers(h);
-    commitFiles(h, app, lockfile);
+    commitFiles(app, lockfile);
     ok(await run(h, app, {}, 'task', 'new', 'fix-login'));
     const started = await goJson(h, app, 'fix-login');
     const worktree = worktreeOf(app, 'fix-login');
@@ -89,7 +92,7 @@ const LOCKFILES = ['bun.lock', 'bun.lockb', 'pnpm-lock.yaml', 'yarn.lock', 'pack
 test('the first lockfile in the order bun, pnpm, yarn, npm picks the package manager', async (t) => {
   const { h, app } = setup(t);
   stubInstallers(h);
-  commitFiles(h, app, 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb');
+  commitFiles(app, 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb');
   for (const [slug, kept, expected] of [
     ['all', ['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb'], 'bun install --frozen-lockfile'],
     ['no-bun', ['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml'], 'pnpm install --frozen-lockfile'],
@@ -134,7 +137,7 @@ test('ledger go to a task that has a worktree installs when node_modules is miss
 test('a failed install exits 5, names the command and its last 10 lines, keeps the worktree and ledger, and a later go installs again', async (t) => {
   const { h, app } = setup(t);
   stubInstallers(h, ['npm']);
-  commitFiles(h, app, 'package-lock.json');
+  commitFiles(app, 'package-lock.json');
   ok(await run(h, app, {}, 'task', 'new', 'fix-login'));
   const backlog = path.join(storeFolder(h, 'ledger-backlog', app), 'fix-login.json');
   const failed = await run(h, app, { session: 's1' }, 'go', 'fix-login');

@@ -5,7 +5,8 @@ import { test, type TestContext } from 'node:test';
 
 import { HELP } from '../mods/ledger/hooks/ledger.js';
 import { REPO } from './helpers.js';
-import { activeFile, git, hasLedgerFile, home, runInProcess, ok, readLedgerFile, repository, storeFolder, worktreeTask, type Ran } from './ledger-core-fixtures.js';
+import { activeFile, fakeGitForFile, hasLedgerFile, home, runInProcess, ok, readLedgerFile, storeFolder, type Ran } from './ledger-core-fixtures.js';
+import { addWorktree, branchExists } from '../tools/ledger/git.js';
 
 const read = (file: string) => readFileSync(path.join(REPO, file), 'utf8').replace(/\s+/g, ' ');
 
@@ -397,6 +398,8 @@ test('rule 10 asks one question for a new task and runs /ledger:quick for quick 
   assert.doesNotMatch(work, /T3|t3_/);
 });
 
+const { repository, worktreeTask } = fakeGitForFile();
+
 function kindSetup(t: TestContext) {
   const h = home(t);
   copyFileSync(path.join(REPO, 'ledger.template.md'), path.join(h, '.claude/ledger.template.md'));
@@ -441,7 +444,7 @@ test('ledger task new --stack and --here write the kind given', async (t) => {
   ok(await runInProcess(h, worktreeOf('epic'), 'task', 'new', 'sub', '--stack', '--kind', 'investigation'));
   assert.deepEqual(kindsIn(readLedgerFile(ledgerOf('sub'))), ['- kind: investigation']);
   const side = worktreeOf('side');
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'me/side', side, 'main');
+  assert.equal(addWorktree(app, side, 'me/side', 'main'), undefined);
   ok(await runInProcess(h, side, 'task', 'new', '--here', '--kind', 'docs'));
   assert.deepEqual(kindsIn(readLedgerFile(ledgerOf('side'))), ['- kind: docs']);
 });
@@ -457,9 +460,9 @@ test('ledger task new with an unknown --kind fails, names the kinds, and makes n
   worktreeTask(h, app, { slug: 'epic' });
   refused(await runInProcess(h, worktreeOf('epic'), 'task', 'new', 'sub', '--stack', '--kind', 'nonsense'));
   assert.equal(existsSync(worktreeOf('sub')), false);
-  assert.equal(git(h, app, 'branch', '--list', 'sub'), '');
+  assert.equal(branchExists(app, 'sub'), false);
   const side = worktreeOf('side');
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'me/side', side, 'main');
+  assert.equal(addWorktree(app, side, 'me/side', 'main'), undefined);
   refused(await runInProcess(h, side, 'task', 'new', '--here', '--kind', 'nonsense'));
   assert.equal(hasLedgerFile(ledgerOf('side')), false);
 });

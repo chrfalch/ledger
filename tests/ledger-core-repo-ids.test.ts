@@ -16,9 +16,20 @@ import { repoLabel } from '../tools/ledger/repo-key.js';
 import { sqliteFile, sqliteStore } from '../tools/ledger/sqlite-store.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { REPO } from './helpers.js';
-import { commandEnv, git, home, LEDGER_BIN, runInProcess, ledgerText, lineWith, noSqlite, ok, readLedgerFile, repoKeyOf, repository, worktreeOf, worktreeTask, type Ran } from './ledger-core-fixtures.js';
+import { commandEnv, fakeCheckoutAt, fakeGitForFile, fakeInit, fakeRepository, git, home, LEDGER_BIN, runInProcess, ledgerText, lineWith, noSqlite, ok, readLedgerFile, repoKeyOf, worktreeOf, type Ran } from './ledger-core-fixtures.js';
+import { addWorktree } from '../tools/ledger/git.js';
 
 type Storage = 'file' | 'sqlite';
+
+/** The git of every test of this file but those that call realGit(), which run a process that runs git. */
+const { fake, realGit, realHome, isReal, repository, worktreeTask } = fakeGitForFile();
+
+/** A clone at `folder` of the origin of the repository() at `main`, as `git clone` makes. */
+function cloneOf(h: string, main: string, folder: string): string {
+  if (isReal()) git(h, h, 'clone', '--quiet', path.join(h, 'remotes', `${path.basename(main)}.git`), folder);
+  else fakeRepository(fake, h, folder, fakeCheckoutAt(fake, main).repo.remotes?.origin?.url ?? assert.fail(`no origin at ${main}`));
+  return folder;
+}
 
 const openStore = (h: string, storage: Storage): LedgerStore => (storage === 'sqlite' ? sqliteStore({ home: h }) : fileStore(ledgerPaths(h)));
 
@@ -75,7 +86,7 @@ const created = '2025-12-01T00:00:00.000Z';
 /** A linked worktree of `main` with a .claude/ledger.md, as an active task was kept before the store held it, for an old task list entry from then. */
 function legacyWorktreeLedger(h: string, main: string, slug: string): string {
   const worktree = path.join(main, '.claude/worktrees', slug);
-  git(h, main, 'worktree', 'add', '--quiet', '-b', `me/${slug}`, worktree, 'main');
+  assert.equal(addWorktree(main, worktree, `me/${slug}`, 'main'), undefined);
   const file = path.join(worktree, '.claude/ledger.md');
   mkdirSync(path.dirname(file));
   writeFileSync(file, ledgerText({ slug, worktree, branch: `me/${slug}` }));
@@ -422,11 +433,10 @@ test('ledger show --repo <old folder name> reads both what stayed under it and w
 // --- 15. Two clones of one origin share their tasks ---
 
 test('a backlog task made in one clone of an origin starts with ledger go in another clone of it', async (t) => {
-  const h = home(t);
+  const h = realHome(t);
   writeFileSync(path.join(h, '.claude/ledger.template.md'), readFileSync(path.join(REPO, 'ledger.template.md'), 'utf8'));
   const first = repository(h, path.join(h, 'repos/app'));
-  const second = path.join(h, 'issues/app-b');
-  git(h, h, 'clone', '--quiet', path.join(h, 'remotes/app.git'), second);
+  const second = cloneOf(h, first, path.join(h, 'issues/app-b'));
   ok(await runInProcess(h, first, 'task', 'new', 'shared', '--goal', 'Shared work.'));
   const started = JSON.parse(ok(await runInProcess(h, second, 'go', 'shared', '--json'))) as { worktree: string };
   assert.equal(started.worktree, path.join(second, '.claude/worktrees/shared'));
@@ -815,8 +825,7 @@ function twoClones(t: TestContext) {
   const h = home(t);
   writeFileSync(path.join(h, '.claude/ledger.template.md'), readFileSync(path.join(REPO, 'ledger.template.md'), 'utf8'));
   const first = repository(h, path.join(h, 'repos/app'));
-  const second = path.join(h, 'issues/app-b');
-  git(h, h, 'clone', '--quiet', path.join(h, 'remotes/app.git'), second);
+  const second = cloneOf(h, first, path.join(h, 'issues/app-b'));
   return { h, first, second };
 }
 
@@ -840,7 +849,7 @@ test('a slug that is active in one clone of a repo names no other task in anothe
   worktreeTask(h, first, { slug: 'epic' });
   const mine = worktreeTask(h, first, { slug: 'x' });
   const loose = path.join(second, '.claude/worktrees/loose');
-  git(h, second, 'worktree', 'add', '--quiet', '-b', 'loose', loose);
+  assert.equal(addWorktree(second, loose, 'loose', 'HEAD'), undefined);
   refusedAsTaken(await runInProcess(h, loose, 'task', 'new', '--here', 'x'), 'x', worktreeOf(first, 'x'));
   ok(await runInProcess(h, second, 'list'));
   ok(await runInProcess(h, first, 'tree', 'add', 'epic', 'x'));
@@ -1137,6 +1146,7 @@ test('store migrate --to sqlite stops before it copies a ledger when the databas
 
 /** A git repo at `main` with one commit and no remote, so its path is its key. */
 function localRepo(h: string, main: string): string {
+  if (!isReal()) return fakeInit(fake, main);
   mkdirSync(main, { recursive: true });
   git(h, main, 'init', '--quiet', '-b', 'main');
   git(h, main, 'commit', '--quiet', '--allow-empty', '-m', 'first');
@@ -1787,6 +1797,7 @@ test('an archive copy whose worktree path is relative moves to the alias saved f
 });
 
 test('evidence under the folder name of an archive copy whose worktree path is relative gets no hint naming the repo it is run from', async (t) => {
+  realGit(t);
   const { h, app, key, store } = appWorld(t);
   relativeWorktreeCopy(store);
   const folder = store.archive.evidenceLocation('expo', '2026-01-01-old');

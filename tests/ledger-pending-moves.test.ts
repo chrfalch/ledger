@@ -11,7 +11,10 @@ import type { Move } from '../tools/ledger/pending.js';
 import { repoLabel } from '../tools/ledger/repo-key.js';
 import { sqliteFile } from '../tools/ledger/sqlite-store.js';
 import { snapshot } from './helpers.js';
-import { asCli, git, home, runInProcess, ledgerText, noSqlite, ok, repoKeyOf, repository, worktreeOf } from './ledger-core-fixtures.js';
+import { asCli, fakeGitForFile, home, runInProcess, ledgerText, noSqlite, ok, repoKeyOf, worktreeOf } from './ledger-core-fixtures.js';
+import { addWorktree } from '../tools/ledger/git.js';
+
+const { repository } = fakeGitForFile();
 
 const pending = (h: string, ...args: string[]) => runInProcess(h, h, 'store', 'migrate', '--pending', ...args);
 
@@ -34,7 +37,7 @@ function world(t: TestContext, worktreeMarkdown = ledgerText({ slug: 'task' })) 
   mkdirSync(store.backlog.repoLocation(key), { recursive: true });
   writeFileSync(path.join(store.backlog.repoLocation(key), 'stray.md'), ledgerText({ slug: 'stray', main: app }));
   const folder = worktreeOf(app, 'task');
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'me/task', folder, 'main');
+  assert.equal(addWorktree(app, folder, 'me/task', 'main'), undefined);
   mkdirSync(path.join(folder, '.claude'));
   const file = path.join(folder, '.claude/ledger.md');
   writeFileSync(file, worktreeMarkdown);

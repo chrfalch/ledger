@@ -8,7 +8,7 @@ import type { Clock } from '../tools/ledger/clock.js';
 import { limitCloneGitCalls } from '../tools/ledger/clone.js';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { parseLedger } from '../tools/ledger/format.js';
-import { mainCheckout, resetGitLimits } from '../tools/ledger/git.js';
+import { addWorktree, mainCheckout, resetGitLimits } from '../tools/ledger/git.js';
 import { parseHookInput, preToolUse } from '../tools/ledger/hooks.js';
 import { cloneAnywhereForTests } from '../tools/ledger/install.js';
 import { limitLockWaits } from '../tools/ledger/lock.js';
@@ -16,7 +16,7 @@ import { ledgerPaths } from '../tools/ledger/paths.js';
 import { parseRecord, recordJson } from '../tools/ledger/record.js';
 import { repoKey } from '../tools/ledger/repo-key.js';
 import { REPO } from './helpers.js';
-import { fakeClock, git, home, LEDGER_BIN, ledgerText, readLedgerFile, runInProcessWith, shortLimits, touch } from './ledger-core-fixtures.js';
+import { fakeClock, fakeGitForFile, fakeInit, git, home, LEDGER_BIN, ledgerText, readLedgerFile, runInProcessWith, shortLimits, touch } from './ledger-core-fixtures.js';
 
 type Ran = { status: number | null; stdout: string; stderr: string };
 
@@ -62,16 +62,23 @@ async function hook(h: string, event: string, input: object): Promise<string> {
   return ran.stdout;
 }
 
+/** The git of every test of this file but those of realHome(). */
+const { fake, realHome, isReal } = fakeGitForFile();
+
+/** A repo at <h>/<name> with one commit and no remote. */
 function checkout(h: string, name: string): string {
   const main = path.join(h, name);
   mkdirSync(main, { recursive: true });
+  if (!isReal()) return fakeInit(fake, main);
   git(h, main, 'init', '--quiet');
   git(h, main, 'commit', '--quiet', '--allow-empty', '-m', 'initial');
   return main;
 }
 
+/** A linked worktree of the repo at `main` at `location`, on a new branch named after its folder. */
 function worktree(h: string, main: string, location: string): string {
-  git(h, main, 'worktree', 'add', '--quiet', '-b', path.basename(location), location);
+  if (isReal()) git(h, main, 'worktree', 'add', '--quiet', '-b', path.basename(location), location);
+  else assert.equal(addWorktree(main, location, path.basename(location), 'HEAD'), undefined);
   return location;
 }
 
@@ -311,7 +318,7 @@ test('session-start gives no hint when no linked worktree of the repo keeps a .c
 });
 
 test('session-start whose git worktree listing does not answer gives no hint and still exits 0', (t) => {
-  const h = home(t);
+  const h = realHome(t);
   const main = checkout(h, 'main');
   unmovedLedger(h, main, 'first');
   const stubs = path.join(h, 'hanging-git');
@@ -424,7 +431,7 @@ test('session-start names a parent in a repository that is gone, and hands back 
 });
 
 test('session-start runs no git in another repository that tasks name, so one whose git does not answer costs nothing', (t) => {
-  const h = home(t);
+  const h = realHome(t);
   const child = worktree(h, checkout(h, 'main'), path.join(h, 'child'));
   const slow = path.join(h, 'slow/app');
   const parts = ['part-a', 'part-b', 'part-c', 'part-d'];
@@ -439,7 +446,7 @@ test('session-start runs no git in another repository that tasks name, so one wh
 });
 
 test('session-start runs no git in another repository, also when tasks name its worktrees', (t) => {
-  const h = home(t);
+  const h = realHome(t);
   const child = worktree(h, checkout(h, 'main'), path.join(h, 'child'));
   const slow = path.join(h, 'slow/app');
   const worktreeOf = (name: string): string => path.join(slow, '.claude/worktrees', name);
@@ -455,7 +462,7 @@ test('session-start runs no git in another repository, also when tasks name its 
 });
 
 test('session-start finds a parent in another repository from the store alone, with no git call there', (t) => {
-  const h = home(t);
+  const h = realHome(t);
   const main = checkout(h, 'main');
   const slow = checkout(h, 'slow/app');
   const child = worktree(h, main, path.join(h, 'child'));
@@ -475,7 +482,7 @@ test('session-start finds a parent in another repository from the store alone, w
 });
 
 test('session-start checks the PRs of a tree whose root is in another repository, with no git call there', (t) => {
-  const h = home(t);
+  const h = realHome(t);
   const main = checkout(h, 'main');
   const slow = checkout(h, 'slow/app');
   const own = waitingTask(h, main, 'own', 1, `- parent: epic @ ${slow}`);
@@ -493,7 +500,7 @@ test('session-start checks the PRs of a tree whose root is in another repository
 });
 
 test('session-start reads the other tasks from the store alone: no git call in their folders or in their other repository', async (t) => {
-  const h = home(t);
+  const h = realHome(t);
   const main = checkout(h, 'main');
   const app = checkout(h, 'app');
   const task = (repo: string, name: string, text?: string): string => {
@@ -792,7 +799,7 @@ test('session-start in a task checks the waiting tasks of its tree only: its roo
 });
 
 test('session-start asks gh about every PR at once, and counts a call not done in 3 s as an error', (t) => {
-  const h = home(t);
+  const h = realHome(t);
   const main = checkout(h, 'app');
   const together = { json: open([checkRun('SUCCESS')], 'APPROVED'), meet: 2 };
   for (const [name, n] of [['one', 1], ['two', 2], ['hangs', 3]] as const) waitingTask(h, main, name, n);
@@ -875,7 +882,7 @@ function stubDu(h: string): { PATH: string; ran: () => boolean } {
 }
 
 test('session-start warns in one line when the disk has less free space than LEDGER_DISK_WARN_GB, with the commands that free space, and sizes no worktree', (t) => {
-  const h = home(t);
+  const h = realHome(t);
   const main = checkout(h, 'main');
   worktree(h, main, path.join(h, 'alpha'));
   const du = stubDu(h);
@@ -1352,8 +1359,7 @@ before(() => {
   const h = realpathSync(mkdtempSync(path.join(tmpdir(), 'ledger-hooks-gate-')));
   mkdirSync(path.join(h, '.claude'));
   const main = checkout(h, 'main');
-  const linked = path.join(main, '.claude/worktrees/task');
-  git(h, main, 'worktree', 'add', '--quiet', '-b', 'task', linked);
+  const linked = worktree(h, main, path.join(main, '.claude/worktrees/task'));
   const plain = path.join(h, 'plain');
   mkdirSync(plain);
   Object.assign(gateWorld, { h, main, worktree: linked, plain });
@@ -3381,8 +3387,8 @@ for (const event of EVENTS) {
 }
 
 test('an internal error in a hook injects nothing', async (t) => {
-  const h = home(t);
-  // git refuses an argument with a NUL byte, so the first git call throws inside the hook.
+  // Real git: node starts no git with a NUL byte in an argument, so the first git call throws inside the hook.
+  const h = realHome(t);
   const cwd = `${h}/broken\u0000folder`;
   const inputs: Record<string, object> = {
     'session-start': { cwd },
@@ -3458,7 +3464,8 @@ test('session-start reports a crash of an earlier ledger hook', async (t) => {
 });
 
 test('session-start whose ledger part throws still reports the earlier failures alone, and logs its own for the next report', async (t) => {
-  const h = home(t);
+  // Real git, which node cannot start with a NUL byte in an argument, so the hook throws.
+  const h = realHome(t);
   const main = checkout(h, 'main');
   writeFileSync(failureLog(h), failureLine('2026-11-01T10:00:00Z'));
 
@@ -3485,7 +3492,8 @@ test('session-start whose ledger part throws still warns of low disk space, alon
 });
 
 test('session-start whose ledger part throws with no unreported failures fails open as before', async (t) => {
-  const h = home(t);
+  // Real git, which node cannot start with a NUL byte in an argument, so the hook throws.
+  const h = realHome(t);
   assertFailedOpen(await runHook(h, 'session-start', JSON.stringify({ cwd: `${h}/broken\u0000folder` })), 'session-start');
   const lines = readFileSync(failureLog(h), 'utf8').trimEnd().split('\n');
   assert.equal(lines.length, 1);

@@ -7,12 +7,12 @@ import { fillLedger } from '../tools/ledger/edit.js';
 import { Failure } from '../tools/ledger/failure.js';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { parseLedger } from '../tools/ledger/format.js';
-import { addWorktree, shortCommit } from '../tools/ledger/git.js';
+import { addWorktree, currentBranch, shortCommit } from '../tools/ledger/git.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { findTasks, sameTask, storedRepoOf, type RepoOf } from '../tools/ledger/tasks.js';
 import { nextToStart } from '../tools/ledger/write.js';
 import { REPO } from './helpers.js';
-import { activeFile, archivedTask, backlogTask, git, home, LEDGER_BIN, ledger, ledgerText, ok, putActive, readLedgerFile, repoFixtures, repoKeyOf, runInProcess, runInProcessWith, spawn, storeFolder, THIS_HOST, useFakeGit, worktreeOf, writeLedgerFile } from './ledger-core-fixtures.js';
+import { activeFile, archivedTask, backlogTask, fakeCheckoutAt, git, home, LEDGER_BIN, ledger, ledgerText, ok, putActive, readLedgerFile, repoFixtures, repoKeyOf, runInProcess, runInProcessWith, spawn, storeFolder, THIS_HOST, useFakeGit, worktreeOf, writeLedgerFile } from './ledger-core-fixtures.js';
 
 const TEMPLATE = readFileSync(path.join(REPO, 'ledger.template.md'), 'utf8');
 
@@ -63,7 +63,7 @@ function inserted(text: string, after: string, ...lines: string[]): string {
 }
 
 test('ledger --help lists the writing commands, and each has its own --help', async (t) => {
-  const { h } = setup(t, { realGit: true });
+  const { h } = setup(t);
   const root = ok(await runInProcess(h, h, '--help'));
   for (const command of ['task', 'go', 'tree']) assert.match(root, new RegExp(`^\\s+${command}\\b`, 'm'), `--help lists ${command}`);
   const expected: Record<string, RegExp[]> = {
@@ -375,7 +375,7 @@ test('ledger go moves a backlog ledger into a new worktree and branch from the d
 });
 
 test('ledger go --repo promotes a cross-repo child in its own repo', async (t) => {
-  const { h, app, addRepo, addTask } = setup(t, { realGit: true });
+  const { h, app, addRepo, addTask } = setup(t);
   const lib = addRepo(path.join(h, 'repos/lib'));
   addTask(app, { slug: 'epic', children: [`- lib-part @ ${lib}`] });
   backlogTask(h, lib, { slug: 'lib-part', parent: `epic @ ${app}` });
@@ -385,7 +385,7 @@ test('ledger go --repo promotes a cross-repo child in its own repo', async (t) =
   const text = read(activeFile(h, lib, 'lib-part'));
   assert.match(text, new RegExp(`^- parent: epic @ ${app}$`, 'm'));
   assert.match(text, new RegExp(`^- worktree: ${worktree}$`, 'm'));
-  assert.equal(git(h, worktree, 'branch', '--show-current'), 'lib-part');
+  assert.equal(currentBranch(worktree), 'lib-part');
   assert.equal(existsSync(worktreeOf(app, 'lib-part')), false);
 });
 
@@ -869,14 +869,15 @@ test('task pr outside a task worktree without --task says to pass it', async (t)
 });
 
 /**
- * The real-git task epic whose worktree has an ignored node_modules and the package-lock.json that brings it back; gives
- * its record, worktree and the shed mark.
+ * The task epic whose worktree has an ignored node_modules and the package-lock.json that brings it back; gives its
+ * record, worktree and the shed mark. `realGit` as in repoFixtures.
  */
-function withPackages(t: TestContext) {
-  const { h, app, addTask } = setup(t, { realGit: true });
+function withPackages(t: TestContext, { realGit = false } = {}) {
+  const { h, app, addTask } = setup(t, { realGit });
   writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\nnode_modules/\n');
   const file = addTask(app, { slug: 'epic' });
   const worktree = worktreeOf(app, 'epic');
+  if (!realGit) fakeCheckoutAt(useFakeGit(t), worktree).checkout.status = ['!! .claude/', '!! node_modules/'];
   writeFileSync(path.join(worktree, 'package-lock.json'), '{}\n');
   const modules = path.join(worktree, 'node_modules');
   mkdirSync(path.join(modules, 'pkg'), { recursive: true });
@@ -901,7 +902,7 @@ test('task pr deletes the ignored node_modules of the task worktree while the PR
 });
 
 test('task pr still records the PR when the folders cannot be deleted, and gives the problem as a warning', async (t) => {
-  const { h, app, file, modules } = withPackages(t);
+  const { h, app, file, modules } = withPackages(t, { realGit: true });
   const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
   writeFileSync(path.join(h, 'stub-bin/git'), `#!/bin/sh\ncase "$*" in *"status --porcelain --ignored"*) echo "fatal: broken" >&2; exit 128 ;; esac\nexec ${JSON.stringify(realGit)} "$@"\n`);
   chmodSync(path.join(h, 'stub-bin/git'), 0o755);
@@ -1532,7 +1533,7 @@ test('parent next and parent start ignore a prose bullet under ## Children', asy
 });
 
 test('task pr of a task whose worktree is the main checkout sheds nothing and warns of nothing', async (t) => {
-  const { h, app } = setup(t, { realGit: true });
+  const { h, app } = setup(t);
   writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\nnode_modules/\n');
   putActive(h, app, 'solo', ledgerText({ slug: 'solo', worktree: app }));
   const modules = path.join(app, 'node_modules/pkg/index.js');

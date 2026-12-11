@@ -3,13 +3,14 @@ import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'no
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { snapshot } from './helpers.js';
-import { asCli, backlogTask, git, home, LEDGER_BIN, runInProcess, ledgerText, lineWith, ok, putActive, repository, THIS_HOST, worktreeTask, writeLedgerFile } from './ledger-core-fixtures.js';
+import { asCli, backlogTask, fakeCheckoutAt, fakeRepository, fakeWorktreeTask, git, home, useFakeGit, LEDGER_BIN, runInProcess, ledgerText, lineWith, ok, putActive, repository, THIS_HOST, worktreeTask, writeLedgerFile } from './ledger-core-fixtures.js';
 import { Failure } from '../tools/ledger/failure.js';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { executeRetire, planRetire, readRetire } from '../tools/ledger/retire.js';
 import { shellWord, type Context } from '../tools/ledger/write.js';
-import { setup, read, worktreeOf, archiveFolder, archiveList, today, noPr, failed, needsOperator, commitIn, retiredOnceLocked, escapeRegExp } from './ledger-core-retire-shared.js';
+import { commitOf } from '../tools/ledger/git.js';
+import { setup, lockWorktree, read, worktreeOf, archiveFolder, archiveList, today, noPr, failed, needsOperator, retiredOnceLocked, escapeRegExp } from './ledger-core-retire-shared.js';
 
 test('ledger task --help lists abandon, and its own help names the slug, --reason, --dry-run and --force', async (t) => {
   const { h } = setup(t);
@@ -20,8 +21,8 @@ test('ledger task --help lists abandon, and its own help names the slug, --reaso
 });
 
 test('ledger task abandon refuses a missing, empty or multi-line --reason, and changes nothing', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask } = setup(t);
+  addTask({ slug: 'fix-login' });
   const before = snapshot(h);
   for (const reason of [undefined, '', '   ', 'no longer needed\nby anyone']) {
     const ran = await runInProcess(h, app, 'task', 'abandon', 'fix-login', ...(reason === undefined ? [] : ['--reason', reason]));
@@ -32,22 +33,22 @@ test('ledger task abandon refuses a missing, empty or multi-line --reason, and c
 });
 
 test('ledger task abandon retires a task whose branch is not merged, without --force, and keeps the branch', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
-  const head = commitIn(h, worktreeOf(app, 'fix-login'));
+  const { h, app, addTask, commit } = setup(t);
+  addTask({ slug: 'fix-login' });
+  const head = commit(worktreeOf(app, 'fix-login'));
   noPr(h);
   const stdout = ok(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'));
   assert.equal(existsSync(worktreeOf(app, 'fix-login')), false);
   assert.deepEqual(archiveList(h, app), [`${today()}-fix-login.json`]);
   assert.match(stdout, /kept +branch me\/fix-login/);
   assert.doesNotMatch(stdout, /deleted +branch/);
-  assert.equal(git(h, app, 'rev-parse', 'me/fix-login'), head);
+  assert.equal(commitOf(app, 'me/fix-login'), head);
 });
 
 test('ledger task abandon with no slug abandons the task of the worktree it runs in', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
-  commitIn(h, worktreeOf(app, 'fix-login'));
+  const { h, app, addTask, commit } = setup(t);
+  addTask({ slug: 'fix-login' });
+  commit(worktreeOf(app, 'fix-login'));
   noPr(h);
   ok(await runInProcess(h, worktreeOf(app, 'fix-login'), 'task', 'abandon', '--reason', 'no longer needed'));
   assert.equal(existsSync(worktreeOf(app, 'fix-login')), false);
@@ -55,9 +56,9 @@ test('ledger task abandon with no slug abandons the task of the worktree it runs
 });
 
 test('ledger task abandon writes "<date> abandoned: <reason>" to the notes of the archived ledger', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
-  commitIn(h, worktreeOf(app, 'fix-login'));
+  const { h, app, addTask, commit } = setup(t);
+  addTask({ slug: 'fix-login' });
+  commit(worktreeOf(app, 'fix-login'));
   noPr(h);
   ok(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', '  the API it fixed was removed  '));
   const archived = read(path.join(archiveFolder(h, app), `${today()}-fix-login.json`));
@@ -73,9 +74,10 @@ test('ledger task abandon of a backlog task archives it with the reason', async 
 });
 
 test('ledger task abandon refuses uncommitted changes without --force, and --force abandons anyway', async (t) => {
-  const { h, app } = setup(t);
-  const file = worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask, status } = setup(t);
+  const file = addTask({ slug: 'fix-login' });
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), 'scratch.txt'), 'not committed\n');
+  status(worktreeOf(app, 'fix-login'), '?? scratch.txt');
   needsOperator(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'), /1 uncommitted change[^]*--force/);
   assert.ok(existsSync(file));
   assert.deepEqual(archiveList(h, app), []);
@@ -85,8 +87,8 @@ test('ledger task abandon refuses uncommitted changes without --force, and --for
 });
 
 test('ledger task abandon refuses a parent with active children without --force, and --force abandons it', async (t) => {
-  const { h, app } = setup(t);
-  const epic = worktreeTask(h, app, { slug: 'epic', children: ['- part'] });
+  const { h, app, addTask } = setup(t);
+  const epic = addTask({ slug: 'epic', children: ['- part'] });
   backlogTask(h, app, { slug: 'part', parent: 'epic' });
   needsOperator(await runInProcess(h, app, 'task', 'abandon', 'epic', '--reason', 'no longer needed'), /epic has active children: part\./);
   assert.ok(existsSync(epic));
@@ -96,9 +98,9 @@ test('ledger task abandon refuses a parent with active children without --force,
 });
 
 test('ledger task abandon --dry-run prints the plan and changes nothing; an unmerged branch is no blocker and is kept', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
-  commitIn(h, worktreeOf(app, 'fix-login'));
+  const { h, app, addTask, commit } = setup(t);
+  addTask({ slug: 'fix-login' });
+  commit(worktreeOf(app, 'fix-login'));
   noPr(h);
   const before = snapshot(h);
   const stdout = ok(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed', '--dry-run'));
@@ -117,10 +119,11 @@ test('ledger task abandon --dry-run prints the plan and changes nothing; an unme
 });
 
 test('ledger task abandon --dry-run names uncommitted changes as a blocker and changes nothing', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
-  commitIn(h, worktreeOf(app, 'fix-login'));
+  const { h, app, addTask, commit, status } = setup(t);
+  addTask({ slug: 'fix-login' });
+  commit(worktreeOf(app, 'fix-login'));
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), 'scratch.txt'), 'x');
+  status(worktreeOf(app, 'fix-login'), '?? scratch.txt');
   noPr(h);
   const before = snapshot(h);
   const plan = JSON.parse(ok(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed', '--dry-run', '--json')));
@@ -131,9 +134,10 @@ test('ledger task abandon --dry-run names uncommitted changes as a blocker and c
 const abandonCommand = `${escapeRegExp(shellWord(LEDGER_BIN))} task abandon`;
 
 test('ledger task abandon names abandon in its refusals: "Not abandoned:", and to abandon it anyway', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask, status } = setup(t);
+  addTask({ slug: 'fix-login' });
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), 'scratch.txt'), 'not committed\n');
+  status(worktreeOf(app, 'fix-login'), '?? scratch.txt');
   needsOperator(
     await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'),
     /^Not abandoned: it has 1 uncommitted change\. Add --force to abandon it anyway\. Uncommitted changes are lost with the worktree\.$/m,
@@ -141,8 +145,8 @@ test('ledger task abandon names abandon in its refusals: "Not abandoned:", and t
 });
 
 test('ledger task abandon names the abandon to run again, with its slug and the same reason quoted as one shell word', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask } = setup(t);
+  addTask({ slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
   mkdirSync(path.join(worktree, '.claude/logs'));
   symlinkSync('logs', path.join(worktree, '.claude/evidence'));
@@ -183,11 +187,11 @@ test('ledger task abandon --force of a lost task archives it with the note', asy
 });
 
 test('ledger task abandon of a detached HEAD with unmerged commits needs --force, as no branch keeps them and they would be lost', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask, commit, detach } = setup(t);
+  addTask({ slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
-  git(h, worktree, 'checkout', '--quiet', '--detach');
-  commitIn(h, worktree);
+  detach(worktree);
+  commit(worktree);
   noPr(h);
   const plan = JSON.parse(ok(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed', '--dry-run', '--json')));
   assert.deepEqual(plan.blockers.map(({ kind, forceable }: { kind: string; forceable: boolean }) => ({ kind, forceable })), [{ kind: 'unmerged', forceable: true }]);
@@ -199,10 +203,11 @@ test('ledger task abandon of a detached HEAD with unmerged commits needs --force
 });
 
 test('ledger task abandon --dry-run says abandoning needs --force, and names what cannot be abandoned even with it', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask, status } = setup(t);
+  addTask({ slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
   writeFileSync(path.join(worktree, 'scratch.txt'), 'not committed\n');
+  status(worktree, '?? scratch.txt');
   mkdirSync(path.join(worktree, '.claude/logs'));
   symlinkSync('logs', path.join(worktree, '.claude/evidence'));
   const stdout = ok(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed', '--dry-run'));
@@ -212,9 +217,9 @@ test('ledger task abandon --dry-run says abandoning needs --force, and names wha
 });
 
 test('ledger task abandon says abandon guesses main when neither origin/HEAD nor gh names the default branch', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
-  git(h, app, 'remote', 'set-head', 'origin', '-d');
+  const { h, app, fake, addTask } = setup(t);
+  addTask({ slug: 'fix-login' });
+  delete fake.state.repos[app].originHead;
   const ran = await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed', '--dry-run');
   assert.equal(ran.status, 0, ran.stderr);
   assert.match(ran.stderr, /^warning: .*default branch.*Abandon guesses main\.$/m);
@@ -228,9 +233,9 @@ test('ledger task abandon outside a repository says to run the abandon, with its
 });
 
 test('ledger task abandon of a child marks it retired in its parent and copies its report there', async (t) => {
-  const { h, app } = setup(t);
-  const epic = worktreeTask(h, app, { slug: 'epic', children: ['- part (started 2026-11-01)'] });
-  worktreeTask(h, app, { slug: 'part', parent: 'epic', report: ['Dropped: done another way.'] });
+  const { h, app, addTask } = setup(t);
+  const epic = addTask({ slug: 'epic', children: ['- part (started 2026-11-01)'] });
+  addTask({ slug: 'part', parent: 'epic', report: ['Dropped: done another way.'] });
   ok(await runInProcess(h, app, 'task', 'abandon', 'part', '--reason', 'done another way'));
   const text = read(epic);
   assert.match(text, new RegExp(`^- part \\(retired ${today()}\\)$`, 'm'));
@@ -247,21 +252,21 @@ function sectionLines(markdown: string, heading: string): string[] {
 }
 
 test("ledger task abandon adds its note to the live ledger's own ## Notes before it archives, and the archive copy holds that noted ledger", async (t) => {
-  const { h, app } = setup(t);
-  const file = worktreeTask(h, app, { slug: 'fix-login' });
-  git(h, app, 'worktree', 'lock', worktreeOf(app, 'fix-login'));
+  const { h, app, addTask } = setup(t);
+  const file = addTask({ slug: 'fix-login' });
+  lockWorktree(app, worktreeOf(app, 'fix-login'));
   failed(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'), /^Could not remove the worktree /m);
   assert.deepEqual(sectionLines(read(file), '## Notes'), [`${today()} abandoned: no longer needed`]);
   assert.equal(read(path.join(archiveFolder(h, app), `${today()}-fix-login.json`)), read(file));
 });
 
 test('ledger task abandon run again after a failure, another day with another reason, adds no second note and finds the archive copy it wrote', async (t) => {
-  const { h, app } = setup(t);
-  const file = worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask } = setup(t);
+  const file = addTask({ slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
-  git(h, app, 'worktree', 'lock', worktree);
+  lockWorktree(app, worktree);
   failed(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'), /^Could not remove the worktree /m);
-  git(h, app, 'worktree', 'unlock', worktree);
+  lockWorktree(app, worktree, false);
   const copy = path.join(archiveFolder(h, app), `${today()}-fix-login.json`);
   const noted = read(file).replace(`${today()} abandoned:`, '2000-01-01 abandoned:');
   for (const ledgerFile of [file, copy]) writeLedgerFile(ledgerFile, noted);
@@ -277,8 +282,8 @@ test('ledger task abandon run again after a failure, another day with another re
 });
 
 test('ledger task abandon --dry-run lists adding the note as its first step and changes nothing; a refused abandon adds no note', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask, status } = setup(t);
+  addTask({ slug: 'fix-login' });
   const step = `add the note "${today()} abandoned: no longer needed" to the ledger's ## Notes`;
   const before = snapshot(h);
   assert.match(ok(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed', '--dry-run')), new RegExp(`^1\\. ${escapeRegExp(step)}$`, 'm'));
@@ -286,6 +291,7 @@ test('ledger task abandon --dry-run lists adding the note as its first step and 
   assert.deepEqual(snapshot(h), before);
 
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), 'scratch.txt'), 'not committed\n');
+  status(worktreeOf(app, 'fix-login'), '?? scratch.txt');
   const dirty = snapshot(h);
   needsOperator(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed'), /^Not abandoned: it has 1 uncommitted change\./m);
   assert.deepEqual(snapshot(h), dirty);
@@ -352,8 +358,8 @@ function notAbandoned(h: string, app: string, slug: string, file: string): void 
 }
 
 test('ledger task abandon adds no note, archives nothing and removes nothing when an active ledger changes after it was read', (t) => {
-  const { h, app } = setup(t);
-  const file = worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask } = setup(t);
+  const file = addTask({ slug: 'fix-login' });
   asCli(t, h);
   for (const moment of ['after planning', 'after reading'] as const) {
     const decision = `- a late decision, ${moment}`;
@@ -364,8 +370,8 @@ test('ledger task abandon adds no note, archives nothing and removes nothing whe
 });
 
 test('ledger task abandon adds no note, archives nothing and removes nothing when another session claims the task after the plan is made', (t) => {
-  const { h, app } = setup(t);
-  const file = worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask } = setup(t);
+  const file = addTask({ slug: 'fix-login' });
   asCli(t, h);
   const claim = async () => ok(await runInProcess(h, worktreeOf(app, 'fix-login'), 'task', 'claim', '--session', 'other-session'));
   stopsBeforeNote(abandonWithChange(h, app, 'fix-login', 'after planning', claim), file, 'fix-login');
@@ -374,8 +380,8 @@ test('ledger task abandon adds no note, archives nothing and removes nothing whe
 });
 
 test('ledger task abandon of a parent that gains a child link after its children were read adds no note, archives nothing and removes nothing without --force; run again, it names the child', async (t) => {
-  const { h, app } = setup(t);
-  const epic = worktreeTask(h, app, { slug: 'epic' });
+  const { h, app, addTask } = setup(t);
+  const epic = addTask({ slug: 'epic' });
   backlogTask(h, app, { slug: 'part', parent: 'epic' });
   asCli(t, h);
   const link = () => writeLedgerFile(epic, read(epic).replace('## Report\n', '## Children\n- part\n\n## Report\n'));
@@ -386,8 +392,8 @@ test('ledger task abandon of a parent that gains a child link after its children
 });
 
 test('ledger task abandon of a parent that gains a child link and another abandon note after it was read adds no note of its own, archives nothing and removes nothing; run again, it names the child', async (t) => {
-  const { h, app } = setup(t);
-  const epic = worktreeTask(h, app, { slug: 'epic' });
+  const { h, app, addTask } = setup(t);
+  const epic = addTask({ slug: 'epic' });
   backlogTask(h, app, { slug: 'part', parent: 'epic' });
   asCli(t, h);
   const other = '2000-01-01 abandoned: done another way';
@@ -401,10 +407,10 @@ test('ledger task abandon of a parent that gains a child link and another abando
 });
 
 test('ledger task abandon archives the ledger it read and noted, though its goal changed and changed back after the read: a rerun finds that one copy', async (t) => {
-  const { h, app } = setup(t);
-  const file = worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask } = setup(t);
+  const file = addTask({ slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
-  git(h, app, 'worktree', 'lock', worktree);
+  lockWorktree(app, worktree);
   asCli(t, h);
   const original = read(file);
   const run = abandonWithChange(h, app, 'fix-login', 'after reading', () => writeLedgerFile(file, original.replace('Goal of fix-login.', 'Another goal.')));
@@ -413,15 +419,15 @@ test('ledger task abandon archives the ledger it read and noted, though its goal
   assert.deepEqual(sectionLines(read(file), '## Notes'), [`${today()} abandoned: no longer needed`]);
   assert.equal(read(path.join(archiveFolder(h, app), `${today()}-fix-login.json`)), read(file));
 
-  git(h, app, 'worktree', 'unlock', worktree);
+  lockWorktree(app, worktree, false);
   assert.match(ok(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'no longer needed')), /^already archived /m);
   assert.deepEqual(archiveList(h, app), [`${today()}-fix-login.json`]);
   assert.equal(existsSync(worktree), false);
 });
 
 test('ledger task abandon adds its note before it archives: an archive write that fails finds the note in the live ledger and leaves no copy', (t) => {
-  const { h, app } = setup(t);
-  const file = worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask } = setup(t);
+  const file = addTask({ slug: 'fix-login' });
   asCli(t, h);
   const paths = ledgerPaths(h);
   const real = fileStore(paths);
@@ -444,8 +450,8 @@ test('ledger task abandon adds its note before it archives: an archive write tha
  * worktree, then stopped, as the store could not delete the active ledger.
  */
 function retiredWorktreeRemoved(t: TestContext) {
-  const { h, app } = setup(t);
-  const file = worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask } = setup(t);
+  const file = addTask({ slug: 'fix-login' });
   writeLedgerFile(file, read(file).replace('- design refs: none\n', `- design refs: none\n- host: ${THIS_HOST}\n`));
   const worktree = worktreeOf(app, 'fix-login');
   mkdirSync(path.join(worktree, '.claude/evidence'));
@@ -508,9 +514,9 @@ test('ledger task abandon after a retire refuses, as a retire run again does, ev
 
 /** Abandons the child `part` of `epic`, whose report is `report`, which copies that report to the parent; then abandons `epic`. Gives the archived epic. */
 async function abandonParentWithReport(t: TestContext, report: string[]): Promise<string> {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'epic', children: ['- part'] });
-  worktreeTask(h, app, { slug: 'part', parent: 'epic', report });
+  const { h, app, addTask } = setup(t);
+  addTask({ slug: 'epic', children: ['- part'] });
+  addTask({ slug: 'part', parent: 'epic', report });
   ok(await runInProcess(h, app, 'task', 'abandon', 'part', '--reason', 'superseded'));
   ok(await runInProcess(h, app, 'task', 'abandon', 'epic', '--reason', 'no longer needed'));
   return read(path.join(archiveFolder(h, app), `${today()}-epic.json`));
@@ -529,8 +535,8 @@ test("ledger task abandon writes its note to the parent's own ## Notes, not unde
 });
 
 test('ledger task abandon refuses a reason with a line break before or after it, and changes nothing', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask } = setup(t);
+  addTask({ slug: 'fix-login' });
   const before = snapshot(h);
   for (const reason of ['\nno longer needed', 'no longer needed\n', '\r\nno longer needed\r\n']) {
     failed(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', reason), /^The reason to abandon a task must be one line\.$/m);
@@ -539,14 +545,14 @@ test('ledger task abandon refuses a reason with a line break before or after it,
 });
 
 test('ledger task abandon with an empty reason names its own bin/ledger in the command to run', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask } = setup(t);
+  addTask({ slug: 'fix-login' });
   failed(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', ' '), new RegExp(`^An abandoned task needs a reason: ${abandonCommand} <slug> --reason <text>$`, 'm'));
 });
 
 test('ledger task abandon says "Not abandoned:" when active children stop it', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'epic', children: ['- part'] });
+  const { h, app, addTask } = setup(t);
+  addTask({ slug: 'epic', children: ['- part'] });
   backlogTask(h, app, { slug: 'part', parent: 'epic' });
   needsOperator(await runInProcess(h, app, 'task', 'abandon', 'epic', '--reason', 'no longer needed'), /^Not abandoned: epic has active children: part\. Retire them first, or pass --force\.$/m);
 });
@@ -663,6 +669,7 @@ test('ledger retire --repo marks the parent of a child that names no main as ret
 });
 
 test('ledger retire and abandon do not count .claude/build-folders-pruned as an uncommitted change when .claude is not gitignored', async (t) => {
+  // Real git: retire deletes the marker, and git then finds the worktree clean enough to remove without --force.
   const h = home(t);
   const app = repository(h, path.join(h, 'repos/app'));
   worktreeTask(h, app, { slug: 'fix-login' });
@@ -692,23 +699,27 @@ test('ledger retire and abandon do not count .claude/build-folders-pruned as an 
 
 test('ledger retire still counts any other uncommitted file alongside .claude/build-folders-pruned, inside or outside .claude', async (t) => {
   const h = home(t);
-  const app = repository(h, path.join(h, 'repos/app'));
-  worktreeTask(h, app, { slug: 'inside' });
+  const fake = useFakeGit(t);
+  const app = fakeRepository(fake, h, path.join(h, 'repos/app'));
+  fakeWorktreeTask(fake, h, app, { slug: 'inside' });
   const inside = worktreeOf(app, 'inside');
   mkdirSync(path.join(inside, '.claude'), { recursive: true });
   writeFileSync(path.join(inside, '.claude/build-folders-pruned'), 'pruned\n');
   writeFileSync(path.join(inside, '.claude/extra.txt'), 'keep\n');
+  fakeCheckoutAt(fake, inside).checkout.status = ['?? .claude/build-folders-pruned', '?? .claude/extra.txt'];
   needsOperator(await runInProcess(h, app, 'task', 'retire', 'inside'), /^Not retired: it has 1 uncommitted change\. Add --force/m);
 
-  worktreeTask(h, app, { slug: 'outside' });
+  fakeWorktreeTask(fake, h, app, { slug: 'outside' });
   const outside = worktreeOf(app, 'outside');
   mkdirSync(path.join(outside, '.claude'), { recursive: true });
   writeFileSync(path.join(outside, '.claude/build-folders-pruned'), 'pruned\n');
   writeFileSync(path.join(outside, 'scratch.txt'), 'wip\n');
+  fakeCheckoutAt(fake, outside).checkout.status = ['?? .claude/build-folders-pruned', '?? scratch.txt'];
   needsOperator(await runInProcess(h, app, 'task', 'retire', 'outside'), /^Not retired: it has 1 uncommitted change\. Add --force/m);
 });
 
 test('ledger retire still blocks on an untracked file when status.showUntrackedFiles is no', async (t) => {
+  // Real git: --untracked-files=all lists untracked files that the setting hides.
   const h = home(t);
   const app = repository(h, path.join(h, 'repos/app'));
   worktreeTask(h, app, { slug: 'hidden-untracked' });
@@ -726,12 +737,13 @@ test('ledger retire still blocks on an untracked file when status.showUntrackedF
 
 test('ledger retire counts a staged .claude/build-folders-pruned as an uncommitted change in both dry run and real run', async (t) => {
   const h = home(t);
-  const app = repository(h, path.join(h, 'repos/app'));
-  worktreeTask(h, app, { slug: 'staged-marker' });
+  const fake = useFakeGit(t);
+  const app = fakeRepository(fake, h, path.join(h, 'repos/app'));
+  fakeWorktreeTask(fake, h, app, { slug: 'staged-marker' });
   const worktree = worktreeOf(app, 'staged-marker');
   mkdirSync(path.join(worktree, '.claude'), { recursive: true });
   writeFileSync(path.join(worktree, '.claude/build-folders-pruned'), 'pruned\n');
-  git(h, worktree, 'add', '.claude/build-folders-pruned');
+  fakeCheckoutAt(fake, worktree).checkout.status = ['A  .claude/build-folders-pruned'];
 
   const plan = JSON.parse(ok(await runInProcess(h, app, 'task', 'retire', 'staged-marker', '--dry-run', '--json')));
   assert.equal(plan.worktree.dirty, 1);
@@ -742,10 +754,10 @@ test('ledger retire counts a staged .claude/build-folders-pruned as an uncommitt
 });
 
 test('ledger retire of a done task with an unmerged branch retires without --force and keeps the branch', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask, commit } = setup(t);
+  addTask({ slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
-  const head = commitIn(h, worktree);
+  const head = commit(worktree);
   noPr(h);
   ok(await runInProcess(h, app, 'task', 'done', 'fix-login'));
 
@@ -756,15 +768,15 @@ test('ledger retire of a done task with an unmerged branch retires without --for
   const stdout = ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'));
   assert.match(stdout, /kept +branch me\/fix-login, because it is not merged/);
   assert.equal(existsSync(worktree), false);
-  assert.equal(git(h, app, 'rev-parse', 'me/fix-login'), head);
+  assert.equal(commitOf(app, 'me/fix-login'), head);
   assert.deepEqual(archiveList(h, app), [`${today()}-fix-login.json`]);
 });
 
 test('ledger retire of a task that is not done still refuses an unmerged branch without --force', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask, commit } = setup(t);
+  addTask({ slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
-  commitIn(h, worktree);
+  commit(worktree);
   noPr(h);
 
   needsOperator(await runInProcess(h, app, 'task', 'retire', 'fix-login'), /^Not retired: its branch is not merged\. Add --force/m);
@@ -772,11 +784,11 @@ test('ledger retire of a task that is not done still refuses an unmerged branch 
 });
 
 test('ledger retire of a done task on a detached HEAD with unmerged commits still refuses without --force', async (t) => {
-  const { h, app } = setup(t);
-  worktreeTask(h, app, { slug: 'fix-login' });
+  const { h, app, addTask, commit, detach } = setup(t);
+  addTask({ slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
-  git(h, worktree, 'checkout', '--quiet', '--detach');
-  commitIn(h, worktree);
+  detach(worktree);
+  commit(worktree);
   noPr(h);
   ok(await runInProcess(h, app, 'task', 'done', 'fix-login'));
 
