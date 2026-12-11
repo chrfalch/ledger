@@ -8,6 +8,8 @@ import { searchCount, searchMark, type SearchMark } from './search.ts';
 import { childColumn, columnShown, toggleColumn, type StatusFilter } from './statusfilter.ts';
 import { CARD_HEIGHT, unblocksOf, waitsFor } from './taskgraph.ts';
 import { threadUrl } from './threadlink.ts';
+import { AddChild, AddDependency, MoveButtons, RemoveButton, useTreeEdit, WriteStatus } from './treeedit.tsx';
+import { canEditTree, canReorder, dependsAfterRemoving, dependsRequest, moveChild, orderChildrenRequest, removeChildRequest, type TaskName } from './treewrite.ts';
 
 // six columns in the order a task moves through them
 export const TASK_COLUMNS: { id: TaskColumn; title: string; rule: string; empty: string }[] = [
@@ -578,14 +580,19 @@ export function taskPanelHeading(board: TaskBoard, selected: string | undefined)
 }
 
 interface DetailProps {
+  /** Ledger's key of the board's repo, which a write names. */
+  repo: string;
   board: TaskBoard;
+  /** Every repo's board, by Ledger's repo key: a task may wait for a task of another repo. */
+  boards: Record<string, TaskBoard>;
   selected: string | undefined;
   onSelect: (slug: string | undefined) => void;
   onOnlyParent: (slug: string) => void;
 }
 
-export function TaskDetail({ board, selected, onSelect, onOnlyParent }: DetailProps) {
+export function TaskDetail({ repo, board, boards, selected, onSelect, onOnlyParent }: DetailProps) {
   const ref = useRef<HTMLElement>(null);
+  const edit = useTreeEdit(repo, board.tasks, selected);
   useEffect(() => {
     ref.current?.scrollTo({ top: 0 });
   }, [selected]);
@@ -630,6 +637,16 @@ export function TaskDetail({ board, selected, onSelect, onOnlyParent }: DetailPr
   const parked = parkedReason(task);
   const waits = waitsFor(task);
   const unblocks = unblocksOf(task, board.tasks);
+  const editable = canEditTree(task);
+  const reorderable = canReorder(task.children, board.tasks);
+  const move = (child: string, direction: 'up' | 'down') => {
+    const order = reorderable ? moveChild(task.children, child, direction) : undefined;
+    return order && (() => edit.send('children', orderChildrenRequest(repo, task.slug, order), { action: 'order', children: order }));
+  };
+  const stopWaiting = (w: TaskName) => {
+    const on = dependsAfterRemoving(task, repo, w);
+    return edit.send('waits', dependsRequest(repo, task.slug, on), { action: 'depends', on });
+  };
   return (
     <aside ref={ref} className="detail">
       <h2>{task.title || task.slug}</h2>
@@ -735,20 +752,25 @@ export function TaskDetail({ board, selected, onSelect, onOnlyParent }: DetailPr
         </>
       )}
 
-      {waits.length > 0 && (
+      {(waits.length > 0 || editable) && (
         <>
           <h3>Waits for · {waits.length}</h3>
           <div className="task-chips">
             {waits.map((w) => (
-              <TaskChip
-                key={`${w.repo ?? ''}/${w.slug}`}
-                slug={w.slug}
-                state={waitState(w, board.tasks)}
-                repo={w.repo}
-                onSelect={w.repo === null && onBoard.has(w.slug) ? () => onSelect(w.slug) : undefined}
-              />
+              <span key={`${w.repo ?? ''}/${w.slug}`} className="task-chip-edit">
+                <TaskChip slug={w.slug} state={waitState(w, board.tasks)} repo={w.repo} onSelect={w.repo === null && onBoard.has(w.slug) ? () => onSelect(w.slug) : undefined} />
+                {editable && (
+                  <RemoveButton
+                    label={`Stop waiting for ${w.slug}${w.repo ? ` in ${repoLabel(w.repo)}` : ''}`}
+                    disabled={edit.held('waits')}
+                    onClick={() => stopWaiting(w)}
+                  />
+                )}
+              </span>
             ))}
           </div>
+          {editable && <AddDependency key={task.slug} edit={edit} task={task} boards={boards} />}
+          <WriteStatus edit={edit} section="waits" />
         </>
       )}
       {unblocks.length > 0 && (
@@ -762,21 +784,36 @@ export function TaskDetail({ board, selected, onSelect, onOnlyParent }: DetailPr
         </>
       )}
 
-      {task.children.length > 0 && (
+      {(task.children.length > 0 || editable) && (
         <>
           <h3>Children · {task.children.length}</h3>
-          <button className="focus-button" onClick={() => onOnlyParent(task.slug)}>
-            Show only this parent and its children
-          </button>
+          {task.children.length > 0 && (
+            <button className="focus-button" onClick={() => onOnlyParent(task.slug)}>
+              Show only this parent and its children
+            </button>
+          )}
           <ul className="sheet-list">
             {task.children.map((c) => (
               <li key={`${c.repo ?? ''}/${c.slug}`}>
                 <span className={`column-mark task-${childColumn(c, board.tasks)} inline-mark`} aria-hidden="true" />{' '}
                 {c.repo ? <code>{c.slug}</code> : slugLink(c.slug)} <span className="muted small">{c.status}</span>
                 {c.repo && <span className="muted small"> · in {repoLabel(c.repo)}</span>}
+                {/* A tree write names a child by its slug in the parent's repo only, and tree remove refuses a retired child or one on another machine. */}
+                {editable && c.repo === null && c.status !== 'retired' && !board.tasks.find((t) => t.slug === c.slug)?.onOtherMachine && (
+                  <>
+                    <MoveButtons slug={c.slug} disabled={edit.held('children')} up={move(c.slug, 'up')} down={move(c.slug, 'down')} />
+                    <RemoveButton
+                      label={`Remove ${c.slug} from this tree`}
+                      disabled={edit.held('children')}
+                      onClick={() => edit.send('children', removeChildRequest(repo, task.slug, c.slug), { action: 'remove', child: c.slug })}
+                    />
+                  </>
+                )}
               </li>
             ))}
           </ul>
+          {editable && <AddChild key={task.slug} edit={edit} task={task} board={board} />}
+          <WriteStatus edit={edit} section="children" />
         </>
       )}
 

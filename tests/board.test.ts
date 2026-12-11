@@ -21,6 +21,7 @@ type ExpectedTask = {
   step: { number: string; text: string; status: string } | null;
   updated: string;
   archived: string | null;
+  onOtherMachine: boolean;
   parent: { slug: string; elsewhere: boolean; repo: string | null } | null;
   children: { slug: string; status: string; repo: string | null }[];
   dependsOn: { slug: string; repo: string | null; done: boolean }[];
@@ -60,6 +61,7 @@ type ExpectedRow = {
   labels: string[];
   designRefs?: string[] | 'none';
   parent?: { slug: string; main?: string };
+  children?: { slug: string; main?: string }[];
   updated: string;
   goal: string;
   next: string;
@@ -148,6 +150,7 @@ describe('buildBoards', () => {
           step: { number: '2', text: 'Write the tests', status: 'in progress' },
           updated: '2026-11-24T10:00:00Z',
           archived: null,
+          onOtherMachine: false,
           parent: null,
           children: [],
           dependsOn: [],
@@ -345,6 +348,44 @@ describe('buildBoards', () => {
       { slug: 'three', status: 'backlog', repo: null },
       { slug: 'far-kid', status: 'active', repo: 'github.com/other/repo' },
     ]);
+  });
+
+  describe("a parent's children", () => {
+    const kid = (slug: string, more: Partial<BoardRow> = {}) => row(slug, { parent: { slug: 'epic', main: CHECKOUT }, ...more });
+    const childSlugs = (board: TaskBoard) => taskOf(board, 'epic').children.map((c) => c.slug);
+
+    test("come in the order of the parent row's children, then the ones it does not name, by repo and slug", () => {
+      const epic = row('epic', { children: [{ slug: 'cut', main: CHECKOUT }, { slug: 'ask', main: CHECKOUT }] });
+      assert.deepEqual(childSlugs(boardOf([epic, kid('ask'), kid('zed'), kid('cut'), kid('bee')])), ['cut', 'ask', 'bee', 'zed']);
+    });
+
+    test('a parent row with no children field keeps the repo and slug order', () => {
+      assert.deepEqual(childSlugs(boardOf([row('epic'), kid('cut'), kid('ask')])), ['ask', 'cut']);
+    });
+
+    test('a child is matched by slug, and by main where both name one', () => {
+      const epic = row('epic', { children: [{ slug: 'kid', main: '/other' }, { slug: 'kid', main: CHECKOUT }] });
+      const far = kid('kid', { repo: 'github.com/other/repo', main: '/other' });
+      assert.deepEqual(
+        taskOf(boardOf([epic, kid('kid'), far]), 'epic').children.map((c) => c.repo),
+        ['github.com/other/repo', null],
+      );
+      const noMain = row('epic', { children: [{ slug: 'cut' }, { slug: 'ask' }] });
+      assert.deepEqual(childSlugs(boardOf([noMain, kid('ask'), kid('cut')])), ['cut', 'ask'], 'an entry with no main matches by slug');
+    });
+
+    test('a children field that is not a list of named children is ignored, entry by entry', () => {
+      const broken = { ...row('epic'), children: 'cut' } as unknown as BoardRow;
+      assert.deepEqual(childSlugs(boardOf([broken, kid('cut'), kid('ask')])), ['ask', 'cut']);
+      const mixed = { ...row('epic'), children: [{ main: CHECKOUT }, 'ask', { slug: 'cut' }] } as unknown as BoardRow;
+      assert.deepEqual(childSlugs(boardOf([mixed, kid('ask'), kid('cut')])), ['cut', 'ask']);
+    });
+  });
+
+  test('says whether a task is active in a worktree on another machine', () => {
+    const board = boardOf([row('here', { status: 'active' }), row('there', { status: 'active', elsewhere: true, worktree: '/far/wt' })]);
+    assert.equal(taskOf(board, 'here').onOtherMachine, false);
+    assert.equal(taskOf(board, 'there').onOtherMachine, true);
   });
 
   describe('labels', () => {

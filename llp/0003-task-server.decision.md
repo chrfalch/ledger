@@ -405,6 +405,69 @@ Each CLI command that writes is sent to open pages as one `write` event, so a
 printed to the terminal; a write a page asked for is not, because that page
 already has the answer.
 
+### Tree edits on the page
+
+The task panel changes a tree only through the writes above. The CLI
+enforces the tree rules, such as a cycle or a child that already has a
+parent; the page does not repeat them. [observed]
+(web/src/treewrite.ts)
+
+- A task becomes a parent when it gets its first child. So a live task
+  shows its Children section with the add control, also with no children.
+- A new child takes two requests: `POST /tasks/<repo key>`, then
+  `tree/add`. The API has no single write for both. When the new task is
+  made and `tree/add` then fails, the page says that the task was made in
+  the backlog but not added as a child, followed by the error.
+- `tree/depends` gets the whole list each time. A task of the same repo is
+  a bare slug. A task of another repo is `<slug>@<key>`, the key form that
+  the server requires. The list leaves out a dependency on the task itself,
+  since `tree depends` refuses any list that names it, and a dependency
+  whose key differs only in case is not offered again.
+- A 409 with `"needsOperator":true` shows the error text and says that a
+  person must act in Ledger first. A 422 shows the CLI refusal word for
+  word. Any other refusal shows its status and error. A network failure or
+  a body that is not JSON is an error too. An error stays in its section
+  until the next write, a dismissal, or until the panel shows another task.
+  A failure that comes back after the panel moved to another task is not
+  shown.
+- While a request runs, every tree control of the panel is disabled. A
+  second click before the page draws again is ignored.
+- After a write, the page does not fetch the board again. The next
+  `snapshot` event brings the change. The answer to a write comes before
+  that snapshot, because the server waits for the store to settle and then
+  runs `ledger list`. `tree/order` and `tree/depends` replace a whole list.
+  A second write that the page computed from the old board would undo the
+  first. So the section of the write, for that task, stays disabled until
+  the board shows the result: an added child is there, a removed child is
+  gone, the live children are in the order sent, or the dependencies equal
+  the list sent, as a set. A new child counts as added.
+- When the board has not shown the result after 15 seconds, the section is
+  enabled again. It then says that Ledger took the change but the board has
+  not shown it yet.
+- A retired task gets no controls, and neither does a task that is active
+  in a worktree on another machine (`onOtherMachine` on the board task, from
+  `elsewhere` on its row). The server refuses both.
+  Such a task is also not offered as a new child.
+- Each live child of the same repo can move one place up or down. The page
+  sends `tree/order` with every live child, in the new order. Retired
+  children are not named. No child moves while a live child is of another
+  repo, because a tree write cannot name that child. No child moves either
+  while a live child is active on another machine, because the CLI then
+  refuses the whole order.
+- A retired child, and a child active on another machine, have no remove
+  control, because `tree remove` refuses both. [observed] (`removeChildTask`
+  and `refuseElsewhere` in tools/ledger/write.ts, `theTask` in
+  tools/ledger/tasks.ts)
+
+[confirmed] (web/src/treewrite.test.ts)
+
+The board shows children in their stored order. Each `ledger list` row
+gives its `children` as `ledger tree show` orders them, and the board sorts
+a task's children by that list. A child is matched by slug, and also by
+main when both name one. Children that the list does not name come after
+the named ones, by repo and slug. [confirmed] (tests/board.test.ts)
+[observed] (`childrenField` in tools/ledger/cli.ts)
+
 ### Who can reach it
 
 It listens on 127.0.0.1 only. A request whose `Host` header is not
