@@ -827,15 +827,20 @@ tests/ledger-serve-editor.test.ts)
 Then it runs the writes of the fields, then one `notes` write for the note
 changes, one request at a time. It stops at the first write that does not go
 through. There is no rollback, because each write is its own CLI command. So
-the page names the writes that went through before it stopped. A labels
+the page names the write that stopped it, with its error, and the writes that
+went through before it. It never says the write that stopped it saved
+nothing: one CLI command can change the task before it is refused, as
+`notes label add` writes the labels before it registers them. A labels
 write refused after its add went through names the labels it added. A write
 that got no answer may have gone through, so the page says it is not known
-whether that one was saved. Only when no write went through does it say that
-nothing was saved. It reads the task again, so the next Save does not send
-them twice. In the `notes` write, removes go first, highest number first,
-because each remove renumbers the entries after it in its section. A save
+whether that one was saved. It reads the task again, so the next Save does
+not send them twice. If the note sections it reads then differ from those
+the form opened with, it drops the staged note changes that were not sent,
+saying so, as the read before Save does. In the `notes` write, removes go
+first, highest number first, because each remove renumbers the entries
+after it in its section. A save
 whose editor closed before it ended shows its result in a message on the
-page. [confirmed] (`stopLines` in web/src/taskedit.ts,
+page. [confirmed] (`stopLines` and `saveTask` in web/src/taskedit.ts,
 web/src/taskedit.test.ts, web/src/writeapi.test.ts,
 tests/ledger-serve-editor.test.ts) [observed] (web/src/taskeditor.tsx,
 web/src/notices.tsx)
