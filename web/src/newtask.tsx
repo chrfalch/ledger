@@ -17,8 +17,8 @@ export function NewTaskButton(props: Props) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button className="focus-button new-task-button" onClick={() => setOpen(true)}>
-        New task
+      <button className="primary-button new-task-button" onClick={() => setOpen(true)}>
+        <span aria-hidden="true">+</span> New task
       </button>
       {open && <NewTaskDialog {...props} onClose={() => setOpen(false)} />}
     </>

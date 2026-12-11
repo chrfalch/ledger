@@ -7,14 +7,16 @@ import {
   dependencyChoices,
   dependsAfterAdding,
   dependsRequest,
+  parentChoices,
   reflects,
+  setParent,
   type Expected,
   type TaskName,
 } from './treewrite.ts';
 import { pageClient, type WriteRequest } from './writeapi.ts';
 import { useWrites, WriteNotice, type Writes } from './writestate.tsx';
 
-type Section = 'waits' | 'children';
+type Section = 'parent' | 'waits' | 'children';
 
 export interface TreeEdit extends Writes<Section, Expected> {
   /** Ledger's key of the repo of the task shown. */
@@ -110,6 +112,41 @@ export function AddChild({ edit, task, board }: { edit: TreeEdit; task: BoardTas
       )}
       <button className="tree-edit-button quiet" disabled={held} onClick={() => setMaking(true)}>
         New child task…
+      </button>
+    </div>
+  );
+}
+
+// No slug holds a space, and the empty value is the placeholder's.
+const NO_PARENT = ' ';
+
+/** Moves `task` under another task of the board in one step, or out of its tree. */
+export function SetParent({ edit, task, board }: { edit: TreeEdit; task: BoardTask; board: TaskBoard }) {
+  const [picked, setPicked] = useState('');
+  const choices = parentChoices(board, task);
+  const from = task.parent?.slug ?? null;
+  const valid = (from !== null && picked === NO_PARENT) || choices.some((t) => t.slug === picked);
+  const pickedChoice = valid ? picked : '';
+  if (from === null && choices.length === 0) return null;
+
+  const held = edit.held('parent');
+  const set = async () => {
+    const to = pickedChoice === NO_PARENT ? null : pickedChoice;
+    if (await edit.run('parent', () => setParent(edit.repo, task.slug, from, to), { action: 'parent', parent: to })) setPicked('');
+  };
+  return (
+    <div className="tree-edit">
+      <select aria-label="New parent of this task" value={pickedChoice} disabled={held} onChange={(e) => setPicked(e.target.value)}>
+        <option value="">Move to a parent…</option>
+        {from !== null && <option value={NO_PARENT}>No parent</option>}
+        {choices.map((t) => (
+          <option key={t.slug} value={t.slug}>
+            {t.slug}
+          </option>
+        ))}
+      </select>
+      <button className="tree-edit-button" disabled={held || !pickedChoice} onClick={set}>
+        Set
       </button>
     </div>
   );

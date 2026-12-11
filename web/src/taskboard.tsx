@@ -12,8 +12,8 @@ import { searchCount, searchMark, type SearchMark } from './search.ts';
 import { childColumn, columnShown, toggleColumn, type StatusFilter } from './statusfilter.ts';
 import { CARD_HEIGHT, unblocksOf, waitsFor } from './taskgraph.ts';
 import { threadUrl } from './threadlink.ts';
-import { AddChild, AddDependency, MoveButtons, RemoveButton, useTreeEdit, WriteStatus } from './treeedit.tsx';
-import { canEditTree, canReorder, dependsAfterRemoving, dependsRequest, moveChild, orderChildrenRequest, removeChildRequest, type TaskName } from './treewrite.ts';
+import { AddChild, AddDependency, MoveButtons, RemoveButton, SetParent, useTreeEdit, WriteStatus } from './treeedit.tsx';
+import { canEditTree, canReorder, canSetParent, dependsAfterRemoving, dependsRequest, moveChild, orderChildrenRequest, removeChildRequest, type TaskName } from './treewrite.ts';
 
 // six columns in the order a task moves through them
 export const TASK_COLUMNS: { id: TaskColumn; title: string; rule: string; empty: string }[] = [
@@ -672,6 +672,7 @@ export function TaskDetail({ repo, board, boards, machines, selected, onSelect, 
   const waits = waitsFor(task);
   const unblocks = unblocksOf(task, board.tasks);
   const editable = canEditTree(task);
+  const movable = canSetParent(task, board);
   const controls = runControls(task);
   const thread = threadUrl(task);
   const reorderable = canReorder(task.children, board.tasks);
@@ -738,16 +739,22 @@ export function TaskDetail({ repo, board, boards, machines, selected, onSelect, 
             </dd>
           </>
         )}
-        {task.parent && (
+        {(task.parent || movable) && (
           <>
             <dt>Parent</dt>
             <dd>
-              {task.parent.elsewhere ? <code>{task.parent.slug}</code> : slugLink(task.parent.slug)}
-              {task.parent.elsewhere && <span className="muted"> (another repo)</span>}
+              {!task.parent ? <span className="muted">none</span> : task.parent.elsewhere ? <code>{task.parent.slug}</code> : slugLink(task.parent.slug)}
+              {task.parent?.elsewhere && <span className="muted"> (another repo)</span>}
             </dd>
           </>
         )}
       </dl>
+      {movable && (
+        <>
+          <SetParent key={task.slug} edit={edit} task={task} board={board} />
+          <WriteStatus edit={edit} section="parent" />
+        </>
+      )}
       {parked && <p>Parked {parked}</p>}
 
       {(task.machine || thread || task.questionOpen || controls.start || controls.park || controls.resume) && (

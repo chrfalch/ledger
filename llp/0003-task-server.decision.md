@@ -424,6 +424,30 @@ parent; the page does not repeat them. [observed]
   `tree/add`. The API has no single write for both. When the new task is
   made and `tree/add` then fails, the page says that the task was made in
   the backlog but not added as a child, followed by the error.
+- A task moves to a new parent in one step, under the facts of its
+  panel. A live task on this machine gets the control. Its parent now must
+  be of the same repo, and neither retired nor active on another machine,
+  because the server refuses to remove the task from such a parent. The
+  choices are the live tasks of the board on this machine. The task itself,
+  its descendants and its parent now are left out.
+- A move takes two requests: `tree/remove` under the old parent, then
+  `tree/add` under the new one. The remove goes first, because `tree add`
+  refuses a task that has a parent. When the remove fails, nothing else is
+  sent. When the answer to the remove is lost, the page says it is not
+  known whether the task was removed, that it was not added under the new
+  parent, and to check the board. When the add then fails, the page says
+  that the task was removed from the old parent's tree, was not added under
+  the new one, and has no parent now, followed by the error. When the
+  answer to the add is lost, the page says it is not known whether the task
+  was added, and to check the board. "No parent" sends only `tree/remove`.
+- A move whose add fails, or whose add answer is lost, after its remove
+  went through still changed the tree. So the move control stays disabled,
+  as after a write that went through, until the board shows the task out
+  of its old parent's tree. It waits for that, not for no parent, because a
+  lost add may have gone through. The error shows meanwhile. After 15
+  seconds the control is enabled again, and the error stays. A move whose
+  remove answer is lost holds nothing, since nothing is known to have
+  changed.
 - `tree/depends` gets the whole list each time. A task of the same repo is
   a bare slug. A task of another repo is `<slug>@<key>`, the key form that
   the server requires. The list leaves out a dependency on the task itself,
@@ -445,8 +469,9 @@ parent; the page does not repeat them. [observed]
   A second write that the page computed from the old board would undo the
   first. So the section of the write, for that task, stays disabled until
   the board shows the result: an added child is there, a removed child is
-  gone, the live children are in the order sent, or the dependencies equal
-  the list sent, as a set. A new child counts as added.
+  gone, the live children are in the order sent, the dependencies equal
+  the list sent, as a set, or the moved task is under the parent sent. A
+  new child counts as added.
 - When the board has not shown the result after 15 seconds, the section is
   enabled again. It then says that Ledger took the change but the board has
   not shown it yet.
@@ -867,8 +892,9 @@ as no key.
 The detail panel has an Edit button on every task that is not retired. It
 turns the panel into the task's editor: its goal, kind, labels, requirements,
 next step, park or block, and its decisions, constraints, questions and
-notes. A New task button in the toolbar makes a backlog task. [observed]
-(web/src/taskeditor.tsx, web/src/newtask.tsx) The calls below were made on
+notes. A New task button in the toolbar makes a backlog task. It is a
+filled button with a plus, so it stands out from the tabs and toggles beside
+it. [observed] (web/src/taskeditor.tsx, web/src/newtask.tsx) The calls below were made on
 2026-12-11.
 
 `ledger show --json` gives a `record` field with the fields a person can
@@ -967,8 +993,10 @@ shows `/ledger:retire <slug>` to copy. For every backlog task it offers
 Discard, after a confirm step, a task of a legacy Markdown ledger too, by the
 board's status, as it has no record. The page does not judge whether the ledger is
 empty: `ledger task discard` refuses one that is not, and the page shows that
-refusal. [observed] (`deleteAction` in web/src/taskedit.ts,
-web/src/taskeditor.tsx)
+refusal. A backlog task also shows Discard next to Edit in the panel, so
+it can be deleted without opening the editor. It asks for the same
+confirmation as the editor's Delete section. [observed] (`deleteAction` in
+web/src/taskedit.ts, `DiscardControl` in web/src/taskeditor.tsx)
 
 Web code may import rules from modules in tools/ that import nothing from
 `node:`: tools/ledger/labels.ts, requires.ts and kinds.ts. So the page and the

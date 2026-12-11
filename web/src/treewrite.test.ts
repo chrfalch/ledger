@@ -7,6 +7,7 @@ import {
   addNewChild,
   canEditTree,
   canReorder,
+  canSetParent,
   childChoices,
   dependencyChoices,
   dependsAfterAdding,
@@ -14,8 +15,10 @@ import {
   dependsRequest,
   moveChild,
   orderChildrenRequest,
+  parentChoices,
   reflects,
   removeChildRequest,
+  setParent,
 } from './treewrite.ts';
 
 const REPO = 'github.com/me/app';
@@ -36,6 +39,7 @@ const task = (slug: string, { status = 'backlog', parent = null, children = [], 
 const child = (slug: string, status = 'active', repo: string | null = null) => ({ slug, status, repo });
 const dep = (slug: string, repo: string | null = null, done = false) => ({ slug, repo, done });
 const parentIs = (slug: string) => ({ slug, elsewhere: false, repo: null });
+const parentElsewhere = (slug: string) => ({ slug, elsewhere: true, repo: OTHER });
 
 type Sent = { url: string; body: unknown };
 
@@ -116,6 +120,68 @@ describe('addNewChild', () => {
       outcome: 'needsOperator',
       error: 'add-tests was made in the backlog, but it was not added as a child of fix-login: Exit 6.',
     });
+  });
+});
+
+describe('setParent', () => {
+  const at = (slug: string, write: 'add' | 'remove') => `tasks/${encodeURIComponent(REPO)}/${slug}/tree/${write}`;
+
+  test('removes the task from its parent, then adds it under the new one, in that order', async () => {
+    const client = fakeClient(OK, OK);
+    assert.equal((await setParent(REPO, 'add-tests', 'old-epic', 'new-epic', client)).outcome, 'ok');
+    assert.deepEqual(client.sent, [
+      { url: at('old-epic', 'remove'), body: { child: 'add-tests' } },
+      { url: at('new-epic', 'add'), body: { child: 'add-tests' } },
+    ]);
+  });
+
+  test('a refused remove adds nothing, and its answer comes back as is', async () => {
+    const client = fakeClient(json(422, { ok: false, error: 'old-epic is retired.' }));
+    assert.deepEqual(await setParent(REPO, 'add-tests', 'old-epic', 'new-epic', client), { outcome: 'refused', status: 422, error: 'old-epic is retired.' });
+    assert.equal(client.sent.length, 1);
+  });
+
+  test('when the answer to the remove is lost, it says it is not known whether the task was removed, adds nothing, and says to check the board', async () => {
+    const client = fakeClient({ status: 502, body: '<html>Bad gateway</html>' });
+    assert.deepEqual(await setParent(REPO, 'add-tests', 'old-epic', 'new-epic', client), {
+      outcome: 'failed',
+      error: "It is not known whether add-tests was removed from old-epic's tree, so it was not added under new-epic: ledger serve sent an answer the page cannot read (HTTP 502). Check the board.",
+    });
+    assert.equal(client.sent.length, 1);
+  });
+
+  test('when the add is refused after the remove, it says the task has no parent now, and that it left its old parent', async () => {
+    const client = fakeClient(OK, json(422, { ok: false, error: 'new-epic is retired.' }));
+    assert.deepEqual(await setParent(REPO, 'add-tests', 'old-epic', 'new-epic', client), {
+      outcome: 'refused',
+      status: 422,
+      error: "add-tests was removed from old-epic's tree, but it was not added under new-epic, so it has no parent now: new-epic is retired.",
+      changed: { action: 'left', parent: 'old-epic' },
+    });
+  });
+
+  test('when the answer to the add is lost after the remove, it says it is not known whether the task was added, to check the board, and that it left its old parent', async () => {
+    const client = fakeClient(OK, { status: 502, body: '<html>Bad gateway</html>' });
+    assert.deepEqual(await setParent(REPO, 'add-tests', 'old-epic', 'new-epic', client), {
+      outcome: 'failed',
+      error: "add-tests was removed from old-epic's tree, but it is not known whether it was added under new-epic: ledger serve sent an answer the page cannot read (HTTP 502). Check the board.",
+      changed: { action: 'left', parent: 'old-epic' },
+    });
+  });
+
+  test('a task with no parent is only added, and a failed add comes back as is', async () => {
+    const ok = fakeClient(OK);
+    assert.equal((await setParent(REPO, 'add-tests', null, 'new-epic', ok)).outcome, 'ok');
+    assert.deepEqual(ok.sent, [{ url: at('new-epic', 'add'), body: { child: 'add-tests' } }]);
+
+    const refused = fakeClient(json(422, { ok: false, error: 'Would make a cycle.' }));
+    assert.deepEqual(await setParent(REPO, 'add-tests', null, 'new-epic', refused), { outcome: 'refused', status: 422, error: 'Would make a cycle.' });
+  });
+
+  test('no new parent only removes', async () => {
+    const client = fakeClient(OK);
+    assert.equal((await setParent(REPO, 'add-tests', 'old-epic', null, client)).outcome, 'ok');
+    assert.deepEqual(client.sent, [{ url: at('old-epic', 'remove'), body: { child: 'add-tests' } }]);
   });
 });
 
@@ -251,6 +317,26 @@ describe('reflects', () => {
     assert.equal(reflects(task('x'), REPO, { action: 'depends', on: [] }), true);
   });
 
+  test('parent: once the task is under the parent sent, or under none for null', () => {
+    const under = task('kid', { parent: parentIs('epic') });
+    assert.equal(reflects(under, REPO, { action: 'parent', parent: 'epic' }), true);
+    assert.equal(reflects(under, REPO, { action: 'parent', parent: 'other' }), false);
+    assert.equal(reflects(under, REPO, { action: 'parent', parent: null }), false);
+    assert.equal(reflects(task('kid'), REPO, { action: 'parent', parent: null }), true);
+    assert.equal(reflects(task('kid'), REPO, { action: 'parent', parent: 'epic' }), false);
+  });
+
+  test('parent does not take a parent of another repo with the slug', () => {
+    assert.equal(reflects(task('kid', { parent: parentElsewhere('epic') }), REPO, { action: 'parent', parent: 'epic' }), false);
+  });
+
+  test('left: once the task is under no parent, or under another one', () => {
+    assert.equal(reflects(task('kid', { parent: parentIs('epic') }), REPO, { action: 'left', parent: 'epic' }), false);
+    assert.equal(reflects(task('kid'), REPO, { action: 'left', parent: 'epic' }), true);
+    assert.equal(reflects(task('kid', { parent: parentIs('other') }), REPO, { action: 'left', parent: 'epic' }), true);
+    assert.equal(reflects(task('kid', { parent: parentElsewhere('epic') }), REPO, { action: 'left', parent: 'epic' }), true);
+  });
+
   test('depends: the key of another repo matches in any case, as the board compares keys', () => {
     const upper = task('x', { dependsOn: [dep('auth', 'GitHub.com/Acme/API')] });
     assert.equal(reflects(upper, REPO, { action: 'depends', on: [`auth@${OTHER}`] }), true);
@@ -292,6 +378,58 @@ describe('choices', () => {
   test('a board with nothing to offer is left out', () => {
     const me = task('fix-login', { dependsOn: [dep('auth', OTHER)] });
     assert.deepEqual(dependencyChoices({ [REPO]: { tasks: [me] }, [OTHER]: { tasks: [task('auth')] } }, REPO, me), []);
+  });
+});
+
+describe('parentChoices', () => {
+  test('a parent can be a live task of the board on this machine, not the task, a descendant of it, or its parent now', () => {
+    const top = task('top', { children: [child('mid')] });
+    const mid = task('mid', { parent: parentIs('top'), children: [child('kid'), child('far-kid', 'active', OTHER)] });
+    const kid = task('kid', { parent: parentIs('mid'), children: [child('grandkid')] });
+    const grandkid = task('grandkid', { parent: parentIs('kid') });
+    const tasks = [
+      task('zeta'),
+      top,
+      mid,
+      kid,
+      grandkid,
+      task('far-kid'),
+      task('done', { status: 'retired' }),
+      task('away', { status: 'active', onOtherMachine: true }),
+      task('alpha', { parent: parentIs('top') }),
+    ];
+    assert.deepEqual(
+      parentChoices({ tasks }, mid).map((t) => t.slug),
+      ['zeta', 'far-kid', 'alpha'],
+    );
+  });
+
+  test('a task under a parent of another repo can move under a task of this board with that slug', () => {
+    const kid = task('kid', { parent: parentElsewhere('epic') });
+    assert.deepEqual(
+      parentChoices({ tasks: [kid, task('epic')] }, kid).map((t) => t.slug),
+      ['epic'],
+    );
+  });
+});
+
+describe('canSetParent', () => {
+  const board = { tasks: [task('epic'), task('old', { status: 'retired' }), task('away', { status: 'active', onOtherMachine: true })] };
+
+  test('a live task on this machine with no parent, or a parent this machine can change, can move', () => {
+    assert.equal(canSetParent(task('kid'), board), true);
+    assert.equal(canSetParent(task('kid', { parent: parentIs('epic') }), board), true);
+  });
+
+  test('not a retired task, or one active on another machine', () => {
+    assert.equal(canSetParent(task('kid', { status: 'retired' }), board), false);
+    assert.equal(canSetParent(task('kid', { status: 'active', onOtherMachine: true }), board), false);
+  });
+
+  test('not while its parent is of another repo, retired, or active on another machine, as the server refuses the remove', () => {
+    assert.equal(canSetParent(task('kid', { parent: parentElsewhere('epic') }), board), false);
+    assert.equal(canSetParent(task('kid', { parent: parentIs('old') }), board), false);
+    assert.equal(canSetParent(task('kid', { parent: parentIs('away') }), board), false);
   });
 });
 

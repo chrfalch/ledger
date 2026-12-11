@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ApiFailure, ApiResult } from './writeapi.ts';
-import { PENDING_MS, pendingKey, sectionView, settledKeys, type Notice, type Pending, type Shows, type Status } from './writestate.ts';
+import { PENDING_MS, pendingKey, sectionView, settledKeys, waitAfter, type ChangedFailure, type Notice, type Pending, type Shows, type Status } from './writestate.ts';
 
 export interface Writes<S, E> {
   /** Whether a section's controls are held: a write runs, or the board does not show the section's last write yet. */
   held: (section: S) => boolean;
-  /** Runs one write, unless one runs already; false when it did not go through. */
-  run: (section: S, write: () => Promise<ApiResult>, expected: E) => Promise<boolean>;
+  /** Runs one write, unless one runs already; false when it did not go through, also when a part of it did. */
+  run: (section: S, write: () => Promise<ApiResult | ChangedFailure<E>>, expected: E) => Promise<boolean>;
   /** What a section shows under its controls. */
   status: (section: S) => Status<S>;
   dismiss: () => void;
@@ -62,7 +62,7 @@ export function useWrites<T extends { slug: string }, S extends string, E>(tasks
     runningNow.current = true;
     setRunning({ slug, section });
     setNotice(undefined);
-    let result: ApiResult;
+    let result: ApiResult | ChangedFailure<E>;
     try {
       result = await write();
     } finally {
@@ -70,21 +70,21 @@ export function useWrites<T extends { slug: string }, S extends string, E>(tasks
       setRunning(undefined);
     }
     if (!mounted.current) return result.outcome === 'ok';
-    if (result.outcome !== 'ok') {
-      if (slugNow.current === slug) setNotice({ section, failure: result });
-      return false;
-    }
+    if (result.outcome !== 'ok' && slugNow.current === slug) setNotice({ section, failure: result });
+    const wait = waitAfter(result, expected);
+    if (wait === undefined) return false;
     const key = pendingKey(slug, section);
     clearTimeout(timers.current.get(key));
     timers.current.set(
       key,
       setTimeout(() => {
         end([key]);
-        if (slugNow.current === slug) setNotice({ section, stale: true });
+        // A failure's error says more than that the board is behind.
+        if (slugNow.current === slug && !wait.failed) setNotice({ section, stale: true });
       }, PENDING_MS),
     );
-    setPending((now) => new Map(now).set(key, { slug, section, expected }));
-    return true;
+    setPending((now) => new Map(now).set(key, { slug, section, ...wait }));
+    return result.outcome === 'ok';
   };
 
   return {

@@ -1208,10 +1208,12 @@ details .items { margin-top: 8px; }
 .nest-count { position: absolute; bottom: 4px; right: 12px; font-size: 10.5px; }
 
 /* The task editor and the new-task form. */
-.detail-actions { display: flex; gap: 8px; margin: -2px 0 12px; }
+.detail-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: -2px 0 12px; }
 .detail-actions .focus-button,
 .new-task-button { margin: 0; }
-.new-task-button { flex: none; }
+.detail-actions .danger-button { padding: 3px 10px; }
+.detail-actions .confirm-box { flex: 1 0 100%; }
+.new-task-button { flex: none; white-space: nowrap; }
 .editor-body { display: flex; flex-direction: column; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .edit-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .edit-label {

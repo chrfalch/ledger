@@ -1,5 +1,6 @@
 import type { BoardTask } from '../../tools/ledger/board.ts';
 import { pageClient, taskPath, type ApiResult, type TaskClient, type WriteRequest } from './writeapi.ts';
+import type { ChangedFailure } from './writestate.ts';
 
 // @ref LLP 0003#tree-edits-on-the-page — the page changes a tree only through the write API; the CLI enforces the rules.
 
@@ -29,6 +30,35 @@ export async function addNewChild(repo: string, parent: string, task: { slug: st
       ? `${slug} was made in the backlog, but it is not known whether it was added as a child of ${parent}: ${added.error} Check the board.`
       : `${slug} was made in the backlog, but it was not added as a child of ${parent}: ${added.error}`;
   return { ...added, error };
+}
+
+/**
+ * Moves `task` from the parent `from` to `to`, either null for none. The API has no single write for a move, and tree add
+ * refuses a task that has a parent, so the remove goes first. An add that fails after the remove still changed the tree.
+ */
+export async function setParent(
+  repo: string,
+  task: string,
+  from: string | null,
+  to: string | null,
+  client: Pick<TaskClient, 'post'> = pageClient,
+): Promise<ApiResult | ChangedFailure<Expected>> {
+  if (from !== null) {
+    const removed = await client.post(removeChildRequest(repo, from, task));
+    if (removed.outcome === 'failed') {
+      const unadded = to === null ? '' : `, so it was not added under ${to}`;
+      return { ...removed, error: `It is not known whether ${task} was removed from ${from}'s tree${unadded}: ${removed.error} Check the board.` };
+    }
+    if (removed.outcome !== 'ok' || to === null) return removed;
+  }
+  if (to === null) return { outcome: 'ok', data: {} };
+  const added = await client.post(addChildRequest(repo, to, task));
+  if (added.outcome === 'ok' || from === null) return added;
+  const error =
+    added.outcome === 'failed'
+      ? `${task} was removed from ${from}'s tree, but it is not known whether it was added under ${to}: ${added.error} Check the board.`
+      : `${task} was removed from ${from}'s tree, but it was not added under ${to}, so it has no parent now: ${added.error}`;
+  return { ...added, error, changed: { action: 'left', parent: from } };
 }
 
 const isLive = ({ status }: { status: string }) => status !== 'retired';
@@ -77,7 +107,13 @@ export function dependsAfterAdding(task: Waiting, repo: string, added: TaskName)
 }
 
 /** What a write that went through should change, for `reflects` to find on the board; a new child is an `add`. */
-export type Expected = { action: 'add' | 'remove'; child: string } | { action: 'order'; children: string[] } | { action: 'depends'; on: string[] };
+export type Expected =
+  | { action: 'add' | 'remove'; child: string }
+  | { action: 'order'; children: string[] }
+  | { action: 'depends'; on: string[] }
+  | { action: 'parent'; parent: string | null }
+  /** The task is no longer under `parent`: what a move whose add failed after its remove changed. */
+  | { action: 'left'; parent: string };
 
 /** A dependency name with its repo key in lower case, as the board compares keys. */
 const comparable = (name: string) => {
@@ -89,7 +125,7 @@ const comparable = (name: string) => {
  * Whether the board's `task` shows a write's result yet. A write's answer comes before the snapshot that carries it, and
  * tree order and tree depends replace a whole list, so a write from the board as it was would undo the one before.
  */
-export function reflects(task: Pick<BoardTask, 'slug' | 'children' | 'dependsOn'>, repo: string, expected: Expected): boolean {
+export function reflects(task: Pick<BoardTask, 'slug' | 'parent' | 'children' | 'dependsOn'>, repo: string, expected: Expected): boolean {
   switch (expected.action) {
     case 'add':
     case 'remove':
@@ -103,6 +139,10 @@ export function reflects(task: Pick<BoardTask, 'slug' | 'children' | 'dependsOn'
       const sent = new Set(expected.on.map(comparable));
       return shown.size === sent.size && [...sent].every((name) => shown.has(name));
     }
+    case 'parent':
+      return expected.parent === null ? task.parent === null : task.parent !== null && !task.parent.elsewhere && task.parent.slug === expected.parent;
+    case 'left':
+      return task.parent === null || task.parent.elsewhere || task.parent.slug !== expected.parent;
   }
 }
 
@@ -123,6 +163,33 @@ export function childChoices<T extends TreeTask>(board: { tasks: readonly T[] },
     up = bySlug.get(up.slug)?.parent ?? null;
   }
   return board.tasks.filter((t) => canEditTree(t) && t.parent === null && !taken.has(t.slug));
+}
+
+/** The tasks of the board that `task` can move under: live, on this machine, and not `task`, a descendant of it, or its parent now. */
+export function parentChoices<T extends TreeTask>(board: { tasks: readonly T[] }, task: TreeTask): T[] {
+  const bySlug = new Map(board.tasks.map((t) => [t.slug, t]));
+  const taken = new Set([task.slug]);
+  const below = [task];
+  for (let next = below.pop(); next; next = below.pop()) {
+    for (const c of next.children) {
+      if (c.repo !== null || taken.has(c.slug)) continue;
+      taken.add(c.slug);
+      const shown = bySlug.get(c.slug);
+      if (shown) below.push(shown);
+    }
+  }
+  if (task.parent && !task.parent.elsewhere) taken.add(task.parent.slug);
+  return board.tasks.filter((t) => canEditTree(t) && !taken.has(t.slug));
+}
+
+/** Whether `task` can move to another parent: the server refuses to remove it from a parent of another repo, a retired one, or one active on another machine. */
+export function canSetParent(task: TreeTask, board: { tasks: readonly TreeTask[] }): boolean {
+  if (!canEditTree(task)) return false;
+  const { parent } = task;
+  if (parent === null) return true;
+  if (parent.elsewhere) return false;
+  const shown = board.tasks.find((t) => t.slug === parent.slug);
+  return shown === undefined || canEditTree(shown);
 }
 
 /** The live tasks of every board that `task` of `repo` could wait for, by repo, its own first. */
