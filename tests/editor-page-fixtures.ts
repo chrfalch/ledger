@@ -52,6 +52,7 @@ const blankRecord = (status: 'active' | 'backlog', goal: string): Stored => ({
   notes: [],
   parkedReason: null,
   blockedOn: null,
+  place: status,
 });
 
 const json = (value: unknown, code = 0): CliRun => ({ code, stdout: JSON.stringify(value), stderr: '' });

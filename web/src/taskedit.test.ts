@@ -37,6 +37,7 @@ const record = (fields: Partial<TaskRecord> = {}): TaskRecord => ({
   notes: [],
   parkedReason: null,
   blockedOn: null,
+  place: 'active',
   ...fields,
 });
 
@@ -547,7 +548,7 @@ describe('failureMessage', () => {
   });
 
   test('an unavailable task gives its reason', () => {
-    assert.equal(failureMessage({ outcome: 'unavailable', error: 'Old ledger.' }), 'Old ledger.');
+    assert.equal(failureMessage({ outcome: 'unavailable', reason: 'legacy', error: 'Old ledger.' }), 'Old ledger.');
   });
 
   test('each message is one line', () => {

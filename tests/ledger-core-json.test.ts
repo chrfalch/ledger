@@ -271,6 +271,7 @@ test('show --json gives the editable fields of a parked task, in stored order wi
     notes: [{ text: 'First note.', number: 1, removable: true }, { text: 'Second note.', number: 2, removable: true }],
     parkedReason: 'Waiting for design',
     blockedOn: null,
+    place: 'active',
   });
 });
 
@@ -292,7 +293,21 @@ test('show --json gives empty arrays and nulls for a bare backlog record', async
     notes: [],
     parkedReason: null,
     blockedOn: null,
+    place: 'backlog',
   });
+});
+
+test('show --json gives where the record is kept, so a live task whose slug reads as an archive name shows as the archive copy it opens', async (t) => {
+  const { h, app, addTask } = setup(t);
+  const store = fileStore(ledgerPaths(h));
+  addTask({ slug: 'live' });
+  store.backlog.write(repoKeyOf(app), 'later', '# Task ledger — later\n');
+  archivedTask(h, app, '2026-10-01', { slug: 'old' }, 'old', { store });
+  store.backlog.write(repoKeyOf(app), '2026-10-01-old', '# Task ledger — 2026-10-01-old\n');
+  const placeOf = async (slug: string) => (done(await json(h, app, 'show', slug, '--no-pr-check')).record as { place: unknown } | null | undefined)?.place;
+  assert.equal(await placeOf('live'), 'active');
+  assert.equal(await placeOf('later'), 'backlog');
+  assert.equal(await placeOf('2026-10-01-old'), 'archive');
 });
 
 test('show --json marks a copied heading among the notes as not removable, as notes remove refuses it', async (t) => {

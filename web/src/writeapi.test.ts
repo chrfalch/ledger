@@ -34,6 +34,7 @@ const record: TaskRecord = {
   notes: [{ text: 'Check the callback.', number: 1, removable: true }],
   parkedReason: null,
   blockedOn: null,
+  place: 'backlog',
 };
 
 const PARK: TaskWrite = { word: 'park', body: { reason: 'Waiting for design' } };
@@ -52,6 +53,7 @@ describe('read', () => {
     const { fetch } = stubFetch({ status: 200, body: { ok: true, text: '#', record: null } });
     const read = await taskClient(fetch).read(TASK);
     assert.equal(read.outcome, 'unavailable');
+    assert.equal(read.outcome === 'unavailable' && read.reason, 'legacy');
     assert.match(read.outcome === 'unavailable' ? read.error : '', /ledger CLI/);
   });
 
@@ -60,9 +62,13 @@ describe('read', () => {
     assert.equal((await taskClient(fetch).read(TASK)).outcome, 'failed');
   });
 
-  test('a retired task is refused with the status and error of the server', async () => {
-    const { fetch } = stubFetch({ status: 404, body: { ok: false, error: 'fix-login is retired.' } });
-    assert.deepEqual(await taskClient(fetch).read(TASK), { outcome: 'refused', status: 404, error: 'fix-login is retired.' });
+  test('an archived copy, which the server reads like any task, is unavailable, as the writes go to the live task', async () => {
+    const { fetch } = stubFetch({ status: 200, body: { ok: true, text: '#', record: { ...record, place: 'archive' } } });
+    assert.deepEqual(await taskClient(fetch).read(TASK), {
+      outcome: 'unavailable',
+      reason: 'archived',
+      error: 'This is an archived copy of the task, so it cannot be changed or deleted here.',
+    });
   });
 
   test('a slug with characters a path cannot hold is encoded', async () => {

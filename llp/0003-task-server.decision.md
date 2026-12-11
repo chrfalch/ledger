@@ -904,6 +904,15 @@ are a convenience and not complete, as it leaves the slug and goal of a new
 child, and a kind the task's current stage does not allow, to the CLI, whose
 refusal it shows. [observed] (`addNewChild` in web/src/treewrite.ts,
 `draftWrites` in web/src/taskedit.ts, `editTask` in tools/ledger/write.ts)
+A task whose next step starts with the legacy `Parked: <date> — <reason>`
+marker loses that line of its next step when it is unparked, as the CLI's own
+unpark drops the line its status is read from; the page only calls it.
+[observed] (`unpark` in tools/ledger/edit.ts, `parseParked` in
+tools/ledger/format.ts) Two identical `- requires:` lines show as one, so the
+page cannot remove one of them alone. [observed] (`draftOf` in
+web/src/taskedit.ts) A discard whose CLI process is killed after it deleted
+the task can be shown as not deleted. [inferred] (`discardProblem` in
+web/src/taskedit.ts)
 
 ### Kept running by launchd
 

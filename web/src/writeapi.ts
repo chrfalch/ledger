@@ -50,8 +50,11 @@ export type ApiFailure =
 
 export type ApiResult<T = WriteOutput> = { outcome: 'ok'; data: T } | ApiFailure;
 
-/** A task the page cannot edit: its ledger is legacy Markdown, so the server gives no record. */
-export type Unavailable = { outcome: 'unavailable'; error: string };
+/**
+ * A task the page cannot edit: its ledger is legacy Markdown, so the server gives no record, or the server read an
+ * archived copy, while each write goes to the live task.
+ */
+export type Unavailable = { outcome: 'unavailable'; reason: 'legacy' | 'archived'; error: string };
 
 export type TaskRead = ApiResult<TaskRecord> | Unavailable;
 
@@ -120,10 +123,12 @@ export function taskClient(fetchFn: Fetch = (url, init) => fetch(url, init)): Ta
       if (result.outcome !== 'ok') return result;
       const { record } = result.data;
       if (record === null) {
-        return { outcome: 'unavailable', error: `${task.slug} has a ledger in the old Markdown form, so the page cannot change it. Change it with the ledger CLI.` };
+        return { outcome: 'unavailable', reason: 'legacy', error: `${task.slug} has a ledger in the old Markdown form, so the page cannot change it. Change it with the ledger CLI.` };
       }
+      if (!isRecord(record)) return { outcome: 'failed', error: `ledger serve sent no record of ${task.slug}.` };
+      if (record.place === 'archive') return { outcome: 'unavailable', reason: 'archived', error: 'This is an archived copy of the task, so it cannot be changed or deleted here.' };
       // The page trusts the record its own server sends, as it trusts the boards.
-      return isRecord(record) ? { outcome: 'ok', data: record as TaskRecord } : { outcome: 'failed', error: `ledger serve sent no record of ${task.slug}.` };
+      return { outcome: 'ok', data: record as TaskRecord };
     },
     write,
     async writeAll(task, writes) {

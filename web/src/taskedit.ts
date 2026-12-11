@@ -192,7 +192,7 @@ export function rebaseDraft(opened: TaskRecord, draft: TaskDraft, current: TaskR
       next: mine('next'),
       hold: lost === undefined ? hold : now.hold,
     },
-    dropped: lost && droppedHold(lost, current.state),
+    dropped: lost === undefined ? undefined : droppedHold(lost, current.state),
   };
 }
 

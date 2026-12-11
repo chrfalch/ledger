@@ -27,9 +27,33 @@ async function filesUnder(folder: string): Promise<string[]> {
   return nested.flat();
 }
 
-/** A hash of what the page is built from: everything in web/, the Vite config and the locked package versions. */
+const SCRIPT = /\.[cm]?[jt]sx?$/;
+/** The specifier of `from '…'`, `import '…'` and `import('…')`: a type import too, which costs a needless build at most. */
+const IMPORT = /\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(?\s*['"]([^'"]+)['"]/g;
+
+/** The file `specifier` names from `file`: the tools import TypeScript modules by their .js name, as Node.js runs them. */
+function importedFile(file: string, specifier: string): string {
+  const target = path.resolve(path.dirname(file), specifier);
+  return [target, target.replace(/\.js$/, '.ts'), `${target}.ts`, `${target}.tsx`].find((candidate) => existsSync(candidate)) ?? target;
+}
+
+/** `files` and every file their scripts import by a relative path, followed through the imports of each, such as the rule modules of tools/ledger. */
+async function withImports(files: readonly string[]): Promise<string[]> {
+  const reached = new Set(files);
+  // A Set visits what is added to it while it is iterated, so this walks the imports to the end.
+  for (const file of reached) {
+    if (!SCRIPT.test(file) || !existsSync(file)) continue;
+    for (const [, from, imported] of (await readFile(file, 'utf8')).matchAll(IMPORT)) {
+      const specifier = from ?? imported;
+      if (specifier.startsWith('.')) reached.add(importedFile(file, specifier));
+    }
+  }
+  return [...reached];
+}
+
+/** A hash of what the page is built from: everything in web/ and the modules it imports, the Vite config and the locked package versions. */
 async function sourceHash(repo: string): Promise<string> {
-  const files = [...(await filesUnder(path.join(repo, 'web'))), path.join(repo, 'vite.config.ts'), path.join(repo, 'package-lock.json')];
+  const files = await withImports([...(await filesUnder(path.join(repo, 'web'))), path.join(repo, 'vite.config.ts'), path.join(repo, 'package-lock.json')]);
   const hash = createHash('sha256');
   for (const file of files.map((file) => path.relative(repo, file)).sort(byCodeUnit)) {
     hash.update(`${file}\0`);

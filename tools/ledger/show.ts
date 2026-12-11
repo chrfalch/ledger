@@ -82,7 +82,8 @@ const numbered = <T extends object>(entry: T, index: number) => ({ ...entry, num
 /**
  * The fields of `record` a person can change. `status` is where the task is kept, so a backlog task is backlog; `state` is
  * its state as tools/ledger/states.ts moves it, so a parked backlog task is parked. `requires` holds each stored line as it
- * is, one that does not read too, so that a person can see it and remove it.
+ * is, one that does not read too, so that a person can see it and remove it. `place` is where the ledger shown is kept: an
+ * archive copy, which a slug shaped like an archive name opens before the live task, is not the task a write changes.
  */
 export function shownRecord({ record, place }: ShownLedger, ledger: Ledger) {
   if (record === undefined) return null;
@@ -101,6 +102,7 @@ export function shownRecord({ record, place }: ShownLedger, ledger: Ledger) {
     notes: record.notes.map((text, index) => ({ ...numbered({ text }, index), removable: removableNote(text) })),
     parkedReason: status?.value === 'parked' ? (status.detail ?? null) : null,
     blockedOn: status?.value === 'blocked' ? (status.detail ?? null) : null,
+    place,
   };
 }
 

@@ -431,6 +431,43 @@ test('a task that cannot be parked any more, found by the read before Save, lose
   assert.deepEqual(run.writes(), []);
 });
 
+test('a task changed elsewhere whose one edit was a park the form drops says no edit was kept', async (t) => {
+  let shows = 0;
+  const run = editorRunner({
+    answer: (args) => {
+      if (args[0] === 'show' && ++shows === 2) run.setState('fix-login', 'waiting');
+      return undefined;
+    },
+  });
+  const page = await editing(t, run);
+  const form = page.getByRole('form', { name: 'Edit fix-login' });
+  await form.getByRole('radio', { name: 'Parked' }).check();
+  await form.getByRole('textbox', { name: 'Reason' }).fill('Waits for the design.');
+  await form.getByRole('button', { name: 'Save' }).click();
+  const alert = form.getByRole('alert');
+  await alert.getByText('The task changed elsewhere since you opened it, so nothing was saved. The form shows it as it is now.', { exact: true }).waitFor();
+  await alert.getByText('Your park with the reason "Waits for the design." was dropped', { exact: false }).waitFor();
+  assert.equal(await alert.getByText('kept', { exact: false }).count(), 0);
+});
+
+test('a task changed elsewhere whose one edit was a staged note change says no edit was kept', async (t) => {
+  let shows = 0;
+  const run = editorRunner({
+    answer: (args) => {
+      if (args[0] === 'show' && ++shows === 2) run.records.get('fix-login')?.notes.unshift({ text: 'Written by a session.', removable: true });
+      return undefined;
+    },
+  });
+  const page = await editing(t, run);
+  const form = page.getByRole('form', { name: 'Edit fix-login' });
+  await form.getByRole('button', { name: 'Remove note 1' }).click();
+  await form.getByRole('button', { name: 'Save' }).click();
+  const alert = form.getByRole('alert');
+  await alert.getByText('The task changed elsewhere since you opened it, so nothing was saved. The form shows it as it is now.', { exact: true }).waitFor();
+  await alert.getByText('Your note changes were dropped', { exact: false }).waitFor();
+  assert.equal(await alert.getByText('kept', { exact: false }).count(), 0);
+});
+
 test('a labels write whose remove is refused after its add went through lists the added label as saved', async (t) => {
   const run = editorRunner({ answer: (args) => (args[1] === 'label' && args[2] === 'remove' ? refusal('stale is not a label of fix-login.') : undefined) });
   const page = await editing(t, run);
@@ -448,6 +485,18 @@ test('a labels write whose remove is refused after its add went through lists th
       ['notes', 'label', 'remove'],
     ],
   );
+});
+
+test('a task the server reads as an archived copy, as a slug that reads as an archive name opens one, cannot be edited or discarded', async (t) => {
+  const run = editorRunner();
+  const stored = run.records.get('tidy-docs');
+  if (stored) stored.place = 'archive';
+  const page = await opened(t, run, 'tidy-docs');
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByText('This is an archived copy of the task, so it cannot be changed or deleted here.').waitFor();
+  assert.equal(await page.getByRole('form', { name: 'Edit tidy-docs' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Discard' }).count(), 0);
+  assert.deepEqual(run.writes(), []);
 });
 
 test('a backlog task whose ledger has no record can still be discarded, after the same confirm', async (t) => {

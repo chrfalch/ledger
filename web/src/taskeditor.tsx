@@ -18,7 +18,9 @@ import {
   type Hold,
   type NoteChange,
   type NoteSection,
+  type Rebased,
   type SaveResult,
+  type SaveWrites,
   type Tag,
   type TaskDraft,
 } from './taskedit.ts';
@@ -85,7 +87,7 @@ export function EditableTaskDetail({ repo, ...detail }: DetailProps & { repo: st
   return <TaskDetail repo={repo} {...detail} actions={actions} />;
 }
 
-type Loaded = { phase: 'loading' } | { phase: 'failed' | 'unavailable'; message: string } | { phase: 'ready'; record: TaskRecord };
+type Loaded = { phase: 'loading' } | { phase: 'failed'; message: string } | { phase: 'unavailable'; message: string; discardable: boolean } | { phase: 'ready'; record: TaskRecord };
 
 interface EditorProps {
   name: TaskName;
@@ -104,7 +106,9 @@ function TaskEditor({ name, status, onClose, onDeleted }: EditorProps & { status
     void pageClient.read({ repo, slug }).then((read) => {
       if (!current) return;
       if (read.outcome === 'ok') setLoaded({ phase: 'ready', record: read.data });
-      else setLoaded({ phase: read.outcome === 'unavailable' ? 'unavailable' : 'failed', message: failureMessage(read) });
+      // An archived copy is not the task a discard deletes.
+      else if (read.outcome === 'unavailable') setLoaded({ phase: 'unavailable', message: failureMessage(read), discardable: read.reason === 'legacy' });
+      else setLoaded({ phase: 'failed', message: failureMessage(read) });
     });
     return () => {
       current = false;
@@ -134,24 +138,31 @@ function TaskEditor({ name, status, onClose, onDeleted }: EditorProps & { status
               </button>
             )}
           </div>
-          {loaded.phase === 'unavailable' && <DeleteSection name={name} status={status} busy={false} onDeleted={onDeleted} />}
+          {loaded.phase === 'unavailable' && loaded.discardable && <DeleteSection name={name} status={status} busy={false} onDeleted={onDeleted} />}
         </>
       )}
     </aside>
   );
 }
 
+/** Whether `save` would change the task: a save the form refuses is a change the person made too. */
+const changesTask = (save: SaveWrites | string): boolean => typeof save === 'string' || save.fields.length > 0 || save.notes !== undefined;
+
 /**
  * What a person reads of a save that ended, and whether it went wrong. `staged` says the person had note changes staged,
- * and `dropped` names an edit the form could not keep on the task as it is now.
+ * and `rebased` is their draft moved onto the task as it is now, with the edit it could not keep.
  */
-function resultLines(result: SaveResult, staged: boolean, dropped: string | undefined): { lines: string[]; failed: boolean } {
+function resultLines(result: SaveResult, staged: boolean, rebased: Rebased | undefined): { lines: string[]; failed: boolean } {
+  const dropped = rebased?.dropped;
   const droppedLines = dropped === undefined ? [] : [dropped];
   switch (result.outcome) {
     case 'saved':
       return { lines: ['Saved.'], failed: false };
     case 'changed': {
-      const changed = `The task changed elsewhere since you opened it, so nothing was saved. The form shows it as it is now, with your ${dropped === undefined ? '' : 'other '}edits kept.`;
+      // Staged note changes are always dropped here, so only the draft can hold a kept edit.
+      const kept = rebased !== undefined && changesTask(saveWrites(result.record, rebased.draft, []));
+      const others = dropped !== undefined || staged ? 'other ' : '';
+      const changed = `The task changed elsewhere since you opened it, so nothing was saved. The form shows it as it is now${kept ? `, with your ${others}edits kept` : ''}.`;
       return { lines: [changed, ...(staged ? [NOTES_DROPPED] : []), ...droppedLines], failed: true };
     }
     case 'stopped':
@@ -186,7 +197,7 @@ function TaskForm({ name, initial, onClose, onDeleted, onLost }: FormProps) {
 
   const busy = saving || discarding;
   const save = saveWrites(record, draft, noteChanges);
-  const changed = typeof save === 'string' || save.fields.length > 0 || save.notes !== undefined;
+  const changed = changesTask(save);
   const edit = (next: Partial<TaskDraft>) => {
     setDraft((shown) => ({ ...shown, ...next }));
     setMessage(undefined);
@@ -213,7 +224,7 @@ function TaskForm({ name, initial, onClose, onDeleted, onLost }: FormProps) {
     const result = await saveTask(pageClient, name, record, save);
     savingNow.current = false;
     const rebased = result.outcome === 'changed' || result.outcome === 'stopped' ? rebaseDraft(record, draft, result.record) : undefined;
-    const shown = resultLines(result, noteChanges.length > 0, rebased?.dropped);
+    const shown = resultLines(result, noteChanges.length > 0, rebased);
     if (!mounted.current) return postNotice(`${name.slug}: ${shown.lines.join(' ')}`, shown.failed);
     setSaving(false);
     if (result.outcome === 'lost') return onLost(result.message);
