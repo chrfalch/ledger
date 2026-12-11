@@ -31,9 +31,10 @@ Behaviour that only exists between real processes keeps real-process tests:
 - killing a hung `git`;
 - exit codes from the shell script `bin/ledger`.
 
-Those tests form a full run that runs before every PR. One shared set of store
-tests runs against all four stores, so the memory store cannot drift from the
-real ones.
+Those tests form a full run that runs before every PR. The store contract suite
+runs against all four stores, so the memory store cannot drift from the real
+ones. Elsewhere, git storage keeps one real-git test for each git behaviour,
+and ledger logic runs on the memory store (section 5).
 
 ## Motivation
 
@@ -308,6 +309,15 @@ processes. Those are the cases this RFC keeps in the full run:
 - `bin/ledger` itself.
 
 Existing test files move one at a time.
+
+For git storage, the operator decided on 2026-12-11:
+
+- Each distinct git-store behaviour keeps one real-git test.
+- A store row that checks ledger logic, not git, runs on the memory store.
+- A real-git test that only repeats a git behaviour another kept test checks
+  is deleted. A mutation shows the kept test fails when that behaviour breaks.
+- A check of ledger logic in such a test moves to the memory store; it is
+  never deleted with the test.
 
 ### 6. A fake git
 

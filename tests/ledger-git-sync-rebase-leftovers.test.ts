@@ -3,15 +3,11 @@ import test from 'node:test';
 import { hookContextHere, ledgerOkHere } from './ledger-git-fixtures.js';
 import { type Behind, behindOrigin, leaveRebase, unpushedCount, started, assertPulled } from './ledger-git-sync-rebase-shared.js';
 
+// The check reads only head-name, stopped-sha, done and orig-head of a leftover, so one without any of them and one with
+// head-name and orig-head as a rebase that just started writes them take each way through it.
 const LEFTOVERS: [what: string, files: (s: Behind) => Record<string, string>][] = [
   ['an empty rebase-merge', () => ({})],
-  ['only onto', (s) => ({ onto: `${s.origin}\n` })],
-  ['only head-name', (s) => ({ 'head-name': `refs/heads/${s.branch}\n` })],
   ['head-name, onto and orig-head but no todo', (s) => started(s)],
-  [
-    'every file, with a todo of nothing to apply',
-    (s) => ({ ...started(s), 'git-rebase-todo': 'noop\n', 'git-rebase-todo.backup': 'noop\n', interactive: '', quiet: '', msgnum: '0', end: '0' }),
-  ],
 ];
 
 // ----------------------------------------------------------------------------------------------------- leftover cleared
@@ -28,12 +24,11 @@ for (const [what, files] of LEFTOVERS) {
   });
 }
 
-// The pull of session-start clears a leftover by the same check as ledger store sync, so one shape shows it is called.
-const [sessionWhat, sessionFiles] = LEFTOVERS[LEFTOVERS.length - 1];
-
-test(`the session-start pull clears a leftover rebase with ${sessionWhat} when nothing is unpushed, and pulls`, async (t) => {
+// The pull of session-start clears a leftover by the same check as ledger store sync, so one shape shows it is called;
+// it is the one with every file a rebase writes, which the tests above leave out.
+test('the session-start pull clears a leftover rebase with every file, with a todo of nothing to apply when nothing is unpushed, and pulls', async (t) => {
   const s = await behindOrigin(t);
-  leaveRebase(s.b, sessionFiles(s));
+  leaveRebase(s.b, { ...started(s), 'git-rebase-todo': 'noop\n', 'git-rebase-todo.backup': 'noop\n', interactive: '', quiet: '', msgnum: '0', end: '0' });
 
   await hookContextHere(s.b);
 

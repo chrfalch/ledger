@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { ledgerOkHere, remoteFiles, remoteText, type Machine } from './ledger-git-fixtures.js';
-import { parentAndChild, startOnB, backlogKid, archivedKid, activeKid, meterKid, ASKED, syncedMeter } from './ledger-git-sync-rebase-shared.js';
+import { ledgerOkHere, remoteText, type Machine } from './ledger-git-fixtures.js';
+import { parentAndChild, backlogKid, archivedKid, meterKid, ASKED, syncedMeter } from './ledger-git-sync-rebase-shared.js';
 
+// Where the other machine retired or started the task, only the meter log conflicts too, so the sync takes this same
+// union; the moved-ledger tests check what such a move leaves on the remote.
 test('ledger store sync keeps each event both machines appended to the meter log of one task, once, and leaves the ledger as it was', async (t) => {
   const { a, b, bare } = await parentAndChild(t);
   const kid = remoteText(bare, backlogKid);
@@ -15,30 +17,6 @@ test('ledger store sync keeps each event both machines appended to the meter log
 
   assert.deepEqual(await syncedMeter({ a, bare }), ASKED);
   assert.equal(remoteText(bare, backlogKid), kid);
-});
-
-test('ledger store sync keeps the meter events appended here to a backlog task the other machine retired, and its archive copy as that machine made it', async (t) => {
-  const { a, b, bare } = await parentAndChild(t);
-  await ledgerOkHere(b, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T11:00:00Z');
-  await ledgerOkHere(b, 'task', 'retire', 'kid');
-  await ledgerOkHere(b, 'store', 'sync');
-  const archived = remoteText(bare, archivedKid());
-  await ledgerOkHere(a, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T10:00:00Z');
-
-  assert.deepEqual(await syncedMeter({ a, bare }), ASKED);
-  assert.equal(remoteText(bare, archivedKid()), archived);
-  assert.equal(remoteFiles(bare).includes(backlogKid), false);
-});
-
-test('ledger store sync keeps the meter events appended here to a backlog task the other machine started', async (t) => {
-  const { a, b, bare } = await parentAndChild(t);
-  await startOnB(b);
-  await ledgerOkHere(b, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T11:00:00Z');
-  await ledgerOkHere(b, 'store', 'sync');
-  await ledgerOkHere(a, 'task', 'meter', 'question', '--task', 'kid', '--asked', '2030-06-15T10:00:00Z');
-
-  assert.deepEqual(await syncedMeter({ a, bare }), ASKED);
-  assert.ok(remoteFiles(bare).includes(activeKid));
 });
 
 test('ledger store sync keeps each meter event both machines appended to a retired task, while the archive copy both changed keeps the remote bytes', async (t) => {

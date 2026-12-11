@@ -4,34 +4,27 @@ import path from 'node:path';
 import test from 'node:test';
 import { git } from './ledger-core-fixtures.js';
 import { ledgerOkHere, remoteFiles, remoteHead, runHere } from './ledger-git-fixtures.js';
-import { type Behind, behindOrigin, rebaseMerge, leaveRebase, unpushedCount, started, assertRefused } from './ledger-git-sync-rebase-shared.js';
+import { behindOrigin, rebaseMerge, leaveRebase, unpushedCount, started, assertRefused } from './ledger-git-sync-rebase-shared.js';
 
 // A rebase starts only for commits made here, so a rebase that git was stopped in always has a commit not pushed yet.
-const UNPUSHED_LEFTOVERS: [what: string, files: (s: Behind, mine: string) => Record<string, string>][] = [
-  ['an empty rebase-merge', () => ({})],
-  ['orig-head at the branch tip', (s, mine) => started(s, mine)],
-];
+// The leftover tests of nothing unpushed take the other ways through the check that clears it.
+test('ledger store sync clears a leftover rebase with an empty rebase-merge while a ledger commit is not pushed, then pushes the commit', async (t) => {
+  const s = await behindOrigin(t);
+  await ledgerOkHere(s.b, 'task', 'new', 'mine', '--goal', 'Made on B.');
+  assert.equal(unpushedCount(s), 1);
+  leaveRebase(s.b, {});
 
-for (const [what, files] of UNPUSHED_LEFTOVERS) {
-  test(`ledger store sync clears a leftover rebase with ${what} while a ledger commit is not pushed, then pushes the commit`, async (t) => {
-    const s = await behindOrigin(t);
-    await ledgerOkHere(s.b, 'task', 'new', 'mine', '--goal', 'Made on B.');
-    assert.equal(unpushedCount(s), 1);
-    const mine = git(s.b.h, s.b.clone, 'rev-parse', 'HEAD');
-    leaveRebase(s.b, files(s, mine));
+  await ledgerOkHere(s.b, 'store', 'sync');
 
-    await ledgerOkHere(s.b, 'store', 'sync');
-
-    assert.equal(existsSync(rebaseMerge(s.b)), false, 'the leftover rebase is still there');
-    assert.equal(git(s.b.h, s.b.clone, 'symbolic-ref', '--short', 'HEAD'), s.branch);
-    assert.equal(git(s.b.h, s.b.clone, 'status', '--porcelain'), '');
-    assert.equal(git(s.b.h, s.b.clone, 'rev-parse', 'HEAD'), remoteHead(s.b.bare));
-    assert.equal(git(s.b.h, s.b.clone, 'rev-parse', `${remoteHead(s.b.bare)}^`), s.origin);
-    assert.ok(remoteFiles(s.b.bare).some((name) => name.endsWith('/mine.json')), 'the commit made on B is not on the remote');
-    assert.match(await ledgerOkHere(s.b, 'show', 'mine', '--repo', 'app'), /Made on B\./);
-    assert.match(await ledgerOkHere(s.b, 'show', 'later', '--repo', 'app'), /Comes later\./);
-  });
-}
+  assert.equal(existsSync(rebaseMerge(s.b)), false, 'the leftover rebase is still there');
+  assert.equal(git(s.b.h, s.b.clone, 'symbolic-ref', '--short', 'HEAD'), s.branch);
+  assert.equal(git(s.b.h, s.b.clone, 'status', '--porcelain'), '');
+  assert.equal(git(s.b.h, s.b.clone, 'rev-parse', 'HEAD'), remoteHead(s.b.bare));
+  assert.equal(git(s.b.h, s.b.clone, 'rev-parse', `${remoteHead(s.b.bare)}^`), s.origin);
+  assert.ok(remoteFiles(s.b.bare).some((name) => name.endsWith('/mine.json')), 'the commit made on B is not on the remote');
+  assert.match(await ledgerOkHere(s.b, 'show', 'mine', '--repo', 'app'), /Made on B\./);
+  assert.match(await ledgerOkHere(s.b, 'show', 'later', '--repo', 'app'), /Comes later\./);
+});
 
 // ----------------------------------------------------------------------------------------------------- leftover refused
 

@@ -57,7 +57,9 @@ const fleet = (h: string, storage: MatrixStorage) => withStore(h, storage, (stor
 
 // --- the store ---
 
-for (const storage of STORAGES) {
+// The memory store takes the place of git storage, whose fleet settings are the file store's in the clone, but in the
+// test that git storage removes them, as no other test does.
+for (const storage of ['file', 'sqlite', 'memory', 'git'] as const) {
   const skip = storage === 'sqlite' && noSqlite;
 
   test(`${storage} store: the fleet settings read back as written, a write replaces them, and remove removes them`, { skip }, (t) => {
@@ -72,7 +74,7 @@ for (const storage of STORAGES) {
     assert.equal(fleet(h, storage), undefined);
   });
 
-  test(`${storage} store: fleet settings in which the push scan would find a secret, or that are no JSON object, are refused, and the settings there stay`, { skip }, (t) => {
+  if (storage !== 'git') test(`${storage} store: fleet settings in which the push scan would find a secret, or that are no JSON object, are refused, and the settings there stay`, { skip }, (t) => {
     const h = storageHome(t, storage);
     withStore(h, storage, (store) => {
       store.fleet.write({ auto: true }, new Date(T0));
@@ -85,7 +87,7 @@ for (const storage of STORAGES) {
     assert.deepEqual(fleet(h, storage), { writtenAt: T0, dispatch: { auto: true } });
   });
 
-  test(`${storage} store: a write or update of fleet settings that break the dispatch rules as read back is refused, and the settings there stay`, { skip }, (t) => {
+  if (storage !== 'git') test(`${storage} store: a write or update of fleet settings that break the dispatch rules as read back is refused, and the settings there stay`, { skip }, (t) => {
     const h = storageHome(t, storage);
     withStore(h, storage, (store) => {
       store.fleet.write({ auto: true }, new Date(T0));
@@ -104,14 +106,11 @@ for (const storage of STORAGES) {
   });
 }
 
-for (const storage of ['file', 'git'] as const) {
-  test(`${storage} store: a fleet settings file that is no fleet settings fails to read, and names its file`, (t) => {
-    const h = storageHome(t, storage);
-    mkdirSync(path.dirname(fleetFile(h, storage)), { recursive: true });
-    writeFileSync(fleetFile(h, storage), '{"writtenAt": "yesterday", "dispatch": {}}');
-    assert.throws(() => fleet(h, storage), (error) => error instanceof Failure && error.message.includes(fleetFile(h, storage)));
-  });
-}
+test('file store: a fleet settings file that is no fleet settings fails to read, and names its file', (t) => {
+  const h = storageHome(t, 'file');
+  writeFileSync(fleetFile(h, 'file'), '{"writtenAt": "yesterday", "dispatch": {}}');
+  assert.throws(() => fleet(h, 'file'), (error) => error instanceof Failure && error.message.includes(fleetFile(h, 'file')));
+});
 
 test('git store: the fleet settings are never written through a fleet folder that is a symbolic link', (t) => {
   const h = storageHome(t, 'git');
