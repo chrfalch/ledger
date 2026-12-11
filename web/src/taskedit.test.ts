@@ -191,7 +191,7 @@ describe('draftWrites', () => {
 
     test('a valid change beside an invalid one writes nothing', () => assert.equal(typeof edited({ goal: 'Fine.', hold: { state: 'parked', reason: '' } }), 'string'));
 
-    for (const status of ['waiting', 'done', 'lost', 'retired']) {
+    for (const status of ['waiting', 'done', 'lost', 'retired'] as const) {
       test(`a park or block of a ${status} task, beside a goal change, as only an active task can be held`, () => {
         assert.match(refusal(edited({ goal: 'New goal.', hold: { state: 'parked', reason: 'Later.' } }, record({ status }))), new RegExp(status));
         assert.match(refusal(edited({ hold: { state: 'blocked', on: 'design' } }, record({ status }))), new RegExp(status));
