@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
@@ -11,9 +11,16 @@ export const REPO = fileURLToPath(new URL('../', import.meta.url));
 // /usr/bin/git is Apple's launcher: under each new HOME it rewrites xcrun's 70 MB cache through a temp copy (80 ms
 // against 5 ms), and a process stopped in that window leaves the copy in the system temp folder. Full runs filled the disk.
 const REAL_GIT = process.platform === 'darwin' ? spawnSync('xcrun', ['--find', 'git'], { encoding: 'utf8' }).stdout?.trim() : '';
-const PATH_WITHOUT_STUB = [REAL_GIT && path.dirname(REAL_GIT), process.env.PATH ?? ''].filter(Boolean).join(path.delimiter);
 const STUB_ROOT = mkdtempSync(path.join(tmpdir(), 'ledger-claude-stub-'));
 process.on('exit', () => rmSync(STUB_ROOT, { recursive: true, force: true }));
+// Only this Node, first on PATH: a `#!/usr/bin/env node` child skips a version manager's shim, 10 ms of each of thousands
+// of starts. A folder of its own, as the folder of process.execPath may hold a real `claude` installed with npm -g.
+const NODE_DIR = path.join(STUB_ROOT, 'node-bin');
+mkdirSync(NODE_DIR);
+symlinkSync(process.execPath, path.join(NODE_DIR, 'node'));
+const PATH_WITHOUT_STUB = [NODE_DIR, REAL_GIT && path.dirname(REAL_GIT), process.env.PATH ?? ''].filter(Boolean).join(path.delimiter);
+// Node's own default folder; children inherit the variable, where module.enableCompileCache() would reach this process only.
+process.env.NODE_COMPILE_CACHE ??= path.join(tmpdir(), 'node-compile-cache');
 
 // A fake `claude` that answers the two plugin list commands and `plugin configure <id> --json` from per-HOME state, so a
 // marketplace add or remove, plugin install or plugin uninstall changes what later calls report. Like the real CLI, an
