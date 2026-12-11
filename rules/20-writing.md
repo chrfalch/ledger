@@ -12,6 +12,9 @@ as `[#184](https://github.com/<owner>/<repo>/pull/184)`, with the owner and repo
 from the PR's own URL. In replies to the operator, name each task as the link
 `ledger link <slug>` prints; never in a PR, commit or issue.
 
+When the operator asks to review or look at a given PR, start the title of the
+T3 thread for it with the PR number, such as `#2989 Review StyleSheet fallbacks`.
+
 ### Asking the operator
 
 Ask every question with fixed answers, yes/no and "Shall I…?" included, with the
