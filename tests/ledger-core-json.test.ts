@@ -267,7 +267,7 @@ test('show --json gives the editable fields of a parked task, in stored order wi
     decisions: [{ text: 'Keep the old format', reason: 'real ledgers use it', tag: 'observed', number: 1 }],
     constraints: [{ text: 'Keep the CLI stable', source: 'the operator', number: 1 }],
     questions: [{ id: 1, text: 'Which port?', blocks: 2, number: 1 }],
-    notes: [{ text: 'First note.', number: 1 }, { text: 'Second note.', number: 2 }],
+    notes: [{ text: 'First note.', number: 1, removable: true }, { text: 'Second note.', number: 2, removable: true }],
     parkedReason: 'Waiting for design',
     blockedOn: null,
   });
@@ -291,6 +291,21 @@ test('show --json gives empty arrays and nulls for a bare backlog record', async
     parkedReason: null,
     blockedOn: null,
   });
+});
+
+test('show --json marks a copied heading among the notes as not removable, as notes remove refuses it', async (t) => {
+  const { h, app, addTask } = setup(t);
+  const file = addTask({ slug: 'copied', goal: 'Keep child reports.' });
+  done(await json(h, app, 'notes', 'note', 'Own note.', '--task', 'copied'));
+  writeLedgerFile(file, read(file).replace('Own note.\n', 'Own note.\n## Child reports\n'));
+  const shown = done(await json(h, app, 'show', 'copied', '--no-pr-check'));
+  const record = shown.record as { notes: unknown[] };
+  assert.deepEqual(record.notes, [
+    { text: 'Own note.', number: 1, removable: true },
+    { text: '## Child reports', number: 2, removable: false },
+  ]);
+  const refused = await json(h, app, 'notes', 'remove', 'note', '2', '--task', 'copied');
+  assert.notEqual(refused.status, 0);
 });
 
 test('show --json gives the blocker of a blocked task', async (t) => {

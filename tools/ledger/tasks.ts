@@ -132,6 +132,9 @@ export const revivedNote = (date: string, copy: string): string => `${date} revi
 /** The archive copy a note that `revivedNote` wrote names. */
 export const revivedCopy = (note: string): string | undefined => REVIVED.exec(note)?.[1];
 
+/** Whether `ledger notes remove note` takes `note`: it refuses a copied heading and the note that a task revived an archive copy. */
+export const removableNote = (note: string): boolean => !note.startsWith('#') && revivedCopy(note) === undefined;
+
 /**
  * `newest`, the newest archive copy of a backlog ledger's slug in its repo, unless the ledger's `notes` say it revived
  * that copy. A backlog ledger of a retired slug is otherwise a copy that a stuck sync brought back, not a new task.

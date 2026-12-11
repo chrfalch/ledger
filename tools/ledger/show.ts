@@ -8,7 +8,7 @@ import { KNOWN } from './record.js';
 import { withHint } from './migrate-repo-ids.js';
 import { isRepoKey, repoKey, repoLabel } from './repo-key.js';
 import { keyAndAliases, type Archive, type LedgerStore, type StoredLedger } from './store.js';
-import { asActiveTask, findNamedOfOneRepo, findTasks, taskStatus, type Place } from './tasks.js';
+import { asActiveTask, findNamedOfOneRepo, findTasks, removableNote, taskStatus, type Place } from './tasks.js';
 import { currentTask, markMergedDone, type Context, type MergedCheck } from './write.js';
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -91,7 +91,7 @@ export function shownRecord({ record, place }: ShownLedger, ledger: Ledger) {
     decisions: record.decisions.map(numbered),
     constraints: record.constraints.map(numbered),
     questions: record.questions.map(numbered),
-    notes: record.notes.map((text, index) => numbered({ text }, index)),
+    notes: record.notes.map((text, index) => ({ ...numbered({ text }, index), removable: removableNote(text) })),
     parkedReason: status?.value === 'parked' ? (status.detail ?? null) : null,
     blockedOn: status?.value === 'blocked' ? (status.detail ?? null) : null,
   };
