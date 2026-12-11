@@ -178,6 +178,7 @@ export function spawn(home: string, cwd: string, command: string, args: string[]
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
+/** Spawns bin/ledger. Use it only when the test checks process behavior: runInProcess is faster. */
 export function ledger(home: string, cwd: string, ...args: string[]): Ran {
   return spawn(home, cwd, LEDGER_BIN, args);
 }

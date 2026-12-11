@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hookContext, ledgerOk } from './ledger-git-fixtures.js';
+import { hookContextHere, ledgerOkHere } from './ledger-git-fixtures.js';
 import { type Behind, behindOrigin, leaveRebase, unpushedCount, started, assertPulled } from './ledger-git-sync-rebase-shared.js';
 
 const LEFTOVERS: [what: string, files: (s: Behind) => Record<string, string>][] = [
@@ -17,25 +17,25 @@ const LEFTOVERS: [what: string, files: (s: Behind) => Record<string, string>][] 
 // ----------------------------------------------------------------------------------------------------- leftover cleared
 
 for (const [what, files] of LEFTOVERS) {
-  test(`ledger store sync clears a leftover rebase with ${what} when nothing is unpushed, and pulls`, (t) => {
-    const s = behindOrigin(t);
+  test(`ledger store sync clears a leftover rebase with ${what} when nothing is unpushed, and pulls`, async (t) => {
+    const s = await behindOrigin(t);
     assert.equal(unpushedCount(s), 0);
     leaveRebase(s.b, files(s));
 
-    ledgerOk(s.b, 'store', 'sync');
+    await ledgerOkHere(s.b, 'store', 'sync');
 
-    assertPulled(s);
+    await assertPulled(s);
   });
 }
 
 // The pull of session-start clears a leftover by the same check as ledger store sync, so one shape shows it is called.
 const [sessionWhat, sessionFiles] = LEFTOVERS[LEFTOVERS.length - 1];
 
-test(`the session-start pull clears a leftover rebase with ${sessionWhat} when nothing is unpushed, and pulls`, (t) => {
-  const s = behindOrigin(t);
+test(`the session-start pull clears a leftover rebase with ${sessionWhat} when nothing is unpushed, and pulls`, async (t) => {
+  const s = await behindOrigin(t);
   leaveRebase(s.b, sessionFiles(s));
 
-  hookContext(s.b);
+  await hookContextHere(s.b);
 
-  assertPulled(s);
+  await assertPulled(s);
 });

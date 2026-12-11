@@ -6,7 +6,7 @@ import { type TestContext } from 'node:test';
 import { meterLogEvents, type MeterEvent } from '../tools/ledger/meter-log.js';
 import type { Ran } from './ledger-core-fixtures.js';
 import { git, ok } from './ledger-core-fixtures.js';
-import { answerGh, APP, failed, gitRan, ledgerOk, machine, needsOperator, plainClone, pushFrom, remote, remoteFiles, remoteHead, remoteLedger, remoteText, run, setUp, today, type Machine } from './ledger-git-fixtures.js';
+import { answerGh, APP, failed, gitRan, ledgerOkHere, machine, needsOperator, plainClone, pushFrom, remote, remoteFiles, remoteHead, remoteLedger, remoteText, runHere, setUpHere, today, type Machine } from './ledger-git-fixtures.js';
 
 /**
  * Machine B cloned the remote, then A pushed the ledger `later`. B fetched it, as a pull that was stopped after its
@@ -14,17 +14,17 @@ import { answerGh, APP, failed, gitRan, ledgerOk, machine, needsOperator, plainC
  */
 export type Behind = { a: Machine; b: Machine; branch: string; origin: string; tip: string };
 
-export function behindOrigin(t: TestContext): Behind {
+export async function behindOrigin(t: TestContext): Promise<Behind> {
   const bare = remote(t);
   const a = machine(t, bare);
-  setUp(a);
-  ledgerOk(a, 'task', 'new', 'first', '--goal', 'First.');
-  ledgerOk(a, 'store', 'sync');
+  await setUpHere(a);
+  await ledgerOkHere(a, 'task', 'new', 'first', '--goal', 'First.');
+  await ledgerOkHere(a, 'store', 'sync');
   const b = machine(t, bare);
   answerGh(b.h, { visibility: 'PRIVATE', isEmpty: false });
-  setUp(b);
-  ledgerOk(a, 'task', 'new', 'later', '--goal', 'Comes later.');
-  ledgerOk(a, 'store', 'sync');
+  await setUpHere(b);
+  await ledgerOkHere(a, 'task', 'new', 'later', '--goal', 'Comes later.');
+  await ledgerOkHere(a, 'store', 'sync');
   git(b.h, b.clone, 'fetch', '--quiet', bare, '+refs/heads/*:refs/remotes/origin/*');
   const branch = git(b.h, b.clone, 'symbolic-ref', '--short', 'HEAD');
   const origin = remoteHead(bare);
@@ -48,12 +48,12 @@ export const started = (s: Behind, origHead = s.tip): Record<string, string> => 
   'orig-head': `${origHead}\n`,
 });
 
-export function assertPulled(s: Behind): void {
+export async function assertPulled(s: Behind): Promise<void> {
   assert.equal(existsSync(rebaseMerge(s.b)), false, 'the leftover rebase is still there');
   assert.equal(git(s.b.h, s.b.clone, 'symbolic-ref', '--short', 'HEAD'), s.branch);
   assert.equal(git(s.b.h, s.b.clone, 'rev-parse', 'HEAD'), s.origin);
   assert.equal(git(s.b.h, s.b.clone, 'status', '--porcelain'), '');
-  assert.match(ledgerOk(s.b, 'show', 'later', '--repo', 'app'), /Comes later\./);
+  assert.match(await ledgerOkHere(s.b, 'show', 'later', '--repo', 'app'), /Comes later\./);
 }
 
 export const ASKS_THE_OPERATOR = /An agent does not run these git steps: it asks the operator to run them in a terminal\./;
@@ -81,29 +81,29 @@ export function assertRefused(s: Behind, ran: Ran, { partway, state = rebaseMerg
  * Machine A made the parent par with the backlog child kid and pushed them; B cloned the remote after. A sync of A that
  * gets stuck keeps kid in the backlog of A's clone while B moves it on.
  */
-export function parentAndChild(t: TestContext): { a: Machine; b: Machine; bare: string } {
+export async function parentAndChild(t: TestContext): Promise<{ a: Machine; b: Machine; bare: string }> {
   const bare = remote(t);
   const a = machine(t, bare);
-  setUp(a);
-  ledgerOk(a, 'task', 'new', 'par', '--goal', 'Parent.');
-  ledgerOk(a, 'task', 'new', 'kid', '--goal', 'Child.');
-  ledgerOk(a, 'tree', 'add', 'par', 'kid');
-  ledgerOk(a, 'store', 'sync');
+  await setUpHere(a);
+  await ledgerOkHere(a, 'task', 'new', 'par', '--goal', 'Parent.');
+  await ledgerOkHere(a, 'task', 'new', 'kid', '--goal', 'Child.');
+  await ledgerOkHere(a, 'tree', 'add', 'par', 'kid');
+  await ledgerOkHere(a, 'store', 'sync');
   const b = machine(t, bare);
   answerGh(b.h, { visibility: 'PRIVATE', isEmpty: false });
-  setUp(b);
+  await setUpHere(b);
   return { a, b, bare };
 }
 
 /** B starts kid; with `rewrite`, it adds so much to kid's ledger that git no longer sees the archive copy as the backlog ledger renamed. */
-export function startOnB(b: Machine, { rewrite = false } = {}): void {
-  ledgerOk(b, 'go', 'kid');
+export async function startOnB(b: Machine, { rewrite = false } = {}): Promise<void> {
+  await ledgerOkHere(b, 'go', 'kid');
   if (!rewrite) return;
   const worktree = path.join(b.app, '.claude/worktrees/kid');
   for (let step = 1; step <= 12; step += 1) {
-    ok(run(b, ['notes', 'plan', 'add', `Step ${step}: a fairly long piece of work, number ${step}, with plenty of words to change the text a lot`, '--owner', 'opus-implementer'], { cwd: worktree }));
+    ok(await runHere(b, ['notes', 'plan', 'add', `Step ${step}: a fairly long piece of work, number ${step}, with plenty of words to change the text a lot`, '--owner', 'opus-implementer'], { cwd: worktree }));
   }
-  ok(run(b, ['notes', 'plan', 'summary', 'A long summary sentence that makes the ledger differ much more from its backlog original.'], { cwd: worktree }));
+  ok(await runHere(b, ['notes', 'plan', 'summary', 'A long summary sentence that makes the ledger differ much more from its backlog original.'], { cwd: worktree }));
 }
 
 export const backlogKid = `backlog/${APP}/kid.json`;
@@ -113,10 +113,10 @@ export const archivedKid = (): string => `archive/${APP}/${today()}-kid.json`;
 export const activeKid = `active/${APP}/kid.json`;
 
 /** A, still holding its stale backlog kid, adds a label to par, which the label cascade writes into kid too, then syncs. */
-export function cascadeAndSyncOnA(a: Machine): Ran {
-  ledgerOk(a, 'notes', 'label', 'add', 'extra', '--task', 'par');
+export async function cascadeAndSyncOnA(a: Machine): Promise<Ran> {
+  await ledgerOkHere(a, 'notes', 'label', 'add', 'extra', '--task', 'par');
   assert.match(readFileSync(path.join(a.clone, backlogKid), 'utf8'), /extra/, 'the cascade did not reach the stale backlog kid, so this proves nothing');
-  return run(a, ['store', 'sync']);
+  return await runHere(a, ['store', 'sync']);
 }
 
 export function assertSyncedWithoutKid(a: Machine, ran: Ran): void {
@@ -159,8 +159,8 @@ export const ASKED = ['2030-06-15T10:00:00.000Z', '2030-06-15T11:00:00.000Z'].ma
  * Syncs A after B pushed, and gives the events of the meter log of kid as the remote holds it. It checks the lines
  * too, as meterLogEvents reads a line held twice as one event.
  */
-export function syncedMeter({ a, bare }: { a: Machine; bare: string }): MeterEvent[] {
-  const ran = run(a, ['store', 'sync']);
+export async function syncedMeter({ a, bare }: { a: Machine; bare: string }): Promise<MeterEvent[]> {
+  const ran = await runHere(a, ['store', 'sync']);
   assert.equal(ran.status, 0, `the sync failed; stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
   assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), remoteHead(bare), 'A did not push');
   const lines = remoteText(bare, meterKid).split('\n').filter((line) => line !== '');
@@ -201,11 +201,11 @@ export function assertUndone(a: Machine, pushed: string, head: string): void {
 }
 
 /** B started kid and pushed; A, with its stale backlog kid, added a label to par, which the cascade wrote into kid too. */
-export function staleEditOnA(t: TestContext): { a: Machine; pushed: string; head: string } {
-  const { a, b, bare } = parentAndChild(t);
-  startOnB(b);
-  ledgerOk(b, 'store', 'sync');
-  ledgerOk(a, 'notes', 'label', 'add', 'extra', '--task', 'par');
+export async function staleEditOnA(t: TestContext): Promise<{ a: Machine; pushed: string; head: string }> {
+  const { a, b, bare } = await parentAndChild(t);
+  await startOnB(b);
+  await ledgerOkHere(b, 'store', 'sync');
+  await ledgerOkHere(a, 'notes', 'label', 'add', 'extra', '--task', 'par');
   return { a, pushed: remoteHead(bare), head: git(a.h, a.clone, 'rev-parse', 'HEAD') };
 }
 
@@ -214,15 +214,15 @@ export const backlogMarkdown = (slug: string): string => `backlog/${APP}/${slug}
 export const backlogRecord = (slug: string): string => `backlog/${APP}/${slug}.json`;
 
 /** The backlog ledgers `slugs` kept as Markdown, as before task records, on the remote and in the clones of A and B. */
-export function asMarkdown(a: Machine, b: Machine, ...slugs: string[]): void {
+export async function asMarkdown(a: Machine, b: Machine, ...slugs: string[]): Promise<void> {
   const other = plainClone(a, 'markdown');
   for (const slug of slugs) {
     writeFileSync(path.join(other, backlogMarkdown(slug)), remoteLedger(a.bare, backlogRecord(slug)));
     rmSync(path.join(other, backlogRecord(slug)));
   }
   pushFrom(a, other, 'Keep the backlog ledgers as Markdown');
-  ledgerOk(a, 'store', 'sync');
-  ledgerOk(b, 'store', 'sync');
+  await ledgerOkHere(a, 'store', 'sync');
+  await ledgerOkHere(b, 'store', 'sync');
   for (const slug of slugs) {
     assert.ok(existsSync(path.join(a.clone, backlogMarkdown(slug))) && !existsSync(path.join(a.clone, backlogRecord(slug))), `A holds no Markdown ${slug}, so this proves nothing`);
   }
@@ -240,8 +240,8 @@ function assertInOrder(steps: string, order: string[]): void {
 const REBASE_BY_HAND = ['rebase', '--reapply-cherry-picks', '-X', 'no-renames', 'origin/main'];
 
 /** A sync between two hand-merge steps, as a write starts one in the background: whether it pushes or stops, none of `dropped` may reach the remote. */
-function syncBetweenSteps(a: Machine, dropped: string[]): void {
-  run(a, ['store', 'sync', '--quiet']);
+async function syncBetweenSteps(a: Machine, dropped: string[]): Promise<void> {
+  await runHere(a, ['store', 'sync', '--quiet']);
   for (const file of dropped) assert.ok(!remoteFiles(a.bare).includes(file), `a sync between the hand-merge steps pushed ${file}`);
 }
 
@@ -250,27 +250,27 @@ function syncBetweenSteps(a: Machine, dropped: string[]): void {
  * every other record, and settles each conflict of the rebase by hand in `conflicted` with the side replayed. Then A has
  * pushed, and none of `dropped` is on the remote.
  */
-export function followHandMerge(a: Machine, output: string, { dropped, conflicted = [] }: { dropped: string[]; conflicted?: string[] }): void {
+export async function followHandMerge(a: Machine, output: string, { dropped, conflicted = [] }: { dropped: string[]; conflicted?: string[] }): Promise<void> {
   const settle = conflicted.length === 0 ? [] : ['fix each file', 'git add it', 'git rebase --continue'];
   assertInOrder(handMergeSteps(output), ['git rm each file below whose deletion you keep', 'git commit if anything is staged', `git ${REBASE_BY_HAND.join(' ')}`, ...settle, 'ledger store sync']);
-  const between = (): void => syncBetweenSteps(a, dropped);
-  between();
+  const between = (): Promise<void> => syncBetweenSteps(a, dropped);
+  await between();
   for (const file of dropped) {
     git(a.h, a.clone, 'rm', '--quiet', file);
-    between();
+    await between();
   }
   if (gitRan(a.h, a.clone, 'diff', '--cached', '--quiet').status !== 0) git(a.h, a.clone, 'commit', '--quiet', '-m', 'Keep the deletions');
-  between();
+  await between();
   for (let rebase = gitRan(a.h, a.clone, ...REBASE_BY_HAND); rebase.status !== 0; rebase = gitRan(a.h, a.clone, '-c', 'core.editor=true', 'rebase', '--continue')) {
     assert.ok(conflicted.length > 0, `the rebase by hand stopped:\n${rebase.stdout}${rebase.stderr}`);
-    between();
+    await between();
     for (const file of conflicted) git(a.h, a.clone, 'checkout', '--theirs', '--', file);
-    between();
+    await between();
     git(a.h, a.clone, 'add', '--', ...conflicted);
-    between();
+    await between();
   }
-  between();
-  ledgerOk(a, 'store', 'sync');
+  await between();
+  await ledgerOkHere(a, 'store', 'sync');
 
   assert.equal(git(a.h, a.clone, 'rev-parse', 'HEAD'), remoteHead(a.bare), 'A did not push');
   for (const file of dropped) assert.ok(!remoteFiles(a.bare).includes(file), `${file} is on the remote again`);

@@ -154,12 +154,12 @@ test('ledger show with no slug prints the active task of this worktree, and fail
   assert.match(ran.stderr, /ledger show <slug>/);
 });
 
-test('ledger list --json gives an active task its worktree and no path, and a backlog task neither', (t) => {
+test('ledger list --json gives an active task its worktree and no path, and a backlog task neither', async (t) => {
   const { h, app, addTask } = setup(t, { realGit: true });
   addTask({ slug: 'epic' });
   backlogTask(h, app, { slug: 'idea' });
 
-  const { tasks } = json(ledger(h, app, 'list', '--json')) as { tasks: Record<string, unknown>[] };
+  const { tasks } = json(await runInProcess(h, app, 'list', '--json')) as { tasks: Record<string, unknown>[] };
 
   const epic = tasks.find(({ slug }) => slug === 'epic');
   const idea = tasks.find(({ slug }) => slug === 'idea');
@@ -171,33 +171,33 @@ test('ledger list --json gives an active task its worktree and no path, and a ba
   assert.equal('path' in idea, false);
 });
 
-test('ledger task retire archives the text of the active record, then removes the record and the worktree', (t) => {
+test('ledger task retire archives the text of the active record, then removes the record and the worktree', async (t) => {
   const { h, app, key, store, addTask } = setup(t, { realGit: true });
   addTask({ slug: 'fix' });
   const { text } = store().active.read(key, 'fix') ?? assert.fail('no active record');
 
-  ok(ledger(h, app, 'task', 'retire', 'fix', '--force'));
+  ok(await runInProcess(h, app, 'task', 'retire', 'fix', '--force'));
 
   assert.deepEqual(store().archive.list(key).map((copy) => copy.text), [text]);
   assert.equal(store().active.has(key, 'fix'), false);
   assert.equal(existsSync(worktreeOf(app, 'fix')), false);
 });
 
-test('ledger session lists the own active task in a linked worktree, and every active task of the repo in the main checkout', (t) => {
+test('ledger session lists the own active task in a linked worktree, and every active task of the repo in the main checkout', async (t) => {
   const { h, app, addTask } = setup(t, { realGit: true });
   addTask({ slug: 'a' });
   addTask({ slug: 'b' });
   const a = worktreeOf(app, 'a');
 
-  const own = json(ledger(h, a, 'session', '--json')) as { own: boolean; ledgers: Record<string, unknown>[] };
+  const own = json(await runInProcess(h, a, 'session', '--json')) as { own: boolean; ledgers: Record<string, unknown>[] };
   assert.equal(own.own, true);
   assert.deepEqual(own.ledgers.map(({ slug, worktree }) => [slug, worktree]), [['a', a]]);
   assert.equal('path' in own.ledgers[0], false);
 
-  const main = json(ledger(h, app, 'session', '--json')) as { own: boolean; ledgers: { slug: string }[] };
+  const main = json(await runInProcess(h, app, 'session', '--json')) as { own: boolean; ledgers: { slug: string }[] };
   assert.equal(main.own, false);
   assert.deepEqual(main.ledgers.map(({ slug }) => slug).sort(), ['a', 'b']);
-  assert.deepEqual(ok(ledger(h, app, 'session')).trim().split('\n').sort(), [a, worktreeOf(app, 'b')]);
+  assert.deepEqual(ok(await runInProcess(h, app, 'session')).trim().split('\n').sort(), [a, worktreeOf(app, 'b')]);
 });
 
 test('the worktree-removal guard denies a worktree an active record names, and one that holds a .claude/ledger.md not yet moved into the store', async (t) => {
@@ -481,17 +481,17 @@ function gitLog(h: string): { calls: () => string[]; clear: () => void } {
   return { calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []), clear: () => writeFileSync(log, '') };
 }
 
-test('listing active tasks costs git no call per record, and at most one worktree listing per clone', (t) => {
+test('listing active tasks costs git no call per record, and at most one worktree listing per clone', async (t) => {
   const { h, app, addTask } = setup(t, { realGit: true });
   addTask({ slug: 'one' });
   const { calls, clear } = gitLog(h);
-  const measured = (run: () => unknown): string[] => (clear(), run(), calls());
+  const measured = async (run: () => unknown): Promise<string[]> => (clear(), await run(), calls());
 
-  const withOne = measured(() => ok(ledger(h, app, 'list', '--json')));
+  const withOne = await measured(async () => ok(await runInProcess(h, app, 'list', '--json')));
   for (const slug of ['two', 'three']) addTask({ slug });
-  const withThree = measured(() => ok(ledger(h, app, 'list', '--json')));
+  const withThree = await measured(async () => ok(await runInProcess(h, app, 'list', '--json')));
   const prompt = (): string => hook(h, 'prompt-submit', { cwd: app, prompt: 'go three' });
-  const promptWithThree = measured(prompt);
+  const promptWithThree = await measured(prompt);
 
   assert.ok(withOne.length > 0 && promptWithThree.length > 0, 'the stub git logged no call, so the counts below would prove nothing');
   assert.equal(withThree.length, withOne.length, withThree.join('\n'));
@@ -619,19 +619,19 @@ test('ledger task retire --force finishes a retire that stopped after it archive
   assert.deepEqual(store().archive.list(key).map((copy) => copy.text), [text]);
 });
 
-test('a second ledger task retire finishes one whose worktree removal failed halfway, after it deleted the evidence', (t) => {
+test('a second ledger task retire finishes one whose worktree removal failed halfway, after it deleted the evidence', async (t) => {
   const { h, app, key, store, worktree, evidence } = taskWithEvidence(t, 'fix', { realGit: true });
   const { text } = store().active.read(key, 'fix') ?? assert.fail('no active record');
   const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
   const stub = path.join(h, 'stub-bin/git');
   writeFileSync(stub, `#!/bin/sh\ncase "$*" in *"worktree remove"*) rm -rf '${evidence}'; echo "fatal: refused by the test" >&2; exit 128 ;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
-  const first = ledger(h, app, 'task', 'retire', 'fix');
+  const first = await runInProcess(h, app, 'task', 'retire', 'fix');
   rmSync(stub);
   assert.equal(first.status, 1, first.stdout);
   assert.match(first.stderr, /Could not remove the worktree/);
   assert.ok(existsSync(worktree) && !existsSync(evidence), 'the stub did not leave a worktree without its evidence');
 
-  const second = ledger(h, app, 'task', 'retire', 'fix');
+  const second = await runInProcess(h, app, 'task', 'retire', 'fix');
 
   assert.equal(second.status, 0, second.stderr);
   assert.equal(store().active.has(key, 'fix'), false);

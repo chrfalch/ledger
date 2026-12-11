@@ -183,6 +183,7 @@ export const quietEnv = (m: Machine): NodeJS.ProcessEnv => ({ ...machineEnv(m), 
 /** `store`, for runHere only, is the store the command uses in place of the one the settings name. */
 export type RunOptions = { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; store?: LedgerStore };
 
+/** Spawns bin/ledger on `m`. Use it only when the test checks process behavior: runHere is faster. */
 export function run(m: Machine, args: string[], options: RunOptions = {}): Ran {
   const result = spawnSync(LEDGER_BIN, args, { cwd: options.cwd ?? m.app, env: options.env ?? quietEnv(m), input: options.input, encoding: 'utf8' });
   if (result.error) throw result.error;

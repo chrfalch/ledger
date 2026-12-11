@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { type TestContext } from 'node:test';
-import { git, home, LEDGER_BIN, ledger, readLedgerFile, repository, storeFolder, worktreeTask, type Ran } from './ledger-core-fixtures.js';
+import { git, home, LEDGER_BIN, runInProcess, readLedgerFile, repository, storeFolder, worktreeTask, type Ran } from './ledger-core-fixtures.js';
 import { shellWord } from '../tools/ledger/write.js';
 
 /** A HOME with the repo ~/repos/app, whose untracked .claude/ folders git ignores, as a real repo's .gitignore does. */
@@ -52,7 +52,7 @@ export function commitIn(h: string, worktree: string, name = 'work.txt'): string
 }
 
 /** A worktree with evidence whose first retire archives it and then fails, because git refuses to remove a locked worktree. */
-export function retiredOnceLocked(t: TestContext) {
+export async function retiredOnceLocked(t: TestContext) {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
@@ -60,7 +60,7 @@ export function retiredOnceLocked(t: TestContext) {
   mkdirSync(evidence, { recursive: true });
   writeFileSync(path.join(evidence, 'red.txt'), 'failing\n');
   git(h, app, 'worktree', 'lock', worktree);
-  failed(ledger(h, app, 'task', 'retire', 'fix-login'), new RegExp(`^Could not remove the worktree [^]*run ${retireCommand} again once git can remove the worktree\\.$`, 'm'));
+  failed(await runInProcess(h, app, 'task', 'retire', 'fix-login'), new RegExp(`^Could not remove the worktree [^]*run ${retireCommand} again once git can remove the worktree\\.$`, 'm'));
   assert.ok(existsSync(worktree));
   git(h, app, 'worktree', 'unlock', worktree);
   return { h, app, worktree, evidence };

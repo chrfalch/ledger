@@ -4,24 +4,24 @@ import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, read
 import path from 'node:path';
 import test from 'node:test';
 import { REPO } from './helpers.js';
-import { activeFile, git, LEDGER_BIN, ledger, ledgerText, ok, putActive, spawn, worktreeTask } from './ledger-core-fixtures.js';
+import { activeFile, git, LEDGER_BIN, runInProcess, ledgerText, ok, putActive, spawn, worktreeTask } from './ledger-core-fixtures.js';
 import { shellWord } from '../tools/ledger/write.js';
 import { setup, read, worktreeOf, archiveFolder, archiveList, today, failed, needsOperator, retiredOnceLocked, escapeRegExp, retireCommand } from './ledger-core-retire-shared.js';
 
-test('ledger retire --help names the slug, --dry-run and --force', (t) => {
+test('ledger retire --help names the slug, --dry-run and --force', async (t) => {
   const { h } = setup(t);
-  const stdout = ok(ledger(h, h, 'task', 'retire', '--help'));
+  const stdout = ok(await runInProcess(h, h, 'task', 'retire', '--help'));
   assert.match(stdout, /^Usage: ledger task retire \[options\] \[slug\]/m);
   for (const pattern of [/--dry-run/, /--force/]) assert.match(stdout, pattern);
-  assert.match(ok(ledger(h, h, 'task', '--help')), /^\s+retire\b/m);
+  assert.match(ok(await runInProcess(h, h, 'task', '--help')), /^\s+retire\b/m);
 });
 
-test('ledger retire with no slug retires the task of the worktree it runs in: archive copy, worktree gone, branch deleted', (t) => {
+test('ledger retire with no slug retires the task of the worktree it runs in: archive copy, worktree gone, branch deleted', async (t) => {
   const { h, app } = setup(t);
   const file = worktreeTask(h, app, { slug: 'fix-login' });
   const text = read(file);
   const worktree = worktreeOf(app, 'fix-login');
-  const stdout = ok(ledger(h, worktree, 'task', 'retire'));
+  const stdout = ok(await runInProcess(h, worktree, 'task', 'retire'));
   const copy = path.join(archiveFolder(h, app), `${today()}-fix-login.json`);
   assert.equal(read(copy), text);
   assert.match(stdout, new RegExp(`archived ${copy.replaceAll('/', '\\/')}`));
@@ -30,44 +30,44 @@ test('ledger retire with no slug retires the task of the worktree it runs in: ar
   assert.equal(git(h, app, 'branch', '--list', 'me/fix-login'), '');
 });
 
-test('ledger retire names the archive copy after the ledger title, not the branch or folder', (t) => {
+test('ledger retire names the archive copy after the ledger title, not the branch or folder', async (t) => {
   const { h, app } = setup(t);
   const worktree = worktreeOf(app, 'wip');
   git(h, app, 'worktree', 'add', '--quiet', '-b', 'me/wip', worktree, 'main');
   putActive(h, app, 'login-fix', ledgerText({ slug: 'login-fix', worktree, branch: 'me/wip' }));
-  ok(ledger(h, app, 'task', 'retire', 'login-fix'));
+  ok(await runInProcess(h, app, 'task', 'retire', 'login-fix'));
   assert.deepEqual(archiveList(h, app), [`${today()}-login-fix.json`]);
 });
 
-test('ledger retire adds -2 when the day already has a different copy of that name', (t) => {
+test('ledger retire adds -2 when the day already has a different copy of that name', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   mkdirSync(archiveFolder(h, app), { recursive: true });
   writeFileSync(path.join(archiveFolder(h, app), `${today()}-fix-login.md`), 'an older task with the same slug\n');
-  ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'));
   assert.deepEqual(archiveList(h, app), [`${today()}-fix-login-2.json`, `${today()}-fix-login.md`]);
 });
 
-test('ledger retire finds an identical copy already in the archive and archives once', (t) => {
+test('ledger retire finds an identical copy already in the archive and archives once', async (t) => {
   const { h, app } = setup(t);
   const file = worktreeTask(h, app, { slug: 'fix-login' });
   mkdirSync(archiveFolder(h, app), { recursive: true });
   const earlier = path.join(archiveFolder(h, app), '2026-01-02-fix-login.md');
   writeFileSync(earlier, read(file));
-  const stdout = ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  const stdout = ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'));
   assert.match(stdout, new RegExp(`already archived ${earlier.replaceAll('/', '\\/')}`));
   assert.deepEqual(archiveList(h, app), ['2026-01-02-fix-login.md']);
   assert.equal(existsSync(worktreeOf(app, 'fix-login')), false);
 });
 
-test('ledger retire copies .claude/evidence next to the archive copy, under the same name', (t) => {
+test('ledger retire copies .claude/evidence next to the archive copy, under the same name', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const evidence = path.join(worktreeOf(app, 'fix-login'), '.claude/evidence');
   mkdirSync(path.join(evidence, 'logs'), { recursive: true });
   writeFileSync(path.join(evidence, 'red.txt'), 'failing\n');
   writeFileSync(path.join(evidence, 'logs/build.log'), 'built\n');
-  const stdout = ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  const stdout = ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'));
   const copied = path.join(archiveFolder(h, app), `${today()}-fix-login`);
   assert.equal(read(path.join(copied, 'red.txt')), 'failing\n');
   assert.equal(read(path.join(copied, 'logs/build.log')), 'built\n');
@@ -83,9 +83,9 @@ const differs = new RegExp(
   'm',
 );
 
-test('ledger retire runs again after git could not remove the worktree: the same evidence is archived already, so it goes on with one archive copy', (t) => {
-  const { h, app, worktree } = retiredOnceLocked(t);
-  const ran = ledger(h, app, 'task', 'retire', 'fix-login');
+test('ledger retire runs again after git could not remove the worktree: the same evidence is archived already, so it goes on with one archive copy', async (t) => {
+  const { h, app, worktree } = await retiredOnceLocked(t);
+  const ran = await runInProcess(h, app, 'task', 'retire', 'fix-login');
   assert.equal(ran.status, 0, ran.stderr);
   assert.match(ran.stdout, /^already archived /m);
   assert.doesNotMatch(ran.stderr, /evidence/);
@@ -94,18 +94,18 @@ test('ledger retire runs again after git could not remove the worktree: the same
   assert.equal(read(path.join(archiveFolder(h, app), `${today()}-fix-login/red.txt`)), 'failing\n');
 });
 
-test('ledger retire refuses, even with --force, a rerun whose worktree got more evidence after the archive copy', (t) => {
-  const { h, app, worktree, evidence } = retiredOnceLocked(t);
+test('ledger retire refuses, even with --force, a rerun whose worktree got more evidence after the archive copy', async (t) => {
+  const { h, app, worktree, evidence } = await retiredOnceLocked(t);
   writeFileSync(path.join(evidence, 'later.txt'), 'added after the first run\n');
   for (const flags of [[], ['--force']]) {
-    needsOperator(ledger(h, app, 'task', 'retire', 'fix-login', ...flags), differs);
+    needsOperator(await runInProcess(h, app, 'task', 'retire', 'fix-login', ...flags), differs);
     assert.ok(existsSync(path.join(evidence, 'later.txt')));
     assert.ok(existsSync(worktree));
     assert.deepEqual(archiveList(h, app), [`${today()}-fix-login`, `${today()}-fix-login.json`]);
   }
 });
 
-test('ledger retire refuses, even with --force, an identical archive copy that has no evidence while the worktree has some, and changes nothing', (t) => {
+test('ledger retire refuses, even with --force, an identical archive copy that has no evidence while the worktree has some, and changes nothing', async (t) => {
   const { h, app } = setup(t);
   const file = worktreeTask(h, app, { slug: 'fix-login' });
   mkdirSync(archiveFolder(h, app), { recursive: true });
@@ -114,13 +114,13 @@ test('ledger retire refuses, even with --force, an identical archive copy that h
   mkdirSync(evidence, { recursive: true });
   writeFileSync(path.join(evidence, 'red.txt'), 'failing\n');
   for (const flags of [[], ['--force']]) {
-    needsOperator(ledger(h, app, 'task', 'retire', 'fix-login', ...flags), differs);
+    needsOperator(await runInProcess(h, app, 'task', 'retire', 'fix-login', ...flags), differs);
     assert.ok(existsSync(file));
     assert.deepEqual(archiveList(h, app), ['2026-01-02-fix-login.md']);
   }
 });
 
-test('ledger retire quotes the archive name as one shell word in the show command it names', (t) => {
+test('ledger retire quotes the archive name as one shell word in the show command it names', async (t) => {
   const { h, app } = setup(t);
   const file = worktreeTask(h, app, { slug: 'fix-login' });
   mkdirSync(archiveFolder(h, app), { recursive: true });
@@ -128,7 +128,7 @@ test('ledger retire quotes the archive name as one shell word in the show comman
   mkdirSync(path.join(worktreeOf(app, 'fix-login'), '.claude/evidence'));
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), '.claude/evidence/red.txt'), 'failing\n');
   const name = escapeRegExp(shellWord("2026-01-02-fix login's copy"));
-  needsOperator(ledger(h, app, 'task', 'retire', 'fix-login'), new RegExp(`with \`${escapeRegExp(shellWord(LEDGER_BIN))} show ${name} --evidence\`, then make the two match`));
+  needsOperator(await runInProcess(h, app, 'task', 'retire', 'fix-login'), new RegExp(`with \`${escapeRegExp(shellWord(LEDGER_BIN))} show ${name} --evidence\`, then make the two match`));
 });
 
 /**
@@ -212,7 +212,7 @@ test('ledger retire names its own bin/ledger in what to run, quoted as one shell
   needsOperator(spawn(h, app, bin, ['task', 'retire', 'fix-login']), new RegExp(`with \`${command} show 2026-01-02-fix-login --evidence\`, then make the two match`));
 });
 
-test('ledger retire stops with a message, and no stack trace, when the archive copy cannot be written; it retires once the cause is fixed', { skip: process.getuid?.() === 0 }, (t) => {
+test('ledger retire stops with a message, and no stack trace, when the archive copy cannot be written; it retires once the cause is fixed', { skip: process.getuid?.() === 0 }, async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
@@ -223,7 +223,7 @@ test('ledger retire stops with a message, and no stack trace, when the archive c
   mkdirSync(archive, { recursive: true });
   chmodSync(archive, 0o555);
   try {
-    const first = ledger(h, app, 'task', 'retire', 'fix-login');
+    const first = await runInProcess(h, app, 'task', 'retire', 'fix-login');
     failed(first, new RegExp(`^Could not archive fix-login: .*Fix the cause, then run ${retireCommand} again\\.$`, 'm'));
     assert.doesNotMatch(first.stderr, /^\s+at /m);
     assert.ok(first.stderr.includes(path.join(archive, `${today()}-fix-login.json`)), first.stderr);
@@ -231,11 +231,11 @@ test('ledger retire stops with a message, and no stack trace, when the archive c
   } finally {
     chmodSync(archive, 0o755);
   }
-  ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'));
   assert.equal(read(path.join(archive, `${today()}-fix-login/red.txt`)), 'failing\n');
 });
 
-test('ledger retire refuses, even with --force, an evidence file it cannot read, and the dry run names it', { skip: process.getuid?.() === 0 }, (t) => {
+test('ledger retire refuses, even with --force, an evidence file it cannot read, and the dry run names it', { skip: process.getuid?.() === 0 }, async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const evidence = path.join(worktreeOf(app, 'fix-login'), '.claude/evidence');
@@ -245,28 +245,28 @@ test('ledger retire refuses, even with --force, an evidence file it cannot read,
   writeFileSync(secret, 'secret\n');
   chmodSync(secret, 0o000);
   t.after(() => existsSync(secret) && chmodSync(secret, 0o644));
-  const plan = ok(ledger(h, app, 'task', 'retire', 'fix-login', '--dry-run'));
+  const plan = ok(await runInProcess(h, app, 'task', 'retire', 'fix-login', '--dry-run'));
   assert.match(plan, /^It cannot be retired, not even with --force: .*\/\.claude\/evidence\/logs\/secret\.txt cannot be read \(EACCES\)/m);
-  refusedEvenForced(h, app, new RegExp(`^Not retired: .*\\/\\.claude\\/evidence\\/logs\\/secret\\.txt cannot be read \\(EACCES\\), so the evidence cannot be archived\\. Make it readable, then run ${retireCommand} again\\.$`, 'm'));
+  await refusedEvenForced(h, app, new RegExp(`^Not retired: .*\\/\\.claude\\/evidence\\/logs\\/secret\\.txt cannot be read \\(EACCES\\), so the evidence cannot be archived\\. Make it readable, then run ${retireCommand} again\\.$`, 'm'));
 });
 
-test('ledger retire archives a relative symbolic link in the evidence as the same relative link', (t) => {
+test('ledger retire archives a relative symbolic link in the evidence as the same relative link', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const evidence = path.join(worktreeOf(app, 'fix-login'), '.claude/evidence');
   mkdirSync(evidence, { recursive: true });
   writeFileSync(path.join(evidence, 'red.txt'), 'failing\n');
   symlinkSync('red.txt', path.join(evidence, 'latest'));
-  ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'));
   const copied = path.join(archiveFolder(h, app), `${today()}-fix-login`);
   assert.equal(readlinkSync(path.join(copied, 'latest')), 'red.txt');
   assert.equal(read(path.join(copied, 'latest')), 'failing\n');
 });
 
 /** Retire refuses, even with --force, and leaves the worktree and the archive as they were. */
-function refusedEvenForced(h: string, app: string, pattern: RegExp): void {
+async function refusedEvenForced(h: string, app: string, pattern: RegExp): Promise<void> {
   for (const flags of [[], ['--force']]) {
-    needsOperator(ledger(h, app, 'task', 'retire', 'fix-login', ...flags), pattern);
+    needsOperator(await runInProcess(h, app, 'task', 'retire', 'fix-login', ...flags), pattern);
     assert.ok(existsSync(activeFile(h, app, 'fix-login')));
     assert.deepEqual(archiveList(h, app), []);
   }
@@ -296,17 +296,17 @@ const pointsOutside = (link: string, target: string): RegExp =>
     'm',
   );
 
-test('ledger retire refuses, even with --force, a .claude/evidence that is itself a symbolic link', (t) => {
+test('ledger retire refuses, even with --force, a .claude/evidence that is itself a symbolic link', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
   mkdirSync(path.join(worktree, '.claude/logs'));
   writeFileSync(path.join(worktree, '.claude/logs/red.txt'), 'failing\n');
   symlinkSync('logs', path.join(worktree, '.claude/evidence'));
-  refusedEvenForced(h, app, outsideLink(path.join(worktree, '.claude/evidence')));
+  await refusedEvenForced(h, app, outsideLink(path.join(worktree, '.claude/evidence')));
 });
 
-test('ledger retire refuses, even with --force, evidence with a link that leaves the folder, dangling or not; it names the first one', (t) => {
+test('ledger retire refuses, even with --force, evidence with a link that leaves the folder, dangling or not; it names the first one', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
@@ -316,13 +316,13 @@ test('ledger retire refuses, even with --force, evidence with a link that leaves
   writeFileSync(path.join(worktree, '.claude/outside.txt'), 'outside\n');
   symlinkSync('../red.txt', path.join(evidence, 'logs/inside'));
   symlinkSync('../../outside.txt', path.join(evidence, 'logs/out'));
-  refusedEvenForced(h, app, pointsOutside('logs/out', '../../outside.txt'));
+  await refusedEvenForced(h, app, pointsOutside('logs/out', '../../outside.txt'));
   rmSync(path.join(evidence, 'logs/out'));
   symlinkSync('../../nowhere/gone.txt', path.join(evidence, 'logs/gone'));
-  refusedEvenForced(h, app, pointsOutside('logs/gone', '../../nowhere/gone.txt'));
+  await refusedEvenForced(h, app, pointsOutside('logs/gone', '../../nowhere/gone.txt'));
 });
 
-test('ledger retire refuses, even with --force, evidence it cannot read: the folder itself or a folder inside it', { skip: process.getuid?.() === 0 }, (t) => {
+test('ledger retire refuses, even with --force, evidence it cannot read: the folder itself or a folder inside it', { skip: process.getuid?.() === 0 }, async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const evidence = path.join(worktreeOf(app, 'fix-login'), '.claude/evidence');
@@ -332,62 +332,62 @@ test('ledger retire refuses, even with --force, evidence it cannot read: the fol
   for (const folder of [evidence, path.join(evidence, 'logs')]) {
     chmodSync(folder, 0o000);
     try {
-      refusedEvenForced(h, app, unreadable);
+      await refusedEvenForced(h, app, unreadable);
     } finally {
       chmodSync(folder, 0o755);
     }
   }
 });
 
-test('ledger retire refuses, even with --force, a link whose text leaves the evidence folder, though it lands inside it now: absolute, or out and back in', (t) => {
+test('ledger retire refuses, even with --force, a link whose text leaves the evidence folder, though it lands inside it now: absolute, or out and back in', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const evidence = path.join(worktreeOf(app, 'fix-login'), '.claude/evidence');
   mkdirSync(evidence, { recursive: true });
   writeFileSync(path.join(evidence, 'b'), 'failing\n');
   symlinkSync('../evidence/b', path.join(evidence, 'a'));
-  refusedEvenForced(h, app, textStepsOut('a', '../evidence/b', 'b'));
+  await refusedEvenForced(h, app, textStepsOut('a', '../evidence/b', 'b'));
   rmSync(path.join(evidence, 'a'));
   symlinkSync(path.join(evidence, 'b'), path.join(evidence, 'c'));
-  refusedEvenForced(h, app, textStepsOut('c', path.join(evidence, 'b'), 'b'));
+  await refusedEvenForced(h, app, textStepsOut('c', path.join(evidence, 'b'), 'b'));
 });
 
-test('ledger retire refuses, even with --force, a link in a subfolder whose text steps above the evidence folder and back in', (t) => {
+test('ledger retire refuses, even with --force, a link in a subfolder whose text steps above the evidence folder and back in', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const evidence = path.join(worktreeOf(app, 'fix-login'), '.claude/evidence');
   mkdirSync(path.join(evidence, 'logs'), { recursive: true });
   writeFileSync(path.join(evidence, 'b'), 'failing\n');
   symlinkSync('../../evidence/b', path.join(evidence, 'logs/a'));
-  refusedEvenForced(h, app, textStepsOut('logs/a', '../../evidence/b', '../b'));
+  await refusedEvenForced(h, app, textStepsOut('logs/a', '../../evidence/b', '../b'));
 });
 
-test('ledger retire archives a link in a subfolder whose text steps up only inside the evidence folder, as the same link', (t) => {
+test('ledger retire archives a link in a subfolder whose text steps up only inside the evidence folder, as the same link', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const evidence = path.join(worktreeOf(app, 'fix-login'), '.claude/evidence');
   mkdirSync(path.join(evidence, 'logs'), { recursive: true });
   writeFileSync(path.join(evidence, 'logs/b'), 'failing\n');
   symlinkSync('../logs/b', path.join(evidence, 'logs/a'));
-  ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'));
   const copied = path.join(archiveFolder(h, app), `${today()}-fix-login`);
   assert.equal(readlinkSync(path.join(copied, 'logs/a')), '../logs/b');
   assert.equal(read(path.join(copied, 'logs/a')), 'failing\n');
 });
 
-test('ledger retire refuses, even with --force, a link to the evidence folder itself', (t) => {
+test('ledger retire refuses, even with --force, a link to the evidence folder itself', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const evidence = path.join(worktreeOf(app, 'fix-login'), '.claude/evidence');
   mkdirSync(path.join(evidence, 'logs'), { recursive: true });
   symlinkSync('..', path.join(evidence, 'logs/up'));
-  refusedEvenForced(h, app, linksToEvidence('logs/up'));
+  await refusedEvenForced(h, app, linksToEvidence('logs/up'));
   unlinkSync(path.join(evidence, 'logs/up'));
   symlinkSync('.', path.join(evidence, 'here'));
-  refusedEvenForced(h, app, linksToEvidence('here'));
+  await refusedEvenForced(h, app, linksToEvidence('here'));
 });
 
-test('ledger retire refuses, even with --force, a link to any folder that holds it, by its text or by where it lands', (t) => {
+test('ledger retire refuses, even with --force, a link to any folder that holds it, by its text or by where it lands', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const evidence = path.join(worktreeOf(app, 'fix-login'), '.claude/evidence');
@@ -400,12 +400,12 @@ test('ledger retire refuses, even with --force, a link to any folder that holds 
   ];
   for (const [link, target] of cases) {
     symlinkSync(target, path.join(evidence, link));
-    refusedEvenForced(h, app, linksToHolder(link, 'logs'));
+    await refusedEvenForced(h, app, linksToHolder(link, 'logs'));
     unlinkSync(path.join(evidence, link));
   }
 });
 
-test('ledger retire refuses, even with --force, evidence that holds a FIFO, before it copies or removes anything', (t) => {
+test('ledger retire refuses, even with --force, evidence that holds a FIFO, before it copies or removes anything', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
@@ -414,20 +414,20 @@ test('ledger retire refuses, even with --force, evidence that holds a FIFO, befo
   writeFileSync(path.join(evidence, 'red.txt'), 'failing\n');
   execFileSync('mkfifo', [path.join(evidence, 'logs/pipe')]);
   const ledgerBefore = read(activeFile(h, app, 'fix-login'));
-  refusedEvenForced(h, app, new RegExp(`^Not retired: logs\\/pipe in .*\\/\\.claude\\/evidence\\/ is not a file, a folder or a symbolic link\\. Move it out of the evidence folder, then run ${retireCommand} again\\.$`, 'm'));
+  await refusedEvenForced(h, app, new RegExp(`^Not retired: logs\\/pipe in .*\\/\\.claude\\/evidence\\/ is not a file, a folder or a symbolic link\\. Move it out of the evidence folder, then run ${retireCommand} again\\.$`, 'm'));
   assert.equal(read(activeFile(h, app, 'fix-login')), ledgerBefore);
   assert.ok(lstatSync(path.join(evidence, 'logs/pipe')).isFIFO());
   assert.equal(read(path.join(evidence, 'red.txt')), 'failing\n');
 });
 
-test('ledger retire refuses, even with --force, a .claude/evidence that is not a folder', (t) => {
+test('ledger retire refuses, even with --force, a .claude/evidence that is not a folder', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   writeFileSync(path.join(worktreeOf(app, 'fix-login'), '.claude/evidence'), 'a file, not a folder\n');
-  refusedEvenForced(h, app, new RegExp(`^Not retired: .*\\/\\.claude\\/evidence is not a folder, and evidence must be a folder\\..*then run ${retireCommand} again\\.$`, 'm'));
+  await refusedEvenForced(h, app, new RegExp(`^Not retired: .*\\/\\.claude\\/evidence is not a folder, and evidence must be a folder\\..*then run ${retireCommand} again\\.$`, 'm'));
 });
 
-test('ledger retire refuses, even with --force, evidence in a folder it can list but not search', { skip: process.getuid?.() === 0 }, (t) => {
+test('ledger retire refuses, even with --force, evidence in a folder it can list but not search', { skip: process.getuid?.() === 0 }, async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const evidence = path.join(worktreeOf(app, 'fix-login'), '.claude/evidence');
@@ -436,21 +436,21 @@ test('ledger retire refuses, even with --force, evidence in a folder it can list
   for (const folder of [evidence, path.join(evidence, 'logs')]) {
     chmodSync(folder, 0o444);
     try {
-      refusedEvenForced(h, app, new RegExp(`^Not retired: .*\\/\\.claude\\/evidence(\\/logs)? cannot be read .*Make it readable, then run ${retireCommand} again\\.$`, 'm'));
+      await refusedEvenForced(h, app, new RegExp(`^Not retired: .*\\/\\.claude\\/evidence(\\/logs)? cannot be read .*Make it readable, then run ${retireCommand} again\\.$`, 'm'));
     } finally {
       chmodSync(folder, 0o755);
     }
   }
 });
 
-test('ledger retire never attaches a leftover evidence folder to a new copy: a taken folder name takes the next -N', (t) => {
+test('ledger retire never attaches a leftover evidence folder to a new copy: a taken folder name takes the next -N', async (t) => {
   const { h, app } = setup(t);
   const file = worktreeTask(h, app, { slug: 'fix-login' });
   const leftover = path.join(archiveFolder(h, app), `${today()}-fix-login`);
   mkdirSync(leftover, { recursive: true });
   writeFileSync(path.join(leftover, 'old.txt'), 'from an earlier run\n');
   const text = read(file);
-  ok(ledger(h, app, 'task', 'retire', 'fix-login'));
+  ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'));
   assert.deepEqual(archiveList(h, app), [`${today()}-fix-login`, `${today()}-fix-login-2.json`]);
   assert.equal(read(path.join(archiveFolder(h, app), `${today()}-fix-login-2.json`)), text);
   assert.deepEqual(readdirSync(leftover), ['old.txt']);

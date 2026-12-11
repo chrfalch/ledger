@@ -9,7 +9,7 @@ import { parseRecord, renderRecord } from '../tools/ledger/record.js';
 import { sqliteFile, sqliteStore } from '../tools/ledger/sqlite-store.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { REPO } from './helpers.js';
-import { home, ledger, ledgerText, lineWith, noSqlite, ok } from './ledger-core-fixtures.js';
+import { home, runInProcess, ledgerText, lineWith, noSqlite, ok } from './ledger-core-fixtures.js';
 
 type Storage = 'file' | 'sqlite';
 
@@ -59,7 +59,7 @@ function seen(store: LedgerStore) {
   return { ledgers, markdown };
 }
 
-const migrate = (h: string, ...args: string[]) => ledger(h, h, 'store', 'migrate', '--records', ...args);
+const migrate = (h: string, ...args: string[]) => runInProcess(h, h, 'store', 'migrate', '--records', ...args);
 
 /** Puts a Markdown ledger from before records under the backlog name `name`, beside any record of that name. */
 function plantMarkdown(h: string, storage: Storage, name: string, text: string): void {
@@ -73,10 +73,10 @@ function plantMarkdown(h: string, storage: Storage, name: string, text: string):
 for (const storage of ['file', 'sqlite'] as const) {
   const skip = storage === 'sqlite' ? noSqlite : false;
 
-  test(`${storage} store: migrate --records --dry-run names each Markdown ledger, its place and its lines that go to general notes, and changes nothing`, { skip }, (t) => {
+  test(`${storage} store: migrate --records --dry-run names each Markdown ledger, its place and its lines that go to general notes, and changes nothing`, { skip }, async (t) => {
     const { h, store } = legacyWorld(t, storage);
     const before = seen(store());
-    const out = ok(migrate(h, '--dry-run'));
+    const out = ok(await migrate(h, '--dry-run'));
     assert.match(lineWith(out, 'stray'), new RegExp(`^would convert backlog me/app stray: ${STRAY_NOTES} lines to general notes$`));
     assert.match(lineWith(out, '2026-11-01-done'), /^would convert archive me\/app 2026-11-01-done: 0 lines to general notes$/);
     assert.doesNotMatch(out, /kept/);
@@ -85,10 +85,10 @@ for (const storage of ['file', 'sqlite'] as const) {
     assert.deepEqual(before.markdown, ['backlog stray', 'archive 2026-11-01-done']);
   });
 
-  test(`${storage} store: migrate --records rewrites each Markdown ledger as a record, with the same text and modified time, and a second run converts nothing`, { skip }, (t) => {
+  test(`${storage} store: migrate --records rewrites each Markdown ledger as a record, with the same text and modified time, and a second run converts nothing`, { skip }, async (t) => {
     const { h, store } = legacyWorld(t, storage);
     const before = seen(store());
-    const out = ok(migrate(h));
+    const out = ok(await migrate(h));
     assert.match(lineWith(out, 'stray'), new RegExp(`^converted backlog me/app stray: ${STRAY_NOTES} lines to general notes$`));
     assert.match(lineWith(out, '2026-11-01-done'), /^converted archive me\/app 2026-11-01-done: 0 lines to general notes$/);
     assert.match(out, /Converted 2 ledgers\.$/m);
@@ -98,17 +98,17 @@ for (const storage of ['file', 'sqlite'] as const) {
     assert.equal(after.ledgers.find(({ name }) => name === '2026-11-01-done')?.mtimeMs, ARCHIVED_AT);
     assert.equal(after.ledgers.find(({ name }) => name === 'stray')?.text, rendered(STRAY));
 
-    const again = ok(migrate(h));
+    const again = ok(await migrate(h));
     assert.doesNotMatch(again, /converted (backlog|archive)/);
     assert.match(again, /Converted 0 ledgers\.$/m);
     assert.deepEqual(seen(store()), after);
   });
 
-  test(`${storage} store: migrate --records names a task kept both as a record and as Markdown as a conflict, exits 6, also in a dry run, as a person must merge the two, and keeps both`, { skip }, (t) => {
+  test(`${storage} store: migrate --records names a task kept both as a record and as Markdown as a conflict, exits 6, also in a dry run, as a person must merge the two, and keeps both`, { skip }, async (t) => {
     const { h, store } = legacyWorld(t, storage);
     plantMarkdown(h, storage, 'kept', STRAY);
     for (const args of [['--dry-run'], []]) {
-      const ran = migrate(h, ...args);
+      const ran = await migrate(h, ...args);
       assert.equal(ran.status, 6, `${args.join(' ')}\n${ran.stdout}\n${ran.stderr}`);
       assert.match(lineWith(ran.stdout, 'kept'), /^left backlog me\/app kept: .*both a record and Markdown/);
       assert.deepEqual(store().backlog.hiddenMarkdown?.(KEY), ['kept']);
@@ -117,7 +117,7 @@ for (const storage of ['file', 'sqlite'] as const) {
     assert.equal(store().backlog.read(KEY, 'kept')?.text, ledgerText({ slug: 'kept', main: '/repos/app' }));
   });
 
-  test(`${storage} store: migrate --records --dry-run fails as the conversion does on a ledger whose record would not read back the same, and changes nothing`, { skip }, (t) => {
+  test(`${storage} store: migrate --records --dry-run fails as the conversion does on a ledger whose record would not read back the same, and changes nothing`, { skip }, async (t) => {
     const { h, store } = legacyWorld(t, storage);
     plantMarkdown(h, storage, 'unstable', UNSTABLE);
     const opened = store();
@@ -125,23 +125,23 @@ for (const storage of ['file', 'sqlite'] as const) {
     opened.close?.();
     const before = seen(store());
 
-    const dry = migrate(h, '--dry-run');
+    const dry = await migrate(h, '--dry-run');
     assert.equal(dry.status, 1, `${dry.stdout}\n${dry.stderr}`);
     assert.ok(dry.stderr.includes(where) && /would not read back the same/.test(dry.stderr), dry.stderr);
     assert.deepEqual(seen(store()), before);
 
-    const real = migrate(h);
+    const real = await migrate(h);
     assert.equal(real.status, 1, `${real.stdout}\n${real.stderr}`);
     assert.equal(real.stderr, dry.stderr);
   });
 
-  test(`${storage} store: ledger show prints a Markdown backlog ledger as its record renders it`, { skip }, (t) => {
+  test(`${storage} store: ledger show prints a Markdown backlog ledger as its record renders it`, { skip }, async (t) => {
     const { h } = legacyWorld(t, storage);
-    assert.equal(ok(ledger(h, h, 'show', 'stray', '--repo', KEY)), rendered(STRAY));
+    assert.equal(ok(await runInProcess(h, h, 'show', 'stray', '--repo', KEY)), rendered(STRAY));
   });
 }
 
-test('sqlite store: migrate --records --dry-run on a database from before records adds no table', { skip: noSqlite }, (t) => {
+test('sqlite store: migrate --records --dry-run on a database from before records adds no table', { skip: noSqlite }, async (t) => {
   const h = home(t);
   writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage: 'sqlite' }));
   const sqlite = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
@@ -149,7 +149,7 @@ test('sqlite store: migrate --records --dry-run on a database from before record
   old.exec(`CREATE TABLE ledgers (place TEXT NOT NULL, repo TEXT NOT NULL, name TEXT NOT NULL, text BLOB NOT NULL, created_ms REAL NOT NULL, modified_ms REAL NOT NULL, PRIMARY KEY (place, repo, name)) STRICT`);
   old.prepare('INSERT INTO ledgers VALUES (?, ?, ?, ?, ?, ?)').run('backlog', KEY, 'stray', Buffer.from(STRAY), 1, 1);
   old.close();
-  assert.match(lineWith(ok(migrate(h, '--dry-run')), 'stray'), /^would convert backlog me\/app stray/);
+  assert.match(lineWith(ok(await migrate(h, '--dry-run')), 'stray'), /^would convert backlog me\/app stray/);
   const db = new sqlite.DatabaseSync(sqliteFile(h), { readOnly: true });
   t.after(() => db.close());
   assert.deepEqual(
@@ -158,15 +158,15 @@ test('sqlite store: migrate --records --dry-run on a database from before record
   );
 });
 
-test('migrate --records takes no --to, --from, --repo-ids or --remove-source', (t) => {
+test('migrate --records takes no --to, --from, --repo-ids or --remove-source', async (t) => {
   const h = home(t);
   for (const other of [['--to', 'sqlite'], ['--from', 'file'], ['--repo-ids'], ['--remove-source']]) {
-    const ran = migrate(h, ...other);
+    const ran = await migrate(h, ...other);
     assert.notEqual(ran.status, 0, other.join(' '));
     assert.match(ran.stderr, /cannot be used with/);
   }
 });
 
-test('ledger store migrate --help shows the --records example', (t) => {
-  assert.match(ok(ledger(home(t), REPO, 'store', 'migrate', '--help')), /ledger store migrate --records --dry-run +\S/);
+test('ledger store migrate --help shows the --records example', async (t) => {
+  assert.match(ok(await runInProcess(home(t), REPO, 'store', 'migrate', '--help')), /ledger store migrate --records --dry-run +\S/);
 });

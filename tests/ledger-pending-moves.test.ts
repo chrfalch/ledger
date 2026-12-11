@@ -11,9 +11,9 @@ import type { Move } from '../tools/ledger/pending.js';
 import { repoLabel } from '../tools/ledger/repo-key.js';
 import { sqliteFile } from '../tools/ledger/sqlite-store.js';
 import { snapshot } from './helpers.js';
-import { asCli, git, home, ledger, ledgerText, noSqlite, ok, repoKeyOf, repository, worktreeOf } from './ledger-core-fixtures.js';
+import { asCli, git, home, runInProcess, ledgerText, noSqlite, ok, repoKeyOf, repository, worktreeOf } from './ledger-core-fixtures.js';
 
-const pending = (h: string, ...args: string[]) => ledger(h, h, 'store', 'migrate', '--pending', ...args);
+const pending = (h: string, ...args: string[]) => runInProcess(h, h, 'store', 'migrate', '--pending', ...args);
 
 const movesOf = (stdout: string): Move[] => {
   const parsed: { moves: Move[] } = JSON.parse(stdout);
@@ -43,11 +43,11 @@ function world(t: TestContext, worktreeMarkdown = ledgerText({ slug: 'task' })) 
   return { h, app, key, file, store };
 }
 
-test('migrate --pending --json lists every move still to do, in the order the moves run, and changes nothing', (t) => {
+test('migrate --pending --json lists every move still to do, in the order the moves run, and changes nothing', async (t) => {
   const { h, key, file } = world(t);
   const before = snapshot(h);
 
-  const moves = movesOf(ok(pending(h, '--json')));
+  const moves = movesOf(ok(await pending(h, '--json')));
 
   assert.deepEqual(moves, [
     { kind: 'repo-ids', from: 'backlog app/fix-login', to: shown(key), auto: true },
@@ -57,26 +57,26 @@ test('migrate --pending --json lists every move still to do, in the order the mo
   assert.deepEqual(snapshot(h), before);
 });
 
-test('migrate --pending marks a move that would leave its task with the reason, and still exits 0', (t) => {
+test('migrate --pending marks a move that would leave its task with the reason, and still exits 0', async (t) => {
   const { h, file } = world(t, '## Goal\nA ledger whose heading names no slug.\n');
 
-  const ran = pending(h, '--json');
+  const ran = await pending(h, '--json');
   const left = movesOf(ok(ran)).find(({ kind }) => kind === 'active');
 
   assert.equal(left?.from, file);
   assert.equal(left?.auto, false);
   assert.match(left?.reason ?? '', /its heading names no task slug/);
-  assert.match(ok(pending(h)), new RegExp(`^  ${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} stays: its heading names no task slug`, 'm'));
+  assert.match(ok(await pending(h)), new RegExp(`^  ${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} stays: its heading names no task slug`, 'm'));
 });
 
-test('migrate --pending lists the tasks that need a person apart, then the finished tasks that stay under a folder name that is gone, and exits 0', (t) => {
+test('migrate --pending lists the tasks that need a person apart, then the finished tasks that stay under a folder name that is gone, and exits 0', async (t) => {
   const { h, key, file, store } = world(t);
   const gone = path.join(h, 'repos/gone');
   store.backlog.write('app', 'later', ledgerText({ slug: 'later', main: gone }));
   store.archive.write('app', '2026-01-01-done', ledgerText({ slug: 'done', main: gone }));
 
-  const repoIds = movesOf(ok(pending(h, '--json'))).filter(({ kind }) => kind === 'repo-ids');
-  const lines = ok(pending(h)).trimEnd().split('\n');
+  const repoIds = movesOf(ok(await pending(h, '--json'))).filter(({ kind }) => kind === 'repo-ids');
+  const lines = ok(await pending(h)).trimEnd().split('\n');
 
   assert.deepEqual(repoIds, [
     { kind: 'repo-ids', from: 'backlog app/fix-login', to: shown(key), auto: true },
@@ -97,37 +97,37 @@ test('migrate --pending lists the tasks that need a person apart, then the finis
   ]);
 });
 
-test('migrate --pending with only finished tasks under a folder name that is gone names them, and nothing to move', (t) => {
+test('migrate --pending with only finished tasks under a folder name that is gone names them, and nothing to move', async (t) => {
   const h = home(t);
   mkdirSync(path.join(h, 'repos'));
   const store = fileStore(ledgerPaths(h));
   store.archive.write('app', '2026-01-01-done', ledgerText({ slug: 'done', main: path.join(h, 'repos/gone') }));
   store.archive.write('app', '2026-01-02-also', ledgerText({ slug: 'also', main: path.join(h, 'repos/gone') }));
 
-  assert.deepEqual(ok(pending(h)).trimEnd().split('\n'), [
+  assert.deepEqual(ok(await pending(h)).trimEnd().split('\n'), [
     '2 finished tasks stay under their old repo folder name, as that folder is gone or unknown. Nothing to do: they stay readable in the archive.',
     `  app/2026-01-01-done: its repo folder ${path.join(h, 'repos/gone')} is gone`,
     `  app/2026-01-02-also: its repo folder ${path.join(h, 'repos/gone')} is gone`,
   ]);
 });
 
-test('migrate --pending with nothing to move says so and exits 0', (t) => {
+test('migrate --pending with nothing to move says so and exits 0', async (t) => {
   const h = home(t);
-  assert.equal(ok(pending(h)).trim(), 'Nothing to move.');
-  assert.deepEqual(movesOf(ok(pending(h, '--json'))), []);
+  assert.equal(ok(await pending(h)).trim(), 'Nothing to move.');
+  assert.deepEqual(movesOf(ok(await pending(h, '--json'))), []);
 });
 
-test('sqlite store: migrate --pending without a database finds nothing to move and makes no database', { skip: noSqlite }, (t) => {
+test('sqlite store: migrate --pending without a database finds nothing to move and makes no database', { skip: noSqlite }, async (t) => {
   const h = home(t);
   writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage: 'sqlite' }));
-  assert.deepEqual(movesOf(ok(pending(h, '--json'))), []);
+  assert.deepEqual(movesOf(ok(await pending(h, '--json'))), []);
   assert.equal(existsSync(sqliteFile(h)), false);
 });
 
-test('migrate --pending takes none of the other migrate flags', (t) => {
+test('migrate --pending takes none of the other migrate flags', async (t) => {
   const h = home(t);
   for (const other of [['--to', 'sqlite'], ['--from', 'file'], ['--repo-ids'], ['--records'], ['--active'], ['--remove-source'], ['--dry-run']]) {
-    const ran = pending(h, ...other);
+    const ran = await pending(h, ...other);
     assert.notEqual(ran.status, 0, other.join(' '));
     assert.match(ran.stderr, /cannot be used with/, other.join(' '));
   }
@@ -154,12 +154,12 @@ test('each migration reports the same moves to its callback in a dry run as in t
   assert.deepEqual(run(true), []);
 });
 
-test('migrate --pending lists no --repo-ids move for an old task list entry with no ledger of its own to move', (t) => {
+test('migrate --pending lists no --repo-ids move for an old task list entry with no ledger of its own to move', async (t) => {
   const { h, app, key, file } = world(t);
   const entry = { repo: 'app', slug: 'task', path: file, branch: 'me/task', status: 'active', main: app, created: '2026-10-01T00:00:00.000Z', updated: '2026-10-01T00:00:00.000Z' };
   writeFileSync(path.join(h, '.claude/ledgers.json'), JSON.stringify([entry]));
 
-  const repoIds = movesOf(ok(pending(h, '--json'))).filter(({ kind }) => kind === 'repo-ids');
+  const repoIds = movesOf(ok(await pending(h, '--json'))).filter(({ kind }) => kind === 'repo-ids');
 
   assert.deepEqual(repoIds, [{ kind: 'repo-ids', from: 'backlog app/fix-login', to: shown(key), auto: true }]);
 });

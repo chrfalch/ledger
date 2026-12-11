@@ -9,7 +9,7 @@ import type { GateQuestion } from '../tools/ledger/gates.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { activeTasks, findTasks } from '../tools/ledger/tasks.js';
 import { commandEnv, fakeClock, git, home, LEDGER_BIN, putActive, runInProcessWith, storeFolder, worktreeOf } from './ledger-core-fixtures.js';
-import { backgroundPids, ledgerOk, machine, machineEnv, remote, setUp, type Machine } from './ledger-git-fixtures.js';
+import { backgroundPids, ledgerOkHere, machine, machineEnv, remote, setUpHere, type Machine } from './ledger-git-fixtures.js';
 
 // @ref LLP 0001#9-awareness — D26 the report in a task folder, D27 the open trees outside one, D28 the store-only status line.
 
@@ -1114,12 +1114,12 @@ test('a task title is its slug, whatever the task\'s state', (t) => {
  * A machine on git storage with the task fix-login started; its git runs the shell `cases` first, its gh notes every call
  * in $HOME/gh-calls, and no background sync has run yet. Gives the task's folder.
  */
-function gitStorageTask(t: TestContext, cases: string): { m: Machine; folder: string } {
+async function gitStorageTask(t: TestContext, cases: string): Promise<{ m: Machine; folder: string }> {
   const bare = remote(t);
   const m = machine(t, bare);
-  setUp(m);
-  ledgerOk(m, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
-  ledgerOk(m, 'go', 'fix-login');
+  await setUpHere(m);
+  await ledgerOkHere(m, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
+  await ledgerOkHere(m, 'go', 'fix-login');
   for (const file of ['gh-calls', 'background-sync-pids']) rmSync(path.join(m.h, file), { force: true });
   writeFileSync(path.join(m.h, 'stub-bin/gh'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/gh-calls"\nexit 4\n');
   const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
@@ -1127,8 +1127,8 @@ function gitStorageTask(t: TestContext, cases: string): { m: Machine; folder: st
   return { m, folder: path.join(m.app, '.claude/worktrees/fix-login') };
 }
 
-test('D28: ledger statusline on git storage reads the clone and never pulls, syncs or runs gh, so a remote that hangs costs nothing', (t) => {
-  const { m, folder } = gitStorageTask(t, 'case "$*" in *fetch*|*pull*|*push*|*ls-remote*) touch "$HOME/network-git"; exec sleep 30 ;; esac');
+test('D28: ledger statusline on git storage reads the clone and never pulls, syncs or runs gh, so a remote that hangs costs nothing', async (t) => {
+  const { m, folder } = await gitStorageTask(t, 'case "$*" in *fetch*|*pull*|*push*|*ls-remote*) touch "$HOME/network-git"; exec sleep 30 ;; esac');
 
   const began = Date.now();
   const ran = spawnSync(LEDGER_BIN, ['statusline', folder], { cwd: m.h, env: machineEnv(m), encoding: 'utf8', timeout: 20_000 });
@@ -1142,8 +1142,8 @@ test('D28: ledger statusline on git storage reads the clone and never pulls, syn
   assert.equal(existsSync(backgroundPids(m.h)), false, 'the status line started a store sync');
 });
 
-test('D28: ledger statusline on git storage gives up on a clone whose git hangs, and prints nothing', (t) => {
-  const { m, folder } = gitStorageTask(t, 'case "$*" in *ledger-data*) touch "$HOME/clone-git"; exec sleep 30 ;; esac');
+test('D28: ledger statusline on git storage gives up on a clone whose git hangs, and prints nothing', async (t) => {
+  const { m, folder } = await gitStorageTask(t, 'case "$*" in *ledger-data*) touch "$HOME/clone-git"; exec sleep 30 ;; esac');
 
   const began = Date.now();
   const ran = spawnSync(LEDGER_BIN, ['statusline', folder], { cwd: m.h, env: machineEnv(m), encoding: 'utf8', timeout: 20_000 });
