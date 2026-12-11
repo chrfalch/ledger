@@ -7,13 +7,14 @@ import {
   addWorktree,
   branchExists,
   changedFiles,
-  checkoutWorktree,
   checkedOutBranch,
   checkoutRoot,
+  checkoutWorktree,
   commitOf,
   commitsAhead,
   commitSubject,
   commonDir,
+  containsCommit,
   currentBranch,
   deleteBranchAt,
   fastForward,
@@ -28,6 +29,7 @@ import {
   mainCheckout,
   originHead,
   pruneWorktrees,
+  pushBranch,
   remoteUrls,
   removeLinkedWorktree,
   removeWorktree,
@@ -705,4 +707,105 @@ test('a main checkout moved on disk answers under the fake as under real git: it
     () => mainFirst(worktrees(main)),
   ];
   for (const call of calls) same(fake, call);
+});
+
+// --- Clones and a remote shared by two clones, as the two-machine tests make them ---
+
+test('a clone, and a clone that fails, answer under the fake as under real git', (t) => {
+  const real = realRepo(t);
+  const { h, main, origin, elsewhere, first } = real;
+  const fake = fakeGit({
+    ...declaredAs(real),
+    servers: { [origin]: { head: 'main', branches: { main: first }, commits: { [first]: { subject: 'first', date: git(h, main, 'log', '-1', '--format=%cs') } } } },
+  });
+  const taken = path.join(elsewhere, 'taken');
+  mkdirSync(taken);
+  writeFileSync(path.join(taken, 'kept.txt'), 'kept\n');
+  const gone = path.join(h, 'remotes/gone.git');
+  /** What the ledger reads of a clone made in `copy`, a folder of its own for real git and for the fake. */
+  const cloneInto = (copy: string): Call => () => {
+    const folder = path.join(elsewhere, copy);
+    return {
+      cloned: run(elsewhere, ['clone', '--quiet', origin, folder]).ok,
+      remotes: remoteUrls(folder),
+      branch: currentBranch(folder),
+      head: commitOf(folder, 'HEAD'),
+      tracking: commitOf(folder, 'origin/main'),
+      originHead: originHead(folder),
+      branches: worktrees(folder).map(({ branch }) => branch),
+      info: existsSync(path.join(folder, '.git/info')),
+      withoutSuffix: run(elsewhere, ['clone', '--quiet', origin.replace(/\.git$/, ''), path.join(elsewhere, `${copy}-bare-name`)]).ok,
+      remotesWithoutSuffix: remoteUrls(path.join(elsewhere, `${copy}-bare-name`)),
+      unknownAddress: run(elsewhere, ['clone', '--quiet', gone, path.join(elsewhere, `${copy}-gone`)]).ok,
+      leftNoFolder: !existsSync(path.join(elsewhere, `${copy}-gone`)),
+      intoFilledFolder: run(elsewhere, ['clone', '--quiet', origin, taken]).ok,
+    };
+  };
+
+  const byGit = cloneInto('by-git')();
+  const previous = replaceGitForTests(fake.runner);
+  try {
+    assert.deepEqual(cloneInto('by-fake')(), byGit);
+  } finally {
+    replaceGitForTests(previous);
+  }
+});
+
+test('a push to a shared remote, a fetch of it in another clone, an ancestor check and a worktree of an existing branch answer under the fake as under real git', (t) => {
+  const real = realRepo(t);
+  const { h, main, worktree, origin, first } = real;
+  writeFileSync(path.join(worktree, 'fix.txt'), 'fixed\n');
+  git(h, worktree, 'add', 'fix.txt');
+  git(h, worktree, 'commit', '--quiet', '-m', 'second');
+  const second = git(h, worktree, 'rev-parse', 'HEAD');
+  const other = path.join(h, 'other');
+  git(h, h, 'clone', '--quiet', origin, other);
+  const date = git(h, main, 'log', '-1', '--format=%cs');
+  const declared = declaredAs(real, { refs: { 'refs/heads/me/task': second }, commits: { [second]: { subject: 'second', date, parent: first, files: ['fix.txt'] } } });
+  const fake = fakeGit({
+    ...declared,
+    repos: {
+      ...declared.repos,
+      [other]: {
+        branch: 'main',
+        originHead: 'origin/main',
+        remotes: { origin: { url: origin, branches: { main: first } } },
+        refs: { 'refs/heads/main': first, 'refs/remotes/origin/main': first },
+        commits: { [first]: { subject: 'first', date } },
+      },
+    },
+    servers: { [origin]: { head: 'main', branches: { main: first }, commits: { [first]: { subject: 'first', date } } } },
+  });
+  const unknown = 'f'.repeat(40);
+  const calls: Call[] = [
+    () => outcome(pushBranch(worktree, 'origin', 'me/task')),
+    () => commitOf(main, 'origin/me/task'),
+    () => outcome(fetchBranch(other, 'origin', 'me/task')),
+    () => commitOf(other, 'origin/me/task'),
+    () => commitSubject(other, 'origin/me/task'),
+    () => containsCommit(other, 'origin/me/task', second),
+    () => containsCommit(other, 'origin/me/task', first),
+    () => containsCommit(other, 'origin/main', second),
+    () => containsCommit(other, 'origin/main', unknown),
+    () => outcome(checkoutWorktree(other, path.join(h, 'other-none'), 'none')),
+    () => branchExists(other, 'me/task'),
+    () => outcome(pushBranch(other, 'origin', 'me/task')),
+    () => outcome(pushBranch(other, 'origin', 'main')),
+    () => outcome(pushBranch(main, 'nowhere', 'main')),
+  ];
+  for (const call of calls) same(fake, call);
+  git(h, other, 'branch', 'me/task', first);
+  fake.state.repos[other].refs = { ...fake.state.repos[other].refs, 'refs/heads/me/task': first };
+  const reused = path.join(h, 'other-task');
+  const more: Call[] = [
+    () => outcome(pushBranch(other, 'origin', 'me/task')),
+    () => outcome(checkoutWorktree(other, reused, 'me/task')),
+    () => currentBranch(reused),
+    () => commitOf(reused, 'HEAD'),
+    () => mainFirst(worktrees(other)),
+    () => outcome(checkoutWorktree(other, path.join(h, 'other-again'), 'me/task')),
+    () => outcome(fastForward(reused, 'origin/me/task')),
+    () => commitOf(reused, 'HEAD'),
+  ];
+  for (const call of more) same(fake, call);
 });

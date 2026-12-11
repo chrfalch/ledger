@@ -1,37 +1,35 @@
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
+import { existsSync } from 'node:fs';
 import test, { type TestContext } from 'node:test';
+import { currentBranch } from '../tools/ledger/git.js';
 import { parseLedger } from '../tools/ledger/format.js';
-import { openStore } from '../tools/ledger/open-store.js';
-import { ledgerPaths } from '../tools/ledger/paths.js';
-import { git } from './ledger-core-fixtures.js';
-import { failed, ledgerOkHere, runHere, type Machine } from './ledger-git-fixtures.js';
-import { worktreeOf, shown, locationOf, remoteCommit, inT3, commitWork, movePick, movedToB } from './ledger-task-move-shared.js';
+import { ok } from './ledger-core-fixtures.js';
+import { failed } from './ledger-git-fixtures.js';
+import type { MemoryMachine } from './memory-fixtures.js';
+import { worktreeOf, shown, locationOf, remoteCommit, inT3, commitWork, hostRecord, repoOf, headOf, movePick, movedToB, type OnMemory } from './ledger-task-move-shared.js';
 
 // ------------------------------------------------------------------------------------------- back from B to A
 
-/** As movedToB, then go on B, a commit there, and a move back to A; both synced since. Gives B's commit. */
-async function backOnA(t: TestContext, slug: string): Promise<{ a: Machine; b: Machine; commit: string }> {
-  const { a, b } = await movedToB(t, slug);
-  await ledgerOkHere(b, 'go', slug, '--session', 'b-session');
+/** As movedToB, then go on B, a commit there, and a move back to A. Gives B's commit. */
+async function backOnA(t: TestContext, slug: string): Promise<OnMemory> {
+  const machines = await movedToB(t, slug);
+  const { b } = machines;
+  ok(await b.run(b.app, 'go', slug, '--session', 'b-session'));
   const commit = commitWork(b, slug, 'more.txt');
-  await ledgerOkHere(b, 'task', 'move', slug, '--to', 'machine-a');
-  await ledgerOkHere(b, 'store', 'sync');
-  await ledgerOkHere(a, 'store', 'sync');
-  return { a, b, commit };
+  ok(await b.run(b.app, 'task', 'move', slug, '--to', 'machine-a'));
+  return { ...machines, commit };
 }
 
 test('a task moved from A to B and back to A takes up its old worktree on A, fast-forwarded to the commit B pushed', async (t) => {
   const slug = 'move-round-trip';
   const { a, commit } = await backOnA(t, slug);
 
-  const ran = await runHere(a, ['go', slug, '--session', 'a2-session'], { env: inT3(a, 'thread-a2', 'env-a') });
+  const ran = await a.runWith(a.app, { env: inT3(a, 'thread-a2', 'env-a') }, 'go', slug, '--session', 'a2-session');
 
   assert.equal(ran.status, 0, `stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
   const worktree = worktreeOf(a, slug);
-  assert.equal(git(a.h, worktree, 'rev-parse', 'HEAD'), commit);
-  assert.equal(git(a.h, worktree, 'branch', '--show-current'), slug);
+  assert.equal(headOf(worktree), commit);
+  assert.equal(currentBranch(worktree), slug);
   const { location } = parseLedger(await shown(a, slug));
   assert.equal(location.host, 'machine-a');
   assert.equal(location.worktree, worktree);
@@ -40,20 +38,23 @@ test('a task moved from A to B and back to A takes up its old worktree on A, fas
   assert.equal(location.claim?.session, 'a2-session');
 });
 
+/** The worktree of `slug` on `m`, as the fake git keeps it. */
+const worktreeIn = (m: MemoryMachine, slug: string) => repoOf(m).worktrees?.find(({ path: at }) => at === worktreeOf(m, slug)) ?? assert.fail(`no worktree of ${slug}`);
+
 for (const [kind, spoil, pattern] of [
-  ['uncommitted files', (a: Machine, slug: string) => writeFileSync(path.join(worktreeOf(a, slug), 'fix.txt'), 'changed\n'), /worktree \S+ has uncommitted or untracked files/],
-  ['commits B never had', (a: Machine, slug: string) => void commitWork(a, slug, 'only-a.txt'), /branch \S+ in \S+ has commits that origin\/\S+ lacks/],
+  ['uncommitted files', (a: MemoryMachine, slug: string) => void (worktreeIn(a, slug).status = [' M fix.txt']), /worktree \S+ has uncommitted or untracked files/],
+  ['commits B never had', (a: MemoryMachine, slug: string) => void commitWork(a, slug, 'only-a.txt'), /branch \S+ in \S+ has commits that origin\/\S+ lacks/],
 ] as const) {
   test(`a task moved back to A refuses its old worktree on A with ${kind}, and changes nothing`, async (t) => {
     const slug = `move-back-${kind.split(' ')[0]}`;
     const { a } = await backOnA(t, slug);
     spoil(a, slug);
-    const head = git(a.h, worktreeOf(a, slug), 'rev-parse', 'HEAD');
+    const head = headOf(worktreeOf(a, slug));
 
-    const message = failed(await runHere(a, ['go', slug, '--session', 'a2-session']));
+    const message = failed(await a.run(a.app, 'go', slug, '--session', 'a2-session'));
 
     assert.match(message, pattern);
-    assert.equal(git(a.h, worktreeOf(a, slug), 'rev-parse', 'HEAD'), head, 'the worktree moved');
+    assert.equal(headOf(worktreeOf(a, slug)), head, 'the worktree moved');
     const { location } = parseLedger(await shown(a, slug));
     assert.equal(location.moved?.from, 'machine-b');
     assert.equal(location.claim?.session, 'b-session');
@@ -66,7 +67,7 @@ test('before ledger go on A, a task moved back to A refuses claim and park there
   assert.ok(existsSync(worktreeOf(a, slug)), 'the old worktree on A is gone');
 
   for (const args of [['task', 'claim', slug, '--session', 'a2-session'], ['task', 'park', slug, '--reason', 'Waits for design.']]) {
-    const message = failed(await runHere(a, args));
+    const message = failed(await a.run(a.app, ...args));
 
     assert.match(message, new RegExp(`${slug} was moved here from machine-b`), message);
     assert.match(message, new RegExp(`ledger go ${slug}\\b`), message);
@@ -79,11 +80,9 @@ test('before ledger go on A, a task moved back to A refuses claim and park there
 test('ledger task move on B, before ledger go there, hands a task moved to B on to a third machine, and pushes nothing', async (t) => {
   const slug = 'move-on-again';
   const { b, commit } = await movedToB(t, slug);
-  const store = openStore(ledgerPaths(b.h), 'git', { backgroundSync: false });
-  store.hosts.write({ host: 'machine-c', claims: [], repos: {}, writtenAt: new Date().toISOString() });
-  store.close?.();
+  b.store.hosts.write(hostRecord('machine-c'));
 
-  const ran = await runHere(b, ['task', 'move', slug, '--to', 'machine-c', '--json']);
+  const ran = await b.run(b.app, 'task', 'move', slug, '--to', 'machine-c', '--json');
 
   assert.equal(ran.status, 0, ran.stderr);
   const text = await shown(b, slug);
@@ -100,11 +99,11 @@ test('ledger task move on B, before ledger go there, hands a task moved to B bac
   const slug = 'move-undo';
   const { a, b, commit } = await movedToB(t, slug);
 
-  await ledgerOkHere(b, 'task', 'move', slug, '--to', 'machine-a');
-  const ran = await runHere(a, ['go', slug, '--session', 'a2-session']);
+  ok(await b.run(b.app, 'task', 'move', slug, '--to', 'machine-a'));
+  const ran = await a.run(a.app, 'go', slug, '--session', 'a2-session');
 
   assert.equal(ran.status, 0, `stdout:\n${ran.stdout}\nstderr:\n${ran.stderr}`);
-  assert.equal(git(a.h, worktreeOf(a, slug), 'rev-parse', 'HEAD'), commit);
+  assert.equal(headOf(worktreeOf(a, slug)), commit);
   const { location } = parseLedger(await shown(a, slug));
   assert.equal(location.host, 'machine-a');
   assert.equal(location.moved, undefined);
@@ -120,10 +119,10 @@ test('on B, before ledger go there, dispatch pick --move gives a task moved to B
   assert.notEqual(picked.pick, null, JSON.stringify(picked));
   assert.equal(picked.task?.slug, slug);
   assert.equal(picked.movedTo, undefined, 'the pick names B, this machine, as the machine a move handed the task to');
-  const ran = await runHere(b, ['task', 'move', slug, '--to', 'machine-a', '--json']);
+  const ran = await b.run(b.app, 'task', 'move', slug, '--to', 'machine-a', '--json');
   assert.equal(ran.status, 0, ran.stderr);
-  const result = JSON.parse(ran.stdout) as { unsynced?: string; localStore?: string };
-  assert.deepEqual({ unsynced: result.unsynced, localStore: result.localStore }, { unsynced: undefined, localStore: undefined }, ran.stdout);
+  const result = JSON.parse(ran.stdout) as { unsynced?: string };
+  assert.equal(result.unsynced, undefined, ran.stdout);
   assert.equal((await locationOf(b, slug)).host, 'machine-a');
   assert.equal(remoteCommit(b, slug), commit, 'the branch on origin changed');
 });

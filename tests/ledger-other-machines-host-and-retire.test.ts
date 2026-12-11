@@ -5,10 +5,36 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { GITIGNORE } from '../tools/ledger/clone.js';
 import { readTimedText } from '../tools/ledger/files.js';
+import { replaceGitForTests } from '../tools/ledger/git.js';
+import type { FakeGit, FakeRepo } from './fixtures/fake-git.js';
 import { REPO } from './helpers.js';
-import { git, home, ledgerText, ok, readLedgerFile, shortLimits, type Ran } from './ledger-core-fixtures.js';
-import { APP, APP_KEY, gitRan, GITHUB_TOKEN, hookContextHere, hookFile, ledgerOkHere, lineOf, machine, needsOperator, plainClone, quietEnv, remote, remoteFiles, remoteHead, remoteText, run, runHere, today, type Machine } from './ledger-git-fixtures.js';
-import { GITIGNORE_BEFORE_ACTIVE, SLUG, recordOf, writeSettings, setUpAs, startTask, editRecord, headText, inHead, listed, linesWith, worktreeOf, writeAliases, stubGit, unstubGit } from './ledger-other-machines-shared.js';
+import { git, home, ledgerText, ok, repoKeyOf, shortLimits } from './ledger-core-fixtures.js';
+import { APP, gitRan, GITHUB_TOKEN, hookContextHere, hookFile, ledgerOkHere, lineOf, machine, needsOperator, plainClone, quietEnv, remote, remoteFiles, remoteHead, remoteText, run, runHere, today, type Machine } from './ledger-git-fixtures.js';
+import {
+  GITIGNORE_BEFORE_ACTIVE,
+  type Listed,
+  SLUG,
+  recordOf,
+  writeSettings,
+  setUpAs,
+  startTask,
+  editRecord,
+  headText,
+  inHead,
+  listed,
+  linesWith,
+  worktreeOf,
+  stubGit,
+  unstubGit,
+  twoMachinesInMemory,
+} from './ledger-other-machines-shared.js';
+import { memorySetup, type MemoryMachine, type MemoryWorld } from './memory-fixtures.js';
+
+/** The context a session start of `m` in `cwd` gives the agent. */
+async function sessionContextOf(m: MemoryMachine, cwd: string): Promise<string> {
+  const ran = await m.runWith(cwd, { input: JSON.stringify({ hook_event_name: 'SessionStart', cwd }) }, 'hook', 'session-start');
+  return ran.stdout === '' ? ok(ran) : (JSON.parse(ok(ran)) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+}
 
 /** The pre-push hook ledger installed before active records existed: it lets only backlog and archive ledgers through. */
 const HOOK_BEFORE_ACTIVE = readFileSync(path.join(REPO, 'tests/fixtures/ledger-pre-push-before-active.sh'), 'utf8');
@@ -45,12 +71,10 @@ test('with a "host" that is no label, a store write commits its ledger and leave
 });
 
 test('with a "host" that is no label, the session start in a worktree still prints its ledger', async (t) => {
-  const a = machine(t, remote(t));
-  await setUpAs(a, 'host-a');
-  await startTask(a);
-  writeSettings(a, { storage: 'git', host: 'Work Laptop' });
+  const { a } = await twoMachinesInMemory(t);
+  writeSettings(a, { host: 'Work Laptop' });
 
-  const context = await hookContextHere(a, worktreeOf(a));
+  const context = await sessionContextOf(a, worktreeOf(a));
 
   assert.match(context, new RegExp(`^Task ${SLUG} in \\S*/${SLUG} — `, 'm'));
 });
@@ -243,6 +267,20 @@ async function renamedHost(t: TestContext, before: (a: Machine, record: string) 
   return { a, record, shown };
 }
 
+/** renamedHost on a memory store with the fake git. `key` is the repo key of app. */
+async function renamedHostInMemory(t: TestContext, before: (a: MemoryWorld, key: string) => void = () => {}) {
+  const a = memorySetup(t);
+  writeSettings(a, { host: 'host-a' });
+  const app = a.repos.addRepo(path.join(a.h, 'repos', 'app'));
+  const key = repoKeyOf(app);
+  ok(await a.run(app, 'task', 'new', SLUG, '--goal', 'Users cannot log in.'));
+  ok(await a.run(app, 'go', SLUG));
+  before(a, key);
+  const shown = ok(await a.run(app, 'show', SLUG));
+  writeSettings(a, { host: 'host-a-renamed' });
+  return { a: { ...a, app }, key, shown };
+}
+
 test('starting a task notes its host label in ~/.claude/ledger-hosts.json, outside the store', async (t) => {
   const { a } = await renamedHost(t);
 
@@ -251,17 +289,17 @@ test('starting a task notes its host label in ~/.claude/ledger-hosts.json, outsi
 });
 
 test('after "host" changes, this machine lists its task as active here, not as one on its old host', async (t) => {
-  const { a } = await renamedHost(t);
+  const { a } = await renamedHostInMemory(t);
 
-  const entries = (await listed(a)).filter(({ slug }) => slug === SLUG);
+  const entries = (JSON.parse(ok(await a.run(a.app, 'list', '--json'))) as { tasks: Listed[] }).tasks.filter(({ slug }) => slug === SLUG);
 
   assert.deepEqual(entries.map(({ status, place, host }) => ({ status, place, host })), [{ status: 'active', place: 'active', host: undefined }]);
 });
 
 test('after "host" changes, ledger show prints the ledger of a task of this machine without the read-only line', async (t) => {
-  const { a, shown } = await renamedHost(t);
+  const { a, shown } = await renamedHostInMemory(t);
 
-  const ran = await runHere(a, ['show', SLUG]);
+  const ran = await a.run(a.app, 'show', SLUG);
 
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(ran.stderr, '');
@@ -269,122 +307,133 @@ test('after "host" changes, ledger show prints the ledger of a task of this mach
 });
 
 test('after "host" changes, ledger show --repo from a folder outside the repo prints the ledger without the read-only line', async (t) => {
-  const { a, shown } = await renamedHost(t);
+  const { a, key, shown } = await renamedHostInMemory(t);
 
-  assert.equal(await ledgerOkHere(a, 'show', SLUG, '--repo', APP_KEY), shown);
-  assert.equal(ok(await runHere(a, ['show', SLUG, '--repo', APP_KEY], { cwd: a.h })), shown);
+  assert.equal(ok(await a.run(a.app, 'show', SLUG, '--repo', key)), shown);
+  assert.equal(ok(await a.run(a.h, 'show', SLUG, '--repo', key)), shown);
 });
 
 test('after "host" changes, a task of this machine filed under an old repo key is listed as active here and shown without the read-only line', async (t) => {
-  const { a, shown } = await renamedHost(t, (m) => {
-    mkdirSync(path.join(m.clone, 'active/app'), { recursive: true });
-    git(m.h, m.clone, 'mv', '--', recordOf(), `active/app/${SLUG}.json`);
-    git(m.h, m.clone, 'commit', '--quiet', '-m', 'A record under the folder name of the repo, from before repo keys.');
-    writeAliases(m, { app: APP_KEY });
+  const { a, shown } = await renamedHostInMemory(t, (m, key) => {
+    assert.ok(m.store.active.move(key, SLUG, 'app'), 'the record could not move to the old key');
+    m.store.aliases.add('app', key);
   });
 
-  const tasks = (await listed(a)).filter(({ slug }) => slug === SLUG);
+  const tasks = (JSON.parse(ok(await a.run(a.app, 'list', '--json'))) as { tasks: Listed[] }).tasks.filter(({ slug }) => slug === SLUG);
 
   assert.deepEqual(tasks.map(({ place, host }) => ({ place, host })), [{ place: 'active', host: undefined }]);
-  assert.equal(await ledgerOkHere(a, 'show', SLUG), shown);
+  assert.equal(ok(await a.run(a.app, 'show', SLUG)), shown);
 });
 
 test('after "host" changes, notes, park, go and retire of a task this machine started go through, and the first write names the new host', async (t) => {
-  const { a, record } = await renamedHost(t);
+  const { a, key } = await renamedHostInMemory(t);
 
-  await ledgerOkHere(a, 'notes', 'note', 'Written after the rename.', '--task', SLUG);
-  assert.match(readLedgerFile(record), /^- host: host-a-renamed$/m);
-  assert.match(headText(a, recordOf()), /"host": "host-a-renamed"/);
-  assert.equal(git(a.h, a.clone, 'status', '--porcelain'), '');
+  ok(await a.run(a.app, 'notes', 'note', 'Written after the rename.', '--task', SLUG));
+  assert.match(a.store.active.read(key, SLUG)?.text ?? '', /^- host: host-a-renamed$/m);
   assert.deepEqual(JSON.parse(readFileSync(path.join(a.h, '.claude/ledger-hosts.json'), 'utf8')), ['host-a', 'host-a-renamed']);
 
-  await ledgerOkHere(a, 'task', 'park', SLUG, '--reason', 'waits for review');
-  await ledgerOkHere(a, 'go', SLUG);
-  await ledgerOkHere(a, 'task', 'retire', SLUG, '--force');
-  assert.equal(inHead(a, recordOf()), false);
+  ok(await a.run(a.app, 'task', 'park', SLUG, '--reason', 'waits for review'));
+  ok(await a.run(a.app, 'go', SLUG));
+  ok(await a.run(a.app, 'task', 'retire', SLUG, '--force'));
+  assert.equal(a.store.active.has(key, SLUG), false);
 });
 
-test('a plain ledger task retire finishes a retire whose worktree removal deleted the folder and then failed', async (t) => {
-  const a = machine(t, remote(t));
-  await setUpAs(a, 'host-a');
-  await startTask(a);
-  const worktree = worktreeOf(a);
-  stubGit(a, '*"worktree remove"*', `rm -rf ${JSON.stringify(worktree)}; echo "fatal: refused by the test" >&2; exit 128`);
-  let first: Ran;
-  try {
-    first = await runHere(a, ['task', 'retire', SLUG, '--force']);
-  } finally {
-    unstubGit(a);
-  }
-  assert.notEqual(first.status, 0, first.stdout);
-  assert.equal(existsSync(worktree), false, 'the stub left the worktree folder');
+/** A started task of host-a on a memory store with the fake git; `worktree` is its worktree. */
+async function startedInMemory(t: TestContext) {
+  const a = memorySetup(t);
+  writeSettings(a, { host: 'host-a' });
+  const app = a.repos.addRepo(path.join(a.h, 'repos', 'app'));
+  ok(await a.run(app, 'task', 'new', SLUG, '--goal', 'Users cannot log in.'));
+  ok(await a.run(app, 'go', SLUG));
+  const repo = a.fake.state.repos[app];
+  return { ...a, app, key: repoKeyOf(app), repo, worktree: worktreeOf({ app }), buildFolder: path.join(fs.realpathSync(app), '.claude/worktrees/.build', SLUG) };
+}
 
-  const second = await runHere(a, ['task', 'retire', SLUG]);
+/** `run`, while git worktree remove deletes the whole worktree folder and then fails, as when git stops halfway. */
+async function whileRemovalFails<T>(m: { fake: FakeGit; worktree: string }, retire: () => Promise<T>): Promise<T> {
+  const previous = replaceGitForTests((folder, args, env, timeout) => {
+    if (args[0] !== 'worktree' || args[1] !== 'remove') return m.fake.runner(folder, args, env, timeout);
+    rmSync(m.worktree, { recursive: true, force: true });
+    return { ok: false, stdout: '', stderr: 'fatal: refused by the test' };
+  });
+  try {
+    return await retire();
+  } finally {
+    replaceGitForTests(previous);
+  }
+}
+
+test('a plain ledger task retire finishes a retire whose worktree removal deleted the folder and then failed', async (t) => {
+  const a = await startedInMemory(t);
+  const first = await whileRemovalFails(a, () => a.run(a.app, 'task', 'retire', SLUG, '--force'));
+  assert.notEqual(first.status, 0, first.stdout);
+  assert.equal(existsSync(a.worktree), false, 'the stub left the worktree folder');
+
+  const second = await a.run(a.app, 'task', 'retire', SLUG);
 
   assert.equal(second.status, 0, second.stderr);
-  assert.equal(existsSync(path.join(a.clone, recordOf())), false, 'the record is left');
-  assert.equal(inHead(a, recordOf()), false);
-  const copies = git(a.h, a.clone, 'ls-files', '--', `archive/${APP}/*.json`).split('\n').filter(Boolean);
-  assert.deepEqual(copies, [`archive/${APP}/${today()}-${SLUG}.json`]);
+  assert.equal(a.store.active.has(a.key, SLUG), false, 'the record is left');
+  assert.deepEqual(a.store.archive.list(a.key).map(({ name }) => name), [`${today()}-${SLUG}`]);
 });
 
 /** A started task whose forced retire archived it, then failed in a worktree removal that deleted the whole folder. */
 async function retiredHalfway(t: TestContext, { unmerged = false } = {}) {
-  const a = machine(t, remote(t));
-  await setUpAs(a, 'host-a');
-  const record = await startTask(a);
-  const worktree = worktreeOf(a);
-  if (unmerged) git(a.h, worktree, 'commit', '--quiet', '--allow-empty', '-m', 'work');
-  const buildFolder = path.join(fs.realpathSync(a.app), '.claude/worktrees/.build', SLUG);
-  mkdirSync(path.join(buildFolder, 'Debug-sim'), { recursive: true });
-  stubGit(a, '*"worktree remove"*', `rm -rf ${JSON.stringify(worktree)}; echo "fatal: refused by the test" >&2; exit 128`);
-  try {
-    assert.notEqual((await runHere(a, ['task', 'retire', SLUG, '--force'])).status, 0, 'the first retire went through');
-  } finally {
-    unstubGit(a);
+  const a = await startedInMemory(t);
+  if (unmerged) {
+    const base = a.repo.refs?.[`refs/heads/${SLUG}`] ?? assert.fail(`no branch ${SLUG}`);
+    const work = 'a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9';
+    a.repo.commits = { ...a.repo.commits, [work]: { subject: 'work', date: '2026-11-02', parent: base } };
+    a.repo.refs = { ...a.repo.refs, [`refs/heads/${SLUG}`]: work };
   }
-  assert.equal(existsSync(worktree), false, 'the stub left the worktree folder');
-  return { a, record, worktree, buildFolder };
+  mkdirSync(path.join(a.buildFolder, 'Debug-sim'), { recursive: true });
+  assert.notEqual((await whileRemovalFails(a, () => a.run(a.app, 'task', 'retire', SLUG, '--force'))).status, 0, 'the first retire went through');
+  assert.equal(existsSync(a.worktree), false, 'the stub left the worktree folder');
+  return a;
 }
 
-const branchExists = (m: Machine, branch: string): boolean => gitRan(m.h, m.app, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`).status === 0;
+const branchExists = (a: { repo: FakeRepo }, branch: string): boolean => a.repo.refs?.[`refs/heads/${branch}`] !== undefined;
+
+/** Whether git still lists the worktree of the task, which a prune drops once its folder is gone. */
+const stillListed = (a: { repo: FakeRepo; worktree: string }): boolean => (a.repo.worktrees ?? []).some(({ path: at }) => at === a.worktree);
 
 test('a plain rerun of a retire whose worktree folder is gone prunes the worktree, deletes the merged branch and the build folder', async (t) => {
-  const { a, buildFolder } = await retiredHalfway(t);
+  const a = await retiredHalfway(t);
   assert.ok(branchExists(a, SLUG), 'the first retire deleted the branch');
+  assert.ok(stillListed(a), 'the first retire pruned the worktree');
 
-  const rerun = await runHere(a, ['task', 'retire', SLUG]);
+  const rerun = await a.run(a.app, 'task', 'retire', SLUG);
 
   assert.equal(rerun.status, 0, rerun.stderr);
-  assert.doesNotMatch(git(a.h, a.app, 'worktree', 'list', '--porcelain'), /prunable/);
+  assert.equal(stillListed(a), false, 'the worktree is not pruned');
   assert.equal(branchExists(a, SLUG), false, 'the merged branch is kept');
   assert.match(rerun.stdout, new RegExp(`^deleted  branch ${SLUG}$`, 'm'));
-  assert.ok(rerun.stdout.includes(`deleted  ${buildFolder}`), rerun.stdout);
+  assert.ok(rerun.stdout.includes(`deleted  ${a.buildFolder}`), rerun.stdout);
 });
 
 test('a plain rerun of a retire whose worktree folder is gone keeps an unmerged branch and names it', async (t) => {
-  const { a } = await retiredHalfway(t, { unmerged: true });
+  const a = await retiredHalfway(t, { unmerged: true });
 
-  const rerun = await runHere(a, ['task', 'retire', SLUG]);
+  const rerun = await a.run(a.app, 'task', 'retire', SLUG);
 
   assert.equal(rerun.status, 0, rerun.stderr);
-  assert.doesNotMatch(git(a.h, a.app, 'worktree', 'list', '--porcelain'), /prunable/);
+  assert.equal(stillListed(a), false, 'the worktree is not pruned');
   assert.ok(branchExists(a, SLUG), 'the unmerged branch was deleted');
   assert.equal(linesWith(rerun.stdout, `kept     branch ${SLUG}, because it is not merged`).length, 1, rerun.stdout);
 });
 
 test('a plain rerun of a retire whose worktree folder is gone keeps the branch once another worktree has it checked out', async (t) => {
-  const { a } = await retiredHalfway(t);
-  git(a.h, a.app, 'worktree', 'prune');
+  const a = await retiredHalfway(t);
+  assert.ok(a.fake.runner(a.app, ['worktree', 'prune'], process.env).ok, 'the worktree could not be pruned');
   const reused = path.join(a.h, 'reused');
-  git(a.h, a.app, 'worktree', 'add', '--quiet', reused, SLUG);
+  mkdirSync(reused);
+  a.repo.worktrees = [...(a.repo.worktrees ?? []), { path: reused, branch: SLUG }];
 
-  const rerun = await runHere(a, ['task', 'retire', SLUG]);
+  const rerun = await a.run(a.app, 'task', 'retire', SLUG);
 
   assert.equal(rerun.status, 0, rerun.stderr);
   assert.ok(branchExists(a, SLUG), 'the branch checked out in another worktree was deleted');
   assert.match(rerun.stdout, new RegExp(`^kept     branch ${SLUG}, because .*${reused}`, 'm'));
-  assert.equal(existsSync(path.join(a.clone, recordOf())), false, 'the record is left');
+  assert.equal(a.store.active.has(a.key, SLUG), false, 'the record is left');
 });
 
 test('a plain rerun finishes the branch and the build folder of a retire that stopped as it deleted the branch', async (t) => {
@@ -401,43 +450,41 @@ test('a plain rerun finishes the branch and the build folder of a retire that st
   } finally {
     unstubGit(a);
   }
-  assert.ok(branchExists(a, SLUG), 'the first retire deleted the branch');
+  assert.equal(gitRan(a.h, a.app, 'rev-parse', '--verify', '--quiet', `refs/heads/${SLUG}`).status, 0, 'the first retire deleted the branch');
 
   const rerun = await runHere(a, ['task', 'retire', SLUG]);
 
   assert.equal(rerun.status, 0, rerun.stderr);
-  assert.equal(branchExists(a, SLUG), false, 'the merged branch is kept');
+  assert.notEqual(gitRan(a.h, a.app, 'rev-parse', '--verify', '--quiet', `refs/heads/${SLUG}`).status, 0, 'the merged branch is kept');
   assert.ok(rerun.stdout.includes(`deleted  ${buildFolder}`), rerun.stdout);
   assert.equal(existsSync(path.join(a.clone, recordOf())), false, 'the record is left');
 });
 
 test('a plain retire of a task of this machine whose worktree folder is gone still needs --force when the archive holds no copy of it', async (t) => {
-  const a = machine(t, remote(t));
-  await setUpAs(a, 'host-a');
-  await startTask(a);
-  git(a.h, a.app, 'worktree', 'remove', '--force', worktreeOf(a));
+  const a = await startedInMemory(t);
+  assert.ok(a.fake.runner(a.app, ['worktree', 'remove', '--force', a.worktree], process.env).ok, 'the worktree could not be removed');
 
-  const refused = needsOperator(await runHere(a, ['task', 'retire', SLUG]));
+  const refused = needsOperator(await a.run(a.app, 'task', 'retire', SLUG));
 
   assert.match(refused, /--force/);
-  assert.ok(existsSync(path.join(a.clone, recordOf())), 'the record is gone');
+  assert.ok(a.store.active.has(a.key, SLUG), 'the record is gone');
 });
 
 test('a plain retire of a task of this machine whose worktree folder is gone still needs --force when its archive copy holds other text', async (t) => {
-  const { a, record } = await retiredHalfway(t);
-  editRecord(record, (markdown) => markdown.replace('## Next step\n', '## Next step\nA line written after the archive copy.\n'));
-  assert.match(readLedgerFile(record), /A line written after the archive copy/);
+  const a = await retiredHalfway(t);
+  assert.ok(a.store.active.update(a.key, SLUG, (markdown) => markdown.replace('## Next step\n', '## Next step\nA line written after the archive copy.\n')));
+  assert.match(a.store.active.read(a.key, SLUG)?.text ?? '', /A line written after the archive copy/);
 
-  const refused = needsOperator(await runHere(a, ['task', 'retire', SLUG]));
+  const refused = needsOperator(await a.run(a.app, 'task', 'retire', SLUG));
 
   assert.match(refused, /--force/);
-  assert.ok(existsSync(record), 'the record is gone');
+  assert.ok(a.store.active.has(a.key, SLUG), 'the record is gone');
 });
 
 test('a plain rerun with --json of a retire whose worktree folder is gone gives its place as active', async (t) => {
-  const { a } = await retiredHalfway(t);
+  const a = await retiredHalfway(t);
 
-  const retired = JSON.parse(await ledgerOkHere(a, 'task', 'retire', SLUG, '--json')) as { place: string };
+  const retired = JSON.parse(ok(await a.run(a.app, 'task', 'retire', SLUG, '--json'))) as { place: string };
 
   assert.equal(retired.place, 'active');
 });

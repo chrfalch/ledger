@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { GitRunner } from '../../tools/ledger/git.js';
 
@@ -29,8 +29,14 @@ export type FakeRepo = FakeCheckout & {
   worktrees?: FakeWorktree[];
 };
 
-/** Repositories keyed by main checkout, and folders that are in no repository. */
-export type FakeGitState = { repos: Record<string, FakeRepo>; outside?: string[] };
+/**
+ * A repository at an address, which a clone copies: the branch a clone checks out, every branch, and their commits. It is
+ * also the remote of each repo whose remote has its address, so a push from one repo is what a fetch in another gets.
+ */
+export type FakeServer = { head: string; branches: Record<string, string>; commits: Record<string, FakeCommit> };
+
+/** Repositories keyed by main checkout, folders that are in no repository, and repositories to clone keyed by address. */
+export type FakeGitState = { repos: Record<string, FakeRepo>; outside?: string[]; servers?: Record<string, FakeServer> };
 
 /** `calls` holds each command as its folder followed by its arguments; `state` is a copy of the declared state, which commands change. */
 export type FakeGit = { runner: GitRunner; calls: string[][]; state: FakeGitState };
@@ -38,9 +44,9 @@ export type FakeGit = { runner: GitRunner; calls: string[][]; state: FakeGitStat
 type Answer = ReturnType<GitRunner>;
 
 /** The checkout at `root` of the repo at `main` that holds the folder a command runs in. */
-type Here = { main: string; repo: FakeRepo; root: string; checkout: FakeCheckout };
+type Here = { main: string; repo: FakeRepo; root: string; checkout: FakeCheckout; state: FakeGitState };
 
-type Command = { usage: string; answer: (here: Here, ...values: string[]) => Answer; outside?: (...values: string[]) => Answer };
+type Command = { usage: string; answer: (here: Here, ...values: string[]) => Answer; outside?: (state: FakeGitState, ...values: string[]) => Answer };
 
 const done = (stdout = ''): Answer => ({ ok: true, stdout, stderr: '' });
 const failed = (stderr = ''): Answer => ({ ok: false, stdout: '', stderr });
@@ -58,10 +64,10 @@ function placeOf(state: FakeGitState, folder: string): Here | 'outside' | undefi
   const target = path.resolve(folder);
   const candidates: [string, Here | 'outside'][] = [
     ...Object.entries(state.repos).flatMap(([main, repo]): [string, Here][] => [
-      [main, { main, repo, root: main, checkout: repo }],
+      [main, { main, repo, root: main, checkout: repo, state }],
       ...(repo.worktrees ?? []).map((worktree): [string, Here] => {
         const root = worktree.moved ?? worktree.path;
-        return [root, { main, repo, root, checkout: worktree }];
+        return [root, { main, repo, root, checkout: worktree, state }];
       }),
     ]),
     ...(state.outside ?? []).map((outside): [string, 'outside'] => [outside, 'outside']),
@@ -189,14 +195,51 @@ function listWorktrees(here: Here): Answer {
   return done(blocks.join('\n'));
 }
 
-function fetch(here: Here, remote: string, refspec: string): Answer {
+/** The server declared at `url`, or at <url>.git, as git finds a repository at either address. */
+function serverAt(state: FakeGitState, url: string): FakeServer | undefined {
+  return state.servers?.[url] ?? state.servers?.[`${url}.git`];
+}
+
+/** The branches of the remote `remote`: its server's when one is declared at its address, else the remote's own. */
+function remoteBranches(here: Here, remote: string): { branches: Record<string, string>; server?: FakeServer } | undefined {
   const from = here.repo.remotes?.[remote];
+  if (from === undefined) return undefined;
+  const server = serverAt(here.state, from.url);
+  return server === undefined ? { branches: from.branches } : { branches: server.branches, server };
+}
+
+function fetch(here: Here, remote: string, refspec: string): Answer {
+  const from = remoteBranches(here, remote);
   if (from === undefined) return failed(`fatal: '${remote}' does not appear to be a git repository`);
   const [, branch, into] = /^\+refs\/heads\/(.+):(refs\/remotes\/.+)$/.exec(refspec) ?? gap(`the fake fetches only +refs/heads/<branch>:refs/remotes/<remote>/<branch>`);
   const sha = from.branches[branch];
   if (sha === undefined) return failed(`fatal: couldn't find remote ref refs/heads/${branch}`);
+  if (from.server !== undefined) here.repo.commits = { ...from.server.commits, ...here.repo.commits };
   refsOf(here.repo)[into] = sha;
   return done();
+}
+
+/** A push of `branch` to the same branch of `remote`, which also moves <remote>/<branch> here; refused unless it fast-forwards. */
+function push(here: Here, remote: string, refspec: string): Answer {
+  const [, branch, target] = /^refs\/heads\/(.+):refs\/heads\/(.+)$/.exec(refspec) ?? gap('the fake pushes only refs/heads/<branch>:refs/heads/<branch>');
+  if (branch !== target) gap('the fake pushes a branch only to the branch of its name');
+  const to = remoteBranches(here, remote);
+  if (to === undefined) return failed(`fatal: '${remote}' does not appear to be a git repository`);
+  const sha = refsOf(here.repo)[`refs/heads/${branch}`];
+  if (sha === undefined) return failed(`error: src refspec refs/heads/${branch} does not match any`);
+  const before = to.branches[branch];
+  if (before !== undefined && !history(here, sha).includes(before)) return failed(`! [rejected]        ${branch} -> ${branch} (non-fast-forward)`);
+  if (to.server !== undefined) for (const each of history(here, sha)) to.server.commits[each] ??= commitAt(here, each);
+  to.branches[branch] = sha;
+  refsOf(here.repo)[`refs/remotes/${remote}/${branch}`] = sha;
+  return done();
+}
+
+/** Whether `ancestor` is in the history of `descendant`; it fails, as git does, also when either names no commit. */
+function isAncestor(here: Here, ancestor: string, descendant: string): Answer {
+  const [from, to] = [resolve(here, ancestor), resolve(here, descendant)];
+  if (from === undefined || to === undefined) return failed(`fatal: Not a valid commit name ${from === undefined ? ancestor : descendant}`);
+  return history(here, to).includes(from) ? done() : failed();
 }
 
 function fastForward(here: Here, ref: string): Answer {
@@ -256,6 +299,26 @@ function deleteRef(here: Here, ref: string, expected: string): Answer {
   return done();
 }
 
+/**
+ * A clone of the server at `url` into `folder`, as its own repository with `url` as origin; it fails as git does for an
+ * unknown address or a folder with files in it. As git, it finds the server of <url>.git at <url> too.
+ */
+function clone(state: FakeGitState, url: string, folder: string): Answer {
+  const server = serverAt(state, url);
+  if (server === undefined) return failed(`fatal: repository '${url}' does not exist`);
+  if (existsSync(folder) && readdirSync(folder).length > 0) return failed(`fatal: destination path '${folder}' already exists and is not an empty directory.`);
+  const tracking = Object.fromEntries(Object.entries(server.branches).map(([branch, sha]) => [`refs/remotes/origin/${branch}`, sha]));
+  state.repos[path.resolve(folder)] = {
+    branch: server.head,
+    originHead: `origin/${server.head}`,
+    remotes: { origin: { url, branches: { ...server.branches } } },
+    refs: { [`refs/heads/${server.head}`]: server.branches[server.head], ...tracking },
+    commits: structuredClone(server.commits),
+  };
+  mkdirSync(path.join(folder, '.git/info'), { recursive: true });
+  return done();
+}
+
 const COMMANDS: Command[] = [
   { usage: 'rev-parse --path-format=absolute --git-common-dir', answer: ({ main }) => done(`${path.join(main, '.git')}\n`) },
   ...['rev-parse --absolute-git-dir', 'rev-parse --path-format=absolute --git-dir'].map((usage) => ({
@@ -285,7 +348,7 @@ const COMMANDS: Command[] = [
   { usage: 'remote -v', answer: ({ repo }) => done(lines(Object.entries(repo.remotes ?? {}).flatMap(([name, { url }]) => [`${name}\t${url} (fetch)`, `${name}\t${url} (push)`]))) },
   { usage: 'symbolic-ref --quiet --short refs/remotes/origin/HEAD', answer: ({ repo }) => (repo.originHead === undefined ? failed() : done(`${repo.originHead}\n`)) },
   { usage: 'show-ref --verify --quiet *', answer: ({ repo }, ref) => (repo.refs?.[ref] === undefined ? failed() : done()) },
-  { usage: 'check-ref-format --branch *', answer: (_, name) => checkBranchName(name), outside: checkBranchName },
+  { usage: 'check-ref-format --branch *', answer: (_, name) => checkBranchName(name), outside: (_, name) => checkBranchName(name) },
   { usage: 'worktree add --quiet -b * * *', answer: addWorktree },
   { usage: 'worktree add --quiet * *', answer: (here, folder, name) => checkoutWorktree(here, folder, name, false) },
   { usage: 'worktree add --quiet -f * *', answer: (here, folder, name) => checkoutWorktree(here, folder, name, true) },
@@ -294,6 +357,8 @@ const COMMANDS: Command[] = [
   { usage: 'branch --quiet -D *', answer: deleteBranch },
   { usage: 'worktree list --porcelain', answer: listWorktrees },
   { usage: 'fetch --quiet --no-write-fetch-head * *', answer: fetch },
+  { usage: 'push --quiet --set-upstream * *', answer: push },
+  { usage: 'merge-base --is-ancestor * *', answer: isAncestor },
   { usage: 'merge --quiet --ff-only *', answer: fastForward },
   { usage: 'rev-list --count *', answer: countAhead },
   { usage: 'status --porcelain', answer: (here) => status(here, false) },
@@ -305,6 +370,7 @@ const COMMANDS: Command[] = [
   { usage: 'worktree lock *', answer: (here, folder) => lockWorktree(here, folder, true) },
   { usage: 'worktree unlock *', answer: (here, folder) => lockWorktree(here, folder, false) },
   { usage: 'update-ref -d * *', answer: deleteRef },
+  { usage: 'clone --quiet * *', answer: () => gap('the fake clones only into a folder outside every repository'), outside: clone },
   // The fake keeps no config, and git makes no branch section for a branch that tracks nothing.
   { usage: 'config --remove-section *', answer: (_, section) => failed(`fatal: no such section: ${section}`) },
 ];
@@ -345,7 +411,7 @@ export function fakeGit(declared: FakeGitState): FakeGit {
     try {
       const [command, values] = commandOf(args) ?? gap('the fake has no such command');
       const place = placeOf(state, folder) ?? gap('the state declares no such folder');
-      if (place === 'outside') return (command.outside ?? notARepo)(...values);
+      if (place === 'outside') return (command.outside ?? notARepo)(state, ...values);
       const lost = place.root === place.main ? undefined : lostGitFolder(place.root);
       return lost === undefined ? command.answer(place, ...values) : failed(`fatal: not a git repository: ${lost}`);
     } catch (error) {
