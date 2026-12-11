@@ -1,10 +1,29 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { storedText } from '../tools/ledger/record.js';
 import { repoKey } from '../tools/ledger/repo-key.js';
-import { activeFile, archivedTask, backlogTask, fakeOutside, fakeRepository, home, ledgerText, ok, runInProcessWith, storeFolder, useFakeGit, worktreeOf, writeLedgerFile } from './ledger-core-fixtures.js';
+import {
+  activeFile,
+  archivedTask,
+  backlogTask,
+  fakeOutside,
+  fakeRepository,
+  fakeWorktreeTask,
+  home,
+  ledgerText,
+  ok,
+  repoFixtures,
+  repoKeyOf,
+  runInProcessWith,
+  storeFolder,
+  THIS_HOST,
+  useFakeGit,
+  worktreeOf,
+  writeLedgerFile,
+} from './ledger-core-fixtures.js';
+import { memoryMachines, memorySetup } from './memory-fixtures.js';
 import { memoryStore } from './memory-store.js';
 
 /** The folders of the file store under `h` that hold anything a fixture wrote. */
@@ -85,4 +104,85 @@ test('a command run in process with a store reads the tasks seeded through it', 
   assert.match(ok(await runInProcessWith(h, app, { store }, 'show', 'later')), /Seeded in memory\./);
   assert.match(ok(await runInProcessWith(h, app, { store }, 'show', 'old')), /Archived in memory\./);
   assert.deepEqual(fileStoreFolders(h), []);
+});
+
+const hostRecord = (host: string) => ({ host, claims: [], repos: {}, writtenAt: '2026-12-01T10:00:00.000Z' });
+
+test('two memory stores on one shared memory are two machines on one store: each reads what the other wrote, and each has the host of its own HOME', (t) => {
+  const [ha, hb] = [home(t), home(t)];
+  writeFileSync(path.join(ha, '.claude/ledger-settings.json'), JSON.stringify({ host: 'host-a' }));
+  writeFileSync(path.join(hb, '.claude/ledger-settings.json'), JSON.stringify({ host: 'host-b' }));
+  const a = memoryStore({ home: ha, hostLabels: true });
+  const b = memoryStore({ home: hb, sharedWith: ha, hostLabels: true });
+
+  a.backlog.write('app', 'fix-login', ledgerText({ slug: 'fix-login' }));
+  b.hosts.write(hostRecord('host-b'));
+
+  assert.equal(b.backlog.read('app', 'fix-login')?.text, storedText(ledgerText({ slug: 'fix-login' })));
+  assert.equal(b.backlog.location('app', 'fix-login'), a.backlog.location('app', 'fix-login'));
+  assert.deepEqual(a.hosts.list(), [hostRecord('host-b')]);
+  assert.deepEqual([a.host, b.host], ['host-a', 'host-b']);
+  assert.equal(memoryStore({ home: hb }).backlog.has('app', 'fix-login'), false, 'the memory of HOME b itself is apart from the shared one');
+});
+
+test('a memory store opened without hostLabels knows no host label of this machine', (t) => {
+  const store = memoryStore({ home: home(t) });
+  assert.equal(store.host, undefined);
+  assert.equal(store.ownHosts, undefined);
+});
+
+test('fakeWorktreeTask and the addTask of repoFixtures with a store write the active record through it, and no file', (t) => {
+  const h = home(t);
+  const fake = useFakeGit(t);
+  const store = memoryStore({ home: h });
+  const app = fakeRepository(fake, h, path.join(h, 'repos/app'));
+  const key = repoKeyOf(app);
+
+  const location = fakeWorktreeTask(fake, h, app, { slug: 'live' }, { store });
+  repoFixtures(t, h, { store }).addTask(app, { slug: 'other' });
+
+  assert.equal(location, store.active.location(key, 'live'));
+  assert.match(store.active.read(key, 'live')?.text ?? '', new RegExp(`- worktree: ${worktreeOf(app, 'live')}`));
+  assert.equal(store.active.has(key, 'other'), true);
+  assert.deepEqual(fileStoreFolders(h), []);
+});
+
+test('the addTask of repoFixtures with real git and a store makes the worktree with git and writes the active record through the store', (t) => {
+  const h = home(t);
+  const store = memoryStore({ home: h });
+  const repos = repoFixtures(t, h, { realGit: true, store });
+  const app = repos.addRepo(path.join(h, 'repos/app'));
+
+  const location = repos.addTask(app, { slug: 'live' });
+
+  assert.equal(location, store.active.location(repoKeyOf(app), 'live'));
+  assert.ok(existsSync(path.join(worktreeOf(app, 'live'), '.git')), 'git made no worktree');
+  assert.deepEqual(fileStoreFolders(h), []);
+});
+
+test('memorySetup runs commands in this process on its memory store and fake git, as the machine of its HOME', async (t) => {
+  const { h, store, fake, run, repos } = memorySetup(t);
+  const app = repos.addRepo(path.join(h, 'repos/app'));
+  repos.addTask(app, { slug: 'live' });
+  backlogTask(h, app, { slug: 'later' }, { store });
+
+  const listed = ok(await run(app, 'list'));
+  assert.match(listed, /\blive\b/);
+  assert.match(listed, /\blater\b/);
+  ok(await run(app, 'task', 'new', 'next', '--goal', 'Made by a run.'));
+  assert.equal(store.backlog.has(repoKeyOf(app), 'next'), true);
+  assert.equal(store.host, THIS_HOST);
+  assert.ok(fake.calls.length > 0, 'no git call went to the fake');
+  assert.deepEqual(fileStoreFolders(h), []);
+});
+
+test('memoryMachines are two HOMEs on one memory store, each with its host and a repo app of one repo key', async (t) => {
+  const { a, b } = memoryMachines(t);
+  assert.deepEqual([a.host, b.host], ['host-a', 'host-b']);
+  assert.equal(repoKeyOf(a.app), repoKeyOf(b.app));
+  assert.notEqual(a.app, b.app);
+
+  ok(await a.run(a.app, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.'));
+  assert.match(ok(await b.run(b.app, 'show', 'fix-login')), /Users cannot log in\./);
+  assert.deepEqual([a.store.host, b.store.host], ['host-a', 'host-b']);
 });

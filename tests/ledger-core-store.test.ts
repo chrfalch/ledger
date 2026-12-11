@@ -84,6 +84,37 @@ function storeContract(
     assert.deepEqual(second.archive.evidenceFiles('app', '2026-11-01-old'), ['logs/build.log', 'logs/old/trace.bin', 'red.txt']);
   });
 
+  test(`${name}: host is the "host" setting of its HOME, and ownHosts adds each label this machine stamped under an earlier "host"`, { skip }, (t) => {
+    const h = home(t);
+    writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ host: 'mini-m4' }));
+    writeFileSync(path.join(h, '.claude/ledger-hosts.json'), JSON.stringify(['old-mini']));
+    const store = open(h);
+    assert.equal(store.host, 'mini-m4');
+    assert.deepEqual([...(store.ownHosts ?? [])].sort(), ['mini-m4', 'old-mini']);
+  });
+
+  test(`${name}: with a "host" that is no label, the store has no host, and ownHosts holds only the labels stamped before`, { skip }, (t) => {
+    const h = home(t);
+    writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ host: 'Not A Label' }));
+    writeFileSync(path.join(h, '.claude/ledger-hosts.json'), JSON.stringify(['old-mini']));
+    const store = open(h);
+    assert.equal(store.host, undefined);
+    assert.deepEqual([...(store.ownHosts ?? [])], ['old-mini']);
+  });
+
+  test(`${name}: host records read back by host, listed in host order, also by a store opened again, until one is removed`, { skip }, (t) => {
+    const h = home(t);
+    const record = (host: string) => ({ host, claims: [], repos: {}, writtenAt: '2026-12-01T10:00:00.000Z' });
+    const store = open(h);
+    store.hosts.write(record('studio'));
+    store.hosts.write(record('air'));
+    assert.deepEqual(open(h).hosts.list(), [record('air'), record('studio')]);
+    assert.deepEqual(store.hosts.read('studio'), record('studio'));
+    store.hosts.remove('air');
+    assert.deepEqual(open(h).hosts.list(), [record('studio')]);
+    assert.equal(store.hosts.read('air'), undefined);
+  });
+
   readTest(`${name}: archived evidence reads back: its files as sorted relative paths, without folders and links, and each file's bytes exactly`, { skip }, (t) => {
     const h = home(t);
     const store = open(h);
@@ -649,7 +680,7 @@ const openGitStore = (h: string): LedgerStore => {
 storeContract('file store', (h) => fileStore(ledgerPaths(h)));
 storeContract('sqlite store', (h) => sqliteStore({ home: h }), { skip: noSqlite });
 storeContract('git store', openGitStore, { reads: false });
-storeContract('memory store', (h) => memoryStore({ home: h }), { markdown: false });
+storeContract('memory store', (h) => memoryStore({ home: h, hostLabels: true }), { markdown: false });
 
 test('file and git store: the old task list reads back from ~/.claude/ledgers.json and ~/.claude/ledgers-git.json', (t) => {
   const h = home(t);

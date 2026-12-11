@@ -5,6 +5,7 @@ import path from 'node:path';
 import { type TestContext } from 'node:test';
 import { ledgerText, ok, readLedgerFile, writeLedgerFile, type Fields } from './ledger-core-fixtures.js';
 import { answerGh, APP, gitRan, ledgerOkHere, machine, remote, runHere, URL, type Machine } from './ledger-git-fixtures.js';
+import { memoryMachines } from './memory-fixtures.js';
 
 /** The .gitignore that `ledger store sync init` wrote before active records existed. */
 export const GITIGNORE_BEFORE_ACTIVE = [
@@ -71,6 +72,14 @@ export async function twoMachines(t: TestContext) {
   await setUpAs(b, 'host-b');
   await ledgerOkHere(b, 'store', 'sync');
   return { bare, a, b, record, shown: await ledgerOkHere(a, 'show', SLUG) };
+}
+
+/** twoMachines on one memory store and the fake git, for a test of what B may do with A's task rather than of git storage. */
+export async function twoMachinesInMemory(t: TestContext) {
+  const { a, b } = memoryMachines(t);
+  ok(await a.run(a.app, 'task', 'new', SLUG, '--goal', 'Users cannot log in.'));
+  ok(await a.run(a.app, 'go', SLUG));
+  return { a, b };
 }
 
 /** Edits the record of A's task by hand on A, then pushes it, and pulls it to B. */

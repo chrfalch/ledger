@@ -6,6 +6,7 @@ import { newLabelColours, type LabelColour } from '../tools/ledger/labels.js';
 import { checkedMeterEvents, heldBy, meterEvents, unseenMeterEvents, type MeterEvent } from '../tools/ledger/meter-log.js';
 import { recordToWrite, renderRecord, type TaskRecord } from '../tools/ledger/record.js';
 import { runClock } from '../tools/ledger/run-io.js';
+import { ownHosts, validHost } from '../tools/ledger/settings.js';
 import { evidenceIn, sameEvidence, writeEvidence, type EvidenceEntry } from '../tools/ledger/sqlite-store.js';
 import {
   byCodeUnit,
@@ -51,15 +52,23 @@ function memoryOf(home: string): Memory {
 }
 
 /**
- * A store that keeps its ledgers in this process's memory, for tests. There is one per HOME, so a store opened again on
- * the same HOME reads what the first one wrote. It keeps no Markdown from before task records and none of the parts
- * only git storage has. A location, such as memory:<home>/backlog/<repo>/<name>, names no file. Evidence is read from
- * a real folder and written back to one, as the SQLite store does.
+ * `sharedWith` is another HOME whose memory the store keeps its ledgers in, so the two HOMEs are two machines on one
+ * store, as on one disk. With `hostLabels`, the store reads this machine's host labels from the settings of `home` when
+ * it opens, as the file store does; without, it knows none, as a store opened without a home.
  */
-export function memoryStore({ home }: { home: string }): LedgerStore {
-  const memory = memoryOf(home);
+export type MemoryStoreOptions = { home: string; sharedWith?: string; hostLabels?: boolean };
+
+/**
+ * A store that keeps its ledgers in this process's memory, for tests. There is one memory per HOME, so a store opened
+ * again on the same HOME reads what the first one wrote. It keeps no Markdown from before task records and none of the
+ * parts only git storage has. A location, such as memory:<home>/backlog/<repo>/<name>, names no file. Evidence is read
+ * from a real folder and written back to one, as the SQLite store does.
+ */
+export function memoryStore({ home, sharedWith, hostLabels = false }: MemoryStoreOptions): LedgerStore {
+  const key = sharedWith ?? home;
+  const memory = memoryOf(key);
   const at = (place: string, repo?: string, name?: string): string =>
-    [`memory:${home}`, place, ...(repo === undefined ? [] : [encodeURIComponent(repo)]), ...(name === undefined ? [] : [name])].join('/');
+    [`memory:${key}`, place, ...(repo === undefined ? [] : [encodeURIComponent(repo)]), ...(name === undefined ? [] : [name])].join('/');
 
   const kept = (place: Place, repo: string, name: string): Kept | undefined => memory.ledgers[place].get(keyOf(repo, name));
   const existing = (place: Place, repo: string, name: string): Kept => kept(place, repo, name) ?? fail(`${at(place, repo, name)} does not exist.`);
@@ -153,6 +162,7 @@ export function memoryStore({ home }: { home: string }): LedgerStore {
   const aliasesWhere = at('aliases');
 
   return {
+    ...(hostLabels ? { host: validHost(home), ownHosts: ownHosts(home) } : {}),
     backlog: writable('backlog'),
     active: {
       ...writable('active'),
@@ -232,11 +242,11 @@ export function memoryStore({ home }: { home: string }): LedgerStore {
       remove: (host) => void memory.hosts.delete(checkedHost(host)),
     },
     fleet: {
-      location: () => `memory:${home}/fleet`,
-      read: () => fleetSettingsIn(memory.fleet, `memory:${home}/fleet`),
+      location: () => at('fleet'),
+      read: () => fleetSettingsIn(memory.fleet, at('fleet')),
       write: (dispatch, now) => void (memory.fleet = fleetSettingsToWrite(dispatch, now)),
       update: (change, now) => {
-        const dispatch = change(fleetSettingsIn(memory.fleet, `memory:${home}/fleet`));
+        const dispatch = change(fleetSettingsIn(memory.fleet, at('fleet')));
         memory.fleet = fleetSettingsToWrite(dispatch, now);
         return dispatch;
       },

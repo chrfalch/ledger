@@ -6,9 +6,9 @@ import test from 'node:test';
 import { isAllowed } from '../tools/ledger/clone.js';
 import { Failure } from '../tools/ledger/failure.js';
 import * as settings from '../tools/ledger/settings.js';
-import { git, home, ledgerText, ok, readLedgerFile } from './ledger-core-fixtures.js';
+import { git, home, ledgerText, ok, readLedgerFile, repoKeyOf } from './ledger-core-fixtures.js';
 import { APP, APP_ORIGIN, failed, gitRan, ledgerOkHere, machine, remote, remoteFiles, remoteHead, runHere, today, URL } from './ledger-git-fixtures.js';
-import { type Listed, SLUG, recordOf, writeSettings, setUpAs, startTask, inHead, listed, linesWith, twoMachines, changeOnA, writeBacklogMarkdown } from './ledger-other-machines-shared.js';
+import { type Listed, SLUG, recordOf, writeSettings, setUpAs, startTask, inHead, listed, linesWith, twoMachines, twoMachinesInMemory, changeOnA, writeBacklogMarkdown } from './ledger-other-machines-shared.js';
 
 // ------------------------------------------------------------------------------------------------------------ host name
 
@@ -242,10 +242,30 @@ test('ledger notes of a task on another machine refuses, names the host, says it
   assert.equal(git(b.h, b.clone, 'status', '--porcelain'), '');
 });
 
-test('ledger task claim of a task on another machine names the host and says it is read-only, not that it is retired', async (t) => {
-  const { b } = await twoMachines(t);
+test('on one memory store, ledger notes of a task on another machine refuses, names the host, says it is read-only, and changes nothing in the store', async (t) => {
+  const { b } = await twoMachinesInMemory(t);
+  const key = repoKeyOf(b.app);
+  const everything = (): string[] =>
+    (['backlog', 'active', 'archive'] as const).flatMap((place) => b.store[place].repos().flatMap((repo) => b.store[place].list(repo).map(({ location, text }) => `${location}\n${text}`)));
+  const before = everything();
+  assert.ok(b.store.active.has(key, SLUG), `B reads no record of ${SLUG}`);
 
-  const claimed = failed(await runHere(b, ['task', 'claim', SLUG, '--session', 's1']));
+  for (const args of [
+    ['notes', 'check', '--task', SLUG],
+    ['notes', 'note', 'A note.', '--task', SLUG],
+  ]) {
+    const ran = await b.run(b.app, ...args);
+    assert.equal(ran.status, 1, `${args.join(' ')}: ${ran.stdout}${ran.stderr}`);
+    assert.equal(ran.stdout, '', args.join(' '));
+    assert.match(ran.stderr, /host-a.*read-only/, args.join(' '));
+  }
+  assert.deepEqual(everything(), before);
+});
+
+test('ledger task claim of a task on another machine names the host and says it is read-only, not that it is retired', async (t) => {
+  const { b } = await twoMachinesInMemory(t);
+
+  const claimed = failed(await b.run(b.app, 'task', 'claim', SLUG, '--session', 's1'));
 
   assert.match(claimed, /host-a/);
   assert.match(claimed, /read-only/);

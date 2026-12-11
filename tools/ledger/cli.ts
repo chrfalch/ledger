@@ -413,21 +413,22 @@ function session(store: LedgerStore, folder: string) {
 const STATUS_LINE_GIT_MS = 2000;
 
 /**
- * The status line text of `folder` (D28), from the store as it is: no sync, no gh, no network git. It refreshes often, so
- * any error gives no text rather than a message.
+ * The status line text of `folder` (D28), from the store as it is, `given` or else opened to read: no sync, no gh, no
+ * network git. It refreshes often, so any error gives no text rather than a message.
  */
-function statusLine(paths: LedgerPaths, folder: string): string {
-  let store: LedgerStore | undefined;
+function statusLine(paths: LedgerPaths, folder: string, given: LedgerStore | undefined): string {
+  let opened: LedgerStore | undefined;
   // A local git that hangs (a lock, a slow mount) would otherwise stall every refresh.
   limitGitCalls(STATUS_LINE_GIT_MS);
   limitCloneGitCalls(Date.now() + STATUS_LINE_GIT_MS);
   try {
-    store = openToRead(paths, readStorage(paths.home));
+    opened = given === undefined ? openToRead(paths, readStorage(paths.home)) : undefined;
+    const store = given ?? opened;
     return store === undefined ? '' : statusLineText(sessionLedgers(store, folder));
   } catch {
     return '';
   } finally {
-    store?.close?.();
+    opened?.close?.();
   }
 }
 
@@ -1355,8 +1356,8 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
           // and commits and pushes nothing.
           const readOnly = dryRun || pending;
           const storage = readStorage(paths.home);
-          const dryStore = readOnly && (storage !== 'sqlite' || exists(sqliteFile(paths.home))) ? openStore(paths, storage, { readOnly: true }) : undefined;
-          const store = readOnly ? dryStore : context.store;
+          const dryStore = readOnly && given === undefined && (storage !== 'sqlite' || exists(sqliteFile(paths.home))) ? openStore(paths, storage, { readOnly: true }) : undefined;
+          const store = readOnly ? (given ?? dryStore) : context.store;
           try {
             if (pending) {
               const moves = pendingMoves(store, { cwd, home: paths.home });
@@ -1416,7 +1417,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         paths,
         cwd,
         get store() {
-          reading ??= openToRead(paths, readStorage(paths.home));
+          reading ??= given ?? openToRead(paths, readStorage(paths.home));
           return reading;
         },
         writable: () => context.store,
@@ -1424,7 +1425,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       try {
         if (repairStore(repairContext, slug, repair, print) > 0) exitCode = 1;
       } finally {
-        reading?.close?.();
+        if (reading !== given) reading?.close?.();
       }
     });
   const sync = storeGroup
@@ -1662,7 +1663,8 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     )
     .option('--json', 'print one JSON object: {"ok":true,"hosts":[...]}, each record with "ageSeconds", the whole seconds since it was written, and "disabled":true for a machine that new tasks skip')
     .action(() => {
-      const reading = openToRead(paths, readStorage(paths.home));
+      const opened = given === undefined ? openToRead(paths, readStorage(paths.home)) : undefined;
+      const reading = given ?? opened;
       const readDispatchHosts = (): Record<string, DispatchHost> => {
         try {
           return readDispatchSettings(home, reading?.fleet).hosts;
@@ -1676,7 +1678,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         const dispatchHosts = readDispatchHosts();
         show({ hosts: listedHosts(reading?.hosts.list() ?? [], runClock().now(), dispatchHosts) }, ({ hosts }) => hostsText(hosts, reading?.host));
       } finally {
-        reading?.close?.();
+        opened?.close?.();
       }
     });
   hosts
@@ -1894,7 +1896,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .argument('<folder>', 'the folder of the Claude Code session')
     .action((folder: string) => {
       const root = rootSegment(rootState(paths.home, runClock().now()));
-      print([statusLine(paths, path.resolve(cwd, folder)), root].filter((part) => part !== '').join(' · '));
+      print([statusLine(paths, path.resolve(cwd, folder), given), root].filter((part) => part !== '').join(' · '));
     });
   program
     .command('hook', { hidden: true })
