@@ -800,6 +800,13 @@ from a legacy ledger. [observed] (`shownRecord` in tools/ledger/show.ts)
 [confirmed] (tests/ledger-core-json.test.ts,
 tests/ledger-core-sqlite.test.ts)
 
+The form shows each requirement once, in the order first given, as `task
+requires` stores them. So the list it shows is the list Save sends. A stored
+list that holds a requirement twice is no change until the person changes
+the list. [observed] (`requirementsOf` in tools/ledger/requires.ts)
+[confirmed] (`draftOf` and `draftWrites` in web/src/taskedit.ts,
+web/src/taskedit.test.ts, tests/ledger-serve-editor.test.ts)
+
 The editor adds no route. It writes only through the routes of What the
 server writes above, so every check and refusal there applies to it. The page
 has one client of those routes, web/src/writeapi.ts. The editor and the tree
@@ -819,14 +826,19 @@ One Save first reads the task again. A staged note removal names its entry
 by number, and another writer, such as a session, can move that number to
 another entry. So when the record differs from the one the form opened with,
 Save writes nothing. The page says the task changed elsewhere and reloads the
-form with the new record. It keeps each field the person changed, and drops
-the staged note changes, saying so. [confirmed] (`saveTask` and `rebaseDraft`
-in web/src/taskedit.ts, web/src/taskedit.test.ts,
+form with the new record. It keeps each field the person changed, except a
+park or block that the task's state no longer allows, as when it is waiting now.
+The page names that edit, with its text, and says why it was dropped. It
+drops the staged note changes too, saying so. [confirmed] (`saveTask` and
+`rebaseDraft` in web/src/taskedit.ts, web/src/taskedit.test.ts,
 tests/ledger-serve-editor.test.ts)
 
-Then it runs the writes of the fields, then one `notes` write for the note
-changes, one request at a time. It stops at the first write that does not go
-through. There is no rollback, because each write is its own CLI command. So
+Then it runs the writes of the fields, then one `notes` write, one request
+at a time. The `notes` write holds the staged note changes, then a changed
+next step. `notes batch` makes all its items or none, so a refused note
+change does not leave the next step saved. Save stops at the first write
+that does not go through. There is no rollback, because each write is its
+own CLI command. So
 the page names the write that stopped it, with its error, and the writes that
 went through before it. It never says the write that stopped it saved
 nothing: one CLI command can change the task before it is refused, as
@@ -844,6 +856,19 @@ page. [confirmed] (`stopLines` and `saveTask` in web/src/taskedit.ts,
 web/src/taskedit.test.ts, web/src/writeapi.test.ts,
 tests/ledger-serve-editor.test.ts) [observed] (web/src/taskeditor.tsx,
 web/src/notices.tsx)
+
+A field write can move the notes. `task requires` drops each `- requires:`
+line that a record keeps under a copy of the Location heading in its notes,
+and the copy too when nothing else is left in it, so each note after it gets
+a new number. So when a field write ran before a `notes` write with note
+changes, Save reads the task again first. If the note sections differ from
+those the form opened with, it does not send the note changes. It sends a
+changed next step alone, names the writes that were saved, and drops the
+staged note changes, saying so. If that read fails, it sends no `notes`
+write, and says the note changes were not sent. [observed]
+(`withoutLocationBullets` in tools/ledger/edit.ts) [confirmed] (`saveTask`
+in web/src/taskedit.ts, web/src/taskedit.test.ts,
+tests/ledger-serve-editor.test.ts)
 
 Retire and abandon stay in the CLI. This holds the call of 2026-12-02 in What
 the server writes, decided again for the editor: both archive the task and
@@ -863,12 +888,22 @@ source: `NEW_SLUG` from tools/ledger/format.ts, the goal rule of `goalText`
 in tools/ledger/write.ts, `TAGS` from tools/ledger/notes.ts, and
 `MAX_NOTE_ITEMS`, which is `MAX_NOTES` in tools/ledger/serve.ts. [observed] (web/src/taskedit.ts)
 
-One limit is accepted. Leaving a task with unsaved edits, by Cancel, Escape,
-closing the panel or selecting another task, drops those edits without a
-warning. [observed] (web/src/taskeditor.tsx) A second limit is narrower:
-another writer can still change the notes between Save's first read and its
-`notes` write, which takes well under a second. [inferred] (`saveTask` in
-web/src/taskedit.ts)
+Some limits are accepted. Leaving a task with unsaved edits, by Cancel,
+Escape, closing the panel or selecting another task, drops those edits
+without a warning. [observed] (web/src/taskeditor.tsx) Another writer can
+still change the notes between the last read before Save's `notes` write and
+that write, which takes well under a second. [inferred] (`saveTask` in
+web/src/taskedit.ts) An answer with a success status whose JSON body lacks
+`ok: true` is read as a refusal, though the write may have gone through.
+[observed] (`resultOf` in web/src/writeapi.ts) When `tree add` for a new
+child fails after it wrote the links, as while it gives the parent's labels
+to the child's descendants, the page says the child was not added, though it
+may have been. [observed] (`addChildTask` in tools/ledger/write.ts,
+`addNewChild` in web/src/treewrite.ts) The page's checks before a request
+are a convenience and not complete, as it leaves the slug and goal of a new
+child, and a kind the task's current stage does not allow, to the CLI, whose
+refusal it shows. [observed] (`addNewChild` in web/src/treewrite.ts,
+`draftWrites` in web/src/taskedit.ts, `editTask` in tools/ledger/write.ts)
 
 ### Kept running by launchd
 

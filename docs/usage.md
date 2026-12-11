@@ -300,9 +300,16 @@ them too.
 
 Save reads the task again before it writes. If a session changed the task
 since the form opened, Save writes nothing and says so. The form then shows
-the task as it is now, with the fields you changed kept. Notes you marked for
-removal or added are dropped, because their numbers may have moved, so make
-those changes again.
+the task as it is now, with the fields you changed kept. A park or block
+the task can no longer take, such as on a task that is waiting now, is
+dropped, and the page says so. Notes you marked for removal or added are
+dropped, because their numbers may have moved, so make those changes again.
+
+Your note changes and a new next step go in one write, last, so a refused
+note change leaves the next step unsaved too. A write before it can move the
+notes: a change to the requirements clears the `- requires:` lines copied
+into them. Then Save does not send your note changes. It says what it saved
+and that your note changes were dropped, so make them again.
 
 **New task**, in the toolbar, makes a backlog task. Give it a repo and a slug.
 A goal, a kind, labels and requirements are optional.
