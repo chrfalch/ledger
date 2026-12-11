@@ -431,7 +431,7 @@ parent; the page does not repeat them. [observed]
   whose key differs only in case is not offered again.
 - A 409 with `"needsOperator":true` shows the error text and says that a
   person must act in Ledger first. A 422 shows the CLI refusal word for
-  word. Any other refusal shows its status and error. A network failure or
+  word. Any other refusal shows its error text, or its HTTP status when it has none. A network failure or
   a body that is not JSON is an error too. An error stays in its section
   until the next write, a dismissal, or until the panel shows another task.
   A failure that comes back after the panel moved to another task is not
