@@ -270,6 +270,53 @@ loses only that step.
 
 Do not `cat` the ledger. The SessionStart hook has already put it in context.
 
+### Editing a task in the page
+
+`ledger serve` shows your tasks in the browser; see
+[The task server](../README.md#the-task-server). You can change a task there
+too.
+
+Select a task and press **Edit**. A retired task has no Edit button. The
+panel turns into a form. In it you can change the goal, the kind, the labels,
+the requirements and the next step. You can park the task with a reason, or
+block it on something. You can add and remove decisions, constraints,
+questions and notes.
+
+Press **Save** to write your changes. The page first checks them by the same
+rules as the CLI. If something is wrong, it says what, and writes nothing. A
+save makes several writes, one after another. If one is refused, the save
+stops there. The page then lists what was saved before it stopped. Fix the
+problem and press Save again. It sends only what is left.
+
+Some notes have no remove button. These are copied headings and the note that
+says the task was revived from the archive. `ledger notes remove` refuses
+them too.
+
+A note you mark for removal is named by its number. If a session changes the
+task's notes while the form is open, that number can point at another note.
+Close the editor and open it again to read the task fresh before you remove
+notes.
+
+**New task**, in the toolbar, makes a backlog task. Give it a repo, a slug and
+a goal. A kind, labels and requirements are optional.
+
+To delete a backlog task, press **Discard** and confirm. Discard deletes the
+ledger with no copy in the archive. It works only on an empty task: one with
+no plan steps, decisions, reports or notes. For any other backlog task, the
+CLI refuses, and the page shows why. A task that is not in the backlog has no
+Discard. The page shows `/ledger:retire <slug>` for you to copy instead.
+Retire and abandon run only from the CLI, because they archive the task and
+clean up its worktree and PR.
+
+A task whose ledger is still in the old Markdown form cannot be edited in the
+page. Change it with the CLI.
+
+The page reads a task with `ledger show <slug> --json`. Its `record` field
+holds the fields the editor changes. Each decision, constraint, question and
+note has a `number`, the one `ledger notes remove` takes. Each note also has
+`removable`, which is false for the notes that cannot be removed. For a
+Markdown ledger, `record` is `null`.
+
 ### Several tasks at once
 
 One ledger per task, and one per stacked PR. If more than one ledger exists, the
