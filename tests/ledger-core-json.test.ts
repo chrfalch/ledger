@@ -62,11 +62,13 @@ function done(ran: Ran): Json {
   return object;
 }
 
-function refused(ran: Ran, pattern: RegExp, status = 1): void {
+function refused(ran: Ran, pattern: RegExp, status = 1, code?: string): void {
   const object = parsed(ran);
   assert.equal(ran.status, status, ran.stdout);
-  assert.deepEqual(Object.keys(object).sort(), status === 6 ? ['error', 'needsOperator', 'ok'] : ['error', 'ok']);
+  const keys = ['error', 'ok', ...(status === 6 ? ['needsOperator'] : []), ...(code === undefined ? [] : ['code'])];
+  assert.deepEqual(Object.keys(object).sort(), keys.sort());
   if (status === 6) assert.equal(object.needsOperator, true);
+  if (code !== undefined) assert.equal(object.code, code);
   assert.match(String(object.error), pattern);
 }
 
@@ -400,7 +402,7 @@ test('parent --json shows the parent; add, remove, start and next each report wh
   for (const file of [firstFile, recordFile(firstFile)]) rmSync(file, { force: true });
   assert.deepEqual(done(await json(h, app, 'tree', 'next', 'epic')).chain, []);
   refused(await json(h, app, 'tree', 'add', 'epic'), /missing required argument 'child'/);
-  refused(await json(h, app, 'tree', 'show', 'ghost'), /ghost/);
+  refused(await json(h, app, 'tree', 'show', 'ghost'), /ghost/, 1, 'no-such-task');
 });
 
 test('tree order and tree depends --json report what they set; tree next --json names what blocks each child; refusals are JSON', async (t) => {

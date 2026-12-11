@@ -153,7 +153,9 @@ test('an install whose command is not on PATH is a failed install: exit 5, namin
   const { h, app } = setup(t);
   const bin = path.join(h, 'only-bin');
   mkdirSync(bin);
-  for (const tool of ['node', 'git']) symlinkSync(onPath(tool) ?? assert.fail(`${tool} is not on PATH`), path.join(bin, tool));
+  // The real binary, not the node on PATH: a version-manager shim (mise) fails once PATH is narrowed.
+  symlinkSync(process.execPath, path.join(bin, 'node'));
+  symlinkSync(onPath('git') ?? assert.fail('git is not on PATH'), path.join(bin, 'git'));
   const searched = [path.join(h, 'stub-bin'), bin, '/usr/bin', '/bin'];
   if (searched.some((folder) => isExecutable(path.join(folder, 'bun')))) return t.skip('bun is installed in a system folder');
   worktreeTask(h, app, { slug: 'fix-login' });

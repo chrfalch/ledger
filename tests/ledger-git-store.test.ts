@@ -769,11 +769,18 @@ test('the pre-push hook fails closed: when its scan cannot run, the push is bloc
     const found = spawnSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).stdout.trim();
     symlinkSync(found, path.join(tools, command));
   }
+  // A git built with RUNTIME_PREFIX (Xcode's) finds its helpers, such as git-receive-pack, from where it is
+  // started, which the link hides; it then fails with "command not found" before the hook runs.
+  const execPath = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
 
-  const pushed = spawnSync('git', ['push', 'origin', 'HEAD:main'], { cwd: a.clone, env: { ...commandEnv(a.h), PATH: tools }, encoding: 'utf8' });
+  const pushed = spawnSync('git', ['push', 'origin', 'HEAD:main'], {
+    cwd: a.clone,
+    env: { ...commandEnv(a.h), PATH: tools, GIT_EXEC_PATH: execPath },
+    encoding: 'utf8',
+  });
 
   assert.notEqual(pushed.status, 0, pushed.stderr);
-  assert.match(pushed.stderr, /blocked/);
+  assert.match(pushed.stderr, /the secret scan failed .*, so the push is blocked/);
   assert.equal(remoteHead(bare), before);
 });
 
