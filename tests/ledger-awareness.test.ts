@@ -8,8 +8,9 @@ import { fileStore } from '../tools/ledger/file-store.js';
 import type { GateQuestion } from '../tools/ledger/gates.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { activeTasks, findTasks } from '../tools/ledger/tasks.js';
-import { commandEnv, fakeClock, git, home, LEDGER_BIN, putActive, runInProcessWith, storeFolder, worktreeOf } from './ledger-core-fixtures.js';
-import { backgroundPids, ledgerOk, machine, machineEnv, remote, setUp, type Machine } from './ledger-git-fixtures.js';
+import { addWorktree } from '../tools/ledger/git.js';
+import { commandEnv, fakeClock, fakeGitForFile, fakeInit, git, home, LEDGER_BIN, putActive, runInProcessWith, storeFolder, worktreeOf } from './ledger-core-fixtures.js';
+import { backgroundPids, ledgerOkHere, machine, machineEnv, remote, setUpHere, type Machine } from './ledger-git-fixtures.js';
 
 // @ref LLP 0001#9-awareness — D26 the report in a task folder, D27 the open trees outside one, D28 the store-only status line.
 
@@ -40,28 +41,29 @@ function ledgerMd(slug: string, { location = [], children, questions, next = `Ne
   ].join('\n');
 }
 
+/** The git of every test of this file but those on git storage, and those of a process, which have real git. */
+const { fake, realGit: useRealGit, realHome, isReal } = fakeGitForFile();
+
+/** A repo at <h>/<name> with one commit on main and no remote. */
 function checkout(h: string, name: string): string {
   const main = path.join(h, name);
+  if (!isReal()) return fakeInit(fake, main);
   mkdirSync(main, { recursive: true });
   git(h, main, 'init', '--quiet', '-b', 'main');
   git(h, main, 'commit', '--quiet', '--allow-empty', '-m', 'initial');
   return main;
 }
 
-/**
- * A linked worktree of `main`. One git call in it first: on some machines the first git call in a new folder stalls
- * for seconds, which would use up the session start's 5 s.
- */
-function linked(h: string, main: string, slug: string): string {
+/** A linked worktree of `main` on the new branch `slug`. */
+function linked(main: string, slug: string): string {
   const folder = worktreeOf(main, slug);
-  git(h, main, 'worktree', 'add', '--quiet', '-b', slug, folder);
-  git(h, folder, 'rev-parse', '--show-toplevel');
+  assert.equal(addWorktree(main, folder, slug, 'HEAD'), undefined);
   return folder;
 }
 
 /** An active task with a real linked worktree; gives the worktree. */
 function started(h: string, main: string, slug: string, spec: Spec = {}): string {
-  const folder = linked(h, main, slug);
+  const folder = linked(main, slug);
   putActive(h, main, slug, ledgerMd(slug, { ...spec, location: [`- main: ${main}`, `- worktree: ${folder}`, ...(spec.location ?? [])] }));
   return folder;
 }
@@ -106,8 +108,8 @@ async function finalizeLabels(h: string, folder: string, slug?: string): Promise
   return (JSON.parse(ran.stdout) as GateQuestion[]).map(({ options }) => options.map(({ label }) => label));
 }
 
-function statusline(h: string, folder: string, env: NodeJS.ProcessEnv = hookEnv(h)): string {
-  const ran = spawnSync(LEDGER_BIN, ['statusline', folder], { cwd: h, env, encoding: 'utf8' });
+async function statusline(h: string, folder: string, env: NodeJS.ProcessEnv = hookEnv(h)): Promise<string> {
+  const ran = await runInProcessWith(h, h, { env }, 'statusline', folder);
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(ran.stderr, '');
   return ran.stdout;
@@ -749,7 +751,7 @@ function twoCheckouts(h: string): { a: string; b: string } {
   const origin = path.join(h, 'remotes', 'app.git');
   const [a, b] = ['app', 'app-b'].map((name) => {
     const main = checkout(h, name);
-    git(h, main, 'remote', 'add', 'origin', origin);
+    fake.state.repos[main].remotes = { origin: { url: origin, branches: {} } };
     return main;
   });
   backlog(h, b, 'later');
@@ -801,7 +803,7 @@ test('D26: a done task the tree finds at a checkout of another repo gets finaliz
 });
 
 test('D26: finalize advice for a slug that starts with a hyphen runs, as the CLI does not read the slug as an option', async (t) => {
-  const h = home(t);
+  const h = realHome(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'epic', { children: ['- part', '- -legacy'] });
   const folder = started(h, main, 'part', { location: ['- parent: epic'] });
@@ -872,7 +874,7 @@ test('D27: a linked worktree with no ledger of its own lists the open trees too'
   const h = home(t);
   const main = checkout(h, 'app');
   backlog(h, main, 'idea');
-  const folder = linked(h, main, 'loose');
+  const folder = linked(main, 'loose');
 
   const { context, title } = await sessionStart(h, folder);
 
@@ -1053,7 +1055,7 @@ test('D27: a backlog root whose only children past the backlog are retired or lo
 
 // C. The status line (D28)
 
-test('D28: ledger statusline prints the task and stage of the folder, and its state when it is not plain active', (t) => {
+test('D28: ledger statusline prints the task and stage of the folder, and its state when it is not plain active', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   const plain = started(h, main, 'plain');
@@ -1062,22 +1064,22 @@ test('D28: ledger statusline prints the task and stage of the folder, and its st
 
   mkdirSync(path.join(plain, 'src'));
 
-  assert.equal(statusline(h, plain), 'plain · plan\n');
-  assert.equal(statusline(h, path.join(plain, 'src')), 'plain · plan\n');
-  assert.equal(statusline(h, docs), 'docs · review · blocked\n');
-  assert.equal(statusline(h, waiting), 'waits · pr · waiting\n');
+  assert.equal(await statusline(h, plain), 'plain · plan\n');
+  assert.equal(await statusline(h, path.join(plain, 'src')), 'plain · plan\n');
+  assert.equal(await statusline(h, docs), 'docs · review · blocked\n');
+  assert.equal(await statusline(h, waiting), 'waits · pr · waiting\n');
 });
 
-test('D28: ledger statusline prints nothing for a main checkout, a folder outside git, a missing folder or a broken settings file', (t) => {
+test('D28: ledger statusline prints nothing for a main checkout, a folder outside git, a missing folder or a broken settings file', async (t) => {
   const h = home(t);
   const main = checkout(h, 'app');
   const folder = started(h, main, 'plain');
 
-  assert.equal(statusline(h, main), '');
-  assert.equal(statusline(h, h), '');
-  assert.equal(statusline(h, path.join(h, 'gone')), '');
+  assert.equal(await statusline(h, main), '');
+  assert.equal(await statusline(h, h), '');
+  assert.equal(await statusline(h, path.join(h, 'gone')), '');
   writeFileSync(path.join(h, '.claude/ledger-settings.json'), '{ not json');
-  assert.equal(statusline(h, folder), '');
+  assert.equal(await statusline(h, folder), '');
 });
 
 test('D28: the status line text counts several ledgers of one folder', (t) => {
@@ -1114,12 +1116,13 @@ test('a task title is its slug, whatever the task\'s state', (t) => {
  * A machine on git storage with the task fix-login started; its git runs the shell `cases` first, its gh notes every call
  * in $HOME/gh-calls, and no background sync has run yet. Gives the task's folder.
  */
-function gitStorageTask(t: TestContext, cases: string): { m: Machine; folder: string } {
+async function gitStorageTask(t: TestContext, cases: string): Promise<{ m: Machine; folder: string }> {
+  useRealGit(t);
   const bare = remote(t);
   const m = machine(t, bare);
-  setUp(m);
-  ledgerOk(m, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
-  ledgerOk(m, 'go', 'fix-login');
+  await setUpHere(m);
+  await ledgerOkHere(m, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
+  await ledgerOkHere(m, 'go', 'fix-login');
   for (const file of ['gh-calls', 'background-sync-pids']) rmSync(path.join(m.h, file), { force: true });
   writeFileSync(path.join(m.h, 'stub-bin/gh'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/gh-calls"\nexit 4\n');
   const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
@@ -1127,8 +1130,8 @@ function gitStorageTask(t: TestContext, cases: string): { m: Machine; folder: st
   return { m, folder: path.join(m.app, '.claude/worktrees/fix-login') };
 }
 
-test('D28: ledger statusline on git storage reads the clone and never pulls, syncs or runs gh, so a remote that hangs costs nothing', (t) => {
-  const { m, folder } = gitStorageTask(t, 'case "$*" in *fetch*|*pull*|*push*|*ls-remote*) touch "$HOME/network-git"; exec sleep 30 ;; esac');
+test('D28: ledger statusline on git storage reads the clone and never pulls, syncs or runs gh, so a remote that hangs costs nothing', async (t) => {
+  const { m, folder } = await gitStorageTask(t, 'case "$*" in *fetch*|*pull*|*push*|*ls-remote*) touch "$HOME/network-git"; exec sleep 30 ;; esac');
 
   const began = Date.now();
   const ran = spawnSync(LEDGER_BIN, ['statusline', folder], { cwd: m.h, env: machineEnv(m), encoding: 'utf8', timeout: 20_000 });
@@ -1142,8 +1145,8 @@ test('D28: ledger statusline on git storage reads the clone and never pulls, syn
   assert.equal(existsSync(backgroundPids(m.h)), false, 'the status line started a store sync');
 });
 
-test('D28: ledger statusline on git storage gives up on a clone whose git hangs, and prints nothing', (t) => {
-  const { m, folder } = gitStorageTask(t, 'case "$*" in *ledger-data*) touch "$HOME/clone-git"; exec sleep 30 ;; esac');
+test('D28: ledger statusline on git storage gives up on a clone whose git hangs, and prints nothing', async (t) => {
+  const { m, folder } = await gitStorageTask(t, 'case "$*" in *ledger-data*) touch "$HOME/clone-git"; exec sleep 30 ;; esac');
 
   const began = Date.now();
   const ran = spawnSync(LEDGER_BIN, ['statusline', folder], { cwd: m.h, env: machineEnv(m), encoding: 'utf8', timeout: 20_000 });

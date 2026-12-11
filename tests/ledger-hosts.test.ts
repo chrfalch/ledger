@@ -18,6 +18,7 @@ import { ledgerPaths, type LedgerPaths } from '../tools/ledger/paths.js';
 import { isSecretLike, prePushHook } from '../tools/ledger/secret-scan.js';
 import { readShortName, type Storage } from '../tools/ledger/settings.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
+import { matrixStore, type MatrixStorage } from './memory-fixtures.js';
 import { fakeClock, git, home, ledgerText, noSqlite, ok, putActive, repoFixtures, repoKeyOf, runInProcessWith, type FakeClock, type Ran } from './ledger-core-fixtures.js';
 import { REPO } from './helpers.js';
 import { answerGh, GITHUB_TOKEN, hookContextHere, ledgerOkHere, machine, quietEnv, remote, remoteFiles, setUpHere, token, type Machine } from './ledger-git-fixtures.js';
@@ -43,15 +44,15 @@ function makeClone(h: string): void {
 }
 
 /** A HOME whose ledgers are kept in `storage`, on the machine "mini-m4". */
-function storageHome(t: TestContext, storage: Storage): string {
+function storageHome(t: TestContext, storage: MatrixStorage): string {
   const h = home(t);
-  setSettings(h, { storage, host: 'mini-m4' });
+  setSettings(h, storage === 'memory' ? { host: 'mini-m4' } : { storage, host: 'mini-m4' });
   if (storage === 'git') makeClone(h);
   return h;
 }
 
-function withStore<T>(h: string, storage: Storage, use: (store: LedgerStore) => T): T {
-  const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+function withStore<T>(h: string, storage: MatrixStorage, use: (store: LedgerStore) => T): T {
+  const store = matrixStore(h, storage);
   try {
     return use(store);
   } finally {
@@ -76,7 +77,8 @@ const tabbedKey = record('mini-m4', { repos: { 'github.com/me/app': `/Users/me/r
 
 const hostsFolder = (h: string, storage: Storage): string => (storage === 'git' ? path.join(h, '.claude/ledger-data/hosts') : path.join(h, '.claude/ledger-host-records'));
 
-for (const storage of STORAGES) {
+// The memory store takes the place of git storage, whose host records are the file store's in the clone.
+for (const storage of ['file', 'sqlite', 'memory'] as const) {
   const skip = storage === 'sqlite' && noSqlite;
 
   test(`${storage} store: host records read back as written, list sorted by host, and a write replaces the record of its host`, { skip }, (t) => {
@@ -156,7 +158,7 @@ for (const storage of STORAGES) {
     withStore(h, storage, (store) => assert.deepEqual(store.hosts.list(), [full]));
   });
 
-  if (storage !== 'sqlite') {
+  if (storage === 'file') {
     test(`${storage} store: a file in the host folder that is no record of the host its name gives is left out`, (t) => {
       const h = storageHome(t, storage);
       withStore(h, storage, (store) => store.hosts.write(record('studio')));
@@ -1249,7 +1251,8 @@ test('ledger hosts in git storage starts no sync', async (t) => {
   t.after(() => {
     for (const pid of started) spawnSync('kill', [String(pid)]);
   });
-  assert.match(ok(await runInProcessWith(h, h, {}, 'hosts')), /^mini-m4 /);
+  // Sync on, as in use: with commandEnv's default of off, this check would pass trivially.
+  assert.match(ok(await runInProcessWith(h, h, { env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '' } }, 'hosts')), /^mini-m4 /);
   assert.deepEqual(started, [], 'listing started a sync');
 });
 

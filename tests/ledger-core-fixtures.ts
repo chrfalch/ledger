@@ -1,21 +1,22 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import type { TestContext } from 'node:test';
+import { after, before, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { runLedger } from '../tools/ledger/cli.js';
 import type { Clock } from '../tools/ledger/clock.js';
 import { fileStore } from '../tools/ledger/file-store.js';
-import { replaceGitForTests, run } from '../tools/ledger/git.js';
+import { replaceGitForTests, run, type GitRunner } from '../tools/ledger/git.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { parseRecord, readRecordJson, recordJson, renderRecord } from '../tools/ledger/record.js';
 import { repoKey } from '../tools/ledger/repo-key.js';
 import { hostLabel } from '../tools/ledger/settings.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
-import { fakeGit, type FakeGit } from './fixtures/fake-git.js';
+import { fakeGit, type FakeCheckout, type FakeGit, type FakeRepo, type FakeWorktree } from './fixtures/fake-git.js';
 import { replay } from './git-fixture-copies.js';
 import { freshHome, REPO } from './helpers.js';
 
@@ -125,6 +126,9 @@ export function commandEnv(home: string): NodeJS.ProcessEnv {
     LEDGER_SCRATCH_ROOT: path.join(home, 'tmp-claude'),
     // So that no clean-up of the scratch runs on after its test, in a HOME the test removes; a test runs clean-scratch itself.
     LEDGER_TEST_NO_BACKGROUND_CLEAN: '1',
+    // So that no write with git storage leaves a store sync running on after its test, in a HOME the test removes; a
+    // test of the sync runs with machineEnv, which notes each one and stops it.
+    LEDGER_TEST_NO_BACKGROUND_SYNC: '1',
     // Off, so that a write leaves the HOME as tests compare it; a test of the activity log switches it on.
     LEDGER_ACTIVITY: 'off',
   };
@@ -178,6 +182,7 @@ export function spawn(home: string, cwd: string, command: string, args: string[]
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
+/** Spawns bin/ledger. Use it only when the test checks process behavior: runInProcess is faster. */
 export function ledger(home: string, cwd: string, ...args: string[]): Ran {
   return spawn(home, cwd, LEDGER_BIN, args);
 }
@@ -287,23 +292,93 @@ export function useFakeGit(t: TestContext): FakeGit {
   return fake;
 }
 
+/** The git of a test file that calls fakeGitForFile(). */
+export type FileGit = {
+  fake: FakeGit;
+  /** Brings real git back until the test `t` ends, for a test of git itself or of a process that runs git. */
+  realGit: (t: TestContext) => void;
+  /** home(t), with realGit(t). */
+  realHome: (t: TestContext) => string;
+  /** Whether the test that runs now called realGit(). */
+  isReal: () => boolean;
+  /** repository(), declared to the fake, or made by real git in a test that called realGit(). */
+  repository: (h: string, main: string) => string;
+  /** worktreeTask(), declared to the fake, or made by real git in a test that called realGit(). */
+  worktreeTask: (h: string, main: string, fields: Omit<Fields, 'worktree' | 'branch' | 'base'>, seeding?: Seeding) => string;
+};
+
+/**
+ * One fake git in place of git.ts's git for every test of the file whose top level calls this, from its first test to
+ * its last, in which every folder under the temp folder, where each HOME is, is in no repository until a test declares
+ * a repo there. The tests of a file run one at a time, so which git the running test uses can be one flag.
+ */
+export function fakeGitForFile(): FileGit {
+  const fake = fakeGit({ repos: {}, outside: [realpathSync(os.tmpdir())] });
+  let previous: { runner: GitRunner | undefined; fake: FakeGit | undefined } | undefined;
+  before(() => {
+    previous = { runner: replaceGitForTests(fake.runner), fake: fakeInUse };
+    fakeInUse = fake;
+  });
+  after(() => {
+    replaceGitForTests(previous?.runner);
+    fakeInUse = previous?.fake;
+  });
+  let real = false;
+  const realGit = (t: TestContext): void => {
+    if (real) return;
+    const runner = replaceGitForTests(undefined);
+    fakeInUse = undefined;
+    real = true;
+    t.after(() => {
+      replaceGitForTests(runner);
+      fakeInUse = fake;
+      real = false;
+    });
+  };
+  const isReal = (): boolean => real;
+  return {
+    fake,
+    realGit,
+    realHome: (t) => {
+      realGit(t);
+      return home(t);
+    },
+    isReal,
+    repository: (h, main) => (isReal() ? repository(h, main) : fakeRepository(fake, h, main)),
+    worktreeTask: (h, main, fields, seeding) => (isReal() ? worktreeTask(h, main, fields, seeding) : fakeWorktreeTask(fake, h, main, fields, seeding)),
+  };
+}
+
 const FAKE_REPOSITORY_COMMIT = 'f1257c0b6e1d2a3c4b5a69788796a5b4c3d2e1f0';
 
 /**
  * repository() as the ledger sees it through git.ts, declared to `fake`, with the commit every fake repository shares
- * and `h` outside any repository; on disk only the folders `main` and <main>/.git/info.
+ * and `h` outside any repository; on disk only the folders `main` and <main>/.git/info. `origin` is the address of its
+ * origin, which gives its repo key, so two machines' clones of one repo can share it.
  */
-export function fakeRepository(fake: FakeGit, h: string, main: string): string {
+export function fakeRepository(fake: FakeGit, h: string, main: string, origin = path.join(h, 'remotes', `${path.basename(main)}.git`)): string {
   fake.state.repos[main] = {
     branch: 'main',
     originHead: 'origin/main',
-    remotes: { origin: { url: path.join(h, 'remotes', `${path.basename(main)}.git`), branches: { main: FAKE_REPOSITORY_COMMIT } } },
+    remotes: { origin: { url: origin, branches: { main: FAKE_REPOSITORY_COMMIT } } },
     refs: { 'refs/heads/main': FAKE_REPOSITORY_COMMIT, 'refs/remotes/origin/main': FAKE_REPOSITORY_COMMIT },
     commits: { [FAKE_REPOSITORY_COMMIT]: { subject: 'first', date: '2026-11-01' } },
   };
   fakeOutside(fake, h);
   mkdirSync(path.join(main, '.git/info'), { recursive: true });
   return main;
+}
+
+/** `git init` and one commit at `main`, declared to `fake`: a repo with no remote, so its repo key is its folder. */
+export function fakeInit(fake: FakeGit, main: string, branch = 'main'): string {
+  fake.state.repos[main] = { branch, refs: { [`refs/heads/${branch}`]: FAKE_REPOSITORY_COMMIT }, commits: { [FAKE_REPOSITORY_COMMIT]: { subject: 'initial', date: '2026-11-01' } } };
+  mkdirSync(path.join(main, '.git'), { recursive: true });
+  return main;
+}
+
+/** Declares to `fake` a repository at the address `url` that a clone copies, with main at the commit of every fake repository. */
+export function fakeServer(fake: FakeGit, url: string): void {
+  (fake.state.servers ??= {})[url] = { head: 'main', branches: { main: FAKE_REPOSITORY_COMMIT }, commits: { [FAKE_REPOSITORY_COMMIT]: { subject: 'first', date: '2026-11-01' } } };
 }
 
 /** Declares `folder` to `fake` as in no repository, as is a HOME with no repo; gives `folder`. */
@@ -317,7 +392,7 @@ export function fakeOutside(fake: FakeGit, folder: string): string {
  * worktreeTask() in a fakeRepository, with `fake` in place of git. On disk only the worktree with its .claude folder and
  * the .git file the ledger looks for to tell a worktree is on this machine, and the worktree's git folder.
  */
-export function fakeWorktreeTask(fake: FakeGit, h: string, main: string, fields: Omit<Fields, 'worktree' | 'branch' | 'base'>): string {
+export function fakeWorktreeTask(fake: FakeGit, h: string, main: string, fields: Omit<Fields, 'worktree' | 'branch' | 'base'>, seeding: Seeding = {}): string {
   const repo = fake.state.repos[main] ?? assert.fail(`no fake repository at ${main}`);
   const commit = repo.refs?.['refs/heads/main'] ?? assert.fail(`the fake repository at ${main} has no refs/heads/main to branch the worktree from`);
   const worktree = worktreeOf(main, fields.slug);
@@ -325,33 +400,65 @@ export function fakeWorktreeTask(fake: FakeGit, h: string, main: string, fields:
   const added = fake.runner(main, ['worktree', 'add', '--quiet', '-b', branch, worktree, 'main'], process.env);
   assert.ok(added.ok, added.stderr);
   mkdirSync(path.join(worktree, '.claude'));
-  return putActive(h, main, fields.slug, ledgerText({ ...fields, worktree, branch, base: `origin/main @ ${commit.slice(0, 7)}` }));
+  return putActive(h, main, fields.slug, ledgerText({ ...fields, worktree, branch, base: `origin/main @ ${commit.slice(0, 7)}` }), repoKey(main), seeding);
 }
+
+/** The checkout of `fake` whose top folder on disk is `folder`, main or linked, with the repo that holds it, and for a linked one its worktree. */
+export function fakeCheckoutAt(fake: FakeGit, folder: string): { repo: FakeRepo; checkout: FakeCheckout; worktree?: FakeWorktree } {
+  for (const [main, repo] of Object.entries(fake.state.repos)) {
+    if (main === folder) return { repo, checkout: repo };
+    const worktree = repo.worktrees?.find((each) => (each.moved ?? each.path) === folder);
+    if (worktree !== undefined) return { repo, checkout: worktree, worktree };
+  }
+  return assert.fail(`no fake checkout at ${folder}`);
+}
+
+/**
+ * A commit on the branch checked out at `folder`, or on its detached HEAD, as `git commit` there makes, with the files
+ * of its parent and `files`, dated today as git dates it; gives its commit. Each of `files` that is on disk in `folder`
+ * is committed with its text, which a new worktree of the commit then has. Nothing changes on disk.
+ */
+export function fakeCommit(fake: FakeGit, folder: string, subject = 'work', files: string[] = []): string {
+  const { repo, checkout } = fakeCheckoutAt(fake, folder);
+  const commits = (repo.commits ??= {});
+  const refs = (repo.refs ??= {});
+  const parent = checkout.branch === undefined ? checkout.head : refs[`refs/heads/${checkout.branch}`];
+  const sha = createHash('sha1').update(`${parent}\0${subject}\0${Object.keys(commits).length}`).digest('hex');
+  const before = parent === undefined ? undefined : commits[parent];
+  const contents = { ...before?.contents, ...Object.fromEntries(files.filter((file) => existsSync(path.join(folder, file))).map((file) => [file, readFileSync(path.join(folder, file), 'utf8')])) };
+  commits[sha] = { subject, date: localDate(new Date()), parent, files: [...(before?.files ?? []), ...files], contents };
+  if (checkout.branch === undefined) checkout.head = sha;
+  else refs[`refs/heads/${checkout.branch}`] = sha;
+  return sha;
+}
+
+const localDate = (date: Date): string => [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part) => String(part).padStart(2, '0')).join('-');
 
 export type RepoFixtures = { addRepo: (main: string) => string; addTask: (main: string, fields: Omit<Fields, 'worktree' | 'branch' | 'base'>) => string };
 
 /**
  * repository() and worktreeTask() under the HOME `h`, as fakeRepository() and fakeWorktreeTask() in the fake git of `t`;
- * with `realGit`, made by real git, for a ledger run as a child process or a test of what git reads from the disk.
+ * with `realGit`, made by real git, for a ledger run as a child process or a test of what git reads from the disk. Each
+ * task's active record goes to `store`, by default the file store.
  */
-export function repoFixtures(t: TestContext, h: string, { realGit = false } = {}): RepoFixtures {
-  if (realGit) return { addRepo: (main) => repository(h, main), addTask: (main, fields) => worktreeTask(h, main, fields) };
+export function repoFixtures(t: TestContext, h: string, { realGit = false, store }: { realGit?: boolean } & Seeding = {}): RepoFixtures {
+  if (realGit) return { addRepo: (main) => repository(h, main), addTask: (main, fields) => worktreeTask(h, main, fields, { store }) };
   const fake = useFakeGit(t);
-  return { addRepo: (main) => fakeRepository(fake, h, main), addTask: (main, fields) => fakeWorktreeTask(fake, h, main, fields) };
+  return { addRepo: (main) => fakeRepository(fake, h, main), addTask: (main, fields) => fakeWorktreeTask(fake, h, main, fields, { store }) };
 }
 
-/** A linked worktree at <main>/.claude/worktrees/<slug> on branch me/<slug>, with a .claude folder and its active record in the file store; gives the record's file. */
-export function worktreeTask(h: string, main: string, fields: Omit<Fields, 'worktree' | 'branch' | 'base'>): string {
+/** A linked worktree at <main>/.claude/worktrees/<slug> on branch me/<slug>, with a .claude folder and its active record in the file store, or in `store`; gives the record's file or location. */
+export function worktreeTask(h: string, main: string, fields: Omit<Fields, 'worktree' | 'branch' | 'base'>, seeding: Seeding = {}): string {
   const worktree = worktreeOf(main, fields.slug);
   git(h, main, 'worktree', 'add', '--quiet', '-b', `me/${fields.slug}`, worktree, 'main');
   const short = git(h, main, 'rev-parse', '--short', 'main');
   mkdirSync(path.join(worktree, '.claude'), { recursive: true });
-  return putActive(h, main, fields.slug, ledgerText({ ...fields, worktree, branch: `me/${fields.slug}`, base: `origin/main @ ${short}` }));
+  return putActive(h, main, fields.slug, ledgerText({ ...fields, worktree, branch: `me/${fields.slug}`, base: `origin/main @ ${short}` }), repoKey(main), seeding);
 }
 
-/** Writes `markdown` as the new active record `slug` of the repo at `main`, or of the repo key `repo`, in the file store; gives its file. A slug that is taken fails, as in the store. */
-export function putActive(h: string, main: string, slug: string, markdown: string, repo = repoKey(main)): string {
-  const { active } = fileStore(ledgerPaths(h));
+/** Writes `markdown` as the new active record `slug` of the repo at `main`, or of the repo key `repo`, in the file store or `store`; gives its file or location. A slug that is taken fails, as in the store. */
+export function putActive(h: string, main: string, slug: string, markdown: string, repo = repoKey(main), { store = fileStore(ledgerPaths(h)) }: Seeding = {}): string {
+  const { active } = store;
   assert.ok(active.create(repo, slug, markdown), `the active ledger ${slug} of ${repo} is taken`);
   return active.location(repo, slug);
 }

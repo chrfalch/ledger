@@ -13,14 +13,25 @@ import { sqliteStore } from '../tools/ledger/sqlite-store.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { archivedTasks, inRepo } from '../tools/ledger/tasks.js';
 import { REPO } from './helpers.js';
-import { asCli, commandEnv, git, home, LEDGER_BIN, ledger, ledgerText, lineWith, noSqlite, ok, repository, worktreeOf, worktreeTask, type Ran } from './ledger-core-fixtures.js';
+import { asCli, commandEnv, fakeGitForFile, fakeInit, git, home, LEDGER_BIN, runInProcess, ledgerText, lineWith, noSqlite, ok, worktreeOf, type Ran } from './ledger-core-fixtures.js';
 
 type Storage = 'file' | 'sqlite';
 
 const openStore = (h: string, storage: Storage): LedgerStore => (storage === 'sqlite' ? sqliteStore({ home: h }) : fileStore(ledgerPaths(h)));
 
+/**
+ * The git of every test of this file but those that call useRealGit(): those of what git lists of a repo's remotes, and
+ * those of a process.
+ */
+const { fake, realGit: useRealGit, isReal, repository, worktreeTask } = fakeGitForFile();
+
 /** A main checkout with one commit and the remotes `remotes`, by name and address; nothing is pushed. */
 function repoWithRemotes(h: string, main: string, remotes: Record<string, string>): string {
+  if (!isReal()) {
+    const repo = fake.state.repos[fakeInit(fake, main)] ?? assert.fail(`no fake repository at ${main}`);
+    repo.remotes = Object.fromEntries(Object.entries(remotes).map(([name, url]) => [name, { url, branches: {} }]));
+    return main;
+  }
   mkdirSync(main, { recursive: true });
   git(h, main, 'init', '--quiet', '-b', 'main');
   git(h, main, 'commit', '--quiet', '--allow-empty', '-m', 'first');
@@ -104,6 +115,7 @@ for (const [url, key] of KEYS) {
 // --- The key of a repo ---
 
 test("a repo's key is its origin's address, even with other remotes", (t) => {
+  useRealGit(t);
   const h = home(t);
   asCli(t, h);
   const main = repoWithRemotes(h, path.join(h, 'repos/ledger'), { upstream: 'https://github.com/someone/ledger.git', origin: 'git@github.com:chrfalch/ledger.git' });
@@ -111,6 +123,7 @@ test("a repo's key is its origin's address, even with other remotes", (t) => {
 });
 
 test("a partial clone's key is its origin's address, though git lists the filter after the fetch address", (t) => {
+  useRealGit(t);
   const h = home(t);
   asCli(t, h);
   const main = repoWithRemotes(h, path.join(h, 'repos/ledger'), { fork: 'https://github.com/someone/ledger.git', origin: 'git@github.com:chrfalch/ledger.git' });
@@ -147,12 +160,12 @@ test("a repo whose origin is a local bare repo has that repo's path, without .gi
   assert.equal(repoKey(main), path.join(h, 'remotes/app'));
 });
 
-test('ledger task new in a linked worktree files the backlog ledger under the key of the repo, not of the worktree folder', (t) => {
+test('ledger task new in a linked worktree files the backlog ledger under the key of the repo, not of the worktree folder', async (t) => {
   const h = home(t);
   copyFileSync(path.join(REPO, 'ledger.template.md'), path.join(h, '.claude/ledger.template.md'));
   const main = repoWithRemotes(h, path.join(h, 'repos/app'), { origin: 'git@github.com:me/app.git' });
   const worktree = (worktreeTask(h, main, { slug: 'epic' }), worktreeOf(main, 'epic'));
-  ok(ledger(h, worktree, 'task', 'new', 'idea', '--goal', 'An idea.'));
+  ok(await runInProcess(h, worktree, 'task', 'new', 'idea', '--goal', 'An idea.'));
   assert.ok(existsSync(path.join(h, '.claude/ledger-backlog/github.com%2Fme%2Fapp/idea.json')));
 });
 
@@ -172,28 +185,28 @@ for (const [key, label] of LABELS) {
   });
 }
 
-test('ledger list shows the short label in the repo column and the parent cell, and the full key in its JSON', (t) => {
+test('ledger list shows the short label in the repo column and the parent cell, and the full key in its JSON', async (t) => {
   const h = home(t);
   const app = repoWithRemotes(h, path.join(h, 'repos/app'), { origin: 'git@github.com:me/app.git' });
   const lib = repoWithRemotes(h, path.join(h, 'repos/lib'), { origin: 'https://gitlab.com/team/lib.git' });
   const store = fileStore(ledgerPaths(h));
   store.backlog.write('github.com/me/app', 'epic', ledgerText({ slug: 'epic', main: app }));
   store.backlog.write('gitlab.com/team/lib', 'part', ledgerText({ slug: 'part', main: lib, parent: `epic @ ${app}` }));
-  const text = ok(ledger(h, app, 'list'));
+  const text = ok(await runInProcess(h, app, 'list'));
   assert.match(lineWith(text, 'epic  '), /^me\/app\s+epic\s+backlog/);
   assert.match(lineWith(text, ' part '), /^team\/lib\s+↳ part\s+backlog\s+epic \(me\/app\)/);
-  const { tasks } = JSON.parse(ok(ledger(h, app, 'list', '--json'))) as { tasks: { slug: string; repo: string }[] };
+  const { tasks } = JSON.parse(ok(await runInProcess(h, app, 'list', '--json'))) as { tasks: { slug: string; repo: string }[] };
   assert.deepEqual(tasks.map(({ slug, repo }) => [slug, repo]).sort(), [
     ['epic', 'github.com/me/app'],
     ['part', 'gitlab.com/team/lib'],
   ]);
 });
 
-test('ledger task archive --all shows the short label in its repo column', (t) => {
+test('ledger task archive --all shows the short label in its repo column', async (t) => {
   const h = home(t);
   const store = fileStore(ledgerPaths(h));
   store.archive.write('github.com/me/app', '2026-11-01-old', ledgerText({ slug: 'old' }));
-  assert.match(lineWith(ok(ledger(h, h, 'task', 'archive', '--all')), 'old'), /^2026-11-01\s+me\/app\s+old/);
+  assert.match(lineWith(ok(await runInProcess(h, h, 'task', 'archive', '--all')), 'old'), /^2026-11-01\s+me\/app\s+old/);
 });
 
 // --- The file store's folders ---
@@ -330,18 +343,18 @@ test('ledger show --repo with a short label two repos share fails and names both
   );
 });
 
-test('ledger show --repo with a short label two repos share exits 6 for a person to pick one, and with --json says needsOperator: true', (t) => {
+test('ledger show --repo with a short label two repos share exits 6 for a person to pick one, and with --json says needsOperator: true', async (t) => {
   const h = home(t);
   const store = fileStore(ledgerPaths(h));
   store.backlog.write('github.com/me/app', 'idea', 'idea in github\n');
   store.backlog.write('gitlab.com/me/app', 'idea', 'idea in gitlab\n');
 
-  const ran = ledger(h, h, 'show', 'idea', '--repo', 'me/app');
+  const ran = await runInProcess(h, h, 'show', 'idea', '--repo', 'me/app');
   assert.equal(ran.status, 6, ran.stderr);
   assert.equal(ran.stdout, '');
   assert.match(ran.stderr, /^--repo me\/app names 2 repos: github\.com\/me\/app, gitlab\.com\/me\/app\. Pass the one you mean\.$/m);
 
-  const json = ledger(h, h, 'show', 'idea', '--repo', 'me/app', '--json');
+  const json = await runInProcess(h, h, 'show', 'idea', '--repo', 'me/app', '--json');
   assert.equal(json.status, 6, json.stderr);
   const answer = JSON.parse(json.stdout) as { ok: boolean; error: string; needsOperator?: boolean };
   assert.equal(answer.ok, false);
@@ -356,10 +369,10 @@ test('ledger show --repo refuses a repo that climbs out with ..', (t) => {
   }
 });
 
-test('the error of ledger show names the repo by its short label', (t) => {
+test('the error of ledger show names the repo by its short label', async (t) => {
   const h = home(t);
   const app = repoWithRemotes(h, path.join(h, 'repos/app'), { origin: 'git@github.com:me/app.git' });
-  const ran = ledger(h, app, 'show', 'nothing');
+  const ran = await runInProcess(h, app, 'show', 'nothing');
   assert.equal(ran.status, 1);
   assert.equal(ran.stderr.trim(), 'No ledger named nothing is in the active tasks, the backlog or the archive of the repo me/app.');
 });
@@ -422,10 +435,10 @@ function legacyWorld(t: TestContext, storage: Storage) {
 for (const storage of ['file', 'sqlite'] as const) {
   const skip = storage === 'sqlite' && noSqlite;
 
-  test(`${storage} store: store migrate --repo-ids --dry-run prints the planned moves and changes nothing`, { skip }, (t) => {
+  test(`${storage} store: store migrate --repo-ids --dry-run prints the planned moves and changes nothing`, { skip }, async (t) => {
     const { h, app } = legacyWorld(t, storage);
     const before = snapshot(h, storage);
-    const out = leftSome(ledger(h, app, 'store', 'migrate', '--repo-ids', '--dry-run'));
+    const out = leftSome(await runInProcess(h, app, 'store', 'migrate', '--repo-ids', '--dry-run'));
     assert.equal(snapshot(h, storage), before);
     assert.match(out, /dry run, nothing changed/);
     assert.match(lineWith(out, 'fix-login'), /would move/);
@@ -438,9 +451,9 @@ for (const storage of ['file', 'sqlite'] as const) {
     assert.match(out, /^would keep 1 finished task under its old repo folder name, as that folder is gone or unknown; ledger store migrate --pending names it\.$/m);
   });
 
-  test(`${storage} store: store migrate --repo-ids moves each ledger it can resolve to the repo's new key, with evidence and an alias`, { skip }, (t) => {
+  test(`${storage} store: store migrate --repo-ids moves each ledger it can resolve to the repo's new key, with evidence and an alias`, { skip }, async (t) => {
     const { h, app, key } = legacyWorld(t, storage);
-    const out = leftSome(ledger(h, app, 'store', 'migrate', '--repo-ids'));
+    const out = leftSome(await runInProcess(h, app, 'store', 'migrate', '--repo-ids'));
     const store = openStore(h, storage);
     t.after(() => store.close?.());
     assert.deepEqual(store.backlog.list(key).map(({ name }) => name), ['dup', 'fix-login']);
@@ -458,17 +471,17 @@ for (const storage of ['file', 'sqlite'] as const) {
     assert.match(out, /^kept 1 finished task under its old repo folder name, as that folder is gone or unknown; ledger store migrate --pending names it\.$/m);
   });
 
-  test(`${storage} store: a second store migrate --repo-ids changes nothing`, { skip }, (t) => {
+  test(`${storage} store: a second store migrate --repo-ids changes nothing`, { skip }, async (t) => {
     const { h, app } = legacyWorld(t, storage);
-    leftSome(ledger(h, app, 'store', 'migrate', '--repo-ids'));
+    leftSome(await runInProcess(h, app, 'store', 'migrate', '--repo-ids'));
     const before = snapshot(h, storage);
-    leftSome(ledger(h, app, 'store', 'migrate', '--repo-ids'));
+    leftSome(await runInProcess(h, app, 'store', 'migrate', '--repo-ids'));
     assert.equal(snapshot(h, storage), before);
   });
 }
 
 for (const storage of ['file', 'sqlite'] as const) {
-  test(`${storage} store: after store migrate --repo-ids, ledger show --repo <old folder name> finds a ledger that moved`, { skip: storage === 'sqlite' && noSqlite }, (t) => {
+  test(`${storage} store: after store migrate --repo-ids, ledger show --repo <old folder name> finds a ledger that moved`, { skip: storage === 'sqlite' && noSqlite }, async (t) => {
     const h = home(t);
     if (storage === 'sqlite') writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage: 'sqlite' }));
     const app = repository(h, path.join(h, 'repos/app'));
@@ -476,20 +489,20 @@ for (const storage of ['file', 'sqlite'] as const) {
     store.backlog.write('app', 'fix-login', ledgerText({ slug: 'fix-login', main: app }));
     store.archive.write('app', '2026-01-01-old', ledgerText({ slug: 'old', main: app }));
     store.close?.();
-    ok(ledger(h, h, 'store', 'migrate', '--repo-ids'));
-    assert.match(ok(ledger(h, h, 'show', 'fix-login', '--repo', 'app')), /^# Task ledger — fix-login/);
-    assert.match(ok(ledger(h, h, 'show', 'old', '--repo', 'app')), /^# Task ledger — old/);
+    ok(await runInProcess(h, h, 'store', 'migrate', '--repo-ids'));
+    assert.match(ok(await runInProcess(h, h, 'show', 'fix-login', '--repo', 'app')), /^# Task ledger — fix-login/);
+    assert.match(ok(await runInProcess(h, h, 'show', 'old', '--repo', 'app')), /^# Task ledger — old/);
   });
 }
 
-test('store migrate --repo-ids exits 0, also as a dry run, when it converts every ledger or finds none to convert', (t) => {
+test('store migrate --repo-ids exits 0, also as a dry run, when it converts every ledger or finds none to convert', async (t) => {
   const h = home(t);
   const app = repository(h, path.join(h, 'repos/app'));
-  for (const args of [['--dry-run'], []]) ok(ledger(h, h, 'store', 'migrate', '--repo-ids', ...args));
+  for (const args of [['--dry-run'], []]) ok(await runInProcess(h, h, 'store', 'migrate', '--repo-ids', ...args));
   fileStore(ledgerPaths(h)).backlog.write('app', 'fix-login', ledgerText({ slug: 'fix-login', main: app }));
-  ok(ledger(h, h, 'store', 'migrate', '--repo-ids', '--dry-run'));
-  ok(ledger(h, h, 'store', 'migrate', '--repo-ids'));
-  ok(ledger(h, h, 'store', 'migrate', '--repo-ids'));
+  ok(await runInProcess(h, h, 'store', 'migrate', '--repo-ids', '--dry-run'));
+  ok(await runInProcess(h, h, 'store', 'migrate', '--repo-ids'));
+  ok(await runInProcess(h, h, 'store', 'migrate', '--repo-ids'));
 });
 
 // --- The hint to convert ---
@@ -516,6 +529,7 @@ const sessionStartText = (h: string, cwd: string): string => {
 };
 
 test('session-start says once how to convert when ledgers still use folder names', (t) => {
+  useRealGit(t);
   const { h, epic } = hintWorld(t);
   const text = sessionStartText(h, epic);
   assert.equal(text.split('\n').filter((line) => line === HINT).length, 1, text);
@@ -523,38 +537,40 @@ test('session-start says once how to convert when ledgers still use folder names
 });
 
 test('session-start gives the hint also in a session that has no ledger', (t) => {
+  useRealGit(t);
   const { h } = hintWorld(t);
   assert.equal(sessionStartText(h, h), HINT);
 });
 
 test('session-start gives no hint when no ledger uses a folder name', (t) => {
+  useRealGit(t);
   const { h, epic } = hintWorld(t, false);
   assert.doesNotMatch(sessionStartText(h, epic), /migrate --repo-ids/);
   assert.equal(sessionStartText(h, h), '');
 });
 
-test('ledger go and ledger show that find no task add the hint when ledgers still use folder names', (t) => {
+test('ledger go and ledger show that find no task add the hint when ledgers still use folder names', async (t) => {
   const { h, app } = hintWorld(t);
-  const go = ledger(h, app, 'go', 'idea');
+  const go = await runInProcess(h, app, 'go', 'idea');
   assert.equal(go.status, 2, go.stderr);
   assert.ok(go.stderr.trim().endsWith(HINT), go.stderr);
-  const show = ledger(h, app, 'show', 'nothing');
+  const show = await runInProcess(h, app, 'show', 'nothing');
   assert.equal(show.status, 1);
   assert.equal(show.stderr.trim(), `No ledger named nothing is in the active tasks, the backlog or the archive of the repo app. ${HINT}`);
 });
 
-test('ledger go and ledger show that find no task give no hint when no ledger uses a folder name', (t) => {
+test('ledger go and ledger show that find no task give no hint when no ledger uses a folder name', async (t) => {
   const { h, app } = hintWorld(t, false);
-  assert.doesNotMatch(ledger(h, app, 'go', 'idea').stderr, /migrate --repo-ids/);
-  assert.equal(ledger(h, app, 'show', 'nothing').stderr.trim(), 'No ledger named nothing is in the active tasks, the backlog or the archive of the repo app.');
+  assert.doesNotMatch((await runInProcess(h, app, 'go', 'idea')).stderr, /migrate --repo-ids/);
+  assert.equal((await runInProcess(h, app, 'show', 'nothing')).stderr.trim(), 'No ledger named nothing is in the active tasks, the backlog or the archive of the repo app.');
 });
 
-test('store migrate takes --to or --repo-ids, not both and not neither', (t) => {
+test('store migrate takes --to or --repo-ids, not both and not neither', async (t) => {
   const h = home(t);
-  const both = ledger(h, h, 'store', 'migrate', '--to', 'sqlite', '--repo-ids');
+  const both = await runInProcess(h, h, 'store', 'migrate', '--to', 'sqlite', '--repo-ids');
   assert.equal(both.status, 1);
   assert.match(both.stderr, /--repo-ids/);
-  const neither = ledger(h, h, 'store', 'migrate');
+  const neither = await runInProcess(h, h, 'store', 'migrate');
   assert.equal(neither.status, 1);
   assert.match(neither.stderr, /--to/);
   assert.match(neither.stderr, /--repo-ids/);

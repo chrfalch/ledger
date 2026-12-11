@@ -9,16 +9,16 @@ import { systemClock } from '../tools/ledger/clock.js';
 import { NEEDS_OPERATOR } from '../tools/ledger/failure.js';
 import { inRun } from '../tools/ledger/run-io.js';
 import { commandEnv, git, home } from './ledger-core-fixtures.js';
-import { APP, failed, ledgerOk, machine, remote, remoteFiles, remoteHead, run, setUp, type Machine } from './ledger-git-fixtures.js';
+import { APP, failed, ledgerOkHere, machine, remote, remoteFiles, remoteHead, runHere, setUpHere, type Machine } from './ledger-git-fixtures.js';
 
 const MINUTE_MS = 60_000;
 
 /** A machine whose first ledger is committed and pushed. */
-function synced(t: TestContext): Machine {
+async function synced(t: TestContext): Promise<Machine> {
   const m = machine(t, remote(t));
-  setUp(m);
-  ledgerOk(m, 'task', 'new', 'first', '--goal', 'First.');
-  ledgerOk(m, 'store', 'sync');
+  await setUpHere(m);
+  await ledgerOkHere(m, 'task', 'new', 'first', '--goal', 'First.');
+  await ledgerOkHere(m, 'store', 'sync');
   return m;
 }
 
@@ -42,9 +42,9 @@ const branchLock = (m: Machine): string => `.git/refs/heads/${git(m.h, m.clone, 
  * A ledger `later` written while `name` was a fresh lock, so its commit failed and it waits uncommitted for a sync, as
  * after a git stopped at a deadline; then the lock ages to `ageMs`.
  */
-function writtenBehindLock(m: Machine, name: string, ageMs?: number): string {
+async function writtenBehindLock(m: Machine, name: string, ageMs?: number): Promise<string> {
   const lock = leaveLock(m, name, 0);
-  const ran = run(m, ['task', 'new', 'later', '--goal', 'Comes later.']);
+  const ran = await runHere(m, ['task', 'new', 'later', '--goal', 'Comes later.']);
   assert.equal(ran.status, 0, ran.stderr);
   assert.match(ran.stderr, /not committed/);
   if (ageMs !== undefined) ageLock(lock, ageMs);
@@ -60,8 +60,8 @@ const removedLines = (output: string, name: string): string[] =>
  * A sync that kept the lock: exit 6 by default, or `status`, the lock still there, nothing new committed or pushed, and
  * the wait-then-sync advice.
  */
-function assertKept(m: Machine, lock: string, before: { head: string; pushed: string }, status = NEEDS_OPERATOR): string {
-  const output = failed(run(m, ['store', 'sync']), status);
+async function assertKept(m: Machine, lock: string, before: { head: string; pushed: string }, status = NEEDS_OPERATOR): Promise<string> {
+  const output = failed(await runHere(m, ['store', 'sync']), status);
   assert.ok(existsSync(lock), 'the lock was removed');
   assert.equal(git(m.h, m.clone, 'rev-parse', 'HEAD'), before.head, 'the sync committed');
   assert.equal(remoteHead(m.bare), before.pushed, 'the sync pushed');
@@ -91,11 +91,11 @@ async function ready(t: TestContext, child: ChildProcess): Promise<void> {
 
 // ----------------------------------------------------------------------------------------------------- stale lock cleared
 
-test('ledger store sync removes a .git/index.lock left 10 minutes ago, says so once, then commits and pushes', (t) => {
-  const m = synced(t);
-  const lock = writtenBehindLock(m, '.git/index.lock', 10 * MINUTE_MS);
+test('ledger store sync removes a .git/index.lock left 10 minutes ago, says so once, then commits and pushes', async (t) => {
+  const m = await synced(t);
+  const lock = await writtenBehindLock(m, '.git/index.lock', 10 * MINUTE_MS);
 
-  const ran = run(m, ['store', 'sync']);
+  const ran = await runHere(m, ['store', 'sync']);
 
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(removedLines(`${ran.stdout}${ran.stderr}`, '.git/index.lock').length, 1, `one removal line expected:\n${ran.stdout}${ran.stderr}`);
@@ -104,12 +104,12 @@ test('ledger store sync removes a .git/index.lock left 10 minutes ago, says so o
   assert.equal(git(m.h, m.clone, 'rev-parse', 'HEAD'), remoteHead(m.bare));
 });
 
-test('a ledger write removes a .git/index.lock left 10 minutes ago and commits', (t) => {
-  const m = synced(t);
+test('a ledger write removes a .git/index.lock left 10 minutes ago and commits', async (t) => {
+  const m = await synced(t);
   const lock = leaveLock(m, '.git/index.lock');
   const head = git(m.h, m.clone, 'rev-parse', 'HEAD');
 
-  const ran = run(m, ['task', 'new', 'later', '--goal', 'Comes later.']);
+  const ran = await runHere(m, ['task', 'new', 'later', '--goal', 'Comes later.']);
 
   assert.equal(ran.status, 0, ran.stderr);
   assert.doesNotMatch(ran.stderr, /not committed/);
@@ -118,12 +118,12 @@ test('a ledger write removes a .git/index.lock left 10 minutes ago and commits',
   assert.equal(git(m.h, m.clone, 'status', '--porcelain'), '');
 });
 
-test('ledger store sync removes a lock of the branch ref left 10 minutes ago, then commits and pushes', (t) => {
-  const m = synced(t);
+test('ledger store sync removes a lock of the branch ref left 10 minutes ago, then commits and pushes', async (t) => {
+  const m = await synced(t);
   const name = branchLock(m);
-  const lock = writtenBehindLock(m, name, 10 * MINUTE_MS);
+  const lock = await writtenBehindLock(m, name, 10 * MINUTE_MS);
 
-  const ran = run(m, ['store', 'sync']);
+  const ran = await runHere(m, ['store', 'sync']);
 
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(removedLines(`${ran.stdout}${ran.stderr}`, name).length, 1, `one removal line expected:\n${ran.stdout}${ran.stderr}`);
@@ -133,12 +133,12 @@ test('ledger store sync removes a lock of the branch ref left 10 minutes ago, th
 
 // --------------------------------------------------------------------------------------------------------- lock kept
 
-test('ledger store sync keeps a fresh .git/index.lock, says how old it is and to wait, commits nothing, and exits 1, as the lock clears by itself', (t) => {
-  const m = synced(t);
-  const lock = writtenBehindLock(m, '.git/index.lock');
+test('ledger store sync keeps a fresh .git/index.lock, says how old it is and to wait, commits nothing, and exits 1, as the lock clears by itself', async (t) => {
+  const m = await synced(t);
+  const lock = await writtenBehindLock(m, '.git/index.lock');
   const before = tips(m);
 
-  const output = assertKept(m, lock, before, 1);
+  const output = await assertKept(m, lock, before, 1);
 
   assert.match(output, /is \d+ seconds? old/);
   assert.match(output, /[Ww]ait/);
@@ -147,21 +147,21 @@ test('ledger store sync keeps a fresh .git/index.lock, says how old it is and to
 });
 
 test('ledger store sync keeps an old .git/index.lock that a running program holds open, and exits 1, as waiting for that program clears it', async (t) => {
-  const m = synced(t);
+  const m = await synced(t);
   const lock = leaveLock(m, '.git/index.lock');
   const holder = spawn(process.execPath, ['-e', `require('node:fs').openSync(${JSON.stringify(lock)}, 'r'); console.log('ready'); setInterval(() => {}, 1000);`], {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await ready(t, holder);
 
-  const output = assertKept(m, lock, tips(m), 1);
+  const output = await assertKept(m, lock, tips(m), 1);
 
   assert.match(output, /open in a running program/);
   assert.doesNotMatch(output, /by hand/);
 });
 
 test('ledger store sync keeps an old .git/index.lock while a git runs in the clone, and exits 1, as waiting for that git clears it', async (t) => {
-  const m = synced(t);
+  const m = await synced(t);
   const lock = leaveLock(m, '.git/index.lock');
   // hash-object waits for its stdin to close, so this git runs in the clone until the test kills it.
   const running = spawn('git', ['hash-object', '--stdin'], { cwd: m.clone, env: commandEnv(m.h), stdio: ['pipe', 'pipe', 'inherit'] });
@@ -170,21 +170,21 @@ test('ledger store sync keeps an old .git/index.lock while a git runs in the clo
   });
   await once(running, 'spawn');
 
-  const output = assertKept(m, lock, tips(m), 1);
+  const output = await assertKept(m, lock, tips(m), 1);
 
   assert.match(output, /a git is running in ~\/\.claude\/ledger-data/);
   assert.match(output, /[Ww]ait for that git to finish/);
   assert.doesNotMatch(output, /by hand/);
 });
 
-test('ledger store sync keeps an old .git/index.lock when it cannot check for a running git, and says it may be removed by hand', (t) => {
-  const m = synced(t);
+test('ledger store sync keeps an old .git/index.lock when it cannot check for a running git, and says it may be removed by hand', async (t) => {
+  const m = await synced(t);
   const lock = leaveLock(m, '.git/index.lock');
   const lsof = path.join(m.h, 'stub-bin/lsof');
   writeFileSync(lsof, '#!/bin/sh\necho "lsof: cannot read the process table" >&2\nexit 2\n');
   chmodSync(lsof, 0o755);
 
-  const output = assertKept(m, lock, tips(m));
+  const output = await assertKept(m, lock, tips(m));
 
   assert.match(output, /could not check for a running git/);
   assert.match(output, /by hand/);
@@ -225,15 +225,15 @@ test('a lock check that runs out of time keeps the lock and exits 1, as the next
   assert.ok(existsSync(lock), 'the lock was removed');
 });
 
-test('a sync and a ledger write with no git lock file in the clone never run lsof', (t) => {
-  const m = synced(t);
+test('a sync and a ledger write with no git lock file in the clone never run lsof', async (t) => {
+  const m = await synced(t);
   const lsof = path.join(m.h, 'stub-bin/lsof');
   const calls = path.join(m.h, 'lsof-calls');
   writeFileSync(lsof, `#!/bin/sh\necho "$*" >> "${calls}"\nexit 1\n`);
   chmodSync(lsof, 0o755);
 
-  ledgerOk(m, 'task', 'new', 'later', '--goal', 'Comes later.');
-  ledgerOk(m, 'store', 'sync');
+  await ledgerOkHere(m, 'task', 'new', 'later', '--goal', 'Comes later.');
+  await ledgerOkHere(m, 'store', 'sync');
 
   assert.ok(laterOnRemote(m));
   assert.equal(existsSync(calls), false, 'lsof ran');

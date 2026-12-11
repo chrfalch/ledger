@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
-import { spawn as spawnAsync, spawnSync } from 'node:child_process';
+import { spawn as spawnAsync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { Storage } from '../tools/ledger/settings.js';
 import { today } from '../tools/ledger/write.js';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { REPO } from './helpers.js';
 import { FORMAT } from '../tools/ledger/clone.js';
+import type { Storage } from '../tools/ledger/settings.js';
+import { memorySetup } from './memory-fixtures.js';
 import { parseRecord, readRecordJson, recordJson, type TaskRecord } from '../tools/ledger/record.js';
 import { archivedTask, backlogTask, commandEnv, fakeClock, git, home, LEDGER_BIN, noSqlite, readLedgerFile, recordFile, repoFixtures, repoKeyOf, runInProcessWith, worktreeOf, writeLedgerFile, type Fields, type Ran } from './ledger-core-fixtures.js';
 
@@ -16,7 +17,7 @@ const TODAY = today();
 
 type Run = (cwd: string, ...args: string[]) => Promise<Ran>;
 type Task = Omit<Fields, 'worktree' | 'branch' | 'base'>;
-type Setup = { h: string; app: string; env: NodeJS.ProcessEnv; run: Run; spawned: Run; addTask: (fields: Task) => string };
+type Setup = { h: string; app: string; env: NodeJS.ProcessEnv; run: Run; addTask: (fields: Task) => string };
 
 /** The repo ~/repos/app; `realGit` as in repoFixtures, by default when git storage takes part. */
 function setup(t: TestContext, storage: Storage = 'file', { realGit = storage === 'git' } = {}): Setup {
@@ -24,7 +25,7 @@ function setup(t: TestContext, storage: Storage = 'file', { realGit = storage ==
   copyFileSync(path.join(REPO, 'ledger.template.md'), path.join(h, '.claude/ledger.template.md'));
   if (storage === 'git') {
     const clone = path.join(h, '.claude/ledger-data');
-    spawnSync('git', ['init', '--quiet', clone]);
+    git(h, h, 'init', '--quiet', clone);
     writeFileSync(path.join(clone, '.ledger-data'), `${JSON.stringify({ format: FORMAT })}\n`);
   }
   if (storage !== 'file') writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage }));
@@ -34,12 +35,13 @@ function setup(t: TestContext, storage: Storage = 'file', { realGit = storage ==
   const addTask = (fields: Task): string => repos.addTask(app, fields);
   const env = { ...commandEnv(h), LEDGER_TEST_NO_BACKGROUND_SYNC: '1' };
   const run: Run = (cwd, ...args) => runInProcessWith(h, cwd, { env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '1' } }, ...args);
-  const spawned: Run = async (cwd, ...args) => {
-    const result = spawnSync(LEDGER_BIN, args, { cwd, env, encoding: 'utf8' });
-    if (result.error) throw result.error;
-    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
-  };
-  return { h, app, env, run, spawned, addTask };
+  return { h, app, env, run, addTask };
+}
+
+/** The repo ~/repos/app, on the fake git, of a HOME whose ledgers are kept in a memory store of its own. */
+function memoryApp(t: TestContext): Pick<Setup, 'h' | 'app' | 'run'> {
+  const world = memorySetup(t);
+  return { h: world.h, app: world.repos.addRepo(path.join(world.h, 'repos', 'app')), run: world.run };
 }
 
 function passed(ran: Ran): string {
@@ -611,16 +613,16 @@ test('writes to an active ledger at the same time all land, as each holds the lo
   assert.deepEqual(linesOf(read(), /^## Notes$/).sort(), ['note 0', 'note 1', 'note 2', 'note 3', 'note 4']);
 });
 
-const STORES: { storage: Storage; skip: string | false }[] = [
+// The memory store takes the place of git storage; the git store test after this one checks what a notes write commits.
+const STORES: { storage: 'file' | 'sqlite' | 'memory'; skip: string | false }[] = [
   { storage: 'file', skip: false },
   { storage: 'sqlite', skip: noSqlite },
-  { storage: 'git', skip: false },
+  { storage: 'memory', skip: false },
 ];
 
 for (const { storage, skip } of STORES) {
   test(`${storage} store: every write command changes a backlog task, and a refused write changes nothing`, { skip }, async (t) => {
-    const { h, app, run: inProcess, spawned } = setup(t, storage);
-    const run = storage === 'git' ? spawned : inProcess;
+    const { h, app, run } = storage === 'memory' ? memoryApp(t) : setup(t, storage);
     passed(await run(app, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.'));
     const notes = (...args: string[]): Promise<Ran> => run(app, 'notes', ...args, '--task', 'fix-login');
     const show = async (): Promise<string> => passed(await run(app, 'show', 'fix-login'));
@@ -658,10 +660,26 @@ for (const { storage, skip } of STORES) {
     refused(await notes('plan', 'add', 'a | b', '--owner', 'reviewer'));
     assert.equal(await show(), shown);
     refused(await run(app, 'notes', 'note', 'No task here.'));
-
-    if (storage === 'git') assert.equal(git(h, path.join(h, '.claude/ledger-data'), 'status', '--porcelain'), '');
   });
 }
+
+test('git store: a notes write commits the task, and a refused one commits nothing and leaves the clone clean', async (t) => {
+  const { h, app, run } = setup(t, 'git');
+  const clone = path.join(h, '.claude/ledger-data');
+  const head = (): string => git(h, clone, 'rev-parse', 'HEAD');
+  passed(await run(app, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.'));
+  const created = head();
+
+  passed(await run(app, 'notes', 'note', 'The provider has a sandbox.', '--task', 'fix-login'));
+  assert.notEqual(head(), created, 'the note made no commit');
+  assert.equal(git(h, clone, 'status', '--porcelain'), '');
+  assert.match(git(h, clone, 'show', 'HEAD', '--', 'backlog'), /The provider has a sandbox\./);
+
+  const noted = head();
+  refused(await run(app, 'notes', 'step', '2', '--status', 'done', '--task', 'fix-login'));
+  assert.equal(head(), noted, 'the refused write made a commit');
+  assert.equal(git(h, clone, 'status', '--porcelain'), '');
+});
 
 const CODE_STAGES = 'plan, red, build, verify, review, pr';
 

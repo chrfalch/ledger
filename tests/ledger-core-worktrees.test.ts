@@ -5,7 +5,19 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { deleteInBackground } from '../tools/ledger/worktrees.js';
 import { snapshot } from './helpers.js';
-import { backlogTask, git, home, ledger, lineWith, ok, repository, worktreeTask, type Ran } from './ledger-core-fixtures.js';
+import { backlogTask, fakeCheckoutAt, fakeGitForFile, git, home, runInProcess, lineWith, ok, type Ran } from './ledger-core-fixtures.js';
+import { addWorktree, run } from '../tools/ledger/git.js';
+
+/**
+ * The git of every test of this file but those that call useRealGit(): those of a process, or of a stub git, and those
+ * whose point is which folders git's ignore rules list.
+ */
+const { fake, realGit: useRealGit, isReal, repository, worktreeTask } = fakeGitForFile();
+
+/** Declares what `git status` lists in the checkout `folder`, which real git reads from the disk. */
+function gitLists(folder: string, ...lines: string[]): void {
+  if (!isReal()) fakeCheckoutAt(fake, folder).checkout.status = lines;
+}
 
 /** A HOME with the repo ~/repos/app, whose build output and .claude/ folders git ignores. */
 function setup(t: TestContext) {
@@ -44,27 +56,28 @@ function failed(ran: Ran, pattern: RegExp): void {
   assert.match(ran.stderr, pattern);
 }
 
-test('ledger worktrees --help names the table and each subcommand, and each subcommand has its own --help', (t) => {
+test('ledger worktrees --help names the table and each subcommand, and each subcommand has its own --help', async (t) => {
   const { h } = setup(t);
-  const stdout = ok(ledger(h, h, 'worktrees', '--help'));
+  const stdout = ok(await runInProcess(h, h, 'worktrees', '--help'));
   for (const command of ['prune', 'prune-orphans']) assert.match(stdout, new RegExp(`^\\s+${command}\\b`, 'm'));
   assert.doesNotMatch(stdout, /derived-data/);
-  assert.match(ok(ledger(h, h, 'worktrees', 'prune', '--help')), /--all[\s\S]*--dry-run|--dry-run[\s\S]*--all/);
-  assert.match(ok(ledger(h, h, 'worktrees', 'prune-orphans', '--help')), /--dry-run/);
-  assert.match(ok(ledger(h, h, '--help')), /^\s+worktrees\b/m);
+  assert.match(ok(await runInProcess(h, h, 'worktrees', 'prune', '--help')), /--all[\s\S]*--dry-run|--dry-run[\s\S]*--all/);
+  assert.match(ok(await runInProcess(h, h, 'worktrees', 'prune-orphans', '--help')), /--dry-run/);
+  assert.match(ok(await runInProcess(h, h, '--help')), /^\s+worktrees\b/m);
 });
 
-test('ledger worktrees shows each linked worktree with its last commit, dirty files, ledger role and PR; not the main checkout', (t) => {
+test('ledger worktrees shows each linked worktree with its last commit, dirty files, ledger role and PR; not the main checkout', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'epic', children: ['- part'] });
   backlogTask(h, app, { slug: 'part', parent: 'epic' });
   worktreeTask(h, app, { slug: 'child', parent: 'epic' });
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'me/bare', worktreeOf(app, 'bare'), 'main');
+  assert.equal(addWorktree(app, worktreeOf(app, 'bare'), 'me/bare', 'main'), undefined);
   writeFileSync(path.join(worktreeOf(app, 'epic'), 'scratch.txt'), 'x');
+  gitLists(worktreeOf(app, 'epic'), '?? scratch.txt');
   stubGh(h, `case "$*" in *"--head me/epic "*) echo '[{"state":"OPEN","number":3}]' ;; *) echo '[]' ;; esac`);
-  const stdout = ok(ledger(h, app, 'worktrees'));
+  const stdout = ok(await runInProcess(h, app, 'worktrees'));
   assert.match(stdout, /^Worktrees · 3 worktrees/m);
-  const date = git(h, app, 'log', '-1', '--format=%cs');
+  const date = run(app, ['log', '-1', '--format=%cs']).stdout.trim();
   const epic = row(stdout, 'epic');
   for (const cell of [date, 'parent of 1', 'OPEN #3']) assert.ok(epic.includes(cell), `${cell} in: ${epic}`);
   assert.match(epic, /\s1\s/);
@@ -73,15 +86,16 @@ test('ledger worktrees shows each linked worktree with its last commit, dirty fi
   assert.doesNotMatch(stdout, /^app\s/m);
 });
 
-test('ledger worktrees shows ? for a PR gh cannot look up, and says why', (t) => {
+test('ledger worktrees shows ? for a PR gh cannot look up, and says why', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'epic' });
-  const stdout = ok(ledger(h, app, 'worktrees'));
+  const stdout = ok(await runInProcess(h, app, 'worktrees'));
   assert.match(row(stdout, 'epic'), /\?$/);
   assert.match(stdout, /gh pr list/);
 });
 
-test("ledger worktrees prune --dry-run lists the ignored build folders and the worktree's folder in .claude/worktrees/.build above 0.05 GB, and changes nothing; prune deletes them", (t) => {
+test("ledger worktrees prune --dry-run lists the ignored build folders and the worktree's folder in .claude/worktrees/.build above 0.05 GB, and changes nothing; prune deletes them", async (t) => {
+  useRealGit(t);
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
@@ -94,14 +108,14 @@ test("ledger worktrees prune --dry-run lists the ignored build folders and the w
   for (const other of otherXcode) bigFile(path.join(other, 'Debug-sim/Build/app.o'));
 
   const before = snapshot(h);
-  const plan = ok(ledger(h, app, 'worktrees', 'prune', 'fix-login', '--dry-run'));
+  const plan = ok(await runInProcess(h, app, 'worktrees', 'prune', 'fix-login', '--dry-run'));
   assert.deepEqual(snapshot(h), before);
   assert.match(plan, /dry run/i);
   assert.match(lineWith(plan, 'build'), /0\.1/);
   assert.match(lineWith(plan, '.claude/worktrees/.build/fix-login '), /0\.1/);
   for (const kept of ['node_modules', '.cache', '.build/fix-login-2', '.build/.main']) assert.ok(!plan.includes(kept) || /never|kept/.test(lineWith(plan, kept)), `${kept} is not planned`);
 
-  const pruned = ok(ledger(h, app, 'worktrees', 'prune', 'fix-login'));
+  const pruned = ok(await runInProcess(h, app, 'worktrees', 'prune', 'fix-login'));
   assert.match(pruned, /freed/);
   assert.equal(existsSync(path.join(worktree, 'build')), false);
   assert.equal(existsSync(xcode), false);
@@ -122,35 +136,35 @@ function linkOut(h: string, app: string, linked: string): string {
   return target;
 }
 
-test('ledger worktrees prune exits 1 and deletes no build folder in .claude/worktrees/.build when it, or a folder above it, is a symbolic link', (t) => {
+test('ledger worktrees prune exits 1 and deletes no build folder in .claude/worktrees/.build when it, or a folder above it, is a symbolic link', async (t) => {
   for (const linked of LINKABLE) {
     const { h, app } = setup(t);
     linkOut(h, app, linked);
     worktreeTask(h, app, { slug: 'fix-login' });
     const object = path.join(app, '.claude/worktrees/.build/fix-login/Debug-sim/Build/app.o');
     bigFile(object);
-    const ran = ledger(h, app, 'worktrees', 'prune', 'fix-login');
+    const ran = await runInProcess(h, app, 'worktrees', 'prune', 'fix-login');
     assert.equal(ran.status, 1, `${linked}: ${ran.stdout}${ran.stderr}`);
     assert.match(ran.stdout, /is a symbolic link/, linked);
     assert.ok(existsSync(object), linked);
   }
 });
 
-test('ledger worktrees prune keeps the build folder of a worktree whose name another worktree shares regardless of case, or whose name is .main', (t) => {
+test('ledger worktrees prune keeps the build folder of a worktree whose name another worktree shares regardless of case, or whose name is .main', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'me/other', path.join(h, 'elsewhere/Fix-Login'), 'main');
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'me/dot', worktreeOf(app, '.main'), 'main');
+  assert.equal(addWorktree(app, path.join(h, 'elsewhere/Fix-Login'), 'me/other', 'main'), undefined);
+  assert.equal(addWorktree(app, worktreeOf(app, '.main'), 'me/dot', 'main'), undefined);
   for (const name of ['fix-login', '.main']) {
     const object = path.join(buildRoot(app), name, 'Debug-sim/Build/app.o');
     bigFile(object);
-    const stdout = ok(ledger(h, app, 'worktrees', 'prune', name));
+    const stdout = ok(await runInProcess(h, app, 'worktrees', 'prune', name));
     assert.ok(stdout.includes(`Skipped ${path.join(buildRoot(app), name)}: `), stdout);
     assert.ok(existsSync(object), name);
   }
 });
 
-test("ledger worktrees prune skips the worktree's build folder in .claude/worktrees/.build when that folder is a symbolic link, and leaves the link and its target as they were", (t) => {
+test("ledger worktrees prune skips the worktree's build folder in .claude/worktrees/.build when that folder is a symbolic link, and leaves the link and its target as they were", async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const target = path.join(h, 'precious');
@@ -161,13 +175,14 @@ test("ledger worktrees prune skips the worktree's build folder in .claude/worktr
   // A du that reports 60 MB for any folder, so the link passes the 0.05 GB floor and reaches the safety check.
   writeFileSync(path.join(h, 'stub-bin/du'), '#!/bin/sh\nprintf "58594\\t%s\\n" "$2"\n');
   chmodSync(path.join(h, 'stub-bin/du'), 0o755);
-  const stdout = ok(ledger(h, app, 'worktrees', 'prune', 'fix-login'));
+  const stdout = ok(await runInProcess(h, app, 'worktrees', 'prune', 'fix-login'));
   assert.ok(stdout.includes(`Skipped ${link}: it is a symbolic link.`), stdout);
   assert.ok(lstatSync(link).isSymbolicLink());
   assert.ok(existsSync(path.join(target, 'keep.txt')));
 });
 
-test('ledger worktrees prune never deletes an ignored build folder of the worktree that is a symbolic link, nor what it points to', (t) => {
+test('ledger worktrees prune never deletes an ignored build folder of the worktree that is a symbolic link, nor what it points to', async (t) => {
+  useRealGit(t);
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const target = path.join(h, 'precious');
@@ -177,24 +192,25 @@ test('ledger worktrees prune never deletes an ignored build folder of the worktr
   writeFileSync(path.join(h, 'stub-bin/du'), '#!/bin/sh\nprintf "58594\\t%s\\n" "$2"\n');
   chmodSync(path.join(h, 'stub-bin/du'), 0o755);
   for (const args of [['fix-login'], ['--all']]) {
-    ok(ledger(h, app, 'worktrees', 'prune', ...args));
+    ok(await runInProcess(h, app, 'worktrees', 'prune', ...args));
     assert.ok(lstatSync(link).isSymbolicLink());
     assert.ok(existsSync(path.join(target, 'keep.txt')));
   }
 });
 
-test('ledger worktrees prune exits 1 when a folder could not be deleted, and still prints the report', { skip: process.getuid?.() === 0 }, (t) => {
+test('ledger worktrees prune exits 1 when a folder could not be deleted, and still prints the report', { skip: process.getuid?.() === 0 }, async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const locked = path.join(worktreeOf(app, 'fix-login'), 'build/locked');
   smallFile(path.join(locked, 'out.o'));
+  gitLists(worktreeOf(app, 'fix-login'), '!! .claude/', '!! build/');
   writeFileSync(path.join(h, 'stub-bin/du'), '#!/bin/sh\nprintf "58594\\t%s\\n" "$2"\n');
   chmodSync(path.join(h, 'stub-bin/du'), 0o755);
   chmodSync(locked, 0o555);
   // Here, not in t.after: the HOME cleanup registered earlier runs first and could not delete the locked folder.
   try {
     for (const args of [['fix-login'], ['--all']]) {
-      const ran = ledger(h, app, 'worktrees', 'prune', ...args);
+      const ran = await runInProcess(h, app, 'worktrees', 'prune', ...args);
       assert.equal(ran.status, 1, `prune ${args.join(' ')}: ${ran.stdout}${ran.stderr}`);
       assert.match(ran.stdout, /^Could not delete build: /m);
       assert.ok(existsSync(path.join(locked, 'out.o')));
@@ -204,22 +220,23 @@ test('ledger worktrees prune exits 1 when a folder could not be deleted, and sti
   }
 });
 
-test('ledger worktrees prune --all --dry-run covers every linked worktree; a worktree with nothing to prune says so', (t) => {
+test('ledger worktrees prune --all --dry-run covers every linked worktree; a worktree with nothing to prune says so', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'one' });
   worktreeTask(h, app, { slug: 'two' });
-  assert.match(ok(ledger(h, app, 'worktrees', 'prune', '--all', '--dry-run')), /Nothing to prune in any linked worktree\./);
+  assert.match(ok(await runInProcess(h, app, 'worktrees', 'prune', '--all', '--dry-run')), /Nothing to prune in any linked worktree\./);
   smallFile(path.join(worktreeOf(app, 'two'), 'build/x'));
-  assert.match(ok(ledger(h, app, 'worktrees', 'prune', '--all')), /Nothing to prune in any linked worktree\./);
+  gitLists(worktreeOf(app, 'two'), '!! .claude/', '!! build/');
+  assert.match(ok(await runInProcess(h, app, 'worktrees', 'prune', '--all')), /Nothing to prune in any linked worktree\./);
   assert.ok(existsSync(path.join(worktreeOf(app, 'two'), 'build/x')), 'below the floor, so kept');
 });
 
-test('ledger worktrees prune refuses an unknown name, a name with --all, and neither', (t) => {
+test('ledger worktrees prune refuses an unknown name, a name with --all, and neither', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'one' });
-  failed(ledger(h, app, 'worktrees', 'prune', 'nosuch'), /^No linked worktree named "nosuch"\. Worktrees: one/m);
-  failed(ledger(h, app, 'worktrees', 'prune', 'one', '--all'), /either/i);
-  failed(ledger(h, app, 'worktrees', 'prune'), /either/i);
+  failed(await runInProcess(h, app, 'worktrees', 'prune', 'nosuch'), /^No linked worktree named "nosuch"\. Worktrees: one/m);
+  failed(await runInProcess(h, app, 'worktrees', 'prune', 'one', '--all'), /either/i);
+  failed(await runInProcess(h, app, 'worktrees', 'prune'), /either/i);
 });
 
 /** The build folders of the main checkout, of the linked worktree fix-login, and of the removed worktree gone. */
@@ -231,53 +248,54 @@ function orphanWorld(t: TestContext) {
   return { h, app, root };
 }
 
-test('ledger worktrees derived-data is gone', (t) => {
+test('ledger worktrees derived-data is gone', async (t) => {
   const { h, app } = setup(t);
-  const ran = ledger(h, app, 'worktrees', 'derived-data');
+  const ran = await runInProcess(h, app, 'worktrees', 'derived-data');
   assert.notEqual(ran.status, 0);
 });
 
-test('ledger worktrees prune-orphans --dry-run lists only the build folders no worktree matches and changes nothing; without it, it deletes them', (t) => {
+test('ledger worktrees prune-orphans --dry-run lists only the build folders no worktree matches and changes nothing; without it, it deletes them', async (t) => {
   const { h, app, root } = orphanWorld(t);
   const before = snapshot(h);
-  const plan = ok(ledger(h, app, 'worktrees', 'prune-orphans', '--dry-run'));
+  const plan = ok(await runInProcess(h, app, 'worktrees', 'prune-orphans', '--dry-run'));
   assert.deepEqual(snapshot(h), before);
   assert.match(plan, /dry run/i);
   assert.match(plan, /^gone\s/m);
   for (const kept of ['.main', 'fix-login']) assert.doesNotMatch(plan, new RegExp(`^${kept.replace('.', '\\.')}\\s`, 'm'), `${kept} is no orphan`);
-  const pruned = ok(ledger(h, app, 'worktrees', 'prune-orphans'));
+  const pruned = ok(await runInProcess(h, app, 'worktrees', 'prune-orphans'));
   assert.match(pruned, /freed/);
   assert.equal(existsSync(path.join(root, 'gone')), false);
   for (const kept of ['.main', 'fix-login']) assert.ok(existsSync(path.join(root, kept)), kept);
 });
 
-test('ledger worktrees prune-orphans from a linked worktree prunes the build folders of its repo', (t) => {
+test('ledger worktrees prune-orphans from a linked worktree prunes the build folders of its repo', async (t) => {
   const { h, app, root } = orphanWorld(t);
-  ok(ledger(h, worktreeOf(app, 'fix-login'), 'worktrees', 'prune-orphans'));
+  ok(await runInProcess(h, worktreeOf(app, 'fix-login'), 'worktrees', 'prune-orphans'));
   assert.equal(existsSync(path.join(root, 'gone')), false);
   assert.ok(existsSync(path.join(root, 'fix-login')));
 });
 
-test('ledger worktrees prune-orphans keeps the build folder of a worktree git still lists while its folder is missing', (t) => {
+test('ledger worktrees prune-orphans keeps the build folder of a worktree git still lists while its folder is missing', async (t) => {
   const { h, app, root } = orphanWorld(t);
   rmSync(worktreeOf(app, 'fix-login'), { recursive: true, force: true });
-  ok(ledger(h, app, 'worktrees', 'prune-orphans'));
+  ok(await runInProcess(h, app, 'worktrees', 'prune-orphans'));
   assert.ok(existsSync(path.join(root, 'fix-login')));
 });
 
-test('ledger worktrees prune-orphans skips an orphan that is a symbolic link, and leaves the link and its target as they were', (t) => {
+test('ledger worktrees prune-orphans skips an orphan that is a symbolic link, and leaves the link and its target as they were', async (t) => {
   const { h, app, root } = orphanWorld(t);
   const target = path.join(h, 'precious');
   smallFile(path.join(target, 'keep.txt'));
   const link = path.join(root, 'linked');
   symlinkSync(target, link);
-  const stdout = ok(ledger(h, app, 'worktrees', 'prune-orphans'));
+  const stdout = ok(await runInProcess(h, app, 'worktrees', 'prune-orphans'));
   assert.ok(stdout.includes(`Skipped ${link}: it is a symbolic link.`), stdout);
   assert.ok(lstatSync(link).isSymbolicLink());
   assert.ok(existsSync(path.join(target, 'keep.txt')));
 });
 
-test('ledger worktrees prune-orphans exits 1 and deletes nothing when git cannot list the worktrees', (t) => {
+test('ledger worktrees prune-orphans exits 1 and deletes nothing when git cannot list the worktrees', async (t) => {
+  useRealGit(t);
   const { h, app, root } = orphanWorld(t);
   const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
   // A git that fails only for `worktree list`, so the CLI still finds the repo.
@@ -285,7 +303,7 @@ test('ledger worktrees prune-orphans exits 1 and deletes nothing when git cannot
   chmodSync(path.join(h, 'stub-bin/git'), 0o755);
   const before = snapshot(h);
   for (const args of [[], ['--dry-run']]) {
-    const ran = ledger(h, app, 'worktrees', 'prune-orphans', ...args);
+    const ran = await runInProcess(h, app, 'worktrees', 'prune-orphans', ...args);
     assert.equal(ran.status, 1, `prune-orphans ${args.join(' ')}: ${ran.stdout}${ran.stderr}`);
     assert.ok(`${ran.stdout}${ran.stderr}`.includes('Could not list the worktrees of ~/repos/app, so nothing was pruned.'), ran.stdout + ran.stderr);
   }
@@ -293,7 +311,8 @@ test('ledger worktrees prune-orphans exits 1 and deletes nothing when git cannot
   for (const name of ['.main', 'fix-login', 'gone']) assert.ok(existsSync(path.join(root, name)), name);
 });
 
-test('ledger worktrees prune-orphans stops and exits 1 when git cannot list the worktrees again before a delete', (t) => {
+test('ledger worktrees prune-orphans stops and exits 1 when git cannot list the worktrees again before a delete', async (t) => {
+  useRealGit(t);
   const { h, app, root } = orphanWorld(t);
   smallFile(path.join(root, 'gone-2/Debug-sim/info.plist'));
   const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
@@ -305,24 +324,24 @@ test('ledger worktrees prune-orphans stops and exits 1 when git cannot list the 
   );
   chmodSync(path.join(h, 'stub-bin/git'), 0o755);
   // A dry run lists as often as a prune does before its first delete; one more list lets exactly one delete through.
-  ok(ledger(h, app, 'worktrees', 'prune-orphans', '--dry-run'));
+  ok(await runInProcess(h, app, 'worktrees', 'prune-orphans', '--dry-run'));
   const beforeTheDeletes = readFileSync(calls, 'utf8').trim().split('\n').length;
   rmSync(calls);
   writeFileSync(limit, String(beforeTheDeletes + 1));
-  const ran = ledger(h, app, 'worktrees', 'prune-orphans');
+  const ran = await runInProcess(h, app, 'worktrees', 'prune-orphans');
   assert.equal(ran.status, 1, ran.stdout + ran.stderr);
   assert.match(ran.stdout, /Could not list the worktrees/);
   assert.equal(['gone', 'gone-2'].filter((name) => existsSync(path.join(root, name))).length, 1);
 });
 
-test('ledger worktrees prune-orphans exits 1 and deletes nothing when .claude/worktrees/.build, or a folder above it, is a symbolic link', (t) => {
+test('ledger worktrees prune-orphans exits 1 and deletes nothing when .claude/worktrees/.build, or a folder above it, is a symbolic link', async (t) => {
   for (const linked of LINKABLE) {
     const { h, app } = setup(t);
     const target = linkOut(h, app, linked);
     const orphan = path.join(app, '.claude/worktrees/.build/gone/Debug-sim/info.plist');
     smallFile(orphan);
     for (const args of [[], ['--dry-run']]) {
-      const ran = ledger(h, app, 'worktrees', 'prune-orphans', ...args);
+      const ran = await runInProcess(h, app, 'worktrees', 'prune-orphans', ...args);
       assert.equal(ran.status, 1, `${linked} ${args.join(' ')}: ${ran.stdout}${ran.stderr}`);
       assert.match(ran.stdout + ran.stderr, /is a symbolic link, so nothing was pruned/, linked);
     }
@@ -331,23 +350,23 @@ test('ledger worktrees prune-orphans exits 1 and deletes nothing when .claude/wo
   }
 });
 
-test('ledger worktrees prune-orphans keeps a build folder whose name differs from its worktree only in case', (t) => {
+test('ledger worktrees prune-orphans keeps a build folder whose name differs from its worktree only in case', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const folder = path.join(buildRoot(app), 'Fix-Login');
   smallFile(path.join(folder, 'Debug-sim/info.plist'));
-  assert.match(ok(ledger(h, app, 'worktrees', 'prune-orphans', '--dry-run')), /^Nothing to prune: no orphans in /);
-  ok(ledger(h, app, 'worktrees', 'prune-orphans'));
+  assert.match(ok(await runInProcess(h, app, 'worktrees', 'prune-orphans', '--dry-run')), /^Nothing to prune: no orphans in /);
+  ok(await runInProcess(h, app, 'worktrees', 'prune-orphans'));
   assert.ok(existsSync(path.join(folder, 'Debug-sim/info.plist')));
 });
 
-test('ledger worktrees prune-orphans with no build folders, or only those of live checkouts, has nothing to prune', (t) => {
+test('ledger worktrees prune-orphans with no build folders, or only those of live checkouts, has nothing to prune', async (t) => {
   const { h, app } = setup(t);
-  assert.match(ok(ledger(h, app, 'worktrees', 'prune-orphans')), /^Nothing to prune: no orphans in /);
+  assert.match(ok(await runInProcess(h, app, 'worktrees', 'prune-orphans')), /^Nothing to prune: no orphans in /);
   worktreeTask(h, app, { slug: 'fix-login' });
   smallFile(path.join(buildRoot(app), 'fix-login/Debug-sim/info.plist'));
   smallFile(path.join(buildRoot(app), '.main/Debug-sim/info.plist'));
-  assert.match(ok(ledger(h, app, 'worktrees', 'prune-orphans', '--dry-run')), /^Nothing to prune: no orphans in /);
+  assert.match(ok(await runInProcess(h, app, 'worktrees', 'prune-orphans', '--dry-run')), /^Nothing to prune: no orphans in /);
 });
 
 test('deleteInBackground warns, and does not crash, when the background rm cannot start', async (t) => {
@@ -368,9 +387,9 @@ test('deleteInBackground warns, and does not crash, when the background rm canno
   assert.match(warnings.join('\n'), /^warning: .*rm/m);
 });
 
-test('ledger worktrees outside a git repository says so', (t) => {
+test('ledger worktrees outside a git repository says so', async (t) => {
   const { h } = setup(t);
-  failed(ledger(h, h, 'worktrees'), /not inside a git repository/);
+  failed(await runInProcess(h, h, 'worktrees'), /not inside a git repository/);
 });
 
 /**
@@ -379,9 +398,10 @@ test('ledger worktrees outside a git repository says so', (t) => {
  * lib/node_modules, an untracked keep/node_modules that is not ignored, and .claude/evidence and .claude/node_modules.
  * A package-lock.json at the root picks the install that brings node_modules back; `lockfile: false` leaves it out.
  * `kept` is what shed keeps: with `workspace`, a package.json that names workspaces makes it delete the nested
- * node_modules too.
+ * node_modules too. Real git: what shed deletes is what git's ignore rules list.
  */
 function shedWorld(t: TestContext, { workspace = false, lockfile = true } = {}) {
+  useRealGit(t);
   const { h, app } = setup(t);
   writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\nbuild/\nnode_modules/\n.cache/\nPods/\n!/keep/node_modules/\n');
   worktreeTask(h, app, { slug: 'fix-login' });
@@ -410,10 +430,10 @@ const NESTED_PACKAGE_LABELS = ['apps/x/node_modules', 'example/node_modules', 'e
 
 const tableRow = (label: string): RegExp => new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s`, 'm');
 
-test('ledger worktrees shed --dry-run lists the ignored root node_modules and ios/Pods, the build folders and the Xcode build folder, and changes nothing', (t) => {
+test('ledger worktrees shed --dry-run lists the ignored root node_modules and ios/Pods, the build folders and the Xcode build folder, and changes nothing', async (t) => {
   const { h, app } = shedWorld(t);
   const before = snapshot(h);
-  const plan = ok(ledger(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
+  const plan = ok(await runInProcess(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
   assert.deepEqual(snapshot(h), before);
   assert.match(plan, /dry run/i);
   for (const label of SHED_LABELS) assert.match(plan, tableRow(label), label);
@@ -423,40 +443,40 @@ test('ledger worktrees shed --dry-run lists the ignored root node_modules and io
   }
 });
 
-test('ledger worktrees shed outside a workspace keeps every nested node_modules and Pods, as the next ledger go would not bring them back', (t) => {
+test('ledger worktrees shed outside a workspace keeps every nested node_modules and Pods, as the next ledger go would not bring them back', async (t) => {
   const { h, app, worktree, kept } = shedWorld(t);
-  ok(ledger(h, app, 'worktrees', 'shed', 'fix-login'));
+  ok(await runInProcess(h, app, 'worktrees', 'shed', 'fix-login'));
   for (const label of NESTED_PACKAGE_LABELS) assert.ok(existsSync(path.join(worktree, label)), label);
   for (const file of kept) assert.ok(existsSync(path.join(worktree, file)), file);
 });
 
-test('ledger worktrees shed in a workspace deletes the nested node_modules too, which the install brings back, and still keeps a nested Pods', (t) => {
+test('ledger worktrees shed in a workspace deletes the nested node_modules too, which the install brings back, and still keeps a nested Pods', async (t) => {
   const { h, app, worktree, kept } = shedWorld(t, { workspace: true });
-  const plan = ok(ledger(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
+  const plan = ok(await runInProcess(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
   for (const label of [...SHED_LABELS, 'apps/x/node_modules', 'example/node_modules']) assert.match(plan, tableRow(label), label);
   assert.doesNotMatch(plan, tableRow('example/ios/Pods'));
-  ok(ledger(h, app, 'worktrees', 'shed', 'fix-login'));
+  ok(await runInProcess(h, app, 'worktrees', 'shed', 'fix-login'));
   for (const label of [...SHED_LABELS, 'apps/x/node_modules', 'example/node_modules']) assert.equal(existsSync(path.join(worktree, label)), false, label);
   for (const file of kept) assert.ok(existsSync(path.join(worktree, file)), file);
   assert.ok(existsSync(path.join(worktree, '.claude/packages-shed')));
 });
 
-test('ledger worktrees shed keeps every node_modules when no lockfile at the worktree root picks an install, as nothing would bring it back', (t) => {
+test('ledger worktrees shed keeps every node_modules when no lockfile at the worktree root picks an install, as nothing would bring it back', async (t) => {
   for (const workspace of [false, true]) {
     const { h, app, worktree } = shedWorld(t, { workspace, lockfile: false });
     const modules = ['node_modules', 'apps/x/node_modules', 'example/node_modules'];
-    const plan = ok(ledger(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
+    const plan = ok(await runInProcess(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
     for (const label of modules) assert.doesNotMatch(plan, tableRow(label), `${label}, workspace ${workspace}`);
     assert.match(plan, tableRow('ios/Pods'));
-    ok(ledger(h, app, 'worktrees', 'shed', 'fix-login'));
+    ok(await runInProcess(h, app, 'worktrees', 'shed', 'fix-login'));
     for (const label of modules) assert.ok(existsSync(path.join(worktree, label)), `${label}, workspace ${workspace}`);
     assert.equal(existsSync(path.join(worktree, 'ios/Pods')), false);
   }
 });
 
-test('ledger worktrees shed deletes the ignored node_modules, Pods and build folders and the Xcode build folder, keeps .claude and folders git does not ignore, and marks the worktree', (t) => {
+test('ledger worktrees shed deletes the ignored node_modules, Pods and build folders and the Xcode build folder, keeps .claude and folders git does not ignore, and marks the worktree', async (t) => {
   const { h, app, worktree, xcode, kept } = shedWorld(t);
-  const stdout = ok(ledger(h, app, 'worktrees', 'shed', 'fix-login'));
+  const stdout = ok(await runInProcess(h, app, 'worktrees', 'shed', 'fix-login'));
   assert.match(stdout, /freed/);
   for (const label of SHED_LABELS) assert.equal(existsSync(path.join(worktree, label)), false, label);
   assert.equal(existsSync(xcode), false);
@@ -464,10 +484,10 @@ test('ledger worktrees shed deletes the ignored node_modules, Pods and build fol
   assert.ok(existsSync(path.join(worktree, '.claude/packages-shed')));
 });
 
-test('ledger worktrees shed with no name sheds the worktree it runs in, and --json lists the folders', (t) => {
+test('ledger worktrees shed with no name sheds the worktree it runs in, and --json lists the folders', async (t) => {
   const { h, worktree } = shedWorld(t);
-  assert.match(ok(ledger(h, h, 'worktrees', '--help')), /^\s+shed\b/m);
-  const shown = JSON.parse(ok(ledger(h, path.join(worktree, 'ios'), 'worktrees', 'shed', '--json'))) as { ok: boolean; dryRun: boolean; name: string; folders: { label: string }[] };
+  assert.match(ok(await runInProcess(h, h, 'worktrees', '--help')), /^\s+shed\b/m);
+  const shown = JSON.parse(ok(await runInProcess(h, path.join(worktree, 'ios'), 'worktrees', 'shed', '--json'))) as { ok: boolean; dryRun: boolean; name: string; folders: { label: string }[] };
   assert.equal(shown.ok, true);
   assert.equal(shown.dryRun, false);
   assert.equal(shown.name, 'fix-login');
@@ -475,7 +495,8 @@ test('ledger worktrees shed with no name sheds the worktree it runs in, and --js
   assert.equal(existsSync(path.join(worktree, 'node_modules')), false);
 });
 
-test('ledger worktrees shed never deletes a node_modules that is a symbolic link, nor what it points to, and leaves no mark', (t) => {
+test('ledger worktrees shed never deletes a node_modules that is a symbolic link, nor what it points to, and leaves no mark', async (t) => {
+  useRealGit(t);
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const worktree = worktreeOf(app, 'fix-login');
@@ -484,43 +505,43 @@ test('ledger worktrees shed never deletes a node_modules that is a symbolic link
   smallFile(path.join(target, 'keep.txt'));
   const link = path.join(worktree, 'node_modules');
   symlinkSync(target, link);
-  assert.doesNotMatch(ok(ledger(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run')), tableRow('node_modules'));
-  ok(ledger(h, app, 'worktrees', 'shed', 'fix-login'));
+  assert.doesNotMatch(ok(await runInProcess(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run')), tableRow('node_modules'));
+  ok(await runInProcess(h, app, 'worktrees', 'shed', 'fix-login'));
   assert.ok(lstatSync(link).isSymbolicLink());
   assert.ok(existsSync(path.join(target, 'keep.txt')));
   assert.equal(existsSync(path.join(worktree, '.claude/packages-shed')), false);
 });
 
-test('ledger worktrees shed refuses the main checkout and an unknown name, and deletes nothing', (t) => {
+test('ledger worktrees shed refuses the main checkout and an unknown name, and deletes nothing', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   const modules = path.join(app, 'node_modules/pkg/index.js');
   smallFile(modules);
-  failed(ledger(h, app, 'worktrees', 'shed'), /main checkout/);
-  failed(ledger(h, app, 'worktrees', 'shed', 'nosuch'), /^No linked worktree named "nosuch"\. Worktrees: fix-login/m);
+  failed(await runInProcess(h, app, 'worktrees', 'shed'), /main checkout/);
+  failed(await runInProcess(h, app, 'worktrees', 'shed', 'nosuch'), /^No linked worktree named "nosuch"\. Worktrees: fix-login/m);
   assert.ok(existsSync(modules));
 });
 
-test('ledger worktrees marks a worktree whose packages were shed, and gives the free disk space beside the total', (t) => {
+test('ledger worktrees marks a worktree whose packages were shed, and gives the free disk space beside the total', async (t) => {
   const { h, app } = setup(t);
   worktreeTask(h, app, { slug: 'fix-login' });
   worktreeTask(h, app, { slug: 'waiting' });
   smallFile(path.join(worktreeOf(app, 'waiting'), '.claude/packages-shed'));
-  const stdout = ok(ledger(h, app, 'worktrees'));
+  const stdout = ok(await runInProcess(h, app, 'worktrees'));
   assert.match(stdout, /^Worktrees · 2 worktrees, largest first · \d+\.\d GB total, \d+\.\d GB free$/m);
   assert.match(row(stdout, 'waiting (shed)'), /^waiting \(shed\)\s/);
   assert.doesNotMatch(row(stdout, 'fix-login'), /shed/);
 
   type Listed = { ok: boolean; freeGb: number; worktrees: { name: string; shed: boolean }[] };
-  const listed = JSON.parse(ok(ledger(h, app, 'worktrees', '--json'))) as Listed;
+  const listed = JSON.parse(ok(await runInProcess(h, app, 'worktrees', '--json'))) as Listed;
   assert.ok(listed.freeGb > 0, `freeGb: ${listed.freeGb}`);
   assert.deepEqual(Object.fromEntries(listed.worktrees.map(({ name, shed }) => [name, shed])), { 'fix-login': false, waiting: true });
 });
 
-test('the shed mark and the shed dry run say how each package folder they delete comes back, with no pod install', (t) => {
+test('the shed mark and the shed dry run say how each package folder they delete comes back, with no pod install', async (t) => {
   const { h, app, worktree } = shedWorld(t);
-  const plan = ok(ledger(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
-  ok(ledger(h, app, 'worktrees', 'shed', 'fix-login'));
+  const plan = ok(await runInProcess(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
+  ok(await runInProcess(h, app, 'worktrees', 'shed', 'fix-login'));
   const mark = readFileSync(path.join(worktree, '.claude/packages-shed'), 'utf8');
   for (const text of [plan, mark]) {
     assert.doesNotMatch(text, /pod install/);
@@ -531,13 +552,13 @@ test('the shed mark and the shed dry run say how each package folder they delete
   assert.match(plan, /Other node_modules and Pods folders are kept, as `ledger go` would not bring them back\./);
 });
 
-test('ledger worktrees shed sizes no package folder with du, and counts the package folders apart from the sized build folders', (t) => {
+test('ledger worktrees shed sizes no package folder with du, and counts the package folders apart from the sized build folders', async (t) => {
   const { h, app } = shedWorld(t);
   const log = path.join(h, 'du.log');
   writeFileSync(path.join(h, 'stub-bin/du'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec /usr/bin/du "$@"\n`, { mode: 0o755 });
-  const plan = ok(ledger(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
+  const plan = ok(await runInProcess(h, app, 'worktrees', 'shed', 'fix-login', '--dry-run'));
   assert.match(plan, /GB in 2 folders, and 2 package folders/);
-  const shed = ok(ledger(h, app, 'worktrees', 'shed', 'fix-login'));
+  const shed = ok(await runInProcess(h, app, 'worktrees', 'shed', 'fix-login'));
   assert.match(shed, /GB freed in 2 folders, and 2 package folders/);
   const sized = readFileSync(log, 'utf8').trim().split('\n');
   assert.ok(sized.length > 0);

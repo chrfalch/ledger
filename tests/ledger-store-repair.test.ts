@@ -20,17 +20,31 @@ import { sqliteFile } from '../tools/ledger/sqlite-store.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { backlogTasks } from '../tools/ledger/tasks.js';
 import { REPO } from './helpers.js';
-import { archivedTask, asCli, git, home, ledgerText, noSqlite, ok, repoKeyOf, repository, runInProcess, type Ran } from './ledger-core-fixtures.js';
+import { archivedTask, asCli, fakeCheckoutAt, fakeRepository, git, home, ledgerText, noSqlite, ok, repoFixtures, repoKeyOf, repository, runInProcess, runInProcessWith, useFakeGit, type Ran } from './ledger-core-fixtures.js';
+import type { FakeGit } from './fixtures/fake-git.js';
+import { currentBranch, run } from '../tools/ledger/git.js';
 import { APP_KEY, machine, remote, runHere, setUpHere, today } from './ledger-git-fixtures.js';
+import { matrixStore, runStore } from './memory-fixtures.js';
 
 type Storage = 'file' | 'sqlite';
 
-/** A HOME with the ledger template and the repo ~/repos/app, whose untracked .claude/ folder git ignores. */
-function setup(t: TestContext, storage: Storage = 'file') {
+/** The fake git of each HOME that setup declared its repos to; a HOME not here, such as a git store machine's, has real git. */
+const fakes = new Map<string, FakeGit>();
+
+/**
+ * A HOME with the ledger template and the repo ~/repos/app, or ~/<folder>, whose untracked .claude/ folder git
+ * ignores; declared to the fake git of `t`, or with `realGit` made by real git, for a test of what git itself does.
+ */
+function setup(t: TestContext, storage: Storage = 'file', { realGit = false, folder = 'repos/app' }: { realGit?: boolean; folder?: string } = {}) {
   const h = home(t);
   copyFileSync(path.join(REPO, 'ledger.template.md'), path.join(h, '.claude/ledger.template.md'));
   if (storage === 'sqlite') writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage: 'sqlite' }));
-  const app = repository(h, path.join(h, 'repos', 'app'));
+  const repos = repoFixtures(t, h, { realGit });
+  if (!realGit) {
+    fakes.set(h, useFakeGit(t));
+    t.after(() => fakes.delete(h));
+  }
+  const app = repos.addRepo(path.join(h, folder));
   writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\n');
   return { h, app, key: repoKeyOf(app) };
 }
@@ -42,7 +56,7 @@ async function start(repair: Run, app: string, slug: string): Promise<{ worktree
   ok(await repair(app, 'task', 'new', slug, '--goal', `Goal of ${slug}.`));
   ok(await repair(app, 'go', slug));
   const worktree = path.join(app, '.claude/worktrees', slug);
-  return { worktree, branch: git(path.dirname(app), worktree, 'branch', '--show-current') };
+  return { worktree, branch: currentBranch(worktree) ?? assert.fail(`no branch is checked out in ${worktree}`) };
 }
 
 type Listed = { slug: string; status: string; worktree?: string; elsewhere?: boolean; lost?: { date: string } };
@@ -60,27 +74,97 @@ function fails(ran: Ran, text: string | RegExp): string {
   return ran.stderr;
 }
 
-const worktreeList = (h: string, app: string): string => git(h, app, 'worktree', 'list', '--porcelain');
+/** Runs `args` in the git the ledger runs, the fake or real git, and fails the test when git fails. */
+function gitHere(folder: string, ...args: string[]): string {
+  const ran = run(folder, args);
+  assert.ok(ran.ok, ran.stderr);
+  return ran.stdout;
+}
+
+const worktreeList = (app: string): string => gitHere(app, 'worktree', 'list', '--porcelain');
 
 /** A new git repository at `folder`, of no remote, whose current branch is `branch`: a checkout of another repo. */
 function checkoutAt(h: string, folder: string, branch: string): string {
   mkdirSync(folder, { recursive: true });
-  git(h, folder, 'init', '--quiet', '-b', branch);
+  const fake = fakes.get(h);
+  if (fake === undefined) git(h, folder, 'init', '--quiet', '-b', branch);
+  else {
+    fake.state.repos[folder] = { branch };
+    mkdirSync(path.join(folder, '.git'));
+  }
   return folder;
 }
 
 /** A linked worktree of the repo at `main` at `folder` on `branch`, even while another worktree has it checked out. */
-function worktreeAt(h: string, main: string, folder: string, branch: string): string {
+function worktreeAt(main: string, folder: string, branch: string): string {
   mkdirSync(path.dirname(folder), { recursive: true });
-  git(h, main, 'worktree', 'add', '--quiet', '-f', folder, branch);
+  gitHere(main, 'worktree', 'add', '--quiet', '-f', folder, branch);
   return folder;
 }
 
-/** A second main checkout of the repo at `main`, cloned from its origin, with `branch` checked out. */
-function cloneOn(h: string, main: string, folder: string, branch: string): string {
-  git(h, h, 'clone', '--quiet', git(h, main, 'remote', 'get-url', 'origin'), folder);
-  git(h, folder, 'checkout', '--quiet', '-b', branch);
+/** A second main checkout of the repo at `main`, cloned from its origin, with `branch` checked out, or else main. */
+function cloneOn(h: string, main: string, folder: string, branch?: string): string {
+  const fake = fakes.get(h);
+  if (fake === undefined) git(h, h, 'clone', '--quiet', git(h, main, 'remote', 'get-url', 'origin'), folder);
+  else fakeRepository(fake, h, folder, fake.state.repos[main]?.remotes?.origin?.url ?? assert.fail(`the fake repository at ${main} has no origin`));
+  if (branch !== undefined) switchBranch(h, folder, branch, { create: true });
   return folder;
+}
+
+/** repository() under the HOME `h`, in its fake git when setup declared one. */
+const addRepo = (h: string, main: string): string => {
+  const fake = fakes.get(h);
+  return fake === undefined ? repository(h, main) : fakeRepository(fake, h, main);
+};
+
+/** As `git checkout [-b] <branch>` in the checkout at `folder`. */
+function switchBranch(h: string, folder: string, branch: string, { create = false }: { create?: boolean } = {}): void {
+  const fake = fakes.get(h);
+  if (fake === undefined) {
+    git(h, folder, 'checkout', '--quiet', ...(create ? ['-b'] : []), branch);
+    return;
+  }
+  const { repo, checkout } = fakeCheckoutAt(fake, folder);
+  const refs = (repo.refs ??= {});
+  if (create) refs[`refs/heads/${branch}`] = (checkout.branch === undefined ? checkout.head : refs[`refs/heads/${checkout.branch}`]) ?? assert.fail(`${folder} has no commit`);
+  else assert.ok(refs[`refs/heads/${branch}`] !== undefined, `no branch ${branch} in ${folder}`);
+  checkout.branch = branch;
+}
+
+/**
+ * Moves a linked worktree or a main checkout on disk to `to`, as a person would, without telling git. Under the fake,
+ * git finds each moved worktree from inside it until `git worktree repair` there; real git cannot while the main
+ * checkout it links to moved too, so a test of that runs `worktree repair` before git runs there.
+ */
+function move(h: string, from: string, to: string): void {
+  mkdirSync(path.dirname(to), { recursive: true });
+  renameSync(from, to);
+  const fake = fakes.get(h);
+  if (fake === undefined) return;
+  const moved = fake.state.repos[from];
+  if (moved === undefined) {
+    (fakeCheckoutAt(fake, from).worktree ?? assert.fail(`${from} is no linked worktree`)).moved = to;
+    return;
+  }
+  delete fake.state.repos[from];
+  fake.state.repos[to] = moved;
+  for (const worktree of moved.worktrees ?? []) {
+    const inside = path.relative(from, worktree.moved ?? worktree.path);
+    if (!inside.startsWith('..') && !path.isAbsolute(inside)) worktree.moved = path.join(to, inside);
+  }
+}
+
+/** Points the origin of the repo at `main` at a new bare repo at `url`, as a rename of the remote does; gives the repo's new key. */
+function setOrigin(h: string, main: string, url: string): string {
+  const fake = fakes.get(h);
+  if (fake === undefined) {
+    git(h, h, 'init', '--quiet', '--bare', '-b', 'main', url);
+    git(h, main, 'remote', 'set-url', 'origin', url);
+  } else {
+    const origin = fake.state.repos[main]?.remotes?.origin ?? assert.fail(`the fake repository at ${main} has no origin`);
+    origin.url = url;
+  }
+  return repoKeyOf(main);
 }
 
 const forStorage = (h: string): Run => (cwd, ...args) => runInProcess(h, cwd, ...args);
@@ -119,8 +203,7 @@ test('store repair reports a repo key whose main checkout has another key now, a
   await start(repair, app, 'fix-login');
   ok(await repair(app, 'task', 'new', 'idea', '--goal', 'Later.'));
   const renamed = path.join(h, 'remotes', 'app-renamed.git');
-  git(h, h, 'init', '--quiet', '--bare', '-b', 'main', renamed);
-  git(h, app, 'remote', 'set-url', 'origin', renamed);
+  setOrigin(h, app, renamed);
   const newKey = repoKeyOf(app);
   assert.notEqual(newKey, key);
 
@@ -138,12 +221,12 @@ test('store repair --search lists the linked worktrees of the task repo on its b
   const moved = path.join(h, 'moved');
   const found = path.join(moved, 'a', 'b', 'fix-login');
   mkdirSync(path.dirname(found), { recursive: true });
-  renameSync(worktree, found);
-  const deepest = worktreeAt(h, app, path.join(moved, '1', '2', '3', '4', '5', 'six'), branch);
-  worktreeAt(h, app, path.join(moved, '1', '2', '3', '4', '5', '6', 'seven'), branch);
-  worktreeAt(h, app, path.join(moved, 'node_modules', 'pkg'), branch);
-  worktreeAt(h, app, path.join(moved, 'r', '.claude', 'worktrees', '.build', 'x'), branch);
-  worktreeAt(h, app, path.join(moved, 'other'), 'main');
+  move(h, worktree, found);
+  const deepest = worktreeAt(app, path.join(moved, '1', '2', '3', '4', '5', 'six'), branch);
+  worktreeAt(app, path.join(moved, '1', '2', '3', '4', '5', '6', 'seven'), branch);
+  worktreeAt(app, path.join(moved, 'node_modules', 'pkg'), branch);
+  worktreeAt(app, path.join(moved, 'r', '.claude', 'worktrees', '.build', 'x'), branch);
+  worktreeAt(app, path.join(moved, 'other'), 'main');
   cloneOn(h, app, path.join(moved, 'a-clone'), branch);
   checkoutAt(h, path.join(moved, 'stranger'), branch);
   symlinkSync(path.join(moved, 'a'), path.join(moved, 'link'));
@@ -156,7 +239,7 @@ test('store repair --search lists the linked worktrees of the task repo on its b
   assert.ok(candidates.some((line) => line.includes(deepest)), `a checkout 6 levels down is searched:\n${ran.stdout}`);
   for (const skipped of ['seven', 'node_modules', '.build', 'other', 'link', 'a-clone', 'stranger']) assert.ok(!ran.stdout.includes(path.sep + skipped), `${skipped} is not a candidate:\n${ran.stdout}`);
   assert.equal(fileStore(ledgerPaths(h)).active.read(key, 'fix-login')?.text, before);
-  assert.ok(!worktreeList(h, app).includes(found), 'a search runs no git worktree repair');
+  assert.ok(!worktreeList(app).includes(found), 'a search runs no git worktree repair');
 });
 
 for (const storage of ['file', 'sqlite'] as const) {
@@ -167,7 +250,7 @@ for (const storage of ['file', 'sqlite'] as const) {
     mkdirSync(moved);
     const fixLogin = await start(repair, app, 'fix-login');
     const claimed = path.join(moved, 'claimed');
-    renameSync(fixLogin.worktree, claimed);
+    move(h, fixLogin.worktree, claimed);
     const store = openStore(ledgerPaths(h), storage);
     for (const slug of ['holder-a', 'holder-b']) {
       await start(repair, app, slug);
@@ -175,7 +258,7 @@ for (const storage of ['file', 'sqlite'] as const) {
     }
     const otherTask = await start(repair, app, 'other-task');
     const unowned = path.join(moved, 'unowned');
-    renameSync(otherTask.worktree, unowned);
+    move(h, otherTask.worktree, unowned);
 
     const ran = await repair(app, 'store', 'repair', '--search', moved);
     assert.equal(ran.status, 1, ran.stderr);
@@ -193,17 +276,18 @@ test('store repair --search fails on a folder that does not exist', async (t) =>
 });
 
 test('store repair <slug> --to points the task at the folder it moved to, and repairs the git worktree link', async (t) => {
-  const { h, app } = setup(t);
+  // Real git: git worktree repair links a worktree moved on disk again.
+  const { h, app } = setup(t, 'file', { realGit: true });
   const repair = forStorage(h);
   const { worktree } = await start(repair, app, 'fix-login');
   const moved = path.join(h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  renameSync(worktree, moved);
+  move(h, worktree, moved);
 
   const stdout = ok(await repair(app, 'store', 'repair', 'fix-login', '--to', moved));
   assert.ok(stdout.includes(moved) && stdout.includes(worktree), stdout);
   assert.equal((await taskIn(repair, app, 'fix-login')).worktree, moved);
-  assert.ok(worktreeList(h, app).includes(`worktree ${moved}`), worktreeList(h, app));
+  assert.ok(worktreeList(app).includes(`worktree ${moved}`), worktreeList(app));
   assert.match(ok(await repair(app, 'store', 'repair')), /No problems found\./);
   const session = JSON.parse(ok(await repair(moved, 'session', '--json'))) as { ledgers: { slug: string }[] };
   assert.deepEqual(
@@ -218,19 +302,20 @@ test('store repair <slug>@<path> --to names the task of the repo at <path> from 
   const { worktree } = await start(repair, app, 'fix-login');
   const moved = path.join(h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  renameSync(worktree, moved);
+  move(h, worktree, moved);
   ok(await repair(h, 'store', 'repair', `fix-login@${app}`, '--to', moved));
   assert.equal((await taskIn(repair, app, 'fix-login')).worktree, moved);
 });
 
 test('store repair <slug> --to records the new main checkout when the repo moved', async (t) => {
-  const { h, app } = setup(t);
+  // Real git: git worktree repair links the worktrees of a main checkout moved on disk again.
+  const { h, app } = setup(t, 'file', { realGit: true });
   const repair = forStorage(h);
   await start(repair, app, 'fix-login');
   const app2 = path.join(h, 'repos', 'app2');
-  renameSync(app, app2);
+  move(h, app, app2);
   const worktree = path.join(app2, '.claude/worktrees/fix-login');
-  git(h, app2, 'worktree', 'repair', worktree);
+  gitHere(app2, 'worktree', 'repair', worktree);
   const stdout = ok(await repair(app2, 'store', 'repair', 'fix-login', '--to', worktree));
   assert.ok(stdout.includes(app2), stdout);
   assert.match(await shown(repair, app2, 'fix-login'), new RegExp(`^- main: ${app2.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
@@ -243,14 +328,14 @@ test('store repair <slug> --to --dry-run prints the change and writes nothing', 
   const { worktree } = await start(repair, app, 'fix-login');
   const moved = path.join(h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  renameSync(worktree, moved);
+  move(h, worktree, moved);
   const before = fileStore(ledgerPaths(h)).active.read(key, 'fix-login')?.text;
 
   const stdout = ok(await repair(app, 'store', 'repair', 'fix-login', '--to', moved, '--dry-run'));
   assert.match(stdout, /[Ww]ould/);
   assert.ok(stdout.includes(moved), stdout);
   assert.equal(fileStore(ledgerPaths(h)).active.read(key, 'fix-login')?.text, before);
-  assert.ok(!worktreeList(h, app).includes(moved), 'a dry run runs no git worktree repair');
+  assert.ok(!worktreeList(app).includes(moved), 'a dry run runs no git worktree repair');
 });
 
 test('store repair <slug> --to refuses, writing nothing, a task that is not active, a missing folder, no checkout, a taken folder and another branch', async (t) => {
@@ -261,13 +346,13 @@ test('store repair <slug> --to refuses, writing nothing, a task that is not acti
   ok(await repair(app, 'task', 'new', 'idea', '--goal', 'Later.'));
   const moved = path.join(h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  renameSync(worktree, moved);
+  move(h, worktree, moved);
   const plain = path.join(h, 'plain');
   mkdirSync(plain);
   const elsewhere = path.join(h, 'elsewhere');
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'unrelated', elsewhere, 'main');
+  gitHere(app, 'worktree', 'add', '--quiet', '-b', 'unrelated', elsewhere, 'main');
   const before = fileStore(ledgerPaths(h)).active.read(key, 'fix-login')?.text;
-  const list = worktreeList(h, app);
+  const list = worktreeList(app);
 
   fails(await repair(app, 'store', 'repair', 'idea', '--to', moved), /idea.*not an active task|no active task.*idea/i);
   fails(await repair(app, 'store', 'repair', 'fix-login', '--to', path.join(h, 'nowhere')), /does not exist/);
@@ -275,7 +360,7 @@ test('store repair <slug> --to refuses, writing nothing, a task that is not acti
   fails(await repair(app, 'store', 'repair', 'fix-login', '--to', other.worktree), /other-task/);
   fails(await repair(app, 'store', 'repair', 'fix-login', '--to', elsewhere), /branch/);
   assert.equal(fileStore(ledgerPaths(h)).active.read(key, 'fix-login')?.text, before);
-  assert.equal(worktreeList(h, app), list);
+  assert.equal(worktreeList(app), list);
 });
 
 test('store repair <slug> --to refuses, with one line, a main checkout and a checkout of another repo on the task branch', async (t) => {
@@ -284,9 +369,9 @@ test('store repair <slug> --to refuses, with one line, a main checkout and a che
   const { worktree, branch } = await start(repair, app, 'fix-login');
   rmSync(worktree, { recursive: true, force: true });
   const clone = cloneOn(h, app, path.join(h, 'app-clone'), branch);
-  const lib = repository(h, path.join(h, 'repos', 'lib'));
-  const stranger = worktreeAt(h, lib, path.join(h, 'lib-worktree'), 'main');
-  git(h, stranger, 'checkout', '--quiet', '-b', branch);
+  const lib = addRepo(h, path.join(h, 'repos', 'lib'));
+  const stranger = worktreeAt(lib, path.join(h, 'lib-worktree'), 'main');
+  switchBranch(h, stranger, branch, { create: true });
   const before = fileStore(ledgerPaths(h)).active.read(key, 'fix-login')?.text;
 
   const main = fails(await repair(app, 'store', 'repair', 'fix-login', '--to', clone), /main checkout/);
@@ -301,14 +386,13 @@ test('store repair <slug> --to takes a checkout whose repo key is an alias of th
   const { worktree, branch } = await start(repair, app, 'fix-login');
   rmSync(worktree, { recursive: true, force: true });
   const oldClone = path.join(h, 'repos', 'app-old');
-  git(h, h, 'clone', '--quiet', git(h, app, 'remote', 'get-url', 'origin'), oldClone);
+  cloneOn(h, app, oldClone);
   const oldUrl = path.join(h, 'remotes', 'app-old-name.git');
-  git(h, h, 'init', '--quiet', '--bare', '-b', 'main', oldUrl);
-  git(h, oldClone, 'remote', 'set-url', 'origin', oldUrl);
+  setOrigin(h, oldClone, oldUrl);
   const oldKey = repoKeyOf(oldClone);
   const moved = path.join(h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  git(h, oldClone, 'worktree', 'add', '--quiet', '-b', branch, moved, 'HEAD');
+  gitHere(oldClone, 'worktree', 'add', '--quiet', '-b', branch, moved, 'HEAD');
 
   fails(await repair(app, 'store', 'repair', 'fix-login', '--to', moved), oldKey);
   assert.match((await repair(app, 'store', 'repair', '--search', path.dirname(moved))).stdout, /no checkout on/);
@@ -335,8 +419,8 @@ test('store repair <slug> --lost marks the task lost: ledger list shows it, the 
   assert.match(list.split('\n').find((line) => line.includes('fix-login')) ?? '', /\blost\b(?!\*)/);
   assert.match(ok(await repair(app, 'store', 'repair')), /No problems found\./);
 
-  git(h, app, 'worktree', 'prune');
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'again', worktree, 'main');
+  gitHere(app, 'worktree', 'prune');
+  gitHere(app, 'worktree', 'add', '--quiet', '-b', 'again', worktree, 'main');
   const own = JSON.parse(ok(await repair(worktree, 'session', '--json'))) as { ledgers: { slug: string }[] };
   assert.deepEqual(own.ledgers, [], 'a lost task is no folder’s task');
   const main = JSON.parse(ok(await repair(app, 'session', '--json'))) as { ledgers: { slug: string }[] };
@@ -368,8 +452,7 @@ async function renamedRemote(t: TestContext) {
   ok(await repair(app, 'task', 'new', 'idea', '--goal', 'Later.'));
   archivedTask(h, app, '2026-01-02', { slug: 'done-one' });
   const renamed = path.join(h, 'remotes', 'app-renamed.git');
-  git(h, h, 'init', '--quiet', '--bare', '-b', 'main', renamed);
-  git(h, app, 'remote', 'set-url', 'origin', renamed);
+  setOrigin(h, app, renamed);
   return { ...world, repair, newKey: repoKeyOf(app) };
 }
 
@@ -492,7 +575,7 @@ test('sqlite store: store repair reports a missing folder, --to points the task 
   const losing = await start(repair, app, 'gone-for-good');
   const moved = path.join(h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  renameSync(moving.worktree, moved);
+  move(h, moving.worktree, moved);
   rmSync(losing.worktree, { recursive: true, force: true });
 
   const report = await repair(app, 'store', 'repair');
@@ -514,7 +597,7 @@ test('git store: store repair --to and --lost write the record and commit it', a
   const losing = await start(repair, m.app, 'gone-for-good');
   const moved = path.join(m.h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  renameSync(moving.worktree, moved);
+  move(m.h, moving.worktree, moved);
   rmSync(losing.worktree, { recursive: true, force: true });
 
   ok(await repair(m.app, 'store', 'repair', 'fix-login', '--to', moved));
@@ -559,7 +642,7 @@ test('git store: aliases.replace removes and adds aliases in one write, and chan
 test('store repair --remote back to the key a repo was renamed from leaves one alias, not a cycle', async (t) => {
   const { h, app, key, newKey, repair } = await renamedRemote(t);
   ok(await repair(app, 'store', 'repair', '--remote', key));
-  git(h, app, 'remote', 'set-url', 'origin', path.join(h, 'remotes', 'app.git'));
+  setOrigin(h, app, path.join(h, 'remotes', 'app.git'));
   assert.equal(repoKeyOf(app), key);
 
   ok(await repair(app, 'store', 'repair', '--remote', newKey));
@@ -575,8 +658,8 @@ for (const storage of ['file', 'sqlite'] as const) {
     const { worktree } = await start(repair, app, 'fix-login');
     rmSync(worktree, { recursive: true, force: true });
     ok(await repair(app, 'store', 'repair', 'fix-login', '--lost'));
-    git(h, app, 'worktree', 'prune');
-    git(h, app, 'worktree', 'add', '--quiet', '-b', 'again', worktree, 'main');
+    gitHere(app, 'worktree', 'prune');
+    gitHere(app, 'worktree', 'add', '--quiet', '-b', 'again', worktree, 'main');
 
     ok(await repair(worktree, 'task', 'new', '--here', 'second-try', '--goal', 'Again.'));
     assert.equal((await taskIn(repair, app, 'second-try')).worktree, worktree);
@@ -595,8 +678,7 @@ function filedIn(store: LedgerStore, key: string) {
 
 function renameOrigin(h: string, app: string): string {
   const renamed = path.join(h, 'remotes', 'app-renamed.git');
-  git(h, h, 'init', '--quiet', '--bare', '-b', 'main', renamed);
-  git(h, app, 'remote', 'set-url', 'origin', renamed);
+  setOrigin(h, app, renamed);
   return repoKeyOf(app);
 }
 
@@ -640,16 +722,12 @@ test('git store: store repair reports a renamed remote, and --remote files its t
 });
 
 test('store repair quotes the paths in the commands it prints, so they run in a shell', async (t) => {
-  const h = home(t);
-  copyFileSync(path.join(REPO, 'ledger.template.md'), path.join(h, '.claude/ledger.template.md'));
-  const app = repository(h, path.join(h, 'my repos', 'app'));
-  writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\n');
-  const key = repoKeyOf(app);
+  const { h, app, key } = setup(t, 'file', { folder: 'my repos/app' });
   const repair = forStorage(h);
   const { worktree, branch } = await start(repair, app, 'fix-login');
   rmSync(worktree, { recursive: true, force: true });
-  git(h, app, 'worktree', 'prune');
-  const moved = worktreeAt(h, app, path.join(h, 'moved here', 'fix-login'), branch);
+  gitHere(app, 'worktree', 'prune');
+  const moved = worktreeAt(app, path.join(h, 'moved here', 'fix-login'), branch);
 
   const found = await repair(app, 'store', 'repair', '--search', path.dirname(moved));
   assert.ok(found.stdout.includes(`ledger store repair 'fix-login@${app}' --to '${moved}'`), found.stdout);
@@ -670,8 +748,8 @@ test('ledger task retire of a lost task removes no worktree, also with --force, 
   const { worktree } = await start(repair, app, 'fix-login');
   rmSync(worktree, { recursive: true, force: true });
   ok(await repair(app, 'store', 'repair', 'fix-login', '--lost'));
-  git(h, app, 'worktree', 'prune');
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'again', worktree, 'main');
+  gitHere(app, 'worktree', 'prune');
+  gitHere(app, 'worktree', 'add', '--quiet', '-b', 'again', worktree, 'main');
   ok(await repair(worktree, 'task', 'new', '--here', 'second-try', '--goal', 'Again.'));
   const work = path.join(worktree, 'work.txt');
   writeFileSync(work, 'uncommitted work of second-try');
@@ -699,8 +777,7 @@ test('store repair --remote leaves a task whose main checkout is gone or has a t
   const newKey = renameOrigin(h, app);
   rmSync(gone, { recursive: true, force: true });
   const thirdUrl = path.join(h, 'remotes', 'third.git');
-  git(h, h, 'init', '--quiet', '--bare', '-b', 'main', thirdUrl);
-  git(h, third, 'remote', 'set-url', 'origin', thirdUrl);
+  setOrigin(h, third, thirdUrl);
 
   const ran = await repair(app, 'store', 'repair', '--remote', key);
   assert.equal(ran.status, 1, ran.stderr);
@@ -790,14 +867,13 @@ test('store repair, after --to took a checkout through an alias, reports no rena
   const { worktree, branch } = await start(repair, app, 'fix-login');
   rmSync(worktree, { recursive: true, force: true });
   const oldClone = path.join(h, 'repos', 'app-old');
-  git(h, h, 'clone', '--quiet', git(h, app, 'remote', 'get-url', 'origin'), oldClone);
+  cloneOn(h, app, oldClone);
   const oldUrl = path.join(h, 'remotes', 'app-old-name.git');
-  git(h, h, 'init', '--quiet', '--bare', '-b', 'main', oldUrl);
-  git(h, oldClone, 'remote', 'set-url', 'origin', oldUrl);
+  setOrigin(h, oldClone, oldUrl);
   const oldKey = repoKeyOf(oldClone);
   const moved = path.join(h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  git(h, oldClone, 'worktree', 'add', '--quiet', '-b', branch, moved, 'HEAD');
+  gitHere(oldClone, 'worktree', 'add', '--quiet', '-b', branch, moved, 'HEAD');
   fileStore(ledgerPaths(h)).aliases.add(oldKey, key);
   ok(await repair(app, 'store', 'repair', 'fix-login', '--to', moved));
 
@@ -823,7 +899,7 @@ test('store repair, run from a main checkout that moved, prints fix commands tha
   const repair = forStorage(h);
   await start(repair, app, 'fix-login');
   const app2 = path.join(h, 'repos', 'app2');
-  renameSync(app, app2);
+  move(h, app, app2);
 
   const ran = await repair(app2, 'store', 'repair');
   assert.equal(ran.status, 1, ran.stderr);
@@ -840,7 +916,7 @@ test('store repair <slug> --to refuses a parked task', async (t) => {
   ok(await repair(worktree, 'task', 'park', 'fix-login', '--reason', 'waiting'));
   const moved = path.join(h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  renameSync(worktree, moved);
+  move(h, worktree, moved);
   const before = fileStore(ledgerPaths(h)).active.read(key, 'fix-login')?.text;
   fails(await repair(app, 'store', 'repair', 'fix-login', '--to', moved), /parked/);
   assert.equal(fileStore(ledgerPaths(h)).active.read(key, 'fix-login')?.text, before);
@@ -912,8 +988,8 @@ async function reusedPath(t: TestContext) {
   const { worktree } = await start(repair, app, 'fix-login');
   rmSync(worktree, { recursive: true, force: true });
   ok(await repair(app, 'store', 'repair', 'fix-login', '--lost'));
-  git(h, app, 'worktree', 'prune');
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'again', worktree, 'main');
+  gitHere(app, 'worktree', 'prune');
+  gitHere(app, 'worktree', 'add', '--quiet', '-b', 'again', worktree, 'main');
   ok(await repair(worktree, 'task', 'new', '--here', 'second-try', '--goal', 'Again.'));
   return { ...world, repair, worktree };
 }
@@ -940,13 +1016,12 @@ test('a clone that still has the old key of an alias sees the task --to pointed 
   const { worktree, branch } = await start(repair, app, 'fix-login');
   rmSync(worktree, { recursive: true, force: true });
   const oldClone = path.join(h, 'repos', 'app-old');
-  git(h, h, 'clone', '--quiet', git(h, app, 'remote', 'get-url', 'origin'), oldClone);
+  cloneOn(h, app, oldClone);
   const oldUrl = path.join(h, 'remotes', 'app-old-name.git');
-  git(h, h, 'init', '--quiet', '--bare', '-b', 'main', oldUrl);
-  git(h, oldClone, 'remote', 'set-url', 'origin', oldUrl);
+  setOrigin(h, oldClone, oldUrl);
   const moved = path.join(h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  git(h, oldClone, 'worktree', 'add', '--quiet', '-b', branch, moved, 'HEAD');
+  gitHere(oldClone, 'worktree', 'add', '--quiet', '-b', branch, moved, 'HEAD');
   fileStore(ledgerPaths(h)).aliases.add(repoKeyOf(oldClone), key);
   ok(await repair(app, 'store', 'repair', 'fix-login', '--to', moved));
 
@@ -962,9 +1037,9 @@ test('store repair --search, run outside the repo after its main checkout moved,
   const repair = forStorage(h);
   const { worktree } = await start(repair, app, 'fix-login');
   const app2 = path.join(h, 'repos', 'app2');
-  renameSync(app, app2);
+  move(h, app, app2);
   const moved = path.join(app2, path.relative(app, worktree));
-  git(h, app2, 'worktree', 'repair', moved);
+  gitHere(app2, 'worktree', 'repair', moved);
 
   const ran = await repair(h, 'store', 'repair', '--search', app2);
   assert.equal(ran.status, 1, ran.stderr);
@@ -980,7 +1055,7 @@ test('store repair <slug> --lost refuses a parked task, and --to refuses a parke
   ok(await repair(worktree, 'task', 'park', 'fix-login', '--reason', 'waiting'));
   const moved = path.join(h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  renameSync(worktree, moved);
+  move(h, worktree, moved);
   const store = fileStore(ledgerPaths(h));
   const text = () => store.active.read(key, 'fix-login')?.text;
   const parked = text();
@@ -1047,7 +1122,7 @@ test('store repair <slug> --to of a lost task with a status line removes the los
   ok(await repair(worktree, 'task', 'block', 'fix-login', '--on', 'the API'));
   const moved = path.join(h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  renameSync(worktree, moved);
+  move(h, worktree, moved);
   const store = fileStore(ledgerPaths(h));
   store.active.update(key, 'fix-login', (each) => setLocationBullet(each, 'lost', `2026-01-02 — folder ${worktree} not found`));
   assert.equal((await taskIn(repair, app, 'fix-login')).status, 'lost');
@@ -1067,7 +1142,7 @@ test('store repair <slug> --to refuses to make a lost code task waiting without 
     const { worktree } = await start(repair, app, slug);
     const moved = path.join(h, 'moved', slug);
     mkdirSync(path.dirname(moved), { recursive: true });
-    renameSync(worktree, moved);
+    move(h, worktree, moved);
     store.active.update(key, slug, (text) =>
       [['lost', `2026-01-02 — folder ${worktree} not found`], ...bullets].reduce((each, [name, value]) => setLocationBullet(each, name, value) ?? each, setStatus(text, { value: 'waiting', date: '2026-01-01' }) ?? text),
     );
@@ -1125,7 +1200,7 @@ for (const storage of ['file', 'sqlite'] as const) {
     }
     const moved = path.join(h, 'moved', 'fix-login');
     mkdirSync(path.dirname(moved), { recursive: true });
-    renameSync(worktree, moved);
+    move(h, worktree, moved);
 
     ok(await repair(app, 'store', 'repair', 'fix-login', '--to', moved));
     assert.ok((await shown(repair, app, 'fix-login')).includes(note), await shown(repair, app, 'fix-login'));
@@ -1138,8 +1213,8 @@ for (const storage of ['file', 'sqlite'] as const) {
     assert.ok(lost.includes(`- lost: ${today()} — folder ${moved} not found`), lost);
     assert.equal((await taskIn(repair, app, 'fix-login')).status, 'lost');
 
-    git(h, app, 'worktree', 'prune');
-    worktreeAt(h, app, moved, branch);
+    gitHere(app, 'worktree', 'prune');
+    worktreeAt(app, moved, branch);
     ok(await repair(app, 'store', 'repair', 'fix-login', '--to', moved));
     const back = await shown(repair, app, 'fix-login');
     assert.ok(back.includes(note), back);
@@ -1197,7 +1272,7 @@ for (const storage of ['file', 'sqlite'] as const) {
     assert.equal((await taskIn(repair, app, 'fix-login')).status, 'active');
     const moved = path.join(h, 'moved', 'fix-login');
     mkdirSync(path.dirname(moved), { recursive: true });
-    renameSync(worktree, moved);
+    move(h, worktree, moved);
 
     ok(await repair(app, 'store', 'repair', 'fix-login', '--to', moved));
     assert.ok((await shown(repair, app, 'fix-login')).includes(note), await shown(repair, app, 'fix-login'));
@@ -1237,9 +1312,9 @@ async function movedMain(t: TestContext) {
   const repair = forStorage(h);
   const { worktree, branch } = await start(repair, app, 'fix-login');
   const app2 = path.join(h, 'repos', 'app2');
-  renameSync(app, app2);
+  move(h, app, app2);
   const moved = path.join(app2, path.relative(app, worktree));
-  git(h, app2, 'worktree', 'repair', moved);
+  gitHere(app2, 'worktree', 'repair', moved);
   return { h, app2, moved, branch, repair };
 }
 
@@ -1261,7 +1336,7 @@ test('store repair --search with a folder and a folder inside it finds a checkou
 
 test('store repair --search that finds two checkouts prints a task reference that runs from outside the repo, though no --to folder', async (t) => {
   const { h, app2, branch, repair } = await movedMain(t);
-  const other = worktreeAt(h, app2, path.join(h, 'elsewhere', 'fix-login'), branch);
+  const other = worktreeAt(app2, path.join(h, 'elsewhere', 'fix-login'), branch);
   const ran = await repair(h, 'store', 'repair', '--search', h);
   assert.equal(ran.status, 1, ran.stderr);
   assert.ok(ran.stdout.includes(`found ${other}`), ran.stdout);
@@ -1280,7 +1355,7 @@ test('store repair <slug> --to records the main checkout of a record that names 
   assert.equal(parseLedger(store.active.read(key, 'fix-login')?.text ?? '').location.main, undefined);
   const moved = path.join(h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  renameSync(worktree, moved);
+  move(h, worktree, moved);
 
   ok(await repair(app, 'store', 'repair', 'fix-login', '--to', moved));
   const text = store.active.read(key, 'fix-login')?.text ?? assert.fail('fix-login is gone');
@@ -1301,7 +1376,7 @@ test('git store: store repair <slug> --to and --lost of another machine’s task
   }
   const moved = path.join(m.h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  renameSync(worktree, moved);
+  move(m.h, worktree, moved);
   const hook = path.join(m.clone, '.git', 'hooks', 'pre-push');
   rmSync(hook);
   const head = git(m.h, m.clone, 'rev-parse', 'HEAD');
@@ -1365,8 +1440,8 @@ test('store repair --search prints no --to command for a folder that another tas
   const { worktree, branch } = await start(repair, app, 'fix-login');
   const other = await start(repair, app, 'other-task');
   rmSync(worktree, { recursive: true, force: true });
-  git(h, app, 'worktree', 'prune');
-  git(h, other.worktree, 'checkout', '--quiet', branch);
+  gitHere(app, 'worktree', 'prune');
+  switchBranch(h, other.worktree, branch);
 
   const ran = await repair(app, 'store', 'repair', '--search', app);
   assert.equal(ran.status, 1, ran.stderr);
@@ -1380,7 +1455,7 @@ test('store repair --search that finds the task repo only on another branch prin
   const { worktree } = await start(repair, app, 'fix-login');
   rmSync(worktree, { recursive: true, force: true });
   const app2 = path.join(h, 'repos', 'app2');
-  renameSync(app, app2);
+  move(h, app, app2);
 
   const ran = await repair(h, 'store', 'repair', '--search', app2);
   assert.equal(ran.status, 1, ran.stderr);
@@ -1432,8 +1507,12 @@ const failingAliasWrite = (store: LedgerStore): LedgerStore => ({
   },
 });
 
-/** HOME, the repo app, its key and how to run ledger there, for each storage. */
-async function worldOf(t: TestContext, storage: Storage | 'git'): Promise<{ h: string; app: string; key: string; repair: Run }> {
+/** HOME, the repo app, its key and how to run ledger there, for each storage; the memory store's HOME has file storage set. */
+async function worldOf(t: TestContext, storage: Storage | 'memory' | 'git'): Promise<{ h: string; app: string; key: string; repair: Run }> {
+  if (storage === 'memory') {
+    const world = setup(t);
+    return { ...world, repair: (cwd, ...args) => runInProcessWith(world.h, cwd, { store: runStore(world.h, storage) }, ...args) };
+  }
   if (storage !== 'git') {
     const world = setup(t, storage);
     return { ...world, repair: forStorage(world.h) };
@@ -1443,14 +1522,15 @@ async function worldOf(t: TestContext, storage: Storage | 'git'): Promise<{ h: s
   return { h: m.h, app: m.app, key: APP_KEY, repair: (cwd, ...args) => runHere(m, args, { cwd }) };
 }
 
-for (const storage of ['file', 'sqlite', 'git'] as const) {
-  test(`${storage} store: store repair --remote run again after the alias write failed moves what is left and records the alias`, { skip: storage === 'sqlite' && noSqlite }, async (t) => {
+// The memory store takes the place of git storage, but in the test of a key that git storage files as a folder.
+for (const storage of ['file', 'sqlite', 'memory', 'git'] as const) {
+  if (storage !== 'git') test(`${storage} store: store repair --remote run again after the alias write failed moves what is left and records the alias`, { skip: storage === 'sqlite' && noSqlite }, async (t) => {
     const { h, app, key, repair } = await worldOf(t, storage);
     await start(repair, app, 'fix-login');
     ok(await repair(app, 'task', 'new', 'idea', '--goal', 'Later.'));
     const newKey = renameOrigin(h, app);
     asCli(t, h);
-    const store = () => openStore(ledgerPaths(h), storage, { backgroundSync: false });
+    const store = () => matrixStore(h, storage);
 
     const first = repairWith(failingAliasWrite(store()), h, app, { remote: key });
     assert.notEqual(first.status, 0, first.stdout);
@@ -1468,7 +1548,7 @@ for (const storage of ['file', 'sqlite', 'git'] as const) {
     }
   });
 
-  test(`${storage} store: store repair --remote of the encoding of this repo's key, one repo folder in a file store, refuses and removes no task`, { skip: storage === 'sqlite' && noSqlite }, async (t) => {
+  if (storage !== 'memory') test(`${storage} store: store repair --remote of the encoding of this repo's key, one repo folder in a file store, refuses and removes no task`, { skip: storage === 'sqlite' && noSqlite }, async (t) => {
     const { h, app, key, repair } = await worldOf(t, storage);
     await start(repair, app, 'fix-login');
     ok(await repair(app, 'task', 'new', 'idea', '--goal', 'Later.'));
@@ -1541,7 +1621,7 @@ test('store repair --remote leaves a record under the old key that cannot be rea
 test('tree next counts a dependency on a task of another repo by its old key as done once --remote filed that repo under its new key and the task retired', async (t) => {
   const { h, app } = setup(t);
   const repair = forStorage(h);
-  const lib = repository(h, path.join(h, 'repos', 'lib'));
+  const lib = addRepo(h, path.join(h, 'repos', 'lib'));
   writeFileSync(path.join(lib, '.git/info/exclude'), '.claude/\n');
   const libKey = repoKeyOf(lib);
   await start(repair, app, 'epic');
@@ -1551,8 +1631,7 @@ test('tree next counts a dependency on a task of another repo by its old key as 
   ok(await repair(app, 'tree', 'depends', 'part', `build@${lib}`));
   assert.match(await shown(repair, app, 'part'), new RegExp(`depends on: build @ ${libKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
   const renamed = path.join(h, 'remotes', 'lib-renamed.git');
-  git(h, h, 'init', '--quiet', '--bare', '-b', 'main', renamed);
-  git(h, lib, 'remote', 'set-url', 'origin', renamed);
+  setOrigin(h, lib, renamed);
   ok(await repair(lib, 'store', 'repair', '--remote', libKey));
   const store = fileStore(ledgerPaths(h));
   const newKey = repoKeyOf(lib);
@@ -1569,11 +1648,11 @@ test('store repair --search refuses a folder named by a symbolic link, and finds
   const { worktree, branch } = await start(repair, app, 'fix-login');
   const moved = path.join(h, 'moved');
   mkdirSync(moved);
-  renameSync(worktree, path.join(moved, 'fix-login'));
+  move(h, worktree, path.join(moved, 'fix-login'));
   const link = path.join(h, 'link');
   symlinkSync(moved, link);
-  const modules = path.dirname(worktreeAt(h, app, path.join(h, 'pkgs', 'node_modules', 'pkg'), branch));
-  const builds = path.dirname(worktreeAt(h, app, path.join(h, 'repos', 'lib', '.claude', 'worktrees', '.build', 'x'), branch));
+  const modules = path.dirname(worktreeAt(app, path.join(h, 'pkgs', 'node_modules', 'pkg'), branch));
+  const builds = path.dirname(worktreeAt(app, path.join(h, 'repos', 'lib', '.claude', 'worktrees', '.build', 'x'), branch));
 
   fails(await repair(h, 'store', 'repair', '--search', link), new RegExp(`${link}.*symbolic link`));
   for (const root of [modules, builds]) {
@@ -1588,9 +1667,9 @@ test('store repair --search finds nothing in a named folder inside a node_module
   const repair = forStorage(h);
   const { worktree, branch } = await start(repair, app, 'fix-login');
   rmSync(worktree, { recursive: true, force: true });
-  git(h, app, 'worktree', 'prune');
-  const modules = worktreeAt(h, app, path.join(h, 'pkgs', 'Node_Modules', 'pkg', 'fix-login'), branch);
-  const builds = worktreeAt(h, app, path.join(h, 'repos', 'lib', '.Claude', 'Worktrees', '.Build', 'x', 'deeper', 'fix-login'), branch);
+  gitHere(app, 'worktree', 'prune');
+  const modules = worktreeAt(app, path.join(h, 'pkgs', 'Node_Modules', 'pkg', 'fix-login'), branch);
+  const builds = worktreeAt(app, path.join(h, 'repos', 'lib', '.Claude', 'Worktrees', '.Build', 'x', 'deeper', 'fix-login'), branch);
 
   for (const root of [modules, path.dirname(modules), builds, path.dirname(path.dirname(builds))]) {
     const ran = await repair(h, 'store', 'repair', '--search', root);
@@ -1667,7 +1746,7 @@ test('store repair --search refuses a folder whose path goes through a symbolic 
   const { worktree } = await start(repair, app, 'fix-login');
   const moved = path.join(h, 'moved');
   mkdirSync(path.join(moved, 'sub'), { recursive: true });
-  renameSync(worktree, path.join(moved, 'sub', 'fix-login'));
+  move(h, worktree, path.join(moved, 'sub', 'fix-login'));
   const link = path.join(h, 'link');
   symlinkSync(moved, link);
 
@@ -1788,7 +1867,7 @@ test('store repair --search finds nothing in a .git folder it is given by name',
   const repair = forStorage(h);
   const { worktree, branch } = await start(repair, app, 'fix-login');
   rmSync(worktree, { recursive: true, force: true });
-  const dotGit = path.dirname(worktreeAt(h, app, path.join(h, 'x', '.git', 'fix-login'), branch));
+  const dotGit = path.dirname(worktreeAt(app, path.join(h, 'x', '.git', 'fix-login'), branch));
 
   const ran = await repair(h, 'store', 'repair', '--search', dotGit);
   assert.equal(ran.status, 1, ran.stderr);
@@ -1896,8 +1975,8 @@ test('store repair --search finds nothing in a node_modules or .claude/worktrees
   const repair = forStorage(h);
   const { worktree, branch } = await start(repair, app, 'fix-login');
   rmSync(worktree, { recursive: true, force: true });
-  worktreeAt(h, app, path.join(h, 'pkgs', 'node_modules', 'pkg'), branch);
-  worktreeAt(h, app, path.join(h, 'repos', 'lib', '.claude', 'worktrees', '.build', 'x'), branch);
+  worktreeAt(app, path.join(h, 'pkgs', 'node_modules', 'pkg'), branch);
+  worktreeAt(app, path.join(h, 'repos', 'lib', '.claude', 'worktrees', '.build', 'x'), branch);
   const roots = [path.join(h, 'pkgs', 'NODE_MODULES'), path.join(h, 'repos', 'lib', '.claude', 'worktrees', '.BUILD')];
   if (!existsSync(roots[0])) return t.skip('this disk tells case apart');
 
@@ -2046,7 +2125,7 @@ test('store repair <slug> --to records the main checkout of its folder, though a
   asCli(t, h);
   const { worktree, branch } = await start(forStorage(h), app, 'fix-login');
   rmSync(worktree, { recursive: true, force: true });
-  const folder = worktreeAt(h, app, path.join(h, 'moved', 'fix-login'), branch);
+  const folder = worktreeAt(app, path.join(h, 'moved', 'fix-login'), branch);
   const real = fileStore(ledgerPaths(h));
   real.active.update(key, 'fix-login', (text) => setLocationBullet(text, 'main', app) ?? text);
   const intoOtherClone = (text: string): string => {
@@ -2076,8 +2155,8 @@ test('store repair --search finds nothing in a node_modules or .claude/worktrees
   const { worktree, branch } = await start(repair, app, 'fix-login');
   rmSync(worktree, { recursive: true, force: true });
   const [pkgs, lib] = [path.join(h, 'pkgs'), path.join(h, 'repos', 'lib')];
-  const modules = path.dirname(worktreeAt(h, app, path.join(pkgs, 'Node_Modules', 'pkg'), branch));
-  const builds = path.dirname(worktreeAt(h, app, path.join(lib, '.Claude', 'Worktrees', '.Build', 'x'), branch));
+  const modules = path.dirname(worktreeAt(app, path.join(pkgs, 'Node_Modules', 'pkg'), branch));
+  const builds = path.dirname(worktreeAt(app, path.join(lib, '.Claude', 'Worktrees', '.Build', 'x'), branch));
 
   for (const root of [pkgs, lib, modules, builds]) {
     const ran = await repair(h, 'store', 'repair', '--search', root);
@@ -2429,7 +2508,7 @@ test('store repair <slug> --to keeps a main line under ~ that names the main che
   store.active.update(key, 'fix-login', (text) => setLocationBullet(text, 'main', '~/repos/app') ?? text);
   const moved = path.join(h, 'moved', 'fix-login');
   mkdirSync(path.dirname(moved), { recursive: true });
-  renameSync(worktree, moved);
+  move(h, worktree, moved);
 
   assert.ok(!ok(await repair(app, 'store', 'repair', 'fix-login', '--to', moved, '--dry-run')).includes('main checkout'));
   assert.ok(!ok(await repair(app, 'store', 'repair', 'fix-login', '--to', moved)).includes('main checkout'));

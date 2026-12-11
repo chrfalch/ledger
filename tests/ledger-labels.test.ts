@@ -36,11 +36,12 @@ import {
   type Ran,
 } from './ledger-core-fixtures.js';
 import { answerGh, APP_PATTERN, ledgerOkHere, machine, needsOperator, remote, remoteFiles, remoteHead, remoteText, runHere, setUpHere } from './ledger-git-fixtures.js';
+import { matrixStore, runStore, type MatrixStorage } from './memory-fixtures.js';
 
 const STORAGES = ['file', 'sqlite', 'git'] as const;
 const RESULT_MARKS = /[🟩🟥🟨]/u;
 
-type Setup = { h: string; app: string; storage: Storage; addRepo: (main: string) => string; run: (cwd: string, args: string[], options?: InProcessOptions) => Promise<Ran> };
+type Setup = { h: string; app: string; storage: MatrixStorage; addRepo: (main: string) => string; run: (cwd: string, args: string[], options?: InProcessOptions) => Promise<Ran> };
 
 /** A git storage clone in `h` with no remote, so a command that pushes only reports that the push failed. */
 function makeClone(h: string): void {
@@ -50,22 +51,22 @@ function makeClone(h: string): void {
 }
 
 /** The repo ~/repos/app; real git when git storage takes part, whose clone git.ts does not run; see repoFixtures. */
-function setup(t: TestContext, storage: Storage = 'file', { realGit = storage === 'git' } = {}): Setup {
+function setup(t: TestContext, storage: MatrixStorage = 'file', { realGit = storage === 'git' } = {}): Setup {
   const h = home(t);
   copyFileSync(path.join(REPO, 'ledger.template.md'), path.join(h, '.claude/ledger.template.md'));
-  if (storage !== 'file') writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage }));
+  if (storage !== 'file' && storage !== 'memory') writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage }));
   if (storage === 'git') makeClone(h);
   const { addRepo } = repoFixtures(t, h, { realGit });
   const app = addRepo(path.join(h, 'repos/app'));
   if (realGit) writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\n');
   const run = (cwd: string, args: string[], { env, ...options }: InProcessOptions = {}): Promise<Ran> =>
-    runInProcessWith(h, cwd, { ...options, env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '1', ...env } }, ...args);
+    runInProcessWith(h, cwd, { store: runStore(h, storage), ...options, env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '1', ...env } }, ...args);
   return { h, app, storage, addRepo, run };
 }
 
 /** Runs `use` on the store of `s`, closed after. */
 function withStore<T>({ h, storage }: Setup, use: (store: LedgerStore) => T): T {
-  const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+  const store = matrixStore(h, storage);
   try {
     return use(store);
   } finally {
@@ -82,7 +83,7 @@ const labelsOfTask = (s: Setup, slug: string, main = s.app): string[] | undefine
 const cloneHead = ({ h, storage }: Setup): string | undefined => (storage === 'git' ? git(h, path.join(h, '.claude/ledger-data'), 'rev-parse', 'HEAD') : undefined);
 
 const registry = ({ h, storage }: Setup) => {
-  const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+  const store = matrixStore(h, storage);
   try {
     return new Map(store.labels.read());
   } finally {
@@ -91,7 +92,7 @@ const registry = ({ h, storage }: Setup) => {
 };
 
 function storedRecord({ h, app, storage }: Setup, slug: string): TaskRecord | undefined {
-  const store = openStore(ledgerPaths(h), storage, { backgroundSync: false });
+  const store = matrixStore(h, storage);
   try {
     const text = store.backlog.read(repoKeyOf(app), slug)?.text;
     return text === undefined ? undefined : parseRecord(text);
@@ -109,10 +110,11 @@ const labelled = (markdown: string, labels: string[]): string => markdown.replac
 type ListRow = { slug: string; labels: string[] };
 type Listed = { tasks: ListRow[]; labelColours: Record<string, { square: string; hex: string }> };
 
-for (const storage of STORAGES) {
+// The memory store takes the place of git storage, but in the tests that check what git storage commits.
+for (const storage of ['file', 'sqlite', 'memory', 'git'] as const) {
   const skip = storage === 'sqlite' && noSqlite;
 
-  test(`${storage} store: task new --label stores each label once, lowercased, and refuses an invalid one with nothing written`, { skip }, async (t) => {
+  if (storage !== 'git') test(`${storage} store: task new --label stores each label once, lowercased, and refuses an invalid one with nothing written`, { skip }, async (t) => {
     const s = setup(t, storage);
     ok(await s.run(s.app, ['task', 'new', 'lab', '--goal', 'Labelled.', '--label', 'SDK-59', '--label', ' sdk-59 ', '--label', 'infra']));
     assert.deepEqual(storedRecord(s, 'lab')?.labels, ['sdk-59', 'infra']);
@@ -126,7 +128,7 @@ for (const storage of STORAGES) {
     assert.equal(registry(s).has('fine'), false, 'a refused label was registered');
   });
 
-  test(`${storage} store: notes label add and remove change the labels, with --json, and removing an absent label fails`, { skip }, async (t) => {
+  if (storage !== 'git') test(`${storage} store: notes label add and remove change the labels, with --json, and removing an absent label fails`, { skip }, async (t) => {
     const s = setup(t, storage);
     ok(await s.run(s.app, ['task', 'new', 'lab', '--goal', 'Labelled.', '--label', 'sdk-59']));
 
@@ -149,7 +151,7 @@ for (const storage of STORAGES) {
     assert.equal(Object.hasOwn(record ?? {}, 'labels'), false);
   });
 
-  test(`${storage} store: a label's first use registers the least used colour, reuse keeps it, and a list writes no registry`, { skip }, async (t) => {
+  if (storage !== 'memory') test(`${storage} store: a label's first use registers the least used colour, reuse keeps it, and a list writes no registry`, { skip }, async (t) => {
     const s = setup(t, storage);
     const clock = fakeClock('2026-11-27T09:00:00.000Z');
     ok(await s.run(s.app, ['task', 'new', 'one', '--goal', 'One.', '--label', 'sdk-59'], { clock }));
@@ -165,7 +167,7 @@ for (const storage of STORAGES) {
     });
 
     // A label that came with a ledger, before its registry entry, has the colour its name gives, and stays unregistered.
-    const store = openStore(ledgerPaths(s.h), storage, { backgroundSync: false });
+    const store = matrixStore(s.h, storage);
     store.backlog.write(repoKeyOf(s.app), 'synced', labelled(ledgerText({ slug: 'synced', main: s.app }), ['from-elsewhere']));
     store.close?.();
     const before = Object.fromEntries(registry(s));
@@ -182,7 +184,7 @@ for (const storage of STORAGES) {
     }
   });
 
-  test(`${storage} store: tree add gives the child each label of the parent it lacks, after its own; again it writes nothing; tree remove keeps them`, { skip }, async (t) => {
+  if (storage !== 'memory') test(`${storage} store: tree add gives the child each label of the parent it lacks, after its own; again it writes nothing; tree remove keeps them`, { skip }, async (t) => {
     const s = setup(t, storage);
     ok(await s.run(s.app, ['task', 'new', 'epic', '--goal', 'Epic.', '--label', 'sdk-59', '--label', 'infra', '--label', 'ui']));
     ok(await s.run(s.app, ['task', 'new', 'kid', '--goal', 'Kid.', '--label', 'ui', '--label', 'own']));
@@ -211,7 +213,7 @@ for (const storage of STORAGES) {
     assert.deepEqual(labelsOfTask(s, 'plain'), ['infra', 'ui']);
   });
 
-  test(`${storage} store: tree add gives the parent's labels to each live descendant of the child that lacks one, and names them`, { skip }, async (t) => {
+  if (storage !== 'git') test(`${storage} store: tree add gives the parent's labels to each live descendant of the child that lacks one, and names them`, { skip }, async (t) => {
     const s = setup(t, storage);
     ok(await s.run(s.app, ['task', 'new', 'epic', '--goal', 'Epic.', '--label', 'a', '--label', 'b']));
     ok(await s.run(s.app, ['task', 'new', 'kid', '--goal', 'Kid.']));
@@ -233,7 +235,7 @@ for (const storage of STORAGES) {
     assert.equal(said(await s.run(s.app, ['tree', 'add', 'epic', 'kid'])), 'kid is a child of epic. It got the labels of epic it lacked: c. Also added to grand, deep, the descendants that lacked it.');
   });
 
-  test(`${storage} store: notes label add on a parent adds each label to every live descendant that lacks it, and names them`, { skip }, async (t) => {
+  if (storage !== 'git') test(`${storage} store: notes label add on a parent adds each label to every live descendant that lacks it, and names them`, { skip }, async (t) => {
     const s = setup(t, storage);
     withStore(s, (store) => {
       const key = repoKeyOf(s.app);
@@ -263,7 +265,7 @@ for (const storage of STORAGES) {
     assert.equal(none, 'epic has those labels already: ui, infra, deep.');
   });
 
-  test(`${storage} store: notes label remove on a parent removes the labels from each live descendant that has them, and fails with nothing written when the parent lacks one`, { skip }, async (t) => {
+  if (storage !== 'git') test(`${storage} store: notes label remove on a parent removes the labels from each live descendant that has them, and fails with nothing written when the parent lacks one`, { skip }, async (t) => {
     const s = setup(t, storage);
     ok(await s.run(s.app, ['task', 'new', 'epic', '--goal', 'Epic.', '--label', 'ui', '--label', 'infra']));
     ok(await s.run(s.app, ['task', 'new', 'kid', '--goal', 'Kid.']));

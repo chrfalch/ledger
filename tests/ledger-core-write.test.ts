@@ -7,12 +7,12 @@ import { fillLedger } from '../tools/ledger/edit.js';
 import { Failure } from '../tools/ledger/failure.js';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { parseLedger } from '../tools/ledger/format.js';
-import { addWorktree, shortCommit } from '../tools/ledger/git.js';
+import { addWorktree, currentBranch, shortCommit } from '../tools/ledger/git.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { findTasks, sameTask, storedRepoOf, type RepoOf } from '../tools/ledger/tasks.js';
 import { nextToStart } from '../tools/ledger/write.js';
 import { REPO } from './helpers.js';
-import { activeFile, archivedTask, backlogTask, git, home, ledger, LEDGER_BIN, ledgerText, ok, putActive, readLedgerFile, repoFixtures, repoKeyOf, runInProcess, runInProcessWith, spawn, storeFolder, THIS_HOST, useFakeGit, worktreeOf, writeLedgerFile } from './ledger-core-fixtures.js';
+import { activeFile, archivedTask, backlogTask, fakeCheckoutAt, git, home, LEDGER_BIN, ledger, ledgerText, ok, putActive, readLedgerFile, repoFixtures, repoKeyOf, runInProcess, runInProcessWith, spawn, storeFolder, THIS_HOST, useFakeGit, worktreeOf, writeLedgerFile } from './ledger-core-fixtures.js';
 
 const TEMPLATE = readFileSync(path.join(REPO, 'ledger.template.md'), 'utf8');
 
@@ -62,9 +62,9 @@ function inserted(text: string, after: string, ...lines: string[]): string {
   return text.replace(`\n${after}\n`, `\n${[after, ...lines].join('\n')}\n`);
 }
 
-test('ledger --help lists the writing commands, and each has its own --help', (t) => {
-  const { h } = setup(t, { realGit: true });
-  const root = ok(ledger(h, h, '--help'));
+test('ledger --help lists the writing commands, and each has its own --help', async (t) => {
+  const { h } = setup(t);
+  const root = ok(await runInProcess(h, h, '--help'));
   for (const command of ['task', 'go', 'tree']) assert.match(root, new RegExp(`^\\s+${command}\\b`, 'm'), `--help lists ${command}`);
   const expected: Record<string, RegExp[]> = {
     'task new': [/\[slug\]/, /--goal/, /--stack/, /--here/, /--repo/],
@@ -79,7 +79,7 @@ test('ledger --help lists the writing commands, and each has its own --help', (t
     'tree depends': [/<child>/, /\[task\.\.\.\]/, /github\.com\/\w+\/\w+/, /--json/],
   };
   for (const [command, patterns] of Object.entries(expected)) {
-    const stdout = ok(ledger(h, h, ...command.split(' '), '--help'));
+    const stdout = ok(await runInProcess(h, h, ...command.split(' '), '--help'));
     assert.match(stdout, new RegExp(`^Usage: ledger ${command}\\b`, 'm'));
     for (const pattern of patterns) assert.match(stdout, pattern, `${command} --help`);
   }
@@ -307,12 +307,12 @@ test('ledger task --here refuses the main checkout, a worktree that has a ledger
   failed(await runInProcess(h, epic, 'task', 'new', '--here', '--repo', app), /--repo/);
 });
 
-test('ledger task --stack makes the worktree and branch at once, on top of the current branch', (t) => {
+test('ledger task --stack makes the worktree and branch at once, on top of the current branch', async (t) => {
   const { h, app, addTask } = setup(t, { realGit: true });
   const current = addTask(app, { slug: 'epic' });
   const epic = worktreeOf(app, 'epic');
   git(h, epic, 'commit', '--quiet', '--allow-empty', '-m', 'epic work');
-  const stdout = ok(ledger(h, epic, 'task', 'new', 'sub', '--stack', '--goal', 'Builds on epic.'));
+  const stdout = ok(await runInProcess(h, epic, 'task', 'new', 'sub', '--stack', '--goal', 'Builds on epic.'));
   const worktree = worktreeOf(app, 'sub');
   const base = short(h, epic, 'HEAD');
   assert.equal(
@@ -351,14 +351,14 @@ test('ledger task --repo writes the backlog ledger of another repo', async (t) =
   assert.equal(read(file), backlogText('lib-part', 'In lib.', lib));
 });
 
-test('ledger go moves a backlog ledger into a new worktree and branch from the default branch, and fills Location', (t) => {
+test('ledger go moves a backlog ledger into a new worktree and branch from the default branch, and fills Location', async (t) => {
   const { h, app } = setup(t, { realGit: true });
-  ok(ledger(h, app, 'task', 'new', 'fix-login', '--goal', 'Fix it.'));
+  ok(await runInProcess(h, app, 'task', 'new', 'fix-login', '--goal', 'Fix it.'));
   const backlog = backlogFile(h, app, 'fix-login');
   const before = read(backlog);
   git(h, app, 'checkout', '--quiet', '-b', 'elsewhere');
   git(h, app, 'commit', '--quiet', '--allow-empty', '-m', 'not on main');
-  const stdout = ok(ledger(h, app, 'go', 'fix-login'));
+  const stdout = ok(await runInProcess(h, app, 'go', 'fix-login'));
   const worktree = worktreeOf(app, 'fix-login');
   const base = short(h, app, 'origin/main');
   assert.equal(stdout, `worktree ${worktree}\nbranch   fix-login\nbase     origin/main @ ${base}\nledger   ${activeFile(h, app, 'fix-login')}\n`);
@@ -375,7 +375,7 @@ test('ledger go moves a backlog ledger into a new worktree and branch from the d
 });
 
 test('ledger go --repo promotes a cross-repo child in its own repo', async (t) => {
-  const { h, app, addRepo, addTask } = setup(t, { realGit: true });
+  const { h, app, addRepo, addTask } = setup(t);
   const lib = addRepo(path.join(h, 'repos/lib'));
   addTask(app, { slug: 'epic', children: [`- lib-part @ ${lib}`] });
   backlogTask(h, lib, { slug: 'lib-part', parent: `epic @ ${app}` });
@@ -385,7 +385,7 @@ test('ledger go --repo promotes a cross-repo child in its own repo', async (t) =
   const text = read(activeFile(h, lib, 'lib-part'));
   assert.match(text, new RegExp(`^- parent: epic @ ${app}$`, 'm'));
   assert.match(text, new RegExp(`^- worktree: ${worktree}$`, 'm'));
-  assert.equal(git(h, worktree, 'branch', '--show-current'), 'lib-part');
+  assert.equal(currentBranch(worktree), 'lib-part');
   assert.equal(existsSync(worktreeOf(app, 'lib-part')), false);
 });
 
@@ -563,15 +563,16 @@ test('ledger go of a parent checks the requirements of the backlog child it woul
   assert.equal(existsSync(worktreeOf(app, 'first')), true);
 });
 
-test('ledger go removes the new worktree and branch again when a later step fails, and keeps the backlog ledger', (t) => {
+test('ledger go removes the new worktree and branch again when a later step fails, and keeps the backlog ledger', async (t) => {
   const { h, app } = setup(t, { realGit: true });
-  ok(ledger(h, app, 'task', 'new', 'stuck', '--goal', 'Cannot move.'));
+  ok(await runInProcess(h, app, 'task', 'new', 'stuck', '--goal', 'Cannot move.'));
   const backlog = backlogFile(h, app, 'stuck');
   const before = read(backlog);
   const folder = path.dirname(backlog);
   chmodSync(folder, 0o555);
   let ran;
   try {
+    // Spawned: the failure is no Failure, so only bin/ledger's last catch turns it into an exit code and a message.
     ran = ledger(h, app, 'go', 'stuck');
   } finally {
     chmodSync(folder, 0o755);
@@ -868,14 +869,15 @@ test('task pr outside a task worktree without --task says to pass it', async (t)
 });
 
 /**
- * The real-git task epic whose worktree has an ignored node_modules and the package-lock.json that brings it back; gives
- * its record, worktree and the shed mark.
+ * The task epic whose worktree has an ignored node_modules and the package-lock.json that brings it back; gives its
+ * record, worktree and the shed mark. `realGit` as in repoFixtures.
  */
-function withPackages(t: TestContext) {
-  const { h, app, addTask } = setup(t, { realGit: true });
+function withPackages(t: TestContext, { realGit = false } = {}) {
+  const { h, app, addTask } = setup(t, { realGit });
   writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\nnode_modules/\n');
   const file = addTask(app, { slug: 'epic' });
   const worktree = worktreeOf(app, 'epic');
+  if (!realGit) fakeCheckoutAt(useFakeGit(t), worktree).checkout.status = ['!! .claude/', '!! node_modules/'];
   writeFileSync(path.join(worktree, 'package-lock.json'), '{}\n');
   const modules = path.join(worktree, 'node_modules');
   mkdirSync(path.join(modules, 'pkg'), { recursive: true });
@@ -900,7 +902,7 @@ test('task pr deletes the ignored node_modules of the task worktree while the PR
 });
 
 test('task pr still records the PR when the folders cannot be deleted, and gives the problem as a warning', async (t) => {
-  const { h, app, file, modules } = withPackages(t);
+  const { h, app, file, modules } = withPackages(t, { realGit: true });
   const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
   writeFileSync(path.join(h, 'stub-bin/git'), `#!/bin/sh\ncase "$*" in *"status --porcelain --ignored"*) echo "fatal: broken" >&2; exit 128 ;; esac\nexec ${JSON.stringify(realGit)} "$@"\n`);
   chmodSync(path.join(h, 'stub-bin/git'), 0o755);
@@ -1478,13 +1480,13 @@ function runStart(h: string, cwd: string, stdout: string) {
   return spawn(h, cwd, 'sh', ['-c', `'${LEDGER_BIN}'${command.slice('ledger'.length)}`]);
 }
 
-test('ledger task --repo prints the start command the Decisions line names, from a worktree or the main checkout, and it promotes the task from there; naming this repo keeps the short one', (t) => {
+test('ledger task --repo prints the start command the Decisions line names, from a worktree or the main checkout, and it promotes the task from there; naming this repo keeps the short one', async (t) => {
   const { h, app, addRepo, addTask } = setup(t, { realGit: true });
   const lib = addRepo(path.join(h, 'repos/lib'));
   const here = worktreeOf(app, 'epic');
   const current = addTask(app, { slug: 'epic' });
   const before = read(current);
-  const stdout = ok(ledger(h, here, 'task', 'new', 'lib-part', '--repo', lib, '--goal', 'In lib.'));
+  const stdout = ok(await runInProcess(h, here, 'task', 'new', 'lib-part', '--repo', lib, '--goal', 'In lib.'));
   assert.match(stdout, new RegExp(`^start: {3}ledger go lib-part --repo ${lib}$`, 'm'));
   const decision = '- Keep the old format — because real ledgers use it [observed]';
   assert.equal(
@@ -1495,24 +1497,24 @@ test('ledger task --repo prints the start command the Decisions line names, from
   assert.equal(existsSync(activeFile(h, lib, 'lib-part')), true);
   assert.equal(existsSync(backlogFile(h, lib, 'lib-part')), false);
 
-  const fromMain = ok(ledger(h, app, 'task', 'new', 'lib-main', '--repo', lib));
+  const fromMain = ok(await runInProcess(h, app, 'task', 'new', 'lib-main', '--repo', lib));
   assert.match(fromMain, new RegExp(`^start: {3}ledger go lib-main --repo ${lib}$`, 'm'));
   ok(runStart(h, app, fromMain));
   assert.equal(git(h, worktreeOf(lib, 'lib-main'), 'branch', '--show-current'), 'lib-main');
 
-  const sameRepo = ok(ledger(h, app, 'task', 'new', 'same-repo', '--repo', app));
+  const sameRepo = ok(await runInProcess(h, app, 'task', 'new', 'same-repo', '--repo', app));
   assert.match(sameRepo, /^start: {3}\/ledger:go same-repo$/m);
   ok(runStart(h, app, sameRepo));
   assert.equal(existsSync(worktreeOf(app, 'same-repo')), true);
 });
 
-test('ledger task --repo shell-quotes a repo path with a space or a quote, and the printed command still works', (t) => {
+test('ledger task --repo shell-quotes a repo path with a space or a quote, and the printed command still works', async (t) => {
   const { h, app, addRepo, addTask } = setup(t, { realGit: true });
   const lib = addRepo(path.join(h, "repos/my o'lib"));
   const quoted = `'${lib.replaceAll("'", "'\\''")}'`;
   const here = worktreeOf(app, 'epic');
   const current = addTask(app, { slug: 'epic' });
-  const stdout = ok(ledger(h, here, 'task', 'new', 'lib-part', '--repo', lib));
+  const stdout = ok(await runInProcess(h, here, 'task', 'new', 'lib-part', '--repo', lib));
   assert.ok(stdout.includes(`\nstart:   ledger go lib-part --repo ${quoted}\n`), stdout);
   assert.ok(read(current).includes(`ledger go lib-part --repo ${quoted} starts it.`));
   ok(runStart(h, here, stdout));
@@ -1531,7 +1533,7 @@ test('parent next and parent start ignore a prose bullet under ## Children', asy
 });
 
 test('task pr of a task whose worktree is the main checkout sheds nothing and warns of nothing', async (t) => {
-  const { h, app } = setup(t, { realGit: true });
+  const { h, app } = setup(t);
   writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\nnode_modules/\n');
   putActive(h, app, 'solo', ledgerText({ slug: 'solo', worktree: app }));
   const modules = path.join(app, 'node_modules/pkg/index.js');

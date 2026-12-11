@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test, { type TestContext, type TestOptions } from 'node:test';
 import { FORMAT } from '../tools/ledger/clone.js';
 import { Failure, NEEDS_OPERATOR } from '../tools/ledger/failure.js';
 import { fileStore } from '../tools/ledger/file-store.js';
@@ -45,15 +45,24 @@ const openGitStore = (h: string): LedgerStore => {
   return gitStore(ledgerPaths(h), { backgroundSync: false });
 };
 
-/** The behaviour of the meter log every store shares. */
-function meterContract(name: string, open: (h: string) => LedgerStore, { skip = false }: { skip?: string | false } = {}): void {
+/**
+ * The behaviour of the meter log every store shares; with `only`, just the tests whose titles hold one of its parts. A
+ * part no title holds fails the file, so a renamed test cannot drop out unseen.
+ */
+function meterContract(name: string, open: (h: string) => LedgerStore, { skip = false, only }: { skip?: string | false; only?: string[] } = {}): void {
+  const unmatched = new Set(only);
+  const contractTest = (title: string, options: TestOptions, run: (t: TestContext) => void): void => {
+    const parts = only?.filter((part) => title.includes(part));
+    for (const part of parts ?? []) unmatched.delete(part);
+    if (parts === undefined || parts.length > 0) test(title, options, run);
+  };
   const opened = (t: TestContext, h = home(t)): LedgerStore => {
     const store = open(h);
     t.after(() => store.close?.());
     return store;
   };
 
-  test(`${name}: a meter log reads back each event once, sorted by time, events of one time in the order they were appended`, { skip }, (t) => {
+  contractTest(`${name}: a meter log reads back each event once, sorted by time, events of one time in the order they were appended`, { skip }, (t) => {
     const { meter } = opened(t);
     assert.deepEqual(meter.read(KEY, 'fix'), []);
     assert.deepEqual(meter.append(KEY, 'fix', [PLANNED, OFFERED, ASKED]), [PLANNED, OFFERED, ASKED]);
@@ -64,7 +73,7 @@ function meterContract(name: string, open: (h: string) => LedgerStore, { skip = 
     assert.deepEqual(meter.read(KEY, 'fix'), [ASKED, OFFERED, PLANNED, samePlanTime]);
   });
 
-  test(`${name}: a question or clear point told again counts once, with the first time it was answered`, { skip }, (t) => {
+  contractTest(`${name}: a question or clear point told again counts once, with the first time it was answered`, { skip }, (t) => {
     const { meter } = opened(t);
     const unanswered = asked(ASKED.at, { session: 's1' });
     const offered: MeterEvent = { kind: 'clear-point', at: OFFERED.at, session: 's1' };
@@ -78,7 +87,7 @@ function meterContract(name: string, open: (h: string) => LedgerStore, { skip = 
     assert.deepEqual(meter.read(KEY, 'fix'), [ASKED, otherSession, OFFERED]);
   });
 
-  test(`${name}: events sort by the time they hold, not by its text, years after 9999 and before 0 too`, { skip }, (t) => {
+  contractTest(`${name}: events sort by the time they hold, not by its text, years after 9999 and before 0 too`, { skip }, (t) => {
     const { meter } = opened(t);
     const times = ['+010000-01-01T00:00:00.000Z', NOW, '-000002-01-01T00:00:00.000Z', '-000001-01-01T00:00:00.000Z'];
     meter.append(KEY, 'fix', times.map((at) => asked(at)));
@@ -88,7 +97,7 @@ function meterContract(name: string, open: (h: string) => LedgerStore, { skip = 
     );
   });
 
-  test(`${name}: each log is its own, by repo key and slug, which a store opened again reads and logs lists`, { skip }, (t) => {
+  contractTest(`${name}: each log is its own, by repo key and slug, which a store opened again reads and logs lists`, { skip }, (t) => {
     const h = home(t);
     const store = open(h);
     store.meter.append(KEY, 'fix', [PLANNED]);
@@ -105,7 +114,7 @@ function meterContract(name: string, open: (h: string) => LedgerStore, { skip = 
     ]);
   });
 
-  test(`${name}: append refuses an event that is no meter event, and adds none of the events given with it`, { skip }, (t) => {
+  contractTest(`${name}: append refuses an event that is no meter event, and adds none of the events given with it`, { skip }, (t) => {
     const { meter } = opened(t);
     const refused: unknown[] = [
       null,
@@ -129,7 +138,7 @@ function meterContract(name: string, open: (h: string) => LedgerStore, { skip = 
     assert.deepEqual(meter.read(KEY, 'fix'), []);
   });
 
-  test(`${name}: a meter log leaves the ledgers as they are, and no write, move or removal of a ledger touches it`, { skip }, (t) => {
+  contractTest(`${name}: a meter log leaves the ledgers as they are, and no write, move or removal of a ledger touches it`, { skip }, (t) => {
     const store = opened(t);
     store.backlog.write(KEY, 'fix', text('fix'));
     store.active.write(KEY, 'live', text('live'));
@@ -145,7 +154,7 @@ function meterContract(name: string, open: (h: string) => LedgerStore, { skip = 
     for (const slug of ['fix', 'live', 'old']) assert.deepEqual(store.meter.read(KEY, slug), [PLANNED], slug);
   });
 
-  test(`${name}: remove takes out each event the events given hold, keeps one that tells more, and the log is gone once it holds none`, { skip }, (t) => {
+  contractTest(`${name}: remove takes out each event the events given hold, keeps one that tells more, and the log is gone once it holds none`, { skip }, (t) => {
     const { meter } = opened(t);
     const unanswered = asked(ASKED.at, { session: 's1' });
     meter.append(KEY, 'fix', [PLANNED, unanswered]);
@@ -159,7 +168,7 @@ function meterContract(name: string, open: (h: string) => LedgerStore, { skip = 
     assert.equal(meter.remove(KEY, 'none', [PLANNED]), true, 'a log there is not is gone');
   });
 
-  test(`${name}: a session event told again at another time counts once, at the time first told; one of another session or revived copy is another event`, { skip }, (t) => {
+  contractTest(`${name}: a session event told again at another time counts once, at the time first told; one of another session or revived copy is another event`, { skip }, (t) => {
     const { meter } = opened(t);
     const entered: MeterEvent = { kind: 'session', at: minute(5), session: 's1' };
     assert.deepEqual(meter.append(KEY, 'fix', [entered]), [entered]);
@@ -171,11 +180,16 @@ function meterContract(name: string, open: (h: string) => LedgerStore, { skip = 
     assert.deepEqual(meter.append(KEY, 'fix', others), others);
     assert.deepEqual(meter.read(KEY, 'fix'), [entered, ...others]);
   });
+
+  if (unmatched.size > 0) throw new Error(`${name}: no meter contract test holds ${[...unmatched].join(', ')}`);
 }
 
 meterContract('file store', (h) => fileStore(ledgerPaths(h)));
 meterContract('sqlite store', (h) => sqliteStore({ home: h }), { skip: noSqlite });
-meterContract('git store', openGitStore);
+// The memory store takes the place of git storage, whose meter logs are the file store's in the clone; the git store
+// tests below check what it commits, and these two that it removes events and that its ledger moves and removals, which
+// put back and check what HEAD holds, leave a meter log alone.
+meterContract('git store', openGitStore, { only: ['remove takes out each event', 'no write, move or removal of a ledger touches it'] });
 meterContract('memory store', (h) => memoryStore({ home: h }));
 
 test('meterEventIn takes a stage event only with its outcome', () => {

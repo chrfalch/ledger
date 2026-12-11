@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -12,134 +12,14 @@ import { ledgerPaths } from '../tools/ledger/paths.js';
 import { repairStore } from '../tools/ledger/repair.js';
 import { sqliteStore } from '../tools/ledger/sqlite-store.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
-import { findTasks } from '../tools/ledger/tasks.js';
 import { pauseForTest } from '../tools/ledger/wait.js';
 import { goTask, type Context } from '../tools/ledger/write.js';
 import { REPO } from './helpers.js';
-import { asCli, commandEnv, git, home, LEDGER_BIN, ledger, ledgerText, noSqlite, ok, readLedgerFile, repoKeyOf, repository, shortLimits, storeFolder, type Ran } from './ledger-core-fixtures.js';
-
-type Storage = 'file' | 'sqlite';
-
-/** Enough processes and rounds that, without atomic writes, at least one round loses a write. */
-const PROCESSES = 8;
-const ROUNDS = 3;
-
-function setup(t: TestContext, storage: Storage) {
-  const h = home(t);
-  copyFileSync(path.join(REPO, 'ledger.template.md'), path.join(h, '.claude/ledger.template.md'));
-  if (storage === 'sqlite') writeFileSync(path.join(h, '.claude/ledger-settings.json'), JSON.stringify({ storage: 'sqlite' }));
-  const app = repository(h, path.join(h, 'repos', 'app'));
-  writeFileSync(path.join(app, '.git/info/exclude'), '.claude/\n');
-  /** Runs `look` on a store opened for it alone, so the test never holds the database open while a command runs. */
-  const inStore = <T>(look: (store: LedgerStore) => T): T => {
-    const store = storage === 'sqlite' ? sqliteStore({ home: h }) : fileStore(ledgerPaths(h));
-    try {
-      return look(store);
-    } finally {
-      store.close?.();
-    }
-  };
-  return { h, app, key: repoKeyOf(app), inStore };
-}
-
-/**
- * `ledger` as a child process that runs alongside the others the caller starts. Each command pauses between a read and
- * the write that depends on it, so commands started together overlap there on every run, not only on a slow machine.
- */
-const ledgerAsync = (h: string, cwd: string, ...args: string[]): Promise<Ran> => ledgerAsyncWith(h, cwd, {}, ...args);
-
-/** ledgerAsync with `env` added to the environment of the command. */
-function ledgerAsyncWith(h: string, cwd: string, env: NodeJS.ProcessEnv, ...args: string[]): Promise<Ran> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(LEDGER_BIN, args, { cwd, env: { ...commandEnv(h), LEDGER_TEST_DELAY_MS: '300', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
-    child.on('error', reject);
-    child.on('close', (status) => resolve({ status, stdout, stderr }));
-  });
-}
-
-const together = (count: number, run: (index: number) => Promise<Ran>): Promise<Ran[]> => Promise.all(Array.from({ length: count }, (_, index) => run(index)));
-
-/** Each line of the meter log of `slug`, or each row the database keeps of it, as written: no read dedupes them. */
-function meterLines(h: string, storage: Storage, key: string, slug: string): string[] {
-  if (storage === 'file') return readFileSync(path.join(h, '.claude/ledger-meter', encodeURIComponent(key), `${slug}.jsonl`), 'utf8').split('\n').filter((line) => line !== '');
-  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
-  const db = new DatabaseSync(path.join(h, '.claude/ledgers.db'), { readOnly: true });
-  try {
-    return db.prepare('SELECT event FROM meter_events WHERE repo = ? AND slug = ?').all(key, slug).map((row) => String((row as { event: unknown }).event));
-  } finally {
-    db.close();
-  }
-}
-
-const shown = (runs: Ran[]): string => runs.map(({ status, stderr }, index) => `run ${index}: exit ${status} ${stderr.trim()}`).join('\n');
+import { asCli, commandEnv, git, LEDGER_BIN, ledger, ledgerText, noSqlite, ok, readLedgerFile, shortLimits, storeFolder, type Ran } from './ledger-core-fixtures.js';
+import { type Storage, ROUNDS, setup, ledgerAsync, ledgerAsyncWith, shown } from './ledger-core-concurrency-shared.js';
 
 for (const storage of ['file', 'sqlite'] as const) {
   const skip = storage === 'sqlite' && noSqlite;
-
-  test(`${storage} store: of ${PROCESSES} ledger task runs at once with one slug, exactly one makes the task and the others fail without writing`, { skip }, async (t) => {
-    const { h, app, key, inStore } = setup(t, storage);
-    for (let round = 0; round < ROUNDS; round++) {
-      const slug = `same-${round}`;
-      const runs = await together(PROCESSES, (index) => ledgerAsync(h, app, 'task', 'new', slug, '--goal', `Goal of run ${index}.`));
-      const made = runs.flatMap((run, index) => (run.status === 0 ? [index] : []));
-      assert.equal(made.length, 1, `round ${round}: one run makes the task\n${shown(runs)}`);
-      for (const run of runs.filter(({ status }) => status !== 0)) {
-        assert.equal(run.status, 1, run.stderr);
-        assert.match(run.stderr, new RegExp(`A backlog task ${slug} already exists`));
-      }
-      inStore((store) => {
-        assert.match(store.backlog.read(key, slug)?.text ?? '', new RegExp(`Goal of run ${made[0]}\\.`), 'the ledger is the one of the run that succeeded');
-      });
-    }
-  });
-
-  test(`${storage} store: ${PROCESSES} ledger task runs at once with distinct slugs leave every ledger in the backlog and in the task list`, { skip }, async (t) => {
-    const { h, app, key, inStore } = setup(t, storage);
-    for (let round = 0; round < ROUNDS; round++) {
-      const slugs = Array.from({ length: PROCESSES }, (_, index) => `task-${round}-${index}`);
-      const runs = await together(PROCESSES, (index) => ledgerAsync(h, app, 'task', 'new', slugs[index]));
-      assert.deepEqual(runs.map(({ status }) => status), slugs.map(() => 0), shown(runs));
-      inStore((store) => {
-        const listed = new Set(store.backlog.list(key).map(({ name }) => name));
-        const tasks = new Set(findTasks(store).map(({ slug }) => slug));
-        for (const slug of slugs) {
-          assert.ok(listed.has(slug), `round ${round}: ${slug} is in the backlog`);
-          assert.ok(tasks.has(slug), `round ${round}: ${slug} is in the task list`);
-        }
-      });
-    }
-  });
-
-  test(`${storage} store: of ${PROCESSES} meter appends of one question at once, exactly one adds it, and the log holds it once`, { skip }, async (t) => {
-    const { h, app, key } = setup(t, storage);
-    ok(ledger(h, app, 'task', 'new', 'idea'));
-    for (let round = 0; round < ROUNDS; round++) {
-      const asked = `2030-06-15T12:0${round}:00.000Z`;
-      const runs = await together(PROCESSES, () => ledgerAsync(h, app, 'task', 'meter', 'question', '--task', 'idea', '--asked', asked));
-      assert.deepEqual(runs.map(({ status, stderr }) => [status, stderr]), runs.map(() => [0, '']), shown(runs));
-      assert.equal(runs.filter(({ stdout }) => stdout.startsWith('Added the question')).length, 1, `round ${round}: one run adds the question\n${shown(runs)}`);
-    }
-    assert.equal(meterLines(h, storage, key, 'idea').length, ROUNDS, 'the log holds a question more than once');
-  });
-
-  test(`${storage} store: ledger parent add runs at once on one parent list every child`, { skip }, async (t) => {
-    const { h, app, key, inStore } = setup(t, storage);
-    const children = Array.from({ length: PROCESSES }, (_, index) => `part-${index}`);
-    for (const slug of ['epic', ...children]) ok(ledger(h, app, 'task', 'new', slug));
-    const runs = await together(PROCESSES, (index) => ledgerAsync(h, app, 'tree', 'add', 'epic', children[index]));
-    assert.deepEqual(runs.map(({ status }) => status), children.map(() => 0), shown(runs));
-    inStore((store) => {
-      const parent = store.backlog.read(key, 'epic')?.text ?? '';
-      for (const child of children) {
-        assert.match(parent, new RegExp(`^- ${child}$`, 'm'), `epic lists ${child}`);
-        assert.match(store.backlog.read(key, child)?.text ?? '', /^- parent: epic$/m, `${child} names its parent`);
-      }
-    });
-  });
 
   test(`${storage} store: ledger go starts nothing, keeps the backlog ledger, and says to run it again, when the ledger changes while the worktree is made`, { skip }, (t) => {
     const { h, app, key, real, context } = inProcess(t, storage);

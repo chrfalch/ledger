@@ -16,9 +16,20 @@ import { repoLabel } from '../tools/ledger/repo-key.js';
 import { sqliteFile, sqliteStore } from '../tools/ledger/sqlite-store.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { REPO } from './helpers.js';
-import { commandEnv, git, home, LEDGER_BIN, ledger, ledgerText, lineWith, noSqlite, ok, readLedgerFile, repoKeyOf, repository, worktreeOf, worktreeTask, type Ran } from './ledger-core-fixtures.js';
+import { commandEnv, fakeCheckoutAt, fakeGitForFile, fakeInit, fakeRepository, git, home, LEDGER_BIN, runInProcess, ledgerText, lineWith, noSqlite, ok, readLedgerFile, repoKeyOf, worktreeOf, type Ran } from './ledger-core-fixtures.js';
+import { addWorktree } from '../tools/ledger/git.js';
 
 type Storage = 'file' | 'sqlite';
+
+/** The git of every test of this file but those that call realGit(), which run a process that runs git. */
+const { fake, realGit, realHome, isReal, repository, worktreeTask } = fakeGitForFile();
+
+/** A clone at `folder` of the origin of the repository() at `main`, as `git clone` makes. */
+function cloneOf(h: string, main: string, folder: string): string {
+  if (isReal()) git(h, h, 'clone', '--quiet', path.join(h, 'remotes', `${path.basename(main)}.git`), folder);
+  else fakeRepository(fake, h, folder, fakeCheckoutAt(fake, main).repo.remotes?.origin?.url ?? assert.fail(`no origin at ${main}`));
+  return folder;
+}
 
 const openStore = (h: string, storage: Storage): LedgerStore => (storage === 'sqlite' ? sqliteStore({ home: h }) : fileStore(ledgerPaths(h)));
 
@@ -32,7 +43,7 @@ const failedWith = (ran: Ran, status = 1): string => {
 /** A run that left an item only a person can place, as one of several candidates, exits 6. */
 const needsOperatorWith = (ran: Ran): string => failedWith(ran, 6);
 
-const convert = (h: string, ...args: string[]): Ran => ledger(h, h, 'store', 'migrate', '--repo-ids', ...args);
+const convert = (h: string, ...args: string[]): Promise<Ran> => runInProcess(h, h, 'store', 'migrate', '--repo-ids', ...args);
 
 const OTHER = 'github.com/me/app';
 
@@ -75,7 +86,7 @@ const created = '2025-12-01T00:00:00.000Z';
 /** A linked worktree of `main` with a .claude/ledger.md, as an active task was kept before the store held it, for an old task list entry from then. */
 function legacyWorktreeLedger(h: string, main: string, slug: string): string {
   const worktree = path.join(main, '.claude/worktrees', slug);
-  git(h, main, 'worktree', 'add', '--quiet', '-b', `me/${slug}`, worktree, 'main');
+  assert.equal(addWorktree(main, worktree, `me/${slug}`, 'main'), undefined);
   const file = path.join(worktree, '.claude/ledger.md');
   mkdirSync(path.dirname(file));
   writeFileSync(file, ledgerText({ slug, worktree, branch: `me/${slug}` }));
@@ -94,22 +105,22 @@ const backlogEntry = (store: LedgerStore, repo: string, slug: string, main?: str
 
 // --- 1. A run that stops partway can be finished ---
 
-test('a rerun records the alias of a ledger an earlier run moved before it stopped, and leaves the old task list as it was', (t) => {
+test('a rerun records the alias of a ledger an earlier run moved before it stopped, and leaves the old task list as it was', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.backlog.write(key, 'fix-login', ledgerText({ slug: 'fix-login', main: app }));
   const oldList = writeOldTaskList(h, [backlogEntry(store, 'app', 'fix-login', app)]);
-  ok(convert(h));
+  ok(await convert(h));
   assert.deepEqual([...store.aliases.read()], [['app', key]]);
   assert.equal(store.oldTaskList(), oldList);
 });
 
-test('a folder whose move fails gets no alias, and the run exits 1', (t) => {
+test('a folder whose move fails gets no alias, and the run exits 1', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.archive.write('app', '2026-01-01-old', ledgerText({ slug: 'old', main: app }));
   const target = store.archive.repoLocation(key);
   mkdirSync(target, { recursive: true });
   chmodSync(target, 0o555);
-  const out = failedWith(convert(h));
+  const out = failedWith(await convert(h));
   chmodSync(target, 0o755);
   assert.match(lineWith(out, '2026-01-01-old'), /^left .*the move failed/);
   assert.deepEqual([...store.aliases.read()], []);
@@ -247,7 +258,7 @@ test('file store: an archive move onto a different copy of the same name is refu
 
 // --- 4. SQLite evidence that is already in the target ---
 
-test('sqlite store: evidence the target already has for the name is a conflict, reported, and the run goes on', { skip: noSqlite }, (t) => {
+test('sqlite store: evidence the target already has for the name is a conflict, reported, and the run goes on', { skip: noSqlite }, async (t) => {
   const { h, app, key, store } = appWorld(t, 'sqlite');
   store.archive.write('app', '2026-01-01-old', ledgerText({ slug: 'old', main: app }));
   store.backlog.write('app', 'fix-login', ledgerText({ slug: 'fix-login', main: app }));
@@ -256,20 +267,20 @@ test('sqlite store: evidence the target already has for the name is a conflict, 
   db.prepare(`INSERT INTO evidence VALUES (?, '2026-01-01-old', 'red.txt', 'file', ?)`).run(key, Buffer.from('stray\n'));
   db.close();
   assert.equal(store.archive.move('app', '2026-01-01-old', key), false);
-  const out = failedWith(convert(h));
+  const out = failedWith(await convert(h));
   assert.match(lineWith(out, '2026-01-01-old'), /already has/);
   assert.equal(store.backlog.has(key, 'fix-login'), true);
 });
 
 // --- 5. A dry run reserves what it plans ---
 
-test('a dry run plans a second ledger for a name another old folder already takes in the target as a conflict, as the run does', (t) => {
+test('a dry run plans a second ledger for a name another old folder already takes in the target as a conflict, as the run does', async (t) => {
   const { h, app } = appWorld(t);
   const store = fileStore(ledgerPaths(h));
   store.backlog.write('app', 'x', ledgerText({ slug: 'x', main: app }));
   store.backlog.write('app-old', 'x', ledgerText({ slug: 'x', main: app, goal: 'Older.' }));
-  const planned = failedWith(convert(h, '--dry-run'));
-  const done = failedWith(convert(h));
+  const planned = failedWith(await convert(h, '--dry-run'));
+  const done = failedWith(await convert(h));
   for (const out of [planned, done]) {
     assert.match(lineWith(out, 'backlog app/x'), /move/);
     assert.match(lineWith(out, 'backlog app-old/x'), /already has x/);
@@ -278,14 +289,14 @@ test('a dry run plans a second ledger for a name another old folder already take
 
 // --- 6. A dry run on SQLite changes no database ---
 
-test('sqlite store: a dry run without a database makes none', { skip: noSqlite }, (t) => {
+test('sqlite store: a dry run without a database makes none', { skip: noSqlite }, async (t) => {
   const h = home(t);
   useSqlite(h);
-  ok(convert(h, '--dry-run'));
+  ok(await convert(h, '--dry-run'));
   assert.equal(existsSync(sqliteFile(h)), false);
 });
 
-test('sqlite store: a dry run on a database from before the alias table adds no table', { skip: noSqlite }, (t) => {
+test('sqlite store: a dry run on a database from before the alias table adds no table', { skip: noSqlite }, async (t) => {
   const h = home(t);
   useSqlite(h);
   const app = repository(h, path.join(h, 'repos/app'));
@@ -298,7 +309,7 @@ test('sqlite store: a dry run on a database from before the alias table adds no 
   `);
   db.prepare(`INSERT INTO ledgers VALUES ('backlog', 'app', 'fix-login', ?, 0, 0)`).run(Buffer.from(ledgerText({ slug: 'fix-login', main: app })));
   db.close();
-  assert.match(lineWith(ok(convert(h, '--dry-run')), 'fix-login'), /would move/);
+  assert.match(lineWith(ok(await convert(h, '--dry-run')), 'fix-login'), /would move/);
   const check = new DatabaseSync(sqliteFile(h));
   const tables = check.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all();
   check.close();
@@ -307,22 +318,22 @@ test('sqlite store: a dry run on a database from before the alias table adds no 
 
 // --- 7. An ownerless ledger whose folder name fits more than one checkout ---
 
-test('an archive copy that names no main is left as ambiguous when its folder name fits a checkout that is gone too, and the run exits 6 for a person to pick', (t) => {
+test('an archive copy that names no main is left as ambiguous when its folder name fits a checkout that is gone too, and the run exits 6 for a person to pick', async (t) => {
   const { h, app, store } = appWorld(t);
   store.archive.write('app', '2026-01-01-bare', ledgerText({ slug: 'bare' }));
   writeOldTaskList(h, [
     { ...backlogEntry(store, 'app', 'one', app), status: 'active', path: path.join(app, '.claude/worktrees/one/.claude/ledger.md') },
     { ...backlogEntry(store, 'app', 'two', path.join(h, 'issues/app')), status: 'active', path: path.join(h, 'issues/app/.claude/worktrees/two/.claude/ledger.md') },
   ]);
-  const out = needsOperatorWith(convert(h));
+  const out = needsOperatorWith(await convert(h));
   assert.match(lineWith(out, '2026-01-01-bare'), /^left .*ambiguous|^left .*2 checkouts/);
   assert.equal(store.archive.has('app', '2026-01-01-bare'), true);
 });
 
-test('an archive copy under an old folder name whose main is a path in backticks moves to the key of that checkout', (t) => {
+test('an archive copy under an old folder name whose main is a path in backticks moves to the key of that checkout', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.archive.write('old-name', '2026-01-01-quoted', ledgerText({ slug: 'quoted', main: `\`${app}\`` }));
-  const out = ok(convert(h));
+  const out = ok(await convert(h));
   assert.doesNotMatch(lineWith(out, '2026-01-01-quoted'), /^left/);
   assert.equal(store.archive.has(key, '2026-01-01-quoted'), true);
   assert.equal(store.archive.has('old-name', '2026-01-01-quoted'), false);
@@ -330,7 +341,7 @@ test('an archive copy under an old folder name whose main is a path in backticks
 
 // --- 8. Old task list entries with no ledger in the store ---
 
-test('an active entry of a folder in no git repo, with no main, makes no alias as nothing moved, and the old task list stays as it was', (t) => {
+test('an active entry of a folder in no git repo, with no main, makes no alias as nothing moved, and the old task list stays as it was', async (t) => {
   const h = home(t);
   const folder = path.join(h, 'work/disk-watcher');
   mkdirSync(path.join(folder, '.claude'), { recursive: true });
@@ -338,21 +349,21 @@ test('an active entry of a folder in no git repo, with no main, makes no alias a
   writeFileSync(file, ledgerText({ slug: 'scan' }));
   const store = fileStore(ledgerPaths(h));
   const oldList = writeOldTaskList(h, [{ repo: 'disk-watcher', slug: 'scan', path: file, branch: '', status: 'active', created, updated: created }]);
-  ok(convert(h));
+  ok(await convert(h));
   assert.equal(store.oldTaskList(), oldList);
   assert.deepEqual([...store.aliases.read()], []);
 });
 
-test('an active entry whose ledger is there makes no alias as nothing moved, and the old task list stays as it was', (t) => {
+test('an active entry whose ledger is there makes no alias as nothing moved, and the old task list stays as it was', async (t) => {
   const { h, app, store } = appWorld(t);
   const live = legacyWorktreeLedger(h, app, 'live');
   const oldList = writeOldTaskList(h, [{ ...backlogEntry(store, 'app', 'live', app), status: 'active', path: live }]);
-  ok(convert(h));
+  ok(await convert(h));
   assert.deepEqual([...store.aliases.read()], []);
   assert.equal(store.oldTaskList(), oldList);
 });
 
-test('old task list entries whose ledgers are gone, missing or named by no archive copy are neither reported nor changed, and the run exits 0', (t) => {
+test('old task list entries whose ledgers are gone, missing or named by no archive copy are neither reported nor changed, and the run exits 0', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.aliases.add('app', key);
   const gone = path.join(h, 'repos/gone');
@@ -362,7 +373,7 @@ test('old task list entries whose ledgers are gone, missing or named by no archi
     backlogEntry(store, 'app', 'ghost', app),
     { ...backlogEntry(store, 'app', 'old', app), status: 'archived' },
   ]);
-  const out = ok(convert(h));
+  const out = ok(await convert(h));
   assert.doesNotMatch(out, /^left /m);
   assert.equal(store.oldTaskList(), oldList);
   assert.deepEqual([...store.aliases.read()], [['app', key]]);
@@ -370,13 +381,13 @@ test('old task list entries whose ledgers are gone, missing or named by no archi
 
 // --- 9. A damaged alias map ---
 
-test('file store: a damaged alias map makes an alias write fail and stays as it was', (t) => {
+test('file store: a damaged alias map makes an alias write fail and stays as it was', async (t) => {
   const { h, app, store } = appWorld(t);
   const file = path.join(h, '.claude/ledger-aliases.json');
   writeFileSync(file, '{ not json');
   assert.throws(() => store.aliases.add('app', 'github.com/me/app'), (error: unknown) => error instanceof Failure && error.message.includes(file));
   store.backlog.write('app', 'fix-login', ledgerText({ slug: 'fix-login', main: app }));
-  assert.match(failedWith(convert(h)), /ledger-aliases\.json/);
+  assert.match(failedWith(await convert(h)), /ledger-aliases\.json/);
   assert.equal(readFileSync(file, 'utf8'), '{ not json');
   assert.equal(store.backlog.has('app', 'fix-login'), true, 'nothing moved before its alias was written');
 });
@@ -395,14 +406,14 @@ test('file store: a folder name that is no exact encoding of a key, such as one 
 
 // --- 13. An alias whose target is no key ---
 
-test('an alias whose target is no repo key is ignored, never read as a folder, and session-start says so', (t) => {
+test('an alias whose target is no repo key is ignored, never read as a folder, and session-start says so', async (t) => {
   const h = home(t);
   writeFileSync(path.join(h, '.claude/ledger-aliases.json'), JSON.stringify({ app: '..', lib: 'github.com/me/lib' }));
   const store = fileStore(ledgerPaths(h));
   assert.deepEqual([...store.aliases.read()], [['lib', 'github.com/me/lib']]);
   mkdirSync(path.join(h, '.claude/ledger-backlog'), { recursive: true });
   writeFileSync(path.join(h, '.claude/ledger-backlog/idea.md'), 'outside every repo folder\n');
-  assert.equal(ledger(h, h, 'show', 'idea', '--repo', 'app').status, 1);
+  assert.equal((await runInProcess(h, h, 'show', 'idea', '--repo', 'app')).status, 1);
   assert.throws(() => store.backlog.read('..', 'idea'));
   const ran = spawnSync(LEDGER_BIN, ['hook', 'session-start'], { cwd: h, env: commandEnv(h), input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', cwd: h }), encoding: 'utf8' });
   assert.match(ran.stdout, /alias app/);
@@ -410,35 +421,34 @@ test('an alias whose target is no repo key is ignored, never read as a folder, a
 
 // --- 14. show --repo with a conflict left under the old key ---
 
-test('ledger show --repo <old folder name> reads both what stayed under it and what moved to the key it is an alias of', (t) => {
+test('ledger show --repo <old folder name> reads both what stayed under it and what moved to the key it is an alias of', async (t) => {
   const { h, key, store } = appWorld(t);
   store.backlog.write('app', 'dup', 'left under app\n');
   store.backlog.write(key, 'fix-login', 'moved\n');
   store.aliases.add('app', key);
-  assert.equal(ok(ledger(h, h, 'show', 'dup', '--repo', 'app')), storedText('left under app\n'));
-  assert.equal(ok(ledger(h, h, 'show', 'fix-login', '--repo', 'app')), storedText('moved\n'));
+  assert.equal(ok(await runInProcess(h, h, 'show', 'dup', '--repo', 'app')), storedText('left under app\n'));
+  assert.equal(ok(await runInProcess(h, h, 'show', 'fix-login', '--repo', 'app')), storedText('moved\n'));
 });
 
 // --- 15. Two clones of one origin share their tasks ---
 
-test('a backlog task made in one clone of an origin starts with ledger go in another clone of it', (t) => {
-  const h = home(t);
+test('a backlog task made in one clone of an origin starts with ledger go in another clone of it', async (t) => {
+  const h = realHome(t);
   writeFileSync(path.join(h, '.claude/ledger.template.md'), readFileSync(path.join(REPO, 'ledger.template.md'), 'utf8'));
   const first = repository(h, path.join(h, 'repos/app'));
-  const second = path.join(h, 'issues/app-b');
-  git(h, h, 'clone', '--quiet', path.join(h, 'remotes/app.git'), second);
-  ok(ledger(h, first, 'task', 'new', 'shared', '--goal', 'Shared work.'));
-  const started = JSON.parse(ok(ledger(h, second, 'go', 'shared', '--json'))) as { worktree: string };
+  const second = cloneOf(h, first, path.join(h, 'issues/app-b'));
+  ok(await runInProcess(h, first, 'task', 'new', 'shared', '--goal', 'Shared work.'));
+  const started = JSON.parse(ok(await runInProcess(h, second, 'go', 'shared', '--json'))) as { worktree: string };
   assert.equal(started.worktree, path.join(second, '.claude/worktrees/shared'));
   assert.ok(fileStore(ledgerPaths(h)).active.has(repoKeyOf(first), 'shared'));
 });
 
 // --- 16. A storage switch takes the aliases along ---
 
-test('store migrate --to sqlite copies the aliases', { skip: noSqlite }, (t) => {
+test('store migrate --to sqlite copies the aliases', { skip: noSqlite }, async (t) => {
   const h = home(t);
   fileStore(ledgerPaths(h)).aliases.add('app', 'github.com/me/app');
-  ok(ledger(h, h, 'store', 'migrate', '--to', 'sqlite'));
+  ok(await runInProcess(h, h, 'store', 'migrate', '--to', 'sqlite'));
   const store = sqliteStore({ home: h });
   t.after(() => store.close?.());
   assert.deepEqual([...store.aliases.read()], [['app', 'github.com/me/app']]);
@@ -446,10 +456,10 @@ test('store migrate --to sqlite copies the aliases', { skip: noSqlite }, (t) => 
 
 // --- 17. A legacy backlog task that names no main ---
 
-test('ledger go of a legacy backlog task that names no main ends its other-repo error with the conversion hint', (t) => {
+test('ledger go of a legacy backlog task that names no main ends its other-repo error with the conversion hint', async (t) => {
   const { h, app, store } = appWorld(t);
   store.backlog.write('app', 'idea', ledgerText({ slug: 'idea' }));
-  const ran = ledger(h, app, 'go', 'idea');
+  const ran = await runInProcess(h, app, 'go', 'idea');
   assert.equal(ran.status, 3, ran.stderr);
   assert.ok(ran.stderr.trim().endsWith('run `ledger store migrate --repo-ids`.'), ran.stderr);
 });
@@ -472,13 +482,13 @@ test('file store: the files ...md and .md are no ledgers, and the names .., ., e
   assert.equal(store.archive.read('lost', '2026-01-03-x')?.text, storedText('kept\n'));
 });
 
-test('a conversion leaves an archive file named ...md where it is, and the rest of the archive stays', (t) => {
+test('a conversion leaves an archive file named ...md where it is, and the rest of the archive stays', async (t) => {
   const { h, app, store } = appWorld(t);
   store.archive.write('lost', '2026-01-03-x', ledgerText({ slug: 'x' }));
   const folder = store.archive.repoLocation('app');
   mkdirSync(folder, { recursive: true });
   writeFileSync(path.join(folder, '...md'), ledgerText({ slug: 'dots', main: app }));
-  ok(convert(h));
+  ok(await convert(h));
   assert.equal(existsSync(path.join(folder, '...md')), true);
   assert.equal(store.archive.has('lost', '2026-01-03-x'), true);
 });
@@ -536,23 +546,23 @@ test('file store: an archive move onto evidence with the same files is refused, 
 // --- 20. A dry run refuses what the run refuses, in both stores ---
 
 for (const storage of ['file', 'sqlite'] as const) {
-  test(`${storage} store: a target that holds the same text is a conflict, in the dry run as in the run`, { skip: storage === 'sqlite' && noSqlite }, (t) => {
+  test(`${storage} store: a target that holds the same text is a conflict, in the dry run as in the run`, { skip: storage === 'sqlite' && noSqlite }, async (t) => {
     const { h, app, key, store } = appWorld(t, storage);
     const text = ledgerText({ slug: 'x', main: app });
     store.backlog.write('app', 'x', text);
     store.backlog.write(key, 'x', text);
-    for (const out of [failedWith(convert(h, '--dry-run')), failedWith(convert(h))]) assert.match(lineWith(out, 'backlog app/x'), /already has x/);
+    for (const out of [failedWith(await convert(h, '--dry-run')), failedWith(await convert(h))]) assert.match(lineWith(out, 'backlog app/x'), /already has x/);
     assert.equal(store.backlog.has('app', 'x'), true);
   });
 }
 
-test('sqlite store: a dry run plans evidence the target already has for the name as a conflict, as the run does', { skip: noSqlite }, (t) => {
+test('sqlite store: a dry run plans evidence the target already has for the name as a conflict, as the run does', { skip: noSqlite }, async (t) => {
   const { h, app, key, store } = appWorld(t, 'sqlite');
   store.archive.write('app', '2026-01-01-old', ledgerText({ slug: 'old', main: app }));
   const db = sqliteDb(h);
   db.prepare(`INSERT INTO evidence VALUES (?, '2026-01-01-old', 'red.txt', 'file', ?)`).run(key, Buffer.from('stray\n'));
   db.close();
-  for (const out of [failedWith(convert(h, '--dry-run')), failedWith(convert(h))]) assert.match(lineWith(out, 'archive app/2026-01-01-old'), /already has/);
+  for (const out of [failedWith(await convert(h, '--dry-run')), failedWith(await convert(h))]) assert.match(lineWith(out, 'archive app/2026-01-01-old'), /already has/);
 });
 
 // --- 21. Moves across disks are left for a hand ---
@@ -780,11 +790,11 @@ test('file store: an evidence folder whose name ends in .md or .json is no ledge
 
 // --- 22. A rerun places a ledger by the alias an earlier run saved ---
 
-test('a rerun files an archive copy that names no main under the alias an earlier run saved', (t) => {
+test('a rerun files an archive copy that names no main under the alias an earlier run saved', async (t) => {
   const { h, key, store } = appWorld(t);
   store.aliases.add('app', key);
   store.archive.write('app', '2026-01-02-bare', ledgerText({ slug: 'bare' }));
-  assert.match(lineWith(ok(convert(h)), '2026-01-02-bare'), /^moved/);
+  assert.match(lineWith(ok(await convert(h)), '2026-01-02-bare'), /^moved/);
   assert.equal(store.archive.has(key, '2026-01-02-bare'), true);
 });
 
@@ -800,11 +810,11 @@ for (const storage of ['file', 'sqlite'] as const) {
   });
 }
 
-test('a conversion keeps an alias that names another key, reports the conflict, and exits 1', (t) => {
+test('a conversion keeps an alias that names another key, reports the conflict, and exits 1', async (t) => {
   const { h, app, store } = appWorld(t);
   store.aliases.add('app', 'github.com/me/other');
   store.backlog.write('app', 'x', ledgerText({ slug: 'x', main: app }));
-  assert.match(lineWith(failedWith(convert(h)), 'alias'), /github\.com\/me\/other/);
+  assert.match(lineWith(failedWith(await convert(h)), 'alias'), /github\.com\/me\/other/);
   assert.deepEqual([...store.aliases.read()], [['app', 'github.com/me/other']]);
 });
 
@@ -815,15 +825,14 @@ function twoClones(t: TestContext) {
   const h = home(t);
   writeFileSync(path.join(h, '.claude/ledger.template.md'), readFileSync(path.join(REPO, 'ledger.template.md'), 'utf8'));
   const first = repository(h, path.join(h, 'repos/app'));
-  const second = path.join(h, 'issues/app-b');
-  git(h, h, 'clone', '--quiet', path.join(h, 'remotes/app.git'), second);
+  const second = cloneOf(h, first, path.join(h, 'issues/app-b'));
   return { h, first, second };
 }
 
-test('a backlog task named from two clones of its repo cannot be its own parent', (t) => {
+test('a backlog task named from two clones of its repo cannot be its own parent', async (t) => {
   const { h, first, second } = twoClones(t);
-  ok(ledger(h, first, 'task', 'new', 'shared', '--goal', 'Shared work.'));
-  const ran = ledger(h, first, 'tree', 'add', 'shared', `shared@${second}`);
+  ok(await runInProcess(h, first, 'task', 'new', 'shared', '--goal', 'Shared work.'));
+  const ran = await runInProcess(h, first, 'tree', 'add', 'shared', `shared@${second}`);
   assert.equal(ran.status, 1, ran.stdout);
   assert.match(ran.stderr, /cannot be its own parent/);
 });
@@ -835,67 +844,67 @@ function refusedAsTaken(ran: Ran, slug: string, worktree: string): void {
   assert.ok(ran.stderr.includes(worktree), ran.stderr);
 }
 
-test('a slug that is active in one clone of a repo names no other task in another clone of it', (t) => {
+test('a slug that is active in one clone of a repo names no other task in another clone of it', async (t) => {
   const { h, first, second } = twoClones(t);
   worktreeTask(h, first, { slug: 'epic' });
   const mine = worktreeTask(h, first, { slug: 'x' });
   const loose = path.join(second, '.claude/worktrees/loose');
-  git(h, second, 'worktree', 'add', '--quiet', '-b', 'loose', loose);
-  refusedAsTaken(ledger(h, loose, 'task', 'new', '--here', 'x'), 'x', worktreeOf(first, 'x'));
-  ok(ledger(h, second, 'list'));
-  ok(ledger(h, first, 'tree', 'add', 'epic', 'x'));
+  assert.equal(addWorktree(second, loose, 'loose', 'HEAD'), undefined);
+  refusedAsTaken(await runInProcess(h, loose, 'task', 'new', '--here', 'x'), 'x', worktreeOf(first, 'x'));
+  ok(await runInProcess(h, second, 'list'));
+  ok(await runInProcess(h, first, 'tree', 'add', 'epic', 'x'));
   assert.match(readLedgerFile(mine), /^- parent: epic$/m);
 });
 
-test('a path that is now a clone of another origin has none of the tasks filed under the old key that name it', (t) => {
+test('a path that is now a clone of another origin has none of the tasks filed under the old key that name it', async (t) => {
   const { h, app, store } = appWorld(t);
   store.archive.write('github.com/me/old', '2026-01-01-done', ledgerText({ slug: 'done', main: app }));
   store.backlog.write('github.com/me/old', 'idea', ledgerText({ slug: 'idea', main: app }));
-  const done = ledger(h, app, 'go', 'done');
+  const done = await runInProcess(h, app, 'go', 'done');
   assert.equal(done.status, 2, done.stderr);
-  const idea = ledger(h, app, 'task', 'retire', 'idea');
+  const idea = await runInProcess(h, app, 'task', 'retire', 'idea');
   assert.equal(idea.status, 1, idea.stderr);
   assert.equal(store.backlog.has('github.com/me/old', 'idea'), true);
 });
 
 // --- 25. Archive lists, ledger go and retire follow aliases ---
 
-test('ledger task archive lists the copies kept under an alias of the repo', (t) => {
+test('ledger task archive lists the copies kept under an alias of the repo', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.aliases.add('app', key);
   store.archive.write('app', '2026-01-01-old', ledgerText({ slug: 'old', main: app }));
-  const listed = JSON.parse(ok(ledger(h, app, 'task', 'archive', '--json'))) as { ledgers: { slug: string }[] };
+  const listed = JSON.parse(ok(await runInProcess(h, app, 'task', 'archive', '--json'))) as { ledgers: { slug: string }[] };
   assert.deepEqual(listed.ledgers.map(({ slug }) => slug), ['old']);
 });
 
-test('ledger go starts a backlog task kept under an alias of the repo', (t) => {
+test('ledger go starts a backlog task kept under an alias of the repo', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.aliases.add('app', key);
   store.backlog.write('app', 'idea', ledgerText({ slug: 'idea', main: app }));
-  const started = JSON.parse(ok(ledger(h, app, 'go', 'idea', '--json'))) as { worktree: string };
+  const started = JSON.parse(ok(await runInProcess(h, app, 'go', 'idea', '--json'))) as { worktree: string };
   assert.equal(started.worktree, path.join(app, '.claude/worktrees/idea'));
   assert.equal(store.backlog.has('app', 'idea'), false);
 });
 
-test('ledger task retire of a backlog task kept under an alias archives it under the repo key', (t) => {
+test('ledger task retire of a backlog task kept under an alias archives it under the repo key', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.aliases.add('app', key);
   store.backlog.write('app', 'later', ledgerText({ slug: 'later', main: app }));
-  ok(ledger(h, app, 'task', 'retire', 'later'));
+  ok(await runInProcess(h, app, 'task', 'retire', 'later'));
   assert.deepEqual(store.archive.repos(), [key]);
   assert.equal(store.backlog.has('app', 'later'), false);
 });
 
 // --- 26. An alias that is no repo key stops alias writes ---
 
-test('file store: an alias map with a target that is no repo key refuses alias writes, and a conversion moves nothing', (t) => {
+test('file store: an alias map with a target that is no repo key refuses alias writes, and a conversion moves nothing', async (t) => {
   const { h, app, store } = appWorld(t);
   const file = path.join(h, '.claude/ledger-aliases.json');
   const text = JSON.stringify({ lib: '..' });
   writeFileSync(file, text);
   assert.throws(() => store.aliases.add('app', OTHER), failure(file));
   store.backlog.write('app', 'fix-login', ledgerText({ slug: 'fix-login', main: app }));
-  failedWith(convert(h));
+  failedWith(await convert(h));
   assert.equal(readFileSync(file, 'utf8'), text);
   assert.equal(store.backlog.has('app', 'fix-login'), true);
 });
@@ -948,7 +957,7 @@ function orphanNotes(h: string, store: LedgerStore, storage: Storage): void {
 }
 
 for (const storage of ['file', 'sqlite'] as const) {
-  test(`${storage} store: evidence under a folder name whose ledger is nowhere in the store is kept: no hint, and a conversion counts it kept and exits 0`, { skip: storage === 'sqlite' && noSqlite }, (t) => {
+  test(`${storage} store: evidence under a folder name whose ledger is nowhere in the store is kept: no hint, and a conversion counts it kept and exits 0`, { skip: storage === 'sqlite' && noSqlite }, async (t) => {
     const { h, store } = storeWorld(t, storage);
     orphanNotes(h, store, storage);
     assert.equal(conversionHint(store), undefined);
@@ -956,13 +965,13 @@ for (const storage of ['file', 'sqlite'] as const) {
     assert.deepEqual(plannedMoves(store), [
       { kind: 'repo-ids', from: 'evidence app/2026-01-01-old', to: 'repo address', auto: false, reason: 'notes of a finished task whose ledger is not in the store', accepted: true },
     ]);
-    const out = ok(convert(h));
+    const out = ok(await convert(h));
     assert.doesNotMatch(out, /2026-01-01-old/);
     assert.match(out, kept(1));
     assert.match(out, /^Moved 0 ledgers; left 0 as they are\.$/m);
   });
 
-  test(`${storage} store: evidence with no ledger under a folder name that is an alias of a repo needs a person: the hint counts it, and a conversion exits 1`, { skip: storage === 'sqlite' && noSqlite }, (t) => {
+  test(`${storage} store: evidence with no ledger under a folder name that is an alias of a repo needs a person: the hint counts it, and a conversion exits 1`, { skip: storage === 'sqlite' && noSqlite }, async (t) => {
     const { h, key, store } = appWorld(t, storage);
     store.aliases.add('app', key);
     orphanNotes(h, store, storage);
@@ -976,11 +985,11 @@ for (const storage of ['file', 'sqlite'] as const) {
         reason: `notes of a finished task whose ledger is not in the store, of the repo ${repoLabel(key)} (${key}); move them by hand to ${store.archive.evidenceLocation(key, '2026-01-01-old')}`,
       },
     ]);
-    assert.match(lineWith(failedWith(convert(h)), '2026-01-01-old'), /^left evidence app\/2026-01-01-old: /);
+    assert.match(lineWith(failedWith(await convert(h)), '2026-01-01-old'), /^left evidence app\/2026-01-01-old: /);
   });
 }
 
-test('the hint counts a backlog and an active ledger whose repo folder is gone, and not an archive copy whose repo folder is gone', (t) => {
+test('the hint counts a backlog and an active ledger whose repo folder is gone, and not an archive copy whose repo folder is gone', async (t) => {
   const { h, store } = storeWorld(t);
   const gone = path.join(h, 'old/app');
   store.backlog.write('app', 'later', ledgerText({ slug: 'later', main: gone }));
@@ -992,12 +1001,12 @@ test('the hint counts a backlog and an active ledger whose repo folder is gone, 
     { kind: 'repo-ids', from: 'active app/busy', to: 'repo address', auto: false, reason: `its repo folder ${gone} is gone` },
     { kind: 'repo-ids', from: 'archive app/2026-01-01-done', to: 'repo address', auto: false, reason: `its repo folder ${gone} is gone`, accepted: true },
   ]);
-  const out = failedWith(convert(h));
+  const out = failedWith(await convert(h));
   assert.match(out, kept(1));
   assert.match(out, /^Moved 0 ledgers; left 2 as they are\.$/m);
 });
 
-test('an archive copy whose main is a folder that is no git repo needs a person: the hint counts it, and a conversion exits 1', (t) => {
+test('an archive copy whose main is a folder that is no git repo needs a person: the hint counts it, and a conversion exits 1', async (t) => {
   const { h, store } = storeWorld(t);
   const plain = path.join(h, 'work/plain');
   mkdirSync(plain, { recursive: true });
@@ -1006,7 +1015,7 @@ test('an archive copy whose main is a folder that is no git repo needs a person:
   assert.deepEqual(plannedMoves(store), [
     { kind: 'repo-ids', from: 'archive plain/2026-01-01-done', to: 'repo address', auto: false, reason: `its repo folder ${plain} is no longer a git repo, or git did not answer` },
   ]);
-  failedWith(convert(h));
+  failedWith(await convert(h));
 });
 
 test('an archive copy whose main is on a disk that is not mounted, or cannot be read, needs a person', (t) => {
@@ -1047,25 +1056,25 @@ test('session-start runs no git for an archive copy whose repo folder is gone', 
   assert.doesNotMatch(readFileSync(calls, 'utf8'), new RegExp(gone.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 });
 
-test('evidence with no ledger under a folder name whose other task moves to a repo in the same run needs a person, in the run as in a later --pending', (t) => {
+test('evidence with no ledger under a folder name whose other task moves to a repo in the same run needs a person, in the run as in a later --pending', async (t) => {
   const { h, app, key, store } = appWorld(t);
   orphanNotes(h, store, 'file');
   store.backlog.write('app', 'next', ledgerText({ slug: 'next', main: app }));
   const reason = `notes of a finished task whose ledger is not in the store, of the repo ${repoLabel(key)} (${key}); move them by hand to ${store.archive.evidenceLocation(key, '2026-01-01-old')}`;
   const planned = plannedMoves(store).find(({ from }) => from === 'evidence app/2026-01-01-old');
   assert.deepEqual(planned, { kind: 'repo-ids', from: 'evidence app/2026-01-01-old', to: 'repo address', auto: false, reason });
-  assert.equal(lineWith(failedWith(convert(h)), '2026-01-01-old'), `left evidence app/2026-01-01-old: ${reason}`);
+  assert.equal(lineWith(failedWith(await convert(h)), '2026-01-01-old'), `left evidence app/2026-01-01-old: ${reason}`);
   assert.deepEqual(plannedMoves(store), [planned]);
 });
 
-test('the hint names an alias conflict the conversion finds, though the only ledger under the folder name is kept', (t) => {
+test('the hint names an alias conflict the conversion finds, though the only ledger under the folder name is kept', async (t) => {
   const { h, app, store } = appWorld(t);
   store.aliases.add('app', OTHER);
   store.archive.write('app', '2026-01-01-done', ledgerText({ slug: 'done', main: path.join(h, 'old/app') }));
   const live = legacyWorktreeLedger(h, app, 'live');
   writeOldTaskList(h, [{ ...backlogEntry(store, 'app', 'live', app), status: 'active', path: live }]);
   assert.equal(conversionHint(store), 'The folder name app is an alias of one repo while a task of it is in another; run `ledger store migrate --repo-ids` to see it.');
-  failedWith(convert(h));
+  failedWith(await convert(h));
 });
 
 test('the hint reads no task list when nothing under a folder name is an archive copy or evidence, as nothing else can be kept', (t) => {
@@ -1080,7 +1089,7 @@ test('the hint reads no task list when nothing under a folder name is an archive
   assert.equal(reads, 1);
 });
 
-test('an archive copy whose main line is . or a path with a note is read by the path: kept when unknown or gone, moved when it is a repo', (t) => {
+test('an archive copy whose main line is . or a path with a note is read by the path: kept when unknown or gone, moved when it is a repo', async (t) => {
   const { h, app, key, store } = appWorld(t);
   const gone = path.join(h, 'repos/netinfo');
   store.archive.write('app', '2026-01-01-here', ledgerText({ slug: 'here', main: `${app} (lib fork clone; moved here, operator option 1)` }));
@@ -1091,7 +1100,7 @@ test('an archive copy whose main line is . or a path with a note is read by the 
     ['archive jev/2026-01-02-dot', 'its saved main checkout "." is a relative path, so its repo folder cannot be recovered'],
     ['archive netinfo/2026-01-03-noted', `its repo folder ${gone} is gone`],
   ]);
-  const out = ok(convert(h));
+  const out = ok(await convert(h));
   assert.match(lineWith(out, '2026-01-01-here'), /^moved archive app\/2026-01-01-here to /);
   assert.equal(store.archive.has(key, '2026-01-01-here'), true);
   assert.match(out, kept(2));
@@ -1101,7 +1110,7 @@ test('an archive copy whose main line is . or a path with a note is read by the 
 
 // --- 28. A storage switch keeps every alias as it is ---
 
-test('store migrate --to sqlite stops, with nothing copied, when the database has the alias with another key', { skip: noSqlite }, (t) => {
+test('store migrate --to sqlite stops, with nothing copied, when the database has the alias with another key', { skip: noSqlite }, async (t) => {
   const h = home(t);
   const files = fileStore(ledgerPaths(h));
   files.aliases.add('app', OTHER);
@@ -1109,7 +1118,7 @@ test('store migrate --to sqlite stops, with nothing copied, when the database ha
   const before = sqliteStore({ home: h });
   before.aliases.add('app', 'github.com/me/other');
   before.close?.();
-  const out = needsOperatorWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite'));
+  const out = needsOperatorWith(await runInProcess(h, h, 'store', 'migrate', '--to', 'sqlite'));
   assert.match(lineWith(out, 'alias'), /github\.com\/me\/other/);
   const after = sqliteStore({ home: h });
   t.after(() => after.close?.());
@@ -1118,7 +1127,7 @@ test('store migrate --to sqlite stops, with nothing copied, when the database ha
   assert.equal(existsSync(path.join(h, '.claude/ledger-settings.json')), false);
 });
 
-test('store migrate --to sqlite stops before it copies a ledger when the database refuses alias writes', { skip: noSqlite }, (t) => {
+test('store migrate --to sqlite stops before it copies a ledger when the database refuses alias writes', { skip: noSqlite }, async (t) => {
   const h = home(t);
   const files = fileStore(ledgerPaths(h));
   files.aliases.add('app', OTHER);
@@ -1127,7 +1136,7 @@ test('store migrate --to sqlite stops before it copies a ledger when the databas
   const db = sqliteDb(h);
   db.exec(`INSERT INTO aliases VALUES ('lib', '..')`);
   db.close();
-  needsOperatorWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite'));
+  needsOperatorWith(await runInProcess(h, h, 'store', 'migrate', '--to', 'sqlite'));
   const after = sqliteStore({ home: h });
   t.after(() => after.close?.());
   assert.equal(after.backlog.has(OTHER, 'x'), false);
@@ -1137,19 +1146,20 @@ test('store migrate --to sqlite stops before it copies a ledger when the databas
 
 /** A git repo at `main` with one commit and no remote, so its path is its key. */
 function localRepo(h: string, main: string): string {
+  if (!isReal()) return fakeInit(fake, main);
   mkdirSync(main, { recursive: true });
   git(h, main, 'init', '--quiet', '-b', 'main');
   git(h, main, 'commit', '--quiet', '--allow-empty', '-m', 'first');
   return main;
 }
 
-test('an archive copy that names no main and that no record places is kept, and its folder name gets no alias', (t) => {
+test('an archive copy that names no main and that no record places is kept, and its folder name gets no alias', async (t) => {
   const h = home(t);
   const renamed = repository(h, path.join(h, 'repos/app-renamed'));
   const store = fileStore(ledgerPaths(h));
   store.backlog.write('app', 'x', ledgerText({ slug: 'x', main: renamed }));
   store.archive.write('app', '2026-01-01-bare', ledgerText({ slug: 'bare' }));
-  const out = ok(convert(h));
+  const out = ok(await convert(h));
   assert.match(lineWith(out, 'backlog app/x'), /^moved/);
   assert.doesNotMatch(out, /2026-01-01-bare/);
   assert.match(out, kept(1));
@@ -1169,31 +1179,31 @@ function ambiguousWorld(t: TestContext) {
   return world;
 }
 
-test('an archive copy that names no main, whose folder name fits two checkouts, stays, its folder name gets no alias, and the run exits 6, also in a dry run', (t) => {
+test('an archive copy that names no main, whose folder name fits two checkouts, stays, its folder name gets no alias, and the run exits 6, also in a dry run', async (t) => {
   const { h, store } = ambiguousWorld(t);
-  assert.match(lineWith(needsOperatorWith(convert(h, '--dry-run')), '2026-01-01-bare'), /^left .*ambiguous/);
-  const out = needsOperatorWith(convert(h));
+  assert.match(lineWith(needsOperatorWith(await convert(h, '--dry-run')), '2026-01-01-bare'), /^left .*ambiguous/);
+  const out = needsOperatorWith(await convert(h));
   assert.match(lineWith(out, '2026-01-01-bare'), /^left .*ambiguous/);
   assert.equal(store.archive.has('app', '2026-01-01-bare'), true);
   assert.equal(store.aliases.read().get('app'), undefined);
 });
 
-test('an archive copy whose folder name fits two checkouts is not moved by an alias saved before', (t) => {
+test('an archive copy whose folder name fits two checkouts is not moved by an alias saved before', async (t) => {
   const { h, key, store } = ambiguousWorld(t);
   store.aliases.add('app', key);
-  assert.match(lineWith(needsOperatorWith(convert(h)), '2026-01-01-bare'), /^left .*ambiguous/);
+  assert.match(lineWith(needsOperatorWith(await convert(h)), '2026-01-01-bare'), /^left .*ambiguous/);
   assert.equal(store.archive.has('app', '2026-01-01-bare'), true);
 });
 
 for (const storage of ['file', 'sqlite'] as const) {
   for (const [place, name, keep] of [['backlog', 'foo', false], ['archive', '2026-01-01-foo', true]] as const) {
-    test(`${storage} store: a ${place} ledger whose own main is gone ${keep ? 'is kept and the run exits 0' : 'stays and the run exits 1'}, and its folder name gets no alias, in the dry run as in the run`, { skip: storage === 'sqlite' && noSqlite }, (t) => {
+    test(`${storage} store: a ${place} ledger whose own main is gone ${keep ? 'is kept and the run exits 0' : 'stays and the run exits 1'}, and its folder name gets no alias, in the dry run as in the run`, { skip: storage === 'sqlite' && noSqlite }, async (t) => {
       const { h, app, key, store } = appWorld(t, storage);
       const gone = path.join(h, 'old/app');
       store.backlog.write('app', 'bar', ledgerText({ slug: 'bar', main: app }));
       store[place].write('app', name, ledgerText({ slug: 'foo', main: gone }));
       const finish = keep ? ok : failedWith;
-      for (const out of [finish(convert(h, '--dry-run')), finish(convert(h))]) {
+      for (const out of [finish(await convert(h, '--dry-run')), finish(await convert(h))]) {
         if (keep) assert.match(out, kept(1));
         else assert.equal(lineWith(out, `${place} app/${name}`), `left ${place} app/${name}: its repo folder ${gone} is gone`);
         assert.match(lineWith(out, 'alias'), /^kept no alias for app/);
@@ -1207,11 +1217,11 @@ for (const storage of ['file', 'sqlite'] as const) {
 
 // --- 30. An alias only for what moved, planned as the run does it ---
 
-test('a folder name whose only ledger conflicts in the target gets no alias', (t) => {
+test('a folder name whose only ledger conflicts in the target gets no alias', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.backlog.write('app', 'x', ledgerText({ slug: 'x', main: app }));
   store.backlog.write(key, 'x', ledgerText({ slug: 'x', main: app, goal: 'Newer.' }));
-  for (const out of [failedWith(convert(h, '--dry-run')), failedWith(convert(h))]) assert.doesNotMatch(out, /alias/);
+  for (const out of [failedWith(await convert(h, '--dry-run')), failedWith(await convert(h))]) assert.doesNotMatch(out, /alias/);
   assert.deepEqual([...store.aliases.read()], []);
 });
 
@@ -1219,11 +1229,11 @@ for (const [what, text] of [
   ['a damaged alias map', '{ not json'],
   ['an alias map with a target that is no repo key', JSON.stringify({ lib: '..' })],
 ] as const) {
-  test(`a dry run with ${what} refuses as the run does, and plans no move`, (t) => {
+  test(`a dry run with ${what} refuses as the run does, and plans no move`, async (t) => {
     const { h, app, store } = appWorld(t);
     writeFileSync(path.join(h, '.claude/ledger-aliases.json'), text);
     store.backlog.write('app', 'x', ledgerText({ slug: 'x', main: app }));
-    const [planned, done] = [failedWith(convert(h, '--dry-run')), failedWith(convert(h))];
+    const [planned, done] = [failedWith(await convert(h, '--dry-run')), failedWith(await convert(h))];
     for (const out of [planned, done]) assert.doesNotMatch(out, /^(would move|moved) /m);
     assert.equal(planned.split('\n').slice(1).join('\n'), done.split('\n').slice(1).join('\n'));
     assert.equal(store.backlog.has('app', 'x'), true);
@@ -1243,18 +1253,18 @@ function copyMovedWithoutEvidence(t: TestContext) {
   return world;
 }
 
-test('a conversion moves evidence a stopped run left beside the copy it moved, when its folder name is an alias of the key', (t) => {
+test('a conversion moves evidence a stopped run left beside the copy it moved, when its folder name is an alias of the key', async (t) => {
   const { h, key, store } = copyMovedWithoutEvidence(t);
   store.aliases.add('app', key);
-  const out = ok(convert(h));
+  const out = ok(await convert(h));
   assert.match(lineWith(out, '2026-01-01-old'), /^moved evidence/);
   assert.deepEqual(store.archive.evidenceFiles(key, '2026-01-01-old'), ['red.txt']);
   assert.equal(store.archive.nameTaken('app', '2026-01-01-old'), false);
 });
 
-test('evidence beside a copy moved before its folder name became an alias of the key is left to move by hand, and gets no alias', (t) => {
+test('evidence beside a copy moved before its folder name became an alias of the key is left to move by hand, and gets no alias', async (t) => {
   const { h, key, store } = copyMovedWithoutEvidence(t);
-  assert.match(lineWith(failedWith(convert(h)), 'evidence app/2026-01-01-old'), /^left .*move it by hand/);
+  assert.match(lineWith(failedWith(await convert(h)), 'evidence app/2026-01-01-old'), /^left .*move it by hand/);
   assert.deepEqual(store.archive.evidenceFiles(key, '2026-01-01-old'), []);
   assert.equal(store.archive.nameTaken('app', '2026-01-01-old'), true);
   assert.deepEqual([...store.aliases.read()], []);
@@ -1273,16 +1283,16 @@ test('an alias whose target is a folder name is ignored, and no alias is made to
 
 // --- 32. Tree edits keep two clones' worktree tasks apart ---
 
-test('tree add of an active task named from another clone of the repo lists the one task once, and remove from either clone removes it', (t) => {
+test('tree add of an active task named from another clone of the repo lists the one task once, and remove from either clone removes it', async (t) => {
   const { h, first, second } = twoClones(t);
   const epic = worktreeTask(h, first, { slug: 'epic' });
   const x = worktreeTask(h, first, { slug: 'x' });
   const childLines = (): string[] => readLedgerFile(epic).split('\n').filter((line) => /^- x\b/.test(line));
-  ok(ledger(h, second, 'tree', 'add', `epic@${first}`, 'x'));
-  ok(ledger(h, first, 'tree', 'add', 'epic', 'x'));
+  ok(await runInProcess(h, second, 'tree', 'add', `epic@${first}`, 'x'));
+  ok(await runInProcess(h, first, 'tree', 'add', 'epic', 'x'));
   assert.deepEqual(childLines(), [`- x @ ${second}`]);
   assert.match(readLedgerFile(x), /- parent: epic @ /);
-  ok(ledger(h, first, 'tree', 'remove', 'epic', 'x'));
+  ok(await runInProcess(h, first, 'tree', 'remove', 'epic', 'x'));
   assert.deepEqual(childLines(), []);
   assert.doesNotMatch(readLedgerFile(x), /- parent:/);
 });
@@ -1306,10 +1316,10 @@ test('sqlite store: an evidence file under an evidence link is never written thr
 
 // --- 34. Slugs that name no folder of their own ---
 
-test('ledger go refuses ., .. and a slug that starts with a dot', (t) => {
+test('ledger go refuses ., .. and a slug that starts with a dot', async (t) => {
   const { h, app } = appWorld(t);
   for (const slug of ['.', '..', '.hidden']) {
-    const ran = ledger(h, app, 'go', slug);
+    const ran = await runInProcess(h, app, 'go', slug);
     assert.equal(ran.status, 1, ran.stderr);
     assert.match(ran.stderr, /is not a slug/);
   }
@@ -1317,20 +1327,20 @@ test('ledger go refuses ., .. and a slug that starts with a dot', (t) => {
 
 // --- 35. Aliases in show and task new ---
 
-test('ledger show finds a ledger left under an alias of the repo, by --repo with the key and from the checkout', (t) => {
+test('ledger show finds a ledger left under an alias of the repo, by --repo with the key and from the checkout', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.aliases.add('app', key);
   store.backlog.write('app', 'left', 'left under app\n');
-  assert.equal(ok(ledger(h, h, 'show', 'left', '--repo', key)), storedText('left under app\n'));
-  assert.equal(ok(ledger(h, app, 'show', 'left')), storedText('left under app\n'));
+  assert.equal(ok(await runInProcess(h, h, 'show', 'left', '--repo', key)), storedText('left under app\n'));
+  assert.equal(ok(await runInProcess(h, app, 'show', 'left')), storedText('left under app\n'));
 });
 
-test('ledger task new refuses a slug a backlog ledger has under an alias of the repo', (t) => {
+test('ledger task new refuses a slug a backlog ledger has under an alias of the repo', async (t) => {
   const { h, app, key, store } = appWorld(t);
   writeFileSync(path.join(h, '.claude/ledger.template.md'), readFileSync(path.join(REPO, 'ledger.template.md'), 'utf8'));
   store.aliases.add('app', key);
   store.backlog.write('app', 'idea', ledgerText({ slug: 'idea', main: app }));
-  const ran = ledger(h, app, 'task', 'new', 'idea', '--goal', 'Again.');
+  const ran = await runInProcess(h, app, 'task', 'new', 'idea', '--goal', 'Again.');
   assert.equal(ran.status, 1, ran.stdout);
   assert.match(ran.stderr, /already exists/);
   assert.equal(store.backlog.has(key, 'idea'), false);
@@ -1345,13 +1355,13 @@ const OLD_SCHEMA = `
 `;
 
 for (const to of ['sqlite', 'file'] as const) {
-  test(`store migrate --to ${to} --dry-run adds no table to a database from before the alias table`, { skip: noSqlite }, (t) => {
+  test(`store migrate --to ${to} --dry-run adds no table to a database from before the alias table`, { skip: noSqlite }, async (t) => {
     const h = home(t);
     if (to === 'file') useSqlite(h);
     const db = sqliteDb(h);
     db.exec(OLD_SCHEMA);
     db.close();
-    ok(ledger(h, h, 'store', 'migrate', '--to', to, '--dry-run'));
+    ok(await runInProcess(h, h, 'store', 'migrate', '--to', to, '--dry-run'));
     const check = sqliteDb(h);
     const tables = check.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all();
     check.close();
@@ -1381,18 +1391,18 @@ test('store migrate --to sqlite that fails removes the aliases it added, and kee
 
 // --- 38. An old task list entry counts as a ledger an earlier run moved only when it is surely that ledger's ---
 
-test('a stale old task list entry is not taken for a ledger of its name that has an entry of its own, so no alias is made', (t) => {
+test('a stale old task list entry is not taken for a ledger of its name that has an entry of its own, so no alias is made', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.backlog.write(key, 'x', ledgerText({ slug: 'x', main: app, goal: 'Unrelated.' }));
   const own = { ...backlogEntry(store, key, 'x', app), created: '2026-02-01T00:00:00.000Z' };
   writeOldTaskList(h, [backlogEntry(store, 'app', 'x', app), own]);
-  ok(convert(h));
+  ok(await convert(h));
   assert.deepEqual([...store.aliases.read()], []);
 });
 
 // --- 39. Leftover evidence is planned before anything moves ---
 
-test('evidence left under one folder name is not attached to a copy this run moves from another, in a dry run and in the run alike', (t) => {
+test('evidence left under one folder name is not attached to a copy this run moves from another, in a dry run and in the run alike', async (t) => {
   const h = home(t);
   const b = repository(h, path.join(h, 'repos/b'));
   const store = fileStore(ledgerPaths(h));
@@ -1400,13 +1410,13 @@ test('evidence left under one folder name is not attached to a copy this run mov
   const stray = store.archive.evidenceLocation('b', '2026-01-01-old');
   mkdirSync(stray, { recursive: true });
   writeFileSync(path.join(stray, 'red.txt'), 'failing\n');
-  const planned = failedWith(convert(h, '--dry-run'));
-  const done = failedWith(convert(h));
+  const planned = failedWith(await convert(h, '--dry-run'));
+  const done = failedWith(await convert(h));
   for (const out of [planned, done]) assert.equal(lineWith(out, 'evidence b/2026-01-01-old'), 'left evidence b/2026-01-01-old: notes of a finished task, while a ledger of its name is under a; move them by hand beside it if they are its notes');
   assert.equal(store.archive.has(repoKeyOf(b), '2026-01-01-old'), true);
   assert.deepEqual(store.archive.evidenceFiles(repoKeyOf(b), '2026-01-01-old'), []);
   assert.equal(existsSync(path.join(stray, 'red.txt')), true);
-  const rerun = needsOperatorWith(convert(h));
+  const rerun = needsOperatorWith(await convert(h));
   assert.match(lineWith(rerun, 'evidence b/2026-01-01-old'), /^left evidence b\/2026-01-01-old: ambiguous/);
   assert.deepEqual(store.archive.evidenceFiles(repoKeyOf(b), '2026-01-01-old'), []);
   assert.equal(existsSync(path.join(stray, 'red.txt')), true);
@@ -1415,12 +1425,12 @@ test('evidence left under one folder name is not attached to a copy this run mov
 
 // --- 40. A same-key conflict beside a move ---
 
-test('a folder name with one ledger the key already has and one that moves still becomes an alias, and the run exits 1', (t) => {
+test('a folder name with one ledger the key already has and one that moves still becomes an alias, and the run exits 1', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.backlog.write('app', 'x', ledgerText({ slug: 'x', main: app }));
   store.backlog.write('app', 'y', ledgerText({ slug: 'y', main: app }));
   store.backlog.write(key, 'x', ledgerText({ slug: 'x', main: app, goal: 'Already here.' }));
-  const out = failedWith(convert(h));
+  const out = failedWith(await convert(h));
   assert.match(lineWith(out, 'backlog app/x'), /already has x/);
   assert.match(lineWith(out, 'backlog app/y'), /^moved/);
   assert.deepEqual([...store.aliases.read()], [['app', key]]);
@@ -1445,27 +1455,27 @@ test('sqlite store: an evidence link under an evidence link restored before it i
 
 // --- 42. A shared backlog parent keeps each clone's worktree child apart ---
 
-test('an active child named from either clone of the repo has one line under a backlog parent, which names the clone of its worktree', (t) => {
+test('an active child named from either clone of the repo has one line under a backlog parent, which names the clone of its worktree', async (t) => {
   const { h, first, second } = twoClones(t);
-  ok(ledger(h, first, 'task', 'new', 'epic', '--goal', 'Shared work.'));
+  ok(await runInProcess(h, first, 'task', 'new', 'epic', '--goal', 'Shared work.'));
   const mine = worktreeTask(h, first, { slug: 'x' });
   const store = fileStore(ledgerPaths(h));
   const childLines = (): string[] => (store.backlog.read(repoKeyOf(first), 'epic')?.text ?? '').split('\n').filter((line) => /^- x\b/.test(line));
-  ok(ledger(h, first, 'tree', 'add', 'epic', 'x'));
-  ok(ledger(h, second, 'tree', 'add', 'epic', 'x'));
+  ok(await runInProcess(h, first, 'tree', 'add', 'epic', 'x'));
+  ok(await runInProcess(h, second, 'tree', 'add', 'epic', 'x'));
   assert.deepEqual(childLines(), [`- x @ ${first}`]);
   assert.match(readLedgerFile(mine), /- parent: epic\n/);
-  ok(ledger(h, second, 'tree', 'remove', 'epic', 'x'));
+  ok(await runInProcess(h, second, 'tree', 'remove', 'epic', 'x'));
   assert.deepEqual(childLines(), []);
 });
 
 // --- 43. ledger go checks the slug of the child it starts ---
 
-test('ledger go <parent> refuses a child whose slug starts with a dot, and makes no worktree for it', (t) => {
+test('ledger go <parent> refuses a child whose slug starts with a dot, and makes no worktree for it', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.backlog.write(key, 'epic', ledgerText({ slug: 'epic', main: app, children: ['- .hidden'] }));
   store.backlog.write(key, '.hidden', ledgerText({ slug: '.hidden', main: app, parent: 'epic' }));
-  const ran = ledger(h, app, 'go', 'epic');
+  const ran = await runInProcess(h, app, 'go', 'epic');
   assert.equal(ran.status, 1, ran.stdout);
   assert.match(ran.stderr, /"\.hidden" is not a slug/);
   assert.equal(existsSync(path.join(app, '.claude/worktrees/.hidden')), false);
@@ -1473,18 +1483,18 @@ test('ledger go <parent> refuses a child whose slug starts with a dot, and makes
 
 // --- 44. ledger show --repo: an exact key or alias beats a label ---
 
-test('ledger show --repo with an alias finds its repo, though two keys have that label', (t) => {
+test('ledger show --repo with an alias finds its repo, though two keys have that label', async (t) => {
   const { h, key, store } = appWorld(t);
   assert.equal(repoLabel(key), 'app');
   store.aliases.add('app', key);
   store.backlog.write(key, 'left', 'left under the key\n');
   store.backlog.write(path.join(h, 'elsewhere/app'), 'other', 'other\n');
-  assert.equal(ok(ledger(h, h, 'show', 'left', '--repo', 'app')), storedText('left under the key\n'));
+  assert.equal(ok(await runInProcess(h, h, 'show', 'left', '--repo', 'app')), storedText('left under the key\n'));
 });
 
 // --- 45. A storage switch dry run refuses what the run refuses ---
 
-test('store migrate --to sqlite --dry-run stops, like the run, when the database refuses alias writes', { skip: noSqlite }, (t) => {
+test('store migrate --to sqlite --dry-run stops, like the run, when the database refuses alias writes', { skip: noSqlite }, async (t) => {
   const h = home(t);
   const files = fileStore(ledgerPaths(h));
   files.aliases.add('app', OTHER);
@@ -1494,12 +1504,12 @@ test('store migrate --to sqlite --dry-run stops, like the run, when the database
   db.exec(`INSERT INTO aliases VALUES ('lib', '..')`);
   db.close();
   for (const args of [['--dry-run'], []]) {
-    const out = needsOperatorWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite', ...args));
+    const out = needsOperatorWith(await runInProcess(h, h, 'store', 'migrate', '--to', 'sqlite', ...args));
     assert.match(lineWith(out, 'stopped'), /lib/);
   }
 });
 
-test('store migrate --to sqlite stops with exit 6, for a person to fix it, also as a dry run, when the alias file it copies from cannot be read', { skip: noSqlite || process.platform === 'win32' || process.getuid?.() === 0 }, (t) => {
+test('store migrate --to sqlite stops with exit 6, for a person to fix it, also as a dry run, when the alias file it copies from cannot be read', { skip: noSqlite || process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
   const h = home(t);
   const files = fileStore(ledgerPaths(h));
   files.aliases.add('app', OTHER);
@@ -1507,7 +1517,7 @@ test('store migrate --to sqlite stops with exit 6, for a person to fix it, also 
   const aliasFile = path.join(h, '.claude/ledger-aliases.json');
   chmodSync(aliasFile, 0o000);
   for (const args of [['--dry-run'], []]) {
-    const out = needsOperatorWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite', ...args));
+    const out = needsOperatorWith(await runInProcess(h, h, 'store', 'migrate', '--to', 'sqlite', ...args));
     assert.match(lineWith(out, 'stopped'), /alias/);
   }
   const after = sqliteStore({ home: h });
@@ -1515,12 +1525,12 @@ test('store migrate --to sqlite stops with exit 6, for a person to fix it, also 
   assert.equal(after.backlog.has(OTHER, 'x'), false);
 });
 
-test('store migrate --to sqlite stops with exit 6 before it makes the database, when the alias file it copies from is damaged', { skip: noSqlite }, (t) => {
+test('store migrate --to sqlite stops with exit 6 before it makes the database, when the alias file it copies from is damaged', { skip: noSqlite }, async (t) => {
   const h = home(t);
   fileStore(ledgerPaths(h)).backlog.write(OTHER, 'x', 'x\n');
   writeFileSync(path.join(h, '.claude/ledger-aliases.json'), '{ "app": ');
 
-  const out = needsOperatorWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite'));
+  const out = needsOperatorWith(await runInProcess(h, h, 'store', 'migrate', '--to', 'sqlite'));
 
   assert.match(lineWith(out, 'stopped'), /alias/);
   assert.equal(existsSync(sqliteFile(h)), false, 'an empty database was left behind');
@@ -1546,26 +1556,26 @@ test('sqlite store: an evidence link whose name holds a backslash is restored be
 
 // --- 47. A backlog parent names the clone of each worktree child ---
 
-test('ledger go of a backlog child of a backlog parent names its clone in the child line', (t) => {
+test('ledger go of a backlog child of a backlog parent names its clone in the child line', async (t) => {
   const { h, first } = twoClones(t);
-  ok(ledger(h, first, 'task', 'new', 'epic', '--goal', 'Shared work.'));
-  ok(ledger(h, first, 'task', 'new', 'x', '--goal', 'One part.'));
-  ok(ledger(h, first, 'tree', 'add', 'epic', 'x'));
+  ok(await runInProcess(h, first, 'task', 'new', 'epic', '--goal', 'Shared work.'));
+  ok(await runInProcess(h, first, 'task', 'new', 'x', '--goal', 'One part.'));
+  ok(await runInProcess(h, first, 'tree', 'add', 'epic', 'x'));
   const childLines = (): string[] => (fileStore(ledgerPaths(h)).backlog.read(repoKeyOf(first), 'epic')?.text ?? '').split('\n').filter((line) => /^- x\b/.test(line));
   assert.deepEqual(childLines(), ['- x']);
-  ok(ledger(h, first, 'go', 'x'));
+  ok(await runInProcess(h, first, 'go', 'x'));
   assert.equal(childLines().length, 1);
   assert.ok(childLines()[0].startsWith(`- x @ ${first} (started `), childLines()[0]);
 });
 
-test('tree add refuses a worktree child of a backlog parent in a clone whose path has whitespace, and writes neither ledger', (t) => {
+test('tree add refuses a worktree child of a backlog parent in a clone whose path has whitespace, and writes neither ledger', async (t) => {
   const h = home(t);
   writeFileSync(path.join(h, '.claude/ledger.template.md'), readFileSync(path.join(REPO, 'ledger.template.md'), 'utf8'));
   const spaced = repository(h, path.join(h, 'repos/my app'));
-  ok(ledger(h, spaced, 'task', 'new', 'epic', '--goal', 'Shared work.'));
+  ok(await runInProcess(h, spaced, 'task', 'new', 'epic', '--goal', 'Shared work.'));
   const child = worktreeTask(h, spaced, { slug: 'x' });
   const before = readFileSync(child, 'utf8');
-  const ran = ledger(h, spaced, 'tree', 'add', 'epic', 'x');
+  const ran = await runInProcess(h, spaced, 'tree', 'add', 'epic', 'x');
   assert.equal(ran.status, 1, ran.stdout);
   assert.match(ran.stderr, /whitespace/);
   assert.equal(readFileSync(child, 'utf8'), before);
@@ -1574,25 +1584,25 @@ test('tree add refuses a worktree child of a backlog parent in a clone whose pat
 
 // --- 48. ledger show searches the repo key and its aliases together ---
 
-test('ledger show prefers a backlog ledger under an alias to an archive copy under the key', (t) => {
+test('ledger show prefers a backlog ledger under an alias to an archive copy under the key', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.aliases.add('app', key);
   store.backlog.write('app', 'x', 'in the backlog\n');
   store.archive.write(key, '2026-01-01-x', 'archived\n');
-  assert.equal(ok(ledger(h, app, 'show', 'x')), storedText('in the backlog\n'));
+  assert.equal(ok(await runInProcess(h, app, 'show', 'x')), storedText('in the backlog\n'));
 });
 
-test('ledger show picks the newest archive copy across the key and its aliases', (t) => {
+test('ledger show picks the newest archive copy across the key and its aliases', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.aliases.add('app', key);
   store.archive.write(key, '2026-01-01-x', 'older\n');
   store.archive.write('app', '2026-02-01-x', 'newer\n');
-  assert.equal(ok(ledger(h, app, 'show', 'x')), storedText('newer\n'));
+  assert.equal(ok(await runInProcess(h, app, 'show', 'x')), storedText('newer\n'));
 });
 
 // --- 49. A storage switch checks the target's aliases even when it adds none ---
 
-test('store migrate --to sqlite stops when the database refuses alias writes, though the files hold no alias', { skip: noSqlite }, (t) => {
+test('store migrate --to sqlite stops when the database refuses alias writes, though the files hold no alias', { skip: noSqlite }, async (t) => {
   const h = home(t);
   fileStore(ledgerPaths(h)).backlog.write(OTHER, 'x', 'x\n');
   sqliteStore({ home: h }).close?.();
@@ -1600,24 +1610,24 @@ test('store migrate --to sqlite stops when the database refuses alias writes, th
   db.exec(`INSERT INTO aliases VALUES ('lib', '..')`);
   db.close();
   for (const args of [['--dry-run'], []]) {
-    const out = needsOperatorWith(ledger(h, h, 'store', 'migrate', '--to', 'sqlite', ...args));
+    const out = needsOperatorWith(await runInProcess(h, h, 'store', 'migrate', '--to', 'sqlite', ...args));
     assert.match(lineWith(out, 'stopped'), /lib/);
   }
 });
 
 // --- 50. A SQLite ledger name may end in .md ---
 
-test('sqlite store: a rerun records the alias of a ledger named fix.md that an earlier run moved', { skip: noSqlite }, (t) => {
+test('sqlite store: a rerun records the alias of a ledger named fix.md that an earlier run moved', { skip: noSqlite }, async (t) => {
   const { h, app, key, store } = appWorld(t, 'sqlite');
   store.backlog.write(key, 'fix.md', ledgerText({ slug: 'fix.md', main: app }));
   writeOldTaskList(h, [backlogEntry(store, 'app', 'fix.md', app)], 'sqlite');
-  ok(convert(h));
+  ok(await convert(h));
   assert.deepEqual([...store.aliases.read()], [['app', key]]);
 });
 
 // --- 52. Stray evidence joins a moved copy only from an alias of its key ---
 
-test('a rerun leaves evidence of a folder name that is no alias beside a copy moved from another folder name, and exits 1', (t) => {
+test('a rerun leaves evidence of a folder name that is no alias beside a copy moved from another folder name, and exits 1', async (t) => {
   const h = home(t);
   const b = repository(h, path.join(h, 'repos/b'));
   const c = repository(h, path.join(h, 'repos/c'));
@@ -1627,9 +1637,9 @@ test('a rerun leaves evidence of a folder name that is no alias beside a copy mo
   const stray = store.archive.evidenceLocation('b', '2026-01-01-old');
   mkdirSync(stray, { recursive: true });
   writeFileSync(path.join(stray, 'red.txt'), 'failing\n');
-  failedWith(convert(h));
+  failedWith(await convert(h));
   assert.deepEqual([...store.aliases.read()], []);
-  assert.match(lineWith(failedWith(convert(h)), 'evidence b/2026-01-01-old'), /^left .*move it by hand/);
+  assert.match(lineWith(failedWith(await convert(h)), 'evidence b/2026-01-01-old'), /^left .*move it by hand/);
   assert.deepEqual(store.archive.evidenceFiles(repoKeyOf(b), '2026-01-01-old'), []);
   assert.equal(existsSync(path.join(stray, 'red.txt')), true);
   assert.deepEqual([...store.aliases.read()], []);
@@ -1654,19 +1664,19 @@ for (const [what, arrange] of [
     },
   ],
 ] as const) {
-  test(`stray evidence whose copy is ambiguous, as ${what}, is reported as ambiguous and stays, and the run exits 6 for a person to pick`, (t) => {
+  test(`stray evidence whose copy is ambiguous, as ${what}, is reported as ambiguous and stays, and the run exits 6 for a person to pick`, async (t) => {
     const h = home(t);
     const store = fileStore(ledgerPaths(h));
     arrange(h, store);
     const stray = store.archive.evidenceLocation('b', '2026-01-01-old');
     mkdirSync(stray, { recursive: true });
     writeFileSync(path.join(stray, 'red.txt'), 'failing\n');
-    assert.match(lineWith(needsOperatorWith(convert(h)), 'evidence b/2026-01-01-old'), /^left evidence b\/2026-01-01-old: ambiguous/);
+    assert.match(lineWith(needsOperatorWith(await convert(h)), 'evidence b/2026-01-01-old'), /^left evidence b\/2026-01-01-old: ambiguous/);
     assert.equal(existsSync(path.join(stray, 'red.txt')), true);
   });
 }
 
-test('stray evidence of a folder name whose ledgers move to two repos stays for a person to pick the repo, and the run exits 6', (t) => {
+test('stray evidence of a folder name whose ledgers move to two repos stays for a person to pick the repo, and the run exits 6', async (t) => {
   const h = home(t);
   const store = fileStore(ledgerPaths(h));
   store.backlog.write('b', 'x', ledgerText({ slug: 'x', main: localRepo(h, path.join(h, 'repos/b')) }));
@@ -1674,34 +1684,34 @@ test('stray evidence of a folder name whose ledgers move to two repos stays for 
   const stray = store.archive.evidenceLocation('b', '2026-01-01-gone');
   mkdirSync(stray, { recursive: true });
   writeFileSync(path.join(stray, 'red.txt'), 'failing\n');
-  assert.match(lineWith(needsOperatorWith(convert(h)), 'evidence b/2026-01-01-gone'), /^left .*of one of the repos .*; move them by hand to the right one$/);
+  assert.match(lineWith(needsOperatorWith(await convert(h)), 'evidence b/2026-01-01-gone'), /^left .*of one of the repos .*; move them by hand to the right one$/);
   assert.equal(existsSync(path.join(stray, 'red.txt')), true);
 });
 
 // --- 53. ledger go names the clone it starts a child in ---
 
-test('ledger go of a backlog child in one clone rewrites its line that names another clone to name this one', (t) => {
+test('ledger go of a backlog child in one clone rewrites its line that names another clone to name this one', async (t) => {
   const { h, first, second } = twoClones(t);
-  ok(ledger(h, first, 'task', 'new', 'epic', '--goal', 'Shared work.'));
-  ok(ledger(h, first, 'task', 'new', 'x', '--goal', 'One part.'));
-  ok(ledger(h, first, 'tree', 'add', 'epic', 'x'));
+  ok(await runInProcess(h, first, 'task', 'new', 'epic', '--goal', 'Shared work.'));
+  ok(await runInProcess(h, first, 'task', 'new', 'x', '--goal', 'One part.'));
+  ok(await runInProcess(h, first, 'tree', 'add', 'epic', 'x'));
   const store = fileStore(ledgerPaths(h));
   const childLines = (): string[] => (store.backlog.read(repoKeyOf(first), 'epic')?.text ?? '').split('\n').filter((line) => /^- x\b/.test(line));
   store.backlog.update(repoKeyOf(first), 'epic', (text) => text.replace(/^- x$/m, `- x @ ${first}`));
   assert.deepEqual(childLines(), [`- x @ ${first}`]);
-  ok(ledger(h, second, 'go', 'x'));
+  ok(await runInProcess(h, second, 'go', 'x'));
   assert.equal(childLines().length, 1);
   assert.ok(childLines()[0].startsWith(`- x @ ${second} (started `), childLines()[0]);
 });
 
-test('ledger go in one clone of a slug active in another clone fails, naming that worktree, and keeps the line of the active task', (t) => {
+test('ledger go in one clone of a slug active in another clone fails, naming that worktree, and keeps the line of the active task', async (t) => {
   const { h, first, second } = twoClones(t);
-  ok(ledger(h, first, 'task', 'new', 'epic', '--goal', 'Shared work.'));
+  ok(await runInProcess(h, first, 'task', 'new', 'epic', '--goal', 'Shared work.'));
   worktreeTask(h, first, { slug: 'x' });
-  ok(ledger(h, first, 'tree', 'add', 'epic', 'x'));
+  ok(await runInProcess(h, first, 'tree', 'add', 'epic', 'x'));
   const store = fileStore(ledgerPaths(h));
   store.backlog.write(repoKeyOf(first), 'x', ledgerText({ slug: 'x', main: second, parent: 'epic' }));
-  refusedAsTaken(ledger(h, second, 'go', 'x'), 'x', worktreeOf(first, 'x'));
+  refusedAsTaken(await runInProcess(h, second, 'go', 'x'), 'x', worktreeOf(first, 'x'));
   assert.equal(existsSync(worktreeOf(second, 'x')), false);
   assert.deepEqual(
     (store.backlog.read(repoKeyOf(first), 'epic')?.text ?? '').split('\n').filter((line) => /^- x\b/.test(line)),
@@ -1711,49 +1721,49 @@ test('ledger go in one clone of a slug active in another clone fails, naming tha
 
 // --- 54. ledger show prefers a live ledger to an archive copy ---
 
-test('ledger show prints the worktree ledger of a task, not an older archive copy of its slug', (t) => {
+test('ledger show prints the worktree ledger of a task, not an older archive copy of its slug', async (t) => {
   const { h, app, key, store } = appWorld(t);
   const live = worktreeTask(h, app, { slug: 'x' });
   store.archive.write(key, '2026-01-01-x', 'archived\n');
-  assert.equal(ok(ledger(h, app, 'show', 'x')), readLedgerFile(live));
+  assert.equal(ok(await runInProcess(h, app, 'show', 'x')), readLedgerFile(live));
 });
 
-test('ledger show prints the worktree ledger of a task, not a backlog ledger of its slug under an alias of the repo', (t) => {
+test('ledger show prints the worktree ledger of a task, not a backlog ledger of its slug under an alias of the repo', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.aliases.add('app', key);
   store.backlog.write('app', 'x', 'in the backlog\n');
   const live = worktreeTask(h, app, { slug: 'x' });
-  assert.equal(ok(ledger(h, app, 'show', 'x')), readLedgerFile(live));
+  assert.equal(ok(await runInProcess(h, app, 'show', 'x')), readLedgerFile(live));
 });
 
 // --- 55. A clone that is gone has no worktree task to keep its child line ---
 
-test('ledger go in one clone of a slug whose active task was in a removed clone fails, naming that worktree, and keeps its line', (t) => {
+test('ledger go in one clone of a slug whose active task was in a removed clone fails, naming that worktree, and keeps its line', async (t) => {
   const { h, first, second } = twoClones(t);
   const key = repoKeyOf(first);
-  ok(ledger(h, first, 'task', 'new', 'epic', '--goal', 'Shared work.'));
+  ok(await runInProcess(h, first, 'task', 'new', 'epic', '--goal', 'Shared work.'));
   worktreeTask(h, first, { slug: 'x' });
-  ok(ledger(h, first, 'tree', 'add', 'epic', 'x'));
+  ok(await runInProcess(h, first, 'tree', 'add', 'epic', 'x'));
   const store = fileStore(ledgerPaths(h));
   const childLines = (): string[] => (store.backlog.read(key, 'epic')?.text ?? '').split('\n').filter((line) => /^- x\b/.test(line));
   assert.deepEqual(childLines(), [`- x @ ${first}`]);
   rmSync(first, { recursive: true, force: true });
   store.backlog.write(key, 'x', ledgerText({ slug: 'x', main: second, parent: 'epic' }));
-  refusedAsTaken(ledger(h, second, 'go', 'x'), 'x', worktreeOf(first, 'x'));
+  refusedAsTaken(await runInProcess(h, second, 'go', 'x'), 'x', worktreeOf(first, 'x'));
   assert.deepEqual(childLines(), [`- x @ ${first}`]);
 });
 
 // --- 56. ledger show --repo takes the short label of the clone it runs in ---
 
-test('ledger show --repo with the short label of the clone it runs in finds its worktree ledger, though the store has nothing of the repo', (t) => {
+test('ledger show --repo with the short label of the clone it runs in finds its worktree ledger, though the store has nothing of the repo', async (t) => {
   const { h, app, key } = appWorld(t);
   const live = worktreeTask(h, app, { slug: 'x' });
-  assert.equal(ok(ledger(h, app, 'show', 'x', '--repo', repoLabel(key))), readLedgerFile(live));
+  assert.equal(ok(await runInProcess(h, app, 'show', 'x', '--repo', repoLabel(key))), readLedgerFile(live));
 });
 
-test('the error of ledger show --repo of another repo names what it searched: the active tasks, the backlog and the archive', (t) => {
+test('the error of ledger show --repo of another repo names what it searched: the active tasks, the backlog and the archive', async (t) => {
   const { h, app } = appWorld(t);
-  const ran = ledger(h, app, 'show', 'nothing', '--repo', OTHER);
+  const ran = await runInProcess(h, app, 'show', 'nothing', '--repo', OTHER);
   assert.equal(ran.status, 1);
   assert.equal(ran.stderr.trim(), 'No ledger named nothing is in the active tasks, the backlog or the archive of the repo me/app.');
 });
@@ -1765,77 +1775,78 @@ function relativeWorktreeCopy(store: LedgerStore): void {
   store.archive.write('expo', '2026-01-02-spm', ledgerText({ slug: 'spm', worktree: '.claude/worktrees/spm', branch: 'me/spm' }));
 }
 
-const pendingFrom = (h: string, cwd: string): Move[] => (JSON.parse(ok(ledger(h, cwd, 'store', 'migrate', '--pending', '--json'))) as { moves: Move[] }).moves;
+const pendingFrom = async (h: string, cwd: string): Promise<Move[]> => (JSON.parse(ok(await runInProcess(h, cwd, 'store', 'migrate', '--pending', '--json'))) as { moves: Move[] }).moves;
 
-test('an archive copy whose worktree path is relative stays under its folder name, run from the main checkout of another repo', (t) => {
+test('an archive copy whose worktree path is relative stays under its folder name, run from the main checkout of another repo', async (t) => {
   const { h, app, store } = appWorld(t);
   relativeWorktreeCopy(store);
-  assert.deepEqual(pendingFrom(h, app), [
+  assert.deepEqual(await pendingFrom(h, app), [
     { kind: 'repo-ids', from: 'archive expo/2026-01-02-spm', to: 'repo address', auto: false, reason: 'its ledger does not say which repo folder it came from', accepted: true },
   ]);
-  assert.match(ok(ledger(h, app, 'store', 'migrate', '--repo-ids', '--dry-run')), kept(1));
-  assert.match(ok(ledger(h, app, 'store', 'migrate', '--repo-ids')), kept(1));
+  assert.match(ok(await runInProcess(h, app, 'store', 'migrate', '--repo-ids', '--dry-run')), kept(1));
+  assert.match(ok(await runInProcess(h, app, 'store', 'migrate', '--repo-ids')), kept(1));
   assert.equal(store.archive.has('expo', '2026-01-02-spm'), true);
 });
 
-test('an archive copy whose worktree path is relative moves to the alias saved for its folder name, run from the main checkout of another repo', (t) => {
+test('an archive copy whose worktree path is relative moves to the alias saved for its folder name, run from the main checkout of another repo', async (t) => {
   const { h, app, store } = appWorld(t);
   store.aliases.add('expo', 'github.com/me/expo');
   relativeWorktreeCopy(store);
-  assert.match(lineWith(ok(ledger(h, app, 'store', 'migrate', '--repo-ids')), '2026-01-02-spm'), /^moved archive expo\/2026-01-02-spm to /);
+  assert.match(lineWith(ok(await runInProcess(h, app, 'store', 'migrate', '--repo-ids')), '2026-01-02-spm'), /^moved archive expo\/2026-01-02-spm to /);
   assert.equal(store.archive.has('github.com/me/expo', '2026-01-02-spm'), true);
 });
 
-test('evidence under the folder name of an archive copy whose worktree path is relative gets no hint naming the repo it is run from', (t) => {
+test('evidence under the folder name of an archive copy whose worktree path is relative gets no hint naming the repo it is run from', async (t) => {
+  realGit(t);
   const { h, app, key, store } = appWorld(t);
   relativeWorktreeCopy(store);
   const folder = store.archive.evidenceLocation('expo', '2026-01-01-old');
   mkdirSync(folder, { recursive: true });
   writeFileSync(path.join(folder, 'red.txt'), 'failing\n');
-  const evidence = pendingFrom(h, app).find(({ from }) => from === 'evidence expo/2026-01-01-old');
+  const evidence = (await pendingFrom(h, app)).find(({ from }) => from === 'evidence expo/2026-01-01-old');
   assert.deepEqual(evidence, { kind: 'repo-ids', from: 'evidence expo/2026-01-01-old', to: 'repo address', auto: false, reason: 'notes of a finished task whose ledger is not in the store', accepted: true });
   assert.equal(sessionStart(h, app), 'No open task trees in this repo.\nAsk the operator in one question widget: make a new task, or quick work (a small change with no task).');
-  assert.doesNotMatch(ok(ledger(h, app, 'store', 'migrate', '--repo-ids')), new RegExp(key.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.doesNotMatch(ok(await runInProcess(h, app, 'store', 'migrate', '--repo-ids')), new RegExp(key.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 });
 
 // --- A main line saved relative, under ~, or with a stray backtick ---
 
 const relativeReason = (main: string): RegExp => new RegExp(`: its saved main checkout "${main.replaceAll('.', '\\.')}" is a relative path, so its repo folder cannot be recovered$`);
 
-test('a ledger whose main line is ., run from the main checkout of another repo, stays under its folder name and says its main is relative', (t) => {
+test('a ledger whose main line is ., run from the main checkout of another repo, stays under its folder name and says its main is relative', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.backlog.write('app', 'dot', ledgerText({ slug: 'dot', main: '.' }));
-  const out = failedWith(ledger(h, app, 'store', 'migrate', '--repo-ids'));
+  const out = failedWith(await runInProcess(h, app, 'store', 'migrate', '--repo-ids'));
   assert.match(lineWith(out, 'backlog app/dot'), relativeReason('.'));
   assert.equal(store.backlog.has('app', 'dot'), true);
   assert.equal(store.backlog.has(key, 'dot'), false);
   assert.deepEqual([...store.aliases.read()], []);
 });
 
-test('a ledger whose old task list entry names the main . or a path relative to where it runs is not filed under the repo there', (t) => {
+test('a ledger whose old task list entry names the main . or a path relative to where it runs is not filed under the repo there', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.backlog.write('app', 'dot', ledgerText({ slug: 'dot' }));
   store.backlog.write('app', 'near', ledgerText({ slug: 'near' }));
   writeOldTaskList(h, [backlogEntry(store, 'app', 'dot', '.'), backlogEntry(store, 'app', 'near', 'app')]);
-  const out = failedWith(ledger(h, path.dirname(app), 'store', 'migrate', '--repo-ids'));
+  const out = failedWith(await runInProcess(h, path.dirname(app), 'store', 'migrate', '--repo-ids'));
   assert.match(lineWith(out, 'backlog app/dot'), relativeReason('.'));
   assert.match(lineWith(out, 'backlog app/near'), relativeReason('app'));
   assert.deepEqual(store.backlog.list(key), []);
   assert.deepEqual([...store.aliases.read()], []);
 });
 
-test('a ledger whose main line has one stray backtick is filed under the key of that checkout', (t) => {
+test('a ledger whose main line has one stray backtick is filed under the key of that checkout', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.backlog.write('app', 'quoted', ledgerText({ slug: 'quoted', main: `\`${app}` }));
-  ok(convert(h));
+  ok(await convert(h));
   assert.equal(store.backlog.has(key, 'quoted'), true);
   assert.equal(store.backlog.has('app', 'quoted'), false);
 });
 
-test('a ledger whose main line is under ~ is filed under the key of that checkout in the home the run has', (t) => {
+test('a ledger whose main line is under ~ is filed under the key of that checkout in the home the run has', async (t) => {
   const { h, app, key, store } = appWorld(t);
   store.backlog.write('app', 'tilde', ledgerText({ slug: 'tilde', main: `~/${path.relative(h, app)}` }));
-  ok(convert(h));
+  ok(await convert(h));
   assert.equal(store.backlog.has(key, 'tilde'), true);
   assert.equal(store.backlog.has('app', 'tilde'), false);
 });

@@ -13,7 +13,7 @@ import { ledgerPaths, type LedgerPaths } from '../tools/ledger/paths.js';
 import { sqliteFile, sqliteStore } from '../tools/ledger/sqlite-store.js';
 import type { Archive, Backlog, LedgerCollection, LedgerStore } from '../tools/ledger/store.js';
 import { REPO } from './helpers.js';
-import { cannotHideSqlite, fakeOutside, home, LEDGER_BIN, ledger, ledgerIn, ledgerText, noSqlite, ok, repoFixtures, runInProcess, useFakeGit, withoutSqlite, type Ran } from './ledger-core-fixtures.js';
+import { cannotHideSqlite, fakeOutside, home, LEDGER_BIN, ledgerIn, ledgerText, noSqlite, ok, repoFixtures, runInProcess, useFakeGit, withoutSqlite, type Ran } from './ledger-core-fixtures.js';
 
 type Storage = 'file' | 'sqlite';
 
@@ -99,8 +99,8 @@ function populated(t: TestContext, from: Storage, { repos = false, realGit = fal
 type Listed = { slug: string; repo: string; status: string; updated: string };
 
 /** What `ledger list --archived` shows of each task, apart from where the store keeps it. */
-function listed(h: string, cwd: string): Listed[] {
-  const { tasks } = JSON.parse(ok(ledger(h, cwd, 'list', '--archived', '--json'))) as { tasks: Listed[] };
+async function listed(h: string, cwd: string): Promise<Listed[]> {
+  const { tasks } = JSON.parse(ok(await runInProcess(h, cwd, 'list', '--archived', '--json'))) as { tasks: Listed[] };
   return tasks.map(({ slug, repo, status, updated }) => ({ slug, repo, status, updated })).sort((a, b) => a.slug.localeCompare(b.slug));
 }
 
@@ -120,10 +120,10 @@ for (const from of ['file', 'sqlite'] as const) {
   const to = otherThan(from);
   const skip = noSqlite;
 
-  test(`migrate ${from} → ${to} copies every backlog ledger, and archive copy with its evidence bytes, and switches the setting`, { skip }, (t) => {
+  test(`migrate ${from} → ${to} copies every backlog ledger, and archive copy with its evidence bytes, and switches the setting`, { skip }, async (t) => {
     const { h, app, source, archived } = populated(t, from, { repos: true, realGit: true });
-    const before = listed(h, app);
-    const stdout = ok(ledger(h, app, 'store', 'migrate', '--to', to));
+    const before = await listed(h, app);
+    const stdout = ok(await runInProcess(h, app, 'store', 'migrate', '--to', to));
     assert.deepEqual(readSettings(h), { storage: to, editor: 'vim' });
     const target = withStore(h, to, contents);
     assert.deepEqual(target.backlog, source.backlog);
@@ -137,8 +137,8 @@ for (const from of ['file', 'sqlite'] as const) {
     assert.match(stdout, /1 archive copy/);
     assert.match(stdout, /2 evidence files/);
     // ledger list and ledger show now read the target storage, and the updated column keeps each ledger's time.
-    assert.deepEqual(listed(h, app), before);
-    assert.equal(ok(ledger(h, app, 'show', 'fix-login')), source.backlog.find(({ name }) => name === 'fix-login')?.text);
+    assert.deepEqual(await listed(h, app), before);
+    assert.equal(ok(await runInProcess(h, app, 'show', 'fix-login')), source.backlog.find(({ name }) => name === 'fix-login')?.text);
     const shown = spawnSync(LEDGER_BIN, ['show', 'old', '--evidence', 'logs/trace.bin'], { cwd: app, env: { ...process.env, HOME: h, GIT_CONFIG_GLOBAL: path.join(h, '.gitconfig') } });
     assert.equal(shown.status, 0, shown.stderr.toString());
     assert.deepEqual(shown.stdout, BYTES);

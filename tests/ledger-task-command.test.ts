@@ -5,7 +5,8 @@ import { test, type TestContext } from 'node:test';
 
 import { HELP } from '../mods/ledger/hooks/ledger.js';
 import { REPO } from './helpers.js';
-import { activeFile, git, hasLedgerFile, home, ledger, ok, readLedgerFile, repository, storeFolder, worktreeTask, type Ran } from './ledger-core-fixtures.js';
+import { activeFile, fakeGitForFile, hasLedgerFile, home, runInProcess, ok, readLedgerFile, storeFolder, type Ran } from './ledger-core-fixtures.js';
+import { addWorktree, branchExists } from '../tools/ledger/git.js';
 
 const read = (file: string) => readFileSync(path.join(REPO, file), 'utf8').replace(/\s+/g, ' ');
 
@@ -42,9 +43,9 @@ test('/ledger:help says /ledger:task never starts the task', () => {
   assert.doesNotMatch(line, /at once and continues in this session/);
 });
 
-test('plain ledger task new in a main checkout with no current ledger writes a backlog task, makes no worktree and prints the start line', (t) => {
+test('plain ledger task new in a main checkout with no current ledger writes a backlog task, makes no worktree and prints the start line', async (t) => {
   const { h, app, backlogFile, worktreeOf } = kindSetup(t);
-  const stdout = ok(ledger(h, app, 'task', 'new', 'fresh'));
+  const stdout = ok(await runInProcess(h, app, 'task', 'new', 'fresh'));
   assert.equal(hasLedgerFile(backlogFile('fresh')), true);
   assert.equal(existsSync(worktreeOf('fresh')), false);
   assert.match(stdout, /^start: {3}\/ledger:go fresh$/m);
@@ -207,7 +208,7 @@ test('the writing rule starts an open-answer question with ❓ and keeps the wal
 test('the end-of-task retires leave the worktree only when needed and never retire an unmerged branch', () => {
   const bullet = checkpointBullet('**End of task.**', 'end-of-task');
   assert.match(bullet, /`ExitWorktree` with `keep`, if a retire removes this session's worktree\./);
-  // The dry run names an unmerged branch as a problem; tests/ledger-core-retire.test.ts covers the refusal.
+  // The dry run names an unmerged branch as a problem; tests/ledger-core-retire-worktree-safety.test.ts covers the refusal.
   assert.match(bullet, /Stop on any problem it names, and say what is missing\./);
 });
 
@@ -397,6 +398,8 @@ test('rule 10 asks one question for a new task and runs /ledger:quick for quick 
   assert.doesNotMatch(work, /T3|t3_/);
 });
 
+const { repository, worktreeTask } = fakeGitForFile();
+
 function kindSetup(t: TestContext) {
   const h = home(t);
   copyFileSync(path.join(REPO, 'ledger.template.md'), path.join(h, '.claude/ledger.template.md'));
@@ -411,71 +414,71 @@ function kindSetup(t: TestContext) {
 const locationOf = (text: string): string[] => (/^## Location\n((?:- .*\n)*)/m.exec(text)?.[1] ?? '').split('\n').filter((line) => line !== '');
 const kindsIn = (text: string): string[] => locationOf(text).filter((line) => line.startsWith('- kind:'));
 
-test('ledger task new --kind docs writes - kind: docs as the last ## Location bullet of a backlog task', (t) => {
+test('ledger task new --kind docs writes - kind: docs as the last ## Location bullet of a backlog task', async (t) => {
   const { h, app, backlogFile } = kindSetup(t);
-  ok(ledger(h, app, 'task', 'new', 'docs-task', '--kind', 'docs'));
+  ok(await runInProcess(h, app, 'task', 'new', 'docs-task', '--kind', 'docs'));
   const location = locationOf(readLedgerFile(backlogFile('docs-task')));
   assert.deepEqual(location.filter((line) => line.startsWith('- kind:')), ['- kind: docs']);
   assert.equal(location.at(-1), '- kind: docs');
 });
 
-test('ledger task new replaces the kind of a template that has a - kind: line', (t) => {
+test('ledger task new replaces the kind of a template that has a - kind: line', async (t) => {
   const { h, app, backlogFile } = kindSetup(t);
   const template = path.join(h, '.claude/ledger.template.md');
   writeFileSync(template, readFileSync(template, 'utf8').replace(/^(- design refs:.*\n)/m, '$1- kind: investigation\n'));
-  ok(ledger(h, app, 'task', 'new', 'docs-task', '--kind', 'docs'));
-  ok(ledger(h, app, 'task', 'new', 'plain'));
+  ok(await runInProcess(h, app, 'task', 'new', 'docs-task', '--kind', 'docs'));
+  ok(await runInProcess(h, app, 'task', 'new', 'plain'));
   assert.deepEqual(kindsIn(readLedgerFile(backlogFile('docs-task'))), ['- kind: docs']);
   assert.deepEqual(kindsIn(readLedgerFile(backlogFile('plain'))), ['- kind: code']);
 });
 
-test('ledger task new without --kind writes - kind: code', (t) => {
+test('ledger task new without --kind writes - kind: code', async (t) => {
   const { h, app, backlogFile } = kindSetup(t);
-  ok(ledger(h, app, 'task', 'new', 'plain'));
+  ok(await runInProcess(h, app, 'task', 'new', 'plain'));
   assert.deepEqual(kindsIn(readLedgerFile(backlogFile('plain'))), ['- kind: code']);
 });
 
-test('ledger task new --stack and --here write the kind given', (t) => {
+test('ledger task new --stack and --here write the kind given', async (t) => {
   const { h, app, worktreeOf, ledgerOf } = kindSetup(t);
   worktreeTask(h, app, { slug: 'epic' });
-  ok(ledger(h, worktreeOf('epic'), 'task', 'new', 'sub', '--stack', '--kind', 'investigation'));
+  ok(await runInProcess(h, worktreeOf('epic'), 'task', 'new', 'sub', '--stack', '--kind', 'investigation'));
   assert.deepEqual(kindsIn(readLedgerFile(ledgerOf('sub'))), ['- kind: investigation']);
   const side = worktreeOf('side');
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'me/side', side, 'main');
-  ok(ledger(h, side, 'task', 'new', '--here', '--kind', 'docs'));
+  assert.equal(addWorktree(app, side, 'me/side', 'main'), undefined);
+  ok(await runInProcess(h, side, 'task', 'new', '--here', '--kind', 'docs'));
   assert.deepEqual(kindsIn(readLedgerFile(ledgerOf('side'))), ['- kind: docs']);
 });
 
-test('ledger task new with an unknown --kind fails, names the kinds, and makes no ledger, worktree or branch', (t) => {
+test('ledger task new with an unknown --kind fails, names the kinds, and makes no ledger, worktree or branch', async (t) => {
   const { h, app, backlogFile, worktreeOf, ledgerOf } = kindSetup(t);
   const refused = (ran: Ran): void => {
     assert.notEqual(ran.status, 0, ran.stdout);
     for (const kind of ['code', 'docs', 'investigation']) assert.match(ran.stderr, new RegExp(`\\b${kind}\\b`));
   };
-  refused(ledger(h, app, 'task', 'new', 'odd', '--kind', 'nonsense'));
+  refused(await runInProcess(h, app, 'task', 'new', 'odd', '--kind', 'nonsense'));
   assert.equal(hasLedgerFile(backlogFile('odd')), false);
   worktreeTask(h, app, { slug: 'epic' });
-  refused(ledger(h, worktreeOf('epic'), 'task', 'new', 'sub', '--stack', '--kind', 'nonsense'));
+  refused(await runInProcess(h, worktreeOf('epic'), 'task', 'new', 'sub', '--stack', '--kind', 'nonsense'));
   assert.equal(existsSync(worktreeOf('sub')), false);
-  assert.equal(git(h, app, 'branch', '--list', 'sub'), '');
+  assert.equal(branchExists(app, 'sub'), false);
   const side = worktreeOf('side');
-  git(h, app, 'worktree', 'add', '--quiet', '-b', 'me/side', side, 'main');
-  refused(ledger(h, side, 'task', 'new', '--here', '--kind', 'nonsense'));
+  assert.equal(addWorktree(app, side, 'me/side', 'main'), undefined);
+  refused(await runInProcess(h, side, 'task', 'new', '--here', '--kind', 'nonsense'));
   assert.equal(hasLedgerFile(ledgerOf('side')), false);
 });
 
-test('ledger go keeps the kind of a backlog task in its worktree ledger', (t) => {
+test('ledger go keeps the kind of a backlog task in its worktree ledger', async (t) => {
   const { h, app, worktreeOf, ledgerOf } = kindSetup(t);
-  ok(ledger(h, app, 'task', 'new', 'docs-task', '--kind', 'docs'));
-  ok(ledger(h, app, 'go', 'docs-task'));
+  ok(await runInProcess(h, app, 'task', 'new', 'docs-task', '--kind', 'docs'));
+  ok(await runInProcess(h, app, 'go', 'docs-task'));
   assert.deepEqual(kindsIn(readLedgerFile(ledgerOf('docs-task'))), ['- kind: docs']);
 });
 
-test('a task made with --kind docs goes from plan straight to build', (t) => {
+test('a task made with --kind docs goes from plan straight to build', async (t) => {
   const { h, app, worktreeOf } = kindSetup(t);
-  ok(ledger(h, app, 'task', 'new', 'docs-task', '--kind', 'docs'));
-  ok(ledger(h, app, 'go', 'docs-task'));
+  ok(await runInProcess(h, app, 'task', 'new', 'docs-task', '--kind', 'docs'));
+  ok(await runInProcess(h, app, 'go', 'docs-task'));
   const worktree = worktreeOf('docs-task');
-  ok(ledger(h, worktree, 'notes', 'stage', 'plan', 'pass'));
-  ok(ledger(h, worktree, 'notes', 'stage', 'build', 'pass'));
+  ok(await runInProcess(h, worktree, 'notes', 'stage', 'plan', 'pass'));
+  ok(await runInProcess(h, worktree, 'notes', 'stage', 'build', 'pass'));
 });
