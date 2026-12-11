@@ -5,6 +5,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkS
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { deployHereWith } from './deploy-here.js';
 import { freshHome, REPO, run } from './helpers.js';
 
 test('filtered deploy resolves tsx outside the repository without invoking Python', (t) => {
@@ -125,12 +126,7 @@ test('bin/deploy retires a CLAUDE.md symlink that points into the repository by 
 
 test('bin/deploy --dry-run prints the same paths when HOME ends in a slash', (t) => {
   const home = freshHome(t);
-  const dryRun = (homeVariable: string) => spawnSync(path.join(REPO, 'bin/deploy'), ['--dry-run'], {
-    cwd: REPO,
-    env: { ...process.env, HOME: homeVariable, GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig') },
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const dryRun = (homeVariable: string) => deployHereWith(home, { env: { HOME: homeVariable } }, '--dry-run');
   const plain = dryRun(home);
   assert.equal(plain.status, 0, plain.stderr);
   const slashed = dryRun(`${home}/`);

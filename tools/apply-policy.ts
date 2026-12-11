@@ -17,7 +17,6 @@ import { isMain, parseArguments } from './cli.js';
 import { isMachineKind, MACHINE_KINDS, type MachineKind } from './machine-kind.js';
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const HOME = os.homedir();
 
 function readText(filename: string): string {
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -26,7 +25,7 @@ function readText(filename: string): string {
 }
 
 function backup(source: string, backupDir: string): void {
-  const relative = path.relative(HOME, source);
+  const relative = path.relative(os.homedir(), source);
   const withinHome = relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
   const destination = path.join(backupDir, withinHome ? relative : path.basename(source));
   const metadata = statSync(source);
@@ -302,11 +301,12 @@ function applyPolicy({ backupDir, dry = false, noCodex = false, codex = false, k
     : kind === 'human'
       ? { retiredHookCommands: hookCommands(readJsonPolicy(agentPolicyFile())).map(({ command }) => command) }
       : {};
-  const [changed, untouched] = applyJson(basePolicyFile(), path.join(HOME, '.claude/settings.json'), backupDir, dry, agent);
+  const home = os.homedir();
+  const [changed, untouched] = applyJson(basePolicyFile(), path.join(home, '.claude/settings.json'), backupDir, dry, agent);
   console.log(`claude   policy keys ${verb}: ${changed.length > 0 ? changed.join(', ') : 'already current'}`);
   if (untouched.length > 0) console.log(`         left alone: ${untouched.join(', ')}`);
 
-  const target = path.join(HOME, '.codex/config.toml');
+  const target = path.join(home, '.codex/config.toml');
   if (noCodex) {
     console.log('codex    skipped (--no-codex)');
     return 0;
@@ -327,14 +327,15 @@ function applyPolicy({ backupDir, dry = false, noCodex = false, codex = false, k
   return 0;
 }
 
-function main(): number {
+/** Runs the command line `argv`, without the node and script paths, and gives its exit code. */
+export function main(argv = process.argv.slice(2)): number {
   const args = parseArguments([
     { name: '--backup-dir', value: 'BACKUP_DIR', required: true },
     { name: '--no-codex' },
     { name: '--codex', help: 'fail if Codex is absent' },
     { name: '--dry-run', help: 'report changes, write nothing' },
     { name: '--kind', value: 'KIND', help: `${MACHINE_KINDS.join(' or ')}; only agent gets the agent overlay` },
-  ]);
+  ], argv);
   const backupDir = args['--backup-dir'];
   if (typeof backupDir !== 'string') throw new TypeError('--backup-dir must be a string');
   const kind = args['--kind'];
