@@ -1,12 +1,27 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { deleteAction, draftOf, draftWrites, failureMessage, newTaskBody, noteWrites, type NoteChange, type TaskDraft } from './taskedit.ts';
-import type { TaskRecord, TaskWrite } from './writeapi.ts';
+import {
+  canHold,
+  deleteAction,
+  draftOf,
+  draftWrites,
+  failureMessage,
+  newTaskBody,
+  noteWrites,
+  rebaseDraft,
+  saveTask,
+  stopLines,
+  type NoteChange,
+  type SaveWrites,
+  type TaskDraft,
+} from './taskedit.ts';
+import type { ApiFailure, TaskClient, TaskRead, TaskRecord, TaskWrite, WritesRun } from './writeapi.ts';
 
 const record = (fields: Partial<TaskRecord> = {}): TaskRecord => ({
   goal: 'Fix login.',
   kind: 'code',
   status: 'active',
+  state: 'active',
   labels: ['web', 'ios'],
   requires: ['xcode>=27.3'],
   next: 'Write the failing test.',
@@ -44,19 +59,23 @@ describe('draftOf', () => {
   });
 
   test('a parked task holds its reason', () => {
-    assert.deepEqual(draftOf(record({ status: 'parked', parkedReason: 'Waiting for design' })).hold, { state: 'parked', reason: 'Waiting for design' });
+    assert.deepEqual(draftOf(record({ status: 'parked', state: 'parked', parkedReason: 'Waiting for design' })).hold, { state: 'parked', reason: 'Waiting for design' });
   });
 
   test('a blocked task holds what it waits for', () => {
-    assert.deepEqual(draftOf(record({ status: 'blocked', blockedOn: 'API keys' })).hold, { state: 'blocked', on: 'API keys' });
+    assert.deepEqual(draftOf(record({ status: 'blocked', state: 'blocked', blockedOn: 'API keys' })).hold, { state: 'blocked', on: 'API keys' });
   });
 
   test('a backlog task with a parked line is parked', () => {
-    assert.deepEqual(draftOf(record({ status: 'backlog', parkedReason: 'Later' })).hold, { state: 'parked', reason: 'Later' });
+    assert.deepEqual(draftOf(record({ status: 'backlog', state: 'parked', parkedReason: 'Later' })).hold, { state: 'parked', reason: 'Later' });
+  });
+
+  test('a backlog task parked without a reason is parked, as its state says, not its place', () => {
+    assert.deepEqual(draftOf(record({ status: 'backlog', state: 'parked' })).hold, { state: 'parked', reason: '' });
   });
 
   test('a parked task whose line has no reason is parked with an empty reason', () => {
-    assert.deepEqual(draftOf(record({ status: 'parked' })).hold, { state: 'parked', reason: '' });
+    assert.deepEqual(draftOf(record({ status: 'parked', state: 'parked' })).hold, { state: 'parked', reason: '' });
   });
 
   test('a draft is a copy: changing its lists leaves the record alone', () => {
@@ -66,11 +85,26 @@ describe('draftOf', () => {
   });
 });
 
+describe('canHold', () => {
+  for (const state of ['active', 'parked', 'blocked'] as const) {
+    test(`a ${state} task can be held or released`, () => assert.equal(canHold(record({ status: state, state })), true));
+  }
+
+  for (const state of ['waiting', 'done', 'lost'] as const) {
+    test(`a ${state} task cannot`, () => assert.equal(canHold(record({ status: state, state })), false));
+  }
+
+  test('a backlog task goes by its state', () => {
+    assert.equal(canHold(record({ status: 'backlog', state: 'active' })), true);
+    assert.equal(canHold(record({ status: 'backlog', state: 'waiting' })), false);
+  });
+});
+
 describe('draftWrites', () => {
   test('an unchanged draft writes nothing', () => assert.deepEqual(edited({}), []));
 
   test('a held task whose draft is unchanged writes nothing, even with no reason on record', () => {
-    assert.deepEqual(edited({}, record({ status: 'parked' })), []);
+    assert.deepEqual(edited({}, record({ status: 'parked', state: 'parked' })), []);
   });
 
   test('white space around the text, or a label in capitals, is no change', () => {
@@ -126,8 +160,8 @@ describe('draftWrites', () => {
   });
 
   describe('hold', () => {
-    const parked = record({ status: 'parked', parkedReason: 'Waiting for design' });
-    const blocked = record({ status: 'blocked', blockedOn: 'API keys' });
+    const parked = record({ status: 'parked', state: 'parked', parkedReason: 'Waiting for design' });
+    const blocked = record({ status: 'blocked', state: 'blocked', blockedOn: 'API keys' });
 
     test('parking writes park with its reason', () => {
       assert.deepEqual(edited({ hold: { state: 'parked', reason: ' Later ' } }), [{ word: 'park', body: { reason: 'Later' } }]);
@@ -191,16 +225,24 @@ describe('draftWrites', () => {
 
     test('a valid change beside an invalid one writes nothing', () => assert.equal(typeof edited({ goal: 'Fine.', hold: { state: 'parked', reason: '' } }), 'string'));
 
-    for (const status of ['waiting', 'done', 'lost', 'retired'] as const) {
-      test(`a park or block of a ${status} task, beside a goal change, as only an active task can be held`, () => {
-        assert.match(refusal(edited({ goal: 'New goal.', hold: { state: 'parked', reason: 'Later.' } }, record({ status }))), new RegExp(status));
-        assert.match(refusal(edited({ hold: { state: 'blocked', on: 'design' } }, record({ status }))), new RegExp(status));
+    for (const state of ['waiting', 'done', 'lost'] as const) {
+      test(`a park or block of a ${state} task, beside a goal change, as only an active task can be held`, () => {
+        assert.match(refusal(edited({ goal: 'New goal.', hold: { state: 'parked', reason: 'Later.' } }, record({ status: state, state }))), new RegExp(state));
+        assert.match(refusal(edited({ hold: { state: 'blocked', on: 'design' } }, record({ status: state, state }))), new RegExp(state));
       });
     }
+
+    test('a park of a waiting task kept in the backlog, by its state and not its place', () => {
+      assert.match(refusal(edited({ hold: { state: 'parked', reason: 'Later.' } }, record({ status: 'backlog', state: 'waiting' }))), /waiting/);
+    });
   });
 
   test('a backlog task can be parked', () => {
     assert.deepEqual(edited({ hold: { state: 'parked', reason: 'Later.' } }, record({ status: 'backlog' })), [{ word: 'park', body: { reason: 'Later.' } }]);
+  });
+
+  test('a stored requirement that does not read can be removed', () => {
+    assert.deepEqual(edited({ requires: [] }, record({ requires: ['swift>=6'] })), [{ word: 'requires', body: { requirements: [] } }]);
   });
 
   test('a stored goal or next step with doubled spaces or line breaks is no change when untouched', () => {
@@ -382,7 +424,13 @@ describe('newTaskBody', () => {
 
   test('takes a slug that starts with a digit', () => assert.equal(typeof newTaskBody({ slug: '1-task', goal: 'Do it.' }), 'object'));
 
-  test('refuses an empty goal', () => assert.match(refusal(newTaskBody({ slug: 'new-task', goal: ' ' })), /goal/i));
+  test('takes an empty goal, as task new does', () => assert.deepEqual(newTaskBody({ slug: 'new-task', goal: ' ' }), { slug: 'new-task', goal: '' }));
+
+  for (const goal of ['# Heading', '```js', '~~~', '<goal>']) {
+    test(`refuses the goal ${JSON.stringify(goal)}, as task new does`, () => assert.match(refusal(newTaskBody({ slug: 'new-task', goal })), /goal cannot/));
+  }
+
+  test('takes a goal with backticks in a fence that is no fence', () => assert.equal(typeof newTaskBody({ slug: 'new-task', goal: '```a`b' }), 'object'));
   test('refuses a kind that is none', () => assert.match(refusal(newTaskBody({ slug: 'new-task', goal: 'Do it.', kind: 'bug' })), /code, docs or investigation/));
   test('refuses a label that is none', () => assert.match(refusal(newTaskBody({ slug: 'new-task', goal: 'Do it.', labels: ['a b'] })), /"a b"/));
   test('refuses a requirement that is none', () => assert.match(refusal(newTaskBody({ slug: 'new-task', goal: 'Do it.', requires: ['swift>=6'] })), /"swift>=6"/));
@@ -410,5 +458,117 @@ describe('failureMessage', () => {
 
   test('each message is one line', () => {
     assert.doesNotMatch(failureMessage({ outcome: 'refused', status: 422, error: 'one\ntwo' }), /\n/);
+  });
+});
+
+describe('rebaseDraft', () => {
+  const opened = record();
+  const now = record({ goal: 'Fix login on iOS.', labels: ['web', 'ios', 'urgent'], next: 'Ask the operator.', kind: 'docs' });
+
+  test('keeps what the person changed, and takes the rest from the task as it is now', () => {
+    const draft = { ...draftOf(opened), goal: 'Fix login everywhere.', requires: [] };
+    assert.deepEqual(rebaseDraft(opened, draft, now), { ...draftOf(now), goal: 'Fix login everywhere.', requires: [] });
+  });
+
+  test('labels keep the adds and removes of the person on top of the labels now', () => {
+    const draft = { ...draftOf(opened), labels: ['ios', 'android'] };
+    assert.deepEqual(rebaseDraft(opened, draft, now).labels, ['ios', 'urgent', 'android']);
+  });
+
+  test('a hold the task can no longer take is dropped', () => {
+    const draft = { ...draftOf(opened), hold: { state: 'parked', reason: 'Later.' } as const };
+    const waiting = record({ status: 'waiting', state: 'waiting' });
+    assert.deepEqual(rebaseDraft(opened, draft, waiting).hold, { state: 'none' });
+    assert.deepEqual(rebaseDraft(opened, draft, now).hold, { state: 'parked', reason: 'Later.' });
+  });
+});
+
+const ok = (data: TaskRecord): TaskRead => ({ outcome: 'ok', data });
+const EDIT: TaskWrite = { word: 'edit', body: { goal: 'New goal.' } };
+const NOTES: TaskWrite = { word: 'notes', body: { items: [['remove', 'note', '1']] } };
+const LABELS: TaskWrite = { word: 'labels', body: { add: ['android'], remove: ['stale'] } };
+
+/** A client that answers each read with the next of `reads`, and each run of writes with `run`, and keeps the runs. */
+function stubClient(reads: TaskRead[], run: (writes: readonly TaskWrite[]) => WritesRun = (writes) => ({ applied: [...writes], stopped: undefined })) {
+  const runs: (readonly TaskWrite[])[] = [];
+  const client: Pick<TaskClient, 'read' | 'writeAll'> = {
+    read: async () => reads.shift() ?? assert.fail('no read left'),
+    writeAll: async (_task, writes) => {
+      runs.push(writes);
+      return run(writes);
+    },
+  };
+  return { client, runs };
+}
+
+const TASK = { repo: 'github.com/me/app', slug: 'fix-login' };
+
+describe('saveTask', () => {
+  const opened = record({ notes: [{ text: 'Old.', number: 1, removable: true }] });
+  const save: SaveWrites = { writes: [EDIT, NOTES], notes: NOTES };
+
+  test('reads the task first: when it changed elsewhere, it writes nothing and gives the task as it is now', async () => {
+    const moved = record({ notes: [{ text: 'New from a session.', number: 1, removable: true }, { text: 'Old.', number: 2, removable: true }] });
+    const { client, runs } = stubClient([ok(moved)]);
+    assert.deepEqual(await saveTask(client, TASK, opened, save), { outcome: 'changed', record: moved });
+    assert.deepEqual(runs, []);
+  });
+
+  test('an unchanged task is written, then read again', async () => {
+    const after = record({ goal: 'New goal.' });
+    const { client, runs } = stubClient([ok(opened), ok(after)]);
+    assert.deepEqual(await saveTask(client, TASK, opened, save), { outcome: 'saved', record: after });
+    assert.deepEqual(runs, [[EDIT, NOTES]]);
+  });
+
+  test('a first read that fails writes nothing, and says so', async () => {
+    const { client, runs } = stubClient([{ outcome: 'failed', error: 'Could not reach ledger serve: offline.' }]);
+    const saved = await saveTask(client, TASK, opened, save);
+    assert.equal(saved.outcome, 'unread');
+    assert.match(saved.outcome === 'unread' ? saved.message : '', /^Nothing was saved.*offline/);
+    assert.deepEqual(runs, []);
+  });
+
+  test('a read that fails after the writes says they were saved', async () => {
+    const { client } = stubClient([ok(opened), { outcome: 'failed', error: 'offline' }]);
+    const saved = await saveTask(client, TASK, opened, save);
+    assert.equal(saved.outcome, 'lost');
+    assert.match(saved.outcome === 'lost' ? saved.message : '', /^Saved, but the page could not read the task again: offline/);
+  });
+
+  test('a stop before the notes write keeps the note changes; one at or after it drops them', async () => {
+    const stoppedAt = (write: TaskWrite, failure: ApiFailure) => (writes: readonly TaskWrite[]) => ({ applied: writes.slice(0, writes.indexOf(write)), stopped: { write, failure } });
+    const refused: ApiFailure = { outcome: 'refused', status: 422, error: 'No.' };
+    const kept = async (write: TaskWrite, failure: ApiFailure) => {
+      const saved = await saveTask(stubClient([ok(opened), ok(opened)], stoppedAt(write, failure)).client, TASK, opened, save);
+      return saved.outcome === 'stopped' ? saved.notesKept : assert.fail(saved.outcome);
+    };
+    assert.equal(await kept(EDIT, refused), true);
+    assert.equal(await kept(NOTES, refused), true);
+    assert.equal(await kept(NOTES, { outcome: 'failed', error: 'offline' }), false, 'a notes write whose outcome is not known may have gone through');
+  });
+});
+
+describe('stopLines', () => {
+  test('a labels write refused after its add went through lists the labels it added as saved', () => {
+    const run: WritesRun = { applied: [EDIT], stopped: { write: LABELS, failure: { outcome: 'refused', status: 422, error: 'stale is not a label. The add before it went through.', added: ['android'] } } };
+    assert.deepEqual(stopLines(run), ['stale is not a label. The add before it went through.', 'Saved before it stopped: the goal and the new label android.']);
+  });
+
+  test('with only the add of the labels saved, it still never says nothing was saved', () => {
+    const run: WritesRun = { applied: [], stopped: { write: LABELS, failure: { outcome: 'needsOperator', error: 'Settle it.', added: ['android', 'web'] } } };
+    const lines = stopLines(run);
+    assert.equal(lines.at(-1), 'Saved before it stopped: the new labels android, web.');
+    assert.ok(!lines.includes('Nothing was saved.'));
+  });
+
+  test('a write whose outcome is not known says so, and not that nothing was saved', () => {
+    const run: WritesRun = { applied: [], stopped: { write: LABELS, failure: { outcome: 'failed', error: 'Could not reach ledger serve: offline.' } } };
+    assert.deepEqual(stopLines(run), ['Could not reach ledger serve: offline.', 'It is not known whether this was saved: the labels.']);
+  });
+
+  test('a refusal of the first write says nothing was saved', () => {
+    const run: WritesRun = { applied: [], stopped: { write: EDIT, failure: { outcome: 'refused', status: 422, error: 'No.' } } };
+    assert.deepEqual(stopLines(run), ['No.', 'Nothing was saved.']);
   });
 });

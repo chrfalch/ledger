@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { BoardTask } from '../../tools/ledger/board.ts';
+import { taskClient, type Fetch } from './writeapi.ts';
 import {
   addChildRequest,
   addNewChild,
@@ -12,12 +13,9 @@ import {
   dependsAfterRemoving,
   dependsRequest,
   moveChild,
-  newTaskRequest,
   orderChildrenRequest,
-  postWrite,
   reflects,
   removeChildRequest,
-  type Fetch,
 } from './treewrite.ts';
 
 const REPO = 'github.com/me/app';
@@ -39,19 +37,18 @@ const child = (slug: string, status = 'active', repo: string | null = null) => (
 const dep = (slug: string, repo: string | null = null, done = false) => ({ slug, repo, done });
 const parentIs = (slug: string) => ({ slug, elsewhere: false, repo: null });
 
-type Sent = { url: string; method: string; headers: Record<string, string>; body: unknown };
+type Sent = { url: string; body: unknown };
 
-/** A fetch that records each request and answers with the next of `answers`; an Error answer is thrown as a network failure. */
-function fakeFetch(...answers: ({ status: number; body: string } | Error)[]) {
+/** A client whose fetch records each request and answers with the next of `answers`. */
+function fakeClient(...answers: { status: number; body: string }[]) {
   const sent: Sent[] = [];
   const send: Fetch = async (url, init) => {
-    sent.push({ url, method: init.method, headers: init.headers, body: JSON.parse(init.body) });
+    sent.push({ url, body: JSON.parse(init?.body ?? 'null') });
     const answer = answers.shift();
     if (answer === undefined) throw new Error(`no answer left for ${url}`);
-    if (answer instanceof Error) throw answer;
     return { status: answer.status, text: async () => answer.body };
   };
-  return Object.assign(send, { sent });
+  return Object.assign(taskClient(send), { sent });
 }
 
 const json = (status: number, body: unknown) => ({ status, body: JSON.stringify(body) });
@@ -78,98 +75,39 @@ describe('write requests', () => {
     assert.deepEqual(dependsRequest(REPO, 'fix-login', ['api', `auth@${OTHER}`]), { path: `${TASK_PATH}/tree/depends`, body: { on: ['api', `auth@${OTHER}`] } });
     assert.deepEqual(dependsRequest(REPO, 'fix-login', []).body, { on: [] });
   });
-
-  test('a new task goes to the repo key alone', () => {
-    assert.deepEqual(newTaskRequest(REPO, { slug: 'add-tests', goal: 'Cover login.' }), {
-      path: `tasks/${encodeURIComponent(REPO)}`,
-      body: { slug: 'add-tests', goal: 'Cover login.' },
-    });
-  });
-});
-
-describe('postWrite', () => {
-  test('posts JSON with the write header and gives ok for a 200', async () => {
-    const send = fakeFetch(OK);
-    assert.deepEqual(await postWrite(addChildRequest(REPO, 'fix-login', 'a'), send), { ok: true });
-    assert.deepEqual(send.sent, [
-      { url: `${TASK_PATH}/tree/add`, method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Ledger-Request': '1' }, body: { child: 'a' } },
-    ]);
-  });
-
-  test('409 with needsOperator keeps the error text and says a person must act', async () => {
-    const send = fakeFetch(json(409, { ok: false, error: 'ledger exited 6: answer the gate.', needsOperator: true }));
-    assert.deepEqual(await postWrite(addChildRequest(REPO, 'fix-login', 'a'), send), { ok: false, error: 'ledger exited 6: answer the gate.', needsOperator: true });
-  });
-
-  test('422 shows the CLI refusal word for word', async () => {
-    const send = fakeFetch(json(422, { ok: false, error: 'a is already a child of b.' }));
-    assert.deepEqual(await postWrite(addChildRequest(REPO, 'fix-login', 'a'), send), { ok: false, error: 'a is already a child of b.', needsOperator: false });
-  });
-
-  test('another refusal gives its status with the error', async () => {
-    const send = fakeFetch(json(409, { ok: false, error: 'fix-login has no checkout on this machine.' }));
-    assert.deepEqual(await postWrite(addChildRequest(REPO, 'fix-login', 'a'), send), {
-      ok: false,
-      error: 'ledger serve refused the change (409): fix-login has no checkout on this machine.',
-      needsOperator: false,
-    });
-  });
-
-  test('a network failure is an error, not a throw', async () => {
-    const send = fakeFetch(new TypeError('Failed to fetch'));
-    assert.deepEqual(await postWrite(addChildRequest(REPO, 'fix-login', 'a'), send), { ok: false, error: 'Could not reach ledger serve: Failed to fetch', needsOperator: false });
-  });
-
-  test('a body that is not JSON is an error with the status', async () => {
-    const send = fakeFetch({ status: 502, body: '<html>Bad gateway</html>' });
-    assert.deepEqual(await postWrite(addChildRequest(REPO, 'fix-login', 'a'), send), { ok: false, error: 'ledger serve answered 502 with a body that is not JSON.', needsOperator: false });
-  });
-
-  test('a 200 whose body is not JSON is an error too', async () => {
-    const send = fakeFetch({ status: 200, body: 'ok' });
-    assert.equal((await postWrite(addChildRequest(REPO, 'fix-login', 'a'), send)).ok, false);
-  });
-
-  test('a JSON refusal without error text gives the status', async () => {
-    const send = fakeFetch(json(500, { ok: false }));
-    assert.deepEqual(await postWrite(addChildRequest(REPO, 'fix-login', 'a'), send), { ok: false, error: 'ledger serve refused the change (500) and gave no reason.', needsOperator: false });
-  });
 });
 
 describe('addNewChild', () => {
   test('makes the task, then adds it as a child, in that order', async () => {
-    const send = fakeFetch(OK, OK);
-    assert.deepEqual(await addNewChild(REPO, 'fix-login', { slug: ' add-tests ', goal: ' Cover login. ' }, send), { ok: true });
-    assert.deepEqual(
-      send.sent.map(({ url, body }) => ({ url, body })),
-      [
-        { url: `tasks/${encodeURIComponent(REPO)}`, body: { slug: 'add-tests', goal: 'Cover login.' } },
-        { url: `${TASK_PATH}/tree/add`, body: { child: 'add-tests' } },
-      ],
-    );
+    const client = fakeClient(OK, OK);
+    assert.equal((await addNewChild(REPO, 'fix-login', { slug: ' add-tests ', goal: ' Cover login. ' }, client)).outcome, 'ok');
+    assert.deepEqual(client.sent, [
+      { url: `tasks/${encodeURIComponent(REPO)}`, body: { slug: 'add-tests', goal: 'Cover login.' } },
+      { url: `${TASK_PATH}/tree/add`, body: { child: 'add-tests' } },
+    ]);
   });
 
   test('a refused new task adds nothing', async () => {
-    const send = fakeFetch(json(422, { ok: false, error: 'Bad slug.' }));
-    assert.deepEqual(await addNewChild(REPO, 'fix-login', { slug: 'Bad', goal: 'g' }, send), { ok: false, error: 'Bad slug.', needsOperator: false });
-    assert.equal(send.sent.length, 1);
+    const client = fakeClient(json(422, { ok: false, error: 'Bad slug.' }));
+    assert.deepEqual(await addNewChild(REPO, 'fix-login', { slug: 'Bad', goal: 'g' }, client), { outcome: 'refused', status: 422, error: 'Bad slug.' });
+    assert.equal(client.sent.length, 1);
   });
 
   test('when the add fails, it says the task was made but not added', async () => {
-    const send = fakeFetch(OK, json(422, { ok: false, error: 'fix-login is retired.' }));
-    assert.deepEqual(await addNewChild(REPO, 'fix-login', { slug: 'add-tests', goal: 'g' }, send), {
-      ok: false,
+    const client = fakeClient(OK, json(422, { ok: false, error: 'fix-login is retired.' }));
+    assert.deepEqual(await addNewChild(REPO, 'fix-login', { slug: 'add-tests', goal: 'g' }, client), {
+      outcome: 'refused',
+      status: 422,
       error: 'add-tests was made in the backlog, but it was not added as a child of fix-login: fix-login is retired.',
-      needsOperator: false,
     });
   });
 
   test('a partial failure that waits for a person still says so', async () => {
-    const send = fakeFetch(OK, json(409, { ok: false, error: 'Exit 6.', needsOperator: true }));
-    const result = await addNewChild(REPO, 'fix-login', { slug: 'add-tests', goal: 'g' }, send);
-    assert.equal(result.ok, false);
-    assert.equal(!result.ok && result.needsOperator, true);
-    assert.match(!result.ok ? result.error : '', /^add-tests was made in the backlog, but it was not added as a child of fix-login: Exit 6\.$/);
+    const client = fakeClient(OK, json(409, { ok: false, error: 'Exit 6.', needsOperator: true }));
+    assert.deepEqual(await addNewChild(REPO, 'fix-login', { slug: 'add-tests', goal: 'g' }, client), {
+      outcome: 'needsOperator',
+      error: 'add-tests was made in the backlog, but it was not added as a child of fix-login: Exit 6.',
+    });
   });
 });
 

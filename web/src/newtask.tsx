@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { ListField, pageClient, submitOnModEnter } from './editparts.tsx';
+import { ListField, submitOnModEnter } from './editparts.tsx';
 import { repoLabel } from './taskboard.tsx';
 import { failureMessage, KINDS, newTaskBody } from './taskedit.ts';
+import { pageClient } from './writeapi.ts';
 
 interface Props {
   /** The repos the page knows, by key; a new task goes in one of them. */
@@ -24,6 +25,7 @@ export function NewTaskButton(props: Props) {
   );
 }
 
+/** `onClose` runs once the dialog has closed; the dialog's own close() gives focus back to the button that opened it. */
 function NewTaskDialog({ repos, repo: shownRepo, onCreated, onClose }: Props & { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -47,6 +49,8 @@ function NewTaskDialog({ repos, repo: shownRepo, onCreated, onClose }: Props & {
       setProblem(undefined);
     };
 
+  const close = () => dialog.current?.close();
+
   const create = async () => {
     const body = newTaskBody({ slug, goal, kind, labels, requires });
     if (typeof body === 'string') return setProblem(body);
@@ -54,7 +58,7 @@ function NewTaskDialog({ repos, repo: shownRepo, onCreated, onClose }: Props & {
     const result = await pageClient.create(repo, body);
     setCreating(false);
     if (result.outcome !== 'ok') return setProblem(failureMessage(result));
-    onClose();
+    close();
     onCreated(repo, body.slug);
   };
 
@@ -63,10 +67,11 @@ function NewTaskDialog({ repos, repo: shownRepo, onCreated, onClose }: Props & {
       ref={dialog}
       className="new-task-dialog"
       aria-labelledby={titleId}
+      onClose={onClose}
       onCancel={(event) => {
         // Escape closes the dialog, but not while the task is being made, as the page would not hear how that ended.
         event.preventDefault();
-        if (!creating) onClose();
+        if (!creating) close();
       }}
     >
       <form
@@ -116,7 +121,7 @@ function NewTaskDialog({ repos, repo: shownRepo, onCreated, onClose }: Props & {
           </p>
         )}
         <div className="editor-buttons">
-          <button type="button" className="quiet-button" disabled={creating} onClick={onClose}>
+          <button type="button" className="quiet-button" disabled={creating} onClick={close}>
             Cancel
           </button>
           <button type="submit" className="primary-button" disabled={creating}>

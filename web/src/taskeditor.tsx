@@ -1,20 +1,63 @@
-import { useEffect, useId, useState, type ComponentProps, type KeyboardEvent } from 'react';
-import { ListField, pageClient, submitOnModEnter } from './editparts.tsx';
+import { useEffect, useId, useRef, useState, type ComponentProps, type KeyboardEvent } from 'react';
+import { ListField, submitOnModEnter } from './editparts.tsx';
+import { postNotice } from './notices.tsx';
 import { TaskDetail } from './taskboard.tsx';
-import { deleteAction, draftOf, draftWrites, failureMessage, KINDS, noteWrites, TAGS, type Hold, type NoteChange, type NoteSection, type Tag, type TaskDraft } from './taskedit.ts';
-import type { TaskName, TaskRecord, TaskWrite } from './writeapi.ts';
+import {
+  canHold,
+  deleteAction,
+  draftOf,
+  failureMessage,
+  KINDS,
+  noteWrites,
+  rebaseDraft,
+  saveTask,
+  saveWrites,
+  TAGS,
+  type Hold,
+  type NoteChange,
+  type NoteSection,
+  type SaveResult,
+  type Tag,
+  type TaskDraft,
+} from './taskedit.ts';
+import { pageClient, type TaskName, type TaskRecord, type TaskWrite } from './writeapi.ts';
 
 type DetailProps = Omit<ComponentProps<typeof TaskDetail>, 'actions'>;
+
+/**
+ * A value for autoFocus that clears itself once used: autoFocus acts as an element mounts, and a value left set would
+ * take focus again whenever that element mounts later for another reason.
+ */
+function useFocusOnce<T>(): [T | undefined, (value: T) => void] {
+  const [value, setValue] = useState<T>();
+  useEffect(() => {
+    if (value !== undefined) setValue(undefined);
+  }, [value]);
+  return [value, setValue];
+}
+
+/** Whether the component is still on the page: a write can end after its editor is gone. */
+function useMounted(): { readonly current: boolean } {
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  return mounted;
+}
 
 /** The task detail with an Edit button, which turns the panel into the editor of that task until it is closed. */
 export function EditableTaskDetail({ repo, ...detail }: DetailProps & { repo: string }) {
   const [editing, setEditing] = useState<string>();
-  const [backFromEditor, setBackFromEditor] = useState(false);
+  const [backFromEditor, setBackFromEditor] = useFocusOnce<true>();
   const task = detail.board.tasks.find((t) => t.slug === detail.selected);
   if (task && editing === task.slug) {
     return (
       <TaskEditor
         name={{ repo, slug: task.slug }}
+        status={task.status}
         onClose={() => {
           setEditing(undefined);
           setBackFromEditor(true);
@@ -26,18 +69,21 @@ export function EditableTaskDetail({ repo, ...detail }: DetailProps & { repo: st
       />
     );
   }
-  // A retired task does not change.
-  const actions = task && task.column !== 'retired' && (
-    <div className="detail-actions">
-      <button className="focus-button" autoFocus={backFromEditor} onClick={() => setEditing(task.slug)}>
-        Edit
-      </button>
-    </div>
-  );
+  const actions =
+    task &&
+    (task.column === 'retired' ? (
+      <p className="detail-actions muted small">This task is already retired, so it cannot be edited.</p>
+    ) : (
+      <div className="detail-actions">
+        <button className="focus-button" autoFocus={backFromEditor} onClick={() => setEditing(task.slug)}>
+          Edit
+        </button>
+      </div>
+    ));
   return <TaskDetail repo={repo} {...detail} actions={actions} />;
 }
 
-type Loaded = { phase: 'loading' } | { phase: 'failed'; message: string } | { phase: 'ready'; record: TaskRecord };
+type Loaded = { phase: 'loading' } | { phase: 'failed' | 'unavailable'; message: string } | { phase: 'ready'; record: TaskRecord };
 
 interface EditorProps {
   name: TaskName;
@@ -45,8 +91,8 @@ interface EditorProps {
   onDeleted: () => void;
 }
 
-/** Reads the task's record, and edits it once it is read. */
-function TaskEditor({ name, onClose, onDeleted }: EditorProps) {
+/** Reads the task's record, and edits it once it is read. `status` is the board's, which a task with no record still has. */
+function TaskEditor({ name, status, onClose, onDeleted }: EditorProps & { status: string }) {
   const [loaded, setLoaded] = useState<Loaded>({ phase: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const { repo, slug } = name;
@@ -54,7 +100,9 @@ function TaskEditor({ name, onClose, onDeleted }: EditorProps) {
     let current = true;
     setLoaded({ phase: 'loading' });
     void pageClient.read({ repo, slug }).then((read) => {
-      if (current) setLoaded(read.outcome === 'ok' ? { phase: 'ready', record: read.data } : { phase: 'failed', message: failureMessage(read) });
+      if (!current) return;
+      if (read.outcome === 'ok') setLoaded({ phase: 'ready', record: read.data });
+      else setLoaded({ phase: read.outcome === 'unavailable' ? 'unavailable' : 'failed', message: failureMessage(read) });
     });
     return () => {
       current = false;
@@ -78,52 +126,36 @@ function TaskEditor({ name, onClose, onDeleted }: EditorProps) {
             <button type="button" className="quiet-button" onClick={onClose}>
               Close
             </button>
-            <button type="button" className="quiet-button" onClick={() => setAttempt((n) => n + 1)}>
-              Try again
-            </button>
+            {loaded.phase === 'failed' && (
+              <button type="button" className="quiet-button" onClick={() => setAttempt((n) => n + 1)}>
+                Try again
+              </button>
+            )}
           </div>
+          {loaded.phase === 'unavailable' && <DeleteSection name={name} status={status} busy={false} onDeleted={onDeleted} />}
         </>
       )}
     </aside>
   );
 }
 
-/** What a write changes, as a person names it. */
-function writeName(write: TaskWrite): string {
-  switch (write.word) {
-    case 'edit':
-      return write.body.goal !== undefined && write.body.kind !== undefined ? 'the goal and kind' : write.body.goal !== undefined ? 'the goal' : 'the kind';
-    case 'labels':
-      return 'the labels';
-    case 'requires':
-      return 'the requirements';
-    case 'notes':
-      return write.body.items.every(([word]) => word === 'next') ? 'the next step' : 'the notes';
-    case 'park':
-      return 'parking the task';
-    case 'unpark':
-      return 'unparking the task';
-    case 'block':
-      return 'blocking the task';
-    case 'unblock':
-      return 'unblocking the task';
-    case 'discard':
-      return 'deleting the task';
+const CHANGED = 'The task changed elsewhere since you opened it, so nothing was saved. The form shows it as it is now, with your edits kept.';
+const NOTES_DROPPED = 'Your note changes were dropped, as the notes may have moved. Make them again.';
+
+/** What a person reads of a save that ended, and whether it went wrong. `staged` says the person had note changes staged. */
+function resultLines(result: SaveResult, staged: boolean): { lines: string[]; failed: boolean } {
+  switch (result.outcome) {
+    case 'saved':
+      return { lines: ['Saved.'], failed: false };
+    case 'changed':
+      return { lines: [CHANGED, ...(staged ? [NOTES_DROPPED] : [])], failed: true };
+    case 'stopped':
+      return { lines: result.lines, failed: true };
+    case 'unread':
+    case 'lost':
+      return { lines: [result.message], failed: true };
   }
 }
-
-const listed = (names: string[]): string => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
-
-/** The writes a save runs, the note write among them, or why the draft cannot be saved. */
-function pendingWrites(record: TaskRecord, draft: TaskDraft, changes: readonly NoteChange[]): { writes: TaskWrite[]; notes: TaskWrite[] } | string {
-  const fields = draftWrites(record, draft);
-  if (typeof fields === 'string') return fields;
-  const notes = noteWrites(record, changes);
-  if (typeof notes === 'string') return notes;
-  return { writes: [...fields, ...notes], notes };
-}
-
-type Outcome = { saved: true } | { saved: false; error: string; applied: string[] };
 
 interface FormProps extends EditorProps {
   initial: TaskRecord;
@@ -136,62 +168,75 @@ function TaskForm({ name, initial, onClose, onDeleted, onLost }: FormProps) {
   const [record, setRecord] = useState(initial);
   const [draft, setDraft] = useState(() => draftOf(initial));
   const [noteChanges, setNoteChanges] = useState<NoteChange[]>([]);
-  const [problem, setProblem] = useState<string>();
-  const [outcome, setOutcome] = useState<Outcome>();
+  const [message, setMessage] = useState<{ lines: string[]; failed: boolean }>();
   const [saving, setSaving] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
+  // State changes only at the next render, so it cannot stop a second submit that comes before it.
+  const savingNow = useRef(false);
+  const mounted = useMounted();
+  const form = useRef<HTMLFormElement>(null);
+  const saveButton = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const [savesEnded, setSavesEnded] = useState(0);
 
-  const pending = pendingWrites(record, draft, noteChanges);
-  const changed = typeof pending === 'string' || pending.writes.length > 0;
+  const busy = saving || discarding;
+  const save = saveWrites(record, draft, noteChanges);
+  const changed = typeof save === 'string' || save.writes.length > 0;
   const edit = (next: Partial<TaskDraft>) => {
     setDraft((shown) => ({ ...shown, ...next }));
-    setProblem(undefined);
-    setOutcome(undefined);
+    setMessage(undefined);
   };
   const changeNotes = (next: NoteChange[]) => {
     setNoteChanges(next);
-    setProblem(undefined);
-    setOutcome(undefined);
+    setMessage(undefined);
   };
 
-  const save = async () => {
-    if (typeof pending === 'string') return setProblem(pending);
-    if (pending.writes.length === 0) return;
+  // The control that had focus was disabled while saving, so focus goes to one the person can use, unless they moved it off the form.
+  useEffect(() => {
+    if (savesEnded === 0) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && !form.current?.contains(active)) return;
+    (saveButton.current?.disabled ? closeButton.current : saveButton.current)?.focus();
+  }, [savesEnded]);
+
+  const submit = async () => {
+    if (typeof save === 'string') return setMessage({ lines: [save], failed: true });
+    if (save.writes.length === 0 || savingNow.current) return;
+    savingNow.current = true;
     setSaving(true);
-    setProblem(undefined);
-    setOutcome(undefined);
-    const run = await pageClient.writeAll(name, pending.writes);
-    // Re-read even after a failed write: the writes before it went through, and the next save must not send them again.
-    const read = await pageClient.read(name);
+    setMessage(undefined);
+    const result = await saveTask(pageClient, name, record, save);
+    savingNow.current = false;
+    const shown = resultLines(result, noteChanges.length > 0);
+    if (!mounted.current) return postNotice(`${name.slug}: ${shown.lines.join(' ')}`, shown.failed);
     setSaving(false);
-    if (read.outcome !== 'ok') return onLost(`${run.stopped ? 'Not everything was saved' : 'Saved'}, but the page could not read the task again: ${failureMessage(read)}`);
-    setRecord(read.data);
-    if (run.stopped === undefined) {
-      setDraft(draftOf(read.data));
-      setNoteChanges([]);
-      setOutcome({ saved: true });
-      return;
-    }
-    // The note numbers of a change are those of the record before the save, so they are dropped once written.
-    if (run.applied.some((write) => pending.notes.includes(write))) setNoteChanges([]);
-    setOutcome({ saved: false, error: failureMessage(run.stopped.failure), applied: run.applied.map(writeName) });
+    if (result.outcome === 'lost') return onLost(result.message);
+    setSavesEnded((n) => n + 1);
+    setMessage(shown);
+    if (result.outcome === 'unread') return;
+    setRecord(result.record);
+    setDraft(result.outcome === 'saved' ? draftOf(result.record) : rebaseDraft(record, draft, result.record));
+    // Staged notes are numbered against the record the form had, so they go once that record is gone or they were sent.
+    if (result.outcome !== 'stopped' || !result.notesKept) setNoteChanges([]);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
-    if (event.key === 'Escape' && !saving) onClose();
+    if (event.key === 'Escape' && !busy) onClose();
   };
 
   return (
     <aside className="detail task-editor">
       <form
+        ref={form}
         aria-labelledby={headingId}
         onKeyDown={onKeyDown}
         onSubmit={(event) => {
           event.preventDefault();
-          void save();
+          void submit();
         }}
       >
         <h2 id={headingId}>Edit {name.slug}</h2>
-        <fieldset className="editor-body" disabled={saving}>
+        <fieldset className="editor-body" disabled={busy}>
           <label className="edit-field">
             <span className="edit-label">Goal</span>
             <textarea rows={3} value={draft.goal} onChange={(event) => edit({ goal: event.target.value })} onKeyDown={submitOnModEnter} autoFocus />
@@ -216,31 +261,27 @@ function TaskForm({ name, initial, onClose, onDeleted, onLost }: FormProps) {
           <NoteSections record={record} changes={noteChanges} onChange={changeNotes} />
         </fieldset>
         <div className="editor-footer">
-          {problem !== undefined && (
-            <p className="edit-problem" role="alert">
-              {problem}
-            </p>
-          )}
-          {outcome?.saved === false && (
+          {message?.failed && (
             <div className="edit-problem" role="alert">
-              <p>{outcome.error}</p>
-              <p>{outcome.applied.length > 0 ? `Saved before it stopped: ${listed(outcome.applied)}.` : 'Nothing was saved.'}</p>
+              {message.lines.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
             </div>
           )}
           <div className="editor-buttons">
             <p className="edit-saved" role="status">
-              {outcome?.saved === true && 'Saved.'}
+              {message?.failed === false && message.lines.join(' ')}
             </p>
-            <button type="button" className="quiet-button" disabled={saving} onClick={onClose}>
+            <button ref={closeButton} type="button" className="quiet-button" disabled={busy} onClick={onClose}>
               {changed ? 'Cancel' : 'Close'}
             </button>
-            <button type="submit" className="primary-button" disabled={saving || !changed}>
+            <button ref={saveButton} type="submit" className="primary-button" disabled={busy || !changed}>
               {saving ? 'Saving…' : 'Save'}
             </button>
           </div>
         </div>
       </form>
-      <DeleteSection name={name} record={record} busy={saving} onDeleted={onDeleted} />
+      <DeleteSection name={name} status={record.status} busy={saving} onBusy={setDiscarding} onDeleted={onDeleted} />
     </aside>
   );
 }
@@ -252,11 +293,8 @@ const HOLDS: { state: Hold['state']; label: string }[] = [
 ];
 
 function HoldField({ record, hold, onChange }: { record: TaskRecord; hold: Hold; onChange: (hold: Hold) => void }) {
+  if (!canHold(record)) return <p className="muted small">This task is {record.state}, so it cannot be parked or blocked.</p>;
   const before = draftOf(record).hold;
-  // draftWrites is the one that knows which tasks can be held: a park it refuses is not offered.
-  const holdable = before.state !== 'none' || Array.isArray(draftWrites(record, { ...draftOf(record), hold: { state: 'parked', reason: 'a reason' } }));
-  if (!holdable) return <p className="muted small">This task is {record.status}, so it cannot be parked or blocked.</p>;
-  // Going back to the state the task is in brings back its reason.
   const holdFor = (state: Hold['state']): Hold => (state === before.state ? before : state === 'parked' ? { state, reason: '' } : state === 'blocked' ? { state, on: '' } : { state });
   return (
     <fieldset className="edit-field">
@@ -303,8 +341,23 @@ const addedDetail = (change: Extract<NoteChange, { add: NoteSection }>): string 
   change.add === 'decision' ? `New · Because ${change.because} · ${change.tag}` : change.add === 'constraint' ? `New · From ${change.source}` : 'New';
 
 /** The decisions, constraints, questions and notes of the task, with the removes and adds the person has made but not saved. */
+const stagedKeys = new WeakMap<NoteChange, number>();
+let lastStagedKey = 0;
+
+/** A key that stays with a staged change while others are added and undone around it. */
+function stagedKey(change: NoteChange): number {
+  const key = stagedKeys.get(change) ?? ++lastStagedKey;
+  stagedKeys.set(change, key);
+  return key;
+}
+
 function NoteSections({ record, changes, onChange }: { record: TaskRecord; changes: NoteChange[]; onChange: (changes: NoteChange[]) => void }) {
   const [adding, setAdding] = useState<NoteSection>();
+  const [backFromAdder, setBackFromAdder] = useFocusOnce<NoteSection>();
+  const closeAdder = (section: NoteSection) => {
+    setAdding(undefined);
+    setBackFromAdder(section);
+  };
   const removing = (section: NoteSection, number: number) => changes.some((change) => 'remove' in change && change.remove === section && change.number === number);
   const toggleRemove = (section: NoteSection, number: number) =>
     onChange(removing(section, number) ? changes.filter((change) => !('remove' in change && change.remove === section && change.number === number)) : [...changes, { remove: section, number }]);
@@ -336,7 +389,7 @@ function NoteSections({ record, changes, onChange }: { record: TaskRecord; chang
               );
             })}
             {added.map((change) => (
-              <li key={changes.indexOf(change)} className="adding">
+              <li key={stagedKey(change)} className="adding">
                 <div className="note-text">
                   {change.text}
                   <div className="muted small">{addedDetail(change)}</div>
@@ -354,12 +407,12 @@ function NoteSections({ record, changes, onChange }: { record: TaskRecord; chang
             section={section}
             onAdd={(change) => {
               onChange([...changes, change]);
-              setAdding(undefined);
+              closeAdder(section);
             }}
-            onCancel={() => setAdding(undefined)}
+            onCancel={() => closeAdder(section)}
           />
         ) : (
-          <button type="button" className="text-button" onClick={() => setAdding(section)}>
+          <button type="button" className="text-button" autoFocus={backFromAdder === section} onClick={() => setAdding(section)}>
             New {section}
           </button>
         )}
@@ -446,25 +499,43 @@ function NoteAdder({ record, section, onAdd, onCancel }: { record: TaskRecord; s
   );
 }
 
+interface DeleteProps {
+  name: TaskName;
+  /** Where the task is kept: only a backlog task is discarded here. */
+  status: string;
+  /** A save runs, so a discard must wait. */
+  busy: boolean;
+  /** Whether a discard runs, so the form waits for it. */
+  onBusy?: (discarding: boolean) => void;
+  onDeleted: () => void;
+}
+
 /** Discard for a backlog task, after a confirm step; for any other task, the retire command, which runs in the CLI. */
-function DeleteSection({ name, record, busy, onDeleted }: { name: TaskName; record: TaskRecord; busy: boolean; onDeleted: () => void }) {
-  const action = deleteAction(record, name.slug);
+function DeleteSection({ name, status, busy, onBusy = () => {}, onDeleted }: DeleteProps) {
+  const action = deleteAction({ status }, name.slug);
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [problem, setProblem] = useState<string>();
   const [copied, setCopied] = useState('');
+  const [backFromConfirm, setBackFromConfirm] = useFocusOnce<true>();
+  const mounted = useMounted();
   const textId = useId();
 
   const discard = async (write: TaskWrite) => {
     setDeleting(true);
+    onBusy(true);
     const result = await pageClient.write(name, write);
+    // With the editor gone, the panel may show another task now, which onDeleted would clear.
+    if (!mounted.current) return postNotice(`${name.slug}: ${result.outcome === 'ok' ? 'Deleted.' : `Not deleted. ${failureMessage(result)}`}`, result.outcome !== 'ok');
     setDeleting(false);
+    onBusy(false);
     if (result.outcome === 'ok') onDeleted();
     else setProblem(failureMessage(result));
   };
   const cancel = () => {
     setConfirming(false);
     setProblem(undefined);
+    setBackFromConfirm(true);
   };
 
   return (
@@ -513,13 +584,13 @@ function DeleteSection({ name, record, busy, onDeleted }: { name: TaskName; reco
             <button type="button" className="quiet-button" disabled={deleting} onClick={cancel} autoFocus>
               Cancel
             </button>
-            <button type="button" className="danger-button" disabled={deleting} onClick={() => void discard(action.write)}>
+            <button type="button" className="danger-button" disabled={deleting || busy} onClick={() => void discard(action.write)}>
               {deleting ? 'Deleting…' : 'Delete'}
             </button>
           </div>
         </div>
       ) : (
-        <button type="button" className="danger-button" disabled={busy} onClick={() => setConfirming(true)}>
+        <button type="button" className="danger-button" disabled={busy} autoFocus={backFromConfirm} onClick={() => setConfirming(true)}>
           Discard
         </button>
       )}

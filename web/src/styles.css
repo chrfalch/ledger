@@ -1241,12 +1241,11 @@ details .items { margin-top: 8px; }
 .hold-choices + .edit-field { margin-top: 6px; }
 
 .quiet-button,
-.primary-button,
-.danger-button { padding: 4px 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; }
+.primary-button { padding: 4px 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; }
 .quiet-button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .primary-button { border-color: var(--accent); background: var(--accent); color: var(--surface); font-weight: 600; }
 .primary-button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
-.danger-button { border-color: var(--red); color: var(--red); }
+.danger-button { padding: 4px 12px; border: 1px solid var(--red); border-radius: 6px; background: var(--surface); color: var(--red); cursor: pointer; }
 .danger-button:hover:not(:disabled) { background: var(--red-bg); }
 :is(.quiet-button, .primary-button, .danger-button, .text-button):disabled { opacity: 0.5; cursor: default; }
 .text-button { padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; }
@@ -1281,6 +1280,14 @@ details .items { margin-top: 8px; }
 .command-row code { padding: 3px 8px; border-radius: 6px; background: var(--surface-muted); }
 .confirm-box { padding: 12px; border: 1px solid var(--red); border-radius: 8px; background: var(--red-bg); }
 .confirm-box > p:first-child { margin-top: 0; }
+
+.page-notices { position: fixed; right: 16px; bottom: calc(16px + var(--safe-bottom)); z-index: 30; display: flex; flex-direction: column; gap: 8px; width: min(420px, calc(100vw - 32px)); }
+.page-notices:empty { display: none; }
+.page-notice { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-left: 3px solid var(--green); border-radius: 8px; background: var(--surface); box-shadow: 0 6px 20px rgb(0 0 0 / 0.15); }
+.page-notice.failed { border-left-color: var(--red); }
+.page-notice p { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.page-notice button { padding: 0 6px; border: 0; border-radius: 4px; background: none; color: var(--muted); font-size: 16px; line-height: 20px; cursor: pointer; }
+.page-notice button:hover { color: var(--text); }
 
 .new-task-dialog {
   width: min(520px, calc(100vw - 32px));

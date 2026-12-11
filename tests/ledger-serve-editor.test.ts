@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright';
+import type { CliRun } from '../tools/ledger/serve.js';
 import { editorPage, editorRunner, editorServer, MAIN, ref, type EditorRunner } from './editor-page-fixtures.js';
 import { home } from './ledger-core-fixtures.js';
 
@@ -43,6 +44,20 @@ async function until(check: () => boolean, what: string): Promise<void> {
 }
 
 const NOTES_BATCH = ['notes', 'batch', `--task=${ref('fix-login')}`, '--json'];
+
+/** A promise the test settles with `release`, to hold a command of the fake CLI while the page waits for it. */
+function gate(): { held: Promise<void>; release: () => void } {
+  let release = (): void => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { held, release };
+}
+
+const refusal = (error: string): CliRun => ({ code: 1, stdout: JSON.stringify({ ok: false, error }), stderr: '' });
+
+/** The accessible name of the element that has focus: its aria-label, else its text. */
+const focused = (page: Page): Promise<string | undefined> => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent?.trim());
 
 test('editing the goal, kind and labels and saving runs task edit and notes label add and remove, and says it saved', async (t) => {
   const run = editorRunner();
@@ -95,7 +110,8 @@ test('adding a note and removing another runs one notes batch, the remove first,
   const notes = form.getByRole('list', { name: 'Notes' });
   await notes.getByText('Checked on Safari too.').waitFor();
   assert.equal(await notes.getByText('Seen on the login page.').count(), 0);
-  assert.equal(await notes.getByRole('button', { name: 'Remove note 2' }).count(), 1, 'the added note is note 2 now');
+  assert.equal(await notes.getByRole('button', { name: 'Remove note 1' }).count(), 1, 'the added note is note 1 now, before the copied heading');
+  assert.equal(await notes.getByRole('button', { name: 'Remove note 2' }).count(), 0, 'the copied heading is note 2 still');
 });
 
 test('adding a decision sends its text, reason and tag', async (t) => {
@@ -214,4 +230,245 @@ test('a task whose ledger has no record says the page cannot change it', async (
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByText('fix-login has a ledger in the old Markdown form, so the page cannot change it. Change it with the ledger CLI.').waitFor();
   assert.equal(await page.getByRole('form', { name: 'Edit fix-login' }).count(), 0);
+});
+
+test('a task changed elsewhere since the form opened is not saved: the form shows it as it is now, keeps the typed goal, and drops staged note changes', async (t) => {
+  let shows = 0;
+  const run = editorRunner({
+    answer: (args) => {
+      // The read before the save finds a note a session added at the top, so note 1 names another note now.
+      if (args[0] === 'show' && ++shows === 2) run.records.get('fix-login')?.notes.unshift({ text: 'Written by a session.', removable: true });
+      return undefined;
+    },
+  });
+  const page = await editing(t, run);
+  const form = page.getByRole('form', { name: 'Edit fix-login' });
+  await form.getByRole('textbox', { name: 'Goal' }).fill('Users can log in again.');
+  await form.getByRole('button', { name: 'Remove note 1' }).click();
+  await form.getByRole('button', { name: 'Save' }).click();
+  const alert = form.getByRole('alert');
+  await alert.getByText('The task changed elsewhere since you opened it, so nothing was saved.', { exact: false }).waitFor();
+  await alert.getByText('Your note changes were dropped', { exact: false }).waitFor();
+  assert.deepEqual(run.writes(), []);
+  await form.getByRole('list', { name: 'Notes' }).getByText('Written by a session.').waitFor();
+  assert.equal(await form.getByRole('button', { name: 'Undo remove note 1' }).count(), 0, 'the staged remove is dropped');
+  assert.equal(await form.getByRole('textbox', { name: 'Goal' }).inputValue(), 'Users can log in again.');
+
+  await form.getByRole('button', { name: 'Save' }).click();
+  await form.getByRole('status').getByText('Saved.').waitFor();
+  assert.deepEqual(run.writes(), [['task', 'edit', '--goal=Users can log in again.', '--json', '--', ref('fix-login')]]);
+});
+
+test('a labels write whose remove is refused after its add went through lists the added label as saved', async (t) => {
+  const run = editorRunner({ answer: (args) => (args[1] === 'label' && args[2] === 'remove' ? refusal('stale is not a label of fix-login.') : undefined) });
+  const page = await editing(t, run);
+  const form = page.getByRole('form', { name: 'Edit fix-login' });
+  await form.getByRole('button', { name: 'Remove label stale' }).click();
+  await form.getByRole('textbox', { name: 'Add a label' }).fill('android');
+  await form.getByRole('textbox', { name: 'Add a label' }).press('Enter');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await form.getByRole('alert').getByText('Saved before it stopped: the new label android.').waitFor();
+  assert.equal(await form.getByText('Nothing was saved.').count(), 0);
+  assert.deepEqual(
+    run.writes().map((args) => args.slice(0, 3)),
+    [
+      ['notes', 'label', 'add'],
+      ['notes', 'label', 'remove'],
+    ],
+  );
+});
+
+test('a backlog task whose ledger has no record can still be discarded, after the same confirm', async (t) => {
+  const run = editorRunner();
+  run.records.delete('tidy-docs');
+  const page = await opened(t, run, 'tidy-docs');
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByText('tidy-docs has a ledger in the old Markdown form', { exact: false }).waitFor();
+  await page.getByRole('button', { name: 'Discard' }).click();
+  const confirm = page.getByRole('alertdialog', { name: 'Discard tidy-docs' });
+  await confirm.getByText('Delete tidy-docs? Its ledger is deleted, with no copy in the archive, so its goal and notes are lost.').waitFor();
+  await confirm.getByRole('button', { name: 'Delete' }).click();
+  await page.getByRole('region', { name: 'Details' }).getByText('Next up', { exact: true }).waitFor();
+  assert.deepEqual(run.lastWrite(), { args: ['task', 'discard', '--json', '--', 'tidy-docs'], kind: 'write', cwd: MAIN });
+});
+
+test('New task takes an empty goal, as task new does', async (t) => {
+  const run = editorRunner();
+  const page = await opened(t, run);
+  await page.getByRole('button', { name: 'New task' }).click();
+  const dialog = page.getByRole('dialog', { name: 'New task' });
+  await dialog.getByRole('textbox', { name: 'Slug' }).fill('fix-logout');
+  await dialog.getByRole('button', { name: 'Create' }).click();
+  await page.getByRole('region', { name: 'Details' }).getByRole('heading', { level: 2, name: 'fix-logout' }).waitFor();
+  assert.deepEqual(run.lastWrite()?.args, ['task', 'new', `--repo=${MAIN}`, '--goal=', '--kind=code', '--json', '--', 'fix-logout']);
+});
+
+test('a save whose editor is closed before it ends shows its result on the page', async (t) => {
+  const { held, release } = gate();
+  const run = editorRunner({ answer: async (args) => (args[1] === 'edit' ? held.then(() => undefined) : undefined) });
+  const page = await editing(t, run);
+  const form = page.getByRole('form', { name: 'Edit fix-login' });
+  await form.getByRole('textbox', { name: 'Goal' }).fill('Users can log in again.');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await until(() => run.writes().length === 1, 'the edit');
+  await page.getByRole('region', { name: 'Details' }).getByRole('button', { name: 'Hide details' }).click();
+  release();
+  await page.getByRole('status').getByText('fix-login: Saved.').waitFor();
+});
+
+test('while a discard runs, the form cannot be saved', async (t) => {
+  const { held, release } = gate();
+  const run = editorRunner({ answer: async (args) => (args[1] === 'discard' ? held.then(() => undefined) : undefined) });
+  const page = await editing(t, run, 'tidy-docs');
+  const form = page.getByRole('form', { name: 'Edit tidy-docs' });
+  await form.getByRole('textbox', { name: 'Goal' }).fill('Tidy every doc.');
+  await page.getByRole('button', { name: 'Discard' }).click();
+  await page.getByRole('alertdialog', { name: 'Discard tidy-docs' }).getByRole('button', { name: 'Delete' }).click();
+  await until(() => run.writes().length === 1, 'the discard');
+  assert.equal(await form.getByRole('textbox', { name: 'Goal' }).isDisabled(), true);
+  assert.equal(await form.getByRole('button', { name: 'Save' }).isDisabled(), true);
+  release();
+  await page.getByRole('region', { name: 'Details' }).getByText('Next up', { exact: true }).waitFor();
+  assert.deepEqual(run.writes(), [['task', 'discard', '--json', '--', 'tidy-docs']]);
+});
+
+test('a retired task says it is already retired, and has no Edit button', async (t) => {
+  const run = editorRunner();
+  const page = await opened(t, run, 'old-login');
+  const details = page.getByRole('region', { name: 'Details' });
+  await details.getByText('This task is already retired, so it cannot be edited.').waitFor();
+  assert.equal(await details.getByRole('button', { name: 'Edit', exact: true }).count(), 0);
+});
+
+test('focus stays on a control a person can use: after Save, after a note adder, and after a cancelled discard', async (t) => {
+  const run = editorRunner();
+  const page = await editing(t, run, 'tidy-docs');
+  const form = page.getByRole('form', { name: 'Edit tidy-docs' });
+  await form.getByRole('button', { name: 'New note' }).click();
+  await form.getByRole('group', { name: 'New note' }).getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await focused(page), 'New note', 'Cancel in a note adder');
+  await form.getByRole('button', { name: 'New question' }).click();
+  await form.getByRole('group', { name: 'New question' }).getByRole('textbox', { name: 'Question' }).fill('Which docs?');
+  await form.getByRole('group', { name: 'New question' }).getByRole('button', { name: 'Add' }).click();
+  assert.equal(await focused(page), 'New question', 'Add in a note adder');
+
+  await form.getByRole('textbox', { name: 'Goal' }).fill('Tidy every doc.');
+  await form.getByRole('textbox', { name: 'Goal' }).press('Control+Enter');
+  await form.getByRole('status').getByText('Saved.').waitFor();
+  assert.equal(await focused(page), 'Close', 'after Save');
+
+  await page.getByRole('button', { name: 'Discard' }).click();
+  await page.getByRole('alertdialog', { name: 'Discard tidy-docs' }).getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await focused(page), 'Discard', 'Cancel in the discard confirm');
+});
+
+test('closing the New task dialog gives focus back to the New task button', async (t) => {
+  const run = editorRunner();
+  const page = await opened(t, run);
+  await page.getByRole('button', { name: 'New task' }).click();
+  const dialog = page.getByRole('dialog', { name: 'New task' });
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.equal(await focused(page), 'New task');
+});
+
+test('blocking with what it waits for runs task block', async (t) => {
+  const run = editorRunner();
+  const page = await editing(t, run);
+  const form = page.getByRole('form', { name: 'Edit fix-login' });
+  await form.getByRole('radio', { name: 'Blocked' }).check();
+  await form.getByRole('textbox', { name: 'Blocked on' }).fill('API keys');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await form.getByRole('status').getByText('Saved.').waitFor();
+  assert.deepEqual(run.writes(), [['task', 'block', '--on=API keys', '--json', '--', ref('fix-login')]]);
+});
+
+test('releasing a parked task runs task unpark, and a blocked one task unblock', async (t) => {
+  for (const [state, hold, word] of [
+    ['parked', { parkedReason: 'Later.', blockedOn: null }, 'unpark'],
+    ['blocked', { parkedReason: null, blockedOn: 'API keys' }, 'unblock'],
+  ] as const) {
+    const run = editorRunner();
+    run.setState('fix-login', state, hold);
+    const page = await editing(t, run);
+    const form = page.getByRole('form', { name: 'Edit fix-login' });
+    assert.equal(await form.getByRole('radio', { name: state === 'parked' ? 'Parked' : 'Blocked' }).isChecked(), true);
+    await form.getByRole('radio', { name: 'Not held' }).check();
+    await form.getByRole('button', { name: 'Save' }).click();
+    await form.getByRole('status').getByText('Saved.').waitFor();
+    assert.deepEqual(run.writes(), [['task', word, '--json', '--', ref('fix-login')]], word);
+  }
+});
+
+test('editing the requirements runs task requires with the whole list, and a stored line that does not read can be removed', async (t) => {
+  const run = editorRunner();
+  const stored = run.records.get('fix-login');
+  if (stored) stored.requires = ['swift>=6'];
+  const page = await editing(t, run);
+  const form = page.getByRole('form', { name: 'Edit fix-login' });
+  await form.getByRole('button', { name: 'Remove requirement swift>=6' }).click();
+  await form.getByRole('textbox', { name: 'Add a requirement' }).fill('xcode>=27.3');
+  await form.getByRole('textbox', { name: 'Add a requirement' }).press('Enter');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await form.getByRole('status').getByText('Saved.').waitFor();
+  assert.deepEqual(run.writes(), [['task', 'requires', '--json', '--', ref('fix-login'), 'xcode>=27.3']]);
+});
+
+test('adding a constraint sends its text and source, and adding a question its text', async (t) => {
+  const run = editorRunner();
+  const page = await editing(t, run);
+  const form = page.getByRole('form', { name: 'Edit fix-login' });
+  await form.getByRole('button', { name: 'New constraint' }).click();
+  const constraint = form.getByRole('group', { name: 'New constraint' });
+  await constraint.getByRole('textbox', { name: 'Constraint' }).fill('Keep the session cookie.');
+  await constraint.getByRole('textbox', { name: 'Source' }).fill('the security review');
+  await constraint.getByRole('button', { name: 'Add' }).click();
+  await form.getByRole('button', { name: 'New question' }).click();
+  const question = form.getByRole('group', { name: 'New question' });
+  await question.getByRole('textbox', { name: 'Question' }).fill('Which browsers?');
+  await question.getByRole('textbox', { name: 'Question' }).press('Enter');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await form.getByRole('status').getByText('Saved.').waitFor();
+  const items = [
+    ['constraint', '--source=the security review', '--', 'Keep the session cookie.'],
+    ['question', '--', 'Which browsers?'],
+  ];
+  assert.deepEqual(run.lastWrite(), { args: NOTES_BATCH, kind: 'write', stdin: JSON.stringify(items) });
+  await form.getByRole('list', { name: 'Constraints' }).getByText('Keep the session cookie.').waitFor();
+});
+
+test('a form submitted twice at once runs its writes once', async (t) => {
+  const run = editorRunner();
+  const page = await editing(t, run);
+  const form = page.getByRole('form', { name: 'Edit fix-login' });
+  await form.getByRole('textbox', { name: 'Goal' }).fill('Users can log in again.');
+  await form.evaluate((element: HTMLFormElement) => {
+    element.requestSubmit();
+    element.requestSubmit();
+  });
+  await form.getByRole('status').getByText('Saved.').waitFor();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.deepEqual(run.writes(), [['task', 'edit', '--goal=Users can log in again.', '--json', '--', ref('fix-login')]]);
+});
+
+test('a save whose read after it fails says it saved, and offers to read the task again', async (t) => {
+  let refused = false;
+  // The server reads the task too, to find where a write goes, so the read refused is the first after the write.
+  const run = editorRunner({
+    answer: (args) => {
+      if (args[0] !== 'show' || run.writes().length !== 1 || refused) return undefined;
+      refused = true;
+      return refusal('The store is busy.');
+    },
+  });
+  const page = await editing(t, run);
+  const form = page.getByRole('form', { name: 'Edit fix-login' });
+  await form.getByRole('textbox', { name: 'Goal' }).fill('Users can log in again.');
+  await form.getByRole('button', { name: 'Save' }).click();
+  const details = page.getByRole('region', { name: 'Details' });
+  await details.getByRole('alert').getByText(/^Saved, but the page could not read the task again: .*The store is busy\./).waitFor();
+  assert.equal(run.writes().length, 1);
+  await details.getByRole('button', { name: 'Try again' }).click();
+  await form.getByRole('textbox', { name: 'Goal' }).waitFor();
+  assert.equal(await form.getByRole('textbox', { name: 'Goal' }).inputValue(), 'Users can log in again.');
 });

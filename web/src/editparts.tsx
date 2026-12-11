@@ -1,8 +1,4 @@
 import { useState, type KeyboardEvent } from 'react';
-import { taskClient } from './writeapi.ts';
-
-/** The page's one client of the task routes of the `ledger serve` that serves it. */
-export const pageClient = taskClient();
 
 /** Ctrl+Enter or Cmd+Enter in a textarea submits its form, as Enter does in a one-line field. */
 export function submitOnModEnter(event: KeyboardEvent<HTMLTextAreaElement>): void {

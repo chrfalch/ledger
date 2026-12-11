@@ -7,6 +7,7 @@ import { parseArchiveName } from './paths.js';
 import { KNOWN } from './record.js';
 import { withHint } from './migrate-repo-ids.js';
 import { isRepoKey, repoKey, repoLabel } from './repo-key.js';
+import { stateOf } from './states.js';
 import { keyAndAliases, type Archive, type LedgerStore, type StoredLedger } from './store.js';
 import { asActiveTask, findNamedOfOneRepo, findTasks, removableNote, taskStatus, type Place } from './tasks.js';
 import { currentTask, markMergedDone, type Context, type MergedCheck } from './write.js';
@@ -78,6 +79,11 @@ export type ShownLedger = StoredLedger & { place: Place; host?: string; notice?:
 
 const numbered = <T extends object>(entry: T, index: number) => ({ ...entry, number: index + 1 });
 
+/**
+ * The fields of `record` a person can change. `status` is where the task is kept, so a backlog task is backlog; `state` is
+ * its state as tools/ledger/states.ts moves it, so a parked backlog task is parked. `requires` holds each stored line as it
+ * is, one that does not read too, so that a person can see it and remove it.
+ */
 export function shownRecord({ record, place }: ShownLedger, ledger: Ledger) {
   if (record === undefined) return null;
   const { status } = record;
@@ -85,8 +91,9 @@ export function shownRecord({ record, place }: ShownLedger, ledger: Ledger) {
     goal: record.goal || null,
     kind: record.kind ?? null,
     status: taskStatus(place, ledger),
+    state: stateOf(ledger.location),
     labels: record.labels ?? [],
-    requires: record.requires ?? [],
+    requires: [...(record.requires ?? []), ...(record.badRequires === undefined ? [] : [record.badRequires])],
     next: record.next || null,
     decisions: record.decisions.map(numbered),
     constraints: record.constraints.map(numbered),

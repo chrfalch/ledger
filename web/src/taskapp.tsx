@@ -10,6 +10,7 @@ import { initialPanelSize, openedSize, PanelBar, PanelToggle, useLayout, type Pa
 import type { Machine } from './machines.ts';
 import { MachinesView } from './machines.tsx';
 import { NewTaskButton } from './newtask.tsx';
+import { PageNotices } from './notices.tsx';
 import { NextUpQueue, repoLabel, TaskBoardView, taskPanelHeading } from './taskboard.tsx';
 import { EditableTaskDetail } from './taskeditor.tsx';
 import { TaskGraphView } from './taskgraph.tsx';
@@ -203,6 +204,7 @@ export function TaskOnlyApp({ repo, picker, notice, initial, repos, unknownTask,
           <ThemeSwitch />
         </div>
         {notice}
+        <PageNotices />
       </header>
       <main className="canvas">
         <div className="canvas-view">

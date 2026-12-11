@@ -261,6 +261,7 @@ test('show --json gives the editable fields of a parked task, in stored order wi
     goal: 'Ship the editor.',
     kind: 'code',
     status: 'parked',
+    state: 'parked',
     labels: ['editor', 'web'],
     requires: ['xcode>=27.3'],
     next: 'Wire up the editor.',
@@ -281,6 +282,7 @@ test('show --json gives empty arrays and nulls for a bare backlog record', async
     goal: null,
     kind: null,
     status: 'backlog',
+    state: 'active',
     labels: [],
     requires: [],
     next: null,
@@ -316,6 +318,28 @@ test('show --json gives the blocker of a blocked task', async (t) => {
   assert.equal(record?.status, 'blocked');
   assert.equal(record?.blockedOn, 'API credentials');
   assert.equal(record?.parkedReason, null);
+});
+
+test('show --json gives the state of a task apart from its place: a backlog task parked without a reason, and a waiting task', async (t) => {
+  const { h, app, addTask } = setup(t);
+  fileStore(ledgerPaths(h)).backlog.write(repoKeyOf(app), 'later', '# Task ledger — later\n\n## Location\n- status: parked 2026-12-01\n');
+  const later = done(await json(h, app, 'show', 'later')).record as Record<string, unknown> | null | undefined;
+  assert.equal(later?.status, 'backlog');
+  assert.equal(later?.state, 'parked');
+  assert.equal(later?.parkedReason, null);
+
+  locatedTask(addTask, 'review', '- status: waiting 2026-11-21');
+  const review = done(await json(h, app, 'show', 'review', '--no-pr-check')).record as Record<string, unknown> | null | undefined;
+  assert.equal(review?.state, 'waiting');
+});
+
+test('show --json gives a stored requires line that does not read as it is, so a person can remove it', async (t) => {
+  const { h, app, addTask } = setup(t);
+  locatedTask(addTask, 'bad', '- requires: swift>=6');
+  const requiresOf = async () => (done(await json(h, app, 'show', 'bad', '--no-pr-check')).record as { requires: unknown } | null | undefined)?.requires;
+  assert.deepEqual(await requiresOf(), ['swift>=6']);
+  done(await json(h, app, 'task', 'requires', 'bad'));
+  assert.deepEqual(await requiresOf(), []);
 });
 
 test('show --json gives a null record for a legacy Markdown ledger', async (t) => {

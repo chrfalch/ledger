@@ -2,7 +2,7 @@ import { isKind, STAGES } from '../../tools/ledger/kinds.ts';
 import { isLabel } from '../../tools/ledger/labels.ts';
 import type { Tag } from '../../tools/ledger/notes.ts';
 import { readRequirement } from '../../tools/ledger/requires.ts';
-import type { ApiFailure, NewTaskBody, TaskRecord, TaskWrite, Unavailable } from './writeapi.ts';
+import type { ApiFailure, NewTaskBody, TaskClient, TaskName, TaskRecord, TaskWrite, Unavailable, WritesRun } from './writeapi.ts';
 
 export type { Tag };
 
@@ -54,18 +54,28 @@ function requirementProblem(requires: readonly string[]): string | undefined {
   return bad && `"${bad}" is not a requirement. Write it as xcode>=<version> or xcode=<version>, such as xcode>=27.3.`;
 }
 
+/** goalText in tools/ledger/write.ts, a module the page cannot load: the ledger would not read such a goal back as the goal. */
+function goalProblem(goal: string): string | undefined {
+  const fence = /^(`{3,}|~{3,})(.*)$/.exec(goal);
+  const opensFence = fence !== null && !(fence[1].startsWith('`') && fence[2].includes('`'));
+  if (!goal.startsWith('#') && !/^<.*>$/.test(goal) && !opensFence) return undefined;
+  return `A goal cannot start with #, \`\`\` or ~~~, or be a <placeholder>, as the ledger would not read it back as the goal: "${goal}".`;
+}
+
 const kindProblem = (kind: string): string | undefined => (isKind(kind) ? undefined : `"${kind}" is not a kind. A kind is ${either(KINDS)}.`);
 
 // The CLI reads a task with no kind as code.
 const kindOf = (record: TaskRecord): string => record.kind ?? 'code';
 
-// tools/ledger/states.ts lets only an active task become parked or blocked; it reads a backlog ledger as active.
-const HOLDABLE = ['active', 'backlog'];
+/**
+ * Whether the person may park, block or release the task. tools/ledger/states.ts lets only an active task become parked
+ * or blocked, and a parked or blocked one only active; it goes by the task's state, so a backlog task can be held too.
+ */
+export const canHold = ({ state }: TaskRecord): boolean => state === 'active' || state === 'parked' || state === 'blocked';
 
-/** A parked line without a reason still parks the task, so the status says so too. */
-function holdOf({ status, parkedReason, blockedOn }: TaskRecord): Hold {
-  if (status === 'parked' || parkedReason !== null) return { state: 'parked', reason: parkedReason ?? '' };
-  if (status === 'blocked' || blockedOn !== null) return { state: 'blocked', on: blockedOn ?? '' };
+function holdOf({ state, parkedReason, blockedOn }: TaskRecord): Hold {
+  if (state === 'parked') return { state, reason: parkedReason ?? '' };
+  if (state === 'blocked') return { state, on: blockedOn ?? '' };
   return { state: 'none' };
 }
 
@@ -132,12 +142,32 @@ export function draftWrites(record: TaskRecord, draft: TaskDraft): TaskWrite[] |
     writes.push({ word: 'notes', body: { items: [['next', '--', next]] } });
   }
 
-  const before = holdOf(record);
-  const hold = holdWrites(before, draft.hold);
-  if (Array.isArray(hold) && hold.some(({ word }) => word === 'park' || word === 'block') && before.state === 'none' && !HOLDABLE.includes(record.status)) {
-    return `The task is ${record.status}, so it cannot be parked or blocked. Only an active task can.`;
-  }
+  const hold = holdWrites(holdOf(record), draft.hold);
+  if (Array.isArray(hold) && hold.length > 0 && !canHold(record)) return `The task is ${record.state}, so it cannot be parked or blocked. Only an active task can.`;
   return typeof hold === 'string' ? hold : [...writes, ...hold];
+}
+
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * `draft`, made from `opened`, moved onto `current`, the task as another writer left it: each field the person changed
+ * keeps their value, and the rest is the task's now. Labels keep the person's adds and removes, and a hold the task can
+ * no longer take is dropped.
+ */
+export function rebaseDraft(opened: TaskRecord, draft: TaskDraft, current: TaskRecord): TaskDraft {
+  const before = draftOf(opened);
+  const now = draftOf(current);
+  const mine = <K extends keyof TaskDraft>(key: K): TaskDraft[K] => (same(draft[key], before[key]) ? now[key] : draft[key]);
+  const removed = before.labels.filter((label) => !draft.labels.includes(label));
+  const added = draft.labels.filter((label) => !before.labels.includes(label) && !now.labels.includes(label));
+  return {
+    goal: mine('goal'),
+    kind: mine('kind'),
+    labels: [...now.labels.filter((label) => !removed.includes(label)), ...added],
+    requires: mine('requires'),
+    next: mine('next'),
+    hold: canHold(current) ? mine('hold') : now.hold,
+  };
 }
 
 export type NoteSection = 'decision' | 'constraint' | 'question' | 'note';
@@ -215,7 +245,8 @@ export function noteWrites(record: TaskRecord, changes: readonly NoteChange[]): 
  */
 export type DeleteAction = { action: 'discard'; write: TaskWrite; confirm: string } | { action: 'command'; reason: string; command: string };
 
-export function deleteAction({ status }: TaskRecord, slug: string): DeleteAction {
+/** `status` is where the task is kept, as the record and the board both give it. */
+export function deleteAction({ status }: { status: string }, slug: string): DeleteAction {
   if (status !== 'backlog') return { action: 'command', reason: 'Only a backlog task can be deleted here. To retire this one, run:', command: `/ledger:retire ${slug}` };
   // LLP 0003: task discard keeps no archive copy, so what the ledger held is gone.
   return { action: 'discard', write: { word: 'discard', body: {} }, confirm: `Delete ${slug}? Its ledger is deleted, with no copy in the archive, so its goal and notes are lost.` };
@@ -238,7 +269,8 @@ export function newTaskBody(task: NewTask): NewTaskBody | string {
       : `"${slug}" cannot name a new task. A slug starts with a lowercase letter or digit and has only lowercase letters, digits and hyphens.`;
   }
   const goal = oneLine(task.goal);
-  if (goal === '') return 'A new task needs a goal.';
+  const badGoal = goalProblem(goal);
+  if (badGoal !== undefined) return badGoal;
   const kind = task.kind?.trim() ?? '';
   const badKind = kind === '' ? undefined : kindProblem(kind);
   if (badKind !== undefined) return badKind;
@@ -253,4 +285,93 @@ export function newTaskBody(task: NewTask): NewTaskBody | string {
 export function failureMessage(failure: ApiFailure | Unavailable): string {
   const error = oneLine(failure.error);
   return failure.outcome === 'needsOperator' ? `${error} The operator needs to settle this at the command line.` : error;
+}
+
+/** What a write changes, as a person names it. */
+export function writeName(write: TaskWrite): string {
+  switch (write.word) {
+    case 'edit':
+      return write.body.goal !== undefined && write.body.kind !== undefined ? 'the goal and kind' : write.body.goal !== undefined ? 'the goal' : 'the kind';
+    case 'labels':
+      return 'the labels';
+    case 'requires':
+      return 'the requirements';
+    case 'notes':
+      return write.body.items.every(([word]) => word === 'next') ? 'the next step' : 'the notes';
+    case 'park':
+      return 'parking the task';
+    case 'unpark':
+      return 'unparking the task';
+    case 'block':
+      return 'blocking the task';
+    case 'unblock':
+      return 'unblocking the task';
+    case 'discard':
+      return 'deleting the task';
+  }
+}
+
+const listed = (names: readonly string[]): string => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+
+/**
+ * What a person reads when a save stopped: why, then what went through. A labels write refused after its add went
+ * through names the labels it added. A write whose answer never came may have gone through, so it is not called unsaved.
+ */
+export function stopLines({ applied, stopped }: WritesRun): string[] {
+  if (stopped === undefined) return [];
+  const { write, failure } = stopped;
+  const added = failure.outcome === 'failed' ? [] : (failure.added ?? []);
+  const saved = [...applied.map(writeName), ...(added.length === 0 ? [] : [`the new ${added.length === 1 ? 'label' : 'labels'} ${added.join(', ')}`])];
+  const lines = [failureMessage(failure)];
+  if (saved.length > 0) lines.push(`Saved before it stopped: ${listed(saved)}.`);
+  if (failure.outcome === 'failed') lines.push(`It is not known whether this was saved: ${writeName(write)}.`);
+  else if (saved.length === 0) lines.push('Nothing was saved.');
+  return lines;
+}
+
+/** The writes of one save, in order, and the notes write among them, if any. */
+export interface SaveWrites {
+  writes: TaskWrite[];
+  notes: TaskWrite | undefined;
+}
+
+/** The writes that save `draft` and `changes` onto `record`, or why they cannot be saved. */
+export function saveWrites(record: TaskRecord, draft: TaskDraft, changes: readonly NoteChange[]): SaveWrites | string {
+  const fields = draftWrites(record, draft);
+  if (typeof fields === 'string') return fields;
+  const notes = noteWrites(record, changes);
+  if (typeof notes === 'string') return notes;
+  return { writes: [...fields, ...notes], notes: notes[0] };
+}
+
+/**
+ * How a save ended. `changed`: the task was not as the form opened it, so nothing was written. `stopped`: a write did not
+ * go through; `notesKept` says whether the staged note changes are still unsent. `lost`: the writes ran, but the task
+ * could not be read after them.
+ */
+export type SaveResult =
+  | { outcome: 'saved'; record: TaskRecord }
+  | { outcome: 'changed'; record: TaskRecord }
+  | { outcome: 'stopped'; record: TaskRecord; lines: string[]; notesKept: boolean }
+  | { outcome: 'unread'; message: string }
+  | { outcome: 'lost'; message: string };
+
+/**
+ * Saves `save`, made from `opened`. The task is read first, as a note remove names its entry by number, and a change
+ * since the form opened can move that number to another entry; it is read again after, so the next save starts from
+ * what was written, writes that went through before a stop included.
+ */
+export async function saveTask(client: Pick<TaskClient, 'read' | 'writeAll'>, task: TaskName, opened: TaskRecord, save: SaveWrites): Promise<SaveResult> {
+  const first = await client.read(task);
+  if (first.outcome !== 'ok') return { outcome: 'unread', message: `Nothing was saved, as the page could not read the task first: ${failureMessage(first)}` };
+  if (!same(first.data, opened)) return { outcome: 'changed', record: first.data };
+  const run = await client.writeAll(task, save.writes);
+  const after = await client.read(task);
+  if (after.outcome !== 'ok') {
+    const unread = `the page could not read the task again: ${failureMessage(after)}`;
+    return { outcome: 'lost', message: run.stopped === undefined ? `Saved, but ${unread}` : [...stopLines(run), `And ${unread}`].join(' ') };
+  }
+  if (run.stopped === undefined) return { outcome: 'saved', record: after.data };
+  const notesSent = save.notes !== undefined && (run.applied.includes(save.notes) || (run.stopped.write === save.notes && run.stopped.failure.outcome === 'failed'));
+  return { outcome: 'stopped', record: after.data, lines: stopLines(run), notesKept: !notesSent };
 }

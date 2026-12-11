@@ -2,7 +2,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { shownRecord } from '../tools/ledger/show.js';
-import type { TaskStatus } from '../tools/ledger/tasks.js';
+import type { ActiveState } from '../tools/ledger/states.js';
 import { startServer, type CliInput, type CliKind, type CliRun, type LedgerServer } from '../tools/ledger/serve.js';
 import { pageBuilder } from '../tools/ledger/web-build.js';
 
@@ -38,10 +38,11 @@ const row = (slug: string, status: string, more: Partial<Row> = {}): Row => ({
   ...more,
 });
 
-const blankRecord = (status: TaskStatus, goal: string): Stored => ({
+const blankRecord = (status: 'active' | 'backlog', goal: string): Stored => ({
   goal,
   kind: null,
   status,
+  state: 'active',
   labels: [],
   requires: [],
   next: null,
@@ -67,14 +68,16 @@ const afterDashes = (args: readonly string[]): string[] => (args.includes('--') 
 const slugOf = (taskRef: string): string => taskRef.split('@')[0] ?? taskRef;
 
 /**
- * A fake ledger CLI with two tasks of one repo: fix-login, active, and tidy-docs, in the backlog. It answers list and
- * show from what it holds, applies each write the page sends to it, as the real CLI would, and then tells the server
- * the store changed, so the page gets a snapshot. `answer` can answer a command first, as a refusal does.
+ * A fake ledger CLI with three tasks of one repo: fix-login, active, tidy-docs, in the backlog, and old-login, retired. It
+ * answers list and show from what it holds, applies each write the page sends to it, as the real CLI would, and then
+ * tells the server the store changed, so the page gets a snapshot. `answer` can answer a command first, as a refusal
+ * does, or hold it until a promise settles; undefined lets the fake answer it.
  */
-export function editorRunner({ answer }: { answer?: (args: string[]) => CliRun | undefined } = {}) {
+export function editorRunner({ answer }: { answer?: (args: string[]) => CliRun | undefined | Promise<CliRun | undefined> } = {}) {
   const rows = new Map<string, Row>([
     ['fix-login', row('fix-login', 'active', { labels: ['ios', 'stale'], goal: 'Users cannot log in.', next: 'Find the cause.' })],
     ['tidy-docs', row('tidy-docs', 'backlog', { goal: 'Tidy the docs.' })],
+    ['old-login', row('old-login', 'retired', { place: 'archive', goal: 'Users could not sign up.' })],
   ]);
   const records = new Map<string, Stored>([
     [
@@ -105,11 +108,12 @@ export function editorRunner({ answer }: { answer?: (args: string[]) => CliRun |
     notes: stored.notes.map((entry, index) => ({ ...entry, number: index + 1 })),
   });
 
-  const setStatus = (slug: string, status: TaskStatus, hold: Pick<Stored, 'parkedReason' | 'blockedOn'>): void => {
+  /** Moves the active task `slug` to `state`, as task park, block, unpark and unblock do. */
+  const setState = (slug: string, state: ActiveState, hold: Pick<Stored, 'parkedReason' | 'blockedOn'> = { parkedReason: null, blockedOn: null }): void => {
     const record = records.get(slug);
     const listed = rows.get(slug);
-    if (record) Object.assign(record, { status, ...hold });
-    if (listed) listed.status = status;
+    if (record) Object.assign(record, { status: state, state, ...hold });
+    if (listed) listed.status = state;
   };
 
   const applyNotes = (record: Stored, items: string[][]): void => {
@@ -120,7 +124,11 @@ export function editorRunner({ answer }: { answer?: (args: string[]) => CliRun |
         const [section, number] = rest;
         const list = { decision: record.decisions, constraint: record.constraints, question: record.questions, note: record.notes }[section ?? ''];
         list?.splice(Number(number) - 1, 1);
-      } else if (word === 'note') record.notes.push({ text, removable: true });
+      } else if (word === 'note') {
+        // A new note goes last among the task's own notes, before any copied heading, as addOwnNotes in tools/ledger/record.ts puts it.
+        const copied = record.notes.findIndex((note) => note.text.startsWith('#'));
+        record.notes.splice(copied === -1 ? record.notes.length : copied, 0, { text, removable: true });
+      }
       else if (word === 'question') record.questions.push({ text, id: record.questions.length + 1 });
       else if (word === 'decide') record.decisions.push({ text, reason: option(rest, 'because'), tag: option(rest, 'tag') });
       else if (word === 'constraint') record.constraints.push({ text, source: option(rest, 'source') });
@@ -128,7 +136,8 @@ export function editorRunner({ answer }: { answer?: (args: string[]) => CliRun |
     }
   };
 
-  const apply = (args: string[], stdin: string | undefined): void => {
+  /** Applies a write, and gives what its JSON output holds besides ok, as `added` for notes label add. */
+  const apply = (args: string[], stdin: string | undefined): Record<string, unknown> => {
     const [first, second, third] = args;
     const words = afterDashes(args);
     const record = (taskRef: string | undefined) => records.get(slugOf(taskRef ?? ''));
@@ -143,21 +152,28 @@ export function editorRunner({ answer }: { answer?: (args: string[]) => CliRun |
     } else if (first === 'task' && second === 'edit') {
       const target = record(words[0]);
       if (target) Object.assign(target, { goal: option(args, 'goal') ?? target.goal, kind: option(args, 'kind') ?? target.kind });
-    } else if (first === 'task' && second === 'park') setStatus(slugOf(words[0] ?? ''), 'parked', { parkedReason: option(args, 'reason') ?? '', blockedOn: null });
-    else if (first === 'task' && second === 'block') setStatus(slugOf(words[0] ?? ''), 'blocked', { parkedReason: null, blockedOn: option(args, 'on') ?? '' });
-    else if (first === 'task' && (second === 'unpark' || second === 'unblock')) setStatus(slugOf(words[0] ?? ''), 'active', { parkedReason: null, blockedOn: null });
-    else if (first === 'notes' && second === 'label') {
+    } else if (first === 'task' && second === 'park') setState(slugOf(words[0] ?? ''), 'parked', { parkedReason: option(args, 'reason') ?? '', blockedOn: null });
+    else if (first === 'task' && second === 'block') setState(slugOf(words[0] ?? ''), 'blocked', { parkedReason: null, blockedOn: option(args, 'on') ?? '' });
+    else if (first === 'task' && (second === 'unpark' || second === 'unblock')) setState(slugOf(words[0] ?? ''), 'active');
+    else if (first === 'task' && second === 'requires') {
+      const target = record(words[0]);
+      if (target) target.requires = words.slice(1);
+    } else if (first === 'notes' && second === 'label') {
       const target = record(option(args, 'task'));
-      if (target) target.labels = third === 'add' ? [...new Set([...target.labels, ...words])] : target.labels.filter((label) => !words.includes(label));
+      if (target === undefined) return {};
+      const added = third === 'add' ? words.filter((label) => !target.labels.includes(label)) : [];
+      target.labels = third === 'add' ? [...target.labels, ...added] : target.labels.filter((label) => !words.includes(label));
+      return { added, labels: target.labels };
     } else if (first === 'notes' && second === 'batch') {
       const target = record(option(args, 'task'));
       if (target) applyNotes(target, JSON.parse(stdin ?? '[]') as string[][]);
     }
+    return {};
   };
 
   const run = async (args: string[], _signal: AbortSignal, kind: CliKind, input?: CliInput): Promise<CliRun> => {
     calls.push({ args, kind, ...(input?.stdin === undefined ? {} : { stdin: input.stdin }), ...(input?.cwd === undefined ? {} : { cwd: input.cwd }) });
-    const given = answer?.(args);
+    const given = await answer?.(args);
     if (given !== undefined) return given;
     if (args[0] === 'list') return json({ ok: true, tasks: [...rows.values()], labelColours: {} });
     if (args[0] === 'show') {
@@ -166,16 +182,16 @@ export function editorRunner({ answer }: { answer?: (args: string[]) => CliRun |
       if (!rows.has(slug)) return json({ ok: false, error: `No task named ${slug}.` }, 1);
       return json({ ok: true, repo: REPO_KEY, name: slug, location: `/store/${slug}.md`, text: `# ${slug}\n`, record: stored ? shown(stored) : null });
     }
-    if (kind === 'write') {
-      apply(args, input?.stdin);
-      setTimeout(() => store.changed(), 0);
-    }
-    return json({ ok: true });
+    if (kind !== 'write') return json({ ok: true });
+    const output = apply(args, input?.stdin);
+    setTimeout(() => store.changed(), 0);
+    return json({ ok: true, ...output });
   };
   return Object.assign(run, {
     calls,
     store,
     records,
+    setState,
     /** The command lines of the writes run so far. */
     writes: () => calls.filter((call) => call.kind === 'write').map((call) => call.args),
     /** The last write run, with its input; a list read follows each write, so the last call is no write. */

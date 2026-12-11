@@ -24,6 +24,7 @@ const record: TaskRecord = {
   goal: 'Fix login.',
   kind: 'code',
   status: 'backlog',
+  state: 'active',
   labels: ['web'],
   requires: [],
   next: null,
@@ -173,6 +174,32 @@ describe('writeAll', () => {
     const { fetch, calls } = stubFetch();
     assert.deepEqual(await taskClient(fetch).writeAll(TASK, []), { applied: [], stopped: undefined });
     assert.equal(calls.length, 0);
+  });
+});
+
+describe('post', () => {
+  test('posts a write its path names, such as a tree write, with the header a write needs', async () => {
+    const { fetch, calls } = stubFetch({ status: 200, body: { ok: true } });
+    assert.deepEqual(await taskClient(fetch).post({ path: `${TASK_URL}/tree/add`, body: { child: 'a' } }), { outcome: 'ok', data: { ok: true } });
+    const [{ url, init }] = calls;
+    assert.equal(url, `${TASK_URL}/tree/add`);
+    assert.equal(init?.method, 'POST');
+    assert.ok(new Headers(init?.headers).get('X-Ledger-Request'));
+    assert.deepEqual(JSON.parse(String(init?.body)), { child: 'a' });
+  });
+
+  test('a 200 whose body is not JSON failed', async () => {
+    const { fetch } = stubFetch({ status: 200, body: 'ok' });
+    assert.equal((await taskClient(fetch).post({ path: `${TASK_URL}/tree/add`, body: { child: 'a' } })).outcome, 'failed');
+  });
+
+  test('a refusal of any status gives the error of the server as it is', async () => {
+    const { fetch } = stubFetch({ status: 409, body: { ok: false, error: 'fix-login has no checkout on this machine.' } });
+    assert.deepEqual(await taskClient(fetch).post({ path: `${TASK_URL}/tree/add`, body: { child: 'a' } }), {
+      outcome: 'refused',
+      status: 409,
+      error: 'fix-login has no checkout on this machine.',
+    });
   });
 });
 

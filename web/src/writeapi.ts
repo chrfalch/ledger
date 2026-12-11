@@ -3,8 +3,11 @@ import type { shownRecord } from '../../tools/ledger/show.ts';
 /** The editable fields of a task, as `ledger show --json` gives them in `record`. */
 export type TaskRecord = NonNullable<ReturnType<typeof shownRecord>>;
 
+/** What a request of the client passes to `fetch`: none for a read. */
+export type PostInit = { method: 'POST'; headers: Record<string, string>; body: string };
+
 /** The part of `fetch` the client uses, so that a test can pass its own. */
-export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
+export type Fetch = (url: string, init?: PostInit) => Promise<Pick<Response, 'status' | 'text'>>;
 
 /** A task as the server's routes name it: the key of its repo and its slug. */
 export interface TaskName {
@@ -58,25 +61,31 @@ export interface WritesRun {
   stopped: { write: TaskWrite; failure: ApiFailure } | undefined;
 }
 
+/** A write by its path relative to the page, as `events` is, so it works on the local port and on the hub. */
+export type WriteRequest = { path: string; body: object };
+
 export interface TaskClient {
   read(task: TaskName): Promise<TaskRead>;
   write(task: TaskName, write: TaskWrite): Promise<ApiResult>;
   /** Runs `writes` in order, and stops at the first that does not go through. */
   writeAll(task: TaskName, writes: readonly TaskWrite[]): Promise<WritesRun>;
   create(repo: string, body: NewTaskBody): Promise<ApiResult>;
+  /** A write its caller built by path, such as a tree write. */
+  post(request: WriteRequest): Promise<ApiResult>;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const strings = (value: unknown): string[] | undefined => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined);
 
-const taskPath = ({ repo, slug }: TaskName): string => `tasks/${encodeURIComponent(repo)}/${encodeURIComponent(slug)}`;
+const repoPath = (repo: string): string => `tasks/${encodeURIComponent(repo)}`;
+export const taskPath = ({ repo, slug }: TaskName): string => `${repoPath(repo)}/${encodeURIComponent(slug)}`;
 
 /** The headers a write needs: the server takes a write only with X-Ledger-Request, which a page of another site cannot send. */
-const WRITE_HEADERS = { 'Content-Type': 'application/json', 'X-Ledger-Request': 'page' };
+const WRITE_HEADERS = { 'Content-Type': 'application/json', 'X-Ledger-Request': '1' };
 
 /** Each failure the server sends is {ok:false, error, needsOperator?, added?}; anything else is an answer the page cannot read. */
-async function resultOf(response: Promise<Response>): Promise<ApiResult> {
+async function resultOf(response: ReturnType<Fetch>): Promise<ApiResult> {
   let status: number;
   let text: string;
   try {
@@ -102,8 +111,8 @@ async function resultOf(response: Promise<Response>): Promise<ApiResult> {
 
 /** A client of the task routes of `ledger serve`, which serves the page, so each URL is relative to it. */
 export function taskClient(fetchFn: Fetch = (url, init) => fetch(url, init)): TaskClient {
-  const post = (url: string, body: object): Promise<ApiResult> => resultOf(fetchFn(url, { method: 'POST', headers: WRITE_HEADERS, body: JSON.stringify(body) }));
-  const write = (task: TaskName, { word, body }: TaskWrite): Promise<ApiResult> => post(`${taskPath(task)}/${word}`, body);
+  const post = ({ path, body }: WriteRequest): Promise<ApiResult> => resultOf(fetchFn(path, { method: 'POST', headers: WRITE_HEADERS, body: JSON.stringify(body) }));
+  const write = (task: TaskName, { word, body }: TaskWrite): Promise<ApiResult> => post({ path: `${taskPath(task)}/${word}`, body });
 
   return {
     async read(task) {
@@ -126,6 +135,10 @@ export function taskClient(fetchFn: Fetch = (url, init) => fetch(url, init)): Ta
       }
       return { applied, stopped: undefined };
     },
-    create: (repo, body) => post(`tasks/${encodeURIComponent(repo)}`, body),
+    create: (repo, body) => post({ path: repoPath(repo), body }),
+    post,
   };
 }
+
+/** The client of the `ledger serve` that serves the page: the one way the page reads a task to edit and writes. */
+export const pageClient = taskClient();
