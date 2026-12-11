@@ -13,6 +13,6 @@ wrapper, read `~/.claude/notes/subagent-mechanics.md`.
 - Parallel Codex implementers use `isolation: 'worktree'`.
 <!-- /needs -->
 <!-- needs: t3 -->
-- In T3, start a parent task's children only with `/ledger:go <parent>`, then
-  end your turn; never poll for them.
+- Start a parent's children only with `/ledger:go <parent>`, end your
+  turn, never poll: children's questions and retires wake you.
 <!-- /needs -->
