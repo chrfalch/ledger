@@ -1,7 +1,7 @@
 // @ref LLP 0001#54-claims — D5, D17: a session claims the active task it works on; a claim with no activity expires.
 import path from 'node:path';
 import { t3Home } from '../t3-home.js';
-import { setLocationBullet, withClaim, withoutClaim } from './edit.js';
+import { setLocationBullet, withClaim, withoutClaim, withoutQuestion } from './edit.js';
 import { fail, Failure } from './failure.js';
 import { exists, readText } from './files.js';
 import { claimText, parseLedger, type Claim } from './format.js';
@@ -176,12 +176,13 @@ export type ClaimOptions = { takeOver: boolean; from?: string };
  * `takeOver`. `change`, of the record's text, goes in the same write as the claim, so neither is written without the other.
  */
 export function claimLedger(context: Context, task: ClaimedLedger, session: string, { takeOver, from }: ClaimOptions, change = (text: string): string => text): ClaimResult {
-  return lockedClaim(context, task, claimClock(context.paths.home), ({ text, live, now: at }) => {
+  return lockedClaim(context, task, claimClock(context.paths.home), ({ text, stored, live, now: at }) => {
     const other = live === undefined || live.session === session || live.session === from ? undefined : live;
     if (other !== undefined && !takeOver) throw new Held(other);
     const time = stamp(at);
     const claim = { session, since: live?.session === session ? live.since : time, active: time };
-    return { result: { slug: task.slug, ledger: task.file, claim, ...(other === undefined ? {} : { tookOverFrom: other }) }, text: inThread(claimed(task, change(text), claim)) };
+    const own = stored?.session === session ? text : withoutQuestion(text);
+    return { result: { slug: task.slug, ledger: task.file, claim, ...(other === undefined ? {} : { tookOverFrom: other }) }, text: inThread(claimed(task, change(own), claim)) };
   });
 }
 
@@ -199,9 +200,9 @@ function touchClaim(session: string): (state: ClaimState) => ClaimChange<boolean
   };
 }
 
-/** Removes the claim of `session`, live or expired; any other claim, or none, stays. */
+/** Removes the claim of `session`, live or expired, and its open question; any other claim, or none, stays. */
 function releaseClaim(session: string): (state: ClaimState) => ClaimChange<boolean> {
-  return ({ text, stored }) => (stored?.session === session ? { result: true, text: withoutClaim(text) } : { result: false });
+  return ({ text, stored }) => (stored?.session === session ? { result: true, text: withoutQuestion(withoutClaim(text)) } : { result: false });
 }
 
 export function touchTask(context: Context, name: string | undefined, session: string): { slug: string; touched: boolean } {

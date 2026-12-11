@@ -75,6 +75,8 @@ export interface TaskClient {
   create(repo: string, body: NewTaskBody): Promise<ApiResult>;
   /** A write its caller built by path, such as a tree write. */
   post(request: WriteRequest): Promise<ApiResult>;
+  /** What `ledger dispatch pick --json` prints for the task, a read that writes nothing. */
+  pick(task: TaskName): Promise<ApiResult>;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -142,6 +144,7 @@ export function taskClient(fetchFn: Fetch = (url, init) => fetch(url, init)): Ta
     },
     create: (repo, body) => post({ path: repoPath(repo), body }),
     post,
+    pick: (task) => resultOf(fetchFn(`${taskPath(task)}/dispatch`)),
   };
 }
 

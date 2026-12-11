@@ -43,6 +43,10 @@ export type BoardTask = {
   pr: { number: number; state: string | null; url: string; repo: string | null } | null;
   thread?: string;
   environment?: string;
+  /** Since when the task's session waits on the operator's answer to a question box; only an active or blocked task has one. */
+  questionOpen?: string;
+  /** The host label of the machine a task with a worktree runs on, when known; a backlog or retired task has none. */
+  machine?: string;
   /** A retired child older than the newest retired tasks, kept for its live parent. */
   pastLimit: boolean;
   designRefs?: DesignRef[];
@@ -74,10 +78,13 @@ export type BoardRow = {
   worktree?: string;
   /** The task's worktree is on another machine. */
   elsewhere?: boolean;
+  /** The machine of a task whose worktree is on another machine. */
+  host?: string;
   branch: string;
   pr?: string;
   thread?: string;
   environment?: string;
+  questionOpen?: string;
   dependsOn?: { slug: string; repo: string }[];
   labels: string[];
   designRefs?: string[] | 'none';
@@ -114,6 +121,8 @@ export type BoardInput = {
    * own repo, so answers for bare numbers fit only a build of one repo's board.
    */
   prs?: Record<string, { state: string; isDraft?: boolean }>;
+  /** The host label of the machine the boards are built on, which a running task not on another machine runs on. */
+  thisHost?: string;
 };
 
 /** The newest retired tasks a board shows, by count, so that the board depends only on the store. */
@@ -222,9 +231,22 @@ function colourOfLabels(tasks: BoardTask[], colours: NonNullable<BoardInput['lab
 const newestFirst = (a: BoardTask, b: BoardTask): number =>
   byCodeUnit(b.archived ?? '', a.archived ?? '') || byCodeUnit(b.updated, a.updated) || byCodeUnit(a.slug, b.slug);
 
-type Shared = { rows: BoardRow[]; isFinished: (slug: string, repo: string) => boolean; labelColours: NonNullable<BoardInput['labelColours']>; prs: NonNullable<BoardInput['prs']> };
+type Shared = {
+  rows: BoardRow[];
+  isFinished: (slug: string, repo: string) => boolean;
+  labelColours: NonNullable<BoardInput['labelColours']>;
+  prs: NonNullable<BoardInput['prs']>;
+  thisHost: string | undefined;
+};
 
-function buildBoard(key: string, sources: RepoSources, { rows, isFinished, labelColours, prs }: Shared): TaskBoard {
+// A session that ends while its question box shows leaves the mark behind, so only a task a session can still run keeps it.
+const ASKING = new Set(['active', 'blocked']);
+
+/** The machine a row's worktree is on. */
+const machineOf = ({ elsewhere, host, worktree }: BoardRow, thisHost: string | undefined): string | undefined =>
+  elsewhere ? host : worktree === undefined ? undefined : thisHost;
+
+function buildBoard(key: string, sources: RepoSources, { rows, isFinished, labelColours, prs, thisHost }: Shared): TaskBoard {
   const githubSlug = githubSlugOf(key);
   const isMine = (row: Pick<BoardRow, 'repo' | 'currentRepo'>): boolean => sameKey(repoKeyOf(row), key);
   const mine = rows.filter(isMine);
@@ -285,6 +307,7 @@ function buildBoard(key: string, sources: RepoSources, { rows, isFinished, label
   const tasks = mine.map((row): BoardTask => {
     const pr = prOf(row);
     const designRefs = designRefsOf(row.designRefs, sources.designDocs);
+    const machine = machineOf(row, thisHost);
     return {
       slug: row.slug,
       status: row.status,
@@ -304,6 +327,8 @@ function buildBoard(key: string, sources: RepoSources, { rows, isFinished, label
       pr,
       ...(row.thread ? { thread: row.thread } : {}),
       ...(row.environment ? { environment: row.environment } : {}),
+      ...(row.questionOpen && ASKING.has(row.status) ? { questionOpen: row.questionOpen } : {}),
+      ...(machine ? { machine } : {}),
       pastLimit: false,
       ...(designRefs === undefined ? {} : { designRefs }),
       ...(row.labels.length > 0 ? { labels: row.labels } : {}),
@@ -334,7 +359,7 @@ function buildBoard(key: string, sources: RepoSources, { rows, isFinished, label
 }
 
 /** A board of each repo in `input.repos`, by its key, with the tasks of every repo to resolve parents, children and dependencies. */
-export function buildBoards({ tasks, labelColours = {}, repos, prs = {} }: BoardInput): Record<string, TaskBoard> {
-  const shared: Shared = { rows: tasks, isFinished: finishedTasks(tasks), labelColours, prs };
+export function buildBoards({ tasks, labelColours = {}, repos, prs = {}, thisHost }: BoardInput): Record<string, TaskBoard> {
+  const shared: Shared = { rows: tasks, isFinished: finishedTasks(tasks), labelColours, prs, thisHost };
   return Object.fromEntries(Object.entries(repos).map(([key, sources]) => [key, buildBoard(key, sources, shared)]));
 }

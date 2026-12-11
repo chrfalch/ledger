@@ -30,6 +30,8 @@ type ExpectedTask = {
   pr: { number: number; state: string | null; url: string; repo: string | null } | null;
   thread?: string;
   environment?: string;
+  questionOpen?: string;
+  machine?: string;
   pastLimit: boolean;
   designRefs?: { ref: string; number?: string; title?: string; url?: string }[];
   labels?: string[];
@@ -53,10 +55,12 @@ type ExpectedRow = {
   status: string;
   worktree?: string;
   elsewhere?: boolean;
+  host?: string;
   branch: string;
   pr?: string;
   thread?: string;
   environment?: string;
+  questionOpen?: string;
   dependsOn?: { slug: string; repo: string }[];
   labels: string[];
   designRefs?: string[] | 'none';
@@ -85,6 +89,7 @@ type ExpectedInput = {
   repos: Record<string, ExpectedSources>;
   /** What serve's PR poll last heard of each PR, by the PR as a row records it. */
   prs?: Record<string, { state: string; isDraft?: boolean }>;
+  thisHost?: string;
 };
 
 type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
@@ -386,6 +391,45 @@ describe('buildBoards', () => {
     const board = boardOf([row('here', { status: 'active' }), row('there', { status: 'active', elsewhere: true, worktree: '/far/wt' })]);
     assert.equal(taskOf(board, 'here').onOtherMachine, false);
     assert.equal(taskOf(board, 'there').onOtherMachine, true);
+  });
+
+  test("keeps the time a task's session began to wait on a question box, and leaves out the key when none waits", () => {
+    const board = boardOf([row('asking', { status: 'active', questionOpen: '2026-12-11T09:30:00.000Z' }), row('quiet', { status: 'active' })]);
+    assert.equal(taskOf(board, 'asking').questionOpen, '2026-12-11T09:30:00.000Z');
+    assert.equal('questionOpen' in taskOf(board, 'quiet'), false);
+  });
+
+  test('gives the question mark only to a running task, active or blocked, as a dead session can leave it behind on any other', () => {
+    const at = '2026-12-11T09:30:00.000Z';
+    const statuses = ['active', 'blocked', 'done', 'waiting', 'parked', 'backlog', 'retired'];
+    const board = boardOf(statuses.map((status) => row(status, { status, questionOpen: at, ...(status === 'retired' ? { archived: '2026-11-01' } : {}) })));
+    assert.deepEqual(
+      statuses.filter((status) => 'questionOpen' in taskOf(board, status)),
+      ['active', 'blocked'],
+    );
+  });
+
+  test('names the machine of a task with a worktree: its host when it is on another machine, else the machine the board is built on', () => {
+    const board = boardOf(
+      [
+        row('here', { status: 'active', worktree: '/wt/here' }),
+        row('parked', { status: 'parked', worktree: '/wt/parked' }),
+        row('done', { status: 'done' }),
+        row('there', { status: 'active', elsewhere: true, host: 'studio', worktree: '/far/wt' }),
+        row('later', { status: 'backlog' }),
+        row('old', { status: 'retired', archived: '2026-11-01' }),
+      ],
+      { thisHost: 'mini' },
+    );
+    assert.equal(taskOf(board, 'here').machine, 'mini');
+    assert.equal(taskOf(board, 'parked').machine, 'mini');
+    assert.equal(taskOf(board, 'there').machine, 'studio');
+    for (const slug of ['done', 'later', 'old']) assert.equal('machine' in taskOf(board, slug), false, `${slug} has no worktree`);
+  });
+
+  test('names no machine where none is known: on this machine with no host label, or on another machine with no host', () => {
+    assert.equal('machine' in taskOf(boardOf([row('here', { status: 'active', worktree: '/wt/here' })]), 'here'), false);
+    assert.equal('machine' in taskOf(boardOf([row('there', { status: 'active', elsewhere: true })], { thisHost: 'mini' }), 'there'), false);
   });
 
   describe('labels', () => {

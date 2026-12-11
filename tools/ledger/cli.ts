@@ -30,6 +30,7 @@ import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type Paint
 import { limitLockWaits } from './lock.js';
 import { addMeterEvent, askedEvent, meteredText, meterTarget, sessionEvent, type Asked, type SessionOptions } from './meter.js';
 import type { MeterEvent } from './meter-log.js';
+import { markQuestion, openedAt, questionText } from './question.js';
 import { ledgerBin, ledgerPaths, ledgerRepo as LEDGER_REPO, realPath, type LedgerPaths } from './paths.js';
 import { parentThread, parseThreadAt, type T3Thread } from './parent-thread.js';
 import { forgetRepoKeys, isRepoKey, repoKey, repoLabel } from './repo-key.js';
@@ -192,6 +193,7 @@ function listed(task: Task, retiredCopyOf?: string) {
     ...(ledger.location.pr === undefined ? {} : { pr: ledger.location.pr }),
     ...(ledger.location.thread === undefined ? {} : { thread: ledger.location.thread }),
     ...(ledger.location.environment === undefined ? {} : { environment: ledger.location.environment }),
+    ...(ledger.location.questionOpen === undefined ? {} : { questionOpen: ledger.location.questionOpen }),
     ...(ledger.location.dependencies?.length ? { dependsOn: dependenciesOf(task) } : {}),
     labels: ledger.location.labels ?? [],
     ...(ledger.location.requires === undefined ? {} : { requires: ledger.location.requires }),
@@ -628,7 +630,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .option('--no-pr-check', 'do not ask GitHub about PRs, and so never mark a task done or give one a reviewState')
       .option(
         '--json',
-        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task that recorded the T3 Code thread it last ran in has "thread" and, when known, "environment", the T3 environment of that thread. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task elsewhere, on another machine, gets one too. A task has no reviewState when it is done or retired, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
+        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task that recorded the T3 Code thread it last ran in has "thread" and, when known, "environment", the T3 environment of that thread. A task whose session waits on the answer to a question box has "questionOpen", the time the box showed. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task elsewhere, on another machine, gets one too. A task has no reviewState when it is done or retired, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
       )
       .action(({ archived = false, label = [], prCheck }: { archived?: boolean; prCheck: boolean } & LabelOption) => {
         const labels = labelsOf(label);
@@ -880,6 +882,44 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .option('--task <slug>', 'the task in this repo, or <slug>@<path> for the repo at <path>; by default the task of the worktree you are in')
     .option('--json', JSON_HELP)
     .action(({ task, ...options }: SessionOptions & { task?: string }) => meter(task, () => sessionEvent(options)));
+  const questionGroup = taskGroup
+    .command('question', { hidden: true })
+    .description(
+      'Mark that the session waits on the operator\'s answer to a question box: a "- question: open since <time>" line under ## Location, which ledger list --json gives as "questionOpen". A claim by another session, a release by the claiming session, a park and done drop it. Hooks run it, so it exits 0 for any command line it takes, and it changes nothing on a task another session claims. Where it changes nothing it says why on stderr, or as {"ok":false,...} with --json; run without --task outside a task worktree, it says why only with --json.',
+    );
+  const changedNothing = (reason: string): void => console.error(`ledger task question changed nothing: ${reason}`);
+  const question = (name: string | undefined, session: string | undefined, at: () => string | undefined): void => {
+    try {
+      const by = requiredSession(session);
+      const since = at();
+      const target = meterTarget(context, name);
+      if ('problem' in target) {
+        const { problem, ...fields } = target;
+        if (json) printJson(fields, problem);
+        else if (name !== undefined) changedNothing(problem);
+      } else show(markQuestion(context, target.task, by, since), questionText);
+    } catch (error) {
+      if (json) printJson({}, messageOf(error));
+      else changedNothing(messageOf(error));
+    }
+  };
+  const SESSION_HELP = 'the session whose question box it is; by default the one CLAUDE_CODE_SESSION_ID names';
+  const TASK_HELP = 'the task in this repo, or <slug>@<path> for the repo at <path>; by default the task of the worktree you are in';
+  questionGroup
+    .command('open')
+    .description('Mark a question open. A question open already keeps the time it was first marked.')
+    .option('--at <time>', 'when the question box showed, such as 2026-11-20T12:00:00Z; by default now')
+    .option('--session <id>', SESSION_HELP)
+    .option('--task <slug>', TASK_HELP)
+    .option('--json', JSON_HELP)
+    .action(({ at, session, task }: { at?: string; session?: string; task?: string }) => question(task, session, () => openedAt(at)));
+  questionGroup
+    .command('close')
+    .description('Drop the mark of an open question. With none, it changes nothing.')
+    .option('--session <id>', SESSION_HELP)
+    .option('--task <slug>', TASK_HELP)
+    .option('--json', JSON_HELP)
+    .action(({ session, task }: { session?: string; task?: string }) => question(task, session, () => undefined));
   taskGroup
     .command('done')
     .description(
