@@ -275,11 +275,18 @@ test('/ledger:task makes the parent task first for a request with separately shi
   assert.match(split, /The parent task's goal from step 2 also states the split and the order/);
   assert.match(split, /attach each child task in that order/);
   assert.doesNotMatch(split, /into the parent ledger|Edit/);
-  assert.match(split, /`bin\/ledger tree add <parent> <child>`/);
-  assert.match(split, /`bin\/ledger tree order <parent> <child>\.\.\.`/);
-  assert.match(split, /`bin\/ledger tree depends <child> <task>\.\.\.`/);
+  assert.match(split, /Add `--repo <repo>` to step 5 for the parent and for each child task/);
+  assert.match(split, /When the operator named no repo, `<repo>` is `\.`, the repo of the checkout this session is in\./);
+  assert.doesNotMatch(split, /or else the repo key/);
+  assert.match(split, /The script prints the key of each task's repo on its `repo:` line\. After each `@` below, `<key>` is that key, never the name the operator said: after an `@`, the script reads a key or a path, never a name\./);
+  assert.match(split, /For a task written before, the key is in `bin\/ledger list --json --no-pr-check`: the `currentRepo` of the task's row, or else its `repo`\./);
+  assert.match(split, /`bin\/ledger tree add <parent>@<key> <child>@<key>`/);
+  assert.match(split, /`bin\/ledger tree order <parent>@<key> <child>@<key>\.\.\.`/);
+  assert.match(split, /`bin\/ledger tree depends <child>@<key> <task>@<key>\.\.\.`/);
   assert.match(split, /Never promote the parent task/);
-  assert.match(split, /`\/ledger:go <parent>`/);
+  assert.match(split, /Reply with `\/ledger:go <parent>@<key>` as the start line, with the `<key>` of the parent: it names the parent by its repo\. It starts the first child task\./);
+  assert.doesNotMatch(split, /never a task of the same slug/);
+  assert.doesNotMatch(split, /@<repo>/);
 });
 
 test('/ledger:task selects LLP numbers in a separate step before running the script', () => {
@@ -351,10 +358,11 @@ test('no ledger mod command names a removed script', () => {
   }
 });
 
-test('/ledger:task --start writes the task, then follows /ledger:go <slug> --new-thread, and starts nothing itself before it', () => {
+test('/ledger:task --start writes the task, then follows /ledger:go <slug>@<key> --new-thread, and starts nothing itself before it', () => {
   const task = read('mods/ledger/commands/task.md');
   const start = task.match(/If the request ends with `--start`.*?(?= If the request clearly holds)/)?.[0] ?? '';
-  assert.match(start, /run `\/ledger:go <slug> --new-thread` with the Skill tool, and follow what it says/);
+  assert.match(start, /run `\/ledger:go <slug>@<key> --new-thread` with the Skill tool, and follow what it says/);
+  assert.match(start, /`<key>` is the key the script printed on the `repo:` line for that task\./);
   assert.match(start, /skip step 6/);
   assert.match(start, /Do not start the task or enter its worktree yourself before that run/);
   assert.match(task.match(/argument-hint: (.*?) ---/)?.[1] ?? '', /--start/);

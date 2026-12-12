@@ -173,16 +173,18 @@ Code derives the rest. Nothing comes from the caller's folder or project.
 | parent link | "Parent signal" |
 
 A new task is written to the store by repo key, with no checkout.
-`createTask` gains a store-only path for this. Some fields come from the
-model, as `/ledger:task` writes them today: the slug, goal, kind, labels and
-design references. They are the task's content. A slug that already exists
-in the repo is refused, as `task new` refuses it.
+`createTask` gains a store-only path for this, `createBacklogTask`. Some
+fields come from the model, as `/ledger:task` writes them today: the slug,
+goal, kind, labels and design references. They are the task's content. A
+slug that already exists in the repo is refused, as `task new` refuses it.
 
 `ledger task new` keeps writing backlog tasks and trees, now through the
-same store-only `createTask`, with `--repo <name>` resolved as in "Repo by
-name". `createTask` never reads the cwd. A `task new` that does not resolve
-to exactly one repo is refused. The refusal lists the candidate repos, and
-the command shows the repo question.
+same `createBacklogTask`, with `--repo <name>` resolved as in "Repo by
+name". `createBacklogTask` never reads the cwd. A `task new` that does not
+resolve to exactly one repo is refused. The refusal lists the candidate
+repos, and the command shows the repo question. `task new` prints the key
+the task is filed under, on a `repo:` line and as the `repo` field of
+`--json`. `<slug>@<key>` then names the task from any folder.
 
 Two callers change to match:
 - **task.md's tree step** passes `--repo`.
@@ -303,9 +305,48 @@ The hits are merged into a set of repo keys:
   asked, as a one-option question to confirm.
 - **None or several:** one question lists the matches, or every known repo
   when nothing matched. It never guesses.
-- **No `--repo`:** the same question.
+- **No `--repo`:** the same question. Until the start function ships,
+  `task new` without `--repo` inside a checkout uses that checkout; the
+  question comes with the start function.
 
 The question's options do not depend on the caller's project (rule 5).
+
+**Exact key.** A known key named exactly is the only hit: no other match
+counts. Keys that differ only in case all match, so they are several hits.
+
+**Address shape.** A name shaped like an address matches no last segment
+and no label. It holds a `:`, or a `/` after a first part with a dot, such
+as `git.example/tools`. A name with a dot and no `/`, such as `next.js`, is
+a plain name.
+
+**Paths.** `--repo` is a path when it is absolute, `.`, `..` or `~`, or
+starts with `./`, `../` or `~/`. `~` is HOME. A path names the checkout
+that holds it, and the task keeps that checkout as its `- main:`. A
+checkout wins over a known key equal to the path. Only where no checkout
+is does the path name the repo whose key or old key it is. That is how the
+path keys of other machines, which a refusal lists, are passed back. The
+path is normalised first, so `/work/app/.` is `/work/app`. A folder this
+process may not enter counts as no checkout. A checkout whose remote still
+has an old key is filed under the current key. Any other `--repo` is a
+name, never a folder of the cwd. `--repo ""` is refused, with the repos
+the store knows.
+
+**After `@`.** Names are for `--repo` alone. After the `@` of a task, the
+tree commands read a key: `add`, `remove`, `start`, `order`, `show`,
+`next`, `ready`, `run`, and `depends` for the task that waits. A path, a
+folder of the cwd, and text that is no known key keep the meaning they had
+before keys. Text that is a known key, ignoring case, names this machine's
+checkout of that repo: the one its host record names, else one a live
+ledger of the repo names. With neither, the command exits 6, and the key is
+never read as a folder. A key whose repo has no task of the slug fails as
+a missing task does, with the code `no-such-task`, and the refusal names
+the key. The command never goes on to a folder or to a task of another
+repo. Keys that differ only in case are refused. No name, label, last
+segment or old key is read after an `@`.
+
+**`ledger go` and dependencies.** `ledger go <slug>@<repo>` and the
+dependency values of `ledger tree depends` read the `@` as before: `go`
+takes a key, an old key or a path, and a dependency a path or an address.
 
 ### Machine
 
@@ -782,8 +823,8 @@ It blocks every remote path below.
 **1. task-start-no-relay** (goal rewritten):
 
 - `startTask`, its targets and its result;
-- the store-only `createTask` for `task start --new` and for `task new`
-  trees, with `--repo <name>`;
+- the store-only `createBacklogTask` for `task start --new` and for
+  `task new` trees, with `--repo <name>`;
 - repo by name: keys, segments, aliases and labels;
 - the reservation, the `start` block, and the store sync;
 - `ledger task arrive`, the first message with its start id, and the
@@ -793,8 +834,8 @@ It blocks every remote path below.
 - public `ledger go` and `ledger task go` through `startTask`;
 - `t3Client` on this machine;
 - "Hooks add values";
-- `createTask` without the cwd, task.md's tree step with `--repo`, and
-  go.md's `new:` branch through `startTask`;
+- `createBacklogTask` without the cwd, task.md's tree step with `--repo`,
+  and go.md's `new:` branch through `startTask`;
 - go.md's `--new-thread` text, for launches on this machine.
 
 It removes the relayed message only for launches on this machine. Remote

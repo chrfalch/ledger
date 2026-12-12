@@ -349,15 +349,16 @@ function unquoted(value: string): string {
 
 /**
  * A `- main:` value, without the note in parentheses people add at its end: all from its first ` (`, notes in notes too.
- * The whole value stays when it is a folder on disk, as `engine (legacy)` can be. Backticks around the path are dropped
- * first, and a lone one at either end or before the note, as a code span cut short leaves; ~ is `home`. A relative
- * path, such as `.`, names no main.
+ * The whole value stays when it is the absolute path of a folder on disk, as `engine (legacy)` can be. Backticks around
+ * the path are dropped first, and a lone one at either end or before the note, as a code span cut short leaves; ~ is
+ * `home`. A relative path, such as `.`, names no main, and is never looked up: it would be read against the folder the
+ * process runs in.
  */
 function mainPath(raw: string, home: string | undefined): Pick<Location, 'main' | 'relativeMain'> {
   const saved = unquoted(raw).replace(/^`|`$/g, '');
   const value = absoluteMain(saved, home) ?? saved;
   const bare = value.replace(/\s+\(.*\)$/, '').replace(/`$/, '');
-  const main = bare === value || !isMissing(value) ? value : bare;
+  const main = bare === value || (path.isAbsolute(value) && !isMissing(value)) ? value : bare;
   if (path.isAbsolute(main)) return { main };
   return /^~(\/|$)/.test(main) ? {} : { relativeMain: main };
 }
