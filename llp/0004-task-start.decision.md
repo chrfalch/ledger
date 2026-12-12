@@ -2,10 +2,19 @@
 
 **Type:** Decision
 **Status:** Draft
-**Systems:** ledger CLI, ledger mod, ledger-t3 mod, ledger serve, t3 CLI
+**Systems:** ledger CLI, ledger mod, ledger-t3 mod, ledger serve, ledger store, t3 CLI
 **Author:** Christian Falch / Claude
 **Date:** 2026-12-11
 **Related:** LLP 0000, LLP 0001, LLP 0003
+
+> **Amended 2026-12-11.** The first draft had Ledger reach T3 on other
+> machines through new `t3` CLI commands, built in T3 Code by child 0. T3
+> Code (pingdotgg/t3code) auto-closes new-feature PRs from outside its team,
+> unless the author is vouched in .github/VOUCHED.td or a maintainer asked
+> for the PR (CONTRIBUTING.md:7-25, 67-73) [observed]. So that change will
+> not land. Ledger now does the cross-machine part itself,
+> through the store: see "Each machine starts its own threads". Child 0
+> keeps its slug and builds that mailbox in this repo.
 
 ## Summary
 
@@ -25,18 +34,20 @@ derives the repo, the machine, the T3 project, the thread and the parent
 link. It asks the operator only when it cannot know a value for certain,
 and then only once. The operator's choice always wins.
 
-`startTask` reaches T3 through one channel: the `t3` CLI. The CLI gains a
-few small commands, so it can list projects and start or message a thread
-on any linked machine. Those commands work from any process, in a session
-or not. The CLI, the hooks and `ledger serve` all reach T3 the same way.
-Ledger needs no new resident process.
+`startTask` reaches T3 through one module, `t3Client`. On this machine it
+runs the local `t3` CLI. For another machine it writes a request into the
+store, and that machine's `ledger serve` runs its own `t3` CLI. This works
+from any process, in a session or not. The CLI, the hooks and `ledger
+serve` all reach T3 the same way. Ledger needs no new resident process,
+but `ledger serve` must run on each machine that takes requests.
 
 The design meets the parent task's requirements:
 
 - **R1.** A new task started from anywhere starts on the recommended machine
   in one work thread, with no relay thread.
 - **R2.** "Start here" and "Start on <x>" always work, also after a failed
-  check and for a child.
+  check and for a child. One rule narrows it for a child on another
+  machine than its parent (see "Offline and unreachable machines").
 - **R3.** A start from outside the task tree never binds the task to a
   parent.
 - **R4.** Every child that its parent starts reports back to that parent, on
@@ -75,12 +86,42 @@ start-path-llp. This document names functions, not lines. [observed]
 - **T3 only in a session.** The hooks reach T3 through MCP only. The CLI and
   `ledger serve` have no T3 client. The visualiser's Start only copies a
   command (`goCommand`, web/src/runcontrol.ts).
-- **What the `t3` CLI does today (v0.1.15).** [confirmed]
-  - `t3 thread start <project> <message>`: `<project>` is an id or a path
-    inside a project. A path can resolve to a project in a parent folder.
-  - `t3 thread send`, `t3 thread list --project`, `t3 project add <path>`.
-  - `t3 environment list --json`: `environmentId`, `label`, `status`.
-  - It has no project list, and no command takes a linked environment.
+- **What the `t3` CLI does today (v0.1.15).** [confirmed] Files are in
+  pingdotgg/t3code, apps/server/src/cli. [observed]
+  - `t3 thread start <project> <message> [--json]`: `<project>` is an id
+    or a path inside a project. A path resolves to the project whose root
+    contains it, the deepest root first. So a path can resolve to a project
+    in a parent folder (`resolveProject`, thread.ts:361-420).
+  - `thread start --json` prints `threadId`, `projectId` and `runId`
+    (`ThreadLaunchResult`, thread.ts:191-195 and 1090).
+  - `t3 project add <path>` has no `--json` (project.ts:460-472). For a
+    root with an active project, it fails with "An active project already
+    exists" (project.ts:544-549). For a root with an archived project, it
+    restores that project (project.ts:512-543).
+  - `t3 thread send`, `t3 thread list --project <id or path> --json`.
+  - `t3 environment list --json`: each linked environment, with
+    `environmentId`, `label`, `status` and `access` (environment.ts:93-100,
+    281-294).
+  - It has no project list command: `project` has only `add`, `remove` and
+    `rename` (project.ts:677-679). The list exists only inside the CLI, as
+    the MCP call `t3_project_list` (thread.ts:317-330).
+  - Each command acts on this machine's T3 server only. No command takes a
+    linked environment.
+  - Machines may run older `t3` versions; one runs v0.1.10. The mailbox
+    uses only `thread start --json`, `thread send` and `project add`, which
+    v0.1.10 has with the same launch output, deepest-root resolution and
+    "already exists" text (tag v0.1.10: thread.ts:173-177, 313-349, 778-851,
+    858; project.ts:157, 470, 495). [observed]
+- **The store as a channel.** [observed]
+  - `otherOwner` (clone.ts) guards only active task records,
+    `active/<repo>/<name>.json`, by the host they name. A commit puts back
+    another host's change to one. Other paths have no owner check.
+  - A commit takes only paths on the allowlist (`ALLOWED`, `GITIGNORE`,
+    clone.ts), and the pre-push hook checks the same rule.
+  - `ledger serve` listens on 127.0.0.1 only. It pulls the store every 60 s
+    (`PULL_EVERY_MS`) and watches its files (serve.ts). A lock allows one
+    server per machine. No code acts on a request record today.
+  - Its launchd agent installs only on macOS (serve-agent.ts).
 - **Writes from curl.** The serve port accepts writes that carry no Origin,
   such as curl (`writeRefusal`, `originless`, serve.ts). [observed]
 - **A parked task cannot move.** `checkMovable` refuses it (move.ts).
@@ -106,45 +147,436 @@ something that does not wait for a prompt.
 
 ## Decisions
 
-### The `t3` CLI is the one way to T3
+### Each machine starts its own threads
 
-Ledger depends on these additions to the `t3` CLI. They are a change to T3
-Code, outside this repo.
+Ledger needs no change to T3. Each machine starts and messages its own
+threads with its own `t3` CLI. To reach another machine, Ledger writes a
+request into the store, and that machine's `ledger serve` carries it out.
+The store is the mailbox.
 
-| command | gives |
+**`t3Client`.** Every Ledger call to T3 that starts, launches or messages
+goes through one module, `t3Client`, in tools/ledger. This includes the
+hooks' calls. The hooks' other MCP calls stay on MCP in the session: thread
+rename, settle and unsettle, and the fresh-context queue.
+
+- **This machine:** `t3Client` runs the local `t3` CLI.
+- **Another machine:** `t3Client` writes a request for that host and
+  pushes it. The requester's own `ledger serve` watches for the result (see
+  "Deadlines and reports").
+
+**Requests.** There are three kinds:
+
+| kind | fields |
 |---|---|
-| `t3 project list --json [--environment <id>]` | each project's id, title, root and repo key |
-| `t3 project add <path> --json [--environment <id>]` | the project id; a root that already exists returns its project, not a new one |
-| `t3 project clone <url> <path> --json --environment <id>` | the new project id, as `t3_project_clone` does over MCP |
-| `t3 thread start <project id> <message> --json [--environment <id>]` | the thread id |
-| `t3 thread send <thread> <message> [--environment <id>]` | the send, with its status |
-| `t3 thread list --project <id> --json [--environment <id>]` | each thread's id, title and first message |
-| `t3 environment list --json` | today's fields, plus whether this machine may write there |
+| `start` | repo key, start id, first message; the project root on the target, or, when the target has no checkout, a clone URL and a folder in its `reposFolder` |
+| `send` | thread id, message, the sending task, a message id; for a relayed answer, also the parent task and the child task |
+| `move` | the task, its destination (the machine it moves to), the operator flag (see "Moving an active task") |
 
-In this list:
+Each request also names its id, the requesting host and thread, the target
+host, its time and its deadline.
 
-- `--environment` names a linked environment. Without it, the command acts
-  on this machine.
-- Every Ledger call to T3 that starts, launches or messages goes through
-  one module, `t3Client`, in tools/ledger. This includes the hooks' calls.
-  The hooks' other MCP calls stay on MCP in the session: thread rename,
-  settle and unsettle, and the fresh-context queue.
+- **`start`:** its id is its start id. Its deadline is the reservation's
+  expiry, 10 minutes.
+- **`send`:** its id comes from the sending task, the target thread and the
+  message id. The sender chooses a new message id for each message, so two
+  equal texts stay two messages. A retry of the same message reuses its
+  id, so it rewrites the same request. Its deadline is 1 hour, as long as
+  an offer lives.
+- **`move`:** its id is the move id. Its deadline is 10 minutes, as long
+  as the hooks wait for `ledger task move` today (`LONG_TIMEOUT_MS`,
+  mods/ledger-t3/hooks/cli.ts:22, used at dispatch.ts:535) [observed].
+  The request is itself the reservation for the thread it may open, so
+  nothing is written on the other host's task.
 
-Child 0 also gives these, which Ledger relies on:
+**Records and their writers.**
 
-- **Output.** JSON output and exit codes that tell apart:
-  - a denial (no write access);
-  - an environment that does not answer;
-  - a missing project;
-  - a launch whose outcome is unknown.
-- **One launch per start id.** `thread start --idempotency-key <start
-  id>`: a repeat with the same key returns the first thread, not a new one.
-- **A sender mark.** Every message sent by an agent, slash commands
-  included, carries its sending thread and environment in a field that a
-  hook can read apart from the text.
+| record | path | its only writer |
+|---|---|---|
+| request | `requests/<requesting host>/<request id>.json` | the requesting host |
+| result | `results/<target host>/<request id>.json` | the target host |
 
-Until T3 ships these, today's in-session MCP launch stays the only way to
-reach another machine. The children below say which paths wait for it.
+`otherOwner` does not protect these folders: it guards only active task
+records (see "The store as a channel"). A new pre-push check enforces the
+one-writer rule instead, keyed by the host in the path:
+
+- `requests/`, `results/` and `messages/` join the allowlist.
+- The pre-push check refuses a push whose new commits change a file in
+  another host's folder.
+- A commit puts back such a change, as `otherOwner` does for active
+  records.
+
+The rule keeps honest hosts apart. The host in a path does not prove who
+wrote the file (see "What a forger can do").
+
+**Pickup.** On each pull or watched change, the target's `ledger serve`
+reads every request that names its host and has no result, and every
+`failed` send with attempts left. For each one, it:
+
+1. checks it (see "Trust") and its deadline (see "Deadlines and
+   reports");
+2. for a `start`: runs `git clone` into the folder, when the request asks
+   for a clone; adds the project at the root (see "Projects"); then runs
+   `t3 thread start <root> <message> --json` under "At most once";
+3. for a `send`: delivers it as in "Sends";
+4. for a `move`: takes a `delivering` claim under "At most once", then
+   delivers `move <slug>@<key> #move:<id>` to the task's thread, or opens
+   a thread with it in the task's project;
+5. writes the result and pushes it; for a `move`, only a result before
+   delivery.
+
+For a `move`, serve writes the results before delivery itself: `expired`,
+`denied` and the `delivering` claim. After delivery, the owner's prompt
+hook runs `ledger task move`, which writes the final outcome. So each
+state has one writer.
+
+**Projects.** The target resolves the project from the root itself. A path
+given to `thread start` resolves to the deepest project root that contains
+it (`resolveProject`, thread.ts:361-420) [observed]. A checkout with no
+project of its own, inside a folder that is a project, would therefore
+start in that parent project. So the target first runs `t3 project add
+<root>`, which gives the root its own project. That project is then the
+deepest match for the root:
+
+- "An active project already exists" counts as success (project.ts:544-549)
+  [observed].
+- An archived project at the root is restored, not added twice
+  (project.ts:512-543) [observed].
+
+The start then goes by the root path, not by project id. The CLI has no
+project list, so the target cannot read the id first (project.ts:677-679)
+[observed].
+
+**Results.** A result has one state:
+
+| state | meaning |
+|---|---|
+| `launching` | a start's claim, pushed before `t3 thread start` runs |
+| `launched` | gives the thread id and project id |
+| `sending` | a send's claim, pushed before `t3 thread send` runs |
+| `sent` | the send went through |
+| `delivering` | a move's claim, pushed before serve delivers the `#move:` line |
+| `denied` | a check in "Trust" refused it; gives the check |
+| `missing-project` | no checkout, and no clone into `reposFolder` is possible |
+| `failed` | `project add` or the clone failed, or a send got a named error (see "Sends"); gives the error, and for a send the attempt count |
+| `expired` | written by the target: the request was past its deadline, or less than 2 minutes were left, so it took no claim. The requester writes no result: it only reports `expired` when no claim has landed by the deadline plus the grace (see "Deadlines and reports") |
+| `unknown` | the outcome is not known: zero or one thread, or zero or one delivery, may exist; for a start, only after a lookup that fails or cannot run |
+
+After `delivering`, a `move` result holds the outcome of `ledger task
+move`, which writes it: `moved`, `unsynced` (moved, but the store does
+not hold it yet), or a refusal with its reason (see "Moving an active
+task").
+
+A `thread start` that fails without a thread id gives no `failed`: the
+target cannot tell whether T3 made the thread [inferred]. Its claim stays
+`launching` for the lookup (see "At most once per start id"), as the
+shipped `launchStart` keeps such a block `launching` [observed].
+
+**At most once per start id.** A start id never launches two threads. The
+lock and the launch log below add to the shipped `start` block and its
+thread lookup (see "Reservation and store sync"); they do not replace
+them. A launch with no thread id back stays `launching`, and the lookup
+resolves it. The machine that launched it runs the lookup: the target for
+a mailbox start, this machine for a local start. Only a lookup that fails
+or cannot run leaves the start `unknown`: zero or one thread may exist,
+and the operator decides.
+
+1. **Lock.** The target takes a local lock for the request id, outside
+   git, under `~/.claude/ledger-mailbox/`. `ledger serve` takes it, and so
+   does `t3Client` for every launch or delivery it runs at once on this
+   machine.
+2. **Launch log.** Under the lock, it reads a durable local launch log in
+   the same folder. An id with a launch attempt in the log is never
+   launched without the lookup of step 7. A path record alone (see "On the
+   requester") is not an attempt: it only says which way the id goes. The
+   log is outside git, so a rewrite of the store's history cannot make
+   this machine forget an attempt.
+3. **Deadline.** It checks the request's deadline again, right before the
+   claim: after a start's clone and `project add`, and after the wait for
+   the lock. When less than 2 minutes remain, it takes no claim: it writes
+   `expired` and launches nothing.
+4. **Log.** It writes the attempt to the launch log and flushes it to
+   disk, before it pushes a claim.
+5. **Claim.** It writes the result `launching`, commits it, and pushes it
+   fast-forward only. On a rejected push, it pulls, reads the result again,
+   and goes on only if its own claim is still the one on the tip. Without a
+   push that lands, it launches nothing.
+6. **Launch.** It runs `t3 thread start` and writes the thread id to the
+   log. Then it writes `launched` with the thread id and pushes it. With
+   no thread id back, the claim stays `launching`.
+7. **Restart and lookup.** For each `launching` claim with no `launched`
+   result:
+   - a log entry with a thread id gets its `launched` result, with that
+     thread id; it is never launched again;
+   - otherwise, with a log entry or none, this machine runs the lookup of
+     "Reservation and store sync". A found thread gets `launched`. With
+     none, it launches again, as a new attempt, once the last attempt
+     began at least 2 minutes ago. A lookup that fails or cannot run gives
+     `unknown`.
+
+One server runs per machine (serve.ts) [observed], and the lock also keeps
+out a local launch that runs at once.
+
+**On the requester.** Under the per-id lock, the requester records the
+path it chose for the id, `mailbox` or `mcp`, in its own launch log. It
+does this before it publishes a request or launches. Both paths honour
+that record:
+
+- the MCP fallback never launches an id that is logged as `mailbox`;
+- no request is written for an id that is logged as `mcp`.
+
+The path of an id never changes.
+
+**Sends.** A send takes the same steps, with `sending` in place of
+`launching`, `sent` in place of `launched`, and the attempt's outcome in
+place of the thread id. The log keeps each attempt and its outcome.
+
+- **Text.** The deliverer sends the request's message byte for byte, plus
+  a last line, `#mailbox:<request id>`.
+- **Refused.** A send gives `failed` only after a named error that proves
+  no delivery. The result gives the attempt count. The target tries a
+  `failed` send again on its next pickups, at most 3 attempts. After that
+  it stays `failed`.
+- **Named errors.** These `t3 thread send` errors come before the CLI
+  calls `t3_thread_send`, or are the server's refusal of that call. A
+  thread that waits on exactly one question takes the send as its answer
+  through `t3_pending_request` instead (thread.ts:1135-1144); that path
+  is an open item of child 0
+  (apps/server/src/cli/thread.ts in pingdotgg/t3code) [observed]:
+  - no server: "No running T3 Code server uses …"
+    (`ThreadServerNotRunningError`, thread.ts:61-69, raised at 268-271);
+  - a usage error before the send: not a thread id, an empty message, or
+    a thread that waits on more than one question (`ThreadUsageError`,
+    thread.ts:304-315, 963-968, 1119-1133);
+  - no such tool on the server (`ThreadToolMissingError`, thread.ts:92-101,
+    234-236);
+  - a refusal of the arguments by the server: "The server refused the
+    arguments: …" (`rpcErrorDetail`, thread.ts:205-212, 237) [inferred:
+    before delivery]. "The server refused the request: …" is not on this
+    list: T3 gives it for any RPC error but invalid parameters, so it
+    proves nothing, and it gives `unknown` [observed];
+  - the tool's own failure, only when its message names a refusal before
+    the send, such as a thread that is not found or a write that is
+    denied (`ThreadToolFailedError`, thread.ts:241-243) [inferred: before
+    delivery].
+- **Uncertain.** Every other error gives `unknown`, and an `unknown` send
+  is never sent again. This includes "Could not reach the T3 Code server
+  …", which the CLI raises both before and during the call
+  (`ThreadServerUnreachableError`, thread.ts:71-80, 230-232, 285-290)
+  [observed]. It also includes an unexpected result (thread.ts:215-219,
+  240, 245), a timeout, no reply, and a crash after `t3 thread send` and
+  before its outcome is in the log.
+- **Receipt.** The receiving prompt hook keeps the `#mailbox:` ids it has
+  seen, and drops a message whose id it has seen. So a double delivery does
+  no harm in a thread that runs the hook.
+- **No hook.** Threads that run no hook, such as Codex threads, have no
+  receipt check. The same rule holds for them: a send is retried only
+  after a named error. A duplicate there needs T3 to deliver a send after
+  such an error. [inferred]
+
+**Deadlines and reports.** Every request has a deadline. The target takes
+no claim when less than 2 minutes remain before it (see "At most once per
+start id"). A request with no claim that is past its deadline, or within
+those 2 minutes, gets the target result `expired`. An `expired` result
+releases a `start` reservation (see "Reservation and store sync"). Only a
+request with no claim can expire. A `launching`, `sending` or
+`delivering` claim past its deadline is reported as `unknown`. For a
+start, that report means "not resolved yet": the target's lookup still
+runs (see "At most once per start id"), and a later `launched` result is
+recorded.
+
+A result is final when no step follows it: any state but a claim, and a
+`failed` send only after its last attempt.
+
+The requester's own `ledger serve` watches the results of its requests. It
+reports the outcome once, at the earlier of two times: a final result
+appears, or the deadline plus a grace of 3 minutes passes. The grace is
+one pull interval plus pushes. At that time, a claim is reported as
+`unknown`, a `failed` send as `failed`, and no result as `expired`. So
+`expired` is reported only when no claim exists. The outcome is the thread
+id, `denied`, `missing-project`, `failed`, `unknown` or `expired`.
+
+- **Correction.** If a claim still lands after an `expired` report, the
+  requester's serve sends one correction report: `unknown`, at once, for
+  the operator to decide. It is the only second report allowed.
+- **Push latency.** The 2-minute margin and the 3-minute grace need a push
+  to land within 5 minutes. A later push is still caught by the
+  correction.
+- **A requesting thread.** Serve sends the report to that thread on its
+  own machine, with a local `t3 thread send`. A report send follows
+  "Sends": a refused one is retried, at most 3 attempts, and an uncertain
+  one is not sent again.
+- **Not delivered.** If the requesting thread is gone, every attempt is
+  refused, or a delivery is uncertain, serve keeps the outcome. The task
+  is the one the request is about: the started task, the moved task, or
+  the task that sent the message.
+  - **The requester's host owns the task:** a note in that task's ledger.
+    A new task gets the note in its new ledger.
+  - **Another host owns it:** a fallback record in the requester's own
+    host folder. A report never writes into a task ledger that another
+    host owns. The task's page shows the record.
+- **No thread.** A requester with no thread, such as a `ledger task start`
+  in a terminal, gets the outcome on stdout if it still waits. Otherwise
+  it gets the note or the fallback record, as above.
+- **The visualiser.** A visualiser start shows the outcome on the page.
+
+**Offline and unreachable machines.** This is the one rule for a machine
+that cannot take part. Other sections point here.
+
+- **No mailbox.** A machine may not run `ledger serve`. Only its launchd
+  agent is macOS-only: `ledger serve install` and `uninstall` refuse other
+  platforms (`onlyOnMacOS`, serve-agent.ts:142-144) [observed]. When serve
+  starts taking requests, it writes a `mailbox` field into its own host
+  record, with the ledger commit that serves them. It removes the field
+  when it stops. A machine without `mailbox` neither takes requests from
+  another machine nor writes requests for one, as no server of its own
+  would report their results. Ledger reaches it from another machine only
+  through "The MCP fallback". A start from outside a session, such as the
+  visualiser, cannot reach it. On the same machine, `t3Client` still
+  writes the send record of a relayed answer in its own host's folder and
+  delivers it at once. That needs neither `mailbox` nor serve (see
+  "Relayed answers").
+- **A parent and a child on two machines.** A child's questions and wake
+  reach a parent on another machine only through the mailbox. So a child
+  starts on another machine than its parent's only when both machines
+  have `mailbox`. Otherwise it starts only on the parent's machine. The
+  pick applies this as a requirement to the parent's machine and to the
+  child's target machine (see "Machine").
+
+  This narrows R2: "Start on <x>" for a child is refused when x has no
+  `mailbox` and the parent is elsewhere. The refusal reads:
+
+  ```
+  <child> cannot start on <x>: its parent <parent> runs on <parent host>,
+  and <host without mailbox> has no mailbox. Its questions and its retire
+  wake could not reach the parent. Start it on <parent host>.
+  ```
+- **Offline or stopped.** A target with `mailbox` that is offline, or whose
+  server stopped without removing the field, acts on nothing. Each request
+  to it shows `expired` after its deadline and the grace (see "Deadlines
+  and reports"). Until then a start shows "waiting for <host>".
+- **Requester offline.** A requester whose push fails writes no request. A
+  start returns `refused`, except in place (below): its `start` block goes
+  back to what it was before this start, and nothing launches (see
+  "Reservation and store sync"). A message stays a pending message record
+  (see "Lost messages").
+- **In place.** One start goes on offline: the target is this machine and
+  the caller is in place. A push that fails does not refuse it. It goes on
+  in place, with the reservation kept local and pushed later. R2 holds
+  offline as `ledger go` does today. A start on another machine is still
+  refused.
+- **A store that is not git.** It has no push. The store's own lock is the
+  whole race, also for one that several machines share, which `pushMove`
+  supports (see "Reservation and store sync").
+
+**The MCP fallback.** `launchOn` stays for machines without `mailbox`. It
+finds the project by root, not by key:
+
+- a project from MCP `t3_project_list` whose root is the checkout;
+- otherwise a new project from MCP `t3_project_create` with that root
+  (`{title, workspaceRoot}`,
+  apps/server/src/mcp/toolkits/project/tools.ts:85-92 in pingdotgg/t3code;
+  a registered folder is rejected) [observed].
+
+Its launches take the same per-id lock and write the same launch log as
+"At most once per start id", on the requesting machine. Each id's path,
+`mailbox` or `mcp`, is recorded in that log first, and it never changes.
+So an id never goes both ways (see "On the requester").
+
+The fallback pick still uses the live file's busy-thread counts. From
+child 4 on, `launchOn` sends the code-written start line in place of
+`relayedGo`.
+
+**Latency.** A request waits up to one pull interval (60 s), plus the
+requester's push and the target's push of the result. Its report waits for
+the requester's next pull. The watch sees only what a pull brings, so the
+pull sets the wait. [inferred]
+
+**Trust.** Write access to the private store is the auth. The mailbox opens
+no network port: `ledger serve` stays on 127.0.0.1. The target also refuses
+these requests:
+
+- a `start` for a repo key it has no record of, when it cannot clone into
+  its `reposFolder` (`missing-project`);
+- a `start` whose start id has no live reservation for this host in the
+  store (`denied`); one that counts as absent (see "Reservation and store
+  sync") is not live;
+- a `start` whose first message is not the start line of its reservation
+  (`denied`);
+- a `move` for a task that is not active on this host (`denied`); the
+  `move` request is its own reservation, and a thread it opens gets only
+  its `#move:` line;
+- a `send` to a thread that no ledger on this host records, as a task's
+  thread or a parent's thread (`denied`);
+- a relayed answer whose request is not in the parent host's folder, or
+  does not name both the parent task and the child task (`denied`).
+
+**Relayed answers.** `t3Client` writes a send request for every relayed
+answer, also when the parent and the child are on the same machine:
+
+- **Same machine:** `t3Client` writes it in its own host's folder and
+  delivers it at once itself, under the request id's lock (see "At most
+  once per start id"). This needs neither `mailbox` nor `ledger serve`.
+- **Another machine:** the target's `ledger serve` delivers it.
+
+The deliverer checks the request before it runs `t3 thread send`. The
+child's prompt hook matches the answer against the offer and its mailbox
+request. The answer counts as relayed from the parent only when:
+
+- the request exists in the store, in the parent host's folder;
+- it names the parent task and the child task, and the offer was relayed
+  to that parent;
+- the text, with T3's note removed (see "T3's note"), equals the
+  request's message byte for byte, plus that request's `#mailbox:` line.
+
+**T3's note.** T3 puts one note line, `[T3 Code: …]`, and a blank line
+before a message that an agent sent. It adds none when the text starts
+with `/` or a skill mention such as `$deploy` (`withMessageSenderNote`
+and `LEADING_COMMAND`, packages/contracts/src/orchestrationV2.ts:739 and
+746-768) [observed]. A `t3 thread send` from the CLI gets the note "came
+through T3 Code's tools", which names no thread [observed]. So a relayed
+answer, and a `#start:`, `#wake:` or `#move:` line, can arrive after a
+note.
+
+The receiving prompt hook removes exactly one leading `[T3 Code: …]`
+line, and the blank line after it, before it matches or compares. Nothing
+else may come before the text. The byte-for-byte compare runs on the
+rest.
+
+Apart from this removal, Ledger uses T3's note only as a signal that
+denies: a prompt that T3 marks as agent-sent is not typed (see "Who the
+operator is"). The note is never a source of who sent a message.
+
+**What a forger can do.** A record in the store does not prove who wrote
+it:
+
+- A model on the same machine can write records in that host's folders,
+  as the host's own ledger does.
+- Anyone who can push to the store can write any record. With a
+  reservation and a request, they can start a thread on any machine of the
+  fleet. They can also send text to any thread that a ledger there records.
+- A stale or bypassed pre-push hook is the same class of risk: a host's
+  folder then holds whatever any writer put there.
+
+For Claude threads, the control is child 0's send guard (see "Who the
+operator is"). Codex threads run no Claude hooks, so they remain the
+accepted gap. Ledger stops a model by mistake, not by malice.
+
+**No sender mark.** In pingdotgg/t3code [observed]:
+
+- T3 puts no note on an agent-sent message that starts with `/` or a
+  skill mention such as `$deploy` (see "T3's note").
+- It stores the sender in `createdBy`, `senderThreadId` and `linkedSender`
+  (orchestrationV2.ts:1655-1663). Those fields never reach Claude hooks:
+  `makeClaudeUserMessage` sends Claude the text only
+  (apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts:3622-3656).
+
+So no hook can tell from T3 who sent a slash command. Instead:
+
+- Child 0's send guard stays, for Claude threads.
+- Start lines that the mailbox delivers come from `startTask`, never from
+  the model. Each carries a start id, and the target sends it only when
+  that id matches a reservation.
+- Codex threads have no guard (see "What a forger can do").
 
 ### `startTask` and its inputs
 
@@ -188,9 +620,10 @@ the task is filed under, on a `repo:` line and as the `repo` field of
 
 Two callers change to match:
 - **task.md's tree step** passes `--repo`.
-- **go.md's `new:` branch** becomes `ledger task start --new`. A tree asked for from another project therefore lands in the right
-repo too. Promotion takes the checkout from the target's host record, not
-from a `- main:` line written on the caller's machine.
+- **go.md's `new:` branch** becomes `ledger task start --new`. A tree
+asked for from another project therefore lands in the right repo too.
+Promotion takes the checkout from the target's host record, not from a
+`- main:` line written on the caller's machine.
 
 `ledger go` and `ledger task go` stay public, but each becomes a call to
 `startTask`. `arrive` is internal: only the prompt hook and `startTask` call
@@ -205,6 +638,8 @@ The result (`--json`) has one status per task:
 | `starting` | another start of this task is live; gives its host |
 | `asks` | gives an offer id and one question |
 | `refused` | gives a reason the operator can act on |
+| `pending` | a launch of this start began less than 2 minutes ago and its thread is not found yet, or other writers moved the block on 3 times; nothing launched; start again later (see "Reservation and store sync") |
+| `unknown-start` | the task's last start is `unknown`: its thread lookup failed or could not run; it exits 6, and the operator decides (see "Reservation and store sync") |
 
 ### Where the work runs
 
@@ -252,15 +687,16 @@ existed resume the same way.
 
 ### Arrival on the target
 
-The target's prompt hook sees `go <slug>@<key> #start:<id>` and calls
-`ledger task arrive <slug>@<key> --start <id>` in code. An in-place start
-calls it too.
+The target's prompt hook sees `go <slug>@<key> #start:<id>`, after it
+removes T3's note (see "T3's note"). It calls `ledger task arrive
+<slug>@<key> --start <id>` in code. An in-place start calls it too.
 
 `arrive` does five things:
 
 1. **Resolves the key** against this machine's host record, not as a path.
 2. **Finds the reservation.** It pulls until the store holds that start id,
-   for at most 30 s. A missing or expired id is refused with a reason.
+   for at most 30 s. A missing id, or one that counts as absent (see
+   "Reservation and store sync"), is refused with a reason.
 3. **Starts the task.**
    - **A task:** it promotes a backlog task once, claims it for this
      session, and makes the worktree with packages, as `ledger go` does
@@ -295,14 +731,16 @@ as `--repo`. Code matches it, ignoring case, exactly against:
 - each key's last path segment;
 - each alias;
 - each label;
-- each T3 project title, from `t3 project list --json` on every machine
-  that answers.
+- each T3 project title, from the live file that `ledger dispatch live`
+  writes in a session today (`~/.claude/ledger-live.json`). The `t3` CLI
+  has no project list, so the titles stay with today's readings.
+  [observed]
 
 The hits are merged into a set of repo keys:
 
-- **One key:** it is used. If the only hit is a T3 title and some machine
-  did not answer, a title there could name another repo. The match is then
-  asked, as a one-option question to confirm.
+- **One key:** it is used. If the only hit is a T3 title and the live file
+  lacks a machine, a title there could name another repo. The match is
+  then asked, as a one-option question to confirm.
 - **None or several:** one question lists the matches, or every known repo
   when nothing matched. It never guesses.
 - **No `--repo`:** the same question. Until the start function ships,
@@ -355,25 +793,28 @@ T3, never from the caller's checkout.
 
 | input | source |
 |---|---|
-| reachability and write access | `t3 environment list --json`, mapped to hosts through each host record's `environment` |
-| projects | `t3 project list --json --environment <id>` per machine; it replaces `~/.claude/ledger-live.json` |
-| load | the active claims per host in the store, which Ledger already keeps; busy thread counts go, since the `t3` CLI has none |
+| reachability | a host record with `mailbox`; for a machine without one, today's in-session reading, for the MCP fallback |
+| projects | the target resolves its own project from the root; T3 titles for "Repo by name" come from the live file |
+| load | the active claims per host in the store, which Ledger already keeps; busy thread counts go for mailbox machines, since the `t3` CLI has none; the MCP fallback's pick still uses the live file's counts |
 | checkout | each host record's `repos` |
 | heavy-task checks | the task's kind and labels |
 
-When `t3` answers nothing for a machine, the last good reading of that
-machine is used, with its time shown, as advice. Each machine keeps the
-last good reading of every machine in `~/.claude/ledger-t3-readings.json`.
-That file is a local cache, never shared.
+When the live file has no fresh reading of a machine, the last good
+reading of that machine is used, with its time shown, as advice. Each
+machine keeps the last good reading of every machine in
+`~/.claude/ledger-t3-readings.json`. That file is a local cache, never
+shared.
 
 The pick's reasons come in two kinds:
 
 - **Advice:** load, a heavy task, a failed recommendation check, a stale
   reading. The operator can override advice.
-- **Requirements:** the machine does not answer, there is no write access,
-  the task is active elsewhere and cannot move, or a `requires` of the task
-  is not met there. A start there is refused
-  with the reason, even when the operator chose it.
+- **Requirements:** the machine cannot be reached; for a child, it is not
+  the parent's machine, and it or the parent's machine has no `mailbox`
+  (both in "Offline and unreachable machines"); the task is active
+  elsewhere and cannot move; or a `requires` of the task is not met there.
+  A start there is refused with the reason, even when the operator chose
+  it.
 
 The operator's choice wins over the pick:
 
@@ -389,14 +830,18 @@ A choice counts as the operator's only from one of these four sources:
 
 - **Typed.** A `/ledger:go <slug> --here` or `--on <host>` that the
   operator typed as a prompt. A prompt that T3 marks as sent by an agent is
-  not typed. T3 0.1.15 adds no sender note to an agent message that starts
-  with `/`; a review read this in the T3 binary [observed]. So the typed
-  source needs two guards:
-  - **A send guard (child 2).** A PreToolUse guard denies any model send or
-    launch whose message is a start command. Start commands are:
+  not typed (see "T3's note"). T3 0.1.15 adds no note to an agent message
+  that starts with `/`; a review read this in the T3 binary [observed]. So
+  the typed source needs two guards:
+  - **A send guard (child 0).** A PreToolUse guard denies any model send or
+    launch whose message is a start command: its first line, after T3's
+    note is removed, is one. A message that only mentions a start command
+    in its text, such as today's retire wake (retire.ts:233), passes.
+    Start commands are:
     - `/ledger:go`;
     - `/ledger:task` with `--start`;
-    - a `go <slug>` line with a `#start:`, `#wake:` or `#move:` marker.
+    - a `go <slug>` line with a `#start:`, `#wake:` or `#move:` marker;
+    - a `move <slug>@<key> #move:` line.
 
     `startTask`'s own sends pass, because they do not come from the model.
     Other commands, such as `/ledger:deploy` for `--machine`, pass as
@@ -404,10 +849,16 @@ A choice counts as the operator's only from one of these four sources:
 
     The guard covers MCP `t3_thread_send` and `t3_thread_launch`, and Bash
     `t3 thread send` and `t3 thread start`. A Bash send whose message comes
-    from stdin (`-`) or a heredoc is denied. Threads that run no Claude
-    hooks, such as Codex threads, rely on child 0's sender mark.
-  - **A T3 change (child 0).** T3 marks every agent-sent message, slash
-    commands included, in a field a hook can read apart from the text.
+    from stdin (`-`) or a heredoc is denied.
+
+    The guard also denies a model send that carries a `#mailbox:` line,
+    and any model Bash, Write or Edit into the store clone's `requests/`,
+    `results/` and `messages/` folders. Threads that run no Claude hooks,
+    such as Codex threads, have no guard. This is an accepted gap (see
+    "What a forger can do").
+  - **Start lines with a reservation (child 0).** A start line that the
+    mailbox delivers comes from `startTask`, not from the model. The target
+    sends it only when its start id matches a live reservation.
 
   Free text such as "start it on the m4" sets nothing. When the operator's
   prompt names a machine or says "here" but is not a command, the prompt
@@ -415,11 +866,16 @@ A choice counts as the operator's only from one of these four sources:
   with `dispatch.auto` on.
 - **Widget.** The AskUserQuestion answer to the function's own offer, read
   by the PostToolUse hook from the tool result.
-- **Relayed.** An answer from the thread that the offer was relayed to:
-  the parent thread recorded in the offer, as `thread@environment`. The
-  parent acts for the operator in a tree. The check accepts T3's note for
-  both forms: same machine, and "on linked environment". An answer from any
-  other thread does not count.
+- **Relayed.** An answer from the parent that the offer was relayed to:
+  the parent task and its host, recorded in the offer. The parent acts for
+  the operator in a tree. On any machine, the answer comes as a send
+  record. On the same machine, `t3Client` writes it and delivers it at
+  once, with neither `mailbox` nor serve. It counts as relayed only when
+  the request exists in the parent host's folder, names the parent task
+  and the child task, and the text, with T3's note removed, is the
+  request's message byte for byte plus its `#mailbox:<request id>` line
+  (see "Relayed answers"). T3's note is no source of who sent it. Any
+  other answer does not count.
 - **Clicked.** A visualiser write that carries the page's Origin. The new
   start routes refuse originless writes. A PreToolUse guard also denies a
   model command that addresses the serve port's start or answer routes.
@@ -457,7 +913,7 @@ An offer holds:
 - the asking host, session and thread;
 - the parent run, when it asked;
 - the host that "here" means;
-- the thread it was relayed to, if any;
+- the parent task and host it was relayed to, if any;
 - every option;
 - an expiry of 1 hour.
 
@@ -486,8 +942,9 @@ on the asking host. A second answer, or an answer after expiry, starts
 nothing and says why.
 
 A relayed answer reads `Answer to <offer id>: <option>`. It goes back to
-the asking thread. That thread's prompt hook matches it against the offer
-and the sending thread.
+the asking thread as a send record. That thread's prompt hook matches it
+against the offer and that record: the parent's host, the parent task and
+the child task (see "Relayed answers").
 
 **Children of a parent run.** A parent run reports per child: one child's
 `asks` does not stop the others, and the parent's widget asks them one by
@@ -503,17 +960,20 @@ The thread opens in the target's project **whose root is the target's
 checkout**:
 
 1. The checkout comes from the target's host record.
-2. The project is matched by root, from `t3 project list`.
-3. The thread is launched **by project id**, never by path.
+2. The target runs `t3 project add <root>`. A project already at that root
+   counts as success.
+3. The thread is launched **by the root path**, which then resolves to the
+   root's own project, never to a parent folder's (see "Projects" in "Each
+   machine starts its own threads").
 
 Matching by key alone is removed: `isProjectOf` in the remote pick,
-`localSite`, and the first-key choice in `setupProject`.
+`localSite`, and the first-key choice in `setupProject`. The MCP fallback
+matches by root too (see "The MCP fallback").
 
 | the target has | then |
 |---|---|
-| a checkout and a project at that root | launch by its id |
-| a checkout and no project at that root | `t3 project add <root> --json`, then launch |
-| no checkout | `t3 project clone` into its `reposFolder`, then launch; `arrive` writes the clone into that machine's own host record |
+| a checkout | `t3 project add <root>`, then `t3 thread start <root>` |
+| no checkout | `git clone` into its `reposFolder`, then the same; `arrive` writes the clone into that machine's own host record |
 
 `ledger go` and `arrive` find the checkout in the same order: the host
 record, then the stored path. Take a session whose cwd is another checkout
@@ -595,17 +1055,20 @@ Every start reserves before it launches, local starts too. The code is
    attempt it wrote. So of two launches of one caller at once only one
    opens a thread; the other starts over, and finds the thread or returns
    `pending`. A launch that other writers move on 3 times also returns
-   `pending`, and the next start resolves the block. When the sync's merge turned the start into a takeover of an
-   earlier one, the launch goes on with that start's id. Then it runs `t3 thread start --json`, and records the thread
-   id with state `launched`. Recording a thread never lowers the state: an
-   arrived block only gains the thread id. The first message carries
-   `#start:<id>` as a token of its own; a message that holds the marker
-   glued to a word gets one appended. `--idempotency-key <id>` is passed
-   only when the installed t3 lists it in `thread start --help`. An unknown
-   outcome stays `launching`. A failed launch drops the block. Only the
-   caller the block names launches or drops it, as two takeovers share an
-   id; an arrival matches the id alone, as the arriving thread is another
-   caller.
+   `pending`, and the next start resolves the block. When the sync's merge
+   turned the start into a takeover of an earlier one, the launch goes on
+   with that start's id. Then it runs `t3 thread start --json`, and
+   records the thread id with state `launched`. Recording a thread never
+   lowers the state: an arrived block only gains the thread id. The first
+   message carries `#start:<id>` as a token of its own; a message that
+   holds the marker glued to a word gets one appended.
+   `--idempotency-key <id>` is passed only when the installed t3 lists it
+   in `thread start --help`. An unknown outcome stays `launching`. A
+   failed launch drops the block. Only the caller the block names launches
+   or drops it, as two takeovers share an id; an arrival matches the id
+   alone, as the arriving thread is another caller. For another machine,
+   the target launches through the mailbox, and the requester records the
+   thread id from the result.
 4. **No thread id back.** If the launch gives no thread id (a crash or a
    timeout), the next start of the task takes the block over once it
    expires, and first looks for its thread. `t3 thread list` gives no first
@@ -624,12 +1087,18 @@ Every start reserves before it launches, local starts too. The code is
    - **The lookup fails:** it launches nothing, and the block stays
      `launching`.
 
+   The lookup runs on the machine that launched the thread, as each `t3`
+   sees only its own machine's threads: this machine for a local start,
+   the target for a mailbox start (see "At most once per start id").
+
    So no outcome opens two threads, with one known edge: an offline start
    in place whose reservation was never committed can later launch over a
    crashed `launching` block it never saw, as the merge keeps the live
-   block. It is the offline case of R2. The lookup only covers a crash
-   before the thread shows up, so the real guard is child 0's
-   idempotency key, which repeats the start id.
+   block. It is the offline case of R2. The guards are the store lock, the
+   launch log (see "At most once per start id") and the lookup. The lookup
+   only covers a crash before the thread shows up (see child 0 in "Left to
+   the children"). The idempotency key stays optional: it is passed only
+   when the installed `t3` lists it, and nothing depends on it.
 
 The block is one Location line, `- start: <id> <state> on <host> by
 <caller> since <time>, expires <time>`, then `, attempt <time>`,
@@ -662,9 +1131,26 @@ cannot merge: two machines that each add a `start` line to it make a
 conflict the sync refuses, so it stops for a person rather than open two
 threads.
 
-An expired reservation is treated as absent, lazily: whoever reads it next.
-`ledger list` shows "start expired" until the next start, and its `--json`
-gives `"startExpired": true`. No process sweeps it.
+A reservation counts as absent only when all three hold:
+
+- it is in state `reserved`;
+- it is past its expiry, or the store holds an `expired` result for its
+  start id;
+- the store holds no claim for its start id, and no result other than
+  `expired`.
+
+The shipped check (#308, `isLiveStart` in format.ts) reads the block
+alone [observed]; child 0 adds the result records. So a matching
+`expired` result alone releases the reservation, even before its expiry.
+Whoever reads the reservation next applies this, lazily. `ledger list`
+shows "start expired" until the next start, and its `--json` gives
+`"startExpired": true`. No process sweeps it.
+
+A start is `unknown` only when the lookup in step 4 fails or cannot run:
+zero or one thread may exist. Such a start launches nothing. It stops
+with exit 6 and the status `unknown-start`, and tells the operator to
+decide. An operator choice may take over an `unknown` start, with a new
+start id (see child 1 in "Left to the children").
 
 ### Parent run
 
@@ -705,6 +1191,8 @@ the parent slug comes from `own.parent`.
   `tree remove`, or `tree add` under another parent. `--from` goes, and so
   does the deletion in `goTask`. Readers also check that its slug matches
   `own.parent`, and treat a mismatch as no parent.
+- **What `own.parent` is for.** Only that check and the legacy form. No
+  signal to the parent goes by `own.parent`.
 - **What keeps it.** Resumes, moves, operator starts of a running child,
   and the parent's own re-runs all keep it.
 - **R3.** A first start from outside the tree, such as the operator
@@ -720,8 +1208,12 @@ Three things read it, and only it:
 
 Each sender resolves the address at send time, through the parent slug:
 
-1. the parent's current `- thread:` and `- environment:`, when it answers;
+1. the parent's current `- thread:` and `- environment:`, when the parent
+   records them;
 2. otherwise the thread in `started by`.
+
+A `thread@environment` address names its target host through the host
+record whose `environment` matches it (hosts.ts).
 
 The guard in the ledger mod's register.ts tests `from` today before it
 returns `startedElsewhereMessage` (mods/ledger/hooks/ledger.ts). It will
@@ -733,11 +1225,13 @@ There are two kinds: the retire wake and the question relays.
 
 **The retire wake.**
 
-1. `ledger task retire` writes a `wake` message record in the same store
-   write as the retire. Messages are their own records in the store (one
-   file per message, under `messages/`), not lines on the parent. The
+1. When the task has a `started by` line, `ledger task retire` writes a
+   `wake` message record in the same store write as the retire. A task
+   without one gets no wake. Messages are their own records in the store
+   (one file per message, under `messages/`), not lines on the parent. The
    parent's own record may belong to another machine's session, and the
-   retire must not change it. Any machine can write a message record. A
+   retire must not change it. A message record sits in its writer's host
+   folder, under the one-writer rule (see "Records and their writers"). A
    message holds its id, kind, the sending task, the parent's slug and
    repo, and the store revision.
 2. After the push lands, retire sends the wake through `t3Client`:
@@ -751,7 +1245,8 @@ code:
 
 1. It pulls until it holds the wake's revision.
 2. It runs the tree.
-3. It marks the wake as acknowledged.
+3. It writes the wake's acknowledgement: a separate record in its own
+   host's folder under `messages/`.
 
 A tree run skips children that are done, so a wake that is delivered twice
 is harmless.
@@ -759,33 +1254,51 @@ is harmless.
 **Question relays** send through `t3Client` too, so a relay to a parent on
 another machine no longer needs the MCP session.
 
-**Lost messages.** A failed send is retried once. If it fails again, it
-stays as a pending message record. The hub `ledger serve`
-already polls the store (LLP 0003). It retries pending messages through
-`t3Client` until the parent acknowledges them, and it shows them on the
-page meanwhile. A waiting parent gets no prompt, so delivery cannot wait
-for one. A question also still falls back to the operator's own box, as
-today.
+**Lost messages.** Each message is sent with one message id, so a retry
+reuses its send request (see "Requests"):
+
+- **To another machine:** the target retries a `failed` send, at most 3
+  attempts. An uncertain delivery gives `unknown`, not a resend (see
+  "Sends").
+- **On this machine:** `t3Client` delivers at once under the same lock
+  and log, with the same rules. Without serve, it makes one attempt and
+  returns any outcome other than `sent` to its caller, which shows it to
+  the operator. Retries and later reports need serve.
+- **Not delivered:** the requester's own `ledger serve` reports `failed`,
+  `unknown` or `expired` (see "Deadlines and reports"), and the message
+  stays a pending message record. The page shows it until the parent
+  acknowledges it.
+
+A waiting parent gets no prompt, so delivery cannot wait for one. A
+question also still falls back to the operator's own box, as today.
 
 ### Moving an active task
 
 When the operator chooses another machine for a task that is active
 elsewhere, the task moves first. Only the owning host can push its work:
 
-1. **Request.** `startTask` writes a `move` message record: id, task,
-   target, operator flag and expiry. It does not write onto the task,
-   because another machine owns the task. It sends `move <slug>@<key> #move:<id>` through
-   `t3Client` to the task's thread, or to a new thread in its project on
-   the owning host.
-2. **Checks.** That host's prompt hook runs `ledger task move` in code. It
-   checks the request id in the store first, so prompt text alone cannot
-   trigger a move. A session that holds the claim and is live refuses the
-   move, and the operator gets "Continue there" instead.
-3. **Wait.** `startTask` waits up to 2 minutes for the owner's result
-   record. That record must match the request id and target, and its push
-   must have landed. Then `startTask` reserves and launches on the target.
-   With no result in time, it returns `refused`: "move requested from
-   <host>; start again once it lands". The visualiser shows the move
+1. **Request.** `startTask` writes a `move` request (see "Requests"): id,
+   task, destination, operator flag and deadline. The request's target is
+   the owning host. It does not write onto the task, because another
+   machine owns the task. The request record is itself the reservation
+   that the "Trust" check needs. The owning host's `ledger serve` takes a
+   `delivering` claim, then delivers `move <slug>@<key> #move:<id>` to the
+   task's thread, or to a new thread in its project (see "Pickup").
+2. **Checks.** When `#move:` arrives, that host's prompt hook runs `ledger
+   task move` in code, as today. It checks the request id in the store
+   first, so prompt text alone cannot trigger a move. A session that
+   holds the claim and is live refuses the move, and the operator gets
+   "Continue there" instead. `ledger task move` writes the final outcome.
+3. **Wait.** `startTask` waits up to 10 minutes, the move request's
+   deadline, for the owner's final result record. That record must match
+   the request id and destination, must be the successful outcome of
+   `ledger task move`, and its push must have landed. `delivering`,
+   `expired` and `denied` do not let it go on. Then `startTask` reserves
+   and launches on the destination. Otherwise it returns `refused`, with
+   the outcome as its reason: the refusal of `ledger task move`, `denied`,
+   `expired`, `unknown` when a claim is the last state (see "Deadlines and
+   reports"), or `unsynced`: "moved, waiting to sync; start again once it
+   lands". The visualiser shows the move
    request's state.
 4. **Unsynced.** A move that returns `unsynced` is shown as "moved, waiting
    to sync". The next start goes on once the store holds it.
@@ -813,8 +1326,9 @@ They need no local checkout, and they reach T3 through `t3Client`.
 - **Choices.** The machine choices are the offer's options, with their
   reasons.
 - **Progress.** The page shows the start's states: reserved, launching,
-  launched (with a link to the thread), arrived, expired or refused.
-- **Copy.** Copy goes once the `t3` additions ship.
+  launched (with a link to the thread), arrived, expired, unknown or
+  refused.
+- **Copy.** Copy goes in child 5, once the mailbox ships.
 
 ### Hooks add values
 
@@ -859,11 +1373,10 @@ children").
 - **Projects by key.** `localSite`, key-only `isProjectOf` in the remote
   pick, and the first-key choice in `setupProject`. Quick work
   (`launchQuick`) moves to project by root.
-- **The live file.** `~/.claude/ledger-live.json`, and the T3 session hook
-  that writes it.
 - **The launch call sites.** The six call sites of `launchOn` and
   `launchQuick`, and the hooks' MCP launch and send calls, once `t3Client`
-  covers them.
+  covers them. `launchOn` itself stays as the fallback for machines without
+  a mailbox.
 - **The printed retire wake.**
 - **Copy** in the visualiser, and its own copy of the command format.
 
@@ -872,6 +1385,10 @@ What stays:
 - `queueInstruction` and `continueTypedGo`, for a typed resume.
 - `ledger task new`, for a backlog task.
 - `goTask`, as the code behind `arrive`.
+- The live file, `~/.claude/ledger-live.json`, and the T3 session hook that
+  writes it through `ledger dispatch live`. It gives T3 titles and the MCP
+  fallback's readings, which the `t3` CLI cannot list.
+- `launchOn`, as the fallback for machines without a mailbox.
 
 `ledger task arrive` is a CLI command, so its use is narrow:
 
@@ -899,8 +1416,9 @@ parent link, offer id, start id or start line.
 
 ## Child tasks and build order
 
-Build order: 0 and 1 first, in parallel; then 3, 4, 2 and 5, in that
-order.
+Build order: 0 and 1 are built in parallel; 0 merges after 1, as its
+reservation check reads child 1's `start` block. That block shipped in
+#308, so this is met. Then 3, 4, 2 and 5, in that order.
 
 Every decision above belongs to exactly one child. Each child updates the
 parts of LLP 0000 that it changes. It also updates the LLP 0001 entries
@@ -915,84 +1433,127 @@ producer, receiver and guards stay:
 - `RELAYED_HERE` and `approveRelayedHere`;
 - `launchOn`.
 
-Each launch first checks the `t3` CLI it finds. It uses the new commands
-only when they exist, and falls back to the old path. So mixed versions
-across machines keep working.
+A fallback message's producer and its receiver go in the same child. No
+child removes text that a later child still sends.
 
-**0. t3-cli-remote** (new, in the T3 Code repo). It delivers the `t3`
-additions in "The `t3` CLI is the one way to T3":
+Each remote launch first reads the target's host record. It uses the
+mailbox only when the record has `mailbox`, and falls back to the old path
+otherwise. So machines with and without the mailbox keep working together.
 
-- `project list`, `project add --json` and `project clone`;
-- `--environment` on start, send and list;
-- the output and exit codes;
-- the idempotency key;
-- the sender mark.
+**0. t3-cli-remote** (new, in this repo; the slug is from when it was a T3
+Code change). It delivers the mailbox transport in "Each machine starts
+its own threads", and the send guard in "Who the operator is":
 
-It blocks every remote path below.
+- the request and result records, and the `messages/` path with its
+  acknowledgement writer;
+- the one-writer rule: the allowlist and the pre-push check;
+- the send guard: start commands, `#mailbox:` lines, and model writes
+  into `requests/`, `results/` and `messages/`;
+- `t3Client` for another machine: it writes a request;
+- pickup in `ledger serve`, with the checks in "Trust" and the local `t3`
+  CLI;
+- at most once: the lock, the launch log, the deadline check, the
+  fast-forward claim, the restart, the shipped lookup run on the target
+  with `unknown` when it fails, and the requester's path record;
+- the lock and the launch log in child 1's `t3Client` launch path on this
+  machine, added to the shipped `start` block and lookup (#308);
+- sends: message ids, `sending`, attempts, the named errors, and the
+  receipt check;
+- deadlines, `expired`, the grace, and the reports by the requester's
+  serve, with the correction, the ledger note and the fallback record;
+- the `move` request, which is its own reservation, and its `delivering`
+  claim;
+- the host record's `mailbox` field.
+
+The clone and `project add` on the target are child 3's.
+
+**Rollout.** Child 0 first ships the readers and the send guard: the
+allowlist paths for `requests/`, `results/` and `messages/`, the pre-push
+check, and the guard. Then it turns on the writers. No writer is turned
+on until every host runs the readers and the guard, by its host record's
+`ledgerCommit`. An old client that rejects mailbox paths stops the
+rollout; it does not fall back.
+
+A session picks up new hooks only after `/ledger:deploy` and a reload.
+`ledgerCommit` shows the deployed commit, not the hooks a session runs. So
+a session still on old hooks is an accepted gap until it reloads.
+
+Every remote path below that uses the mailbox waits for it. Until it
+lands and its writers are on, those paths use the MCP fallback.
 
 **1. task-start-no-relay** (goal rewritten):
 
 - `startTask`, its targets and its result;
 - the store-only `createBacklogTask` for `task start --new` and for
-  `task new` trees, with `--repo <name>`;
-- repo by name: keys, segments, aliases and labels;
-- the reservation, the `start` block, and the store sync;
-- `ledger task arrive`, the first message with its start id, and the
-  resume path;
+  `task new` trees, with `--repo <name>`: shipped for `task new` (#307);
+- repo by name: keys, segments, aliases and labels: shipped (#307);
+- the reservation, the `start` block, and the store sync: shipped (#308),
+  in tools/ledger/start-reservation.ts;
+- `ledger task arrive` and the resume path, on the first message with its
+  start id and `markArrived`, which shipped (#308);
+- the removal of T3's note before the prompt hook matches a line (see
+  "T3's note");
 - "Where the work runs", with its parent exclusions, and a typed `go` as a
   start;
 - public `ledger go` and `ledger task go` through `startTask`;
-- `t3Client` on this machine;
+- `t3Client` on this machine: the module shipped (#308,
+  tools/ledger/t3-client.ts); only start-reservation.ts uses it, and
+  nothing calls that yet;
 - "Hooks add values";
-- `createBacklogTask` without the cwd, task.md's tree step with `--repo`,
-  and go.md's `new:` branch through `startTask`;
+- `createBacklogTask` without the cwd and task.md's tree step with
+  `--repo`, which shipped (#307), and go.md's `new:` branch through
+  `startTask`;
 - go.md's `--new-thread` text, for launches on this machine.
 
 It removes the relayed message only for launches on this machine. Remote
 launches keep `launchOn`, `relayedGo` and task.md's `--new-thread` step.
 
-**2. pick-failed-here-loop** (goal rewritten), after 3
-and 4. Every path that used the offer gate goes through `startTask` by
-then:
+**2. pick-failed-here-loop** (goal rewritten), after 0 for the mailbox
+send and the send guard that its relayed answers use, and after 3 and 4.
+Every path that used the offer gate goes through `startTask` by then:
 
 - offers, answers and their recovery;
-- "Who the operator is", with the send guard on slash-command messages,
-  the start-flag guard and the serve route guard;
+- "Who the operator is", with the start-flag guard and the serve route
+  guard, on child 0's send guard;
 - free text forcing a question;
-- relayed answers in both note forms;
+- relayed answers on every machine through a mailbox send request: the
+  request check, the `#mailbox:<request id>` line, and the at-once local
+  delivery;
 - per-child results;
 - the removal of the offer gate and the model-run texts.
 
 Its test expects "Start here" after a failed check to start, which is R2.
 The current test expects a refusal; that is the opposite.
 
-**3. dispatch-one-checkout** (goal rewritten), after 0 and 1:
+**3. dispatch-one-checkout** (goal rewritten), after 0 (the mailbox, for
+remote launches) and 1:
 
-- `t3Client` with `--environment`, and the version check with its
-  fallback;
+- remote launches through `startTask` and the mailbox, and the `mailbox`
+  check with its MCP fallback;
+- the MCP fallback's lock and launch log, on the requesting machine;
 - the machine inputs, the readings cache, and advice versus requirements,
-  `requires` included;
-- T3 titles in repo by name, with the confirm rule;
-- project by root, and launch by id;
+  `requires` and the `mailbox` rule for a parent and a child included,
+  with its refusal;
+- T3 titles in repo by name, from the live file, with the confirm rule;
+- project by root: `project add`, then a launch by the root path;
 - the clone on the target;
 - the checkout order;
-- quick work by root;
-- remote launches through `startTask`.
+- quick work by root.
 
-Then it removes the live file, `localSite`, `relayedGo` for remote
-launches, and task.md's `--new-thread` step. It also fixes the host
-record's checkout per repo key: a session's cwd no longer overwrites it
-(`thisHostRecord`). Only `arrive` after a clone sets it, and so does an
+Then it removes `localSite` and task.md's `--new-thread` step. It keeps
+`relayedGo`, which `launchOn` still sends until child 4. It also fixes the
+host record's checkout per repo key: a session's cwd no longer overwrites
+it (`thisHostRecord`). Only `arrive` after a clone sets it, and so does an
 operator command that names a checkout.
 
-**4. parent-signal** (new), after 1 and 3. It is the last user of
-`relayedGo`, so it also removes `RELAYED_HERE`, `approveRelayedHere` and
-`relayedHereMessage`. With that, the version fallback ends. From child 4
-on, every machine needs a `t3` with child 0's additions, which
-`ledger deploy` checks.
+**4. parent-signal** (new), after 1 and 3; its sends to another machine
+use child 0's mailbox. It moves `launchOn`, which stays as the MCP
+fallback, to the code-written start line. Then it removes the producer
+`relayedGo` together with its receivers: `RELAYED_HERE`,
+`approveRelayedHere` and `relayedHereMessage`.
 
 - "Parent run", parent arrival, and who records the parent's thread;
-- `launchChild` through `startTask`, then the removal of `launchOn`;
+- `launchChild` through `startTask`;
 - `started by`: when it is written, its format, when it is cleared, and
   its readers;
 - the address at send time;
@@ -1000,9 +1561,11 @@ on, every machine needs a `t3` with child 0's additions, which
 - the PR-watch instruction;
 - message records, sends through `t3Client`, the wake, and the serve retry.
 
-**5. start-anywhere** (new), after 2, 3 and 4:
+**5. start-anywhere** (new), after 0 for the `move` request, and after 2,
+3 and 4:
 
-- moving an active task through move records;
+- moving an active task through `move` requests: the wait of 10 minutes,
+  and the final result that `ledger task move` writes;
 - the visualiser's routes and the start states;
 - the removal of Copy.
 
@@ -1012,23 +1575,60 @@ Review raised these points. Each is an acceptance criterion of its child,
 not a decision here.
 
 - **Child 0:**
-  - the exact JSON fields and exit codes;
-  - what a send returns when it times out;
-  - where a thread's first message can be seen.
+  - the exact fields of requests and results, and who removes done ones;
+  - a crash at each step of "At most once per start id" and of "Sends",
+    as tests;
+  - a session's write of the host record keeps serve's `mailbox` field;
+  - how each named error in "Sends" is matched: the CLI prints only the
+    error's message (thread.ts:163-168, 197-203), and
+    `ThreadToolFailedError` also carries an unexpected result;
+  - a `launched` result that lands after an `unknown` report is recorded
+    with its thread id, and the operator's decision wins;
+  - the requester's serve republishes its own requests whose push failed;
+  - the path of a report's fallback record in the requester's host folder;
+  - a `t3 thread send` to a thread that waits on exactly one question is
+    taken as the answer to that question, not as a new turn
+    (pingdotgg/t3code apps/server/src/cli/thread.ts:1104-1145, 1167-1180)
+    [observed]; whether the prompt hook then still sees a mailbox send,
+    a `#wake:` or a `#move:` line, and what serve does if not;
+  - when a start left `reserved` after `denied`, `missing-project` or a
+    failed clone may start again;
+  - which requests stay local after a failed push, for the republish;
+  - whether a `failed` send with attempts left becomes `expired` at its
+    deadline or stays `failed`;
+  - a test that `t3Client` and serve never both deliver one same-machine
+    relayed answer;
+  - the move path when the requester or the owner has no `mailbox`
+    (today's in-session path stays for it);
+  - a claim pushed after another reader found the reservation absent: the
+    push-latency bound is the only guard today;
+  - a move that finishes on the owner after `startTask` returned
+    `refused` with reason `unknown`, and the second move request a new
+    start then writes;
+  - when the target runs the lookup for its own `launching` claim, and
+    how a new attempt fits the request's deadline;
+  - how a takeover of an expired mailbox start asks the target for the
+    lookup: the takeover keeps the start id, which is also the request id.
+    The shipped `launchStart` would run the lookup with the requester's
+    own `t3`, which is the wrong machine for a mailbox start;
+  - step 7's relaunch has no deadline check like step 3's;
+  - the lookup only covers a crash before the thread shows up, and nothing
+    depends on the optional idempotency key: whether the lock, the launch
+    log and the 2-minute wait cover the rest.
 - **Child 1:**
+  - Until child 3 ships `project add` by root, child 1's local launch
+    keeps today's key-based project lookup. So it never launches by a path
+    that could resolve to a parent project.
   - The reservation's push and the re-read after a rejected push. Two
-    callers on different store views must not both launch.
+    callers on different store views must not both launch. Shipped
+    (#308).
   - A crash between each pair of the reservation states (`reserved`,
-    `launching`, `launched`, arrived).
-  - An operator choice may take over a stale `launching` reservation after
-    the thread-list check.
-  - A found thread that never arrived gets a fresh `#start:` message.
-  - Offline: a push that fails while the target is this machine and the
-    caller is in place goes on in place, with the reservation kept local
-    and pushed later. R2 holds offline as `ledger go` does today. A
-    remote start is still refused.
-  - A store that is not git but is shared, which `pushMove` supports, uses
-    that store's own lock, not "one machine".
+    `launching`, `launched`, arrived). Shipped (#308).
+  - An operator choice may take over an `unknown` start, with a new start
+    id.
+  - A launched thread that never arrived gets a fresh `#start:` message.
+  - The in-place case and the store that is not git, in "Offline and
+    unreachable machines", as tests. Shipped (#308).
 - **Child 2:**
   - the offer file's life: expiry, a superseded offer, two answers at once;
   - an answered offer that is finished after a crash.
