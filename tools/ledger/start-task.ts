@@ -10,7 +10,7 @@ import { isRepoKey } from './repo-key.js';
 import { isRepoPath, knownRepos, knownReposText, reposNamed, repoList } from './repo-name.js';
 import { runClock, runEnv } from './run-io.js';
 import { hostProblem } from './settings.js';
-import { dropStart, expireStart, launchStart, markArrived, putBack, recordThread, RELAUNCH_MS, reserveStart, type StartT3, type StartTask } from './start-reservation.js';
+import { dropStart, expireStart, holdsTask, isThisMachine, launchStart, markArrived, putBack, recordThread, RELAUNCH_MS, reserveStart, startResult, type StartT3, type StartTask } from './start-reservation.js';
 import type { LedgerStore } from './store.js';
 import { pullAfterMiss, pullForSession } from './sync.js';
 import * as t3Client from './t3-client.js';
@@ -71,9 +71,10 @@ const ARRIVAL_WAIT_MS = 30_000;
 const PULL_EVERY_MS = 1_000;
 
 const refused = (reason: string): Refused => ({ status: 'refused', reason });
-const isResult = <T extends object>(value: T | Outcome): value is Outcome => 'status' in value;
 
-const isThisMachine = ({ host, ownHosts }: LedgerStore, target: string): boolean => host === target || (ownHosts?.has(target) ?? false);
+/** The first message of the start `id` of `slug` of the repo `key`, as a start sends it and a mailbox target requires it. */
+export const startLine = (slug: string, key: string, id: string): string => `go ${slug}@${key} #start:${id}`;
+const isResult = <T extends object>(value: T | Outcome): value is Outcome => 'status' in value;
 
 /** The T3 thread this command runs in, as T3 Code names it; undefined outside one. */
 function ownThread(): string | undefined {
@@ -119,7 +120,7 @@ function namedTask({ store, paths }: Context, name: string): { task: Task; tasks
 }
 
 /** This machine's checkout of the repo `key`: the one its host record names, else `main`, the one a ledger names (LLP 0004, "Project and checkout"). */
-function checkoutOf(store: LedgerStore, tasks: Task[], key: string, main: string | undefined): string | undefined {
+export function checkoutOf(store: LedgerStore, tasks: Task[], key: string, main: string | undefined): string | undefined {
   const repo = storedRepo(store, tasks, key);
   return recordedCheckout(store, repo.keys) ?? checkoutHere(store, repo, main, []);
 }
@@ -177,7 +178,8 @@ function plan(context: Context, tasks: Task[], { slug, key, task }: { slug: stri
       return refused(`${slug} is held by session ${claim.session}, active ${claim.active}. Only the operator takes it over: ledger task claim ${slug} --take-over --session <their session>, in ${task.main ?? `a checkout of ${key}`}, then ${go} resumes it there.`);
     }
     const { start } = task.ledger.location;
-    if (start !== undefined && isLiveStart(start, runClock().now()) && start.caller !== caller) return { status: 'starting', slug, repo: key, host: start.host };
+    // As reserveStart decides it, so a start that a target's expired result released is not taken as under way here.
+    if (start !== undefined && holdsTask(start, startResult(context, start), runClock().now()) && start.caller !== caller) return { status: 'starting', slug, repo: key, host: start.host };
     // A takeover keeps the host of a start that may have opened a thread, and only that machine can look for it.
     if (mayHaveThread(start) && !isLiveStart(start, runClock().now()) && !isThisMachine(store, start.host)) {
       return refused(`The start ${start.id} of ${slug} may have opened a thread on ${start.host}, and only that machine can look for it. Start ${slug} there.`);
@@ -314,7 +316,7 @@ function beginNamed(context: Context, name: string, caller: Caller, { startedBy,
   // A thread that never arrived gets its start again. One that cannot be sent it leaves the block expired, with its id
   // and thread, so that no other start waits on it and the next one finds that thread.
   const sendAgain = (threadId: string): StartResult => {
-    const sent = t3.sendMessage(threadId, `${go} #start:${start.id}`);
+    const sent = t3.sendMessage(threadId, startLine(slug, key, start.id));
     if (sent.kind === 'sent') return startedIn(threadId);
     expireStart(context, reserved, owner);
     return refused(`The thread ${threadId} of ${slug} never arrived, and the start could not be sent to it again: ${t3Failure(sent)}`);
@@ -348,7 +350,7 @@ function beginNamed(context: Context, name: string, caller: Caller, { startedBy,
   // A block that has a thread already, as a repeated start finds it, goes on as any launched one below; one with none,
   // also a launch left from before the thread was recorded, has its start sent to the parent's thread.
   if (parentThread !== undefined && start.thread === undefined) {
-    const sent = t3.sendMessage(parentThread, `${go} #start:${start.id}`);
+    const sent = t3.sendMessage(parentThread, startLine(slug, key, start.id));
     if (sent.kind !== 'sent') {
       dropStart(context, reserved, owner);
       return refused(`The thread ${parentThread} of ${slug} could not be sent its start: ${t3Failure(sent)}`);

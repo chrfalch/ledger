@@ -1,4 +1,5 @@
 // @ref LLP 0004 "At most once per start id": this machine's lock and launch log for each start id, outside git.
+import { createHash } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fail } from './failure.js';
@@ -16,8 +17,19 @@ export const launchLogFile = (home: string, id: string): string => path.join(loc
 /** Which way an id goes: a request through the store's mailbox, or a launch through T3's MCP tools on this machine. */
 export type LaunchPath = 'mailbox' | 'mcp';
 
-/** `attempt` is when the launch began; `thread` the thread t3 gave back for it; `dropped` that t3 never ran for it. */
-export type LaunchAttempt = { attempt: string; thread?: string; dropped?: true };
+/**
+ * What an attempt launches: the project root and the SHA-256 of the message, so a restart looks for its thread where it
+ * was started, and never takes a request that changed since for the one it launched.
+ */
+export type LaunchTarget = { root: string; messageSha256: string };
+
+/**
+ * `attempt` is when the launch began; `thread` the thread t3 gave back for it, and `projectId` the project t3 said it
+ * opened in; `dropped` that t3 never ran for it.
+ */
+export type LaunchAttempt = { attempt: string; thread?: string; projectId?: string; dropped?: true } & Partial<LaunchTarget>;
+
+export const messageSha256 = (message: string): string => createHash('sha256').update(message).digest('hex');
 
 /** `requestPushTried`: a push of a request for the id was tried, so the remote may hold one, whatever that try returned. */
 export type LaunchHistory = { path?: LaunchPath; requestPushTried?: true; attempts: LaunchAttempt[] };
@@ -29,8 +41,9 @@ export type LaunchLog = {
   recordPath(path: LaunchPath): void;
   /** Before a push of a request for an id that goes by the mailbox: a push that fails may have landed all the same. */
   recordRequestPushTried(): void;
-  recordAttempt(attempt: string): void;
-  recordThread(attempt: string, thread: string): void;
+  /** `target` is what a mailbox launch launches; an MCP launch logs none. */
+  recordAttempt(attempt: string, target?: LaunchTarget): void;
+  recordThread(attempt: string, thread: string, projectId?: string): void;
   /** Only for an attempt t3 provably never ran for, so it holds no later launch back. */
   recordDropped(attempt: string): void;
 };
@@ -38,8 +51,8 @@ export type LaunchLog = {
 type Entry =
   | { path: LaunchPath; at: string }
   | { requestPush: 'tried'; at: string }
-  | { attempt: string; at: string }
-  | { attempt: string; thread: string; at: string }
+  | ({ attempt: string; at: string } & Partial<LaunchTarget>)
+  | { attempt: string; thread: string; projectId?: string; at: string }
   | { attempt: string; dropped: true; at: string };
 
 function entryOf(line: string): Entry | undefined {
@@ -50,14 +63,20 @@ function entryOf(line: string): Entry | undefined {
     return undefined;
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const { path: way, requestPush, attempt, thread, dropped, at } = value as Record<string, unknown>;
+  const { path: way, requestPush, attempt, thread, projectId, dropped, root, messageSha256: sha, at } = value as Record<string, unknown>;
   if (!isTime(at)) return undefined;
   if (way !== undefined) return way === 'mailbox' || way === 'mcp' ? { path: way, at } : undefined;
   if (requestPush !== undefined) return requestPush === 'tried' ? { requestPush, at } : undefined;
   if (!isTime(attempt) || (thread !== undefined && dropped !== undefined)) return undefined;
   if (dropped !== undefined) return dropped === true ? { attempt, dropped, at } : undefined;
-  if (thread === undefined) return { attempt, at };
-  return typeof thread === 'string' && thread !== '' ? { attempt, thread, at } : undefined;
+  if (thread === undefined) {
+    // An attempt logged before attempts named their target has neither; a restart then launches nothing for it.
+    if (root === undefined && sha === undefined) return { attempt, at };
+    return typeof root === 'string' && root !== '' && typeof sha === 'string' && /^[0-9a-f]{64}$/.test(sha) ? { attempt, root, messageSha256: sha, at } : undefined;
+  }
+  if (typeof thread !== 'string' || thread === '') return undefined;
+  if (projectId === undefined) return { attempt, thread, at };
+  return typeof projectId === 'string' && projectId !== '' ? { attempt, thread, projectId, at } : undefined;
 }
 
 /** Adds `entry` to `history`; the reason it cannot follow the entries before it, if it cannot. */
@@ -75,13 +94,13 @@ function add(history: LaunchHistory, entry: Entry): string | undefined {
   const logged = history.attempts.find(({ attempt }) => attempt === entry.attempt);
   if (!('thread' in entry) && !('dropped' in entry)) {
     if (logged !== undefined) return `the attempt of ${entry.attempt} is logged already`;
-    history.attempts.push({ attempt: entry.attempt });
+    history.attempts.push({ attempt: entry.attempt, ...('root' in entry && entry.root !== undefined ? { root: entry.root, messageSha256: entry.messageSha256 } : {}) });
     return undefined;
   }
   if (logged === undefined) return `no attempt of ${entry.attempt} is logged`;
   if (logged.thread !== undefined) return `the attempt of ${entry.attempt} has the thread ${logged.thread} already`;
   if (logged.dropped) return `the attempt of ${entry.attempt} was dropped`;
-  if ('thread' in entry) logged.thread = entry.thread;
+  if ('thread' in entry) Object.assign(logged, { thread: entry.thread }, entry.projectId === undefined ? {} : { projectId: entry.projectId });
   else logged.dropped = true;
   return undefined;
 }
@@ -153,8 +172,8 @@ function launchLog(file: string, id: string, isOpen: () => boolean): LaunchLog {
       if (current().history.path !== way) write({ path: way, at: at() });
     },
     recordRequestPushTried: () => write({ requestPush: 'tried', at: at() }),
-    recordAttempt: (attempt) => write({ attempt, at: at() }),
-    recordThread: (attempt, thread) => write({ attempt, thread, at: at() }),
+    recordAttempt: (attempt, target) => write({ attempt, ...target, at: at() }),
+    recordThread: (attempt, thread, projectId) => write({ attempt, thread, ...(projectId === undefined ? {} : { projectId }), at: at() }),
     recordDropped: (attempt) => write({ attempt, dropped: true, at: at() }),
   };
 }

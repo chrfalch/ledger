@@ -65,8 +65,17 @@ async function twoHosts(t: TestContext, { writers = true } = {}): Promise<{ bare
   const clock = fakeClock(T0);
   const sides = { bare, a: gitSide(am, clock), b: gitSide(bm, clock) };
   pull(sides.b);
+  // Both machines run a ledger serve that takes requests (LLP 0004 "No mailbox"), as a start request needs.
+  for (const [side, host] of [[sides.b, 'host-b'], [sides.a, 'host-a']] as const) {
+    within(side, ({ store }) => store.hosts.write({ host, claims: [], repos: {}, mailbox: SERVING, writtenAt: T0 }));
+    sync(side);
+  }
   return sides;
 }
+
+const SERVING = { commit: 'a1b2c3d', since: T0 };
+
+const sync = (side: Side): void => within(side, ({ paths }) => syncLedgers(paths, () => {}, { quiet: true }));
 
 const pull = (side: Side): void => within(side, ({ paths }) => syncLedgers(paths, () => {}, { quiet: true }));
 
@@ -148,7 +157,7 @@ test('the mailbox writers are off by default: no request or result is pushed or 
   assert.equal(readMailboxWriters(a.h), false);
 
   assert.deepEqual(within(a, (context) => pushRequest(context, startRequest('st-1'))), { kind: 'off' });
-  assert.deepEqual(within(b, (context) => pushResult(context, launching('st-1', { state: 'launched', thread: 'thread-9' }))), { kind: 'off' });
+  assert.deepEqual(within(b, (context) => pushResult(context, launching('st-1', { state: 'launched', thread: 'thread-9' }), 'claim')), { kind: 'off' });
   assert.deepEqual(within(b, (context) => claim(context, launching('st-1'))), { kind: 'off' });
 
   for (const side of [a, b]) for (const folder of ['requests', 'results']) assert.equal(existsSync(path.join(clone(side), folder)), false, folder);
@@ -179,7 +188,7 @@ test('a request host-a writes and pushes is, once host-b pulls, a request for ho
   assert.deepEqual(within(b, (context) => requestsFor(context, 'host-c')), { kind: 'read', requests: [], skipped: [] });
 
   const result = launching('st-1', { state: 'launched', thread: 'thread-9' });
-  assert.deepEqual(within(b, (context) => pushResult(context, result)), { kind: 'pushed' });
+  assert.deepEqual(within(b, (context) => pushResult(context, result, 'claim-or-none')), { kind: 'pushed' });
 
   pull(a);
   assert.deepEqual(within(a, (context) => resultOf(context, 'host-b', 'st-1')), { kind: 'read', result, skipped: [] });
@@ -190,7 +199,7 @@ test('a write into the mailbox folder of another host is refused, and writes not
   const { a } = await twoHosts(t);
 
   assert.throws(() => within(a, (context) => pushRequest(context, startRequest('st-1', { from: { host: 'host-b', thread: null } }))), /host-b/);
-  assert.throws(() => within(a, (context) => pushResult(context, launching('st-1', { state: 'launched', thread: 'thread-9' }))), /host-b/);
+  assert.throws(() => within(a, (context) => pushResult(context, launching('st-1', { state: 'launched', thread: 'thread-9' }), 'claim')), /host-b/);
   assert.throws(() => within(a, (context) => claim(context, launching('st-1'))), /host-b/);
 
   for (const folder of ['requests', 'results']) assert.equal(existsSync(path.join(clone(a), folder)), false, folder);
@@ -323,7 +332,7 @@ test('a claim that landed is in the clone, so the launched result written after 
 
   const launched = launching('st-1', { state: 'launched', thread: 'thread-9' });
 
-  assert.deepEqual(within(b, (context) => pushResult(context, launched)), { kind: 'pushed' });
+  assert.deepEqual(within(b, (context) => pushResult(context, launched, 'claim')), { kind: 'pushed' });
   assert.deepEqual(parseResult(remoteText(bare, 'results/host-b/st-1.json')), launched);
   pull(b);
 });
@@ -341,7 +350,7 @@ test('a claim that landed but could not be kept in the clone is followed by a la
   assert.equal(gitRan(b.h, clone(b), 'cat-file', '-e', 'HEAD:results/host-b/st-1.json').status === 0, false, 'the claim is kept in the clone');
 
   const launched = launching('st-1', { state: 'launched', thread: 'thread-9' });
-  assert.deepEqual(within(b, (context) => pushResult(context, launched)), { kind: 'pushed' });
+  assert.deepEqual(within(b, (context) => pushResult(context, launched, 'claim')), { kind: 'pushed' });
 
   pull(b);
   assert.deepEqual(parseResult(remoteText(bare, 'results/host-b/st-1.json')), launched);
@@ -461,7 +470,7 @@ test('a start request records the mailbox path, then writes the request and push
   assert.deepEqual(within(b, (context) => requestsFor(context, 'host-b')), { kind: 'read', requests: [expected], skipped: [] });
 });
 
-test('a crash after the path record leaves no request, and a retry writes it', async (t) => {
+test('a request folder that is a symbolic link refuses the start before any push is logged: the reservation is put back', async (t) => {
   const { bare, a } = await twoHosts(t);
   const start = reserveFor(a);
   const elsewhere = path.join(a.h, 'elsewhere');
@@ -469,15 +478,203 @@ test('a crash after the path record leaves no request, and a retry writes it', a
   mkdirSync(path.join(clone(a), 'requests'));
   symlinkSync(elsewhere, path.join(clone(a), 'requests/host-a'));
 
-  assert.throws(() => request(a, start), /symbolic link/);
+  const refused = request(a, start);
 
-  assert.deepEqual(launchLog(a, start.id), { path: 'mailbox', requestPushTried: true, attempts: [] });
+  assert.equal(refused.kind, 'refused', JSON.stringify(refused));
+  assert.match((refused as { reason: string }).reason, /symbolic link/);
+  assert.equal(launchLog(a, start.id).requestPushTried, undefined, 'no push was tried, so none can have landed');
+  assert.equal(storedStart(a), undefined, 'the reservation is put back');
   assert.equal(existsSync(path.join(elsewhere, `${start.id}.json`)), false);
   assert.equal(has(bare, requestFile(start.id)), false);
+});
 
-  rmSync(path.join(clone(a), 'requests/host-a'));
-  assert.equal(request(a, start).kind, 'requested');
-  assert.ok(has(bare, requestFile(start.id)));
+test('a start request is refused, and its reservation put back, while this machine or the target has no mailbox field', async (t) => {
+  for (const host of ['host-a', 'host-b']) {
+    const { bare, a } = await twoHosts(t);
+    within(a, ({ store }) => store.hosts.write({ host, claims: [], repos: {}, writtenAt: T0 }));
+    const start = reserveFor(a);
+
+    const refused = request(a, start);
+
+    assert.equal(refused.kind, 'refused', host);
+    assert.match((refused as { reason: string }).reason, new RegExp(`${host} has no mailbox`), host);
+    assert.equal(storedStart(a), undefined, host);
+    assert.equal(has(bare, requestFile(start.id)), false, host);
+  }
+});
+
+// ------------------------------------------------------------------------------------- results and what they replace
+
+const expiredResult = (id: string): MailboxResult => ({ version: 1, id, kind: 'start', host: 'host-b', at: T1, state: 'expired' });
+
+test('a result is written only over the state it expects: over none, over this host\'s claim, or either', async (t) => {
+  const { bare, b } = await twoHosts(t);
+  const launched = launching('st-1', { state: 'launched', thread: 'thread-9' });
+
+  assert.deepEqual(within(b, (context) => pushResult(context, launched, 'claim')), { kind: 'taken' }, 'no claim to replace');
+  assert.equal(has(bare, 'results/host-b/st-1.json'), false);
+
+  assert.deepEqual(within(b, (context) => claim(context, launching('st-1'))), { kind: 'claimed' });
+  assert.deepEqual(within(b, (context) => pushResult(context, expiredResult('st-1'), 'none')), { kind: 'taken', result: launching('st-1') });
+  assert.deepEqual(parseResult(remoteText(bare, 'results/host-b/st-1.json')), launching('st-1'));
+
+  assert.deepEqual(within(b, (context) => pushResult(context, launched, 'claim')), { kind: 'pushed' });
+  assert.deepEqual(within(b, (context) => pushResult(context, launched, 'claim')), { kind: 'pushed' }, 'the same result again has landed');
+  assert.deepEqual(within(b, (context) => pushResult(context, launching('st-1', { state: 'unknown' }), 'claim-or-none')), { kind: 'taken', result: launched });
+  assert.deepEqual(parseResult(remoteText(bare, 'results/host-b/st-1.json')), launched);
+
+  assert.deepEqual(within(b, (context) => pushResult(context, expiredResult('st-2'), 'none')), { kind: 'pushed' });
+});
+
+test('a push whose reply is lost has landed only when the tip still holds the record: a later change there is taken', async (t) => {
+  const { bare, b } = await twoHosts(t);
+  const theirResult = launching('st-1', { state: 'launched', thread: 'thread-x', at: T1 });
+  const theirs = resultJson(theirResult);
+  const other = path.join(b.h, 'other-writer');
+  git(b.h, b.h, 'clone', '--quiet', bare, other);
+  const text = path.join(b.h, 'their-result.json');
+  writeFileSync(text, theirs);
+  const mark = path.join(b.h, 'pushed-once');
+  // The claim lands, another writer replaces it at once, and the claim's push reports a failure.
+  const after = [
+    `"$REAL_GIT" -C "${other}" fetch --quiet "${bare}" main`,
+    `"$REAL_GIT" -C "${other}" reset --quiet --hard FETCH_HEAD`,
+    `mkdir -p "${other}/results/host-b"`,
+    `cp "${text}" "${other}/results/host-b/st-1.json"`,
+    `"$REAL_GIT" -C "${other}" add -A -f`,
+    `"$REAL_GIT" -C "${other}" commit --quiet --no-verify -m theirs`,
+    `"$REAL_GIT" -C "${other}" push --quiet --no-verify "${bare}" HEAD:refs/heads/main`,
+  ].join(' && ');
+  const lost = wrapPushes(b, `[ -e "${mark}" ] || { touch "${mark}"; "$REAL_GIT" "$@" || exit 1; ${after}; exit 1; }`);
+
+  const claimed = within(lost, (context) => claim(context, launching('st-1')));
+
+  assert.equal(claimed.kind, 'taken', JSON.stringify(claimed));
+  assert.deepEqual(parseResult(remoteText(bare, 'results/host-b/st-1.json')), theirResult);
+});
+
+test('a remote tip that git cannot read after a failed push is unknown, never a remote that moved or a push not made', async (t) => {
+  const { b } = await twoHosts(t);
+  const mark = path.join(b.h, 'pushed-once');
+  const broken = wrapGit(
+    b,
+    ['*" push "*', `touch "${mark}"; echo "connection reset" >&2; exit 1`],
+    ['*" rev-parse --verify --quiet refs/remotes/origin/"*', `[ ! -e "${mark}" ] || { echo "fatal: broken by the test" >&2; exit 128; }`],
+  );
+
+  const claimed = within(broken, (context) => claim(context, launching('st-1')));
+
+  assert.equal(claimed.kind, 'unknown', JSON.stringify(claimed));
+});
+
+test('a tracking ref whose commit git cannot read, after a failed push, is unknown, never a remote with no branch', async (t) => {
+  const { b } = await twoHosts(t);
+  const mark = path.join(b.h, 'pushed-once');
+  const ref = path.join(clone(b), '.git/refs/remotes/origin/main');
+  const broken = wrapGit(
+    b,
+    ['*" push "*', `touch "${mark}"; echo "connection reset" >&2; exit 1`],
+    ['*" fetch "*', `[ ! -e "${mark}" ] || { "$REAL_GIT" "$@"; echo 1234567890123456789012345678901234567890 > "${ref}"; exit 0; }`],
+  );
+
+  const claimed = within(broken, (context) => claim(context, launching('st-1')));
+
+  assert.equal(claimed.kind, 'unknown', JSON.stringify(claimed));
+});
+
+test('an ordinary sync whose read of the tracking ref fails stops with what git said, never as a remote with no branch', async (t) => {
+  const { b } = await twoHosts(t);
+  const broken = wrapGit(b, ['*" rev-parse --verify --quiet refs/remotes/origin/"*', 'echo "fatal: broken by the test" >&2; exit 128']);
+
+  assert.throws(() => sync(broken), /broken by the test/);
+});
+
+/** Shell text that has the plain clone `other` push `file` as the record at `at` in it, on top of the remote's tip. */
+function otherWritesOnTip(bare: string, other: string, file: string, at: string): string {
+  return [
+    `"$REAL_GIT" -C "${other}" fetch --quiet "${bare}" main`,
+    `"$REAL_GIT" -C "${other}" reset --quiet --hard FETCH_HEAD`,
+    `mkdir -p "${path.dirname(path.join(other, at))}"`,
+    `cp "${file}" "${path.join(other, at)}"`,
+    `"$REAL_GIT" -C "${other}" add -A -f`,
+    `"$REAL_GIT" -C "${other}" commit --quiet --no-verify -m theirs`,
+    `"$REAL_GIT" -C "${other}" push --quiet --no-verify "${bare}" HEAD:refs/heads/main`,
+  ].join(' && ');
+}
+
+test('the copy of a claim kept in the clone never replaces a later result that a pull brought in first', async (t) => {
+  const { bare, b } = await twoHosts(t);
+  const other = path.join(b.h, 'other-writer');
+  git(b.h, b.h, 'clone', '--quiet', bare, other);
+  const launched = launching('st-1', { state: 'launched', thread: 'thread-9' });
+  const text = path.join(b.h, 'launched.json');
+  writeFileSync(text, resultJson(launched));
+  const mark = path.join(b.h, 'pushed-once');
+  // The claim lands; its launched result is published, and a pull brings that into the clone, before the claim is kept there.
+  const published = `${otherWritesOnTip(bare, other, text, 'results/host-b/st-1.json')} && "$REAL_GIT" -C "${clone(b)}" pull --quiet --ff-only "${bare}" main`;
+  const racing = wrapPushes(b, `[ -e "${mark}" ] || { touch "${mark}"; "$REAL_GIT" "$@" || exit 1; ${published}; exit 0; }`);
+
+  assert.equal(within(racing, (context) => claim(context, launching('st-1'))).kind, 'claimed');
+
+  assert.deepEqual(parseResult(readFileSync(path.join(clone(b), 'results/host-b/st-1.json'), 'utf8')), launched);
+  assert.deepEqual(parseResult(remoteText(bare, 'results/host-b/st-1.json')), launched);
+});
+
+test('a push whose reply is lost, with the remote branch gone before the push is checked, is unknown', async (t) => {
+  const { bare, b } = await twoHosts(t);
+  const mark = path.join(b.h, 'pushed-once');
+  const lost = wrapPushes(b, `[ -e "${mark}" ] || { touch "${mark}"; "$REAL_GIT" "$@" || exit 1; "$REAL_GIT" --git-dir="${bare}" update-ref -d refs/heads/main; exit 1; }`);
+
+  const claimed = within(lost, (context) => claim(context, launching('st-1')));
+
+  assert.equal(claimed.kind, 'unknown', JSON.stringify(claimed));
+});
+
+test('the copy kept in the clone never overwrites a later result in its working tree that is not committed yet', async (t) => {
+  const { b } = await twoHosts(t);
+  const later = resultJson(launching('st-1', { state: 'launched', thread: 'thread-9' }));
+  const file = path.join(clone(b), 'results/host-b/st-1.json');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, later);
+
+  assert.equal(within(b, (context) => claim(context, launching('st-1'))).kind, 'claimed');
+
+  assert.equal(readFileSync(file, 'utf8'), later);
+});
+
+test('a result push that landed, then finds the record changed and is refused when it pushes again, is unknown, never not pushed', async (t) => {
+  const { bare, b } = await twoHosts(t);
+  assert.equal(within(b, (context) => claim(context, launching('st-1'))).kind, 'claimed');
+  const other = path.join(b.h, 'other-writer');
+  git(b.h, b.h, 'clone', '--quiet', bare, other);
+  const text = path.join(b.h, 'their-claim.json');
+  writeFileSync(text, resultJson(launching('st-1', { at: T1 })));
+  const [once, twice] = [path.join(b.h, 'pushed-once'), path.join(b.h, 'pushed-twice')];
+  // The first push lands, a claim replaces it at once and its reply is lost; the remote refuses the second.
+  const replaced = otherWritesOnTip(bare, other, text, 'results/host-b/st-1.json');
+  const refused = `echo " ! [rejected]        main -> main (fetch first)" >&2; exit 1`;
+  const wrapped = wrapPushes(b, `if [ ! -e "${once}" ]; then touch "${once}"; "$REAL_GIT" "$@" || exit 1; ${replaced}; exit 1; elif [ ! -e "${twice}" ]; then touch "${twice}"; ${refused}; fi`);
+
+  const pushed = within(wrapped, (context) => pushResult(context, launching('st-1', { state: 'launched', thread: 'thread-9' }), 'claim'));
+
+  assert.equal(pushed.kind, 'unknown', JSON.stringify(pushed));
+  assert.ok(existsSync(twice), 'the second push was tried');
+});
+
+test('a request folder that is a symbolic link, once a push of the request was logged, is unknown: the reservation is kept', async (t) => {
+  const { a } = await twoHosts(t);
+  const start = reserveFor(a);
+  assert.equal(request(wrapPushes(a, 'echo "connection reset" >&2; exit 1'), start).kind, 'unknown');
+  const elsewhere = path.join(a.h, 'elsewhere');
+  mkdirSync(elsewhere);
+  mkdirSync(path.join(clone(a), 'requests'), { recursive: true });
+  symlinkSync(elsewhere, path.join(clone(a), 'requests/host-a'));
+
+  const retry = request(a, start);
+
+  assert.equal(retry.kind, 'unknown', JSON.stringify(retry));
+  assert.match((retry as { reason: string }).reason, /symbolic link/);
+  assert.deepEqual(storedStart(a), start);
 });
 
 test('an id logged as going by MCP gets no request, and its reservation stays as it is', async (t) => {
@@ -639,7 +836,7 @@ function noMailbox(side: Side): void {
   const unsupported = { kind: 'unsupported' };
   const start = reserveFor(side, 'host-b');
   assert.deepEqual(within(side, (context) => pushRequest(context, startRequest('st-1'))), unsupported);
-  assert.deepEqual(within(side, (context) => pushResult(context, launching('st-1', { host: 'host-a', state: 'launched', thread: 'thread-9' }))), unsupported);
+  assert.deepEqual(within(side, (context) => pushResult(context, launching('st-1', { host: 'host-a', state: 'launched', thread: 'thread-9' }), 'claim')), unsupported);
   assert.deepEqual(within(side, (context) => requestsFor(context, 'host-a')), unsupported);
   assert.deepEqual(within(side, (context) => resultOf(context, 'host-b', 'st-1')), unsupported);
   assert.deepEqual(within(side, (context) => claim(context, launching('st-1', { host: 'host-a' }))), unsupported);

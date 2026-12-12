@@ -40,6 +40,7 @@ const MAX_BODY_BYTES = 16 * 1024;
 const LIST_ARGS = ['list', '--archived', '--json', '--no-pr-check'];
 const PULL_ARGS = ['store', 'pull', '--json'];
 const HOSTS_ARGS = ['hosts', '--json'];
+const PICKUP_ARGS = ['mailbox', 'pickup', '--json'];
 /** The read that says what the folder `folder` holds now: the main checkout there and the key of its repo. */
 const sessionArgs = (folder: string): string[] => ['session', '--json', '--', folder];
 
@@ -92,7 +93,12 @@ export type ChangeOptions = {
   activityHome?: string;
   /** With it, hello and snapshot carry `machines`, the host record of each machine, read with ledger hosts --json at each load of the list. */
   machines?: boolean;
+  /** With it, the server runs ledger mailbox pickup at its start and again after each store pull that works, one at a time, and prints what it did. */
+  pickUpStarts?: boolean;
 };
+
+/** How ledger serve says in this machine's host record that it takes start requests (LLP 0004 "No mailbox"). */
+export type ServeMailbox = { open(): void; close(): void };
 
 export type LedgerServer = {
   /** http://127.0.0.1:<port> */
@@ -341,6 +347,17 @@ function listingOf(ran: CliRun): Listing {
 
 const tasksOf = (ran: CliRun): unknown[] => listingOf(ran).tasks;
 
+/** The line of each request that ledger mailbox pickup --json says it picked up. */
+function pickedLines(stdout: string): string[] {
+  let printed: unknown;
+  try {
+    printed = JSON.parse(stdout);
+  } catch {
+    return [];
+  }
+  return isRecord(printed) && Array.isArray(printed.picked) ? printed.picked.flatMap((picked: unknown) => (isRecord(picked) && typeof picked.text === 'string' ? [picked.text] : [])) : [];
+}
+
 /**
  * The records of what `ledger hosts --json` printed, each rebuilt from the fields a host record has, since a page on
  * another device gets them; a record that breaks the rules of one is left out. Throws why there are none.
@@ -411,7 +428,7 @@ const unfollowed: Followed = { snapshot: () => undefined, loaded: () => Promise.
  * the task done, until done goes through, and sends each try as `write`. Stops every timer, watcher and write once `signal` aborts.
  */
 function followChanges(
-  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, firstPrPollMs = prEveryMs, debounceMs = DEBOUNCE_MS, watchPath = watchPaths, schedule = scheduleTimeout, boardSources, activityHome, machines: readsMachines = false }: ChangeOptions,
+  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, firstPrPollMs = prEveryMs, debounceMs = DEBOUNCE_MS, watchPath = watchPaths, schedule = scheduleTimeout, boardSources, activityHome, machines: readsMachines = false, pickUpStarts = false }: ChangeOptions,
   { cli, broadcast, signal, thisHost }: Background,
 ): Followed {
   const timers = new Set<() => void>();
@@ -576,7 +593,11 @@ function followChanges(
   const storeChanged = (file?: string): void => {
     if (file?.split(/[\\/]/).includes('.git')) return;
     cancelDebounce();
-    cancelDebounce = after(debounceMs, () => void refresh());
+    cancelDebounce = after(debounceMs, () => {
+      void refresh();
+      // A pull another process made may have brought a request in.
+      void pickUp();
+    });
   };
   for (const target of storePaths) {
     try {
@@ -590,10 +611,27 @@ function followChanges(
     }
   }
 
+  let pickingUp = false;
+  /** Skipped while the one before still runs, as a pickup may wait a minute on t3; the next pull or change starts one again. */
+  const pickUp = async (): Promise<void> => {
+    if (!pickUpStarts || pickingUp || signal.aborted) return;
+    pickingUp = true;
+    try {
+      const ran = await cli(PICKUP_ARGS, 'write');
+      if (ran.code !== 0) report('Could not pick up the start requests', exitText(PICKUP_ARGS, ran));
+      else if (!signal.aborted) pickedLines(ran.stdout).forEach(print);
+    } catch (error) {
+      report('Could not pick up the start requests', error);
+    } finally {
+      pickingUp = false;
+    }
+  };
+
   const pull = async (): Promise<void> => {
     try {
       const ran = await cli(PULL_ARGS, 'write');
       if (ran.code !== 0) report('Could not pull the store', exitText(PULL_ARGS, ran));
+      else void pickUp();
     } catch (error) {
       report(`Could not run ${commandOf(PULL_ARGS)}`, error);
     }
@@ -710,6 +748,7 @@ function followChanges(
 
   void refresh().then(() => every(prEveryMs, pollPrs, firstPrPollMs));
   every(pullEveryMs, pull);
+  void pickUp();
   return {
     snapshot: () => held && { version: held.version, ...held.shown },
     loaded: () => (held === undefined ? (refreshing ?? refresh()) : Promise.resolve()),
@@ -1458,8 +1497,23 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
 
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 
-/** `ledger serve`: serves until SIGINT or SIGTERM, reading through this checkout's bin/ledger in `cwd` with `env`. */
-export async function serve({ port, home, cwd, env, print }: { port: number; home: string; cwd: string; env: NodeJS.ProcessEnv; print: (text: string) => void }): Promise<void> {
+/** Runs `work`, and prints why it failed rather than stop the server; gives whether it went through. */
+function reportFailure(print: (text: string) => void, what: string, work: () => void): boolean {
+  try {
+    work();
+    return true;
+  } catch (error) {
+    print(`${what}: ${messageOf(error)}`);
+    return false;
+  }
+}
+
+/**
+ * `ledger serve`: serves until SIGINT or SIGTERM, reading through this checkout's bin/ledger in `cwd` with `env`. With
+ * `mailbox`, it takes start requests: it writes the mailbox field once it serves, picks the requests up, and removes the
+ * field when it stops.
+ */
+export async function serve({ port, home, cwd, env, print, mailbox }: { port: number; home: string; cwd: string; env: NodeJS.ProcessEnv; print: (text: string) => void; mailbox?: ServeMailbox }): Promise<void> {
   let stop = (): void => {};
   const stopped = new Promise<void>((resolve) => (stop = resolve));
   // Before the start, so that a signal during it still stops the server, which then gives the lock back.
@@ -1469,15 +1523,23 @@ export async function serve({ port, home, cwd, env, print }: { port: number; hom
       port,
       lockPath: serverLockPath(home),
       run: cliRunner({ cwd, env }),
-      changes: { storePaths: storePaths(home), print, gh: ghRunner(env), firstPrPollMs: 0, boardSources: localBoardSources(env), activityHome: home, machines: true },
+      changes: { storePaths: storePaths(home), print, gh: ghRunner(env), firstPrPollMs: 0, boardSources: localBoardSources(env), activityHome: home, machines: true, pickUpStarts: mailbox !== undefined },
       thisHost: validHost(home),
       webDist: pageBuilder({ cache: pageCache(home), print, env }),
       hub: hubListener(home, port),
     });
-    const toHub = server.hubAddress === undefined ? '' : `, and to Tailscale Serve for "serve.hub" on http://${HOST}:${server.hubAddress.port}`;
-    print(`Serving the tasks on ${server.url}${toHub}. Press Ctrl-C to stop.`);
-    await stopped;
-    await server.close();
+    // Only once the server holds its lock, so a second server that is refused never removes the field of the first.
+    if (mailbox !== undefined) reportFailure(print, 'Could not say in the record of this machine, on the remote, that it takes start requests', () => mailbox.open());
+    try {
+      const toHub = server.hubAddress === undefined ? '' : `, and to Tailscale Serve for "serve.hub" on http://${HOST}:${server.hubAddress.port}`;
+      print(`Serving the tasks on ${server.url}${toHub}. Press Ctrl-C to stop.`);
+      await stopped;
+    } finally {
+      // Also after an open that failed, which may have written the field before its push failed. Before the close gives
+      // the lock back: a server that takes it next writes its own field, which this removal must never undo.
+      if (mailbox !== undefined) reportFailure(print, 'Could not remove the mailbox field from the record of this machine on the remote; other machines may send it start requests until its next start', () => mailbox.close());
+      await server.close();
+    }
   } finally {
     for (const signal of STOP_SIGNALS) process.off(signal, stop);
   }

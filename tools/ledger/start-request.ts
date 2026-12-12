@@ -3,7 +3,7 @@ import { fail } from './failure.js';
 import type { Start } from './format.js';
 import { isMailboxId, type StartRequest } from './mailbox.js';
 import { withLaunchLog } from './mailbox-local.js';
-import { noMailboxWriter, pushRequest, type Off, type Unsupported } from './mailbox-store.js';
+import { linkedRequestFolder, noMailboxWriter, pushRequest, type Off, type Unsupported } from './mailbox-store.js';
 import { runClock } from './run-io.js';
 import { startMarker } from './start-marker.js';
 import type { Context } from './write.js';
@@ -31,10 +31,15 @@ export type RequestedStart =
 
 /**
  * Asks `to` to start the task: records under the start's lock that its id goes by the mailbox, then logs that a push of
- * its request is tried and tries it (pushRequest), which puts the request in the clone only once it landed. So `refused`,
- * which puts the reservation back, comes only when no push of it can be out: this one was surely not made or refused,
- * and no earlier try was logged. An id that
- * goes by MCP gets no request. A retry keeps the request written first. Nothing launches here.
+ * its request is tried and tries it (pushRequest), which puts the request in the clone only once it landed. A retry
+ * keeps the request written first. Nothing launches here. `refused` comes only when no push of the request can be out,
+ * as no try was logged before:
+ * - the id goes by MCP on this machine, and the reservation stays as it is;
+ * - this host or `to` has no mailbox field in its host record, so no ledger serve takes the request;
+ * - a request folder in the clone is a symbolic link;
+ * - the push was surely not made, or the remote refused it.
+ * Each refusal but the first puts the reservation back. Once a try was logged, an earlier push may have landed, so the
+ * reservation is kept: a missing field no longer refuses, and a linked folder or a failed push is `unknown`.
  */
 export function requestStart(context: Context, { repo, start, to, message, root, thread, putBack }: StartRequestInput): RequestedStart {
   const { id } = start;
@@ -48,9 +53,22 @@ export function requestStart(context: Context, { repo, start, to, message, root,
   if (none !== undefined) return none;
   const done = withLaunchLog(context.paths.home, id, (log): RequestedStart => {
     if (log.read().path === 'mcp') return { kind: 'refused', reason: `the start ${id} goes by MCP on this machine, so no request is written for it` };
-    log.recordPath('mailbox');
     // A push of an earlier try may have landed though it was never confirmed, as when this process stopped right after it.
     const triedBefore = log.read().requestPushTried === true;
+    // LLP 0004 "No mailbox": a request to or from a host whose ledger serve takes none would go unanswered. Once a push
+    // was tried, the request may be out, so the retry goes on and the reservation stays.
+    const unserved = [host, to].find((each) => context.store.hosts.read(each)?.mailbox === undefined);
+    if (unserved !== undefined && !triedBefore) {
+      putBack();
+      return { kind: 'refused', reason: `${unserved} has no mailbox in its host record, so no ledger serve there takes start requests` };
+    }
+    log.recordPath('mailbox');
+    const linked = linkedRequestFolder(context, host, id);
+    if (linked !== undefined) {
+      if (triedBefore) return { kind: 'unknown', reason: `an earlier push of the start request may have landed, and this one cannot be made: ${linked}` };
+      putBack();
+      return { kind: 'refused', reason: linked };
+    }
     log.recordRequestPushTried();
     const pushed = pushRequest(context, request);
     if (pushed.kind === 'pushed') return pushed.request.kind === 'start' ? { kind: 'requested', request: pushed.request } : fail(`The request ${id} on the remote is no start request.`);

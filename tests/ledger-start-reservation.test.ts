@@ -9,7 +9,7 @@ import { fileStore } from '../tools/ledger/file-store.js';
 import { parseLedger, parseStart, startText, type Start } from '../tools/ledger/format.js';
 import { gitStore } from '../tools/ledger/git-store.js';
 import { lockFile } from '../tools/ledger/lock.js';
-import { localMailboxFolder, withLaunchLog, type LaunchHistory } from '../tools/ledger/mailbox-local.js';
+import { localMailboxFolder, messageSha256, withLaunchLog, type LaunchHistory, type LaunchTarget } from '../tools/ledger/mailbox-local.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { mergeRecords } from '../tools/ledger/record-merge.js';
 import { parseRecord, readRecordJson, recordJson, renderRecord, type TaskRecord } from '../tools/ledger/record.js';
@@ -795,6 +795,9 @@ function launchLog(side: Side, id: string): LaunchHistory {
 const putStart = (side: Side, task: StartTask, start: Start): void =>
   within(side, ({ store }) => void store.backlog.update(task.repo, task.slug, (text) => text.replace(/^- start: .*$/m, `- start: ${startText(start)}`)));
 
+/** What a launch of the start `id` with PROJECT and MESSAGE logs with each attempt. */
+const launched = (id: string): LaunchTarget => ({ root: PROJECT, messageSha256: messageSha256(`${MESSAGE} #start:${id}`) });
+
 const crashAt = (side: Side, update: number): Side => interleaved(side, update, () => { throw new Error('crashed'); });
 
 test('a launch logs its attempt, at the time the block names, and then its thread', (t) => {
@@ -803,7 +806,7 @@ test('a launch logs its attempt, at the time the block names, and then its threa
   assert.equal(launch(side, task, first, modelT3()).kind, 'launched');
   const attempt = side.clock.now().toISOString();
   assert.equal(storedStart(side, task)?.attempt, attempt);
-  assert.deepEqual(launchLog(side, first.id), { attempts: [{ attempt, thread: 'thread-1' }] });
+  assert.deepEqual(launchLog(side, first.id), { attempts: [{ attempt, ...launched(first.id), thread: 'thread-1' }] });
 });
 
 test('a crash after the thread is logged, before launched is recorded: the next start records the logged thread, with no t3 call', (t) => {
@@ -824,7 +827,7 @@ test('a crash after t3 started the thread, before it is logged: the lookup finds
   const t3 = modelT3();
   t3.crash = 'after the thread';
   assert.throws(() => launch(side, task, first, t3), /crashed/);
-  assert.deepEqual(launchLog(side, first.id), { attempts: [{ attempt: side.clock.now().toISOString() }] });
+  assert.deepEqual(launchLog(side, first.id), { attempts: [{ attempt: side.clock.now().toISOString(), ...launched(first.id) }] });
 
   assert.deepEqual(launch(side, task, first, t3), { kind: 'launched', threadId: 'thread-1', existing: true });
   assert.deepEqual([t3.starts, t3.lookups, t3.threads.length], [1, 1, 1]);
@@ -933,7 +936,7 @@ test('git store: a refused push logs its attempt as dropped, so the next launch 
 
   assert.equal(launch(a, GIT_TASK, first, t3).kind, 'refused');
   const attempt = a.clock.now().toISOString();
-  assert.deepEqual(launchLog(a, first.id), { attempts: [{ attempt, dropped: true }] });
+  assert.deepEqual(launchLog(a, first.id), { attempts: [{ attempt, ...launched(first.id), dropped: true }] });
 
   assert.deepEqual(launch(a, GIT_TASK, first, t3, { inPlace: true }), { kind: 'launched', threadId: 'thread-1', existing: false });
   assert.deepEqual([t3.lookups, t3.starts, t3.threads.length], [0, 1, 1]);
@@ -964,7 +967,7 @@ test('git store: an attempt that a push found another attempt of the same start 
   const t3 = modelT3();
 
   assert.deepEqual(launch(a, GIT_TASK, first, t3), { kind: 'pending' });
-  assert.deepEqual(launchLog(a, first.id), { attempts: [{ attempt: a.clock.now().toISOString(), dropped: true }] });
+  assert.deepEqual(launchLog(a, first.id), { attempts: [{ attempt: a.clock.now().toISOString(), ...launched(first.id), dropped: true }] });
   assert.equal(storedStart(a, GIT_TASK)?.attempt, overtaking);
   assert.equal(t3.starts, 0);
 });
@@ -981,6 +984,53 @@ test('git store: an attempt whose push found the start lost to another is logged
   const t3 = modelT3();
 
   assert.deepEqual(launch(a, GIT_TASK, offline, t3, { inPlace: true }), { kind: 'lost' });
-  assert.deepEqual(launchLog(a, offline.id), { attempts: [{ attempt: a.clock.now().toISOString(), dropped: true }] });
+  assert.deepEqual(launchLog(a, offline.id), { attempts: [{ attempt: a.clock.now().toISOString(), ...launched(offline.id), dropped: true }] });
   assert.equal(t3.starts, 0);
+});
+
+test('a launch logs its project and message, and a restart from another checkout looks where the attempt launched: no second thread', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  const threads: { project: string; message: string; threadId: string }[] = [];
+  let crash = true;
+  // A t3 whose lookup finds a thread only in the project it was started in, as t3 thread list --project does.
+  const t3: StartT3 = {
+    startThread: (project, message) => {
+      threads.push({ project, message, threadId: `thread-${threads.length + 1}` });
+      if (crash) {
+        crash = false;
+        throw new Error('crashed');
+      }
+      return { kind: 'started', threadId: `thread-${threads.length}` };
+    },
+    findStartThread: (project, id) => {
+      const found = threads.find((thread) => thread.project === project && startMarker(id).test(thread.message));
+      return found === undefined ? { kind: 'none' } : { kind: 'found', threadId: found.threadId };
+    },
+  };
+  const launchIn = (project: string): Launch => within(side, (context) => launchStart(context, task, first, { project, message: MESSAGE, inPlace: false }, t3));
+
+  assert.throws(() => launchIn('/repos/app-a'), /crashed/);
+  assert.deepEqual(launchLog(side, first.id).attempts.map((attempt) => attempt.root), ['/repos/app-a']);
+  side.clock.advance(RELAUNCH_MS + 1);
+
+  assert.deepEqual(launchIn('/repos/app-b'), { kind: 'launched', threadId: 'thread-1', existing: true });
+  assert.equal(threads.length, 1);
+});
+
+test('a restart with another project or message than its attempt logged, and no thread found, is unknown and launches nothing', (t) => {
+  for (const changed of [{ project: 'other-project' }, { message: `${MESSAGE} now` }]) {
+    const { side, task } = fileSide(t);
+    const first = reserved(reserve(side, task, 'caller-a'));
+    const t3 = modelT3();
+    t3.crash = 'before the thread';
+    assert.throws(() => launch(side, task, first, t3), /crashed/);
+    side.clock.advance(RELAUNCH_MS + 1);
+
+    const again = within(side, (context) => launchStart(context, task, first, { project: PROJECT, message: MESSAGE, inPlace: false, ...changed }, t3));
+
+    assert.equal(again.kind, 'unknown', JSON.stringify(changed));
+    assert.equal(t3.starts, 1, JSON.stringify(changed));
+    assert.equal(storedStart(side, task)?.state, 'launching', 'it stays launching for a later start to resolve');
+  }
 });

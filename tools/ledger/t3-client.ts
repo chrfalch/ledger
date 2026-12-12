@@ -36,10 +36,11 @@ function t3Result(result: SpawnSyncReturns<string>): T3Result {
   return { kind: 'ok', stdout: result.stdout ?? '', stderr };
 }
 
+const runT3 = (args: string[], timeout: number, input?: string): SpawnSyncReturns<string> =>
+  spawnSync('t3', args, { encoding: 'utf8', stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout, input, maxBuffer: 64 * 1024 * 1024 });
+
 function t3(args: string[], timeout: number, input?: string): T3Result {
-  return t3Result(spawnSync('t3', args, {
-    encoding: 'utf8', stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout, input, maxBuffer: 64 * 1024 * 1024,
-  }));
+  return t3Result(runT3(args, timeout, input));
 }
 
 function parseJson(stdout: string): unknown {
@@ -67,7 +68,8 @@ export function supportsIdempotencyKey({ timeoutMs = TIMEOUT_MS }: TimeoutOption
 /** The provider instance and model a thread runs with, as `t3 thread start --provider --model` take them. */
 export type ThreadModel = { provider: string; model: string };
 
-export function startThread(project: string, message: string, opts: TimeoutOptions & { idempotencyKey?: string; title?: string; model?: ThreadModel } = {}): { kind: 'started'; threadId: string } | T3Failure {
+/** `projectId` is the project t3 started the thread in, when it says. */
+export function startThread(project: string, message: string, opts: TimeoutOptions & { idempotencyKey?: string; title?: string; model?: ThreadModel } = {}): { kind: 'started'; threadId: string; projectId?: string } | T3Failure {
   const args = ['thread', 'start', '--json'];
   if (opts.title !== undefined) args.push('--title', opts.title);
   if (opts.model !== undefined) args.push('--provider', opts.model.provider, '--model', opts.model.model);
@@ -78,10 +80,23 @@ export function startThread(project: string, message: string, opts: TimeoutOptio
   if (result.kind !== 'ok') return result;
   const data = parseJson(result.stdout);
   if (isRecord(data)) {
-    if (typeof data.threadId === 'string' && data.threadId) return { kind: 'started', threadId: data.threadId };
-    if (typeof data.id === 'string' && data.id) return { kind: 'started', threadId: data.id };
+    const projectId = typeof data.projectId === 'string' && data.projectId ? { projectId: data.projectId } : {};
+    if (typeof data.threadId === 'string' && data.threadId) return { kind: 'started', threadId: data.threadId, ...projectId };
+    if (typeof data.id === 'string' && data.id) return { kind: 'started', threadId: data.id, ...projectId };
   }
   return { kind: 'unknown', message: 't3 thread start did not return a thread ID' };
+}
+
+/**
+ * Gives the folder `root` a project of its own, so a thread started by that path opens there rather than in a project of
+ * a folder around it. An active project already at the root counts as added; t3 restores an archived one.
+ */
+export function addProject(root: string, { timeoutMs = TIMEOUT_MS }: TimeoutOptions = {}): { kind: 'added' } | T3Failure {
+  const ran = runT3(['project', 'add', root], timeoutMs);
+  const result = t3Result(ran);
+  // t3 has no exit code of its own for it, so its words tell (project.ts:544-549 at tag v0.1.10).
+  if (result.kind === 'failed' && /An active project already exists/.test(ran.stderr ?? '')) return { kind: 'added' };
+  return result.kind === 'ok' ? { kind: 'added' } : result;
 }
 
 export function listThreads(project: string, { timeoutMs = TIMEOUT_MS }: TimeoutOptions = {}): { kind: 'ok'; threads: Thread[] } | T3Failure {

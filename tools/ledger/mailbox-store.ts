@@ -31,8 +31,11 @@ export type Published = { kind: 'pushed' } | { kind: 'not-pushed'; reason: strin
 /** `pushed` gives the request as the remote holds it, which is the one written first for its id. */
 export type RequestPushed = { kind: 'pushed'; request: MailboxRequest } | { kind: 'not-pushed'; reason: string } | { kind: 'unknown'; reason: string };
 
-/** `taken`: another writer changed the result on the remote, to `result` when it can be read. Only `claimed` may act on the claim. */
-export type Claimed = { kind: 'claimed' } | { kind: 'taken'; result?: MailboxResult } | { kind: 'not-pushed'; reason: string } | { kind: 'unknown'; reason: string };
+/**
+ * `taken`: another writer changed the result on the remote, to `result` when it can be read. `released`: the remote's tip
+ * no longer holds what the claim is for, so nothing was pushed. Only `claimed` may act on the claim.
+ */
+export type Claimed = { kind: 'claimed' } | { kind: 'taken'; result?: MailboxResult } | { kind: 'released' } | { kind: 'not-pushed'; reason: string } | { kind: 'unknown'; reason: string };
 
 /** As long as a start's reservation has for its push. */
 const PUSH_MS = 15_000;
@@ -155,7 +158,7 @@ const isOwnClaim = (text: string | undefined, { host, state, at }: MailboxResult
   return read !== undefined && read.host === host && read.state === state && read.at === at;
 };
 
-const taken = (text: string | undefined): Claimed => {
+const taken = (text: string | undefined): { kind: 'taken'; result?: MailboxResult } => {
   const result = readResult(text);
   return { kind: 'taken', ...(result === undefined ? {} : { result }) };
 };
@@ -183,49 +186,78 @@ function commitOnTip(clone: string, { tip, file, text, host, deadline }: { tip: 
 /** What a try makes of the record on the remote's tip: it is there already, push it, or stop with `stop`. */
 type Verdict<T> = 'landed' | 'push' | { stop: T };
 
-/** `landed` gives the text the remote holds for the record. */
-type OnTip<T> = { kind: 'landed'; text: string } | { kind: 'stopped'; stop: T } | { kind: 'not-pushed'; reason: string } | { kind: 'unknown'; reason: string };
+/** The text of a file of the remote's tip, by its absolute path in the clone; undefined where the tip holds none. */
+export type TipReader = (file: string) => string | undefined;
+
+/**
+ * `landed` gives the text the remote holds for the record, and `replaced`, the text this push replaced there, none for a
+ * record that was not there or that this push did not write.
+ */
+type OnTip<T> = { kind: 'landed'; text: string; replaced?: string } | { kind: 'stopped'; stop: T } | { kind: 'not-pushed'; reason: string } | { kind: 'unknown'; reason: string };
 
 /**
  * Pushes `text` as `file` by `deadline`, as a commit on the remote's tip that changes nothing else, built away from HEAD
  * and pushed fast-forward only with no lock held: it lands as made or not at all, and nothing of it is in the clone
  * before it lands, so no other sync can push it meanwhile. `judge` reads the record on each tip first. A push that the
- * remote rejects because it moved is made again on the new tip, in at most 3 attempts in all. A remote with no branch
- * takes no record. Nothing throws for git: a failure before a push is `not-pushed`, and one after it `unknown`.
+ * remote rejects because it moved is made again on the new tip, in at most 3 attempts in all. A push whose reply was
+ * lost, which the remote holds under a later commit, is judged again on that commit, as another writer may have changed
+ * the record since. `judge` may read other files of the same tip, which the push builds on. A remote with no branch
+ * takes no record. Nothing throws for git: a failure before a push lands is `not-pushed`, and any once one landed is
+ * `unknown`, as the remote holds a write of this record that may be the last.
  */
-function pushOnTip<T>(context: StoreContext, clone: string, { file, text, host, deadline }: { file: string; text: string; host: string; deadline: number }, judge: (current: string | undefined) => Verdict<T>): OnTip<T> {
+function pushOnTip<T>(context: StoreContext, clone: string, { file, text, host, deadline }: { file: string; text: string; host: string; deadline: number }, judge: (current: string | undefined, read: TipReader) => Verdict<T>): OnTip<T> {
+  let [tried, landed] = [false, false];
+  const notPushed = (reason: string): OnTip<T> => ({ kind: landed ? 'unknown' : 'not-pushed', reason });
   try {
     const remote = remoteTip(context.paths, deadline);
+    let tip = remote.fetch();
+    let pushedOver: string | undefined;
     for (let attempts = 0; ; attempts++) {
-      const tip = remote.fetch();
-      if (tip === '') return { kind: 'not-pushed', reason: 'the remote has no branch this clone pushes to' };
+      // A branch gone once a push was tried may have taken that push before it went.
+      if (tip === '') return tried ? { kind: 'unknown', reason: 'the remote branch is gone since a push of the record was tried' } : notPushed('the remote has no branch this clone pushes to');
       const current = textAt(clone, tip, file);
-      const verdict = judge(current);
-      if (verdict === 'landed') return { kind: 'landed', text: current ?? text };
+      const onThisTip = tip;
+      const verdict = judge(current, (other) => textAt(clone, onThisTip, path.relative(clone, other)));
+      if (verdict === 'landed') return { kind: 'landed', text: current ?? text, ...(pushedOver === undefined ? {} : { replaced: pushedOver }) };
       if (verdict !== 'push') return { kind: 'stopped', stop: verdict.stop };
-      if (attempts === PUSH_ATTEMPTS) return { kind: 'not-pushed', reason: `other writers moved the remote on in all ${PUSH_ATTEMPTS} attempts to push ${file}` };
-      const pushed = remote.push(commitOnTip(clone, { tip, file, text, host, deadline }), tip);
-      if (pushed.kind === 'pushed') return { kind: 'landed', text };
-      if (pushed.kind !== 'moved') return { kind: pushed.kind === 'rejected' ? 'not-pushed' : 'unknown', reason: pushed.reason };
+      if (attempts === PUSH_ATTEMPTS) return notPushed(`other writers moved the remote on in all ${PUSH_ATTEMPTS} attempts to push ${file}`);
+      const commit = commitOnTip(clone, { tip, file, text, host, deadline });
+      tried = true;
+      const pushed = remote.push(commit, tip);
+      if (pushed.kind === 'pushed') pushedOver = current;
+      if (pushed.kind === 'pushed' && pushed.tip === commit) return { kind: 'landed', text, ...(current === undefined ? {} : { replaced: current }) };
+      if (pushed.kind === 'rejected') return notPushed(pushed.reason);
+      if (pushed.kind === 'unknown') return { kind: 'unknown', reason: pushed.reason };
+      landed ||= pushed.kind === 'pushed';
+      tip = pushed.tip;
     }
   } catch (error) {
     if (!(error instanceof Failure)) throw error;
-    // Only what runs before a push throws, on the first tip or on one the remote moved to: push reports its own outcome.
-    return { kind: 'not-pushed', reason: firstLine(error) };
+    // A push reports its own outcome; a read that fails after one landed cannot tell what the remote holds now.
+    return notPushed(firstLine(error));
   }
+}
+
+/** The text of `file`, a clone path, in the clone's working tree; undefined where it holds no plain file. */
+function workingText(clone: string, file: string): string | undefined {
+  const full = path.join(clone, file);
+  return lstatSync(full, { throwIfNoEntry: false })?.isFile() ? readFileSync(full, 'utf8') : undefined;
 }
 
 /**
  * Commits `text` as `file` here too, as the remote holds it or may: so a later change of the record rebases with no
  * conflict, also when no sync pulled it yet, and a later sync pushes it should it not be out. The rebase drops this
- * commit once the remote holds the same change. The lock wait ends by `deadline`.
+ * commit once the remote holds the same change. Only where both HEAD and the working tree hold `replaced`, the text the
+ * push replaced, or no record when it replaced none: a pull or a write meanwhile may have brought in a later record,
+ * which an older one must never replace. The lock wait ends by `deadline`.
  */
-function keepInClone(context: StoreContext, clone: string, file: string, text: string, deadline: number): void {
+function keepInClone(context: StoreContext, clone: string, { file, text, replaced }: { file: string; text: string; replaced?: string }, deadline: number): void {
   try {
     withCloneLock(
       clone,
       () => {
-        if (textAt(clone, 'HEAD', file) === text) return;
+        const [committed, written] = [textAt(clone, 'HEAD', file), workingText(clone, file)];
+        if (committed !== replaced || written !== replaced) return;
         refuseLinks(clone, file);
         writeAtomic(path.join(clone, file), text);
         commitChanges(clone, { host: context.store.host, ownHosts: ownHosts(context.paths.home), deadline });
@@ -240,25 +272,39 @@ function keepInClone(context: StoreContext, clone: string, file: string, text: s
 
 /**
  * Pushes the claim `result` as pushOnTip does, onto a tip with no result for its id: this host's own claim there has
- * landed, and any other result there, final or a claim, is `taken`. A claim that landed is kept in the clone, which a
- * sync then brings up to date, both by the claim's deadline.
+ * landed, and any other result there, final or a claim, is `taken`. With `holds`, the claim is pushed only onto a tip
+ * whose files, as `holds` reads them, still hold what it claims, such as the reservation of a start; else it is
+ * `released`, and nothing is pushed. A claim that landed is kept in the clone, which a sync then brings up to date, both
+ * by the claim's deadline.
  */
-export function claim(context: StoreContext, result: MailboxResult): Claimed | Off | Unsupported {
+export function claim(context: StoreContext, result: MailboxResult, holds?: (read: TipReader) => boolean): Claimed | Off | Unsupported {
   return writing(context, (clone): Claimed => {
     if (!isClaim(result.state)) fail(`A claim is a launching, sending or delivering result, not a ${result.state} one.`);
     const host = ownFolder(context, result.host, 'result');
     const file = resultPath(host, result.id);
     const deadline = Date.now() + PUSH_MS;
-    const onTip = pushOnTip(context, clone, { file, text: resultJson(result), host, deadline }, (current): Verdict<string> => {
+    const onTip = pushOnTip(context, clone, { file, text: resultJson(result), host, deadline }, (current, read): Verdict<{ taken: string } | 'released'> => {
       if (isOwnClaim(current, result)) return 'landed';
-      return current === undefined ? 'push' : { stop: current };
+      if (current !== undefined) return { stop: { taken: current } };
+      return holds === undefined || holds(read) ? 'push' : { stop: 'released' };
     });
-    if (onTip.kind === 'stopped') return taken(onTip.stop);
+    if (onTip.kind === 'stopped') return onTip.stop === 'released' ? { kind: 'released' } : taken(onTip.stop.taken);
     if (onTip.kind !== 'landed') return onTip;
-    keepInClone(context, clone, file, onTip.text, deadline);
+    keepInClone(context, clone, { file, text: onTip.text, replaced: onTip.replaced }, deadline);
     syncBy(context, deadline);
     return { kind: 'claimed' };
   });
+}
+
+/** Why no request of `host` for `id` can be written in the clone, as a folder on its way is a symbolic link; undefined when one can. */
+export function linkedRequestFolder(context: StoreContext, host: string, id: string): string | undefined {
+  try {
+    refuseLinks(setUpClone(context.paths), requestPath(host, id));
+    return undefined;
+  } catch (error) {
+    if (!(error instanceof Failure)) throw error;
+    return firstLine(error);
+  }
 }
 
 const readRequest = (text: string | undefined): MailboxRequest | undefined => {
@@ -281,7 +327,7 @@ export function pushRequest(context: StoreContext, request: MailboxRequest): Req
     const deadline = Date.now() + PUSH_MS;
     const onTip = pushOnTip<never>(context, clone, { file, text, host, deadline }, (current) => (readRequest(current)?.id === request.id ? 'landed' : 'push'));
     if (onTip.kind === 'landed') {
-      keepInClone(context, clone, file, onTip.text, deadline);
+      keepInClone(context, clone, { file, text: onTip.text, replaced: onTip.replaced }, deadline);
       return { kind: 'pushed', request: readRequest(onTip.text) ?? fail(`The request ${request.id} on the remote cannot be read.`) };
     }
     return onTip.kind === 'stopped' ? onTip.stop : onTip;
@@ -289,21 +335,71 @@ export function pushRequest(context: StoreContext, request: MailboxRequest): Req
 }
 
 /**
- * Pushes `result`, of this host and not a claim, as pushOnTip does: over whatever result the remote holds for its id, as
- * only this host writes it. A result that landed is kept in the clone, which a sync then brings up to date, both within
- * 15 s.
+ * What a result may replace on the remote: no result, this host's claim, or either. A final result is never replaced, and
+ * a result whose writer expects no claim, as a refusal does, never hides one.
  */
-export function pushResult(context: StoreContext, result: MailboxResult): Published | Off | Unsupported {
-  return writing(context, (clone): Published => {
+export type Over = 'none' | 'claim' | 'claim-or-none';
+
+/** `taken`: the remote holds a result `over` does not allow replacing, `result` when it can be read. */
+export type ResultPushed = Published | { kind: 'taken'; result?: MailboxResult };
+
+function mayReplace(current: string | undefined, over: Over, host: string): boolean {
+  if (current === undefined) return over !== 'claim';
+  const read = readResult(current);
+  return over !== 'none' && read !== undefined && read.host === host && isClaim(read.state);
+}
+
+/**
+ * Pushes `result`, of this host and not a claim, as pushOnTip does, over what `over` allows the remote's tip to hold
+ * for its id; the same result there has landed. A result that landed is kept in the clone, which a sync then brings up
+ * to date, both within 15 s.
+ */
+export function pushResult(context: StoreContext, result: MailboxResult, over: Over): ResultPushed | Off | Unsupported {
+  return writing(context, (clone): ResultPushed => {
     if (isClaim(result.state)) fail(`A ${result.state} result is pushed as a claim, which takes the result only when no other is there.`);
     const host = ownFolder(context, result.host, 'result');
     const file = resultPath(host, result.id);
     const text = resultJson(result);
     const deadline = Date.now() + PUSH_MS;
-    const onTip = pushOnTip<never>(context, clone, { file, text, host, deadline }, (current) => (current === text ? 'landed' : 'push'));
-    if (onTip.kind !== 'landed') return onTip.kind === 'stopped' ? onTip.stop : onTip;
-    keepInClone(context, clone, file, onTip.text, deadline);
+    const onTip = pushOnTip(context, clone, { file, text, host, deadline }, (current): Verdict<string | undefined> => {
+      if (current === text) return 'landed';
+      return mayReplace(current, over, host) ? 'push' : { stop: current };
+    });
+    if (onTip.kind === 'stopped') return taken(onTip.stop);
+    if (onTip.kind !== 'landed') return onTip;
+    keepInClone(context, clone, { file, text: onTip.text, replaced: onTip.replaced }, deadline);
     syncBy(context, deadline);
     return { kind: 'pushed' };
+  });
+}
+
+/** `not-read`: the remote could not be read, so what it holds is not known. */
+export type RemoteResult = { kind: 'read'; result?: MailboxResult; unreadable?: string } | { kind: 'not-read'; reason: string };
+
+/**
+ * The result `target` wrote for the request `id` on the remote's tip, fetched now: what a write of this host there
+ * would be judged against, where the clone may be behind. `unreadable` says why a file there holds no result.
+ */
+export function remoteResultOf(context: StoreContext, target: string, id: string): RemoteResult | Unsupported {
+  const looked = onRemoteTip(context, (read): Omit<RemoteResult & { kind: 'read' }, 'kind'> => {
+    const text = read(path.join(setUpClone(context.paths), resultPath(target, id)));
+    if (text === undefined) return {};
+    const result = parseResult(text);
+    if (isProblem(result)) return { unreadable: result.problem };
+    return result.host === target && result.id === id ? { result } : { unreadable: `it holds the result ${result.id} of ${result.host}` };
+  });
+  return looked.kind === 'read' ? { kind: 'read', ...looked.value } : looked;
+}
+
+/** What `look` makes of the remote's tip, fetched now, as it reads the files there; `not-read` when git could not fetch or read it. */
+export function onRemoteTip<T>(context: StoreContext, look: (read: TipReader) => T): { kind: 'read'; value: T } | { kind: 'not-read'; reason: string } | Unsupported {
+  return reading(context, (clone) => {
+    try {
+      const tip = remoteTip(context.paths, Date.now() + PUSH_MS).fetch();
+      return { kind: 'read' as const, value: look((file) => (tip === '' ? undefined : textAt(clone, tip, path.relative(clone, file)))) };
+    } catch (error) {
+      if (!(error instanceof Failure)) throw error;
+      return { kind: 'not-read' as const, reason: firstLine(error) };
+    }
   });
 }

@@ -1,8 +1,7 @@
 import stringWidth from 'string-width';
-import { isExpiredStart, plainLine } from './format.js';
+import { plainLine } from './format.js';
 import { withLabels, type PaintLabels } from './labels.js';
 import { repoKey, repoLabel } from './repo-key.js';
-import { runClock } from './run-io.js';
 import { plainName, type TaskNamer } from './task-link.js';
 import { inRepo, keyOf, parentProgress, storedRepoOf, type ChildView, type RepoOf, type ParentProgress, type Task } from './tasks.js';
 
@@ -85,9 +84,10 @@ const nestedName = (slug: string, depth: number): string => (depth === 0 ? slug 
 /**
  * `tasks` as a table; `all` is every known task, retired ones too, which the children of a parent are found among. `copies`
  * gives the archive copy of each backlog task that is a leftover copy of a retired task. A task on one of the
- * `offlineHosts` adds host offline to its status.
+ * `offlineHosts` adds host offline to its status, and one whose start ran out before it arrived, as `startExpired` tells
+ * (isReleasedStart), adds start expired.
  */
-export function listView(tasks: Task[], all: Task[], paint: PaintLabels, copies: ReadonlyMap<Task, Task> = new Map(), offlineHosts: ReadonlySet<string> = new Set(), name: TaskNamer = plainName): string {
+export function listView(tasks: Task[], all: Task[], paint: PaintLabels, startExpired: (task: Task) => boolean, copies: ReadonlyMap<Task, Task> = new Map(), offlineHosts: ReadonlySet<string> = new Set(), name: TaskNamer = plainName): string {
   if (tasks.length === 0) return 'No live tasks. Retired tasks are listed by: ledger task archive';
   const progress = new Map(
     tasks.flatMap((task) => {
@@ -107,8 +107,7 @@ export function listView(tasks: Task[], all: Task[], paint: PaintLabels, copies:
     if (task.host !== undefined) return `${shown} on ${task.host}${offlineHosts.has(task.host) ? ` — host offline (${task.host})` : ''}`;
     return isGone(task) ? `${shown}*` : copies.has(task) ? `${shown}†` : shown;
   };
-  const now = runClock().now();
-  const status = (task: Task): string => `${placed(task)}${isExpiredStart(task.ledger.location.start, now) ? ' — start expired' : ''}`;
+  const status = (task: Task): string => `${placed(task)}${startExpired(task) ? ' — start expired' : ''}`;
   // The store knows the mains of other machines; git still knows a main here that only retired tasks name.
   const stored = storedRepoOf(all);
   const rows = familyOrder(tasks, (main) => stored(main) ?? repoKey(main)).map(({ task, depth }) => [repoLabel(task.repo), withLabels(nestedName(name(task.slug, keyOf(task)), depth), task.ledger.location.labels, paint), status(task), parentCell(task, name), localDate(task.mtimeMs), truncate(task.ledger.next)]);

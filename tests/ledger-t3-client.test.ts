@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { findStartThread, listThreads, sendMessage, startThread } from '../tools/ledger/t3-client.js';
+import { addProject, findStartThread, listThreads, sendMessage, startThread } from '../tools/ledger/t3-client.js';
 
 function fakeT3(t: TestContext) {
   const folder = mkdtempSync(path.join(tmpdir(), 'ledger-t3-'));
@@ -44,6 +44,11 @@ case "$2" in
     fi
     if [ "$2" = start ]; then cat "$folder/start"; fi ;;
   list) cat "$folder/list" ;;
+  add)
+    if [ -f "$folder/add-failure" ]; then
+      cat "$folder/add-failure" >&2
+      exit 1
+    fi ;;
   show)
     if [ -f "$folder/show-$3-$5" ]; then
       cat "$folder/show-$3-$5"
@@ -69,6 +74,27 @@ test('start sends the message on stdin and omits unsupported options', (t) => {
   });
   assert.equal(fake.read('message'), message);
   assert.deepEqual(fake.calls(), ['<thread><start><--help>', '<thread><start><--json><--title><New title></my project><->']);
+});
+
+test('start gives the project id t3 prints with the thread, when it prints one', (t) => {
+  const fake = fakeT3(t);
+  fake.write('start', '{"threadId":"new-thread","projectId":"project-1","runId":"run-1"}');
+  assert.deepEqual(startThread('project', 'message'), { kind: 'started', threadId: 'new-thread', projectId: 'project-1' });
+});
+
+test('project add counts a root with an active project as added, and gives any other failure as t3 said it', (t) => {
+  const fake = fakeT3(t);
+  assert.deepEqual(addProject('/repos/app'), { kind: 'added' });
+  assert.equal(fake.calls().at(-1), '<project><add></repos/app>');
+
+  fake.write('add-failure', 'An active project already exists for /repos/app.\n');
+  assert.deepEqual(addProject('/repos/app'), { kind: 'added' });
+
+  fake.write('add-failure', 'Warning: t3 is out of date.\nAn active project already exists for /repos/app.\n');
+  assert.deepEqual(addProject('/repos/app'), { kind: 'added' }, 'on any line t3 writes');
+
+  fake.write('add-failure', 'Workspace root does not exist.\n');
+  assert.deepEqual(addProject('/repos/app'), { kind: 'failed', exitCode: 1, message: 'Workspace root does not exist.' });
 });
 
 test('start passes a supported idempotency key and probes help only once', (t) => {

@@ -19,7 +19,7 @@ import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
 import { changeFleet, fleetText, SETTABLE, settingKey, settingValue, shownFleet, withoutDisabled, withoutSetting, withSetting } from './fleet.js';
-import { isExpiredStart, parseLedger, planProgress, withTitleSlug, type Location } from './format.js';
+import { parseLedger, planProgress, withTitleSlug, type Location } from './format.js';
 import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, PR_GATE, prQuestion, RETRO_GATE, retroQuestion } from './gates.js';
 import { checkoutRoot, limitGitCalls, mainCheckout, prFacts, prQuery, resetGitLimits, type PrFacts } from './git.js';
 import { logHookFailure, oneLine } from './hook-failures.js';
@@ -28,6 +28,7 @@ import { KINDS, STAGES } from './kinds.js';
 import { hostsText, listedHosts } from './hosts.js';
 import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type PaintLabels } from './labels.js';
 import { limitLockWaits } from './lock.js';
+import { pickUpStarts, serveMailbox } from './mailbox-pickup.js';
 import { addMeterEvent, askedEvent, meteredText, meterTarget, sessionEvent, type Asked, type SessionOptions } from './meter.js';
 import type { MeterEvent } from './meter-log.js';
 import { markQuestion, openedAt, questionText } from './question.js';
@@ -109,8 +110,10 @@ import { checkThisHostServeHub, setThisHostServeHub, setThisHostShortName } from
 import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runActivity, runClock, runConsole, runEnv } from './run-io.js';
 import { DEFAULT_PORT, hubPortHolder, serve } from './serve.js';
+import { isReleasedStart } from './start-reservation.js';
 import { forgetCreatedCopies, keyAndAliases, type LedgerStore } from './store.js';
 import { initSync, pullAfterMiss, pullLedgers, syncInBackground, syncLedgers } from './sync.js';
+import * as t3Client from './t3-client.js';
 import {
   autoPrune,
   listWorktrees,
@@ -649,6 +652,8 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         for (const { notice } of checks) if (notice !== undefined) console.error(notice);
         const shown = tasks.flatMap((task) => task.ledger.location.labels ?? []);
         const offlineNow = offline();
+        const now = runClock().now();
+        const startExpired = (task: Task): boolean => isReleasedStart(context, task.ledger.location.start, now);
         if (json) {
           const prs = prCheck ? reviewedPrs(tasks) : new Map<Task, PrFacts>();
           const rows = tasks.map((task) => {
@@ -657,7 +662,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
               ...listed(task, copies.get(task)?.name),
               ...(linkBase === undefined ? {} : { link: taskLink(linkBase, keyOf(task), task.slug) }),
               ...(task.host !== undefined && offlineNow.has(task.host) ? { hostOffline: true } : {}),
-              ...(isExpiredStart(task.ledger.location.start, runClock().now()) ? { startExpired: true } : {}),
+              ...(startExpired(task) ? { startExpired: true } : {}),
               ...childrenField(task, all),
               ...(progress === undefined ? {} : { progress }),
             };
@@ -665,7 +670,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
             return reviewState === undefined ? row : { ...row, reviewState };
           });
           printJson({ tasks: realMains(rows), labelColours: labelColours(context.store.labels.read(), shown) });
-        } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, all, painter(), copies, offlineNow, taskNamer(linkBase)));
+        } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, all, painter(), startExpired, copies, offlineNow, taskNamer(linkBase)));
       });
   const showCommand = (command: Command): Command =>
     command
@@ -1563,6 +1568,24 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       if (json) printJson({ changed });
     });
 
+  program
+    .command('mailbox', { hidden: true })
+    .description('The store mailbox of LLP 0004, which ledger serve runs.')
+    .command('pickup')
+    .description(
+      'Carry out each start request for this machine that has no final result yet, as of the last pull: check it, add its project to T3, and open its thread at most once, then write and push its result. With git storage and "mailboxWriters" on only; otherwise it writes and starts nothing. ledger serve runs it after each pull.',
+    )
+    .option('--json', 'print one JSON object: {"ok":true,"picked":[...]}, each with "id", "from", "text", and "wrote" and "published", or "left"')
+    .action(() => {
+      const picked = pickUpStarts(context, { t3: t3Client });
+      if (!Array.isArray(picked)) {
+        const none = `No start request was picked up: ${picked.kind === 'off' ? '"mailboxWriters" is off' : 'only git storage has a mailbox'}.`;
+        return json ? printJson({ picked: [], none }) : print(none);
+      }
+      if (json) printJson({ picked });
+      else picked.forEach(({ text }) => print(text));
+    });
+
   const worktrees = program
     .command('worktrees')
     .description("Show each linked worktree of this repo with its size, last commit, uncommitted files, ledger and PR, largest first; or prune its build folders.");
@@ -2004,12 +2027,12 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const serveCommand = program
     .command('serve')
     .description(
-      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: / and /index.html, the task page, built with Vite on the first request, /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port>, or that has a Tailscale-User-* or X-Forwarded-* header, as a proxy adds, gets 403. With "serve.hub" in ~/.claude/ledger-settings.json, as ledger serve install --tailscale sets it, the server also listens on the hub port for Tailscale Serve, on 127.0.0.1 too: "serve.hubPort", else <port>+1. There it serves only a request for the name of "serve.hub", with :<https port> where "serve.hub.httpsPort" is set, whose Tailscale-User-Login header is one of its logins, and a label edit only from the page of https://<name>, or https://<name>:<https port> where that is set. /events opens with a hello event that carries the task list and boards, the task board of each repo, then sends a snapshot event each time either changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh about each PR of a task that is neither done nor retired, a task on another machine too: first once the first task list loads, then every 3 minutes. From that answer each task row of /tasks, hello and snapshot gets the reviewState that ledger list --json gives, and a change of it is a snapshot. On its own it writes only for the merged PR of a waiting task on this machine: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1. On macOS, ledger serve install has launchd keep it running, ledger serve uninstall stops that, and ledger serve status says how it stands.',
+      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: / and /index.html, the task page, built with Vite on the first request, /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port>, or that has a Tailscale-User-* or X-Forwarded-* header, as a proxy adds, gets 403. With "serve.hub" in ~/.claude/ledger-settings.json, as ledger serve install --tailscale sets it, the server also listens on the hub port for Tailscale Serve, on 127.0.0.1 too: "serve.hubPort", else <port>+1. There it serves only a request for the name of "serve.hub", with :<https port> where "serve.hub.httpsPort" is set, whose Tailscale-User-Login header is one of its logins, and a label edit only from the page of https://<name>, or https://<name>:<https port> where that is set. /events opens with a hello event that carries the task list and boards, the task board of each repo, then sends a snapshot event each time either changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh about each PR of a task that is neither done nor retired, a task on another machine too: first once the first task list loads, then every 3 minutes. From that answer each task row of /tasks, hello and snapshot gets the reviewState that ledger list --json gives, and a change of it is a snapshot. On its own it writes only for the merged PR of a waiting task on this machine: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. With git storage and "mailboxWriters" on, it also takes start requests from other machines: it puts a mailbox field in the record of this machine while it runs, and at its start and after each pull it runs ledger mailbox pickup, which opens the thread of each request here at most once and pushes its result, and prints what that did. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1. On macOS, ledger serve install has launchd keep it running, ledger serve uninstall stops that, and ledger serve status says how it stands.',
     )
     .option('--port <n>', 'the port to listen on', String(DEFAULT_PORT))
     .action(async ({ port }: { port: string }) => {
       if (!/^\d+$/.test(port) || Number(port) > 65_535) fail(`--port takes a whole number from 0 to 65535, not ${port}.`, 2);
-      await serve({ port: Number(port), home, cwd, env: runEnv(), print });
+      await serve({ port: Number(port), home, cwd, env: runEnv(), print, mailbox: serveMailbox(context) });
     });
   const serveAgentHost = (): ServeAgentHost => ({
     home,
