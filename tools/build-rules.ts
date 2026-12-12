@@ -1,21 +1,22 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { isMain, parseArguments } from './cli.js';
+import { currentModels, registry } from './models.js';
 
-const MODELS = ['gpt-6-luna', 'haiku-5.5', 'gpt-6.2-sol', 'sonnet-5.5', 'gemini-4-neon', 'opus-5.5', 'gpt-6.2-astra', 'fable-5.2'];
-const TOOLS = ['codex', 'argent', 'gh-stack', 't3', 'antigravity'];
-const AGENTS = ['researcher', 'runner', 'ui-runner', 'opus-implementer', 'fable-implementer', 'sol-implementer', 'astra-implementer', 'astra-reviewer', 'codex-runner', 'reviewer'];
-const VOCABULARY = new Set([...MODELS, ...TOOLS, ...AGENTS]);
-const REQUIRES = new Map([
-  ['gpt-6-luna', ['codex']],
-  ['gpt-6.2-sol', ['codex']],
-  ['gpt-6.2-astra', ['codex']],
+const MODELS = currentModels(registry());
+export const TOOLS = ['codex', 'argent', 'gh-stack', 't3', 'antigravity'];
+export const AGENTS = ['researcher', 'runner', 'ui-runner', 'opus-implementer', 'fable-implementer', 'sol-implementer', 'astra-implementer', 'astra-reviewer', 'codex-runner', 'reviewer'];
+const VOCABULARY = new Set([...MODELS.map((model) => model.name), ...TOOLS, ...AGENTS]);
+// Tools first: a model that requires a tool must see that tool already dropped when the tool's own requirement is missing.
+const REQUIRES = new Map<string, readonly string[]>([
   ['antigravity', ['t3']],
-  ['gemini-4-neon', ['antigravity', 't3']],
+  ...MODELS.flatMap((model) => (model.requires === undefined ? [] : [[model.name, model.requires] as const])),
 ]);
 
 const OPEN = /^<!--\s*needs:\s*(.+?)\s*-->\s*$/;
 const CLOSE = /^<!--\s*\/needs\s*-->\s*$/;
+// ledger models check reads them; a deployed note has no use for them.
+const RANK_MARKER = /^<!--\s*\/?models:rank\s*-->\s*$/;
 const FRONT = /^---\n(.*?)\n---\n/s;
 
 function parseNeeds(raw: string): Set<string> {
@@ -42,6 +43,7 @@ function render(text: string, features: Set<string>): string {
   const stack: boolean[] = [];
   for (const line of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
     const marker = line.replace(/\n+$/, '');
+    if (RANK_MARKER.test(marker)) continue;
     const open = OPEN.exec(marker);
     if (open) {
       stack.push(includes(parseNeeds(open[1]), features));

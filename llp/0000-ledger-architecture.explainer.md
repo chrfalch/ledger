@@ -170,6 +170,14 @@ each:
   one-time moves that `ledger store migrate --pending` lists. With
   `--latest`, it first fast-forwards the main checkout and runs `bin/deploy`
   with no terminal (see [Deploy](#deploy)).
+- `models`: works on the model registry, `tools/models.json`. The code that
+  needs a model list, a price or a default model reads it through
+  `tools/models.ts`. `list` prints the models. `check` compares the agents,
+  rules and notes of the ledger repo with the registry and exits 1 on drift.
+  `update add|price|retire|lane` changes the registry and rewrites those
+  files to match; `--dry-run` prints the diff only. The deployed copies
+  change at the next deploy.
+  [LLP 0006](0006-model-registry.decision.md) records the design.
 - `root`: `on`, `off` and `status` of the operator's override of the
   pre-tool-use gates (see [Hooks](#hooks)). `on` lasts 30 minutes, or
   `--minutes`, from 1 to 240; run again, it sets a new end time.

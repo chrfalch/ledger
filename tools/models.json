@@ -1,0 +1,265 @@
+{
+  "models": [
+    {
+      "name": "gpt-6-luna",
+      "id": "gpt-6-luna",
+      "provider": "openai",
+      "status": "current",
+      "requires": [
+        "codex"
+      ],
+      "rank": {
+        "cost": 8,
+        "intelligence": 4,
+        "taste": null,
+        "note": "Codex plan; trivial batch only",
+        "needs": []
+      }
+    },
+    {
+      "name": "haiku-5.5",
+      "id": "claude-haiku-5-5",
+      "provider": "anthropic",
+      "status": "current",
+      "price": {
+        "input": 0.1,
+        "output": 0.5,
+        "cacheRead": 0.01,
+        "longPrompt": {
+          "over": 100000,
+          "factor": 5
+        }
+      },
+      "rank": {
+        "cost": 8,
+        "intelligence": 5,
+        "taste": null,
+        "note": "trusted text only; >100k prompt = 5x",
+        "needs": []
+      }
+    },
+    {
+      "name": "gpt-6.2-sol",
+      "id": "gpt-6.2-sol",
+      "provider": "openai",
+      "status": "current",
+      "requires": [
+        "codex"
+      ],
+      "rank": {
+        "cost": 7,
+        "intelligence": 8,
+        "taste": 6,
+        "note": "Codex plan; injection resisted 99.76% benchmark, 91.65% generated; external agent messages engaged 0%",
+        "needs": []
+      }
+    },
+    {
+      "name": "sonnet-5.5",
+      "id": "claude-sonnet-5-5",
+      "provider": "anthropic",
+      "status": "current",
+      "price": {
+        "input": 2,
+        "output": 10,
+        "cacheRead": 0.1
+      },
+      "rank": {
+        "cost": 7,
+        "intelligence": 7,
+        "taste": 7,
+        "note": "",
+        "needs": []
+      }
+    },
+    {
+      "name": "gemini-4-neon",
+      "id": "gemini-4-neon",
+      "provider": "google",
+      "status": "current",
+      "requires": [
+        "antigravity",
+        "t3"
+      ],
+      "rank": {
+        "cost": 5,
+        "intelligence": 8,
+        "taste": 8,
+        "note": "T3 Antigravity provider, operator's subscription; opt-in per task",
+        "needs": [
+          "t3"
+        ]
+      }
+    },
+    {
+      "name": "opus-5.5",
+      "id": "claude-opus-5-5",
+      "provider": "anthropic",
+      "status": "current",
+      "price": {
+        "input": 4,
+        "output": 20,
+        "cacheRead": 0.2
+      },
+      "rank": {
+        "cost": 5,
+        "intelligence": 9,
+        "taste": 9,
+        "note": "you; default for everything judged",
+        "needs": []
+      }
+    },
+    {
+      "name": "gpt-6.2-astra",
+      "id": "gpt-6.2-astra",
+      "provider": "openai",
+      "status": "current",
+      "requires": [
+        "codex"
+      ],
+      "rank": {
+        "cost": 4,
+        "intelligence": 9,
+        "taste": 6,
+        "note": "Codex only; cost score assumes plan",
+        "needs": []
+      }
+    },
+    {
+      "name": "fable-5.2",
+      "id": "claude-fable-5-2",
+      "provider": "anthropic",
+      "status": "current",
+      "price": {
+        "input": 8,
+        "output": 40,
+        "cacheRead": 0.2
+      },
+      "rank": {
+        "cost": 4,
+        "intelligence": 10,
+        "taste": 9,
+        "note": "hardest judged work; xhigh/max only",
+        "needs": []
+      }
+    },
+    {
+      "name": "gpt-6.1-sol",
+      "id": "gpt-6.1-sol",
+      "provider": "openai",
+      "status": "retired",
+      "replacedBy": "gpt-6.2-sol"
+    },
+    {
+      "name": "gpt-5.6-sol",
+      "id": "gpt-5.6-sol",
+      "provider": "openai",
+      "status": "retired",
+      "replacedBy": "gpt-6.2-sol"
+    },
+    {
+      "name": "gpt-6-astra",
+      "id": "gpt-6-astra",
+      "provider": "openai",
+      "status": "retired",
+      "replacedBy": "gpt-6.2-astra"
+    },
+    {
+      "name": "fable-5.1",
+      "id": "claude-fable-5-1",
+      "provider": "anthropic",
+      "status": "retired",
+      "replacedBy": "fable-5.2"
+    },
+    {
+      "name": "haiku-4.5",
+      "id": "claude-haiku-4-5",
+      "provider": "anthropic",
+      "status": "retired",
+      "replacedBy": "haiku-5.5"
+    },
+    {
+      "name": "gemini-4-carbon",
+      "id": "gemini-4-carbon",
+      "provider": "google",
+      "status": "retired"
+    },
+    {
+      "name": "gemini-4-hydrogen",
+      "id": "gemini-4-hydrogen",
+      "provider": "google",
+      "status": "retired"
+    },
+    {
+      "name": "gemini-4-argon",
+      "id": "gemini-4-argon",
+      "provider": "google",
+      "status": "retired",
+      "replacedBy": "gemini-4-neon"
+    }
+  ],
+  "agents": {
+    "researcher": {
+      "model": "opus-5.5",
+      "effort": "medium"
+    },
+    "runner": {
+      "model": "sonnet-5.5",
+      "effort": null
+    },
+    "ui-runner": {
+      "model": "opus-5.5",
+      "effort": null
+    },
+    "opus-implementer": {
+      "model": "opus-5.5",
+      "effort": "high"
+    },
+    "fable-implementer": {
+      "model": "fable-5.2",
+      "effort": "xhigh"
+    },
+    "sol-implementer": {
+      "model": "haiku-5.5",
+      "effort": "low",
+      "engines": [
+        "gpt-6.2-sol"
+      ]
+    },
+    "astra-implementer": {
+      "model": "haiku-5.5",
+      "effort": "low",
+      "engines": [
+        "gpt-6.2-astra"
+      ]
+    },
+    "astra-reviewer": {
+      "model": "haiku-5.5",
+      "effort": "low",
+      "engines": [
+        "gpt-6.2-astra"
+      ]
+    },
+    "codex-runner": {
+      "model": "haiku-5.5",
+      "effort": "low",
+      "engines": [
+        "gpt-6.2-sol",
+        "gpt-6-luna"
+      ]
+    },
+    "reviewer": {
+      "model": "opus-5.5",
+      "effort": "medium"
+    }
+  },
+  "defaults": {
+    "dispatch": "opus-5.5",
+    "eval": "opus-5.5",
+    "pricesAsOf": "2026-11-03",
+    "cacheWrite": {
+      "5m": 1.25,
+      "1h": 2
+    }
+  }
+}
