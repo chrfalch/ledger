@@ -1,4 +1,5 @@
-import { HOST_LABEL } from './settings.js';
+import { MAILBOX_PATH, type ThisHost } from './mailbox.js';
+import { HOST_LABEL, isHostLabel } from './settings.js';
 
 /**
  * Secret-like text, as patterns that are both JavaScript regular expressions and POSIX extended ones, so `ledger store sync`
@@ -32,6 +33,21 @@ export const RAW_CHANGES_LOG = ['log', '--format=', '--raw', '-z', '--no-renames
 
 /** `git log` arguments that print the paths the commits touch, NUL-separated, diffed as ADDED_LINES_LOG diffs them. */
 export const CHANGED_PATHS_LOG = ['log', '--format=', '--name-only', '-z', '--no-renames', '--root', '--diff-merges=first-parent'];
+
+/**
+ * `git log` arguments that print the paths the commits change, NUL-separated, a merge only where it differs from every
+ * parent. The mailbox check of each new commit reads them, for an existing branch and a new one: a merge counts for what
+ * it changes itself, not for what it brings in from the other side, whose commits are on the remote or checked one by
+ * one. A merge that keeps its first parent's side of a path, as one that drops a record the other side added or one
+ * made with the ours strategy, is not listed here; MAILBOX_TIP_DIFF finds that on an existing branch.
+ */
+export const MAILBOX_CHANGES_LOG = ['log', '--format=', '--name-only', '-z', '--no-renames', '--root', '--diff-merges=combined'];
+
+/**
+ * `git diff` arguments that print, NUL-separated, the paths in which the pushed commit differs from the remote branch's
+ * tip: everything the push changes on the remote, however the commits got there. Only an existing branch has a tip.
+ */
+export const MAILBOX_TIP_DIFF = ['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv'];
 
 /** `git log` arguments that print, for each commit, a NUL, its full object name, a NUL and its message. */
 export const MESSAGES_LOG = ['log', '--format=%x00%H%x00%B'];
@@ -130,16 +146,25 @@ const quoted = (text: string): string => `'${text}'`;
  * plain file, or add secret-like text, in a file, a file name or a commit message, and prints only where. It scans from
  * the object the remote has, as git passes it, so no local ref can hide a commit, and reads objects without replace refs
  * or grafts. It fails closed: an error in any step blocks the push too. Bash, so it runs where `ledger` is not installed.
+ *
+ * It also blocks a change in the mailbox folder of a host other than `thisHost` (LLP 0004 "Records and their writers").
+ * The host labels are written into the hook, not read when it runs, as bash cannot read the settings as ledger does; so
+ * the hook differs for each, and ledger writes it again once they change. That check keeps honest hosts apart only: for
+ * a new branch it skips the commits that remote-tracking branches hold, which came from other hosts.
  */
-export function prePushHook(): string {
+export function prePushHook({ host, ownHosts = new Set() }: ThisHost = {}): string {
   if (SECRET_PATTERNS.some((pattern) => pattern.includes("'"))) throw new Error('a secret pattern holds a quote, which the hook cannot hold');
+  const writers = host === undefined ? [] : [...new Set([host, ...ownHosts])].sort();
+  if (writers.some((label) => !isHostLabel(label))) throw new Error('a host label of this machine is no host label, which the hook cannot hold');
+  const thisMachine = host === undefined ? 'this machine has no host label' : `this machine is ${host}`;
   const added = ADDED_LINES_LOG.join(' ');
   const changed = CHANGED_PATHS_LOG.join(' ');
   return [
     '#!/usr/bin/env bash',
     '# Written by ledger, which writes it again when it differs. It blocks a push whose new commits change anything but',
-    '# ledgers, as plain files, or add secret-like text, and prints only where. ledger store sync checks the same before it',
-    '# pushes. Any error blocks the push too.',
+    '# ledgers, as plain files, or add secret-like text, and prints only where; and one whose new commits change the mailbox',
+    '# folder of another host. ledger store sync checks the same before it pushes, but for the mailbox. Any error blocks the',
+    '# push too.',
     'set -euo pipefail',
     'export LC_ALL=C GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/none',
     '',
@@ -211,15 +236,17 @@ export function prePushHook(): string {
     '# The allowlist of ledger store sync: a repo folder, a ledger name and a label file name are never . or .., and hold no',
     '# / or \\ or line break. A copy of a worktree ledger from before active records, active/<host>/<repo>/<slug>.md, passes',
     '# so it can be removed. A host record is hosts/<host label>.json, and the fleet settings are fleet/settings.json. A meter',
-    '# log is meter/<repo folder>/<slug>.jsonl.',
+    '# log is meter/<repo folder>/<slug>.jsonl. A mailbox record is <requests|results|messages>/<host label>/<record id>.json.',
     "ledger_path='^(backlog|active|archive)/([^/\\]+)/([^/\\]+)\\.(md|json)$'",
     "meter_path='^meter/([^/\\]+)/([^/\\]+)\\.jsonl$'",
     `legacy_copy='^active/${HOST_LABEL}/([^/\\]+)/([^/\\]+)\\.md$'`,
     "label_path='^labels/([^/\\]+)\\.json$'",
     `host_path='^hosts/${HOST_LABEL}\\.json$'`,
+    `mailbox_path='^${MAILBOX_PATH}$'`,
     'is_ledger() {',
     '  case $1 in .ledger-data | .gitignore | fleet/settings.json) return 0 ;; *$\'\\n\'*) return 1 ;; esac',
     '  [[ $1 =~ $host_path ]] && return 0',
+    '  [[ $1 =~ $mailbox_path ]] && return 0',
     '  if [[ $1 =~ $label_path ]]; then',
     '    case ${BASH_REMATCH[1]} in . | ..) return 1 ;; esac',
     '    return 0',
@@ -277,8 +304,31 @@ export function prePushHook(): string {
     '  done',
     '}',
     '',
+    '# The host labels of this machine, whose mailbox folders it writes, each between spaces.',
+    `own_hosts=' ${writers.join(' ')} '`,
+    '',
+    '# Of the NUL-separated paths on stdin, each mailbox record in the folder of another host, and that host. A record path',
+    '# holds no control character.',
+    'foreign_paths() {',
+    "  while IFS= read -r -d '' file; do",
+    "    while [[ $file == $'\\n'* ]]; do file=${file#$'\\n'}; done",
+    '    [[ $file =~ $mailbox_path ]] || continue',
+    '    writer=${BASH_REMATCH[2]}',
+    '    case $own_hosts in *" $writer "*) continue ;; esac',
+    '    secret_name=$(printf \'%s\\n\' "$file" | matching) || exit 1',
+    `    [ -z "$secret_name" ] || file='${WITHHELD}'`,
+    '    printf \'%s, in the folder of %s\\n\' "$file" "$writer"',
+    '  done',
+    '}',
+    '',
+    '# Each mailbox record of another host that the commits add, change or delete, a merge for what it changes itself.',
+    'foreign_records() {',
+    `  git ${MAILBOX_CHANGES_LOG.join(' ')} "$@" | foreign_paths`,
+    '}',
+    '',
     'strays=""',
     'found=""',
+    'foreign=""',
     'while read -r _ local_sha remote_ref remote_sha; do',
     '  case $local_sha in *[!0]*) ;; *) continue ;; esac',
     '  # A tag, or any ref but a branch, carries text this scan does not read, such as a tag message.',
@@ -286,11 +336,23 @@ export function prePushHook(): string {
     '    refs/heads/*) ;;',
     '    *) blocked=1; echo "ledger pre-push: the push is blocked. Only branches are pushed from this clone, no tag or other ref." >&2; exit 1 ;;',
     '  esac',
-    '  # The commits the remote branch does not have yet; for a new branch, every commit.',
+    '  # The commits the remote branch does not have yet; for a new branch, every commit. Of a new branch, the mailbox check',
+    '  # reads only those no remote-tracking branch holds: the others came from the remote, so other hosts may have written them.',
     '  case $remote_sha in',
-    '    *[!0]*) revs=("$local_sha" --not "$remote_sha") ;;',
-    '    *) revs=("$local_sha") ;;',
+    '    *[!0]*) revs=("$local_sha" --not "$remote_sha"); written=("${revs[@]}") ;;',
+    '    *) revs=("$local_sha"); written=("$local_sha" --not --remotes) ;;',
     '  esac',
+    '  records=$(foreign_records "${written[@]}")',
+    '  # On an existing branch, also each record of another host that the push changes on the remote as a whole, so a merge',
+    '  # cannot drop or revert one by keeping its own side.',
+    '  tip=""',
+    '  case $remote_sha in',
+    `    *[!0]*) tip=$(git ${MAILBOX_TIP_DIFF.join(' ')} "$remote_sha" "$local_sha" | foreign_paths) ;;`,
+    '  esac',
+    '  while IFS= read -r record; do',
+    '    [ -n "$record" ] || continue',
+    '    foreign="$foreign  $record"$\'\\n\'',
+    '  done <<<"$records"$\'\\n\'"$tip"',
     '  outside=$(not_ledgers "${revs[@]}")',
     '  while IFS= read -r stray; do',
     '    [ -n "$stray" ] || continue',
@@ -319,6 +381,11 @@ export function prePushHook(): string {
     '  blocked=1',
     '  echo "ledger pre-push: the push is blocked. Only ledgers are pushed, as plain files that are not executable, and these paths are not:" >&2',
     '  printf \'%s\' "$strays" | sort -u >&2',
+    'fi',
+    'if [ -n "$foreign" ]; then',
+    '  blocked=1',
+    `  echo "ledger pre-push: the push is blocked. Only the host a mailbox folder names writes in it, and ${thisMachine}. These records are in the folder of another host:" >&2`,
+    '  printf \'%s\' "$foreign" | sort -u >&2',
     'fi',
     'if [ -n "$found" ]; then',
     '  blocked=1',

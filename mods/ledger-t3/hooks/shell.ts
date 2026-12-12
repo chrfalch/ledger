@@ -156,3 +156,48 @@ export const runsDispatchPick = (command: string): boolean => shellCommands(comm
  * that a wrapper such as `sh -c`, `env`, `xargs`, `eval` or `npx` cannot hide the t3 call.
  */
 export const runsT3ThreadMessage = (command: string): boolean => /\bt3(?:\s+-\S+)*\s+thread(?:\s+-\S+)*\s+(?:start|send)\b/.test(command)
+
+/**
+ * The options of `t3` and of `t3 thread start` and `send` whose value is the next word, as t3 0.1.15's help lists them, so
+ * that a title is not read as a message. An option this set lacks only adds its value to the operands that are checked.
+ */
+const T3_VALUE_OPTIONS = new Set(['--base-dir', '--title', '--provider', '--model', '--worktree', '--branch', '--log-level', '--completions'])
+
+const HELP_OPTIONS = new Set(['--help', '-h'])
+
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'eval'])
+
+/**
+ * The operands after `thread start|send` in words from `t3` on, any of which may be the message, as an option t3 takes a
+ * value for may shift it; null for each that cannot be read here: `-` for stdin, or one with an expansion, which a
+ * variable, a command substitution or a heredoc in one gives, and for a call with no message. Undefined when the words
+ * are no such call, or only ask for help.
+ */
+function t3Operands(words: readonly string[]): (string | null)[] | undefined {
+  const operands: string[] = []
+  let optionsEnded = false
+  for (let at = 1; at < words.length; at += 1) {
+    const word = words[at] ?? ''
+    if (optionsEnded || !word.startsWith('-') || word === '-') operands.push(word)
+    else if (word === '--') optionsEnded = true
+    else if (HELP_OPTIONS.has(word)) return undefined
+    else if (T3_VALUE_OPTIONS.has(word)) at += 1
+  }
+  const verb = operands.findIndex((word, at) => operands[at - 1] === 'thread' && (word === 'start' || word === 'send'))
+  if (verb === -1) return undefined
+  const after = operands.slice(verb + 1)
+  return [...after.map(operand => (operand === '-' || /[$`]/.test(operand) ? null : operand)), ...(after.length < 2 ? [null] : [])]
+}
+
+/**
+ * The operands that may be the message of each `t3 thread start` or `send` a script runs, by any path to t3, after a
+ * wrapper such as `env`, `npx` or `xargs`, or in the script of `sh -c` or `eval`; null for one that cannot be read here.
+ */
+export function t3ThreadMessages(command: string): (string | null)[] {
+  return shellCommands(command).flatMap(words => {
+    const t3 = words.findIndex(word => basename(word) === 't3')
+    const operands = t3 === -1 ? undefined : t3Operands(words.slice(t3))
+    if (operands !== undefined) return operands
+    return words.some(word => SHELLS.has(basename(word))) ? words.filter(runsT3ThreadMessage).flatMap(t3ThreadMessages) : []
+  })
+}

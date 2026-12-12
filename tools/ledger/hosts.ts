@@ -41,8 +41,12 @@ export type HostRecord = {
   serveHub?: string;
   /** The short commit of the ledger checkout the machine runs, so that a view of the machines shows which ones a deploy has not reached. */
   ledgerCommit?: string;
+  /** Set while `ledger serve` takes mailbox requests (LLP 0004 "No mailbox"): the ledger commit that serves them, and since when. */
+  mailbox?: Mailbox;
   writtenAt: string;
 };
+
+export type Mailbox = { commit: string; since: string };
 
 /** Why no T3 environment is known: `no-t3` when there is no environment-id file, `unreadable` when it cannot be read or holds no single word. */
 export type EnvironmentMissing = 'no-t3' | 'unreadable';
@@ -56,7 +60,7 @@ export const checkedHost = (host: string): string =>
   isHostLabel(host) ? host : fail(`"${host}" is no host label, so it names no host record. A host label is lowercase letters, digits and hyphens.`);
 
 /** `record` with its keys in one order, its claims and repos sorted, and no key for what it lacks, so two equal records are equal JSON. */
-function normalized({ host, shortName, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, xcode, claims, repos, reposFolder, serveHub, ledgerCommit, writtenAt }: HostRecord): HostRecord {
+function normalized({ host, shortName, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, xcode, claims, repos, reposFolder, serveHub, ledgerCommit, mailbox, writtenAt }: HostRecord): HostRecord {
   return {
     host,
     ...(shortName === undefined ? {} : { shortName }),
@@ -74,6 +78,7 @@ function normalized({ host, shortName, kind, environment, environmentMissing, fr
     ...(reposFolder === undefined ? {} : { reposFolder }),
     ...(serveHub === undefined ? {} : { serveHub }),
     ...(ledgerCommit === undefined ? {} : { ledgerCommit }),
+    ...(mailbox === undefined ? {} : { mailbox: { commit: mailbox.commit, since: mailbox.since } }),
     writtenAt,
   };
 }
@@ -100,6 +105,13 @@ function hubAddress(value: unknown): string | undefined {
   return match[0];
 }
 
+/** `value` when it names a ledger commit and an ISO time, without any other field. */
+function mailboxOf(value: unknown): Mailbox | undefined {
+  if (!isObject(value)) return undefined;
+  const commit = hexCommit(value.commit);
+  return commit !== undefined && isTime(value.since) ? { commit, since: value.since } : undefined;
+}
+
 const HARDWARE = ['chip', 'perfCores', 'memoryGb'] as const;
 
 /** The record `text` holds; undefined for anything else, which a reader skips. */
@@ -111,7 +123,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     return undefined;
   }
   if (!isObject(value)) return undefined;
-  const { host, shortName, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, xcode, claims, repos, reposFolder, serveHub, ledgerCommit, writtenAt } = value;
+  const { host, shortName, kind, environment, environmentMissing, freeGb, diskWarnGb, chip, perfCores, memoryGb, xcode, claims, repos, reposFolder, serveHub, ledgerCommit, mailbox, writtenAt } = value;
   if (typeof host !== 'string' || !isHostLabel(host) || !isTime(writtenAt) || !isPaths(repos)) return undefined;
   if (kind !== undefined && !isMachineKind(kind)) return undefined;
   if (!Array.isArray(claims) || !claims.every(isWord)) return undefined;
@@ -136,6 +148,7 @@ export function parseHostRecord(text: string): HostRecord | undefined {
     reposFolder: typeof reposFolder === 'string' && path.isAbsolute(reposFolder) ? reposFolder : undefined,
     serveHub: hubAddress(serveHub),
     ledgerCommit: hexCommit(ledgerCommit),
+    mailbox: mailboxOf(mailbox),
     writtenAt,
   });
 }
@@ -155,7 +168,10 @@ export function hostRecordToWrite(record: HostRecord): string {
   const lost =
     read === undefined ||
     [...HARDWARE, 'reposFolder' as const, 'serveHub' as const, 'ledgerCommit' as const, 'shortName' as const].some((key) => read[key] !== record[key]) ||
-    JSON.stringify(read.xcode) !== JSON.stringify(record.xcode && sortedVersions(record.xcode));
+    JSON.stringify(read.xcode) !== JSON.stringify(record.xcode && sortedVersions(record.xcode)) ||
+    (read.mailbox === undefined) !== (record.mailbox === undefined) ||
+    read.mailbox?.commit !== record.mailbox?.commit ||
+    read.mailbox?.since !== record.mailbox?.since;
   return lost ? fail(`the record of host ${host} would not read back: one of its fields breaks the rules of a host record`) : text;
 }
 

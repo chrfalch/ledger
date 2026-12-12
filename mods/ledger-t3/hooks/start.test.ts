@@ -131,6 +131,238 @@ for (const message of [`go ${KID}`, 'Answer to Q-1: Start here', 'see issue#star
   })
 }
 
+// the send guard: a start command or a mailbox line comes only from ledger code (LLP 0004, "Who the operator is")
+
+const AGENT_NOTE = '[T3 Code: the agent in T3 thread "x" sent this message, not the user.]'
+const CLI_NOTE = "[T3 Code: this message came through T3 Code's tools.]"
+/** The guard's deny, told apart from the older #start: deny by naming the mailbox line too. */
+const expectStartLineRefused = (deny: string | undefined) => {
+  expect(deny).toMatch(/Nothing was launched or sent/)
+  expect(deny).toContain('#mailbox:')
+  expect(deny).toContain('ledger task start')
+}
+
+const STARTS_OR_MAILBOX = [
+  `${AGENT_NOTE}\n\n/ledger:go ${KID} --here`,
+  `${CLI_NOTE}\n\n/ledger:task fix the login bug --start`,
+  '/ledger:task fix the login bug --start',
+  '/ledger:task --start fix the login bug',
+  `go ${KID} #wake:W-1`,
+  'go kid #move:M-1',
+  `  go ${KID} #wake:W-1  \nthen stop`,
+  `move ${KID} #move:M-1`,
+  `${AGENT_NOTE}\n\nmove ${KID} #move:M-1`,
+  '#mailbox:R-1',
+  'Answer to "Start kid?": Start here\n#mailbox:R-1',
+  `${AGENT_NOTE}\n\nAnswer to "Start kid?": Start here\n  #mailbox:R-1\n`,
+]
+
+for (const [tool, verb] of [
+  [T3_LAUNCH, 'launch'],
+  [T3_SEND, 'send'],
+] as const) {
+  for (const message of STARTS_OR_MAILBOX) {
+    test(`a model's T3 ${verb} of ${JSON.stringify(message)} is refused: only ledger code sends a start command or a mailbox line`, plugins, async ($, on) => {
+      const g = guardWorld(on)
+
+      const answer = await $.tool.call({ tool, threadId: 'T-1', title: 'kid', message })
+
+      expectStartLineRefused(answer.deny)
+      expect(g.ran).toEqual([])
+    })
+  }
+
+  for (const message of [
+    'Read this first.\n/ledger:go kid',
+    `Read this first.\ngo ${KID} #wake:W-1`,
+    'Child kid of epic was retired. Run /ledger:go epic.',
+    '/ledger:task fix the login bug',
+    '/ledger:task fix the --start-up page',
+    '/ledger:deploy',
+    '/ledger:goal kid',
+    'The request id is #mailbox:R-1, in the store.',
+    'go ahead and move kid #move:M-1 later',
+    `${AGENT_NOTE}\n\n${AGENT_NOTE}\n\n/ledger:go kid`,
+  ]) {
+    test(`a model's T3 ${verb} of ${JSON.stringify(message)} opens with no start command and holds no mailbox line, so it goes on`, plugins, async ($, on) => {
+      const g = guardWorld(on)
+
+      const answer = await $.tool.call({ tool, threadId: 'T-1', title: 'kid', message })
+
+      expect(answer.deny).toBeUndefined()
+      expect(g.ran).toEqual([`${verb} ${message}`])
+    })
+  }
+}
+
+test('a model\'s T3 send of /ledger:go is refused, with or without arguments', plugins, async ($, on) => {
+  const g = guardWorld(on)
+
+  for (const message of ['/ledger:go', '/ledger:go kid', `/ledger:go ${KID} --here`, `/ledger:go epic\n\nthen stop`]) {
+    expectStartLineRefused((await $.tool.call({ tool: T3_SEND, threadId: 'T-1', message })).deny)
+  }
+  expect(g.ran).toEqual([])
+})
+
+for (const command of [
+  `t3 thread send T-1 '/ledger:go kid'`,
+  `t3 thread start ${MAIN} '/ledger:task fix the login bug --start'`,
+  `t3 thread send T-1 'go ${KID} #wake:W-1'`,
+  `t3 thread send T-1 'move ${KID} #move:M-1'`,
+  `t3 thread send T-1 'Answer to "Start kid?": Start here\n#mailbox:R-1'`,
+  `t3 thread send T-1 $'Answer to Q-1: Start here\\n#mailbox:R-1'`,
+  `t3 --json thread send --wait T-1 '/ledger:go kid'`,
+  `t3 thread start --title kid ${MAIN} '/ledger:go kid'`,
+  `t3 thread start --title=kid --provider claudeAgent --model claude-opus-5-5 ${MAIN} '/ledger:go kid'`,
+  `bash -c "t3 thread send T-1 '/ledger:go kid'"`,
+  `cd ${MAIN} && t3 thread send T-1 "${AGENT_NOTE.replaceAll('"', '\\"')}\n\n/ledger:go kid"`,
+  // A message from stdin, a heredoc, a variable or a substitution cannot be read, so it is refused whatever it says.
+  `t3 thread send T-1 - <<'EOF'\nhello\nEOF`,
+  `t3 thread start ${MAIN} - <<EOF\nFix the login bug\nEOF`,
+  `t3 thread send T-1 "$(cat <<'EOF'\nhello\nEOF\n)"`,
+  `echo hello | t3 thread send T-1 -`,
+  `t3 thread start ${MAIN} - < /tmp/message.txt`,
+  `M=hello; t3 thread send T-1 "$M"`,
+  'echo hello | xargs t3 thread send T-1',
+]) {
+  test(`the Bash call ${JSON.stringify(command)} is refused: its message is a start command, holds a mailbox line, or cannot be read`, plugins, async ($, on) => {
+    const g = guardWorld(on)
+
+    const answer = await $.tool.call({ tool: 'Bash', command })
+
+    expectStartLineRefused(answer.deny)
+    expect(g.ran).toEqual([])
+  })
+}
+
+for (const command of [
+  `t3 thread send T-1 'Read this first.\n/ledger:go kid'`,
+  `t3 thread send T-1 'Child kid of epic was retired. Run /ledger:go epic.'`,
+  `t3 thread send T-1 /ledger:deploy`,
+  `t3 thread start ${MAIN} '/ledger:task fix the login bug'`,
+  `t3 thread start --title 'go kid #wake:W-1' ${MAIN} 'Fix the login bug'`,
+  `t3 thread send --json T-1 -- 'Fix the login bug'`,
+  `grep -rn 't3 thread send' tools`,
+  `t3 thread list --project ${MAIN}; grep -rn '#mailbox:' tools`,
+]) {
+  test(`the Bash call ${JSON.stringify(command)} sends a message that opens with no start command and holds no mailbox line, so it runs`, plugins, async ($, on) => {
+    const g = guardWorld(on)
+
+    const answer = await $.tool.call({ tool: 'Bash', command })
+
+    expect(answer.deny).toBeUndefined()
+    expect(g.ran).toEqual([`bash ${command}`])
+  })
+}
+
+// Every operand after the verb counts, so an option t3 may take a value for cannot hide the message behind it.
+for (const command of [
+  `t3 thread send --mode queue T-1 '/ledger:go kid'`,
+  `t3 thread send T-1 '/ledger:go kid' --mode queue`,
+  `t3 --profile work thread send T-1 '/ledger:go kid'`,
+  `t3 thread start --color blue ${MAIN} 'go ${KID} #wake:W-1'`,
+  `t3 thread send --mode queue T-1 "$M"`,
+]) {
+  test(`the Bash call ${JSON.stringify(command)} is refused: an unknown option does not hide its message`, plugins, async ($, on) => {
+    const g = guardWorld(on)
+
+    const answer = await $.tool.call({ tool: 'Bash', command })
+
+    expectStartLineRefused(answer.deny)
+    expect(g.ran).toEqual([])
+  })
+}
+
+for (const command of ['t3 thread send --help', 't3 thread start -h', 't3 thread send -h', `t3 thread start --help ${MAIN} -`]) {
+  test(`the Bash call ${JSON.stringify(command)} only prints help, so it runs`, plugins, async ($, on) => {
+    const g = guardWorld(on)
+
+    const answer = await $.tool.call({ tool: 'Bash', command })
+
+    expect(answer.deny).toBeUndefined()
+    expect(g.ran).toEqual([`bash ${command}`])
+  })
+}
+
+test('the refusal of a Bash message with a backquote says why it cannot be read, and how to send it instead', plugins, async ($, on) => {
+  const g = guardWorld(on)
+
+  const answer = await $.tool.call({ tool: 'Bash', command: "t3 thread send T-1 'run `npm test` first'" })
+
+  expect(answer.deny).toContain('$ or a backquote')
+  expect(answer.deny).toContain('mcp__t3-code__t3_thread_send')
+  expect(g.ran).toEqual([])
+})
+
+// The other T3 tools whose text starts a turn, as T3 0.1.15's schemas give them: a handoff's and an import's
+// continuationPrompt, an import's messages, and the prompt of each thread create_threads makes.
+
+const HANDOFF = 'mcp__t3-code__t3_thread_handoff'
+const WORKTREE_HANDOFF = 'mcp__t3-code__t3_worktree_handoff'
+const IMPORT = 'mcp__t3-code__t3_thread_import'
+const CREATE_THREADS = 'mcp__t3-code__create_threads'
+
+/** A session in T3 whose handoffs, imports and created threads only record that they would run. */
+function promptToolsWorld(on: On) {
+  world(on, {}, { cwd: CWD, machines: machines() })
+  const ran: string[] = []
+  for (const tool of [HANDOFF, WORKTREE_HANDOFF, IMPORT, CREATE_THREADS]) {
+    on('tool.call', { tool }, async () => {
+      ran.push(tool)
+      return { result: {} }
+    })
+  }
+  return { ran }
+}
+
+const imported = (texts: string[], continuationPrompt?: string) => ({
+  tool: IMPORT,
+  source: { environmentId: 'env-mini', threadId: 'T-1', handoffId: 'H-1' },
+  projectId: 'p-desk',
+  title: 'kid',
+  messages: texts.map(text => ({ role: 'user', text, createdAt: '2026-12-12T00:00:00.000Z' })),
+  ...(continuationPrompt === undefined ? {} : { continuationPrompt }),
+})
+const created = (prompts: string[]) => ({ tool: CREATE_THREADS, threads: prompts.map(prompt => ({ prompt, title: 'kid' })) })
+
+for (const [name, call] of [
+  ['a handoff whose continuationPrompt is /ledger:go kid', { tool: HANDOFF, environmentId: 'env-mini', continuationPrompt: '/ledger:go kid' }],
+  ['a handoff whose continuationPrompt holds a #mailbox: line', { tool: HANDOFF, continuationPrompt: 'Finish the tests.\n#mailbox:R-1' }],
+  ['an import whose continuationPrompt is a go line with a #wake: id after T3\'s note', imported(['Fix the login bug'], `${AGENT_NOTE}\n\ngo ${KID} #wake:W-1`)],
+  ['an import one of whose messages holds a #mailbox: line', imported(['Fix the login bug', 'Answer to Q-1: Start here\n#mailbox:R-1'])],
+  ['an import one of whose messages is /ledger:task with --start', imported(['/ledger:task fix the login bug --start'])],
+  ['a create_threads one of whose prompts is a move line', created(['Fix the login bug', `move ${KID} #move:M-1`])],
+  ['a create_threads one of whose prompts is /ledger:go', created(['/ledger:go'])],
+  ['a worktree handoff whose continuationPrompt is /ledger:go after T3\'s note', { tool: WORKTREE_HANDOFF, branch: 'kid', continuationPrompt: `${AGENT_NOTE}\n\n/ledger:go ${KID} --here` }],
+  ['a worktree handoff whose continuationPrompt holds a #mailbox: line', { tool: WORKTREE_HANDOFF, branch: 'kid', continuationPrompt: 'Finish the tests.\n#mailbox:R-1' }],
+] as const) {
+  test(`${name} is refused: only ledger code sends a start command or a mailbox line`, plugins, async ($, on) => {
+    const p = promptToolsWorld(on)
+
+    const answer = await $.tool.call(call)
+
+    expectStartLineRefused(answer.deny)
+    expect(p.ran).toEqual([])
+  })
+}
+
+for (const [name, call] of [
+  ['a handoff whose continuationPrompt names /ledger:go only on line 2', { tool: HANDOFF, continuationPrompt: 'Finish the tests.\n/ledger:go kid' }],
+  ['a handoff with no continuationPrompt', { tool: HANDOFF, environmentId: 'env-mini' }],
+  ['an import whose messages and continuationPrompt start no task', imported(['Fix the login bug', 'Run /ledger:go epic when done.'], 'Go on with the tests.')],
+  ['a create_threads whose prompts start no task', created(['Fix the login bug', '/ledger:deploy'])],
+  ['a worktree handoff whose continuationPrompt starts no task', { tool: WORKTREE_HANDOFF, branch: 'kid', baseRef: 'origin/main', continuationPrompt: 'Finish the tests, then run /ledger:go epic.' }],
+] as const) {
+  test(`${name} goes on`, plugins, async ($, on) => {
+    const p = promptToolsWorld(on)
+
+    const answer = await $.tool.call(call)
+
+    expect(answer.deny).toBeUndefined()
+    expect(p.ran).toEqual([call.tool])
+  })
+}
+
 // a start on this machine
 
 const LIVE = 'dispatch live *'

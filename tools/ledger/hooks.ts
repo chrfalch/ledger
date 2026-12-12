@@ -1487,11 +1487,15 @@ function ledgerWriteReason(input: HookInput, context: HookContext): string | und
   return cites ? `${CITATION_ADVICE} ${ledgerCommands(context.ledgerBin)}` : undefined;
 }
 
-/** Each file and folder of the ledger store, under each storage, with the files beside git storage's clone. */
+/**
+ * Each file and folder of the ledger store, under each storage, with the files beside git storage's clone and the
+ * mailbox's local folder of locks and launch log (LLP 0004, "At most once per start id").
+ */
 function storePaths(paths: LedgerPaths): string[] {
   const { backlog, active, archive, registry, aliases, labels, hosts, fleet } = fileStoreRoots(paths);
   const database = sqliteFile(paths.home);
-  return [backlog, active, archive, registry, aliases, labels, hosts, fleet, ...Object.values(clonePaths(paths)), ...['', '-wal', '-shm', '-journal'].map((suffix) => `${database}${suffix}`)];
+  const mailbox = path.join(paths.home, '.claude', 'ledger-mailbox');
+  return [backlog, active, archive, registry, aliases, labels, hosts, fleet, mailbox, ...Object.values(clonePaths(paths)), ...['', '-wal', '-shm', '-journal'].map((suffix) => `${database}${suffix}`)];
 }
 
 /** As bash matches a path segment: a glob by its pattern, with a leading dot matched only by a leading dot. */
