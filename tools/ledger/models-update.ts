@@ -109,8 +109,21 @@ function retired(registry: Registry, name: string, replacedBy: string): { regist
       ),
       defaults: { ...registry.defaults, dispatch: move(registry.defaults.dispatch), eval: move(registry.defaults.eval) },
     },
-    rewrites: [{ word: old.name, by: by.name }, ...(old.id === old.name ? [] : [{ word: old.id, by: by.id }])],
+    rewrites: [
+      { word: old.name, by: by.name },
+      ...(old.id === old.name ? [] : [{ word: old.id, by: by.id }]),
+      ...Object.entries(registry.agents).flatMap(([agent, lane]) => {
+        const rest = (lane.engines ?? []).filter((engine) => engine !== name);
+        return rest.length === lane.engines?.length ? [] : familyRewrites(name, replacedBy, rest, `agents/${agent}.md`);
+      }),
+    ],
   };
+}
+
+/** The description prefix of a wrapper whose engine `old` becomes `next`, unless another of its engines `rest` keeps the old family. */
+function familyRewrites(old: string, next: string, rest: readonly string[], only: string): Rewrite[] {
+  const [was, is] = [family(old), family(next)];
+  return was === is || rest.some((engine) => family(engine) === was) ? [] : [{ word: `\`${was}:\``, by: `\`${is}:\``, only }];
 }
 
 function laneChanged(registry: Registry, change: Extract<ModelsChange, { kind: 'lane' }>): { registry: Registry; rewrites: Rewrite[] } {
@@ -129,8 +142,7 @@ function laneChanged(registry: Registry, change: Extract<ModelsChange, { kind: '
     const [old, ...rest] = lane.engines ?? fail(`${change.agent} passes no engine to Codex, so --engine does not apply to it.`, 2);
     current(registry, change.engine, '--engine');
     rewrites.push({ word: old, by: change.engine, only });
-    const [was, is] = [family(old), family(change.engine)];
-    if (was !== is && !rest.some((engine) => family(engine) === was)) rewrites.push({ word: `\`${was}:\``, by: `\`${is}:\``, only });
+    rewrites.push(...familyRewrites(old, change.engine, rest, only));
     next = { ...next, engines: [change.engine, ...rest] };
   }
   return { registry: { ...registry, agents: { ...registry.agents, [change.agent]: next } }, rewrites };
