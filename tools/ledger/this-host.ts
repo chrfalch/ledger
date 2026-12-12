@@ -220,13 +220,13 @@ function rewrite(store: LedgerStore, home: string, host: string, next: (stored: 
 /** Writes this machine's record when `needsWrite` says so; gives whether it wrote. A record the store refuses fails, and the earlier one stays. */
 export function noteThisHost(store: LedgerStore, home: string, tasks: readonly Task[], sessionRepo?: RepoAt): boolean {
   const built = thisHostRecord(store, home, tasks, sessionRepo);
-  return built !== undefined && rewrite(store, home, built.host, (stored) => ({ ...built, shortName: readShortName(home), serveHub: stored?.serveHub }));
+  return built !== undefined && rewrite(store, home, built.host, (stored) => ({ ...built, shortName: readShortName(home), serveHub: stored?.serveHub, mailbox: stored?.mailbox }));
 }
 
 /** Like noteThisHost, but keeps the repos the stored record already names, so that a checkout the session start found is not dropped. */
 export function addRepoToThisHost(store: LedgerStore, home: string, tasks: readonly Task[], repo: RepoAt): boolean {
   const built = thisHostRecord(store, home, tasks, repo);
-  return built !== undefined && rewrite(store, home, built.host, (stored) => ({ ...built, shortName: readShortName(home), repos: { ...stored?.repos, ...built.repos }, serveHub: stored?.serveHub }));
+  return built !== undefined && rewrite(store, home, built.host, (stored) => ({ ...built, shortName: readShortName(home), repos: { ...stored?.repos, ...built.repos }, serveHub: stored?.serveHub, mailbox: stored?.mailbox }));
 }
 
 const labelForHub = (store: LedgerStore): string =>

@@ -31,6 +31,7 @@ const FULL_RUN_ONLY = [
   'tests/ledger-other-machines-active-records.test.ts',
   'tests/ledger-other-machines-host-and-retire.test.ts',
   'tests/ledger-other-machines-read-only.test.ts',
+  'tests/ledger-mailbox-push.test.ts',
   'tests/ledger-deploy-latest-checkout-and-output.test.ts',
   'tests/ledger-deploy-latest-deadlines-and-cli.test.ts',
   'tests/ledger-core-concurrency-meter-and-tree.test.ts',

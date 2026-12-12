@@ -6,6 +6,7 @@ import {
   answerQuickOffer,
   approveAnswer,
   approveRelayedHere,
+  dispatchUnpicked,
   dropApproval,
   forgetPicks,
   isRunOf,
@@ -16,7 +17,6 @@ import {
   RELAYED_HERE,
   relayedHere,
   startsTask,
-  takeDispatch,
   takeGoStart,
   takeGoToken,
   takeQuickStart,
@@ -48,14 +48,15 @@ import {
   queueInstruction,
   QUICK_IN_T3,
   QUICK_LAUNCH_REFUSED,
-  START_LAUNCH_REFUSED,
   QUICK_MACHINE_FIELD,
   quickNotStartedMessage,
+  START_LINE_REFUSED,
   statusFailedMessage,
   UNTRACKED_TASK_LAUNCH,
 } from './instructions'
 import { readSession, type Session } from './session'
-import { runsDispatchPick, runsLedgerTaskPr, runsT3ThreadMessage } from './shell'
+import { carriesStart, fieldOfEach, scriptCarriesStart } from './send-guard'
+import { runsDispatchPick, runsLedgerTaskPr } from './shell'
 import { statusText } from './status'
 import {
   currentT3ThreadId,
@@ -760,29 +761,39 @@ export const register: Register = on => {
     return next(e)
   }).catch(async ($, e, next) => next(e))
 
-  // `ledger task start` sends a start's first message from its own t3 process, which runs through no hook, so no Bash or
-  // tool call that sends a #start: id is its. A script's message can come from a heredoc, a pipe or a variable, which no
-  // parse of its words sees, so any #start: in a script that sends a T3 message counts.
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => (runsT3ThreadMessage(e.command) && e.command.includes('#start:') ? { deny: START_LAUNCH_REFUSED } : next(e)))
-  on('tool.call', { tool: 'mcp__t3-code__t3_thread_send' }, async ($, e, next) => (typeof e.message === 'string' && holdsStartId(e.message) ? { deny: START_LAUNCH_REFUSED } : next(e)))
+  // `ledger task start` and the mailbox send a start command or a mailbox line from their own t3 process, which runs
+  // through no hook, so no Bash or tool call that sends one is theirs (send-guard.ts).
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => (scriptCarriesStart(e.command) ? { deny: START_LINE_REFUSED } : next(e)))
+  on('tool.call', { tool: 'mcp__t3-code__t3_thread_send' }, async ($, e, next) => (carriesStart(e.message) ? { deny: START_LINE_REFUSED } : next(e)))
+  // These T3 tools start a turn with text too: a thread or worktree handoff or an import with its continuationPrompt, an
+  // import's messages as its history, and create_threads with each thread's prompt (T3 0.1.15's schemas).
+  on('tool.call', { tool: 'mcp__t3-code__t3_thread_handoff' }, async ($, e, next) => (carriesStart(e.continuationPrompt) ? { deny: START_LINE_REFUSED } : next(e)))
+  on('tool.call', { tool: 'mcp__t3-code__t3_worktree_handoff' }, async ($, e, next) => (carriesStart(e.continuationPrompt) ? { deny: START_LINE_REFUSED } : next(e)))
+  on('tool.call', { tool: 'mcp__t3-code__t3_thread_import' }, async ($, e, next) =>
+    [e.continuationPrompt, ...fieldOfEach(e.messages, 'text')].some(carriesStart) ? { deny: START_LINE_REFUSED } : next(e),
+  )
+  on('tool.call', { tool: 'mcp__t3-code__create_threads' }, async ($, e, next) => (fieldOfEach(e.threads, 'prompt').some(carriesStart) ? { deny: START_LINE_REFUSED } : next(e)))
 
   // The receiving machine runs a launch's /ledger:go --here with no pick of its own, so only this mod's own launch passes,
-  // or a launch to the machine the operator picked, when T3 has the task's project there already. Any other task start is
-  // refused: its thread records no started-by, so the child's questions would never reach the parent.
+  // after the operator's pick of the machine. Any other task start is refused: its thread records no started-by, so the
+  // child's questions would never reach the parent.
   on('tool.call', { tool: 'mcp__t3-code__t3_thread_launch' }, async ($, e, next) => {
     const message = typeof e.message === 'string' ? e.message.trim() : undefined
-    if (message !== undefined && holdsStartId(message)) return { deny: START_LAUNCH_REFUSED }
+    if (message !== undefined && holdsStartId(message)) return { deny: START_LINE_REFUSED }
     // Quick work has no pick a model could answer, so only this mod's own launch of it passes.
     if (message !== undefined && isQuickWork(message)) {
       return e.agentId === undefined && (await takeSelfLaunch($, { message }, e.environmentId)) ? next(e) : { deny: QUICK_LAUNCH_REFUSED }
     }
     const target = message === undefined ? undefined : RELAYED_HERE.exec(message)?.[1]
-    if (target === undefined) return message !== undefined && startsTask(message) ? { deny: UNTRACKED_TASK_LAUNCH } : next(e)
-    // Before the approval is checked, so that a subagent cannot use up the main session's pick.
+    if (target === undefined) {
+      if (message !== undefined && startsTask(message)) return { deny: UNTRACKED_TASK_LAUNCH }
+      return carriesStart(message) ? { deny: START_LINE_REFUSED } : next(e)
+    }
+    // Before the pass is checked, so that a subagent cannot use up this session's own launch.
     if (e.agentId !== undefined) return { deny: LAUNCH_FROM_SUBAGENT }
     if (await takeSelfLaunch($, { target }, e.environmentId)) return next(e)
-    const refused = await takeDispatch($, target, e.environmentId)
-    return refused === undefined ? next(e) : { deny: refused }
+    // Even with the pick, the model's own launch is refused: the pick stays for /ledger:go --dispatch, which launches from code.
+    return { deny: (await dispatchUnpicked($, target, e.environmentId)) ?? START_LINE_REFUSED }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
 
   // A child task its parent's thread started asks that thread, which answers for the operator, and waits for its reply.
