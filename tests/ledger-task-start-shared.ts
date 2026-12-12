@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import { Console } from 'node:console';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import type { TestContext } from 'node:test';
+import { setLocationBullet } from '../tools/ledger/edit.js';
+import { parseLedger, startText, type Ledger, type Start } from '../tools/ledger/format.js';
+import { ledgerPaths } from '../tools/ledger/paths.js';
+import { Collected, inRun } from '../tools/ledger/run-io.js';
+import type { StartTaskT3 } from '../tools/ledger/start-task.js';
+import type { LedgerStore } from '../tools/ledger/store.js';
+import type { ThreadModel } from '../tools/ledger/t3-client.js';
+import { addRepoToThisHost } from '../tools/ledger/this-host.js';
+import type { Context } from '../tools/ledger/write.js';
+import { commandEnv, fakeClock, ok, repoKeyOf, type FakeClock, type Ran } from './ledger-core-fixtures.js';
+import { memorySetup, type MemoryWorld } from './memory-fixtures.js';
+import { memoryStore } from './memory-store.js';
+
+export const SESSION = 'session-1';
+export const NOW = '2026-12-12T10:00:00.000Z';
+export const MINUTE = 60_000;
+export const ENVIRONMENT = 'env-here';
+
+/** A HOME on a memory store with the fake git, a checkout of app, a clock that stands still, and T3 on this machine unless `t3` is false. */
+export type World = MemoryWorld & { app: string; key: string; clock: FakeClock };
+
+export function world(t: TestContext, { t3 = true } = {}): World {
+  const w = memorySetup(t);
+  const app = w.repos.addRepo(path.join(w.h, 'repos/app'));
+  // As T3 Code keeps it, and as readT3Environment finds it under the HOME.
+  if (t3) {
+    mkdirSync(path.join(w.h, '.t3/userdata'), { recursive: true });
+    writeFileSync(path.join(w.h, '.t3/userdata/environment-id'), `${ENVIRONMENT}\n`);
+  }
+  return { ...w, app, key: repoKeyOf(app), clock: fakeClock(NOW) };
+}
+
+type Inside = { cwd?: string; env?: NodeJS.ProcessEnv; store?: (opened: LedgerStore) => LedgerStore };
+
+/** Runs `work` as a command of `w` does: in `cwd`, with `env` added, on a fresh open of its store, which `store` may wrap, by its clock. */
+export function inside<T>(w: World, { cwd = w.h, env = {}, store: wrap = (opened) => opened }: Inside, work: (context: Context) => T): T {
+  return inRun({ env: { ...commandEnv(w.h), ...env }, console: new Console(new Collected()), clock: w.clock }, () => {
+    const store = wrap(memoryStore({ home: w.h, hostLabels: true }));
+    try {
+      return work({ paths: ledgerPaths(w.h), cwd, store });
+    } finally {
+      store.close?.();
+    }
+  });
+}
+
+/** Names `main` as this machine's checkout of the repo `key` in its host record. */
+export const recordCheckout = (w: World, key: string, main: string): void => void inside(w, {}, ({ store }) => addRepoToThisHost(store, w.h, [], [key, main]));
+
+/** The ledger of `slug` in the repo `key`, active first. */
+export function ledgerOf(w: World, slug: string, key = w.key): Ledger {
+  const stored = w.store.active.read(key, slug) ?? w.store.backlog.read(key, slug) ?? assert.fail(`no ledger ${slug} in ${key}`);
+  return parseLedger(stored.text);
+}
+
+/** Records `thread` and `environment`, or none, on the backlog ledger of the parent `slug`, as its arrival does. */
+export function recordParentThread(w: World, slug: string, thread: string, environment: string | undefined, key = w.key): void {
+  const bullet = (name: string, value: string | undefined) => (text: string): string => setLocationBullet(text, name, value) ?? assert.fail(`${slug} has no ## Location`);
+  assert.ok(w.store.backlog.update(key, slug, (text) => bullet('environment', environment)(bullet('thread', thread)(text))));
+}
+
+/** Gives the live or backlog ledger of `slug` the start block `start`. */
+export function seedStart(w: World, slug: string, start: Start, key = w.key): void {
+  const write = (text: string): string => setLocationBullet(text, 'start', startText(start)) ?? assert.fail(`${slug} has no ## Location`);
+  if (w.store.active.has(key, slug)) assert.ok(w.store.active.update(key, slug, write));
+  else assert.ok(w.store.backlog.update(key, slug, write));
+}
+
+/** A start block of `w`'s clock: reserved now by `caller`, live for 10 minutes. */
+export const liveStart = (w: World, fields: Partial<Start> = {}): Start => {
+  const now = w.clock.now().getTime();
+  return { id: 'Live-1', state: 'reserved', host: w.store.host ?? assert.fail('no host'), caller: 'thread-other', since: new Date(now).toISOString(), expires: new Date(now + 10 * MINUTE).toISOString(), ...fields };
+};
+
+/** The JSON a `--json` run printed, after its exit 0. */
+export const jsonOf = (ran: Ran): Record<string, unknown> => JSON.parse(ok(ran)) as Record<string, unknown>;
+
+type FindAnswer = ReturnType<StartTaskT3['findStartThread']>;
+type SendAnswer = ReturnType<StartTaskT3['sendMessage']>;
+export type T3Calls = {
+  started: { project: string; message: string; key?: string; model?: ThreadModel }[];
+  looked: { project: string; id: string; since: string }[];
+  sent: { thread: string; message: string }[];
+};
+
+/** A t3 that notes each call: every start opens thread-<n>, the lookup finds what `find` gives, by default none, and a send gives what `send` gives, by default sent. */
+export function fakeT3({ find, send }: { find?: () => FindAnswer; send?: () => SendAnswer } = {}): StartTaskT3 & { calls: T3Calls } {
+  const calls: T3Calls = { started: [], looked: [], sent: [] };
+  return {
+    calls,
+    startThread: (project, message, opts = {}) => {
+      calls.started.push({ project, message, ...(opts.idempotencyKey === undefined ? {} : { key: opts.idempotencyKey }), ...(opts.model === undefined ? {} : { model: opts.model }) });
+      return { kind: 'started', threadId: `thread-${calls.started.length}` };
+    },
+    findStartThread: (project, id, since) => {
+      calls.looked.push({ project, id, since });
+      return find?.() ?? { kind: 'none' };
+    },
+    sendMessage: (thread, message) => {
+      calls.sent.push({ thread, message });
+      return send?.() ?? { kind: 'sent' };
+    },
+  };
+}

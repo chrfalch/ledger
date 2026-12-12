@@ -746,7 +746,11 @@ Within one event, the engine gives a hook the first value it read of a key
 again, even after a hook of a nested event wrote a newer one; the plugin
 tests show this [observed].
 
-On the machine that gets the task, the prompt is T3's relay line followed by
+A launch on this machine relays nothing: `launchOn` in `dispatch.ts` runs
+`ledger task start <slug>@<key>` (`startHere`), which opens the thread or
+goes on in this session. The one exception is a child a parent run starts,
+whose `--from` is its only parent link until LLP 0004's parent-signal child
+lands. On another machine, the prompt is T3's relay line followed by
 exactly `/ledger:go <slug>@<key> --here`, with `--from <thread>@<environment>`
 after it for a child a parent run started. `relayedHere` in
 `dispatch.ts` reads `<slug>@<key>` and the `--from`, and `approveRelayedHere` sets
@@ -814,10 +818,10 @@ handler puts `parentRunInT3` before go.md, typed or through the Skill tool,
 so the agent asks any machine question in that turn and keeps the rules for
 the children's questions. A run that fails, or has no child to start and
 none running, answers with text alone. `ledger go --from` records
-`- started by:` in the child's Location, and `ledger session --json` gives
-it as `startedBy`. A `ledger go` without
-`--from` removes that bullet, so a task the operator takes over no longer
-sends its questions to the thread that started it. The "Take over" retry
+`- started by:` in the child's Location only when it has none, and
+`ledger session --json` gives it as `startedBy`. A go never removes that
+bullet, so a re-run keeps the first parent (LLP 0004, "Parent signal"). The
+"Take over" retry
 of a held child keeps the `--from` of the go that found it held, in the
 same session (`heldTask.from` in `mods/ledger/hooks/register.ts`). The add-on's
 `AskUserQuestion` hook in such a child sends the questions to that thread
@@ -835,7 +839,8 @@ stop, so go switches here as before. In a T3 thread, a parent never reaches
 with children with a text that says where to run `/ledger:go <parent>`.
 Any other run goes to `offerNewThread`, which stops it every time. It runs
 the pick as `offerMachine` does, but a pick of this machine launches too:
-`hereSite` gives this machine's T3 project of the task's repo. The offer
+`hereSite` gives this machine's T3 project of the task's repo, and the
+launch to it runs `ledger task start`, as above. The offer
 holds that site in `newThread.here`, and go.md gets a `new-thread:` line
 after `dispatch:`, then `reason:` when the pick has an `askReason`. The
 `skill.prompt` handler then puts `DISPATCH_NEW_THREAD_IN_T3` before go.md.
@@ -1491,16 +1496,19 @@ the queued run is not yet checked in T3 [inferred]. Whether T3 shows the
 core's log line is not yet checked [inferred].
 
 For `/ledger:go`, `startGo` in `register.ts` runs
-`ledger go <slug> --session <id>` before the prompt expands. It arms the clear
-only when that succeeds, or when the slug names a task that does not exist
-yet. A task that started in another repo returns before the clear is armed.
-`go.md` runs `ledger go` itself only for a task that does not exist yet,
-after `ledger task new`. When either of the two exits 6, `go.md` asks the
-operator with a question that offers "I fixed it" (`FIXED_IT_OPTION` in
-`ledger.ts`). Before that box shows, the `AskUserQuestion` handler in
-`register.ts` drops the clear armed for the new task, so no new session
-starts the task before the operator answers. Any other failure of that
-`ledger go` still clears, and the next session tries again.
+`ledger go <slug> --session <id>` before the prompt expands. With a session,
+`ledger go` starts the task through `startTask` (LLP 0004). A `started` or
+`starting` answer means the task's work thread runs it: `startGo` says where,
+and arms nothing. It arms the clear when `ledger go` goes on in place, or
+when the slug names a task that does not exist yet. A task that started in
+another repo returns before the clear is armed.
+
+For a task that does not exist yet, `go.md` runs one
+`ledger task start --new`. A `Bash` hook in `register.ts` reads its answer.
+Only `in place` keeps the clear armed. Any other answer, or a failure, drops
+it, as the queued `go <slug>` would only resume, so the session stays as it
+was. When that start exits 6, `go.md` asks the operator with a question
+that offers "I fixed it" (`FIXED_IT_OPTION` in `ledger.ts`).
 
 Before `ledger go`, `startGo` writes `ledger.goStart` with phase `start`
 and reads it back. Another mod's
@@ -1587,10 +1595,13 @@ take minutes. Its line says that the packages come back on the next
 `ledger go`.
 
 **A task in another repo.** When `/ledger:go` names a task of another repo,
-`ledger go` starts it in that repo, and the plugin does not clear. Its message
-gives the worktree, and says to send a subagent there by its absolute path, or
-to open a session there and type `go <slug>` (`startedElsewhereMessage` in
-`ledger.ts`).
+the session runs outside its checkout. So `startTask` opens the task's work
+thread in that checkout, or refuses with no T3 here and names the checkout
+to open a session in (LLP 0004, "Where the work runs"). The plugin does not
+clear. A resume or take-over of such a task still goes on in that repo in
+this process. Its message gives the worktree, and says to send a subagent
+there by its absolute path, or to open a session there and type `go <slug>`
+(`startedElsewhereMessage` in `ledger.ts`).
 
 **Writing a task never starts it.** `/ledger:task` only writes the task
 (`mods/ledger/commands/task.md`, D81 in LLP 0001). This is so with or without
@@ -1600,6 +1611,40 @@ Decisions that names the new task. `/ledger:go <slug>` starts the task.
 `/ledger:task <request> --start` writes the task, then runs
 `/ledger:go <slug>@<key> --new-thread`, with the key `ledger task new` printed
 on its `repo:` line. `tests/ledger-task-command.test.ts` pins this.
+
+**Starting a task.** `startTask` in `tools/ledger/start-task.ts` is the one
+code that starts a task (LLP 0004). `ledger task start` calls it, and with
+`--new` it writes the task to the store first (`createBacklogTask`). The
+target is this machine only. A plan made from the store and this machine
+alone comes first, so a start it can tell will be refused writes and clones
+nothing. The start then reserves the task with a `start` block
+(`reserveStart` in `tools/ledger/start-reservation.ts`). When the caller's
+session sits in the task's checkout and holds no other task, the task goes
+on in place: `arriveAt` runs `goTask` and marks the start arrived. Else
+`launchStart` opens one T3 thread in that checkout, with the checkout path
+as its project. Its first message is `go <slug>@<key> #start:<id>`. A
+parent's start goes to the parent's own thread as a message instead. The
+result is one status: `started`, `in-place`, `starting`, `asks` or
+`refused`. It asks only when the repo is unclear: a repo name or a slug that
+fits several repos. A new task and its start block are two store writes.
+
+The hidden `ledger task arrive` carries a start on (`arriveTask`). With
+`--start <id>`, it pulls for up to 30 s until the store holds that start,
+live and reserved for this machine, then checks that the session sits in
+the task's checkout and runs `arriveAt`. With `--resume`, it claims an
+active task this session holds, or one `--from` handed over at a clear
+point, and gives its worktree.
+
+`ledger go` and `ledger task go` call `goStart`. With no session and no T3
+thread, as at a terminal, it runs `goTask` as before. A resume, a takeover,
+a parent and a task moved here go on as before too (`goPicked`). Any other
+go starts through `startTask`: a question exits 6, and a refusal exits 1.
+
+ledger-t3 denies a model's `t3_thread_launch` or `t3_thread_send`, and a
+Bash `t3 thread start` or `send`, whose message holds a `#start:` id
+(`START_LAUNCH_REFUSED` in `mods/ledger-t3/hooks/instructions.ts`). Only
+`ledger task start` sends one. The guards stop a model by mistake; a
+wrapper that hides the call still gets past them.
 
 **Commands answered as text.** The plugin answers `/ledger:all` with
 `ledger list --archived`, `/ledger:archive` with `ledger task archive`, and
@@ -1613,9 +1658,16 @@ gets the same text (`answerOf` in `register.ts`). The T3 add-on answers
 (`tools/ledger/claims.ts`, [LLP 0001
 section 5.4](0001-ledger-workflow.plan.md#54-claims)). `ledger go --session`
 claims the task when it is in the repo the command runs in; a task of another
-repo is not claimed, as the session stays in its own repo. A `go <slug>`
-prompt claims with `ledger task claim`; when that exits 6, the prompt gets a
-line that asks the operator, as for a held task. Each turn end marks the session's
+repo is not claimed, as the session stays in its own repo. A go prompt
+carries on with `ledger task arrive` (`goAtPrompt` in `register.ts`): a
+start's first message with `--start <id>`, any other `go <name>` with
+`--resume`. The hook then adds the worktree to enter as context
+(`carriedOnMessage` in `ledger.ts`), so the model's only step is
+`EnterWorktree`. When a resume finds nothing to resume, the operator's own
+typed `go` starts the task with `ledger task start`. A `go` another session's
+agent sent, or the one that ends a clear point, only resumes. When the
+arrival exits 6, the prompt gets a line that asks the operator, as for a
+held task. Each turn end marks the session's
 claims active, and a clear releases them. A mark that exits 6 is not tried
 again in that session: the operator sees its message once, and the next
 `go <slug>` prompt that claims a task starts the marks again (`touchStopped`
@@ -1623,7 +1675,7 @@ in `register.ts`). A release can fail, so before an
 armed `/ledger:go` clears, `register.ts` writes the state key `handover`: the
 task's slug and the session `from` that claimed it. The new session's first
 `go <slug>` prompt reads and empties it, and for that slug runs
-`ledger task claim --from <from>`, which takes that session's claim over with
+`ledger task arrive <slug> --resume --from <from>`, which takes that session's claim over with
 no held question. A T3 queued run (see Clearing the session) gets no clear,
 so the turn end does the same release and writes the same `handover` itself.
 The queued run then sends its `go <slug>`. That the release comes first is

@@ -9,7 +9,7 @@ import { byCodeUnit, type LedgerStore } from './store.js';
 const storedRepos = (store: LedgerStore): string[] => [...store.backlog.repos(), ...store.active.repos(), ...store.archive.repos(), ...store.aliases.read().values()];
 
 /** Every repo the store knows, by its ledgers, aliases or a host record, each by its current key, sorted. */
-function knownRepos(store: LedgerStore): string[] {
+export function knownRepos(store: LedgerStore): string[] {
   const aliases = store.aliases.read();
   const hosted = store.hosts.list().flatMap(({ repos }) => Object.keys(repos));
   return [...new Set([...storedRepos(store), ...hosted].map((key) => aliases.get(key) ?? key))].sort(byCodeUnit);

@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { done, ledgerOf, MAIN, ran, refused, session, task, turnEnd, world, worktreeOf } from './fake-ledger.test-helper'
-import { CLEAR_POINT_OPTION, clearPointReminder, heldMessage, TAKE_OVER_UNPICKED, typedOnlyMessage } from './ledger'
+import { carriedOnMessage, CLEAR_POINT_OPTION, clearPointReminder, heldMessage, TAKE_OVER_UNPICKED, typedOnlyMessage } from './ledger'
 
 const CWD = worktreeOf('epic')
 const SESSION = `session ${CWD} --json`
@@ -11,10 +11,11 @@ const MINUTE = 60_000
 const OTHER = { session: 'session-2', since: '2026-11-20T08:00:00Z', active: '2026-11-20T09:30:00Z' }
 const HELD_TEXT = 'held: session session-2 since 2026-11-20T08:00:00Z, active 2026-11-20T09:30:00Z'
 const held = ran(3, JSON.stringify({ ok: false, error: HELD_TEXT, held: OTHER }))
-const claimed = (slug: string) => done({ slug, ledger: ledgerOf(slug), claim: { session: 'session-1', since: '2026-11-20T10:00:00Z', active: '2026-11-20T10:00:00Z' } })
+const claimed = (slug: string) => done({ status: 'arrived', slug, repo: 'repo', worktree: worktreeOf(slug) })
+const carried = (slug: string) => carriedOnMessage({ slug, repo: 'repo', worktree: worktreeOf(slug) })
 
-const claim = (slug: string) => `task claim ${slug} --session session-1 --json`
-const claimArgv = (slug: string) => ['task', 'claim', slug, '--session', 'session-1', '--json']
+const claim = (slug: string) => `task arrive ${slug} --resume --session session-1 --json`
+const claimArgv = (slug: string) => ['task', 'arrive', slug, '--resume', '--session', 'session-1', '--json']
 const touchAllArgv = (id = 'session-1') => ['task', 'touch', '--all', '--session', id, '--json']
 const releaseAllArgv = (id = 'session-1') => ['task', 'release', '--all', '--session', id]
 const TOUCH_ALL = touchAllArgv().join(' ')
@@ -33,7 +34,7 @@ test('a go <slug> prompt claims the task for this session and passes the prompt 
 
   expect(w.argvs()).toEqual([claimArgv('epic')])
   expect(w.events).toEqual(['submit:   go epic\n'])
-  expect(w.reminders).toEqual([])
+  expect(w.reminders).toEqual([carried('epic')])
 })
 
 test('a go <slug> prompt for a task another session holds asks, with three options, before any work', async ($, on) => {
@@ -112,7 +113,7 @@ test('a go <slug> prompt that claims the task still carries the clear-point offe
   await $.turn.complete(turnEnd)
   await $.prompt.submit({ text: 'go kid' })
 
-  expect(w.reminders).toEqual([clearPointReminder(120)])
+  expect(w.reminders).toEqual([carried('kid'), clearPointReminder(120)])
 })
 
 test('a claim that fails for another reason passes the prompt on with a line that says why', async ($, on) => {
@@ -690,7 +691,7 @@ test('a session in task epic that finds kid held and stops touches and releases 
   await $.command.run({ command: 'ledger:close', args: '' })
   await $.turn.complete(turnEnd)
 
-  expect(w.argvs().filter(argv => argv[0] === 'task' && argv[1] !== 'claim' && argv[1] !== 'meter' && argv[1] !== 'question')).toEqual([touchAllArgv(), releaseAllArgv()])
+  expect(w.argvs().filter(argv => argv[0] === 'task' && argv[1] !== 'arrive' && argv[1] !== 'meter' && argv[1] !== 'question')).toEqual([touchAllArgv(), releaseAllArgv()])
   expect(w.events.at(-1)).toBe('clear')
 })
 
@@ -728,11 +729,11 @@ for (const [from, cwd, sessionReply] of [
   })
 }
 
-const handOver = (slug: string) => `task claim ${slug} --session session-2 --from session-1 --json`
+const handOver = (slug: string) => `task arrive ${slug} --resume --from session-1 --session session-2 --json`
 
 test('after an armed /ledger:go clears with its release failed, the new session takes the live claim over from the old one with no held question, once', async ($, on) => {
   const heldByOld = ran(3, JSON.stringify({ ok: false, error: 'held: session session-1', held: { ...OTHER, session: 'session-1' } }))
-  const plainClaim = 'task claim kid --session session-2 --json'
+  const plainClaim = 'task arrive kid --resume --session session-2 --json'
   const w = world(
     on,
     { [SESSION]: session(CWD, task('epic')), 'go kid --session session-1 --json': started('kid'), ...autoPrune, [RELEASE_ALL]: ran(1, '', 'release broke'), [handOver('kid')]: claimed('kid'), [plainClaim]: heldByOld },
@@ -743,13 +744,13 @@ test('after an armed /ledger:go clears with its release failed, the new session 
   await $.command.run({ command: 'ledger:go', args: 'kid' })
   await $.turn.complete(turnEnd)
   expect(w.events).toEqual(['clear', 'submit: go kid'])
-  expect(w.reminders).toEqual([])
+  expect(w.reminders).toEqual([carried('kid')])
 
   w.reply(plainClaim, claimed('kid'))
   await $.prompt.submit({ text: 'go kid' })
-  expect(w.argvs().filter(argv => argv[1] === 'claim')).toEqual([
-    ['task', 'claim', 'kid', '--session', 'session-2', '--from', 'session-1', '--json'],
-    ['task', 'claim', 'kid', '--session', 'session-2', '--json'],
+  expect(w.argvs().filter(argv => argv[1] === 'arrive')).toEqual([
+    ['task', 'arrive', 'kid', '--resume', '--from', 'session-1', '--session', 'session-2', '--json'],
+    ['task', 'arrive', 'kid', '--resume', '--session', 'session-2', '--json'],
   ])
 })
 
@@ -775,14 +776,14 @@ test('a go <slug> prompt for another task than the armed one claims without --fr
   await $.command.run({ command: 'ledger:go', args: 'kid' })
   await $.turn.complete(turnEnd)
   w.newSession('session-2')
-  w.reply('task claim other --session session-2 --json', claimed('other'))
-  w.reply('task claim kid --session session-2 --json', claimed('kid'))
+  w.reply('task arrive other --resume --session session-2 --json', claimed('other'))
+  w.reply('task arrive kid --resume --session session-2 --json', claimed('kid'))
   await $.prompt.submit({ text: 'go other' })
   await $.prompt.submit({ text: 'go kid' })
 
-  expect(w.argvs().filter(argv => argv[1] === 'claim')).toEqual([
-    ['task', 'claim', 'other', '--session', 'session-2', '--json'],
-    ['task', 'claim', 'kid', '--session', 'session-2', '--json'],
+  expect(w.argvs().filter(argv => argv[1] === 'arrive')).toEqual([
+    ['task', 'arrive', 'other', '--resume', '--session', 'session-2', '--json'],
+    ['task', 'arrive', 'kid', '--resume', '--session', 'session-2', '--json'],
   ])
 })
 

@@ -123,6 +123,7 @@ import {
   type PruneReport,
 } from './worktrees.js';
 import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedCheckout, storedRepo, taskRef, taskRefByKey, theTask, type Task } from './tasks.js';
+import { arriveResultText, arriveTask, goContext, goStart, isGoResult, startResultText, startTask, type StartTarget } from './start-task.js';
 import { archiveView, listView, parentView, writtenBranch, type ArchiveRow } from './views.js';
 import {
   blockTask,
@@ -137,7 +138,6 @@ import {
   editTask,
   editText,
   goTarget,
-  goTask,
   goText,
   markMergedDone,
   orderChildren,
@@ -342,7 +342,8 @@ class NoCheckoutHere extends Failure {}
  * which another machine may have written as the path of its own checkout, this machine's checkout of the repo whose
  * ledger of `slug` names it (D65).
  */
-function repoHere({ cwd, paths, store }: Context, slug: string, repo: string, { labels, readOnly }: { labels: boolean; readOnly: boolean }): GoRepo | undefined {
+function repoHere(context: Context, slug: string, repo: string, { labels, readOnly }: { labels: boolean; readOnly: boolean }): GoRepo | undefined {
+  const { cwd, paths, store } = context;
   const [key] = isRepoKey(repo) ? namedRepos(store, repo, mainCheckout(cwd), { labels }) : [];
   if (key !== undefined) {
     const tasks = findTasks(store);
@@ -357,7 +358,7 @@ function repoHere({ cwd, paths, store }: Context, slug: string, repo: string, { 
     if (task !== undefined && (!task.elsewhere || arriving)) {
       if (readOnly) throw new NoCheckoutHere(`${slug} is a task of the repo ${key}, which has no checkout on this machine. ledger go ${slug}@${key} clones it.`, 3);
       // checkoutForGo clones nothing for a folder-name key, so there is no clone to save.
-      if (!isFolderName(stored.keys[0])) checkBeforeClone(store, tasks, task);
+      if (!isFolderName(stored.keys[0])) checkBeforeClone(context, tasks, task);
       const clone = checkoutForGo(store, paths.home, slug, stored);
       if (clone !== undefined) return clone;
     }
@@ -452,6 +453,7 @@ const JSON_HELP = 'print one JSON object: {"ok":true,...} or {"ok":false,"error"
 const PR_CHECK_HELP = 'do not ask GitHub about PRs, and so never mark a task done';
 const sessionOption = (): Option => new Option('--session <id>', 'the Claude Code session; by default $CLAUDE_CODE_SESSION_ID');
 const ACTIVE_SLUG = 'the active task in this repo, or <slug>@<path> for the repo at <path>; by default the task of the worktree you are in';
+const CLAIMED_SLUG = 'the active task in this repo, <slug>@<key> for the repo of that key, or <slug>@<path> for the repo at <path>; by default the task of the worktree you are in';
 const repeated = (value: string, previous: string[] = []): string[] => [...previous, value];
 const REQUIREMENT_HELP = 'xcode>=<version> or xcode=<version>, such as xcode>=27.3';
 const labelOption = (description: string): Option => new Option('--label <label>', description).argParser(repeated);
@@ -610,13 +612,15 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .option('--repo <repo>', "start the task of another repo: the path of a folder in its checkout, or its key, alias or label, which names this machine's checkout of it; a path that is no checkout here may be another machine's, which a ledger of the task names")
       .addOption(sessionOption())
       .option('--take-over', "take the claim over from the session that holds it live, and go on")
-      .option('--from <thread>@<environment>', 'the T3 thread, and its T3 environment, that starts the task, as a parent does; recorded as "- started by:" in its ledger; a go without it drops that bullet')
+      .option('--from <thread>@<environment>', 'the T3 thread, and its T3 environment, that starts the task, as a parent does; recorded as "- started by:" in its ledger when it has none, and a bullet it has stays')
       .option('--json', JSON_HELP)
       .action((name: string, { repo, session, takeOver = false, from }: { repo?: string; session?: string; takeOver?: boolean; from?: string }) => {
         const startedBy = from === undefined ? undefined : (parseThreadAt(from) ?? fail(`--from ${from} is not <thread>@<environment>, such as --from T1@E1: a T3 thread id and its environment id, joined by @.`, 2));
         const { slug, atRepo } = slugAndRepo(name, repo);
         const named = atRepo ?? repo;
-        const started = goTask(context, slug, named === undefined ? undefined : goRepo(context, slug, named, { asKey: atRepo !== undefined }), { session: knownSession(session), takeOver, startedBy });
+        const checkout = named === undefined ? undefined : goRepo(goContext(context, session), slug, named, { asKey: atRepo !== undefined });
+        const started = goStart(context, slug, checkout, { session, takeOver, ...(startedBy === undefined ? {} : { from: startedBy }) });
+        if (!isGoResult(started)) return show(started, startResultText);
         warn(started.warnings);
         if (json) printJson(realMains(started));
         else print(goText(context, started));
@@ -741,11 +745,55 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .action((slug: string, requires: string[]) => show(setRequirements(context, slug, requires), requirementsText));
   goCommand(taskGroup.command('go'));
   taskGroup
+    .command('start')
+    .description(
+      'Start a task on this machine, the one way to start one: a new task with --new, or the task or parent <slug>[@<repo>] names. It reserves the task, then goes on in this session when the session runs in the checkout of the task\'s repo and holds no other task, else opens one T3 thread in that checkout whose first message is "go <slug>@<key> #start:<id>". A repo this machine has no checkout of is cloned first. It gives one status, each with exit 0: started, in-place, starting (another start of the task is under way), asks (one question, with its options) or refused (with the reason). A failure, such as a slug a new task cannot take, a failed clone or a failed package install, exits non-zero as ledger go does, with its error; exit 6 when a person must act first.',
+    )
+    .argument('[task]', 'the task or parent: <slug>, searched in every repo, or <slug>@<repo>, with the repo as --repo names it')
+    .option('--new', 'write a new backlog task to the store first, by --slug, --goal, --design-refs, --repo, --kind and --label, as ledger task new does')
+    .option('--slug <slug>', 'with --new, the slug of the new task')
+    .option('--goal <text>', 'with --new, one paragraph: the problem, then what done looks like')
+    .option('--design-refs <n,n>', 'with --new, the LLP numbers for the "- design refs:" line, comma-separated')
+    .option('--repo <name>', 'with --new, the repo of the new task: its key, an old key, the last part of its key or its label, ignoring case; a name of several repos asks which, and so does no --repo, among every repo the ledger knows')
+    .option('--kind <kind>', `with --new, the kind of task: ${KINDS}; code by default`)
+    .addOption(labelOption('with --new, a label for the task; repeat it for each label'))
+    .addOption(new Option('--provider <id>', 'the T3 provider instance a thread it opens runs with, with --model').hideHelp())
+    .addOption(new Option('--model <slug>', 'the model a thread it opens runs with, with --provider').hideHelp())
+    .addOption(sessionOption())
+    .option('--json', 'print one JSON object: {"ok":true,"status":"started"|"in-place"|"starting"|"asks"|"refused",...}; started has slug, repo, host, project, thread and start, in-place slug, repo, start and worktree, or parent: true for a parent, starting slug, repo and host, asks question and options, refused reason')
+    .action((name: string | undefined, { new: isNew = false, slug, goal, designRefs, repo, kind, label, session, provider, model }: { new?: boolean; slug?: string; goal?: string; designRefs?: string; repo?: string; kind?: string; label?: string[]; session?: string; provider?: string; model?: string }) => {
+      if ((provider === undefined) !== (model === undefined)) fail('ledger task start takes --provider and --model together, as t3 thread start does.', 2);
+      let target: StartTarget;
+      if (isNew) {
+        if (name !== undefined) fail(`--new takes the slug of the new task from --slug, not ${name}.`, 2);
+        target = { new: { slug: slug ?? fail('--new needs --slug <slug>.', 2), goal, designRefs, repo, kind, label } };
+      } else {
+        if (name === undefined) fail('ledger task start needs <slug>[@<repo>], or --new --slug <slug>.', 2);
+        if ([slug, goal, designRefs, repo, kind, label].some((given) => given !== undefined)) fail(`--slug, --goal, --design-refs, --repo, --kind and --label go with --new. Name the repo of ${name} as <slug>@<repo>.`, 2);
+        target = { name };
+      }
+      show(startTask(context, target, { session, ...(provider === undefined || model === undefined ? {} : { model: { provider, model } }) }), startResultText);
+    });
+  taskGroup
+    .command('arrive', { hidden: true })
+    .description('Carry a start on in this session, as the prompt hook and ledger task start do: --start <id> needs a live start of this machine with that id, and gives the worktree to enter; --resume goes on with an active task this session holds, or that --from handed it at a clear point.')
+    .argument('<task>', '<slug>@<key>: the task, and the key of its repo; with --resume, a bare <slug> names the one active task of that slug in the store')
+    .option('--start <id>', 'the start id of the first message, "#start:<id>"; waits up to 30 s for it to reach this machine')
+    .option('--resume', 'go on with an active task this session holds; one another session holds live exits 3 with its claim, as ledger task claim does')
+    .option('--from <session>', 'with --resume, the session that handed the task over at a clear point')
+    .addOption(sessionOption())
+    .option('--json', 'print one JSON object: {"ok":true,"status":"arrived"|"refused",...}; arrived has slug, repo and worktree, or parent: true for a parent, refused reason')
+    .action((name: string, { start, resume = false, from, session }: { start?: string; resume?: boolean; from?: string; session?: string }) => {
+      if ((start === undefined) === !resume) fail('ledger task arrive takes one of --start <id> and --resume.', 2);
+      if (start !== undefined && from !== undefined) fail('--from goes with --resume only.', 2);
+      show(arriveTask(context, name, start === undefined ? { resume: true, ...(from === undefined ? {} : { from }) } : { start }, { session }), arriveResultText);
+    });
+  taskGroup
     .command('claim')
     .description(
       'Mark an active task as worked on by this session: a "- claim:" line under ## Location. A claim with no activity for "claimExpiryMinutes" in ~/.claude/ledger-settings.json, 120 by default, has expired. Exits 3, with nothing changed, while another session holds a live claim.',
     )
-    .argument('[slug]', ACTIVE_SLUG)
+    .argument('[slug]', CLAIMED_SLUG)
     .addOption(sessionOption())
     .option('--take-over', 'take the claim over from the session that holds it')
     .option('--from <id>', 'take the claim over from session <id> only, live or expired, as a session does from the one it continues after a /clear')
@@ -756,7 +804,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   taskGroup
     .command('touch')
     .description("Mark this session's live claim on a task active now, once it was last marked 15 minutes ago or more. Any other claim, or none, stays as it is.")
-    .argument('[slug]', ACTIVE_SLUG)
+    .argument('[slug]', CLAIMED_SLUG)
     .addOption(sessionOption())
     .option('--all', 'mark every live claim of this session on an active task of this repo; prints one touched <slug> line each')
     .option('--json', JSON_HELP)
@@ -767,7 +815,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   taskGroup
     .command('release')
     .description("Remove this session's claim on a task, live or expired. Any other claim, or none, stays as it is.")
-    .argument('[slug]', ACTIVE_SLUG)
+    .argument('[slug]', CLAIMED_SLUG)
     .addOption(sessionOption())
     .option('--all', 'remove every claim of this session, live or expired, from the active tasks of this repo; prints one released <slug> line each')
     .option('--json', JSON_HELP)

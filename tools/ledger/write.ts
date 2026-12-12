@@ -110,7 +110,11 @@ import {
 } from './tasks.js';
 
 type Ref = Required<TaskRef>;
-export type Context = { paths: LedgerPaths; cwd: string; store: LedgerStore };
+/**
+ * `beforeClone`, when set, runs as checkBeforeClone does, right before `ledger go` clones the repo of `task`, and throws
+ * to refuse the clone, as a start through startTask does when its plan is refused.
+ */
+export type Context = { paths: LedgerPaths; cwd: string; store: LedgerStore; beforeClone?: (task: Task, tasks: Task[]) => void };
 
 /** A Context for work that the folder a command runs in plays no part in. */
 export type StoreContext = Omit<Context, 'cwd'>;
@@ -377,7 +381,7 @@ export type TaskOptions = { goal?: string; designRefs?: string; kind?: string; l
 /** The content of a new task, read and checked from the options of `ledger task new`. */
 export type TaskFields = { goal?: string; refs?: string; kind: Kind; labels: string[]; requires: string[] };
 
-function taskFields({ goal, designRefs: refs, kind = 'code', label = [], requires = [] }: TaskOptions): TaskFields {
+export function taskFields({ goal, designRefs: refs, kind = 'code', label = [], requires = [] }: TaskOptions): TaskFields {
   if (refs !== undefined && !/^\d+(?:,\d+)*$/.test(refs)) fail(`--design-refs takes LLP numbers, comma-separated, such as 3,12. "${refs}" is not.`);
   checkKind(kind);
   return { refs, kind, labels: labelsOf(label), requires: requirementsOf(requires), goal: goal === undefined ? undefined : goalText(goal) };
@@ -473,12 +477,18 @@ export function createTask(context: Context, slug: string | undefined, options: 
     target = newTaskRepo(context, repo);
     created = createBacklogTask(context, slug, target, fields, revive);
   }
-  const { named, start } = startCommand(cwd, slug, target);
-  if (current !== undefined) {
-    updateLedger(context, current, (text) => addDecision(text, `- New task ${named}: separate work, not part of this goal. ${start} starts it.`));
-    created.noted = current.file;
-  }
-  return { ...created, start };
+  return { ...created, ...noteNewTask(context, current, slug, target) };
+}
+
+/**
+ * Notes the new task `slug` of `target` in the Decisions of `current`, the task the command runs in, as separate work;
+ * the command that starts it from there, and the ledger noted.
+ */
+export function noteNewTask(context: Context, current: Task | undefined, slug: string, target: NewTaskRepo): { start: string; noted?: string } {
+  const { named, start } = startCommand(context.cwd, slug, target);
+  if (current === undefined) return { start };
+  updateLedger(context, current, (text) => addDecision(text, `- New task ${named}: separate work, not part of this goal. ${start} starts it.`));
+  return { start, noted: current.file };
 }
 
 /**
@@ -703,12 +713,15 @@ function requirementsHere(store: LedgerStore, slug: string, lines: RequiresLines
 }
 
 /**
- * refuseUnmet, before go clones the repo of `task` (D86), to save a needless clone. Only for a task with no children:
- * the child a parent starts may be one only the clone shows, and a wrong refusal is worse than a needless clone. goTask
- * checks the task it starts before its worktree, and alone warns of what it leaves unchecked, so the warning comes once.
+ * refuseUnmet, before go clones the repo of `task` (D86), to save a needless clone, then the context's beforeClone. Only
+ * for a task with no children: the child a parent starts may be one only the clone shows, and a wrong refusal is worse
+ * than a needless clone. goTask checks the task it starts before its worktree, and alone warns of what it leaves
+ * unchecked, so the warning comes once.
  */
-export function checkBeforeClone(store: LedgerStore, tasks: Task[], task: Task): void {
-  if (task.place === 'backlog' && namedChildren(task, tasks).length === 0) refuseUnmet(store, task.slug, task.ledger.location);
+export function checkBeforeClone({ store, beforeClone }: Context, tasks: Task[], task: Task): void {
+  if (task.place !== 'backlog' || namedChildren(task, tasks).length > 0) return;
+  refuseUnmet(store, task.slug, task.ledger.location);
+  beforeClone?.(task, tasks);
 }
 
 /** The task goTarget picked, the chain of tasks down to it from the one named, and its live ledger, if it has one. */
@@ -745,19 +758,18 @@ export function goTarget(context: Context, tasks: Task[], named: Ref, key: strin
 }
 
 /**
- * Starts a task, as /ledger:go does: a parent with a child still in the backlog starts that child instead, a backlog
- * task gets its worktree, a task with a worktree is only gone to. Then its parked status is removed and its parent marks
- * it started; a parent that cannot be marked is a warning, not a failure. A parent in the backlog with no child left
- * there fails, as there is nothing to start. The slug names a ledger that exists, so the reading rule applies. The task is
- * claimed for `session`; a task with a worktree that another session holds live is refused with Held, unless `takeOver`.
- * With no session known, or for a task of another repo than the one it runs in, nothing is claimed. A task of a repo
- * this machine knows no checkout of starts in the checkout checkoutForGo finds or clones. Last, the worktree's
- * packages are installed when it needs it; a failed install exits INSTALL_FAILED and keeps the started task, claim
- * included, so the same start installs again. `startedBy`, the T3 thread that starts the task, goes in its
- * `- started by:` Location bullet; a go without it drops that bullet, so a task the operator takes over no longer sends
- * its questions to the thread that started it.
+ * The task `ledger go` starts: `found`, its live ledger, `target`, the task and checkout it starts in, and `chain`, from
+ * the task named down to the child a parent starts instead. `repo` is the checkout go goes on in, which may be a clone of
+ * another repo it made; `movedFrom` the host that moved the task here.
  */
-export function goTask(context: Context, slug: string, repo: GoRepo | undefined, { session, takeOver = false, startedBy, pulled = false }: GoOptions = {}): GoResult {
+export type GoPick = { chain: Ref[]; found: Task; tasks: Task[]; repoOfNamed: RepoOf; repo: GoRepo | undefined; target: Ref; movedFrom?: string };
+
+/**
+ * The task `ledger go` starts for `slug` in `repo`, the checkout --repo named, if any, cloning the repo of a task of
+ * another repo this machine has no checkout of. Exit 2 for no task of the repo, 3 for a task of another repo, 1 for a
+ * retired task, as refuseMissing gives them.
+ */
+export function goPick(context: Context, slug: string, repo: GoRepo | undefined, pulled = false): GoPick {
   const { cwd, store } = context;
   if (!isReadableSlug(slug)) fail(notASlug(slug));
   const named = { slug, main: repo?.main ?? repoOf(cwd) };
@@ -776,11 +788,11 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
   }
   const { chain, picked, live, repoOfNamed } = goTarget(context, tasks, named, repo?.key);
   const others = live === undefined && repo === undefined ? tasksOfOtherRepos(tasks, picked) : [];
-  if (others.length === 1) checkBeforeClone(store, tasks, others[0]);
+  if (others.length === 1) checkBeforeClone(context, tasks, others[0]);
   const clone = live === undefined && repo === undefined ? cloneOfAnotherRepo(context, tasks, picked) : undefined;
   if (clone !== undefined) {
-    const started = goTask(context, picked.slug, clone, { session, takeOver, startedBy, pulled: pulled || pulls });
-    return chain.length === 0 ? started : { ...started, chain };
+    const inClone = goPick(context, picked.slug, clone, pulled || pulls);
+    return chain.length === 0 ? inClone : { ...inClone, chain };
   }
   const found = live ?? refuseMissing(store, tasks, picked);
   // The main and worktree a moved task's record names are those of the machine it left.
@@ -788,6 +800,28 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
   if (found.elsewhere && movedFrom === undefined) fail(notGoneHere(context, found));
   const target = repo === undefined && found.place === 'backlog' ? { slug: picked.slug, main: checkoutToStart(store, found, picked.main) } : picked;
   if (found.place === 'active' && movedFrom === undefined && (found.main === undefined || !samePath(found.main, target.main))) fail(takenText(target.slug, found.worktree, found.file));
+  return { chain, found, tasks, repoOfNamed, repo, target, ...(movedFrom === undefined ? {} : { movedFrom }) };
+}
+
+/**
+ * Starts a task, as /ledger:go does: a parent with a child still in the backlog starts that child instead, a backlog
+ * task gets its worktree, a task with a worktree is only gone to. Then its parked status is removed and its parent marks
+ * it started; a parent that cannot be marked is a warning, not a failure. A parent in the backlog with no child left
+ * there fails, as there is nothing to start. The slug names a ledger that exists, so the reading rule applies. The task is
+ * claimed for `session`; a task with a worktree that another session holds live is refused with Held, unless `takeOver`.
+ * With no session known, or for a task of another repo than the one it runs in, nothing is claimed. A task of a repo
+ * this machine knows no checkout of starts in the checkout checkoutForGo finds or clones. Last, the worktree's
+ * packages are installed when it needs it; a failed install exits INSTALL_FAILED and keeps the started task, claim
+ * included, so the same start installs again. `startedBy`, the T3 thread that starts the task, goes in its
+ * `- started by:` Location bullet when it has none; a bullet it has stays, whatever starts it again.
+ */
+export function goTask(context: Context, slug: string, repo: GoRepo | undefined, { pulled = false, ...options }: GoOptions = {}): GoResult {
+  return goPicked(context, goPick(context, slug, repo, pulled), options);
+}
+
+/** goTask for the task goPick picked, so that a caller that picked it already does not pick, or clone, again. */
+export function goPicked(context: Context, { chain, found, tasks, repoOfNamed, repo, target, movedFrom }: GoPick, { session, takeOver = false, startedBy }: Omit<GoOptions, 'pulled'> = {}): GoResult {
+  const { cwd, store } = context;
   if (found.place === 'backlog' || movedFrom !== undefined) {
     requirementsHere(store, found.slug, found.ledger.location, repo?.cloned === undefined ? undefined : `The clone ${repo.main} stays, and no worktree was made.`);
   }
@@ -813,10 +847,8 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
   const { location } = parseLedger(active.read(record.repo, record.name)?.text ?? fail(`The ledger ${place.ledger} is gone.`));
   const parked = parkedOf(location);
   if (parked !== undefined) updateActive(context, record, unpark);
-  updateActive(context, record, (text) => {
-    const recorded = setLocationBullet(text, 'started by', startedBy === undefined ? undefined : `${startedBy.thread}@${startedBy.environment}`);
-    return recorded === text ? undefined : recorded;
-  });
+  // @ref LLP 0004#parent-signal-started-by — written once, when the task has none; resumes and re-runs keep it.
+  if (startedBy !== undefined && location.startedBy === undefined) updateActive(context, record, (text) => setLocationBullet(text, 'started by', `${startedBy.thread}@${startedBy.environment}`));
   const warnings: string[] = [];
   let marked: GoResult['marked'];
   const parentLine = location.parent;
