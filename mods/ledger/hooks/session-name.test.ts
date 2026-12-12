@@ -40,10 +40,86 @@ test('D43: a session that enters another task\'s worktree without a clear is ren
   const w = world(on, ownTasks, { cwd: A })
 
   await $.turn.complete(turnEnd)
-  w.enterWorktree(B)
+  await $.tool.call({ tool: 'EnterWorktree', path: B })
   await $.turn.complete(turnEnd)
 
   expect(renames(w.events)).toEqual(['rename: alpha', 'rename: beta'])
+})
+
+test('a session in the main checkout that cds into a task\'s worktree keeps its name', async ($, on) => {
+  const w = world(on, { ...ownTasks, [sessionAt(MAIN)]: session(MAIN, undefined, [task('alpha')]) }, { cwd: MAIN })
+
+  await $.turn.complete(turnEnd)
+  w.enterWorktree(A)
+  await $.turn.complete(turnEnd)
+
+  expect(renames(w.events)).toEqual([])
+})
+
+test('a session that started in a task\'s worktree and cds into another task\'s worktree keeps its name', async ($, on) => {
+  const w = world(on, ownTasks, { cwd: A })
+
+  await $.turn.complete(turnEnd)
+  w.enterWorktree(B)
+  await $.turn.complete(turnEnd)
+
+  expect(renames(w.events)).toEqual(['rename: alpha'])
+})
+
+test('a session that entered a task\'s worktree and cds into a folder inside it is named after that task', async ($, on) => {
+  const inA = `${A}/mods`
+  const w = world(on, { ...ownTasks, [sessionAt(MAIN)]: session(MAIN, undefined, [task('alpha')]), [sessionAt(inA)]: session(inA, task('alpha')) }, { cwd: MAIN })
+
+  await $.turn.complete(turnEnd)
+  await $.tool.call({ tool: 'EnterWorktree', path: A })
+  w.enterWorktree(inA)
+  await $.turn.complete(turnEnd)
+
+  expect(renames(w.events)).toEqual(['rename: alpha'])
+})
+
+test('a session that starts in a folder inside a task\'s worktree is named after that task', async ($, on) => {
+  const inA = `${A}/mods`
+  const w = world(on, { ...ownTasks, [sessionAt(inA)]: session(inA, task('alpha')) }, { cwd: inA })
+
+  await $.turn.complete(turnEnd)
+
+  expect(renames(w.events)).toEqual(['rename: alpha'])
+})
+
+test('a session whose subagent enters a task\'s worktree keeps its name', async ($, on) => {
+  const w = world(on, { ...ownTasks, [sessionAt(MAIN)]: session(MAIN, undefined, [task('alpha')]) }, { cwd: MAIN })
+
+  await $.turn.complete(turnEnd)
+  await $.tool.call({ tool: 'EnterWorktree', path: A, agentId: 'a1' })
+  await $.turn.complete(turnEnd)
+
+  expect(renames(w.events)).toEqual([])
+})
+
+for (const [name, answer] of [['errors', { isError: true }], ['is denied', { deny: 'no worktree' }]] as const) {
+  test(`an EnterWorktree that ${name} does not let a later cd into that worktree rename the session`, async ($, on) => {
+    const w = world(on, { ...ownTasks, [sessionAt(MAIN)]: session(MAIN, undefined, [task('alpha')]) }, { cwd: MAIN })
+    w.answerEnterWorktree(answer)
+
+    await $.turn.complete(turnEnd)
+    await $.tool.call({ tool: 'EnterWorktree', path: A })
+    w.enterWorktree(A)
+    await $.turn.complete(turnEnd)
+
+    expect(renames(w.events)).toEqual([])
+  })
+}
+
+test('a session that claimed a task and cds into another task\'s worktree keeps the claim\'s name', async ($, on) => {
+  const w = world(on, { ...ownTasks, [sessionAt(MAIN)]: session(MAIN, undefined, [task('alpha'), task('beta')]), 'task claim beta --session session-1 --json': claimed('beta', 'session-1') }, { cwd: MAIN })
+
+  await $.prompt.submit({ text: 'go beta' })
+  await $.turn.complete(turnEnd)
+  w.enterWorktree(A)
+  await $.turn.complete(turnEnd)
+
+  expect(renames(w.events)).toEqual(['rename: beta'])
 })
 
 test('D43: a session in the main checkout that claimed a task with go <slug> is named after it at the turn end', async ($, on) => {
@@ -60,7 +136,7 @@ test('D43: a session that claimed a task, then worked in another task\'s worktre
 
   await $.prompt.submit({ text: 'go beta' })
   await $.turn.complete(turnEnd)
-  w.enterWorktree(A)
+  await $.tool.call({ tool: 'EnterWorktree', path: A })
   await $.turn.complete(turnEnd)
   w.enterWorktree(MAIN)
   await $.turn.complete(turnEnd)
@@ -129,10 +205,22 @@ test('D43: in T3 Code the turn that names the session leaves its thread to the l
 
   await $.turn.complete(turnEnd)
   await $.turn.complete(turnEnd)
-  w.enterWorktree(B)
+  await $.tool.call({ tool: 'EnterWorktree', path: B })
   await $.turn.complete(turnEnd)
 
   expect(w.events).toEqual(['rename: alpha', 'rename: beta'])
+  expect(w.mcp).toEqual([])
+})
+
+test('in T3 Code a session in the main checkout that cds into a task\'s worktree keeps its name and its thread', async ($, on) => {
+  const w = world(on, { ...ownTasks, [sessionAt(MAIN)]: session(MAIN, undefined, [task('alpha')]) }, { cwd: MAIN, t3: 'renames' })
+
+  await $.turn.complete(turnEnd)
+  w.enterWorktree(A)
+  await $.turn.complete(turnEnd)
+
+  expect(renames(w.events)).toEqual([])
+  expect(t3Renames(w.events)).toEqual([])
   expect(w.mcp).toEqual([])
 })
 

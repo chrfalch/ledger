@@ -93,7 +93,9 @@ declare module 'claude-code' {
   interface PluginState {
     /**
      * `titled`: the title the mod last gave session `sessionId` with /rename. `claimedTask`: the task session
-     * `sessionId` last claimed with a `go <slug>` prompt, which names the session in a folder with no ledger of its own. `clearApproved`: the operator's last answer in a
+     * `sessionId` last claimed with a `go <slug>` prompt, which names the session in a folder with no ledger of its own. `enteredFolder`: the
+     * folder session `sessionId` last moved into on purpose, where it ended its first turn or a main-agent EnterWorktree
+     * took it; only there, or in its claimed task's worktree, does a turn end name it after the worktree's task. `clearApproved`: the operator's last answer in a
      * question box picked "Save, clear and continue", so the model may start /ledger:next once. `clearPoint`: for session
      * `sessionId`, the context size in tokens that marks the next clear-point offer, and `pending`, the size at a marked
      * offer no prompt has carried yet. `touched`: when, in ms of the engine clock, the turn end of session `sessionId` last
@@ -115,6 +117,7 @@ declare module 'claude-code' {
       armed: LedgerArmed | null
       titled: { sessionId: string; title: string } | null
       claimedTask: { sessionId: string; slug: string } | null
+      enteredFolder: { sessionId: string; folder: string }
       clearApproved: boolean
       heldTask: { sessionId: string; slug: string; from?: string } | null
       takeOverApproved: string | null
