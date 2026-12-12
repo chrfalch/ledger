@@ -1502,9 +1502,11 @@ Decided 2026-12-02:
   not retried. A call to T3 that gets no answer in 5 s is logged and not
   waited for, so a stalled T3 holds up a Bash call for at most 5 s per
   call, the machine lookup and each queued entry; when the clock cannot
-  set a timer, the call has no limit. A taken file that a crashed session left stays in the
-  folder. A claim made by a raw `ledger task claim` in Bash, not by a
-  `go <slug>` prompt or `/ledger:go`, drops no queued settle. Two writers
+  set a timer, the call has no limit. A taken file that a crashed session
+  left stays in the folder. A claim made in Bash, by `ledger task claim`,
+  `ledger task start` or `ledger task arrive`, and not by a `go <slug>`
+  prompt, `/ledger:go` or a start's first message, drops no queued settle
+  and unsettles nothing. Two writers
   that rewrite the log at once can lose a line.
 - **D62** A claim in T3 also records the T3 environment of its machine as
   `- environment: <id>` beside `- thread:`, read from
