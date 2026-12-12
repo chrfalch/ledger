@@ -635,6 +635,7 @@ The result (`--json`) has one status per task:
 | `starting` | another start of this task is live; gives its host |
 | `asks` | gives an offer id and one question |
 | `refused` | gives a reason the operator can act on |
+| `pending` | a launch of this start may still be under way, or its lookup must wait 2 minutes; nothing launched; start again later (see "Reservation and store sync") |
 | `unknown-start` | the task's last start is `unknown`: its thread lookup failed or could not run; it exits 6, and the operator decides (see "Reservation and store sync") |
 
 ### Where the work runs
@@ -1481,8 +1482,8 @@ lands and its writers are on, those paths use the MCP fallback.
 
 - `startTask`, its targets and its result;
 - the store-only `createBacklogTask` for `task start --new` and for
-  `task new` trees, with `--repo <name>`;
-- repo by name: keys, segments, aliases and labels;
+  `task new` trees, with `--repo <name>`: shipped for `task new` (#307);
+- repo by name: keys, segments, aliases and labels: shipped (#307);
 - the reservation, the `start` block, and the store sync: shipped (#308),
   in tools/ledger/start-reservation.ts;
 - `ledger task arrive` and the resume path, on the first message with its
@@ -1495,8 +1496,9 @@ lands and its writers are on, those paths use the MCP fallback.
 - `t3Client` on this machine: the module shipped (#308,
   tools/ledger/t3-client.ts), and nothing calls it yet;
 - "Hooks add values";
-- `createBacklogTask` without the cwd, task.md's tree step with `--repo`,
-  and go.md's `new:` branch through `startTask`;
+- `createBacklogTask` without the cwd and task.md's tree step with
+  `--repo`, which shipped (#307), and go.md's `new:` branch through
+  `startTask`;
 - go.md's `--new-thread` text, for launches on this machine.
 
 It removes the relayed message only for launches on this machine. Remote
