@@ -54,10 +54,10 @@ by a **fresh agent**, never its author. Review is mandatory, not a judgement cal
 <!-- needs: reviewer -->
 Reviews go to `reviewer`.
 <!-- /needs -->
-<!-- needs: astra-reviewer, reviewer, gpt-6.2-astra -->
+<!-- needs: astra-reviewer, reviewer, gpt-6.3-astra -->
 `astra-reviewer` reviews after `reviewer` on critical work.
 <!-- /needs -->
-<!-- needs: astra-reviewer, gpt-6.2-astra -->
+<!-- needs: astra-reviewer, gpt-6.3-astra -->
 For user-facing, architectural, security-relevant, or astra-implemented work, add
 `astra-reviewer` as an independent cross-check. It reviews **blind** — never sees
 the Claude verdict first. Where two reviews disagree, you decide.

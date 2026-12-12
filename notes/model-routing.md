@@ -27,8 +27,8 @@ design, copy. Rationale and benchmarks: `~/.claude/notes/model-routing-rationale
 <!-- needs: opus-5.5 -->
 | opus-5.5    | 5    | 9            | 9     | you; default for everything judged     |
 <!-- /needs -->
-<!-- needs: gpt-6.2-astra -->
-| gpt-6.2-astra | 4  | 9            | 6     | Codex only; cost score assumes plan    |
+<!-- needs: gpt-6.3-astra -->
+| gpt-6.3-astra | 4  | 9            | 6     | Codex only; cost score assumes plan    |
 <!-- /needs -->
 <!-- needs: fable-5.2 -->
 | fable-5.2   | 4    | 10           | 9     | hardest judged work; xhigh/max only    |
@@ -55,14 +55,14 @@ design, copy. Rationale and benchmarks: `~/.claude/notes/model-routing-rationale
 <!-- needs: sol-implementer, gpt-6.2-sol -->
 | sol-implementer   | gpt-6.2-sol | routine only    | implement free volume work                 | hard tier, untrusted input, taste work, fill spec gaps |
 <!-- /needs -->
-<!-- needs: astra-implementer, gpt-6.2-astra -->
-| astra-implementer | gpt-6.2-astra | high/xhigh/max  | implement the hardest well-specified work  | routine work, taste work, untrusted input, fill spec gaps, auto-approval flags |
+<!-- needs: astra-implementer, gpt-6.3-astra -->
+| astra-implementer | gpt-6.3-astra | high/xhigh/max  | implement the hardest well-specified work  | routine work, taste work, untrusted input, fill spec gaps, auto-approval flags |
 <!-- /needs -->
 <!-- needs: reviewer -->
 | reviewer          | opus-5.5    | medium          | is it actually done, red/green provenance  | fix code                                              |
 <!-- /needs -->
-<!-- needs: astra-reviewer, gpt-6.2-astra -->
-| astra-reviewer    | gpt-6.2-astra | high/xhigh      | independent cross-lab verdict on critical work | fix code, see the Claude verdict before reviewing |
+<!-- needs: astra-reviewer, gpt-6.3-astra -->
+| astra-reviewer    | gpt-6.3-astra | high/xhigh      | independent cross-lab verdict on critical work | fix code, see the Claude verdict before reviewing |
 <!-- /needs -->
 <!-- needs: codex-runner -->
 | codex-runner      | gpt-6.2-sol / gpt-6-luna | routine | read-only Codex investigation and batch work | code, edits, review, verdicts, untrusted input |
@@ -100,7 +100,7 @@ Rules:
     it scored level with Opus at twice the price: use Opus.
     Never untrusted input, never security- or biology-adjacent work.
 <!-- /needs -->
-<!-- needs: gpt-6.2-astra, astra-implementer -->
+<!-- needs: gpt-6.3-astra, astra-implementer -->
   - Hard, crisply specified, non-taste (multi-file refactors, concurrency, tricky
     migrations, algorithmic, long many-file sessions) → `astra-implementer`. Spec
     complete, criteria mechanical. In doubt → Opus: cheaper on our plan,

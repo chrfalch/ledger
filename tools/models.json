@@ -110,8 +110,8 @@
       }
     },
     {
-      "name": "gpt-6.2-astra",
-      "id": "gpt-6.2-astra",
+      "name": "gpt-6.3-astra",
+      "id": "gpt-6.3-astra",
       "provider": "openai",
       "status": "current",
       "requires": [
@@ -144,6 +144,13 @@
       }
     },
     {
+      "name": "gpt-6.2-astra",
+      "id": "gpt-6.2-astra",
+      "provider": "openai",
+      "status": "retired",
+      "replacedBy": "gpt-6.3-astra"
+    },
+    {
       "name": "gpt-6.1-sol",
       "id": "gpt-6.1-sol",
       "provider": "openai",
@@ -162,7 +169,7 @@
       "id": "gpt-6-astra",
       "provider": "openai",
       "status": "retired",
-      "replacedBy": "gpt-6.2-astra"
+      "replacedBy": "gpt-6.3-astra"
     },
     {
       "name": "fable-5.1",
@@ -230,14 +237,14 @@
       "model": "haiku-5.5",
       "effort": "low",
       "engines": [
-        "gpt-6.2-astra"
+        "gpt-6.3-astra"
       ]
     },
     "astra-reviewer": {
       "model": "haiku-5.5",
       "effort": "low",
       "engines": [
-        "gpt-6.2-astra"
+        "gpt-6.3-astra"
       ]
     },
     "codex-runner": {

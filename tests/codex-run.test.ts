@@ -137,11 +137,11 @@ test('a run whose process was killed is reported killed, without waiting for the
 
 test('Codex reads the prompt from stdin and sees its end', (t) => {
   const box = sandbox(t, 'stdin', 'Rename every widget.\nSecond line of the prompt.\n');
-  const dir = start(box, 'exec', '-m', 'gpt-6.2-astra');
+  const dir = start(box, 'exec', '-m', 'gpt-6.3-astra');
   const result = codexRun(box.env, 'wait', dir);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   statusBlock(result.stdout, 'done', '0', dir);
-  assert.match(result.stdout, /^args: exec -m gpt-6\.2-astra -$/m);
+  assert.match(result.stdout, /^args: exec -m gpt-6\.3-astra -$/m);
   assert.match(result.stdout, /^Rename every widget\.$/m);
   assert.match(result.stdout, /^Second line of the prompt\.$/m);
 });
