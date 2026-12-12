@@ -1,5 +1,6 @@
 import { barePrNumber, githubPr } from './git.js';
 import { byCodeUnit } from './store.js';
+import type { Wait } from './waiting.js';
 
 export type TaskColumn = 'backlog' | 'active' | 'ready' | 'review' | 'parked' | 'retired';
 
@@ -45,6 +46,8 @@ export type BoardTask = {
   environment?: string;
   /** Since when the task's session waits on the operator's answer to a question box; only an active or blocked task has one. */
   questionOpen?: string;
+  /** The children the task's thread started and waits on while they run; empty when it waits on none. */
+  waiting: Wait[];
   /** The host label of the machine a task with a worktree runs on, when known; a backlog or retired task has none. */
   machine?: string;
   /** A retired child older than the newest retired tasks, kept for its live parent. */
@@ -85,6 +88,7 @@ export type BoardRow = {
   thread?: string;
   environment?: string;
   questionOpen?: string;
+  waiting?: Wait[];
   dependsOn?: { slug: string; repo: string }[];
   labels: string[];
   designRefs?: string[] | 'none';
@@ -328,6 +332,7 @@ function buildBoard(key: string, sources: RepoSources, { rows, isFinished, label
       ...(row.thread ? { thread: row.thread } : {}),
       ...(row.environment ? { environment: row.environment } : {}),
       ...(row.questionOpen && ASKING.has(row.status) ? { questionOpen: row.questionOpen } : {}),
+      waiting: row.waiting ?? [],
       ...(machine ? { machine } : {}),
       pastLimit: false,
       ...(designRefs === undefined ? {} : { designRefs }),

@@ -1410,7 +1410,35 @@ add-on's hooks wrap the core's: the add-on is the outer layer. It:
   `ledger.titled`, the title the core last gave the session, and gives the
   thread that title again when the thread has another or its rename failed.
   The core writes `ledger.titled` only when the title changes, so watching
-  the write alone would leave a thread a `go <slug>` prompt renamed.
+  the write alone would leave a thread a `go <slug>` prompt renamed. A
+  session that knows its own thread (`T3CODE_THREAD_ID`) leaves its
+  thread's title to the title work below, its one writer, so the
+  session's title renames no T3 thread. A session whose read of
+  `T3CODE_THREAD_ID` fails renames none at all, as it cannot tell whether
+  it runs in T3.
+- Shows a parent's wait in its thread title. While a parent's thread waits
+  on a task below it that the thread started, the title is `<slug> · ⏳
+  waiting for <thread>/<task> doing <reason>`, with ` +N` for more waits,
+  and the bare slug when none is left. `ledger task title --thread <T>
+  --environment <E> --json` computes it, for the one live task that records
+  that thread (`threadTitled` in `tools/ledger/cli.ts`), and fails while a
+  record it needs cannot be read. The parent's hooks ask about their
+  own thread after a dispatch launches children, at each prompt submit and
+  turn end, and where the session takes a task. The child's hooks ask about
+  the thread in the child's `started by` after a claim a mod runs, at each
+  prompt submit and turn end, and after each retire, abandon or park of it
+  in a Bash script, chains of `&&`, `;` and `|` included, read before the
+  command runs. Each reads the title T3 shows and renames only when it
+  differs (`retitle` in `mods/ledger-t3/hooks/title.ts`), so a thread
+  that no one task records keeps its title, and so does every thread
+  while no T3 environment is known. Each call gives up after 5 seconds,
+  and a read that fails, exits non-zero or gives no whole answer renames
+  nothing. The work runs after the hook returns, one job at a time, so no
+  hook waits on it (`titleThreadsLater`, `titleOwnThreadLater`,
+  `titleThreadLater`, `titleStartedByLater`). A child that dies with no
+  hook leaves its wait in the title until its claim expires and the
+  parent's next hook event after that (LLP 0004, "A parent shows what it
+  waits on").
 - Settles the T3 threads a retire or abandon names, from the Bash tool call
   and from the `ledger` run of `/ledger:retire`.
 - Has a child task watch its own PR. After a Bash call that ran
@@ -1753,13 +1781,19 @@ because its turn end does not clear the session.
   `sessionReport` in `tools/ledger/awareness.ts`). A main checkout, or a
   folder that owns no task, gets the open trees of its repo instead (D27,
   `openTreesReport`), and with no open tree it still asks: a new task or quick
-  work. Both read every task from the store alone (`storedTasks` in
+  work. A parent whose thread waits on tasks below it that it started ends
+  its line with ` — ⏳ waiting for <thread>/<task> doing <reason>`, several
+  joined by `; ` (`waitingOn` in `tools/ledger/waiting.ts`). For the same
+  parent, `ledger statusline` adds the first wait after `<slug> · <stage>`,
+  then ` +N` for the rest (`statusLineText` in `tools/ledger/awareness.ts`).
+  It reads the live tasks, active and backlog, with no git call. Both
+  reports read every task from the store alone (`storedTasks` in
   `tools/ledger/tasks.ts`), with no git call per task, and find a parent or
   child in another repo by the main checkout its record names
-  (`storedRepoOf`), never by git there. With git storage it
-  pulls first, and a sync problem adds one line above the report. It then asks
-  gh about the PR of each waiting task (`tools/ledger/pr-check.ts`). Each PR
-  that needs the operator is a line in the report's one *Needs you:* section,
+  (`storedRepoOf`), never by git there. With git storage it pulls first,
+  and a sync problem adds one line above the report. It then asks gh about
+  the PR of each waiting task (`tools/ledger/pr-check.ts`). Each PR that
+  needs the operator is a line in the report's one *Needs you:* section,
   which in the open-trees report comes above the trees. The time
   is set in three parts. The pull, every git call and every lock wait share one
   five-second deadline. A git call still running at the deadline is stopped,

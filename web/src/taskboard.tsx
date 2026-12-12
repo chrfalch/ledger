@@ -14,6 +14,7 @@ import { blockedBy, CARD_HEIGHT, unblocksOf, waitsFor } from './taskgraph.ts';
 import { threadUrl } from './threadlink.ts';
 import { AddChild, AddDependency, MoveButtons, RemoveButton, SetParent, useTreeEdit, WriteStatus } from './treeedit.tsx';
 import { canEditTree, canReorder, canSetParent, dependsAfterRemoving, dependsRequest, moveChild, orderChildrenRequest, removeChildRequest, type TaskName } from './treewrite.ts';
+import { waitChip } from './waitchip.ts';
 
 // six columns in the order a task moves through them
 export const TASK_COLUMNS: { id: TaskColumn; title: string; rule: string; empty: string }[] = [
@@ -237,6 +238,18 @@ export function QuestionTag({ task, since = false }: { task: Pick<BoardTask, 'qu
   );
 }
 
+/** The children a parent's thread waits on: the first named, the rest counted, and each in the tooltip. */
+export function WaitTag({ waiting, className = 'pill' }: { waiting: BoardTask['waiting']; className?: string }) {
+  const chip = waitChip(waiting);
+  if (chip === null) return null;
+  return (
+    <span className={`${className} wait-chip`} title={chip.title}>
+      <span className="wait-text">{chip.text}</span>
+      {chip.more > 0 && <span className="wait-more">+{chip.more}</span>}
+    </span>
+  );
+}
+
 /** One segment per column the children are in, sized by count. */
 function ChildProgress({ children, board }: { children: BoardTask['children']; board: Pick<TaskBoard, 'tasks'> }) {
   const counts = TASK_COLUMNS.map(({ id, title }) => ({ id, title, count: children.filter((c) => childColumn(c, board.tasks) === id).length })).filter(
@@ -307,6 +320,7 @@ export function TaskCard({ task, board, selected, onSelect, onOnlyParent, search
         )}
         {wt?.dirty && <span className="tag" title="Uncommitted changes in the worktree">uncommitted</span>}
         {task.pr && <PrTag pr={task.pr} column={task.column} />}
+        <WaitTag waiting={task.waiting} />
         <ThreadTag task={task} />
         {task.step && task.column !== 'retired' && (
           <span className="tag" title={task.step.text}>

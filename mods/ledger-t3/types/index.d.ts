@@ -39,7 +39,8 @@ declare module 'claude-code' {
   interface PluginState {
     /**
      * `threadTitle`: the title the mod last gave, or tried to give, the T3 Code thread of session `sessionId`, and whether
-     * the rename went through.
+     * the rename went through in time; only for a session that knows no thread of its own, as in T3 the title work alone
+     * renames a thread.
      * `dispatchOffer`: the machine /ledger:go of session `sessionId` offered in this turn to start task `slug` on, which a
      * launch there starts as `task`; `from` and `parent` for a child of a parent run, whose launch tells the child which
      * thread started it, `<thread>@<environment>`, and is noted in the ledger of `parent`, and whose "Start here" approves

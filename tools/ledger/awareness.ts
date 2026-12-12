@@ -10,7 +10,7 @@ import { parseRecord, type TaskRecord } from './record.js';
 import { repoKey } from './repo-key.js';
 import { plainName, type TaskNamer } from './task-link.js';
 import { findNamed, inRepo, keyOf, orderedChildren, parentProgress, retiredCopies, storedRepoOf, type ListedChild, type RepoOf, type Task } from './tasks.js';
-import { plural, progressText } from './views.js';
+import { firstWaitText, noWaits, plural, progressText, waitsText, type Wait, type WaitsOf } from './views.js';
 import { gateCommand } from './write.js';
 
 /** The live claim of another session on a task, if any. */
@@ -236,9 +236,9 @@ const TREES_NEEDS_CAP = REPORT_LINES - 6;
  * each root task that is live or has a live task below it; a lost task is not live. A task heads a tree unless its parent
  * in this repo lists it as a child, so a live task under a missing, lost or forgetful parent is never hidden. An active
  * task lives only in a linked worktree, so a record that names the main checkout is none. `paint` shows a root's labels;
- * `name` writes its slug.
+ * `name` writes its slug; a root that waits on a task below it ends with its waits.
  */
-export function openTreesReport(tasks: Task[], main: string, checked: readonly CheckedLine[] = [], paint = SQUARES, name = plainName): string {
+export function openTreesReport(tasks: Task[], main: string, checked: readonly CheckedLine[] = [], paint = SQUARES, name = plainName, waitsOf: WaitsOf = noWaits): string {
   const known: Known = { tasks, repoOf: storedRepoOf(tasks, { main, key: repoKey(main) }) };
   const here = tasks.filter((task) => inRepo(task, main, known.repoOf) && !(task.place === 'active' && task.worktree !== undefined && samePath(task.worktree, main)));
   // Every task of `here` is of the repo at `main`, so each walk below starts at `main`, never at a main a record names, which may be relative.
@@ -269,10 +269,12 @@ export function openTreesReport(tasks: Task[], main: string, checked: readonly C
     .sort((a, b) => rank(a) - rank(b) || a.slug.localeCompare(b.slug))
     .map((head) => {
       const item = `- ${withLabels(name(head.slug, keyOf(head)), head.ledger.location.labels, paint)}`;
+      const waits = waitsOf(head);
+      const waiting = waits.length === 0 ? '' : ` — ${waitsText(waits)}`;
       const progress = parentProgress(head, main, tasks);
-      if (progress !== undefined) return `${item} ${progressText(progress)}`;
+      if (progress !== undefined) return `${item} ${progressText(progress)}${waiting}`;
       const children = openChildren(head, main, known).filter((child) => isLive(child.task)).length;
-      return `${item} ${head.status}${children === 0 ? '' : ` — ${plural(children, 'open child', 'open children')}`}`;
+      return `${item} ${head.status}${children === 0 ? '' : ` — ${plural(children, 'open child', 'open children')}`}${waiting}`;
     });
   // Below the heading and above the question: the trees first, and the rest, at least one line, for the leftover copies.
   const room = REPORT_LINES - needs.length - 2;
@@ -291,11 +293,17 @@ export type TitledTask = Pick<Task, 'slug'>;
 /** The session and thread title of `task` (D43): its plain slug. */
 export const taskTitle = (task: TitledTask): string => task.slug;
 
-/** The status line text of a folder (D28): its task and stage, and its state unless plain active; empty when it owns none. */
-export function statusLineText({ tasks, own }: SessionLedgers): string {
+/** The T3 thread title of `task`: its title, then the first of `waits`, the tasks its thread waits on, and how many more. */
+export const threadTitle = (task: TitledTask, waits: readonly Wait[]): string => (waits.length === 0 ? taskTitle(task) : `${taskTitle(task)} · ${firstWaitText(waits)}`);
+
+/**
+ * The status line text of a folder (D28): its task and stage, its state unless plain active, and the first of `waits`,
+ * the children its task waits on; empty when it owns none.
+ */
+export function statusLineText({ tasks, own }: SessionLedgers, waits: readonly Wait[] = []): string {
   if (!own || tasks.length === 0) return '';
   if (tasks.length > 1) return `${tasks.length} tasks`;
   const [task] = tasks;
   const { stage } = stageOf(recordOf(task));
-  return `${task.slug} · ${stage}${isStatusValue(task.status) ? ` · ${task.status}` : ''}`;
+  return [task.slug, stage, ...(isStatusValue(task.status) ? [task.status] : []), ...(waits.length === 0 ? [] : [firstWaitText(waits)])].join(' · ');
 }
