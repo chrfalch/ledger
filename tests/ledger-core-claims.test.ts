@@ -132,6 +132,18 @@ test('--take-over replaces a live claim of another session with this one, since 
   assert.equal(readLedgerFile(file).match(/^- claim:/gm)?.length, 1);
 });
 
+test('task claim <slug>@<key> --take-over, as the held-claim advice names the task, takes the claim of that repo over from any folder', async (t) => {
+  const { h, fake } = setup(t);
+  const web = fakeRepository(fake, h, path.join(h, 'repos/web'), 'https://github.com/me/web.git');
+  const file = fakeWorktreeTask(fake, h, web, { slug: 'fix-login' });
+  withClaim(file, claimLine('s1', T0, later(10)));
+
+  const ran = exits(await run(h, h, { now: later(20) }, 'task', 'claim', 'fix-login@github.com/me/web', '--session', 's2', '--take-over'), 0);
+
+  assert.equal(ran.stdout, 'took over fix-login from session s1\n');
+  assert.equal(claimOf(file), claimLine('s2', later(20), later(20)));
+});
+
 test('claimExpiryMinutes in ~/.claude/ledger-settings.json sets the expiry; any value but a positive whole number fails and names the key and the file', async (t) => {
   const { h, app, file } = setup(t);
   const settings = path.join(h, '.claude/ledger-settings.json');
@@ -384,16 +396,18 @@ test('go --take-over says whose claim it took over, in its output and as "tookOv
   assert.deepEqual(json.tookOverFrom, { session: 's1', since: T0, active: later(10) });
 });
 
-test('go with a session claims nothing for a task of another repo than the one it runs in, and says so', async (t) => {
+// LLP 0004, "Where the work runs": a session outside the task's checkout is not in place, and with no T3 here to open a
+// thread the start is refused, naming the checkout to open a session in.
+test('go with a session outside the checkout of the task starts nothing in this session, and with no T3 here names the checkout', async (t) => {
   const { h, app, file, fake } = setup(t);
   const other = fakeRepository(fake, h, path.join(h, 'repos/other'));
   backlogTask(h, app, { slug: 'next-up' });
-  const ran = exits(await run(h, other, { now: T0, session: 's1' }, 'go', 'fix-login', '--repo', app), 0);
+  const ran = exits(await run(h, other, { now: T0, session: 's1' }, 'go', 'fix-login', '--repo', app), 1);
   assert.equal(claimOf(file), undefined);
-  assert.match(ran.stdout, /^claim {4}not claimed: /m);
-  const json = JSON.parse(exits(await run(h, h, { now: T0, session: 's1' }, 'go', 'next-up', '--repo', app, '--json'), 0).stdout);
-  assert.equal(claimOf(activeFile(h, app, 'next-up')), undefined);
-  assert.match(json.unclaimed, /another repo/);
+  assert.match(ran.stderr, new RegExp(`No T3 runs on this machine.*Open a session in ${app}`));
+  const json = JSON.parse(exits(await run(h, h, { now: T0, session: 's1' }, 'go', 'next-up', '--repo', app, '--json'), 1).stdout);
+  assert.match(json.error, /No T3 runs on this machine/);
+  assert.equal(existsSync(path.join(app, '.claude/worktrees/next-up')), false);
   const here = JSON.parse(exits(await run(h, app, { now: T0, session: 's1' }, 'go', 'fix-login', '--json'), 0).stdout);
   assert.equal('unclaimed' in here, false);
 });
@@ -488,10 +502,12 @@ test('a claim with no T3 thread, or an empty one, writes no thread and keeps the
   }
 });
 
-test('go records the T3 thread of the session it claims for, also for a backlog task it starts; with no session known it records none', async (t) => {
+// LLP 0004, "Where the work runs": a thread with no session opens a new thread, which with no T3 here is refused; a
+// session in the checkout goes on in place, and with no T3 here also switches from a task it holds.
+test('go records the T3 thread of the session it claims for, also for a backlog task it switches to with no T3 here; a thread with no session starts nothing here', async (t) => {
   const { h, app, file } = setup(t);
   backlogTask(h, app, { slug: 'next-up' });
-  exits(await run(h, app, { now: T0, thread: 'T-1' }, 'go', 'fix-login'), 0);
+  exits(await run(h, app, { now: T0, thread: 'T-1' }, 'go', 'fix-login'), 1);
   assert.deepEqual(threadsOf(file), []);
   exits(await run(h, app, { now: T0, session: 's1', thread: 'T-1' }, 'go', 'fix-login'), 0);
   assert.deepEqual(threadsOf(file), ['- thread: T-1']);

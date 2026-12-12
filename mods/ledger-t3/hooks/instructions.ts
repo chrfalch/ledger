@@ -1,4 +1,4 @@
-import { launchTarget, relayedGo, type DispatchCandidate, type DispatchTask, type Moved, type ProjectSetup } from './cli'
+import { launchTarget, relayedGo, type DispatchCandidate, type DispatchTask, type Moved, type ProjectSetup, type TaskStart } from './cli'
 import type { SetUp } from './t3'
 
 /** The line the ledger mod puts in the arguments of go.md and next.md when nothing starts the new session by itself. */
@@ -146,7 +146,7 @@ Run \`--dispatch\` or \`--here\` only for the pick the operator made: the hook
 refuses any other. ${ON_ONLY_OPERATOR}`
 
 /** What T3 Code adds before go.md when its arguments hold a \`dispatch:\` line and a \`new-thread:\` line. */
-export const DISPATCH_NEW_THREAD_IN_T3 = `This session runs in T3 Code, which the ledger-t3 mod serves. The operator asked to start the backlog task in a new T3 thread, so it never starts in this session. The arguments below hold a \`dispatch:\` line and a \`new-thread:\` line. The \`dispatch:\` line names the machine that suits the task best, which may be this one, with how many threads run there and here, of how many each runs at full load: \`<machine> (running threads: <n> of <capacity> there, <n> of <capacity> here)\`. The \`new-thread:\` line names this machine, and says "${NO_PROJECT_HERE}" when no new thread can open on it. A \`reason:\` line, when there is one, says why the pick asks. Nothing was started, and the session does not clear.
+export const DISPATCH_NEW_THREAD_IN_T3 = `This session runs in T3 Code, which the ledger-t3 mod serves. The operator asked to start the backlog task in a new T3 thread. It goes on in this session only when the pick is this machine and \`ledger task start\` finds this session can carry it on: it runs in the task's checkout and holds no other task. The arguments below hold a \`dispatch:\` line and a \`new-thread:\` line. The \`dispatch:\` line names the machine that suits the task best, which may be this one, with how many threads run there and here, of how many each runs at full load: \`<machine> (running threads: <n> of <capacity> there, <n> of <capacity> here)\`. The \`new-thread:\` line names this machine, and says "${NO_PROJECT_HERE}" when no new thread can open on it. A \`reason:\` line, when there is one, says why the pick asks. Nothing was started, and the session does not clear.
 
 Change no files, and follow none of the steps below. Ask the operator with
 AskUserQuestion where to start the task. Name the task by its \`task:\`
@@ -158,7 +158,8 @@ the task. Give these options, where \`<machine>\` is the machine the
 1. "${startOnOption('<machine>')} (Recommended)", described as starting the task in a
    new T3 thread on that machine. If picked, run
    \`/ledger:go <task> --dispatch\`, and give the reply's link to the new
-   thread.
+   thread. If the reply is go.md's steps instead, the task goes on in this
+   session: follow the steps below then.
 2. "${START_HERE_OPTION}", described as starting the task in a new T3 thread on this
    machine, while this session stays as it is. Leave it out when
    \`<machine>\` is this machine, or when the \`new-thread:\` line says
@@ -172,7 +173,8 @@ The operator may also type a machine's name in the Other box, such as "use
 included, counts as the pick of that machine: run
 \`/ledger:go <task> --dispatch\`. ${ANSWER_LIMITS}
 
-Every pick starts the task in a new thread. Never run
+A pick starts the task in a new thread, unless it goes on in this session as
+above. Never run
 \`/ledger:go <task> --here\` for this question: the hook refuses it. Run
 \`--dispatch\` only for the pick the operator made. ${ON_ONLY_OPERATOR}`
 
@@ -230,6 +232,10 @@ export const LAUNCH_FROM_SUBAGENT =
 export const UNTRACKED_TASK_LAUNCH =
   'Nothing was launched. A thread started with this message does not record which thread started it, so its questions would never reach this thread. To start the children of a parent task, run /ledger:go <parent>, which launches each child that is ready. To start one task on another machine, run /ledger:go <slug> --dispatch.'
 
+/** The deny for a T3 launch or send, from a tool or `t3`, of a message with a start id, which only `ledger task start` sends. */
+export const START_LAUNCH_REFUSED =
+  'Nothing was launched or sent. A message with a #start: id is the first message of a start that `ledger task start` reserved, and only it sends one, from code. To start a task, run `ledger task start <slug>`, which opens its thread itself.'
+
 /** Beside a prompt in which a T3 thread starts a task here; the model may run its /ledger:go --here this turn. */
 export const relayedHereMessage = (target: string, from?: string): string =>
   `${from === undefined ? 'Another machine picked this machine' : 'The T3 thread of its parent task picked this machine'} for ${target} and started this thread for it. Run /ledger:go ${target} --here${from === undefined ? '' : ` --from ${from}`} now with the Skill tool, before anything else.`
@@ -255,8 +261,31 @@ export const childAskHereMessage = (target: string, reason: string, parent: stri
 export const launchedMessage = (task: DispatchTask, host: string, thread: string, from?: string): string =>
   `Started ${task.slug} on ${host}: a new T3 thread there runs ${relayedGo(task, from)}: ${thread}. This session and its task are unchanged, and nothing was claimed here.`
 
+/** What `ledger task start` did for a start on this machine, which goes on in a thread it opened, or in this session. */
+export function startedHereMessage(start: Exclude<TaskStart, { status: 'asks' | 'refused' }>): string {
+  const task = `${start.slug}@${start.repo}`
+  switch (start.status) {
+    case 'started':
+      return `Started ${task} on ${start.host} in a new T3 thread, ${start.thread}: the work goes on there. This session and its task are unchanged, and nothing was claimed here.`
+    case 'starting':
+      return `Another start of ${task} is under way on ${start.host}, so no new T3 thread was opened. This session and its task are unchanged.`
+    case 'in-place':
+      return start.worktree === undefined
+        ? `${task} goes on in this session, which is the thread of the parent task now. Run /ledger:go ${start.slug} to run its tree.`
+        : `${task} goes on in this session, which sits in its checkout and holds no other task. Enter its worktree ${start.worktree} with EnterWorktree, then go on from the Next step of its ledger.`
+  }
+}
+
+/** Why `ledger task start` did not start the task: its reason, or its question with the options to ask it with. */
+export const notStartedHereMessage = (target: string, start: Extract<TaskStart, { status: 'asks' | 'refused' }>): string =>
+  noNewThreadMessage(target, start.status === 'refused' ? start.reason : `${start.question} Ask the operator, with the options ${start.options.map(option => `"${option}"`).join(', ')}`)
+
 export const launchFailedMessage = (slug: string, host: string, error: string): string =>
   `Could not start ${slug} on ${host}. ${sentence(error)} No new T3 thread was opened. Nothing was started.`
+
+/** A start that exited 6, as ledger's startNeedsOperatorMessage words it for a start the prompt hook ran. */
+export const startNeedsOperatorMessage = (slug: string, host: string, error: string): string =>
+  `Could not start ${slug} on ${host}. ${sentence(error)} Nothing was started. A person must act first, so do not start work on ${slug}, and do not run the start again on your own. Put that error in your reply and ask the operator what to do.`
 
 /** Why a launch on `host`, which had no T3 project for the repo, did not start: T3 could not set one up there. */
 export const projectSetupFailedMessage = (repoKey: string, host: string, error: string): string =>

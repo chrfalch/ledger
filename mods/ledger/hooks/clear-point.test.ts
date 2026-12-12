@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { CLEAR_POINT_TIMEOUT_MS } from './cli'
 import { done, ledgerOf, MAIN, type Reply, session, task, turnEnd, world, worktreeOf } from './fake-ledger.test-helper'
-import { clearPointReminder, midTurnClearPointReminder, typedOnlyMessage } from './ledger'
+import { carriedOnMessage, clearPointReminder, midTurnClearPointReminder, typedOnlyMessage } from './ledger'
 
 const CWD = worktreeOf('epic')
 const EPIC = ledgerOf('epic')
@@ -164,8 +164,8 @@ for (const clearPointTokens of [0, -1]) {
 }
 
 test('a new session starts again at clearPointTokens, and drops an offer the old one had not delivered', EVERY_100, async ($, on) => {
-  const claimed = done({ slug: 'epic', ledger: EPIC, claim: { session: 'session-2', since: '2026-11-20T10:00:00Z', active: '2026-11-20T10:00:00Z' } })
-  const w = world(on, { ...OWN_EPIC, 'task claim epic --session session-2 --json': claimed }, { cwd: CWD })
+  const claimed = done({ status: 'arrived', slug: 'epic', repo: 'repo', worktree: CWD })
+  const w = world(on, { ...OWN_EPIC, 'task arrive epic --resume --session session-2 --json': claimed }, { cwd: CWD })
 
   w.useContext(150)
   await $.turn.complete(turnEnd)
@@ -175,7 +175,7 @@ test('a new session starts again at clearPointTokens, and drops an offer the old
   await $.turn.complete(turnEnd)
   await $.prompt.submit({ text: 'one' })
 
-  expect(w.reminders).toEqual([clearPointReminder(110)])
+  expect(w.reminders).toEqual([carriedOnMessage({ slug: 'epic', repo: 'repo', worktree: CWD }), clearPointReminder(110)])
 })
 
 test('a failed usage read leaves the turn end and the next prompt as they were', EVERY_100, async ($, on) => {

@@ -1645,3 +1645,41 @@ not a decision here.
   - the page following a start id through to arrival, refusal or expiry.
 - **Each child** names a check, run before and after, for each R1–R4
   criterion it touches.
+
+### What child 1 shipped
+
+Child 1 landed on 2026-12-12. It made these calls within the decisions
+above:
+
+- **This machine only.** `startTask` starts a task only on this machine.
+  Remote launches, and a parent run's child, keep the relayed `--here`
+  until a later child replaces it.
+- **A runtime mode keeps the old launch.** A local start passes the pick's
+  provider and model to `t3 thread start`. A pick with a runtime mode
+  launches through T3's tool with the relayed `--here`, as before, since
+  `t3 thread start` has no flag for it.
+- **`asks` only for an unclear repo.** A repo name, or a slug, that fits
+  several repos asks which one. Every other stop is `refused`.
+- **The checkout path is the project.** A thread opens in this machine's
+  checkout of the task's repo, by its path.
+- **`ledger go` at a terminal.** With no session and no T3 thread,
+  `ledger go` and `ledger task go` start the task in their own process, as
+  before. So do a resume, a takeover, a parent and a moved task, until
+  their children land.
+- **Two writes for a new task.** `task start --new` writes the task, then
+  its start block. One write for both is deferred.
+- **go.md starts a new task in one call.** Its `new:` branch runs
+  `ledger task start --new`, with `--design-refs` as `task new` takes them
+  and `--repo` only when the operator named a project. Without `--repo`,
+  the start asks which known repo, and go.md runs it again with the
+  answer. A work thread that opens leaves the calling session as it was:
+  it neither clears nor hands the task over.
+- **An agent's go only resumes.** A plain `go <slug>` that another
+  session's agent sent never starts a task.
+- **A hand-over go only resumes.** The `go <slug>` that ends a clear point
+  never starts a task either.
+- **`started by` is kept.** A go writes it only when the task has none and
+  never removes it, so a re-run keeps the first parent.
+- **The guards stop a mistake.** They deny a model's launch or send of a
+  `#start:` id. A wrapper that hides the call still gets past them, and
+  that is accepted.

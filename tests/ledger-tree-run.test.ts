@@ -359,24 +359,25 @@ test('go with no --from records nothing of who started the child, and session --
   assert.equal(await startedByOf(h, worktreeOf(app, 'part')), undefined);
 });
 
-test('go with no --from drops the started by of an earlier go --from, and session --json gives no startedBy', async (t) => {
+// LLP 0004, "Parent signal": started by is written once, when the child has none; resumes and re-runs keep it.
+test('go with no --from keeps the started by of an earlier go --from, and session --json gives it', async (t) => {
   const { h, app } = setup(t);
   backlogParent(h, app, ['part']);
   done(await json(h, app, {}, 'go', 'part', '--from', 'T1@E1'));
 
   const started = done(await json(h, app, {}, 'go', 'part'));
 
-  assert.doesNotMatch(readLedgerFile(String(started.ledger)), /^- started by:/m);
-  assert.equal(await startedByOf(h, worktreeOf(app, 'part')), undefined);
+  assert.deepEqual(readLedgerFile(String(started.ledger)).match(/^- started by: .*$/gm), ['- started by: T1@E1']);
+  assert.deepEqual(await startedByOf(h, worktreeOf(app, 'part')), { thread: 'T1', environment: 'E1' });
 });
 
-test('go --from again replaces the started by of an earlier go --from', async (t) => {
+test('go --from again keeps the started by of an earlier go --from', async (t) => {
   const { h, app } = setup(t);
   backlogParent(h, app, ['part']);
   done(await json(h, app, {}, 'go', 'part', '--from', 'T1@E1'));
 
   const started = done(await json(h, app, {}, 'go', 'part', '--from', 'T2@E2'));
 
-  assert.deepEqual(readLedgerFile(String(started.ledger)).match(/^- started by: .*$/gm), ['- started by: T2@E2']);
-  assert.deepEqual(await startedByOf(h, worktreeOf(app, 'part')), { thread: 'T2', environment: 'E2' });
+  assert.deepEqual(readLedgerFile(String(started.ledger)).match(/^- started by: .*$/gm), ['- started by: T1@E1']);
+  assert.deepEqual(await startedByOf(h, worktreeOf(app, 'part')), { thread: 'T1', environment: 'E1' });
 });

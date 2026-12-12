@@ -92,6 +92,12 @@ test('start passes a supported idempotency key and probes help only once', (t) =
   ]);
 });
 
+test('start passes the provider and model of the thread', (t) => {
+  const fake = fakeT3(t);
+  assert.deepEqual(startThread('project', 'message', { model: { provider: 'claudeAgent', model: 'claude-opus-5-5' } }), { kind: 'started', threadId: 'new-thread' });
+  assert.deepEqual(fake.calls(), ['<thread><start><--json><--provider><claudeAgent><--model><claude-opus-5-5><project><->']);
+});
+
 test('start times out with an unknown outcome', (t) => {
   const fake = fakeT3(t);
   fake.write('timeout', '');
