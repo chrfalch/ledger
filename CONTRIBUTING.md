@@ -104,6 +104,30 @@ real money, so `npm test` does not run it; `tests/eval-rules.test.ts` covers the
 graders and the harness offline. `--case`, `--rules` and `--runs` narrow or
 repeat a run.
 
+## Refreshing the models
+
+`tools/models.json` is the one list of models: names, ids, prices and the
+lane of each agent. Code reads it. Agents, rules and notes name the models
+as text, and `ledger models check` compares that text with it.
+
+To add, price or retire a model, or to change a lane:
+
+1. Change the registry in one of two ways:
+   - Run `ledger models update add`, `price`, `retire` or `lane`. Add
+     `--dry-run` first to see the diff. The update rewrites the agents,
+     rules and notes to match, then runs `check`.
+   - Edit `tools/models.json` by hand, then run `ledger models check` and
+     fix each drift it prints.
+2. Write the lane prose by hand. `update` changes model names in
+   `rules/40-model-routing.md` and `notes/model-routing.md`, but not which
+   work goes to which lane.
+3. Leave `notes/model-routing-rationale.md` as it is. It is history, and
+   `check` skips it.
+4. Deploy, such as with `ledger deploy`. The installed agents, rules and
+   notes change only then.
+
+[LLP 0005](llp/0005-model-registry.decision.md) records the design.
+
 ## Design documents
 
 New design goes in `llp/`, as a numbered design document such as
