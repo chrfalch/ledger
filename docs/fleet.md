@@ -23,8 +23,8 @@ does not include the model named, or if you want a lane to run cheaper.
 | `fable-implementer` | `claude-fable-5-2` | xhigh | — |
 | `ui-runner` | `claude-opus-5-5` | — | argent |
 | `sol-implementer` | `claude-haiku-5-5` | low | Codex, `gpt-6.2-sol` |
-| `astra-implementer` | `claude-haiku-5-5` | low | Codex, `gpt-6.2-astra` |
-| `astra-reviewer` | `claude-haiku-5-5` | low | Codex, `gpt-6.2-astra` |
+| `astra-implementer` | `claude-haiku-5-5` | low | Codex, `gpt-6.3-astra` |
+| `astra-reviewer` | `claude-haiku-5-5` | low | Codex, `gpt-6.3-astra` |
 | `codex-runner` | `claude-haiku-5-5` | low | Codex, `gpt-6.2-sol` or `gpt-6-luna` |
 
 To drop the models you do not have from the routing rule:

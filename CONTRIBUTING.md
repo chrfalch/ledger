@@ -86,7 +86,7 @@ needs: argent
 A block inside a file:
 
 ```markdown
-<!-- needs: gpt-6.2-astra -->
+<!-- needs: gpt-6.3-astra -->
 - Astra wrappers never run below high.
 <!-- /needs -->
 ```

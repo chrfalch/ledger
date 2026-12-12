@@ -16,7 +16,7 @@ Before routing work these lanes do not cover, read `~/.claude/notes/model-routin
   - The hardest judged or taste work, chosen at planning → `fable-implementer`
     (xhigh/max).
 <!-- /needs -->
-<!-- needs: gpt-6.2-astra, astra-implementer -->
+<!-- needs: gpt-6.3-astra, astra-implementer -->
   - Hard, crisply specified work with no taste → `astra-implementer`. In doubt, Opus.
 <!-- /needs -->
   - Untrusted input → opus-5.5 only. Ambiguous spec → nobody until resolved.

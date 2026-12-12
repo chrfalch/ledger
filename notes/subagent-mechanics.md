@@ -21,16 +21,16 @@ Read before you set thinking options or `max_tokens` on a subagent, or change a 
 <!-- needs: codex -->
 - OpenAI models run only through the Codex CLI (`codex exec` / `codex review`).
   `~/.codex/config.toml` sets its own default model, which can be any model. Always
-  pass `-m` explicitly to `codex exec`: `-m gpt-6.2-sol`, or `-m gpt-6.2-astra`.
+  pass `-m` explicitly to `codex exec`: `-m gpt-6.2-sol`, or `-m gpt-6.3-astra`.
   Never rely on the config default. Reasoning effort is a config override, not a
   flag: `-c model_reasoning_effort=high|xhigh|max`. Codex also accepts `ultra`,
   which spawns subagents; never use it in a wrapper. `codex review` accepts
-  neither `-m` nor `-s`; set its model with `-c model="gpt-6.2-astra"`.
+  neither `-m` nor `-s`; set its model with `-c model="gpt-6.3-astra"`.
 <!-- /needs -->
 <!-- needs: gpt-6.2-sol -->
 - On `model_not_found`, upgrade with `brew upgrade codex`.
 <!-- /needs -->
-<!-- needs: gpt-6.2-astra -->
+<!-- needs: gpt-6.3-astra -->
 - ⚠ Astra: `approval_policy = "on-request"`, set globally in `~/.codex/config.toml`.
   Never `--approve-for-me`, `-a never`, `--dangerously-bypass-approvals-and-sandbox`
   or `approval_policy = "never"`. Reviews `-s read-only`. Log tool results with a

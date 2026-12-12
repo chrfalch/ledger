@@ -34,7 +34,7 @@ spec and acceptance criteria.
 <!-- needs: reviewer -->
 Reviews go to `reviewer`.
 <!-- /needs -->
-<!-- needs: astra-reviewer, gpt-6.2-astra -->
+<!-- needs: astra-reviewer, gpt-6.3-astra -->
 For critical work, add `astra-reviewer` as a blind cross-check. Where reviews
 disagree, you decide.
 <!-- /needs -->
