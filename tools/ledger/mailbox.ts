@@ -126,11 +126,12 @@ export const sendRequestId = (task: MailboxTask, thread: string, messageId: stri
   `send-${createHash('sha256').update([task.repo, task.slug, thread, messageId].join('\n')).digest('hex').slice(0, 20)}`;
 
 const ID = new RegExp(`^${MAILBOX_ID}$`);
-const isId = (value: unknown): value is string => typeof value === 'string' && ID.test(value);
+/** Whether `value` can be the id of a record, and so name a file: also of a start's lock and launch log on this machine. */
+export const isMailboxId = (value: unknown): value is string => typeof value === 'string' && ID.test(value);
 const isHost = (value: unknown): value is string => typeof value === 'string' && isHostLabel(value);
 const isWord = (value: unknown): value is string => typeof value === 'string' && /^\S+$/.test(value);
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
-const isTime = (value: unknown): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value;
+export const isTime = (value: unknown): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value;
 const isAbsolute = (value: unknown): value is string => typeof value === 'string' && path.isAbsolute(value);
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isFlag = (value: unknown): value is boolean => typeof value === 'boolean';
@@ -179,7 +180,7 @@ export const parseRequest = (text: string): MailboxRequest | MailboxProblem =>
     const from = need(value.from, isObject, '"from" is no requester');
     const common: RequestCommon = {
       version: 1,
-      id: need(value.id, isId, '"id" is no record id'),
+      id: need(value.id, isMailboxId, '"id" is no record id'),
       from: { host: need(from.host, isHost, '"from.host" is no host label'), thread: from.thread === null ? null : need(from.thread, isWord, '"from.thread" is no thread id or null') },
       to: need(value.to, isHost, '"to" is no host label'),
       at: need(value.at, isTime, '"at" is no ISO time'),
@@ -202,7 +203,7 @@ export const parseRequest = (text: string): MailboxRequest | MailboxProblem =>
       thread: need(value.thread, isWord, '"thread" is no thread id'),
       message: need(value.message, isText, '"message" is empty'),
       task: taskOf(value.task, '"task"'),
-      messageId: need(value.messageId, isId, '"messageId" is no record id'),
+      messageId: need(value.messageId, isMailboxId, '"messageId" is no record id'),
       ...(relay === undefined ? {} : { relay: { parent: taskOf(relay.parent, '"relay.parent"'), child: taskOf(relay.child, '"relay.child"') } }),
     };
     // So a retry of one message can only rewrite its own request.
@@ -227,7 +228,7 @@ export const parseResult = (text: string): MailboxResult | MailboxProblem =>
     const reason = optional(value.reason, isText, '"reason" is empty');
     return {
       version: 1,
-      id: need(value.id, isId, '"id" is no record id'),
+      id: need(value.id, isMailboxId, '"id" is no record id'),
       kind,
       host: need(value.host, isHost, '"host" is no host label'),
       at: need(value.at, isTime, '"at" is no ISO time'),
@@ -244,18 +245,18 @@ export const parseResult = (text: string): MailboxResult | MailboxProblem =>
 /** The message `text` holds, or why it holds none. */
 export const parseMessage = (text: string): MailboxMessage | MailboxProblem =>
   parsed(text, (value): MailboxMessage => {
-    const common = { version: 1 as const, id: need(value.id, isId, '"id" is no record id'), task: taskOf(value.task, '"task"'), parent: taskOf(value.parent, '"parent"') };
+    const common = { version: 1 as const, id: need(value.id, isMailboxId, '"id" is no record id'), task: taskOf(value.task, '"task"'), parent: taskOf(value.parent, '"parent"') };
     const { kind } = value;
     if (kind === 'wake' || kind === 'question') return { ...common, kind, revision: need(value.revision, isWord, '"revision" is no store revision') };
     if (kind !== 'ack') throw new Broken('"kind" is no message kind');
     const revision = optional(value.revision, isWord, '"revision" is no store revision');
-    return { ...common, kind, of: need(value.of, isId, '"of" is no record id'), ...(revision === undefined ? {} : { revision }) };
+    return { ...common, kind, of: need(value.of, isMailboxId, '"of" is no record id'), ...(revision === undefined ? {} : { revision }) };
   });
 
 const recordPath =
   (folder: MailboxFolder) =>
   (host: string, id: string): string => {
-    if (!isHost(host) || !isId(id)) throw new Error(`no mailbox path: ${JSON.stringify(host)} is no host label, or ${JSON.stringify(id)} no record id`);
+    if (!isHost(host) || !isMailboxId(id)) throw new Error(`no mailbox path: ${JSON.stringify(host)} is no host label, or ${JSON.stringify(id)} no record id`);
     return `${folder}/${host}/${id}.json`;
   };
 

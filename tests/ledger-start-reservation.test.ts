@@ -1,19 +1,23 @@
 import assert from 'node:assert/strict';
 import { Console } from 'node:console';
 import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { parseLedger, parseStart, startText, type Start } from '../tools/ledger/format.js';
 import { gitStore } from '../tools/ledger/git-store.js';
+import { lockFile } from '../tools/ledger/lock.js';
+import { localMailboxFolder, withLaunchLog, type LaunchHistory } from '../tools/ledger/mailbox-local.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { mergeRecords } from '../tools/ledger/record-merge.js';
 import { parseRecord, readRecordJson, recordJson, renderRecord, type TaskRecord } from '../tools/ledger/record.js';
 import { Collected, inRun } from '../tools/ledger/run-io.js';
 import { sqliteStore } from '../tools/ledger/sqlite-store.js';
-import { launchStart, limitStartSyncForTests, markArrived, reserveStart, type Launch, type Reservation, type StartT3, type StartTask } from '../tools/ledger/start-reservation.js';
+import { launchStart, limitStartSyncForTests, markArrived, RELAUNCH_MS, reserveStart, type Launch, type Reservation, type StartT3, type StartTask } from '../tools/ledger/start-reservation.js';
 import type { Change, LedgerStore } from '../tools/ledger/store.js';
+import { startMarker } from '../tools/ledger/t3-client.js';
 import { allowRemoteForTests, syncLedgers } from '../tools/ledger/sync.js';
 import type { Context } from '../tools/ledger/write.js';
 import { fakeClock, home, ledgerText, noSqlite, ok, runInProcessWith, THIS_HOST, type FakeClock } from './ledger-core-fixtures.js';
@@ -750,4 +754,233 @@ test('git store: a refused push after a merge took over an earlier start puts th
   assert.equal(refused.kind, 'refused');
   assert.equal(remoteStart(bare)?.caller, 'caller-a');
   assert.deepEqual(storedStart(b, GIT_TASK), remoteStart(bare));
+});
+
+// ------------------------------------------------------------------------------------------------- the launch log
+
+/** A T3 that keeps the threads it opens and finds them by their start marker, as t3 does; `crash` makes its next start crash. */
+type ModelT3 = StartT3 & { threads: { threadId: string; message: string }[]; starts: number; lookups: number; crash?: 'before the thread' | 'after the thread' };
+
+function modelT3(): ModelT3 {
+  const t3: ModelT3 = {
+    threads: [],
+    starts: 0,
+    lookups: 0,
+    startThread: (_project, message) => {
+      t3.starts += 1;
+      const crash = t3.crash;
+      t3.crash = undefined;
+      if (crash === 'before the thread') throw new Error('crashed');
+      const threadId = `thread-${t3.threads.length + 1}`;
+      t3.threads.push({ threadId, message });
+      if (crash === 'after the thread') throw new Error('crashed');
+      return { kind: 'started', threadId };
+    },
+    findStartThread: (_project, id) => {
+      t3.lookups += 1;
+      const found = t3.threads.find(({ message }) => startMarker(id).test(message));
+      return found === undefined ? { kind: 'none' } : { kind: 'found', threadId: found.threadId };
+    },
+  };
+  return t3;
+}
+
+function launchLog(side: Side, id: string): LaunchHistory {
+  const read = withLaunchLog(side.h, id, (log) => log.read());
+  assert.notEqual(read, 'busy');
+  return (read as { value: LaunchHistory }).value;
+}
+
+/** Puts `start` in the task's ledger, as a rewrite of the store's history may. */
+const putStart = (side: Side, task: StartTask, start: Start): void =>
+  within(side, ({ store }) => void store.backlog.update(task.repo, task.slug, (text) => text.replace(/^- start: .*$/m, `- start: ${startText(start)}`)));
+
+const crashAt = (side: Side, update: number): Side => interleaved(side, update, () => { throw new Error('crashed'); });
+
+test('a launch logs its attempt, at the time the block names, and then its thread', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  assert.equal(launch(side, task, first, modelT3()).kind, 'launched');
+  const attempt = side.clock.now().toISOString();
+  assert.equal(storedStart(side, task)?.attempt, attempt);
+  assert.deepEqual(launchLog(side, first.id), { attempts: [{ attempt, thread: 'thread-1' }] });
+});
+
+test('a crash after the thread is logged, before launched is recorded: the next start records the logged thread, with no t3 call', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  const t3 = modelT3();
+  assert.throws(() => launch(crashAt(side, 3), task, first, t3), /crashed/);
+  assert.equal(storedStart(side, task)?.state, 'launching');
+
+  assert.deepEqual(launch(side, task, first, t3), { kind: 'launched', threadId: 'thread-1', existing: true });
+  assert.deepEqual([t3.starts, t3.lookups, t3.threads.length], [1, 0, 1]);
+  assert.deepEqual([storedStart(side, task)?.state, storedStart(side, task)?.thread], ['launched', 'thread-1']);
+});
+
+test('a crash after t3 started the thread, before it is logged: the lookup finds it, and nothing launches', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  const t3 = modelT3();
+  t3.crash = 'after the thread';
+  assert.throws(() => launch(side, task, first, t3), /crashed/);
+  assert.deepEqual(launchLog(side, first.id), { attempts: [{ attempt: side.clock.now().toISOString() }] });
+
+  assert.deepEqual(launch(side, task, first, t3), { kind: 'launched', threadId: 'thread-1', existing: true });
+  assert.deepEqual([t3.starts, t3.lookups, t3.threads.length], [1, 1, 1]);
+});
+
+test('a crash after launching is stored, before t3 starts: no relaunch for 2 minutes, then one', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  const t3 = modelT3();
+  t3.crash = 'before the thread';
+  assert.throws(() => launch(side, task, first, t3), /crashed/);
+
+  side.clock.advance(MINUTE);
+  assert.deepEqual(launch(side, task, first, t3), { kind: 'pending' });
+  side.clock.advance(MINUTE + 1);
+  assert.deepEqual(launch(side, task, first, t3), { kind: 'launched', threadId: 'thread-1', existing: false });
+  assert.deepEqual([t3.starts, t3.lookups, t3.threads.length], [2, 2, 1]);
+  assert.equal(launchLog(side, first.id).attempts.length, 2);
+});
+
+test('a crash after the attempt is logged, before the store holds launching: the log alone holds the launch back', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  withLaunchLog(side.h, first.id, (log) => log.recordAttempt(side.clock.now().toISOString()));
+  assert.equal(storedStart(side, task)?.state, 'reserved');
+  const t3 = modelT3();
+
+  side.clock.advance(MINUTE);
+  assert.deepEqual(launch(side, task, first, t3), { kind: 'pending' });
+  assert.deepEqual([t3.starts, t3.lookups], [0, 1]);
+  side.clock.advance(MINUTE + 1);
+  assert.deepEqual(launch(side, task, first, t3), { kind: 'launched', threadId: 'thread-1', existing: false });
+  assert.equal(storedStart(side, task)?.attempt, side.clock.now().toISOString());
+  assert.deepEqual([t3.starts, t3.threads.length], [1, 1]);
+});
+
+test('a store that forgot a launch, as a rewrite of its history may: the log makes the next start look, and it finds the thread', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  const t3 = modelT3();
+  t3.crash = 'after the thread';
+  assert.throws(() => launch(side, task, first, t3), /crashed/);
+  putStart(side, task, first);
+  side.clock.advance(3 * MINUTE);
+
+  assert.deepEqual(launch(side, task, first, t3), { kind: 'launched', threadId: 'thread-1', existing: true });
+  assert.deepEqual([t3.starts, t3.threads.length], [1, 1]);
+});
+
+test('a store that forgot a launch whose thread was logged records that thread, with no t3 call', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  const t3 = modelT3();
+  launch(side, task, first, t3);
+  putStart(side, task, first);
+
+  assert.deepEqual(launch(side, task, first, t3), { kind: 'launched', threadId: 'thread-1', existing: true });
+  assert.deepEqual([t3.starts, t3.lookups], [1, 0]);
+});
+
+test('a path record alone is no attempt: the start launches at once', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  withLaunchLog(side.h, first.id, (log) => log.recordPath('mcp'));
+  const t3 = modelT3();
+  assert.deepEqual(launch(side, task, first, t3), { kind: 'launched', threadId: 'thread-1', existing: false });
+  assert.equal(t3.lookups, 0);
+});
+
+test('a start whose id another process on this machine is launching is pending, with no t3 call', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  const lock = lockFile(path.join(localMailboxFolder(side.h), first.id));
+  mkdirSync(path.dirname(lock), { recursive: true });
+  writeFileSync(lock, JSON.stringify({ pid: process.ppid, since: new Date().toISOString(), host: hostname() }));
+  const t3 = modelT3();
+  assert.deepEqual(launch(side, task, first, t3), { kind: 'pending' });
+  assert.deepEqual([t3.starts, t3.lookups], [0, 0]);
+  assert.equal(storedStart(side, task)?.state, 'reserved');
+});
+
+test('a start reserved with an id that is no mailbox id launches as before, with no log', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  const legacy: Start = { ...first, id: '-legacy0000A' };
+  putStart(side, task, legacy);
+  const t3 = modelT3();
+  assert.deepEqual(launch(side, task, legacy, t3), { kind: 'launched', threadId: 'thread-1', existing: false });
+  assert.equal(existsSync(localMailboxFolder(side.h)), false);
+});
+
+test('a new start id is a mailbox id, so its launches can be locked and logged', (t) => {
+  const { side, task } = fileSide(t);
+  for (let reservation = 0; reservation < 300; reservation += 1) {
+    const { id } = reserved(reserve(side, task, `caller-${reservation}`));
+    assert.match(id, /^[A-Za-z0-9][A-Za-z0-9_-]{11}$/);
+    side.clock.advance(EXPIRED);
+  }
+});
+
+test('git store: a refused push logs its attempt as dropped, so the next launch in place goes on at once', async (t) => {
+  const { bare, a } = await twoMachines(t);
+  const first = reserved(reserve(a, GIT_TASK, 'caller-a'));
+  renameSync(bare, `${bare}-away`);
+  const t3 = modelT3();
+
+  assert.equal(launch(a, GIT_TASK, first, t3).kind, 'refused');
+  const attempt = a.clock.now().toISOString();
+  assert.deepEqual(launchLog(a, first.id), { attempts: [{ attempt, dropped: true }] });
+
+  assert.deepEqual(launch(a, GIT_TASK, first, t3, { inPlace: true }), { kind: 'launched', threadId: 'thread-1', existing: false });
+  assert.deepEqual([t3.lookups, t3.starts, t3.threads.length], [0, 1, 1]);
+});
+
+test('git store: a crash after a refused push, before its attempt is logged as dropped: the next launch looks, and waits 2 minutes', async (t) => {
+  const { bare, a } = await twoMachines(t);
+  const first = reserved(reserve(a, GIT_TASK, 'caller-a'));
+  // What the crash leaves: the attempt logged, and the block put back as the refused push found it.
+  withLaunchLog(a.h, first.id, (log) => log.recordAttempt(a.clock.now().toISOString()));
+  renameSync(bare, `${bare}-away`);
+  const t3 = modelT3();
+
+  assert.deepEqual(launch(a, GIT_TASK, first, t3, { inPlace: true }), { kind: 'pending' });
+  assert.deepEqual([t3.lookups, t3.starts], [1, 0]);
+  a.clock.advance(RELAUNCH_MS);
+  assert.deepEqual(launch(a, GIT_TASK, first, t3, { inPlace: true }), { kind: 'launched', threadId: 'thread-1', existing: false });
+  assert.deepEqual([t3.lookups, t3.starts, t3.threads.length], [2, 1, 1]);
+});
+
+test('git store: an attempt that a push found another attempt of the same start had overtaken is logged as dropped', async (t) => {
+  const { a, b } = await twoMachines(t);
+  const first = reserved(reserve(a, GIT_TASK, 'caller-a'));
+  pull(b);
+  assert.throws(() => launch(b, GIT_TASK, first, crashing()), /crashed/);
+  const overtaking = b.clock.now().toISOString();
+  a.clock.advance(1000);
+  const t3 = modelT3();
+
+  assert.deepEqual(launch(a, GIT_TASK, first, t3), { kind: 'pending' });
+  assert.deepEqual(launchLog(a, first.id), { attempts: [{ attempt: a.clock.now().toISOString(), dropped: true }] });
+  assert.equal(storedStart(a, GIT_TASK)?.attempt, overtaking);
+  assert.equal(t3.starts, 0);
+});
+
+test('git store: an attempt whose push found the start lost to another is logged as dropped', async (t) => {
+  const { bare, a, b } = await twoMachines(t);
+  const away = `${bare}-away`;
+  renameSync(bare, away);
+  const offline = reserved(reserve(a, GIT_TASK, 'caller-a', { inPlace: true }));
+  renameSync(away, bare);
+  const pushed = reserved(reserve(b, GIT_TASK, 'caller-b'));
+  assert.throws(() => launch(b, GIT_TASK, pushed, crashing()), /crashed/);
+  a.clock.advance(1000);
+  const t3 = modelT3();
+
+  assert.deepEqual(launch(a, GIT_TASK, offline, t3, { inPlace: true }), { kind: 'lost' });
+  assert.deepEqual(launchLog(a, offline.id), { attempts: [{ attempt: a.clock.now().toISOString(), dropped: true }] });
+  assert.equal(t3.starts, 0);
 });

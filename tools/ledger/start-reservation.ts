@@ -4,6 +4,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { setLocationBullet } from './edit.js';
 import { fail, Failure } from './failure.js';
 import { isLiveStart, mayHaveThread, parseLedger, parseStart, startBlock, startText, takenOver, type Start, type StartParent } from './format.js';
+import { isMailboxId } from './mailbox.js';
+import { withLaunchLog, type LaunchLog } from './mailbox-local.js';
 import { readRecordJson } from './record.js';
 import { runClock } from './run-io.js';
 import { readStorage } from './settings.js';
@@ -33,7 +35,8 @@ export type Reservation = { kind: 'reserved'; start: Start; pushed: boolean } | 
 
 /**
  * `pending`: nothing is launched, because a launch of this start began less than 2 minutes ago and its thread is not
- * found yet, or because other writers moved the block on 3 times during this launch; `refused`: the launching state could not be pushed, so nothing is launched.
+ * found yet, because another process on this machine is launching it, or because other writers moved the block on 3
+ * times during this launch; `refused`: the launching state could not be pushed, so nothing is launched.
  */
 export type Launch = { kind: 'launched'; threadId: string; existing: boolean } | { kind: 'lost' } | { kind: 'expired' } | { kind: 'pending' } | { kind: 'refused'; reason: string } | T3Failure;
 
@@ -88,7 +91,11 @@ const isOwnedBy = (start: Start, { id, caller }: Owner): boolean => start.id ===
 /** `start` is `mine` still, or the takeover a merge made of it (record-merge.ts), which keeps another id. */
 const isStillMine = (start: Start, mine: Start): boolean => start.caller === mine.caller && (start.id === mine.id || start.expires === mine.expires);
 
-const newId = (): string => randomBytes(9).toString('base64url');
+/** A start id is also the id of its lock, its launch log and its mailbox request. */
+function newId(): string {
+  const id = randomBytes(9).toString('base64url');
+  return isMailboxId(id) ? id : newId();
+}
 
 const isThisMachine = ({ host, ownHosts }: LedgerStore, target: string): boolean => host === target || (ownHosts?.has(target) ?? false);
 
@@ -181,23 +188,31 @@ export function recordThread(context: Context, task: StartTask, id: string, thre
 type Again = { kind: 'again'; owner: Owner };
 
 /**
- * Sets the start launching, with the time of this attempt, and pushes that before any thread opens, so a start that
- * takes a crashed launch over looks for its thread. Only one launch moves it from `seen`, the block as the launch found
- * it, so of two launches of one caller only one opens a thread. Undefined when the launch may go on: pushed, or not
- * pushed but in place on this machine. A refused launch puts the block back as it was.
+ * Sets the start launching, with `attempt`, the time this attempt began, then logs the attempt, then pushes the block
+ * before any thread opens, so a start that takes a crashed launch over looks for its thread. Only one launch moves it
+ * from `seen`, the block as the launch found it, so of two launches of one caller only one opens a thread. Undefined
+ * when the launch may go on: pushed, or not pushed but in place on this machine. A refused launch puts the block back
+ * as it was. An attempt stopped once logged is logged as dropped, as t3 never ran for it, so it holds no launch back.
  */
-function enterLaunching(context: Context, task: StartTask, owner: Owner, seen: Start, inPlace: boolean): Launch | Again | undefined {
+function enterLaunching(context: Context, task: StartTask, owner: Owner, seen: Start, inPlace: boolean, attempt: string, log?: LaunchLog): Launch | Again | undefined {
   type Written = { kind: 'lost' } | { kind: 'expired' } | Again | { kind: 'entered'; start: Start; before: Start };
   const entered = changeStart(context, task, (start, now): StartChange<Written> => {
     if (start === undefined || !isOwnedBy(start, owner)) return { result: { kind: 'lost' } };
     if (!isLiveStart(start, now)) return { result: { kind: 'expired' } };
     if (start.state !== seen.state || start.attempt !== seen.attempt) return { result: { kind: 'again', owner } };
-    const launching = startBlock({ ...start, state: 'launching', attempt: now.toISOString() });
+    const launching = startBlock({ ...start, state: 'launching', attempt });
     return { result: { kind: 'entered', start: launching, before: start }, start: launching };
   });
   if (entered.kind !== 'entered') return entered;
+  log?.recordAttempt(attempt);
   if (!isGitStorage(context)) return undefined;
-  const written = entered.start;
+  const stopped = pushLaunching(context, task, owner, entered.start, entered.before, inPlace);
+  if (stopped !== undefined) log?.recordDropped(attempt);
+  return stopped;
+}
+
+/** Pushes `written`, the launching block, and reads what the store holds then; undefined when the launch may go on. */
+function pushLaunching(context: Context, task: StartTask, owner: Owner, written: Start, before: Start, inPlace: boolean): Launch | Again | undefined {
   const problem = pushStart(context);
   const now = storedStart(context.store, task);
   const goesOn = problem === undefined || (inPlace && isThisMachine(context.store, written.host));
@@ -208,7 +223,7 @@ function enterLaunching(context: Context, task: StartTask, owner: Owner, seen: S
   } else if (isOwnedBy(now, owner)) return { kind: 'again', owner };
   else if (!isStillMine(now, written)) return { kind: 'lost' };
   else if (goesOn) return { kind: 'again', owner: { id: now.id, caller: owner.caller } };
-  putBack(context, task, written, entered.before);
+  putBack(context, task, written, before);
   return { kind: 'refused', reason: problem ?? 'the start could not be pushed' };
 }
 
@@ -219,10 +234,26 @@ const withStartId = (message: string, id: string): string => (startMarker(id).te
  * Opens the thread of the reserved start `owner` in `project`, once. A start that launched already gives its thread.
  * One left launching, by a crash or an unknown outcome, first looks for a thread created since it was first reserved
  * whose first message names the id; with none, it launches again only once the last attempt began 2 minutes ago. An
- * unknown outcome stays launching for the next start to resolve; a failed launch drops the reservation.
+ * unknown outcome stays launching for the next start to resolve; a failed launch drops the reservation. All of it runs
+ * under this machine's lock of the id, and an attempt in the id's launch log holds a launch back as one in the block
+ * does, so an attempt the store no longer holds is not forgotten.
  */
 export function launchStart(context: Context, task: StartTask, owner: Owner, options: LaunchOptions, t3: StartT3 = t3Client, tries = 3): Launch {
-  const { project, message, inPlace, model } = options;
+  const launched = underLaunchLog(context, owner.id, (log) => launchOnce(context, task, owner, options, t3, log));
+  if (launched === 'busy') return { kind: 'pending' };
+  if (launched.kind !== 'again') return launched;
+  // Each repeat needs another writer to have moved the block on; past a few, the next start resolves it.
+  return tries > 1 ? launchStart(context, task, launched.owner, options, t3, tries - 1) : { kind: 'pending' };
+}
+
+/** Runs `work` under the lock of the start `id`, with its launch log; an id made before start ids fit the mailbox has neither. */
+function underLaunchLog<T>({ paths }: Context, id: string, work: (log?: LaunchLog) => T): T | 'busy' {
+  if (!isMailboxId(id)) return work();
+  const done = withLaunchLog(paths.home, id, work);
+  return done === 'busy' ? done : done.value;
+}
+
+function launchOnce(context: Context, task: StartTask, owner: Owner, { project, message, inPlace, model }: LaunchOptions, t3: StartT3, log?: LaunchLog): Launch | Again {
   type Found = Launch | { kind: 'launch'; start: Start } | { kind: 'look'; start: Start };
   const found = changeStart(context, task, (start, now): StartChange<Found> => {
     if (start === undefined || !isOwnedBy(start, owner)) return { result: { kind: 'lost' } };
@@ -230,18 +261,27 @@ export function launchStart(context: Context, task: StartTask, owner: Owner, opt
     if (start.thread !== undefined) return { result: { kind: 'launched', threadId: start.thread, existing: true } };
     return { result: start.state === 'reserved' ? { kind: 'launch', start } : { kind: 'look', start } };
   });
-  if (found.kind === 'look') {
+  if (found.kind !== 'launch' && found.kind !== 'look') return found;
+  const logged = log?.read().attempts ?? [];
+  const attempts = logged.filter(({ dropped }) => !dropped);
+  const loggedThread = attempts.find(({ thread }) => thread !== undefined)?.thread;
+  if (loggedThread !== undefined) return recordThread(context, task, owner.id, loggedThread, true);
+  if (found.kind === 'look' || attempts.length > 0) {
     const looked = t3.findStartThread(project, owner.id, found.start.since);
     if (looked.kind === 'found') return recordThread(context, task, owner.id, looked.threadId, true);
     if (looked.kind !== 'none') return looked;
-    if (runClock().now().getTime() - Date.parse(found.start.attempt ?? found.start.since) < RELAUNCH_MS) return { kind: 'pending' };
-  } else if (found.kind !== 'launch') return found;
-  const stopped = enterLaunching(context, task, owner, found.start, inPlace);
-  // Each repeat needs another writer to have moved the block on; past a few, the next start resolves it.
-  if (stopped?.kind === 'again') return tries > 1 ? launchStart(context, task, stopped.owner, options, t3, tries - 1) : { kind: 'pending' };
+    const lastBegan = Math.max(Date.parse(found.start.attempt ?? found.start.since), ...attempts.map(({ attempt }) => Date.parse(attempt)));
+    if (runClock().now().getTime() - lastBegan < RELAUNCH_MS) return { kind: 'pending' };
+  }
+  // The time of an attempt names it in the log, so a new one never shares the time of one logged before it.
+  const attempt = new Date(Math.max(runClock().now().getTime(), ...logged.map(({ attempt: began }) => Date.parse(began) + 1))).toISOString();
+  const stopped = enterLaunching(context, task, owner, found.start, inPlace, attempt, log);
   if (stopped !== undefined) return stopped;
   const launched = t3.startThread(project, withStartId(message, owner.id), { idempotencyKey: owner.id, ...(model === undefined ? {} : { model }) });
-  if (launched.kind === 'started') return recordThread(context, task, owner.id, launched.threadId, false);
+  if (launched.kind === 'started') {
+    log?.recordThread(attempt, launched.threadId);
+    return recordThread(context, task, owner.id, launched.threadId, false);
+  }
   if (launched.kind !== 'unknown') dropStart(context, task, owner);
   return launched;
 }
