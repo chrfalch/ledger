@@ -24,10 +24,13 @@ import {
   parseOrder,
   parseQuestionOpen,
   parseRef,
+  parseStart,
   parseStatus,
   plainLine,
   questionOpenText,
   showDependencies,
+  START_STATES,
+  startText,
   STATUS_VALUES,
   statusText,
   titleText,
@@ -37,6 +40,7 @@ import {
   type Lost,
   type Moved,
   type Section,
+  type Start,
   type Status,
   type TaskRef,
 } from './format.js';
@@ -91,6 +95,8 @@ export type TaskRecord = {
   environment?: string;
   /** `<thread>@<environment>`: the T3 thread that started the task with `ledger go --from`, as a parent's run does. */
   startedBy?: string;
+  /** The reservation of the latest start of the task (LLP 0004); an expired or arrived one holds nothing. */
+  start?: Start;
   /** Since when the session that holds the claim waits on the operator's answer to a question box, as toISOString writes it. */
   questionOpen?: string;
   pr?: string;
@@ -146,6 +152,7 @@ const FIELDS = [
   'thread',
   'environment',
   'startedBy',
+  'start',
   'questionOpen',
   'pr',
   'repo',
@@ -212,7 +219,7 @@ function tidy(lines: readonly string[]): string[] {
   return kept;
 }
 
-type LocationKey = 'main' | 'worktree' | 'host' | 'branch' | 'base' | 'designRefs' | 'parent' | 'title' | 'kind' | 'labels' | 'autonomy' | 'state' | 'stage' | 'reviewRounds' | 'reviews' | 'order' | 'dependencies' | 'claim' | 'thread' | 'environment' | 'startedBy' | 'questionOpen' | 'pr' | 'repo' | 'status' | 'lost' | 'moved';
+type LocationKey = 'main' | 'worktree' | 'host' | 'branch' | 'base' | 'designRefs' | 'parent' | 'title' | 'kind' | 'labels' | 'autonomy' | 'state' | 'stage' | 'reviewRounds' | 'reviews' | 'order' | 'dependencies' | 'claim' | 'thread' | 'environment' | 'startedBy' | 'start' | 'questionOpen' | 'pr' | 'repo' | 'status' | 'lost' | 'moved';
 
 /**
  * A `- <name>: <value>` bullet under ## Location. `template` is the value ledger.template.md gives it, which reads as
@@ -335,6 +342,7 @@ const BULLETS: Bullet[] = [
   bullet('thread', 'thread', asText, asText),
   bullet('environment', 'environment', asText, asText),
   bullet('started by', 'startedBy', asText, asText),
+  bullet('start', 'start', parseStart, startText),
   bullet('question', 'questionOpen', parseQuestionOpen, questionOpenText),
   bullet('pr', 'pr', asText, asText),
   bullet('repo', 'repo', asText, asText),
@@ -695,6 +703,11 @@ function shape(required: Record<string, Check>, optional: Record<string, Check> 
 
 const isRef = shape({ slug: isText }, { main: isText });
 
+const isStart = shape(
+  { id: passes((value) => typeof value === 'string' && /^[A-Za-z0-9_-]+$/.test(value), 'is not a start id'), state: isOne(...START_STATES), host: isText, caller: isText, since: isTime, expires: isTime },
+  { attempt: isTime, parent: shape({ repoKey: isKey, slug: isSlug, thread: isText, environment: isText }), thread: isText },
+);
+
 const isRecord = shape(
   {
     version: isOne(1),
@@ -713,6 +726,7 @@ const isRecord = shape(
   {
     ...Object.fromEntries((['title', 'kind', 'autonomy', 'state', 'stage', 'pr', 'repo', 'worktree', 'host', 'branch', 'main', 'thread', 'environment', 'startedBy'] as const).map((key) => [key, isText])),
     claim: shape({ session: isText, since: isClaimStamp, active: isClaimStamp }),
+    start: isStart,
     questionOpen: isTime,
     parent: isRef,
     order: isWhole,

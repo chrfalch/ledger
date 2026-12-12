@@ -526,35 +526,145 @@ of the same repo key:
 
 ### Reservation and store sync
 
-Every start reserves before it launches, local starts too:
+Every start reserves before it launches, local starts too. The code is
+`tools/ledger/start-reservation.ts`: `reserveStart`, `launchStart` and
+`markArrived`.
 
 1. **Write.** It writes a `start` block on the task: start id, target host,
    caller, the parent link (when the caller is the parent run), state
    `reserved`, and an expiry of 10 minutes. A new task gets it in the same
-   store write.
-2. **Win.** It pushes the store synchronously, for at most 15 s.
-   - **A rejected push** (someone else pushed first): it pulls and reads
-     the task again. A live `start` of another caller wins, and this start
-     returns `starting`.
-   - **A push that fails for another reason:** the start returns `refused`.
-     The local `start` block is dropped, and nothing launches.
-   - **A store that is not git:** it has one machine, so a file lock stands
-     in for the push.
-3. **Launch.** It sets state `launching`, then runs `t3 thread start
-   --json`, then records the thread id with state `launched`.
+   store write. The check and the write are one update under the store's
+   own lock: the clone lock, the file store's record lock, or a SQLite
+   transaction.
+   - **Another caller's live block:** the start returns `starting`, and
+     writes nothing.
+   - **The same caller's live block:** the start goes on with it.
+   - **An expired block:** a new block replaces it. An expired `launching`
+     or `launched` block is taken over instead. It keeps its id, state,
+     thread, host, `since` and `attempt`, and gets the new caller, parent
+     link and expiry. So the thread lookup and the idempotency key still
+     match the first attempt.
+   - **A task active on another machine:** the start returns `refused`,
+     as only that machine changes its record.
+   A resume or a takeover keeps the host the block names, which may differ
+   from the host asked for.
+2. **Win.** Git storage commits and syncs synchronously, by one deadline
+   15 s away. The deadline bounds the lock waits, gh, and every git call of
+   the commit, fetch, rebase and push. It does not bound a few local steps:
+   the clone check at the start, the check of the outgoing commits, and the
+   status file and ref update after a push that landed. Those two keep
+   their own 5 s lock wait, so a push that landed can still be reported as
+   failed when one of them times out, as when the push timed out before git
+   confirmed it. That is safe: the start is refused and its block put back
+   here, so it opens no thread, and the next sync pushes the undo. Then it
+   reads the task again.
+   - **A rejected push** (someone else pushed first): the rebase merges the
+     two `start` blocks (below). When the block left belongs to another
+     caller, this start returns `starting`. A block that the merge made a
+     takeover of this start (same caller and expiry, the older id) is this
+     start's, and its launch looks for that id's thread.
+   - **A push that fails for another reason** (network, timeout, a push
+     still rejected after its tries): a start in place keeps its block and
+     goes on, as `ledger go` does offline, when both the host asked for and
+     the block's host are this machine. The next sync pushes the block. Any
+     other start returns `refused`, and the block goes back to what it was
+     before this start: a fresh block is dropped, a takeover is undone, and
+     a resumed block stays as it was. A takeover the merge made goes back to
+     the earlier start as the remote holds it, with its own caller, parent
+     link and expiry.
+   - **A store that is not git:** the store's own lock is the whole race.
+     That also holds for a file or SQLite store that several machines
+     share, so no store counts as one machine. A file lock names the host
+     that took it, as `os.hostname()` gives it; a lock of another host is
+     waited for, never taken over because its pid is not running here.
+     Known limit: macOS can rename a machine on the network (`Mac.local`
+     becomes `Mac-2.local`). A lock its own process left before the rename
+     then looks foreign. A short lock is still taken over after a minute, but
+     the clone lock and the repair lock, kept while their process runs, must
+     be deleted by hand, as the wait message says. The ledger's own host
+     name would not help: `settings.ts` imports `lock.ts`, `readHost` reads
+     the settings file, and without a `host` setting it is the label of the
+     same host name.
+3. **Launch.** It sets state `launching` with `attempt`, the time the
+   launch began, and syncs that by the same 15 s deadline before t3 runs.
+   So a start that takes a crashed launch over sees `launching`, and looks
+   for the thread. When that push fails, a start in place on this machine
+   goes on; any other returns `refused`, puts the block back and launches
+   nothing. The move to `launching` must find the block as the launch read
+   it, state and attempt, and after the sync the block must hold the
+   attempt it wrote. So of two launches of one caller at once only one
+   opens a thread; the other starts over, and finds the thread or returns
+   `pending`. A launch that other writers move on 3 times also returns
+   `pending`, and the next start resolves the block. When the sync's merge turned the start into a takeover of an
+   earlier one, the launch goes on with that start's id. Then it runs `t3 thread start --json`, and records the thread
+   id with state `launched`. Recording a thread never lowers the state: an
+   arrived block only gains the thread id. The first message carries
+   `#start:<id>` as a token of its own; a message that holds the marker
+   glued to a word gets one appended. `--idempotency-key <id>` is passed
+   only when the installed t3 lists it in `thread start --help`. An unknown
+   outcome stays `launching`. A failed launch drops the block. Only the
+   caller the block names launches or drops it, as two takeovers share an
+   id; an arrival matches the id alone, as the arriving thread is another
+   caller.
 4. **No thread id back.** If the launch gives no thread id (a crash or a
-   timeout), the next start of the task first lists the threads of the
-   target project. It looks for a first message with that start id:
+   timeout), the next start of the task takes the block over once it
+   expires, and first looks for its thread. `t3 thread list` gives no first
+   message. So the lookup shows every message of each thread of the target
+   project created since 5 minutes before the block's `since`, which allows
+   for clocks that differ. `thread show --messages <n>` gives the latest n,
+   so n is the thread's `itemCount` plus 100, for messages that land
+   between the list and the show, or 10000 when t3 gives no count. It
+   looks for `#start:<id>` in any message shown, not only the first: a
+   later message that quotes the id can only make it record a thread and
+   launch nothing, never launch twice.
    - **Found:** it records that thread and launches nothing.
-   - **None:** it launches again.
+   - **None:** it launches again, as a new attempt, once the last attempt
+     began at least 2 minutes ago, longer than t3's 60 s start timeout.
+     Before that it returns `pending` and launches nothing.
+   - **The lookup fails:** it launches nothing, and the block stays
+     `launching`.
 
-   So no outcome opens two threads. The thread list only covers a crash
+   So no outcome opens two threads, with one known edge: an offline start
+   in place whose reservation was never committed can later launch over a
+   crashed `launching` block it never saw, as the merge keeps the live
+   block. It is the offline case of R2. The lookup only covers a crash
    before the thread shows up, so the real guard is child 0's
    idempotency key, which repeats the start id.
 
+The block is one Location line, `- start: <id> <state> on <host> by
+<caller> since <time>, expires <time>`, then `, attempt <time>`,
+`, parent <repo key>/<slug> <thread>@<environment>` and `, thread <thread>`
+when it has them. The record keeps it as `start`. A block holds the task
+while it is `reserved`, `launching` or `launched` and not expired.
+
+When both machines changed the block, the record merge (`mergeRecords`)
+keeps:
+- **one start id:** the later state (reserved, launching, launched,
+  arrived), with a thread id from either side;
+- **two start ids, one live:** the live block. When the live block is
+  still `reserved` and the other is an expired `launching` or `launched`
+  block, the live one takes it over: the expired block's id, state, host,
+  thread, `since` and `attempt`, with the live block's caller, parent link
+  and expiry. So a clone that had not seen that block cannot erase the id
+  its thread is found by. A live `launching` or `launched` block is never
+  taken over, as it may have a thread of its own.
+- **two start ids, both or neither live:** a `launching` or `launched`
+  block over one that is not; else the upstream block, which is pushed
+  already.
+
+No merge replaces a block that may have opened a thread with one that
+cannot have.
+
+So the loser of a push race sees the winner once its rebase is done.
+
+**Known limit.** A task still kept as Markdown from before task records
+cannot merge: two machines that each add a `start` line to it make a
+conflict the sync refuses, so it stops for a person rather than open two
+threads.
+
 An expired reservation is treated as absent, lazily: whoever reads it next.
-`ledger list` shows "start expired" until the next start. No process sweeps
-it.
+`ledger list` shows "start expired" until the next start, and its `--json`
+gives `"startExpired": true`. No process sweeps it.
 
 ### Parent run
 

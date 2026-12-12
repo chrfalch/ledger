@@ -964,7 +964,12 @@ conflicted file:
   step's status moves forward: todo, red, green, reviewed, done.
   `reviews` merges as decisions do, and a side with none counts as an
   empty list. `reviewRounds` takes the higher count, and `created` the
-  earlier time.
+  earlier time. A `start` block (LLP 0004, "Reservation and store sync")
+  with one start id on both sides keeps the later state and either thread
+  id. With two ids it keeps the live block; a live `reserved` block over an
+  expired `launching` or `launched` one takes that one over and keeps its
+  id. With both or neither live it keeps a `launching` or `launched` block
+  over one that is not, else the remote's.
   Where the order differs, the remote's comes first, then what was added here.
 
 A record merge still stops the sync when both sides changed the same field
@@ -2197,7 +2202,12 @@ lock file, `<target>.lock`, during each such write. `ledger store repair`
 any storage (see [The store](#the-store)). `withLock` in `tools/ledger/lock.ts` waits
 up to five seconds for a lock. It takes over a lock whose process is gone or
 that is older than one minute, except the clone lock and the repair lock,
-which it keeps while their process runs.
+which it keeps while their process runs. A lock names the host that took it.
+A pid tells whether the process is gone only on that host, so a lock of
+another host, as on a shared folder, is never taken over by its pid. The
+host is `os.hostname()`, which macOS can change on the network; a lock kept
+while its process runs that was left before such a change is deleted by
+hand (LLP 0004, "Reservation and store sync").
 
 Every ledger in the store is a task record: JSON with one field or list
 per part of the ledger (LLP 0001 D29). `tools/ledger/record.ts` defines it.

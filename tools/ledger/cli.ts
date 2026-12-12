@@ -19,7 +19,7 @@ import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
 import { changeFleet, fleetText, SETTABLE, settingKey, settingValue, shownFleet, withoutDisabled, withoutSetting, withSetting } from './fleet.js';
-import { parseLedger, planProgress, withTitleSlug, type Location } from './format.js';
+import { isExpiredStart, parseLedger, planProgress, withTitleSlug, type Location } from './format.js';
 import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, PR_GATE, prQuestion, RETRO_GATE, retroQuestion } from './gates.js';
 import { checkoutRoot, limitGitCalls, mainCheckout, prFacts, prQuery, resetGitLimits, type PrFacts } from './git.js';
 import { logHookFailure, oneLine } from './hook-failures.js';
@@ -631,7 +631,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .option('--no-pr-check', 'do not ask GitHub about PRs, and so never mark a task done or give one a reviewState')
       .option(
         '--json',
-        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task that recorded the T3 Code thread it last ran in has "thread" and, when known, "environment", the T3 environment of that thread. A task whose session waits on the answer to a question box has "questionOpen", the time the box showed. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task elsewhere, on another machine, gets one too. A task has no reviewState when it is done or retired, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
+        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task that recorded the T3 Code thread it last ran in has "thread" and, when known, "environment", the T3 environment of that thread. A task whose session waits on the answer to a question box has "questionOpen", the time the box showed. A task whose start reservation expired before the start arrived has "startExpired": true, until the next start. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task elsewhere, on another machine, gets one too. A task has no reviewState when it is done or retired, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
       )
       .action(({ archived = false, label = [], prCheck }: { archived?: boolean; prCheck: boolean } & LabelOption) => {
         const labels = labelsOf(label);
@@ -651,6 +651,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
               ...listed(task, copies.get(task)?.name),
               ...(linkBase === undefined ? {} : { link: taskLink(linkBase, keyOf(task), task.slug) }),
               ...(task.host !== undefined && offlineNow.has(task.host) ? { hostOffline: true } : {}),
+              ...(isExpiredStart(task.ledger.location.start, runClock().now()) ? { startExpired: true } : {}),
               ...childrenField(task, all),
               ...(progress === undefined ? {} : { progress }),
             };

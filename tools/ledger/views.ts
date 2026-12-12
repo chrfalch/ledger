@@ -1,7 +1,8 @@
 import stringWidth from 'string-width';
-import { plainLine } from './format.js';
+import { isExpiredStart, plainLine } from './format.js';
 import { withLabels, type PaintLabels } from './labels.js';
 import { repoKey, repoLabel } from './repo-key.js';
+import { runClock } from './run-io.js';
 import { plainName, type TaskNamer } from './task-link.js';
 import { inRepo, keyOf, parentProgress, storedRepoOf, type ChildView, type RepoOf, type ParentProgress, type Task } from './tasks.js';
 
@@ -100,12 +101,14 @@ export function listView(tasks: Task[], all: Task[], paint: PaintLabels, copies:
   const counts = [`${count('active')} active`, `${count('parked')} parked`, ...someHave, ...inProgress, `${count('backlog')} backlog`];
   // A task of another machine names that machine; one of this machine whose worktree is gone gets the footnote, unless it is marked lost.
   const isGone = ({ elsewhere, host, status }: Task): boolean => elsewhere === true && host === undefined && status !== 'lost';
-  const status = (task: Task): string => {
+  const placed = (task: Task): string => {
     const found = progress.get(task);
     const shown = found === undefined ? task.status : progressText(found);
     if (task.host !== undefined) return `${shown} on ${task.host}${offlineHosts.has(task.host) ? ` — host offline (${task.host})` : ''}`;
     return isGone(task) ? `${shown}*` : copies.has(task) ? `${shown}†` : shown;
   };
+  const now = runClock().now();
+  const status = (task: Task): string => `${placed(task)}${isExpiredStart(task.ledger.location.start, now) ? ' — start expired' : ''}`;
   // The store knows the mains of other machines; git still knows a main here that only retired tasks name.
   const stored = storedRepoOf(all);
   const rows = familyOrder(tasks, (main) => stored(main) ?? repoKey(main)).map(({ task, depth }) => [repoLabel(task.repo), withLabels(nestedName(name(task.slug, keyOf(task)), depth), task.ledger.location.labels, paint), status(task), parentCell(task, name), localDate(task.mtimeMs), truncate(task.ledger.next)]);

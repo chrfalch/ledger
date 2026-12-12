@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
+import { isLiveStart, mayHaveThread, START_STATES, takenOver, type Start } from './format.js';
 import type { ChildLine, Question, Step, TaskRecord } from './record.js';
+import { runClock } from './run-io.js';
 
 /** The record both sides merge to, or the path of each field both changed in ways no rule settles. */
 export type RecordMerge = { ok: true; record: TaskRecord } | { ok: false; fields: string[] };
@@ -174,6 +176,28 @@ const mergedLabels: Rule<string[] | undefined> = (sides, clash, field) => {
   return labels.length === 0 ? contradiction(sides, clash, field) : labels;
 };
 
+/**
+ * One start id: its later state, with the thread either side recorded; in one state, as after two takeovers, the
+ * upstream side's. Two starts, one live: the live one. A live start still `reserved`, which cannot have opened a thread,
+ * over an expired one that may have, takes that one over, as a start on a clone that had seen it would have, so its id,
+ * and the lookup of its thread, survive. Two starts both live, or neither: one that may have opened a thread over one
+ * that cannot have, else the upstream side's, which is pushed already, so the loser of a push race sees the winner once
+ * its rebase is done. So no merge replaces a start that may have opened a thread with one that cannot have.
+ */
+const mergedStart =
+  (now: Date): Rule<Start | undefined> =>
+  ({ remote, local }) => {
+    if (remote !== undefined && local !== undefined && remote.id === local.id) {
+      const [later, other] = START_STATES.indexOf(local.state) > START_STATES.indexOf(remote.state) ? [local, remote] : [remote, local];
+      const thread = later.thread ?? other.thread;
+      return thread === undefined ? later : { ...later, thread };
+    }
+    const [remoteLive, localLive] = [isLiveStart(remote, now), isLiveStart(local, now)];
+    if (remoteLive === localLive) return mayHaveThread(local) && !mayHaveThread(remote) ? local : remote;
+    const [live, other] = (localLive ? [local, remote] : [remote, local]) as [Start, Start | undefined];
+    return live.state === 'reserved' && mayHaveThread(other) ? takenOver(other, live) : live;
+  };
+
 const RECORD_RULES: Rules<TaskRecord> = {
   labels: mergedLabels,
   reviewRounds: ({ remote, local }) => Math.max(remote ?? 0, local ?? 0),
@@ -192,11 +216,12 @@ const RECORD_RULES: Rules<TaskRecord> = {
 /**
  * `remote` and `local`, two edits of the task record `base`, merged field by field: a field one side changed takes that
  * change, and a field both changed takes the merge its rule gives. Where the remote's order and the local's differ, the
- * remote's comes first, then what only the local added.
+ * remote's comes first, then what only the local added. `remote` is the upstream side, as in a rebase; `now` tells a
+ * live start from an expired one.
  */
-export function mergeRecords(base: TaskRecord, remote: TaskRecord, local: TaskRecord): RecordMerge {
+export function mergeRecords(base: TaskRecord, remote: TaskRecord, local: TaskRecord, now: Date = runClock().now()): RecordMerge {
   const fields: string[] = [];
-  const record = mergeObject({ base, remote, local }, RECORD_RULES, (field) => void fields.push(field));
+  const record = mergeObject({ base, remote, local }, { ...RECORD_RULES, start: mergedStart(now) }, (field) => void fields.push(field));
   return fields.length === 0 ? { ok: true, record } : { ok: false, fields };
 }
 
