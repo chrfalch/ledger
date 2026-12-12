@@ -41,7 +41,7 @@ The switch also covers taste work that `~/.claude/notes/usage-pace.md` keeps on
 under usage pace (`~/.claude/notes/usage-pace.md`).
 
 Review stays mandatory.
-<!-- needs: astra-reviewer, gpt-6.2-astra -->
+<!-- needs: astra-reviewer, gpt-6.3-astra -->
 Add `astra-reviewer` as the blind cross-check for every non-routine step Neon
 implemented.
 <!-- /needs -->

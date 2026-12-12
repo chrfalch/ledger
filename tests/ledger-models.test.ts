@@ -6,7 +6,7 @@ import { fakeClock, home, runInProcessWith, type Ran } from './ledger-core-fixtu
 import { REPO, snapshot } from './helpers.js';
 import { prices, registryFrom } from '../tools/models.js';
 
-const CURRENT = ['gpt-6-luna', 'haiku-5.5', 'gpt-6.2-sol', 'sonnet-5.5', 'gemini-4-neon', 'opus-5.5', 'gpt-6.2-astra', 'fable-5.2'];
+const CURRENT = ['gpt-6-luna', 'haiku-5.5', 'gpt-6.2-sol', 'sonnet-5.5', 'gemini-4-neon', 'opus-5.5', 'gpt-6.3-astra', 'fable-5.2'];
 const ROUTING = 'notes/model-routing.md';
 
 type Fixture = { root: string; models: (...args: string[]) => Promise<Ran>; read: (file: string) => string; write: (file: string, text: string) => void; edit: (file: string, from: string | RegExp, to: string) => void };
@@ -172,10 +172,10 @@ test('models check finds agent files and frontmatter that differ from the regist
 test('models check finds Codex -m flags and description prefixes that differ from the engines', async (t) => {
   const f = fixture(t);
   const sol = 'agents/sol-implementer.md';
-  f.write(sol, f.read(sol).replaceAll('-m gpt-6.2-sol', '-m gpt-6.2-astra'));
-  f.edit('agents/astra-reviewer.md', '`gpt-6.2:`', '`gpt-6:`');
+  f.write(sol, f.read(sol).replaceAll('-m gpt-6.2-sol', '-m gpt-6.3-astra'));
+  f.edit('agents/astra-reviewer.md', '`gpt-6.3:`', '`gpt-6:`');
   const ran = await f.models('check');
-  assertDrift(ran, `${sol}:${lineOf(f.read(sol), '-m gpt-6.2-astra')}`, `agents/astra-reviewer.md:${lineOf(f.read('agents/astra-reviewer.md'), 'description:')}`);
+  assertDrift(ran, `${sol}:${lineOf(f.read(sol), '-m gpt-6.3-astra')}`, `agents/astra-reviewer.md:${lineOf(f.read('agents/astra-reviewer.md'), 'description:')}`);
   assert.match(ran.stdout, /sol-implementer\.md:\d+: .*gpt-6\.2-sol/);
 });
 
@@ -267,16 +267,16 @@ test('models update retire moves agents and defaults, rewrites names and ids, an
   const rule = 'rules/70-context.md';
   f.write(rule, `${f.read(rule)}Use gpt-6.2-sol. Its id is gpt-6.2-sol; not gpt-6.2-sol-mini.\n`);
   const rationale = f.read('notes/model-routing-rationale.md');
-  const ran = await f.models('update', 'retire', 'gpt-6.2-sol', '--replaced-by', 'gpt-6.2-astra');
+  const ran = await f.models('update', 'retire', 'gpt-6.2-sol', '--replaced-by', 'gpt-6.3-astra');
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   const registry = registryOf(f);
   const sol = registry.models.find((model) => model.name === 'gpt-6.2-sol');
-  assert.deepEqual([sol?.status, sol?.replacedBy, sol?.rank], ['retired', 'gpt-6.2-astra', undefined]);
-  assert.equal(registry.models.find((model) => model.name === 'gpt-6.1-sol')?.replacedBy, 'gpt-6.2-astra');
-  assert.deepEqual(registry.agents['sol-implementer'].engines, ['gpt-6.2-astra']);
-  assert.deepEqual(registry.agents['codex-runner'].engines, ['gpt-6.2-astra', 'gpt-6-luna']);
-  assert.match(f.read(rule), /Use gpt-6\.2-astra\. Its id is gpt-6\.2-astra; not gpt-6\.2-sol-mini\.\n$/);
-  assert.match(f.read('agents/sol-implementer.md'), /-m gpt-6\.2-astra/);
+  assert.deepEqual([sol?.status, sol?.replacedBy, sol?.rank], ['retired', 'gpt-6.3-astra', undefined]);
+  assert.equal(registry.models.find((model) => model.name === 'gpt-6.1-sol')?.replacedBy, 'gpt-6.3-astra');
+  assert.deepEqual(registry.agents['sol-implementer'].engines, ['gpt-6.3-astra']);
+  assert.deepEqual(registry.agents['codex-runner'].engines, ['gpt-6.3-astra', 'gpt-6-luna']);
+  assert.match(f.read(rule), /Use gpt-6\.3-astra\. Its id is gpt-6\.3-astra; not gpt-6\.2-sol-mini\.\n$/);
+  assert.match(f.read('agents/sol-implementer.md'), /-m gpt-6\.3-astra/);
   assert.doesNotMatch(f.read(ROUTING), /\| gpt-6\.2-sol /);
   assert.equal(f.read('notes/model-routing-rationale.md'), rationale);
   await assertChecks(f);
@@ -285,13 +285,13 @@ test('models update retire moves agents and defaults, rewrites names and ids, an
 test('models update retire rewrites the description family of a wrapper whose engine changes family, and check passes', async (t) => {
   const f = fixture(t);
   const sol = f.read('agents/sol-implementer.md');
-  assert.equal((await f.models('update', 'add', 'gpt-6.3-astra', '--id', 'gpt-6.3-astra', '--provider', 'openai', '--requires', 'codex')).status, 0);
-  const ran = await f.models('update', 'retire', 'gpt-6.2-astra', '--replaced-by', 'gpt-6.3-astra');
+  assert.equal((await f.models('update', 'add', 'gpt-6.4-astra', '--id', 'gpt-6.4-astra', '--provider', 'openai', '--requires', 'codex')).status, 0);
+  const ran = await f.models('update', 'retire', 'gpt-6.3-astra', '--replaced-by', 'gpt-6.4-astra');
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   for (const agent of ['astra-implementer', 'astra-reviewer']) {
     const text = f.read(`agents/${agent}.md`);
-    assert.match(text, /`gpt-6\.3:`/, agent);
-    assert.doesNotMatch(text, /`gpt-6\.2:`/, agent);
+    assert.match(text, /`gpt-6\.4:`/, agent);
+    assert.doesNotMatch(text, /`gpt-6\.3:`/, agent);
   }
   assert.equal(f.read('agents/sol-implementer.md'), sol);
   await assertChecks(f);

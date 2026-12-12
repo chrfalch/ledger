@@ -7,7 +7,7 @@ When the line says to route work to OpenAI:
 <!-- needs: gpt-6.2-sol, sol-implementer -->
 - Send volume work to `sol-implementer`.
 <!-- /needs -->
-<!-- needs: gpt-6.2-astra, astra-implementer -->
+<!-- needs: gpt-6.3-astra, astra-implementer -->
 - Send hard, clearly specified work to `astra-implementer`.
 <!-- /needs -->
 <!-- needs: opus-implementer -->

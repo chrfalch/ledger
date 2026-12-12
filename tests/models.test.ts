@@ -11,8 +11,8 @@ import { parseDispatchSettings } from '../tools/ledger/settings.js';
 import { currentModels, defaultModel, loadRegistry, modelNamed, modelWithId, prices, REGISTRY_FILE } from '../tools/models.js';
 import { freshHome, REPO } from './helpers.js';
 
-const CURRENT = ['gpt-6-luna', 'haiku-5.5', 'gpt-6.2-sol', 'sonnet-5.5', 'gemini-4-neon', 'opus-5.5', 'gpt-6.2-astra', 'fable-5.2'];
-const RETIRED = ['gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-6-astra', 'fable-5.1', 'haiku-4.5', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-argon'];
+const CURRENT = ['gpt-6-luna', 'haiku-5.5', 'gpt-6.2-sol', 'sonnet-5.5', 'gemini-4-neon', 'opus-5.5', 'gpt-6.3-astra', 'fable-5.2'];
+const RETIRED = ['gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-6-astra', 'fable-5.1', 'haiku-4.5', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-argon'];
 const AGENTS = ['researcher', 'runner', 'ui-runner', 'opus-implementer', 'fable-implementer', 'sol-implementer', 'astra-implementer', 'astra-reviewer', 'codex-runner', 'reviewer'];
 
 type Json = { models: Record<string, unknown>[]; agents: Record<string, Record<string, unknown>>; defaults: Record<string, unknown> };
