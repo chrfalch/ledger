@@ -246,13 +246,13 @@ test('starting or resuming a task shows the operator its task tree', () => {
   assert.match(checkpointBullet('**Resume.**', 'resume'), /If the task has a parent or children, show its tree with `\/ledger:parent <parent>`\./);
 });
 
-test('resuming continues from the ledger for go, go <slug> and a backlog task', () => {
+test('resuming continues from the ledger for go and go <slug>, entering the worktree the hook names', () => {
   const bullet = checkpointBullet('**Resume.**', 'resume');
   assert.match(bullet, /On "go" or `go <slug>`, continue from the ledger's Next step\./);
   assert.match(bullet, /With several ledgers, "go" first asks which task\./);
-  assert.match(bullet, /`go <slug>` never asks: it enters the ledger's Location with `EnterWorktree`, unless already there\./);
+  assert.match(bullet, /`go <slug>` never asks: the hook resumes or starts it\. Enter the worktree it names with `EnterWorktree`\. If it names none, follow its line\./);
   assert.match(bullet, /Do not re-read files or rerun tests to re-establish state\./);
-  assert.match(bullet, /A backlog task has no worktree: run `\/ledger:go <slug>` yourself\./);
+  assert.doesNotMatch(bullet, /run `\/ledger:go <slug>` yourself/);
 });
 
 test('/ledger:help says /ledger:next of a child task hands control back to its parent and names no other child', () => {
@@ -308,14 +308,18 @@ test('/ledger:task passes picked LLPs to bin/ledger task with --design-refs, and
   assert.doesNotMatch(task, /design refs:` line [^.]*\. Use Edit\./);
 });
 
-test('/ledger:go makes a new task with bin/ledger task, then starts it with bin/ledger go', () => {
+test('/ledger:go makes and starts a new task with one bin/ledger task start --new, and asks the repo it asks', () => {
   const go = read('mods/ledger/commands/go.md');
-  assert.match(go, /\/bin\/ledger" task new <slug> --kind <kind> --goal '<goal>'/);
-  assert.match(go, /`bin\/ledger go <slug>`/);
+  assert.match(go, /\/bin\/ledger" task start --new --slug <slug> --kind <kind> --goal '<goal>'/);
   assert.doesNotMatch(go, /--promote|--refs/);
   assert.match(go, /`- design refs:` line/);
   const newTaskSteps = go.slice(go.indexOf('If there is a `new:` line'), go.indexOf('If `ledger:` is `none`'));
+  assert.doesNotMatch(newTaskSteps, /task new|<slug>@<key>/);
   assert.match(newTaskSteps, /`--design-refs[ `]/);
+  assert.match(newTaskSteps, /Add `--repo` only when the operator named/);
+  assert.match(newTaskSteps, /AskUserQuestion, word for word[^]*again with `--repo <the chosen option>`/);
+  assert.match(newTaskSteps.replace(/\s+/g, ' '), /`in place`: [^`]*Do not move this session into the worktree: the next session does\./);
+  assert.doesNotMatch(newTaskSteps, /EnterWorktree/);
   assert.doesNotMatch(newTaskSteps, /Use Edit/);
 });
 

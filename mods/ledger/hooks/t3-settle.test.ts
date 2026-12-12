@@ -159,8 +159,8 @@ test('a Bash retire outside T3 Code gives its result back as it was', async ($, 
 
 // Unsettle at a claim
 
-const claimBeta = 'task claim beta --session session-1 --json'
-const claimedBeta = done({ slug: 'beta', ledger: ledgerOf('beta'), claim: { session: 'session-1', since: '2026-11-20T10:00:00Z', active: '2026-11-20T10:00:00Z' } })
+const claimBeta = 'task arrive beta --resume --session session-1 --json'
+const claimedBeta = done({ status: 'arrived', slug: 'beta', repo: 'repo', worktree: worktreeOf('beta') })
 const inMain = { [`session ${MAIN} --json`]: session(MAIN, undefined, [task('beta')]) }
 
 test('a go <slug> prompt that claims the task calls no T3 tool', async ($, on) => {
@@ -168,7 +168,7 @@ test('a go <slug> prompt that claims the task calls no T3 tool', async ($, on) =
 
   await $.prompt.submit({ text: 'go beta' })
 
-  expect(w.argvs()).toContainEqual(['task', 'claim', 'beta', '--session', 'session-1', '--json'])
+  expect(w.argvs()).toContainEqual(['task', 'arrive', 'beta', '--resume', '--session', 'session-1', '--json'])
   expect(w.mcp).toEqual([])
 })
 
@@ -186,7 +186,7 @@ for (const [name, t3] of [['outside T3 Code', undefined], ['when T3 refuses the 
 
     await $.prompt.submit({ text: 'go beta' })
 
-    expect(w.argvs()).toContainEqual(['task', 'claim', 'beta', '--session', 'session-1', '--json'])
+    expect(w.argvs()).toContainEqual(['task', 'arrive', 'beta', '--resume', '--session', 'session-1', '--json'])
     expect(w.events).toContain('submit: go beta')
     expect(w.events.filter(event => event.startsWith('log:'))).toEqual([])
   })

@@ -828,6 +828,48 @@ the path:
   `--repo` names a key that no live task of that slug has. It then stops as
   it did before.
 
+#### Starting a task with `ledger task start`
+
+`ledger task start` is the one way to start a task on this machine. It
+takes one of two forms:
+
+- `ledger task start --new --slug <slug> --goal "<goal>" --repo <name>`
+  writes a new backlog task first, then starts it. `--design-refs`, `--kind`
+  and `--label` work as they do for `ledger task new`. `--repo` names the
+  repo by its key, an old key, the last part of its key or its label, never
+  by a path. Without `--repo`, or with one that matches no repo, it asks
+  which of the known repos.
+- `ledger task start <slug>[@<repo>]` starts a task or parent that exists.
+
+It first reserves the task, so that no second start opens a second thread.
+When this session sits in the checkout of the task's repo and holds no other
+task, the task goes on in this session. Otherwise it opens one T3 thread in
+that checkout. The thread's first message is
+`go <slug>@<key> #start:<id>`. The prompt hook there carries the start on
+with `ledger task arrive`, an internal command, and names the worktree to
+enter. A repo this machine has no checkout of is cloned first.
+
+It prints one status, each with exit 0:
+
+| Status | Meaning |
+|--------|---------|
+| `started` | It opened the task's thread, named on the `thread` line. |
+| `in place` | This session holds the task now, in the worktree on the `worktree` line. |
+| `starting` | Another start of the task is under way. |
+| asks | A question, such as which repo is meant, with one `- ` line per option. |
+| `refused` | Nothing started. The reason says why and what to do. |
+
+A failure, such as a slug a new task cannot take, a failed clone or a failed
+package install, exits non-zero as `ledger go` does. Exit 6 means a person
+must act first. `--json` prints the same result as one JSON object.
+
+A typed `go <slug>` resumes the task when this session holds it, and else
+starts it with `ledger task start`. A `go <slug>` another session's agent
+sent, or the one that ends a clear point, only resumes. `ledger go` and
+`ledger task go` in a session or a T3 thread start through the same code. At
+a terminal, with no session and no thread, `ledger go` starts the task as
+before.
+
 #### Starting a task in a new session
 
 `/ledger:task <request> --start` writes the task to the backlog, as
@@ -844,12 +886,14 @@ Without T3 Code, no plugin opens a new session. `--new-thread` then switches
 in this session, as `/ledger:go <slug>` does.
 
 In T3 Code, the ledger-t3 add-on starts the task in a new T3 thread. It picks
-the machine as the next section says. When the pick is this machine, the new
-thread opens on this machine too, so the thread you asked in stays free. With
+the machine as the next section says. When the pick is this machine, it runs
+`ledger task start`. That opens the new thread on this machine too, so the
+thread you asked in stays free. When the thread you asked in already sits in
+the task's checkout and holds no task, the task goes on there instead. With
 `"auto": false`, it first asks where to start the task:
 
 - "Start on `<host>` (Recommended)" starts a new T3 thread on that machine.
-- "Start here" starts a new T3 thread on this machine. The question leaves
+- "Start here" starts the task on this machine, as above. The question leaves
   it out when the pick is this machine, or when T3 has no project for the
   repo on this machine.
 - "Close" starts nothing.

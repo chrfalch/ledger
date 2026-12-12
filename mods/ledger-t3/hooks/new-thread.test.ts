@@ -39,7 +39,9 @@ const pickedDesk = (ask: boolean, askReason?: string) =>
 
 const RELAYED = '/ledger:go kid@github.com/me/repo --here'
 const MODEL = { instanceId: 'claudeAgent', model: 'claude-opus-5-5' }
-const DESK_LAUNCH = { environmentId: 'env-desk', projectId: 'p-desk', title: 'kid', modelSelection: MODEL, message: RELAYED }
+const START = `task start kid@${REPO_KEY} --session session-1 --provider claudeAgent --model claude-opus-5-5 --json`
+const startedHere = done({ status: 'started', slug: 'kid', repo: REPO_KEY, host: 'desk', project: MAIN, thread: 'thread-9', start: 'S-1' })
+const startCalls = (w: ReturnType<typeof world>) => w.calls.filter(([command, action]) => command === 'task' && action === 'start')
 const MINI_LAUNCH = { environmentId: 'env-mini', projectId: 'p-mini', title: 'kid', modelSelection: MODEL, runtimeMode: 'full-access', message: RELAYED }
 const launched = { threadId: 'thread-9', link: 't3://new/thread-9' }
 
@@ -67,13 +69,14 @@ const NO_THREAD = /No new T3 thread was opened/
 
 for (const by of ['operator', 'model'] as const) {
   test(`the ${by}'s /ledger:go kid --new-thread picked for this machine with dispatch.auto starts kid in a new T3 thread here, and this session stays as it was`, plugins, async ($, on) => {
-    const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedDesk(false), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+    const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedDesk(false), [GO]: started('kid'), [START]: startedHere }, { cwd: CWD, machines: machines({ launch: launched }) })
 
     const reply = by === 'operator' ? (await $.command.run({ command: 'ledger:go', args: 'kid --new-thread' })).text : (await $.tool.call(goKid('kid --new-thread'))).deny
     await $.turn.complete(turnEnd)
 
-    expect(w.launches).toEqual([DESK_LAUNCH])
-    expect(reply).toContain(launched.link)
+    expect(startCalls(w)).toEqual([START.split(' ')])
+    expect(w.launches).toEqual([])
+    expect(reply).toContain('thread-9')
     expect(goCalls(w)).toEqual([])
     expect(w.markdown()).toBeUndefined()
     expect(w.skills).toEqual([])
@@ -83,7 +86,7 @@ for (const by of ['operator', 'model'] as const) {
 }
 
 test('/ledger:go kid --new-thread picked for this machine without dispatch.auto asks a question that names this machine, and "Start on desk" opens a new thread here', plugins, async ($, on) => {
-  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedDesk(true), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedDesk(true), [GO]: started('kid'), [START]: startedHere }, { cwd: CWD, machines: machines({ launch: launched }) })
   w.answerQuestion({ answers: { 'Start kid on desk?': 'Start on desk (Recommended)' } })
 
   await $.tool.call(goKid('kid --new-thread'))
@@ -95,14 +98,31 @@ test('/ledger:go kid --new-thread picked for this machine without dispatch.auto 
   expect(args?.split('\n')).toEqual(['task: kid', 'ledger: epic', 'dispatch: desk (running threads: 2 of 2 there, 2 of 2 here)', 'new-thread: desk'])
   for (const part of ['`new-thread:`', 'this machine', '"Start on <machine> (Recommended)"', '"Start here"', '"Close"', '/ledger:go <task> --dispatch']) expect(prompt).toContain(part)
   expect(prompt).not.toContain('starting the task in this session')
-  expect(answer.deny).toContain(launched.link)
-  expect(w.launches).toEqual([DESK_LAUNCH])
+  expect(answer.deny).toContain('thread-9')
+  expect(startCalls(w)).toEqual([START.split(' ')])
+  expect(w.launches).toEqual([])
   expect(goCalls(w)).toEqual([])
+})
+
+test('"Start on desk" for a --new-thread run picked for this machine, whose ledger task start goes on in this session, lets /ledger:go go on into go.md', plugins, async ($, on) => {
+  const inPlace = done({ status: 'in-place', slug: 'kid', repo: REPO_KEY, worktree: worktreeOf('kid'), start: 'S-1' })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedDesk(true), [GO]: started('kid'), [START]: inPlace }, { cwd: CWD, machines: machines({ launch: launched }) })
+  w.answerQuestion({ answers: { 'Start kid on desk?': 'Start on desk (Recommended)' } })
+
+  await $.tool.call(goKid('kid --new-thread'))
+  await $.tool.call(ask('Start kid on desk?'))
+  const answer = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(answer.deny).toBeUndefined()
+  expect(startCalls(w)).toEqual([START.split(' ')])
+  expect(goCalls(w)).toHaveLength(1)
+  expect(w.skills.at(-1)?.args).toContain('task: kid')
+  expect(w.launches).toEqual([])
 })
 
 test('/ledger:go kid --new-thread picked for this machine with a reason to ask hands that reason to the question, and the answer still opens a new thread here', plugins, async ($, on) => {
   const reason = 'This machine is away until 18:00 by its dispatch.hosts schedule, and no other machine can take the task.'
-  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedDesk(true, reason), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedDesk(true, reason), [GO]: started('kid'), [START]: startedHere }, { cwd: CWD, machines: machines({ launch: launched }) })
   w.answerQuestion({ answers: { 'Start kid on desk?': 'Start on desk' } })
 
   await $.tool.call(goKid('kid --new-thread'))
@@ -110,13 +130,14 @@ test('/ledger:go kid --new-thread picked for this machine with a reason to ask h
   const answer = await $.tool.call(goKid('kid --dispatch'))
 
   expect(w.skills[0]?.args).toContain(`reason: ${reason}`)
-  expect(answer.deny).toContain(launched.link)
-  expect(w.launches).toEqual([DESK_LAUNCH])
+  expect(answer.deny).toContain('thread-9')
+  expect(startCalls(w)).toEqual([START.split(' ')])
+  expect(w.launches).toEqual([])
   expect(goCalls(w)).toEqual([])
 })
 
 test('after "Start here" in the question of a --new-thread run picked for another machine, --dispatch opens a new thread on this machine, and --here is refused', plugins, async ($, on) => {
-  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedMini(true), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedMini(true), [GO]: started('kid'), [START]: startedHere }, { cwd: CWD, machines: machines({ launch: launched }) })
   w.answerQuestion({ answers: { 'Start kid on mini?': 'Start here' } })
 
   await $.tool.call(goKid('kid --new-thread'))
@@ -126,8 +147,9 @@ test('after "Start here" in the question of a --new-thread run picked for anothe
 
   expect(w.skills[0]?.args?.split('\n')).toEqual(['task: kid', 'ledger: epic', 'dispatch: mini (running threads: 0 of 4 there, 2 of 2 here)', 'new-thread: desk'])
   expect(here.deny).toMatch(UNPICKED)
-  expect(dispatched.deny).toContain(launched.link)
-  expect(w.launches).toEqual([DESK_LAUNCH])
+  expect(dispatched.deny).toContain('thread-9')
+  expect(startCalls(w)).toEqual([START.split(' ')])
+  expect(w.launches).toEqual([])
   expect(goCalls(w)).toEqual([])
 })
 
@@ -206,12 +228,13 @@ test('/ledger:go of a parent with --new-thread in a T3 thread stops and says whe
 
 test('/ledger:go kid --new-thread in a T3 thread, kid being no parent, goes on to the pick and opens a new thread here', plugins, async ($, on) => {
   inThread(on)
-  const w = world(on, { [SESSION]: session(CWD, task('epic')), [TREE]: noChildren, [LIVE]: wroteLive, [PICK]: pickedDesk(false), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [TREE]: noChildren, [LIVE]: wroteLive, [PICK]: pickedDesk(false), [GO]: started('kid'), [START]: startedHere }, { cwd: CWD, machines: machines({ launch: launched }) })
 
   const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --new-thread' })
 
-  expect(text).toContain(launched.link)
-  expect(w.launches).toEqual([DESK_LAUNCH])
+  expect(text).toContain('thread-9')
+  expect(startCalls(w)).toEqual([START.split(' ')])
+  expect(w.launches).toEqual([])
   expect(w.calls.filter(([command, action]) => command === 'tree' && action === 'run')).toEqual([])
   expect(goCalls(w)).toEqual([])
 })
@@ -274,11 +297,13 @@ test('/ledger:go kid --new-thread picked for this machine where T3 has no projec
 })
 
 test('a failed launch of /ledger:go kid --new-thread on this machine says no thread was opened, and starts nothing here', plugins, async ($, on) => {
-  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedDesk(false), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: { error: 'T3 is busy' } }) })
+  const noThread = done({ status: 'refused', reason: 'No thread opened for kid: T3 is busy' })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedDesk(false), [GO]: started('kid'), [START]: noThread }, { cwd: CWD, machines: machines({ launch: { error: 'T3 is busy' } }) })
 
   const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --new-thread' })
 
-  expect(w.launches).toEqual([DESK_LAUNCH])
+  expect(startCalls(w)).toEqual([START.split(' ')])
+  expect(w.launches).toEqual([])
   expect(text).toContain('T3 is busy')
   expect(text).toMatch(NO_THREAD)
   expect(goCalls(w)).toEqual([])
@@ -310,3 +335,35 @@ for (const args of ['kid --new-thread --here', 'kid --here --new-thread', 'kid -
     })
   }
 }
+
+// R1 (LLP 0004): a new task started from anywhere starts on the recommended machine in one work thread, with no relay
+// thread. Here the start is asked in a T3 thread that sits in no project, in a folder outside any repo, for a task of a
+// repo this machine has a checkout and a T3 project of.
+
+const NOWHERE = '/home'
+const KID_AT = `kid@${REPO_KEY}`
+
+test('R1: /ledger:go of a task here from a folder outside any repo starts it with one ledger task start, with no relayed /ledger:go --here and no launch of this mod', plugins, async ($, on) => {
+  inThread(on)
+  const w = world(
+    on,
+    {
+      [`session ${NOWHERE} --json`]: done({ folder: NOWHERE, removed: false, own: false, ledgers: [] }),
+      [`tree show ${KID_AT} --json`]: noChildren,
+      [LIVE]: wroteLive,
+      [`dispatch pick ${KID_AT} --json`]: pickedDesk(false),
+      [`task start ${KID_AT} --session session-1 --provider claudeAgent --model claude-opus-5-5 --json`]: done({ status: 'started', slug: 'kid', repo: REPO_KEY, host: 'desk', project: MAIN, thread: 'thread-9', start: 'S-1' }),
+    },
+    { cwd: NOWHERE, machines: machines({ launch: launched }) },
+  )
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: `${KID_AT} --new-thread` })
+
+  expect(w.calls.filter(([command, action]) => command === 'task' && action === 'start')).toEqual([['task', 'start', KID_AT, '--session', 'session-1', '--provider', 'claudeAgent', '--model', 'claude-opus-5-5', '--json']])
+  expect(w.mcpCalls.filter(({ tool }) => tool === 't3_thread_launch')).toEqual([])
+  expect(w.launches).toEqual([])
+  expect(w.sends).toEqual([])
+  expect(text).not.toContain(RELAYED)
+  expect(text).toContain('thread-9')
+  expect(goCalls(w)).toEqual([])
+})

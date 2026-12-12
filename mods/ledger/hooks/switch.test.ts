@@ -92,7 +92,7 @@ test('/ledger:next clears at the turn end, then continues the same task with go 
     ['session', CWD, '--json'],
     ['task', 'release', '--all', '--session', 'session-1'],
     cleanArgv(CWD),
-    ['task', 'claim', 'epic', '--session', 'session-1', '--json'],
+    ['task', 'arrive', 'epic', '--resume', '--from', 'session-1', '--session', 'session-1', '--json'],
   ])
 })
 
@@ -310,13 +310,15 @@ test('/ledger:go <new slug> neither clears nor sends go <slug> once go.md asks t
   expect(w.argvs().filter(([command, action]) => command === 'task' && action === 'release')).toEqual([])
 })
 
-test('/ledger:go <new slug> still clears and sends go <slug> when ledger go fails with no question, so the next session tries again', async ($, on) => {
+test('/ledger:go <new slug> neither clears nor sends go <slug> when its ledger task start fails with no question, as that go would only resume', async ($, on) => {
   const w = world(on, { ...NEW_API_IN_BACKLOG }, { cwd: CWD })
+  on('tool.call', { tool: 'Bash' }, async () => ({ isError: true, result: { stdout: '', stderr: 'clone failed', interrupted: false }, text: 'Exit code 1' }))
 
   await $.command.run({ command: 'ledger:go', args: 'new-api' })
+  await $.tool.call({ tool: 'Bash', command: "/repo/bin/ledger task start --new --slug new-api --goal 'Serve the API.' --kind code" })
   await $.turn.complete(turnEnd)
 
-  expect(clearsAndSends(w)).toEqual(['clear', 'submit: go new-api'])
+  expect(clearsAndSends(w)).toEqual([])
 })
 
 test('/ledger:go <new slug> still clears after a question that offers no "I fixed it"', async ($, on) => {
@@ -1676,7 +1678,7 @@ test('/ledger:go with no person at the prompt releases the claims and hands the 
   w.newSession('session-2')
   await $.prompt.submit({ text: 'go kid' })
 
-  expect(w.argvs().at(-1)).toEqual(['task', 'claim', 'kid', '--session', 'session-2', '--from', 'session-1', '--json'])
+  expect(w.argvs().at(-1)).toEqual(['task', 'arrive', 'kid', '--resume', '--from', 'session-1', '--session', 'session-2', '--json'])
 })
 
 test('/ledger:next with no person at the prompt releases the claims, but does not clear, and tells the operator in plain words to clear and say go <slug> if no new session starts', async ($, on) => {
@@ -1758,7 +1760,7 @@ const typedTurnEnds = [
 ] as const
 
 for (const [mode, args, slug, replies, from] of [
-  ['next', '', 'epic', {}, []],
+  ['next', '', 'epic', {}, ['--from', 'session-1']],
   ['go', 'kid', 'kid', { 'go kid --session session-1 --json': started('kid') }, ['--from', 'session-1']],
 ] as const) {
   for (const [what, end, setUp] of typedTurnEnds) {
@@ -1785,7 +1787,7 @@ for (const [mode, args, slug, replies, from] of [
       w.newSession('session-2')
       await $.prompt.submit({ text: `go ${slug}` })
 
-      expect(w.argvs().at(-1)).toEqual(['task', 'claim', slug, '--session', 'session-2', ...from, '--json'])
+      expect(w.argvs().at(-1)).toEqual(['task', 'arrive', slug, '--resume', ...from, '--session', 'session-2', '--json'])
     })
   }
 }
@@ -1796,7 +1798,7 @@ function refuseArmReads(on: On, unreadable: () => boolean) {
 }
 
 for (const [mode, args, slug, replies, from, arm] of [
-  ['next', '', 'epic', {}, [], { ...NEXT_ARM, typed: true }],
+  ['next', '', 'epic', {}, ['--from', 'session-1'], { ...NEXT_ARM, typed: true }],
   ['go', 'kid', 'kid', { 'go kid --session session-1 --json': started('kid') }, ['--from', 'session-1'], { ...GO_KID_ARM, typed: true }],
 ] as const) {
   test(`a typed /ledger:${mode} whose arm cannot be read at the turn end still ends from the arm as the mod wrote it: it completes it, releases the claims, hands the task over and says what to do`, async ($, on) => {
@@ -1816,7 +1818,7 @@ for (const [mode, args, slug, replies, from, arm] of [
     w.newSession('session-2')
     await $.prompt.submit({ text: `go ${slug}` })
 
-    expect(w.argvs().at(-1)).toEqual(['task', 'claim', slug, '--session', 'session-2', ...from, '--json'])
+    expect(w.argvs().at(-1)).toEqual(['task', 'arrive', slug, '--resume', ...from, '--session', 'session-2', '--json'])
   })
 
   test(`a typed /ledger:${mode} whose disarm is refused leaves its completed arm stored, which the next turn end drops instead of ending the switch again`, async ($, on) => {
@@ -1916,7 +1918,7 @@ test('a typed /ledger:go of a new task that go.md made does not clear: it releas
   w.newSession('session-2')
   await $.prompt.submit({ text: 'go kid' })
 
-  expect(w.argvs().at(-1)).toEqual(['task', 'claim', 'kid', '--session', 'session-2', '--from', 'session-1', '--json'])
+  expect(w.argvs().at(-1)).toEqual(['task', 'arrive', 'kid', '--resume', '--from', 'session-1', '--session', 'session-2', '--json'])
 })
 
 test('a typed /ledger:go of a new task that go.md did not make neither clears nor releases the claims, and says to stop a new session that starts by itself', async ($, on) => {

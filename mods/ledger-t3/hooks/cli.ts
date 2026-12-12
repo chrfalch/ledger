@@ -26,7 +26,8 @@ export const LONG_TIMEOUT_MS = 600_000
  * names one. `unanswered` marks an error that is no answer of bin/ledger, as when it timed out or printed no JSON: what it
  * did, if anything, is unknown.
  */
-export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string; code?: string; unanswered?: true }
+/** `needsOperator`: the command exited 6, as a person must act before it can work. */
+export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string; code?: string; unanswered?: true; needsOperator?: true }
 
 const parentFolder = (folder: string): string => folder.slice(0, folder.lastIndexOf('/')) || '/'
 
@@ -52,11 +53,27 @@ export async function ledgerJson<T>($: EngineInterface, args: string[], timeoutM
     if (typeof answer !== 'object' || answer === null || !('ok' in answer)) return { ok: false, error: `bin/ledger ${args[0]} printed no JSON object.`, unanswered: true }
     if (answer.ok === true) return answer as Answer<T>
     const error = 'error' in answer ? String(answer.error) : 'unknown error'
-    return 'code' in answer && typeof answer.code === 'string' ? { ok: false, error, code: answer.code } : { ok: false, error }
+    return {
+      ok: false,
+      error,
+      ...('code' in answer && typeof answer.code === 'string' ? { code: answer.code } : {}),
+      ...('needsOperator' in answer && answer.needsOperator === true ? { needsOperator: true as const } : {}),
+    }
   } catch (error) {
     return { ok: false, error: message(error), unanswered: true }
   }
 }
+
+/**
+ * `ledger task start --json`: a thread it opened on `host`, another start under way there, this session going on in the
+ * task's `worktree`, or none for a parent, one question with its options, or why nothing started.
+ */
+export type TaskStart =
+  | { status: 'started'; slug: string; repo: string; host: string; thread: string }
+  | { status: 'starting'; slug: string; repo: string; host: string }
+  | { status: 'in-place'; slug: string; repo: string; worktree?: string }
+  | { status: 'asks'; question: string; options: string[] }
+  | { status: 'refused'; reason: string }
 
 /** A machine `ledger dispatch pick` ranked: its running threads, and the threads it runs at full load. */
 export type DispatchCandidate = { host: string; here: boolean; busy: number | null; capacity: number }

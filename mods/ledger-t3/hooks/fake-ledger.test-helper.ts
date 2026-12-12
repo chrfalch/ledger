@@ -39,8 +39,11 @@ export function session(folder: string, own?: ReturnType<typeof task>, others: R
 
 export const sessionAt = (folder: string): string => `session ${folder} --json`
 
-export const claimed = (slug: string, id = 'session-1'): Reply =>
-  done({ slug, claim: { session: id, since: '2026-11-20T10:00:00Z', active: '2026-11-20T10:00:00Z' } })
+/** `ledger task arrive|start … --json` that carried `slug` on in this session, in its worktree. */
+export const arrived = (slug: string, status: 'arrived' | 'in-place' = 'arrived'): Reply => done({ status, slug, repo: 'repo', worktree: worktreeOf(slug) })
+
+/** `ledger task arrive … --resume --json` that found nothing to resume, so a typed go starts the task. */
+export const notResumed = (slug: string): Reply => done({ status: 'refused', reason: `${slug} is no active task, so there is nothing to resume.` })
 
 export const started = (slug: string, main = MAIN): Reply => done({ slug, main, worktree: worktreeOf(slug, main), promoted: false, chain: [], warnings: [] })
 
@@ -55,7 +58,8 @@ export const THREAD = 'thread-1'
 
 /**
  * Stands for the ledger mod as ledger-t3 sees it: the state it writes, the commands it answers and the bin/ledger calls it
- * makes, each as the ledger mod makes them. `go <slug>` prompts claim; /ledger:go and /ledger:next arm the clear, typed when
+ * makes, each as the ledger mod makes them. A `go <slug>` prompt resumes the task, or starts it when there is nothing to
+ * resume, and `go <slug>@<key> #start:<id>` arrives at its start; either claims the task when it goes on in its worktree. /ledger:go and /ledger:next arm the clear, typed when
  * no person was at the prompt; the turn end names the session after its task, or completes the arm, as the add-on contract
  * in the ledger mod's types says, and clears after an answer unless the arm is typed. /ledger:go, typed or through the
  * Skill tool, looks the session up, where a lookup that fails names no task of its own, and hands `ledger.goStart` to the
@@ -84,12 +88,18 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
       await $.state.set({ plugin: 'ledger', key: 'sessionStart' }, { sessionId: await $.session.id(), interactive: e.isInteractive })
       return next(e)
     })
+    type Carried = { status?: string; slug?: string; worktree?: string }
+    const carried = (run: { exitCode: number; stdout: string }): Carried => (run.exitCode === 0 ? JSON.parse(run.stdout) : {})
     on('prompt.submit', async ($, e, next) => {
-      const slug = e.command === undefined ? /^go\s+(\S+)$/.exec(e.text.trim())?.[1] : undefined
-      if (slug !== undefined) {
+      const [, name, start] = (e.command === undefined ? /^go\s+(\S+)(?:\s+#start:(\S+))?$/.exec(e.text.trim()) : null) ?? []
+      if (name !== undefined) {
         const sessionId = await $.session.id()
-        const claim = await $.process.run([BIN, 'task', 'claim', slug, '--session', sessionId, '--json'], {}).catch(() => NOT_RUN)
-        if (claim.exitCode === 0) await $.state.set({ plugin: 'ledger', key: 'claimedTask' }, { sessionId, slug })
+        const how = start === undefined ? ['--resume'] : ['--start', start]
+        let went = carried(await $.process.run([BIN, 'task', 'arrive', name, ...how, '--session', sessionId, '--json'], {}).catch(() => NOT_RUN))
+        if (start === undefined && went.status === 'refused') went = carried(await $.process.run([BIN, 'task', 'start', name, '--session', sessionId, '--json'], {}).catch(() => NOT_RUN))
+        if ((went.status === 'arrived' || went.status === 'in-place') && went.worktree !== undefined && went.slug !== undefined) {
+          await $.state.set({ plugin: 'ledger', key: 'claimedTask' }, { sessionId, slug: went.slug })
+        }
       }
       return next(e)
     })

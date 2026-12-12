@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { claimed, LEDGER, MAIN, queuing, ran, session, sessionAt, settleEntryFile, settleQueue, started, task, turnEnd, world, worktreeOf, type FakeMachines } from './fake-ledger.test-helper'
+import { arrived, done, LEDGER, MAIN, notResumed, queuing, ran, session, sessionAt, settleEntryFile, settleQueue, started, task, turnEnd, world, worktreeOf, type FakeMachines } from './fake-ledger.test-helper'
 
 const CWD = worktreeOf('epic')
 const HOME = '/home/operator'
@@ -484,11 +484,11 @@ test('an empty queue settles nothing and writes nothing to ~/.claude/ledger-t3.l
 
 // Unsettle at a claim
 
-const claimBeta = 'task claim beta --session session-1 --json'
+const resumeBeta = 'task arrive beta --resume --session session-1 --json'
 const inMain = { [sessionAt(MAIN)]: session(MAIN, undefined, [task('beta')]) }
 
 test('a go <slug> prompt that claims the task unsettles the calling T3 thread, so a thread settled by a retire stays active', plugins, async ($, on) => {
-  const w = world(on, { ...inMain, [claimBeta]: claimed('beta') }, { cwd: MAIN, t3: 'renames' })
+  const w = world(on, { ...inMain, [resumeBeta]: arrived('beta') }, { cwd: MAIN, t3: 'renames' })
 
   await $.prompt.submit({ text: 'go beta' })
 
@@ -500,7 +500,7 @@ const GO_KID = 'go kid --session session-1 --json'
 
 test('a go <slug> prompt that claims the task drops a settle queued for the calling thread, so no later drain settles the thread it now works in', plugins, async ($, on) => {
   const files: Record<string, string> = {}
-  const w = world(on, { ...inMain, [claimBeta]: claimed('beta') }, { ...inT3, cwd: MAIN, files })
+  const w = world(on, { ...inMain, [resumeBeta]: arrived('beta') }, { ...inT3, cwd: MAIN, files })
   mock.clock(on, { now: NOW })
   on('tool.call', { tool: 'Bash' }, async () => bashRan(''))
   w.queueSettle(QUEUED_HERE, T1)
@@ -520,7 +520,7 @@ for (const [name, error, count] of [
     const entry = settleEntryFile(HOME, QUEUED_HERE)
     on('fs.read', { path: entry }, async () => ({ deny: error }))
     const files: Record<string, string> = {}
-    const w = world(on, { ...inMain, [claimBeta]: claimed('beta') }, { ...inT3, cwd: MAIN, files })
+    const w = world(on, { ...inMain, [resumeBeta]: arrived('beta') }, { ...inT3, cwd: MAIN, files })
     mock.clock(on, { now: NOW })
     w.queueSettle(QUEUED_HERE)
 
@@ -545,16 +545,42 @@ test('/ledger:go, whose ledger go claims the task, drops a settle queued for the
 })
 
 test('a go <slug> prompt whose claim fails unsettles nothing', plugins, async ($, on) => {
-  const w = world(on, { ...inMain, [claimBeta]: ran(1, JSON.stringify({ ok: false, error: 'no task beta' })) }, { cwd: MAIN, t3: 'renames' })
+  const w = world(on, { ...inMain, [resumeBeta]: ran(1, JSON.stringify({ ok: false, error: 'no task beta' })) }, { cwd: MAIN, t3: 'renames' })
 
   await $.prompt.submit({ text: 'go beta' })
 
   expect(w.organized).toEqual([])
 })
 
+const startBeta = 'task start beta --session session-1 --json'
+
+test('a go <slug> prompt with nothing to resume, whose start goes on in place, unsettles the calling T3 thread', plugins, async ($, on) => {
+  const w = world(on, { ...inMain, [resumeBeta]: notResumed('beta'), [startBeta]: arrived('beta', 'in-place') }, { cwd: MAIN, t3: 'renames' })
+
+  await $.prompt.submit({ text: 'go beta' })
+
+  expect(w.organized).toEqual(['unsettle'])
+})
+
+test('a go <slug> prompt with nothing to resume, whose start is refused, unsettles nothing', plugins, async ($, on) => {
+  const w = world(on, { ...inMain, [resumeBeta]: notResumed('beta'), [startBeta]: done({ status: 'refused', reason: 'beta is done.' }) }, { cwd: MAIN, t3: 'renames' })
+
+  await $.prompt.submit({ text: 'go beta' })
+
+  expect(w.organized).toEqual([])
+})
+
+test("a start's first message that arrives unsettles the calling T3 thread", plugins, async ($, on) => {
+  const w = world(on, { ...inMain, 'task arrive beta@repo --start S-1 --session session-1 --json': arrived('beta') }, { cwd: MAIN, t3: 'renames' })
+
+  await $.prompt.submit({ text: 'go beta@repo #start:S-1' })
+
+  expect(w.organized).toEqual(['unsettle'])
+})
+
 for (const [name, t3] of [['outside T3 Code', undefined], ['when T3 refuses the unsettle', 'fails']] as const) {
   test(`a go <slug> prompt ${name} still submits the prompt and logs nothing`, plugins, async ($, on) => {
-    const w = world(on, { ...inMain, [claimBeta]: claimed('beta') }, { cwd: MAIN, t3 })
+    const w = world(on, { ...inMain, [resumeBeta]: arrived('beta') }, { cwd: MAIN, t3 })
 
     await $.prompt.submit({ text: 'go beta' })
 

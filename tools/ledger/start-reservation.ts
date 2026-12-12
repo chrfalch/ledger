@@ -10,7 +10,7 @@ import { readStorage } from './settings.js';
 import { readable, type LedgerStore } from './store.js';
 import { fetchedText, syncLedgers } from './sync.js';
 import * as t3Client from './t3-client.js';
-import { startMarker, type T3Failure } from './t3-client.js';
+import { startMarker, type T3Failure, type ThreadModel } from './t3-client.js';
 import { otherMachineRecord, updateActive, type Context } from './write.js';
 
 /** The task a start reserves, in the backlog or active: a slug names one task in its repo. */
@@ -37,7 +37,8 @@ export type Reservation = { kind: 'reserved'; start: Start; pushed: boolean } | 
  */
 export type Launch = { kind: 'launched'; threadId: string; existing: boolean } | { kind: 'lost' } | { kind: 'expired' } | { kind: 'pending' } | { kind: 'refused'; reason: string } | T3Failure;
 
-export type LaunchOptions = { project: string; message: string; inPlace: boolean };
+/** `model`: the provider and model the new thread runs with; T3's defaults without it. */
+export type LaunchOptions = { project: string; message: string; inPlace: boolean; model?: ThreadModel };
 
 export type Arrival = { kind: 'arrived'; start: Start } | { kind: 'mismatch'; start?: Start };
 
@@ -49,7 +50,7 @@ type Owner = Pick<Start, 'id' | 'caller'>;
 
 const START_MS = 10 * 60_000;
 /** Longer than t3's 60 s start timeout, so a launch still under way is never repeated. */
-const RELAUNCH_MS = 2 * 60_000;
+export const RELAUNCH_MS = 2 * 60_000;
 
 let syncMs = 15_000;
 
@@ -148,7 +149,7 @@ function fetchedStart({ store, paths }: Context, { repo, slug }: StartTask): Sta
  * exactly `written`. A takeover a merge made of an earlier start goes back to that start as the remote holds it, so its
  * caller, parent link and expiry are its own again. A block someone else changed since is left as it is.
  */
-function putBack(context: Context, task: StartTask, written: Start, before: Start | undefined): void {
+export function putBack(context: Context, task: StartTask, written: Start, before: Start | undefined): void {
   const upstream = fetchedStart(context, task);
   changeStart(context, task, (start, now) => {
     if (start === undefined) return { result: undefined };
@@ -158,12 +159,18 @@ function putBack(context: Context, task: StartTask, written: Start, before: Star
   });
 }
 
-function dropStart(context: Context, task: StartTask, owner: Owner): void {
+/** Drops the start block `owner` holds, as only the caller it names may; any other block, or none, stays. */
+export function dropStart(context: Context, task: StartTask, owner: Owner): void {
   changeStart(context, task, (start) => ({ result: undefined, ...(start !== undefined && isOwnedBy(start, owner) ? { start: null } : {}) }));
 }
 
+/** Ends the start block `owner` holds now, keeping its id and thread, so that a later start takes it over and finds that thread. */
+export function expireStart(context: Context, task: StartTask, owner: Owner): void {
+  changeStart(context, task, (start, now) => ({ result: undefined, ...(start !== undefined && isOwnedBy(start, owner) ? { start: { ...start, expires: now.toISOString() } } : {}) }));
+}
+
 /** Records the thread of the start `id`, which exists whatever caller holds the start now; an arrived start stays arrived. */
-function recordThread(context: Context, task: StartTask, id: string, threadId: string, existing: boolean): Launch {
+export function recordThread(context: Context, task: StartTask, id: string, threadId: string, existing: boolean): Launch {
   return changeStart(context, task, (start) => ({
     result: { kind: 'launched', threadId, existing },
     ...(start?.id !== id ? {} : { start: start.state === 'arrived' ? { ...start, thread: start.thread ?? threadId } : { ...start, state: 'launched', thread: threadId } }),
@@ -215,7 +222,7 @@ const withStartId = (message: string, id: string): string => (startMarker(id).te
  * unknown outcome stays launching for the next start to resolve; a failed launch drops the reservation.
  */
 export function launchStart(context: Context, task: StartTask, owner: Owner, options: LaunchOptions, t3: StartT3 = t3Client, tries = 3): Launch {
-  const { project, message, inPlace } = options;
+  const { project, message, inPlace, model } = options;
   type Found = Launch | { kind: 'launch'; start: Start } | { kind: 'look'; start: Start };
   const found = changeStart(context, task, (start, now): StartChange<Found> => {
     if (start === undefined || !isOwnedBy(start, owner)) return { result: { kind: 'lost' } };
@@ -233,17 +240,20 @@ export function launchStart(context: Context, task: StartTask, owner: Owner, opt
   // Each repeat needs another writer to have moved the block on; past a few, the next start resolves it.
   if (stopped?.kind === 'again') return tries > 1 ? launchStart(context, task, stopped.owner, options, t3, tries - 1) : { kind: 'pending' };
   if (stopped !== undefined) return stopped;
-  const launched = t3.startThread(project, withStartId(message, owner.id), { idempotencyKey: owner.id });
+  const launched = t3.startThread(project, withStartId(message, owner.id), { idempotencyKey: owner.id, ...(model === undefined ? {} : { model }) });
   if (launched.kind === 'started') return recordThread(context, task, owner.id, launched.threadId, false);
   if (launched.kind !== 'unknown') dropStart(context, task, owner);
   return launched;
 }
 
-/** Marks the start `id` arrived, so it holds the task no longer; a task whose start is another, or none, is a mismatch. */
-export function markArrived(context: Context, task: StartTask, id: string): Arrival {
+/**
+ * Marks the start `id` arrived, so it holds the task no longer, with `thread`, the thread it arrived in, when it names
+ * none yet; a task whose start is another, or none, is a mismatch.
+ */
+export function markArrived(context: Context, task: StartTask, id: string, thread?: string): Arrival {
   return changeStart(context, task, (start): StartChange<Arrival> => {
     if (start?.id !== id) return { result: start === undefined ? { kind: 'mismatch' } : { kind: 'mismatch', start } };
-    const arrived: Start = { ...start, state: 'arrived' };
+    const arrived = startBlock({ ...start, state: 'arrived', thread: start.thread ?? thread });
     return { result: { kind: 'arrived', start: arrived }, start: arrived };
   });
 }

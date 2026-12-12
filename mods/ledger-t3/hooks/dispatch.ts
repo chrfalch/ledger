@@ -13,6 +13,7 @@ import {
   type Moved,
   type Picked,
   type QuickPicked,
+  type TaskStart,
   type TreeRun,
 } from './cli'
 import {
@@ -50,6 +51,7 @@ import {
   nothingToStartMessage,
   notInBacklogMessage,
   notMovedMessage,
+  notStartedHereMessage,
   offerChangedMessage,
   offerKeptMessage,
   offeredTaskChangedMessage,
@@ -75,6 +77,8 @@ import {
   relayedHereMessage,
   START_HERE_OPTION,
   startedCleanupFailedMessage,
+  startedHereMessage,
+  startNeedsOperatorMessage,
   startOnOption,
 } from './instructions'
 import { environmentLinks, launchT3Thread, readLiveMachines, setupProject, stripTrailingSlash, type LaunchSite, type LiveMachines } from './t3'
@@ -261,7 +265,10 @@ export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun
   const unused = goRun?.by === 'model' ? await usePick($) : undefined
   if (unused !== undefined) return { ...run, stop: { text: unused } }
   // The ledger mod would start the task here if this hook threw, which is not what the operator picked.
-  if (goRun?.token === DISPATCH) return { ...run, stop: { text: await launchOffered($, run, goRun).catch(error => dispatchFailedMessage(run.target, message(error))) } }
+  if (goRun?.token === DISPATCH) {
+    const text = await launchOffered($, run, goRun).catch(error => dispatchFailedMessage(run.target, message(error)))
+    return text === undefined ? run : { ...run, stop: { text } }
+  }
   if (goRun?.token === ON) {
     const { host } = goRun
     // The session's own task goes on here as --here unless `host` is known to be another machine, which it moves to.
@@ -308,15 +315,16 @@ async function refuseParent($: EngineInterface, { target }: StartRun): Promise<S
 }
 
 /**
- * The stop of a --new-thread run, which in T3 never goes on in this session. Undefined outside T3, where no mod can open a
- * new session, so the run switches here as a plain /ledger:go does.
+ * The stop of a --new-thread run, which in T3 goes on in this session only when `ledger task start` went on in place.
+ * Undefined outside T3, where no mod can open a new session, so the run switches here as a plain /ledger:go does.
  */
 async function offerNewThread($: EngineInterface, run: StartRun, live: LiveMachines | undefined): Promise<Stop | undefined> {
   if (live === undefined && (await t3Thread($)) === undefined) return undefined
   if (run.ownTask) return { text: noNewThreadMessage(run.target, `${run.target} is this session's own task, which runs here`) }
   if (run.takeOver) return { text: noNewThreadMessage(run.target, 'A take-over starts the task in this session') }
   if (live === undefined) return { text: noNewThreadMessage(run.target, NO_MACHINE_HERE) }
-  return (await offerMachine($, run, live)) ?? { text: noNewThreadMessage(run.target, 'ledger dispatch pick chose no machine') }
+  // Undefined only once its start went on in this session, as /ledger:go then goes on here.
+  return offerMachine($, run, live)
 }
 
 /** Uses up the operator's pick that a model's run answers; why not, when the write fails, as the run may not go on then. */
@@ -329,21 +337,41 @@ async function usePick($: EngineInterface): Promise<string | undefined> {
   }
 }
 
-type LaunchOutcome = { launched: boolean; threadId?: string }
+/** `inPlace`: `ledger task start` went on in this session, so /ledger:go goes on as a start here, with no stop of this mod. */
+type LaunchOutcome = { launched: boolean; threadId?: string; inPlace?: true }
 
 /**
- * Starts the pick's task in a new T3 thread on the picked machine, this one included, with /ledger:go <slug>@<key> --here,
- * which claims it there; nothing here is claimed or armed. A bare `go <slug>` would make the model there run /ledger:go,
- * which picks a machine again and can send the task on; a slug without its repo could start a task of the same slug in
- * another repo there.
+ * Starts the pick's task in a new T3 thread on the picked machine with /ledger:go <slug>@<key> --here, which claims it
+ * there; nothing here is claimed or armed. A bare `go <slug>` would make the model there run /ledger:go, which picks a
+ * machine again and can send the task on; a slug without its repo could start a task of the same slug in another repo
+ * there. On this machine, `ledger task start` starts it instead, except for a child, whose relayed --from is its only
+ * parent link until LLP 0004's parent-signal child lands, and a pick with a runtime mode.
  */
 async function launchOn($: EngineInterface, site: LaunchSite, task: DispatchTask, outcome: LaunchOutcome = { launched: false }, from?: string): Promise<string> {
+  // `t3 thread start` has no flag for a runtime mode, so a pick that sets one launches through T3's tool, as before.
+  if (site.here && from === undefined && site.runtimeMode === undefined) return startHere($, task, site, outcome)
   const launched = await launchPassed($, site, { title: task.slug, text: relayedGo(task, from), pass: { target: launchTarget(task) } }, outcome)
   if ('thread' in launched) return withNote(launchedMessage(task, site.host, launched.thread, from), launched.note)
   return launchFailedMessage(task.slug, site.host, 'error' in launched ? launched.error : launched.notSetUp)
 }
 
 const withNote = (text: string, note: string | undefined): string => (note === undefined ? text : `${text} ${note}`)
+
+/**
+ * Starts `task` on this machine, the host of `site`, with `ledger task start`, which reserves it and opens its work
+ * thread with the provider and model of `site`, or goes on in this session (LLP 0004, "Where the work runs"): no relayed /ledger:go and no launch of this mod. `outcome.launched`
+ * turns true once the task is under way, in a thread or here.
+ */
+async function startHere($: EngineInterface, task: DispatchTask, { host, provider, model }: LaunchSite, outcome: LaunchOutcome): Promise<string> {
+  const target = launchTarget(task)
+  const started = await ledgerJson<TaskStart>($, ['task', 'start', target, '--session', await $.session.id(), '--provider', provider, '--model', model], LONG_TIMEOUT_MS)
+  if (!started.ok) return (started.needsOperator ? startNeedsOperatorMessage : launchFailedMessage)(task.slug, host, started.error)
+  if (started.status === 'asks' || started.status === 'refused') return notStartedHereMessage(target, started)
+  outcome.launched = true
+  if (started.status === 'started') outcome.threadId = started.thread
+  if (started.status === 'in-place') outcome.inPlace = true
+  return startedHereMessage(started)
+}
 
 type SelfLaunchKey = { target: string } | { message: string }
 
@@ -412,7 +440,7 @@ async function takeOffer($: EngineInterface, sessionId: string, target: string):
  * rest of the turn, but not the pick nor the mark that lets the orchestrator start it, so that only the operator's new
  * answer to the same question starts it again.
  */
-async function launchOffered($: EngineInterface, { sessionId, target }: GoStart, goRun: GoRun): Promise<string> {
+async function launchOffered($: EngineInterface, { sessionId, target }: GoStart, goRun: GoRun): Promise<string | undefined> {
   const offer = await takeOffer($, sessionId, target)
   if (offer === undefined || !isTask(offer.task)) return noDispatchOfferMessage(target)
   if (goRun.by === 'model' && offer.pick.environmentId !== goRun.environmentId) return offerChangedMessage(target)
@@ -421,6 +449,7 @@ async function launchOffered($: EngineInterface, { sessionId, target }: GoStart,
   const text = await launchOn($, offer.pick, offer.task, outcome, offer.from).catch((error: unknown) =>
     outcome.launched ? startedCleanupFailedMessage(target, offer.pick.host, message(error)) : dispatchFailedMessage(target, message(error)),
   )
+  if (outcome.inPlace) return undefined
   if (outcome.launched) {
     const started = withOverride(text, offer.pick.host, offer.overridden)
     return offer.parent === undefined ? started : withLaunchNote($, started, offer.parent, offer.task, outcome, offer.pick.environmentId)
@@ -435,9 +464,9 @@ async function launchOffered($: EngineInterface, { sessionId, target }: GoStart,
  * machine with no reason to ask. Else why nothing starts, when the pick of this machine has a reason to ask or the pick
  * failed; the `dispatch:` line for go.md's question; or with dispatch.auto the launch's text, or why nothing starts when
  * the pick of another machine names no task to start there. The last two drop this session's offer, and the launch the
- * operator's pick too, so that no earlier answer starts a thread for the task. A --new-thread run is never undefined: its
- * pick of this machine launches or offers a new thread here as for another machine, with `new-thread:`, and a `reason:`
- * when it asks for one, after the `dispatch:` line.
+ * operator's pick too, so that no earlier answer starts a thread for the task. A --new-thread run is undefined only when
+ * its start went on in this session: its pick of this machine launches or offers a new thread here as for another
+ * machine, with `new-thread:`, and a `reason:` when it asks for one, after the `dispatch:` line.
  */
 async function offerMachine($: EngineInterface, { sessionId, target, newThread }: StartRun, live: LiveMachines): Promise<Stop | undefined> {
   const picked = await ledgerJson<Picked>($, ['dispatch', 'pick', target])
@@ -465,7 +494,7 @@ async function offerMachine($: EngineInterface, { sessionId, target, newThread }
     const text = await launchOn($, pick, task, outcome).catch((error: unknown) =>
       outcome.launched ? startedCleanupFailedMessage(target, pick.host, message(error)) : launchFailedMessage(target, pick.host, message(error)),
     )
-    return { text }
+    return outcome.inPlace ? undefined : { text }
   }
   await writeOffer($, { sessionId, slug: target, pick, task, alternatives: picked.alternatives, overridable: picked.overridable, ...(newThread ? { newThread: here === undefined ? {} : { here } } : {}) })
   const local = picked.candidates.find(candidate => candidate.here)
@@ -672,8 +701,13 @@ export const RELAYED_HERE = /^\/ledger:go ([A-Za-z0-9_][A-Za-z0-9._-]*(?:@[^\s/]
 
 const STARTS_TASK = /^(?:go [A-Za-z0-9_][A-Za-z0-9._-]*(?:@\S+)?|\/ledger:go(?:\s.*)?)$/
 
+const firstLine = (message: string): string => message.trimStart().split(/\r?\n/, 1)[0]?.trimEnd() ?? ''
+
 /** Whether a message's first line starts a ledger task in the thread it launches: a `go <slug>` resume prompt, or any /ledger:go. */
-export const startsTask = (message: string): boolean => STARTS_TASK.test(message.trimStart().split(/\r?\n/, 1)[0]?.trimEnd() ?? '')
+export const startsTask = (message: string): boolean => STARTS_TASK.test(firstLine(message))
+
+/** Whether a message holds a start id anywhere, as a word of its own: an agent could pass one on below other lines. */
+export const holdsStartId = (message: string): boolean => /(?:^|\s)#start:/.test(message)
 
 type RelayedHere = { target: string; from?: string }
 

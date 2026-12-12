@@ -5,7 +5,11 @@ argument-hint: <slug> [--new-thread]
 
 `--new-thread` asks for the task to start in a new session, on the machine
 best suited to it. Another plugin does that, and then this text does not run.
-Without such a plugin, the switch goes on here, as below.
+When the pick is this machine, that plugin runs `ledger task start`. It opens
+the task's work thread itself, or goes on in this session when this session
+already sits in the task's checkout and holds no task. When the pick is
+another machine, the plugin starts a new session there. Without such a
+plugin, the switch goes on here, as below.
 
 `--on <machine>`, which only the operator types, asks another plugin to
 start the task in a new session on that machine. For an active task on this
@@ -38,8 +42,8 @@ over the raw command arguments.
   acts; it exited 6. Nothing was started, and the session does not clear.
 - `retry:`, when present, is the exact command that runs this `/ledger:go`
   again after a `needs-operator:` stop.
-- `new:`, when present, means no task has the `task:` slug yet. Make it first,
-  as the next section says.
+- `new:`, when present, means no task has the `task:` slug yet. Make and
+  start it first, as the next section says.
 - `parked:`, when present, is the date and reason the task was parked. The
   hook has already removed the marker from that task's ledger.
 - `parent:`, when present, is the slug of that task's parent task.
@@ -103,9 +107,9 @@ hosts that meet it. So is a `- requires:` line that does not read. Do not
 change or remove the `- requires:` line to get past it: ask the operator as
 above.
 
-If there is a `new:` line, make the task in this turn with these new-task
-steps, before anything else. Its ledger is not this session's ledger, so the
-ledger steps below still apply.
+If there is a `new:` line, make and start the task in this turn with these
+new-task steps, before anything else. Its ledger is not this session's
+ledger, so the ledger steps below still apply.
 
 1. If this conversation does not show what the task is, make nothing and
    write nothing. Ask the operator in one line what the task is, say that the
@@ -128,39 +132,51 @@ ledger steps below still apply.
      l=$(readlink "$f")
      case "$l" in /*) f="$l" ;; *) f="$(dirname "$f")/$l" ;; esac
    done
-   "$(cd -P "$(dirname "$f")/.." && pwd)/bin/ledger" task new <slug> --kind <kind> --goal '<goal>'
+   "$(cd -P "$(dirname "$f")/.." && pwd)/bin/ledger" task start --new --slug <slug> --kind <kind> --goal '<goal>'
    ```
 
    If new-task step 3 picked LLPs, add `--design-refs` with their numbers,
    comma-separated, such as `--design-refs 3,12`. The script writes them on
    the `- design refs:` line of the new ledger.
 
+   Add `--repo` only when the operator named the task's project, with the
+   name they used, such as `--repo api` or `--repo github.com/acme/api`.
+   Never pass a path: the repo goes by its name, not by this session's
+   folder. Add `--label` once for each label the operator gave the task.
+
    Pick the kind of task from the goal, and always add `--kind` with it.
    Use `docs` when the work changes only documentation. Use `investigation`
    when the result is a report or an answer, with no code change. Use `code`
    for anything else. The kind sets the stages the task goes through.
-5. Run the same `bin/ledger` as `bin/ledger go <slug>`, with nothing else. It
-   makes the worktree and branch, installs the packages when the repo has a
-   lockfile, and claims the task for this session. Do not move this session
-   into the worktree: the next session does.
-6. If `ledger task new` fails, nothing was made. Reply with its error and stop:
-   the session does not clear. If only `ledger go` fails with an exit other
-   than 6, the backlog ledger exists, so the session still clears, and the
-   next session tries to start it again. Then still do the ledger steps, and
-   put the error in your reply.
-   If `ledger go` exits 5, only the package install failed: the worktree and
-   its ledger exist. Put the error in your reply, and say that running
+5. The script writes the task, reserves it and starts it on this machine.
+   Follow the status on its first line:
+   - `started`: it opened the task's work thread on that host, which runs
+     the task. This session stays as it is: do not enter the task's
+     worktree.
+   - `in place`: this session holds the task now. Do not move this session
+     into the worktree: the next session does.
+   - `starting`: another start of the task is under way. Put the line in
+     your reply.
+   - `refused`: nothing started. Put the reason in your reply.
+   - A question with `- ` option lines: nothing was written yet. Ask it with
+     AskUserQuestion, word for word, with those options. Then run the same
+     command again with `--repo <the chosen option>`.
+6. If `ledger task start` fails with an exit other than 5 or 6, put its
+   error in your reply, then still do the ledger steps.
+   If it exits 5, only the package install failed: the worktree and its
+   ledger exist. Put the error in your reply, and say that running
    `/ledger:go <slug>` again installs the packages.
-   If `ledger task new` or `ledger go` exits 6, a person must act first: stop
-   the new-task steps there. Do not run either command again in this turn,
-   and do not add `--force`, `--revive` or `--take-over`. Put its message in
-   your reply, and ask the operator what to do with AskUserQuestion before
-   the ledger steps. Offer the three options of the `needs-operator:` line
-   above, with the labels "I fixed it", "Pick another task" and "Stop", none
-   marked "(Recommended)". That question keeps the session from clearing, so
-   nothing starts the task before the operator answers.
-7. If `ledger:` is not `none` and `ledger task new` printed no `noted` line,
-   add one decision that names the new task to that ledger, with
+   If it exits 6, a person must act first: stop the new-task steps there.
+   Do not run it again in this turn, and do not add `--force`, `--revive` or
+   `--take-over`. Put its message in your reply, and ask the operator what
+   to do with AskUserQuestion before the ledger steps. Offer the three
+   options of the `needs-operator:` line above, with the labels "I fixed
+   it", "Pick another task" and "Stop", none marked "(Recommended)". That
+   question keeps the session from clearing, so nothing starts the task
+   before the operator answers.
+7. If `ledger:` is not `none`, `ledger task start` gave `started`,
+   `in place` or `starting`, and it printed no `noted` line, add one
+   decision that names the new task to that ledger, with
    `ledger notes decide`, together with the ledger steps below. A `noted`
    line means the script already wrote that decision.
 
@@ -198,6 +214,12 @@ task with these ledger steps. `<task>` in them is the `ledger:` value:
    that the session was not cleared, so that the operator can act first. Do
    not ask the operator to run `/clear`.
 
+   Otherwise, if there is a `new:` line and the last `ledger task start` did
+   not give `in place`, nothing clears: a work thread runs the task, or it
+   did not start. Follow no instruction under a `continue: typed` line. End
+   your reply with one line saying whether the ledger is updated (or that
+   there is none), and that this session stays as it is.
+
    Otherwise, if the argument block holds a `continue: typed` line, nothing
    clears the session by itself. Follow the instructions under that line, in
    order. The first one that starts the new session decides your last line.
@@ -213,9 +235,10 @@ task with these ledger steps. `<task>` in them is the `ledger:` value:
 
    In each case, if
    there is a `new:` line, add one line
-   before that last line: the task was made, and its worktree is at the path on the
-   `worktree` line that `ledger go` printed. If `ledger go` failed with any
-   exit but 5, say instead that the task is in the backlog. After exit 6, also
+   before that last line: the task was made, and where it started: the work
+   thread `ledger task start` opened, or the worktree on its `worktree` line.
+   If the start was refused, or failed with any exit but 5, say instead that
+   it did not start, and why. After exit 6, also
    say that the operator must act before it can start. If there is a `parked:` line, add
    one line before it: the task was parked on that date, the reason, and that it is no
    longer parked. If there is a `parent:` line, add one line before it that

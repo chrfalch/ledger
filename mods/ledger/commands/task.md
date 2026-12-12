@@ -23,9 +23,10 @@ linked worktree this session is in, not a new worktree:
 Otherwise, if that request is empty, ask what the task is and stop.
 
 If the request ends with `--start`, take that word off it. The operator wants
-the task started now, in a new session where one can be opened. If the request
-also has `--stack`, or the work builds on the current branch, do not write the
-task. Reply in one line that `--start` cannot start a stacked task, because a
+the task started now: in a new session where one can be opened, or in this
+one when it already sits in the task's checkout and holds no task. If the
+request also has `--stack`, or the work builds on the current branch, do not
+write the task. Reply in one line that `--start` cannot start a stacked task, because a
 new session starts only a backlog task, and stop. Otherwise write the
 task as the steps below say, but skip step 6 and its start line. Then run
 `/ledger:go <slug>@<key> --new-thread` with the Skill tool, and follow what

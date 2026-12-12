@@ -164,6 +164,46 @@ export function claimNeedsOperatorMessage(slug: string, error: string, bin: stri
   ].join(' ')
 }
 
+/** A start this session carries on: in `worktree`, or for a parent, which has none, as that parent's thread. */
+export type CarriedOn = { slug: string; repo: string; worktree?: string; warning?: string }
+
+/** Beside a go prompt this session carries on: the worktree to enter, or the parent whose thread this is now. */
+export function carriedOnMessage({ slug, repo, worktree, warning }: CarriedOn): string {
+  const line =
+    worktree === undefined
+      ? `This thread is the thread of the parent task ${slug}@${repo} now. Run its tree with /ledger:go ${slug}.`
+      : `Task ${slug}@${repo} goes on in this session. Enter its worktree ${worktree} with EnterWorktree, unless the session is there already, then go on from the Next step of its ledger.`
+  return warning === undefined ? line : `${line} ${sentence(warning)}`
+}
+
+/** A start that goes on in a T3 thread, not in this session: one it opened on `host`, or another start under way there. */
+export type ThreadStart = { slug: string; repo: string; host: string } & ({ status: 'started'; thread: string } | { status: 'starting' })
+
+/** A start that goes on in a T3 thread, as `ledger go` and `ledger task start` give it; this session is left as it was. */
+export function threadStartMessage(start: ThreadStart): string {
+  const task = `${start.slug}@${start.repo}`
+  const there = start.status === 'started' ? `Started ${task} on ${start.host} in a new T3 thread, ${start.thread}: the work goes on there.` : `Another start of ${task} is under way on ${start.host}, so nothing new started.`
+  return `${there} This session stays as it is and claimed nothing.`
+}
+
+export const notStartedMessage = (name: string, reason: string): string => `Task ${name} did not start. ${sentence(reason)} Do not start work on it.`
+
+/** A go that only resumes, an agent's or a hand-over's, found nothing to resume: starting a task is the operator's call. */
+export const notResumedMessage = (name: string, reason: string): string =>
+  `Task ${name} did not resume. ${sentence(reason)} This go only resumes a task; a task starts when the operator asks for it. Do not start work on it.`
+
+/** A start that asks which task or repo is meant; the model asks the operator and starts the answer itself. */
+export function startAsksMessage(name: string, question: string, options: string[], bin: string): string {
+  return [
+    `Task ${name} did not start yet: ${question}`,
+    `Ask the operator with AskUserQuestion, that question and these options, word for word: ${options.map(option => `"${option}"`).join(', ')}.`,
+    `Start no work before the answer; then run \`${shellQuoted(bin)} task start <slug>@<repo>\` for the task the answer names.`,
+  ].join(' ')
+}
+
+export const startNeedsOperatorMessage = (name: string, error: string): string =>
+  `Could not start task ${name} here. ${sentence(error)} A person must act first, so do not start work on ${name}, and do not run the start again on your own. Put that error in your reply and ask the operator what to do; once it is fixed, the operator sends the same prompt again.`
+
 export const touchStoppedMessage = (error: string): string =>
   `Could not mark the task claims of this session active. ${sentence(error)} A person must act first, so the session stops marking them, and they may expire. Once that is fixed, type go <slug> to claim the task again.`
 

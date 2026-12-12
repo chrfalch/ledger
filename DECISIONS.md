@@ -479,6 +479,12 @@ same name. The turn end prefers the task of the worktree the session is in.
 In a folder with no task of its own, it names the task this session last
 claimed with `go <slug>`. The mod keeps that claim in `$.state` when
 `ledger task claim` succeeds.
+Since 2026-12-12, a cd into another task's worktree no longer renames the
+session. A session can cd there only to run a check, and the rename made it
+look as if it took that task over, in T3 too. The turn end now names the
+session after the worktree's task only in the folder where the session ended
+its first turn, in a folder it entered with EnterWorktree, or in the worktree
+of the task it claimed.
 
 **Since 2026-11-17: T3 Code follows `/rename` from version 0.1.10. No mod
 change.** T3 0.1.8 kept its own thread title: it ignored the

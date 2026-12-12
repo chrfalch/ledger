@@ -9,6 +9,7 @@ import {
   dropApproval,
   forgetPicks,
   isRunOf,
+  holdsStartId,
   noteQuickThread,
   offerWritten,
   quickOfferShown,
@@ -47,13 +48,14 @@ import {
   queueInstruction,
   QUICK_IN_T3,
   QUICK_LAUNCH_REFUSED,
+  START_LAUNCH_REFUSED,
   QUICK_MACHINE_FIELD,
   quickNotStartedMessage,
   statusFailedMessage,
   UNTRACKED_TASK_LAUNCH,
 } from './instructions'
 import { readSession, type Session } from './session'
-import { runsDispatchPick, runsLedgerTaskPr } from './shell'
+import { runsDispatchPick, runsLedgerTaskPr, runsT3ThreadMessage } from './shell'
 import { statusText } from './status'
 import {
   currentT3ThreadId,
@@ -758,11 +760,18 @@ export const register: Register = on => {
     return next(e)
   }).catch(async ($, e, next) => next(e))
 
+  // `ledger task start` sends a start's first message from its own t3 process, which runs through no hook, so no Bash or
+  // tool call that sends a #start: id is its. A script's message can come from a heredoc, a pipe or a variable, which no
+  // parse of its words sees, so any #start: in a script that sends a T3 message counts.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => (runsT3ThreadMessage(e.command) && e.command.includes('#start:') ? { deny: START_LAUNCH_REFUSED } : next(e)))
+  on('tool.call', { tool: 'mcp__t3-code__t3_thread_send' }, async ($, e, next) => (typeof e.message === 'string' && holdsStartId(e.message) ? { deny: START_LAUNCH_REFUSED } : next(e)))
+
   // The receiving machine runs a launch's /ledger:go --here with no pick of its own, so only this mod's own launch passes,
   // or a launch to the machine the operator picked, when T3 has the task's project there already. Any other task start is
   // refused: its thread records no started-by, so the child's questions would never reach the parent.
   on('tool.call', { tool: 'mcp__t3-code__t3_thread_launch' }, async ($, e, next) => {
     const message = typeof e.message === 'string' ? e.message.trim() : undefined
+    if (message !== undefined && holdsStartId(message)) return { deny: START_LAUNCH_REFUSED }
     // Quick work has no pick a model could answer, so only this mod's own launch of it passes.
     if (message !== undefined && isQuickWork(message)) {
       return e.agentId === undefined && (await takeSelfLaunch($, { message }, e.environmentId)) ? next(e) : { deny: QUICK_LAUNCH_REFUSED }

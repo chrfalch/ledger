@@ -22,8 +22,8 @@ function rule(name: string): string {
 
 const START_FLAGS: Record<(typeof WRAPPERS)[number], RegExp> = {
   'sol-implementer': /`codex-run start <prompt-file> -- exec -m gpt-6\.2-sol -c model_reasoning_effort=<effort>`/,
-  'astra-implementer': /`codex-run start <prompt-file> -- exec -m gpt-6\.2-astra -c model_reasoning_effort=<effort>`/,
-  'astra-reviewer': /`codex-run start <prompt-file> -- exec -s read-only -m gpt-6\.2-astra -c model_reasoning_effort=high`/,
+  'astra-implementer': /`codex-run start <prompt-file> -- exec -m gpt-6\.3-astra -c model_reasoning_effort=<effort>`/,
+  'astra-reviewer': /`codex-run start <prompt-file> -- exec -s read-only -m gpt-6\.3-astra -c model_reasoning_effort=high`/,
   'codex-runner': /`codex-run start <prompt-file> -- exec -s read-only -m gpt-6\.2-sol`/,
 };
 

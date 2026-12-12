@@ -59,9 +59,13 @@ export function supportsIdempotencyKey({ timeoutMs = TIMEOUT_MS }: TimeoutOption
   return idempotencyKeySupported;
 }
 
-export function startThread(project: string, message: string, opts: TimeoutOptions & { idempotencyKey?: string; title?: string } = {}): { kind: 'started'; threadId: string } | T3Failure {
+/** The provider instance and model a thread runs with, as `t3 thread start --provider --model` take them. */
+export type ThreadModel = { provider: string; model: string };
+
+export function startThread(project: string, message: string, opts: TimeoutOptions & { idempotencyKey?: string; title?: string; model?: ThreadModel } = {}): { kind: 'started'; threadId: string } | T3Failure {
   const args = ['thread', 'start', '--json'];
   if (opts.title !== undefined) args.push('--title', opts.title);
+  if (opts.model !== undefined) args.push('--provider', opts.model.provider, '--model', opts.model.model);
   if (opts.idempotencyKey !== undefined && supportsIdempotencyKey(opts)) args.push('--idempotency-key', opts.idempotencyKey);
   const result = t3([...args, project, '-'], opts.timeoutMs ?? START_TIMEOUT_MS, message);
   // Until t3 has exit codes for a refusal, a failed start may still have made the thread.

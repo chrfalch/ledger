@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import type { Claim, ListedTask } from './ledger'
+import type { CarriedOn, Claim, ListedTask, ThreadStart } from './ledger'
 
 /** The longest `$.process.run` allows. A retire or prune of a big worktree outlasts the default, and a kill midway skips steps. */
 export const LONG_TIMEOUT_MS = 600_000
@@ -122,7 +122,10 @@ export type OwnTask = ListedTask & { worktree: string }
  */
 export const ownTask = (session: Session): OwnTask | undefined => (session.own ? (session.ledgers[0] as OwnTask) : undefined)
 
+/** What `ledger go` did in this session; `status` and `start` when it went on in place through a start of its own. */
 export type Started = {
+  status?: 'in-place'
+  start?: string
   slug: string
   main: string
   ledger: string
@@ -136,6 +139,17 @@ export type Started = {
   warnings: string[]
 }
 
+/** What `ledger go` does: start the task in this session, or in a T3 thread. */
+export type GoAnswer = Started | ThreadStart
+
+type NotStarted = { status: 'refused'; reason: string }
+
+/** `ledger task arrive --json`. */
+export type Arrival = (CarriedOn & { status: 'arrived' }) | NotStarted
+
+/** `ledger task start --json`. */
+export type TaskStart = ThreadStart | (CarriedOn & { status: 'in-place' }) | { status: 'asks'; question: string; options: string[] } | NotStarted
+
 export type AutoPruned = { finished: boolean; message?: string }
 
 /** What `ledger task auto-pr` did, as the line to show, when there is one. */
@@ -147,8 +161,6 @@ export type Cleaned = { finished?: boolean; message?: string }
 export type RetirePlan = { worktree?: { merged: boolean; openPr?: number }; blocked: boolean; blockers: { reason: string }[] }
 
 export type Parked = { parked: { date: string; reason: string } }
-
-export type Claimed = { slug: string; claim: Claim }
 
 export type Touched = { touched: string[] }
 

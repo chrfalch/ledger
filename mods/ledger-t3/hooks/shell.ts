@@ -135,3 +135,9 @@ function isDispatchPick(words: readonly string[]): boolean {
 
 /** Whether any command of a script runs `ledger dispatch pick`. */
 export const runsDispatchPick = (command: string): boolean => shellCommands(command).some(isDispatchPick)
+
+/**
+ * Whether a script may run `t3 thread start` or `t3 thread send`. The raw text is matched, not the parsed commands, so
+ * that a wrapper such as `sh -c`, `env`, `xargs`, `eval` or `npx` cannot hide the t3 call.
+ */
+export const runsT3ThreadMessage = (command: string): boolean => /\bt3(?:\s+-\S+)*\s+thread(?:\s+-\S+)*\s+(?:start|send)\b/.test(command)
