@@ -60,7 +60,9 @@ function hasUnpushed(clone: string): boolean {
  */
 export function gitStore(paths: LedgerPaths, { backgroundSync, readOnly = false }: GitStoreOptions = { backgroundSync: true }): LedgerStore {
   const clone = setUpClone(paths);
-  if (!readOnly) repairHook(clone);
+  const host = validHost(paths.home);
+  const hosts = ownHosts(paths.home);
+  if (!readOnly) repairHook(clone, { host, ownHosts: hosts });
   const { evidence, registry, aliases } = clonePaths(paths);
   const files = fileStoreAt({ backlog: path.join(clone, 'backlog'), active: path.join(clone, 'active'), archive: path.join(clone, 'archive'), evidence, registry, aliases, labels: path.join(clone, LABELS), hosts: path.join(clone, HOSTS), fleet: path.join(clone, FLEET_FILE), meter: path.join(clone, METER) });
   /** The clone paths of the record of a ledger and of the Markdown it replaces, both of which a write changes. */
@@ -72,8 +74,6 @@ export function gitStore(paths: LedgerPaths, { backgroundSync, readOnly = false 
   let committed = false;
   /** The clone paths of the ledgers and the fleet settings this store wrote since its last commit. */
   const written = new Set<string>();
-  const host = validHost(paths.home);
-  const hosts = ownHosts(paths.home);
   /** Commits what this store wrote, and checks HEAD holds it as written, each of `texts` with its text. Call it under the clone lock. */
   const commitWritten = (texts: ReadonlyMap<string, string> = new Map(), pending?: ReadonlySet<string>): void => {
     const made = commitChanges(clone, { host, ownHosts: hosts, own: written, pending });

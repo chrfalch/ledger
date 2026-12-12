@@ -45,6 +45,7 @@ import {
   shownPaths,
   SyncProblem,
   takeSyncNumber,
+  thisHostOf,
   unique,
   unsafeChanges,
   unsafeEntries,
@@ -294,7 +295,7 @@ function initLocked(paths: LedgerPaths, url: string, repo: string, line: Line): 
     const problem = cloneProblem(clone);
     if (problem !== undefined) fail(`${STOPPED}: ${where} is a clone of ${shown}, but ${problem}.`);
     withCloneLock(clone, () => {
-      installHook(clone);
+      installHook(clone, thisHostOf(paths.home));
       must(cloneGit(clone, ['config', CHECKED, `${runClock().now().getTime()} ${repo}`]));
       if (empty) commitChanges(clone, { message: 'Set up git storage for ledgers' });
     });
@@ -368,7 +369,7 @@ function checkExisting(paths: LedgerPaths, url: string, line: Line): void {
   }
   const problem = cloneProblem(clone);
   if (problem !== undefined) fail(`${STOPPED}: ${where} is a clone of ${shown}, but ${problem}.`);
-  repairHook(clone);
+  repairHook(clone, thisHostOf(paths.home));
   line(`Git storage in ${where} is already set up for ${shown}; nothing changed.`);
 }
 
@@ -395,7 +396,7 @@ export function syncLedgers(paths: LedgerPaths, line: Line, { daily = false, qui
   try {
     const remote = checkedRemote(clone, deadline);
     checkPrivate(paths, clone, remote.repo, daily, deadline);
-    repairHook(clone);
+    repairHook(clone, thisHostOf(paths.home));
     syncClone({ clone, where: paths.tilde(clone), remote, line, host: validHost(paths.home), ownHosts: ownHosts(paths.home), warn: quiet ? () => {} : undefined }, deadline);
     clearStatus(paths, number);
   } catch (error) {
@@ -1122,7 +1123,7 @@ export function pullForSession(paths: LedgerPaths, deadline: number): void {
       () => {
         checkFinished(clone, deadline);
         const upstream = `refs/remotes/origin/${branchOf(clone, deadline)}`;
-        installHook(clone, deadline);
+        installHook(clone, sync, deadline);
         installGitignore(clone);
         const incoming = fetch(sync, upstream, deadline);
         commitChanges(clone, { deadline, host: sync.host, ownHosts: sync.ownHosts });

@@ -12,6 +12,7 @@ import { addWorktree, mainCheckout, resetGitLimits } from '../tools/ledger/git.j
 import { parseHookInput, preToolUse } from '../tools/ledger/hooks.js';
 import { cloneAnywhereForTests } from '../tools/ledger/install.js';
 import { limitLockWaits } from '../tools/ledger/lock.js';
+import { MAILBOX_FOLDERS } from '../tools/ledger/mailbox.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { parseRecord, recordJson } from '../tools/ledger/record.js';
 import { repoKey } from '../tools/ledger/repo-key.js';
@@ -1902,6 +1903,37 @@ for (const command of bashStoreReads) {
     assertAllowed(await gate(gateWorld.plain, 'Bash', { command }));
   });
 }
+
+// LLP 0004 "Who the operator is": only ledger code writes a mailbox record, or the mailbox's local lock and launch log.
+
+/** A file in each mailbox folder of the clone, and in the local mailbox folder, relative to HOME. */
+const mailboxFiles = [...MAILBOX_FOLDERS.map((folder) => `.claude/ledger-data/${folder}/desk/R-1.json`), '.claude/ledger-mailbox/R-1.lock', '.claude/ledger-mailbox/launches.log'];
+
+for (const file of mailboxFiles) {
+  test(`a file tool or Bash write of ~/${file} is denied, naming the ledger commands`, async () => {
+    const { h, plain } = gateWorld;
+    for (const tool of ['Write', 'Edit', 'MultiEdit']) {
+      assert.equal(assertDenied(await gate(plain, tool, writing(tool, path.join(h, file), '- a note'))), HAND_EDIT_REASON, tool);
+    }
+    for (const command of [`echo x > ~/${file}`, `rm -f ~/${file}`, `mkdir -p ~/${path.dirname(file)}`, `rm -rf ~/${path.dirname(file)}`]) {
+      assert.equal(assertDenied(await gate(plain, 'Bash', { command })), HAND_EDIT_REASON, command);
+    }
+  });
+
+  test(`a read of ~/${file} is allowed`, async () => {
+    const { h, plain } = gateWorld;
+    assertAllowed(await gate(plain, 'Read', { file_path: path.join(h, file) }));
+    for (const command of [`cat ~/${file}`, `ls ~/${path.dirname(file)}`, `grep -rn R-1 ~/${path.dirname(file)}`]) {
+      assertAllowed(await gate(plain, 'Bash', { command }));
+    }
+  });
+}
+
+test('a write of the local mailbox folder itself is denied', async () => {
+  for (const command of ['rm -rf ~/.claude/ledger-mailbox', 'mkdir ~/.claude/ledger-mailbox', 'mv /tmp/x ~/.claude/ledger-mailbox']) {
+    assert.equal(assertDenied(await gate(gateWorld.plain, 'Bash', { command })), HAND_EDIT_REASON, command);
+  }
+});
 
 test('git check-ref-format and git shortlog only read, so they are allowed in the clone', async () => {
   for (const command of ['git -C ~/.claude/ledger-data check-ref-format refs/heads/main', 'git -C ~/.claude/ledger-data shortlog -sn HEAD']) {

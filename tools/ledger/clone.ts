@@ -8,11 +8,12 @@ import { folderOf, readFileAliases } from './file-store.js';
 import { folderEntries, isReadableFile, isTaken, readText, treeEntries, writeAtomic } from './files.js';
 import { FLEET, FLEET_FILE } from './fleet.js';
 import { withLock, type LockOptions } from './lock.js';
+import { MAILBOX_FOLDERS, MAILBOX_PATH, mailboxOwner, type ThisHost } from './mailbox.js';
 import { ledgerPaths, type LedgerPaths } from './paths.js';
 import { readRecordJson } from './record.js';
 import { runConsole, runEnv } from './run-io.js';
 import { isSecretLike, prePushHook, RAW_CHANGES_LOG, WITHHELD } from './secret-scan.js';
-import { HOST_LABEL } from './settings.js';
+import { HOST_LABEL, ownHosts, validHost } from './settings.js';
 
 const aliasesOfClone = (clone: string): string => path.join(path.dirname(clone), 'ledger-aliases-git.json');
 
@@ -96,15 +97,16 @@ export const GITIGNORE = [
   `!/${METER}/`,
   `!/${METER}/*/`,
   `!/${METER}/*/*.jsonl`,
+  ...MAILBOX_FOLDERS.flatMap((folder) => [`!/${folder}/`, `!/${folder}/*/`, `!/${folder}/*/*.json`]),
   '',
 ].join('\n');
 
 // A repo folder, a ledger name and a label file name are never . or .., which would make a path that leaves its folder,
 // and hold no / or \, as in the file store, and no line break, which would split a name where git or the hook prints one
-// per line. A host record's name is a host label, the fleet folder holds settings.json alone, and a meter log is named as
-// a ledger is. The pre-push hook checks the same rule in bash.
+// per line. A host record's name is a host label, the fleet folder holds settings.json alone, a meter log is named as a
+// ledger is, and a mailbox record is <folder>/<host label>/<record id>.json. The pre-push hook checks the same rule in bash.
 const ALLOWED = new RegExp(
-  String.raw`^(\.ledger-data|\.gitignore|(backlog|active|archive)\/(?!\.\.?\/)[^/\\\n]+\/(?!\.\.?\.(md|json)$)[^/\\\n]+\.(md|json)|labels\/(?!\.\.?\.json$)[^/\\\n]+\.json|hosts\/${HOST_LABEL}\.json|fleet\/settings\.json|meter\/(?!\.\.?\/)[^/\\\n]+\/(?!\.\.?\.jsonl$)[^/\\\n]+\.jsonl)$`,
+  String.raw`^(\.ledger-data|\.gitignore|(backlog|active|archive)\/(?!\.\.?\/)[^/\\\n]+\/(?!\.\.?\.(md|json)$)[^/\\\n]+\.(md|json)|labels\/(?!\.\.?\.json$)[^/\\\n]+\.json|hosts\/${HOST_LABEL}\.json|fleet\/settings\.json|meter\/(?!\.\.?\/)[^/\\\n]+\/(?!\.\.?\.jsonl$)[^/\\\n]+\.jsonl|${MAILBOX_PATH})$`,
 );
 
 /**
@@ -295,24 +297,31 @@ const hooksFolder = (clone: string): string => path.join(clone, '.git', 'hooks')
 const hasHooksPath = (clone: string, deadline?: number): boolean =>
   cloneGit(clone, ['config', '--local', '--get-all', 'core.hooksPath'], { deadline }).stdout === `${hooksFolder(clone)}\n`;
 
-const hasHook = (hook: string): boolean => isReadableFile(hook) && readText(hook) === prePushHook() && (lstatSync(hook).mode & 0o777) === 0o755;
+/** The host labels of the machine whose HOME is `home`. */
+export const thisHostOf = (home: string): ThisHost => ({ host: validHost(home), ownHosts: ownHosts(home) });
+
+const hasHook = (hook: string, thisHost: ThisHost): boolean => isReadableFile(hook) && readText(hook) === prePushHook(thisHost) && (lstatSync(hook).mode & 0o777) === 0o755;
 
 /**
  * Sets the clone's core.hooksPath to its own hooks folder, in place of any other value, and writes the tool's pre-push
- * hook there where it differs. So a manual git push in the clone is scanned too, also when the global git config names
- * another hooks folder, whose hooks then do not run in the clone; and git never runs a hook that came with its files.
- * Call it under the clone lock.
+ * hook for `thisHost` there where it differs. So a manual git push in the clone is scanned too, also when the global git
+ * config names another hooks folder, whose hooks then do not run in the clone; and git never runs a hook that came with
+ * its files. Call it under the clone lock.
  */
-export function installHook(clone: string, deadline?: number): void {
+export function installHook(clone: string, thisHost: ThisHost, deadline?: number): void {
   if (!hasHooksPath(clone, deadline)) must(cloneGit(clone, ['config', '--local', '--replace-all', 'core.hooksPath', hooksFolder(clone)], { deadline }));
   const hook = path.join(hooksFolder(clone), 'pre-push');
-  if (!isReadableFile(hook) || readText(hook) !== prePushHook()) writeAtomic(hook, prePushHook());
+  const text = prePushHook(thisHost);
+  if (!isReadableFile(hook) || readText(hook) !== text) writeAtomic(hook, text);
   chmodSync(hook, 0o755);
 }
 
-/** Puts the pre-push hook and the core.hooksPath that names it back, under the clone lock, when either changed. */
-export function repairHook(clone: string): void {
-  if (!hasHooksPath(clone) || !hasHook(path.join(hooksFolder(clone), 'pre-push'))) withCloneLock(clone, () => installHook(clone));
+/**
+ * Puts the pre-push hook and the core.hooksPath that names it back, under the clone lock, when either changed; so also a
+ * hook an older ledger wrote, and one written for another host label of this machine.
+ */
+export function repairHook(clone: string, thisHost: ThisHost): void {
+  if (!hasHooksPath(clone) || !hasHook(path.join(hooksFolder(clone), 'pre-push'), thisHost)) withCloneLock(clone, () => installHook(clone, thisHost));
 }
 
 const hasGitignore = (clone: string): boolean => {
@@ -641,8 +650,8 @@ export type CommitOptions = {
   deadline?: number;
   /**
    * This machine's host label, which the commit names in its HOST_TRAILER. A changed active record that HEAD has naming
-   * another host is that machine's to change, so it is put back as HEAD has it, never committed; without a host label,
-   * so is one that names any host.
+   * another host is that machine's to change, so it is put back as HEAD has it, never committed, and so is a change in
+   * the mailbox folder of another host; without a host label, so is one that names any host.
    */
   host?: string;
   /** The labels this machine stamped before "host" changed: a record that names one is this machine's too. */
@@ -662,14 +671,17 @@ export function commitChanges(clone: string, { message = 'Update ledgers', deadl
   let changed = checkedChanges(clone, deadline, warn);
   // unique: a staged removal of a file that is still on disk is two entries.
   const foreign = unique(changed).flatMap((file) => {
+    // Not excused by `own`: the pre-push hook refuses the change whoever wrote it.
+    const writer = otherMailboxWriter(file, { host, ownHosts });
+    if (writer !== undefined) return [{ file, why: `it is in the mailbox folder of ${writer}, and only ${writer} writes there` }];
     const owner = own.has(file) ? undefined : otherOwner(clone, file, { host, ownHosts, deadline });
-    return owner === undefined ? [] : [{ file, owner }];
+    return owner === undefined ? [] : [{ file, why: `it is the record of a task on ${owner}, and only ${owner} changes it` }];
   });
   if (foreign.length > 0) pending ??= uncommittedMoves(aliasMoves(clone, deadline));
   const theirs = foreign.filter(({ file }) => !pending?.has(file));
   if (theirs.length > 0) {
     restoreFromHead(clone, theirs.map(({ file }) => file), deadline);
-    for (const { file, owner } of theirs) warn(`put back ${shownPaths([file])} as git storage holds it: it is the record of a task on ${owner}, and only ${owner} changes it.`);
+    for (const { file, why } of theirs) warn(`put back ${shownPaths([file])} as git storage holds it: ${why}.`);
     changed = checkedChanges(clone, deadline, warn);
   }
   if (changed.length === 0) return false;
@@ -719,6 +731,12 @@ function recordOwner(clone: string, file: string, deadline?: number): string | u
 export function otherOwner(clone: string, file: string, { host, ownHosts = new Set(), deadline }: Pick<CommitOptions, 'host' | 'ownHosts' | 'deadline'>): string | undefined {
   const owner = recordOwner(clone, file, deadline);
   return owner === undefined || owner === host || (host !== undefined && ownHosts.has(owner)) ? undefined : owner;
+}
+
+/** The writer host of the mailbox record at `file`, a clone path, when that is not this machine, so a commit puts a change of it back. */
+function otherMailboxWriter(file: string, { host, ownHosts = new Set() }: ThisHost): string | undefined {
+  const writer = mailboxOwner(file)?.host;
+  return writer === undefined || writer === host || (host !== undefined && ownHosts.has(writer)) ? undefined : writer;
 }
 
 /** Whether the clone's branch has a commit. A lookup that fails for any other reason throws, so it is never taken for none. */
