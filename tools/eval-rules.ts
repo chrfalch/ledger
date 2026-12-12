@@ -7,9 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { CASES } from '../evals/rules/cases.js';
 import { asRecord, git, invalidReason, notesRead, parseStreamJson, parseUsage, type EvalCase, type Fixture, type Invalid, type Judge, type Usage, type Verdict } from '../evals/rules/lib.js';
 import { isMain, parseArguments } from './cli.js';
+import { defaultModel, registry } from './models.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const MODEL = 'claude-opus-5-5';
+export const MODEL = defaultModel(registry(), 'eval').id;
 const RUN_TIMEOUT_MS = 15 * 60_000;
 
 export const RULE_SET_NAMES = ['current', 'candidate'] as const;

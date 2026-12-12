@@ -224,3 +224,10 @@ test('build-rules requires --out', (t) => {
   assert.equal(result.stdout, '');
   assert.equal(result.stderr, '--out is required\n');
 });
+
+test('build-rules drops the markers of the generated rank table and keeps the table', (t) => {
+  const { build, out } = fixture(t, { 'routing.md': 'Before\n<!-- models:rank -->\n| model |\n<!-- /models:rank -->\nAfter\n' });
+  const result = build('--features', '');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(path.join(out, 'routing.md'), 'utf8'), 'Before\n| model |\nAfter\n');
+});

@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isMachineKind, type MachineKind } from '../machine-kind.js';
+import { defaultModel, registry } from '../models.js';
 import { fail, Failure } from './failure.js';
 import { exists, writeAtomic } from './files.js';
 import { withLock } from './lock.js';
@@ -126,7 +127,7 @@ export function readDispatchSettings(home: string, fleet?: Fleet): DispatchSetti
 export function parseDispatchSettings(dispatch: unknown, where: string): DispatchSettings {
   const invalid = (key: string, allowed: string): never => fail(`"${key}" in ${where} must be ${allowed}.`);
   if (!isObject(dispatch)) return invalid('dispatch', 'a JSON object');
-  const { auto = false, model = 'claude-opus-5-5', provider = 'claudeAgent', hosts = {}, heavyRepos = [], heavyMinMemoryGb = 32 } = dispatch;
+  const { auto = false, model = defaultModel(registry(), 'dispatch').id, provider = 'claudeAgent', hosts = {}, heavyRepos = [], heavyMinMemoryGb = 32 } = dispatch;
   if (typeof auto !== 'boolean') return invalid('dispatch.auto', 'true or false');
   if (typeof model !== 'string' || !model.trim()) return invalid('dispatch.model', 'a nonempty string');
   if (typeof provider !== 'string' || !provider.trim()) return invalid('dispatch.provider', 'a nonempty string');

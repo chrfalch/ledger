@@ -3,6 +3,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import { family } from '../tools/ledger/models-cmd.js';
+import { loadRegistry } from '../tools/models.js';
 import { REPO } from './helpers.js';
 
 const read = (file: string) => readFileSync(path.join(REPO, file), 'utf8');
@@ -94,11 +96,12 @@ for (const [agent, floor] of Object.entries(BODY_FLOORS)) {
   });
 }
 
-test('each Codex wrapper description still asks for its engine prefix', () => {
-  for (const agent of ['sol-implementer', 'astra-implementer', 'astra-reviewer', 'codex-runner']) {
-    assert.ok(description(`agents/${agent}.md`).includes('`gpt-6.2:'), agent);
+test('each Codex wrapper description still asks for the prefix of each of its engines', () => {
+  const wrappers = Object.entries(loadRegistry().agents).filter(([, lane]) => lane.engines !== undefined);
+  assert.ok(wrappers.length > 0, 'the registry names no Codex wrapper');
+  for (const [agent, lane] of wrappers) {
+    for (const engine of lane.engines ?? []) assert.ok(description(`agents/${agent}.md`).includes(`\`${family(engine)}:`), `${agent} names the ${family(engine)}: prefix`);
   }
-  assert.ok(description('agents/codex-runner.md').includes('`gpt-6:'), 'codex-runner names the gpt-6: prefix');
 });
 
 test('fable-implementer description keeps its routing rule: xhigh or max only, chosen at planning, never as a retry', () => {

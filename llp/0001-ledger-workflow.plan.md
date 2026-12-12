@@ -428,10 +428,12 @@ session's first working folder, so the main checkout does not count a
 worktree's session twice. Each session counts with the subagent runs it
 started. Cost is in USD: every message is priced once, by its message id, from
 its input, output, cache read and cache write tokens, at a fixed table of
-prices per model in `tools/ledger/cost.ts`, taken from the Claude API price
-list on 2026-11-03. A cache write costs 1.25 times the input price when it
-lives 5 minutes and twice the input price when it lives an hour. A model with no price
-has its tokens counted and no cost. A Haiku message whose prompt holds more
+prices per model, taken from the Claude API price list on the date in
+`defaults.pricesAsOf`. The table and the cache write factors are in
+`tools/models.json` (LLP 0006), not in `tools/ledger/cost.ts`. A retired
+model keeps its price. A cache write costs 1.25 times the input price when
+it lives 5 minutes and twice the input price when it lives an hour. A model
+with no price has its tokens counted and no cost. A Haiku message whose prompt holds more
 than 100,000 tokens costs five times every rate. Agent time is a main session's time in
 the window less its operator wait. The operator wait runs from each question
 box to its answer, and from the end of a turn to the next message the
