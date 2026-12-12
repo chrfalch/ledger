@@ -756,9 +756,10 @@ tests show this [observed].
 
 A launch on this machine relays nothing: `launchOn` in `dispatch.ts` runs
 `ledger task start <slug>@<key>` (`startHere`), which opens the thread or
-goes on in this session. The one exception is a child a parent run starts,
-whose `--from` is its only parent link until LLP 0004's parent-signal child
-lands. On another machine, the prompt is T3's relay line followed by
+goes on in this session. There are two exceptions. A child a parent run
+starts keeps the relay, as its `--from` is its only parent link until LLP
+0004's parent-signal child lands. A pick whose host sets a runtime mode
+keeps the relay too, as `t3 thread start` has no flag for it. On another machine, the prompt is T3's relay line followed by
 exactly `/ledger:go <slug>@<key> --here`, with `--from <thread>@<environment>`
 after it for a child a parent run started. `relayedHere` in
 `dispatch.ts` reads `<slug>@<key>` and the `--from`, and `approveRelayedHere` sets
@@ -1680,7 +1681,7 @@ claims active, and a clear releases them. A mark that exits 6 is not tried
 again in that session: the operator sees its message once, and the next
 `go <slug>` prompt that claims a task starts the marks again (`touchStopped`
 in `register.ts`). A release can fail, so before an
-armed `/ledger:go` clears, `register.ts` writes the state key `handover`: the
+armed `/ledger:go` or `/ledger:next` clears, `register.ts` writes the state key `handover`: the
 task's slug and the session `from` that claimed it. The new session's first
 `go <slug>` prompt reads and empties it, and for that slug runs
 `ledger task arrive <slug> --resume --from <from>`, which takes that session's claim over with

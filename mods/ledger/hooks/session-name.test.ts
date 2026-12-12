@@ -112,7 +112,7 @@ for (const [name, answer] of [['errors', { isError: true }], ['is denied', { den
 }
 
 test('a session that claimed a task and cds into another task\'s worktree keeps the claim\'s name', async ($, on) => {
-  const w = world(on, { ...ownTasks, [sessionAt(MAIN)]: session(MAIN, undefined, [task('alpha'), task('beta')]), 'task claim beta --session session-1 --json': claimed('beta', 'session-1') }, { cwd: MAIN })
+  const w = world(on, { ...ownTasks, [sessionAt(MAIN)]: session(MAIN, undefined, [task('alpha'), task('beta')]), 'task arrive beta --resume --session session-1 --json': claimed('beta') }, { cwd: MAIN })
 
   await $.prompt.submit({ text: 'go beta' })
   await $.turn.complete(turnEnd)
