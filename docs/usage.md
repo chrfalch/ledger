@@ -452,7 +452,7 @@ and 6 the same way.
 | 1 | It failed for a reason no other code names. The message says why and what to do. |
 | 2 | `ledger go` found no backlog task with that slug; `ledger task claim`, `touch` or `release` got no usable session id or a task that is not active; `touch --all` or `release --all` got a slug too; or `ledger deploy --latest` got an argument other than `--json`. `claim` takes no `--all`. |
 | 3 | Another session holds the task, or the task belongs to another repo. `ledger go` also exits 3 when this machine has no known checkout of the task's repo and cannot clone it: the repo has no remote, the folder to clone into holds something else, or the key gives a folder outside the repos folder. |
-| 4 | The backlog ledger has no `- main:` line, so its repo is unknown. |
+| 4 | Not used. |
 | 5 | `ledger go` started the task, but its package install failed. |
 | 6 | A person must act first. Running it again changes nothing. |
 
@@ -461,7 +461,8 @@ that is not a ledger, `gh` not installed or not signed in, a retire that needs
 `--force`, `ledger task done` for a PR that is not merged, a slug that needs
 `--revive`, a `--repo` label that more than one repo has, a slug that two
 repos with no remote and the same folder name both have, a `<slug>@<path>`
-whose path maps to no checkout of its repo on this machine, a clone of the
+whose path maps to no checkout of its repo on this machine, a
+`<slug>@<key>` whose repo has no known checkout on this machine, a clone of the
 task's repo that `ledger go` could not make, a slug that tasks of more than one
 repo with no checkout here share when `ledger go` would clone, and
 `ledger deploy --latest` on a main checkout with changes of its own. It also
@@ -830,9 +831,10 @@ the path:
 #### Starting a task in a new session
 
 `/ledger:task <request> --start` writes the task to the backlog, as
-`/ledger:task <request>` does. It then runs `/ledger:go <slug> --new-thread`,
-which decides where the task starts. When the request needs a parent task,
-`<slug>` is the parent.
+`/ledger:task <request>` does. It then runs
+`/ledger:go <slug>@<key> --new-thread`, which decides where the task starts.
+When the request needs a parent task, `<slug>` is the parent. `<key>` is the
+repo key that `ledger task new` printed on its `repo:` line for that task.
 
 `/ledger:go <slug> --new-thread` asks for the task to start in a new
 session, on the machine best suited to it. It cannot go with `--here`,
@@ -1184,7 +1186,8 @@ child task with its own `/ledger:task`. Then attach each child task:
 ```
 
 The orchestrator attaches child tasks itself. It runs
-`ledger tree add <parent> <child>` in a folder inside the task's repo.
+`ledger tree add <parent>@<key> <child>@<key>`, with the repo key of each
+task. This works from any folder.
 Retiring a task stays with you.
 
 A task becomes a parent task when its first child task is attached. There is
@@ -1407,9 +1410,10 @@ backlog.
 #### A child task in another repository
 
 A parent task and its child task can be in two repositories. Name a task in
-another repository as `<slug>@<path>`. The path is any folder in that
-repository. The command finds the repository's main checkout, and looks for the
-slug in that repository's worktrees and backlog:
+another repository as `<slug>@<key>` or `<slug>@<path>`. The key is the
+repository's key, such as `github.com/me/other-app`. The path is any folder in
+that repository. The command finds the repository's main checkout on this
+machine, and looks for the slug in that repository's worktrees and backlog:
 
 ```
 /ledger:parent <parent> add <child>@/Users/me/repos/other-app
@@ -1431,7 +1435,11 @@ refuses a link to another repository when the path of either main checkout has
 a space or another whitespace character.
 
 To make the child task in the other repository, run `ledger task new` with
-`--repo <path>`. It makes the backlog task as if you ran it in that repository.
+`--repo <repo>`. `<repo>` is the repo's name or key, such as `me/api` or
+`github.com/me/api`, or the path of a checkout: `.`, `..`, `~`, a path that
+starts with `./`, `../` or `~/`, or an absolute path. A bare folder name is a
+name. `ledger task new` prints the repo's key on its `repo:` line. A path makes the backlog task as if
+you ran it in that checkout.
 `ledger go` also takes `--repo`. `--repo` does not work with `--here` or
 `--stack`, because both build on the current worktree. `ledger go
 <slug>@<repo>` names the repo by its key, or by its path for a repo with no

@@ -160,7 +160,7 @@ type Harness = {
   changes: PrChange[];
 };
 
-async function harness(t: TestContext, setUp: (runner: ReturnType<typeof scriptedRunner>) => void = () => {}, options: Partial<ChangeOptions> & { failing?: string[] } = {}): Promise<Harness> {
+async function harness(t: TestContext, setUp: (runner: ReturnType<typeof scriptedRunner>) => void = () => {}, options: Partial<ChangeOptions> & { failing?: string[]; thisHost?: string } = {}): Promise<Harness> {
   const runner = scriptedRunner();
   setUp(runner);
   const github = scriptedGh();
@@ -172,6 +172,7 @@ async function harness(t: TestContext, setUp: (runner: ReturnType<typeof scripte
     port: 0,
     lockPath: path.join(home(t), '.claude', 'ledger-server.lock'),
     run: runner.run,
+    thisHost: options.thisHost,
     changes: {
       storePaths: ['/store'],
       print: (text) => printed.push(text),

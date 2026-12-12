@@ -122,7 +122,7 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedCheckout, storedRepo, taskRef, theTask, type Task } from './tasks.js';
+import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedCheckout, storedRepo, taskRef, taskRefByKey, theTask, type Task } from './tasks.js';
 import { archiveView, listView, parentView, writtenBranch, type ArchiveRow } from './views.js';
 import {
   blockTask,
@@ -367,7 +367,7 @@ function repoHere({ cwd, paths, store }: Context, slug: string, repo: string, { 
 }
 
 function parent(context: Context, name: string) {
-  const ref = taskRef(context.cwd, name, context.store);
+  const ref = taskRefByKey(context, name);
   const { main } = ref;
   const tasks = findTasks(context.store);
   if (findNamedOfOneRepo(tasks, ref).length === 0) throw new Failure(`No task ledger has the slug ${ref.slug} in the repo at ${ref.main}.`, 1, 'no-such-task');
@@ -727,7 +727,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .addOption(new Option('--requires <requirement>', `what a machine must have to start the task, for the "- requires:" line: ${REQUIREMENT_HELP}; repeat it for each`).argParser(repeated))
     .option('--stack', 'make the worktree and branch at once, on top of the current branch')
     .option('--here', 'add a ledger to this linked worktree instead; prints no start line')
-    .option('--repo <path>', 'write the task for the repo that holds <path>')
+    .option('--repo <name>', 'write the task for the repo <name> names, ignoring case: its key, an old key, the last part of its key or its label, such as chrfalch/ledger; or for the checkout that holds a path, such as ~/repos/app, and where no checkout is, for the repo whose key that path is. A relative path needs ./ or ../: a bare folder name is a name')
     .option('--revive', 'use a slug that a retired task of this repo had; without it, such a slug is refused')
     .option('--json', JSON_HELP)
     .action((slug: string | undefined, options: TaskOptions) => show(createTask(context, slug, options), createdText));
@@ -1224,8 +1224,8 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       written(done, () => lines.join('\n'));
     });
 
-  const parentSlug = 'the parent task in this repo, or <slug>@<path> for the repo at <path>';
-  const childSlug = 'the child task, as <slug> or <slug>@<path>';
+  const parentSlug = 'the parent task in this repo, <slug>@<path> for the repo at <path>, or <slug>@<key> for the repo of that key, such as epic@github.com/acme/api';
+  const childSlug = 'the child task, as <slug>, <slug>@<path> or <slug>@<key>';
   const changeChildren = (slug: string, action: ParentAction, child?: string): void => {
     const change = changeParent(context, slug, action, child);
     const noneToStart = (from: string, blocked: Blocked[]): string =>
@@ -1293,13 +1293,13 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .command('order')
     .description('Set the order the child tasks of <slug> start in: name each of them once, first to last.')
     .argument('<slug>', parentSlug)
-    .argument('<child...>', 'each child task, as <slug> or <slug>@<path>; a retired child is left out')
+    .argument('<child...>', 'each child task, as <slug>, <slug>@<path> or <slug>@<key>; a retired child is left out')
     .option('--json', JSON_HELP)
     .action((slug: string, children: string[]) => show(orderChildren(context, slug, children), (done) => orderText(context, done)));
   treeGroup
     .command('depends')
     .description('Set the tasks <child> waits for: it starts only once each of them is retired. Name none to clear the list.')
-    .argument('<child>', 'the task that waits, as <slug> or <slug>@<path>')
+    .argument('<child>', 'the task that waits, as <slug>, <slug>@<path> or <slug>@<key>')
     .argument('[task...]', 'a task in the repo of <child>, <slug>@<path> for the repo at <path>, or <slug>@<address> for a repo by its address, such as api@github.com/acme/api')
     .option('--json', JSON_HELP)
     .action((child: string, tasks: string[]) => show(setDependencies(context, child, tasks), (done) => dependsText(context, done)));

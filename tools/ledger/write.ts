@@ -53,6 +53,7 @@ import { badRequiresText, hostFit, requirementsOf, requiresText, type RequiresLi
 import { thisHostXcodes } from './this-host.js';
 import { ownNotes, parseRecord, renderRecord, storedText } from './record.js';
 import { githubRepo, remoteKey, repoKey, repoLabel } from './repo-key.js';
+import { isFolderHere, isRepoPath, knownReposText, oneRepoNamed, underHome } from './repo-name.js';
 import { runClock, runConsole, runEnv } from './run-io.js';
 import { arriveMoved } from './move.js';
 import { holdsUnmovedLedger } from './unmoved.js';
@@ -96,6 +97,7 @@ import {
   revivedNote,
   sameTask,
   taskRef,
+  taskRefByKey,
   theTask,
   UNKNOWN_HOST,
   wasChildOf,
@@ -109,6 +111,9 @@ import {
 
 type Ref = Required<TaskRef>;
 export type Context = { paths: LedgerPaths; cwd: string; store: LedgerStore };
+
+/** A Context for work that the folder a command runs in plays no part in. */
+export type StoreContext = Omit<Context, 'cwd'>;
 
 export function readLedger({ store }: Context, task: Task): string {
   return (store[task.place].read(task.repo, task.name) ?? fail(`The ledger ${task.file} is gone.`)).text;
@@ -181,8 +186,8 @@ export function gateCommand(gate: string, task: Task, repo: string, main = task.
 const slugRule = (slug: string): string =>
   `"${slug}" cannot name a new task. A new slug starts with a lowercase letter or digit and has only lowercase letters, digits and hyphens.`;
 
-function repoOf(cwd: string, folder = cwd): string {
-  return mainCheckout(folder) ?? fail(`${folder} is not inside a git repository.`);
+function repoOf(cwd: string): string {
+  return mainCheckout(cwd) ?? fail(`${cwd} is not inside a git repository.`);
 }
 
 /** `<slug>` when the task is in the repo of `cwd`, else `<slug>@<main>`, the form every command takes. */
@@ -215,8 +220,8 @@ function readTemplate(paths: LedgerPaths, refs: string | undefined): string {
   return withDesignRefsBullet(text) ?? fail(`--design-refs needs a ## Location section for its - design refs: line, and the template ${paths.tilde(file)} has none. Add the section, or leave out --design-refs.`);
 }
 
-/** The design refs a task names; else a repo with an llp/ folder records `none`, and any other repo no line. */
-const designRefs = (root: string, named?: string): string | null => named ?? (isFolder(path.join(root, 'llp')) ? 'none' : null);
+/** The design refs of a task that names none: `none` in a repo with an llp/ folder at `root`, and no line in any other. */
+const designRefs = (root: string): string | null => (isFolder(path.join(root, 'llp')) ? 'none' : null);
 
 function checkTarget(main: string, slug: string, branch: string): void {
   if (!isBranchName(main, branch)) fail(`${branch} is not a valid branch name.`);
@@ -245,18 +250,23 @@ type Started = { worktree: string; branch: string; base: string; ledger: string 
 
 const startedLines = ({ worktree, branch, base, ledger }: Started): string[] => [`worktree ${worktree}`, `branch   ${branch}`, `base     ${base}`, `ledger   ${ledger}`];
 
-/** A new task: a backlog ledger, or, with --stack or --here, a worktree. `noted` is the ledger that got a Decisions line. */
-export type CreatedTask = { slug: string; main: string; status: 'backlog' | 'active'; ledger: string; worktree?: string; branch?: string; base?: string; noted?: string; start?: string };
+/**
+ * A new task: a backlog ledger, or, with --stack or --here, a worktree. `main` is the checkout it was written for, which
+ * a task written by repo key has none of. `repo` is the key it is filed under, which `<slug>@<repo>` names it by from
+ * any folder. `noted` is the ledger that got a Decisions line.
+ */
+export type CreatedTask = { slug: string; main?: string; repo: string; status: 'backlog' | 'active'; ledger: string; worktree?: string; branch?: string; base?: string; noted?: string; start?: string };
 
-export function createdText({ status, ledger, worktree, branch, base, noted, start }: CreatedTask): string {
+export function createdText({ status, ledger, repo, worktree, branch, base, noted, start }: CreatedTask): string {
   const lines = worktree === undefined || branch === undefined || base === undefined ? [`ledger:  ${ledger}`, `status:  ${status}`] : startedLines({ worktree, branch, base, ledger });
+  lines.push(`repo:    ${repo}`);
   if (noted !== undefined) lines.push(`${worktree === undefined ? 'noted:  ' : 'noted   '} ${noted}`);
   if (start !== undefined) lines.push(`start:   ${start}`);
   return lines.join('\n');
 }
 
-/** Fails when an active task of the repo at `main` has `slug`, under the repo's key or an old one, naming its worktree. */
-function refuseActive(store: LedgerStore, main: string, slug: string, repos = keyAndAliases(store.aliases.read(), repoKey(main))): void {
+/** Fails when an active task filed under one of `repos`, a repo's key and its old ones, has `slug`, naming its worktree. */
+function refuseActive(store: LedgerStore, slug: string, repos: readonly string[]): void {
   for (const repo of repos) {
     const found = store.active.read(repo, slug);
     if (found !== undefined) fail(takenText(slug, parseLedger(found.text).location.worktree, found.location));
@@ -264,7 +274,7 @@ function refuseActive(store: LedgerStore, main: string, slug: string, repos = ke
 }
 
 /** Fails when the backlog of the repo key `key` has `slug`, under that key or an old one. */
-function refuseBacklog({ store, paths }: Context, key: string, slug: string): void {
+function refuseBacklog({ store, paths }: StoreContext, key: string, slug: string): void {
   const filedUnder = keyAndAliases(store.aliases.read(), key).find((repo) => store.backlog.has(repo, slug));
   if (filedUnder !== undefined) fail(`A backlog task ${slug} already exists: ${paths.tilde(store.backlog.location(filedUnder, slug))}`);
 }
@@ -273,7 +283,7 @@ function refuseBacklog({ store, paths }: Context, key: string, slug: string): vo
  * A new task's ledger as `fill` makes it. A slug that a retired task of the repo had is refused without `revive`; with it,
  * the ledger notes which archive copy it revives, so it is not taken for a leftover copy of it (leftoverOf).
  */
-function revivable({ store, paths }: Context, key: string, slug: string, revive: boolean): (markdown: string) => string {
+function revivable({ store, paths }: StoreContext, key: string, slug: string, revive: boolean): (markdown: string) => string {
   const copy = archiveCopiesOf(store, key, slug)[0];
   if (copy === undefined) return (markdown) => markdown;
   if (!revive) needsOperator(`The task ${slug} was retired on ${copy.archived}: ${paths.tilde(copy.file)}. Give the new task another slug, or add --revive to use ${slug} again.`);
@@ -299,11 +309,11 @@ function createActive({ store, paths }: Context, main: string, slug: string, tex
   if (host === undefined) fail(`${hostProblem(paths.home) ?? 'This machine has no host label.'} An active record must name its host, so ${slug} was not made.`);
   if (worktree === undefined) fail(`The ledger of ${slug} has no "- worktree:" line under ## Location to name its worktree, so ${slug} was not made. Add "- worktree: <path>" there, or to the template for a new task, then try again.`);
   const repo = repoKey(main);
-  refuseActive(store, main, slug);
+  refuseActive(store, slug, keyAndAliases(store.aliases.read(), repo));
   const location = store.active.location(repo, slug);
   if (!store.active.create(repo, slug, text)) {
     // Another command took the slug since the check.
-    refuseActive(store, main, slug, [repo]);
+    refuseActive(store, slug, [repo]);
     fail(`Another command wrote ${location} while ${slug} was being made. Nothing was made. Try again.`);
   }
   return location;
@@ -364,54 +374,106 @@ export function goalText(goal: string): string | undefined {
 
 export type TaskOptions = { goal?: string; designRefs?: string; kind?: string; label?: string[]; requires?: string[]; stack?: boolean; here?: boolean; repo?: string; revive?: boolean };
 
-export function createTask(context: Context, slug: string | undefined, { goal: rawGoal, designRefs: refs, kind = 'code', label = [], requires: given = [], stack = false, here = false, repo, revive = false }: TaskOptions): CreatedTask {
-  const { paths, cwd } = context;
-  if (here && stack) fail('--here adds a ledger to this worktree, so it takes no --stack.');
-  if (here && repo !== undefined) fail('--here adds a ledger to this worktree, so it takes no --repo.');
-  if (stack && repo !== undefined) fail('--stack builds on the current branch, so it takes no --repo.');
-  if (slug !== undefined && !isNewSlug(slug)) fail(slugRule(slug));
+/** The content of a new task, read and checked from the options of `ledger task new`. */
+export type TaskFields = { goal?: string; refs?: string; kind: Kind; labels: string[]; requires: string[] };
+
+function taskFields({ goal, designRefs: refs, kind = 'code', label = [], requires = [] }: TaskOptions): TaskFields {
   if (refs !== undefined && !/^\d+(?:,\d+)*$/.test(refs)) fail(`--design-refs takes LLP numbers, comma-separated, such as 3,12. "${refs}" is not.`);
   checkKind(kind);
-  const labels = labelsOf(label);
-  const requires = requirementsOf(given);
-  const goal = rawGoal === undefined ? undefined : goalText(rawGoal);
-  // Only once every option reads, as the first use of the store creates a SQLite store.
-  const { store } = context;
-  if (here) {
-    const created = hereTask(context, slug, goal, refs, kind, labels, requires);
-    registerLabels(store, labels);
-    return created;
-  }
-  if (slug === undefined) return fail('ledger task new needs a slug, or --here for this worktree.');
+  return { refs, kind, labels: labelsOf(label), requires: requirementsOf(requires), goal: goal === undefined ? undefined : goalText(goal) };
+}
 
-  const main = repoOf(cwd, repo === undefined ? cwd : path.resolve(cwd, repo));
+/** The repo a new task is written for: its key, and the checkout of it the caller named, which its `- main:` line keeps. */
+export type NewTaskRepo = { key: string; main?: string };
+
+/**
+ * The repo `--repo <repo>` names for a new task (LLP 0004 "Repo by name"). A path (isRepoPath) names the checkout that
+ * holds it, as serve passes one; where no checkout is, the repo whose key or old key that path is, as a refusal lists
+ * the path keys of other machines. Any other text names the one repo reposNamed finds for it. Without --repo, the repo
+ * of the checkout the command runs in. A checkout's repo goes by the key it has now, also where its remote still has an
+ * old one. A refusal lists the repos it could mean, which never depend on the folder it runs in.
+ */
+function newTaskRepo({ cwd, store, paths }: Context, repo: string | undefined): NewTaskRepo {
+  const inCheckout = (folder: string): NewTaskRepo | undefined => {
+    const main = isFolderHere(folder) ? mainCheckout(folder) : undefined;
+    if (main === undefined) return undefined;
+    const key = repoKey(main);
+    return { key: store.aliases.read().get(key) ?? key, main };
+  };
+  if (repo === undefined) return inCheckout(cwd) ?? fail(`${cwd} is not inside a git repository, so name the repo of the new task with --repo <name>. ${knownReposText(store)}`);
+  if (repo === '') fail(`--repo needs the name of a repo, or the path of a checkout. ${knownReposText(store)}`);
+  const typed = `--repo ${repo}`;
+  if (isRepoPath(repo)) {
+    const folder = path.resolve(cwd, underHome(repo, paths.home));
+    return inCheckout(folder) ?? { key: oneRepoNamed(store, folder, typed) ?? fail(`${typed} is no folder in a git checkout, and no repo the ledger knows has that path as its key. ${knownReposText(store)}`) };
+  }
+  const key = oneRepoNamed(store, repo, typed) ?? fail(`${typed} names no repo: no key, alias, label or last segment of a key is ${repo}, ignoring case. ${knownReposText(store)} A checkout is named by its path, such as ./${repo}.`);
+  return { key };
+}
+
+/**
+ * Writes the backlog ledger of a new task `slug` to the store, under the key of `repo`, from the store and the
+ * template alone: no checkout is needed, and the folder the command runs in plays no part. A slug a live task of the
+ * repo has is refused, and so is one a retired task had, without `revive`. Without `refs`, a repo whose checkout here
+ * has an llp/ folder records `none`; refs given are kept as they are, as there may be no checkout to check them in.
+ * The branch and worktree folder of the slug are checked in the checkout `main` names, else when the task is started.
+ */
+export function createBacklogTask(context: StoreContext, slug: string, { key, main }: NewTaskRepo, { goal, refs, kind, labels, requires }: TaskFields, revive = false): CreatedTask {
+  const { store, paths } = context;
+  if (!isNewSlug(slug)) fail(slugRule(slug));
   const template = readTemplate(paths, refs);
-  const key = repoKey(main);
   const backlog = store.backlog.location(key, slug);
-  const taken = (): never => fail(`A backlog task ${slug} already exists: ${paths.tilde(backlog)}`);
   // Before the other checks, so an archived slug is refused with its archive date and --revive also beside a leftover backlog copy.
   const revived = revivable(context, key, slug, revive);
   const aliases = store.aliases.read();
   const keyNow = aliases.get(key) ?? key;
   refuseBacklog(context, keyNow, slug);
-  refuseActive(store, main, slug, keyAndAliases(aliases, keyNow));
-  const current = currentTask(store, cwd);
-  let created: CreatedTask;
-  if (stack) {
-    const base = currentBranch(cwd) ?? fail(`--stack needs a branch, but HEAD is detached in ${cwd}.`);
-    const root = checkoutRoot(cwd) ?? cwd;
-    requirementsHere(store, slug, { requires }, 'Nothing changed. Without --stack, ledger task new puts it in the backlog, for a machine that meets it.');
-    const started = startWorktree(context, main, slug, slug, base, (filled) => revived(fillLedger(template, { slug, goal, ...filled, designRefs: designRefs(root, refs), kind, labels, requires })));
-    created = { slug, main, status: 'active', ...started };
-  } else {
-    checkTarget(main, slug, slug);
-    pauseForTest();
-    if (!store.backlog.create(key, slug, revived(fillLedger(template, { slug, goal, main, designRefs: designRefs(main, refs), kind, labels, requires })))) taken();
-    created = { slug, main, status: 'backlog', ledger: backlog };
+  refuseActive(store, slug, keyAndAliases(aliases, keyNow));
+  const checkout = main ?? recordedCheckout(store, keyAndAliases(aliases, keyNow));
+  const named = refs ?? (checkout === undefined ? null : designRefs(checkout));
+  if (main !== undefined) checkTarget(main, slug, slug);
+  pauseForTest();
+  if (!store.backlog.create(key, slug, revived(fillLedger(template, { slug, goal, main, designRefs: named, kind, labels, requires })))) {
+    fail(`A backlog task ${slug} already exists: ${paths.tilde(backlog)}`);
   }
   registerLabels(store, labels);
-  const cwdMain = mainCheckout(cwd);
-  const [named, start] = cwdMain !== undefined && samePath(cwdMain, main) ? [slug, `/ledger:go ${slug}`] : [`${slug} in ${main}`, `ledger go ${slug} --repo ${shellWord(main)}`];
+  return { slug, ...(main === undefined ? {} : { main }), repo: key, status: 'backlog', ledger: backlog };
+}
+
+/**
+ * `ledger task new`: a backlog task by createBacklogTask, of the repo newTaskRepo finds; with --stack, a worktree on the
+ * current branch, and with --here, a ledger for this worktree. With a current task in the folder it runs in, that
+ * task's ledger notes the new one as separate work.
+ */
+export function createTask(context: Context, slug: string | undefined, options: TaskOptions): CreatedTask {
+  const { cwd } = context;
+  const { stack = false, here = false, repo, revive = false } = options;
+  if (here && stack) fail('--here adds a ledger to this worktree, so it takes no --stack.');
+  if (here && repo !== undefined) fail('--here adds a ledger to this worktree, so it takes no --repo.');
+  if (stack && repo !== undefined) fail('--stack builds on the current branch, so it takes no --repo.');
+  if (slug !== undefined && !isNewSlug(slug)) fail(slugRule(slug));
+  const fields = taskFields(options);
+  // Only once every option reads, as the first use of the store creates a SQLite store.
+  const { store } = context;
+  if (here) {
+    const created = hereTask(context, slug, fields);
+    registerLabels(store, fields.labels);
+    return created;
+  }
+  if (slug === undefined) return fail('ledger task new needs a slug, or --here for this worktree.');
+
+  const current = currentTask(store, cwd);
+  let target: NewTaskRepo;
+  let created: CreatedTask;
+  if (stack) {
+    const main = repoOf(cwd);
+    target = { key: repoKey(main), main };
+    created = stackTask(context, slug, main, fields, revive);
+  } else {
+    target = newTaskRepo(context, repo);
+    created = createBacklogTask(context, slug, target, fields, revive);
+  }
+  const { named, start } = startCommand(cwd, slug, target);
   if (current !== undefined) {
     updateLedger(context, current, (text) => addDecision(text, `- New task ${named}: separate work, not part of this goal. ${start} starts it.`));
     created.noted = current.file;
@@ -419,7 +481,37 @@ export function createTask(context: Context, slug: string | undefined, { goal: r
   return { ...created, start };
 }
 
-function hereTask(context: Context, given: string | undefined, goal: string | undefined, refs: string | undefined, kind: Kind, labels: string[], requires: string[]): CreatedTask {
+/**
+ * How a ledger of the repo at `cwd` names the new task `slug` of `repo`, and the command that starts it from there: by
+ * its slug in its own repo, else by the checkout it was written for, or by its repo key when it names none.
+ */
+function startCommand(cwd: string, slug: string, { key, main }: NewTaskRepo): { named: string; start: string } {
+  const here = mainCheckout(cwd);
+  const ownRepo = here !== undefined && (main === undefined ? repoKey(here) === key : samePath(here, main));
+  if (ownRepo) return { named: slug, start: `/ledger:go ${slug}` };
+  if (main === undefined) return { named: `${slug} in ${key}`, start: `ledger go ${shellWord(`${slug}@${key}`)}` };
+  return { named: `${slug} in ${main}`, start: `ledger go ${slug} --repo ${shellWord(main)}` };
+}
+
+/** A new task in a worktree on the branch checked out in `cwd`, the one of the repo `main`, as --stack makes it. */
+function stackTask(context: Context, slug: string, main: string, { goal, refs, kind, labels, requires }: TaskFields, revive: boolean): CreatedTask {
+  const { cwd, store, paths } = context;
+  const template = readTemplate(paths, refs);
+  const key = repoKey(main);
+  const revived = revivable(context, key, slug, revive);
+  const aliases = store.aliases.read();
+  const keyNow = aliases.get(key) ?? key;
+  refuseBacklog(context, keyNow, slug);
+  refuseActive(store, slug, keyAndAliases(aliases, keyNow));
+  const base = currentBranch(cwd) ?? fail(`--stack needs a branch, but HEAD is detached in ${cwd}.`);
+  const root = checkoutRoot(cwd) ?? cwd;
+  requirementsHere(store, slug, { requires }, 'Nothing changed. Without --stack, ledger task new puts it in the backlog, for a machine that meets it.');
+  const started = startWorktree(context, main, slug, slug, base, (filled) => revived(fillLedger(template, { slug, goal, ...filled, designRefs: refs ?? designRefs(root), kind, labels, requires })));
+  registerLabels(store, labels);
+  return { slug, main, repo: key, status: 'active', ...started };
+}
+
+function hereTask(context: Context, given: string | undefined, { goal, refs, kind, labels, requires }: TaskFields): CreatedTask {
   const { paths, cwd, store } = context;
   const main = repoOf(cwd);
   const worktree = checkoutRoot(cwd) ?? fail(`${cwd} is not inside a git repository.`);
@@ -439,24 +531,23 @@ function hereTask(context: Context, given: string | undefined, goal: string | un
     const commit = commitOf(cwd, 'HEAD') ?? fail(`This worktree has no commit yet: ${worktree}`);
     const location = { worktree, branch: branch ?? 'detached HEAD', base: `HEAD @ ${short(cwd, commit)}` };
     requirementsHere(store, slug, { requires });
-    return { slug, ...location, ledger: createActive(context, main, slug, onThisHost(store, fillLedger(readTemplate(paths, refs), { slug, goal, ...location, designRefs: designRefs(worktree, refs), kind, labels, requires }))) };
+    return { slug, ...location, ledger: createActive(context, main, slug, onThisHost(store, fillLedger(readTemplate(paths, refs), { slug, goal, ...location, designRefs: refs ?? designRefs(worktree), kind, labels, requires }))) };
   });
   noteStamped(context);
   excludeEvidence(main);
-  return { slug, main, status: 'active', ...started };
+  return { slug, main, repo: repoKey(main), status: 'active', ...started };
 }
 
 /**
- * Starts the backlog task `slug` of the repo at `main`, filed under `repo`: the repo's key, or an old key that is an alias
- * of it. Exit codes: 2 no backlog task, 3 a task of another repo, 4 a ledger that names no repo.
+ * Starts the backlog task `slug` in the checkout `main` of its repo, filed under `repo`: the repo's key, or an old key
+ * that is an alias of it. Filed under that key, it is a task of this repo whatever its `- main:` line names, also when
+ * it has none, as a task written by repo key has none. Exit 2 for no backlog task.
  */
 function promote(context: Context, slug: string, main: string, repo: string): Started {
   const { store } = context;
   const backlog = store.backlog.read(repo, slug) ?? fail(withHint(store, `No backlog task ${slug} for the repo at ${main}.`), 2);
   const { text } = backlog;
   const { location } = parseLedger(text);
-  // Filed under this repo's key, so it is a task of this repo, also when its main line names another clone of it.
-  location.mainLine ?? fail(`The backlog ledger ${backlog.location} has no "- main:" line, so its repo is unknown.`, 4);
   const base = location.base?.ref ?? originHead(main) ?? currentBranch(main) ?? fail(`${main} has no origin/HEAD and a detached HEAD, so there is no branch to start from.`);
   const started = startWorktree(
     context,
@@ -1150,7 +1241,9 @@ export function parentChangeText({ cwd, paths }: Context, change: ParentChange):
 export function changeParent(context: Context, parentName: string, action: ParentAction, childName: string | undefined): ParentChange {
   if (action === 'next' || action === 'ready') {
     if (childName !== undefined) fail(`ledger tree ${action} <parent> takes no child.`);
-    const { task, ref, tasks } = liveTask(context, parentName);
+    const ref = taskRefByKey(context, parentName);
+    const tasks = findTasks(context.store);
+    const task = theTask(tasks, ref, { live: true });
     const walk: Walk = { blocked: [], running: [] };
     const mainHere = mainsHere(context.store, tasks, checkoutsOf(context.cwd, ref.main));
     if (action === 'ready') {
@@ -1161,8 +1254,8 @@ export function changeParent(context: Context, parentName: string, action: Paren
     return { action, parent: ref, chain, ...(chain.length === 0 && walk.blocked.length > 0 ? { blocked: walk.blocked } : {}) };
   }
   if (childName === undefined) return fail(`ledger tree ${action} <parent> needs a child: ledger tree ${action} ${parentName} <child>`);
-  const parentRef = taskRef(context.cwd, parentName, context.store);
-  const childRef = taskRef(context.cwd, childName, context.store);
+  const parentRef = taskRefByKey(context, parentName);
+  const childRef = taskRefByKey(context, childName);
   const tasks = findTasks(context.store);
   const parent = theTask(tasks, parentRef, { live: true });
   const change = { add: addChildTask, remove: removeChildTask, start: startChildTask }[action];
@@ -1502,7 +1595,7 @@ function launchedChildren(parent: Task, now: Date): Set<string> {
  * no-such-task, so that a caller can tell a new task from one that is no parent.
  */
 export function treeRun(context: Context, parentName: string): TreeRun {
-  const ref = taskRef(context.cwd, parentName, context.store);
+  const ref = taskRefByKey(context, parentName);
   const tasks = findTasks(context.store);
   if (findNamed(tasks, ref).length === 0) throw new Failure(`No task ledger has the slug ${ref.slug} in the repo at ${ref.main}.`, 1, 'no-such-task');
   const task = theTask(tasks, ref, { live: true });
@@ -1550,8 +1643,8 @@ const isLive = (child: ListedChild): child is LiveChild => child.task !== undefi
  */
 export function orderChildren(context: Context, parentName: string, childNames: string[]): OrderResult {
   const { cwd } = context;
-  const parentRef = taskRef(cwd, parentName, context.store);
-  const named = childNames.map((childName) => taskRef(cwd, childName, context.store));
+  const parentRef = taskRefByKey(context, parentName);
+  const named = childNames.map((childName) => taskRefByKey(context, childName));
   const tasks = findTasks(context.store);
   const parent = { task: theTask(tasks, parentRef, { live: true }), ref: parentRef };
   const mainHere = mainsHere(context.store, tasks, checkoutsOf(cwd, parentRef.main));
@@ -1672,7 +1765,7 @@ function dependencyPath(tasks: Task[], start: Required<Dependency>, isEnd: (depe
  */
 export function setDependencies(context: Context, childName: string, names: string[]): DependsResult {
   const { cwd } = context;
-  const childRef = taskRef(cwd, childName, context.store);
+  const childRef = taskRefByKey(context, childName);
   const key = repoKey(childRef.main);
   const given = names.map((each) => dependencyFrom(cwd, key, each));
   const aliases = context.store.aliases.read();
