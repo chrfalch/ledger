@@ -40,11 +40,14 @@ export const REGISTRY_FILE = fileURLToPath(new URL('./models.json', import.meta.
 /** `file`, checked; an Error names the file and the first problem in it. */
 export function loadRegistry(file: string = REGISTRY_FILE): Registry {
   try {
-    return checked(parsed(JSON.parse(readFileSync(file, 'utf8'))));
+    return registryFrom(JSON.parse(readFileSync(file, 'utf8')));
   } catch (error) {
     throw new Error(`model registry ${file}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 }
+
+/** `json`, parsed and checked as loadRegistry does a file. */
+export const registryFrom = (json: unknown): Registry => checked(parsed(json));
 
 let shipped: Registry | undefined;
 
@@ -66,9 +69,9 @@ export function defaultModel(registry: Registry, use: 'dispatch' | 'eval'): Mode
   return model;
 }
 
-/** The price of each current model that has one, by id. */
+/** The price of each model that has one, by id; a retired model keeps its price, so its past messages still have a cost. */
 export const prices = (registry: Registry): Map<string, Price> =>
-  new Map(currentModels(registry).flatMap((model) => (model.price === undefined ? [] : [[model.id, model.price] as const])));
+  new Map(registry.models.flatMap((model) => (model.price === undefined ? [] : [[model.id, model.price] as const])));
 
 function checked(registry: Registry): Registry {
   const { models, agents, defaults } = registry;

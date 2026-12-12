@@ -91,7 +91,9 @@ These readers replace their own lists:
 - `eval-rules.ts`: the eval model.
 
 A retired model stays in the registry. Then `check` can find it in text,
-and `update` knows what replaces it. Code ignores retired models.
+and `update` knows what replaces it. Code ignores retired models, except for
+prices: a retired model keeps its price, so the messages it sent before it was
+retired still have a cost.
 
 ## What `ledger models check` checks
 
@@ -126,9 +128,10 @@ After an update, `check` passes. Each kind of change is a subcommand:
 
 - `add <name> --id <id> --provider <p> [price, rank and requires options]`:
   adds a current model and rewrites the rank table.
-- `price <name> --input <usd> --output <usd> --cache-read <usd>`: sets a
-  price and `pricesAsOf`.
-- `retire <name> --replaced-by <new>`: marks the model retired. In every
+- `price <name> --price <input>,<output>,<cacheRead>`: sets a price, in USD
+  per million tokens, and `pricesAsOf`.
+- `retire <name> --replaced-by <new>`: marks the model retired and keeps its
+  price. Agents and defaults that used it move to the new model. In every
   checked file, it replaces each whole-word `name` and `id` of the old model
   with those of the new one. Then it rewrites the generated places.
 - `lane <agent> [--model <name>] [--effort <e>] [--engine <name>]`: changes

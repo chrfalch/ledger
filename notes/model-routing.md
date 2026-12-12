@@ -6,6 +6,7 @@ Rankings, higher = better. Cost is what the operator actually pays. Intelligence
 problem the model takes unsupervised. Taste covers UI/UX, code quality, API
 design, copy. Rationale and benchmarks: `~/.claude/notes/model-routing-rationale.md`.
 
+<!-- models:rank -->
 | model       | cost | intelligence | taste | note                                   |
 |-------------|------|--------------|-------|----------------------------------------|
 <!-- needs: gpt-6-luna -->
@@ -32,6 +33,7 @@ design, copy. Rationale and benchmarks: `~/.claude/notes/model-routing-rationale
 <!-- needs: fable-5.2 -->
 | fable-5.2   | 4    | 10           | 9     | hardest judged work; xhigh/max only    |
 <!-- /needs -->
+<!-- /models:rank -->
 
 | agent             | engine      | effort          | answers                                    | never does                                            |
 |-------------------|-------------|-----------------|--------------------------------------------|-------------------------------------------------------|
