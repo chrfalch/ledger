@@ -282,6 +282,21 @@ test('models update retire moves agents and defaults, rewrites names and ids, an
   await assertChecks(f);
 });
 
+test('models update retire rewrites the description family of a wrapper whose engine changes family, and check passes', async (t) => {
+  const f = fixture(t);
+  const sol = f.read('agents/sol-implementer.md');
+  assert.equal((await f.models('update', 'add', 'gpt-6.3-astra', '--id', 'gpt-6.3-astra', '--provider', 'openai', '--requires', 'codex')).status, 0);
+  const ran = await f.models('update', 'retire', 'gpt-6.2-astra', '--replaced-by', 'gpt-6.3-astra');
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  for (const agent of ['astra-implementer', 'astra-reviewer']) {
+    const text = f.read(`agents/${agent}.md`);
+    assert.match(text, /`gpt-6\.3:`/, agent);
+    assert.doesNotMatch(text, /`gpt-6\.2:`/, agent);
+  }
+  assert.equal(f.read('agents/sol-implementer.md'), sol);
+  await assertChecks(f);
+});
+
 test('models update retire keeps the price, so past messages of the model still have a cost', async (t) => {
   const f = fixture(t);
   assert.equal((await f.models('update', 'retire', 'opus-5.5', '--replaced-by', 'fable-5.2')).status, 0);
