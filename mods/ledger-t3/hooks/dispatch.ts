@@ -285,8 +285,8 @@ export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun
   return stop === undefined ? run : { ...run, stop }
 }
 
-/** The T3 thread this session runs in; undefined outside T3. */
-async function t3Thread($: EngineInterface): Promise<string | undefined> {
+/** The T3 thread this session runs in; undefined outside T3, where no t3-code server answers. */
+export async function t3Thread($: EngineInterface): Promise<string | undefined> {
   const thread = await $.env.get('T3CODE_THREAD_ID').catch(() => undefined)
   return thread === '' ? undefined : thread
 }

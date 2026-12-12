@@ -1405,8 +1405,10 @@ add-on's hooks wrap the core's: the add-on is the outer layer. It:
   thread that title again when the thread has another or its rename failed.
   The core writes `ledger.titled` only when the title changes, so watching
   the write alone would leave a thread a `go <slug>` prompt renamed.
-- Settles the T3 threads a retire or abandon names, from the Bash tool call
-  and from the `ledger` run of `/ledger:retire`.
+- Settles the T3 threads that retires and abandons queue in
+  `~/.claude/ledger-t3-settle/`. It drains that folder after every Bash
+  call, after `/ledger:retire`, typed or through the Skill tool, and at
+  each turn end, in a session that runs in a T3 thread (LLP 0001 D61).
 - Has a child task watch its own PR. After a Bash call that ran
   `ledger task pr` in the main session, it reads the task from
   `ledger session --json`. When it is the session's own task and has a
@@ -1738,9 +1740,9 @@ because its turn end does not clear the session.
   into a task's worktree. A thread rename is recorded only when it succeeds, so
   a failed one is tried again at the next of these points or turn end. /rename
   stays at the turn end, because the engine refuses a command while a turn runs.
-  A `go <slug>` prompt or `/ledger:go` that claims a task also unsettles the
-  calling T3 thread, so a thread that a retire settled becomes active again
-  (LLP 0001 D61). Each prompt also gets the low-disk line of `session-start` as context, when
+  A `go <slug>` prompt or `/ledger:go` that claims a task also drops any
+  queued settle of the calling T3 thread, then unsettles it, so a thread
+  that a retire settled becomes active again (LLP 0001 D61). Each prompt also gets the low-disk line of `session-start` as context, when
   the free space is under `LEDGER_DISK_WARN_GB`.
 - `pre-compact`: tells the compaction to keep the task's slug, worktree path
   and next step.
@@ -1900,13 +1902,15 @@ Then it does these steps:
 4. Deletes the merged branch and the worktree's Xcode build folders.
 5. Removes the active record. It comes after every other change to the task, so a retire that stops early
    leaves the task for a plain rerun to find and finish.
-6. Prints `settle-thread <id>` when the ledger's `- thread:` bullet names a T3
-   thread. A claim made inside T3 writes that bullet from `T3CODE_THREAD_ID`,
-   and beside it `- environment:` from `$T3CODE_HOME/userdata/environment-id`
-   (LLP 0001 D62).
-   The line is printed only when the task belongs to this machine and no other
-   active task of the repo names the same thread. The CLI cannot reach T3, so
-   the plugin's hooks read the line and settle the thread (LLP 0001 D61).
+6. Queues the T3 thread to settle, and prints `settle-thread <id>`, when the
+   ledger's `- thread:` bullet names one. A claim made inside T3 writes that
+   bullet from `T3CODE_THREAD_ID`, and beside it `- environment:` from
+   `$T3CODE_HOME/userdata/environment-id` (LLP 0001 D62).
+   No thread is queued when another active task of the repo names the same
+   thread. The CLI cannot reach T3, so it writes the thread and its
+   environment as one file in `~/.claude/ledger-t3-settle/`, and the
+   ledger-t3 hooks drain that folder and settle each thread, also one on
+   another machine (LLP 0001 D61).
 
 The task list is a query over the task records, so removing the active
 record, or the backlog ledger, also takes the task off the list. No step

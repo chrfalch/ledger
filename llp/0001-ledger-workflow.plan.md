@@ -1469,20 +1469,43 @@ Decided 2026-12-02:
   Other gates keep Close unchanged. Reason: decided 2026-12-02, the operator
   could not tell Close from not retiring, and could tick Retire and Close
   together.
-- **D61** A retire or an abandon settles the T3 Code thread that worked on
-  the task. A claim in T3 records its thread as `- thread: <id>` under
-  ## Location, from `$T3CODE_THREAD_ID`; a later claim from another thread
-  replaces it. Once it has deleted the active ledger, and before any hint or
-  fleet wake, the retire prints `settle-thread <id>`, and the ledger hooks
-  settle that thread with `t3_thread_organize`. It settles
-  none when another active task of the repo records the same thread, or when
-  the task's host is another machine. A task claimed in the thread later
+- **D61** (revised 2026-12-12: settles go through a queue that the hooks
+  drain, and a thread on another machine is settled through its
+  environment) A retire or an abandon settles the T3 Code thread that
+  worked on the task. A claim in T3 records its thread as `- thread: <id>`
+  under ## Location, from `$T3CODE_THREAD_ID`; a later claim from another
+  thread replaces it. Once it has deleted the active ledger, and before any
+  hint or fleet wake, the retire prints `settle-thread <id>` and adds one
+  file, `{thread, environment, nonce}`, to `~/.claude/ledger-t3-settle/`;
+  `--dry-run` queues nothing. The ledger-t3 hooks drain that folder after
+  every Bash call, after `/ledger:retire`, and at each turn end, whatever
+  the shell line or exit status of the retire. They take each entry by
+  renaming it, so it settles once, and settle its thread with
+  `t3_thread_organize`. They pass the entry's environment as
+  `environmentId` only when it is not this machine's, so a local settle
+  goes to T3 exactly as it did before. A session outside a T3
+  thread leaves the queue alone. A claim in a thread drops any queued
+  settle of that thread before it unsettles it. Each settle, its result,
+  each skipped entry and each drop go to `~/.claude/ledger-t3.log`. A
+  retire settles none when another active task of the repo records the
+  same thread, and says so in that log. A task claimed in the thread later
   unsettles it. Subagent threads are not settled on their own. Reason:
   decided by the operator on 2026-12-02. Settle, not archive, because a
-  settled thread stays findable and `unsettle` undoes it. A thread on
-  another machine is skipped because nothing mapped a host to its T3
-  environment when this was decided. D62 now records the environment at
-  claim, for links; settling still skips other machines.
+  settled thread stays findable and `unsettle` undoes it. The queue
+  replaced reading the retire's output on 2026-12-12: that missed a retire
+  run in a pipeline or after `;`, and skipped threads on other machines
+  because nothing then mapped a host to its T3 environment (D62 records it
+  now). Limits: a claim cannot take back an entry that another session's
+  drain has already taken, so that settle may land after the claim. A drain
+  in another session settles a thread at once, not at that thread's turn
+  end; a later claim in the thread unsettles it again. A failed settle is
+  not retried. A call to T3 that gets no answer in 5 s is logged and not
+  waited for, so a stalled T3 holds up a Bash call for at most 5 s per
+  call, the machine lookup and each queued entry; when the clock cannot
+  set a timer, the call has no limit. A taken file that a crashed session left stays in the
+  folder. A claim made by a raw `ledger task claim` in Bash, not by a
+  `go <slug>` prompt or `/ledger:go`, drops no queued settle. Two writers
+  that rewrite the log at once can lose a line.
 - **D62** A claim in T3 also records the T3 environment of its machine as
   `- environment: <id>` beside `- thread:`, read from
   `$T3CODE_HOME/userdata/environment-id`; when that file cannot be read or
@@ -2199,7 +2222,7 @@ Decided 2026-12-06:
 | Deploy migration (D48) | `ledger store migrate --pending` lists the one-time moves from their own dry runs (`tools/ledger/pending.ts`); `bin/deploy` offers them after Deploy, has a Migrate menu entry, and runs them with `--migrate` (`tools/deploy.ts`, `tools/wizard.ts`) | none |
 | Task kinds (D14) | none; every task is treated as code | `--kind`; stages per kind |
 | Claims (D5, D17) | `ledger task claim` with expiry; `ledger go` claims on start | none |
-| Thread settle (D61) | a claim in T3 records `- thread: <id>` (`inThread` in `tools/ledger/claims.ts`); a retire or abandon prints `settle-thread <id>` after it deletes the active ledger, before any hint or parent wake (`settle-thread` in `tools/ledger/retire.ts`); the hooks settle each such thread after `/ledger:retire` and after a successful Bash call whose only command, after any `cd`, is `ledger task retire` or `abandon` without `--dry-run`, and unsettle the calling thread when a `go <slug>` prompt or `/ledger:go` claims a task (`settleT3Thread` and `unsettleT3Thread` in `mods/ledger/hooks/t3.ts`) | none |
+| Thread settle (D61) | a claim in T3 records `- thread: <id>` (`inThread` in `tools/ledger/claims.ts`); a retire or abandon queues the thread and its environment as a file in `~/.claude/ledger-t3-settle/` and prints `settle-thread <id>` after it deletes the active ledger, before any hint or parent wake (`settle-thread` in `tools/ledger/retire.ts`, `queueSettle` in `tools/ledger/settle-queue.ts`); the ledger-t3 hooks drain the queue after every Bash call, after `/ledger:retire` and at each turn end (`drainSettleQueue` in `mods/ledger-t3/hooks/register.ts`), and drop any queued settle of the calling thread, then unsettle it, when a `go <slug>` prompt or `/ledger:go` claims a task (`dropQueuedSettlesHere` in the same file, `settleT3Thread` and `unsettleT3Thread` in `mods/ledger-t3/hooks/t3.ts`) | none |
 | Thread links (D62, D64) | a claim in T3 records `- environment: <id>` from `userdata/environment-id` of `$T3CODE_HOME`, else of `~/.t3`, beside `- thread:`, and drops it when there is no id (`readT3Environment`, `t3Environment` and `inThread` in `tools/ledger/claims.ts`); `ledger list --json` rows carry `thread` and `environment` (`listed` in `tools/ledger/cli.ts`); a go prompt is the first paragraph after an optional T3 relay line (`goSlug` in `mods/ledger/hooks/register.ts`) | none |
 | Host records (D63, D64) | the `Hosts` interface in `tools/ledger/store.ts`, kept as `~/.claude/ledger-host-records/<host>.json`, the `hosts` table of `~/.claude/ledgers.db`, or `hosts/<host>.json` in the git clone (`tools/ledger/hosts.ts`); each store refuses a record that would not read back or in which the pre-push scan would find a secret (`hostRecordToWrite` in `tools/ledger/hosts.ts`, `holdsSecret` in `tools/ledger/secret-scan.ts`); the session start writes this machine's record after its pull when `needsWrite` says so, and closing the store commits it (`noteThisHost` in `tools/ledger/this-host.ts`, `noteHost` in `tools/ledger/hooks.ts`), with only a warning and no recorded sync problem when that commit runs out of time, hits a network error or waits too long for the clone lock (`close` in `tools/ledger/git-store.ts`, `clearsByItself` in `tools/ledger/clone.ts`); `ledger store migrate` copies the records the target lacks and, with `--remove-source`, removes them from the source (`tools/ledger/migrate.ts`); a record with no environment keeps why in `environmentMissing`, `no-t3` or `unreadable` (`readT3Environment` in `tools/ledger/claims.ts`, `parseHostRecord` in `tools/ledger/hosts.ts`); `ledger hosts` lists them, with the reason in the env column (`hostsText` in `tools/ledger/hosts.ts`, `tools/ledger/cli.ts`) | none |
 | Requirements (D86) | the `- requires:` bullet and `requires` field (`tools/ledger/record.ts`, `parseLocation` in `tools/ledger/format.ts`), parsed and compared in `tools/ledger/requires.ts`; `ledger task new --requires` and `ledger task requires` (`createTask` and `setRequirements` in `tools/ledger/write.ts`); the host record's `xcode` list (`installedXcodes` in `tools/ledger/this-host.ts`, `parseHostRecord` in `tools/ledger/hosts.ts`); the pick leaves out a remote that fails a requirement, and ranks this machine last (`remoteSelection` and `pickMachine` in `tools/ledger/dispatch.ts`); `ledger go` exits 6 right before the worktree, and before a clone for a task with no children (`requirementsHere` and `checkBeforeClone` in `tools/ledger/write.ts`) | none |
