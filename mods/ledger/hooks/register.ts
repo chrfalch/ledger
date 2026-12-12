@@ -68,6 +68,7 @@ type QuickStart = NonNullable<PluginState['ledger']['quickStart']>
 const armed = { plugin: 'ledger', key: 'armed' } as const
 const titled = { plugin: 'ledger', key: 'titled' } as const
 const claimedTask = { plugin: 'ledger', key: 'claimedTask' } as const
+const enteredFolder = { plugin: 'ledger', key: 'enteredFolder' } as const
 const clearApproved = { plugin: 'ledger', key: 'clearApproved' } as const
 const takeOverApproved = { plugin: 'ledger', key: 'takeOverApproved' } as const
 const clearPoint = { plugin: 'ledger', key: 'clearPoint' } as const
@@ -804,15 +805,40 @@ async function releaseClaims($: EngineInterface, sessionId?: string): Promise<vo
 const claimedTitle = ({ ledgers }: Session, slug: string | undefined): string | undefined =>
   slug === undefined ? undefined : (ledgers.find(ledger => ledger.slug === slug)?.title ?? slug)
 
+/**
+ * The folder this session moved into on purpose: where it ended its first turn, or entered with EnterWorktree. A Bash cd
+ * moves the session too, as when the model only runs a check in another task's worktree, and must not make the session
+ * look as if it took that task over. The first turn end counts, so a session that starts in a worktree, after a clear or
+ * in a new T3 thread, is still named after it. Undefined when the state cannot be read.
+ */
+async function enteredFolderOf($: EngineInterface): Promise<string | undefined> {
+  try {
+    const sessionId = await $.session.id()
+    const { value } = await $.state.get(enteredFolder)
+    if (value?.sessionId === sessionId) return value.folder
+    const folder = await $.session.cwd()
+    await $.state.set(enteredFolder, { sessionId, folder })
+    return folder
+  } catch {
+    return undefined
+  }
+}
+
+// A cd into a subfolder of the worktree the session entered still works on that worktree's task.
+const isWithin = (folder: string, worktree: string): boolean => folder === worktree || folder.startsWith(`${worktree}/`)
+
 /** At a turn end that does not clear: the model may have just finished or reopened the task, which auto-prune acts on once. */
 async function finishTurn($: EngineInterface, clearPointTokens: number): Promise<void> {
   const session = await readSession($)
   if (!session.ok) return
-  // A worktree's own task replaces the claim as the task the session works on, so the claim must not name it again later.
-  if (session.title !== undefined) await $.state.set(claimedTask, null).catch(() => undefined)
-  const title = session.title ?? claimedTitle(session, await claimedSlug($))
-  if (title !== undefined) await titleSession($, title)
   const own = ownTask(session)
+  const entered = await enteredFolderOf($)
+  const claimed = await claimedSlug($)
+  const ownTitle = own !== undefined && ((entered !== undefined && isWithin(entered, own.worktree)) || own.slug === claimed) ? session.title : undefined
+  // A worktree's own task replaces the claim as the task the session works on, so the claim must not name it again later.
+  if (ownTitle !== undefined) await $.state.set(claimedTask, null).catch(() => undefined)
+  const title = ownTitle ?? claimedTitle(session, claimed)
+  if (title !== undefined) await titleSession($, title)
   if (own === undefined) return
   const pruned = await ledgerJson<AutoPruned>($, ['worktrees', 'auto-prune', own.worktree])
   if (pruned.ok && pruned.message) await $.ui.log(pruned.message)
@@ -1103,6 +1129,14 @@ export const register: Register = (on, options) => {
     if (ran.isError === true || ran.deny !== undefined) await disarm($, started.arm)
     return ran
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: lookupFailedMessage(next.error.message ?? next.error.kind) }))
+
+  // The session's own move into a worktree, which the turn end may name the session after; a subagent's is not the session's.
+  on('tool.call', { tool: 'EnterWorktree' }, async ($, e, next) => {
+    const entered = await next(e)
+    if (e.agentId !== undefined || entered.deny !== undefined || entered.isError === true) return entered
+    await $.state.set(enteredFolder, { sessionId: await $.session.id(), folder: await $.session.cwd() })
+    return entered
+  }).catch(async ($, e, next) => next(e))
 
   // Every answer replaces the last approval, so a later "Not yet" takes back an earlier pick. A subagent's question box
   // approves nothing: the clear-point and held questions are the main session's. Nor do answers the model wrote into the call itself.
