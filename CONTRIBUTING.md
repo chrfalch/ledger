@@ -126,7 +126,7 @@ To add, price or retire a model, or to change a lane:
 4. Deploy, such as with `ledger deploy`. The installed agents, rules and
    notes change only then.
 
-[LLP 0005](llp/0005-model-registry.decision.md) records the design.
+[LLP 0006](llp/0006-model-registry.decision.md) records the design.
 
 ## Design documents
 

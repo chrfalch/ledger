@@ -177,7 +177,7 @@ each:
   `update add|price|retire|lane` changes the registry and rewrites those
   files to match; `--dry-run` prints the diff only. The deployed copies
   change at the next deploy.
-  [LLP 0005](0005-model-registry.decision.md) records the design.
+  [LLP 0006](0006-model-registry.decision.md) records the design.
 - `root`: `on`, `off` and `status` of the operator's override of the
   pre-tool-use gates (see [Hooks](#hooks)). `on` lasts 30 minutes, or
   `--minutes`, from 1 to 240; run again, it sets a new end time.

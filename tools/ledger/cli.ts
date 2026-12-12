@@ -1873,7 +1873,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const modelsGroup = program
     .command('models')
     .description(
-      'List the models of tools/models.json, check the agents, rules and notes of the ledger repo against it, and change both together (LLP 0005). Works on the ledger repo that holds the working folder, or the one --root names; one without tools/models.json exits 2. The deployed copies change only at the next deploy.',
+      'List the models of tools/models.json, check the agents, rules and notes of the ledger repo against it, and change both together (LLP 0006). Works on the ledger repo that holds the working folder, or the one --root names; one without tools/models.json exits 2. The deployed copies change only at the next deploy.',
     );
   const modelsCommand = (parent: Command, name: string, description: string, jsonHelp: string): Command =>
     parent

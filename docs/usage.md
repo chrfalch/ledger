@@ -1553,8 +1553,8 @@ the ledger repo, or give the repo with `--root <dir>`.
 - `ledger models list [--retired] [--json]` prints each current model with
   its id, provider, price and agents. `--retired` adds the retired models.
 - `ledger models check [--json]` compares the agents, rules and notes with
-  the registry. It prints `ok`, or each drift as `file:line: reason`, and
-  exits 1.
+  the registry. With no drift, it prints `ok`. On drift, it prints each
+  drift as `file:line: reason` and exits 1.
 - `ledger models update add|price|retire|lane` changes the registry and
   rewrites the agents, rules and notes to match it. Then it runs `check`.
   `--dry-run` prints a diff and writes nothing.
@@ -1563,14 +1563,14 @@ To replace `opus-5.5` with a new model, add the new model, look at the
 retire first, then retire the old model, and check:
 
 ```
-ledger models update add opus-5.6 --id claude-opus-5-6 --provider anthropic --price 4,20,0.2 --after opus-5.5
+ledger models update add opus-5.6 --id claude-opus-5-6 --provider anthropic --price 4,20,0.2 --rank 5,9,9 --note 'default for everything judged' --after opus-5.5
 ledger models update retire opus-5.5 --replaced-by opus-5.6 --dry-run
 ledger models update retire opus-5.5 --replaced-by opus-5.6
 ledger models check
 ```
 
 The deployed copies change only at the next deploy, such as
-`ledger deploy`. [LLP 0005](../llp/0005-model-registry.decision.md) records
+`ledger deploy`. [LLP 0006](../llp/0006-model-registry.decision.md) records
 the design.
 
 ## The clear loop, in short

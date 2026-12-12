@@ -4,7 +4,7 @@ import { currentModels, loadRegistry, modelNamed, type Agent, type Model, type P
 import { fail } from './failure.js';
 import { checkoutRoot } from './git.js';
 
-// `ledger models list` and `check` (LLP 0005): the registry against the agents, rules and notes of a ledger repo.
+// `ledger models list` and `check` (LLP 0006): the registry against the agents, rules and notes of a ledger repo.
 
 export const REGISTRY = 'tools/models.json';
 export const ROUTING = 'notes/model-routing.md';

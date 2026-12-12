@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// The registry of LLP 0005: the one list of models, lanes and model defaults that code reads.
+// The registry of LLP 0006: the one list of models, lanes and model defaults that code reads.
 
 export const PROVIDERS = ['anthropic', 'openai', 'google'] as const;
 export const STATUSES = ['current', 'retired'] as const;

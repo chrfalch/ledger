@@ -1,4 +1,4 @@
-# LLP 0005: One model registry
+# LLP 0006: One model registry
 
 **Type:** Decision
 **Status:** Draft

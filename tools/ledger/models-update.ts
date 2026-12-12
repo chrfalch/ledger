@@ -5,7 +5,7 @@ import { fail } from './failure.js';
 import { checkedFiles, checkModels, driftText, family, RATIONALE, readRegistry, REGISTRY, replaceWord, ROUTING, withFrontmatter, withRankTable, type Drift } from './models-cmd.js';
 import { unifiedDiff } from './unified-diff.js';
 
-// `ledger models update` (LLP 0005): one change to the registry, and the markdown rewritten to match it.
+// `ledger models update` (LLP 0006): one change to the registry, and the markdown rewritten to match it.
 
 /** A change as the command line gives it: numbers and lists still as text. */
 export type ModelsChange =
