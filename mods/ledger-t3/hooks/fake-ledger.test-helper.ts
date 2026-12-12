@@ -3,11 +3,25 @@ import type { On, PluginState, Register } from 'claude-code'
 /** Test kit: a fake `bin/ledger`, a fake T3 Code server, and a stub of the ledger mod that ledger-t3 builds on. */
 
 type Ran = { exitCode: number; stdout: string; stderr: string; isStdoutTruncated: false; isStderrTruncated: false }
-export type Reply = { value: Ran } | { deny: string }
+/** A bin/ledger answer; `queues` are the settle entries the run appends to the settle queue, as a retire or abandon does. */
+export type Reply = { value: Ran; queues?: SettleEntry[] } | { deny: string }
 
 export const ran = (exitCode: number, stdout: string, stderr = ''): Reply => ({
   value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
 })
+
+// A copy of the queue's layout in tools/ledger/settle-queue.ts, which is the source of truth.
+/** One entry of the settle queue: a T3 Code thread a retire or abandon left to settle, on the machine `environment` when given. */
+export type SettleEntry = { thread: string; environment?: string; nonce: string }
+
+/** The settle queue folder under the home folder `home`, to which bin/ledger adds one file an entry and which ledger-t3 drains. */
+export const settleQueue = (home: string): string => `${home}/.claude/ledger-t3-settle`
+
+/** The file of `entry` in the settle queue under `home`. */
+export const settleEntryFile = (home: string, entry: SettleEntry): string => `${settleQueue(home)}/${entry.nonce}.json`
+
+/** `reply`, which also appends `entries` to the settle queue while bin/ledger runs. */
+export const queuing = (reply: Reply, ...entries: SettleEntry[]): Reply => ({ ...reply, queues: entries })
 
 export const done = (fields: object): Reply => ran(0, JSON.stringify({ ok: true, ...fields }, null, 2))
 
@@ -261,7 +275,7 @@ export const MCP_TOOL_HOOKS: { name: string; tier: 'user'; register: Register } 
  * The engine around the two mods. `replies` are keyed by the arguments after bin/ledger, joined by spaces; any other call
  * is refused. `events` records, in order, each /clear, /rename, prompt submit and ui.log line, and each T3 thread rename as
  * `t3: <title>`. `organized` records each T3 settle or unsettle, as `settle <threadId>`, or the bare action for the calling
- * thread. `armed` records each arm the ledger mod writes, and `completed` each arm it completes at a turn end, as ledger-t3
+ * thread, followed by ` on <environmentId>` when the call names one. `armed` records each arm the ledger mod writes, and `completed` each arm it completes at a turn end, as ledger-t3
  * hands it on; `clearApprovals` each value the ledger mod writes to `clearApproved`. With no `t3`, the session runs outside
  * T3 Code: there is no t3-code server to call. In T3, t3_thread_list names `thread`, THREAD unless given, as the calling
  * thread, and answers with an error where `t3` fails. A mod's own
@@ -269,9 +283,13 @@ export const MCP_TOOL_HOOKS: { name: string; tier: 'user'; register: Register } 
  * the linked T3 environments the t3-code server answers with; `t3Calls` records those calls, `mcpCalls` every MCP call, to
  * any server, answered or denied, `launches` each launch, and `sends` each t3_thread_send, which never answers with
  * `sendHangs`.
- * `files` are the files fs.read and fs.exists find, by path, which fs.stat calls files and fs.write writes. `missing` are folders
+ * `files` are the files fs.read finds, by path, which fs.stat calls files, fs.write writes, fs.rename moves, fs.remove
+ * deletes and fs.list lists, by folder; fs.exists finds each of them and each folder that holds one. The settle queue
+ * under `home` is a folder of them. With `renameFails`,
+ * each fs.rename is refused with that error. `missing` are folders
  * fs.stat does not find, where no process starts and no file is written. `folderKind` is the kind fs.stat answers for any
- * other path; 'directory' unless given. With `home`, env.get answers it for HOME. With `cwdRefused`, session.cwd is
+ * other path; 'directory' unless given. With `home`, env.get answers it for HOME, and with `threadEnv` for T3CODE_THREAD_ID,
+ * which T3 sets for a session that runs in a thread. With `cwdRefused`, session.cwd is
  * refused with that error.
  * `failState` names the ledger-t3 state keys whose write of a value, not of null, is refused.
  */
@@ -291,6 +309,8 @@ export function world(
     sendHangs = false,
     failState = [],
     home,
+    threadEnv,
+    renameFails,
     cwdRefused,
   }: {
     cwd: string
@@ -305,6 +325,8 @@ export function world(
     sendHangs?: boolean
     failState?: string[]
     home?: string
+    threadEnv?: string
+    renameFails?: string
     cwdRefused?: string
   },
 ) {
@@ -328,6 +350,12 @@ export function world(
   let worktreeAnswer: { deny?: string; isError?: true } = {}
   let questionAnswer: { answers: Record<string, string> } = { answers: {} }
   let beforeAnswer: (() => Promise<void>) | undefined
+  let whileSettling: ((threadId: string) => Promise<void>) | undefined
+
+  const queueSettle = (...entries: SettleEntry[]): void => {
+    if (home === undefined) throw new Error('the settle queue needs a home folder')
+    for (const entry of entries) files[settleEntryFile(home, entry)] = JSON.stringify(entry)
+  }
 
   on('session.cwd', async () => (cwdRefused === undefined ? { value: cwd } : { deny: cwdRefused }))
   on('session.id', async () => ({ value: sessionId }))
@@ -341,7 +369,10 @@ export function world(
     calls.push(args)
     timeouts[args.join(' ')] = e.init?.timeoutMs
     const liveFallback = args.length === 4 && args[0] === 'dispatch' && args[1] === 'live' && args[3] === '--json' ? replies['dispatch live *'] : undefined
-    return replies[args.join(' ')] ?? liveFallback ?? { deny: `no reply for: ledger ${args.join(' ')}` }
+    const reply = replies[args.join(' ')] ?? liveFallback ?? { deny: `no reply for: ledger ${args.join(' ')}` }
+    if ('deny' in reply) return reply
+    if (reply.queues !== undefined) queueSettle(...reply.queues)
+    return { value: reply.value }
   })
   on('state.set', async (_, e, next) => {
     if (e.plugin === 'ledger-t3' && failState.includes(e.key) && e.value !== null) return { deny: `state ${e.key} is down` }
@@ -358,13 +389,32 @@ export function world(
     const text = files[e.path]
     return text === undefined ? { deny: `ENOENT: no such file or directory, open '${e.path}'` } : { value: text }
   })
-  on('fs.exists', async (_, e) => ({ value: e.path in files }))
+  on('fs.exists', async (_, e) => ({ value: e.path in files || Object.keys(files).some(file => file.startsWith(`${e.path}/`)) }))
   on('fs.write', async (_, e) => {
     if (missing.includes(e.path.slice(0, e.path.lastIndexOf('/')))) return { deny: `ENOENT: no such file or directory, open '${e.path}'` }
     files[e.path] = e.text
     return { value: undefined }
   })
-  if (home !== undefined) on('env.get', async (_, e) => ({ value: e.name === 'HOME' ? home : undefined }))
+  on('fs.rename', async (_, e) => {
+    if (renameFails !== undefined) return { deny: renameFails }
+    const text = files[e.from]
+    if (text === undefined) return { deny: `ENOENT: no such file or directory, rename '${e.from}' -> '${e.to}'` }
+    delete files[e.from]
+    files[e.to] = text
+    return { value: undefined }
+  })
+  on('fs.list', async (_, e) => {
+    const inside = Object.keys(files).filter(file => file.startsWith(`${e.path}/`) && !file.slice(e.path.length + 1).includes('/'))
+    if (inside.length === 0) return { deny: `ENOENT: no such file or directory, scandir '${e.path}'` }
+    return { value: inside.map(file => ({ name: file.slice(e.path.length + 1), kind: 'file' as const, size: files[file]?.length ?? 0, isLink: false })) }
+  })
+  on('fs.remove', async (_, e) => {
+    delete files[e.path]
+    return { value: undefined }
+  })
+  if (home !== undefined || threadEnv !== undefined) {
+    on('env.get', async (_, e) => ({ value: e.name === 'HOME' ? home : e.name === 'T3CODE_THREAD_ID' ? threadEnv : undefined }))
+  }
   for (const command of ['ledger:go', 'ledger:next', 'ledger:quick']) {
     on('command.run', { command }, async (_, e) => {
       markdown = { command, args: e.args }
@@ -415,7 +465,9 @@ export function world(
       return { value: machineAnswer(machines, e.tool, e.args) }
     }
     if (e.tool === 't3_thread_organize' && (e.args.action === 'settle' || e.args.action === 'unsettle')) {
-      organized.push(e.args.threadId === undefined ? e.args.action : `${e.args.action} ${e.args.threadId}`)
+      const target = e.args.threadId === undefined ? e.args.action : `${e.args.action} ${e.args.threadId}`
+      organized.push('environmentId' in e.args ? `${target} on ${String(e.args.environmentId)}` : target)
+      if (e.args.action === 'settle' && typeof e.args.threadId === 'string') await whileSettling?.(e.args.threadId)
       return { value: { content: [], isError: t3 === 'fails' } }
     }
     if (e.tool === 't3_thread_list') {
@@ -478,6 +530,12 @@ export function world(
     },
     reply: (args: string, reply: Reply) => {
       replies[args] = reply
+    },
+    /** Adds `entries` to the settle queue under `home`, as a retire or abandon does once it deleted the active ledger. */
+    queueSettle,
+    /** Runs `act` during each settle T3 answers, before it answers, with the thread it settles. */
+    whileSettling: (act: (threadId: string) => Promise<void>) => {
+      whileSettling = act
     },
   }
 }

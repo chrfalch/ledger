@@ -326,15 +326,17 @@ export async function renameT3Thread($: EngineInterface, title: string): Promise
 }
 
 /**
- * Settles the T3 Code thread `threadId`, which T3 does at the end of the thread's turn when it is the calling one; false
- * outside T3 or on a failure.
+ * Settles the T3 Code thread `threadId`, on the machine `environmentId` when given, which T3 does at the end of the
+ * thread's turn when it is the calling one; why not, outside T3 or on a failure.
  */
-export async function settleT3Thread($: EngineInterface, threadId: string): Promise<boolean> {
+export async function settleT3Thread($: EngineInterface, threadId: string, environmentId?: string): Promise<{ settled: true } | { error: string }> {
   try {
-    const { isError } = await $.mcp.call('t3-code', 't3_thread_organize', { action: 'settle', threadId })
-    return !isError
-  } catch {
-    return false
+    const { content, isError } = await $.mcp.call('t3-code', 't3_thread_organize', { action: 'settle', threadId, ...(environmentId === undefined ? {} : { environmentId }) })
+    if (!isError) return { settled: true }
+    const detail = content.flatMap(block => (block.type === 'text' && block.text.trim() !== '' ? [block.text.trim()] : [])).join(' ')
+    return { error: detail === '' ? 't3_thread_organize answered with an error' : `t3_thread_organize answered with an error: ${detail}` }
+  } catch (error) {
+    return { error: message(error) }
   }
 }
 

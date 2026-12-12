@@ -22,8 +22,8 @@ Read before a merge, goal, retro or finalize question, or before you retire or a
      problem it names, and say what is missing. Ask before you discard any
      change.
   2. `ExitWorktree` with `keep`, if a retire removes this session's worktree.
-  3. Retire each ticked task, this task first.
-     Send any printed wake line.
+  3. Retire each ticked task with `/ledger:retire <slug>`, this task first;
+     never with a raw `ledger task retire` in Bash. Send any printed wake line.
   4. Start the next task, if ticked.
 
   Retiring a child updates the parent ledger. Write its `## Report` first.
