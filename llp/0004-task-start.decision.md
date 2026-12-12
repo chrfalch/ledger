@@ -286,7 +286,7 @@ and the operator decides.
    machine.
 2. **Launch log.** Under the lock, it reads a durable local launch log in
    the same folder. An id with a launch attempt in the log is never
-   launched as new: it goes to step 7. A path record alone (see "On the
+   launched without the lookup of step 7. A path record alone (see "On the
    requester") is not an attempt: it only says which way the id goes. The
    log is outside git, so a rewrite of the store's history cannot make
    this machine forget an attempt.
@@ -379,7 +379,10 @@ start id"). A request with no claim that is past its deadline, or within
 those 2 minutes, gets the target result `expired`. An `expired` result
 releases a `start` reservation (see "Reservation and store sync"). Only a
 request with no claim can expire. A `launching`, `sending` or
-`delivering` claim past its deadline is reported as `unknown`.
+`delivering` claim past its deadline is reported as `unknown`. For a
+start, that report means "not resolved yet": the target's lookup still
+runs (see "At most once per start id"), and a later `launched` result is
+recorded.
 
 A result is final when no step follows it: any state but a claim, and a
 `failed` send only after its last attempt.
@@ -635,7 +638,7 @@ The result (`--json`) has one status per task:
 | `starting` | another start of this task is live; gives its host |
 | `asks` | gives an offer id and one question |
 | `refused` | gives a reason the operator can act on |
-| `pending` | a launch of this start may still be under way, or its lookup must wait 2 minutes; nothing launched; start again later (see "Reservation and store sync") |
+| `pending` | a launch of this start began less than 2 minutes ago and its thread is not found yet, or other writers moved the block on 3 times; nothing launched; start again later (see "Reservation and store sync") |
 | `unknown-start` | the task's last start is `unknown`: its thread lookup failed or could not run; it exits 6, and the operator decides (see "Reservation and store sync") |
 
 ### Where the work runs
@@ -1494,7 +1497,8 @@ lands and its writers are on, those paths use the MCP fallback.
   start;
 - public `ledger go` and `ledger task go` through `startTask`;
 - `t3Client` on this machine: the module shipped (#308,
-  tools/ledger/t3-client.ts), and nothing calls it yet;
+  tools/ledger/t3-client.ts); only start-reservation.ts uses it, and
+  nothing calls that yet;
 - "Hooks add values";
 - `createBacklogTask` without the cwd and task.md's tree step with
   `--repo`, which shipped (#307), and go.md's `new:` branch through
@@ -1604,7 +1608,10 @@ not a decision here.
   - when the target runs the lookup for its own `launching` claim, and
     how a new attempt fits the request's deadline;
   - how a takeover of an expired mailbox start asks the target for the
-    lookup: the takeover keeps the start id, which is also the request id;
+    lookup: the takeover keeps the start id, which is also the request id.
+    The shipped `launchStart` would run the lookup with the requester's
+    own `t3`, which is the wrong machine for a mailbox start;
+  - step 7's relaunch has no deadline check like step 3's;
   - the lookup only covers a crash before the thread shows up, and nothing
     depends on the optional idempotency key: whether the lock, the launch
     log and the 2-minute wait cover the rest.
