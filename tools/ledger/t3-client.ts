@@ -1,4 +1,9 @@
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import { startMarker } from './start-marker.js';
+
+export { startMarker };
+// A start on another machine is a request in the store; t3Client stays the one module every start goes through.
+export { checkMcpLaunch, requestStart, type McpCheck, type RequestedStart, type StartRequestInput } from './start-request.js';
 
 export type T3Failure =
   | { kind: 'missing' }
@@ -113,9 +118,6 @@ export function sendMessage(thread: string, message: string, { timeoutMs = TIMEO
   const result = t3(['thread', 'send', thread, '-'], timeoutMs, message);
   return result.kind === 'ok' ? { kind: 'sent' } : result;
 }
-
-/** The `#start:<id>` marker of a first message, as a token of its own. */
-export const startMarker = (startId: string): RegExp => new RegExp(`(?<![A-Za-z0-9_-])#start:${startId}(?![A-Za-z0-9_-])`);
 
 export function findStartThread(project: string, startId: string, since: string, opts: TimeoutOptions = {}): { kind: 'found'; threadId: string } | { kind: 'none' } | T3Failure {
   if (!/^[A-Za-z0-9_-]+$/.test(startId)) throw new Error(`not a start id: ${startId}`);

@@ -212,3 +212,31 @@ test('a log that cannot be read says to check for the thread before it is remove
   writeFileSync(launchLogFile(h, 'R-1'), 'not json\n');
   assert.throws(() => withLaunchLog(h, 'R-1', (log) => log.read()), (error: unknown) => error instanceof Failure && /t3 thread list/.test(error.message) && /#start:R-1/.test(error.message));
 });
+
+test('a tried push of a request reads back, also in a later take of the lock', (t) => {
+  const h = home(t);
+  logged(h, 'R-1', (log) => {
+    log.recordPath('mailbox');
+    log.recordRequestPushTried();
+    log.recordRequestPushTried();
+    assert.deepEqual(log.read(), { path: 'mailbox', requestPushTried: true, attempts: [] });
+  });
+
+  assert.deepEqual(logged(h, 'R-1', (log) => log.read()), { path: 'mailbox', requestPushTried: true, attempts: [] });
+  assert.deepEqual(lines(h, 'R-1').map(({ at: _at, ...entry }) => entry), [{ path: 'mailbox' }, { requestPush: 'tried' }, { requestPush: 'tried' }]);
+});
+
+test('a tried push of a request is refused for an id that does not go by the mailbox', (t) => {
+  const h = home(t);
+  assert.throws(() => logged(h, 'R-1', (log) => log.recordRequestPushTried()), (error) => error instanceof Failure && /goes by the mailbox/.test(error.message));
+  assert.throws(
+    () =>
+      logged(h, 'R-2', (log) => {
+        log.recordPath('mcp');
+        log.recordRequestPushTried();
+      }),
+    (error) => error instanceof Failure && /goes by the mailbox/.test(error.message),
+  );
+  assert.deepEqual(logged(h, 'R-2', (log) => log.read()), { path: 'mcp', attempts: [] });
+  assert.equal(existsSync(launchLogFile(h, 'R-1')), false);
+});

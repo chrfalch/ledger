@@ -178,6 +178,16 @@ export function readFleetParallel(home: string): number {
   return typeof fleetParallel === 'number' && Number.isInteger(fleetParallel) && fleetParallel >= 1 ? fleetParallel : 2;
 }
 
+/**
+ * Whether this machine writes mailbox records: "mailboxWriters" in ~/.claude/ledger-settings.json, off without it. No
+ * writer is turned on until every host runs the readers and the guard (LLP 0004, "Rollout").
+ */
+export function readMailboxWriters(home: string): boolean {
+  const { mailboxWriters = false } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
+  if (typeof mailboxWriters === 'boolean') return mailboxWriters;
+  return fail(`"mailboxWriters" in ${shownSettingsFile(home)} must be true or false, not ${JSON.stringify(mailboxWriters)}.`);
+}
+
 /** Where `ledger go` clones a repo this machine has no checkout of: "reposFolder" in ~/.claude/ledger-settings.json, ~/repos without it. A leading ~ is `home`. */
 export function readReposFolder(home: string): string {
   const { reposFolder = '~/repos' } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};

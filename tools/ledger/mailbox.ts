@@ -1,7 +1,8 @@
-// @ref LLP 0004 "Each machine starts its own threads" and "Messages to the parent": the records of the mailbox, and only
-// their readers; no code writes one yet.
+// @ref LLP 0004 "Each machine starts its own threads" and "Messages to the parent": the records of the mailbox, their
+// readers, and the writers' text of a request and a result.
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { fail } from './failure.js';
 import { isReadableSlug, isRepoKeyShape } from './format.js';
 import { HOST_LABEL, isHostLabel } from './settings.js';
 
@@ -241,6 +242,17 @@ export const parseResult = (text: string): MailboxResult | MailboxProblem =>
       ...(reason === undefined ? {} : { reason }),
     };
   });
+
+/** The text of `record` as the store keeps it: what its parser reads back from it, so no record is written that no reader takes. */
+function recordText<T extends { id: string }>(record: T, parse: (text: string) => T | MailboxProblem, what: string): string {
+  const read = parse(JSON.stringify(record));
+  if ('problem' in read) return fail(`No ${what} ${JSON.stringify(record.id)} was written: ${read.problem}.`);
+  return `${JSON.stringify(read, null, 2)}\n`;
+}
+
+export const requestJson = (request: MailboxRequest): string => recordText(request, parseRequest, 'request');
+
+export const resultJson = (result: MailboxResult): string => recordText(result, parseResult, 'result');
 
 /** The message `text` holds, or why it holds none. */
 export const parseMessage = (text: string): MailboxMessage | MailboxProblem =>

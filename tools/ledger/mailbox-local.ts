@@ -19,13 +19,16 @@ export type LaunchPath = 'mailbox' | 'mcp';
 /** `attempt` is when the launch began; `thread` the thread t3 gave back for it; `dropped` that t3 never ran for it. */
 export type LaunchAttempt = { attempt: string; thread?: string; dropped?: true };
 
-export type LaunchHistory = { path?: LaunchPath; attempts: LaunchAttempt[] };
+/** `requestPushTried`: a push of a request for the id was tried, so the remote may hold one, whatever that try returned. */
+export type LaunchHistory = { path?: LaunchPath; requestPushTried?: true; attempts: LaunchAttempt[] };
 
 /** The launch log of one id, as its lock's holder reads and writes it. Each write is on disk before it returns. */
 export type LaunchLog = {
   read(): LaunchHistory;
   /** Records the path once: the same path again changes nothing, and another is refused. */
   recordPath(path: LaunchPath): void;
+  /** Before a push of a request for an id that goes by the mailbox: a push that fails may have landed all the same. */
+  recordRequestPushTried(): void;
   recordAttempt(attempt: string): void;
   recordThread(attempt: string, thread: string): void;
   /** Only for an attempt t3 provably never ran for, so it holds no later launch back. */
@@ -34,6 +37,7 @@ export type LaunchLog = {
 
 type Entry =
   | { path: LaunchPath; at: string }
+  | { requestPush: 'tried'; at: string }
   | { attempt: string; at: string }
   | { attempt: string; thread: string; at: string }
   | { attempt: string; dropped: true; at: string };
@@ -46,9 +50,10 @@ function entryOf(line: string): Entry | undefined {
     return undefined;
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const { path: way, attempt, thread, dropped, at } = value as Record<string, unknown>;
+  const { path: way, requestPush, attempt, thread, dropped, at } = value as Record<string, unknown>;
   if (!isTime(at)) return undefined;
   if (way !== undefined) return way === 'mailbox' || way === 'mcp' ? { path: way, at } : undefined;
+  if (requestPush !== undefined) return requestPush === 'tried' ? { requestPush, at } : undefined;
   if (!isTime(attempt) || (thread !== undefined && dropped !== undefined)) return undefined;
   if (dropped !== undefined) return dropped === true ? { attempt, dropped, at } : undefined;
   if (thread === undefined) return { attempt, at };
@@ -60,6 +65,11 @@ function add(history: LaunchHistory, entry: Entry): string | undefined {
   if ('path' in entry) {
     if (history.path !== undefined && history.path !== entry.path) return `the id goes by ${history.path}, so it cannot go by ${entry.path} too`;
     history.path = entry.path;
+    return undefined;
+  }
+  if ('requestPush' in entry) {
+    if (history.path !== 'mailbox') return 'a request is pushed only for an id that goes by the mailbox';
+    history.requestPushTried = true;
     return undefined;
   }
   const logged = history.attempts.find(({ attempt }) => attempt === entry.attempt);
@@ -142,6 +152,7 @@ function launchLog(file: string, id: string, isOpen: () => boolean): LaunchLog {
     recordPath: (way) => {
       if (current().history.path !== way) write({ path: way, at: at() });
     },
+    recordRequestPushTried: () => write({ requestPush: 'tried', at: at() }),
     recordAttempt: (attempt) => write({ attempt, at: at() }),
     recordThread: (attempt, thread) => write({ attempt, thread, at: at() }),
     recordDropped: (attempt) => write({ attempt, dropped: true, at: at() }),
