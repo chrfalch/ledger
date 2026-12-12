@@ -673,22 +673,20 @@ function localSite(live: LiveMachines, { host, model, provider, runtimeMode }: L
 }
 
 /**
- * Uses up the approval of a model's T3 launch of /ledger:go `target` --here on the machine `environmentId`: the operator's
- * "Start on <host>" pick of that machine, for the task the pick resolved. It holds only while this session's latest offer
- * is of that task, as a newer pick of another task, or of none, ends the pick. Why the launch is refused, using up
- * nothing, when there is none, or when the approved pick sets up the project there first, which only /ledger:go
- * --dispatch does: the model's launch names a project of its own choosing. The approval says so itself, as a later offer
- * of the task may pick another machine, or name this one no more.
+ * Why a model's T3 launch of /ledger:go `target` --here on the machine `environmentId` lacks the operator's "Start on
+ * <host>" pick of that machine, for the task the pick resolved; undefined when it has one. A pick holds only while this
+ * session's latest offer is of that task, as a newer pick of another task, or of none, ends it. A pick that sets up the
+ * project there first is only for /ledger:go --dispatch: the model's launch names a project of its own choosing. The
+ * approval says so itself, as a later offer of the task may pick another machine, or name this one no more. It uses
+ * nothing up: the model's launch is refused all the same, and the pick stays for /ledger:go --dispatch.
  */
-export async function takeDispatch($: EngineInterface, target: string, environmentId: unknown): Promise<string | undefined> {
+export async function dispatchUnpicked($: EngineInterface, target: string, environmentId: unknown): Promise<string | undefined> {
   const sessionId = await $.session.id()
   const { value: approved } = await $.state.get(dispatchApproved)
   const { value: offer } = await $.state.get(dispatchOffer)
   if (offer?.sessionId !== sessionId || targetOf(offer.task) !== target) return launchUnpickedMessage(target)
   if (approved?.token !== DISPATCH || targetOf(approved.task) !== target || approved.environmentId !== environmentId) return launchUnpickedMessage(target)
   if (approved.setupOn !== undefined) return launchNeedsSetupMessage(approved.slug, approved.setupOn)
-  await $.state.set(dispatchApproved, null)
-  await writeOffer($, null)
   return undefined
 }
 

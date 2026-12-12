@@ -226,15 +226,15 @@ export const overrideNote = (host: string, reason: string): string => `${host}: 
 export const DISPATCH_UNPICKED = `/ledger:go --dispatch and --here answer the operator's pick of the machine for a task, so the model may run one only right after the operator picks it, for that task. Nothing was started. First ask the operator with AskUserQuestion, with the options "${startOnOption('<machine>')} (Recommended)", "${START_HERE_OPTION}" and "Close".`
 
 export const LAUNCH_FROM_SUBAGENT =
-  "Only the main session can launch a T3 thread that runs /ledger:go <slug>@<key> --here, as only it holds the operator's pick of the machine. Nothing was launched."
+  "Nothing was launched. Only code launches a T3 thread that runs /ledger:go <slug>@<key> --here, and only the main session holds the operator's pick of the machine. The main session runs /ledger:go <slug> --dispatch, which launches the thread itself."
 
 /** The deny for a T3 launch whose message starts a task any other way than the --here message launchT3Thread sends. */
 export const UNTRACKED_TASK_LAUNCH =
   'Nothing was launched. A thread started with this message does not record which thread started it, so its questions would never reach this thread. To start the children of a parent task, run /ledger:go <parent>, which launches each child that is ready. To start one task on another machine, run /ledger:go <slug> --dispatch.'
 
-/** The deny for a T3 launch or send, from a tool or `t3`, of a message with a start id, which only `ledger task start` sends. */
-export const START_LAUNCH_REFUSED =
-  'Nothing was launched or sent. A message with a #start: id is the first message of a start that `ledger task start` reserved, and only it sends one, from code. To start a task, run `ledger task start <slug>`, which opens its thread itself.'
+/** The deny for a model's T3 launch or send, from a tool or `t3`, of a start command or a mailbox line, which only ledger code sends. */
+export const START_LINE_REFUSED =
+  'Nothing was launched or sent. Only ledger code sends a start command or a mailbox line, never a model. A start command opens the message: /ledger:go, /ledger:task with --start, or a go or move line with a #start:, #wake: or #move: id. A #start: id or a #mailbox: line anywhere in the message counts too. A `t3` message in Bash that comes from stdin, a heredoc or a variable, or that holds $ or a backquote, cannot be read, so it is refused as well: send such a message with mcp__t3-code__t3_thread_send or mcp__t3-code__t3_thread_launch, which take it as plain text. To start a task on this machine, run `ledger task start <slug>`, which opens its thread itself. To start it on the machine the operator picked, run /ledger:go <slug> --dispatch.'
 
 /** Beside a prompt in which a T3 thread starts a task here; the model may run its /ledger:go --here this turn. */
 export const relayedHereMessage = (target: string, from?: string): string =>
@@ -330,7 +330,7 @@ export const launchNeedsSetupMessage = (slug: string, host: string): string =>
   `${host} has no T3 project for the repo of ${slug} yet, and a launch made by hand would start ${slug} in whatever project it names. Nothing was launched, and the operator's pick of ${host} still stands. Run /ledger:go ${slug} --dispatch: it sets the project up on ${host} first, then starts ${slug} there.`
 
 export const launchUnpickedMessage = (target: string): string =>
-  `A thread that runs /ledger:go ${target} --here starts ${target} on its machine, and the operator did not pick that machine for ${target}, or the machine offered for it changed after the pick. Nothing was launched. Run ledger dispatch pick for it again and ask the operator where to start it. The launch's message names the task as <task.slug>@<task.key> from the pick.`
+  `A thread that runs /ledger:go ${target} --here starts ${target} on its machine, and the operator did not pick that machine for ${target}, or the machine offered for it changed after the pick. Nothing was launched. Do not launch that thread by hand: only code launches it. Run ledger dispatch pick for it again and ask the operator where to start it, then run /ledger:go ${target.split('@')[0]} --dispatch, which launches the thread itself.`
 
 /**
  * The first line of the message that starts quick work in a new T3 thread, before the operator's request. The model there

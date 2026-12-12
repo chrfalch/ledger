@@ -1627,6 +1627,19 @@ its own threads", and the send guard in "Who the operator is":
 
 The clone and `project add` on the target are child 3's.
 
+Child 0 ships as four tasks, each after the one before:
+
+1. **store-mailbox:** the records and their parsers, the allowlist, the
+   pre-push check, the host record's `mailbox` field, and the send guard.
+   It turns on no writer.
+2. **mailbox-start:** the lock, the launch log and the path record; start
+   requests from `t3Client`; pickup of a start in `ledger serve`, with
+   "Trust", the claim, the restart and the lookup; serve's `mailbox` field.
+3. **mailbox-send:** sends, their attempts and named errors, the receipt
+   check, and `messages/` with its acknowledgement writer.
+4. **mailbox-report-move:** the requester's reports, the republish, the
+   `move` request, and the switch that turns the writers on.
+
 **Rollout.** Child 0 first ships the readers and the send guard: the
 allowlist paths for `requests/`, `results/` and `messages/`, the pre-push
 check, and the guard. Then it turns on the writers. No writer is turned
@@ -1843,3 +1856,34 @@ above:
 - **The guards stop a mistake.** They deny a model's launch or send of a
   `#start:` id. A wrapper that hides the call still gets past them, and
   that is accepted.
+
+### What store-mailbox shipped
+
+Part 1 of child 0 landed with these calls within the decisions above:
+
+- **Record fields, version 1.** A request holds `version`, `kind`, `id`,
+  `from` (host and thread, or null), `to`, `at` and `deadline`. A start
+  adds `repo`, `message` and either `root` or `clone` (`url`, `folder`). A
+  send adds `thread`, `message`, `task`, `messageId` and an optional
+  `relay` (parent and child task). A move adds `task`, `destination` and
+  `operator`. A result holds `version`, `id`, `kind`, `host`, `at`, `state`
+  and, by state, `attempt`, `thread`, `project`, `check`, `error` or
+  `reason`. A message holds `version`, `id`, `kind` (`wake`, `question` or
+  `ack`), `task`, `parent` and `revision`; an `ack` names the message it
+  acknowledges in `of` and needs no revision.
+- **A send's id** is `send-` and the first 20 hex digits of the SHA-256 of
+  its task's repo and slug, the thread and the message id.
+- **States by kind.** A result's state must be one the LLP's table gives
+  its kind; a parser refuses the others. A parser drops fields it does not
+  know and refuses any version but 1.
+- **The pre-push check knows its host** from the labels ledger writes into
+  the hook when it installs or repairs it, the same labels `otherOwner`
+  takes as this host's. A merge counts only for what it changes against all
+  its parents.
+- **The send guard refuses a model's launch after a pick.** `/ledger:go`
+  with any arguments is a start command, so the model's own launch of
+  `/ledger:go <slug>@<key> --here` is denied; `/ledger:go <slug>
+  --dispatch` launches it from code. The guard also covers T3's handoff,
+  import and new-thread tools, which carry prompt text, and denies a Bash
+  message it cannot read, such as stdin, a heredoc or a variable.
+- **Who removes done records** is left to mailbox-report-move.

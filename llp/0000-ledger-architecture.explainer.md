@@ -730,23 +730,17 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    of the turn, but not the approval: the operator's new "Start on <host>"
    answer to the same question allows one retry. With `dispatch.auto`, the hook
    launches at once. A `t3_thread_launch` that the model calls itself goes
-   through the `t3_thread_launch` hook. It refuses a launch of
-   `/ledger:go <slug> --here` unless it names the pick's task as
-   `<slug>@<key>` and goes to the environment the operator approved. That
-   holds only while the session's latest offer is of that task: a newer pick
-   of another task, or one that names no task, ends it. An answer approves an
-   offer only when its question names the offer's slug.
-   Each launch it allows uses that approval or offer up. When the approved
-   pick has `setup`, `takeDispatch` refuses the model's launch with
-   `launchNeedsSetupMessage` and uses nothing up, as that launch names a
-   project of the model's choosing; `/ledger:go <slug> --dispatch` sets the
-   project up and launches. The approval records this itself, as `setupOn`
-   with the host, when the operator's answer approves the pick: a later
-   offer of the same task may pick another machine, or no longer name the
-   approved one. Only the main
-   session takes part: the `t3_thread_launch` hook refuses a subagent's launch of
-   `/ledger:go <slug>@<key> --here` before it checks the approval, so the main
-   session's approval stays.
+   through the `t3_thread_launch` hook. The send guard (LLP 0004) refuses
+   any model launch whose first line is a start command, so the model's own
+   launch of `/ledger:go <slug>@<key> --here` is refused, also after a pick;
+   only the add-on's own launch, which it marks before it calls the tool,
+   passes. `dispatchUnpicked` checks the pick and uses nothing up, so the
+   approval stays for `/ledger:go <slug> --dispatch`, which sets the project
+   up when the pick has `setup` and launches from code. The approval records
+   `setupOn` with the host when the operator's answer approves the pick: a
+   later offer of the same task may pick another machine, or no longer name
+   the approved one. A subagent's launch is refused with a text that sends
+   the main session to `/ledger:go <slug> --dispatch`.
 
 The add-on's `AskUserQuestion` hook compares the offer shown with the offer
 the add-on wrote last, which `dispatch.ts` keeps in memory (`latestOffer`).
@@ -896,8 +890,10 @@ Three stores implement the interfaces:
   it off; `ledger serve` sets it for its reads. Only the ledgers, the label colours in
   `labels/<label>.json`, the host records in `hosts/<host>.json`, the fleet
   settings in `fleet/settings.json`, the meter logs in
-  `meter/<repo folder>/<slug>.jsonl`, a `.ledger-data` marker and a `.gitignore` are
-  committed. Evidence, the old task list and the repo aliases stay on this
+  `meter/<repo folder>/<slug>.jsonl`, the mailbox records in
+  `requests/<host>/<id>.json`, `results/<host>/<id>.json` and
+  `messages/<host>/<id>.json` (LLP 0004), a `.ledger-data` marker and a
+  `.gitignore` are committed. Evidence, the old task list and the repo aliases stay on this
   machine.
 
 `readStorage` in `tools/ledger/settings.ts` picks the store. It reads
@@ -1067,6 +1063,24 @@ The `.gitignore`, the commit allowlist (`isAllowed` in
 whose name is not `.` or `..` and holds no `/`, `\` or line break. A machine
 with an older ledger refuses to pull such a file, as it is outside that
 version's allowlist, until it is updated.
+
+The same three take the mailbox records of LLP 0004:
+`<folder>/<host>/<id>.json` for the folders `requests`, `results` and
+`messages`, at that depth only. `tools/ledger/mailbox.ts` holds their types
+and parsers; no code writes one yet. Only the host in the path writes a
+record. The pre-push hook refuses a push whose new commits change a record
+in another host's folder; a merge is judged by what it changes against all
+its parents. `commitChanges` puts such a change back before it commits, as it
+does for another host's active record. The hook names this machine's host
+labels, so ledger writes it again when they change. The host record's
+`mailbox` field, `{commit, since}`, is kept by every session write of the
+record; `ledger serve` sets it once it takes requests (LLP 0004).
+
+The send guard in `mods/ledger-t3/hooks/send-guard.ts` denies a model's send,
+launch, handoff, import or new thread whose first line, after T3's note, is a
+start command, or that holds a `#mailbox:` line. It covers the MCP tools and
+`t3 thread send` and `t3 thread start` in Bash, and denies a Bash message it
+cannot read. The store write guard also covers `~/.claude/ledger-mailbox/`.
 
 `migrateStorage` in `tools/ledger/migrate.ts` copies everything from one store
 to another, between any two of the three. It reads every copy back before it

@@ -1418,6 +1418,48 @@ function autoWorld(on: On) {
   return { w, direct }
 }
 
+// LLP 0004, "Who the operator is": only code sends a start command, so the operator's pick lets this mod's own launch by,
+// never the model's.
+test('a model\'s T3 launch of /ledger:go kid@<key> --here on the machine the operator picked is refused, and leaves the pick for /ledger:go kid --dispatch', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  const direct: unknown[] = []
+  on('tool.call', { tool: T3_LAUNCH }, async (_, e) => {
+    direct.push(e.message)
+    return { result: {} }
+  })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const own = await $.tool.call(launchKid('env-mini'))
+  const dispatched = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(own.deny).toMatch(/Nothing was launched or sent/)
+  expect(own.deny).toContain('#mailbox:')
+  expect(direct).toEqual([])
+  expect(dispatched.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(w.launches).toEqual([LAUNCH])
+})
+
+test('the refusal of a model\'s unpicked T3 launch of /ledger:go kid@<key> --here sends it to /ledger:go kid --dispatch, not to a launch by hand', plugins, async ($, on) => {
+  launchWorld(on)
+
+  const answer = await $.tool.call(launchKid('env-mini'))
+
+  expect(answer.deny).toContain('/ledger:go kid --dispatch')
+  expect(answer.deny).not.toContain("The launch's message names the task")
+})
+
+test('the refusal of a subagent\'s T3 launch of /ledger:go kid@<key> --here sends the main session to /ledger:go <slug> --dispatch, not to a launch by hand', plugins, async ($, on) => {
+  const f = launchWorld(on)
+
+  const answer = await $.tool.call({ ...launchKid('env-mini'), agentId: 'a1' })
+
+  expect(answer.deny).toContain('/ledger:go <slug> --dispatch')
+  expect(answer.deny).not.toContain('can launch a T3 thread that runs')
+  expect(f.launched).toEqual([])
+})
+
 test('a model\'s T3 launch of /ledger:go kid@<key> --here, with no pick and no pass, is refused', plugins, async ($, on) => {
   const f = launchWorld(on)
 

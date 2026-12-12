@@ -53,9 +53,9 @@ declare module 'claude-code' {
      * site for an answer that picks it, none when T3 has no project here for the task.
      * `dispatchApproved`: the token of the option the operator's last answer in a question box picked for that offer, as
      * it stood when the box was called, so the model may start /ledger:go <slug> <token> once; for --dispatch, only while
-     * the offer still names the machine `environmentId`, or launch a T3 thread there whose message is
-     * /ledger:go <task.slug>@<task.key> --here. `setupOn` is the host of that machine when its pick sets up the task's
-     * project there first, which only --dispatch does, so the model's own launch there is refused.
+     * the offer still names the machine `environmentId`. The model's own T3 launch of /ledger:go <task.slug>@<task.key>
+     * --here there is refused all the same, as only code sends a start command. `setupOn` is the host of that machine when
+     * its pick sets up the task's project there first, which only --dispatch does.
      * `hereNeedsOperator`: the task whose /ledger:go <slug> --here in session `sessionId` stopped in this turn on a cause only
      * a person can clear, when it is the latest /ledger:go; the operator's "I fixed it" in the next question box approves
      * --here for it once more.
