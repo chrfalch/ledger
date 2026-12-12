@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, rmSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { Failure } from './failure.js';
 import { createFile, moveAside, putBack } from './files.js';
 import { runClock } from './run-io.js';
@@ -29,8 +30,11 @@ export function limitLockWaits(until: number): void {
   limit = until;
 }
 
-/** The process that holds a lock, since when, and what it wrote there about itself, if anything. */
-export type Holder = { pid: number; since: string; about?: unknown };
+/**
+ * The process that holds a lock, since when, and what it wrote there about itself, if anything. `host` is the machine
+ * it runs on, as a store on a shared folder is locked from several; a lock from before hosts were written names none.
+ */
+export type Holder = { pid: number; since: string; host?: string; about?: unknown };
 
 const lockText = (lock: string): string | undefined => {
   try {
@@ -43,9 +47,9 @@ const lockText = (lock: string): string | undefined => {
 /** The process that holds a lock; undefined for a text no lock was made with. */
 function holderOf(text: string): Holder | undefined {
   try {
-    const { pid, since, about } = JSON.parse(text) as Record<string, unknown>;
+    const { pid, since, host, about } = JSON.parse(text) as Record<string, unknown>;
     if (!(typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && typeof since === 'string' && Number.isFinite(Date.parse(since)))) return undefined;
-    return about === undefined ? { pid, since } : { pid, since, about };
+    return { pid, since, ...(typeof host === 'string' ? { host } : {}), ...(about === undefined ? {} : { about }) };
   } catch {
     return undefined;
   }
@@ -62,8 +66,10 @@ function isRunning(pid: number): boolean {
 
 const ageMs = (since: string): number => runClock().now().getTime() - Date.parse(since);
 
-const isLeftOver = ({ pid, since }: Holder, keepWhileRunning: boolean): boolean =>
-  !isRunning(pid) || (!keepWhileRunning && ageMs(since) > STALE_MS);
+/** A pid says whether its process runs only on the host that took the lock; another host's lock is waited for. */
+const isGone = ({ pid, host }: Holder): boolean => (host === undefined || host === hostname()) && !isRunning(pid);
+
+const isLeftOver = (holder: Holder, keepWhileRunning: boolean): boolean => isGone(holder) || (!keepWhileRunning && ageMs(holder.since) > STALE_MS);
 
 /** A lock text no lock was made with counts as left over too. */
 const isLeftOverText = (text: string, keepWhileRunning: boolean): boolean => {
@@ -73,7 +79,7 @@ const isLeftOverText = (text: string, keepWhileRunning: boolean): boolean => {
 
 const isLeftOverGuard = (text: string): boolean => {
   const holder = holderOf(text);
-  return holder === undefined || !isRunning(holder.pid) || ageMs(holder.since) > GUARD_STALE_MS;
+  return holder === undefined || isGone(holder) || ageMs(holder.since) > GUARD_STALE_MS;
 };
 
 /** What a process that holds a lock for as long as it runs writes there about itself, for lockHolder to give. */
@@ -81,7 +87,7 @@ export type LockAbout = Record<string, string | number | boolean | undefined>;
 
 /** The nonce makes each text unique, so a text read before a removal stands for one take of a lock or guard only. */
 const holderText = (about?: LockAbout): string =>
-  JSON.stringify({ pid: process.pid, since: runClock().now().toISOString(), about, nonce: randomUUID() } satisfies Holder & { nonce: string });
+  JSON.stringify({ pid: process.pid, since: runClock().now().toISOString(), host: hostname(), about, nonce: randomUUID() } satisfies Holder & { nonce: string });
 
 export type LockOptions = {
   /** How long to wait for another process to let go; five seconds by default. */
@@ -195,7 +201,7 @@ export function holdLock(lock: string, about?: LockAbout): { release: () => void
 export function lockHolder(lock: string): Holder | undefined {
   const text = lockText(lock);
   const holder = text === undefined ? undefined : holderOf(text);
-  return holder !== undefined && isRunning(holder.pid) ? holder : undefined;
+  return holder !== undefined && !isGone(holder) ? holder : undefined;
 }
 
 /** Runs `work` under `<target>.lock` when no other process holds it, and gives its result; 'busy' at once otherwise. */

@@ -1,11 +1,12 @@
 import path from 'node:path';
-import { fail, needsOperator } from './failure.js';
+import { fail, Failure, needsOperator } from './failure.js';
 import { exists, isFolder, type TimedText } from './files.js';
 import { isReadableSlug, parseLedger, serializeLedger, type Child, type Dependency, type Ledger, type Location, type StatusValue, type TaskRef } from './format.js';
 import { mainCheckout, remoteUrls, worktrees, type Worktree } from './git.js';
 import { mainOfTaskWorktree, parseArchiveName, samePath } from './paths.js';
 import { parseRecord } from './record.js';
 import { repoKey } from './repo-key.js';
+import { isFolderHere, isRepoPath, keysNamed, repoList } from './repo-name.js';
 import { keyAndAliases, readable, type LedgerStore, type StoredLedger } from './store.js';
 
 export type Place = 'active' | 'backlog' | 'archive';
@@ -375,9 +376,14 @@ const hadNoRemote = (task: Task): boolean => task.main !== undefined && samePath
 /** Whether the checkout `main` has no remote and the folder name of `key`, the path of a checkout with no remote. */
 const sharesFolderName = (main: string, key: string): boolean => !samePath(main, key) && path.basename(main) === path.basename(key) && hasNoRemote(main);
 
-/** Whether `main` is the main checkout here of a repo whose keys are `keys`. */
+function isMainCheckout(folder: string): boolean {
+  const main = mainCheckout(folder);
+  return main !== undefined && samePath(main, folder);
+}
+
+/** Whether `main` is the main checkout here of a repo whose keys are `keys`; one under a folder this process may not enter is not. */
 export const isCheckoutOf = (main: string | undefined, keys: readonly string[]): main is string =>
-  main !== undefined && isFolder(main) && samePath(mainCheckout(main) ?? '', main) && keys.includes(repoKey(main));
+  main !== undefined && isFolderHere(main) && isMainCheckout(main) && keys.includes(repoKey(main));
 
 /** A repo as the store knows it: its keys, and whether it had no remote where its ledgers were written, so that its key is the path of its checkout there. */
 export type StoredRepo = { keys: readonly string[]; noRemote: boolean };
@@ -392,7 +398,8 @@ export function storedRepo(store: LedgerStore, tasks: Task[], key: string): Stor
 /** The checkout this machine's host record (D63) names for the repo whose keys are `keys`, when it is a checkout of it. */
 export function recordedCheckout(store: LedgerStore, keys: readonly string[]): string | undefined {
   const recorded = store.host === undefined ? undefined : store.hosts.read(store.host)?.repos;
-  return keys.map((key) => recorded?.[key]).find((main) => isCheckoutOf(main, keys));
+  // Own entries only: a legacy key such as constructor must not read what every object inherits.
+  return keys.map((key) => (recorded !== undefined && Object.hasOwn(recorded, key) ? recorded[key] : undefined)).find((main) => isCheckoutOf(main, keys));
 }
 
 /**
@@ -449,6 +456,42 @@ export function taskRef(cwd: string, name: string, store?: LedgerStore): Require
   const folder = path.resolve(cwd, name.slice(at + 1));
   if (store === undefined) return { slug, main: mainCheckout(folder) ?? fail(`${folder} is not inside a git repository.`) };
   return { slug, main: storedMainHere(store, findTasks(store), { slug, main: folder }, checkoutsOf(cwd)) };
+}
+
+/**
+ * This machine's checkout of the repo whose current key is `key`: the one its host record names, else one a live ledger
+ * of the repo names, that of `slug` first, then any other, as a task written by repo name names none.
+ */
+function checkoutOfKey(store: LedgerStore, tasks: Task[], slug: string, key: string): string | undefined {
+  const keys = keyAndAliases(store.aliases.read(), key);
+  const recorded = recordedCheckout(store, keys);
+  if (recorded !== undefined) return recorded;
+  const live = tasks.filter((task) => task.place !== 'archive' && task.repoKeys.includes(key));
+  return [...live.filter((task) => task.slug === slug), ...live].map(({ main }) => main).find((main) => isCheckoutOf(main, keys));
+}
+
+/**
+ * taskRef, where `<slug>@<key>` also names a task by the key of its repo, as task.md names each task of a tree (LLP 0004
+ * "Repo by name"). A path after the @, a folder of the cwd, and text that is no known key read as taskRef reads them.
+ * Text that is one known key, ignoring case, names a task of that repo in this machine's checkout of it (checkoutOfKey),
+ * never one of a folder. Exit 6 when this machine knows no checkout of that repo, or when the text is several keys that
+ * differ only in case; a slug no ledger of that repo has fails with the code no-such-task, as tree run fails for one.
+ */
+export function taskRefByKey({ cwd, store }: { cwd: string; store: LedgerStore }, name: string): Required<TaskRef> {
+  const at = name.indexOf('@');
+  if (at === -1) return taskRef(cwd, name, store);
+  const [slug, repo] = [name.slice(0, at), name.slice(at + 1)];
+  if (isRepoPath(repo) || isFolderHere(path.resolve(cwd, repo))) return taskRef(cwd, name, store);
+  if (!isReadableSlug(slug)) fail(notASlug(slug));
+  const keys = keysNamed(store, repo);
+  if (keys.length > 1) needsOperator(`${name} names ${keys.length} repos, whose keys differ only in case: ${repoList(keys)}. Name a checkout of the one you mean: ${slug}@<path>.`);
+  const [key] = keys;
+  if (key === undefined) return taskRef(cwd, name, store);
+  const tasks = findTasks(store);
+  const main = checkoutOfKey(store, tasks, slug, key) ?? needsOperator(`${name} names the repo ${key}, which this machine has no known checkout of. Name a checkout of it: ${slug}@<path>.`);
+  // A lookup in a checkout with no remote that has no ledger of the slug goes on to tasks of other repos by folder name (namedTasks).
+  if (!tasks.some((task) => task.slug === slug && task.repoKeys.includes(key))) throw new Failure(`No task ledger has the slug ${slug} in the repo ${key}.`, 1, 'no-such-task');
+  return { slug, main };
 }
 
 /** The checkout this machine has for the path of a parent or child line, which may be another machine's. */

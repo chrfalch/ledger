@@ -100,8 +100,10 @@ export function limitGhWaitForTests(ms: number): void {
 type NotPrivate = { reason: string; exitCode: number };
 
 /** The `fields` gh gives for `repo`, or why gh gave none. */
-function viewRepo(paths: LedgerPaths, repo: string, fields: string): { view: RepoView } | NotPrivate {
-  const answer = gh(paths.home, ['repo', 'view', repo, '--json', fields], { timeoutMs: ghWaitMs });
+function viewRepo(paths: LedgerPaths, repo: string, fields: string, deadline?: number): { view: RepoView } | NotPrivate {
+  // At least 1 ms: a timeout of 0 is none.
+  const timeoutMs = deadline === undefined ? ghWaitMs : Math.max(1, Math.min(ghWaitMs, deadline - Date.now()));
+  const answer = gh(paths.home, ['repo', 'view', repo, '--json', fields], { timeoutMs });
   if (!answer.ok) {
     const reason = redacted(`it asks gh whether ${repo} is private, and ${answer.error}. Install gh and run gh auth login, then try again.`);
     return { reason, exitCode: answer.unusable === undefined ? 1 : NEEDS_OPERATOR };
@@ -123,8 +125,8 @@ function notPrivateBecause(repo: string, { visibility }: RepoView): NotPrivate |
 }
 
 /** Why gh does not confirm that `repo` is private; undefined when it does. */
-function notPrivate(paths: LedgerPaths, repo: string): NotPrivate | undefined {
-  const answer = viewRepo(paths, repo, 'visibility');
+function notPrivate(paths: LedgerPaths, repo: string, deadline?: number): NotPrivate | undefined {
+  const answer = viewRepo(paths, repo, 'visibility', deadline);
   return 'reason' in answer ? answer : notPrivateBecause(repo, answer.view);
 }
 
@@ -136,9 +138,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * Asks gh whether `repo` is still private; with `daily`, only when no check said so in the last day, or a later check
  * said it is not.
  */
-function checkPrivate(paths: LedgerPaths, clone: string, repo: string, daily: boolean): void {
+function checkPrivate(paths: LedgerPaths, clone: string, repo: string, daily: boolean, deadline?: number): void {
   const { notPrivate: marker } = clonePaths(paths);
-  const [at, checked] = cloneGit(clone, ['config', '--get', CHECKED]).stdout.trim().split(' ');
+  const [at, checked] = cloneGit(clone, ['config', '--get', CHECKED], { deadline }).stdout.trim().split(' ');
   // The marker also covers an earlier check that git could not remove from the clone config.
   if (daily && checked === repo && runClock().now().getTime() - Number(at) < DAY_MS && !isTaken(marker)) return;
   // Written before gh is asked, so an answer that it is not private is never lost to a write that fails after it.
@@ -151,13 +153,17 @@ function checkPrivate(paths: LedgerPaths, clone: string, repo: string, daily: bo
       redacted(`Nothing was pulled or pushed: ledger could not write ${paths.tilde(marker)}, which keeps later syncs from pushing should gh say ${repo} is not private, so it did not ask gh: ${(error as Error).message}`),
     );
   }
-  const unconfirmed = notPrivate(paths, repo);
+  const unconfirmed = notPrivate(paths, repo, deadline);
   if (unconfirmed === undefined) {
-    return withCloneLock(clone, () => {
-      must(cloneGit(clone, ['config', CHECKED, `${runClock().now().getTime()} ${repo}`]));
-      // Another text is from a check that started later, whose answer this older one must not undo.
-      if (isTaken(marker) && readFileSync(marker, 'utf8') === asking) rmSync(marker, { force: true });
-    });
+    return withCloneLock(
+      clone,
+      () => {
+        must(cloneGit(clone, ['config', CHECKED, `${runClock().now().getTime()} ${repo}`], { deadline }));
+        // Another text is from a check that started later, whose answer this older one must not undo.
+        if (isTaken(marker) && readFileSync(marker, 'utf8') === asking) rmSync(marker, { force: true });
+      },
+      { waitMs: waitUntil(deadline) },
+    );
   }
   try {
     mark(marker, repo);
@@ -371,24 +377,29 @@ export type SyncOptions = {
   daily?: boolean;
   /** Print no warning, as for `ledger store sync --quiet`. */
   quiet?: boolean;
+  /** A time from Date.now() by which the sync ends, its waits for locks and gh included, as a start's reservation needs. */
+  deadline?: number;
 };
+
+/** How long a lock may be waited for by `deadline`; undefined, the default wait, without one. */
+const waitUntil = (deadline: number | undefined): number | undefined => (deadline === undefined ? undefined : Math.max(0, deadline - Date.now()));
 
 /**
  * `ledger store sync`: checks that origin is the private GitHub repository it was, commits the ledgers, pulls with a rebase,
  * checks the commits to push, and pushes them. A problem is recorded in ~/.claude/ledger-data.status.json and thrown; a
  * sync that gets through removes that file, unless a sync that started later wrote it.
  */
-export function syncLedgers(paths: LedgerPaths, line: Line, { daily = false, quiet = false }: SyncOptions = {}): void {
+export function syncLedgers(paths: LedgerPaths, line: Line, { daily = false, quiet = false, deadline }: SyncOptions = {}): void {
   const clone = setUpClone(paths);
-  const number = takeSyncNumber(paths);
+  const number = takeSyncNumber(paths, { waitMs: waitUntil(deadline) });
   try {
-    const remote = checkedRemote(clone);
-    checkPrivate(paths, clone, remote.repo, daily);
+    const remote = checkedRemote(clone, deadline);
+    checkPrivate(paths, clone, remote.repo, daily, deadline);
     repairHook(clone);
-    syncClone({ clone, where: paths.tilde(clone), remote, line, host: validHost(paths.home), ownHosts: ownHosts(paths.home), warn: quiet ? () => {} : undefined });
+    syncClone({ clone, where: paths.tilde(clone), remote, line, host: validHost(paths.home), ownHosts: ownHosts(paths.home), warn: quiet ? () => {} : undefined }, deadline);
     clearStatus(paths, number);
   } catch (error) {
-    if (error instanceof Failure) recordProblem(paths, error instanceof SyncProblem ? error : new SyncProblem('git', error.message), number);
+    if (error instanceof Failure) recordProblem(paths, error instanceof SyncProblem ? error : new SyncProblem('git', error.message), number, { waitMs: waitUntil(deadline) });
     throw error;
   }
 }
@@ -432,33 +443,35 @@ type Sync = { clone: string; where: string; remote: Remote; line: Line; host: st
 /** Two syncs that start together push the same commits; one more try covers a remote that moved in between. */
 const PUSH_TRIES = 3;
 
-function syncClone(sync: Sync): void {
+function syncClone(sync: Sync, deadline?: number): void {
   const { clone, remote, line, host, warn } = sync;
+  const locked = <T>(work: () => T): T => withCloneLock(clone, work, { waitMs: waitUntil(deadline) });
   // Under the lock, so no other sync leaves unfinished work between the check and the write of the .gitignore.
-  withCloneLock(clone, () => {
-    checkFinished(clone, undefined, warn);
+  locked(() => {
+    checkFinished(clone, deadline, warn);
     installGitignore(clone);
   });
-  const branch = branchOf(clone);
+  const branch = branchOf(clone, deadline);
   const upstream = `refs/remotes/origin/${branch}`;
   // Before the fetch, so the ledgers are committed here even when the remote cannot be reached.
-  withCloneLock(clone, () => commitChanges(clone, { host, ownHosts: sync.ownHosts, warn }));
+  locked(() => commitChanges(clone, { host, ownHosts: sync.ownHosts, warn, deadline }));
   for (let tries = 1; ; tries++) {
     // The fetch moves refs of the clone, so it holds the lock, and no other fetch moves them before the commit it found
     // is read. Only the push, which changes nothing here, runs outside it.
-    const { base, head, count } = withCloneLock(clone, () => {
-      const base = fetch(sync, upstream);
-      commitChanges(clone, { host, ownHosts: sync.ownHosts, warn });
-      rebaseOnto(sync, { upstream, incoming: base });
+    const { base, head, count } = locked(() => {
+      const base = fetch(sync, upstream, deadline);
+      commitChanges(clone, { host, ownHosts: sync.ownHosts, warn, deadline });
+      rebaseOnto(sync, { upstream, incoming: base }, deadline);
       return { base, ...checkedOutgoing(sync, base, branch) };
     });
     if (count === 0) return line(`Nothing to push: ${remote.shown} has every ledger commit.`);
-    const pushed = remoteGit(clone, ['push', '--quiet', '--no-follow-tags', remote.url, `${head}:refs/heads/${branch}`]);
+    const pushed = remoteGit(clone, ['push', '--quiet', '--no-follow-tags', remote.url, `${head}:refs/heads/${branch}`], { deadline });
     if (pushed.ok) {
+      // The default wait, past the deadline too: the push landed, so giving up here would report a sync that worked as failed.
       withCloneLock(clone, () => moveForward(clone, upstream, head));
       return line(`Pushed ${plural(count, 'commit')} to ${remote.shown}.`);
     }
-    const now = withCloneLock(clone, () => fetch(sync, upstream));
+    const now = locked(() => fetch(sync, upstream, deadline));
     if (now !== '' && isAncestor(clone, head, now)) return line(`Nothing to push: ${remote.shown} has every ledger commit.`);
     if (now === base || tries === PUSH_TRIES) {
       throw new SyncProblem('push', `git push to ${remote.shown} failed, so the ledger commits stay in ${sync.where}, not pushed.\n${pushed.stderr}`);
@@ -1120,6 +1133,17 @@ export function pullForSession(paths: LedgerPaths, deadline: number): void {
   } catch (error) {
     if (number !== undefined && error instanceof SyncProblem && !clearsByItself(error)) recordProblem(paths, error, number, { waitMs: left() });
   }
+}
+
+/**
+ * The text of `file`, a path in the clone, as the remote's branch held it at the last fetch; undefined when it held no
+ * such file, or the clone cannot say.
+ */
+export function fetchedText(paths: LedgerPaths, file: string): string | undefined {
+  const { clone } = clonePaths(paths);
+  const branch = cloneGit(clone, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim();
+  const shown = branch === '' ? undefined : cloneGit(clone, ['show', `refs/remotes/origin/${branch}:${path.relative(clone, file)}`]);
+  return shown?.ok ? shown.stdout : undefined;
 }
 
 // Longer than the session start's few seconds, as a miss is worth the wait, but bounded so a slow remote cannot hang the command.

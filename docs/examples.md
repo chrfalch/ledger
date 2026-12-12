@@ -81,6 +81,7 @@ five. Can you look at that?
 ```
 ledger:  ~/.claude/ledger-backlog/github.com%2Fexpo%2Fexpo/router-modal-e2e-flake.md
 status:  backlog
+repo:    github.com/expo/expo
 start:   /ledger:go router-modal-e2e-flake
 ```
 

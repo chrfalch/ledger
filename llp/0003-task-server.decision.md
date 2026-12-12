@@ -272,6 +272,9 @@ commands that write. The reads differ by route:
 - `POST /tasks/<repo key>`, a new task, runs `ledger list` only.
 - Each route under `/tasks/<repo>/<slug>/` runs `ledger show`, then
   `ledger list`.
+- When the live rows name no checkout on this machine, either route then
+  runs `ledger hosts --json`. When this machine's host record names a
+  checkout of the repo, it runs `ledger session --json -- <folder>` too.
 - A request that the header checks or the body check refuses runs no read.
 
 [confirmed] (tests/ledger-serve-writes.test.ts) The writes are:
@@ -298,9 +301,20 @@ commands that write. The reads differ by route:
 `POST /tasks/<repo key>` makes a backlog task with
 `ledger task new --repo=<main>`. `<main>` is the one checkout on this machine
 that the live tasks of that repo name. A task on another machine is left out,
-because its `main` is a path on that machine. With no checkout, or several,
-the request gets 409. When only tasks on other machines name a checkout, the
-409 says so. [confirmed] (tests/ledger-serve-writes.test.ts)
+because its `main` is a path on that machine. When they name none here, as
+tasks written by repo name name none, `<main>` is the checkout this machine's
+host record names for the key. With no checkout, or several, the request gets
+409. When only tasks on other machines name a checkout, the 409 says so.
+[confirmed] (tests/ledger-serve-writes.test.ts)
+
+A write to a task whose live rows name no checkout takes its checkout from the
+host record the same way. A record can be older than what its folder holds
+now. So on either route the server uses the folder only when `ledger session`
+finds the main checkout of that repo there, by a key the rows of `ledger list`
+show the repo by: its key, its current key, or an old key. Otherwise the
+request gets 409, and the error names the folder and the repo. No task is
+written in a checkout of another repo. [confirmed]
+(tests/ledger-serve-writes.test.ts)
 
 The server names the task as `<slug>@<main>`, by its main checkout, as for
 labels. Outside `notes`, a person's text goes only after `--` or into

@@ -701,6 +701,7 @@ test('task --json reports a backlog task and its start command, a stacked task w
     ok: true,
     slug: 'fix-login',
     main: app,
+    repo: repoKeyOf(app),
     status: 'backlog',
     ledger: path.join(storeFolder(h, 'ledger-backlog', app), 'fix-login.json'),
     start: '/ledger:go fix-login',
@@ -710,6 +711,7 @@ test('task --json reports a backlog task and its start command, a stacked task w
   const epic = worktreeOf(app, 'epic');
   const stacked = done(await json(h, epic, 'task', 'new', 'sub', '--stack'));
   assert.equal(stacked.status, 'active');
+  assert.equal(stacked.repo, repoKeyOf(app));
   assert.equal(stacked.worktree, worktreeOf(app, 'sub'));
   assert.equal(stacked.branch, 'sub');
   assert.match(String(stacked.base), /^me\/epic @ /);
@@ -720,6 +722,7 @@ test('task --json reports a backlog task and its start command, a stacked task w
   const here = done(await json(h, epic, 'task', 'new', '--here', 'epic-again'));
   assert.equal(here.slug, 'epic-again');
   assert.equal(here.worktree, epic);
+  assert.equal(here.repo, repoKeyOf(app));
   assert.equal(here.start, undefined);
   refused(await json(h, app, 'task', 'new', 'Bad_Slug'), /slug/);
 });

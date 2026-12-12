@@ -1,0 +1,130 @@
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
+
+export type T3Failure =
+  | { kind: 'missing' }
+  | { kind: 'failed'; exitCode: number; message: string }
+  | { kind: 'unknown'; message: string };
+
+type TimeoutOptions = { timeoutMs?: number };
+/** `itemCount` is how many messages the thread holds, when t3 says. */
+type Thread = { threadId: string; title: string; createdAt: string; itemCount?: number };
+type Message = { role: string; text: string };
+type T3Result = { kind: 'ok'; stdout: string; stderr: string } | T3Failure;
+
+const TIMEOUT_MS = 15_000;
+const START_TIMEOUT_MS = 60_000;
+/** How much earlier than the reservation the target's clock may stamp a thread it made for it. */
+const CLOCK_MARGIN_MS = 5 * 60_000;
+/** `thread show --messages <n>` gives the latest n, so a thread whose count t3 does not give is shown up to this many. */
+const ALL_MESSAGES = 10_000;
+/** Messages that may land between the list and the show, which would push the first message out of the latest n. */
+const LANDED_MEANWHILE = 100;
+
+function t3Result(result: SpawnSyncReturns<string>): T3Result {
+  const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === 'ENOENT') return { kind: 'missing' };
+  if (code === 'ETIMEDOUT') return { kind: 'unknown', message: 't3 timed out' };
+  if (result.error) return { kind: 'unknown', message: result.error.message };
+  if (result.status === null) return { kind: 'unknown', message: `t3 stopped (${result.signal ?? 'no exit status'})` };
+  const stderr = result.stderr ?? '';
+  if (result.status !== 0) return { kind: 'failed', exitCode: result.status, message: stderr.split(/\r?\n/, 1)[0] };
+  return { kind: 'ok', stdout: result.stdout ?? '', stderr };
+}
+
+function t3(args: string[], timeout: number, input?: string): T3Result {
+  return t3Result(spawnSync('t3', args, {
+    encoding: 'utf8', stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout, input, maxBuffer: 64 * 1024 * 1024,
+  }));
+}
+
+function parseJson(stdout: string): unknown {
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    return undefined;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+let idempotencyKeySupported: boolean | undefined;
+
+export function supportsIdempotencyKey({ timeoutMs = TIMEOUT_MS }: TimeoutOptions = {}): boolean {
+  if (idempotencyKeySupported !== undefined) return idempotencyKeySupported;
+  const result = t3(['thread', 'start', '--help'], timeoutMs);
+  if (result.kind !== 'ok') return false;
+  idempotencyKeySupported = /(?:^|[^\w-])--idempotency-key(?![\w-])/.test(`${result.stdout}\n${result.stderr}`);
+  return idempotencyKeySupported;
+}
+
+export function startThread(project: string, message: string, opts: TimeoutOptions & { idempotencyKey?: string; title?: string } = {}): { kind: 'started'; threadId: string } | T3Failure {
+  const args = ['thread', 'start', '--json'];
+  if (opts.title !== undefined) args.push('--title', opts.title);
+  if (opts.idempotencyKey !== undefined && supportsIdempotencyKey(opts)) args.push('--idempotency-key', opts.idempotencyKey);
+  const result = t3([...args, project, '-'], opts.timeoutMs ?? START_TIMEOUT_MS, message);
+  // Until t3 has exit codes for a refusal, a failed start may still have made the thread.
+  if (result.kind === 'failed') return { kind: 'unknown', message: `t3 exited ${result.exitCode}: ${result.message}` };
+  if (result.kind !== 'ok') return result;
+  const data = parseJson(result.stdout);
+  if (isRecord(data)) {
+    if (typeof data.threadId === 'string' && data.threadId) return { kind: 'started', threadId: data.threadId };
+    if (typeof data.id === 'string' && data.id) return { kind: 'started', threadId: data.id };
+  }
+  return { kind: 'unknown', message: 't3 thread start did not return a thread ID' };
+}
+
+export function listThreads(project: string, { timeoutMs = TIMEOUT_MS }: TimeoutOptions = {}): { kind: 'ok'; threads: Thread[] } | T3Failure {
+  const result = t3(['thread', 'list', '--project', project, '--json'], timeoutMs);
+  if (result.kind !== 'ok') return result;
+  const data = parseJson(result.stdout);
+  const invalid = { kind: 'unknown', message: 't3 thread list returned an invalid thread list' } as const;
+  if (!Array.isArray(data)) return invalid;
+  const threads: Thread[] = [];
+  for (const thread of data as unknown[]) {
+    if (!isRecord(thread)) return invalid;
+    const { threadId, title, createdAt, itemCount } = thread;
+    if (typeof threadId !== 'string' || !threadId || typeof title !== 'string' || typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) return invalid;
+    threads.push({ threadId, title, createdAt, ...(typeof itemCount === 'number' && Number.isSafeInteger(itemCount) && itemCount >= 0 ? { itemCount } : {}) });
+  }
+  return { kind: 'ok', threads };
+}
+
+export function threadMessages(thread: string, count: number, { timeoutMs = TIMEOUT_MS }: TimeoutOptions = {}): { kind: 'ok'; messages: Message[] } | T3Failure {
+  const result = t3(['thread', 'show', thread, '--messages', String(count), '--json'], timeoutMs);
+  if (result.kind !== 'ok') return result;
+  const data = parseJson(result.stdout);
+  const invalid = { kind: 'unknown', message: 't3 thread show returned an invalid message list' } as const;
+  if (!isRecord(data) || !Array.isArray(data.messages)) return invalid;
+  const messages: Message[] = [];
+  for (const message of data.messages as unknown[]) {
+    if (!isRecord(message) || typeof message.role !== 'string' || typeof message.text !== 'string') return invalid;
+    messages.push({ role: message.role, text: message.text });
+  }
+  return { kind: 'ok', messages };
+}
+
+export function sendMessage(thread: string, message: string, { timeoutMs = TIMEOUT_MS }: TimeoutOptions = {}): { kind: 'sent' } | T3Failure {
+  const result = t3(['thread', 'send', thread, '-'], timeoutMs, message);
+  return result.kind === 'ok' ? { kind: 'sent' } : result;
+}
+
+/** The `#start:<id>` marker of a first message, as a token of its own. */
+export const startMarker = (startId: string): RegExp => new RegExp(`(?<![A-Za-z0-9_-])#start:${startId}(?![A-Za-z0-9_-])`);
+
+export function findStartThread(project: string, startId: string, since: string, opts: TimeoutOptions = {}): { kind: 'found'; threadId: string } | { kind: 'none' } | T3Failure {
+  if (!/^[A-Za-z0-9_-]+$/.test(startId)) throw new Error(`not a start id: ${startId}`);
+  const sinceTime = Date.parse(since);
+  if (!Number.isFinite(sinceTime)) throw new Error(`not a time: ${since}`);
+  const listed = listThreads(project, opts);
+  if (listed.kind !== 'ok') return listed;
+  const marker = startMarker(startId);
+  for (const { threadId, createdAt, itemCount } of listed.threads) {
+    if (Date.parse(createdAt) < sinceTime - CLOCK_MARGIN_MS) continue;
+    const shown = threadMessages(threadId, itemCount === undefined ? ALL_MESSAGES : itemCount + LANDED_MEANWHILE, opts);
+    if (shown.kind !== 'ok') return shown;
+    if (shown.messages.some(({ text }) => marker.test(text))) return { kind: 'found', threadId };
+  }
+  return { kind: 'none' };
+}

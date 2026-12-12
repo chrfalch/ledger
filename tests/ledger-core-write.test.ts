@@ -97,7 +97,7 @@ test('ledger task writes a backlog ledger from ~/.claude/ledger.template.md and 
   const { h, app } = setup(t);
   const stdout = ok(await runInProcess(h, app, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in. Done when they can.'));
   const file = backlogFile(h, app, 'fix-login');
-  assert.equal(stdout, `ledger:  ${file}\nstatus:  backlog\nstart:   /ledger:go fix-login\n`);
+  assert.equal(stdout, `ledger:  ${file}\nstatus:  backlog\nrepo:    ${repoKeyOf(app)}\nstart:   /ledger:go fix-login\n`);
   assert.equal(read(file), backlogText('fix-login', 'Users cannot log in. Done when they can.', app));
 });
 
@@ -175,7 +175,7 @@ test('ledger task --revive writes the backlog ledger of an archived slug as for 
   const stdout = ok(await runInProcess(h, app, 'task', 'new', 'kid', '--revive', '--goal', 'Again.'));
 
   const file = backlogFile(h, app, 'kid');
-  assert.equal(stdout, `ledger:  ${file}\nstatus:  backlog\nstart:   /ledger:go kid\n`);
+  assert.equal(stdout, `ledger:  ${file}\nstatus:  backlog\nrepo:    ${repoKeyOf(app)}\nstart:   /ledger:go kid\n`);
   assert.equal(read(file), `${backlogText('kid', 'Again.', app)}\n## Notes\n${today()} revived 2026-11-02-kid\n`);
 });
 
@@ -279,7 +279,7 @@ test('ledger task --here adds a ledger to the current linked worktree, named aft
   const stdout = ok(await runInProcess(h, worktree, 'task', 'new', '--here', '--goal', 'Here it is.'));
   const file = activeFile(h, app, 'side');
   const base = shortCommit(worktree, 'HEAD') ?? assert.fail(`${worktree} has no HEAD`);
-  assert.equal(stdout, `worktree ${worktree}\nbranch   me/side\nbase     HEAD @ ${base}\nledger   ${file}\n`);
+  assert.equal(stdout, `worktree ${worktree}\nbranch   me/side\nbase     HEAD @ ${base}\nledger   ${file}\nrepo:    ${repoKeyOf(app)}\n`);
   assert.doesNotMatch(stdout, /start:/);
   const expected = TEMPLATE.replace('# Task ledger — <slug>', '# Task ledger — side')
     .replace('<one paragraph — what done looks like>', 'Here it is.')
@@ -317,7 +317,7 @@ test('ledger task --stack makes the worktree and branch at once, on top of the c
   const base = short(h, epic, 'HEAD');
   assert.equal(
     stdout.split('\n').filter((line) => !line.startsWith('noted')).join('\n'),
-    `worktree ${worktree}\nbranch   sub\nbase     me/epic @ ${base}\nledger   ${activeFile(h, app, 'sub')}\nstart:   /ledger:go sub\n`,
+    `worktree ${worktree}\nbranch   sub\nbase     me/epic @ ${base}\nledger   ${activeFile(h, app, 'sub')}\nrepo:    ${repoKeyOf(app)}\nstart:   /ledger:go sub\n`,
   );
   assert.equal(git(h, worktree, 'rev-parse', 'HEAD'), git(h, epic, 'rev-parse', 'HEAD'));
   assert.equal(git(h, worktree, 'branch', '--show-current'), 'sub');
@@ -389,7 +389,7 @@ test('ledger go --repo promotes a cross-repo child in its own repo', async (t) =
   assert.equal(existsSync(worktreeOf(app, 'lib-part')), false);
 });
 
-test('ledger go refuses a missing backlog task (2), one of a same-named repo (3) and one with no main line (4)', async (t) => {
+test('ledger go refuses a missing backlog task (2) and one of a same-named repo (3), and starts one with no main line in this repo', async (t) => {
   const { h, app } = setup(t);
   failed(await runInProcess(h, app, 'go', 'nothing'), /nothing/, 2);
   // Not addRepo(): it names the bare origin after the folder, which ~/repos/app already uses.
@@ -401,8 +401,8 @@ test('ledger go refuses a missing backlog task (2), one of a same-named repo (3)
   const file = path.join(storeFolder(h, 'ledger-backlog', app), 'no-main.md');
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, ledgerText({ slug: 'no-main' }));
-  failed(await runInProcess(h, app, 'go', 'no-main'), /main/, 4);
-  assert.equal(existsSync(worktreeOf(app, 'no-main')), false);
+  ok(await runInProcess(h, app, 'go', 'no-main'));
+  assert.equal(existsSync(worktreeOf(app, 'no-main')), true);
 });
 
 test('ledger go starts a backlog task filed under the repo whose main line is ., as it is a task of this repo', async (t) => {

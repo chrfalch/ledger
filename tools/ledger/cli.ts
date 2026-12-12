@@ -19,7 +19,7 @@ import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
 import { changeFleet, fleetText, SETTABLE, settingKey, settingValue, shownFleet, withoutDisabled, withoutSetting, withSetting } from './fleet.js';
-import { parseLedger, planProgress, withTitleSlug, type Location } from './format.js';
+import { isExpiredStart, parseLedger, planProgress, withTitleSlug, type Location } from './format.js';
 import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, PR_GATE, prQuestion, RETRO_GATE, retroQuestion } from './gates.js';
 import { checkoutRoot, limitGitCalls, mainCheckout, prFacts, prQuery, resetGitLimits, type PrFacts } from './git.js';
 import { logHookFailure, oneLine } from './hook-failures.js';
@@ -39,6 +39,8 @@ import { migrateStorage } from './migrate.js';
 import { migrateActive } from './migrate-active.js';
 import { migrateRecords } from './migrate-records.js';
 import { isFolderName, messageOf, migrateRepoIds } from './migrate-repo-ids.js';
+import { checkModels, driftText, listModels, modelsRoot, modelsText, readRegistry, type Drift } from './models-cmd.js';
+import { updateModels, updateText, type ModelsChange } from './models-update.js';
 import { moveTarget, moveTask, moveText } from './move.js';
 import { pendingMoves, pendingText } from './pending.js';
 import { repairStore, SEARCH_DEPTH, type RepairContext } from './repair.js';
@@ -122,7 +124,7 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedCheckout, storedRepo, taskRef, theTask, type Task } from './tasks.js';
+import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedCheckout, storedRepo, taskRef, taskRefByKey, theTask, type Task } from './tasks.js';
 import { archiveView, listView, parentView, writtenBranch, type ArchiveRow } from './views.js';
 import {
   blockTask,
@@ -367,7 +369,7 @@ function repoHere({ cwd, paths, store }: Context, slug: string, repo: string, { 
 }
 
 function parent(context: Context, name: string) {
-  const ref = taskRef(context.cwd, name, context.store);
+  const ref = taskRefByKey(context, name);
   const { main } = ref;
   const tasks = findTasks(context.store);
   if (findNamedOfOneRepo(tasks, ref).length === 0) throw new Failure(`No task ledger has the slug ${ref.slug} in the repo at ${ref.main}.`, 1, 'no-such-task');
@@ -631,7 +633,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .option('--no-pr-check', 'do not ask GitHub about PRs, and so never mark a task done or give one a reviewState')
       .option(
         '--json',
-        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task that recorded the T3 Code thread it last ran in has "thread" and, when known, "environment", the T3 environment of that thread. A task whose session waits on the answer to a question box has "questionOpen", the time the box showed. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task elsewhere, on another machine, gets one too. A task has no reviewState when it is done or retired, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
+        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task that recorded the T3 Code thread it last ran in has "thread" and, when known, "environment", the T3 environment of that thread. A task whose session waits on the answer to a question box has "questionOpen", the time the box showed. A task whose start reservation expired before the start arrived has "startExpired": true, until the next start. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task elsewhere, on another machine, gets one too. A task has no reviewState when it is done or retired, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
       )
       .action(({ archived = false, label = [], prCheck }: { archived?: boolean; prCheck: boolean } & LabelOption) => {
         const labels = labelsOf(label);
@@ -651,6 +653,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
               ...listed(task, copies.get(task)?.name),
               ...(linkBase === undefined ? {} : { link: taskLink(linkBase, keyOf(task), task.slug) }),
               ...(task.host !== undefined && offlineNow.has(task.host) ? { hostOffline: true } : {}),
+              ...(isExpiredStart(task.ledger.location.start, runClock().now()) ? { startExpired: true } : {}),
               ...childrenField(task, all),
               ...(progress === undefined ? {} : { progress }),
             };
@@ -727,7 +730,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .addOption(new Option('--requires <requirement>', `what a machine must have to start the task, for the "- requires:" line: ${REQUIREMENT_HELP}; repeat it for each`).argParser(repeated))
     .option('--stack', 'make the worktree and branch at once, on top of the current branch')
     .option('--here', 'add a ledger to this linked worktree instead; prints no start line')
-    .option('--repo <path>', 'write the task for the repo that holds <path>')
+    .option('--repo <name>', 'write the task for the repo <name> names, ignoring case: its key, an old key, the last part of its key or its label, such as chrfalch/ledger; or for the checkout that holds a path, such as ~/repos/app, and where no checkout is, for the repo whose key that path is. A relative path needs ./ or ../: a bare folder name is a name')
     .option('--revive', 'use a slug that a retired task of this repo had; without it, such a slug is refused')
     .option('--json', JSON_HELP)
     .action((slug: string | undefined, options: TaskOptions) => show(createTask(context, slug, options), createdText));
@@ -1224,8 +1227,8 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       written(done, () => lines.join('\n'));
     });
 
-  const parentSlug = 'the parent task in this repo, or <slug>@<path> for the repo at <path>';
-  const childSlug = 'the child task, as <slug> or <slug>@<path>';
+  const parentSlug = 'the parent task in this repo, <slug>@<path> for the repo at <path>, or <slug>@<key> for the repo of that key, such as epic@github.com/acme/api';
+  const childSlug = 'the child task, as <slug>, <slug>@<path> or <slug>@<key>';
   const changeChildren = (slug: string, action: ParentAction, child?: string): void => {
     const change = changeParent(context, slug, action, child);
     const noneToStart = (from: string, blocked: Blocked[]): string =>
@@ -1293,13 +1296,13 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .command('order')
     .description('Set the order the child tasks of <slug> start in: name each of them once, first to last.')
     .argument('<slug>', parentSlug)
-    .argument('<child...>', 'each child task, as <slug> or <slug>@<path>; a retired child is left out')
+    .argument('<child...>', 'each child task, as <slug>, <slug>@<path> or <slug>@<key>; a retired child is left out')
     .option('--json', JSON_HELP)
     .action((slug: string, children: string[]) => show(orderChildren(context, slug, children), (done) => orderText(context, done)));
   treeGroup
     .command('depends')
     .description('Set the tasks <child> waits for: it starts only once each of them is retired. Name none to clear the list.')
-    .argument('<child>', 'the task that waits, as <slug> or <slug>@<path>')
+    .argument('<child>', 'the task that waits, as <slug>, <slug>@<path> or <slug>@<key>')
     .argument('[task...]', 'a task in the repo of <child>, <slug>@<path> for the repo at <path>, or <slug>@<address> for a repo by its address, such as api@github.com/acme/api')
     .option('--json', JSON_HELP)
     .action((child: string, tasks: string[]) => show(setDependencies(context, child, tasks), (done) => dependsText(context, done)));
@@ -1867,6 +1870,89 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         opened?.close?.();
       }
     });
+  const modelsGroup = program
+    .command('models')
+    .description(
+      'List the models of tools/models.json, check the agents, rules and notes of the ledger repo against it, and change both together (LLP 0006). Works on the ledger repo that holds the working folder, or the one --root names; one without tools/models.json exits 2. The deployed copies change only at the next deploy.',
+    );
+  const modelsCommand = (parent: Command, name: string, description: string, jsonHelp: string): Command =>
+    parent
+      .command(name)
+      .description(description)
+      .option('--root <dir>', 'the ledger repo to work on; by default the git checkout that holds the working folder')
+      .option('--json', jsonHelp);
+  const printDrift = (drift: Drift[]): void => {
+    if (drift.length > 0) exitCode = 1;
+    if (json) printJson({ drift }, drift.length > 0 ? driftText(drift) : undefined);
+    else print(drift.length > 0 ? driftText(drift) : 'ok');
+  };
+  modelsCommand(
+    modelsGroup,
+    'list',
+    'Print each current model, in registry order: its name, id, provider, price in USD per million tokens, and the agents whose model or engines name it.',
+    'print one JSON object: {"ok":true,"models":[{"name","id","provider","status","price","agents"}]}; "price" is {"input","output","cacheRead"} or null, and a retired model has "replacedBy", a name or null',
+  )
+    .option('--retired', 'add the retired models, and what replaced each')
+    .action(({ root, retired = false }: { root?: string; retired?: boolean }) => show({ models: listModels(readRegistry(modelsRoot(cwd, root)), retired) }, ({ models }) => modelsText(models)));
+  modelsCommand(
+    modelsGroup,
+    'check',
+    "Check the markdown against tools/models.json: each agent's file, frontmatter model and effort; each Codex wrapper's -m engines and description prefix; the rank table between the models:rank marker lines in notes/model-routing.md; the needs tags; and no retired model name or id in agents/, rules/ or notes/, but for notes/model-routing-rationale.md. Prints ok, or each drift as file:line: reason, and exits 1.",
+    'print one JSON object: {"ok":true,"drift":[]}, or {"ok":false,"error":"...","drift":[{"file","line","reason"}]} with exit 1; "line" is absent where what is missing has no line',
+  ).action(async ({ root }: { root?: string }) => printDrift(await checkModels(modelsRoot(cwd, root))));
+  const updateGroup = modelsGroup
+    .command('update')
+    .description(
+      'Change tools/models.json and rewrite the agents, rules and notes to match it: frontmatter, -m flags, the rank table, and the names a change moves. The new registry must load, or nothing is written. Then it runs ledger models check and exits with its code. Bad input exits 2.',
+    );
+  const updateCommand = (name: string, description: string): Command =>
+    modelsCommand(
+      updateGroup,
+      name,
+      description,
+      'print one JSON object: {"ok":true,"changed":[files],"drift":[]}, or with --dry-run {"ok":true,"dryRun":true,"changed":[files],"diff":"..."}; drift after the change gives {"ok":false,...} and exit 1',
+    ).option('--dry-run', 'print a unified diff of every file it would change, the registry too, and write nothing');
+  const runUpdate = async (root: string | undefined, dryRun: boolean | undefined, change: ModelsChange): Promise<void> => {
+    const result = await updateModels(modelsRoot(cwd, root), change, { dryRun: dryRun === true, today: runClock().today() });
+    const drift = result.dryRun ? [] : result.drift;
+    if (drift.length > 0) exitCode = 1;
+    if (json) printJson(result, drift.length > 0 ? driftText(drift) : undefined);
+    else print(updateText(result));
+  };
+  type UpdateOptions = { root?: string; dryRun?: boolean };
+  updateCommand('add', 'Add a current model, after --after or last of the current models, and render its rank row when it has --rank.')
+    .argument('<name>', 'the short name, which needs tags and deploy --models use, such as opus-5.5')
+    .requiredOption('--id <id>', 'the id the provider takes, such as claude-opus-5-5')
+    .requiredOption('--provider <provider>', 'anthropic, openai or google')
+    .option('--price <input,output,cacheRead>', 'USD per million tokens, such as 4,20,0.2; none for a model on a plan')
+    .option('--requires <tools>', 'the tools it needs, such as codex or antigravity,t3')
+    .option('--rank <cost,intelligence,taste>', 'its rank table row, such as 5,9,9; a taste of - shows —')
+    .option('--note <text>', 'the note of its rank row')
+    .option('--rank-needs <names>', 'needs tags of its rank row beyond its own name, such as t3')
+    .option('--after <name>', 'the model it follows in the registry, and so in the rank table')
+    .action((name: string, { root, dryRun, ...rest }: UpdateOptions & { id: string; provider: string; price?: string; requires?: string; rank?: string; note?: string; rankNeeds?: string; after?: string }) =>
+      runUpdate(root, dryRun, { kind: 'add', name, ...rest }),
+    );
+  updateCommand('price', "Set a current model's price, and the date of the prices.")
+    .argument('<name>', 'the current model')
+    .requiredOption('--price <input,output,cacheRead>', 'USD per million tokens, such as 4,20,0.2')
+    .option('--as-of <date>', 'the date of the prices, YYYY-MM-DD; by default today')
+    .action((name: string, { root, dryRun, price, asOf }: UpdateOptions & { price: string; asOf?: string }) => runUpdate(root, dryRun, { kind: 'price', name, price, asOf }));
+  updateCommand(
+    'retire',
+    "Retire a current model. Its agents, engines and defaults move to the replacement, and its name and id, as whole words, become the replacement's in agents/, rules/ and notes/, but for notes/model-routing-rationale.md. Its rank row goes.",
+  )
+    .argument('<name>', 'the current model to retire')
+    .requiredOption('--replaced-by <name>', 'the current model that takes its place')
+    .action((name: string, { root, dryRun, replacedBy }: UpdateOptions & { replacedBy: string }) => runUpdate(root, dryRun, { kind: 'retire', name, replacedBy }));
+  updateCommand('lane', "Change an agent's lane, and rewrite its frontmatter and, in its file only, the model or engine names the change moves.")
+    .argument('<agent>', 'the agent, as agents/<agent>.md names it')
+    .option('--model <name>', 'the current model its frontmatter names')
+    .option('--effort <effort>', 'its frontmatter effort, such as high; none removes the effort line')
+    .option('--engine <name>', 'a Codex wrapper only: the engine that takes the place of its first, in its -m flags and description prefix too')
+    .action((agent: string, { root, dryRun, model, effort, engine }: UpdateOptions & { model?: string; effort?: string; engine?: string }) =>
+      runUpdate(root, dryRun, { kind: 'lane', agent, model, effort, engine }),
+    );
   const serveCommand = program
     .command('serve')
     .description(

@@ -1,0 +1,249 @@
+// @ref LLP 0004#reservation-and-store-sync — every start reserves its task before it opens a T3 thread.
+import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { setLocationBullet } from './edit.js';
+import { fail, Failure } from './failure.js';
+import { isLiveStart, mayHaveThread, parseLedger, parseStart, startBlock, startText, takenOver, type Start, type StartParent } from './format.js';
+import { readRecordJson } from './record.js';
+import { runClock } from './run-io.js';
+import { readStorage } from './settings.js';
+import { readable, type LedgerStore } from './store.js';
+import { fetchedText, syncLedgers } from './sync.js';
+import * as t3Client from './t3-client.js';
+import { startMarker, type T3Failure } from './t3-client.js';
+import { otherMachineRecord, updateActive, type Context } from './write.js';
+
+/** The task a start reserves, in the backlog or active: a slug names one task in its repo. */
+export type StartTask = { repo: string; slug: string };
+
+/**
+ * `host` is the machine the start opens its thread on, `caller` the session or thread that starts it, and `parent` the
+ * parent run that starts it, if one does. `inPlace` is a start that goes on in the calling session, on this machine.
+ */
+export type ReserveOptions = { host: string; caller: string; parent?: StartParent; inPlace: boolean };
+
+/**
+ * `start` is the block that holds the task. A resume, or a takeover of a start that may have opened a thread, keeps the
+ * host that start was reserved for, which may differ from the one asked for. `pushed` is false only for git storage
+ * that could not push and keeps the block here, for an in-place start for which both the host asked for and the block's
+ * host are this machine; every other store is shared as it is written, so it counts as pushed. `starting` gives the
+ * other caller's live start.
+ */
+export type Reservation = { kind: 'reserved'; start: Start; pushed: boolean } | { kind: 'starting'; start: Start } | { kind: 'refused'; reason: string };
+
+/**
+ * `pending`: nothing is launched, because a launch of this start began less than 2 minutes ago and its thread is not
+ * found yet, or because other writers moved the block on 3 times during this launch; `refused`: the launching state could not be pushed, so nothing is launched.
+ */
+export type Launch = { kind: 'launched'; threadId: string; existing: boolean } | { kind: 'lost' } | { kind: 'expired' } | { kind: 'pending' } | { kind: 'refused'; reason: string } | T3Failure;
+
+export type LaunchOptions = { project: string; message: string; inPlace: boolean };
+
+export type Arrival = { kind: 'arrived'; start: Start } | { kind: 'mismatch'; start?: Start };
+
+/** The t3 calls a launch makes; tests give fakes. */
+export type StartT3 = Pick<typeof t3Client, 'startThread' | 'findStartThread'>;
+
+/** A start as its caller holds it: two takeovers share an id, so the caller tells them apart. */
+type Owner = Pick<Start, 'id' | 'caller'>;
+
+const START_MS = 10 * 60_000;
+/** Longer than t3's 60 s start timeout, so a launch still under way is never repeated. */
+const RELAUNCH_MS = 2 * 60_000;
+
+let syncMs = 15_000;
+
+/** For tests only: the time the push of a start has, in place of 15 s; gives the time it replaces. */
+export function limitStartSyncForTests(ms: number): number {
+  const replaced = syncMs;
+  syncMs = ms;
+  return replaced;
+}
+
+/** What a change of the start block gives back, and the block to write: absent leaves it as it is, null drops it. */
+type StartChange<T> = { result: T; start?: Start | null };
+
+/** Runs `change` on the task's start block as one update of its record, under the store's own lock. */
+function changeStart<T>(context: Context, { repo, slug }: StartTask, change: (start: Start | undefined, now: Date) => StartChange<T>): T {
+  let result: { value: T } | undefined;
+  const write = (text: string): string | undefined => {
+    const { result: value, start } = change(parseLedger(text).location.start, runClock().now());
+    result = { value };
+    if (start === undefined) return undefined;
+    return setLocationBullet(text, 'start', start === null ? undefined : startText(start)) ?? fail(`The ledger of ${slug} has no ## Location, so it holds no start.`);
+  };
+  if (context.store.active.has(repo, slug)) updateActive(context, { repo, name: slug }, write);
+  else context.store.backlog.update(repo, slug, write);
+  return result === undefined ? fail(`The ledger of ${slug} is gone.`) : result.value;
+}
+
+function storedStart(store: LedgerStore, { repo, slug }: StartTask): Start | undefined {
+  const stored = store.active.read(repo, slug) ?? store.backlog.read(repo, slug);
+  return stored === undefined ? undefined : parseLedger(stored.text).location.start;
+}
+
+const isOwnedBy = (start: Start, { id, caller }: Owner): boolean => start.id === id && start.caller === caller;
+
+/** `start` is `mine` still, or the takeover a merge made of it (record-merge.ts), which keeps another id. */
+const isStillMine = (start: Start, mine: Start): boolean => start.caller === mine.caller && (start.id === mine.id || start.expires === mine.expires);
+
+const newId = (): string => randomBytes(9).toString('base64url');
+
+const isThisMachine = ({ host, ownHosts }: LedgerStore, target: string): boolean => host === target || (ownHosts?.has(target) ?? false);
+
+const isGitStorage = ({ paths }: Context): boolean => readStorage(paths.home) === 'git';
+
+/**
+ * Commits and pushes the store by the deadline; the first line of why it could not, else undefined. The sync commits
+ * the start itself, by the deadline, as store.commit would wait for the clone lock without one.
+ */
+function pushStart({ paths }: Context): string | undefined {
+  try {
+    syncLedgers(paths, () => {}, { daily: true, quiet: true, deadline: Date.now() + syncMs });
+    return undefined;
+  } catch (error) {
+    if (!(error instanceof Failure)) throw error;
+    return `the start could not be pushed, so other machines cannot see it: ${error.message.split('\n')[0]}`;
+  }
+}
+
+/**
+ * Reserves `task` for a start, before any thread opens. The check and the write are one store update, so of two callers
+ * on one store only one reserves. Git storage then pushes it within 15 s; the rebase of a rejected push merges the start
+ * blocks (record-merge.ts), so a caller whose block lost to one pushed first is told that start is on.
+ */
+export function reserveStart(context: Context, task: StartTask, { host, caller, parent, inPlace }: ReserveOptions): Reservation {
+  const active = context.store.active.read(task.repo, task.slug);
+  const elsewhere = active === undefined ? undefined : otherMachineRecord(context.store, task.slug, active.text);
+  if (elsewhere !== undefined) return { kind: 'refused', reason: elsewhere };
+  const claimed = changeStart(context, task, (stored, now): StartChange<{ reservation: Reservation; before?: Start }> => {
+    if (stored !== undefined && isLiveStart(stored, now)) return { result: { reservation: stored.caller === caller ? { kind: 'reserved', start: stored, pushed: true } : { kind: 'starting', start: stored }, before: stored } };
+    const expires = new Date(now.getTime() + START_MS).toISOString();
+    const start = mayHaveThread(stored) ? takenOver(stored, { caller, parent, expires }) : startBlock({ id: newId(), state: 'reserved', host, caller, since: now.toISOString(), expires, parent });
+    if (!isDeepStrictEqual(parseStart(startText(start)), start)) fail(`No start was reserved for ${task.slug}: its host, caller and parent thread and environment must each be one word without commas, and its parent a repo key and slug.`, 2);
+    return { result: { reservation: { kind: 'reserved', start, pushed: true }, ...(stored === undefined ? {} : { before: stored }) }, start };
+  });
+  const { reservation, before } = claimed;
+  if (reservation.kind !== 'reserved' || !isGitStorage(context)) return reservation;
+  const mine = reservation.start;
+  const problem = pushStart(context);
+  const now = storedStart(context.store, task);
+  if (now === undefined) return { kind: 'refused', reason: `the start of ${task.slug} was removed while it was pushed` };
+  if (!isStillMine(now, mine)) return { kind: 'starting', start: now };
+  if (problem === undefined) return { kind: 'reserved', start: now, pushed: true };
+  if (inPlace && isThisMachine(context.store, host) && isThisMachine(context.store, now.host)) return { kind: 'reserved', start: now, pushed: false };
+  putBack(context, task, mine, before);
+  return { kind: 'refused', reason: problem };
+}
+
+/** The task's start block as the remote held it at the last fetch, for git storage; undefined where it held none. */
+function fetchedStart({ store, paths }: Context, { repo, slug }: StartTask): Start | undefined {
+  const stored = store.active.read(repo, slug) ?? store.backlog.read(repo, slug);
+  const text = stored === undefined ? undefined : fetchedText(paths, stored.location);
+  return text === undefined ? undefined : readable(() => readRecordJson(text, stored?.location ?? slug))?.start;
+}
+
+/**
+ * Undoes `written`, the block a refused start wrote, once a sync left it: back to `before` while the block is still
+ * exactly `written`. A takeover a merge made of an earlier start goes back to that start as the remote holds it, so its
+ * caller, parent link and expiry are its own again. A block someone else changed since is left as it is.
+ */
+function putBack(context: Context, task: StartTask, written: Start, before: Start | undefined): void {
+  const upstream = fetchedStart(context, task);
+  changeStart(context, task, (start, now) => {
+    if (start === undefined) return { result: undefined };
+    if (start.id === written.id) return { result: undefined, ...(isDeepStrictEqual(start, written) && !isDeepStrictEqual(before, written) ? { start: before ?? null } : {}) };
+    if (!isStillMine(start, written)) return { result: undefined };
+    return { result: undefined, start: upstream?.id === start.id ? upstream : { ...start, expires: now.toISOString() } };
+  });
+}
+
+function dropStart(context: Context, task: StartTask, owner: Owner): void {
+  changeStart(context, task, (start) => ({ result: undefined, ...(start !== undefined && isOwnedBy(start, owner) ? { start: null } : {}) }));
+}
+
+/** Records the thread of the start `id`, which exists whatever caller holds the start now; an arrived start stays arrived. */
+function recordThread(context: Context, task: StartTask, id: string, threadId: string, existing: boolean): Launch {
+  return changeStart(context, task, (start) => ({
+    result: { kind: 'launched', threadId, existing },
+    ...(start?.id !== id ? {} : { start: start.state === 'arrived' ? { ...start, thread: start.thread ?? threadId } : { ...start, state: 'launched', thread: threadId } }),
+  }));
+}
+
+/** Launch with `owner` again from the start: another launch of the caller moved it on, or a merge gave it another id. */
+type Again = { kind: 'again'; owner: Owner };
+
+/**
+ * Sets the start launching, with the time of this attempt, and pushes that before any thread opens, so a start that
+ * takes a crashed launch over looks for its thread. Only one launch moves it from `seen`, the block as the launch found
+ * it, so of two launches of one caller only one opens a thread. Undefined when the launch may go on: pushed, or not
+ * pushed but in place on this machine. A refused launch puts the block back as it was.
+ */
+function enterLaunching(context: Context, task: StartTask, owner: Owner, seen: Start, inPlace: boolean): Launch | Again | undefined {
+  type Written = { kind: 'lost' } | { kind: 'expired' } | Again | { kind: 'entered'; start: Start; before: Start };
+  const entered = changeStart(context, task, (start, now): StartChange<Written> => {
+    if (start === undefined || !isOwnedBy(start, owner)) return { result: { kind: 'lost' } };
+    if (!isLiveStart(start, now)) return { result: { kind: 'expired' } };
+    if (start.state !== seen.state || start.attempt !== seen.attempt) return { result: { kind: 'again', owner } };
+    const launching = startBlock({ ...start, state: 'launching', attempt: now.toISOString() });
+    return { result: { kind: 'entered', start: launching, before: start }, start: launching };
+  });
+  if (entered.kind !== 'entered') return entered;
+  if (!isGitStorage(context)) return undefined;
+  const written = entered.start;
+  const problem = pushStart(context);
+  const now = storedStart(context.store, task);
+  const goesOn = problem === undefined || (inPlace && isThisMachine(context.store, written.host));
+  if (now === undefined) return { kind: 'lost' };
+  if (isOwnedBy(now, owner) && now.attempt === written.attempt) {
+    if (now.thread !== undefined) return { kind: 'launched', threadId: now.thread, existing: true };
+    if (goesOn) return undefined;
+  } else if (isOwnedBy(now, owner)) return { kind: 'again', owner };
+  else if (!isStillMine(now, written)) return { kind: 'lost' };
+  else if (goesOn) return { kind: 'again', owner: { id: now.id, caller: owner.caller } };
+  putBack(context, task, written, entered.before);
+  return { kind: 'refused', reason: problem ?? 'the start could not be pushed' };
+}
+
+/** The first message, which names the start id as a token of its own, as the thread lookup and the arrival find it. */
+const withStartId = (message: string, id: string): string => (startMarker(id).test(message) ? message : `${message} #start:${id}`);
+
+/**
+ * Opens the thread of the reserved start `owner` in `project`, once. A start that launched already gives its thread.
+ * One left launching, by a crash or an unknown outcome, first looks for a thread created since it was first reserved
+ * whose first message names the id; with none, it launches again only once the last attempt began 2 minutes ago. An
+ * unknown outcome stays launching for the next start to resolve; a failed launch drops the reservation.
+ */
+export function launchStart(context: Context, task: StartTask, owner: Owner, options: LaunchOptions, t3: StartT3 = t3Client, tries = 3): Launch {
+  const { project, message, inPlace } = options;
+  type Found = Launch | { kind: 'launch'; start: Start } | { kind: 'look'; start: Start };
+  const found = changeStart(context, task, (start, now): StartChange<Found> => {
+    if (start === undefined || !isOwnedBy(start, owner)) return { result: { kind: 'lost' } };
+    if (!isLiveStart(start, now)) return { result: { kind: 'expired' } };
+    if (start.thread !== undefined) return { result: { kind: 'launched', threadId: start.thread, existing: true } };
+    return { result: start.state === 'reserved' ? { kind: 'launch', start } : { kind: 'look', start } };
+  });
+  if (found.kind === 'look') {
+    const looked = t3.findStartThread(project, owner.id, found.start.since);
+    if (looked.kind === 'found') return recordThread(context, task, owner.id, looked.threadId, true);
+    if (looked.kind !== 'none') return looked;
+    if (runClock().now().getTime() - Date.parse(found.start.attempt ?? found.start.since) < RELAUNCH_MS) return { kind: 'pending' };
+  } else if (found.kind !== 'launch') return found;
+  const stopped = enterLaunching(context, task, owner, found.start, inPlace);
+  // Each repeat needs another writer to have moved the block on; past a few, the next start resolves it.
+  if (stopped?.kind === 'again') return tries > 1 ? launchStart(context, task, stopped.owner, options, t3, tries - 1) : { kind: 'pending' };
+  if (stopped !== undefined) return stopped;
+  const launched = t3.startThread(project, withStartId(message, owner.id), { idempotencyKey: owner.id });
+  if (launched.kind === 'started') return recordThread(context, task, owner.id, launched.threadId, false);
+  if (launched.kind !== 'unknown') dropStart(context, task, owner);
+  return launched;
+}
+
+/** Marks the start `id` arrived, so it holds the task no longer; a task whose start is another, or none, is a mismatch. */
+export function markArrived(context: Context, task: StartTask, id: string): Arrival {
+  return changeStart(context, task, (start): StartChange<Arrival> => {
+    if (start?.id !== id) return { result: start === undefined ? { kind: 'mismatch' } : { kind: 'mismatch', start } };
+    const arrived: Start = { ...start, state: 'arrived' };
+    return { result: { kind: 'arrived', start: arrived }, start: arrived };
+  });
+}

@@ -28,30 +28,43 @@ also has `--stack`, or the work builds on the current branch, do not write the
 task. Reply in one line that `--start` cannot start a stacked task, because a
 new session starts only a backlog task, and stop. Otherwise write the
 task as the steps below say, but skip step 6 and its start line. Then run
-`/ledger:go <slug> --new-thread` with the Skill tool, and follow what it
-says. `<slug>` is the new task, or the parent task when the request needs
-one. Do not start the task or enter its worktree yourself before that run.
+`/ledger:go <slug>@<key> --new-thread` with the Skill tool, and follow what
+it says. `<slug>` is the new task, or the parent task when the request needs
+one. `<key>` is the key the script printed on the `repo:` line for that task.
+Do not start the task or enter its worktree yourself before that run.
 
 If the request clearly holds two or more parts that ship separately, as
 separate PRs or separate merges, it needs a parent task. Write the parent
 task's backlog ledger first, then the ledger of each child task, each with
-steps 1 to 5 and without `--stack`. The parent task's goal from step 2 also
-states the split and the order: each part, in the order they ship. Then
-attach each child task in that order: run
-`bin/ledger tree add <parent> <child>` from the ledger repo, as in step 5.
-Each child task you add goes after the ones before it. To change the order
-later, run `bin/ledger tree order <parent> <child>...` and name every child
-task, first to last. When a child task cannot start until another task is
-retired, run `bin/ledger tree depends <child> <task>...`. A task in another
-repository is `<slug>@<path>`, or `<slug>@<address>` such as
-`api@github.com/acme/api`. Never promote the parent task.
+steps 1 to 5 and without `--stack`. Add `--repo <repo>` to step 5 for the
+parent and for each child task. `<repo>` is the repo the operator named for
+it, such as `api` or `github.com/acme/api`. The task then lands in that repo,
+whatever folder this session is in. When the operator named no repo,
+`<repo>` is `.`, the repo of the checkout this session is in. If the script
+refuses the repo, it lists the repos it could mean. Ask the operator which
+one, and run step 5 again with it.
+The script prints the key of each task's repo on its `repo:` line. After
+each `@` below, `<key>` is that key, never the name the operator said: after
+an `@`, the script reads a key or a path, never a name. For a task written
+before, the key is in `bin/ledger list --json --no-pr-check`: the
+`currentRepo` of the task's row, or else its `repo`.
+The parent task's goal from step 2 also states the split and the order: each
+part, in the order they ship. Then attach each child task in that order: run
+`bin/ledger tree add <parent>@<key> <child>@<key>` from the ledger repo, as
+in step 5. Each child task you add goes after the ones before it. To change
+the order later, run `bin/ledger tree order <parent>@<key> <child>@<key>...`
+and name every child task, first to last. When a child task cannot start
+until another task is retired, run
+`bin/ledger tree depends <child>@<key> <task>@<key>...`. Never promote the
+parent task.
 Step 6 does not apply, except that a current ledger gets one decision that
 names the parent task, written with `ledger notes decide`. A current ledger is
 one that `ledger show` finds in the working directory of this session, outside
 the main checkout.
-Reply with `/ledger:go <parent>` as the start line: it starts the first child
-task. If the split shows up while you plan the current ledger's task, the Plan
-gate applies instead: the current task becomes the first child task of a new
+Reply with `/ledger:go <parent>@<key>` as the start line, with the `<key>` of
+the parent: it names the parent by its repo. It starts the first child task.
+If the split shows up while you plan the current ledger's task, the Plan gate
+applies instead: the current task becomes the first child task of a new
 parent task.
 
 1. Pick a short kebab-case slug for the task, such as `fix-login`.

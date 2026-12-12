@@ -259,47 +259,59 @@ project list, so the target cannot read the id first (project.ts:677-679)
 | `missing-project` | no checkout, and no clone into `reposFolder` is possible |
 | `failed` | `project add` or the clone failed, or a send got a named error (see "Sends"); gives the error, and for a send the attempt count |
 | `expired` | written by the target: the request was past its deadline, or less than 2 minutes were left, so it took no claim. The requester writes no result: it only reports `expired` when no claim has landed by the deadline plus the grace (see "Deadlines and reports") |
-| `unknown` | the outcome is not known: zero or one thread, or zero or one delivery, may exist |
+| `unknown` | the outcome is not known: zero or one thread, or zero or one delivery, may exist; for a start, only after a lookup that fails or cannot run |
 
 After `delivering`, a `move` result holds the outcome of `ledger task
 move`, which writes it: `moved`, `unsynced` (moved, but the store does
 not hold it yet), or a refusal with its reason (see "Moving an active
 task").
 
-A `thread start` that fails without a thread id gives `unknown`, not
-`failed`: the target cannot tell whether T3 made the thread. [inferred]
+A `thread start` that fails without a thread id gives no `failed`: the
+target cannot tell whether T3 made the thread [inferred]. Its claim stays
+`launching` for the lookup (see "At most once per start id"), as the
+shipped `launchStart` keeps such a block `launching` [observed].
 
-**At most once per start id.** A start id never launches two threads. It
-can launch none, or one that Ledger does not know of: a crash between `t3
-thread start` and the log write of its thread id gives `unknown`, and
-zero or one thread may exist. The operator decides.
+**At most once per start id.** A start id never launches two threads. The
+lock and the launch log below add to the shipped `start` block and its
+thread lookup (see "Reservation and store sync"); they do not replace
+them. A launch with no thread id back stays `launching`, and the lookup
+resolves it. The machine that launched it runs the lookup: the target for
+a mailbox start, this machine for a local start. Only a lookup that fails
+or cannot run leaves the start `unknown`: zero or one thread may exist,
+and the operator decides.
 
 1. **Lock.** The target takes a local lock for the request id, outside
    git, under `~/.claude/ledger-mailbox/`. `ledger serve` takes it, and so
    does `t3Client` for every launch or delivery it runs at once on this
    machine.
 2. **Launch log.** Under the lock, it reads a durable local launch log in
-   the same folder. It never launches an id that has a launch attempt in
-   the log. A path record alone (see "On the requester") is not an
-   attempt: it only says which way the id goes. The log is outside git, so a rewrite of the store's history cannot cause a second
-   launch.
+   the same folder. An id with a launch attempt in the log is never
+   launched as new: it goes to step 7. A path record alone (see "On the
+   requester") is not an attempt: it only says which way the id goes. The
+   log is outside git, so a rewrite of the store's history cannot make
+   this machine forget an attempt.
 3. **Deadline.** It checks the request's deadline again, right before the
    claim: after a start's clone and `project add`, and after the wait for
    the lock. When less than 2 minutes remain, it takes no claim: it writes
    `expired` and launches nothing.
-4. **Log.** It writes the id to the launch log and flushes it to disk,
-   before it pushes a claim.
+4. **Log.** It writes the attempt to the launch log and flushes it to
+   disk, before it pushes a claim.
 5. **Claim.** It writes the result `launching`, commits it, and pushes it
    fast-forward only. On a rejected push, it pulls, reads the result again,
    and goes on only if its own claim is still the one on the tip. Without a
    push that lands, it launches nothing.
 6. **Launch.** It runs `t3 thread start` and writes the thread id to the
-   log. Then it writes `launched` with the thread id and pushes it.
-7. **Restart.** No id is launched again. For each one:
-   - a `launching` claim with no log entry on this target is `unknown`;
-   - a log entry with no thread id is `unknown`;
-   - a log entry with a thread id but no `launched` result gets its
-     `launched` result, with that thread id.
+   log. Then it writes `launched` with the thread id and pushes it. With
+   no thread id back, the claim stays `launching`.
+7. **Restart and lookup.** For each `launching` claim with no `launched`
+   result:
+   - a log entry with a thread id gets its `launched` result, with that
+     thread id; it is never launched again;
+   - otherwise, with a log entry or none, this machine runs the lookup of
+     "Reservation and store sync". A found thread gets `launched`. With
+     none, it launches again, as a new attempt, once the last attempt
+     began at least 2 minutes ago. A lookup that fails or cannot run gives
+     `unknown`.
 
 One server runs per machine (serve.ts) [observed], and the lock also keeps
 out a local launch that runs at once.
@@ -440,17 +452,18 @@ that cannot take part. Other sections point here.
   to it shows `expired` after its deadline and the grace (see "Deadlines
   and reports"). Until then a start shows "waiting for <host>".
 - **Requester offline.** A requester whose push fails writes no request. A
-  start returns `refused`, except in place (below): its local `start`
-  block is dropped, and nothing launches. A message stays a pending
-  message record (see "Lost messages").
+  start returns `refused`, except in place (below): its `start` block goes
+  back to what it was before this start, and nothing launches (see
+  "Reservation and store sync"). A message stays a pending message record
+  (see "Lost messages").
 - **In place.** One start goes on offline: the target is this machine and
   the caller is in place. A push that fails does not refuse it. It goes on
   in place, with the reservation kept local and pushed later. R2 holds
   offline as `ledger go` does today. A start on another machine is still
   refused.
-- **A store that is not git.** It has no push. On one machine, a file lock
-  stands in for the push. A shared one, which `pushMove` supports, uses
-  that store's own lock, not "one machine".
+- **A store that is not git.** It has no push. The store's own lock is the
+  whole race, also for one that several machines share, which `pushMove`
+  supports (see "Reservation and store sync").
 
 **The MCP fallback.** `launchOn` stays for machines without `mailbox`. It
 finds the project by root, not by key:
@@ -589,16 +602,18 @@ Code derives the rest. Nothing comes from the caller's folder or project.
 | parent link | "Parent signal" |
 
 A new task is written to the store by repo key, with no checkout.
-`createTask` gains a store-only path for this. Some fields come from the
-model, as `/ledger:task` writes them today: the slug, goal, kind, labels and
-design references. They are the task's content. A slug that already exists
-in the repo is refused, as `task new` refuses it.
+`createTask` gains a store-only path for this, `createBacklogTask`. Some
+fields come from the model, as `/ledger:task` writes them today: the slug,
+goal, kind, labels and design references. They are the task's content. A
+slug that already exists in the repo is refused, as `task new` refuses it.
 
 `ledger task new` keeps writing backlog tasks and trees, now through the
-same store-only `createTask`, with `--repo <name>` resolved as in "Repo by
-name". `createTask` never reads the cwd. A `task new` that does not resolve
-to exactly one repo is refused. The refusal lists the candidate repos, and
-the command shows the repo question.
+same `createBacklogTask`, with `--repo <name>` resolved as in "Repo by
+name". `createBacklogTask` never reads the cwd. A `task new` that does not
+resolve to exactly one repo is refused. The refusal lists the candidate
+repos, and the command shows the repo question. `task new` prints the key
+the task is filed under, on a `repo:` line and as the `repo` field of
+`--json`. `<slug>@<key>` then names the task from any folder.
 
 Two callers change to match:
 - **task.md's tree step** passes `--repo`.
@@ -620,7 +635,7 @@ The result (`--json`) has one status per task:
 | `starting` | another start of this task is live; gives its host |
 | `asks` | gives an offer id and one question |
 | `refused` | gives a reason the operator can act on |
-| `unknown-start` | the task's last start is `unknown`; it exits 6, and the operator decides (see "Reservation and store sync") |
+| `unknown-start` | the task's last start is `unknown`: its thread lookup failed or could not run; it exits 6, and the operator decides (see "Reservation and store sync") |
 
 ### Where the work runs
 
@@ -724,9 +739,48 @@ The hits are merged into a set of repo keys:
   then asked, as a one-option question to confirm.
 - **None or several:** one question lists the matches, or every known repo
   when nothing matched. It never guesses.
-- **No `--repo`:** the same question.
+- **No `--repo`:** the same question. Until the start function ships,
+  `task new` without `--repo` inside a checkout uses that checkout; the
+  question comes with the start function.
 
 The question's options do not depend on the caller's project (rule 5).
+
+**Exact key.** A known key named exactly is the only hit: no other match
+counts. Keys that differ only in case all match, so they are several hits.
+
+**Address shape.** A name shaped like an address matches no last segment
+and no label. It holds a `:`, or a `/` after a first part with a dot, such
+as `git.example/tools`. A name with a dot and no `/`, such as `next.js`, is
+a plain name.
+
+**Paths.** `--repo` is a path when it is absolute, `.`, `..` or `~`, or
+starts with `./`, `../` or `~/`. `~` is HOME. A path names the checkout
+that holds it, and the task keeps that checkout as its `- main:`. A
+checkout wins over a known key equal to the path. Only where no checkout
+is does the path name the repo whose key or old key it is. That is how the
+path keys of other machines, which a refusal lists, are passed back. The
+path is normalised first, so `/work/app/.` is `/work/app`. A folder this
+process may not enter counts as no checkout. A checkout whose remote still
+has an old key is filed under the current key. Any other `--repo` is a
+name, never a folder of the cwd. `--repo ""` is refused, with the repos
+the store knows.
+
+**After `@`.** Names are for `--repo` alone. After the `@` of a task, the
+tree commands read a key: `add`, `remove`, `start`, `order`, `show`,
+`next`, `ready`, `run`, and `depends` for the task that waits. A path, a
+folder of the cwd, and text that is no known key keep the meaning they had
+before keys. Text that is a known key, ignoring case, names this machine's
+checkout of that repo: the one its host record names, else one a live
+ledger of the repo names. With neither, the command exits 6, and the key is
+never read as a folder. A key whose repo has no task of the slug fails as
+a missing task does, with the code `no-such-task`, and the refusal names
+the key. The command never goes on to a folder or to a task of another
+repo. Keys that differ only in case are refused. No name, label, last
+segment or old key is read after an `@`.
+
+**`ledger go` and dependencies.** `ledger go <slug>@<repo>` and the
+dependency values of `ledger tree depends` read the `@` as before: `go`
+takes a key, an old key or a path, and a dependency a path or an address.
 
 ### Machine
 
@@ -928,26 +982,150 @@ of the same repo key:
 
 ### Reservation and store sync
 
-Every start reserves before it launches, local starts too:
+Every start reserves before it launches, local starts too. The code is
+`tools/ledger/start-reservation.ts`: `reserveStart`, `launchStart` and
+`markArrived`.
 
 1. **Write.** It writes a `start` block on the task: start id, target host,
    caller, the parent link (when the caller is the parent run), state
    `reserved`, and an expiry of 10 minutes. A new task gets it in the same
-   store write.
-2. **Win.** It pushes the store synchronously, for at most 15 s.
-   - **A rejected push** (someone else pushed first): it pulls and reads
-     the task again. A live `start` of another caller wins, and this start
-     returns `starting`.
-   - **A push that fails for another reason, or a store that is not
-     git:** see "Offline and unreachable machines".
-3. **Launch.** It sets state `launching`, then runs `t3 thread start
-   --json`, then records the thread id with state `launched`. For another
-   machine, the target does this through the mailbox, and the requester
-   records the thread id from the result.
+   store write. The check and the write are one update under the store's
+   own lock: the clone lock, the file store's record lock, or a SQLite
+   transaction.
+   - **Another caller's live block:** the start returns `starting`, and
+     writes nothing.
+   - **The same caller's live block:** the start goes on with it.
+   - **An expired block:** a new block replaces it. An expired `launching`
+     or `launched` block is taken over instead. It keeps its id, state,
+     thread, host, `since` and `attempt`, and gets the new caller, parent
+     link and expiry. So the thread lookup and the idempotency key still
+     match the first attempt.
+   - **A task active on another machine:** the start returns `refused`,
+     as only that machine changes its record.
+   A resume or a takeover keeps the host the block names, which may differ
+   from the host asked for.
+2. **Win.** Git storage commits and syncs synchronously, by one deadline
+   15 s away. The deadline bounds the lock waits, gh, and every git call of
+   the commit, fetch, rebase and push. It does not bound a few local steps:
+   the clone check at the start, the check of the outgoing commits, and the
+   status file and ref update after a push that landed. Those two keep
+   their own 5 s lock wait, so a push that landed can still be reported as
+   failed when one of them times out, as when the push timed out before git
+   confirmed it. That is safe: the start is refused and its block put back
+   here, so it opens no thread, and the next sync pushes the undo. Then it
+   reads the task again.
+   - **A rejected push** (someone else pushed first): the rebase merges the
+     two `start` blocks (below). When the block left belongs to another
+     caller, this start returns `starting`. A block that the merge made a
+     takeover of this start (same caller and expiry, the older id) is this
+     start's, and its launch looks for that id's thread.
+   - **A push that fails for another reason** (network, timeout, a push
+     still rejected after its tries): a start in place keeps its block and
+     goes on, as `ledger go` does offline, when both the host asked for and
+     the block's host are this machine. The next sync pushes the block. Any
+     other start returns `refused`, and the block goes back to what it was
+     before this start: a fresh block is dropped, a takeover is undone, and
+     a resumed block stays as it was. A takeover the merge made goes back to
+     the earlier start as the remote holds it, with its own caller, parent
+     link and expiry.
+   - **A store that is not git:** the store's own lock is the whole race.
+     That also holds for a file or SQLite store that several machines
+     share, so no store counts as one machine. A file lock names the host
+     that took it, as `os.hostname()` gives it; a lock of another host is
+     waited for, never taken over because its pid is not running here.
+     Known limit: macOS can rename a machine on the network (`Mac.local`
+     becomes `Mac-2.local`). A lock its own process left before the rename
+     then looks foreign. A short lock is still taken over after a minute, but
+     the clone lock and the repair lock, kept while their process runs, must
+     be deleted by hand, as the wait message says. The ledger's own host
+     name would not help: `settings.ts` imports `lock.ts`, `readHost` reads
+     the settings file, and without a `host` setting it is the label of the
+     same host name.
+3. **Launch.** It sets state `launching` with `attempt`, the time the
+   launch began, and syncs that by the same 15 s deadline before t3 runs.
+   So a start that takes a crashed launch over sees `launching`, and looks
+   for the thread. When that push fails, a start in place on this machine
+   goes on; any other returns `refused`, puts the block back and launches
+   nothing. The move to `launching` must find the block as the launch read
+   it, state and attempt, and after the sync the block must hold the
+   attempt it wrote. So of two launches of one caller at once only one
+   opens a thread; the other starts over, and finds the thread or returns
+   `pending`. A launch that other writers move on 3 times also returns
+   `pending`, and the next start resolves the block. When the sync's merge
+   turned the start into a takeover of an earlier one, the launch goes on
+   with that start's id. Then it runs `t3 thread start --json`, and
+   records the thread id with state `launched`. Recording a thread never
+   lowers the state: an arrived block only gains the thread id. The first
+   message carries `#start:<id>` as a token of its own; a message that
+   holds the marker glued to a word gets one appended.
+   `--idempotency-key <id>` is passed only when the installed t3 lists it
+   in `thread start --help`. An unknown outcome stays `launching`. A
+   failed launch drops the block. Only the caller the block names launches
+   or drops it, as two takeovers share an id; an arrival matches the id
+   alone, as the arriving thread is another caller. For another machine,
+   the target launches through the mailbox, and the requester records the
+   thread id from the result.
 4. **No thread id back.** If the launch gives no thread id (a crash or a
-   timeout), the state becomes `unknown`, as in "At most once per start
-   id". Nothing launches it again, so no outcome opens two threads. The
-   start reports `unknown`, and the operator decides.
+   timeout), the next start of the task takes the block over once it
+   expires, and first looks for its thread. `t3 thread list` gives no first
+   message. So the lookup shows every message of each thread of the target
+   project created since 5 minutes before the block's `since`, which allows
+   for clocks that differ. `thread show --messages <n>` gives the latest n,
+   so n is the thread's `itemCount` plus 100, for messages that land
+   between the list and the show, or 10000 when t3 gives no count. It
+   looks for `#start:<id>` in any message shown, not only the first: a
+   later message that quotes the id can only make it record a thread and
+   launch nothing, never launch twice.
+   - **Found:** it records that thread and launches nothing.
+   - **None:** it launches again, as a new attempt, once the last attempt
+     began at least 2 minutes ago, longer than t3's 60 s start timeout.
+     Before that it returns `pending` and launches nothing.
+   - **The lookup fails:** it launches nothing, and the block stays
+     `launching`.
+
+   The lookup runs on the machine that launched the thread, as each `t3`
+   sees only its own machine's threads: this machine for a local start,
+   the target for a mailbox start (see "At most once per start id").
+
+   So no outcome opens two threads, with one known edge: an offline start
+   in place whose reservation was never committed can later launch over a
+   crashed `launching` block it never saw, as the merge keeps the live
+   block. It is the offline case of R2. The guards are the store lock, the
+   launch log (see "At most once per start id") and the lookup. The lookup
+   only covers a crash before the thread shows up (see child 0 in "Left to
+   the children"). The idempotency key stays optional: it is passed only
+   when the installed `t3` lists it, and nothing depends on it.
+
+The block is one Location line, `- start: <id> <state> on <host> by
+<caller> since <time>, expires <time>`, then `, attempt <time>`,
+`, parent <repo key>/<slug> <thread>@<environment>` and `, thread <thread>`
+when it has them. The record keeps it as `start`. A block holds the task
+while it is `reserved`, `launching` or `launched` and not expired.
+
+When both machines changed the block, the record merge (`mergeRecords`)
+keeps:
+- **one start id:** the later state (reserved, launching, launched,
+  arrived), with a thread id from either side;
+- **two start ids, one live:** the live block. When the live block is
+  still `reserved` and the other is an expired `launching` or `launched`
+  block, the live one takes it over: the expired block's id, state, host,
+  thread, `since` and `attempt`, with the live block's caller, parent link
+  and expiry. So a clone that had not seen that block cannot erase the id
+  its thread is found by. A live `launching` or `launched` block is never
+  taken over, as it may have a thread of its own.
+- **two start ids, both or neither live:** a `launching` or `launched`
+  block over one that is not; else the upstream block, which is pushed
+  already.
+
+No merge replaces a block that may have opened a thread with one that
+cannot have.
+
+So the loser of a push race sees the winner once its rebase is done.
+
+**Known limit.** A task still kept as Markdown from before task records
+cannot merge: two machines that each add a `start` line to it make a
+conflict the sync refuses, so it stops for a person rather than open two
+threads.
 
 A reservation counts as absent only when all three hold:
 
@@ -957,17 +1135,18 @@ A reservation counts as absent only when all three hold:
 - the store holds no claim for its start id, and no result other than
   `expired`.
 
-So the expiry check reads the result records too. A matching `expired`
-result alone releases the reservation, even before its expiry. Whoever reads the
-reservation next applies this, lazily. `ledger list` shows "start
-expired" until the next start. No process sweeps it.
+The shipped check (#308, `isLiveStart` in format.ts) reads the block
+alone [observed]; child 0 adds the result records. So a matching
+`expired` result alone releases the reservation, even before its expiry.
+Whoever reads the reservation next applies this, lazily. `ledger list`
+shows "start expired" until the next start, and its `--json` gives
+`"startExpired": true`. No process sweeps it.
 
-A `launching` start or claim past its expiry is reported as `unknown`.
-`launching` and `unknown` stay until the operator acts. An ordinary start
-of a task whose start is `unknown` does not take over. It stops with exit
-6 and the status `unknown-start`, and tells the operator to decide. An
-operator choice may take over an `unknown` start, with a new start id
-(see child 1 in "Left to the children").
+A start is `unknown` only when the lookup in step 4 fails or cannot run:
+zero or one thread may exist. Such a start launches nothing. It stops
+with exit 6 and the status `unknown-start`, and tells the operator to
+decide. An operator choice may take over an `unknown` start, with a new
+start id (see child 1 in "Left to the children").
 
 ### Parent run
 
@@ -1234,8 +1413,8 @@ parent link, offer id, start id or start line.
 ## Child tasks and build order
 
 Build order: 0 and 1 are built in parallel; 0 merges after 1, as its
-reservation check reads child 1's `start` block. Then 3, 4, 2 and 5, in
-that order.
+reservation check reads child 1's `start` block. That block shipped in
+#308, so this is met. Then 3, 4, 2 and 5, in that order.
 
 Every decision above belongs to exactly one child. Each child updates the
 parts of LLP 0000 that it changes. It also updates the LLP 0001 entries
@@ -1270,10 +1449,10 @@ its own threads", and the send guard in "Who the operator is":
 - pickup in `ledger serve`, with the checks in "Trust" and the local `t3`
   CLI;
 - at most once: the lock, the launch log, the deadline check, the
-  fast-forward claim, `unknown`, the restart, and the requester's path
-  record;
+  fast-forward claim, the restart, the shipped lookup run on the target
+  with `unknown` when it fails, and the requester's path record;
 - the lock and the launch log in child 1's `t3Client` launch path on this
-  machine;
+  machine, added to the shipped `start` block and lookup (#308);
 - sends: message ids, `sending`, attempts, the named errors, and the
   receipt check;
 - deadlines, `expired`, the grace, and the reports by the requester's
@@ -1301,21 +1480,23 @@ lands and its writers are on, those paths use the MCP fallback.
 **1. task-start-no-relay** (goal rewritten):
 
 - `startTask`, its targets and its result;
-- the store-only `createTask` for `task start --new` and for `task new`
-  trees, with `--repo <name>`;
+- the store-only `createBacklogTask` for `task start --new` and for
+  `task new` trees, with `--repo <name>`;
 - repo by name: keys, segments, aliases and labels;
-- the reservation, the `start` block, and the store sync;
-- `ledger task arrive`, the first message with its start id, and the
-  resume path;
+- the reservation, the `start` block, and the store sync: shipped (#308),
+  in tools/ledger/start-reservation.ts;
+- `ledger task arrive` and the resume path, on the first message with its
+  start id and `markArrived`, which shipped (#308);
 - the removal of T3's note before the prompt hook matches a line (see
   "T3's note");
 - "Where the work runs", with its parent exclusions, and a typed `go` as a
   start;
 - public `ledger go` and `ledger task go` through `startTask`;
-- `t3Client` on this machine;
+- `t3Client` on this machine: the module shipped (#308,
+  tools/ledger/t3-client.ts), and nothing calls it yet;
 - "Hooks add values";
-- `createTask` without the cwd, task.md's tree step with `--repo`, and
-  go.md's `new:` branch through `startTask`;
+- `createBacklogTask` without the cwd, task.md's tree step with `--repo`,
+  and go.md's `new:` branch through `startTask`;
 - go.md's `--new-thread` text, for launches on this machine.
 
 It removes the relayed message only for launches on this machine. Remote
@@ -1417,20 +1598,28 @@ not a decision here.
     push-latency bound is the only guard today;
   - a move that finishes on the owner after `startTask` returned
     `refused` with reason `unknown`, and the second move request a new
-    start then writes.
+    start then writes;
+  - when the target runs the lookup for its own `launching` claim, and
+    how a new attempt fits the request's deadline;
+  - how a takeover of an expired mailbox start asks the target for the
+    lookup: the takeover keeps the start id, which is also the request id;
+  - the lookup only covers a crash before the thread shows up, and nothing
+    depends on the optional idempotency key: whether the lock, the launch
+    log and the 2-minute wait cover the rest.
 - **Child 1:**
   - Until child 3 ships `project add` by root, child 1's local launch
     keeps today's key-based project lookup. So it never launches by a path
     that could resolve to a parent project.
   - The reservation's push and the re-read after a rejected push. Two
-    callers on different store views must not both launch.
+    callers on different store views must not both launch. Shipped
+    (#308).
   - A crash between each pair of the reservation states (`reserved`,
-    `launching`, `launched`, arrived).
+    `launching`, `launched`, arrived). Shipped (#308).
   - An operator choice may take over an `unknown` start, with a new start
     id.
   - A launched thread that never arrived gets a fresh `#start:` message.
   - The in-place case and the store that is not git, in "Offline and
-    unreachable machines", as tests.
+    unreachable machines", as tests. Shipped (#308).
 - **Child 2:**
   - the offer file's life: expiry, a superseded offer, two answers at once;
   - an answered offer that is finished after a crash.

@@ -55,6 +55,7 @@ export type Location = {
   thread?: string;
   environment?: string;
   startedBy?: string;
+  start?: Start;
   /** Since when the session that holds the claim waits on the operator's answer to a question box. */
   questionOpen?: string;
   pr?: string;
@@ -143,6 +144,72 @@ export function parseClaim(text: string): Claim | undefined {
 }
 
 export const claimText = ({ session, since, active }: Claim): string => `session ${session} since ${since}, active ${active}`;
+
+/** In the order a start goes through them; a merge keeps the later one (LLP 0004, "Reservation and store sync"). */
+export const START_STATES = ['reserved', 'launching', 'launched', 'arrived'] as const;
+export type StartState = (typeof START_STATES)[number];
+
+/** The parent run that reserved a start: the parent's repo key and slug, and its T3 thread and environment. */
+export type StartParent = { repoKey: string; slug: string; thread: string; environment: string };
+
+/**
+ * A start's reservation of its task, so that two callers never both open a thread. `host` is the machine it opens the
+ * thread on. `since` is when the start id was first reserved, which a takeover keeps for the thread lookup; `expires`
+ * is 10 minutes after the latest reservation or takeover; `attempt` is when the latest launch began. `thread` is the T3
+ * thread once launched. Times are as toISOString writes them.
+ */
+export type Start = { id: string; state: StartState; host: string; caller: string; since: string; expires: string; attempt?: string; parent?: StartParent; thread?: string };
+
+const START =
+  /^([A-Za-z0-9_-]+) (reserved|launching|launched|arrived) on ([^\s,]+) by ([^\s,]+) since ([^\s,]+), expires ([^\s,]+)(?:, attempt ([^\s,]+))?(?:, parent (\S+)\/([^\s/,]+) ([^\s@,]+)@([^\s,]+))?(?:, thread ([^\s,]+))?$/;
+
+const isIsoText = (text: string): boolean => !Number.isNaN(Date.parse(text)) && new Date(text).toISOString() === text;
+
+export const startText = ({ id, state, host, caller, since, expires, attempt, parent, thread }: Start): string =>
+  [
+    `${id} ${state} on ${host} by ${caller} since ${since}, expires ${expires}`,
+    ...(attempt === undefined ? [] : [`attempt ${attempt}`]),
+    ...(parent === undefined ? [] : [`parent ${parent.repoKey}/${parent.slug} ${parent.thread}@${parent.environment}`]),
+    ...(thread === undefined ? [] : [`thread ${thread}`]),
+  ].join(', ');
+
+/** The value of a `- start:` bullet, as startText writes it; undefined for any other text. */
+export function parseStart(text: string): Start | undefined {
+  const [, id, state, host, caller, since, expires, attempt, repoKey, slug, parentThread, environment, thread] = START.exec(text) ?? [];
+  if (id === undefined || !isIsoText(since) || !isIsoText(expires) || (attempt !== undefined && !isIsoText(attempt))) return undefined;
+  if (repoKey !== undefined && (!isRepoKeyShape(repoKey) || !isReadableSlug(slug))) return undefined;
+  return {
+    id,
+    state: state as StartState,
+    host,
+    caller,
+    since,
+    expires,
+    ...(attempt === undefined ? {} : { attempt }),
+    ...(repoKey === undefined ? {} : { parent: { repoKey, slug, thread: parentThread, environment } }),
+    ...(thread === undefined ? {} : { thread }),
+  };
+}
+
+/** A start that holds its task: not arrived, and not expired. Expiry is lazy: no process clears an expired block. */
+export const isLiveStart = (start: Start | undefined, now: Date): boolean => start !== undefined && start.state !== 'arrived' && now.getTime() < Date.parse(start.expires);
+
+/** A start that may have opened a thread: a takeover keeps its id, so the thread lookup and the idempotency key still match it. */
+export const mayHaveThread = (start: Start | undefined): start is Start => start?.state === 'launching' || start?.state === 'launched';
+
+/** `start` without the optional fields it leaves undefined, so it equals the block read back from its line. */
+export const startBlock = ({ attempt, parent, thread, ...start }: Start): Start => ({
+  ...start,
+  ...(attempt === undefined ? {} : { attempt }),
+  ...(parent === undefined ? {} : { parent }),
+  ...(thread === undefined ? {} : { thread }),
+});
+
+/** `old`, an expired start that may have opened a thread, taken over by the caller of `by`: its id, state, host, thread and times go on. */
+export const takenOver = (old: Start, { caller, parent, expires }: Pick<Start, 'caller' | 'parent' | 'expires'>): Start => startBlock({ ...old, caller, parent, expires });
+
+/** A start that expired before it arrived, which `ledger list` shows until the next start replaces it. */
+export const isExpiredStart = (start: Start | undefined, now: Date): boolean => start !== undefined && start.state !== 'arrived' && !isLiveStart(start, now);
 
 const QUESTION_OPEN = /^open since (\S+)$/;
 
@@ -349,15 +416,16 @@ function unquoted(value: string): string {
 
 /**
  * A `- main:` value, without the note in parentheses people add at its end: all from its first ` (`, notes in notes too.
- * The whole value stays when it is a folder on disk, as `engine (legacy)` can be. Backticks around the path are dropped
- * first, and a lone one at either end or before the note, as a code span cut short leaves; ~ is `home`. A relative
- * path, such as `.`, names no main.
+ * The whole value stays when it is the absolute path of a folder on disk, as `engine (legacy)` can be. Backticks around
+ * the path are dropped first, and a lone one at either end or before the note, as a code span cut short leaves; ~ is
+ * `home`. A relative path, such as `.`, names no main, and is never looked up: it would be read against the folder the
+ * process runs in.
  */
 function mainPath(raw: string, home: string | undefined): Pick<Location, 'main' | 'relativeMain'> {
   const saved = unquoted(raw).replace(/^`|`$/g, '');
   const value = absoluteMain(saved, home) ?? saved;
   const bare = value.replace(/\s+\(.*\)$/, '').replace(/`$/, '');
-  const main = bare === value || !isMissing(value) ? value : bare;
+  const main = bare === value || (path.isAbsolute(value) && !isMissing(value)) ? value : bare;
   if (path.isAbsolute(main)) return { main };
   return /^~(\/|$)/.test(main) ? {} : { relativeMain: main };
 }
@@ -394,6 +462,7 @@ function parseLocation(plain: string[], range: number[], home: string | undefine
       const [, slug, main] = REF.exec(value) ?? [];
       if (slug !== undefined) location.parent = { slug, ...(main === undefined ? {} : { main }), line: index };
     } else if (name === 'claim') location.claim ??= parseClaim(value);
+    else if (name === 'start') location.start ??= parseStart(value);
     else if (name === 'question') location.questionOpen ??= parseQuestionOpen(value);
     else if (name === 'status' && bullet === undefined) {
       const status = parseStatus(value);

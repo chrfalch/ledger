@@ -569,7 +569,7 @@ test('the short forms go, list and show take the arguments and options of their 
 test('ledger task new, show, list, park, unpark, go, retire and archive take a task from the backlog to the archive', (t) => {
   const { h, app } = writable(t, { realGit: true });
   const file = backlogLedger(h, app, 'fix-login');
-  assert.equal(ok(ledger(h, app, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.')), `ledger:  ${file}\nstatus:  backlog\nstart:   /ledger:go fix-login\n`);
+  assert.equal(ok(ledger(h, app, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.')), `ledger:  ${file}\nstatus:  backlog\nrepo:    ${repoKeyOf(app)}\nstart:   /ledger:go fix-login\n`);
 
   const shown = ok(ledger(h, app, 'task', 'show', 'fix-login'));
   assert.match(shown, /Users cannot log in\./);

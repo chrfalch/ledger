@@ -15,7 +15,7 @@ import { parseHostRecord, type HostRecord } from './hosts.js';
 import { isRepoKeyShape } from './format.js';
 import { isLabel } from './labels.js';
 import { holdLock, lockHolder } from './lock.js';
-import { ledgerBin, ledgerPaths } from './paths.js';
+import { ledgerBin, ledgerPaths, samePath } from './paths.js';
 import { reviewStateOf } from './review-state.js';
 import { HTTPS_PORT, hubHost, readHubPort, readServeHub, readStorage, validHost, type ServeHub } from './settings.js';
 import { sqliteFile } from './sqlite-store.js';
@@ -40,6 +40,8 @@ const MAX_BODY_BYTES = 16 * 1024;
 const LIST_ARGS = ['list', '--archived', '--json', '--no-pr-check'];
 const PULL_ARGS = ['store', 'pull', '--json'];
 const HOSTS_ARGS = ['hosts', '--json'];
+/** The read that says what the folder `folder` holds now: the main checkout there and the key of its repo. */
+const sessionArgs = (folder: string): string[] => ['session', '--json', '--', folder];
 
 export type CliRun = { code: number; stdout: string; stderr: string };
 /** A `read` only reads, such as `ledger list`, and so must not push; any other command is a `write`. */
@@ -90,8 +92,6 @@ export type ChangeOptions = {
   activityHome?: string;
   /** With it, hello and snapshot carry `machines`, the host record of each machine, read with ledger hosts --json at each load of the list. */
   machines?: boolean;
-  /** The host label of this machine, which the boards name as the machine of each running task not on another machine. */
-  thisHost?: string;
 };
 
 export type LedgerServer = {
@@ -122,6 +122,11 @@ export type ServerOptions = {
   webDist?: string | PageBuild;
   /** With it, the server listens on a second port, the hub port, for Tailscale Serve. */
   hub?: HubListener;
+  /**
+   * The host label of this machine. The boards name it as the machine of each running task not on another machine, and
+   * its host record names the checkout of a repo that no live task of it names here, where a task of it is written.
+   */
+  thisHost?: string;
 };
 
 /**
@@ -381,7 +386,7 @@ function mergedWrites({ slug, main, stage }: PolledTask & { main: string }): str
   return [...(stage === 'pr' ? [['notes', 'stage', 'pr', 'pass', `--task=${ref}`, '--json']] : []), ['task', 'done', '--json', '--', ref]];
 }
 
-type Background = { cli: (args: string[], kind: CliKind) => Promise<CliRun>; broadcast: (event: string, data: unknown) => void; signal: AbortSignal };
+type Background = { cli: (args: string[], kind: CliKind) => Promise<CliRun>; broadcast: (event: string, data: unknown) => void; signal: AbortSignal; thisHost?: string };
 
 type Shown = { tasks: unknown[]; boards?: Record<string, TaskBoard>; machines?: HostRecord[] };
 type Snapshot = Shown & { version: number };
@@ -406,8 +411,8 @@ const unfollowed: Followed = { snapshot: () => undefined, loaded: () => Promise.
  * the task done, until done goes through, and sends each try as `write`. Stops every timer, watcher and write once `signal` aborts.
  */
 function followChanges(
-  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, firstPrPollMs = prEveryMs, debounceMs = DEBOUNCE_MS, watchPath = watchPaths, schedule = scheduleTimeout, boardSources, activityHome, machines: readsMachines = false, thisHost }: ChangeOptions,
-  { cli, broadcast, signal }: Background,
+  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, firstPrPollMs = prEveryMs, debounceMs = DEBOUNCE_MS, watchPath = watchPaths, schedule = scheduleTimeout, boardSources, activityHome, machines: readsMachines = false }: ChangeOptions,
+  { cli, broadcast, signal, thisHost }: Background,
 ): Followed {
   const timers = new Set<() => void>();
   const watchers: { close(): void }[] = [];
@@ -1086,7 +1091,7 @@ async function sendPage(response: ServerResponse, page: PageBuild): Promise<void
  * Takes the lock at `lockPath` and serves the tasks over HTTP on 127.0.0.1, each read through `run`, at most four at once;
  * with `hub`, on its port too. Fails, with the lock left as it was, while another live process holds it.
  */
-export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIVE_MS, changes, webDist, hub }: ServerOptions): Promise<LedgerServer> {
+export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIVE_MS, changes, webDist, hub, thisHost }: ServerOptions): Promise<LedgerServer> {
   mkdirSync(path.dirname(lockPath), { recursive: true });
   const lock = holdLock(lockPath, { port, hubPort: hub?.port } satisfies ServerPorts);
   if (!('release' in lock)) {
@@ -1150,7 +1155,47 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
   /** The key a row's repo has now: a renamed repo's rows keep their old key as `repo`. */
   const currentKey = ({ repo, currentRepo }: Record<string, unknown>): unknown => currentRepo ?? repo;
 
-  /** The task as its writes name it: by its main checkout, the `main` of its live row in `ledger list`, as followChanges names it. */
+  /** Every key the rows of `tasks` show the repo with the key `repo` by: that key, the key it is an old key of, and each old key of that one. */
+  const keysOfRepo = (tasks: unknown[], repo: string): Set<unknown> => {
+    const rows = tasks.filter(isRecord);
+    const now = currentKey(rows.find((row) => row.repo === repo) ?? { repo });
+    return new Set([repo, now, ...rows.filter((row) => currentKey(row) === now).map((row) => row.repo)]);
+  };
+
+  /**
+   * The checkout this machine's host record names for the repo with the key `repo`; undefined without one, or without the
+   * host label of this machine. A record can be older than what its folder holds now, so the folder counts only while
+   * ledger session finds a main checkout there whose key is one the rows of `tasks` show that repo by; else 409.
+   */
+  const recordedMain = async (repo: string, tasks: unknown[]): Promise<string | undefined | Refusal> => {
+    if (thisHost === undefined) return undefined;
+    let folder: string | undefined;
+    try {
+      const repos = machinesOf(await cli(HOSTS_ARGS, 'read')).find(({ host }) => host === thisHost)?.repos;
+      folder = repos !== undefined && Object.hasOwn(repos, repo) ? repos[repo] : undefined;
+    } catch (error) {
+      return { status: 502, error: messageOf(error) };
+    }
+    if (folder === undefined) return undefined;
+    const args = sessionArgs(folder);
+    let ran: CliRun;
+    try {
+      ran = await cli(args, 'read');
+    } catch (error) {
+      return { status: 502, error: `Could not run ${commandOf(args)}: ${messageOf(error)}` };
+    }
+    if (ran.code === NEEDS_OPERATOR) return operatorRefusal(args, ran);
+    if (ran.code !== 0) return { status: 502, error: exitText(args, ran) };
+    const { main, repo: held } = jsonObject(ran.stdout);
+    if (typeof main === 'string' && samePath(main, folder) && keysOfRepo(tasks, repo).has(held)) return folder;
+    return { status: 409, error: `This machine's host record names ${folder} as its checkout of the repo ${repo}, but that folder is no main checkout of that repo now, so no task of it is written there.` };
+  };
+
+  /**
+   * The task as its writes name it: by its main checkout, the `main` of its live row in `ledger list`, as followChanges
+   * names it; for a task whose rows name none, as a task written by repo name names none, the checkout this machine's
+   * host record names for its repo, while it is one of that repo (recordedMain).
+   */
   const writeTarget = async (named: TaskName): Promise<Target | Refusal> => {
     const args = showArgs(named);
     let shown: CliRun;
@@ -1174,15 +1219,21 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
     }
     const mains = mainsOf(live);
     const [main, other] = mains;
-    if (main === undefined) return { status: 409, error: `${slug} in the repo ${repo} has no checkout on this machine, so it cannot be changed here.` };
     if (other !== undefined) return { status: 409, error: `${slug} in the repo ${repo} is listed with the checkouts ${mains.join(' and ')}, so which one to write is unclear.` };
+    const checkout = main ?? (await recordedMain(repo, tasks));
+    if (checkout === undefined) return { status: 409, error: `${slug} in the repo ${repo} has no checkout on this machine, nor does this machine's host record name one, so it cannot be changed here.` };
+    if (typeof checkout !== 'string') return checkout;
     // Under the old keys too: task discard looks for the slug under every key of the repo.
     const keys = new Set(live.map(currentKey));
     const places = liveRows(tasks, (task) => task.slug === slug && keys.has(currentKey(task))).map((task) => task.place);
-    return { repo, slug, main, places };
+    return { repo, slug, main: checkout, places };
   };
 
-  /** The one main checkout on this machine that the live tasks of the repo with the key `repo` name, where a new task of it is written. */
+  /**
+   * The one main checkout on this machine that the live tasks of the repo with the key `repo` name, where a new task of it
+   * is written; when they name none here, as a task written by repo name names none, the one this machine's host record
+   * names for the key, while it is one of that repo (recordedMain).
+   */
   const repoMain = async (repo: string): Promise<string | Refusal> => {
     const tasks = await listed();
     if (!Array.isArray(tasks)) return tasks;
@@ -1191,10 +1242,12 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
     // The main of a task on another machine is a path there.
     const mains = mainsOf(rows.filter((task) => task.elsewhere !== true));
     const [main, other] = mains;
+    const recorded = main === undefined ? await recordedMain(repo, tasks) : undefined;
+    if (recorded !== undefined) return recorded;
     if (main === undefined && mainsOf(rows).length > 0) {
-      return { status: 409, error: `The live tasks of the repo ${repo} that name a checkout are on other machines, so a task of it cannot be made here.` };
+      return { status: 409, error: `The live tasks of the repo ${repo} that name a checkout are on other machines, and this machine's host record names none, so a task of it cannot be made here.` };
     }
-    if (main === undefined) return { status: 409, error: `No live task of the repo ${repo} names a checkout on this machine, so a task of it cannot be made here.` };
+    if (main === undefined) return { status: 409, error: `No live task of the repo ${repo} names a checkout on this machine, nor does its host record, so a task of it cannot be made here.` };
     if (other !== undefined) return { status: 409, error: `The live tasks of the repo ${repo} name the checkouts ${mains.join(' and ')}, so which one to write is unclear.` };
     return main;
   };
@@ -1384,7 +1437,7 @@ export async function startServer({ port, lockPath, run, keepAliveMs = KEEP_ALIV
   const keepAlive = setInterval(() => {
     for (const stream of streams) stream.write(': keep-alive\n\n');
   }, keepAliveMs);
-  if (changes !== undefined) followed = followChanges(changes, { cli, broadcast, signal: stopping.signal });
+  if (changes !== undefined) followed = followChanges(changes, { cli, broadcast, signal: stopping.signal, thisHost });
 
   let closing: Promise<void> | undefined;
   return {
@@ -1416,7 +1469,8 @@ export async function serve({ port, home, cwd, env, print }: { port: number; hom
       port,
       lockPath: serverLockPath(home),
       run: cliRunner({ cwd, env }),
-      changes: { storePaths: storePaths(home), print, gh: ghRunner(env), firstPrPollMs: 0, boardSources: localBoardSources(env), activityHome: home, machines: true, thisHost: validHost(home) },
+      changes: { storePaths: storePaths(home), print, gh: ghRunner(env), firstPrPollMs: 0, boardSources: localBoardSources(env), activityHome: home, machines: true },
+      thisHost: validHost(home),
       webDist: pageBuilder({ cache: pageCache(home), print, env }),
       hub: hubListener(home, port),
     });

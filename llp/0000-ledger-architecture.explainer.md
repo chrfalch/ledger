@@ -137,9 +137,12 @@ each:
   order and what each waits for. `next` prints the child task that starts
   next.
   A child task may live in another repo. The commands name it as
-  `<slug>@<path>`, such as `part@../lib`, and `depends` also takes
-  `<slug>@<address>`, such as `api@github.com/acme/api`. A dependency keeps
-  the address it was written with. `dependencyTask` in `tools/ledger/tasks.ts`
+  `<slug>@<path>`, such as `part@../lib`, or as `<slug>@<key>`, such as
+  `part@github.com/acme/lib`, for this machine's checkout of the repo of
+  that key (`taskRefByKey` in `tools/ledger/tasks.ts`). `depends` also
+  takes the tasks a child waits for as `<slug>@<address>`, such as
+  `api@github.com/acme/api`. A dependency keeps the address it was written
+  with. `dependencyTask` in `tools/ledger/tasks.ts`
   finds the task under any key of its repo, so a dependency written before
   `ledger store repair --remote` filed that repo under its new key, and the
   old key became an alias, still names the task. When `ledger go`
@@ -167,6 +170,14 @@ each:
   one-time moves that `ledger store migrate --pending` lists. With
   `--latest`, it first fast-forwards the main checkout and runs `bin/deploy`
   with no terminal (see [Deploy](#deploy)).
+- `models`: works on the model registry, `tools/models.json`. The code that
+  needs a model list, a price or a default model reads it through
+  `tools/models.ts`. `list` prints the models. `check` compares the agents,
+  rules and notes of the ledger repo with the registry and exits 1 on drift.
+  `update add|price|retire|lane` changes the registry and rewrites those
+  files to match; `--dry-run` prints the diff only. The deployed copies
+  change at the next deploy.
+  [LLP 0006](0006-model-registry.decision.md) records the design.
 - `root`: `on`, `off` and `status` of the operator's override of the
   pre-tool-use gates (see [Hooks](#hooks)). `on` lasts 30 minutes, or
   `--minutes`, from 1 to 240; run again, it sets a new end time.
@@ -207,7 +218,7 @@ and `runLedger` in `tools/ledger/cli.ts` returns that code.
 | 1 | Any other failure: a `Failure` with no code of its own. The message says why and what to do. |
 | 2 | `ledger go` found no backlog task with that slug, which the plugin takes as a new task to make; `task claim`, `touch` or `release` got no usable session id or a task that is not active; `touch --all` or `release --all` got a slug too; or `deploy --latest` got an argument other than `--json`. `claim` has no `--all`: commander refuses the option with exit 1. |
 | 3 | Another session holds the task (`Held`), or the task belongs to another repo. |
-| 4 | The backlog ledger has no `- main:` line. |
+| 4 | Not used. |
 | 5 | `ledger go` started the task, but its package install failed. |
 | 6 | `NEEDS_OPERATOR`: a person must act first. Running it again changes nothing. |
 
@@ -961,7 +972,12 @@ conflicted file:
   step's status moves forward: todo, red, green, reviewed, done.
   `reviews` merges as decisions do, and a side with none counts as an
   empty list. `reviewRounds` takes the higher count, and `created` the
-  earlier time.
+  earlier time. A `start` block (LLP 0004, "Reservation and store sync")
+  with one start id on both sides keeps the later state and either thread
+  id. With two ids it keeps the live block; a live `reserved` block over an
+  expired `launching` or `launched` one takes that one over and keeps its
+  id. With both or neither live it keeps a `launching` or `launched` block
+  over one that is not, else the remote's.
   Where the order differs, the remote's comes first, then what was added here.
 
 A record merge still stops the sync when both sides changed the same field
@@ -1100,12 +1116,17 @@ The main checkout of a ledger is its `- main:` line. People and agents often
 write a path as code, so one pair of backticks around the path of a `- main:` or
 `- worktree:` line is removed first: `` `/repos/app` `` reads as /repos/app.
 People add notes to a `- main:` line, so a value that ends in `)` loses all
-from its first ` (`, unless the whole value is a folder on disk, as a folder named `engine (legacy)` can be. Other notes,
+from its first ` (`, unless the whole value is the absolute path of a folder on disk, as a folder named `engine (legacy)` can be. Other notes,
 such as one after a dash, are not recognised and make the value a path that is
 not there. A value that is then no absolute path, such as `.`, names no main,
-and the worktree and the records decide instead, as for a ledger with no
-`- main:` line; `ledger go` still starts a backlog task filed under the repo's
-key that has such a line, and refuses only one with no `- main:` line at all.
+and is never looked up on disk, as it would be read against the folder the
+command runs in. The worktree and the records decide instead, as for a ledger
+with no `- main:` line; `ledger go` still starts a backlog task filed under the
+repo's key that has such a line, or none at all, as a task written by repo name
+has none. Without `@` or `--repo`, it starts the task in the checkout the
+command runs in, as `checkoutToStart` in `tools/ledger/write.ts` keeps it. With
+`<slug>@<key>`, the checkout this machine's host record names for the repo
+comes first.
 A worktree path that is not absolute, such as `.claude/worktrees/<slug>`, names
 no main either: it would resolve against the folder the command runs in. Such a
 ledger follows the folder-name rules, as one with no main.
@@ -1585,8 +1606,8 @@ a current ledger. The reply is the `start:` line that `ledger task new`
 prints. With a current ledger, `ledger task new` also adds a line under its
 Decisions that names the new task. `/ledger:go <slug>` starts the task.
 `/ledger:task <request> --start` writes the task, then runs
-`/ledger:go <slug> --new-thread`. `tests/ledger-task-command.test.ts` pins
-this.
+`/ledger:go <slug>@<key> --new-thread`, with the key `ledger task new` printed
+on its `repo:` line. `tests/ledger-task-command.test.ts` pins this.
 
 **Commands answered as text.** The plugin answers `/ledger:all` with
 `ledger list --archived`, `/ledger:archive` with `ledger task archive`, and
@@ -2189,7 +2210,12 @@ lock file, `<target>.lock`, during each such write. `ledger store repair`
 any storage (see [The store](#the-store)). `withLock` in `tools/ledger/lock.ts` waits
 up to five seconds for a lock. It takes over a lock whose process is gone or
 that is older than one minute, except the clone lock and the repair lock,
-which it keeps while their process runs.
+which it keeps while their process runs. A lock names the host that took it.
+A pid tells whether the process is gone only on that host, so a lock of
+another host, as on a shared folder, is never taken over by its pid. The
+host is `os.hostname()`, which macOS can change on the network; a lock kept
+while its process runs that was left before such a change is deleted by
+hand (LLP 0004, "Reservation and store sync").
 
 Every ledger in the store is a task record: JSON with one field or list
 per part of the ledger (LLP 0001 D29). `tools/ledger/record.ts` defines it.
@@ -2442,7 +2468,36 @@ or removes.
 
 ## Task life today
 
-1. `ledger task new` writes a backlog ledger from the template.
+1. `ledger task new` writes a backlog ledger from the template, filed under
+   the repo's key in the store by `createBacklogTask` in
+   `tools/ledger/write.ts`, which never reads the cwd. `--repo <name>` names
+   the repo, ignoring case: its key, the last part of its key, an alias or a
+   label, such as `chrfalch/ledger` (`tools/ledger/repo-name.ts`). A task
+   named so needs no checkout, and its ledger has no `- main:` line. A name
+   that matches no repo, or more than one, is refused with the repos it could
+   mean. A known key named exactly wins alone, and keys that differ only in
+   case are several matches. A name shaped like an address, such as
+   `git.example/tools`, matches no label or last segment. A name is never a
+   folder of the cwd. `--repo` is a path when it is absolute, `.`, `..` or
+   `~`, or starts with `./`, `../` or `~/`. A path names the checkout that
+   holds it, which the `- main:` line keeps, also where the path is a known
+   key. Only where no checkout is does it name the repo whose key it is,
+   such as a checkout of another machine. Without `--repo`, the repo is that
+   of the checkout the command runs in, with a `- main:` line too. A checkout
+   whose remote still has an old key is filed under the current key. Outside
+   a checkout, a command with no `--repo` is refused with the repos the store
+   knows, and so is an empty `--repo`. Every new task prints
+   the key it is filed under on a `repo:` line, and as `repo` with `--json`;
+   `/ledger:task` passes that key after the `@` of its tree commands. Names
+   are for `--repo` alone: after the `@` of a task, `ledger tree` reads a key,
+   ignoring case, as this machine's checkout of that repo. That is the
+   checkout its host record names, else one a live ledger of the repo names;
+   with neither, the command exits 6. A key whose repo has no task of the
+   slug fails with `no-such-task`, naming the key, and never goes on to a
+   folder. Keys that differ only in case are
+   refused. A path, a folder of the cwd, and text that is no known key keep
+   their old meaning there. `ledger go <slug>@<repo>` and the dependency
+   values of `ledger tree depends` read the `@` as before.
 2. `ledger go <slug>` makes the worktree and branch, and moves the ledger
    from the backlog to the active ledgers. The branch starts at the ledger's `- base:` line, or at
    the default branch. It claims the task for the session, when the task is in

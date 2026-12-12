@@ -6,6 +6,7 @@ import { startServer, type CliInput, type CliKind, type CliRun, type LedgerServe
 import { home } from './ledger-core-fixtures.js';
 
 const LIST_ARGS = ['list', '--archived', '--json', '--no-pr-check'];
+const HOSTS_ARGS = ['hosts', '--json'];
 const REPO_KEY = 'github.com/me/app';
 const MAIN = '/repos/app';
 const REF = `fix-login@${MAIN}`;
@@ -33,8 +34,36 @@ function writeRunner({ rows = [liveRow()], answer }: { rows?: unknown[]; answer?
   return Object.assign(run, { calls, args: () => calls.map((call) => call.args) });
 }
 
-async function serving(t: TestContext, run: ReturnType<typeof writeRunner>): Promise<LedgerServer> {
-  const server = await startServer({ port: 0, lockPath: path.join(home(t), '.claude', 'ledger-server.lock'), run });
+type Answer = (args: string[]) => CliRun | undefined;
+
+/** An answer to ledger hosts --json with a host record for each host label in `records`, naming its checkouts by repo key. */
+function hostsAnswer(records: Record<string, Record<string, string>>): Answer {
+  const hosts = Object.entries(records).map(([host, repos]) => ({ host, claims: [], repos, writtenAt: '2026-12-01T00:00:00.000Z' }));
+  return (args) => (args[0] === 'hosts' ? { code: 0, stdout: JSON.stringify({ ok: true, hosts }), stderr: '' } : undefined);
+}
+
+/** The read that tells the server what a folder its host record names holds now. */
+const sessionArgs = (folder: string): string[] => ['session', '--json', '--', folder];
+
+/** An answer to ledger session --json for each folder of `sessions`, with the main checkout and repo key it gives there. */
+function sessionAnswer(sessions: Record<string, { main?: string; repo?: string; removed?: true }>): Answer {
+  return (args) => {
+    const folder = args[0] === 'session' ? args.at(-1) : undefined;
+    const found = folder === undefined ? undefined : sessions[folder];
+    return found === undefined ? undefined : { code: 0, stdout: JSON.stringify({ ok: true, folder, removed: false, own: false, ledgers: [], ...found }), stderr: '' };
+  };
+}
+
+const answering = (...answers: Answer[]): Answer => (args) => answers.map((answer) => answer(args)).find((given) => given !== undefined);
+
+/** This machine's host record names /repos/app-here for REPO_KEY, a main checkout of it now, and another machine's names its own. */
+const RECORDED_HERE = answering(
+  hostsAnswer({ 'other-mac': { [REPO_KEY]: '/Users/someone/app' }, 'this-mac': { [REPO_KEY]: '/repos/app-here' } }),
+  sessionAnswer({ '/repos/app-here': { main: '/repos/app-here', repo: REPO_KEY } }),
+);
+
+async function serving(t: TestContext, run: ReturnType<typeof writeRunner>, { thisHost }: { thisHost?: string } = {}): Promise<LedgerServer> {
+  const server = await startServer({ port: 0, lockPath: path.join(home(t), '.claude', 'ledger-server.lock'), run, thisHost });
   t.after(() => server.close());
   return server;
 }
@@ -194,6 +223,32 @@ test('POST /tasks/<repo key> for a repo with no main checkout, or several, gives
     assert.deepEqual(run.args(), [LIST_ARGS], what);
     await server.close();
   }
+});
+
+test('POST /tasks/<repo key> whose live tasks name no checkout on this machine runs task new in the one its host record names for the key', async (t) => {
+  const cases: [string, unknown[]][] = [
+    ['written by repo name', [backlogRow({ main: undefined })]],
+    ['on another machine', [liveRow({ status: 'waiting', elsewhere: true, main: '/Users/someone/app' })]],
+  ];
+  for (const [what, rows] of cases) {
+    const run = writeRunner({ rows, answer: RECORDED_HERE });
+    const server = await serving(t, run, { thisHost: 'this-mac' });
+    const sent = await post(server, NEW_ROUTE, { slug: 'fix-logout', goal: 'g' });
+    assert.equal(sent.status, 200, `${what}: ${JSON.stringify(sent.body)}`);
+    const args = ['task', 'new', '--repo=/repos/app-here', '--goal=g', '--json', '--', 'fix-logout'];
+    const reads = [LIST_ARGS, HOSTS_ARGS, sessionArgs('/repos/app-here')].map((read) => ({ args: read, kind: 'read' }));
+    assert.deepEqual(run.calls, [...reads, { args, kind: 'write', cwd: '/repos/app-here' }], what);
+    await server.close();
+  }
+});
+
+test('POST /tasks/<repo key> whose live tasks name no checkout here, nor this machine\'s host record, gives 409 and writes nothing', async (t) => {
+  const run = writeRunner({ rows: [backlogRow({ main: undefined })], answer: hostsAnswer({ 'this-mac': { 'github.com/me/else': '/repos/else' } }) });
+  const server = await serving(t, run, { thisHost: 'this-mac' });
+
+  assertRefused(await post(server, NEW_ROUTE, { slug: 'fix-logout', goal: 'g' }), 409, 'no checkout');
+
+  assert.deepEqual(run.args(), [LIST_ARGS, HOSTS_ARGS]);
 });
 
 test('POST .../discard of a task that is not in the backlog gives 409 and runs no write', async (t) => {
@@ -374,6 +429,86 @@ test('a write of a new route for a task that is retired gives 404, and one on an
     const server = await serving(t, run);
     assertRefused(await post(server, `${TASK}/unblock`, {}), status, JSON.stringify(rows));
     assert.deepEqual(run.args(), RESOLVE_CALLS);
+    await server.close();
+  }
+});
+
+test('a write of a task written by repo name, which names no checkout, runs in the one this machine\'s host record names for its repo', async (t) => {
+  const cases: [string, unknown, Call][] = [
+    ['edit', { goal: 'Users can log in again.' }, { args: ['task', 'edit', '--goal=Users can log in again.', '--json', '--', 'fix-login@/repos/app-here'], kind: 'write' }],
+    ['discard', {}, { args: ['task', 'discard', '--json', '--', 'fix-login'], kind: 'write', cwd: '/repos/app-here' }],
+  ];
+  for (const [word, body, written] of cases) {
+    const run = writeRunner({ rows: [backlogRow({ main: undefined })], answer: RECORDED_HERE });
+    const server = await serving(t, run, { thisHost: 'this-mac' });
+    const sent = await post(server, `${TASK}/${word}`, body);
+    assert.equal(sent.status, 200, `${word}: ${JSON.stringify(sent.body)}`);
+    assert.deepEqual(run.args(), [...RESOLVE_CALLS, HOSTS_ARGS, sessionArgs('/repos/app-here'), written.args], word);
+    assert.deepEqual(run.calls.at(-1), written, word);
+    await server.close();
+  }
+});
+
+test('a write of a task written by repo name runs in the checkout its host record names when that checkout has an old key of the repo, which a task of it is filed under', async (t) => {
+  const old = 'github.com/me/old-app';
+  const rows = [backlogRow({ main: undefined }), backlogRow({ slug: 'older', repo: old, currentRepo: REPO_KEY, main: undefined })];
+  const answer = answering(hostsAnswer({ 'this-mac': { [REPO_KEY]: '/repos/app-here' } }), sessionAnswer({ '/repos/app-here': { main: '/repos/app-here', repo: old } }));
+  const run = writeRunner({ rows, answer });
+  const server = await serving(t, run, { thisHost: 'this-mac' });
+
+  const sent = await post(server, `${TASK}/edit`, { goal: 'g' });
+
+  assert.equal(sent.status, 200, JSON.stringify(sent.body));
+  assert.deepEqual(run.args().at(-1), ['task', 'edit', '--goal=g', '--json', '--', 'fix-login@/repos/app-here']);
+});
+
+test('a write, or a new task, gives 409 naming the folder and the repo and writes nothing, when the checkout this machine\'s host record names is no main checkout of that repo now', async (t) => {
+  const here = '/repos/app-here';
+  const cases: [string, Answer][] = [
+    ['a checkout of another repo', sessionAnswer({ [here]: { main: here, repo: 'github.com/me/other' } })],
+    ['a folder inside a checkout of the repo', sessionAnswer({ [here]: { main: '/repos', repo: REPO_KEY } })],
+    ['a folder that is gone', sessionAnswer({ [here]: { removed: true } })],
+  ];
+  const routes: [string, string, unknown, string[][]][] = [
+    ['edit', `${TASK}/edit`, { goal: 'g' }, [...RESOLVE_CALLS, HOSTS_ARGS, sessionArgs(here)]],
+    ['new task', NEW_ROUTE, { slug: 'fix-logout', goal: 'g' }, [LIST_ARGS, HOSTS_ARGS, sessionArgs(here)]],
+  ];
+  for (const [holds, session] of cases) {
+    for (const [route, at, body, calls] of routes) {
+      const what = `${route}, ${holds}`;
+      const run = writeRunner({ rows: [backlogRow({ main: undefined })], answer: answering(hostsAnswer({ 'this-mac': { [REPO_KEY]: here } }), session) });
+      const server = await serving(t, run, { thisHost: 'this-mac' });
+      const sent = await post(server, at, body);
+      assertRefused(sent, 409, what);
+      assert.ok(String(sent.body.error).includes(here) && String(sent.body.error).includes(REPO_KEY), `${what}: ${JSON.stringify(sent.body)}`);
+      assert.deepEqual(run.args(), calls, what);
+      await server.close();
+    }
+  }
+});
+
+test('a write of a task written by repo name gives 502 and writes nothing when ledger session cannot say what the recorded checkout holds', async (t) => {
+  const failing: Answer = (args) => (args[0] === 'session' ? { code: 1, stdout: '', stderr: 'The store is locked.' } : undefined);
+  const run = writeRunner({ rows: [backlogRow({ main: undefined })], answer: answering(hostsAnswer({ 'this-mac': { [REPO_KEY]: '/repos/app-here' } }), failing) });
+  const server = await serving(t, run, { thisHost: 'this-mac' });
+
+  assertRefused(await post(server, `${TASK}/edit`, { goal: 'g' }), 502, 'session failing');
+
+  assert.deepEqual(run.args(), [...RESOLVE_CALLS, HOSTS_ARGS, sessionArgs('/repos/app-here')]);
+});
+
+test('a write of a task that names no checkout here gives 409 when this machine\'s host record names none for its repo, 502 when the records cannot be read, and 409 on another machine whatever they name', async (t) => {
+  const byName = [backlogRow({ main: undefined })];
+  const cases: [string, unknown[], (args: string[]) => CliRun | undefined, number, string[][]][] = [
+    ['no record of the repo here', byName, hostsAnswer({ 'other-mac': { [REPO_KEY]: '/Users/someone/app' }, 'this-mac': { 'github.com/me/else': '/repos/else' } }), 409, [...RESOLVE_CALLS, HOSTS_ARGS]],
+    ['hosts failing', byName, (args) => (args[0] === 'hosts' ? { code: 1, stdout: '', stderr: 'The store is locked.' } : undefined), 502, [...RESOLVE_CALLS, HOSTS_ARGS]],
+    ['on another machine', [liveRow({ status: 'waiting', elsewhere: true, main: '/Users/someone/app' })], hostsAnswer({ 'this-mac': { [REPO_KEY]: '/repos/app-here' } }), 409, RESOLVE_CALLS],
+  ];
+  for (const [what, rows, answer, status, calls] of cases) {
+    const run = writeRunner({ rows, answer });
+    const server = await serving(t, run, { thisHost: 'this-mac' });
+    assertRefused(await post(server, `${TASK}/edit`, { goal: 'g' }), status, what);
+    assert.deepEqual(run.args(), calls, what);
     await server.close();
   }
 });
