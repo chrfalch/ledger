@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, ran, session, started, world, type FakeMachines, type Reply } from './fake-ledger.test-helper'
+import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, ran, session, sessionAt, started, titleAt, titled, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
 import { childAskHereMessage, childPickMessage, DISPATCH_UNPICKED, launchedMessage, launchFailedMessage, launchUnpickedMessage, noLocalProjectMessage, onByModelMessage, parentRunFailedMessage } from './instructions'
 
 // /ledger:go of a parent in T3 starts each child that `ledger tree run` names in a T3 thread of its own, which asks this
@@ -57,10 +57,10 @@ const relayedGo = (slug: string) => `/ledger:go ${slug}@${REPO_KEY} --here --fro
 const NOW = '2026-12-06T09:30:00.000Z'
 
 /** A parent session in the main checkout, in the T3 thread PARENT_THREAD on this machine, env-desk, at NOW. */
-function parentWorld(on: On, replies: Record<string, Reply>) {
+function parentWorld(on: On, replies: Record<string, Reply>, titles: Record<string, string> = {}) {
   mock.clock(on, { now: Date.parse(NOW) })
   on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
-  return world(on, { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...replies }, { cwd: MAIN, machines: MACHINES })
+  return world(on, { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...replies }, { cwd: MAIN, machines: MACHINES, titles })
 }
 
 const goCalls = (w: ReturnType<typeof world>) => w.calls.filter(([command]) => command === 'go')
@@ -769,4 +769,71 @@ test('a model\'s T3 launch of /ledger:go <child>@<key> --here --from <thread>@<e
   expect(answer.deny).toBe(launchUnpickedMessage(TARGET))
   expect(launched).toEqual([])
   expect(w.launches).toEqual([])
+})
+
+// Once a dispatch has launched children, the parent's thread shows the first child it waits on after its slug, as
+// `ledger task title` computes it for the thread and environment of the run.
+
+const TITLE = titleAt(PARENT_THREAD, HERE)
+const WAIT_C1 = { thread: 'thread-9', task: 'c1', reason: 'step 1: Write the parser' }
+const WAITS = 'epic · ⏳ waiting for thread-9/c1 doing step 1: Write the parser'
+const parentTitles = (w: ReturnType<typeof world>) => w.events.filter(event => event.startsWith(`t3 ${PARENT_THREAD}:`))
+
+test('/ledger:go of a parent titles its thread with the child it waits on once it has launched the children, before any turn end', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRun(['c1']), ...picks('c1', false), ...noted(launchNote('c1', 'env-mini')), [TITLE]: titled('epic', WAITS, [WAIT_C1]) }, { [PARENT_THREAD]: 'Plan the epic' })
+
+  await goEpic($, w, 'typed')
+  await w.settled()
+
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: ${WAITS}`])
+  expect(w.calls).toContainEqual(['task', 'title', '--thread', PARENT_THREAD, '--environment', HERE, '--json'])
+  const tools = w.mcpCalls.map(({ tool }) => tool)
+  expect(tools.lastIndexOf('t3_thread_launch')).toBeGreaterThanOrEqual(0)
+  expect(tools.indexOf('t3_thread_update')).toBeGreaterThan(tools.lastIndexOf('t3_thread_launch'))
+})
+
+test('/ledger:go of a parent whose thread T3 shows with its title already renames nothing', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRun(['c1']), ...picks('c1', false), ...noted(launchNote('c1', 'env-mini')), [TITLE]: titled('epic', WAITS, [WAIT_C1]) }, { [PARENT_THREAD]: WAITS })
+
+  await goEpic($, w, 'typed')
+  await w.settled()
+
+  expect(parentTitles(w)).toEqual([])
+})
+
+test("a deferred /ledger:go <child> --dispatch titles the parent's thread the offer names, once the child is launched", plugins, async ($, on) => {
+  const note = launchNote('c2', 'env-mini')
+  const w = parentWorld(on, { ...treeRun(['c2']), ...picks('c2', true), ...noted(note), [TITLE]: titled('epic', 'epic') }, { [PARENT_THREAD]: 'epic' })
+
+  await goEpic($, w, 'typed')
+  await w.settled()
+  expect(w.launches).toEqual([])
+  w.reply(TITLE, titled('epic', WAITS, [WAIT_C1]))
+  await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: `c2@${REPO_KEY} --dispatch` })
+  await w.settled()
+
+  expect(w.launches.map(({ message }) => message)).toEqual([relayedGo('c2')])
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: ${WAITS}`])
+})
+
+test("a child's relayed /ledger:go gives the parent's thread its wait as soon as the go claims the task, before any turn end", plugins, async ($, on) => {
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? 'T-c1' : undefined }))
+  const C1 = worktreeOf('c1')
+  const c1 = { slug: 'c1', title: 'c1', main: MAIN, status: 'active', worktree: C1, parent: { slug: 'epic', main: MAIN }, startedBy: { thread: PARENT_THREAD, environment: HERE } }
+  const w = world(
+    on,
+    {
+      [SESSION]: session(MAIN),
+      [`go ${TARGET} --from ${FROM} --session session-1 --json`]: started('c1'),
+      [sessionAt(C1)]: done({ folder: C1, removed: false, main: MAIN, repo: 'repo', own: true, title: 'c1', ledgers: [c1] }),
+      [TITLE]: titled('epic', WAITS, [WAIT_C1]),
+    },
+    { cwd: MAIN, machines: MACHINES, titles: { [PARENT_THREAD]: 'epic' } },
+  )
+
+  await $.prompt.submit({ text: `${RELAYED}\n${relayedGo('c1')}` })
+  await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: `${TARGET} --here --from ${FROM}` })
+  await w.settled()
+
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: ${WAITS}`])
 })

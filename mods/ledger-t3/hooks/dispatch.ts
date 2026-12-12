@@ -82,6 +82,7 @@ import {
   startOnOption,
 } from './instructions'
 import { environmentLinks, launchT3Thread, readLiveMachines, setupProject, stripTrailingSlash, type LaunchSite, type LiveMachines } from './t3'
+import { threadAt, titleThreadLater } from './title'
 
 type GoStart = NonNullable<PluginState['ledger']['goStart']>
 type StartRun = Extract<GoStart, { phase: 'start' }>
@@ -451,6 +452,8 @@ async function launchOffered($: EngineInterface, { sessionId, target }: GoStart,
   )
   if (outcome.inPlace) return undefined
   if (outcome.launched) {
+    const from = offer.from === undefined ? undefined : threadAt(offer.from)
+    if (from !== undefined) titleThreadLater($, from)
     const started = withOverride(text, offer.pick.host, offer.overridden)
     return offer.parent === undefined ? started : withLaunchNote($, started, offer.parent, offer.task, outcome, offer.pick.environmentId)
   }
@@ -600,6 +603,8 @@ async function runParent($: EngineInterface, { sessionId, target }: GoStart): Pr
   const lines: string[] = []
   // One child's failure must not hide the threads already launched for the others, or the rules for their questions.
   for (const child of start) lines.push(await startChild($, run, child).catch((error: unknown) => childStartFailedMessage(launchTarget(child), message(error))))
+  // `tree run` recorded this thread on the parent, so the children launched now are the ones it waits on.
+  titleThreadLater($, { thread, environment: live.here })
   return { lines: parentRunLines(parent, lines, running) }
 }
 

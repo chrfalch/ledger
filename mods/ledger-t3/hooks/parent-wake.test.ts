@@ -1,7 +1,7 @@
-import type { On } from 'claude-code'
+import type { On, Register } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { type FakeMachines, LEDGER, MAIN, done, sessionAt, task, world, worktreeOf } from './fake-ledger.test-helper'
+import { type FakeMachines, LEDGER, MAIN, done, ran, refused, sessionAt, started, task, titleAt, titled, world, worktreeOf } from './fake-ledger.test-helper'
 import { childQuestionMessage } from './instructions'
 
 const CWD = worktreeOf('part')
@@ -43,7 +43,8 @@ const FALLBACK = "log: A question went to the operator, not the parent's thread:
  * T3CODE_THREAD_ID unset. T3 queues each send unless `send` says it errors. With `held`, the lookup waits for `until`:
  * at the first read of T3CODE_THREAD_ID for step 'thread', or at the session folder, where the lookup of the task starts,
  * for step 'task'. The `slow` T3 tool answers only after `ms` on `clock`, which stands still until advanced. With
- * `logRefused`, every write of ~/.claude/ledger-t3.log is refused.
+ * `logRefused`, every write of ~/.claude/ledger-t3.log is refused. `titles` are the T3 thread titles, by thread id and
+ * `<thread>@<environment>` for a thread on another machine.
  */
 function childWorld(
   on: On,
@@ -55,6 +56,8 @@ function childWorld(
     held,
     slow,
     logRefused = false,
+    titles = {},
+    cwdHangs,
   }: {
     thread?: string | null
     own?: boolean
@@ -62,6 +65,8 @@ function childWorld(
     held?: { step: 'thread' | 'task'; until: Promise<void> }
     slow?: { tool: 't3_environment_links' | 't3_thread_send'; ms: number }
     logRefused?: boolean
+    titles?: Record<string, string>
+    cwdHangs?: boolean
   } = {},
 ) {
   const clock = mock.clock(on, { now: Date.parse(NOW) })
@@ -90,7 +95,7 @@ function childWorld(
   }
   const session = done({ folder: CWD, removed: false, main: MAIN, repo: 'repo', own, ...(own ? { title: 'part' } : {}), ledgers: [ledger] })
   const files: Record<string, string> = {}
-  return Object.assign(world(on, { [sessionAt(CWD)]: session }, { cwd: CWD, machines: MACHINES, send, files }), { clock, files })
+  return Object.assign(world(on, { [sessionAt(CWD)]: session }, { cwd: CWD, machines: MACHINES, send, files, titles, cwdHangs }), { clock, files })
 }
 
 const logs = (w: { events: string[] }): string[] => w.events.filter(event => event.startsWith('log: '))
@@ -352,3 +357,257 @@ for (const [name, send, outcome] of [
     expect(w.files[LOG_FILE]).toBeUndefined()
   })
 }
+
+// A child's own hooks keep the title of the thread that started it current, so the wait ends there when the child stops.
+
+const PARENT = 'T-epic@env-mini'
+const TITLE = titleAt('T-epic', 'env-mini')
+const WAITS = 'epic · ⏳ waiting for 5e6f7a8b/part doing step 1: Build the cache'
+const waiting = titled('epic', WAITS, [{ thread: '5e6f7a8b', task: 'part', reason: 'step 1: Build the cache' }])
+const bare = titled('epic', 'epic')
+const STARTED = child({ startedBy: { thread: 'T-epic', environment: 'env-mini' } })
+const TURN_END = { answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as const
+const parentTitles = (w: { events: string[] }): string[] => w.events.filter(event => event.startsWith('t3 '))
+const RETIRED = `archived /home/x.json\nremoved  ${CWD}\n`
+const OTHER = worktreeOf('other')
+
+/** A child `part` that the parent's thread on mini started, whose title T3 shows as `shown`, and whose store answers `reply`. */
+function startedWorld(on: On, reply: ReturnType<typeof titled>, shown = 'epic', cwdHangs?: boolean) {
+  const w = childWorld(on, STARTED, { titles: { [PARENT]: shown }, cwdHangs })
+  w.reply(TITLE, reply)
+  return w
+}
+
+/** A Bash tool that runs its command as the store changes under it: the child is gone, and so is its worktree. */
+function bashEnds(on: On, w: ReturnType<typeof startedWorld>) {
+  const commands: string[] = []
+  on('tool.call', { tool: 'Bash' }, async (_, e) => {
+    commands.push(String(e.command))
+    w.reply(sessionAt(CWD), refused('no folder'))
+    w.reply(TITLE, bare)
+    return { result: { stdout: RETIRED, stderr: '', interrupted: false } }
+  })
+  return commands
+}
+
+test("a child's turn end gives the thread that started it the parent's slug and the child it waits on", plugins, async ($, on) => {
+  const w = startedWorld(on, waiting)
+
+  await $.turn.complete(TURN_END)
+  await w.settled()
+
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT}: ${WAITS}`])
+  expect(w.calls).toContainEqual(['task', 'title', '--thread', 'T-epic', '--environment', 'env-mini', '--json'])
+})
+
+test("a child's prompt gives the parent's thread its wait before the turn ends", plugins, async ($, on) => {
+  const w = startedWorld(on, waiting)
+
+  await $.prompt.submit({ text: 'go on with the plan' })
+  await w.settled()
+
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT}: ${WAITS}`])
+})
+
+test("a child whose turn end finds that the parent waits on nothing gives the parent's thread its bare slug", plugins, async ($, on) => {
+  const w = startedWorld(on, bare, WAITS)
+
+  await $.turn.complete(TURN_END)
+  await w.settled()
+
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT}: epic`])
+})
+
+test("a child renames the parent's thread only when T3 shows another title, whoever wrote the one it shows", plugins, async ($, on) => {
+  const w = startedWorld(on, waiting)
+
+  await $.turn.complete(TURN_END)
+  await w.settled()
+  await $.turn.complete(TURN_END)
+  await w.settled()
+  w.titles[PARENT] = 'epic'
+  await $.prompt.submit({ text: 'go on' })
+  await w.settled()
+
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT}: ${WAITS}`, `t3 ${PARENT}: ${WAITS}`])
+})
+
+test("a child that a parent's thread on this machine started renames that thread with no environment", plugins, async ($, on) => {
+  const w = childWorld(on, child({ startedBy: { thread: 'T-epic', environment: 'env-desk' } }), { titles: { 'T-epic': 'epic' } })
+  w.reply(titleAt('T-epic', 'env-desk'), waiting)
+
+  await $.turn.complete(TURN_END)
+  await w.settled()
+
+  expect(parentTitles(w)).toEqual([`t3 T-epic: ${WAITS}`])
+})
+
+for (const [name, command] of [
+  ['retire', 'ledger task retire part'],
+  ['retire of its own worktree', 'ledger task retire'],
+  ['abandon', 'ledger task abandon part --reason "not needed after all"'],
+  ['park', "ledger task park part --reason 'waits on the API review'"],
+  ['retire in a chain of commands', `cd ${CWD} && ledger task retire part && echo done`],
+  ['park piped to another command', 'ledger task park part --reason later | cat'],
+  ['abandon after another command', 'git status; ledger task abandon part --reason gone'],
+] as const) {
+  test(`a child's ${name} gives the parent's thread its bare slug at once, from the child's ledger read before the command ran`, plugins, async ($, on) => {
+    const w = startedWorld(on, waiting)
+    const commands = bashEnds(on, w)
+    await $.turn.complete(TURN_END)
+    await w.settled()
+
+    await $.tool.call({ tool: 'Bash', command })
+    await w.settled()
+
+    expect(commands).toEqual([command])
+    expect(parentTitles(w)).toEqual([`t3 ${PARENT}: ${WAITS}`, `t3 ${PARENT}: epic`])
+  })
+}
+
+test("a retire run from another worktree reads the ledger of the task it names, not the session's", plugins, async ($, on) => {
+  const w = startedWorld(on, waiting, WAITS)
+  w.reply(sessionAt(OTHER), done({ folder: OTHER, removed: false, main: MAIN, repo: 'repo', own: true, title: 'other', ledgers: [task('other')] }))
+  w.reply(sessionAt(MAIN), done({ folder: MAIN, removed: false, main: MAIN, repo: 'repo', own: false, ledgers: [task('other'), STARTED] }))
+  w.enterWorktree(OTHER)
+  bashEnds(on, w)
+
+  await $.tool.call({ tool: 'Bash', command: 'ledger task retire part' })
+  await w.settled()
+
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT}: epic`])
+})
+
+test("a retire that first moves into the child's worktree reads that worktree's ledger", plugins, async ($, on) => {
+  const w = startedWorld(on, waiting, WAITS)
+  w.reply(sessionAt(MAIN), done({ folder: MAIN, removed: false, main: MAIN, repo: 'repo', own: false, ledgers: [] }))
+  w.enterWorktree(MAIN)
+  bashEnds(on, w)
+
+  await $.tool.call({ tool: 'Bash', command: `cd ${CWD} && ledger task retire` })
+  await w.settled()
+
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT}: epic`])
+})
+
+test("/ledger:retire of a child reads the child's ledger, retires, then gives the parent's thread its bare slug", plugins, async ($, on) => {
+  const w = startedWorld(on, bare, WAITS)
+  w.reply('task retire part', ran(0, RETIRED))
+
+  await $.tool.call({ tool: 'Skill', skill: 'ledger:retire', args: 'part' })
+  await w.settled()
+
+  expect(w.calls.map(args => args.slice(0, 2).join(' '))).toEqual([`session ${CWD}`, 'task retire', 'task title'])
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT}: epic`])
+})
+
+test("a dry run of a retire reads no title", plugins, async ($, on) => {
+  const w = startedWorld(on, waiting)
+  bashEnds(on, w)
+
+  await $.tool.call({ tool: 'Bash', command: 'ledger task retire part --dry-run' })
+  await w.settled()
+
+  expect(w.calls.filter(([command, verb]) => command === 'task' && verb === 'title')).toEqual([])
+})
+
+test("a child no parent's thread started reads no title of its parent's thread and renames no other thread", plugins, async ($, on) => {
+  const w = childWorld(on, child({ parentThread: { thread: 'T-epic', environment: 'env-mini' } }), { titles: { [PARENT]: 'epic' } })
+
+  await $.turn.complete(TURN_END)
+  await w.settled()
+
+  expect(w.calls.filter(args => args.includes('T-epic'))).toEqual([])
+  expect(parentTitles(w)).toEqual([])
+})
+
+test('a child outside T3 renames no other thread', plugins, async ($, on) => {
+  const w = childWorld(on, STARTED, { thread: null, titles: { [PARENT]: 'epic' } })
+  w.reply(TITLE, waiting)
+
+  await $.turn.complete(TURN_END)
+  await w.settled()
+
+  expect(parentTitles(w)).toEqual([])
+})
+
+test("a read of the child's ledger that hangs gives up after 5 seconds, and the title work after it goes on", plugins, async ($, on) => {
+  const w = startedWorld(on, waiting)
+  w.hold(sessionAt(CWD))
+
+  await $.turn.complete(TURN_END)
+  await w.settled()
+  await w.clock.advance(5_000)
+  await w.settled()
+  await $.prompt.submit({ text: 'go on' })
+  await w.settled()
+
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT}: ${WAITS}`])
+  expect(w.timeouts[sessionAt(CWD)]).toBeGreaterThan(0)
+})
+
+test("a read of the child's ledger that prints it but exits non-zero renames the parent's thread to nothing", plugins, async ($, on) => {
+  const w = startedWorld(on, waiting)
+  w.reply(sessionAt(CWD), ran(137, JSON.stringify({ ok: true, folder: CWD, main: MAIN, own: true, ledgers: [STARTED] })))
+
+  await $.turn.complete(TURN_END)
+  await w.settled()
+
+  expect(parentTitles(w)).toEqual([])
+})
+
+// `ledger task go` is `ledger go`, and `ledger task claim` claims an active task: either makes the thread that started the
+// task wait on it.
+
+const CLAIMED = { slug: 'part', ledger: '/home/operator/.claude/ledger-active/repo/part.json', claim: { session: 'session-1', since: NOW, active: NOW } }
+
+/** A mod that runs `bin/ledger <args>`, split at spaces, for the command /claimer:run <args>. */
+const CLAIMER: { name: string; tier: 'user'; register: Register } = {
+  name: 'claimer',
+  tier: 'user',
+  register: on => {
+    on('command.run', { command: 'claimer:run' }, async ($, e) => {
+      const ran = await $.process.run(['/repo/bin/ledger', ...(e.args ?? '').split(' ')], {})
+      return { text: ran.stdout }
+    })
+  },
+}
+
+for (const [name, args, answer] of [
+  ['ledger task go', 'task go part --session session-1 --json', started('part')],
+  ['ledger task claim', 'task claim part --session session-1 --json', done(CLAIMED)],
+  ['ledger task claim with no --json', 'task claim part --session session-1', ran(0, 'claimed part\n')],
+  ['ledger task claim --take-over with no --json', 'task claim part --session session-1 --take-over', ran(0, 'took over part from session session-2\n')],
+] as const) {
+  test(`a ${name} of the child, as a mod runs it, gives the thread that started it its wait`, { plugins: [LEDGER, CLAIMER] }, async ($, on) => {
+    const w = startedWorld(on, waiting)
+    w.reply(args, answer)
+
+    await $.command.run({ command: 'claimer:run', args })
+    await w.settled()
+
+    expect(parentTitles(w)).toEqual([`t3 ${PARENT}: ${WAITS}`])
+  })
+}
+
+// The folder a Bash script runs in is read only for a script that may end a task, and never for longer than 5 seconds.
+
+test('a Bash call that ends no task never waits on the session folder', plugins, async ($, on) => {
+  startedWorld(on, waiting, 'epic', true)
+  on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  const ran = await $.tool.call({ tool: 'Bash', command: 'echo hello' })
+
+  expect(ran.deny).toBeUndefined()
+})
+
+test('a Bash retire whose session folder never answers runs once 5 seconds have passed', plugins, async ($, on) => {
+  const w = startedWorld(on, waiting, 'epic', true)
+  on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+
+  const ran = $.tool.call({ tool: 'Bash', command: 'ledger task retire part' })
+  await w.settled()
+  await w.clock.advance(5_000)
+
+  expect((await ran).deny).toBeUndefined()
+})

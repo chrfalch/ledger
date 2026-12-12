@@ -119,6 +119,14 @@ function programWords(words: readonly string[]): readonly string[] {
 
 const basename = (path: string): string => path.slice(path.lastIndexOf('/') + 1)
 
+const CLAIMS = new Set(['go', 'arrive', 'start', 'claim'])
+
+/** Whether a command's words run `ledger go`, or `ledger task go`, `arrive`, `start` or `claim`, by any path to bin/ledger: each may claim a task. */
+export function isLedgerClaim(words: readonly string[]): boolean {
+  const [program = '', group, verb = ''] = programWords(words)
+  return basename(program) === 'ledger' && (group === 'go' || (group === 'task' && CLAIMS.has(verb)))
+}
+
 /** Whether a command's words, as a shell or `$.process.run` gives them, run `ledger task retire` or `abandon` by any path to bin/ledger, and no dry run. */
 export function isLedgerRetire(words: readonly string[]): boolean {
   const [program = '', group, verb] = programWords(words)
@@ -132,6 +140,61 @@ export function isLedgerRetire(words: readonly string[]): boolean {
 export function runsLedgerRetire(command: string): boolean {
   const commands = shellCommands(command).filter(words => words.length > 0 && words[0] !== 'cd')
   return commands.length === 1 && isLedgerRetire(commands[0] ?? [])
+}
+
+/** A task a ledger command names: the one with `slug`, or else the own task of `folder`, where the command runs. */
+export type NamedTask = { folder: string; slug?: string }
+
+const ENDS_TASK = new Set(['retire', 'abandon', 'park'])
+
+/** The folder a `cd` from `from` to `to` moves into; undefined for one only the shell can tell, as `cd`, `cd -` or `cd ~`. */
+export function cdTarget(from: string, to: string | undefined): string | undefined {
+  if (to === undefined || /^[-~]|\$/.test(to)) return undefined
+  const parts: string[] = []
+  for (const part of (to.startsWith('/') ? to : `${from}/${to}`).split('/')) {
+    if (part === '..') parts.pop()
+    else if (part !== '' && part !== '.') parts.push(part)
+  }
+  return `/${parts.join('/')}`
+}
+
+/**
+ * Of a command's words that run `ledger task retire`, `abandon` or `park` with no dry run, the task they name, as `<slug>`
+ * or `<slug>@<path>`, or '' for none; undefined for any other command, and for a retire by --repo, which ends only a
+ * backlog task, one no thread waits on.
+ */
+function endedName(words: readonly string[]): string | undefined {
+  const [program = '', group, verb = '', ...rest] = programWords(words)
+  if (basename(program) !== 'ledger' || group !== 'task' || !ENDS_TASK.has(verb) || rest.includes('--dry-run')) return undefined
+  if (rest.some(word => word === '--repo' || word.startsWith('--repo='))) return undefined
+  return rest.find((word, at) => !word.startsWith('-') && rest[at - 1] !== '--reason') ?? ''
+}
+
+/** The task a command's words end, run in `folder`; undefined unless they run `ledger task retire`, `abandon` or `park`, and no dry run. */
+export function endedTask(words: readonly string[], folder: string): NamedTask | undefined {
+  const named = endedName(words)
+  if (named === undefined || named === '') return named === undefined ? undefined : { folder }
+  // park names a task of another repo as <slug>@<path>.
+  const at = named.indexOf('@')
+  const repo = at === -1 ? folder : cdTarget(folder, named.slice(at + 1))
+  return repo === undefined ? undefined : { folder: repo, slug: at === -1 ? named : named.slice(0, at) }
+}
+
+/**
+ * The tasks a script run in `cwd` ends, in order: one for each `ledger task retire`, `abandon` or `park` of its commands,
+ * in the folder the `cd`s before it lead to. Those after a `cd` only the shell can follow are left out.
+ */
+export function endedByScript(command: string, cwd: string): NamedTask[] {
+  const ended: NamedTask[] = []
+  let folder: string | undefined = cwd
+  for (const words of shellCommands(command)) {
+    if (words[0] === 'cd') folder = folder === undefined ? undefined : cdTarget(folder, words[1])
+    else {
+      const task = folder === undefined ? undefined : endedTask(words, folder)
+      if (task !== undefined) ended.push(task)
+    }
+  }
+  return ended
 }
 
 /** Whether a script is one `ledger task pr`, by any path to bin/ledger, after any `cd`, so that its output is the command's own. */

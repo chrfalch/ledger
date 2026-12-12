@@ -148,17 +148,19 @@ describe('pill contrast', () => {
     }
   }
 
-  for (const scheme of SCHEMES) {
-    test(`the question chip reaches ${MIN_CONTRAST}:1 in ${scheme}`, () => {
-      const ratio = pillContrast(scopeOf(['.question-chip']), scheme);
-      assert.ok(ratio >= MIN_CONTRAST, `question chip in ${scheme}: ${ratio.toFixed(2)}:1`);
-    });
+  for (const [chip, selector] of [['question', '.question-chip'], ['wait', '.wait-chip']]) {
+    for (const scheme of SCHEMES) {
+      test(`the ${chip} chip reaches ${MIN_CONTRAST}:1 in ${scheme}`, () => {
+        const ratio = pillContrast(scopeOf([selector]), scheme);
+        assert.ok(ratio >= MIN_CONTRAST, `${chip} chip in ${scheme}: ${ratio.toFixed(2)}:1`);
+      });
+    }
   }
 
   // a pill colour set anywhere else would paint with a pair the tests above never read
   test('only the rules the tests read set a pill colour', () => {
-    const read = new Set([ANY_STATE, '.medium-pill', '.question-chip', ...CARD_STATES.flatMap((state) => [stateSelector(state), `.state-${state}`])]);
-    const pill = /medium-pill|question-chip/;
+    const read = new Set([ANY_STATE, '.medium-pill', '.question-chip', '.wait-chip', ...CARD_STATES.flatMap((state) => [stateSelector(state), `.state-${state}`])]);
+    const pill = /medium-pill|question-chip|wait-chip/;
     const stray = rules.flatMap((rule) =>
       rule.selectors
         .map(normalised)
@@ -169,7 +171,7 @@ describe('pill contrast', () => {
   });
 
   // the pairs above only hold if the pills paint with them
-  for (const selector of ['.medium-pill', '.question-chip']) {
+  for (const selector of ['.medium-pill', '.question-chip', '.wait-chip']) {
     test(`${selector} paints with --pill-bg and --pill-fg`, () => {
       const painted = scopeOf([selector]);
       assert.equal(painted.get('background'), 'var(--pill-bg)');

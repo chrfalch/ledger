@@ -6,10 +6,10 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { isatty } from 'node:tty';
 import { activityOff, noticingChanges, RunActivity } from './activity-log.js';
-import { recordOf, stageOf, statusLineText, taskTitle } from './awareness.js';
+import { recordOf, stageOf, statusLineText, taskTitle, threadTitle } from './awareness.js';
 import { AUTONOMY_LEVEL_NAMES } from './autonomy.js';
 import { autoClean, cleanScratch } from './cleanup.js';
-import { claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask, requiredSession, touchAll, touchTask, type AllResult } from './claims.js';
+import { claimClock, claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask, requiredSession, touchAll, touchTask, type AllResult } from './claims.js';
 import { limitCloneGitCalls } from './clone.js';
 import { systemClock, type Clock } from './clock.js';
 import { deployLatest } from './deploy-latest.js';
@@ -19,11 +19,11 @@ import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
 import { changeFleet, fleetText, SETTABLE, settingKey, settingValue, shownFleet, withoutDisabled, withoutSetting, withSetting } from './fleet.js';
-import { isExpiredStart, parseLedger, planProgress, withTitleSlug, type Location } from './format.js';
+import { isExpiredStart, parseLedger, planProgress, plainLine, titleText, withTitleSlug, type Location } from './format.js';
 import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, PR_GATE, prQuestion, RETRO_GATE, retroQuestion } from './gates.js';
 import { checkoutRoot, limitGitCalls, mainCheckout, prFacts, prQuery, resetGitLimits, type PrFacts } from './git.js';
 import { logHookFailure, oneLine } from './hook-failures.js';
-import { answerHook, HOOK_EVENTS, sessionLedgers, sessionTitle, type HookContext, type HookEvent } from './hooks.js';
+import { answerHook, HOOK_EVENTS, sessionLedgers, sessionTitle, type HookContext, type HookEvent, type SessionLedgers } from './hooks.js';
 import { KINDS, STAGES } from './kinds.js';
 import { hostsText, listedHosts } from './hosts.js';
 import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type PaintLabels } from './labels.js';
@@ -102,7 +102,7 @@ import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
 import { checkedShortName, dispatchOrigin, ownHosts, readDispatchSettings, readHost, readLinkBaseOrNone, readShortName, readStorage, resolveLinkBase, setShortName, shownSettingsFile, STORAGES, type DispatchHost, type Storage } from './settings.js';
-import { linkedLedger, linkTarget, namedRepos, ownLedger, sectionText, shownLedger, shownRecord } from './show.js';
+import { linkedLedger, linkTarget, namedRepos, ownLedger, sectionText, shownLedger, shownRecord, type ShownLedger } from './show.js';
 import { launchctl, installServeAgent, pause, serveAgentStatus, tailscale, uninstallServeAgent, type ServeAgentHost } from './serve-agent.js';
 import { markdownTaskLink, taskLink, taskNamer } from './task-link.js';
 import { checkThisHostServeHub, setThisHostServeHub, setThisHostShortName } from './this-host.js';
@@ -124,9 +124,9 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedCheckout, storedRepo, taskRef, taskRefByKey, theTask, type Task } from './tasks.js';
+import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedCheckout, storedLiveTasks, storedRepo, taskRef, taskRefByKey, theTask, type Task } from './tasks.js';
 import { arriveResultText, arriveTask, goContext, goStart, isGoResult, startResultText, startTask, type StartTarget } from './start-task.js';
-import { archiveView, listView, parentView, writtenBranch, type ArchiveRow } from './views.js';
+import { archiveView, formatWait, listView, parentView, writtenBranch, type ArchiveRow, type Wait } from './views.js';
 import {
   blockTask,
   blockText,
@@ -170,6 +170,7 @@ import {
   type TaskOptions,
 } from './write.js';
 import { sleep } from './wait.js';
+import { knownWaits, waitingOn, waitsFinder } from './waiting.js';
 
 const newestFirst = (a: Task, b: Task): number => b.mtimeMs - a.mtimeMs;
 
@@ -210,6 +211,34 @@ function listed(task: Task, retiredCopyOf?: string) {
     ...(task.archived === undefined ? {} : { archived: task.archived }),
     ...(retiredCopyOf === undefined ? {} : { retiredCopyOf }),
   };
+}
+
+/** `text` with a line for each of `waits` after its title line. */
+function withWaitLines(text: string, waits: readonly Wait[]): string {
+  if (waits.length === 0) return text;
+  const lines = text.split('\n');
+  lines.splice(lines.findIndex((line) => titleText(plainLine(line)) !== undefined) + 1, 0, ...waits.map(formatWait));
+  return lines.join('\n');
+}
+
+/**
+ * The tasks the live task of `found` waits on, among the live tasks read with no git call: a backlog task between them
+ * leads to the active ones. A ledger that records no thread or lists no child waits on none, so the tasks are read only
+ * for one that may.
+ */
+function shownWaits({ store, paths }: Context, found: ShownLedger): Wait[] {
+  const { location, children } = parseLedger(found.text);
+  if (found.place === 'archive' || location.thread === undefined || children.length === 0) return [];
+  const live = storedLiveTasks(store);
+  const parent = live.find(({ file }) => file === found.location);
+  return parent === undefined ? [] : waitingOn(parent, live, claimClock(paths.home));
+}
+
+/** The tasks the one task a session owns waits on, among the live tasks read with no git call, as the status line reads them. */
+function ownWaits(store: LedgerStore, { tasks, own }: SessionLedgers, home: string): Wait[] {
+  const [task] = tasks;
+  if (!own || tasks.length !== 1 || task.ledger.location.thread === undefined || task.ledger.children.length === 0) return [];
+  return waitingOn(task, storedLiveTasks(store), claimClock(home));
 }
 
 /**
@@ -376,7 +405,7 @@ function parent(context: Context, name: string) {
   if (findNamedOfOneRepo(tasks, ref).length === 0) throw new Failure(`No task ledger has the slug ${ref.slug} in the repo at ${ref.main}.`, 1, 'no-such-task');
   const task = theTask(tasks, ref);
   const children = childrenOf(task, main, tasks, repoKey, mainsHere(context.store, tasks, checkoutsOf(context.cwd, main)));
-  return { task, main, children, progress: parentProgress(task, main, tasks) };
+  return { task, main, children, progress: parentProgress(task, main, tasks), waits: waitingOn(task, tasks, claimClock(context.paths.home)) };
 }
 
 function withParentThread(row: ReturnType<typeof listed>, thread: T3Thread | undefined): ReturnType<typeof listed> & { parent?: { thread?: T3Thread } } {
@@ -429,9 +458,52 @@ function statusLine(paths: LedgerPaths, folder: string, given: LedgerStore | und
   try {
     opened = given === undefined ? openToRead(paths, readStorage(paths.home)) : undefined;
     const store = given ?? opened;
-    return store === undefined ? '' : statusLineText(sessionLedgers(store, folder));
+    if (store === undefined) return '';
+    const found = sessionLedgers(store, folder);
+    return statusLineText(found, ownWaits(store, found, paths.home));
   } catch {
     return '';
+  } finally {
+    opened?.close?.();
+  }
+}
+
+/** `ledger task title --json`: the task whose ledger records the thread, the title of that thread and the tasks it waits on; or none. */
+type ThreadTitled = { slug: string; title: string; waits: Wait[] } | { slug: null };
+
+/** Where the store keeps an active or backlog record that it cannot read, the first such one; it fails where it cannot tell. */
+function unreadableLive(store: LedgerStore): string | undefined {
+  for (const records of [store.active, store.backlog]) {
+    records.checkRepos?.();
+    for (const repo of records.repos()) {
+      const [name] = records.unreadable(repo);
+      if (name !== undefined) return records.location(repo, name);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The title of the T3 thread `thread` on `environment`, from the store as it is, `given` or else opened to read, with no
+ * sync: the one live task whose Location records both, and the tasks that thread waits on. A thread that no task, or more
+ * than one, records gets none, as its title is then no task's to give. It fails while a record it would need cannot be
+ * read: a live one when no task records the thread, as that may be its task's, and one below the task, as a wait it
+ * holds is then not known. The hooks ask at every prompt, so it reads only the active and backlog tasks, with no git call.
+ */
+function threadTitled(paths: LedgerPaths, given: LedgerStore | undefined, thread: string, environment: string): ThreadTitled {
+  const opened = given === undefined ? openToRead(paths, readStorage(paths.home)) : undefined;
+  try {
+    const store = given ?? opened;
+    if (store === undefined) return { slug: null };
+    const live = storedLiveTasks(store);
+    const named = live.filter(({ ledger: { location } }) => location.thread === thread && location.environment === environment);
+    const unknown = named.length === 0 ? unreadableLive(store) : undefined;
+    if (unknown !== undefined) fail(`The record ${paths.tilde(unknown)} cannot be read, so whether its task runs in the thread ${thread} is not known.`);
+    if (named.length !== 1) return { slug: null };
+    const [task] = named;
+    const known = knownWaits(store, task, live, claimClock(paths.home));
+    if ('unreadable' in known) fail(`The record ${paths.tilde(known.unreadable)} cannot be read, so the tasks the thread of ${task.slug} waits on are not known.`);
+    return { slug: task.slug, title: threadTitle(task, known.waits), waits: known.waits };
   } finally {
     opened?.close?.();
   }
@@ -637,7 +709,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       .option('--no-pr-check', 'do not ask GitHub about PRs, and so never mark a task done or give one a reviewState')
       .option(
         '--json',
-        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task that recorded the T3 Code thread it last ran in has "thread" and, when known, "environment", the T3 environment of that thread. A task whose session waits on the answer to a question box has "questionOpen", the time the box showed. A task whose start reservation expired before the start arrived has "startExpired": true, until the next start. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task elsewhere, on another machine, gets one too. A task has no reviewState when it is done or retired, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
+        'print one JSON object: {"ok":true,"tasks":[...],"labelColours":{"<label>":{"square":...,"hex":...}}}. A task that recorded the T3 Code thread it last ran in has "thread" and, when known, "environment", the T3 environment of that thread. Every task has "waiting": the tasks below it, at any depth, that its thread waits on, [{"thread","task","reason"},...] by task, each active with a live claim in a thread of its own that the thread and environment of the task started; [] for none. A task whose session waits on the answer to a question box has "questionOpen", the time the box showed. A task whose start reservation expired before the start arrived has "startExpired": true, until the next start. A task whose PR is open and no draft has "reviewState": "in-review" once its review stage has passed and no review thread is unresolved, else "ready". A task elsewhere, on another machine, gets one too. A task has no reviewState when it is done or retired, has no PR, or its PR is a draft, closed or merged, is neither a github.com PR address nor a bare number, is a bare number and the task has no checkout on this machine, or gets no answer from GitHub',
       )
       .action(({ archived = false, label = [], prCheck }: { archived?: boolean; prCheck: boolean } & LabelOption) => {
         const labels = labelsOf(label);
@@ -649,12 +721,14 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         for (const { notice } of checks) if (notice !== undefined) console.error(notice);
         const shown = tasks.flatMap((task) => task.ledger.location.labels ?? []);
         const offlineNow = offline();
+        const waitsOf = waitsFinder(all, claimClock(home));
         if (json) {
           const prs = prCheck ? reviewedPrs(tasks) : new Map<Task, PrFacts>();
           const rows = tasks.map((task) => {
             const progress = parentProgress(task, task.main, all);
             const row = {
               ...listed(task, copies.get(task)?.name),
+              waiting: waitsOf(task),
               ...(linkBase === undefined ? {} : { link: taskLink(linkBase, keyOf(task), task.slug) }),
               ...(task.host !== undefined && offlineNow.has(task.host) ? { hostOffline: true } : {}),
               ...(isExpiredStart(task.ledger.location.start, runClock().now()) ? { startExpired: true } : {}),
@@ -665,7 +739,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
             return reviewState === undefined ? row : { ...row, reviewState };
           });
           printJson({ tasks: realMains(rows), labelColours: labelColours(context.store.labels.read(), shown) });
-        } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, all, painter(), copies, offlineNow, taskNamer(linkBase)));
+        } else console.log(tasks.length === 0 && labels.length > 0 ? noneCarry(labels, 'task') : listView(tasks, all, painter(), copies, offlineNow, taskNamer(linkBase), waitsOf));
       });
   const showCommand = (command: Command): Command =>
     command
@@ -710,7 +784,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
               const name = (slug: string): string => (target === undefined ? slug : markdownTaskLink(target.base, target.repo, slug));
               const offlineNote = hostOffline ? ' — host offline' : '';
               if (found.host !== undefined) console.log(`${target === undefined ? found.name : name(target.slug)} is in a worktree on ${found.host}${offlineNote}. This is a read-only copy of its ledger:`);
-              stdout.write(sections ?? withTitleSlug(found.text, name));
+              stdout.write(sections ?? withWaitLines(withTitleSlug(found.text, name), shownWaits(context, found)));
             }
           }
         } catch (error) {
@@ -972,6 +1046,15 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .option('--task <slug>', TASK_HELP)
     .option('--json', JSON_HELP)
     .action(({ session, task }: { session?: string; task?: string }) => question(task, session, () => undefined));
+  taskGroup
+    .command('title', { hidden: true })
+    .description(
+      'Print the title of a T3 thread: the slug of the one live task whose ledger records the thread and its environment, then the first task below it that the thread waits on and how many more, as "<slug> · ⏳ waiting for <thread>/<task> doing <reason> +<n>". It prints nothing, or "slug": null with --json, when no live task or more than one records them. It fails while a record below that task cannot be read, as a wait is then not known, and while no task records them and any live record cannot be read, as that record may. It reads the active and backlog tasks from the store alone: no sync, no git call per task, no archive. Hooks run it to rename the thread.',
+    )
+    .requiredOption('--thread <thread>', 'the T3 thread id, as a ledger records it in "- thread:"')
+    .requiredOption('--environment <environment>', 'the T3 environment of the machine the thread runs on, as a ledger records it in "- environment:"')
+    .option('--json', 'print one JSON object: {"ok":true,"slug":"<slug>","title":"<title>","waits":[{"thread","task","reason"},...]} or {"ok":true,"slug":null}; when it fails, {"ok":false,"error":"..."} and exit 1')
+    .action(({ thread, environment }: { thread: string; environment: string }) => show(threadTitled(paths, given, thread, environment), (titled) => (titled.slug === null ? '' : titled.title)));
   taskGroup
     .command('done')
     .description(
@@ -1321,10 +1404,10 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .option('--json', JSON_HELP)
     .action((slug: string, { label = [] }: LabelOption) => {
       const labels = labelsOf(label);
-      const { task, main: repo, children, progress } = parent(context, slug);
+      const { task, main: repo, children, progress, waits } = parent(context, slug);
       const shown = children.filter((child) => hasLabels(child.labels, labels));
       if (json) printJson({ slug: task.slug, main: repo, goal: task.ledger.goal, ...(progress === undefined ? {} : { progress }), children: shown });
-      else console.log(shown.length === 0 && labels.length > 0 ? noneCarry(labels, `child task of ${task.slug}`) : parentView(task, repo, shown, painter(), progress));
+      else console.log(shown.length === 0 && labels.length > 0 ? noneCarry(labels, `child task of ${task.slug}`) : parentView(task, repo, shown, painter(), progress, waits));
     });
   const childChanges = [
     ['add', 'Make <child> a child task of <slug>, in the ledgers of both. <child> gets each label of <slug> it lacks, after its own.'],

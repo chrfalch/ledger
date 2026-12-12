@@ -264,10 +264,21 @@ export function findTasks(store: LedgerStore): Task[] {
 }
 
 function withStarted(store: LedgerStore, active: Task[]): Task[] {
+  return [...withBacklog(store, active), ...archivedTasks(store)];
+}
+
+/** `active`, then each backlog task that has not started: none with the repo and slug of an active task. */
+function withBacklog(store: LedgerStore, active: Task[]): Task[] {
   const key = (task: Task): string => `${task.currentRepo ?? task.repo}\n${task.slug}`;
   const started = new Set(active.map(key));
-  return [...active, ...backlogTasks(store).filter((task) => !started.has(key(task))), ...archivedTasks(store)];
+  return [...active, ...backlogTasks(store).filter((task) => !started.has(key(task)))];
 }
+
+const activeTasksIn = (store: LedgerStore, context: ActiveContext): Task[] =>
+  store.active.repos().flatMap((repo) => store.active.list(repo).map((entry) => activeOf(entry, context)));
+
+/** The live tasks of every repo, active and backlog, from the store and the file system alone, as storedTasks reads them: no git call, no archive. */
+export const storedLiveTasks = (store: LedgerStore): Task[] => withBacklog(store, activeTasksIn(store, activeContext(store, { git: false })));
 
 /**
  * findTasks from the store and the file system alone, with no git call, for the session start, which must not wait on
@@ -277,7 +288,7 @@ function withStarted(store: LedgerStore, active: Task[]): Task[] {
  */
 export function storedTasks(store: LedgerStore, main?: string): Task[] {
   const context = activeContext(store, { git: false });
-  const tasks = withStarted(store, store.active.repos().flatMap((repo) => store.active.list(repo).map((entry) => activeOf(entry, context))));
+  const tasks = withStarted(store, activeTasksIn(store, context));
   const mains = new Map(tasks.flatMap((task) => (task.main === undefined || task.place === 'archive' ? [] : [[keyOf(task), task.main] as const])));
   if (main !== undefined) {
     const key = repoKey(main);
