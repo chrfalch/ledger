@@ -1080,7 +1080,8 @@ The send guard in `mods/ledger-t3/hooks/send-guard.ts` denies a model's send,
 launch, handoff, import or new thread whose first line, after T3's note, is a
 start command, or that holds a `#mailbox:` line. It covers the MCP tools and
 `t3 thread send` and `t3 thread start` in Bash, and denies a Bash message it
-cannot read. The store write guard also covers `~/.claude/ledger-mailbox/`.
+cannot read. The store write guard also covers `~/.claude/ledger-mailbox/`,
+which holds each start id's lock and launch log (`tools/ledger/mailbox-local.ts`).
 
 `migrateStorage` in `tools/ledger/migrate.ts` copies everything from one store
 to another, between any two of the three. It reads every copy back before it

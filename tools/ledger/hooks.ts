@@ -12,6 +12,7 @@ import { parseLedger, type Claim } from './format.js';
 import { labelPainter, type PaintLabels } from './labels.js';
 import { checkoutRoot, gitTimedOut, inMainCheckout, limitGitCalls, mainCheckout, worktrees } from './git.js';
 import { limitLockWaits, lockFile, reclaimGuard } from './lock.js';
+import { localMailboxFolder } from './mailbox-local.js';
 import { conversionHint } from './migrate-repo-ids.js';
 import { CITATION_ADVICE, realPath, samePath, SESSION_CITATION, type LedgerPaths } from './paths.js';
 import { prCheckLines, type CheckedLine } from './pr-check.js';
@@ -1496,8 +1497,7 @@ function ledgerWriteReason(input: HookInput, context: HookContext): string | und
 function storePaths(paths: LedgerPaths): string[] {
   const { backlog, active, archive, registry, aliases, labels, hosts, fleet } = fileStoreRoots(paths);
   const database = sqliteFile(paths.home);
-  const mailbox = path.join(paths.home, '.claude', 'ledger-mailbox');
-  return [backlog, active, archive, registry, aliases, labels, hosts, fleet, mailbox, ...Object.values(clonePaths(paths)), ...['', '-wal', '-shm', '-journal'].map((suffix) => `${database}${suffix}`)];
+  return [backlog, active, archive, registry, aliases, labels, hosts, fleet, localMailboxFolder(paths.home), ...Object.values(clonePaths(paths)), ...['', '-wal', '-shm', '-journal'].map((suffix) => `${database}${suffix}`)];
 }
 
 /** As bash matches a path segment: a glob by its pattern, with a leading dot matched only by a leading dot. */

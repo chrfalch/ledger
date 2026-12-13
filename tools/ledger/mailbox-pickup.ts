@@ -1,0 +1,330 @@
+// @ref LLP 0004 "Pickup", "At most once per start id" and "Trust": the target's ledger serve carries out the start
+// requests that name this machine.
+import { fail, Failure } from './failure.js';
+import type { Start } from './format.js';
+import { isClaim, isFinal, type MailboxResult, type ResultState, type StartRequest } from './mailbox.js';
+import { messageSha256, withLaunchLog, type LaunchAttempt, type LaunchLog } from './mailbox-local.js';
+import { claim, noMailboxWriter, onRemoteTip, pushResult, remoteResultOf, requestsFor, resultOf, type Off, type Over, type Published, type TipReader, type Unsupported } from './mailbox-store.js';
+import { samePath } from './paths.js';
+import { parseRecord, readStoredRecord } from './record.js';
+import { runClock } from './run-io.js';
+import type { ServeMailbox } from './serve.js';
+import type { LedgerStore } from './store.js';
+import { holdsTask, isThisMachine, RELAUNCH_MS } from './start-reservation.js';
+import { checkoutOf, startLine } from './start-task.js';
+import { syncLedgers } from './sync.js';
+import type * as t3Client from './t3-client.js';
+import { findTasks, keyOf, type Task } from './tasks.js';
+import { setThisHostMailbox, thisLedgerCommit } from './this-host.js';
+import type { Context } from './write.js';
+
+/** The t3 calls a pickup makes; tests give fakes. */
+export type PickupT3 = Pick<typeof t3Client, 'startThread' | 'findStartThread' | 'addProject'>;
+
+/**
+ * What a pickup did with one request: the result it wrote, and whether that is on the remote; or why it left the request
+ * for a later pickup. `text` says it in one line.
+ */
+export type Picked = { id: string; from: string; text: string } & ({ wrote: ResultState; published: Published['kind'] } | { left: string });
+
+/** With less than this left before a request's deadline, the target takes no claim and launches nothing. */
+const MARGIN_MS = 2 * 60_000;
+
+/** As long as a start's reservation has for its push. */
+const SYNC_MS = 15_000;
+
+/** A start request that names its project root on this machine, as every request but a clone does. */
+type Placed = StartRequest & { root: string };
+
+/** `start` is the block of the reservation that holds the request, in the ledger of `task`. */
+type Trusted = { kind: 'trusted'; request: Placed; task: Task; start: Start };
+
+type Refused = { kind: 'refused'; state: 'missing-project' | 'denied'; check?: string; reason: string };
+
+/**
+ * One request as this machine picks it up. `tasks` reads the store's tasks once a pickup needs them; `reread` makes the
+ * next call read them again, for the checks right before a launch.
+ */
+type Job = { context: Context; host: string; request: StartRequest; t3: PickupT3; tasks: () => Task[]; reread: () => void };
+
+/**
+ * Picks up each start request for this machine that has no final result. Under the request id's lock it reads the
+ * launch log first: a start this machine may have launched, by an attempt in the log or a claim in the store, is
+ * resolved by the thread lookup (step 7); any other is checked, gets its project, and is launched at most once. Writes
+ * nothing, and launches nothing, unless this machine writes mailbox records. An error on one request is reported for it,
+ * and the others are still picked up.
+ */
+export function pickUpStarts(context: Context, { t3 }: { t3: PickupT3 }): Picked[] | Off | Unsupported {
+  const none = noMailboxWriter(context);
+  if (none !== undefined) return none;
+  const host = context.store.host ?? fail('This machine has no valid host label, so no request names it.');
+  const listed = requestsFor(context, host);
+  if (listed.kind !== 'read') return listed;
+  let read: Task[] | undefined;
+  const tasks = (): Task[] => (read ??= findTasks(context.store));
+  const reread = (): void => {
+    read = undefined;
+  };
+  const picked: Picked[] = [];
+  for (const request of listed.requests) {
+    if (request.kind !== 'start') continue;
+    try {
+      const done = pickUp({ context, host, request, t3, tasks, reread });
+      if (done !== undefined) picked.push(done);
+    } catch (error) {
+      picked.push(left(request, (error instanceof Error ? error.message : String(error)).split('\n')[0]));
+    }
+  }
+  return picked;
+}
+
+function pickUp(job: Job): Picked | undefined {
+  const { context, request } = job;
+  const done = withLaunchLog(context.paths.home, request.id, (log): Picked | undefined => {
+    // Under the lock, so what a pickup of another process wrote before it let go is seen.
+    const stored = storedResult(job);
+    if (typeof stored === 'string') return left(request, stored);
+    if (stored !== undefined && isFinal(stored)) return undefined;
+    // For a start, the only result that is not final is a claim, which only this machine writes.
+    return stored !== undefined || log.read().attempts.some(isLogged) ? restart(job, log, stored) : launchFresh(job, log);
+  });
+  // Another process holds the start; the next pickup sees what it did.
+  return done === 'busy' ? undefined : done.value;
+}
+
+/** This machine's result for the request in the clone, as last pulled; as text, why it cannot be read. */
+function storedResult({ context, host, request }: Job): MailboxResult | string | undefined {
+  const read = resultOf(context, host, request.id);
+  if (read.kind !== 'read') return `the store has no mailbox: ${read.kind}`;
+  const unreadable = read.skipped[0]?.problem;
+  return unreadable === undefined ? read.result : `its result cannot be read, and may be a claim: ${unreadable}`;
+}
+
+const left = ({ id, from }: StartRequest, why: string): Picked => ({ id, from: from.host, left: why, text: `start ${id} from ${from.host}: left for a later pickup, as ${why}` });
+
+const t3Problem = (failure: t3Client.T3Failure): string => (failure.kind === 'missing' ? 't3 is not on the PATH of this machine' : failure.message);
+
+const isLogged = ({ dropped }: LaunchAttempt): boolean => dropped !== true;
+
+const timeLeft = ({ request }: Job): number => Date.parse(request.deadline) - runClock().now().getTime();
+
+const tooLate = (request: StartRequest): string => `less than ${MARGIN_MS / 60_000} minutes were left before its deadline, ${request.deadline}`;
+
+const refuse = (job: Job, { state, check, reason }: Refused): Picked => write(job, state, { ...(check === undefined ? {} : { check }), reason }, 'none');
+
+/**
+ * A start this machine never tried: "Trust", its deadline, the project, its deadline again, then "Trust" once more on
+ * the store as it is by then, and a launch. Only a block still reserved is launched; one launched before may have a thread.
+ */
+function launchFresh(job: Job, log: LaunchLog): Picked | undefined {
+  const trust = trusted(job, undefined);
+  if (trust.kind === 'refused') return refuse(job, trust);
+  if (trust.start.state !== 'reserved') return resolveEntered(job, trust);
+  const { request } = trust;
+  if (timeLeft(job) < MARGIN_MS) return write(job, 'expired', { reason: tooLate(request) }, 'none');
+  const added = job.t3.addProject(request.root);
+  // For a start, only the project add or a clone gives failed, so t3's own words say enough.
+  if (added.kind !== 'added') return write(job, 'failed', { error: t3Problem(added) }, 'none');
+  if (timeLeft(job) < MARGIN_MS) return write(job, 'expired', { reason: tooLate(request) }, 'none');
+  // A pull while the project was added may have dropped or changed the reservation.
+  job.reread();
+  const stored = storedResult(job);
+  if (typeof stored === 'string') return left(request, stored);
+  const now = trusted(job, stored);
+  if (now.kind === 'refused') return refuse(job, now);
+  if (now.start.state !== 'reserved') return resolveEntered(job, now);
+  return launch(job, now, log, false);
+}
+
+/**
+ * A request whose block is launching or launched, as a launch by MCP writes it, may have a thread that this machine never
+ * logged: it gets the thread of its block, or the one the lookup finds, and is never launched.
+ */
+function resolveEntered(job: Job, { request, start }: Trusted): Picked {
+  if (start.thread !== undefined) return write(job, 'launched', { thread: start.thread }, 'claim-or-none');
+  const looked = job.t3.findStartThread(request.root, request.id, start.attempt ?? start.since);
+  if (looked.kind === 'found') return write(job, 'launched', { thread: looked.threadId }, 'claim-or-none');
+  const why = looked.kind === 'none' ? 'no thread of it was found' : `the lookup of its thread failed: ${t3Problem(looked)}`;
+  return write(job, 'unknown', { reason: `${why}, and its block is ${start.state}, so it may have one and is not launched` }, 'claim-or-none');
+}
+
+/**
+ * In this order: a clone, or a repo key with no checkout here, is missing-project; a root that is not this machine's
+ * checkout of the key is denied; so is a request that no reservation for this machine holds, with `result` the store's
+ * result for it, one whose deadline is later than its reservation expires, and a message that is not the start line of
+ * that reservation. A reservation that ran out with its deadline passes, so that its request, checked in full, expires.
+ */
+function trusted(job: Job, result: MailboxResult | undefined): Trusted | Refused {
+  const { request, host } = job;
+  const { store } = job.context;
+  if (!('root' in request)) return { kind: 'refused', state: 'missing-project', reason: `${host} clones no repo for a start yet, and the request names no checkout of ${request.repo}` };
+  const tasks = job.tasks();
+  const task = tasks.find((each) => each.place !== 'archive' && each.ledger.location.start?.id === request.id);
+  const checkout = checkoutOf(store, tasks, request.repo, task?.main);
+  if (checkout === undefined) return { kind: 'refused', state: 'missing-project', reason: `${host} has no checkout of ${request.repo}` };
+  if (!samePath(request.root, checkout)) return { kind: 'refused', state: 'denied', check: 'root', reason: `${request.root} is not the checkout of ${request.repo} on ${host}, ${checkout}` };
+  const start = task?.ledger.location.start;
+  const unreserved: Refused = { kind: 'refused', state: 'denied', check: 'reservation', reason: `no task of ${request.repo} holds the start ${request.id} for ${host}` };
+  if (task === undefined || start === undefined || !task.repoKeys.includes(request.repo) || !isThisMachine(store, start.host)) return unreserved;
+  const ranOut = start.state === 'reserved' && timeLeft(job) <= 0;
+  if (!holdsTask(start, result, runClock().now()) && !ranOut) return unreserved;
+  if (Date.parse(request.deadline) > Date.parse(start.expires)) {
+    return { kind: 'refused', state: 'denied', check: 'deadline', reason: `its deadline, ${request.deadline}, is later than its reservation expires, ${start.expires}` };
+  }
+  const expected = startLine(task.slug, keyOf(task), request.id);
+  if (request.message !== expected) return { kind: 'refused', state: 'denied', check: 'message', reason: `its message is not the start line of its reservation, ${expected}` };
+  return { kind: 'trusted', request, task, start };
+}
+
+/**
+ * Step 7, for a start this machine may have launched: by an attempt in its launch log, or by `claimed`, its claim in the
+ * clone. A thread in the log, one the lookup finds where the last attempt launched, or else one its block names, gets
+ * launched; a lookup that fails gives unknown. With no thread, it is unknown when no attempt is logged, as anyone who can
+ * push can write a claim; when the request is not what its attempts launched; and when its deadline is too close.
+ * Otherwise it launches again once the last attempt began 2 minutes ago, unless the remote holds a result other than this
+ * machine's claim of a logged attempt, or the request no longer passes "Trust".
+ */
+function restart(job: Job, log: LaunchLog, claimed: MailboxResult | undefined): Picked | undefined {
+  const { request } = job;
+  const attempts = log.read().attempts.filter(isLogged);
+  // A logged attempt may have stopped before its claim, so no claim may be on the remote for a thread it opened.
+  const over: Over = attempts.length === 0 ? 'claim' : 'claim-or-none';
+  const logged = attempts.find((attempt) => attempt.thread !== undefined);
+  if (logged?.thread !== undefined) return write(job, 'launched', { thread: logged.thread, ...(logged.projectId === undefined ? {} : { project: logged.projectId }) }, over);
+  if (!('root' in request)) return write(job, 'unknown', { reason: 'its request names no project root to look for its thread in' }, over);
+  const last = attempts.at(-1);
+  const began = [...attempts.map(({ attempt }) => attempt), ...(claimed === undefined ? [] : [claimed.at])].map(Date.parse);
+  const looked = job.t3.findStartThread(last?.root ?? request.root, request.id, new Date(Math.min(...began)).toISOString());
+  if (looked.kind === 'found') {
+    if (last !== undefined) log.recordThread(last.attempt, looked.threadId);
+    return write(job, 'launched', { thread: looked.threadId }, over);
+  }
+  if (looked.kind !== 'none') return write(job, 'unknown', { reason: `the lookup of its thread failed: ${t3Problem(looked)}` }, over);
+  // t3 may list a thread only after the block names it, arrived or not.
+  const named = blockThread(job);
+  if (named !== undefined) return write(job, 'launched', { thread: named }, over);
+  const unknown = (why: string): Picked => write(job, 'unknown', { reason: `no thread of it was found, and ${why}` }, over);
+  if (last === undefined) return unknown(`its claim is in no launch attempt of ${job.host}, which so launches nothing for it`);
+  const sha = messageSha256(request.message);
+  if (attempts.some((attempt) => attempt.root !== request.root || attempt.messageSha256 !== sha)) return unknown('its request is not the project and message its attempts logged, so it is not launched again');
+  if (timeLeft(job) < MARGIN_MS) return unknown(`${tooLate(request)} to launch it again`);
+  if (runClock().now().getTime() - Math.max(...attempts.map(({ attempt }) => Date.parse(attempt))) < RELAUNCH_MS) return undefined;
+  const remote = remoteResultOf(job.context, job.host, request.id);
+  if (remote.kind !== 'read') return left(request, `the remote could not be read before a launch: ${'reason' in remote ? remote.reason : remote.kind}`);
+  if (remote.unreadable !== undefined) return left(request, `its result on the remote cannot be read, and may be a claim: ${remote.unreadable}`);
+  const onRemote = remote.result;
+  const ownClaim = onRemote !== undefined && onRemote.host === job.host && isClaim(onRemote.state) && attempts.some(({ attempt }) => attempt === onRemote.at);
+  if (onRemote !== undefined && !ownClaim) return left(request, `the remote holds ${isFinal(onRemote) ? 'its result' : 'a claim of no attempt logged here'}, ${onRemote.state}`);
+  job.reread();
+  const trust = trusted(job, onRemote);
+  // A refusal now says nothing of the attempt before, which may have opened a thread.
+  if (trust.kind === 'refused') return unknown(`it is not launched again, as ${trust.reason}`);
+  if (trust.start.state !== 'reserved') {
+    return trust.start.thread === undefined ? unknown(`its block is ${trust.start.state}, so it is not launched again`) : write(job, 'launched', { thread: trust.start.thread }, over);
+  }
+  return launch(job, trust, log, ownClaim);
+}
+
+/**
+ * A new attempt: logged and on disk first, with what it launches, then claimed, unless this machine holds the claim
+ * already, then launched. The claim lands only on a tip whose ledger of the task still holds the reservation, as one
+ * read before may have been withdrawn since. Without a claim that landed it launches nothing, and an attempt whose
+ * claim surely did not land is logged as dropped.
+ */
+function launch(job: Job, { request, task }: Trusted, log: LaunchLog, claimed: boolean): Picked | undefined {
+  if (claimed) {
+    // With the claim already held, no claim is pushed to check the reservation on the tip, so it is read there.
+    const held = onRemoteTip(job.context, (read) => reservedAt(job, task, read));
+    if (held.kind !== 'read') return left(request, `the remote could not be read before a launch: ${'reason' in held ? held.reason : held.kind}`);
+    if (!held.value) return write(job, 'unknown', { reason: `the remote no longer holds the reservation of ${task.slug} for it, and an earlier attempt may have opened a thread` }, 'claim-or-none');
+  }
+  // The time of an attempt names it in the log, so a new one never shares the time of one logged before it.
+  const attempt = new Date(Math.max(runClock().now().getTime(), ...log.read().attempts.map(({ attempt: began }) => Date.parse(began) + 1))).toISOString();
+  log.recordAttempt(attempt, { root: request.root, messageSha256: messageSha256(request.message) });
+  if (!claimed) {
+    const taken = claim(job.context, result(job, 'launching', { at: attempt }), (read) => reservedAt(job, task, read));
+    if (taken.kind !== 'claimed') {
+      if (taken.kind !== 'unknown') log.recordDropped(attempt);
+      if (taken.kind === 'released') {
+        const why = `the remote no longer holds the reservation of ${task.slug} for it`;
+        // With no other attempt logged, nothing of it ever launched; an earlier one may have opened a thread.
+        if (log.read().attempts.some(isLogged)) return write(job, 'unknown', { reason: `${why}, and an earlier attempt may have opened a thread` }, 'claim-or-none');
+        return write(job, 'denied', { check: 'reservation', reason: why }, 'none');
+      }
+      if (taken.kind === 'taken') return left(request, `another result for it is on the remote${taken.result === undefined ? '' : `, ${taken.result.state}`}`);
+      return left(request, `its claim did not land: ${'reason' in taken ? taken.reason : `the mailbox is ${taken.kind}`}`);
+    }
+  }
+  const started = job.t3.startThread(request.root, request.message, { idempotencyKey: request.id });
+  if (started.kind !== 'started') return left(request, `t3 gave no thread id back, so its claim stays launching: ${t3Problem(started)}`);
+  log.recordThread(attempt, started.threadId, started.projectId);
+  return write(job, 'launched', { thread: started.threadId, ...(started.projectId === undefined ? {} : { project: started.projectId }) }, 'claim');
+}
+
+/** The thread that the start block of the request's id names in the store, as last pulled, whatever the block's state. */
+function blockThread({ request, tasks }: Job): string | undefined {
+  return tasks().find((task) => task.place !== 'archive' && task.ledger.location.start?.id === request.id)?.ledger.location.start?.thread;
+}
+
+/** Whether the ledger of `task`, on the tip `read` reads, still holds the request's reservation for this machine. */
+function reservedAt({ context: { store }, request }: Job, task: Task, read: TipReader): boolean {
+  const start = startAt(store, task, read);
+  return start !== undefined && start.id === request.id && start.state === 'reserved' && isThisMachine(store, start.host) && holdsTask(start, undefined, runClock().now());
+}
+
+/** The start block of the ledger of `task` on a tip, read by `read`, in active or backlog, as a record or as Markdown. */
+function startAt(store: LedgerStore, { repo, name }: Task, read: TipReader): Start | undefined {
+  for (const collection of [store.active, store.backlog]) {
+    const stem = collection.location(repo, name).replace(/\.(md|json)$/, '');
+    for (const file of [`${stem}.json`, `${stem}.md`]) {
+      const text = read(file);
+      if (text === undefined) continue;
+      try {
+        return (file.endsWith('.json') ? readStoredRecord(text, file).record : parseRecord(text)).start;
+      } catch (error) {
+        if (!(error instanceof Failure)) throw error;
+        return undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+const result = ({ request, host }: Job, state: ResultState, fields: Partial<MailboxResult> = {}): MailboxResult => ({
+  version: 1,
+  id: request.id,
+  kind: 'start',
+  host,
+  at: runClock().now().toISOString(),
+  state,
+  ...fields,
+});
+
+/** Writes `state` over what `over` allows the remote to hold for the request; another result there leaves the request. */
+function write(job: Job, state: ResultState, fields: Partial<MailboxResult>, over: Over): Picked {
+  const pushed = pushResult(job.context, result(job, state, fields), over);
+  if (pushed.kind === 'taken') return left(job.request, `the remote holds another result for it${pushed.result === undefined ? '' : `, ${pushed.result.state}`}, so it is not ${state}`);
+  const published = pushed.kind === 'pushed' || pushed.kind === 'unknown' ? pushed.kind : 'not-pushed';
+  const { id, from } = job.request;
+  const check = fields.check === undefined ? '' : ` by the check ${fields.check}`;
+  const detail = fields.thread === undefined ? (fields.error ?? fields.reason) : `thread ${fields.thread}`;
+  const unsure = published === 'pushed' ? '' : `; ${published === 'unknown' ? 'it may not be' : 'it is not'} on the remote yet, so the next pickup writes it again`;
+  return { id, from: from.host, wrote: state, published, text: `start ${id} from ${from.host}: ${state}${check}${detail === undefined ? '' : `, ${detail}`}${unsure}` };
+}
+
+/**
+ * How ledger serve says in this machine's host record that it takes start requests: the ledger commit that serves them,
+ * since when. Each change is committed and pushed at once, as other machines read the field from the remote. Undefined
+ * where it takes none: a store with no mailbox, or the writers switch off.
+ */
+export function serveMailbox(context: Context): ServeMailbox | undefined {
+  if (noMailboxWriter(context) !== undefined) return undefined;
+  const { paths, store } = context;
+  const publish = (mailbox: Parameters<typeof setThisHostMailbox>[2]): void => {
+    if (setThisHostMailbox(store, paths.home, mailbox)) syncLedgers(paths, () => {}, { daily: true, quiet: true, deadline: Date.now() + SYNC_MS });
+  };
+  return {
+    open: () => publish({ commit: thisLedgerCommit() ?? fail('git cannot tell the commit this ledger runs from, which the field names.'), since: runClock().now().toISOString() }),
+    close: () => publish(undefined),
+  };
+}

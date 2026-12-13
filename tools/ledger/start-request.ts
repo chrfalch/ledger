@@ -1,0 +1,96 @@
+// @ref LLP 0004 "On the requester": a start on another machine is a request in the store, which that machine carries out.
+import { fail } from './failure.js';
+import type { Start } from './format.js';
+import { isMailboxId, type StartRequest } from './mailbox.js';
+import { withLaunchLog } from './mailbox-local.js';
+import { linkedRequestFolder, noMailboxWriter, pushRequest, type Off, type Unsupported } from './mailbox-store.js';
+import { runClock } from './run-io.js';
+import { startMarker } from './start-marker.js';
+import type { Context } from './write.js';
+
+/**
+ * `repo` is the task's repo key and `start` its live reservation for `to`, as reserveStart wrote it. `message` is the
+ * start line, which names the start id; `root` the project root on the target; `thread` the requesting thread, null for a
+ * requester with none. `putBack` puts the task's start block back as it was before this start (start-reservation's
+ * putBack), for a request that is refused.
+ */
+export type StartRequestInput = { repo: string; start: Start; to: string; message: string; root: string; thread: string | null; putBack: () => void };
+
+/**
+ * `requested`: the request landed on the remote. `refused`: no request is out, and none launches; the reservation is put
+ * back. `unknown`: a push failed but may have landed, so the reservation is kept, and a retry pushes the same request.
+ * `pending`: another process on this machine holds the start.
+ */
+export type RequestedStart =
+  | { kind: 'requested'; request: StartRequest }
+  | { kind: 'refused'; reason: string }
+  | { kind: 'unknown'; reason: string }
+  | { kind: 'pending' }
+  | Off
+  | Unsupported;
+
+/**
+ * Asks `to` to start the task: records under the start's lock that its id goes by the mailbox, then logs that a push of
+ * its request is tried and tries it (pushRequest), which puts the request in the clone only once it landed. A retry
+ * keeps the request written first. Nothing launches here. `refused` comes only when no push of the request can be out,
+ * as no try was logged before:
+ * - the id goes by MCP on this machine, and the reservation stays as it is;
+ * - this host or `to` has no mailbox field in its host record, so no ledger serve takes the request;
+ * - a request folder in the clone is a symbolic link;
+ * - the push was surely not made, or the remote refused it.
+ * Each refusal but the first puts the reservation back. Once a try was logged, an earlier push may have landed, so the
+ * reservation is kept: a missing field no longer refuses, and a linked folder or a failed push is `unknown`.
+ */
+export function requestStart(context: Context, { repo, start, to, message, root, thread, putBack }: StartRequestInput): RequestedStart {
+  const { id } = start;
+  if (!isMailboxId(id)) fail(`The start ${id} is from before start ids named mailbox records, so it cannot be requested.`);
+  if (start.host !== to) fail(`The start ${id} is reserved for ${start.host}, not ${to}.`);
+  if (!startMarker(id).test(message)) fail(`The first message of the start ${id} does not name #start:${id}.`);
+  const host = context.store.host ?? fail('This machine has no valid host label, so it cannot request a start.');
+  const request: StartRequest = { version: 1, kind: 'start', id, from: { host, thread }, to, at: runClock().now().toISOString(), deadline: start.expires, repo, message, root };
+  // Checked before the lock: a path recorded for a store with no mailbox, or while the writers are off, would keep the id off MCP for nothing.
+  const none = noMailboxWriter(context);
+  if (none !== undefined) return none;
+  const done = withLaunchLog(context.paths.home, id, (log): RequestedStart => {
+    if (log.read().path === 'mcp') return { kind: 'refused', reason: `the start ${id} goes by MCP on this machine, so no request is written for it` };
+    // A push of an earlier try may have landed though it was never confirmed, as when this process stopped right after it.
+    const triedBefore = log.read().requestPushTried === true;
+    // LLP 0004 "No mailbox": a request to or from a host whose ledger serve takes none would go unanswered. Once a push
+    // was tried, the request may be out, so the retry goes on and the reservation stays.
+    const unserved = [host, to].find((each) => context.store.hosts.read(each)?.mailbox === undefined);
+    if (unserved !== undefined && !triedBefore) {
+      putBack();
+      return { kind: 'refused', reason: `${unserved} has no mailbox in its host record, so no ledger serve there takes start requests` };
+    }
+    log.recordPath('mailbox');
+    const linked = linkedRequestFolder(context, host, id);
+    if (linked !== undefined) {
+      if (triedBefore) return { kind: 'unknown', reason: `an earlier push of the start request may have landed, and this one cannot be made: ${linked}` };
+      putBack();
+      return { kind: 'refused', reason: linked };
+    }
+    log.recordRequestPushTried();
+    const pushed = pushRequest(context, request);
+    if (pushed.kind === 'pushed') return pushed.request.kind === 'start' ? { kind: 'requested', request: pushed.request } : fail(`The request ${id} on the remote is no start request.`);
+    if (pushed.kind === 'unknown') return { kind: 'unknown', reason: `the start request may be on the remote, or not: ${pushed.reason}` };
+    if (pushed.kind !== 'not-pushed') return pushed;
+    if (triedBefore) return { kind: 'unknown', reason: `an earlier push of the start request may have landed, and this one could not be made: ${pushed.reason}` };
+    // putBack drops the id with its reservation, so no later try of it reads the push logged above.
+    putBack();
+    return { kind: 'refused', reason: `the start request could not be pushed, so ${to} cannot see it: ${pushed.reason}` };
+  });
+  return done === 'busy' ? { kind: 'pending' } : done.value;
+}
+
+/** Whether an MCP launch of the start `id` may go ahead: `go` once its path is recorded as MCP; `mailbox` when it goes by the mailbox. */
+export type McpCheck = 'go' | 'mailbox' | 'busy';
+
+/** For the MCP fallback: an id logged as going by the mailbox is never launched through MCP; any other is recorded as going by MCP. */
+export function checkMcpLaunch(home: string, id: string): McpCheck {
+  const done = withLaunchLog(home, id, (log): McpCheck => {
+    if (log.read().path === 'mailbox') return 'mailbox';
+    log.recordPath('mcp');
+    return 'go';
+  });
+  return done === 'busy' ? 'busy' : done.value;
+}

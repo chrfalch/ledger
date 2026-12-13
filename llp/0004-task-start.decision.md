@@ -1887,3 +1887,120 @@ Part 1 of child 0 landed with these calls within the decisions above:
   import and new-thread tools, which carry prompt text, and denies a Bash
   message it cannot read, such as stdin, a heredoc or a variable.
 - **Who removes done records** is left to mailbox-report-move.
+
+### What mailbox-start shipped
+
+Part 2 of child 0 made these calls within the decisions above. Every
+writer stays behind the `mailboxWriters` setting, off by default, until
+part 4 turns it on.
+
+- **The local folder.** `~/.claude/ledger-mailbox/` holds a lock and a
+  launch log per id, outside git. The log is append-only, one JSON entry a
+  line, flushed with the folder before each append returns. A torn last
+  line is ignored; any other bad line stops the id for the operator.
+  Its entries:
+  - the path record, `mailbox` or `mcp`, set once;
+  - an attempt, keyed by the time it began, each at least 1 ms after the
+    last;
+  - the thread an attempt opened;
+  - `dropped`: an attempt that provably never reached `t3`, because its
+    claim was refused before the launch;
+  - a request push that was tried.
+  An attempt also keeps the root it launched in and the SHA-256 of its
+  message, and a thread entry keeps the project id. A lookup after a
+  crash, local or mailbox, searches the logged root, and an attempt whose
+  root or message differs from the start's launches nothing more.
+- **Local starts use it too.** `launchStart` takes the lock, logs the
+  attempt before it pushes `launching`, and logs the thread before
+  `launched`. A logged attempt that is not dropped gets the lookup before
+  any new launch. A start id that does not fit a mailbox id, made before
+  this part, launches as before with no lock or log. New start ids always
+  fit.
+- **Records are pushed off HEAD.** A request, a claim and a result are
+  each a commit built on the fetched remote tip, with only that record
+  changed, pushed with no store lock held. The record enters the local
+  clone only after its push landed or may have, with the text the remote
+  holds. `syncClone` commits before it fetches, so a record written to the
+  clone first would be pushed by any sync, and an offline requester could
+  never refuse.
+- **A push is refused only on git's word.** A failed push counts as
+  refused only when git or the pre-push hook said so and the remote is
+  unchanged. Every other failure after a push began is `unknown`.
+- **The requester.** `requestStart`, in `t3Client`, records the path
+  `mailbox` and a push attempt before it pushes. It returns `refused`, and
+  puts the reservation back, only when this push was certainly refused and
+  no earlier push of the id was tried. Otherwise a push in doubt gives
+  `unknown` and keeps both. A retry sends the same request unchanged.
+  With no `mailbox` field on this host or the target, or a request folder
+  that is a link, it refuses, but only while no push of the id was ever
+  tried. After one, the request may be on the remote, so a missing field
+  no longer refuses: the retry pushes the same request again, and a link
+  gives `unknown`.
+  `checkMcpLaunch` records `mcp` for the fallback and refuses a `mailbox`
+  id. It writes only the local log, so it is outside the switch. Neither
+  is wired in yet: `startTask` targets only this machine, and `launchOn`
+  carries no start id, until later children replace the relayed `--here`.
+- **The pickup.** Serve runs `ledger mailbox pickup` at start and after
+  each pull that works, never two at once. For each start request to this
+  host with no final result, it takes the lock and reads the log first:
+  - an id with a logged attempt or a claim in the store goes to step 7,
+    so no refusal is ever written over a possible launch;
+  - otherwise it runs Trust, `t3 project add`, the deadline check, then
+    log, claim, launch and `launched`.
+  A request with a `clone` gets `missing-project` until child 3. The start
+  line must equal the one `startTask` builds for that reservation. The
+  deadline is the earlier of the request's deadline and the reservation's
+  expiry; a request whose deadline is later is `denied`. The task, its
+  reservation and the result are read again under the lock, before the
+  claim and before any relaunch. "An active project already exists" from
+  `t3 project add` counts as success.
+- **A fresh launch needs a `reserved` block.** A `launching` or `launched`
+  block takes the thread it names or the lookup finds; otherwise it is
+  `unknown`. Such a block already holds the task, and this path launches
+  nothing, so its `launched` or `unknown` may also go over no result.
+- **The claim checks the reservation where it lands.** The claim reads the
+  task's reservation in the same tip commit it builds on, and pushes only
+  while that reservation is `reserved`, for this host, with the request's
+  id. As the push is fast-forward only, the reservation it checked is the
+  one on the remote when the claim lands. A reservation gone by then gives
+  no push and no launch.
+- **A result is written only over what it may replace.** `expired` and a
+  Trust refusal only over no result; `launched` and `unknown` only over
+  this host's own claim for the id, or over no result when the log proves
+  the attempt. Anything else on the tip is `taken`, and nothing is written.
+  After a lost push reply, a push counts as landed only when the record is
+  on the tip, and once a push has landed or a branch vanished after a
+  push, no later failure reads as not pushed. Only a ref that does not exist counts as an empty remote; a
+  ref git cannot read stops the sync, and after a push it is `unknown`. A
+  landed record is copied into the clone only over the exact text it
+  replaced, so the copy never puts back an older state.
+- **Step 7 launches only on its own log.** It first runs the lookup, in
+  the logged root. A miss then takes the thread that the task's block for
+  this start id names, in any state, `arrived` included; that only records
+  a thread and never launches. A claim with no logged attempt, as a forged
+  one would be, launches nothing: `unknown` when neither finds a thread. A
+  request whose root or message differs from the log gets `unknown`. A
+  relaunch first reads the result on the remote tip and stops at a final
+  result or another attempt's claim; then reads the reservation on a
+  freshly fetched tip and writes `unknown` if it has gone; then runs Trust
+  again in full and the deadline check. With less than 2 minutes left it
+  writes `unknown`, never `expired`, since a claim may have landed. The
+  2-minute wait counts only this host's own logged attempts.
+- **The absent rule** applies wherever a reservation is read: `reserveStart`,
+  `startTask` and Trust. A `launched` or `unknown` result also holds a
+  reservation past its expiry. A `denied`, `failed` or `missing-project`
+  result releases it at its expiry; only `expired` releases it early.
+- **A takeover elsewhere.** A takeover of an expired start that names
+  another host launches nothing and looks for nothing here. The target's
+  step 7 resolves it under the same id.
+- **Serve's `mailbox` field** is written, committed and pushed when serve
+  starts taking requests, and removed the same way when it stops, before
+  serve lets go of its own lock. Only a git store with the switch on gets
+  it. Serve also runs the pickup after a watched store change. A
+  `launched` result carries the project id when `t3 thread start --json`
+  gives one. `ledger list` shows a start released by an `expired` result
+  as expired.
+- **Left to later parts.** The target's `unknown` is final on the target;
+  recording a later `launched` is the requester's, in mailbox-report-move.
+  A claim takes nothing already on the tip, so mailbox-send needs its own
+  re-claim of a `failed` send.

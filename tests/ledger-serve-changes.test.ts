@@ -1467,3 +1467,86 @@ test('machines: a failed read after a good one sends a snapshot with none', asyn
   await until(() => stream.events('snapshot').length === 1, 'the snapshot');
   assert.deepEqual(stream.events('snapshot')[0], { version: 2, tasks: [task('fix-login')], machines: [] });
 });
+
+// LLP 0004 "Pickup": with git storage and the mailbox writers on, serve picks up start requests after each pull.
+
+const PICKUP_ARGS = ['mailbox', 'pickup', '--json'];
+const PICKING_UP: Partial<ChangeOptions> = { pickUpStarts: true };
+
+test('pickup: serve picks up start requests once at its start and after each pull that works, never after a failed one', async (t) => {
+  const { runner, clock, printed } = await harness(t, () => {}, PICKING_UP);
+  assert.equal(runner.count(PICKUP_ARGS), 1, 'once at the start');
+  assert.equal(runner.kinds[runner.calls.findIndex((call) => call.join(' ') === PICKUP_ARGS.join(' '))], 'write');
+
+  await clock.advance(60_000);
+  assert.equal(runner.count(PICKUP_ARGS), 2, 'after a pull that worked');
+
+  runner.state.pull = { code: 1, stdout: JSON.stringify({ ok: false, error: 'Could not reach github.com.' }), stderr: '' };
+  await clock.advance(60_000);
+  assert.equal(runner.count(PICKUP_ARGS), 2, 'none after a failed pull');
+  assert.equal(printed.length, 1, printed.join('\n'));
+});
+
+test('pickup: without the option, serve never picks up', async (t) => {
+  const { runner, clock } = await harness(t);
+  await clock.advance(120_000);
+  assert.equal(runner.count(PICKUP_ARGS), 0);
+});
+
+test('pickup: a pickup that still runs is not started again; the next pull after it ends starts one', async (t) => {
+  const held = deferred<void>();
+  const { runner, clock } = await harness(t, (scripted) => {
+    const { run } = scripted;
+    scripted.run = async (args, signal, kind) => {
+      const ran = run(args, signal, kind);
+      if (args[0] === 'mailbox') await held.promise;
+      return ran;
+    };
+  }, PICKING_UP);
+  await clock.advance(60_000);
+  await clock.advance(60_000);
+  assert.equal(runner.count(PICKUP_ARGS), 1, 'the first pickup still runs');
+
+  held.resolve();
+  await settle();
+  await clock.advance(60_000);
+  assert.equal(runner.count(PICKUP_ARGS), 2);
+});
+
+test('pickup: what a pickup prints is printed, and a pickup that fails or cannot run is printed and stops nothing', async (t) => {
+  const picked = [{ id: 'st-1', from: 'host-a', wrote: 'launched', published: 'pushed', text: 'start st-1 from host-a: launched, thread thread-1' }];
+  let answer: CliRun | Error = { code: 0, stdout: JSON.stringify({ ok: true, picked }), stderr: '' };
+  const { runner, clock, printed } = await harness(t, (scripted) => {
+    const { run } = scripted;
+    scripted.run = async (args, signal, kind) => {
+      if (args[0] !== 'mailbox') return run(args, signal, kind);
+      if (answer instanceof Error) throw answer;
+      return answer;
+    };
+  }, PICKING_UP);
+  assert.deepEqual(printed, ['start st-1 from host-a: launched, thread thread-1']);
+
+  answer = { code: 1, stdout: JSON.stringify({ ok: false, error: 'Git storage is not set up.' }), stderr: '' };
+  await clock.advance(60_000);
+  assert.match(printed[1] ?? '', /^Could not pick up the start requests: ledger mailbox pickup exited 1: .*Git storage is not set up/);
+
+  answer = new Error('spawn ENOENT');
+  await clock.advance(60_000);
+  assert.match(printed[2] ?? '', /ENOENT/);
+  await clock.advance(60_000);
+  assert.equal(runner.count(PULL_ARGS), 3, 'the pulls go on');
+});
+
+test('pickup: a watched change of the store, as another process\'s pull makes, starts a pickup after the debounce', async (t) => {
+  const { runner, clock, watcher } = await harness(t, () => {}, { ...PICKING_UP, ...NO_PULL });
+  assert.equal(runner.count(PICKUP_ARGS), 1, 'once at the start');
+
+  watcher.change('/store', 'requests/host-a/st-1.json');
+  watcher.change('/store', 'active/app/fix-login.md');
+  await clock.advance(500);
+  assert.equal(runner.count(PICKUP_ARGS), 2, 'one pickup for the burst');
+
+  watcher.change('/store', '.git/FETCH_HEAD');
+  await clock.advance(1_000);
+  assert.equal(runner.count(PICKUP_ARGS), 2, 'none for a change inside .git');
+});
