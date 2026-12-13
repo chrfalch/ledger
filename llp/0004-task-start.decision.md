@@ -339,8 +339,8 @@ place of the thread id. The log keeps each attempt and its outcome.
 - **Named errors.** These `t3 thread send` errors come before the CLI
   calls `t3_thread_send`, or are the server's refusal of that call. A
   thread that waits on exactly one question takes the send as its answer
-  through `t3_pending_request` instead (thread.ts:1135-1144); that path
-  is an open item of child 0
+  through `t3_pending_request` instead (thread.ts:1135-1144); see "What
+  mailbox-send shipped" for that path
   (apps/server/src/cli/thread.ts in pingdotgg/t3code) [observed]:
   - no server: "No running T3 Code server uses …"
     (`ThreadServerNotRunningError`, thread.ts:61-69, raised at 268-271);
@@ -2004,3 +2004,95 @@ part 4 turns it on.
   recording a later `launched` is the requester's, in mailbox-report-move.
   A claim takes nothing already on the tip, so mailbox-send needs its own
   re-claim of a `failed` send.
+
+### What mailbox-send shipped
+
+Part 3 of child 0 made these calls within the decisions above. Every
+writer stays behind the `mailboxWriters` setting, off by default, until
+part 4 turns it on. No caller uses sends yet: the retire wake and the
+question relay keep today's path until children 4 and 2 move them.
+
+- **One deliverer.** `deliverSend` delivers one send request, with at most
+  one attempt a call, under the request id's lock. The target's pickup and
+  `t3Client` on the same machine both call it, so the two share the lock,
+  the log and every rule below.
+- **The log of a send.** A send's log holds send entries only: each attempt
+  with its number and the SHA-256 of the exact text, a `sending` entry
+  flushed right before `t3 thread send` runs, and one outcome, `sent`,
+  `failed` or `unknown`. An attempt with no `sending` entry never reached
+  `t3`, so it becomes `dropped` and does not use up a number. A `sending`
+  entry with no outcome gives `unknown`, and nothing is sent again. A
+  logged outcome that the remote does not hold yet is pushed from the log,
+  with no new attempt.
+- **Claims and re-claims.** Attempt 1 claims `sending` over no result.
+  Attempt n+1 claims over this host's own `failed` result of attempt n, up
+  to 3 attempts. A send outcome replaces only this host's `sending` claim
+  of the same attempt. A claim push that may have landed counts as not
+  landed: the attempt is `dropped`. If the claim did land, the next call
+  takes it over, since the log proves `t3` never ran for it: it is this
+  host's `sending` claim, its number is one past the attempts that reached
+  `t3`, and its time is that of a dropped attempt. With less than 2
+  minutes left, such a claim becomes `failed`, with an error that says
+  nothing was sent.
+- **Deadline.** With less than 2 minutes left, a send takes no claim. With
+  no result and no logged attempt it gets `expired`. A `failed` send with
+  attempts left stays `failed` at its deadline; it does not become
+  `expired`.
+- **Named errors.** `t3 thread send --json` gives `failed` only when the
+  whole of stderr, less its trailing newlines, is one of these, with exit
+  status 1 [inferred from the CLI source; not run]:
+  - `No running T3 Code server uses …. Start T3 Code, then retry.`;
+  - `'…' is not a thread id.`, `The message is empty.`, `Thread … is
+    waiting on N questions. Answer them in T3 Code.`;
+  - `This T3 Code server has no t3_thread_send tool. …` and the same for
+    `t3_pending_request`;
+  - `The server refused the arguments: …`;
+  - the server's refusals before it dispatches: `The thread was not
+    found.` or `Thread … was not found.`, and the three access refusals
+    (a read-only client, a credential that cannot control threads, one
+    without orchestration capabilities).
+
+  A `t3` that cannot be spawned also gives `failed`, since nothing ran.
+  Every other outcome is `unknown`, also text after a refusal line. Exit 0
+  gives `sent`, with T3's `delivery` when stdout parses.
+- **One pending question.** A thread that waits on exactly one question
+  takes the send as that question's answer (`delivery: answered`), not as
+  a new prompt. The result is `sent` with `delivery: answered`; it is not
+  sent again. No prompt hook sees such a send, so the receipt check does
+  not run for it. How a wake or move line that arrived this way is
+  reported is part 4's.
+- **Trust runs in the deliverer**, after it reads the remote, only when the
+  remote holds no result and the log no attempt. So a same-machine send is
+  checked as a pickup is. A send's thread counts as recorded on this host
+  when a task ledger here names it as its thread or in its `started by`
+  line, archived tasks included: a child can be the only record of its
+  parent's thread. A relayed answer also needs its request in the folder
+  of the host that holds the parent's record, a parent line on the child
+  that names that parent (slug and repo), and the child's thread as its
+  target.
+- **Same machine.** `requestSend` writes the request, then delivers at once
+  when the target is this machine. Its request must land in the store
+  first, so the child's check can read it; a same-machine send is not made
+  offline. A request for another machine needs the `mailbox` field on both
+  host records while no push of the id was tried, as for a start.
+- **Messages.** `pushMessage` writes a `wake`, `question` or `ack` record
+  in this host's own `messages/` folder; the first write of an id wins.
+  `acknowledgeMessage` writes `ack-<id>`, which repeats the task and parent
+  of the message it acknowledges; a second one changes nothing.
+- **Receipt.** The ledger mod's prompt hook runs the receipt check first,
+  before any other prompt rule. It reads only the last line, so T3's note
+  line before the text needs no removal. When that line is `#mailbox:<id>`
+  with a valid id, it runs `ledger mailbox receive <id>`, with a 3-second
+  limit. That command creates
+  `~/.claude/ledger-mailbox/received/<id>` with an exclusive create, so the
+  check and the mark are one step for every session on the host. An id seen
+  before drops the prompt; any failure of the command lets it through, as a
+  duplicate costs less than a lost message. The check reads only prompts, so
+  it is not behind `mailboxWriters`.
+- **Accepted gaps.** The receipt marks an id before later hooks accept the
+  prompt, so a prompt refused after it would drop a resend; a mod loaded
+  twice would drop a first delivery. The receipt is a second guard: a send
+  is resent only after a named error. Files in `received/` are kept; their
+  removal goes with the done records, in mailbox-report-move. The receipt
+  allows trailing white space after the `#mailbox:` line; the byte-for-byte
+  compare of a relayed answer is child 2's.
