@@ -354,10 +354,10 @@ export const HELP = [
   '- `/ledger:help` — Show this list.',
 ].join('\n')
 
-/** The id of a mailbox record, as tools/ledger/mailbox.ts checks it: one path segment, never hidden or read as an option. */
-export const MAILBOX_ID = '[A-Za-z0-9][A-Za-z0-9._-]*'
+/** The form of a send id, SEND_ID of tools/ledger/mailbox.ts: no other id makes a receipt, so a typed line cannot spoil a real one. */
+export const SEND_ID = 'send-[0-9a-f]{20}'
 
-const MAILBOX_LINE = new RegExp(`(?:^|\\n)#mailbox:(${MAILBOX_ID})$`)
+const MAILBOX_LINE = new RegExp(`(?:^|\\n)#mailbox:(${SEND_ID})$`)
 
 /** The id of the `#mailbox:<id>` line that ends the text of a mailbox send (LLP 0004, "Sends"); `undefined` for any other text. */
 export const mailboxReceipt = (text: string): string | undefined => MAILBOX_LINE.exec(text.trimEnd())?.[1]

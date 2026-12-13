@@ -384,7 +384,12 @@ export function pushRequest(context: StoreContext, request: MailboxRequest): Req
     const kept = recordAt(clone, file, parseRequest, (written) => written.from.host);
     const text = requestJson(isProblem(kept) ? request : kept);
     const deadline = Date.now() + PUSH_MS;
-    const onTip = pushOnTip<never>(context, clone, { file, text, host, deadline }, (current) => (readRequest(current)?.id === request.id ? 'landed' : 'push'));
+    const onTip = pushOnTip<RequestPushed>(context, clone, { file, text, host, deadline }, (current) => {
+      const there = readRequest(current);
+      if (there?.id !== request.id) return 'push';
+      // As recordAt reads it, a request in this folder that names another writer is none of this host's, and is never taken.
+      return there.from.host === host ? 'landed' : { stop: { kind: 'not-pushed', reason: `the remote holds a request ${request.id} in the folder of ${host} that names ${there.from.host} as its writer` } };
+    });
     if (onTip.kind === 'landed') {
       keepInClone(context, clone, { file, text: onTip.text, replaced: onTip.replaced }, deadline);
       return { kind: 'pushed', request: readRequest(onTip.text) ?? fail(`The request ${request.id} on the remote cannot be read.`) };

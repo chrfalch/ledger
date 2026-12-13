@@ -1675,9 +1675,9 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   mailbox
     .command('receive')
     .description(
-      'Mark a mailbox message as received on this machine, with an empty file in ~/.claude/ledger-mailbox/received named by its id, and say whether it was new or seen before. The prompt hook runs it for a prompt whose last line is #mailbox:<id>, and drops the prompt when the message was seen. Exits 0 for new and for seen; exits 1 when the id is no mailbox id or the mark cannot be written.',
+      'Mark a mailbox send as received on this machine, with an empty file in ~/.claude/ledger-mailbox/received named by its id, and say whether it was new or seen before. The prompt hook runs it for a prompt whose last line is #mailbox:<id>, and drops the prompt when the send was seen. Exits 0 for new and for seen; exits 1 when the id is no send id (send- and 20 lowercase hex digits), when ledger-mailbox or received is a link or no folder, or when the mark cannot be written.',
     )
-    .argument('<id>', 'the id of the #mailbox: line')
+    .argument('<id>', 'the send id of the #mailbox: line')
     .option('--json', 'print one JSON object: {"ok":true,"id":"...","receipt":"new"} or "seen", or {"ok":false,"error":"..."}')
     .action((id: string) => {
       const receipt = receiveMailboxMessage(home, id);

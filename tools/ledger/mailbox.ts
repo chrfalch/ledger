@@ -145,6 +145,12 @@ export const resultFor = ({ request, host }: { request: MailboxRequest; host: st
   ...fields,
 });
 
+/** The form of every id sendRequestId makes; the receiving prompt hook keeps a copy, so a typed line can never mark a real send. */
+export const SEND_ID = 'send-[0-9a-f]{20}';
+
+const SEND = new RegExp(`^${SEND_ID}$`);
+export const isSendId = (value: unknown): value is string => typeof value === 'string' && SEND.test(value);
+
 /** The id of a send: the same for a retry of one message, as the sender picks a new message id for each message. */
 export const sendRequestId = (task: MailboxTask, thread: string, messageId: string): string =>
   `send-${createHash('sha256').update([task.repo, task.slug, thread, messageId].join('\n')).digest('hex').slice(0, 20)}`;

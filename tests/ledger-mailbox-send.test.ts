@@ -2,26 +2,27 @@
 // pickup or, on the same machine, by t3Client at once.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { Console } from 'node:console';
 import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setLocationBullet } from '../tools/ledger/edit.js';
 import { gitStore } from '../tools/ledger/git-store.js';
-import { mailboxText, parseResult, sendRequestId, type MailboxResult, type MailboxTask, type SendRequest } from '../tools/ledger/mailbox.js';
+import { mailboxText, parseResult, requestJson, sendRequestId, type MailboxResult, type MailboxTask, type SendRequest } from '../tools/ledger/mailbox.js';
 import { launchLogFile, messageSha256, withLaunchLog, type SendAttempt, type SendOutcome } from '../tools/ledger/mailbox-local.js';
 import { pickUpSends } from '../tools/ledger/mailbox-pickup.js';
 import { claim, pushRequest, pushResult } from '../tools/ledger/mailbox-store.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { Collected, inRun } from '../tools/ledger/run-io.js';
-import { deliverSend, requestSend, type SendRequestInput, type SendT3 } from '../tools/ledger/send-request.js';
+import { deliverSend, requestSend, type DeliveredSend, type SendRequestInput, type SendT3 } from '../tools/ledger/send-request.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { allowRemoteForTests, syncLedgers } from '../tools/ledger/sync.js';
 import * as t3Client from '../tools/ledger/t3-client.js';
 import type { Context } from '../tools/ledger/write.js';
 import { fakeClock, ledgerText, runInProcessWith, type FakeClock } from './ledger-core-fixtures.js';
-import { answerGh, APP_KEY, machine, quietEnv, remote, remoteFiles, remoteHead, remoteText, setUpHere, type Machine } from './ledger-git-fixtures.js';
+import { answerGh, APP_KEY, machine, plainClone, pushFrom, quietEnv, remote, remoteFiles, remoteHead, remoteText, setUpHere, type Machine } from './ledger-git-fixtures.js';
 import { writeSettings } from './ledger-other-machines-shared.js';
 
 const T0 = '2026-12-13T10:00:00.000Z';
@@ -298,6 +299,23 @@ test('a crash after sending is logged and before t3 ran: unknown, and nothing is
   assert.equal(fake.sent.length, 0);
 });
 
+test('a crash while the outcome was being logged, which cut its line short: unknown on restart, and nothing is sent', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  const request = requested(a, b);
+  crashedAfter(b, request, { claimed: true, sending: true });
+  const [{ attempt }] = sendsOf(b, request.id);
+  const outcome = JSON.stringify({ attempt, outcome: { state: 'sent', delivery: 'queued' }, at: b.clock.now().toISOString() });
+  appendFileSync(launchLogFile(b.h, request.id), outcome.slice(0, outcome.length / 2));
+  const fake = fakeT3();
+
+  const delivered = deliver(b, request, fake.t3);
+
+  assert.equal(delivered.kind, 'unknown', JSON.stringify(delivered));
+  assert.equal(fake.sent.length, 0);
+  assert.deepEqual([resultOn(bare, request.id)?.state, resultOn(bare, request.id)?.attempt], ['unknown', 1]);
+  assert.deepEqual(sendsOf(b, request.id).map(({ outcome: logged }) => logged?.state), ['unknown'], 'the torn line is gone, and the log reads');
+});
+
 test('a crash after t3 returned and before its outcome is logged: unknown, and nothing is sent again', async (t) => {
   const { bare, a, b } = await twoHosts(t);
   const request = requested(a, b);
@@ -549,6 +567,52 @@ test('a thread that waits on one question takes the send as its answer: sent, an
   assert.deepEqual([resultOn(bare, request.id)?.state, resultOn(bare, request.id)?.delivery], ['sent', 'answered']);
 });
 
+// ------------------------------------------------------------------------------- checked again before each retry
+
+/** B's first attempt of a send that A requests, which t3 refuses with a named error, so that a retry may follow it. */
+function refusedOnce(a: Side, b: Side, fields: Partial<SendRequestInput> = {}): { request: SendRequest; fake: ReturnType<typeof fakeT3> } {
+  const request = requested(a, b, fields);
+  const fake = fakeT3();
+  fake.state.outcomes.push(refusedByT3);
+  assert.equal(deliver(b, request, fake.t3).kind, 'failed');
+  return { request, fake };
+}
+
+/** Asserts that B made no new attempt of `request`, for a reason that matches `why`, and left its failed attempt 1 on the remote. */
+function notRetried(bare: string, b: Side, { request, fake }: ReturnType<typeof refusedOnce>, delivered: DeliveredSend, why: RegExp): void {
+  assert.equal(delivered.kind, 'not-delivered', JSON.stringify(delivered));
+  assert.match((delivered as { reason: string }).reason, why);
+  assert.equal(fake.sent.length, 1, 'only the first attempt was sent');
+  assert.equal(sendsOf(b, request.id).length, 1, 'no second attempt is logged');
+  assert.deepEqual([resultOn(bare, request.id)?.state, resultOn(bare, request.id)?.attempt], ['failed', 1]);
+}
+
+test('a retry after a named refusal sends nothing once no ledger records its thread any more', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  const first = refusedOnce(a, b);
+  forgetThread(b);
+
+  notRetried(bare, b, first, deliver(b, first.request, first.fake.t3), /check thread/);
+});
+
+test('a retry of a relayed answer after a named refusal sends nothing once the parent\'s record moved to another host', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  const first = refusedOnce(a, b, { relay: { parent: PARENT, child: CHILD } });
+  within(a, ({ store }) => store.active.write(PARENT.repo, PARENT.slug, located(ledgerText({ slug: PARENT.slug, children: [`- ${CHILD.slug}`] }), { host: 'host-c' })));
+  sync(a);
+  sync(b);
+
+  notRetried(bare, b, first, deliver(b, first.request, first.fake.t3), /check relay.*host-c/);
+});
+
+test('a retry after a named refusal sends nothing when the text to send is not the text its first attempt logged', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  const first = refusedOnce(a, b);
+  const changed: SendRequest = { ...first.request, message: 'Another text under the same id.' };
+
+  notRetried(bare, b, first, deliver(b, changed, first.fake.t3), /text/);
+});
+
 // ------------------------------------------------------------------- the same machine: t3Client and serve together
 
 const relayed = (fields: Partial<SendRequestInput> = {}): SendRequestInput => input({ relay: { parent: PARENT, child: CHILD }, ...fields });
@@ -632,6 +696,84 @@ test('a pickup of a send whose lock another process holds sends nothing, and del
 
   pickUp(b, fake.t3);
   assert.equal(fake.sent.length, 1);
+});
+
+/** A t3, in the folder `bin`, that keeps the stdin of each send in a file of its own and takes a moment, as a real send does. */
+function slowT3(t: TestContext): { bin: string; sendsOf: (id: string) => number } {
+  const bin = mkdtempSync(path.join(tmpdir(), 'ledger-race-t3-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const calls = path.join(bin, 'calls');
+  mkdirSync(calls);
+  writeFileSync(path.join(bin, 't3'), `#!/bin/sh\ncat > "$(mktemp "\${0%/*}/calls/send.XXXXXX")"\nsleep 0.3\nprintf '{"delivery":"started"}'\n`);
+  chmodSync(path.join(bin, 't3'), 0o755);
+  return { bin, sendsOf: (id) => readdirSync(calls).filter((name) => readFileSync(path.join(calls, name), 'utf8').endsWith(`#mailbox:${id}`)).length };
+}
+
+type Raced = { code: number | null; printed: string; errors: string };
+
+/**
+ * A process on the machine of `side`, with the t3 in `bin` first on its PATH, that waits until its stdin closes, then
+ * runs the send pickup, or t3Client's requestSend of `fields`, and prints what that gave.
+ */
+async function racer(side: Side, bare: string, bin: string, role: 'pickup' | 'request', fields: SendRequestInput): Promise<{ go: () => void; done: Promise<Raced> }> {
+  const module = (name: string): string => JSON.stringify(path.resolve(import.meta.dirname, `../tools/ledger/${name}.ts`));
+  const script = `import { readFileSync } from 'node:fs';
+import { Console } from 'node:console';
+import { gitStore } from ${module('git-store')};
+import { pickUpSends } from ${module('mailbox-pickup')};
+import { ledgerPaths } from ${module('paths')};
+import { Collected, inRun } from ${module('run-io')};
+import { allowRemoteForTests } from ${module('sync')};
+import * as t3Client from ${module('t3-client')};
+const { h, bare, role, fields, now } = JSON.parse(process.env.RACER);
+allowRemoteForTests(bare);
+process.stdout.write('ready\\n');
+readFileSync(0);
+const clock = { now: () => new Date(now), today: () => now.slice(0, 10) };
+const gave = inRun({ env: process.env, console: new Console(new Collected()), clock }, () => {
+  const paths = ledgerPaths(h);
+  const store = gitStore(paths, { backgroundSync: false });
+  try {
+    const context = { paths, cwd: h, store };
+    return role === 'pickup' ? pickUpSends(context, { t3: t3Client }) : t3Client.requestSend(context, fields, { t3: t3Client });
+  } finally {
+    store.close?.();
+  }
+});
+process.stdout.write(JSON.stringify(gave) + '\\n');`;
+  const env = { ...side.env, PATH: `${bin}:${side.env.PATH ?? ''}`, RACER: JSON.stringify({ h: side.h, bare, role, fields, now: side.clock.now().toISOString() }) };
+  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const raced: Raced = { code: null, printed: '', errors: '' };
+  child.stderr.on('data', (chunk: Buffer) => (raced.errors += chunk.toString()));
+  const done = new Promise<Raced>((resolve) => child.on('exit', (code) => resolve({ ...raced, code })));
+  await new Promise<void>((resolve, reject) => {
+    child.stdout.on('data', (chunk: Buffer) => {
+      raced.printed += chunk.toString();
+      if (raced.printed.includes('ready\n')) resolve();
+    });
+    child.on('exit', (code) => reject(new Error(`the ${role} process exited ${code} before it was ready: ${raced.errors}`)));
+  });
+  return { go: () => child.stdin.end(), done };
+}
+
+test('requestSend on this machine and a pickup of the same send, in two processes released together, send it exactly once in every round', async (t) => {
+  const { bare, b } = await twoHosts(t);
+  const t3 = slowT3(t);
+  // requestSend takes the request's lock first when both start at once, so later rounds let the pickup start earlier.
+  for (const [round, pickupLeadMs] of [0, 0, 0, 250, 500].entries()) {
+    const messageId = `race-${round}`;
+    // Already on the remote, so that the pickup may take it as early as requestSend.
+    const request = forged(b, b, { messageId });
+    const [requester, pickup] = await Promise.all([racer(b, bare, t3.bin, 'request', input({ messageId })), racer(b, bare, t3.bin, 'pickup', input({ messageId }))]);
+
+    pickup.go();
+    if (pickupLeadMs > 0) await delay(pickupLeadMs);
+    requester.go();
+    const ran = await Promise.all([requester.done, pickup.done]);
+
+    for (const { code, errors } of ran) assert.equal(code, 0, errors);
+    assert.equal(t3.sendsOf(request.id), 1, `round ${round}: ${ran.map(({ printed }) => printed.replace('ready\n', '').trim()).join(' | ')}`);
+  }
 });
 
 test('requestSend\'s delivery that crashes after sending leaves the pickup unknown, and nothing is sent again', async (t) => {
@@ -882,20 +1024,64 @@ test('a retry of the same message reuses its request and rewrites nothing', asyn
   assert.equal(remoteHead(bare), tip, 'nothing was pushed');
 });
 
-test('a retry of a message this host delivered at once sends nothing more and gives the result that landed', async (t) => {
+test('a retry of a message this host delivered at once sends nothing more and gives the outcome its log holds', async (t) => {
   const { bare, b } = await twoHosts(t);
   ownsParent(b);
   const fake = fakeT3();
-  within(b, (context) => requestSend(context, relayed(), { t3: fake.t3 }));
+  const first = within(b, (context) => requestSend(context, relayed(), { t3: fake.t3 }));
   const tip = remoteHead(bare);
 
   const retry = within(b, (context) => requestSend(context, relayed(), { t3: fake.t3 }));
 
-  assert.equal(retry.kind, 'here', JSON.stringify(retry));
-  const outcome = (retry as { outcome: { kind: string; result?: MailboxResult } }).outcome;
-  assert.deepEqual([outcome.kind, outcome.result?.state], ['done', 'sent']);
+  assert.deepEqual(retry, { kind: 'tried', request: (first as { request: SendRequest }).request, outcome: { state: 'sent', delivery: 'queued' } });
   assert.equal(fake.sent.length, 1);
   assert.equal(remoteHead(bare), tip);
+});
+
+test('a retry of a message whose attempt at once failed makes no attempt: another is serve\'s, and the retry gives the failed outcome', async (t) => {
+  const { bare, b } = await twoHosts(t);
+  const fake = fakeT3();
+  fake.state.outcomes.push(refusedByT3);
+  const first = within(b, (context) => requestSend(context, input(), { t3: fake.t3 }));
+  assert.equal(first.kind === 'here' ? first.outcome.kind : first.kind, 'failed', JSON.stringify(first));
+  const { request } = first as { request: SendRequest };
+
+  const retry = within(b, (context) => requestSend(context, input(), { t3: fake.t3 }));
+
+  assert.deepEqual(retry, { kind: 'tried', request, outcome: { state: 'failed', error: REFUSED } });
+  assert.equal(fake.sent.length, 1);
+  assert.equal(sendsOf(b, request.id).length, 1);
+  assert.deepEqual([resultOn(bare, request.id)?.state, resultOn(bare, request.id)?.attempt], ['failed', 1]);
+});
+
+test('requestSend delivers no request at its own path that names another host as its writer', async (t) => {
+  const { b } = await twoHosts(t);
+  const id = sendRequestId(PARENT, CHILD_THREAD, 'msg-1');
+  const planted: SendRequest = {
+    version: 1,
+    kind: 'send',
+    id,
+    from: { host: 'host-a', thread: null },
+    to: 'host-b',
+    at: T0,
+    deadline: new Date(Date.parse(T0) + 60 * MINUTE).toISOString(),
+    thread: CHILD_THREAD,
+    message: 'A text that host-b never wrote.',
+    task: PARENT,
+    messageId: 'msg-1',
+  };
+  const other = plainClone(b.m);
+  mkdirSync(path.join(other, 'requests', 'host-b'), { recursive: true });
+  writeFileSync(path.join(other, 'requests', 'host-b', `${id}.json`), requestJson(planted));
+  pushFrom(b.m, other, 'Plant a request of host-a in the folder of host-b');
+  const fake = fakeT3();
+
+  const sent = within(b, (context) => requestSend(context, input(), { t3: fake.t3 }));
+
+  assert.equal(sent.kind, 'refused', JSON.stringify(sent));
+  assert.match((sent as { reason: string }).reason, /names host-a/);
+  assert.equal(fake.sent.length, 0);
+  assert.deepEqual(sendsOf(b, id), []);
 });
 
 // ------------------------------------------------------------------------------------------------ writers switch

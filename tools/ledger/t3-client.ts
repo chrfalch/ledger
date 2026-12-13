@@ -163,7 +163,8 @@ function refusals(thread: string): RegExp[] {
     /^No running T3 Code server uses .+\. Start T3 Code, then retry\.$/,
     /^The message is empty\.$/,
     new RegExp(`^'${id}' is not a thread id\\.$`),
-    new RegExp(`^Thread ${id} is waiting on \\d+ questions\\. Answer them in T3 Code\\.$`),
+    // T3 takes a send to a thread that waits on one question as its answer, so it raises this only from two on.
+    new RegExp(`^Thread ${id} is waiting on ([2-9]|[1-9]\\d+) questions\\. Answer them in T3 Code\\.$`),
     /^This T3 Code server has no (t3_thread_send|t3_pending_request) tool\. Update T3 Code, then retry\.$/,
     /^The server refused the arguments: .*$/,
     // t3_pending_request's readThread and t3_thread_send's loadTargetThread, before any dispatch:

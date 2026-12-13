@@ -2056,14 +2056,20 @@ question relay keep today's path until children 4 and 2 move them.
   Every other outcome is `unknown`, also text after a refusal line. Exit 0
   gives `sent`, with T3's `delivery` when stdout parses.
 - **One pending question.** A thread that waits on exactly one question
-  takes the send as that question's answer (`delivery: answered`), not as
-  a new prompt. The result is `sent` with `delivery: answered`; it is not
-  sent again. No prompt hook sees such a send, so the receipt check does
-  not run for it. How a wake or move line that arrived this way is
-  reported is part 4's.
-- **Trust runs in the deliverer**, after it reads the remote, only when the
-  remote holds no result and the log no attempt. So a same-machine send is
-  checked as a pickup is. A send's thread counts as recorded on this host
+  takes the send as that question's answer, and the CLI reports
+  `delivery: answered`. The result is `sent` with `delivery: answered`; it
+  is not sent again. Most such answers reach no prompt hook, so the
+  receipt check does not run for them. A question in T3's message mode
+  turns the answer into a new message, which the hook does see
+  (Orchestrator.ts in pingdotgg/t3code) [observed by review]. How a wake
+  or move line that arrived as an answer is reported is part 4's.
+- **Trust runs in the deliverer**, after it reads the remote: in full
+  before every new attempt, and as a refusal only when the remote holds no
+  result and the log no attempt. So a same-machine send is checked as a
+  pickup is. A retry also needs the text's SHA-256 to equal the one its
+  earlier attempts logged; a retry that fails either check makes no
+  attempt and leaves the `failed` result as it is. The deliverer also
+  refuses a request whose `from` host is not the host of its folder. A send's thread counts as recorded on this host
   when a task ledger here names it as its thread or in its `started by`
   line, archived tasks included: a child can be the only record of its
   parent's thread. A relayed answer also needs its request in the folder
@@ -2071,8 +2077,9 @@ question relay keep today's path until children 4 and 2 move them.
   that names that parent (slug and repo), and the child's thread as its
   target.
 - **Same machine.** `requestSend` writes the request, then delivers at once
-  when the target is this machine. Its request must land in the store
-  first, so the child's check can read it; a same-machine send is not made
+  when the target is this machine, only when the request's log holds no
+  attempt: retries are serve's. Its request must land in the store first,
+  so the child's check can read it; a same-machine send is not made
   offline. A request for another machine needs the `mailbox` field on both
   host records while no push of the id was tried, as for a start.
 - **Messages.** `pushMessage` writes a `wake`, `question` or `ack` record
@@ -2082,10 +2089,12 @@ question relay keep today's path until children 4 and 2 move them.
 - **Receipt.** The ledger mod's prompt hook runs the receipt check first,
   before any other prompt rule. It reads only the last line, so T3's note
   line before the text needs no removal. When that line is `#mailbox:<id>`
-  with a valid id, it runs `ledger mailbox receive <id>`, with a 3-second
+  with an id of the exact form a send id has, `send-` and 20 hex digits, it runs `ledger mailbox receive <id>`, with a 3-second
   limit. That command creates
   `~/.claude/ledger-mailbox/received/<id>` with an exclusive create, so the
-  check and the mark are one step for every session on the host. An id seen
+  check and the mark are one step for every session on the host. It makes
+  and checks each folder in turn and refuses a link, so the mark never
+  lands outside the folder by mistake. An id seen
   before drops the prompt; any failure of the command lets it through, as a
   duplicate costs less than a lost message. The check reads only prompts, so
   it is not behind `mailboxWriters`.
@@ -2095,4 +2104,7 @@ question relay keep today's path until children 4 and 2 move them.
   is resent only after a named error. Files in `received/` are kept; their
   removal goes with the done records, in mailbox-report-move. The receipt
   allows trailing white space after the `#mailbox:` line; the byte-for-byte
-  compare of a relayed answer is child 2's.
+  compare of a relayed answer is child 2's. T3 trims a message's leading
+  white space when it decodes it (packages/contracts/src/orchestratorMcp.ts
+  in pingdotgg/t3code) [observed by review], so that compare must allow it,
+  or the sender must send no leading white space.

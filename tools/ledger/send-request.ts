@@ -74,7 +74,8 @@ function deliver(job: Job, log: LaunchLog): DeliveredSend {
   if (remote.unreadable !== undefined) return notDelivered(`its result on the remote cannot be read, and may be a claim: ${remote.unreadable}`);
   const onTip = remote.result;
   // A refusal never replaces a result or follows an attempt, as the send may then have been delivered.
-  if (onTip === undefined && sendsOf(log).length === 0) {
+  const fresh = onTip === undefined && sendsOf(log).length === 0;
+  if (fresh) {
     const refused = untrusted(job);
     if (refused !== undefined) return deny(job, refused);
   }
@@ -97,7 +98,22 @@ function deliver(job: Job, log: LaunchLog): DeliveredSend {
     if (held) return publish(job, count + 1, { state: 'failed', error: `the push of the claim of attempt ${count + 1} was in doubt, and nothing was sent under it; ${late} to try again` }, 'claim');
     return { kind: 'done', result: onTip };
   }
+  if (!fresh) {
+    const changed = changedSince(job, log);
+    if (changed !== undefined) return notDelivered(changed);
+  }
   return attempt(job, log, held);
+}
+
+/**
+ * Why a send this machine tried before gets no new attempt, as a start is checked again before a relaunch: "Trust"
+ * refuses it now, or its text is not the one its earlier attempts logged. Its result stays as it is.
+ */
+function changedSince(job: Job, log: LaunchLog): string | undefined {
+  const refused = untrusted(job);
+  if (refused !== undefined) return `"Trust" refuses another attempt by the check ${refused.check}: ${refused.reason}`;
+  const sha = messageSha256(mailboxText(job.request));
+  return sendsOf(log).some(({ messageSha256: logged }) => logged !== sha) ? 'its text is not the text its earlier attempts logged, so it gets no new attempt' : undefined;
 }
 
 /** The check of "Trust" that refused a send, and why. */
@@ -224,13 +240,16 @@ export type SendRequestInput = { to: string; thread: string; message: string; ta
 
 /**
  * `requested`: the request for another host landed on the remote, for that host's ledger serve. `here`: the request is
- * for this host, and `outcome` is what its delivery at once did. `refused`: no request is out, and nothing was sent.
- * `unknown`: a push failed but may have landed; nothing was sent, and a retry pushes the same request. `pending`: another
- * process on this machine holds the request.
+ * for this host, and `outcome` is what its delivery at once did. `tried`: the request is for this host, which tried it
+ * before, so this call made no attempt; `outcome` is the one its log holds of the latest attempt that reached t3, none
+ * while that attempt is in flight or when none did. `refused`: no request is out, and nothing was sent. `unknown`: a push
+ * failed but may have landed; nothing was sent, and a retry pushes the same request. `pending`: another process on this
+ * machine holds the request.
  */
 export type RequestedSend =
   | { kind: 'requested'; request: SendRequest }
   | { kind: 'here'; request: SendRequest; outcome: DeliveredSend }
+  | { kind: 'tried'; request: SendRequest; outcome?: SendOutcome }
   | { kind: 'refused'; reason: string }
   | { kind: 'unknown'; reason: string }
   | { kind: 'pending' }
@@ -239,9 +258,10 @@ export type RequestedSend =
 
 /**
  * Writes the send request of `input` in this host's folder and pushes it (publishRequest), under its id's lock. A
- * request for this host is then delivered at once (deliverSend), which needs neither mailbox field nor ledger serve;
- * with no serve, that is its only attempt. One for another host needs the mailbox field on both host records. A retry of
- * the same message has the same id, and keeps the request that landed first, whatever text the retry gives.
+ * request for this host is then delivered at once (deliverSend), which needs neither mailbox field nor ledger serve,
+ * while its log holds no attempt: any later attempt is serve's, so with no serve the first is its only one (LLP 0004
+ * "Lost messages"). One for another host needs the mailbox field on both host records. A retry of the same message has
+ * the same id, and keeps the request that landed first, whatever text the retry gives.
  */
 export function requestSend(context: Context, { to, thread, message, task, messageId, relay }: SendRequestInput, { t3 }: { t3: SendT3 }): RequestedSend {
   const host = context.store.host ?? fail('This machine has no valid host label, so it cannot request a send.');
@@ -268,7 +288,10 @@ export function requestSend(context: Context, { to, thread, message, task, messa
     const published = publishRequest(context, log, request, to === host ? [] : [host, to]);
     if (published.kind !== 'pushed') return published;
     const landed = published.request.kind === 'send' ? published.request : fail(`The request ${request.id} on the remote is no send request.`);
-    return landed.to === host ? { kind: 'here', request: landed, outcome: deliverSend(context, landed, { t3 }) } : { kind: 'requested', request: landed };
+    if (landed.to !== host) return { kind: 'requested', request: landed };
+    if (sendsOf(log).length === 0) return { kind: 'here', request: landed, outcome: deliverSend(context, landed, { t3 }) };
+    const outcome = sendsOf(log).filter(({ sending }) => sending).at(-1)?.outcome;
+    return { kind: 'tried', request: landed, ...(outcome === undefined ? {} : { outcome }) };
   });
   return done === 'busy' ? { kind: 'pending' } : done.value;
 }

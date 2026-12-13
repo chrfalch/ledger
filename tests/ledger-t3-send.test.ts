@@ -126,6 +126,9 @@ test('a send that may have been delivered is unknown: any other error, exit stat
     [1, 'The operation could not be completed.'],
     [1, 'The tool call failed.'],
     [1, `Thread ${THREAD} is waiting for an answer. Open it in T3 Code to respond.`],
+    // T3 takes a send to a thread that waits on one question as its answer, and refuses it only from two on.
+    [1, `Thread ${THREAD} is waiting on 1 questions. Answer them in T3 Code.`],
+    [1, `Thread ${THREAD} is waiting on 0 questions. Answer them in T3 Code.`],
     [1, 'The message is empty. Really.'],
     [1, ' The message is empty.'],
     [1, "'thread-8' is not a thread id."],

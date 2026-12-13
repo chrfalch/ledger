@@ -6,7 +6,7 @@ import { done, MAIN, ran, refused, world, type Reply } from './fake-ledger.test-
 // `ledger mailbox receive`, and drops a second delivery of that id, so the model never reads it.
 
 const NOTE = "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
-const ID = 'send-0123abcd'
+const ID = 'send-0123456789abcdef0123'
 const SENT = `The answer is yes.\n#mailbox:${ID}`
 const RECEIVE = `mailbox receive ${ID} --json`
 const DROPPED = `Ledger dropped a second delivery of mailbox message ${ID}.`
@@ -58,6 +58,10 @@ for (const text of [
   'The answer is yes.\n#mailbox:-option',
   'The answer is yes.\n#mailbox:../up',
   'The answer is yes.\n#mailbox:',
+  'The answer is yes.\n#mailbox:example',
+  'The answer is yes.\n#mailbox:send-1',
+  `The answer is yes.\n#mailbox:${ID}0`,
+  `The answer is yes.\n#mailbox:${ID.toUpperCase()}`,
   'The answer is yes.',
 ]) {
   test(`the prompt ${JSON.stringify(text)} carries no receipt: it goes through, and ledger is not asked`, async ($, on) => {

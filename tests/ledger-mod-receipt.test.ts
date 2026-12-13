@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { MAILBOX_ID as MOD_MAILBOX_ID, mailboxReceipt } from '../mods/ledger/hooks/ledger.js';
+import { mailboxReceipt, SEND_ID as MOD_SEND_ID } from '../mods/ledger/hooks/ledger.js';
 import { withoutT3Note } from '../mods/ledger-t3/hooks/t3-note.js';
-import { MAILBOX_ID } from '../tools/ledger/mailbox.js';
+import { SEND_ID } from '../tools/ledger/mailbox.js';
 
 // Lives here, not in the mods' tests: `claude plugin test` lets a mod import its own files only.
 
@@ -33,23 +33,25 @@ const NOTE = "[T3 Code: this message came through T3 Code's tools, not from the 
   });
 }
 
-test("the receipt takes a mailbox id as the store's mailbox does", () => {
-  assert.equal(MOD_MAILBOX_ID, MAILBOX_ID);
+const ID = 'send-0123456789abcdef0123';
+
+test('the receipt takes a send id as the store\'s mailbox makes it', () => {
+  assert.equal(MOD_SEND_ID, SEND_ID);
 });
 
 test('the receipt reads the #mailbox: id of the last line only', () => {
-  assert.equal(mailboxReceipt('hello\n#mailbox:send-1a2b'), 'send-1a2b');
-  assert.equal(mailboxReceipt('#mailbox:send-1'), 'send-1');
-  assert.equal(mailboxReceipt('hello\r\n#mailbox:send-1'), 'send-1');
-  assert.equal(mailboxReceipt('hello\n#mailbox:send-1\n'), 'send-1');
-  assert.equal(mailboxReceipt('#mailbox:send-1\nhello'), undefined);
-  assert.equal(mailboxReceipt('hello\n#mailbox:send-1\n\nmore'), undefined);
-  assert.equal(mailboxReceipt('hello #mailbox:send-1'), undefined);
+  assert.equal(mailboxReceipt(`hello\n#mailbox:${ID}`), ID);
+  assert.equal(mailboxReceipt(`#mailbox:${ID}`), ID);
+  assert.equal(mailboxReceipt(`hello\r\n#mailbox:${ID}`), ID);
+  assert.equal(mailboxReceipt(`hello\n#mailbox:${ID}\n`), ID);
+  assert.equal(mailboxReceipt(`#mailbox:${ID}\nhello`), undefined);
+  assert.equal(mailboxReceipt(`hello\n#mailbox:${ID}\n\nmore`), undefined);
+  assert.equal(mailboxReceipt(`hello #mailbox:${ID}`), undefined);
   assert.equal(mailboxReceipt('hello'), undefined);
 });
 
-test('the receipt reads no id that could not name a mailbox record', () => {
-  for (const id of ['', '.hidden', '-option', 'a/b', '../up', 'two words', 'a\\b']) {
+test('the receipt reads no id that a send never has, so a typed line cannot spoil a later delivery', () => {
+  for (const id of ['', '.hidden', '-option', 'a/b', '../up', 'two words', 'a\\b', 'example', 'send-1', 'R-1', `${ID}0`, ID.slice(0, -1), ID.toUpperCase()]) {
     assert.equal(mailboxReceipt(`hello\n#mailbox:${id}`), undefined, id);
   }
 });
