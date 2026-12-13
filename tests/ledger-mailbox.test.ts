@@ -8,17 +8,22 @@ import { commitChanges, FORMAT, GITIGNORE, isAllowed } from '../tools/ledger/clo
 import { fileStore } from '../tools/ledger/file-store.js';
 import { hostRecordJson, hostRecordToWrite, parseHostRecord, type HostRecord } from '../tools/ledger/hosts.js';
 import {
+  ackId,
   isClaim,
   isFinal,
+  isMailboxId,
   mailboxOwner,
   MAX_SEND_ATTEMPTS,
+  messageJson,
   messagePath,
   parseMessage,
   parseRequest,
   parseResult,
   requestPath,
+  resultJson,
   resultPath,
   sendRequestId,
+  type MailboxMessage,
   type MailboxResult,
   type ResultState,
 } from '../tools/ledger/mailbox.js';
@@ -205,6 +210,33 @@ test('a message that breaks a rule is a problem', () => {
   ];
   for (const [what, value] of bad) assert.ok(isProblem(parseMessage(json(value))), what);
   assert.ok(isProblem(parseMessage('null')), 'null');
+});
+
+test('a sent result keeps how the thread took the send, and no other state names a delivery', () => {
+  const sent = result({ kind: 'send', id: send.id, state: 'sent', attempt: 1, delivery: 'answered' });
+  assert.deepEqual(parseResult(json(sent)), sent);
+  assert.deepEqual(parseResult(resultJson(parseResult(json(sent)) as MailboxResult)), sent, 'resultJson writes it');
+  const bad: [string, Record<string, unknown>][] = [
+    ['a delivery on a failed send', result({ kind: 'send', id: send.id, state: 'failed', attempt: 1, error: 'refused', delivery: 'answered' })],
+    ['a delivery on a sending claim', result({ kind: 'send', id: send.id, state: 'sending', attempt: 1, delivery: 'answered' })],
+    ['a delivery on an unknown send', result({ kind: 'send', id: send.id, state: 'unknown', delivery: 'answered' })],
+    ['a delivery on a launched start', result({ state: 'launched', thread: 'thread-2', delivery: 'answered' })],
+    ['an empty delivery', { ...sent, delivery: '' }],
+    ['a delivery of two words', { ...sent, delivery: 'answered twice' }],
+    ['a delivery that is no string', { ...sent, delivery: true }],
+  ];
+  for (const [what, value] of bad) assert.ok(isProblem(parseResult(json(value))), what);
+});
+
+test('a message is written as text that parses back to it, and a broken one is not written', () => {
+  for (const message of [wake, question, ack]) assert.deepEqual(parseMessage(messageJson(message as MailboxMessage)), message, message.id);
+  assert.throws(() => messageJson({ ...wake, revision: '' } as MailboxMessage), /No message "wake-1" was written/);
+});
+
+test('the acknowledgement of a message has an id of its own that comes from the id it acknowledges', () => {
+  assert.equal(ackId('wake-1'), 'ack-wake-1');
+  assert.notEqual(ackId('wake-1'), ackId('wake-2'));
+  for (const id of ['wake-1', 'Q.1_a', 'send-0123456789abcdef0123']) assert.ok(isMailboxId(ackId(id)), id);
 });
 
 // --- Paths ---

@@ -1,8 +1,8 @@
 // @ref LLP 0004 "On the requester": a start on another machine is a request in the store, which that machine carries out.
 import { fail } from './failure.js';
 import type { Start } from './format.js';
-import { isMailboxId, type StartRequest } from './mailbox.js';
-import { withLaunchLog } from './mailbox-local.js';
+import { isMailboxId, type MailboxRequest, type StartRequest } from './mailbox.js';
+import { withLaunchLog, type LaunchLog } from './mailbox-local.js';
 import { linkedRequestFolder, noMailboxWriter, pushRequest, type Off, type Unsupported } from './mailbox-store.js';
 import { runClock } from './run-io.js';
 import { startMarker } from './start-marker.js';
@@ -53,33 +53,46 @@ export function requestStart(context: Context, { repo, start, to, message, root,
   if (none !== undefined) return none;
   const done = withLaunchLog(context.paths.home, id, (log): RequestedStart => {
     if (log.read().path === 'mcp') return { kind: 'refused', reason: `the start ${id} goes by MCP on this machine, so no request is written for it` };
-    // A push of an earlier try may have landed though it was never confirmed, as when this process stopped right after it.
-    const triedBefore = log.read().requestPushTried === true;
-    // LLP 0004 "No mailbox": a request to or from a host whose ledger serve takes none would go unanswered. Once a push
-    // was tried, the request may be out, so the retry goes on and the reservation stays.
-    const unserved = [host, to].find((each) => context.store.hosts.read(each)?.mailbox === undefined);
-    if (unserved !== undefined && !triedBefore) {
-      putBack();
-      return { kind: 'refused', reason: `${unserved} has no mailbox in its host record, so no ledger serve there takes start requests` };
-    }
-    log.recordPath('mailbox');
-    const linked = linkedRequestFolder(context, host, id);
-    if (linked !== undefined) {
-      if (triedBefore) return { kind: 'unknown', reason: `an earlier push of the start request may have landed, and this one cannot be made: ${linked}` };
-      putBack();
-      return { kind: 'refused', reason: linked };
-    }
-    log.recordRequestPushTried();
-    const pushed = pushRequest(context, request);
-    if (pushed.kind === 'pushed') return pushed.request.kind === 'start' ? { kind: 'requested', request: pushed.request } : fail(`The request ${id} on the remote is no start request.`);
-    if (pushed.kind === 'unknown') return { kind: 'unknown', reason: `the start request may be on the remote, or not: ${pushed.reason}` };
-    if (pushed.kind !== 'not-pushed') return pushed;
-    if (triedBefore) return { kind: 'unknown', reason: `an earlier push of the start request may have landed, and this one could not be made: ${pushed.reason}` };
-    // putBack drops the id with its reservation, so no later try of it reads the push logged above.
-    putBack();
-    return { kind: 'refused', reason: `the start request could not be pushed, so ${to} cannot see it: ${pushed.reason}` };
+    const published = publishRequest(context, log, request, [host, to]);
+    // putBack drops the id with its reservation, so no later try of it reads a push logged before the refusal.
+    if (published.kind === 'refused') putBack();
+    if (published.kind !== 'pushed') return published;
+    return published.request.kind === 'start' ? { kind: 'requested', request: published.request } : fail(`The request ${id} on the remote is no start request.`);
   });
   return done === 'busy' ? { kind: 'pending' } : done.value;
+}
+
+/**
+ * `pushed` gives the request as the remote holds it. `refused`: no push of it can be out. `unknown`: one may have
+ * landed, so a retry pushes the same request.
+ */
+export type PublishedRequest = { kind: 'pushed'; request: MailboxRequest } | { kind: 'refused'; reason: string } | { kind: 'unknown'; reason: string } | Off | Unsupported;
+
+/**
+ * Pushes `request` of this host as its id's lock holder, with `log`: records that the id goes by the mailbox, then that
+ * a push is tried, and tries it (pushRequest). `refused` comes only while no push of the id was ever tried: a host of
+ * `served` with no mailbox field in its record, a request folder in the clone that is a symbolic link, or a push that
+ * surely was not made. Once a try was logged, an earlier push may have landed: a missing field no longer refuses, and a
+ * linked folder or a failed push is `unknown`.
+ */
+export function publishRequest(context: Context, log: LaunchLog, request: MailboxRequest, served: string[]): PublishedRequest {
+  const { kind, id, from, to } = request;
+  // A push of an earlier try may have landed though it was never confirmed, as when this process stopped right after it.
+  const triedBefore = log.read().requestPushTried === true;
+  // LLP 0004 "No mailbox": a request to or from a host whose ledger serve takes none would go unanswered.
+  const unserved = served.find((each) => context.store.hosts.read(each)?.mailbox === undefined);
+  if (unserved !== undefined && !triedBefore) return { kind: 'refused', reason: `${unserved} has no mailbox in its host record, so no ledger serve there takes ${kind} requests` };
+  log.recordPath('mailbox');
+  const linked = linkedRequestFolder(context, from.host, id);
+  if (linked !== undefined) {
+    return triedBefore ? { kind: 'unknown', reason: `an earlier push of the ${kind} request may have landed, and this one cannot be made: ${linked}` } : { kind: 'refused', reason: linked };
+  }
+  log.recordRequestPushTried();
+  const pushed = pushRequest(context, request);
+  if (pushed.kind === 'unknown') return { kind: 'unknown', reason: `the ${kind} request may be on the remote, or not: ${pushed.reason}` };
+  if (pushed.kind !== 'not-pushed') return pushed;
+  if (triedBefore) return { kind: 'unknown', reason: `an earlier push of the ${kind} request may have landed, and this one could not be made: ${pushed.reason}` };
+  return { kind: 'refused', reason: `the ${kind} request could not be pushed, so ${to} cannot see it: ${pushed.reason}` };
 }
 
 /** Whether an MCP launch of the start `id` may go ahead: `go` once its path is recorded as MCP; `mailbox` when it goes by the mailbox. */

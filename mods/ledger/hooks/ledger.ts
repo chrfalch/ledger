@@ -353,3 +353,13 @@ export const HELP = [
   '- `/ledger:all` — Show every task ledger on this machine, from every repository: active, backlog and archived, each with its labels, parent and next step. `--label <label>`, repeatable, keeps the tasks that carry every label named.',
   '- `/ledger:help` — Show this list.',
 ].join('\n')
+
+/** The form of a send id, SEND_ID of tools/ledger/mailbox.ts: no other id makes a receipt, so a typed line cannot spoil a real one. */
+export const SEND_ID = 'send-[0-9a-f]{20}'
+
+const MAILBOX_LINE = new RegExp(`(?:^|\\n)#mailbox:(${SEND_ID})$`)
+
+/** The id of the `#mailbox:<id>` line that ends the text of a mailbox send (LLP 0004, "Sends"); `undefined` for any other text. */
+export const mailboxReceipt = (text: string): string | undefined => MAILBOX_LINE.exec(text.trimEnd())?.[1]
+
+export const secondDeliveryMessage = (id: string): string => `Ledger dropped a second delivery of mailbox message ${id}.`

@@ -6,7 +6,25 @@ import { cloneGit, commitChanges, committingGit, HOST_TRAILER, must, setUpClone,
 import { fail, Failure } from './failure.js';
 import { folderEntries, writeAtomic } from './files.js';
 import { refuseLinkedFolder } from './git-store.js';
-import { isClaim, mailboxOwner, parseRequest, parseResult, requestJson, requestPath, resultJson, resultPath, type MailboxProblem, type MailboxRequest, type MailboxResult } from './mailbox.js';
+import {
+  ackId,
+  isClaim,
+  mailboxOwner,
+  MAX_SEND_ATTEMPTS,
+  messageJson,
+  messagePath,
+  parseMessage,
+  parseRequest,
+  parseResult,
+  requestJson,
+  requestPath,
+  resultJson,
+  resultPath,
+  type MailboxMessage,
+  type MailboxProblem,
+  type MailboxRequest,
+  type MailboxResult,
+} from './mailbox.js';
 import { ownHosts, readMailboxWriters, readStorage } from './settings.js';
 import { remoteTip, syncLedgers } from './sync.js';
 import type { StoreContext } from './write.js';
@@ -25,11 +43,17 @@ export type Requests = { kind: 'read'; requests: MailboxRequest[]; skipped: Skip
 /** `result` is absent when the target has written none, or none that can be read. */
 export type ResultRead = { kind: 'read'; result?: MailboxResult; skipped: Skipped[] };
 
+/** `message` is absent when the host has written none, or none that can be read. */
+export type MessageRead = { kind: 'read'; message?: MailboxMessage; skipped: Skipped[] };
+
 /** `not-pushed`: no push was tried, or the remote refused it; `unknown`: a push failed, and may have landed all the same. */
 export type Published = { kind: 'pushed' } | { kind: 'not-pushed'; reason: string } | { kind: 'unknown'; reason: string };
 
 /** `pushed` gives the request as the remote holds it, which is the one written first for its id. */
 export type RequestPushed = { kind: 'pushed'; request: MailboxRequest } | { kind: 'not-pushed'; reason: string } | { kind: 'unknown'; reason: string };
+
+/** `pushed` gives the message as the remote holds it, which is the one written first for its id. */
+export type MessagePushed = { kind: 'pushed'; message: MailboxMessage } | { kind: 'not-pushed'; reason: string } | { kind: 'unknown'; reason: string };
 
 /**
  * `taken`: another writer changed the result on the remote, to `result` when it can be read. `released`: the remote's tip
@@ -129,6 +153,16 @@ export function resultOf(context: StoreContext, target: string, id: string): Res
   });
 }
 
+/** The message `host` wrote as `id`, in the clone as last pulled. */
+export function messageOf(context: StoreContext, host: string, id: string): MessageRead | Unsupported {
+  return reading(context, (clone): MessageRead => {
+    const file = messagePath(host, id);
+    if (lstatSync(path.join(clone, file), { throwIfNoEntry: false }) === undefined) return { kind: 'read', skipped: [] };
+    const read = recordAt(clone, file, parseMessage, () => host);
+    return isProblem(read) ? { kind: 'read', skipped: [{ file, problem: read.problem }] } : { kind: 'read', message: read, skipped: [] };
+  });
+}
+
 const firstLine = (error: Failure): string => error.message.split('\n')[0];
 
 /** Brings the clone up to date with the remote by `deadline`, as a start's reservation is pushed. */
@@ -153,10 +187,31 @@ const readResult = (text: string | undefined): MailboxResult | undefined => {
   return read === undefined || isProblem(read) ? undefined : read;
 };
 
-const isOwnClaim = (text: string | undefined, { host, state, at }: MailboxResult): boolean => {
+const isOwnClaim = (text: string | undefined, { host, state, at, kind, attempt }: MailboxResult): boolean => {
   const read = readResult(text);
-  return read !== undefined && read.host === host && read.state === state && read.at === at;
+  return read !== undefined && read.host === host && read.state === state && read.at === at && (kind !== 'send' || read.attempt === attempt);
 };
+
+const isSendOutcome = ({ kind, state }: MailboxResult): boolean => kind === 'send' && (state === 'sent' || state === 'failed' || state === 'unknown');
+
+/** The attempt a send's claim or outcome names: each names one, as a send is tried again only up to its last attempt. */
+function sendAttempt({ state, attempt }: MailboxResult): number {
+  if (attempt === undefined) return fail(`A send's ${state} result names its attempt.`);
+  if (attempt > MAX_SEND_ATTEMPTS) return fail(`A send is tried at most ${MAX_SEND_ATTEMPTS} times, so no ${state} result names attempt ${attempt}.`);
+  return attempt;
+}
+
+/**
+ * What the claim `result` finds on the tip in `current`: `free` to push over, as no result is for a first claim, and
+ * this host's own `failed` send of the attempt `retried` is for the attempt after it; `released` for such an attempt
+ * where no result is, as what it re-claims is gone; else `taken`.
+ */
+function claimable(current: string | undefined, result: MailboxResult, retried: number | undefined): 'free' | 'taken' | 'released' {
+  if (retried === undefined) return current === undefined ? 'free' : 'taken';
+  if (current === undefined) return 'released';
+  const read = readResult(current);
+  return read?.id === result.id && read.host === result.host && read.kind === 'send' && read.state === 'failed' && read.attempt === retried ? 'free' : 'taken';
+}
 
 const taken = (text: string | undefined): { kind: 'taken'; result?: MailboxResult } => {
   const result = readResult(text);
@@ -271,8 +326,9 @@ function keepInClone(context: StoreContext, clone: string, { file, text, replace
 }
 
 /**
- * Pushes the claim `result` as pushOnTip does, onto a tip with no result for its id: this host's own claim there has
- * landed, and any other result there, final or a claim, is `taken`. With `holds`, the claim is pushed only onto a tip
+ * Pushes the claim `result` as pushOnTip does, onto a tip with no result for its id, or for a send's next attempt, onto
+ * this host's own `failed` result of the attempt before: this host's own claim there has landed, and any other result
+ * there, final or a claim, is `taken`. With `holds`, the claim is pushed only onto a tip
  * whose files, as `holds` reads them, still hold what it claims, such as the reservation of a start; else it is
  * `released`, and nothing is pushed. A claim that landed is kept in the clone, which a sync then brings up to date, both
  * by the claim's deadline.
@@ -280,12 +336,15 @@ function keepInClone(context: StoreContext, clone: string, { file, text, replace
 export function claim(context: StoreContext, result: MailboxResult, holds?: (read: TipReader) => boolean): Claimed | Off | Unsupported {
   return writing(context, (clone): Claimed => {
     if (!isClaim(result.state)) fail(`A claim is a launching, sending or delivering result, not a ${result.state} one.`);
+    const attempt = result.kind === 'send' ? sendAttempt(result) : undefined;
+    const retried = attempt !== undefined && attempt > 1 ? attempt - 1 : undefined;
     const host = ownFolder(context, result.host, 'result');
     const file = resultPath(host, result.id);
     const deadline = Date.now() + PUSH_MS;
-    const onTip = pushOnTip(context, clone, { file, text: resultJson(result), host, deadline }, (current, read): Verdict<{ taken: string } | 'released'> => {
+    const onTip = pushOnTip(context, clone, { file, text: resultJson(result), host, deadline }, (current, read): Verdict<{ taken: string | undefined } | 'released'> => {
       if (isOwnClaim(current, result)) return 'landed';
-      if (current !== undefined) return { stop: { taken: current } };
+      const found = claimable(current, result, retried);
+      if (found !== 'free') return { stop: found === 'released' ? 'released' : { taken: current } };
       return holds === undefined || holds(read) ? 'push' : { stop: 'released' };
     });
     if (onTip.kind === 'stopped') return onTip.stop === 'released' ? { kind: 'released' } : taken(onTip.stop.taken);
@@ -325,7 +384,12 @@ export function pushRequest(context: StoreContext, request: MailboxRequest): Req
     const kept = recordAt(clone, file, parseRequest, (written) => written.from.host);
     const text = requestJson(isProblem(kept) ? request : kept);
     const deadline = Date.now() + PUSH_MS;
-    const onTip = pushOnTip<never>(context, clone, { file, text, host, deadline }, (current) => (readRequest(current)?.id === request.id ? 'landed' : 'push'));
+    const onTip = pushOnTip<RequestPushed>(context, clone, { file, text, host, deadline }, (current) => {
+      const there = readRequest(current);
+      if (there?.id !== request.id) return 'push';
+      // As recordAt reads it, a request in this folder that names another writer is none of this host's, and is never taken.
+      return there.from.host === host ? 'landed' : { stop: { kind: 'not-pushed', reason: `the remote holds a request ${request.id} in the folder of ${host} that names ${there.from.host} as its writer` } };
+    });
     if (onTip.kind === 'landed') {
       keepInClone(context, clone, { file, text: onTip.text, replaced: onTip.replaced }, deadline);
       return { kind: 'pushed', request: readRequest(onTip.text) ?? fail(`The request ${request.id} on the remote cannot be read.`) };
@@ -334,19 +398,51 @@ export function pushRequest(context: StoreContext, request: MailboxRequest): Req
   });
 }
 
+const readMessage = (text: string | undefined): MailboxMessage | undefined => {
+  const read = text === undefined ? undefined : parseMessage(text);
+  return read === undefined || isProblem(read) ? undefined : read;
+};
+
+/**
+ * Pushes `message` into this host's own folder, as pushRequest pushes a request: the message this host pushed first for
+ * its id, as the clone or the remote holds it, is kept as it is, so a retry changes nothing.
+ */
+export function pushMessage(context: StoreContext, message: MailboxMessage): MessagePushed | Off | Unsupported {
+  return writing(context, (clone): MessagePushed => {
+    const host = thisHost(context);
+    const file = messagePath(host, message.id);
+    refuseLinks(clone, file);
+    const kept = recordAt(clone, file, parseMessage, () => host);
+    const text = messageJson(isProblem(kept) ? message : kept);
+    const deadline = Date.now() + PUSH_MS;
+    const onTip = pushOnTip<never>(context, clone, { file, text, host, deadline }, (current) => (readMessage(current)?.id === message.id ? 'landed' : 'push'));
+    if (onTip.kind === 'landed') {
+      keepInClone(context, clone, { file, text: onTip.text, replaced: onTip.replaced }, deadline);
+      return { kind: 'pushed', message: readMessage(onTip.text) ?? fail(`The message ${message.id} on the remote cannot be read.`) };
+    }
+    return onTip.kind === 'stopped' ? onTip.stop : onTip;
+  });
+}
+
+/** Pushes the acknowledgement of the message `of` into this host's own folder, as pushMessage does: a second one changes nothing. */
+export const acknowledgeMessage = (context: StoreContext, of: MailboxMessage): MessagePushed | Off | Unsupported =>
+  pushMessage(context, { version: 1, id: ackId(of.id), kind: 'ack', task: of.task, parent: of.parent, of: of.id });
+
 /**
  * What a result may replace on the remote: no result, this host's claim, or either. A final result is never replaced, and
- * a result whose writer expects no claim, as a refusal does, never hides one.
+ * a result whose writer expects no claim, as a refusal does, never hides one. A send's outcome replaces only the
+ * `sending` claim of its own attempt.
  */
 export type Over = 'none' | 'claim' | 'claim-or-none';
 
 /** `taken`: the remote holds a result `over` does not allow replacing, `result` when it can be read. */
 export type ResultPushed = Published | { kind: 'taken'; result?: MailboxResult };
 
-function mayReplace(current: string | undefined, over: Over, host: string): boolean {
+function mayReplace(current: string | undefined, over: Over, result: MailboxResult): boolean {
   if (current === undefined) return over !== 'claim';
   const read = readResult(current);
-  return over !== 'none' && read !== undefined && read.host === host && isClaim(read.state);
+  if (over === 'none' || read === undefined || read.host !== result.host || !isClaim(read.state)) return false;
+  return !isSendOutcome(result) || (read.kind === 'send' && read.state === 'sending' && read.attempt === result.attempt);
 }
 
 /**
@@ -357,13 +453,14 @@ function mayReplace(current: string | undefined, over: Over, host: string): bool
 export function pushResult(context: StoreContext, result: MailboxResult, over: Over): ResultPushed | Off | Unsupported {
   return writing(context, (clone): ResultPushed => {
     if (isClaim(result.state)) fail(`A ${result.state} result is pushed as a claim, which takes the result only when no other is there.`);
+    if (isSendOutcome(result)) sendAttempt(result);
     const host = ownFolder(context, result.host, 'result');
     const file = resultPath(host, result.id);
     const text = resultJson(result);
     const deadline = Date.now() + PUSH_MS;
     const onTip = pushOnTip(context, clone, { file, text, host, deadline }, (current): Verdict<string | undefined> => {
       if (current === text) return 'landed';
-      return mayReplace(current, over, host) ? 'push' : { stop: current };
+      return mayReplace(current, over, result) ? 'push' : { stop: current };
     });
     if (onTip.kind === 'stopped') return taken(onTip.stop);
     if (onTip.kind !== 'landed') return onTip;

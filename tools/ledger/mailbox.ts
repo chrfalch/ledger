@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fail } from './failure.js';
 import { isReadableSlug, isRepoKeyShape } from './format.js';
+import { runClock } from './run-io.js';
 import { HOST_LABEL, isHostLabel } from './settings.js';
 
 /** The store folders of the mailbox (LLP 0004 "Each machine starts its own threads"): each holds one folder per host, written only by that host. */
@@ -97,6 +98,8 @@ export type MailboxResult = {
   check?: string;
   error?: string;
   reason?: string;
+  /** How the thread took a `sent` send, such as `answered`: as the answer to the one question it waited on. */
+  delivery?: string;
 };
 
 export type MessageKind = 'wake' | 'question' | 'ack';
@@ -104,7 +107,7 @@ export type MessageKind = 'wake' | 'question' | 'ack';
 export type MailboxMessage = {
   version: 1;
   id: string;
-  /** The sending task. */
+  /** The sending task; an `ack` repeats the task and parent of the message it acknowledges. */
   task: MailboxTask;
   parent: MailboxTask;
 } & ({ kind: 'wake' | 'question'; revision: string } | { kind: 'ack'; of: string; revision?: string });
@@ -122,9 +125,41 @@ export const isClaim = (state: ResultState): boolean => state === 'launching' ||
 export const isFinal = ({ kind, state, attempt }: MailboxResult): boolean =>
   !isClaim(state) && !(kind === 'send' && state === 'failed' && (attempt ?? 0) < MAX_SEND_ATTEMPTS);
 
+/** With less than this left before a request's deadline, its target takes no claim. */
+export const CLAIM_MARGIN_MS = 2 * 60_000;
+
+/** How long `request` has left before its deadline, by the run's clock. */
+export const timeLeft = ({ deadline }: MailboxRequest): number => Date.parse(deadline) - runClock().now().getTime();
+
+/** Why the target takes no claim for `request`, when less than CLAIM_MARGIN_MS is left. */
+export const tooLate = ({ deadline }: MailboxRequest): string => `less than ${CLAIM_MARGIN_MS / 60_000} minutes were left before its deadline, ${deadline}`;
+
+/** The result `host`, the target, writes now for `request`. */
+export const resultFor = ({ request, host }: { request: MailboxRequest; host: string }, state: ResultState, fields: Partial<MailboxResult> = {}): MailboxResult => ({
+  version: 1,
+  id: request.id,
+  kind: request.kind,
+  host,
+  at: runClock().now().toISOString(),
+  state,
+  ...fields,
+});
+
+/** The form of every id sendRequestId makes; the receiving prompt hook keeps a copy, so a typed line can never mark a real send. */
+export const SEND_ID = 'send-[0-9a-f]{20}';
+
+const SEND = new RegExp(`^${SEND_ID}$`);
+export const isSendId = (value: unknown): value is string => typeof value === 'string' && SEND.test(value);
+
 /** The id of a send: the same for a retry of one message, as the sender picks a new message id for each message. */
 export const sendRequestId = (task: MailboxTask, thread: string, messageId: string): string =>
   `send-${createHash('sha256').update([task.repo, task.slug, thread, messageId].join('\n')).digest('hex').slice(0, 20)}`;
+
+/**
+ * The text a send delivers: its request's message byte for byte, then `#mailbox:<id>` as the last line, by which the
+ * receiving prompt hook knows the request and drops a second delivery of it.
+ */
+export const mailboxText = ({ message, id }: Pick<SendRequest, 'message' | 'id'>): string => `${message}\n#mailbox:${id}`;
 
 const ID = new RegExp(`^${MAILBOX_ID}$`);
 /** Whether `value` can be the id of a record, and so name a file: also of a start's lock and launch log on this machine. */
@@ -227,6 +262,8 @@ export const parseResult = (text: string): MailboxResult | MailboxProblem =>
     const check = state === 'denied' ? need(value.check, isText, 'a denied result names its check') : optional(value.check, isText, '"check" is empty');
     const error = state === 'failed' ? need(value.error, isText, 'a failed result names its error') : optional(value.error, isText, '"error" is empty');
     const reason = optional(value.reason, isText, '"reason" is empty');
+    if (value.delivery !== undefined && state !== 'sent') throw new Broken('only a sent result names its delivery');
+    const delivery = optional(value.delivery, isWord, '"delivery" is no word');
     return {
       version: 1,
       id: need(value.id, isMailboxId, '"id" is no record id'),
@@ -240,6 +277,7 @@ export const parseResult = (text: string): MailboxResult | MailboxProblem =>
       ...(check === undefined ? {} : { check }),
       ...(error === undefined ? {} : { error }),
       ...(reason === undefined ? {} : { reason }),
+      ...(delivery === undefined ? {} : { delivery }),
     };
   });
 
@@ -264,6 +302,11 @@ export const parseMessage = (text: string): MailboxMessage | MailboxProblem =>
     const revision = optional(value.revision, isWord, '"revision" is no store revision');
     return { ...common, kind, of: need(value.of, isMailboxId, '"of" is no record id'), ...(revision === undefined ? {} : { revision }) };
   });
+
+export const messageJson = (message: MailboxMessage): string => recordText(message, parseMessage, 'message');
+
+/** The id of the acknowledgement of the message `of`: the same each time, so a message acknowledged twice has one acknowledgement. */
+export const ackId = (of: string): string => `ack-${of}`;
 
 const recordPath =
   (folder: MailboxFolder) =>

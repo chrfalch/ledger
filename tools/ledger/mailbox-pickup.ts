@@ -1,13 +1,14 @@
-// @ref LLP 0004 "Pickup", "At most once per start id" and "Trust": the target's ledger serve carries out the start
-// requests that name this machine.
+// @ref LLP 0004 "Pickup", "At most once per start id", "Sends" and "Trust": the target's ledger serve carries out the
+// start and send requests that name this machine.
 import { fail, Failure } from './failure.js';
 import type { Start } from './format.js';
-import { isClaim, isFinal, type MailboxResult, type ResultState, type StartRequest } from './mailbox.js';
+import { CLAIM_MARGIN_MS, isClaim, isFinal, resultFor, timeLeft, tooLate, type MailboxRequest, type MailboxResult, type ResultState, type SendRequest, type StartRequest } from './mailbox.js';
 import { messageSha256, withLaunchLog, type LaunchAttempt, type LaunchLog } from './mailbox-local.js';
 import { claim, noMailboxWriter, onRemoteTip, pushResult, remoteResultOf, requestsFor, resultOf, type Off, type Over, type Published, type TipReader, type Unsupported } from './mailbox-store.js';
 import { samePath } from './paths.js';
 import { parseRecord, readStoredRecord } from './record.js';
 import { runClock } from './run-io.js';
+import { deliverSend, type DeliveredSend, type SendT3 } from './send-request.js';
 import type { ServeMailbox } from './serve.js';
 import type { LedgerStore } from './store.js';
 import { holdsTask, isThisMachine, RELAUNCH_MS } from './start-reservation.js';
@@ -27,9 +28,6 @@ export type PickupT3 = Pick<typeof t3Client, 'startThread' | 'findStartThread' |
  */
 export type Picked = { id: string; from: string; text: string } & ({ wrote: ResultState; published: Published['kind'] } | { left: string });
 
-/** With less than this left before a request's deadline, the target takes no claim and launches nothing. */
-const MARGIN_MS = 2 * 60_000;
-
 /** As long as a start's reservation has for its push. */
 const SYNC_MS = 15_000;
 
@@ -45,16 +43,17 @@ type Refused = { kind: 'refused'; state: 'missing-project' | 'denied'; check?: s
  * One request as this machine picks it up. `tasks` reads the store's tasks once a pickup needs them; `reread` makes the
  * next call read them again, for the checks right before a launch.
  */
-type Job = { context: Context; host: string; request: StartRequest; t3: PickupT3; tasks: () => Task[]; reread: () => void };
+type Picking<R extends MailboxRequest> = { context: Context; host: string; request: R; tasks: () => Task[]; reread: () => void };
+
+type Job = Picking<StartRequest> & { t3: PickupT3 };
+
+type SendJob = Picking<SendRequest> & { t3: SendT3 };
 
 /**
- * Picks up each start request for this machine that has no final result. Under the request id's lock it reads the
- * launch log first: a start this machine may have launched, by an attempt in the log or a claim in the store, is
- * resolved by the thread lookup (step 7); any other is checked, gets its project, and is launched at most once. Writes
- * nothing, and launches nothing, unless this machine writes mailbox records. An error on one request is reported for it,
- * and the others are still picked up.
+ * Runs `pick` on each request that names this machine, as last pulled; `pick` gives undefined for a request it leaves
+ * alone. An error on one request is reported for it, and the others are still picked up.
  */
-export function pickUpStarts(context: Context, { t3 }: { t3: PickupT3 }): Picked[] | Off | Unsupported {
+function pickUpEach(context: Context, pick: (picking: Picking<MailboxRequest>) => Picked | undefined): Picked[] | Off | Unsupported {
   const none = noMailboxWriter(context);
   if (none !== undefined) return none;
   const host = context.store.host ?? fail('This machine has no valid host label, so no request names it.');
@@ -67,15 +66,34 @@ export function pickUpStarts(context: Context, { t3 }: { t3: PickupT3 }): Picked
   };
   const picked: Picked[] = [];
   for (const request of listed.requests) {
-    if (request.kind !== 'start') continue;
     try {
-      const done = pickUp({ context, host, request, t3, tasks, reread });
+      const done = pick({ context, host, request, tasks, reread });
       if (done !== undefined) picked.push(done);
     } catch (error) {
       picked.push(left(request, (error instanceof Error ? error.message : String(error)).split('\n')[0]));
     }
   }
   return picked;
+}
+
+/**
+ * Picks up each start request for this machine that has no final result. Under the request id's lock it reads the
+ * launch log first: a start this machine may have launched, by an attempt in the log or a claim in the store, is
+ * resolved by the thread lookup (step 7); any other is checked, gets its project, and is launched at most once. Writes
+ * nothing, and launches nothing, unless this machine writes mailbox records.
+ */
+export function pickUpStarts(context: Context, { t3 }: { t3: PickupT3 }): Picked[] | Off | Unsupported {
+  return pickUpEach(context, ({ request, ...picking }) => (request.kind === 'start' ? pickUp({ ...picking, request, t3 }) : undefined));
+}
+
+/**
+ * Picks up each send request for this machine that a step may still follow: no result, a claim, or a failed attempt
+ * with attempts and time left. A send this machine never tried passes "Trust" first; then deliverSend makes at most one
+ * attempt. A request whose lock another process holds is left for the next pickup. Writes nothing, and sends nothing,
+ * unless this machine writes mailbox records.
+ */
+export function pickUpSends(context: Context, { t3 }: { t3: SendT3 }): Picked[] | Off | Unsupported {
+  return pickUpEach(context, ({ request, ...picking }) => (request.kind === 'send' ? pickUpSend({ ...picking, request, t3 }) : undefined));
 }
 
 function pickUp(job: Job): Picked | undefined {
@@ -93,24 +111,20 @@ function pickUp(job: Job): Picked | undefined {
 }
 
 /** This machine's result for the request in the clone, as last pulled; as text, why it cannot be read. */
-function storedResult({ context, host, request }: Job): MailboxResult | string | undefined {
+function storedResult({ context, host, request }: Picking<MailboxRequest>): MailboxResult | string | undefined {
   const read = resultOf(context, host, request.id);
   if (read.kind !== 'read') return `the store has no mailbox: ${read.kind}`;
   const unreadable = read.skipped[0]?.problem;
   return unreadable === undefined ? read.result : `its result cannot be read, and may be a claim: ${unreadable}`;
 }
 
-const left = ({ id, from }: StartRequest, why: string): Picked => ({ id, from: from.host, left: why, text: `start ${id} from ${from.host}: left for a later pickup, as ${why}` });
+const left = ({ kind, id, from }: MailboxRequest, why: string): Picked => ({ id, from: from.host, left: why, text: `${kind} ${id} from ${from.host}: left for a later pickup, as ${why}` });
 
 const t3Problem = (failure: t3Client.T3Failure): string => (failure.kind === 'missing' ? 't3 is not on the PATH of this machine' : failure.message);
 
 const isLogged = ({ dropped }: LaunchAttempt): boolean => dropped !== true;
 
-const timeLeft = ({ request }: Job): number => Date.parse(request.deadline) - runClock().now().getTime();
-
-const tooLate = (request: StartRequest): string => `less than ${MARGIN_MS / 60_000} minutes were left before its deadline, ${request.deadline}`;
-
-const refuse = (job: Job, { state, check, reason }: Refused): Picked => write(job, state, { ...(check === undefined ? {} : { check }), reason }, 'none');
+const refuse = (job: Picking<MailboxRequest>, { state, check, reason }: Refused): Picked => write(job, state, { ...(check === undefined ? {} : { check }), reason }, 'none');
 
 /**
  * A start this machine never tried: "Trust", its deadline, the project, its deadline again, then "Trust" once more on
@@ -121,11 +135,11 @@ function launchFresh(job: Job, log: LaunchLog): Picked | undefined {
   if (trust.kind === 'refused') return refuse(job, trust);
   if (trust.start.state !== 'reserved') return resolveEntered(job, trust);
   const { request } = trust;
-  if (timeLeft(job) < MARGIN_MS) return write(job, 'expired', { reason: tooLate(request) }, 'none');
+  if (timeLeft(job.request) < CLAIM_MARGIN_MS) return write(job, 'expired', { reason: tooLate(request) }, 'none');
   const added = job.t3.addProject(request.root);
   // For a start, only the project add or a clone gives failed, so t3's own words say enough.
   if (added.kind !== 'added') return write(job, 'failed', { error: t3Problem(added) }, 'none');
-  if (timeLeft(job) < MARGIN_MS) return write(job, 'expired', { reason: tooLate(request) }, 'none');
+  if (timeLeft(job.request) < CLAIM_MARGIN_MS) return write(job, 'expired', { reason: tooLate(request) }, 'none');
   // A pull while the project was added may have dropped or changed the reservation.
   job.reread();
   const stored = storedResult(job);
@@ -166,7 +180,7 @@ function trusted(job: Job, result: MailboxResult | undefined): Trusted | Refused
   const start = task?.ledger.location.start;
   const unreserved: Refused = { kind: 'refused', state: 'denied', check: 'reservation', reason: `no task of ${request.repo} holds the start ${request.id} for ${host}` };
   if (task === undefined || start === undefined || !task.repoKeys.includes(request.repo) || !isThisMachine(store, start.host)) return unreserved;
-  const ranOut = start.state === 'reserved' && timeLeft(job) <= 0;
+  const ranOut = start.state === 'reserved' && timeLeft(job.request) <= 0;
   if (!holdsTask(start, result, runClock().now()) && !ranOut) return unreserved;
   if (Date.parse(request.deadline) > Date.parse(start.expires)) {
     return { kind: 'refused', state: 'denied', check: 'deadline', reason: `its deadline, ${request.deadline}, is later than its reservation expires, ${start.expires}` };
@@ -207,7 +221,7 @@ function restart(job: Job, log: LaunchLog, claimed: MailboxResult | undefined): 
   if (last === undefined) return unknown(`its claim is in no launch attempt of ${job.host}, which so launches nothing for it`);
   const sha = messageSha256(request.message);
   if (attempts.some((attempt) => attempt.root !== request.root || attempt.messageSha256 !== sha)) return unknown('its request is not the project and message its attempts logged, so it is not launched again');
-  if (timeLeft(job) < MARGIN_MS) return unknown(`${tooLate(request)} to launch it again`);
+  if (timeLeft(job.request) < CLAIM_MARGIN_MS) return unknown(`${tooLate(request)} to launch it again`);
   if (runClock().now().getTime() - Math.max(...attempts.map(({ attempt }) => Date.parse(attempt))) < RELAUNCH_MS) return undefined;
   const remote = remoteResultOf(job.context, job.host, request.id);
   if (remote.kind !== 'read') return left(request, `the remote could not be read before a launch: ${'reason' in remote ? remote.reason : remote.kind}`);
@@ -242,7 +256,7 @@ function launch(job: Job, { request, task }: Trusted, log: LaunchLog, claimed: b
   const attempt = new Date(Math.max(runClock().now().getTime(), ...log.read().attempts.map(({ attempt: began }) => Date.parse(began) + 1))).toISOString();
   log.recordAttempt(attempt, { root: request.root, messageSha256: messageSha256(request.message) });
   if (!claimed) {
-    const taken = claim(job.context, result(job, 'launching', { at: attempt }), (read) => reservedAt(job, task, read));
+    const taken = claim(job.context, resultFor(job, 'launching', { at: attempt }), (read) => reservedAt(job, task, read));
     if (taken.kind !== 'claimed') {
       if (taken.kind !== 'unknown') log.recordDropped(attempt);
       if (taken.kind === 'released') {
@@ -290,26 +304,51 @@ function startAt(store: LedgerStore, { repo, name }: Task, read: TipReader): Sta
   return undefined;
 }
 
-const result = ({ request, host }: Job, state: ResultState, fields: Partial<MailboxResult> = {}): MailboxResult => ({
-  version: 1,
-  id: request.id,
-  kind: 'start',
-  host,
-  at: runClock().now().toISOString(),
-  state,
-  ...fields,
-});
-
 /** Writes `state` over what `over` allows the remote to hold for the request; another result there leaves the request. */
-function write(job: Job, state: ResultState, fields: Partial<MailboxResult>, over: Over): Picked {
-  const pushed = pushResult(job.context, result(job, state, fields), over);
-  if (pushed.kind === 'taken') return left(job.request, `the remote holds another result for it${pushed.result === undefined ? '' : `, ${pushed.result.state}`}, so it is not ${state}`);
-  const published = pushed.kind === 'pushed' || pushed.kind === 'unknown' ? pushed.kind : 'not-pushed';
-  const { id, from } = job.request;
+function write(job: Picking<MailboxRequest>, state: ResultState, fields: Partial<MailboxResult>, over: Over): Picked {
+  const pushed = pushResult(job.context, resultFor(job, state, fields), over);
+  if (pushed.kind === 'taken') return left(job.request, takenBy(pushed.result, state));
+  return wrote(job.request, state, pushed.kind === 'pushed' || pushed.kind === 'unknown' ? pushed.kind : 'not-pushed', fields);
+}
+
+const takenBy = (other: MailboxResult | undefined, state: ResultState): string => `the remote holds another result for it${other === undefined ? '' : `, ${other.state}`}, so it is not ${state}`;
+
+/** That the pickup wrote `state`, with `fields`, for `request`, and whether that is on the remote. */
+function wrote({ kind, id, from }: MailboxRequest, state: ResultState, published: Published['kind'], fields: Partial<MailboxResult>): Picked {
   const check = fields.check === undefined ? '' : ` by the check ${fields.check}`;
-  const detail = fields.thread === undefined ? (fields.error ?? fields.reason) : `thread ${fields.thread}`;
+  const detail = fields.thread === undefined ? (fields.error ?? fields.reason ?? fields.delivery) : `thread ${fields.thread}`;
   const unsure = published === 'pushed' ? '' : `; ${published === 'unknown' ? 'it may not be' : 'it is not'} on the remote yet, so the next pickup writes it again`;
-  return { id, from: from.host, wrote: state, published, text: `start ${id} from ${from.host}: ${state}${check}${detail === undefined ? '' : `, ${detail}`}${unsure}` };
+  return { id, from: from.host, wrote: state, published, text: `${kind} ${id} from ${from.host}: ${state}${check}${detail === undefined ? '' : `, ${detail}`}${unsure}` };
+}
+
+/**
+ * A send to this machine: left alone once no step follows its result in the clone, as last pulled; else deliverSend,
+ * which checks it against "Trust" when this machine never tried it, under its id's lock, with the tasks this pickup read.
+ */
+function pickUpSend(job: SendJob): Picked | undefined {
+  const { context, request, t3, tasks } = job;
+  const stored = storedResult(job);
+  if (typeof stored === 'string') return left(request, stored);
+  if (stored !== undefined && (isFinal(stored) || (stored.state === 'failed' && timeLeft(request) < CLAIM_MARGIN_MS))) return undefined;
+  return pickedSend(request, deliverSend(context, request, { t3, tasks }));
+}
+
+/** What a pickup reports of a delivery; nothing for a send it left as it was for good reason, as another process holds it. */
+function pickedSend(request: SendRequest, delivered: DeliveredSend): Picked | undefined {
+  switch (delivered.kind) {
+    case 'busy':
+    case 'done':
+      return undefined;
+    case 'not-delivered':
+      return left(request, delivered.reason);
+    case 'off':
+    case 'unsupported':
+      return left(request, `the mailbox is ${delivered.kind}`);
+    default: {
+      const { kind, published, ...fields } = delivered;
+      return published === 'taken' ? left(request, takenBy(undefined, kind)) : wrote(request, kind, published, fields);
+    }
+  }
 }
 
 /**

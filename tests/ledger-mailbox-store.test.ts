@@ -7,8 +7,8 @@ import test, { type TestContext } from 'node:test';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { parseLedger, type Start } from '../tools/ledger/format.js';
 import { gitStore } from '../tools/ledger/git-store.js';
-import { parseRequest, parseResult, requestJson, resultJson, type MailboxResult, type StartRequest } from '../tools/ledger/mailbox.js';
-import { claim, pushRequest, pushResult, requestsFor, resultOf } from '../tools/ledger/mailbox-store.js';
+import { messageJson, parseMessage, parseRequest, parseResult, requestJson, resultJson, sendRequestId, type MailboxMessage, type MailboxResult, type ResultState, type StartRequest } from '../tools/ledger/mailbox.js';
+import { acknowledgeMessage, claim, messageOf, pushMessage, pushRequest, pushResult, requestsFor, resultOf } from '../tools/ledger/mailbox-store.js';
 import { withLaunchLog, type LaunchHistory } from '../tools/ledger/mailbox-local.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { Collected, inRun } from '../tools/ledger/run-io.js';
@@ -819,6 +819,191 @@ test('the start request is behind the writers switch: off, it records no path an
 
   assert.deepEqual(launchLog(a, start.id), { attempts: [] });
   assert.equal(has(bare, requestFile(start.id)), false);
+});
+
+// ------------------------------------------------------------------------------------------------------------ sends
+
+const SEND_ID = sendRequestId(TASK, 'thread-9', 'msg-1');
+const SEND_FILE = `results/host-b/${SEND_ID}.json`;
+const REFUSED_BY_T3 = 'No running T3 Code server uses it';
+
+const sendResult = (state: ResultState, extra: Partial<MailboxResult> = {}): MailboxResult => ({ version: 1, id: SEND_ID, kind: 'send', host: 'host-b', at: T0, state, ...extra });
+const sending = (attempt: number, extra: Partial<MailboxResult> = {}): MailboxResult => sendResult('sending', { attempt, ...extra });
+const failedSend = (attempt: number, extra: Partial<MailboxResult> = {}): MailboxResult => sendResult('failed', { attempt, error: REFUSED_BY_T3, ...extra });
+
+const tipOf = (side: Side, bare: string): string => git(side.h, bare, 'rev-parse', 'refs/heads/main');
+
+/** Has a plain clone in the HOME of `side` push `text` as `file` onto the remote's tip, as another writer would, and gives the new tip. */
+function putOnRemote(side: Side, bare: string, file: string, text: string): string {
+  const other = path.join(side.h, 'tip-writer');
+  if (!existsSync(other)) git(side.h, side.h, 'clone', '--quiet', bare, other);
+  git(side.h, other, 'fetch', '--quiet', 'origin');
+  git(side.h, other, 'reset', '--quiet', '--hard', 'origin/main');
+  mkdirSync(path.dirname(path.join(other, file)), { recursive: true });
+  writeFileSync(path.join(other, file), text);
+  git(side.h, other, 'add', '-A', '-f');
+  git(side.h, other, 'commit', '--quiet', '--no-verify', '-m', `another writer writes ${file}`);
+  git(side.h, other, 'push', '--quiet', '--no-verify', bare, 'HEAD:refs/heads/main');
+  return tipOf(side, bare);
+}
+
+test('each next attempt of a send re-claims this host\'s own failed result of the attempt before, up to the 3rd', async (t) => {
+  const { bare, b } = await twoHosts(t);
+
+  for (const attempt of [1, 2, 3]) {
+    assert.deepEqual(within(b, (context) => claim(context, sending(attempt))), { kind: 'claimed' }, `the claim of attempt ${attempt}`);
+    assert.deepEqual(parseResult(remoteText(bare, SEND_FILE)), sending(attempt));
+    assert.deepEqual(within(b, (context) => pushResult(context, failedSend(attempt), 'claim')), { kind: 'pushed' }, `the failure of attempt ${attempt}`);
+  }
+
+  assert.deepEqual(parseResult(remoteText(bare, SEND_FILE)), failedSend(3));
+  assert.throws(() => within(b, (context) => claim(context, sending(4))), /at most 3/);
+  assert.deepEqual(within(b, (context) => resultOf(context, 'host-b', SEND_ID)), { kind: 'read', result: failedSend(3), skipped: [] }, 'each record is kept in the clone');
+  assert.equal(git(b.h, clone(b), 'rev-parse', 'HEAD'), tipOf(b, bare));
+  assert.equal(git(b.h, clone(b), 'status', '--porcelain'), '');
+});
+
+test('a send claim takes no other result on the tip, and pushes nothing', async (t) => {
+  const { bare, b } = await twoHosts(t);
+  const cases: [string, MailboxResult, MailboxResult][] = [
+    ['a first claim over a failed result', failedSend(1), sending(1)],
+    ['a failed result of another host', failedSend(1, { host: 'host-c' }), sending(2)],
+    ['a failed result two attempts before', failedSend(1), sending(3)],
+    ['a failed result of the same attempt', failedSend(2), sending(2)],
+    ['a failed result with no attempt count', sendResult('failed', { error: REFUSED_BY_T3 }), sending(2)],
+    ['a sent result', sendResult('sent', { attempt: 1 }), sending(2)],
+    ['an unknown result', sendResult('unknown', { attempt: 1, reason: 'no reply' }), sending(2)],
+    ['a denied result', sendResult('denied', { check: 'the thread is not the task\'s' }), sending(1)],
+    ['an expired result', sendResult('expired'), sending(1)],
+    ['this host\'s claim of the attempt before, at the same time', sending(1), sending(2)],
+    ['this host\'s claim of the same attempt at another time', sending(2, { at: '2026-12-12T09:00:00.000Z' }), sending(2)],
+    ['the claim of another host', sending(1, { host: 'host-c' }), sending(1)],
+  ];
+  for (const [what, there, claimed] of cases) {
+    const tip = putOnRemote(b, bare, SEND_FILE, resultJson(there));
+
+    assert.deepEqual(within(b, (context) => claim(context, claimed)), { kind: 'taken', result: there }, what);
+
+    assert.equal(tipOf(b, bare), tip, what);
+  }
+});
+
+test('a later attempt\'s claim finds no failed result to re-claim on a tip that holds none, and pushes nothing', async (t) => {
+  const { bare, b } = await twoHosts(t);
+  const tip = tipOf(b, bare);
+
+  assert.deepEqual(within(b, (context) => claim(context, sending(2))), { kind: 'released' });
+
+  assert.equal(tipOf(b, bare), tip);
+  assert.equal(has(bare, SEND_FILE), false);
+});
+
+test('a send claim names its attempt', async (t) => {
+  const { b } = await twoHosts(t);
+  assert.throws(() => within(b, (context) => claim(context, sendResult('sending'))), /attempt/);
+});
+
+test('a send outcome replaces only this host\'s own sending claim of the same attempt', async (t) => {
+  const { bare, b } = await twoHosts(t);
+  const outcomes = [sendResult('sent', { attempt: 1, delivery: 'answered' }), failedSend(1), sendResult('unknown', { attempt: 1, reason: 'no reply' })];
+  for (const outcome of outcomes) {
+    for (const [what, there] of [
+      ['the claim of another attempt', sending(2)],
+      ['the claim of another host', sending(1, { host: 'host-c' })],
+      ['this host\'s own failed result of the same attempt', failedSend(1, { at: T1 })],
+    ] as const) {
+      const tip = putOnRemote(b, bare, SEND_FILE, resultJson(there));
+      assert.deepEqual(within(b, (context) => pushResult(context, outcome, 'claim')), { kind: 'taken', result: there }, `${outcome.state} over ${what}`);
+      assert.equal(tipOf(b, bare), tip);
+    }
+
+    putOnRemote(b, bare, SEND_FILE, resultJson(sending(1)));
+    assert.deepEqual(within(b, (context) => pushResult(context, outcome, 'claim')), { kind: 'pushed' }, outcome.state);
+    assert.deepEqual(parseResult(remoteText(bare, SEND_FILE)), outcome);
+  }
+});
+
+test('a send outcome goes over no result only where it may, and names its attempt', async (t) => {
+  const { bare, b } = await twoHosts(t);
+  const other = sendRequestId(TASK, 'thread-9', 'msg-2');
+  const sent = sendResult('sent', { id: other, attempt: 1 });
+
+  assert.deepEqual(within(b, (context) => pushResult(context, sent, 'claim')), { kind: 'taken' });
+  assert.deepEqual(within(b, (context) => pushResult(context, sent, 'claim-or-none')), { kind: 'pushed' }, 'the log proves the attempt');
+  assert.deepEqual(parseResult(remoteText(bare, `results/host-b/${other}.json`)), sent);
+
+  for (const state of ['sent', 'unknown'] as const) {
+    assert.throws(() => within(b, (context) => pushResult(context, sendResult(state, { reason: 'no reply' }), 'claim-or-none')), /attempt/, state);
+  }
+  assert.throws(() => within(b, (context) => pushResult(context, failedSend(4), 'claim')), /at most 3/);
+});
+
+// --------------------------------------------------------------------------------------------------------- messages
+
+const WAKE: MailboxMessage = { version: 1, id: 'wake-1', kind: 'wake', task: { repo: APP_KEY, slug: 'child' }, parent: { repo: APP_KEY, slug: 'fix-login' }, revision: 'abc1234def' };
+const ACK: MailboxMessage = { version: 1, id: 'ack-wake-1', kind: 'ack', task: WAKE.task, parent: WAKE.parent, of: 'wake-1' };
+
+test('a message lands in this host\'s folder under messages/, and is kept in the clone', async (t) => {
+  const { bare, a } = await twoHosts(t);
+
+  assert.deepEqual(within(a, (context) => pushMessage(context, WAKE)), { kind: 'pushed', message: WAKE });
+
+  assert.deepEqual(parseMessage(remoteText(bare, 'messages/host-a/wake-1.json')), WAKE);
+  assert.deepEqual(within(a, (context) => messageOf(context, 'host-a', 'wake-1')), { kind: 'read', message: WAKE, skipped: [] });
+  assert.deepEqual(within(a, (context) => messageOf(context, 'host-a', 'wake-2')), { kind: 'read', skipped: [] });
+});
+
+test('the first message written for an id is kept: a second write with other text pushes nothing and gives the first', async (t) => {
+  const { bare, a } = await twoHosts(t);
+  const other: MailboxMessage = { ...WAKE, revision: 'fff0000aaa' };
+  within(a, (context) => pushMessage(context, WAKE));
+  const tip = tipOf(a, bare);
+
+  assert.deepEqual(within(a, (context) => pushMessage(context, other)), { kind: 'pushed', message: WAKE }, 'as the clone holds it');
+  assert.equal(tipOf(a, bare), tip);
+
+  const onlyRemote: MailboxMessage = { ...WAKE, id: 'wake-2' };
+  const remoteTip = putOnRemote(a, bare, 'messages/host-a/wake-2.json', messageJson(onlyRemote));
+  assert.deepEqual(within(a, (context) => pushMessage(context, { ...other, id: 'wake-2' })), { kind: 'pushed', message: onlyRemote }, 'as only the remote holds it');
+  assert.equal(tipOf(a, bare), remoteTip);
+  assert.deepEqual(parseMessage(remoteText(bare, 'messages/host-a/wake-2.json')), onlyRemote);
+});
+
+test('an acknowledgement is written once, in this host\'s folder, however often it is written', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  within(a, (context) => pushMessage(context, WAKE));
+  pull(b);
+
+  assert.deepEqual(within(b, (context) => acknowledgeMessage(context, WAKE)), { kind: 'pushed', message: ACK });
+  const tip = tipOf(b, bare);
+  assert.deepEqual(within(b, (context) => acknowledgeMessage(context, WAKE)), { kind: 'pushed', message: ACK });
+
+  assert.equal(tipOf(b, bare), tip, 'the second write pushes nothing');
+  assert.deepEqual(remoteFiles(bare).filter((file) => file.startsWith('messages/')), ['messages/host-a/wake-1.json', 'messages/host-b/ack-wake-1.json']);
+  pull(a);
+  assert.deepEqual(within(a, (context) => messageOf(context, 'host-b', 'ack-wake-1')), { kind: 'read', message: ACK, skipped: [] });
+});
+
+test('the send and message writers are behind the writers switch too', async (t) => {
+  const { bare, a, b } = await twoHosts(t, { writers: false });
+  const off = { kind: 'off' };
+
+  assert.deepEqual(within(b, (context) => claim(context, sending(1))), off);
+  assert.deepEqual(within(b, (context) => claim(context, sending(2))), off);
+  assert.deepEqual(within(b, (context) => pushResult(context, sendResult('sent', { attempt: 1 }), 'claim')), off);
+  assert.deepEqual(within(a, (context) => pushMessage(context, WAKE)), off);
+  assert.deepEqual(within(b, (context) => acknowledgeMessage(context, WAKE)), off);
+
+  for (const side of [a, b]) for (const folder of ['results', 'messages']) assert.equal(existsSync(path.join(clone(side), folder)), false, folder);
+  assert.deepEqual(remoteFiles(bare).filter((file) => /^(results|messages)\//.test(file)), []);
+});
+
+test('a file store has no messages: the message writers and reader report unsupported', (t) => {
+  const side = storeSide(t, 'file');
+  const unsupported = { kind: 'unsupported' };
+  assert.deepEqual(within(side, (context) => pushMessage(context, WAKE)), unsupported);
+  assert.deepEqual(within(side, (context) => acknowledgeMessage(context, WAKE)), unsupported);
+  assert.deepEqual(within(side, (context) => messageOf(context, 'host-a', 'wake-1')), unsupported);
 });
 
 // -------------------------------------------------------------------------------------------- stores without git

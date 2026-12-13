@@ -4,6 +4,8 @@ import { startMarker } from './start-marker.js';
 export { startMarker };
 // A start on another machine is a request in the store; t3Client stays the one module every start goes through.
 export { checkMcpLaunch, requestStart, type McpCheck, type RequestedStart, type StartRequestInput } from './start-request.js';
+// So is a send, which t3Client delivers at once when it is for this machine.
+export { requestSend, type DeliveredSend, type RequestedSend, type SendRequestInput, type SendT3 } from './send-request.js';
 
 export type T3Failure =
   | { kind: 'missing' }
@@ -132,6 +134,71 @@ export function threadMessages(thread: string, count: number, { timeoutMs = TIME
 export function sendMessage(thread: string, message: string, { timeoutMs = TIMEOUT_MS }: TimeoutOptions = {}): { kind: 'sent' } | T3Failure {
   const result = t3(['thread', 'send', thread, '-'], timeoutMs, message);
   return result.kind === 'ok' ? { kind: 'sent' } : result;
+}
+
+/**
+ * How a `t3 thread send` ended: `failed` only on an error that proves T3 delivered nothing, so the send may be tried
+ * again; `unknown` whenever it may have been delivered, so it never is. `delivery` says how the thread took it, such as
+ * `answered`: as the answer to the one question it waited on.
+ */
+export type MessageDelivery = { kind: 'sent'; delivery?: string } | { kind: 'failed'; error: string } | { kind: 'unknown'; reason: string };
+
+/** A send that times out may have been delivered and is never tried again, so it gets as long as a thread start. */
+const SEND_TIMEOUT_MS = START_TIMEOUT_MS;
+
+const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The hints T3 may add to a thread it did not find (`threadNotFound`, apps/server/src/mcp/threadAccess.ts:113-128). */
+const NOT_FOUND_HINTS = '( Did you mean `[^`]+`\\?)?( Thread ids belong to one environment: for a thread on a linked one, find it with `t3_environment_links` and pass its `environmentId` to a tool that takes one\\.)?';
+
+/**
+ * The stderr, but for its trailing newlines, with which `t3 thread send` exits 1 when it provably delivered nothing to
+ * `thread`: the CLI stopped before it called a tool, or the server refused the call before it dispatched anything. Each
+ * is all of it, as pingdotgg/t3code words it.
+ */
+function refusals(thread: string): RegExp[] {
+  const id = escaped(thread);
+  return [
+    // apps/server/src/cli/thread.ts:61-69, 312, 966, 1119-1133, 92-101 and 205-212
+    /^No running T3 Code server uses .+\. Start T3 Code, then retry\.$/,
+    /^The message is empty\.$/,
+    new RegExp(`^'${id}' is not a thread id\\.$`),
+    // T3 takes a send to a thread that waits on one question as its answer, so it raises this only from two on.
+    new RegExp(`^Thread ${id} is waiting on ([2-9]|[1-9]\\d+) questions\\. Answer them in T3 Code\\.$`),
+    /^This T3 Code server has no (t3_thread_send|t3_pending_request) tool\. Update T3 Code, then retry\.$/,
+    /^The server refused the arguments: .*$/,
+    // t3_pending_request's readThread and t3_thread_send's loadTargetThread, before any dispatch:
+    // apps/server/src/mcp/threadAccess.ts:336-341 and 350-354, OrchestratorMcpService.ts:1620-1634
+    new RegExp(`^(The thread|Thread ${id}) was not found\\.${NOT_FOUND_HINTS}$`),
+    // The caller's access, checked before the tool runs: McpToolAccess.ts:124-135, threadAccess.ts:168-176,
+    // OrchestratorMcpService.ts:1538-1546
+    /^This tool changes the environment, and this MCP client was approved for read-only access\.$/,
+    /^This credential cannot control threads\.$/,
+    /^This MCP credential does not grant orchestration capabilities\.$/,
+  ];
+}
+
+/**
+ * Sends `text` to `thread` once, on stdin. A t3 that cannot be run, or one that exits 1 with one of `refusals` as its
+ * whole stderr, has sent nothing: `failed`. Exit 0 is `sent`, with the delivery its JSON names when it prints one.
+ * Anything else may have been delivered: `unknown`.
+ */
+export function deliverMessage(thread: string, text: string, { timeoutMs = SEND_TIMEOUT_MS }: TimeoutOptions = {}): MessageDelivery {
+  const ran = runT3(['thread', 'send', '--json', thread, '-'], timeoutMs, text);
+  const error = ran.error as NodeJS.ErrnoException | undefined;
+  if (error?.code === 'EACCES') return { kind: 'failed', error: `t3 cannot be run: ${error.message}` };
+  const result = t3Result(ran);
+  if (result.kind === 'missing') return { kind: 'failed', error: 't3 is not on the PATH of this machine' };
+  if (result.kind === 'ok') {
+    const data = parseJson(result.stdout);
+    const delivery = isRecord(data) && typeof data.delivery === 'string' && /^\S+$/.test(data.delivery) ? data.delivery : undefined;
+    return { kind: 'sent', ...(delivery === undefined ? {} : { delivery }) };
+  }
+  if (result.kind === 'unknown') return { kind: 'unknown', reason: result.message };
+  // t3Result keeps the first line only, and more after a refusal may tell of a send that went on.
+  const stderr = (ran.stderr ?? '').replace(/(\r?\n)+$/, '');
+  if (result.exitCode === 1 && refusals(thread).some((refusal) => refusal.test(stderr))) return { kind: 'failed', error: stderr };
+  return { kind: 'unknown', reason: `t3 exited ${result.exitCode}${stderr === '' ? ' with no error text' : `: ${stderr}`}` };
 }
 
 export function findStartThread(project: string, startId: string, since: string, opts: TimeoutOptions = {}): { kind: 'found'; threadId: string } | { kind: 'none' } | T3Failure {

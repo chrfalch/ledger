@@ -1067,7 +1067,8 @@ version's allowlist, until it is updated.
 The same three take the mailbox records of LLP 0004:
 `<folder>/<host>/<id>.json` for the folders `requests`, `results` and
 `messages`, at that depth only. `tools/ledger/mailbox.ts` holds their types
-and parsers; no code writes one yet. Only the host in the path writes a
+and parsers; their writers stay off until the `mailboxWriters` setting is
+on. Only the host in the path writes a
 record. The pre-push hook refuses a push whose new commits change a record
 in another host's folder; a merge is judged by what it changes against all
 its parents. `commitChanges` puts such a change back before it commits, as it
@@ -1081,7 +1082,9 @@ launch, handoff, import or new thread whose first line, after T3's note, is a
 start command, or that holds a `#mailbox:` line. It covers the MCP tools and
 `t3 thread send` and `t3 thread start` in Bash, and denies a Bash message it
 cannot read. The store write guard also covers `~/.claude/ledger-mailbox/`,
-which holds each start id's lock and launch log (`tools/ledger/mailbox-local.ts`).
+which holds each start or send id's lock and launch log
+(`tools/ledger/mailbox-local.ts`) and, in `received/`, the `#mailbox:` ids
+the prompt hook has seen (`tools/ledger/mailbox-receipt.ts`).
 
 `migrateStorage` in `tools/ledger/migrate.ts` copies everything from one store
 to another, between any two of the three. It reads every copy back before it

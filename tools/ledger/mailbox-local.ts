@@ -1,10 +1,10 @@
-// @ref LLP 0004 "At most once per start id": this machine's lock and launch log for each start id, outside git.
+// @ref LLP 0004 "At most once per start id" and "Sends": this machine's lock and launch log for each start or send id, outside git.
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fail } from './failure.js';
 import { withLockIfFree } from './lock.js';
-import { isMailboxId, isTime } from './mailbox.js';
+import { isMailboxId, isTime, MAX_SEND_ATTEMPTS } from './mailbox.js';
 import { runClock } from './run-io.js';
 
 /** The folder of this machine's locks and launch logs: outside git, so a rewrite of the store's history cannot make it forget an attempt. */
@@ -31,8 +31,33 @@ export type LaunchAttempt = { attempt: string; thread?: string; projectId?: stri
 
 export const messageSha256 = (message: string): string => createHash('sha256').update(message).digest('hex');
 
-/** `requestPushTried`: a push of a request for the id was tried, so the remote may hold one, whatever that try returned. */
-export type LaunchHistory = { path?: LaunchPath; requestPushTried?: true; attempts: LaunchAttempt[] };
+/** How a send attempt ended: `failed` only on an error that proves no delivery, `unknown` when it may have been delivered. */
+export type SendOutcome = { state: 'sent'; delivery?: string } | { state: 'failed'; error: string } | { state: 'unknown'; reason: string };
+
+/**
+ * A send attempt, keyed by when it began, as a start attempt is. `number` counts only the attempts that reached t3, and
+ * `messageSha256` is of the exact text it sends. `sending` is logged right before `t3 thread send` runs, so from then on
+ * the attempt may have delivered; `dropped` that it never reached t3.
+ */
+export type SendAttempt = { attempt: string; number: number; messageSha256: string; sending?: true; dropped?: true; outcome?: SendOutcome };
+
+/**
+ * `requestPushTried`: a push of a request for the id was tried, so the remote may hold one, whatever that try returned.
+ * A log holds either a start's `attempts` or a send's `sends`, which only a send's log has.
+ */
+export type LaunchHistory = { path?: LaunchPath; requestPushTried?: true; attempts: LaunchAttempt[]; sends?: SendAttempt[] };
+
+type SendState = 'begun' | 'sending' | 'dropped' | SendOutcome['state'];
+
+const stateOf = ({ outcome, dropped, sending }: SendAttempt): SendState => outcome?.state ?? (dropped ? 'dropped' : sending ? 'sending' : 'begun');
+
+/** `reached`: the attempts that reached t3; `last`: the state of the last attempt, `begun` until it is sending or dropped. */
+export type SendSummary = { reached: number; last: 'none' | SendState };
+
+export function sendSummary({ sends = [] }: LaunchHistory): SendSummary {
+  const last = sends.at(-1);
+  return { reached: sends.filter(({ sending }) => sending).length, last: last === undefined ? 'none' : stateOf(last) };
+}
 
 /** The launch log of one id, as its lock's holder reads and writes it. Each write is on disk before it returns. */
 export type LaunchLog = {
@@ -46,14 +71,53 @@ export type LaunchLog = {
   recordThread(attempt: string, thread: string, projectId?: string): void;
   /** Only for an attempt t3 provably never ran for, so it holds no later launch back. */
   recordDropped(attempt: string): void;
+  /** Begins a send attempt of the text whose SHA-256 is `messageSha256`, and gives its number. */
+  recordSendAttempt(attempt: string, messageSha256: string): number;
+  recordSending(attempt: string): void;
+  recordSendOutcome(attempt: string, outcome: SendOutcome): void;
 };
+
+type DroppedEntry = { attempt: string; dropped: true; at: string };
+
+type SendEntry = { attempt: string; number: number; messageSha256: string; at: string } | { attempt: string; sending: true; at: string } | { attempt: string; outcome: SendOutcome; at: string };
 
 type Entry =
   | { path: LaunchPath; at: string }
   | { requestPush: 'tried'; at: string }
   | ({ attempt: string; at: string } & Partial<LaunchTarget>)
   | { attempt: string; thread: string; projectId?: string; at: string }
-  | { attempt: string; dropped: true; at: string };
+  | DroppedEntry
+  | SendEntry;
+
+const isSendEntry = (entry: Entry): entry is SendEntry => 'number' in entry || 'sending' in entry || 'outcome' in entry;
+
+const isSha256 = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+
+const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
+
+function outcomeOf(value: unknown): SendOutcome | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const { state, delivery, error, reason, ...rest } = value as Record<string, unknown>;
+  if (Object.keys(rest).length > 0) return undefined;
+  if (state === 'sent' && error === undefined && reason === undefined) {
+    if (delivery === undefined) return { state };
+    return typeof delivery === 'string' && /^\S+$/.test(delivery) ? { state, delivery } : undefined;
+  }
+  if (state === 'failed' && delivery === undefined && reason === undefined) return isText(error) ? { state, error } : undefined;
+  if (state === 'unknown' && delivery === undefined && error === undefined) return isText(reason) ? { state, reason } : undefined;
+  return undefined;
+}
+
+/** The send entry of `attempt` with exactly one of `number`, `sending` and `outcome`, and nothing of a start's entries. */
+function sendEntryOf(attempt: string, at: string, { number, sending, outcome, messageSha256: sha, root, thread, projectId, dropped }: Record<string, unknown>): SendEntry | undefined {
+  if ([root, thread, projectId, dropped].some((field) => field !== undefined)) return undefined;
+  if ([number, sending, outcome].filter((field) => field !== undefined).length !== 1) return undefined;
+  if (number !== undefined) return typeof number === 'number' && Number.isInteger(number) && isSha256(sha) ? { attempt, number, messageSha256: sha, at } : undefined;
+  if (sha !== undefined) return undefined;
+  if (sending !== undefined) return sending === true ? { attempt, sending, at } : undefined;
+  const read = outcomeOf(outcome);
+  return read === undefined ? undefined : { attempt, outcome: read, at };
+}
 
 function entryOf(line: string): Entry | undefined {
   let value: unknown;
@@ -63,11 +127,13 @@ function entryOf(line: string): Entry | undefined {
     return undefined;
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const { path: way, requestPush, attempt, thread, projectId, dropped, root, messageSha256: sha, at } = value as Record<string, unknown>;
+  const fields = value as Record<string, unknown>;
+  const { path: way, requestPush, attempt, thread, projectId, dropped, root, messageSha256: sha, at } = fields;
   if (!isTime(at)) return undefined;
   if (way !== undefined) return way === 'mailbox' || way === 'mcp' ? { path: way, at } : undefined;
   if (requestPush !== undefined) return requestPush === 'tried' ? { requestPush, at } : undefined;
   if (!isTime(attempt) || (thread !== undefined && dropped !== undefined)) return undefined;
+  if (fields.number !== undefined || fields.sending !== undefined || fields.outcome !== undefined) return sendEntryOf(attempt, at, fields);
   if (dropped !== undefined) return dropped === true ? { attempt, dropped, at } : undefined;
   if (thread === undefined) {
     // An attempt logged before attempts named their target has neither; a restart then launches nothing for it.
@@ -91,6 +157,10 @@ function add(history: LaunchHistory, entry: Entry): string | undefined {
     history.requestPushTried = true;
     return undefined;
   }
+  const sends = history.sends ?? [];
+  if (isSendEntry(entry)) return history.attempts.length > 0 ? 'the log is of a start, so it takes no send entry' : addSend(history, entry);
+  if ('dropped' in entry && sends.length > 0) return addSend(history, entry);
+  if (sends.length > 0) return 'the log is of a send, so it takes no start entry';
   const logged = history.attempts.find(({ attempt }) => attempt === entry.attempt);
   if (!('thread' in entry) && !('dropped' in entry)) {
     if (logged !== undefined) return `the attempt of ${entry.attempt} is logged already`;
@@ -102,6 +172,45 @@ function add(history: LaunchHistory, entry: Entry): string | undefined {
   if (logged.dropped) return `the attempt of ${entry.attempt} was dropped`;
   if ('thread' in entry) Object.assign(logged, { thread: entry.thread }, entry.projectId === undefined ? {} : { projectId: entry.projectId });
   else logged.dropped = true;
+  return undefined;
+}
+
+/** Why no attempt may follow a send attempt in each state that holds the next one back. */
+const HOLDS_BACK: Partial<Record<SendState, string>> = {
+  begun: 'is not resolved',
+  sending: 'reached t3 with no outcome logged, so it may have been delivered',
+  sent: 'was sent',
+  unknown: 'may have been delivered',
+};
+
+/** Adds a send's `entry` to `history` as `add` does: a send is tried again only after an outcome that proves no delivery. */
+function addSend(history: LaunchHistory, entry: SendEntry | DroppedEntry): string | undefined {
+  const sends = history.sends ?? [];
+  const logged = sends.find(({ attempt }) => attempt === entry.attempt);
+  if ('number' in entry) {
+    if (logged !== undefined) return `the attempt of ${entry.attempt} is logged already`;
+    const last = sends.at(-1);
+    const heldBack = last === undefined ? undefined : HOLDS_BACK[stateOf(last)];
+    if (last !== undefined && heldBack !== undefined) return `the send attempt of ${last.attempt} ${heldBack}, so no attempt follows it`;
+    const { reached } = sendSummary(history);
+    if (reached >= MAX_SEND_ATTEMPTS) return `all ${MAX_SEND_ATTEMPTS} attempts of the send reached t3`;
+    if (entry.number !== reached + 1) return `the attempt of ${entry.attempt} is number ${entry.number}, but ${reached} attempts reached t3 before it`;
+    history.sends = [...sends, { attempt: entry.attempt, number: entry.number, messageSha256: entry.messageSha256 }];
+    return undefined;
+  }
+  if (logged === undefined) return `no send attempt of ${entry.attempt} is logged`;
+  if (logged.dropped) return `the attempt of ${entry.attempt} was dropped`;
+  if (logged.outcome !== undefined) return `the attempt of ${entry.attempt} has the outcome ${logged.outcome.state} already`;
+  if ('dropped' in entry) {
+    if (logged.sending) return `the attempt of ${entry.attempt} reached t3, so it was not dropped`;
+    logged.dropped = true;
+  } else if ('sending' in entry) {
+    if (logged.sending) return `the attempt of ${entry.attempt} is sending already`;
+    logged.sending = true;
+  } else {
+    if (!logged.sending) return `no sending of the attempt of ${entry.attempt} is logged, so it never reached t3`;
+    logged.outcome = entry.outcome;
+  }
   return undefined;
 }
 
@@ -117,8 +226,11 @@ function readLog(file: string, id: string): { history: LaunchHistory; intact: nu
     const problem = entry === undefined ? 'it is not a log entry' : add(history, entry);
     if (problem !== undefined) {
       fail(
-        `Line ${index + 1} of the launch log ${file} cannot be read: ${problem}. No launch of this start goes on until the log is fixed or removed. ` +
-          `Removing it forgets the start's attempts, so first check with \`t3 thread list\` that no thread whose first message names #start:${id} is running.`,
+        !id.startsWith('send-')
+          ? `Line ${index + 1} of the launch log ${file} cannot be read: ${problem}. No launch of this start goes on until the log is fixed or removed. ` +
+              `Removing it forgets the start's attempts, so first check with \`t3 thread list\` that no thread whose first message names #start:${id} is running.`
+          : `Line ${index + 1} of the send log ${file} cannot be read: ${problem}. No attempt of this send goes on until the log is fixed or removed. ` +
+              `Removing it forgets the send's attempts, so first check that no thread holds a message whose last line is #mailbox:${id}.`,
       );
     }
   });
@@ -160,6 +272,8 @@ function append(file: string, intact: number, entry: Entry): void {
 function launchLog(file: string, id: string, isOpen: () => boolean): LaunchLog {
   const current = (): { history: LaunchHistory; intact: number } => (isOpen() ? readLog(file, id) : fail(`The launch log ${file} was used once its lock was released.`));
   const write = (entry: Entry): void => {
+    // A line its reader refuses would stop the id for the operator at the next read.
+    if (entryOf(JSON.stringify(entry)) === undefined) fail(`Nothing was written to the launch log ${file}: ${JSON.stringify(entry)} is not a log entry.`);
     const { history, intact } = current();
     const problem = add(history, entry);
     if (problem !== undefined) fail(`Nothing was written to the launch log ${file}: ${problem}.`);
@@ -175,6 +289,13 @@ function launchLog(file: string, id: string, isOpen: () => boolean): LaunchLog {
     recordAttempt: (attempt, target) => write({ attempt, ...target, at: at() }),
     recordThread: (attempt, thread, projectId) => write({ attempt, thread, ...(projectId === undefined ? {} : { projectId }), at: at() }),
     recordDropped: (attempt) => write({ attempt, dropped: true, at: at() }),
+    recordSendAttempt: (attempt, messageSha256) => {
+      const number = sendSummary(current().history).reached + 1;
+      write({ attempt, number, messageSha256, at: at() });
+      return number;
+    },
+    recordSending: (attempt) => write({ attempt, sending: true, at: at() }),
+    recordSendOutcome: (attempt, outcome) => write({ attempt, outcome, at: at() }),
   };
 }
 
