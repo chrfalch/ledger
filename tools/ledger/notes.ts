@@ -16,7 +16,7 @@ import { addOwnNotes, parseRecord, renderRecord, validateRecord, type Constraint
 import { runClock } from './run-io.js';
 import { checkTransition, stateOf } from './states.js';
 import { notOnThisMachine, revivedCopy, type Task } from './tasks.js';
-import { cascadeText, currentTask, liveTask, readLedger, registerLabels, relabelDescendants, today, updateLedger, withLabels, type Context, type Linked } from './write.js';
+import { cascadeText, currentTask, liveTask, readLedger, registerLabels, relabelDescendants, today, updateActive, updateLedger, withLabels, type Context, type Linked } from './write.js';
 
 export const TAGS = ['observed', 'confirmed', 'inferred'] as const;
 export type Tag = (typeof TAGS)[number];
@@ -138,20 +138,28 @@ export function previewChange<T extends object>(context: Context, name: string |
   return { ...change(record, task), slug: task.slug, ledger: task.file, warnings: problemsOf(record) };
 }
 
-function writeTask<T extends object>(context: Context, task: Task, apply: (record: TaskRecord, task: Task) => T): Written<T> {
+/**
+ * The record `apply` makes of `markdown`, the ledger of `task`, and what it gives; a Failure when that is no valid
+ * record.
+ */
+function changed<T extends object>(markdown: string, task: Task, apply: Change<T>): { details: T; record: TaskRecord } {
+  const record = parseRecord(markdown);
+  const details = apply(record, task);
+  shortenReviewedReports(record);
+  try {
+    validateRecord(record);
+  } catch (error) {
+    if (!(error instanceof Failure)) throw error;
+    fail(`Did not write ${task.slug}: ${error.message}`);
+  }
+  return { details, record };
+}
+
+function writeTask<T extends object>(context: Context, task: Task, apply: Change<T>): Written<T> {
   let done: { details: T; record: TaskRecord } | undefined;
   updateLedger(context, task, (markdown) => {
-    const record = parseRecord(markdown);
-    const details = apply(record, task);
-    shortenReviewedReports(record);
-    try {
-      validateRecord(record);
-    } catch (error) {
-      if (!(error instanceof Failure)) throw error;
-      fail(`Did not write ${task.slug}: ${error.message}`);
-    }
-    done = { details, record };
-    return renderRecord(record);
+    done = changed(markdown, task, apply);
+    return renderRecord(done.record);
   });
   if (done === undefined) return fail(`The ledger ${task.file} is gone.`);
   return { ...done.details, slug: task.slug, ledger: task.file, warnings: problemsOf(done.record) };
@@ -292,6 +300,18 @@ export function addNote(text: string): Change<{ note: string }> {
 }
 
 export const addNoteText = ({ slug }: Done<typeof addNote>): string => `Added a note to ${slug}.`;
+
+/**
+ * Adds `text` as a note to the active or backlog record of `task`, as addNote does, for a caller that works on the
+ * store alone, such as ledger serve: an active record whose worktree is on no machine here is written too, and only
+ * one another host owns is refused (updateActive). False when the ledger is gone.
+ */
+export function addNoteTo(context: Context, task: Task, text: string): boolean {
+  const write = (markdown: string): string => renderRecord(changed(markdown, task, addNote(text)).record);
+  if (task.place === 'active') return updateActive(context, task, write);
+  if (task.place === 'backlog') return context.store.backlog.update(task.repo, task.name, write);
+  return fail(`An archive copy is never changed: ${task.file}`);
+}
 
 const withoutLabels = (had: string[], unwanted: string[]): string[] => had.filter((label) => !unwanted.includes(label));
 

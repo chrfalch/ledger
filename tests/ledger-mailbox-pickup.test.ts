@@ -1,7 +1,7 @@
 // LLP 0004 "At most once per start id", "Trust" and "Deadlines and reports": the target's pickup of start requests.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { Console } from 'node:console';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -23,7 +23,7 @@ import type { LedgerStore } from '../tools/ledger/store.js';
 import { allowRemoteForTests, syncLedgers } from '../tools/ledger/sync.js';
 import type { Context } from '../tools/ledger/write.js';
 import { fakeClock, git, ok, runInProcessWith, type FakeClock } from './ledger-core-fixtures.js';
-import { answerGh, APP_KEY, ledgerOkHere, machine, quietEnv, remote, remoteFiles, remoteText, setUpHere, type Machine } from './ledger-git-fixtures.js';
+import { answerGh, APP_KEY, ledgerOkHere, machine, plainClone, pushFrom, quietEnv, remote, remoteFiles, remoteText, setUpHere, type Machine } from './ledger-git-fixtures.js';
 import { writeSettings } from './ledger-other-machines-shared.js';
 
 const T0 = '2026-12-12T10:00:00.000Z';
@@ -1097,4 +1097,25 @@ test('a start whose request is withdrawn while its project is added gets no fail
       assert.deepEqual(launchLog(b, start.id).attempts.map(({ dropped }) => dropped), addFails ? [] : [true], 'a claim on a tip without its request is dropped');
     });
   }
+});
+
+test('a launched result from the log is not written over no result once the request is gone from the remote, so a stale clone cannot bring it back', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  const start = requested(a, b);
+  const fake = fakeT3();
+  assert.notEqual(
+    withLaunchLog(b.h, start.id, (log) => {
+      log.recordAttempt(T0, { root: b.m.app, messageSha256: messageSha256(startLine(start.id)) });
+      log.recordThread(T0, 'thread-9');
+    }),
+    'busy',
+  );
+  const other = plainClone(a.m, 'remover');
+  rmSync(path.join(other, `requests/host-a/${start.id}.json`));
+  pushFrom(a.m, other, 'the requester removes its request');
+
+  const picked = pickUp(b, fake.t3);
+
+  assert.equal(resultOn(bare, start.id), undefined, JSON.stringify(picked));
+  assert.equal(fake.threads.length, 0);
 });

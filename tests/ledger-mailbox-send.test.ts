@@ -1136,6 +1136,18 @@ function removedOnRemote(a: Side, file: string): void {
   pushFrom(a.m, other, 'the requester removes its request');
 }
 
+/**
+ * Another writer pushes `request` again, byte for byte, in its requester's folder, as a stale clone of the requester
+ * could: the requester itself never pushes again a request it logged as landed (LLP 0004 "Deadlines and reports").
+ */
+function putBackOnRemote(side: Side, request: SendRequest): void {
+  const file = `requests/${request.from.host}/${request.id}.json`;
+  const other = plainClone(side.m, `restorer-${request.id}-${side.clock.now().getTime()}`);
+  mkdirSync(path.dirname(path.join(other, file)), { recursive: true });
+  writeFileSync(path.join(other, file), requestJson(request));
+  pushFrom(side.m, other, 'another writer pushes the request again');
+}
+
 const inClone = (side: Side, file: string): boolean => existsSync(path.join(side.h, '.claude/ledger-data', file));
 
 const DAY = 24 * 60 * MINUTE;
@@ -1182,7 +1194,7 @@ test('a send whose request changed on the remote since the clone read it is not 
   assert.equal(resultOn(bare, request.id), undefined);
 });
 
-test('a send the requester pushes again after the target tidied its result is not delivered again: the target\'s kept log holds it', async (t) => {
+test('a send pushed again after the target tidied its result is not delivered again: the target\'s kept log holds it', async (t) => {
   const { bare, a, b } = await twoHosts(t);
   const request = requested(a, b);
   const fake = fakeT3();
@@ -1195,9 +1207,8 @@ test('a send the requester pushes again after the target tidied its result is no
   assert.ok(existsSync(launchLogFile(b.h, request.id)));
   b.clock.advance(MINUTE);
 
-  const again = within(a, (context) => requestSend(context, input(), { t3: noT3 }));
-  assert.equal(again.kind, 'requested', JSON.stringify(again));
-  assert.ok(remoteFiles(bare).includes(`requests/host-a/${request.id}.json`), 'the requester pushed its request again');
+  putBackOnRemote(a, request);
+  assert.ok(remoteFiles(bare).includes(`requests/host-a/${request.id}.json`), 'the request is on the remote again');
   sync(b);
   pickUp(b, fake.t3);
 
@@ -1221,8 +1232,7 @@ test('a denied send keeps its result a day after its request is gone, so the sam
   within(b, (context) => tidyMailbox(context, b.clock.now()));
   recordThread(b);
 
-  const again = within(a, (context) => requestSend(context, input(), { t3: noT3 }));
-  assert.equal(again.kind, 'requested', JSON.stringify(again));
+  putBackOnRemote(a, request);
   assert.equal(remoteText(bare, file), requestJson(request).trim(), 'the same request is on the remote again, before its deadline');
   sync(b);
   const picked = pickUp(b, fake.t3);
@@ -1244,7 +1254,7 @@ test('a denied send tidied a day after its request went is past its deadline whe
   assert.equal(resultOn(bare, request.id), undefined, 'the denied result is tidied a day after its request went');
   recordThread(b);
 
-  assert.equal(within(a, (context) => requestSend(context, input(), { t3: noT3 })).kind, 'requested');
+  putBackOnRemote(a, request);
   sync(b);
   const picked = pickUp(b, fake.t3);
 
@@ -1258,7 +1268,8 @@ test('a send this host made to itself, delivered and its result tidied, is never
   const { bare, b } = await twoHosts(t);
   const fake = fakeT3();
   const fields = input({ to: 'host-b' });
-  assert.equal(within(b, (context) => requestSend(context, fields, { t3: fake.t3 })).kind, 'here');
+  const first = within(b, (context) => requestSend(context, fields, { t3: fake.t3 }));
+  assert.ok(first.kind === 'here', JSON.stringify(first));
   assert.equal(fake.sent.length, 1);
   const id = sendRequestId(fields.task, fields.thread, fields.messageId);
   removedOnRemote(b, `requests/host-b/${id}.json`);
@@ -1266,6 +1277,7 @@ test('a send this host made to itself, delivered and its result tidied, is never
   b.clock.advance(DAY + MINUTE);
   within(b, (context) => tidyMailbox(context, b.clock.now()));
   assert.equal(resultOn(bare, id), undefined, 'the result is tidied a day after its request went');
+  putBackOnRemote(b, first.request);
 
   for (const message of [MESSAGE, 'The same message id, in other words.\n']) {
     const again = within(b, (context) => requestSend(context, { ...fields, message }, { t3: fake.t3 }));

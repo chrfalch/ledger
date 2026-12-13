@@ -24,6 +24,7 @@ import {
   type MailboxProblem,
   type MailboxRequest,
   type MailboxResult,
+  type ParentMessage,
 } from './mailbox.js';
 import { ownHosts, readMailboxWriters, readStorage } from './settings.js';
 import { remoteTip, syncLedgers } from './sync.js';
@@ -344,9 +345,10 @@ function workingText(clone: string, file: string): string | undefined {
  * change of the record rebases with no conflict, also when no sync pulled it yet, and a later sync pushes it should it
  * not be out. The rebase drops this commit once the remote holds the same change. Only where both HEAD and the working
  * tree hold `replaced`, the text the push replaced, or no record when it replaced none: a pull or a write meanwhile may
- * have brought in a later record, which an older one must never replace. The lock wait ends by `deadline`.
+ * have brought in a later record, which an older one must never replace. The lock wait ends by `deadline`. Gives why
+ * the clone could not take it, should it fail; the next sync then pulls it.
  */
-function keepInClone(context: StoreContext, clone: string, { file, text, replaced }: { file: string; text?: string; replaced?: string }, deadline: number): void {
+function keepInClone(context: StoreContext, clone: string, { file, text, replaced }: { file: string; text?: string; replaced?: string }, deadline: number): string | undefined {
   try {
     withCloneLock(
       clone,
@@ -360,9 +362,11 @@ function keepInClone(context: StoreContext, clone: string, { file, text, replace
       },
       { waitMs: Math.max(0, deadline - Date.now()) },
     );
+    return undefined;
   } catch (error) {
     // The record is on the remote, or may be, which is what counts; the next sync pulls it.
     if (!(error instanceof Failure)) throw error;
+    return firstLine(error);
   }
 }
 
@@ -496,8 +500,9 @@ const readMessage = (text: string | undefined): MailboxMessage | undefined => {
 };
 
 /**
- * Pushes `message` into this host's own folder, as pushRequest pushes a request: the message this host pushed first for
- * its id, as the clone or the remote holds it, is kept as it is, so a retry changes nothing.
+ * Pushes `message` into this host's own folder, as pushOnTip does, so a message is in the clone only once it is on the
+ * remote. The first message of its id wins: one the clone holds is pushed in place of `message`, and one the remote
+ * holds has landed as it is, so a retry changes nothing.
  */
 export function pushMessage(context: StoreContext, message: MailboxMessage): MessagePushed | Off | Unsupported {
   return writing(context, (clone): MessagePushed => {
@@ -517,7 +522,7 @@ export function pushMessage(context: StoreContext, message: MailboxMessage): Mes
 }
 
 /** Pushes the acknowledgement of the message `of` into this host's own folder, as pushMessage does: a second one changes nothing. */
-export const acknowledgeMessage = (context: StoreContext, of: MailboxMessage): MessagePushed | Off | Unsupported =>
+export const acknowledgeMessage = (context: StoreContext, of: ParentMessage): MessagePushed | Off | Unsupported =>
   pushMessage(context, { version: 1, id: ackId(of.id), kind: 'ack', task: of.task, parent: of.parent, of: of.id });
 
 /**
@@ -544,9 +549,10 @@ function mayReplace(current: string | undefined, over: Over, result: MailboxResu
  * Pushes `result`, of this host and not a claim, as pushOnTip does, over what `over` allows the remote's tip to hold
  * for its id; the same result there has landed. With `answering`, the request it answers as its target read it, it is
  * pushed only onto a tip that holds that request, in its requester's folder; else it is `withdrawn`, and nothing is
- * pushed, or `unknown` should a push of it have landed before. Every target passes it for a result over no result, as
- * its clone may still hold a request the remote no longer does. A result that landed is kept in the clone, which a sync
- * then brings up to date, both within 15 s.
+ * pushed, or `unknown` should a push of it have landed before. For `claim-or-none`, that holds only where the tip has
+ * no result for it. Every target passes it for a result that may go over no result, as its clone may still hold a
+ * request and a result the remote no longer does. A result that landed is kept in the clone, which a sync then brings
+ * up to date, both within 15 s.
  */
 export function pushResult(context: StoreContext, result: MailboxResult, over: Over, answering?: MailboxRequest): ResultPushed | Off | Unsupported {
   return writing(context, (clone): ResultPushed => {
@@ -560,7 +566,9 @@ export function pushResult(context: StoreContext, result: MailboxResult, over: O
     type Stop = { taken: string | undefined } | { withdrawn: string };
     const onTip = pushOnTip(context, clone, { file, text, host, deadline }, (current, read): Verdict<Stop> => {
       if (current === text) return 'landed';
-      const withdrawn = answering === undefined ? undefined : withdrawnFrom(clone, answering, read);
+      // Over this host's own claim, an outcome records what an attempt began, whatever became of its request since.
+      const checked = answering !== undefined && (over !== 'claim-or-none' || current === undefined);
+      const withdrawn = checked ? withdrawnFrom(clone, answering, read) : undefined;
       if (withdrawn !== undefined) return { stop: { withdrawn } };
       return mayReplace(current, over, result) ? 'push' : { stop: { taken: current } };
     });
@@ -572,32 +580,61 @@ export function pushResult(context: StoreContext, result: MailboxResult, over: O
   });
 }
 
-/** `kept`: the remote holds another text for the record, or `keep` gave a reason to keep it, so nothing was pushed. */
-export type Removed = { kind: 'removed' } | { kind: 'kept'; reason: string } | { kind: 'not-pushed'; reason: string } | { kind: 'unknown'; reason: string };
+/**
+ * `removed` gives in `clone` why the clone still holds the record, should it; the next sync drops it. `kept`: the
+ * remote holds another text for the record, so nothing was pushed. `held`: `keep` gave a reason to keep it on that tip,
+ * so nothing was pushed, and a later call may remove it.
+ */
+export type Removed =
+  | { kind: 'removed'; clone?: string }
+  | { kind: 'kept'; reason: string }
+  | { kind: 'held'; reason: string }
+  | { kind: 'not-pushed'; reason: string }
+  | { kind: 'unknown'; reason: string };
 
 /**
  * Removes `file`, a record in this host's own folder, as pushOnTip pushes a record: only from a tip where it holds
- * `text`, so a record that changed meanwhile is never removed, and where `keep`, as it lists that tip's files, gives no
- * reason to keep it. A record already gone from the tip counts as removed. Once a removal may have landed, a record
- * found there again is `unknown`, as another writer wrote it after the removal or before it. It leaves the clone only
- * where both HEAD and the working tree still hold `text`.
+ * `text`, so a record that changed meanwhile is never removed, and where `keep`, as it lists that tip's files and reads
+ * them by their clone paths, gives no reason to keep it. A record already gone from the tip counts as removed. Once a
+ * removal may have landed, a record found there again is `unknown`, as another writer wrote it after the removal or
+ * before it. It leaves the clone only where both HEAD and the working tree still hold `text`.
  */
-export function removeRecord(context: StoreContext, { file, text }: { file: string; text: string }, keep?: (list: TipLister) => string | undefined): Removed | Off | Unsupported {
+export function removeRecord(
+  context: StoreContext,
+  { file, text }: { file: string; text: string },
+  keep?: (list: TipLister, read: (file: string) => string | undefined) => string | undefined,
+): Removed | Off | Unsupported {
   return writing(context, (clone): Removed => {
     const owner = mailboxOwner(file) ?? fail(`${file} is no mailbox record, so it is not removed.`);
     const host = ownFolder(context, owner.host, 'removal');
     const deadline = Date.now() + PUSH_MS;
-    const onTip = pushOnTip(context, clone, { file, text: undefined, host, deadline }, (current, _read, list): Verdict<string> => {
+    const onTip = pushOnTip(context, clone, { file, text: undefined, host, deadline }, (current, read, list): Verdict<Extract<Removed, { kind: 'kept' | 'held' }>> => {
       if (current === undefined) return 'landed';
-      if (current !== text) return { stop: 'the remote holds another text for it' };
-      const reason = keep?.(list);
-      return reason === undefined ? 'push' : { stop: reason };
+      if (current !== text) return { stop: { kind: 'kept', reason: 'the remote holds another text for it' } };
+      const reason = keep?.(list, (other) => read(path.join(clone, other)));
+      return reason === undefined ? 'push' : { stop: { kind: 'held', reason } };
     });
-    if (onTip.kind === 'stopped') return onTip.landed ? { kind: 'unknown', reason: `the removal of ${file} landed, and ${onTip.stop} since` } : { kind: 'kept', reason: onTip.stop };
+    if (onTip.kind === 'stopped') return onTip.landed ? { kind: 'unknown', reason: `the removal of ${file} landed, and ${onTip.stop.reason} since` } : onTip.stop;
     if (onTip.kind !== 'landed') return onTip;
-    keepInClone(context, clone, { file, replaced: text }, deadline);
-    return { kind: 'removed' };
+    const kept = keepInClone(context, clone, { file, replaced: text }, deadline);
+    return kept === undefined ? { kind: 'removed' } : { kind: 'removed', clone: kept };
   });
+}
+
+/**
+ * The records `host` wrote in `folder`, each with the text it was read from, in the clone as last pulled, and the files
+ * there that hold none.
+ */
+function recordsBy<T extends { id: string }>(clone: string, folder: 'results' | 'messages', host: string, parse: (text: string) => T | MailboxProblem, writerOf: (record: T) => string): { records: { record: T; text: string }[]; skipped: Skipped[] } {
+  const records: { record: T; text: string }[] = [];
+  const skipped: Skipped[] = [];
+  for (const { name } of sortedEntries(path.join(clone, folder, host), readFolderEntries)) {
+    const file = `${folder}/${host}/${name}`;
+    const read = recordAndText(clone, file, parse, writerOf);
+    if (isProblem(read)) skipped.push({ file, problem: read.problem });
+    else records.push(read);
+  }
+  return { records, skipped };
 }
 
 /**
@@ -606,34 +643,63 @@ export function removeRecord(context: StoreContext, { file, text }: { file: stri
  */
 export function resultsBy(context: StoreContext, host: string): { kind: 'read'; results: { result: MailboxResult; text: string }[]; skipped: Skipped[] } | Unsupported {
   return reading(context, (clone) => {
-    const results: { result: MailboxResult; text: string }[] = [];
-    const skipped: Skipped[] = [];
-    for (const { name } of sortedEntries(path.join(clone, 'results', host), readFolderEntries)) {
-      const file = `results/${host}/${name}`;
-      const read = recordAndText(clone, file, parseResult, (result) => result.host);
-      if (isProblem(read)) skipped.push({ file, problem: read.problem });
-      else results.push({ result: read.record, text: read.text });
-    }
-    return { kind: 'read' as const, results, skipped };
+    const { records, skipped } = recordsBy(clone, 'results', host, parseResult, (result) => result.host);
+    return { kind: 'read' as const, results: records.map(({ record, text }) => ({ result: record, text })), skipped };
   });
 }
 
-/** `not-read`: the remote could not be read, so what it holds is not known. */
-export type RemoteResult = { kind: 'read'; result?: MailboxResult; unreadable?: string } | { kind: 'not-read'; reason: string };
+/** The messages `host` wrote, as resultsBy reads results. */
+export function messagesBy(context: StoreContext, host: string): { kind: 'read'; messages: { message: MailboxMessage; text: string }[]; skipped: Skipped[] } | Unsupported {
+  return reading(context, (clone) => {
+    const { records, skipped } = recordsBy(clone, 'messages', host, parseMessage, () => host);
+    return { kind: 'read' as const, messages: records.map(({ record, text }) => ({ message: record, text })), skipped };
+  });
+}
+
+/**
+ * `not-read`: the remote could not be read, so what it holds is not known. `text` is the text of the file read, where
+ * there is one.
+ */
+export type RemoteResult = { kind: 'read'; result?: MailboxResult; unreadable?: string; text?: string } | { kind: 'not-read'; reason: string };
+
+/** The result `target` wrote for the request `id`, as `read` reads a tip of the remote in `clone`. */
+function resultOnTip(clone: string, read: TipReader, target: string, id: string): RemoteResult {
+  const text = read(path.join(clone, resultPath(target, id)));
+  if (text === undefined) return { kind: 'read' };
+  const result = parseResult(text);
+  if (isProblem(result)) return { kind: 'read', unreadable: result.problem, text };
+  return result.host === target && result.id === id ? { kind: 'read', result, text } : { kind: 'read', unreadable: `it holds the result ${result.id} of ${result.host}`, text };
+}
 
 /**
  * The result `target` wrote for the request `id` on the remote's tip, fetched now: what a write of this host there
  * would be judged against, where the clone may be behind. `unreadable` says why a file there holds no result.
  */
 export function remoteResultOf(context: StoreContext, target: string, id: string): RemoteResult | Unsupported {
-  const looked = onRemoteTip(context, (read): Omit<RemoteResult & { kind: 'read' }, 'kind'> => {
-    const text = read(path.join(setUpClone(context.paths), resultPath(target, id)));
-    if (text === undefined) return {};
-    const result = parseResult(text);
-    if (isProblem(result)) return { unreadable: result.problem };
-    return result.host === target && result.id === id ? { result } : { unreadable: `it holds the result ${result.id} of ${result.host}` };
-  });
-  return looked.kind === 'read' ? { kind: 'read', ...looked.value } : looked;
+  const looked = onRemoteTip(context, (read) => resultOnTip(setUpClone(context.paths), read, target, id));
+  return looked.kind === 'read' ? looked.value : looked;
+}
+
+/** Reads the result `target` wrote for the request `id`, as remoteResultOf does, from a tip fetched before. */
+export type RemoteResults = (target: string, id: string) => RemoteResult;
+
+/**
+ * The results on the remote's tip, fetched now and once, for a caller that reads many: each read as remoteResultOf
+ * reads one, with no fetch of its own, so the tip may be behind the remote by the time it is read.
+ */
+export function remoteResults(context: StoreContext): { kind: 'read'; resultOf: RemoteResults } | { kind: 'not-read'; reason: string } | Unsupported {
+  const looked = onRemoteTip(context, (read) => read);
+  if (looked.kind !== 'read') return looked;
+  const clone = setUpClone(context.paths);
+  const resultOf: RemoteResults = (target, id) => {
+    try {
+      return resultOnTip(clone, looked.value, target, id);
+    } catch (error) {
+      if (!(error instanceof Failure)) throw error;
+      return { kind: 'not-read', reason: firstLine(error) };
+    }
+  };
+  return { kind: 'read', resultOf };
 }
 
 /** What `look` makes of the remote's tip, fetched now, as it reads and lists the files there; `not-read` when git could not fetch or read it. */

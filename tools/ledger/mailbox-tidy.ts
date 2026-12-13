@@ -1,10 +1,10 @@
 // @ref LLP 0004 "Deadlines and reports" and "What mailbox-send shipped": the records, launch logs and receipts this host is done with are removed.
 import path from 'node:path';
 import { firstLine } from './failure.js';
-import { isClaim, mailboxOwner, resultPath, type MailboxResult } from './mailbox.js';
+import { isClaim, mailboxOwner, messagePath, resultPath, type MailboxResult } from './mailbox.js';
 import { launchLogIds, withLaunchLog, type LaunchHistory, type LoggedRequest } from './mailbox-local.js';
 import { forgetReceipts } from './mailbox-receipt.js';
-import { noMailboxWriter, onRemoteTip, removeRecord, resultsBy, type TipLister } from './mailbox-store.js';
+import { messagesBy, noMailboxWriter, onRemoteTip, removeRecord, resultsBy, type Off, type Removed, type TipLister, type Unsupported } from './mailbox-store.js';
 import type { StoreContext } from './write.js';
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -24,13 +24,17 @@ const LOG_KEPT_MS = 7 * DAY_MS;
 /** A send is tried again only within its 1-hour deadline, so a receipt older than this guards nothing. */
 const RECEIPT_KEPT_MS = 2 * DAY_MS;
 
+/** A report record waits this long for a reader after it was written, whether or not its task is still active. */
+const REPORT_KEPT_MS = 30 * DAY_MS;
+
 /**
  * Removes, as of `now`, what this host is done with: its results whose request is gone from the remote, once they are
  * over a day old, or a claim over 7 days old; its launch logs that hold nothing that can have reached t3 or the remote,
- * 7 days after they were last written; and its receipts over 2 days old. Each part runs whatever the others meet, and
- * an error on one result or launch log is a line for it, with the next one tidied all the same. Gives a line for each
- * removal and each failure, a result that cannot be read and a folder that cannot be listed among them. Nothing while
- * the writers are off.
+ * 7 days after they were last written; its receipts over 2 days old; and its report records over 30 days old. Each part
+ * runs whatever the others meet, and an error on one record, launch log or receipt is a line for it, with the next one
+ * tidied all the same. Gives a line for each removal and each failure, a record that cannot be read, a clone that still
+ * holds a record removed from the remote and a folder that cannot be listed among them. Nothing while the writers
+ * are off.
  */
 export function tidyMailbox(context: StoreContext, now: Date): string[] {
   if (noMailboxWriter(context) !== undefined) return [];
@@ -38,6 +42,7 @@ export function tidyMailbox(context: StoreContext, now: Date): string[] {
     ['results', tidyResults],
     ['launch logs', tidyLaunchLogs],
     ['receipts', tidyReceipts],
+    ['report records', tidyReports],
   ];
   return parts.flatMap(([what, part]) => {
     try {
@@ -71,25 +76,30 @@ function removeDone(context: StoreContext, host: string, done: { result: Mailbox
   return done.flatMap(({ result, text }) => {
     if (requested.value.has(result.id)) return [];
     const file = resultPath(host, result.id);
-    try {
-      const removed = removeRecord(context, { file, text }, (list) => (requestIds(list).has(result.id) ? 'its request is on the remote' : undefined));
-      if (removed.kind === 'removed') return [`removed ${file}, as its request is gone`];
-      if (removed.kind === 'not-pushed') return [`could not remove ${file}: ${removed.reason}`];
-      return removed.kind === 'unknown' ? [`${file} may be removed, or not: ${removed.reason}`] : [];
-    } catch (error) {
-      return [`could not remove ${file}: ${firstLine(error)}`];
-    }
+    return removal(file, 'as its request is gone', () => removeRecord(context, { file, text }, (list) => (requestIds(list).has(result.id) ? 'its request is on the remote' : undefined)));
   });
+}
+
+/** The lines of the removal `remove` makes of `file`, a clone path, for the reason `why`. */
+function removal(file: string, why: string, remove: () => Removed | Off | Unsupported): string[] {
+  try {
+    const removed = remove();
+    if (removed.kind === 'removed') return [`removed ${file}, ${why}`, ...(removed.clone === undefined ? [] : [`the clone still holds ${file} until the next sync: ${removed.clone}`])];
+    if (removed.kind === 'not-pushed') return [`could not remove ${file}: ${removed.reason}`];
+    return removed.kind === 'unknown' ? [`${file} may be removed, or not: ${removed.reason}`] : [];
+  } catch (error) {
+    return [`could not remove ${file}: ${firstLine(error)}`];
+  }
 }
 
 /**
  * Whether anything `history` logs can have reached t3 or the remote: an attempt not dropped, a send attempt that was
- * sending, or a request push that was tried and not refused. A refusal is logged only while no earlier try can have
- * landed, and a new request is logged after it before any other try. Such a log is the only durable guard against a
- * second launch or delivery of its id, so it is kept for good.
+ * sending or whose claim push may have landed, or a request push that was tried and not refused. A refusal is logged
+ * only while no earlier try can have landed, and a new request is logged after it before any other try. Such a log is
+ * the only durable guard against a second launch or delivery of its id, so it is kept for good.
  */
 const mayHaveReachedOut = ({ attempts, sends = [], requestPushTried }: LaunchHistory, request: LoggedRequest | undefined): boolean =>
-  (requestPushTried === true && request?.push !== 'refused') || attempts.some(({ dropped }) => dropped !== true) || sends.some(({ sending }) => sending === true);
+  (requestPushTried === true && request?.push !== 'refused') || attempts.some(({ dropped }) => dropped !== true) || sends.some(({ sending, claimInDoubt }) => sending === true || claimInDoubt === true);
 
 function tidyLaunchLogs(context: StoreContext, now: Date): string[] {
   const { home } = context.paths;
@@ -115,4 +125,23 @@ function tidyLaunchLogs(context: StoreContext, now: Date): string[] {
 }
 
 const tidyReceipts = (context: StoreContext, now: Date): string[] =>
-  forgetReceipts(context.paths.home, new Date(now.getTime() - RECEIPT_KEPT_MS)).map((id) => `removed the receipt of ${id}`);
+  forgetReceipts(context.paths.home, new Date(now.getTime() - RECEIPT_KEPT_MS)).map(({ id, error }) => (error === undefined ? `removed the receipt of ${id}` : `could not remove the receipt of ${id}: ${error}`));
+
+const isReportFile = (file: string): boolean => /^(report|correction)-/.test(path.basename(file));
+
+/** Removes this host's report records that are over 30 days old. */
+function tidyReports(context: StoreContext, now: Date): string[] {
+  const { host } = context.store;
+  if (host === undefined) return [];
+  const read = messagesBy(context, host);
+  if (read.kind !== 'read') return [];
+  const unreadable = read.skipped.filter(({ file }) => isReportFile(file)).map(({ file, problem }) => `could not read ${file}, so it is kept: ${problem}`);
+  return [
+    ...unreadable,
+    ...read.messages.flatMap(({ message, text }) => {
+      if (message.kind !== 'report' || now.getTime() - Date.parse(message.at) <= REPORT_KEPT_MS) return [];
+      const file = messagePath(host, message.id);
+      return removal(file, 'as it is over 30 days old', () => removeRecord(context, { file, text }));
+    }),
+  ];
+}

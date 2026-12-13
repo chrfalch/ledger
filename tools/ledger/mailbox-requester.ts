@@ -10,8 +10,9 @@ import type { StoreContext } from './write.js';
  * landed nor was refused, under its id's lock, while its deadline has not passed; an id whose lock is held, also by this
  * process, is left for the next call. A request the remote already holds counts as landed. Once one landed, the text the
  * remote holds is logged as the id's request. A refused request is never pushed again: no push of it can be out, and its
- * requester was told it was refused. Gives a line for each request it pushed or found on the remote, each it could not
- * push, each id it met an error on, and a folder of launch logs it could not list, and goes on with the next id.
+ * requester was told it was refused; nor is one this host removed. Gives a line for each request it pushed or found
+ * on the remote, each it could not push, each id it met an error on, and a folder of launch logs it could not list, and
+ * goes on with the next id.
  */
 export function republishRequests(context: StoreContext): string[] {
   const host = context.store.host;
@@ -36,7 +37,7 @@ export function republishRequests(context: StoreContext): string[] {
 function republish(context: StoreContext, log: LaunchLog, host: string): string | undefined {
   const { path, requestPushTried } = log.read();
   const logged = log.readRequest();
-  if (path !== 'mailbox' || !requestPushTried || logged === undefined || logged.push !== undefined) return undefined;
+  if (path !== 'mailbox' || !requestPushTried || logged === undefined || logged.push !== undefined || logged.removal !== undefined) return undefined;
   const { request, text } = logged;
   if (request.from.host !== host || Date.parse(request.deadline) <= runClock().now().getTime()) return undefined;
   const what = `the ${request.kind} request ${request.id} to ${request.to}`;

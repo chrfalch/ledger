@@ -75,14 +75,17 @@ export type PublishedRequest = { kind: 'pushed'; request: MailboxRequest; note?:
  * Pushes `request` of this host as its id's lock holder, with `log`: records that the id goes by the mailbox, then the
  * request and that a push is tried, and tries it (landRequest) with the text logged, byte for byte; then logs that it
  * landed, with the text the remote holds as the id's request, or that it was refused. A request logged before is pushed
- * in its place unless its push was refused. `refused` comes only while no push of the id was ever tried: a host of
- * `served` with no mailbox field in its record, a request folder in the clone that is a symbolic link, or a push that
- * surely was not made. Once a try was logged, an earlier push may have landed: a missing field no longer refuses, and
- * a linked folder or a failed push is `unknown`.
+ * in its place while a push of it may be out; with none tried, or its push refused, `request` replaces it. One logged
+ * as landed, or as removed by this host, is `pushed` as logged and never pushed again, as the remote no longer holding
+ * it means it was removed on purpose. `refused` comes only while no push of the id was ever tried: a host of `served`
+ * with no mailbox field in its record, a request folder in the clone that is a symbolic link, or a push that surely was
+ * not made. Once a try was logged, an earlier push may have landed: a missing field no longer refuses, and a linked
+ * folder or a failed push is `unknown`.
  */
 export function publishRequest(context: Context, log: LaunchLog, request: MailboxRequest, served: string[]): PublishedRequest {
   const { kind, id, from, to } = request;
   const logged = log.readRequest();
+  if (logged !== undefined && (logged.push === 'landed' || logged.removal !== undefined)) return { kind: 'pushed', request: logged.request };
   // A push of an earlier try may have landed though it was never confirmed, as when this process stopped right after it;
   // only one git refused surely did not.
   const triedBefore = log.read().requestPushTried === true && logged?.push !== 'refused';
@@ -94,11 +97,9 @@ export function publishRequest(context: Context, log: LaunchLog, request: Mailbo
   if (linked !== undefined) {
     return triedBefore ? { kind: 'unknown', reason: `an earlier push of the ${kind} request may have landed, and this one cannot be made: ${linked}` } : { kind: 'refused', reason: linked };
   }
-  // An id's request never changes while a push of it may be out, and once one landed, it is the text the remote holds.
-  const kept = logged?.push === 'refused' ? undefined : logged;
-  // A try from before requests were logged left no text, and may have landed with another: the text is logged once the
-  // remote shows the one it holds.
-  if (kept === undefined && !triedBefore) log.recordRequest(request);
+  // An id's request never changes while a push of it may be out. A try from before requests were logged left no text,
+  // and may have landed with another: the text is logged once the remote shows the one it holds.
+  if (!triedBefore) log.recordRequest(request);
   const before = log.readRequest()?.text;
   log.recordRequestPushTried();
   const pushed = landRequest(context, before ?? requestJson(request));

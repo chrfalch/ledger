@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fail } from './failure.js';
 import { readFolderEntries } from './files.js';
 import { withLockIfFree } from './lock.js';
-import { isMailboxId, isTime, MAX_SEND_ATTEMPTS, parseRequest, requestJson, type MailboxRequest } from './mailbox.js';
+import { isMailboxId, isResultState, isSendId, isTime, MAX_SEND_ATTEMPTS, parseRequest, requestJson, type MailboxRequest, type MailboxTask, type ResultState } from './mailbox.js';
 import { runClock } from './run-io.js';
 
 /** The folder of this machine's locks and launch logs: outside git, so a rewrite of the store's history cannot make it forget an attempt. */
@@ -45,9 +45,10 @@ export type SendOutcome = { state: 'sent'; delivery?: string } | { state: 'faile
 /**
  * A send attempt, keyed by when it began, as a start attempt is. `number` counts only the attempts that reached t3, and
  * `messageSha256` is of the exact text it sends. `sending` is logged right before `t3 thread send` runs, so from then on
- * the attempt may have delivered; `dropped` that it never reached t3.
+ * the attempt may have delivered; `dropped` that it never reached t3, and `claimInDoubt` that its claim may be on the
+ * remote all the same.
  */
-export type SendAttempt = { attempt: string; number: number; messageSha256: string; sending?: true; dropped?: true; outcome?: SendOutcome };
+export type SendAttempt = { attempt: string; number: number; messageSha256: string; sending?: true; dropped?: true; claimInDoubt?: true; outcome?: SendOutcome };
 
 /**
  * `requestPushTried`: a push of a request for the id was tried, so the remote may hold one, whatever that try returned.
@@ -59,11 +60,61 @@ export type LaunchHistory = { path?: LaunchPath; requestPushTried?: true; attemp
 export type RequestPushOutcome = 'landed' | 'refused';
 
 /**
+ * The requester's removal of its own request from the remote: `begun` before it is pushed, `done` once it landed, and
+ * `kept` when the remote holds another text for it, which this host then leaves be.
+ */
+export type RequestRemoval = 'begun' | 'done' | 'kept';
+
+/**
  * The request logged for an id that goes by the mailbox, `text` byte for byte as it is pushed, and how its push ended.
  * It is logged before its first push, and never changes while a push of it may be out; once one landed, it is the text
- * the remote holds.
+ * the remote holds. Once `removal` is logged, it is never pushed again.
  */
-export type LoggedRequest = { text: string; request: MailboxRequest; push?: RequestPushOutcome };
+export type LoggedRequest = { text: string; request: MailboxRequest; push?: RequestPushOutcome; removal?: RequestRemoval };
+
+/**
+ * LLP 0004 "Deadlines and reports": the one report of a request's outcome, or the one correction after an `expired`
+ * report.
+ */
+export type ReportKind = 'report' | 'correction';
+
+/**
+ * How a report reached the operator: sent to the requesting thread, a note in the task's ledger, or a fallback record.
+ */
+export type ReportDelivery = 'sent' | 'note' | 'record';
+
+/**
+ * The way a report no send delivers was begun, before it is written: a note in its task's ledger, with its exact text,
+ * or a record in this host's messages folder, also after a note that failed.
+ */
+export type ReportBegun = { by: 'note'; note: string } | { by: 'record' };
+
+/**
+ * A report, logged before it is delivered: the outcome, the thread a start opened, whether a final result gave it, its
+ * text, the task it is about, none for a start that no task's block held, the send that delivers it where it goes to
+ * the requesting thread, and when; then the way it was `begun` where no send delivers it, a record with the time it was
+ * begun, which it is written with, and how it was `delivered`.
+ */
+export type LoggedReport = {
+  outcome: ResultState;
+  thread?: string;
+  final: boolean;
+  text: string;
+  task: MailboxTask | null;
+  send?: string;
+  at: string;
+  begun?: { by: 'note'; note: string } | { by: 'record'; at: string };
+  delivered?: ReportDelivery;
+};
+
+/** What a send of this host delivers: the `kind` of the request `of`. */
+export type ReportSend = { kind: ReportKind; of: string };
+
+/**
+ * The reports of a request of this host, and `recorded`: the thread a start reported `unknown` later launched, once it
+ * was handled, and whether it was `written` on the task's start block.
+ */
+export type Reports = { report?: LoggedReport; correction?: LoggedReport; recorded?: { thread: string; written: boolean } };
 
 type SendState = 'begun' | 'sending' | 'dropped' | SendOutcome['state'];
 
@@ -98,6 +149,29 @@ export type LaunchLog = {
   recordRequestLanded(text: string): void;
   /** That the push of the logged request was surely not made; the same again changes nothing, and after a landing it is refused. */
   recordRequestRefused(): void;
+  /**
+   * Before and after this host removes its request from the remote: once begun, no request of the id is pushed again.
+   * The same again changes nothing.
+   */
+  recordRequestRemoval(stage: RequestRemoval): void;
+  readReports(): Reports;
+  /** Logs `kind` before it is delivered: a report once, and a correction once, only after an `expired` report. */
+  recordReport(kind: ReportKind, report: Omit<LoggedReport, 'at' | 'begun' | 'delivered'>): void;
+  /**
+   * Before a report no send delivers is written: a note, only as its first way, or a record, also after a note. Gives
+   * the time it logged.
+   */
+  recordReportBegun(kind: ReportKind, begun: ReportBegun): string;
+  /** Once `kind` reached the operator: `sent` only while no other way is begun, else the way begun. */
+  recordReportDelivered(kind: ReportKind, by: ReportDelivery): void;
+  /** Once a launched thread after an `unknown` report was handled, and whether it was written on the start block. */
+  recordThreadRecorded(thread: string, written: boolean): void;
+  /**
+   * For a send that delivers a report, as the first entry of its log, before its request: which report. The same again
+   * changes nothing.
+   */
+  recordReportSend(send: ReportSend): void;
+  readReportSend(): ReportSend | undefined;
   /** When the newest entry was written; for a log with none intact, when its file was; undefined with no file. */
   lastWritten(): string | undefined;
   /** Removes the log, which forgets every attempt of the id: only for an id done with. */
@@ -105,24 +179,41 @@ export type LaunchLog = {
   /** `target` is what a mailbox launch launches; an MCP launch logs none. */
   recordAttempt(attempt: string, target?: LaunchTarget): void;
   recordThread(attempt: string, thread: string, projectId?: string): void;
-  /** Only for an attempt t3 provably never ran for, so it holds no later launch back. */
-  recordDropped(attempt: string): void;
+  /**
+   * Only for an attempt t3 provably never ran for, so it holds no later launch back; `claimInDoubt` for a send whose
+   * claim may have landed.
+   */
+  recordDropped(attempt: string, claimInDoubt?: boolean): void;
   /** Begins a send attempt of the text whose SHA-256 is `messageSha256`, and gives its number. */
   recordSendAttempt(attempt: string, messageSha256: string): number;
   recordSending(attempt: string): void;
   recordSendOutcome(attempt: string, outcome: SendOutcome): void;
 };
 
-type DroppedEntry = { attempt: string; dropped: true; at: string };
+type DroppedEntry = { attempt: string; dropped: true; claimInDoubt?: true; at: string };
 
 type SendEntry = { attempt: string; number: number; messageSha256: string; at: string } | { attempt: string; sending: true; at: string } | { attempt: string; outcome: SendOutcome; at: string };
 
 /** A request's text, how a push of it went, or both at once: the text the remote holds once a push landed. */
-type RequestEntry = { request: string; at: string } | { requestPush: 'tried' | RequestPushOutcome; at: string } | { request: string; requestPush: 'landed'; at: string };
+type RequestEntry =
+  | { request: string; at: string }
+  | { requestPush: 'tried' | RequestPushOutcome; at: string }
+  | { request: string; requestPush: 'landed'; at: string }
+  | { requestRemoval: RequestRemoval; at: string };
+
+type ReportEntry =
+  | { report: ReportKind; outcome: ResultState; thread?: string; final: boolean; text: string; task: MailboxTask | null; send?: string; at: string }
+  | ({ reportBegun: ReportKind; at: string } & ReportBegun)
+  | { reportDelivered: ReportKind; by: ReportDelivery; at: string }
+  | { threadRecorded: string; written: boolean; at: string };
+
+type ReportSendEntry = { delivers: ReportKind; of: string; at: string };
 
 type Entry =
   | { path: LaunchPath; at: string }
   | RequestEntry
+  | ReportEntry
+  | ReportSendEntry
   | ({ attempt: string; at: string } & Partial<LaunchTarget>)
   | { attempt: string; thread: string; projectId?: string; at: string }
   | DroppedEntry
@@ -167,13 +258,19 @@ function entryOf(line: string): Entry | undefined {
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const fields = value as Record<string, unknown>;
-  const { path: way, requestPush, request, attempt, thread, projectId, dropped, root, messageSha256: sha, at } = fields;
+  const { path: way, requestPush, request, requestRemoval, attempt, thread, projectId, dropped, claimInDoubt, root, messageSha256: sha, at } = fields;
   if (!isTime(at)) return undefined;
   if (way !== undefined) return way === 'mailbox' || way === 'mcp' ? { path: way, at } : undefined;
+  if (requestRemoval !== undefined) return requestRemoval === 'begun' || requestRemoval === 'done' || requestRemoval === 'kept' ? { requestRemoval, at } : undefined;
   if (request !== undefined || requestPush !== undefined) return requestEntryOf(request, requestPush, at);
+  if (fields.delivers !== undefined) return isReportKind(fields.delivers) && isMailboxId(fields.of) ? { delivers: fields.delivers, of: fields.of, at } : undefined;
+  if ([fields.report, fields.reportBegun, fields.reportDelivered, fields.threadRecorded].some((field) => field !== undefined)) return reportEntryOf(fields, at);
   if (!isTime(attempt) || (thread !== undefined && dropped !== undefined)) return undefined;
   if (fields.number !== undefined || fields.sending !== undefined || fields.outcome !== undefined) return sendEntryOf(attempt, at, fields);
-  if (dropped !== undefined) return dropped === true ? { attempt, dropped, at } : undefined;
+  if (dropped !== undefined) {
+    if (dropped !== true || (claimInDoubt !== undefined && claimInDoubt !== true)) return undefined;
+    return claimInDoubt === true ? { attempt, dropped, claimInDoubt, at } : { attempt, dropped, at };
+  }
   if (thread === undefined) {
     // An attempt logged before attempts named their target has neither; a restart then launches nothing for it.
     if (root === undefined && sha === undefined) return { attempt, at };
@@ -192,8 +289,36 @@ function requestEntryOf(request: unknown, requestPush: unknown, at: string): Req
   return requestPush === 'landed' ? { request, requestPush, at } : undefined;
 }
 
-/** What the log of `id` holds: its history, the request logged for it, and when its newest entry was written. */
-type LogState = { id: string; history: LaunchHistory; request?: LoggedRequest; newest?: string };
+const isReportKind = (value: unknown): value is ReportKind => value === 'report' || value === 'correction';
+
+/** The task `value` names, a repo key and a slug, or null for none; undefined for anything else. */
+function reportTaskOf(value: unknown): MailboxTask | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { repo, slug } = value as Record<string, unknown>;
+  return isText(repo) && isText(slug) ? { repo, slug } : undefined;
+}
+
+function reportEntryOf(fields: Record<string, unknown>, at: string): ReportEntry | undefined {
+  const { report, outcome, thread, final, text, send, reportBegun, by, note, reportDelivered, threadRecorded, written } = fields;
+  if (isReportKind(report)) {
+    const task = reportTaskOf(fields.task);
+    if (!isResultState(outcome) || typeof final !== 'boolean' || !isText(text) || task === undefined || (thread !== undefined && !isText(thread)) || (send !== undefined && !isSendId(send))) return undefined;
+    return { report, outcome, ...(thread === undefined ? {} : { thread }), final, text, task, ...(send === undefined ? {} : { send }), at };
+  }
+  if (isReportKind(reportBegun)) {
+    if (by === 'note') return isText(note) ? { reportBegun, by, note, at } : undefined;
+    return by === 'record' && note === undefined ? { reportBegun, by, at } : undefined;
+  }
+  if (isReportKind(reportDelivered)) return by === 'sent' || by === 'note' || by === 'record' ? { reportDelivered, by, at } : undefined;
+  return isText(threadRecorded) && typeof written === 'boolean' ? { threadRecorded, written, at } : undefined;
+}
+
+/**
+ * What the log of `id` holds: its history, the request logged for it and its reports, the report it delivers for a
+ * send that delivers one, and when its newest entry was written.
+ */
+type LogState = { id: string; history: LaunchHistory; request?: LoggedRequest; reports: Reports; reportSend?: ReportSend; newest?: string };
 
 /** Adds `entry` to `state`; the reason it cannot follow the entries before it, if it cannot. */
 function add(state: LogState, entry: Entry): string | undefined {
@@ -203,7 +328,9 @@ function add(state: LogState, entry: Entry): string | undefined {
     history.path = entry.path;
     return undefined;
   }
-  if ('request' in entry || 'requestPush' in entry) return addRequest(state, entry);
+  if ('request' in entry || 'requestPush' in entry || 'requestRemoval' in entry) return addRequest(state, entry);
+  if ('delivers' in entry) return addReportSend(state, entry);
+  if ('report' in entry || 'reportBegun' in entry || 'reportDelivered' in entry || 'threadRecorded' in entry) return addReport(state, entry);
   const sends = history.sends ?? [];
   if (isSendEntry(entry)) return history.attempts.length > 0 ? 'the log is of a start, so it takes no send entry' : addSend(history, entry);
   if ('dropped' in entry && sends.length > 0) return addSend(history, entry);
@@ -217,6 +344,7 @@ function add(state: LogState, entry: Entry): string | undefined {
   if (logged === undefined) return `no attempt of ${entry.attempt} is logged`;
   if (logged.thread !== undefined) return `the attempt of ${entry.attempt} has the thread ${logged.thread} already`;
   if (logged.dropped) return `the attempt of ${entry.attempt} was dropped`;
+  if ('claimInDoubt' in entry) return `the attempt of ${entry.attempt} is a start's, which pushes no claim of its own`;
   if ('thread' in entry) Object.assign(logged, { thread: entry.thread }, entry.projectId === undefined ? {} : { projectId: entry.projectId });
   else logged.dropped = true;
   return undefined;
@@ -225,6 +353,14 @@ function add(state: LogState, entry: Entry): string | undefined {
 function addRequest(state: LogState, entry: RequestEntry): string | undefined {
   const { id, history, request: before } = state;
   if (history.path !== 'mailbox') return 'a request is pushed only for an id that goes by the mailbox';
+  if ('requestRemoval' in entry) {
+    if (before === undefined || !history.requestPushTried || before.push === 'refused') return `no push of a request of ${id} can be out, so there is none to remove`;
+    if (entry.requestRemoval !== 'begun' && before.removal === undefined) return `no removal of the request of ${id} is logged as begun`;
+    if (before.removal === 'done' || before.removal === 'kept') return `the removal of the request of ${id} is logged as ${before.removal} already`;
+    before.removal = entry.requestRemoval;
+    return undefined;
+  }
+  if (before?.removal !== undefined) return `a removal of the request of ${id} is logged, so it is never pushed again`;
   if ('request' in entry) {
     const request = parseRequest(entry.request);
     if ('problem' in request) return `the request cannot be read: ${request.problem}`;
@@ -235,7 +371,8 @@ function addRequest(state: LogState, entry: RequestEntry): string | undefined {
       state.request = { text: entry.request, request, push: 'landed' };
       return undefined;
     }
-    if (before !== undefined && before.text !== entry.request && before.push !== 'refused') return `the request of ${id} is logged already, and a push of it may be out`;
+    // With no try logged, nothing of the request logged can be out, so a new one replaces it.
+    if (before !== undefined && before.text !== entry.request && before.push !== 'refused' && history.requestPushTried === true) return `the request of ${id} is logged already, and a push of it may be out`;
     // A refused push left nothing on the remote, so the request logged after it starts with no try.
     if (before?.push === 'refused') delete history.requestPushTried;
     state.request = { text: entry.request, request };
@@ -248,6 +385,52 @@ function addRequest(state: LogState, entry: RequestEntry): string | undefined {
   if (before === undefined || !history.requestPushTried) return `no push of a request of ${id} is logged, so it cannot have ${entry.requestPush === 'landed' ? 'landed' : 'been refused'}`;
   if (before.push !== undefined && before.push !== entry.requestPush) return `the push of the request of ${id} is logged as ${before.push} already`;
   before.push = entry.requestPush;
+  return undefined;
+}
+
+/**
+ * Adds a report's `entry` to `state`: a report once, a correction once after an `expired` report, each delivered once,
+ * by a send only while no note or record of it is begun, else only the way begun.
+ */
+function addReport(state: LogState, entry: ReportEntry): string | undefined {
+  const { id, request, reports } = state;
+  if (request === undefined || request.push === 'refused' || state.history.requestPushTried !== true) return `no request of ${id} can be out, so it has no report`;
+  if ('report' in entry) {
+    if (reports[entry.report] !== undefined) return `the ${entry.report} of ${id} is logged already`;
+    if (entry.report === 'correction' && reports.report?.outcome !== 'expired') return `only an expired report of ${id} is corrected`;
+    const { report: _kind, ...logged } = entry;
+    reports[entry.report] = logged;
+    return undefined;
+  }
+  if ('reportBegun' in entry || 'reportDelivered' in entry) {
+    const kind = 'reportBegun' in entry ? entry.reportBegun : entry.reportDelivered;
+    const logged = reports[kind];
+    if (logged === undefined) return `no ${kind} of ${id} is logged`;
+    if (logged.delivered !== undefined) return `the ${kind} of ${id} was delivered already`;
+    const begun = logged.begun?.by;
+    if ('reportBegun' in entry) {
+      if (begun === 'record' || (begun === 'note' && entry.by === 'note')) return `the ${kind} of ${id} is begun as a ${begun} already`;
+      logged.begun = entry.by === 'note' ? { by: 'note', note: entry.note } : { by: 'record', at: entry.at };
+      return undefined;
+    }
+    if (entry.by !== (begun ?? 'sent')) return `the ${kind} of ${id} is ${begun === undefined ? 'begun as no note or record' : `begun as a ${begun}`}, so it is not delivered as ${entry.by}`;
+    logged.delivered = entry.by;
+    return undefined;
+  }
+  if (reports.recorded !== undefined) return `the thread of ${id} was recorded already`;
+  reports.recorded = { thread: entry.threadRecorded, written: entry.written };
+  return undefined;
+}
+
+/**
+ * Marks the log of a send as that of one that delivers a report: once, and before its request, so never a send logged
+ * as another.
+ */
+function addReportSend(state: LogState, { delivers, of }: ReportSendEntry): string | undefined {
+  const { id, reportSend, history, request } = state;
+  if (reportSend !== undefined) return `the send ${id} delivers the ${reportSend.kind} of ${reportSend.of} already`;
+  if (history.path !== undefined || request !== undefined) return `the send ${id} is logged already as one that delivers no report`;
+  state.reportSend = { kind: delivers, of };
   return undefined;
 }
 
@@ -280,6 +463,7 @@ function addSend(history: LaunchHistory, entry: SendEntry | DroppedEntry): strin
   if ('dropped' in entry) {
     if (logged.sending) return `the attempt of ${entry.attempt} reached t3, so it was not dropped`;
     logged.dropped = true;
+    if (entry.claimInDoubt) logged.claimInDoubt = true;
   } else if ('sending' in entry) {
     if (logged.sending) return `the attempt of ${entry.attempt} is sending already`;
     logged.sending = true;
@@ -296,7 +480,7 @@ function readLog(file: string, id: string): { state: LogState; intact: number } 
   // Each entry is written with its newline last and is on disk before its write returns, so text after the last
   // newline is a write a crash cut short, which nothing acted on.
   const intact = bytes.lastIndexOf(0x0a) + 1;
-  const state: LogState = { id, history: { attempts: [] } };
+  const state: LogState = { id, history: { attempts: [] }, reports: {} };
   bytes.subarray(0, intact).toString('utf8').split('\n').slice(0, -1).forEach((line, index) => {
     const entry = entryOf(line);
     const problem = entry === undefined ? 'it is not a log entry' : add(state, entry);
@@ -379,6 +563,25 @@ function launchLog(file: string, id: string, isOpen: () => boolean): LaunchLog {
     recordRequestRefused: () => {
       if (request()?.push !== 'refused') write({ requestPush: 'refused', at: at() });
     },
+    recordRequestRemoval: (stage) => {
+      const removal = request()?.removal;
+      if (removal !== stage && removal !== 'done' && removal !== 'kept') write({ requestRemoval: stage, at: at() });
+    },
+    readReports: () => current().state.reports,
+    recordReport: (kind, { outcome, thread, final, text, task, send }) =>
+      write({ report: kind, outcome, ...(thread === undefined ? {} : { thread }), final, text, task, ...(send === undefined ? {} : { send }), at: at() }),
+    recordReportBegun: (kind, begun) => {
+      const time = at();
+      write({ reportBegun: kind, ...begun, at: time });
+      return time;
+    },
+    recordReportDelivered: (kind, by) => write({ reportDelivered: kind, by, at: at() }),
+    recordThreadRecorded: (thread, written) => write({ threadRecorded: thread, written, at: at() }),
+    recordReportSend: ({ kind, of }) => {
+      const marked = current().state.reportSend;
+      if (marked?.kind !== kind || marked.of !== of) write({ delivers: kind, of, at: at() });
+    },
+    readReportSend: () => current().state.reportSend,
     lastWritten: () => current().state.newest ?? statSync(file, { throwIfNoEntry: false })?.mtime.toISOString(),
     remove: () => {
       // As every other use: only under the lock, and never a log the operator must look at first.
@@ -387,7 +590,7 @@ function launchLog(file: string, id: string, isOpen: () => boolean): LaunchLog {
     },
     recordAttempt: (attempt, target) => write({ attempt, ...target, at: at() }),
     recordThread: (attempt, thread, projectId) => write({ attempt, thread, ...(projectId === undefined ? {} : { projectId }), at: at() }),
-    recordDropped: (attempt) => write({ attempt, dropped: true, at: at() }),
+    recordDropped: (attempt, claimInDoubt = false) => write({ attempt, dropped: true, ...(claimInDoubt ? { claimInDoubt } : {}), at: at() }),
     recordSendAttempt: (attempt, messageSha256) => {
       const number = sendSummary(history()).reached + 1;
       write({ attempt, number, messageSha256, at: at() });

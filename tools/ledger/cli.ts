@@ -30,6 +30,10 @@ import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type Paint
 import { limitLockWaits } from './lock.js';
 import { pickUpSends, pickUpStarts, serveMailbox } from './mailbox-pickup.js';
 import { receiveMailboxMessage } from './mailbox-receipt.js';
+import { reportRequests } from './mailbox-report.js';
+import { republishRequests } from './mailbox-requester.js';
+import { noMailboxWriter } from './mailbox-store.js';
+import { tidyMailbox } from './mailbox-tidy.js';
 import { addMeterEvent, askedEvent, meteredText, meterTarget, sessionEvent, type Asked, type SessionOptions } from './meter.js';
 import type { MeterEvent } from './meter-log.js';
 import { markQuestion, openedAt, questionText } from './question.js';
@@ -1712,6 +1716,23 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       const picked = [...starts, ...(Array.isArray(sends) ? sends : [])];
       if (json) printJson({ picked });
       else picked.forEach(({ text }) => print(text));
+    });
+  mailbox
+    .command('report')
+    .description(
+      "Report on each request this machine sent: push again each one whose push may not have landed; report its outcome once, when its target's result is final or 3 minutes past its deadline, to the thread that asked, by a send on this machine, or else as a note in the task's ledger or a record in this machine's messages folder; correct a late claim once; then remove the requests, results, launch logs, receipts and records this machine is done with. With git storage and \"mailboxWriters\" on only; otherwise it writes, sends and removes nothing. ledger serve runs it after each pickup.",
+    )
+    .option('--json', 'print one JSON object: {"ok":true,"lines":[...]}, a line for each thing it did or could not do; where the writers are off or the storage is not git, "none" says so')
+    .action(() => {
+      const off = noMailboxWriter(context);
+      if (off !== undefined) {
+        const none = `No request was reported on: ${off.kind === 'off' ? '"mailboxWriters" is off' : 'only git storage has a mailbox'}.`;
+        return json ? printJson({ lines: [], none }) : print(none);
+      }
+      const now = runClock().now();
+      const lines = [...republishRequests(context), ...reportRequests(context, now, { t3: t3Client }), ...tidyMailbox(context, now)];
+      if (json) printJson({ lines });
+      else lines.forEach((line) => print(line));
     });
   mailbox
     .command('receive')

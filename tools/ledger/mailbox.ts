@@ -102,15 +102,26 @@ export type MailboxResult = {
   delivery?: string;
 };
 
-export type MessageKind = 'wake' | 'question' | 'ack';
+export type MessageKind = 'wake' | 'question' | 'ack' | 'report';
 
-export type MailboxMessage = {
+/** A message of a child task to its parent, or the acknowledgement of one. */
+export type ParentMessage = {
   version: 1;
   id: string;
   /** The sending task; an `ack` repeats the task and parent of the message it acknowledges. */
   task: MailboxTask;
   parent: MailboxTask;
 } & ({ kind: 'wake' | 'question'; revision: string } | { kind: 'ack'; of: string; revision?: string });
+
+/**
+ * LLP 0004 "Not delivered": the outcome of a request of this host, kept as a record where neither its requesting thread
+ * nor a ledger of this host took the report. `task` is the task the request is about; none for a start whose task no
+ * longer holds its start id. `outcome` is the state reported, and `thread` the thread a launched start opened. `at` is
+ * when this host began to write it, from which it is kept 30 days.
+ */
+export type ReportMessage = { version: 1; id: string; kind: 'report'; task?: MailboxTask; request: string; outcome: ResultState; thread?: string; text: string; at: string };
+
+export type MailboxMessage = ParentMessage | ReportMessage;
 
 /** Why a text is no record of its kind. */
 export type MailboxProblem = { problem: string };
@@ -247,14 +258,14 @@ export const parseRequest = (text: string): MailboxRequest | MailboxProblem =>
     return send;
   });
 
-const isState = (value: unknown): value is ResultState => Object.values(STATES).some((states) => states.includes(value as ResultState));
+export const isResultState = (value: unknown): value is ResultState => Object.values(STATES).some((states) => states.includes(value as ResultState));
 const isAttempt = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 1;
 
 /** The result `text` holds, or why it holds none. */
 export const parseResult = (text: string): MailboxResult | MailboxProblem =>
   parsed(text, (value): MailboxResult => {
     const kind = need(value.kind, isRequestKind, '"kind" is no request kind');
-    const state = need(value.state, isState, '"state" is no result state');
+    const state = need(value.state, isResultState, '"state" is no result state');
     if (!STATES[kind].includes(state)) throw new Broken(`a ${kind} result is never ${state}`);
     const attempt = optional(value.attempt, isAttempt, '"attempt" is no whole number from 1');
     const thread = state === 'launched' ? need(value.thread, isWord, 'a launched result names its thread') : optional(value.thread, isWord, '"thread" is no thread id');
@@ -295,8 +306,23 @@ export const resultJson = (result: MailboxResult): string => recordText(result, 
 /** The message `text` holds, or why it holds none. */
 export const parseMessage = (text: string): MailboxMessage | MailboxProblem =>
   parsed(text, (value): MailboxMessage => {
-    const common = { version: 1 as const, id: need(value.id, isMailboxId, '"id" is no record id'), task: taskOf(value.task, '"task"'), parent: taskOf(value.parent, '"parent"') };
+    const id = need(value.id, isMailboxId, '"id" is no record id');
     const { kind } = value;
+    if (kind === 'report') {
+      const thread = optional(value.thread, isWord, '"thread" is no thread id');
+      return {
+        version: 1,
+        id,
+        kind,
+        ...(value.task === undefined ? {} : { task: taskOf(value.task, '"task"') }),
+        request: need(value.request, isMailboxId, '"request" is no record id'),
+        outcome: need(value.outcome, isResultState, '"outcome" is no result state'),
+        ...(thread === undefined ? {} : { thread }),
+        text: need(value.text, isText, '"text" is empty'),
+        at: need(value.at, isTime, '"at" is no ISO time'),
+      };
+    }
+    const common = { version: 1 as const, id, task: taskOf(value.task, '"task"'), parent: taskOf(value.parent, '"parent"') };
     if (kind === 'wake' || kind === 'question') return { ...common, kind, revision: need(value.revision, isWord, '"revision" is no store revision') };
     if (kind !== 'ack') throw new Broken('"kind" is no message kind');
     const revision = optional(value.revision, isWord, '"revision" is no store revision');

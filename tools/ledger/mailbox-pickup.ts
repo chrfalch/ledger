@@ -313,8 +313,7 @@ function startAt(store: LedgerStore, { repo, name }: Task, read: TipReader): Sta
  * A result over no result answers the request as it was read, so it is written only while the remote holds it.
  */
 function write(job: Picking<MailboxRequest>, state: ResultState, fields: Partial<MailboxResult>, over: Over): Picked {
-  // One that may replace a claim records what an attempt began, whatever became of its request since.
-  const pushed = pushResult(job.context, resultFor(job, state, fields), over, over === 'none' ? job.request : undefined);
+  const pushed = pushResult(job.context, resultFor(job, state, fields), over, over === 'claim' ? undefined : job.request);
   if (pushed.kind === 'taken') return left(job.request, takenBy(pushed.result, state));
   if (pushed.kind === 'withdrawn') return left(job.request, `${pushed.reason}, so it is not ${state}`);
   return wrote(job.request, state, pushed.kind === 'pushed' || pushed.kind === 'unknown' ? pushed.kind : 'not-pushed', fields);

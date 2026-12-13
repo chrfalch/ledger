@@ -64,7 +64,8 @@ const sendsOf = (log: LaunchLog): SendAttempt[] => log.read().sends ?? [];
 function deliver(job: Job, log: LaunchLog): DeliveredSend {
   const last = sendsOf(log).at(-1);
   const { last: state } = sendSummary(log.read());
-  if (last !== undefined && state === 'begun') log.recordDropped(last.attempt);
+  // A crash may have come after its claim was pushed, so that claim may be on the remote.
+  if (last !== undefined && state === 'begun') log.recordDropped(last.attempt, true);
   if (last !== undefined && state === 'sending') {
     const outcome: SendOutcome = { state: 'unknown', reason: `attempt ${last.number} reached t3, and no outcome of it was logged, so it may have been delivered` };
     log.recordSendOutcome(last.attempt, outcome);
@@ -178,7 +179,7 @@ function attempt(job: Job, log: LaunchLog, held: boolean): DeliveredSend {
   if (!held) {
     const claimed = claim(job.context, resultFor(job, 'sending', { at, attempt: number }), { request: job.request });
     if (claimed.kind !== 'claimed') {
-      log.recordDropped(at);
+      log.recordDropped(at, claimed.kind === 'unknown');
       return notDelivered(unclaimed(claimed));
     }
   }
@@ -210,7 +211,8 @@ const notDelivered = (reason: string): DeliveredSend => ({ kind: 'not-delivered'
 
 const publication = ({ kind }: ReturnType<typeof pushResult>): Publication => (kind === 'pushed' || kind === 'unknown' || kind === 'taken' ? kind : 'not-pushed');
 
-const pushed = (job: Job, state: ResultState, fields: Partial<MailboxResult>, over: Over): Publication => publication(pushResult(job.context, resultFor(job, state, fields), over));
+const pushed = (job: Job, state: ResultState, fields: Partial<MailboxResult>, over: Over): Publication =>
+  publication(pushResult(job.context, resultFor(job, state, fields), over, over === 'claim' ? undefined : job.request));
 
 /** Pushes `outcome` as the result of attempt `attempt`, over what `over` allows, and says what it is. */
 function publish(job: Job, attempt: number, outcome: SendOutcome, over: Over): DeliveredSend {
