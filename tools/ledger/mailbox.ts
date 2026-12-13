@@ -97,6 +97,8 @@ export type MailboxResult = {
   check?: string;
   error?: string;
   reason?: string;
+  /** How the thread took a `sent` send, such as `answered`: as the answer to the one question it waited on. */
+  delivery?: string;
 };
 
 export type MessageKind = 'wake' | 'question' | 'ack';
@@ -104,7 +106,7 @@ export type MessageKind = 'wake' | 'question' | 'ack';
 export type MailboxMessage = {
   version: 1;
   id: string;
-  /** The sending task. */
+  /** The sending task; an `ack` repeats the task and parent of the message it acknowledges. */
   task: MailboxTask;
   parent: MailboxTask;
 } & ({ kind: 'wake' | 'question'; revision: string } | { kind: 'ack'; of: string; revision?: string });
@@ -227,6 +229,8 @@ export const parseResult = (text: string): MailboxResult | MailboxProblem =>
     const check = state === 'denied' ? need(value.check, isText, 'a denied result names its check') : optional(value.check, isText, '"check" is empty');
     const error = state === 'failed' ? need(value.error, isText, 'a failed result names its error') : optional(value.error, isText, '"error" is empty');
     const reason = optional(value.reason, isText, '"reason" is empty');
+    if (value.delivery !== undefined && state !== 'sent') throw new Broken('only a sent result names its delivery');
+    const delivery = optional(value.delivery, isWord, '"delivery" is no word');
     return {
       version: 1,
       id: need(value.id, isMailboxId, '"id" is no record id'),
@@ -240,6 +244,7 @@ export const parseResult = (text: string): MailboxResult | MailboxProblem =>
       ...(check === undefined ? {} : { check }),
       ...(error === undefined ? {} : { error }),
       ...(reason === undefined ? {} : { reason }),
+      ...(delivery === undefined ? {} : { delivery }),
     };
   });
 
@@ -264,6 +269,11 @@ export const parseMessage = (text: string): MailboxMessage | MailboxProblem =>
     const revision = optional(value.revision, isWord, '"revision" is no store revision');
     return { ...common, kind, of: need(value.of, isMailboxId, '"of" is no record id'), ...(revision === undefined ? {} : { revision }) };
   });
+
+export const messageJson = (message: MailboxMessage): string => recordText(message, parseMessage, 'message');
+
+/** The id of the acknowledgement of the message `of`: the same each time, so a message acknowledged twice has one acknowledgement. */
+export const ackId = (of: string): string => `ack-${of}`;
 
 const recordPath =
   (folder: MailboxFolder) =>
