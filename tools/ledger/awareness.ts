@@ -293,9 +293,6 @@ export type TitledTask = Pick<Task, 'slug'>;
 /** The session and thread title of `task` (D43): its plain slug. */
 export const taskTitle = (task: TitledTask): string => task.slug;
 
-/** The T3 thread title of `task`: its title, then the first of `waits`, the tasks its thread waits on, and how many more. */
-export const threadTitle = (task: TitledTask, waits: readonly Wait[]): string => (waits.length === 0 ? taskTitle(task) : `${taskTitle(task)} · ${firstWaitText(waits)}`);
-
 /**
  * The status line text of a folder (D28): its task and stage, its state unless plain active, and the first of `waits`,
  * the children its task waits on; empty when it owns none.

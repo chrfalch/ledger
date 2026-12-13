@@ -126,6 +126,11 @@ export function writeChange<T extends object>(context: Context, name: string | u
   return writeTask(context, notesTask(context, name), change);
 }
 
+/** writeChange for a task found already, as by a command that found it some other way than by its name. */
+export function writeTaskChange<T extends object>(context: Context, task: Task, change: Change<T>): Written<T> {
+  return writeTask(context, task.elsewhere ? fail(notOnThisMachine(task)) : task, change);
+}
+
 /** What writeChange would make and warn of, from the ledger as it is; nothing is written. */
 export function previewChange<T extends object>(context: Context, name: string | undefined, change: Change<T>): Written<T> {
   const task = notesTask(context, name);

@@ -111,6 +111,7 @@
       "Bash(ledger task list:*)",
       "Bash(ledger task archive:*)",
       "Bash(ledger task gate:*)",
+      "Bash(ledger task waiting:*)",
       "Bash(ledger tree show:*)",
       "Bash(ledger tree next:*)",
       "Bash(ledger tree ready:*)",

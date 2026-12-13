@@ -15,4 +15,5 @@ wrapper, read `~/.claude/notes/subagent-mechanics.md`.
 <!-- needs: t3 -->
 - Start a parent's children only with `/ledger:go <parent>`, end your
   turn, never poll: children's questions and retires wake you.
+- With a child open, end each turn with what `ledger task waiting <parent> --save` prints.
 <!-- /needs -->

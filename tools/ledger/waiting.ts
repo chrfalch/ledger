@@ -1,6 +1,6 @@
 import { recordOf, stageOf } from './awareness.js';
 import { liveClaim, type ClaimClock } from './claims.js';
-import { planProgress } from './format.js';
+import { isLiveStart, planProgress } from './format.js';
 import { parseThreadAt } from './parent-thread.js';
 import { samePath } from './paths.js';
 import { byCodeUnit, keyAndAliases, type LedgerCollection, type LedgerStore } from './store.js';
@@ -111,13 +111,11 @@ function unreadableNames(records: LedgerCollection): (repo: string) => Set<strin
 }
 
 /**
- * The tasks `parent` waits on, as waitingOn finds them; or else where the store keeps a record below it that it cannot
- * read and no active task stands for, as such a record may hold a wait: one that a line under ## Children names, by its
- * slug, in the active or backlog records of its repo.
+ * The tasks below `parent`, as belowFinder finds them; or else where the store keeps a record below it that it cannot read
+ * and no active task stands for, as such a record may hold a wait: one that a line under ## Children names, by its slug,
+ * in the active or backlog records of its repo.
  */
-export function knownWaits(store: LedgerStore, parent: Task, tasks: Task[], clock: ClaimClock): { waits: Wait[] } | { unreadable: string } {
-  const waiting = waitingThread(parent);
-  if (waiting === undefined) return { waits: [] };
+function readableBelow(store: LedgerStore, parent: Task, tasks: Task[]): { below: Below[] } | { unreadable: string } {
   const below = belowFinder(tasks)(parent);
   const aliases = store.aliases.read();
   const collections = [store.active, store.backlog].map((records) => ({ records, unreadable: unreadableNames(records) }));
@@ -127,5 +125,46 @@ export function knownWaits(store: LedgerStore, parent: Task, tasks: Task[], cloc
       for (const { records, unreadable } of collections) if (unreadable(repo).has(slug)) return { unreadable: records.location(repo, slug) };
     }
   }
-  return { waits: waitsAmong(below, waiting, clock) };
+  return { below };
+}
+
+/** The tasks `parent` waits on, as waitingOn finds them; or else where the store keeps a record below it that it cannot read (readableBelow). */
+export function knownWaits(store: LedgerStore, parent: Task, tasks: Task[], clock: ClaimClock): { waits: Wait[] } | { unreadable: string } {
+  const waiting = waitingThread(parent);
+  if (waiting === undefined) return { waits: [] };
+  const read = readableBelow(store, parent, tasks);
+  return 'unreadable' in read ? read : { waits: waitsAmong(read.below, waiting, clock) };
+}
+
+/** The children of a parent still open: the tasks its thread waits on, and those it started that have not claimed their task yet, by slug. */
+export type OpenChildren = { waits: Wait[]; starting: string[] };
+
+/**
+ * The tasks among `below`, but those in `waits`, that the thread `thread` on `environment` started and that have not
+ * claimed their task yet, by slug: each a launch the parent noted, in `launched`, that is still in the backlog, and each
+ * whose start that thread reserved and that has neither arrived nor expired.
+ */
+function startingAmong(below: Below[], { thread, environment }: { thread: string; environment: string }, waits: Wait[], launched: ReadonlySet<string>, now: Date): string[] {
+  const waited = new Set(waits.map(({ task }) => task));
+  return below
+    .flatMap(({ task }) => {
+      if (task === undefined || waited.has(task.slug)) return [];
+      const { start } = task.ledger.location;
+      const reserved = start?.parent?.thread === thread && start.parent.environment === environment && isLiveStart(start, now);
+      return reserved || (task.place === 'backlog' && launched.has(task.slug)) ? [task.slug] : [];
+    })
+    .sort(byCodeUnit);
+}
+
+/**
+ * The open children of `parent`, as `ledger task waiting` gives them, with `launched` the children its launch notes name;
+ * or where the store keeps a record below it that it cannot read (readableBelow). A retired copy of a parent has none.
+ */
+export function knownOpenChildren(store: LedgerStore, parent: Task, tasks: Task[], clock: ClaimClock, launched: ReadonlySet<string>): OpenChildren | { unreadable: string } {
+  const waiting = waitingThread(parent);
+  if (waiting === undefined) return { waits: [], starting: [] };
+  const read = readableBelow(store, parent, tasks);
+  if ('unreadable' in read) return read;
+  const waits = waitsAmong(read.below, waiting, clock);
+  return { waits, starting: startingAmong(read.below, waiting, waits, launched, clock.now) };
 }

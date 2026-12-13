@@ -44,6 +44,9 @@ export const noWaits: WaitsOf = () => [];
 
 export const formatWait = ({ thread, task, reason }: Wait): string => `⏳ waiting for ${thread}/${task} doing ${reason}`;
 
+/** A task below a parent that the parent's thread started, and that has not claimed its task yet. */
+export const formatStartWait = (task: string): string => `⏳ waiting for ${task} to start`;
+
 export const waitsText = (waits: readonly Wait[]): string => waits.map(formatWait).join('; ');
 
 /** The first wait and how many more, for a surface with room for one. */

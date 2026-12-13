@@ -78,8 +78,8 @@ async function showTitle($: EngineInterface, target: { threadId: string; environ
 }
 
 /**
- * Gives the thread `at` the title `ledger task title` computes for it. A read that fails renames nothing, so no wait ends
- * on a store that could not be read, and nor does a thread that no one task records.
+ * Gives the thread `at` the title `ledger task title` computes for it. A read that fails renames nothing, so no title
+ * changes on a store that could not be read, and nor does a thread that no one task records.
  */
 async function retitle($: EngineInterface, at: ThreadAt, here: string): Promise<void> {
   const title = await computedTitle($, at)
@@ -156,7 +156,7 @@ let sessionTitle: (() => Promise<string | undefined>) | undefined
 
 /**
  * Titles the session's own thread, after the title work before it, so that no hook waits on it. In T3 the thread takes
- * the title `ledger task title` computes for it, which shows a parent's waits. Outside T3, where the session knows no
+ * the title `ledger task title` computes for it, its task's slug. Outside T3, where the session knows no
  * thread of its own, the calling thread takes the session's title (D43) that `title` gives, once per session and title.
  * A session that cannot tell whether it runs in T3 renames nothing.
  */

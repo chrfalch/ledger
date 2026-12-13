@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { isatty } from 'node:tty';
 import { activityOff, noticingChanges, RunActivity } from './activity-log.js';
-import { recordOf, stageOf, statusLineText, taskTitle, threadTitle } from './awareness.js';
+import { recordOf, stageOf, statusLineText, taskTitle } from './awareness.js';
 import { AUTONOMY_LEVEL_NAMES } from './autonomy.js';
 import { autoClean, cleanScratch } from './cleanup.js';
 import { claimClock, claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask, requiredSession, touchAll, touchTask, type AllResult } from './claims.js';
@@ -98,6 +98,7 @@ import {
   TAGS,
   type Tag,
   writeChange,
+  writeTaskChange,
 } from './notes.js';
 import { openStore, openToRead } from './open-store.js';
 import { discardedText, discardTask } from './discard.js';
@@ -112,7 +113,7 @@ import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runActivity, runClock, runConsole, runEnv } from './run-io.js';
 import { DEFAULT_PORT, hubPortHolder, serve } from './serve.js';
 import { isReleasedStart } from './start-reservation.js';
-import { forgetCreatedCopies, keyAndAliases, type LedgerStore } from './store.js';
+import { byCodeUnit, forgetCreatedCopies, keyAndAliases, type LedgerStore } from './store.js';
 import { initSync, pullAfterMiss, pullLedgers, syncInBackground, syncLedgers } from './sync.js';
 import * as t3Client from './t3-client.js';
 import {
@@ -130,7 +131,7 @@ import {
 } from './worktrees.js';
 import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedCheckout, storedLiveTasks, storedRepo, taskRef, taskRefByKey, theTask, type Task } from './tasks.js';
 import { arriveResultText, arriveTask, goContext, goStart, isGoResult, startResultText, startTask, type StartTarget } from './start-task.js';
-import { archiveView, formatWait, listView, parentView, writtenBranch, type ArchiveRow, type Wait } from './views.js';
+import { archiveView, formatStartWait, formatWait, listView, parentView, writtenBranch, type ArchiveRow, type Wait } from './views.js';
 import {
   blockTask,
   blockText,
@@ -145,6 +146,7 @@ import {
   editText,
   goTarget,
   goText,
+  launchedChildren,
   markMergedDone,
   orderChildren,
   orderText,
@@ -174,7 +176,7 @@ import {
   type TaskOptions,
 } from './write.js';
 import { sleep } from './wait.js';
-import { knownWaits, waitingOn, waitsFinder } from './waiting.js';
+import { knownOpenChildren, knownWaits, waitingOn, waitsFinder, type OpenChildren } from './waiting.js';
 
 const newestFirst = (a: Task, b: Task): number => b.mtimeMs - a.mtimeMs;
 
@@ -472,7 +474,7 @@ function statusLine(paths: LedgerPaths, folder: string, given: LedgerStore | und
   }
 }
 
-/** `ledger task title --json`: the task whose ledger records the thread, the title of that thread and the tasks it waits on; or none. */
+/** `ledger task title --json`: the task whose ledger records the thread, the title of that thread, which is the task's slug, and the tasks it waits on; or none. */
 type ThreadTitled = { slug: string; title: string; waits: Wait[] } | { slug: null };
 
 /** Where the store keeps an active or backlog record that it cannot read, the first such one; it fails where it cannot tell. */
@@ -507,11 +509,36 @@ function threadTitled(paths: LedgerPaths, given: LedgerStore | undefined, thread
     const [task] = named;
     const known = knownWaits(store, task, live, claimClock(paths.home));
     if ('unreadable' in known) fail(`The record ${paths.tilde(known.unreadable)} cannot be read, so the tasks the thread of ${task.slug} waits on are not known.`);
-    return { slug: task.slug, title: threadTitle(task, known.waits), waits: known.waits };
+    return { slug: task.slug, title: taskTitle(task), waits: known.waits };
   } finally {
     opened?.close?.();
   }
 }
+
+/** `ledger task waiting --json`: the parent and its open children; with --save, whether their lines became its next step. */
+type ParentWaiting = { slug: string; saved?: boolean } & OpenChildren;
+
+/**
+ * The open children of the parent `name` names, or else of the task of the worktree `ledger task waiting` runs in, from
+ * the active and backlog tasks: the tasks its thread waits on, and those it launched or reserved a start of that have not
+ * claimed their task yet. It fails while a record below the parent cannot be read, as a child it holds is then not known.
+ */
+function parentWaiting(context: Context, name: string | undefined): ParentWaiting & { parent: Task } {
+  const { store, paths } = context;
+  const tasks = storedLiveTasks(store);
+  const parent =
+    name === undefined ? (currentTask(store, context.cwd) ?? fail('No task in this folder. Give its slug: ledger task waiting <parent>')) : theTask(tasks, taskRefByKey(context, name), { live: true });
+  const clock = claimClock(paths.home);
+  const open = knownOpenChildren(store, parent, tasks, clock, launchedChildren(parent, clock.now));
+  if ('unreadable' in open) fail(`The record ${paths.tilde(open.unreadable)} cannot be read, so the children ${parent.slug} waits on are not known.`);
+  return { parent, slug: parent.slug, ...open };
+}
+
+/** One line per open child, by slug. */
+const openChildLines = ({ waits, starting }: OpenChildren): string[] =>
+  [...waits.map((wait) => ({ task: wait.task, line: formatWait(wait) })), ...starting.map((task) => ({ task, line: formatStartWait(task) }))]
+    .sort((a, b) => byCodeUnit(a.task, b.task))
+    .map(({ line }) => line);
 
 function deploy(args: string[]): number {
   const script = path.join(LEDGER_REPO, 'bin/deploy');
@@ -1055,12 +1082,26 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   taskGroup
     .command('title', { hidden: true })
     .description(
-      'Print the title of a T3 thread: the slug of the one live task whose ledger records the thread and its environment, then the first task below it that the thread waits on and how many more, as "<slug> · ⏳ waiting for <thread>/<task> doing <reason> +<n>". It prints nothing, or "slug": null with --json, when no live task or more than one records them. It fails while a record below that task cannot be read, as a wait is then not known, and while no task records them and any live record cannot be read, as that record may. It reads the active and backlog tasks from the store alone: no sync, no git call per task, no archive. Hooks run it to rename the thread.',
+      'Print the title of a T3 thread: the slug of the one live task whose ledger records the thread and its environment. With --json it also gives the tasks below it that the thread waits on. It prints nothing, or "slug": null with --json, when no live task or more than one records them. It fails while a record below that task cannot be read, as a wait is then not known, and while no task records them and any live record cannot be read, as that record may. It reads the active and backlog tasks from the store alone: no sync, no git call per task, no archive. Hooks run it to rename the thread.',
     )
     .requiredOption('--thread <thread>', 'the T3 thread id, as a ledger records it in "- thread:"')
     .requiredOption('--environment <environment>', 'the T3 environment of the machine the thread runs on, as a ledger records it in "- environment:"')
     .option('--json', 'print one JSON object: {"ok":true,"slug":"<slug>","title":"<title>","waits":[{"thread","task","reason"},...]} or {"ok":true,"slug":null}; when it fails, {"ok":false,"error":"..."} and exit 1')
     .action(({ thread, environment }: { thread: string; environment: string }) => show(threadTitled(paths, given, thread, environment), (titled) => (titled.slug === null ? '' : titled.title)));
+  taskGroup
+    .command('waiting', { hidden: true })
+    .description(
+      'Print one line for each open child of a parent task: "⏳ waiting for <thread>/<task> doing <reason>" for each task below it that its thread waits on, as ledger list shows them, and "⏳ waiting for <task> to start" for each that its thread launched or reserved a start of and that has not claimed its task yet. A child that is done, parked, retired or not started gets none, and with no open child it prints nothing. It fails while a record below the parent cannot be read. Before each turn end with a child open, the parent\'s agent runs it with --save and ends its reply with the lines.',
+    )
+    .argument('[parent]', 'the parent task in this repo, <slug>@<path> for the repo at <path>, or <slug>@<key> for the repo of that key; by default the task of the worktree you are in')
+    .option('--save', 'with at least one line, also make the lines, joined by "; ", the next step of the parent, as ledger notes next does; with none, write nothing')
+    .option('--json', 'print one JSON object: {"ok":true,"slug":"<parent>","waits":[{"thread","task","reason"},...],"starting":["<task>",...]}, with "saved": true or false under --save; when it fails, {"ok":false,"error":"..."} and exit 1')
+    .action((name: string | undefined, { save = false }: { save?: boolean }) => {
+      const { parent, ...waiting } = parentWaiting(context, name);
+      const lines = openChildLines(waiting);
+      if (save && lines.length > 0) warn(writeTaskChange(context, parent, setNext(lines.join('; '))).warnings);
+      show(save ? { ...waiting, saved: lines.length > 0 } : waiting, () => lines.join('\n'));
+    });
   taskGroup
     .command('done')
     .description(

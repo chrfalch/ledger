@@ -502,7 +502,9 @@ When a child asks:
 - Any other question goes to the operator: ask it with AskUserQuestion, naming the child, with the child's options. Send the operator's answer to the child's thread the same way.
 - When one message asks several questions and any of them goes to the operator, ask the operator first, then send every answer in one message.
 
-When a retired child wakes this thread, run /ledger:go ${parent} again to start the children that can start then. Otherwise end your turn: a child's question or a retire wakes this thread.`
+When a retired child wakes this thread, run /ledger:go ${parent} again to start the children that can start then. Otherwise end your turn: a child's question or a retire wakes this thread.
+
+Before you end a turn while a child task is open, run \`ledger task waiting ${parent} --save\`: this turn, and each turn after a child's question or retire has woken this thread. It prints one line for each open child and saves them as the next step of ${parent}, so that a new session shows them on resume. End your reply with every line it printed, one per line, as the reply's last lines. No hook posts these lines, as each T3 send starts a turn. When it prints nothing, no child is open: set the real next step of ${parent} with \`ledger notes next --task ${parent} "<one action>"\`.`
 
 /** The field go.md gets for /ledger:go of a parent in T3 with children to start or running: the parent's slug. */
 export const PARENT_RUN_FIELD = 'parent-run:'
@@ -520,7 +522,7 @@ export const parentRunLines = (parent: string, lines: string[], running: string[
 /** What T3 Code adds before go.md when its arguments hold a `parent-run:` line. */
 export const parentRunInT3 = (parent: string): string => `This session runs in T3 Code, which the ledger-t3 mod serves. The arguments below hold a \`parent-run:\` line: /ledger:go ${parent} starts its child tasks, each in a T3 thread of its own. Each \`child:\` line says what became of one child task. When there is no \`child:\` line, no child task can start now. A \`running:\` line names the child tasks that were already running. This session stays on ${parent}: nothing was claimed here, and the session does not clear.
 
-Follow none of go.md's steps further below. In your reply, say what became of each child task, as its \`child:\` line says, with the link of each new thread. When a \`child:\` line says to ask the operator with AskUserQuestion, ask now, and act on the answer as that line says. Then end your turn. The rules below hold for the rest of this session.
+Follow none of go.md's steps further below. In your reply, say what became of each child task, as its \`child:\` line says, with the link of each new thread. When a \`child:\` line says to ask the operator with AskUserQuestion, ask now, and act on the answer as that line says. Then end your turn as the last rule below says. The rules below hold for the rest of this session.
 
 ${parentRunInstructions(parent)}`
 
