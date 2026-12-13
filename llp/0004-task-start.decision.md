@@ -2043,7 +2043,8 @@ question relay keep today's path until children 4 and 2 move them.
   status 1 [inferred from the CLI source; not run]:
   - `No running T3 Code server uses …. Start T3 Code, then retry.`;
   - `'…' is not a thread id.`, `The message is empty.`, `Thread … is
-    waiting on N questions. Answer them in T3 Code.`;
+    waiting on N questions. Answer them in T3 Code.`, for N of 2 or
+    more, as T3 raises it only then;
   - `This T3 Code server has no t3_thread_send tool. …` and the same for
     `t3_pending_request`;
   - `The server refused the arguments: …`;
@@ -2067,10 +2068,14 @@ question relay keep today's path until children 4 and 2 move them.
   before every new attempt, and as a refusal only when the remote holds no
   result and the log no attempt. So a same-machine send is checked as a
   pickup is. A retry also needs the text's SHA-256 to equal the one its
-  earlier attempts logged; a retry that fails either check makes no
-  attempt and leaves the `failed` result as it is. The deliverer also
-  refuses a request whose `from` host is not the host of its folder. A send's thread counts as recorded on this host
-  when a task ledger here names it as its thread or in its `started by`
+  earlier attempts logged. A retry that fails either check makes no
+  attempt and writes nothing: a `failed` result, a dropped attempt's
+  missing result, or a held claim stays as it was, and a held claim
+  becomes `failed` at the deadline. Every request reaches the deliverer
+  from a reader that refuses one whose `from` host is not the host of its
+  folder: the pickup's reader, and `pushRequest`, which also refuses such
+  a request at this host's own path. A send's thread counts as recorded
+  on this host when a task ledger here names it as its thread or in its `started by`
   line, archived tasks included: a child can be the only record of its
   parent's thread. A relayed answer also needs its request in the folder
   of the host that holds the parent's record, a parent line on the child
@@ -2078,7 +2083,10 @@ question relay keep today's path until children 4 and 2 move them.
   target.
 - **Same machine.** `requestSend` writes the request, then delivers at once
   when the target is this machine, only when the request's log holds no
-  attempt: retries are serve's. Its request must land in the store first,
+  attempt: retries are serve's. It then returns `tried`, with the last
+  outcome that reached `t3` when there is one; when every attempt was
+  dropped, nothing was sent, and only serve sends it. Part 4's callers
+  handle that case. Its request must land in the store first,
   so the child's check can read it; a same-machine send is not made
   offline. A request for another machine needs the `mailbox` field on both
   host records while no push of the id was tried, as for a start.
@@ -2089,16 +2097,23 @@ question relay keep today's path until children 4 and 2 move them.
 - **Receipt.** The ledger mod's prompt hook runs the receipt check first,
   before any other prompt rule. It reads only the last line, so T3's note
   line before the text needs no removal. When that line is `#mailbox:<id>`
-  with an id of the exact form a send id has, `send-` and 20 hex digits, it runs `ledger mailbox receive <id>`, with a 3-second
-  limit. That command creates
-  `~/.claude/ledger-mailbox/received/<id>` with an exclusive create, so the
+  with an id of the exact form a send id has, `send-` and 20 lowercase
+  hex digits, it runs `ledger mailbox receive <id>`, with a 3-second
+  limit. That command creates `~/.claude/ledger-mailbox/received/<id>`
+  with an exclusive create, so the
   check and the mark are one step for every session on the host. It makes
   and checks each folder in turn and refuses a link, so the mark never
   lands outside the folder by mistake. An id seen
   before drops the prompt; any failure of the command lets it through, as a
   duplicate costs less than a lost message. The check reads only prompts, so
   it is not behind `mailboxWriters`.
-- **Accepted gaps.** The receipt marks an id before later hooks accept the
+- **Accepted gaps.** A send id does not name its requesting host or its
+  relay. So a request in another host's folder, with the same id and text
+  and no relay, passes Trust as a plain send. Any store writer may send to
+  a thread that a ledger records (see "What a forger can do"), and without
+  a relay the child never counts it as a relayed answer, so it gains
+  nothing. The receipt checks only the folders ledger makes: a linked
+  `~/.claude` is a normal setup. The receipt marks an id before later hooks accept the
   prompt, so a prompt refused after it would drop a resend; a mod loaded
   twice would drop a first delivery. The receipt is a second guard: a send
   is resent only after a named error. Files in `received/` are kept; their
