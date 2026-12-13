@@ -127,21 +127,6 @@ export function isLedgerClaim(words: readonly string[]): boolean {
   return basename(program) === 'ledger' && (group === 'go' || (group === 'task' && CLAIMS.has(verb)))
 }
 
-/** Whether a command's words, as a shell or `$.process.run` gives them, run `ledger task retire` or `abandon` by any path to bin/ledger, and no dry run. */
-export function isLedgerRetire(words: readonly string[]): boolean {
-  const [program = '', group, verb] = programWords(words)
-  return basename(program) === 'ledger' && group === 'task' && (verb === 'retire' || verb === 'abandon') && !words.includes('--dry-run')
-}
-
-/**
- * Whether a script is one real `ledger task retire` or `abandon`, after any `cd`. Anything else on the line could print
- * a settle-thread line of its own, or hide the retire's exit status, so it settles nothing.
- */
-export function runsLedgerRetire(command: string): boolean {
-  const commands = shellCommands(command).filter(words => words.length > 0 && words[0] !== 'cd')
-  return commands.length === 1 && isLedgerRetire(commands[0] ?? [])
-}
-
 /** A task a ledger command names: the one with `slug`, or else the own task of `folder`, where the command runs. */
 export type NamedTask = { folder: string; slug?: string }
 

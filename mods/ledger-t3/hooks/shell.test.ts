@@ -1,11 +1,11 @@
 import { expect, test } from 'claude-code/testing'
 
-import { cdTarget, endedByScript, endedTask, isLedgerClaim, runsLedgerRetire } from './shell'
+import { cdTarget, endedByScript, endedTask, isLedgerClaim, runsLedgerTaskPr } from './shell'
 
 // A redirect's file descriptor number and its target are no words of the command.
 
-test('a redirect does not hide a ledger task retire behind its target', async () => {
-  expect(runsLedgerRetire('2>/dev/null ledger task retire kid')).toBe(true)
+test('a redirect does not hide a ledger task pr behind its target', async () => {
+  expect(runsLedgerTaskPr('2>/dev/null ledger task pr kid')).toBe(true)
 })
 
 // The folder a retire, abandon or park runs in, which the hooks read the task's ledger from before the command removes it.

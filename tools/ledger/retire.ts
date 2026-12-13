@@ -27,6 +27,7 @@ import { parentThread, type T3Thread } from './parent-thread.js';
 import { addOwnNotes, ownNotes, parseRecord, renderRecord, storedText } from './record.js';
 import { repoKey, repoLabel } from './repo-key.js';
 import { runConsole, runEnv } from './run-io.js';
+import { queueSettle, traceT3 } from './settle-queue.js';
 import { keyAndAliases, type Archive, type LedgerStore } from './store.js';
 import { namedRepos } from './show.js';
 import { asWritten, findNamed, findNamedOfOneRepo, findTasks, inRepo, isCheckoutOf, locateChild, mainNamedByParent, mainsHere, namedChildren, retiredCopyOf, sameTask, storedMainHere, storedRepoOf, storedTasks, type MainHere, type RepoOf, type Task } from './tasks.js';
@@ -84,8 +85,6 @@ export type RetireFacts = {
   localize: (text: string) => string;
   /** Whether a copy or an evidence folder already uses the archive name. */
   archiveNameTaken: (name: string) => boolean;
-  /** Whether the ledger's `- host:` may name another machine, whose T3 Code threads this one cannot reach. */
-  otherHost: boolean;
   /**
    * A retire that stopped after git removed the worktree folder: the record names a host of this machine, the folder is
    * gone, and the archive holds the ledger. A rerun then finishes without --force; any other missing worktree needs it.
@@ -185,7 +184,9 @@ export type RetireAction =
   | { kind: 'delete-build-folders'; folders: string[] }
   | { kind: 'hint'; text: string }
   /** What the hooks settle: the T3 Code thread that worked on the task, which no other active task of the repo names. */
-  | { kind: 'settle-thread'; thread: string }
+  | { kind: 'settle-thread'; thread: string; environment?: string }
+  /** The thread the task recorded, left active because the active task `sharedWith` of the repo records it too. */
+  | { kind: 'keep-thread'; thread: string; sharedWith: string }
   /** What the agent sends the T3 thread of the parent, which takes back control and starts its next child. */
   | { kind: 'wake-parent'; thread: string; text: string };
 
@@ -276,20 +277,15 @@ function parentActions(facts: RetireFacts, warnings: string[]): RetireAction[] {
 }
 
 /**
- * Whether `text` names a host that is none of this machine's. With no host label of its own, this machine can match none,
- * so any host counts; unlike the write guard, which then lets the record through.
+ * The settle of the T3 Code thread the task records, with its environment, or its keep when another active task of the
+ * repo works in it. A thread on another machine is settled too: the environment takes the settle there.
  */
-function namesOtherHost({ host, ownHosts }: LedgerStore, text: string): boolean {
-  const named = parseLedger(text).location.host;
-  return named !== undefined && (host === undefined || (named !== host && !(ownHosts?.has(named) ?? false)));
-}
-
-/** The T3 Code thread the task records, unless its host is another machine or another active task of the repo works in it. */
-function threadToSettle({ task, ref, tasks, repoOf, otherHost }: RetireFacts): string | undefined {
-  const { thread } = task.ledger.location;
-  if (thread === undefined || otherHost) return undefined;
-  const shared = tasks.some((other) => other.place === 'active' && other.file !== task.file && other.ledger.location.thread === thread && inRepo(other, ref.main, repoOf));
-  return shared ? undefined : thread;
+function threadToSettle({ task, ref, tasks, repoOf }: RetireFacts): Extract<RetireAction, { kind: 'settle-thread' | 'keep-thread' }> | undefined {
+  const { thread, environment } = task.ledger.location;
+  if (thread === undefined) return undefined;
+  const shared = tasks.find((other) => other.place === 'active' && other.file !== task.file && other.ledger.location.thread === thread && inRepo(other, ref.main, repoOf));
+  if (shared !== undefined) return { kind: 'keep-thread', thread, sharedWith: shared.slug };
+  return { kind: 'settle-thread', thread, ...(environment === undefined ? {} : { environment }) };
 }
 
 /**
@@ -379,8 +375,8 @@ export function planRetire(facts: RetireFacts, { force }: { force: boolean }): R
   if (buildFolders.length > 0) actions.push({ kind: 'delete-build-folders', folders: buildFolders });
   // Last, so a retire that stops before it leaves the task for a plain rerun to find and finish.
   if (task.place === 'active') actions.push({ kind: 'remove-active', ...removal });
-  const thread = threadToSettle(facts);
-  if (thread !== undefined) actions.push({ kind: 'settle-thread', thread });
+  const settle = threadToSettle(facts);
+  if (settle !== undefined) actions.push(settle);
   actions.push(...parent.filter(isLast));
 
   const blocked = blockers.some((blocker) => !isForceable(blocker) || !force);
@@ -636,7 +632,6 @@ export function readRetire(context: Context, slug: string | undefined, command: 
   const localize = (stored: string): string => localized(stored, task, main, parent);
   const text = localize(withoutClaim(serializeLedger(task.ledger)));
   const archive = archiveFacts(store, repoKey(main), text, evidence);
-  const otherHost = namesOtherHost(store, text);
   const retiredCopy = leftoverCopy(store, command, task, archive);
   const removedWorktree = archive.alreadyArchived === undefined ? undefined : removedWorktreeOf(context, task, main, warnings, command.verb);
   return {
@@ -651,7 +646,6 @@ export function readRetire(context: Context, slug: string | undefined, command: 
     ...(thread === undefined ? {} : { parentThread: thread }),
     localize,
     ...archive,
-    otherHost,
     ...(retiredCopy === undefined ? {} : { retiredCopy }),
     ...(removedWorktree === undefined ? {} : { removedWorktree }),
     today: today(),
@@ -689,7 +683,6 @@ function readRetireIn({ store }: Context, named: string, slug: string | undefine
   const main = task.main ?? mainNamedByParent(tasks, task) ?? archiveRepo;
   const text = withoutClaim(serializeLedger(task.ledger));
   const archive = archiveFacts(store, archiveRepo, text, undefined);
-  const otherHost = namesOtherHost(store, text);
   const retiredCopy = leftoverCopy(store, command, task, archive);
   const parent = task.ledger.location.parent;
   const repoOf = storedRepoOf(tasks, { main, key: archiveRepo });
@@ -705,7 +698,6 @@ function readRetireIn({ store }: Context, named: string, slug: string | undefine
     ...(thread === undefined ? {} : { parentThread: thread }),
     localize: (stored) => stored,
     ...archive,
-    otherHost,
     ...(retiredCopy === undefined ? {} : { retiredCopy }),
     today: today(),
     warnings: [],
@@ -875,6 +867,7 @@ function stepText(action: RetireAction): string | string[] | undefined {
       return `delete ${plural(action.folders.length, 'build folder')}: ${action.folders.join(', ')}`;
     case 'settle-thread':
       return `settle the T3 thread ${action.thread}`;
+    case 'keep-thread':
     case 'hint':
     case 'wake-parent':
       return undefined;
@@ -1121,8 +1114,19 @@ export function executeRetire(context: Context, plan: RetirePlan, out: Output = 
         if (runEnv().T3CODE_THREAD_ID !== action.thread) out.line(action.text);
         break;
       case 'settle-thread':
-        // For the hooks, which settle it through T3's MCP server; the CLI cannot reach it.
+        // The active ledger is gone by now, so a hook that settles the entry at once cannot settle a task still running.
+        try {
+          queueSettle(context.paths.home, action.thread, action.environment);
+        } catch (error) {
+          const why = `could not queue the settle of the T3 thread ${action.thread}: ${message(error)}`;
+          out.warn(why);
+          traceT3(context.paths.home, `The ${plan.command.verb} of ${plan.task.slug} ${why}`);
+        }
         out.line(`settle-thread ${action.thread}`);
+        break;
+      case 'keep-thread':
+        // The hooks' log is where a person looks for why a thread stayed active after its retire.
+        traceT3(context.paths.home, `Kept the T3 thread ${action.thread} active after the ${plan.command.verb} of ${plan.task.slug}: the active task ${action.sharedWith} runs in it too.`);
         break;
     }
   }

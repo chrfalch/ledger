@@ -21,6 +21,7 @@ import {
   takeGoToken,
   takeQuickStart,
   takeSelfLaunch,
+  t3Thread,
   type GoRun,
 } from './dispatch'
 import {
@@ -55,12 +56,13 @@ import {
 } from './instructions'
 import { readSession, type Session } from './session'
 import { carriesStart, fieldOfEach, scriptCarriesStart } from './send-guard'
-import { endedByScript, endedTask, isLedgerClaim, isLedgerRetire, runsDispatchPick, runsLedgerRetire, runsLedgerTaskPr, type NamedTask } from './shell'
+import { endedByScript, endedTask, isLedgerClaim, runsDispatchPick, runsLedgerTaskPr, type NamedTask } from './shell'
 import { statusText } from './status'
 import {
   currentT3ThreadId,
   environmentLinks,
   findCurrentT3Thread,
+  isRecord,
   liveFileFresh,
   queueInFreshT3Run,
   readLiveMachines,
@@ -255,26 +257,224 @@ async function logRelay($: EngineInterface, asked: ParentAsk, start: number): Pr
   } catch {}
 }
 
-const SETTLE_THREAD = /^settle-thread (\S+)$/
+// A copy of the queue's layout in tools/ledger/settle-queue.ts, which is the source of truth.
+/** One entry of the settle queue, a file that `ledger task retire` and `abandon` add once they deleted the active ledger. */
+type SettleEntry = { thread: string; environment?: string; nonce?: string }
 
-/** The lines a retire or abandon printed: its stdout, or with --json the `done` list of its result. */
-function retireLines(stdout: string): string[] {
+const settleQueue = (home: string): string => `${home}/.claude/ledger-t3-settle`
+
+/** An entry's file; a dot name is one bin/ledger still writes, or one a drain took. */
+const isEntryFile = (name: string): boolean => !name.startsWith('.') && name.endsWith('.json')
+
+const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value !== ''
+
+/** The entry `text` holds; undefined when it is malformed, as when its thread, or its environment when it has one, is no non-empty string. */
+function settleEntry(text: string): SettleEntry | undefined {
   try {
-    const { done } = JSON.parse(stdout) as { done?: unknown }
-    if (Array.isArray(done)) return done.filter(line => typeof line === 'string')
-  } catch {}
-  return stdout.split('\n')
+    const entry: unknown = JSON.parse(text)
+    if (!isRecord(entry)) return undefined
+    const { thread, environment, nonce } = entry
+    // An environment that names no machine is no sign that the thread is on this one, where a settle with none would go.
+    if (!isNonEmptyString(thread) || (environment !== undefined && !isNonEmptyString(environment))) return undefined
+    return { thread, ...(environment === undefined ? {} : { environment }), ...(isNonEmptyString(nonce) ? { nonce } : {}) }
+  } catch {
+    return undefined
+  }
+}
+
+const isMissing = (error: unknown): boolean => message(error).includes('ENOENT')
+
+/** The entry files of the settle queue, oldest first; none when the folder is missing, or, with a trace, unreadable. */
+async function queuedFiles($: EngineInterface, queue: string): Promise<string[]> {
+  try {
+    // Every Bash call drains, and until the first retire there is no folder: a check is cheaper than a failed list.
+    if (!(await $.fs.exists(queue))) return []
+    return (await $.fs.list(queue)).map(({ name }) => name).filter(isEntryFile).sort()
+  } catch (error) {
+    if (!isMissing(error)) await trace($, `Could not list the settle queue ${queue}: ${message(error)}`)
+    return []
+  }
 }
 
 /**
- * Settles each T3 Code thread a retire or abandon named in its `stdout`, one `settle-thread <id>` line each, at once. T3
- * itself holds a settle of the calling thread until its turn ends.
+ * Takes the entry `name` for this session by renaming it, which only one session can do; its text, or undefined when
+ * another session took it first. The taken file is removed once read, as what it held is this session's to settle; one
+ * that cannot be read is kept for a person.
  */
-async function settleRetiredThreads($: EngineInterface, stdout: string): Promise<void> {
-  for (const line of retireLines(stdout)) {
-    const thread = SETTLE_THREAD.exec(line)?.[1]
-    if (thread !== undefined) await settleT3Thread($, thread)
+async function takeEntry($: EngineInterface, queue: string, name: string): Promise<string | undefined> {
+  const taken = `${queue}/.${name}.${await $.session.id()}`
+  try {
+    await $.fs.rename(`${queue}/${name}`, taken)
+  } catch (error) {
+    if (!isMissing(error)) await trace($, `Could not take the settle queue entry ${name}: ${message(error)}`)
+    return undefined
   }
+  let text: string
+  try {
+    text = await $.fs.read(taken)
+  } catch (error) {
+    await trace($, `Could not read the settle queue entry ${taken}, which is kept: ${message(error)}`)
+    return undefined
+  }
+  await $.fs.remove(taken).catch(async (error: unknown) => trace($, `Could not remove the taken settle queue entry ${taken}: ${message(error)}`))
+  return text
+}
+
+/**
+ * This session's T3 thread and HOME; undefined once a read takes too long, which leaves the queue alone, as outside T3,
+ * so that a hung read holds up neither the claim that waits on its drop nor the drains queued behind it.
+ */
+const threadAndHome = ($: EngineInterface): Promise<{ thread: string | undefined; home: string | undefined } | undefined> =>
+  within($, async () => ({ thread: await t3Thread($), home: await $.env.get('HOME') }))
+
+/**
+ * Drops each queued settle of the calling thread, as a task was just claimed in it: a retire of its earlier task may have
+ * queued it with no drain since, and a later drain would settle the thread the new task works in. Each is taken as a
+ * drain takes it, so the other entries stay queued.
+ */
+async function dropQueuedSettlesHere($: EngineInterface): Promise<void> {
+  try {
+    const { thread, home } = (await threadAndHome($)) ?? {}
+    if (thread === undefined || home === undefined) return
+    const queue = settleQueue(home)
+    for (const name of await queuedFiles($, queue)) {
+      let text: string
+      try {
+        text = await $.fs.read(`${queue}/${name}`)
+      } catch (error) {
+        // A missing entry is one another session's drain took since the list.
+        if (!isMissing(error)) await trace($, `Could not read the settle queue entry ${name} to drop a settle of the T3 thread ${thread}, in which a task was claimed, so it stays queued: ${message(error)}`)
+        continue
+      }
+      if (settleEntry(text)?.thread !== thread) continue
+      if ((await takeEntry($, queue, name)) !== undefined) await trace($, `Dropped the queued settle of the T3 thread ${thread} (entry ${name}): a task was claimed in it.`)
+    }
+  } catch (error) {
+    await trace($, `The settle queue could not be checked for the thread a task was claimed in: ${message(error)}`)
+  }
+}
+
+/**
+ * The longest a drain waits on one T3 call. Each drain of the session waits on the one before it, so a t3-code server
+ * that never answers would otherwise stop every later settle of the session.
+ */
+const T3_CALL_LIMIT_MS = 5_000
+
+const TIMED_OUT = Symbol('timed out')
+
+/** The timer that calls `expire` once T3_CALL_LIMIT_MS pass; undefined when the clock cannot set one. */
+async function t3CallLimit($: EngineInterface, expire: () => void) {
+  try {
+    return await $.clock.after(T3_CALL_LIMIT_MS, expire)
+  } catch {
+    return undefined
+  }
+}
+
+/** What `call` answers, or TIMED_OUT once T3_CALL_LIMIT_MS pass first. With no timer to set, the call has no limit. */
+async function withinT3Limit<T>($: EngineInterface, call: Promise<T>): Promise<T | typeof TIMED_OUT> {
+  let expire = () => {}
+  const expired = new Promise<typeof TIMED_OUT>(resolve => (expire = () => resolve(TIMED_OUT)))
+  const timer = await t3CallLimit($, expire)
+  try {
+    return await Promise.race([call, expired])
+  } finally {
+    try {
+      timer?.cancel()
+    } catch {
+      // A cancel that throws would replace the call's answer.
+    }
+  }
+}
+
+/** This machine's T3 environment, or undefined when T3 cannot say; a lookup that times out says so in the log file. */
+async function thisMachine($: EngineInterface): Promise<string | undefined> {
+  const links = await withinT3Limit($, environmentLinks($))
+  if (links !== TIMED_OUT) return links?.here
+  await trace($, `T3 did not say in ${T3_CALL_LIMIT_MS} ms which machine this is, so each settle names the environment its entry records.`)
+  return undefined
+}
+
+/**
+ * Settles each thread in the settle queue, whatever command queued it and however it ran, and logs each settle and each
+ * entry it skips to the log file only, as a retire adds nothing to the transcript. A session outside a T3 thread leaves
+ * the queue to one that has a t3-code server to settle with.
+ */
+async function drainSettleQueue($: EngineInterface): Promise<void> {
+  try {
+    const { thread, home } = (await threadAndHome($)) ?? {}
+    if (thread === undefined || home === undefined) return
+    const queue = settleQueue(home)
+    let here: Promise<string | undefined> | undefined
+    const thisMachineAskedOnce = (): Promise<string | undefined> => (here ??= thisMachine($))
+    for (const name of await queuedFiles($, queue)) {
+      const text = await takeEntry($, queue, name)
+      if (text === undefined) continue
+      const entry = settleEntry(text)
+      if (entry === undefined) {
+        await trace($, `Skipped the malformed settle queue entry ${name}: ${text.trim()}`)
+        continue
+      }
+      const named = `the T3 thread ${entry.thread}${entry.environment === undefined ? '' : ` on ${entry.environment}`}${entry.nonce === undefined ? '' : ` (queue entry ${entry.nonce})`}`
+      // A settle of a thread on this machine goes to T3 exactly as it did before the queue recorded environments. When T3
+      // cannot say which machine this is, the environment goes as recorded, so a thread elsewhere still reaches its machine.
+      const elsewhere = entry.environment !== undefined && entry.environment !== (await thisMachineAskedOnce()) ? entry.environment : undefined
+      // Logged before the call, so that a call that never ends still shows which thread it was for.
+      await trace($, `Settling ${named}.`)
+      const settled = await withinT3Limit($, settleT3Thread($, entry.thread, elsewhere))
+      await trace(
+        $,
+        settled === TIMED_OUT
+          ? `Settling ${named} got no answer in ${T3_CALL_LIMIT_MS} ms; T3 may still settle it.`
+          : 'error' in settled
+            ? `Settling ${named} failed: ${settled.error}`
+            : `Settled ${named}.`,
+      )
+    }
+  } catch (error) {
+    await trace($, `The settle queue could not be drained: ${message(error)}`)
+  }
+}
+
+/** The drains of this session, one after another, so that two never take entries at once. */
+let draining: Promise<void> = Promise.resolve()
+
+/** Whether a drain waits on `draining` and has not yet started; it lists the queue when it starts, so a second adds nothing. */
+let drainWaiting = false
+
+/**
+ * Waits for this session's drains to end, for at most T3_CALL_LIMIT_MS. A claim waits so that a settle of its thread that
+ * a drain has already taken lands before the claim's unsettle, not after it. When the clock cannot set a timer it does not
+ * wait at all, as a drain that hangs would then hold the claim up for good.
+ */
+async function drainsEnded($: EngineInterface): Promise<void> {
+  let expire = () => {}
+  const expired = new Promise<void>(resolve => (expire = resolve))
+  const timer = await t3CallLimit($, expire)
+  if (timer === undefined) return
+  try {
+    await Promise.race([draining, expired])
+  } finally {
+    try {
+      timer.cancel()
+    } catch {}
+  }
+}
+
+/** Drains the settle queue once the drains before it have ended, so that no hook waits on T3 or on the files. */
+function drainSettleQueueLater($: EngineInterface): void {
+  if (drainWaiting) return
+  drainWaiting = true
+  draining = draining
+    .then(() => {
+      drainWaiting = false
+      return drainSettleQueue($)
+    })
+    .catch(() => {})
+  // An engine that keeps no session up for it leaves the drain to run as long as the process does.
+  try {
+    $.session.waitUntil(draining)
+  } catch {}
 }
 
 /** The line `ledger task claim` prints when it claims a task, as it does only with exit 0. */
@@ -372,6 +572,8 @@ export const register: Register = on => {
   on('state.set', { plugin: 'ledger', key: 'claimedTask' }, async ($, e, next) => {
     const written = await next(e)
     if (e.value) {
+      await drainsEnded($)
+      await dropQueuedSettlesHere($)
       const { slug } = e.value
       await unsettleT3Thread($)
       titleOwnThreadLater($, () => claimedTitle($, slug))
@@ -401,7 +603,11 @@ export const register: Register = on => {
     queuedSlug = undefined
     const written = await next(e)
     // ledger go claimed the task for this session; go.md has yet to make a new one.
-    if (arm?.mode === 'go' && !('isNew' in arm)) await unsettleT3Thread($)
+    if (arm?.mode === 'go' && !('isNew' in arm)) {
+      await drainsEnded($)
+      await dropQueuedSettlesHere($)
+      await unsettleT3Thread($)
+    }
     return written
   })
 
@@ -436,9 +642,10 @@ export const register: Register = on => {
     return entered
   }).catch(async ($, e, next) => next(e))
 
+  // Any Bash call may have run a retire, in whatever shell line and with whatever exit status.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const ran = await next(e)
-    if (ran.deny === undefined && ran.isError !== true && runsLedgerRetire(e.command)) await settleRetiredThreads($, ran.result?.stdout ?? '')
+    drainSettleQueueLater($)
     return ran
   }).catch(async ($, e, next) => next(e))
 
@@ -465,17 +672,28 @@ export const register: Register = on => {
     return { ...ran, context: [...(ran.context ?? []), prWatchInstruction(recorded.url)] }
   }).catch(async ($, e, next) => next(e))
 
-  // /ledger:retire, typed or through the Skill tool, runs bin/ledger itself; only a retire that exited 0 settles. The
-  // thread that started a task is read before a retire, abandon or park ends it, as on Bash. A claim makes that thread
-  // wait on the task, which the session may enter only later, so the task is looked up in the worktree the claim names,
-  // or else in the folder it ran in.
+  // /ledger:retire, typed or through the Skill tool, runs bin/ledger itself.
+  on('command.run', { command: 'ledger:retire' }, async ($, e, next) => {
+    const answer = await next(e)
+    drainSettleQueueLater($)
+    return answer
+  }).catch(async ($, e, next) => next(e))
+
+  on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
+    const answer = await next(e)
+    if (skillName(e.skill) === 'ledger:retire') drainSettleQueueLater($)
+    return answer
+  }).catch(async ($, e, next) => next(e))
+
+  // The thread that started a task is read before a retire, abandon or park that bin/ledger runs ends it, as on Bash. A
+  // claim makes that thread wait on the task, which the session may enter only later, so the task is looked up in the
+  // worktree the claim names, or else in the folder it ran in.
   on('process.run', async ($, e, next) => {
     const folder = e.init?.cwd ?? (await within($, () => $.session.cwd()).catch(() => undefined))
     const ended = folder === undefined ? undefined : endedTask(e.argv, folder)
     const startedBy = ended === undefined ? undefined : await startedByOf($, ended)
     const ran = await next(e)
     const result = 'value' in ran ? ran.value : undefined
-    if (result?.exitCode === 0 && isLedgerRetire(e.argv)) await settleRetiredThreads($, result.stdout)
     if (startedBy !== undefined) titleThreadLater($, startedBy)
     const claimed = folder !== undefined && result?.exitCode === 0 && isLedgerClaim(e.argv) ? claimedTask(result.stdout, folder) : undefined
     if (claimed !== undefined) titleStartedByLater($, claimed)
@@ -487,6 +705,8 @@ export const register: Register = on => {
   // that this hook leaves to the ledger mod. Every turn end, however it ended, retitles a parent's thread with its waits
   // as they stand.
   on('turn.complete', async ($, e, next) => {
+    // For an entry no hook above drained, such as one a retire in a terminal queued during the turn.
+    drainSettleQueueLater($)
     if (e.agentId !== undefined) return next(e)
     await forgetPicks($)
     const follows = e.reason === 'answer' && !(await armed($))

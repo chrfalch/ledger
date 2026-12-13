@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { REPO } from './helpers.js';
@@ -277,21 +277,134 @@ test('ledger retire settles no thread that another active task of the repo recor
   assert.deepEqual(settleLines(ok(await runInProcess(h, app, 'task', 'retire', 'next-up'))), ['settle-thread T-1']);
 });
 
-test('a retire plan settles no thread of a ledger that names a host while this machine has no host label, as no host can be matched', (t) => {
+test('a retire plan settles the thread of a ledger that names a host, also while this machine has no host label to match it', (t) => {
   const { h, app, addTask } = setup(t);
   withLocation(addTask({ slug: 'fix-login' }), `- host: ${THIS_HOST}`, '- thread: T-1');
   asCli(t, h);
   const paths = ledgerPaths(h);
   const kinds = (store: Context['store']): string[] => planRetire(readRetire({ paths, cwd: app, store }, 'fix-login'), { force: false }).actions.map(({ kind }) => kind);
   assert.ok(kinds(fileStore(paths)).includes('settle-thread'));
-  assert.ok(!kinds({ ...fileStore(paths), host: undefined, ownHosts: undefined }).includes('settle-thread'));
+  assert.ok(kinds({ ...fileStore(paths), host: undefined, ownHosts: undefined }).includes('settle-thread'));
 });
 
-test('ledger retire --force of a task on another machine settles no thread: its T3 thread runs on that machine', async (t) => {
+test('ledger retire --force of a task on another machine queues its thread with the environment it runs in there, and prints the line', async (t) => {
   const { h, app } = setup(t);
   const worktree = path.join(h, 'other-machine/app/.claude/worktrees/far');
-  putActive(h, app, 'far', ledgerText({ slug: 'far', main: app, worktree }).replace('- design refs: none\n', '- design refs: none\n- host: other-machine\n- thread: T-1\n'));
-  assert.deepEqual(settleLines(ok(await runInProcess(h, app, 'task', 'retire', 'far', '--force'))), []);
+  putActive(h, app, 'far', ledgerText({ slug: 'far', main: app, worktree }).replace('- design refs: none\n', '- design refs: none\n- host: other-machine\n- thread: T-1\n- environment: E-far\n'));
+  assert.deepEqual(settleLines(ok(await runInProcess(h, app, 'task', 'retire', 'far', '--force'))), ['settle-thread T-1']);
+  assert.deepEqual(queued(h).map(withoutNonce), [{ thread: 'T-1', environment: 'E-far' }]);
+});
+
+const settleFolder = (h: string): string => path.join(h, '.claude', 'ledger-t3-settle');
+
+/** The entries of the settle queue, one file each, which a retire or abandon adds and the ledger-t3 hooks drain; oldest first. */
+function queued(h: string): Record<string, unknown>[] {
+  const folder = settleFolder(h);
+  return existsSync(folder) ? readdirSync(folder).sort().map((name) => JSON.parse(readFileSync(path.join(folder, name), 'utf8'))) : [];
+}
+
+function withoutNonce(entry: Record<string, unknown>): Record<string, unknown> {
+  const { nonce, ...rest } = entry;
+  assert.ok(typeof nonce === 'string' && nonce !== '', `entry ${JSON.stringify(entry)} has a nonce`);
+  return rest;
+}
+
+test('ledger retire queues one settle entry with the thread and environment the ledger records, and still prints the line', async (t) => {
+  const { h, app, addTask } = setup(t);
+  withLocation(addTask({ slug: 'fix-login' }), '- thread: T-1', '- environment: E-1');
+  assert.deepEqual(settleLines(ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'))), ['settle-thread T-1']);
+  assert.deepEqual(queued(h).map(withoutNonce), [{ thread: 'T-1', environment: 'E-1' }]);
+});
+
+test('ledger retire queues the thread with no environment when the ledger records none', async (t) => {
+  const { h, app, addTask } = setup(t);
+  withLocation(addTask({ slug: 'fix-login' }), '- thread: T-1');
+  ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'));
+  assert.deepEqual(queued(h).map(withoutNonce), [{ thread: 'T-1' }]);
+});
+
+test('ledger task abandon queues the thread the ledger records too', async (t) => {
+  const { h, app, addTask } = setup(t);
+  withLocation(addTask({ slug: 'fix-login' }), '- thread: T-1', '- environment: E-1');
+  ok(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'not needed'));
+  assert.deepEqual(queued(h).map(withoutNonce), [{ thread: 'T-1', environment: 'E-1' }]);
+});
+
+test('ledger retire --dry-run and ledger task abandon --dry-run queue nothing', async (t) => {
+  const { h, app, addTask } = setup(t);
+  withLocation(addTask({ slug: 'fix-login' }), '- thread: T-1', '- environment: E-1');
+  ok(await runInProcess(h, app, 'task', 'retire', 'fix-login', '--dry-run'));
+  ok(await runInProcess(h, app, 'task', 'abandon', 'fix-login', '--reason', 'not needed', '--dry-run'));
+  assert.deepEqual(queued(h), []);
+});
+
+test('a retire leaves nothing in the settle queue folder but its entry, a whole JSON file it renamed in', async (t) => {
+  const { h, app, addTask } = setup(t);
+  withLocation(addTask({ slug: 'fix-login' }), '- thread: T-1');
+  ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'));
+  const names = readdirSync(settleFolder(h));
+  assert.equal(names.length, 1, names.join(', '));
+  assert.match(names[0] ?? '', /^[^.].*\.json$/);
+});
+
+const logFile = (h: string): string => path.join(h, '.claude', 'ledger-t3.log');
+const logLines = (h: string): string[] => (existsSync(logFile(h)) ? read(logFile(h)).split('\n').filter(Boolean) : []);
+
+test('ledger retire that skips a thread another active task records says so in ~/.claude/ledger-t3.log, after its ISO time and a tab', async (t) => {
+  const { h, app, addTask } = setup(t);
+  withLocation(addTask({ slug: 'fix-login' }), '- thread: T-1');
+  withLocation(addTask({ slug: 'next-up' }), '- thread: T-1');
+  ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'));
+  const lines = logLines(h);
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0] ?? '', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\t.*T-1.*next-up/);
+});
+
+test('the skip line keeps ~/.claude/ledger-t3.log to its newest 1000 lines', async (t) => {
+  const { h, app, addTask } = setup(t);
+  mkdirSync(path.dirname(logFile(h)), { recursive: true });
+  writeFileSync(logFile(h), Array.from({ length: 1000 }, (_, at) => `2026-12-01T00:00:00.000Z\told ${at}\n`).join(''));
+  withLocation(addTask({ slug: 'fix-login' }), '- thread: T-1');
+  withLocation(addTask({ slug: 'next-up' }), '- thread: T-1');
+  ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'));
+  const lines = logLines(h);
+  assert.equal(lines.length, 1000);
+  assert.equal(lines[0], '2026-12-01T00:00:00.000Z\told 1');
+  assert.match(lines[999] ?? '', /T-1/);
+});
+
+test('ledger retire that cannot queue its thread still retires, warns, and says so in ~/.claude/ledger-t3.log', async (t) => {
+  const { h, app, addTask } = setup(t);
+  withLocation(addTask({ slug: 'fix-login' }), '- thread: T-1');
+  mkdirSync(path.dirname(settleFolder(h)), { recursive: true });
+  writeFileSync(settleFolder(h), 'a file where the queue folder goes\n');
+  const ran = await runInProcess(h, app, 'task', 'retire', 'fix-login');
+  assert.deepEqual(settleLines(ok(ran)), ['settle-thread T-1']);
+  assert.match(ran.stderr, /could not queue the settle of the T3 thread T-1/);
+  const lines = logLines(h).filter((line) => line.includes('T-1'));
+  assert.equal(lines.length, 1, logLines(h).join('\n'));
+  assert.match(lines[0] ?? '', /^\d{4}-\d{2}-\d{2}T[\d:.]+Z\t.*could not queue/i);
+});
+
+test('ledger retire queues nothing for a ledger with no thread, or one whose thread another active task of the repo records', async (t) => {
+  const { h, app, addTask } = setup(t);
+  addTask({ slug: 'no-thread' });
+  withLocation(addTask({ slug: 'fix-login' }), '- thread: T-1');
+  withLocation(addTask({ slug: 'next-up' }), '- thread: T-1');
+  ok(await runInProcess(h, app, 'task', 'retire', 'no-thread'));
+  ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'));
+  assert.deepEqual(queued(h), []);
+});
+
+test('each retire appends an entry of its own to the settle queue, with a nonce no other entry has', async (t) => {
+  const { h, app, addTask } = setup(t);
+  withLocation(addTask({ slug: 'fix-login' }), '- thread: T-1');
+  withLocation(addTask({ slug: 'next-up' }), '- thread: T-2');
+  ok(await runInProcess(h, app, 'task', 'retire', 'fix-login'));
+  ok(await runInProcess(h, app, 'task', 'retire', 'next-up'));
+  const entries = queued(h);
+  assert.deepEqual(entries.map(withoutNonce), [{ thread: 'T-1' }, { thread: 'T-2' }]);
+  assert.notEqual(entries[0]?.nonce, entries[1]?.nonce);
 });
 
 test('ledger retire only warns when the parent named in the ledger is not found', async (t) => {
