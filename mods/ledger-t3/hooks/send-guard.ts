@@ -3,9 +3,7 @@
 import { holdsStartId } from './dispatch'
 import { runsT3ThreadMessage, t3ThreadMessages } from './shell'
 import { isRecord } from './t3'
-
-/** The note T3 Code puts before a message an agent sent: one `[T3 Code: …]` line and one blank line (LLP 0004, "T3's note"). */
-const T3_NOTE = /^\[T3 Code: [^\r\n]*\]\r?\n[ \t]*\r?\n/
+import { withoutT3Note } from './t3-note'
 
 const TASK = String.raw`[A-Za-z0-9_][A-Za-z0-9._-]*(?:@\S+)?`
 
@@ -24,7 +22,7 @@ const MAILBOX_LINE = /^[ \t]*#mailbox:\S*[ \t]*$/m
 
 /** Whether `message`'s first line, after at most one T3 note, is a start command. */
 function opensWithStartCommand(message: string): boolean {
-  const first = message.replace(T3_NOTE, '').trimStart().split(/\r?\n/, 1)[0]?.trimEnd() ?? ''
+  const first = withoutT3Note(message).trimStart().split(/\r?\n/, 1)[0]?.trimEnd() ?? ''
   return START_COMMANDS.some(command => command.test(first))
 }
 

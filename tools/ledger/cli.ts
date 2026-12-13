@@ -28,7 +28,8 @@ import { KINDS, STAGES } from './kinds.js';
 import { hostsText, listedHosts } from './hosts.js';
 import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type PaintLabels } from './labels.js';
 import { limitLockWaits } from './lock.js';
-import { pickUpStarts, serveMailbox } from './mailbox-pickup.js';
+import { pickUpSends, pickUpStarts, serveMailbox } from './mailbox-pickup.js';
+import { receiveMailboxMessage } from './mailbox-receipt.js';
 import { addMeterEvent, askedEvent, meteredText, meterTarget, sessionEvent, type Asked, type SessionOptions } from './meter.js';
 import type { MeterEvent } from './meter-log.js';
 import { markQuestion, openedAt, questionText } from './question.js';
@@ -1651,22 +1652,37 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       if (json) printJson({ changed });
     });
 
-  program
+  const mailbox = program
     .command('mailbox', { hidden: true })
-    .description('The store mailbox of LLP 0004, which ledger serve runs.')
+    .description('The store mailbox of LLP 0004, which ledger serve and the prompt hook run.');
+  mailbox
     .command('pickup')
     .description(
-      'Carry out each start request for this machine that has no final result yet, as of the last pull: check it, add its project to T3, and open its thread at most once, then write and push its result. With git storage and "mailboxWriters" on only; otherwise it writes and starts nothing. ledger serve runs it after each pull.',
+      'Carry out each start or send request for this machine that has no final result yet, as of the last pull: check it; for a start, add its project to T3 and open its thread at most once; for a send, deliver its message at most once in each attempt, and try a refused one again, up to 3 attempts. Then write and push its result. With git storage and "mailboxWriters" on only; otherwise it writes, starts and sends nothing. ledger serve runs it after each pull.',
     )
     .option('--json', 'print one JSON object: {"ok":true,"picked":[...]}, each with "id", "from", "text", and "wrote" and "published", or "left"')
     .action(() => {
-      const picked = pickUpStarts(context, { t3: t3Client });
-      if (!Array.isArray(picked)) {
-        const none = `No start request was picked up: ${picked.kind === 'off' ? '"mailboxWriters" is off' : 'only git storage has a mailbox'}.`;
+      const starts = pickUpStarts(context, { t3: t3Client });
+      if (!Array.isArray(starts)) {
+        const none = `No request was picked up: ${starts.kind === 'off' ? '"mailboxWriters" is off' : 'only git storage has a mailbox'}.`;
         return json ? printJson({ picked: [], none }) : print(none);
       }
+      const sends = pickUpSends(context, { t3: t3Client });
+      const picked = [...starts, ...(Array.isArray(sends) ? sends : [])];
       if (json) printJson({ picked });
       else picked.forEach(({ text }) => print(text));
+    });
+  mailbox
+    .command('receive')
+    .description(
+      'Mark a mailbox message as received on this machine, with an empty file in ~/.claude/ledger-mailbox/received named by its id, and say whether it was new or seen before. The prompt hook runs it for a prompt whose last line is #mailbox:<id>, and drops the prompt when the message was seen. Exits 0 for new and for seen; exits 1 when the id is no mailbox id or the mark cannot be written.',
+    )
+    .argument('<id>', 'the id of the #mailbox: line')
+    .option('--json', 'print one JSON object: {"ok":true,"id":"...","receipt":"new"} or "seen", or {"ok":false,"error":"..."}')
+    .action((id: string) => {
+      const receipt = receiveMailboxMessage(home, id);
+      if (json) printJson({ id, receipt });
+      else print(receipt === 'new' ? `Mailbox message ${id} is new on this machine.` : `Mailbox message ${id} was seen before on this machine.`);
     });
 
   const worktrees = program

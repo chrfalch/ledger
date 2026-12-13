@@ -23,6 +23,7 @@ import {
   isGoArgs,
   isNewSlug,
   lookupFailedMessage,
+  mailboxReceipt,
   midTurnClearPointReminder,
   needsOperatorLine,
   newThreadMixMessage,
@@ -46,6 +47,7 @@ import {
   retireHint,
   ROOT_USAGE,
   SCAN_DROPPED,
+  secondDeliveryMessage,
   skillFailedMessage,
   slugExpectedMessage,
   startAsksMessage,
@@ -716,6 +718,15 @@ async function takeClearPoint($: EngineInterface): Promise<number | undefined> {
   return value.pending
 }
 
+/**
+ * Whether `ledger mailbox receive` found mailbox message `id` seen before on this host. Any other answer, a failure
+ * included, counts as a first delivery, as a duplicate costs less than a lost message.
+ */
+async function seenBefore($: EngineInterface, id: string): Promise<boolean> {
+  const answer = await ledgerJson<{ receipt: unknown }>($, ['mailbox', 'receive', id], METER_TIMEOUT_MS)
+  return answer.ok && answer.receipt === 'seen'
+}
+
 /** The first line a host puts on a message that another session's agent sent, such as `[<host>: the agent in … sent this message, not the user.]`. */
 const AGENT_RELAY = /^\[[^\]:]+: the agent in .* sent this message, not the user\.\]$/
 
@@ -1333,7 +1344,11 @@ export const register: Register = (on, options) => {
 
   // The claim line and the offer reach the model as context beside the prompt, which the operator does not see. A slash
   // command's turn has its own instructions, so the offer waits for the next plain prompt.
+  // A mailbox send may be delivered twice (LLP 0004, "Sends"), so the receipt drops the second before this hook acts on it.
+  // It reads only the last line, so T3's note line before the text needs no removal here.
   on('prompt.submit', async ($, e, next) => {
+    const id = mailboxReceipt(e.text)
+    if (id !== undefined && (await seenBefore($, id))) return { drop: secondDeliveryMessage(id) }
     if (e.command !== undefined) return next(e)
     const go = goPrompt(e.text)
     const claim = go === undefined ? undefined : await goAtPrompt($, go).catch((error): ClaimLine => ({ text: notStartedMessage(go.name, message(error)), asks: false }))
