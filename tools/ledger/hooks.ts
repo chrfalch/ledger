@@ -28,6 +28,7 @@ import { keyAndAliases, type LedgerStore } from './store.js';
 import { activeTask, activeTasks, archivedTasks, inRepo, storedTasks, type Task } from './tasks.js';
 import { noteThisHost } from './this-host.js';
 import { plural } from './views.js';
+import { waitsFinder } from './waiting.js';
 import type { Context } from './write.js';
 
 // @ref LLP 0000#hooks — the four events, their registration in settings.policy.json, and why a failed hook allows the call.
@@ -176,7 +177,8 @@ function awarenessText(input: HookInput, context: HookContext, found: SessionLed
       location.claim && otherClaim(location.claim, input.sessionId || undefined, (clock ??= claimClock(context.paths.home)));
     return sessionReport(found, tasks, heldElsewhere, checked, squares(context.store), name);
   }
-  return main === undefined ? undefined : openTreesReport(tasks, main, checked, squares(context.store), name);
+  if (main === undefined) return undefined;
+  return openTreesReport(tasks, main, checked, squares(context.store), name, waitsFinder(tasks, claimClock(context.paths.home)));
 }
 
 /**

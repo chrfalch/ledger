@@ -23,8 +23,8 @@ export const LONG_TIMEOUT_MS = 600_000
 
 /**
  * A `--json` answer of bin/ledger: the fields of `{"ok":true,...}`, or the error of `{"ok":false,...}` with its code when it
- * names one. `unanswered` marks an error that is no answer of bin/ledger, as when it timed out or printed no JSON: what it
- * did, if anything, is unknown.
+ * names one. `unanswered` marks an error that is no answer of bin/ledger, as when it timed out, printed no JSON, or exited
+ * non-zero after `{"ok":true,...}`: what it did, if anything, is unknown.
  */
 /** `needsOperator`: the command exited 6, as a person must act before it can work. */
 export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string; code?: string; unanswered?: true; needsOperator?: true }
@@ -48,10 +48,11 @@ export async function ledgerJson<T>($: EngineInterface, args: string[], timeoutM
     const cwd = await $.session.cwd()
     const here = await runFolder($, cwd)
     if (here === undefined) return { ok: false, error: `bin/ledger ${args[0]} did not run: no folder was found at ${cwd} or above it.` }
-    const { stdout } = await $.process.run([`${$.plugin.root}/../../bin/ledger`, ...args, '--json'], { cwd: here, timeoutMs })
+    const { exitCode, stdout } = await $.process.run([`${$.plugin.root}/../../bin/ledger`, ...args, '--json'], { cwd: here, timeoutMs })
     const answer: unknown = JSON.parse(stdout)
     if (typeof answer !== 'object' || answer === null || !('ok' in answer)) return { ok: false, error: `bin/ledger ${args[0]} printed no JSON object.`, unanswered: true }
-    if (answer.ok === true) return answer as Answer<T>
+    // bin/ledger exits 0 with every {"ok":true}: a run that exits otherwise, as one killed after it printed, gave no answer to trust.
+    if (answer.ok === true) return exitCode === 0 ? (answer as Answer<T>) : { ok: false, error: `bin/ledger ${args[0]} exited ${exitCode} after it printed its answer.`, unanswered: true }
     const error = 'error' in answer ? String(answer.error) : 'unknown error'
     return {
       ok: false,

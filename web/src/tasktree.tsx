@@ -3,7 +3,7 @@ import type { BoardTask, TaskBoard } from '../../tools/ledger/board.ts';
 import { cardState, childState } from './cardstate.ts';
 import { labelShown, type LabelFilter } from './labelfilter.ts';
 import { columnShown, type StatusFilter } from './statusfilter.ts';
-import { DesignRefLink, LabelFilterBar, LabelTag, PrTag, QuestionTag, repoLabel, StatusFilterBar, ThreadTag } from './taskboard.tsx';
+import { DesignRefLink, LabelFilterBar, LabelTag, PrTag, QuestionTag, repoLabel, StatusFilterBar, ThreadTag, WaitTag } from './taskboard.tsx';
 import { taskTree, type TreeEntry } from './tree.ts';
 
 interface Props {
@@ -101,6 +101,7 @@ export function TaskTreeView({ board, selected, onSelect, filter, onFilter, labe
             <code className="task-slug">{task.slug}</code>
             <span className="muted small">{task.status}</span>
             <QuestionTag task={task} />
+            <WaitTag waiting={task.waiting} />
             {task.labels?.map((label) => <LabelTag key={label} label={label} colours={board.labelColours} />)}
             {task.pr && <PrTag pr={task.pr} />}
             <ThreadTag task={task} />

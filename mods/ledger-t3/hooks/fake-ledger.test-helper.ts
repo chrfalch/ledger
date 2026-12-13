@@ -25,6 +25,18 @@ export function session(folder: string, own?: ReturnType<typeof task>, others: R
 
 export const sessionAt = (folder: string): string => `session ${folder} --json`
 
+/** The `ledger task title` that ledger-t3 runs for the T3 thread `thread` on `environment`. */
+export const titleAt = (thread: string, environment: string): string => `task title --thread ${thread} --environment ${environment} --json`
+
+/**
+ * Its answer for the one live task `slug` whose ledger records the thread, in the shape tests/ledger-waiting-surfaces.test.ts
+ * pins on the real command: the title the thread shows, and the tasks it waits on.
+ */
+export const titled = (slug: string, title: string, waits: object[] = []): Reply => done({ slug, title, waits })
+
+/** Its answer for a thread that no task, or more than one, records. */
+export const UNTITLED: Reply = done({ slug: null })
+
 /** `ledger task arrive|start … --json` that carried `slug` on in this session, in its worktree. */
 export const arrived = (slug: string, status: 'arrived' | 'in-place' = 'arrived'): Reply => done({ status, slug, repo: 'repo', worktree: worktreeOf(slug) })
 
@@ -270,11 +282,15 @@ export const MCP_TOOL_HOOKS: { name: string; tier: 'user'; register: Register } 
 /**
  * The engine around the two mods. `replies` are keyed by the arguments after bin/ledger, joined by spaces; any other call
  * is refused. `events` records, in order, each /clear, /rename, prompt submit and ui.log line, and each T3 thread rename as
- * `t3: <title>`. `organized` records each T3 settle or unsettle, as `settle <threadId>`, or the bare action for the calling
- * thread. `armed` records each arm the ledger mod writes, and `completed` each arm it completes at a turn end, as ledger-t3
+ * `t3: <title>` for the calling thread, or as `t3 <threadId>: <title>`, with `@<environmentId>` when the rename names one,
+ * for a thread it names. `titles` holds the title T3 shows for each thread, which t3_thread_read answers and each rename
+ * that works changes: by its id, `<id>@<environmentId>` for a thread named with its environment, and the calling thread
+ * under `thread`; a thread it holds no title for is one T3 does not know. `organized` records each T3 settle or unsettle, as
+ * `settle <threadId>`, or the bare action for the calling thread. `armed` records each arm the ledger mod writes, and `completed` each arm it completes at a turn end, as ledger-t3
  * hands it on; `clearApprovals` each value the ledger mod writes to `clearApproved`. With no `t3`, the session runs outside
  * T3 Code: there is no t3-code server to call. In T3, t3_thread_list names `thread`, THREAD unless given, as the calling
- * thread, and answers with an error where `t3` fails. A mod's own
+ * thread, and answers with an error where `t3` fails; with `here` and no `machines`, t3_environment_links names `here` as
+ * this machine's environment, with no links. A mod's own
  * t3_thread_send is refused unless `send` says T3 queues it or answers it with an error. `machines` gives
  * the linked T3 environments the t3-code server answers with; `t3Calls` records those calls, `mcpCalls` every MCP call, to
  * any server, answered or denied, `launches` each launch, and `sends` each t3_thread_send, which never answers with
@@ -282,7 +298,7 @@ export const MCP_TOOL_HOOKS: { name: string; tier: 'user'; register: Register } 
  * `files` are the files fs.read and fs.exists find, by path, which fs.stat calls files and fs.write writes. `missing` are folders
  * fs.stat does not find, where no process starts and no file is written. `folderKind` is the kind fs.stat answers for any
  * other path; 'directory' unless given. With `home`, env.get answers it for HOME. With `cwdRefused`, session.cwd is
- * refused with that error.
+ * refused with that error; with `cwdHangs` it never answers.
  * `failState` names the ledger-t3 state keys whose write of a value, not of null, is refused.
  */
 export function world(
@@ -302,6 +318,9 @@ export function world(
     failState = [],
     home,
     cwdRefused,
+    cwdHangs,
+    here,
+    titles = {},
   }: {
     cwd: string
     t3?: 'renames' | 'fails'
@@ -316,6 +335,9 @@ export function world(
     failState?: string[]
     home?: string
     cwdRefused?: string
+    cwdHangs?: boolean
+    here?: string
+    titles?: Record<string, string>
   },
 ) {
   let cwd = startCwd
@@ -334,12 +356,19 @@ export function world(
   const sends: Record<string, unknown>[] = []
   const skills: { skill: string; args?: string }[] = []
   const reminders: string[] = []
+  const holds = new Map<string, Promise<void>>()
   let markdown: { command: string; args?: string } | undefined
   let worktreeAnswer: { deny?: string; isError?: true } = {}
   let questionAnswer: { answers: Record<string, string> } = { answers: {} }
   let beforeAnswer: (() => Promise<void>) | undefined
 
-  on('session.cwd', async () => (cwdRefused === undefined ? { value: cwd } : { deny: cwdRefused }))
+  const titleKey = ({ threadId, environmentId }: Record<string, unknown>): string =>
+    typeof threadId !== 'string' ? String(thread) : typeof environmentId === 'string' ? `${threadId}@${environmentId}` : threadId
+
+  on('session.cwd', async () => {
+    if (cwdHangs === true) await new Promise<never>(() => {})
+    return cwdRefused === undefined ? { value: cwd } : { deny: cwdRefused }
+  })
   on('session.id', async () => ({ value: sessionId }))
   on('session.start', async (_, e) => ({ cwd: e.cwd }))
   on('process.run', async (_, e) => {
@@ -351,7 +380,11 @@ export function world(
     calls.push(args)
     timeouts[args.join(' ')] = e.init?.timeoutMs
     const liveFallback = args.length === 4 && args[0] === 'dispatch' && args[1] === 'live' && args[3] === '--json' ? replies['dispatch live *'] : undefined
-    return replies[args.join(' ')] ?? liveFallback ?? { deny: `no reply for: ledger ${args.join(' ')}` }
+    const reply = replies[args.join(' ')] ?? liveFallback ?? { deny: `no reply for: ledger ${args.join(' ')}` }
+    const held = holds.get(args.join(' '))
+    holds.delete(args.join(' '))
+    await held
+    return reply
   })
   on('state.set', async (_, e, next) => {
     if (e.plugin === 'ledger-t3' && failState.includes(e.key) && e.value !== null) return { deny: `state ${e.key} is down` }
@@ -419,6 +452,16 @@ export function world(
       sends.push(e.args)
       if (sendHangs) return new Promise<never>(() => {})
     }
+    if (e.tool === 't3_environment_links' && machines === undefined && here !== undefined) {
+      const links = { environmentId: here, links: [] }
+      return { value: { content: [{ type: 'text', text: JSON.stringify(links) }], structuredContent: links, isError: false } }
+    }
+    if (e.tool === 't3_thread_read') {
+      const title = titles[titleKey(e.args)]
+      if (title === undefined) return { value: { content: [{ type: 'text', text: JSON.stringify({ code: 'not_found', message: 'no such thread' }) }], isError: true } }
+      const read = { thread: { threadId: e.args.threadId, title }, recentRuns: [], items: [], nextPosition: null, hasMore: false }
+      return { value: { content: [{ type: 'text', text: JSON.stringify(read) }], structuredContent: read, isError: false } }
+    }
     if (machines !== undefined && MACHINE_TOOLS.has(e.tool)) {
       t3Calls.push({ tool: e.tool, args: e.args })
       if (e.tool === 't3_thread_launch') launches.push(e.args)
@@ -438,8 +481,11 @@ export function world(
       const structured = typeof send === 'object' && send.structuredContent !== undefined ? { structuredContent: send.structuredContent } : {}
       return { value: { content, ...structured, isError: send !== 'queues' } }
     }
-    if (e.tool !== 't3_thread_update' || e.args.action !== 'rename' || 'threadId' in e.args) return { deny: `unexpected T3 call: ${e.tool} ${JSON.stringify(e.args)}` }
-    events.push(`t3: ${e.args.title}`)
+    if (e.tool !== 't3_thread_update' || e.args.action !== 'rename') return { deny: `unexpected T3 call: ${e.tool} ${JSON.stringify(e.args)}` }
+    const { threadId, environmentId } = e.args
+    const other = typeof threadId === 'string' ? ` ${threadId}${typeof environmentId === 'string' ? `@${environmentId}` : ''}` : ''
+    events.push(`t3${other}: ${e.args.title}`)
+    if (t3 !== 'fails') titles[titleKey(e.args)] = String(e.args.title)
     return { value: { content: [], isError: t3 === 'fails' } }
   })
   on('ui.log', async (_, e) => {
@@ -467,6 +513,19 @@ export function world(
     skills,
     /** Each context block a prompt submit carried for the model. */
     reminders,
+    titles,
+    /**
+     * Waits for the work the hooks go on with after they return, as the thread titles: until no process and no MCP call
+     * has come for a few turns of the event loop. The fakes answer at once, so a turn holds many calls.
+     */
+    settled: async () => {
+      for (let quiet = 0, seen = -1; quiet < 3; ) {
+        await new Promise(resolve => setTimeout(resolve, 0))
+        const now = runs.length + mcpCalls.length
+        quiet = now === seen ? quiet + 1 : 0
+        seen = now
+      }
+    },
     markdown: () => markdown,
     answerEnterWorktree: (answer: typeof worktreeAnswer) => {
       worktreeAnswer = answer
@@ -488,6 +547,12 @@ export function world(
     },
     reply: (args: string, reply: Reply) => {
       replies[args] = reply
+    },
+    /** Holds the next `bin/ledger <args>`, answered as the store was when it ran, until the returned function lets it go. */
+    hold: (args: string): (() => void) => {
+      let release = () => {}
+      holds.set(args, new Promise<void>(resolve => (release = resolve)))
+      return () => release()
     },
   }
 }

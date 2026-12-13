@@ -23,13 +23,15 @@ const isSession = (answer: unknown): answer is Session =>
 
 /**
  * The ledgers a session in `folder` works on, or in the nearest folder above it when it is gone or no folder; undefined
- * when no such folder is found, or bin/ledger, which sits beside the mods, failed.
+ * when no such folder is found, or bin/ledger, which sits beside the mods, failed: a run that exits other than 0, as one
+ * killed after it printed, gave no answer to trust. With no `timeoutMs`, it may take the default time.
  */
-export async function readSession($: EngineInterface, folder: string): Promise<Session | undefined> {
+export async function readSession($: EngineInterface, folder: string, timeoutMs?: number): Promise<Session | undefined> {
   try {
     const here = await runFolder($, folder)
     if (here === undefined) return undefined
-    const { stdout } = await $.process.run([`${$.plugin.root}/../../bin/ledger`, 'session', here, '--json'], { cwd: here })
+    const { exitCode, stdout } = await $.process.run([`${$.plugin.root}/../../bin/ledger`, 'session', here, '--json'], { cwd: here, timeoutMs })
+    if (exitCode !== 0) return undefined
     const answer: unknown = JSON.parse(stdout)
     return isSession(answer) ? answer : undefined
   } catch {

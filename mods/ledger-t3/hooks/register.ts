@@ -55,7 +55,7 @@ import {
 } from './instructions'
 import { readSession, type Session } from './session'
 import { carriesStart, fieldOfEach, scriptCarriesStart } from './send-guard'
-import { isLedgerRetire, runsDispatchPick, runsLedgerRetire, runsLedgerTaskPr } from './shell'
+import { endedByScript, endedTask, isLedgerClaim, isLedgerRetire, runsDispatchPick, runsLedgerRetire, runsLedgerTaskPr, type NamedTask } from './shell'
 import { statusText } from './status'
 import {
   currentT3ThreadId,
@@ -64,13 +64,11 @@ import {
   liveFileFresh,
   queueInFreshT3Run,
   readLiveMachines,
-  renameT3Thread,
   sendToT3Thread,
   settleT3Thread,
   unsettleT3Thread,
 } from './t3'
-
-const threadTitle = { plugin: 'ledger-t3', key: 'threadTitle' } as const
+import { sessionWithin, startedByOf, within, titleOwnThreadLater, titleStartedByLater, titleThreadLater, titleThreadsLater } from './title'
 
 // The ledger mod's state, which this mod reads and may not write. The ledger mod's types describe it as the add-on contract.
 const ledgerArmed = { plugin: 'ledger', key: 'armed' } as const
@@ -139,41 +137,22 @@ async function appendTrace($: EngineInterface, line: string): Promise<void> {
 
 const TRACE_LINES = 1000
 
-/**
- * Gives the session's T3 Code thread `title`, once per session and title. A rename that fails, or a session outside T3
- * Code, leaves the title to a later turn end. Unlike /rename, it may run while a turn waits on a hook, so the thread can
- * follow the task as soon as the session takes one.
- */
-async function titleThread($: EngineInterface, title: string): Promise<void> {
-  try {
-    const sessionId = await $.session.id()
-    const { value: last } = await $.state.get(threadTitle)
-    if (last?.sessionId === sessionId && last.title === title && last.renamed) return
-    await $.state.set(threadTitle, { sessionId, title, renamed: await renameT3Thread($, title) })
-  } catch {}
+/** The title the ledger mod last gave this session, which the thread follows. */
+async function followedTitle($: EngineInterface): Promise<string | undefined> {
+  const { value } = await $.state.get(ledgerTitled)
+  return value && value.sessionId === (await $.session.id()) ? value.title : undefined
 }
 
 /**
- * Gives the thread the title the ledger mod last gave this session. The mod writes a title only when it changes, but the
- * thread may have taken another since, from a `go <slug>` prompt or EnterWorktree, or its rename may have failed.
+ * The title of the task `slug` that the session claimed, as the session lists it, or else the main checkout, as a linked
+ * worktree's session lists only its own task; the bare slug when neither lists it.
  */
-async function followSessionTitle($: EngineInterface): Promise<void> {
-  try {
-    const { value } = await $.state.get(ledgerTitled)
-    if (value && value.sessionId === (await $.session.id())) await titleThread($, value.title)
-  } catch {}
-}
-
-/**
- * A linked worktree's session lists only its own task, so a task claimed from there is looked up in the main checkout.
- * The thread gets the bare slug when neither lists it.
- */
-async function titleClaimedThread($: EngineInterface, slug: string): Promise<void> {
+async function claimedTitle($: EngineInterface, slug: string): Promise<string> {
   const listed = (session: Session | undefined) => session?.ledgers.find(ledger => ledger.slug === slug)?.title
-  const here = await readSession($, await $.session.cwd())
+  const here = await sessionWithin($, await $.session.cwd())
   let title = listed(here)
-  if (title === undefined && here?.main !== undefined && here.main !== here.folder) title = listed(await readSession($, here.main))
-  await titleThread($, title ?? slug)
+  if (title === undefined && here?.main !== undefined && here.main !== here.folder) title = listed(await sessionWithin($, here.main))
+  return title ?? slug
 }
 
 type Questions = Parameters<typeof childQuestionMessage>[3]
@@ -298,6 +277,26 @@ async function settleRetiredThreads($: EngineInterface, stdout: string): Promise
   }
 }
 
+/** The line `ledger task claim` prints when it claims a task, as it does only with exit 0. */
+const CLAIMED = /^(?:claimed|took over) (\S+)(?: from session \S+)?$/
+
+/**
+ * The task a claim run in `folder` claimed: in the worktree its answer names, where the task goes on in this session, or
+ * else in `folder` for `ledger task claim`, which names no worktree, by its answer or the line it prints.
+ */
+function claimedTask(stdout: string, folder: string): NamedTask | undefined {
+  const [, printed] = CLAIMED.exec(stdout.trim()) ?? []
+  if (printed !== undefined) return { folder, slug: printed }
+  try {
+    const { slug, worktree, claim } = JSON.parse(stdout) as { slug?: unknown; worktree?: unknown; claim?: unknown }
+    if (typeof slug !== 'string' || slug === '') return undefined
+    if (typeof worktree === 'string' && worktree !== '') return { folder: worktree, slug }
+    return claim === undefined ? undefined : { folder, slug }
+  } catch {
+    return undefined
+  }
+}
+
 const RECORDED_PR = /^Recorded PR (\S+) on (\S+); the task is waiting\.$/m
 
 /** The PR and task that `ledger task pr` recorded, from the line it prints. */
@@ -369,12 +368,13 @@ const currentArm = ($: EngineInterface): Promise<{ arm: Arm | undefined } | { er
 
 export const register: Register = on => {
   // A claim at a `go <slug>` prompt, before the prompt goes on: a thread settled by a retire becomes active again, and
-  // takes the claimed task's title.
+  // takes the claimed task's title once the prompt has gone on.
   on('state.set', { plugin: 'ledger', key: 'claimedTask' }, async ($, e, next) => {
     const written = await next(e)
     if (e.value) {
+      const { slug } = e.value
       await unsettleT3Thread($)
-      await titleClaimedThread($, e.value.slug)
+      titleOwnThreadLater($, () => claimedTitle($, slug))
     }
     return written
   })
@@ -432,14 +432,26 @@ export const register: Register = on => {
   on('tool.call', { tool: 'EnterWorktree' }, async ($, e, next) => {
     const entered = await next(e)
     if (e.agentId !== undefined || entered.deny !== undefined || entered.isError === true) return entered
-    const session = await readSession($, await $.session.cwd())
-    if (session?.title !== undefined) await titleThread($, session.title)
+    titleOwnThreadLater($, async () => (await sessionWithin($, await $.session.cwd()))?.title)
     return entered
   }).catch(async ($, e, next) => next(e))
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const ran = await next(e)
     if (ran.deny === undefined && ran.isError !== true && runsLedgerRetire(e.command)) await settleRetiredThreads($, ran.result?.stdout ?? '')
+    return ran
+  }).catch(async ($, e, next) => next(e))
+
+  // A retire removes the task's worktree and archives its ledger, so the thread that started each task a script ends is
+  // read before the script runs, and retitled once it has ended the wait.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    if (!/\b(retire|abandon|park)\b/.test(e.command)) return next(e)
+    const folder = await within($, () => $.session.cwd()).catch(() => undefined)
+    if (folder === undefined) return next(e)
+    const ended = endedByScript(e.command, folder)
+    const startedBy = await Promise.all(ended.map(task => startedByOf($, task)))
+    const ran = await next(e)
+    for (const at of startedBy) if (at !== undefined) titleThreadLater($, at)
     return ran
   }).catch(async ($, e, next) => next(e))
 
@@ -453,21 +465,34 @@ export const register: Register = on => {
     return { ...ran, context: [...(ran.context ?? []), prWatchInstruction(recorded.url)] }
   }).catch(async ($, e, next) => next(e))
 
-  // /ledger:retire, typed or through the Skill tool, runs bin/ledger itself; only a retire that exited 0 settles.
+  // /ledger:retire, typed or through the Skill tool, runs bin/ledger itself; only a retire that exited 0 settles. The
+  // thread that started a task is read before a retire, abandon or park ends it, as on Bash. A claim makes that thread
+  // wait on the task, which the session may enter only later, so the task is looked up in the worktree the claim names,
+  // or else in the folder it ran in.
   on('process.run', async ($, e, next) => {
+    const folder = e.init?.cwd ?? (await within($, () => $.session.cwd()).catch(() => undefined))
+    const ended = folder === undefined ? undefined : endedTask(e.argv, folder)
+    const startedBy = ended === undefined ? undefined : await startedByOf($, ended)
     const ran = await next(e)
     const result = 'value' in ran ? ran.value : undefined
     if (result?.exitCode === 0 && isLedgerRetire(e.argv)) await settleRetiredThreads($, result.stdout)
+    if (startedBy !== undefined) titleThreadLater($, startedBy)
+    const claimed = folder !== undefined && result?.exitCode === 0 && isLedgerClaim(e.argv) ? claimedTask(result.stdout, folder) : undefined
+    if (claimed !== undefined) titleStartedByLater($, claimed)
     return ran
   })
 
-  // The ledger mod names the session at a turn end that does not clear, and the thread takes the same title then. The
-  // main session's picks of a machine end with every turn, also one that this hook leaves to the ledger mod.
+  // The ledger mod names the session at a turn end that does not clear, and a session that knows no T3 thread of its own
+  // gives the calling thread the same title then. The main session's picks of a machine end with every turn, also one
+  // that this hook leaves to the ledger mod. Every turn end, however it ended, retitles a parent's thread with its waits
+  // as they stand.
   on('turn.complete', async ($, e, next) => {
-    if (e.agentId === undefined) await forgetPicks($)
-    if (e.agentId !== undefined || e.reason !== 'answer' || (await armed($))) return next(e)
+    if (e.agentId !== undefined) return next(e)
+    await forgetPicks($)
+    const follows = e.reason === 'answer' && !(await armed($))
     const completed = await next(e)
-    await followSessionTitle($)
+    if (follows) titleOwnThreadLater($, () => followedTitle($))
+    titleThreadsLater($)
     return completed
   }).catch(async ($, e, next) => next(e))
 
@@ -683,12 +708,15 @@ export const register: Register = on => {
   // T3 delivers a launch on another machine, or the parent's reply to a relayed question, as a plain prompt after its
   // relay line, which only the model can act on. T3 writes that line, not the model, so the parent's relayed pick of the
   // clear point may approve /ledger:next. A launch of quick work marks the session, so that it does the work itself.
+  // Every prompt retitles the threads as a turn end does: a parent wakes to a prompt once a child has ended.
   on('prompt.submit', async ($, e, next) => {
     const clear = await takeRelayedClear($, e.text).catch(() => undefined)
     if (e.command === undefined) await noteQuickThread($, e.text).catch(() => undefined)
     const relayed = e.command === undefined ? relayedHere(e.text) : undefined
     const here = relayed === undefined ? undefined : await approveRelayedHere($, relayed)
     const lines = [clear, here].filter(line => line !== undefined)
-    return next(lines.length === 0 ? e : { ...e, context: [...(e.context ?? []), ...lines] })
+    const submitted = await next(lines.length === 0 ? e : { ...e, context: [...(e.context ?? []), ...lines] })
+    titleThreadsLater($)
+    return submitted
   }).catch(async ($, e, next) => next(e))
 }

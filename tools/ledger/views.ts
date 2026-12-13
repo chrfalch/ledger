@@ -32,6 +32,24 @@ export const plural = (count: number, one: string, many = `${one}s`): string => 
 
 export const progressText = ({ started, open }: ParentProgress): string => `in progress (${started} of ${plural(open, 'open child', 'open children')} started)`;
 
+/**
+ * A task below a parent that the parent's thread waits on: the task's thread, short; its slug; and what it is doing. It
+ * is here, not in waiting.ts, so that the views can write one without importing what finds it, which imports them.
+ */
+export type Wait = { thread: string; task: string; reason: string };
+
+/** What the views of a task are given to show its waits by; this one finds none. */
+export type WaitsOf = (task: Task) => Wait[];
+export const noWaits: WaitsOf = () => [];
+
+export const formatWait = ({ thread, task, reason }: Wait): string => `⏳ waiting for ${thread}/${task} doing ${reason}`;
+
+export const waitsText = (waits: readonly Wait[]): string => waits.map(formatWait).join('; ');
+
+/** The first wait and how many more, for a surface with room for one. */
+export const firstWaitText = ([first, ...more]: readonly Wait[]): string =>
+  first === undefined ? '' : `${formatWait(first)}${more.length === 0 ? '' : ` +${more.length}`}`;
+
 /** `a`, `a and b`, `a, b and c`. */
 export const joined = (parts: string[]): string => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`);
 
@@ -85,9 +103,19 @@ const nestedName = (slug: string, depth: number): string => (depth === 0 ? slug 
  * `tasks` as a table; `all` is every known task, retired ones too, which the children of a parent are found among. `copies`
  * gives the archive copy of each backlog task that is a leftover copy of a retired task. A task on one of the
  * `offlineHosts` adds host offline to its status, and one whose start ran out before it arrived, as `startExpired` tells
- * (isReleasedStart), adds start expired.
+ * (isReleasedStart), adds start expired. A parent that waits on a task below it shows its waits in place of its next step,
+ * which it cannot take while it waits.
  */
-export function listView(tasks: Task[], all: Task[], paint: PaintLabels, startExpired: (task: Task) => boolean, copies: ReadonlyMap<Task, Task> = new Map(), offlineHosts: ReadonlySet<string> = new Set(), name: TaskNamer = plainName): string {
+export function listView(
+  tasks: Task[],
+  all: Task[],
+  paint: PaintLabels,
+  startExpired: (task: Task) => boolean,
+  copies: ReadonlyMap<Task, Task> = new Map(),
+  offlineHosts: ReadonlySet<string> = new Set(),
+  name: TaskNamer = plainName,
+  waitsOf: WaitsOf = noWaits,
+): string {
   if (tasks.length === 0) return 'No live tasks. Retired tasks are listed by: ledger task archive';
   const progress = new Map(
     tasks.flatMap((task) => {
@@ -110,7 +138,11 @@ export function listView(tasks: Task[], all: Task[], paint: PaintLabels, startEx
   const status = (task: Task): string => `${placed(task)}${startExpired(task) ? ' — start expired' : ''}`;
   // The store knows the mains of other machines; git still knows a main here that only retired tasks name.
   const stored = storedRepoOf(all);
-  const rows = familyOrder(tasks, (main) => stored(main) ?? repoKey(main)).map(({ task, depth }) => [repoLabel(task.repo), withLabels(nestedName(name(task.slug, keyOf(task)), depth), task.ledger.location.labels, paint), status(task), parentCell(task, name), localDate(task.mtimeMs), truncate(task.ledger.next)]);
+  const nextCell = (task: Task): string => {
+    const waits = waitsOf(task);
+    return waits.length === 0 ? truncate(task.ledger.next) : waitsText(waits);
+  };
+  const rows = familyOrder(tasks, (main) => stored(main) ?? repoKey(main)).map(({ task, depth }) => [repoLabel(task.repo), withLabels(nestedName(name(task.slug, keyOf(task)), depth), task.ledger.location.labels, paint), status(task), parentCell(task, name), localDate(task.mtimeMs), nextCell(task)]);
   const leftovers = tasks.flatMap((task) => {
     const copy = copies.get(task);
     return copy === undefined ? [] : [`† ${name(task.slug, keyOf(task))} is a leftover copy of the retired task ${copy.name}. Delete it with: ledger task discard ${task.slug}`];
@@ -145,7 +177,7 @@ export function archiveView(rows: ArchiveRow[], repo: string | undefined, term: 
 /** A child in another repo is named `<slug>@<main>`, the form `ledger tree` takes. */
 const childName = (child: ChildView, parentMain: string): string => (child.main === parentMain ? child.slug : `${child.slug}@${child.main}`);
 
-export function parentView(parent: Task, parentMain: string, children: ChildView[], paint: PaintLabels, progress?: ParentProgress): string {
+export function parentView(parent: Task, parentMain: string, children: ChildView[], paint: PaintLabels, progress?: ParentProgress, waits: readonly Wait[] = []): string {
   if (children.length === 0) return `${parent.slug} has no child tasks.`;
   const active = children.filter(({ status }) => status === 'active').length;
   const rows = children.flatMap((child) => [
@@ -154,6 +186,7 @@ export function parentView(parent: Task, parentMain: string, children: ChildView
   ]);
   return [
     heading(`Parent task ${parent.slug}`, `${plural(children.length, 'child', 'children')}, ${active} active`, ...(progress === undefined ? [] : [progressText(progress)])),
+    ...waits.map(formatWait),
     ...(parent.ledger.goal ? [parent.ledger.goal] : []),
     '',
     ...table(['task', 'status', 'next'], rows),
