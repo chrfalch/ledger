@@ -44,8 +44,9 @@ type Job = { context: Context; host: string; request: SendRequest; t3: SendT3; t
  * launch log holds: an attempt that never reached t3 is dropped, one that reached it with no outcome logged is unknown,
  * and an outcome the remote does not hold yet is pushed; none of these sends again. A send this machine never tried,
  * with no result on the remote, must pass "Trust"; a final result on the remote ends it. With less than 2 minutes left
- * it takes no claim: no result becomes expired, and a failed one stays failed. Otherwise it logs the attempt with the
- * SHA-256 of its text, claims it, logs that it is sending, runs `t3 thread send`, logs the outcome and pushes it. Writes
+ * it takes no claim: no result becomes expired, and a failed one stays failed. A refusal or an expiry is written only
+ * while the remote holds the request as it was read. Otherwise it logs the attempt with the SHA-256 of its text,
+ * claims it, logs that it is sending, runs `t3 thread send`, logs the outcome and pushes it. Writes
  * nothing, and sends nothing, unless this machine writes mailbox records. `tasks` gives the store's tasks, as a pickup
  * read them for all its requests; by default they are read when "Trust" needs them.
  */
@@ -165,8 +166,9 @@ const isHeldClaim = (onTip: MailboxResult | undefined, count: number, sends: Sen
 
 /**
  * A new attempt: logged first, with the SHA-256 of its text, then claimed over no result or this machine's own failed
- * attempt before it, unless it takes over `held`, a claim of its number that sent nothing; then sent. Without a claim
- * it sends nothing, and the attempt is dropped: t3 never ran for it, whether or not a claim in doubt landed.
+ * attempt before it, on a tip that still holds the request as it was read, unless it takes over `held`, a claim of its
+ * number that sent nothing; then sent. Without a claim it sends nothing, and the attempt is dropped: t3 never ran for
+ * it, whether or not a claim in doubt landed.
  */
 function attempt(job: Job, log: LaunchLog, held: boolean): DeliveredSend {
   const text = mailboxText(job.request);
@@ -174,7 +176,7 @@ function attempt(job: Job, log: LaunchLog, held: boolean): DeliveredSend {
   const at = new Date(Math.max(runClock().now().getTime(), ...sendsOf(log).map(({ attempt: began }) => Date.parse(began) + 1))).toISOString();
   const number = log.recordSendAttempt(at, messageSha256(text));
   if (!held) {
-    const claimed = claim(job.context, resultFor(job, 'sending', { at, attempt: number }));
+    const claimed = claim(job.context, resultFor(job, 'sending', { at, attempt: number }), { request: job.request });
     if (claimed.kind !== 'claimed') {
       log.recordDropped(at);
       return notDelivered(unclaimed(claimed));
@@ -197,6 +199,7 @@ function unclaimed(claimed: Exclude<Claimed | Off | Unsupported, { kind: 'claime
     case 'unknown':
       return `the push of its claim is in doubt, so nothing was sent, and the next delivery takes that claim over should it be on the remote: ${claimed.reason}`;
     case 'not-pushed':
+    case 'withdrawn':
       return `its claim did not land: ${claimed.reason}`;
     default:
       return `the mailbox is ${claimed.kind}`;
@@ -205,10 +208,9 @@ function unclaimed(claimed: Exclude<Claimed | Off | Unsupported, { kind: 'claime
 
 const notDelivered = (reason: string): DeliveredSend => ({ kind: 'not-delivered', reason });
 
-function pushed(job: Job, state: ResultState, fields: Partial<MailboxResult>, over: Over): Publication {
-  const kind = pushResult(job.context, resultFor(job, state, fields), over).kind;
-  return kind === 'pushed' || kind === 'unknown' || kind === 'taken' ? kind : 'not-pushed';
-}
+const publication = ({ kind }: ReturnType<typeof pushResult>): Publication => (kind === 'pushed' || kind === 'unknown' || kind === 'taken' ? kind : 'not-pushed');
+
+const pushed = (job: Job, state: ResultState, fields: Partial<MailboxResult>, over: Over): Publication => publication(pushResult(job.context, resultFor(job, state, fields), over));
 
 /** Pushes `outcome` as the result of attempt `attempt`, over what `over` allows, and says what it is. */
 function publish(job: Job, attempt: number, outcome: SendOutcome, over: Over): DeliveredSend {
@@ -224,9 +226,18 @@ function publish(job: Job, attempt: number, outcome: SendOutcome, over: Over): D
   }
 }
 
-const expire = (job: Job, reason: string): DeliveredSend => ({ kind: 'expired', reason, published: pushed(job, 'expired', { reason }, 'none') });
+/**
+ * Pushes `state` over no result as the answer to the request as it was read, and says what it did with `answered`; a
+ * remote that no longer holds that request takes no answer, and nothing was delivered.
+ */
+function answer(job: Job, state: 'expired' | 'denied', fields: Partial<MailboxResult>, answered: (published: Publication) => DeliveredSend): DeliveredSend {
+  const written = pushResult(job.context, resultFor(job, state, fields), 'none', job.request);
+  return written.kind === 'withdrawn' ? notDelivered(`${written.reason}, so it is not ${state}`) : answered(publication(written));
+}
 
-const deny = (job: Job, { check, reason }: Untrusted): DeliveredSend => ({ kind: 'denied', check, reason, published: pushed(job, 'denied', { check, reason }, 'none') });
+const expire = (job: Job, reason: string): DeliveredSend => answer(job, 'expired', { reason }, (published) => ({ kind: 'expired', reason, published }));
+
+const deny = (job: Job, { check, reason }: Untrusted): DeliveredSend => answer(job, 'denied', { check, reason }, (published) => ({ kind: 'denied', check, reason, published }));
 
 /** As long as an offer lives. */
 const SEND_DEADLINE_MS = 60 * 60_000;
@@ -242,14 +253,15 @@ export type SendRequestInput = { to: string; thread: string; message: string; ta
  * `requested`: the request for another host landed on the remote, for that host's ledger serve. `here`: the request is
  * for this host, and `outcome` is what its delivery at once did. `tried`: the request is for this host, which tried it
  * before, so this call made no attempt; `outcome` is the one its log holds of the latest attempt that reached t3, none
- * while that attempt is in flight or when none did. `refused`: no request is out, and nothing was sent. `unknown`: a push
- * failed but may have landed; nothing was sent, and a retry pushes the same request. `pending`: another process on this
- * machine holds the request.
+ * while that attempt is in flight or when none did. On each of these three, `note` says so when the remote holds the
+ * request in another text than the one logged, which is the one its target acts on. `refused`: no request is out, and
+ * nothing was sent. `unknown`: a push failed but may have landed; nothing was sent, and a retry pushes the same request.
+ * `pending`: another process on this machine holds the request.
  */
 export type RequestedSend =
-  | { kind: 'requested'; request: SendRequest }
-  | { kind: 'here'; request: SendRequest; outcome: DeliveredSend }
-  | { kind: 'tried'; request: SendRequest; outcome?: SendOutcome }
+  | { kind: 'requested'; request: SendRequest; note?: string }
+  | { kind: 'here'; request: SendRequest; outcome: DeliveredSend; note?: string }
+  | { kind: 'tried'; request: SendRequest; outcome?: SendOutcome; note?: string }
   | { kind: 'refused'; reason: string }
   | { kind: 'unknown'; reason: string }
   | { kind: 'pending' }
@@ -288,10 +300,11 @@ export function requestSend(context: Context, { to, thread, message, task, messa
     const published = publishRequest(context, log, request, to === host ? [] : [host, to]);
     if (published.kind !== 'pushed') return published;
     const landed = published.request.kind === 'send' ? published.request : fail(`The request ${request.id} on the remote is no send request.`);
-    if (landed.to !== host) return { kind: 'requested', request: landed };
-    if (sendsOf(log).length === 0) return { kind: 'here', request: landed, outcome: deliverSend(context, landed, { t3 }) };
+    const note = published.note === undefined ? {} : { note: published.note };
+    if (landed.to !== host) return { kind: 'requested', request: landed, ...note };
+    if (sendsOf(log).length === 0) return { kind: 'here', request: landed, outcome: deliverSend(context, landed, { t3 }), ...note };
     const outcome = sendsOf(log).filter(({ sending }) => sending).at(-1)?.outcome;
-    return { kind: 'tried', request: landed, ...(outcome === undefined ? {} : { outcome }) };
+    return { kind: 'tried', request: landed, ...(outcome === undefined ? {} : { outcome }), ...note };
   });
   return done === 'busy' ? { kind: 'pending' } : done.value;
 }

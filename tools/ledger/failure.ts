@@ -26,3 +26,6 @@ export function fail(message: string, exitCode?: number): never {
 export function needsOperator(message: string): never {
   fail(message, NEEDS_OPERATOR);
 }
+
+/** The first line of what `error` says, for a report that gives each failure one line. */
+export const firstLine = (error: unknown): string => (error instanceof Error ? error.message : String(error)).split('\n')[0];

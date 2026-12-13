@@ -1,10 +1,11 @@
 // @ref LLP 0004 "At most once per start id" and "Sends": this machine's lock and launch log for each start or send id, outside git.
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fail } from './failure.js';
+import { readFolderEntries } from './files.js';
 import { withLockIfFree } from './lock.js';
-import { isMailboxId, isTime, MAX_SEND_ATTEMPTS } from './mailbox.js';
+import { isMailboxId, isTime, MAX_SEND_ATTEMPTS, parseRequest, requestJson, type MailboxRequest } from './mailbox.js';
 import { runClock } from './run-io.js';
 
 /** The folder of this machine's locks and launch logs: outside git, so a rewrite of the store's history cannot make it forget an attempt. */
@@ -13,6 +14,13 @@ export const localMailboxFolder = (home: string): string => path.join(home, '.cl
 const checkedId = (id: string): string => (isMailboxId(id) ? id : fail(`"${id}" is not a mailbox id, so it names no lock or launch log.`));
 
 export const launchLogFile = (home: string, id: string): string => path.join(localMailboxFolder(home), `${checkedId(id)}.jsonl`);
+
+/** The ids of this machine's launch logs. A folder that cannot be listed throws, so it is never taken for one that holds none. */
+export const launchLogIds = (home: string): string[] =>
+  readFolderEntries(localMailboxFolder(home)).flatMap((entry) => {
+    const id = entry.name.slice(0, -'.jsonl'.length);
+    return entry.isFile() && entry.name.endsWith('.jsonl') && isMailboxId(id) ? [id] : [];
+  });
 
 /** Which way an id goes: a request through the store's mailbox, or a launch through T3's MCP tools on this machine. */
 export type LaunchPath = 'mailbox' | 'mcp';
@@ -47,6 +55,16 @@ export type SendAttempt = { attempt: string; number: number; messageSha256: stri
  */
 export type LaunchHistory = { path?: LaunchPath; requestPushTried?: true; attempts: LaunchAttempt[]; sends?: SendAttempt[] };
 
+/** How a push of an id's request ended: `landed` on the remote, or `refused`, surely not pushed. A push in doubt logs neither. */
+export type RequestPushOutcome = 'landed' | 'refused';
+
+/**
+ * The request logged for an id that goes by the mailbox, `text` byte for byte as it is pushed, and how its push ended.
+ * It is logged before its first push, and never changes while a push of it may be out; once one landed, it is the text
+ * the remote holds.
+ */
+export type LoggedRequest = { text: string; request: MailboxRequest; push?: RequestPushOutcome };
+
 type SendState = 'begun' | 'sending' | 'dropped' | SendOutcome['state'];
 
 const stateOf = ({ outcome, dropped, sending }: SendAttempt): SendState => outcome?.state ?? (dropped ? 'dropped' : sending ? 'sending' : 'begun');
@@ -66,6 +84,24 @@ export type LaunchLog = {
   recordPath(path: LaunchPath): void;
   /** Before a push of a request for an id that goes by the mailbox: a push that fails may have landed all the same. */
   recordRequestPushTried(): void;
+  readRequest(): LoggedRequest | undefined;
+  /**
+   * Before a push of `request` for an id that goes by the mailbox: its text, so a push in doubt can be made again. The
+   * same text again changes nothing; another is refused while a push of the one logged may be out.
+   */
+  recordRequest(request: MailboxRequest): void;
+  /**
+   * Once a tried push left `text` on the remote as the id's request: that it landed, with `text` as the id's request in
+   * place of the one logged, should they differ, as the remote's is the one its target acts on. The same again changes
+   * nothing.
+   */
+  recordRequestLanded(text: string): void;
+  /** That the push of the logged request was surely not made; the same again changes nothing, and after a landing it is refused. */
+  recordRequestRefused(): void;
+  /** When the newest entry was written; for a log with none intact, when its file was; undefined with no file. */
+  lastWritten(): string | undefined;
+  /** Removes the log, which forgets every attempt of the id: only for an id done with. */
+  remove(): void;
   /** `target` is what a mailbox launch launches; an MCP launch logs none. */
   recordAttempt(attempt: string, target?: LaunchTarget): void;
   recordThread(attempt: string, thread: string, projectId?: string): void;
@@ -81,9 +117,12 @@ type DroppedEntry = { attempt: string; dropped: true; at: string };
 
 type SendEntry = { attempt: string; number: number; messageSha256: string; at: string } | { attempt: string; sending: true; at: string } | { attempt: string; outcome: SendOutcome; at: string };
 
+/** A request's text, how a push of it went, or both at once: the text the remote holds once a push landed. */
+type RequestEntry = { request: string; at: string } | { requestPush: 'tried' | RequestPushOutcome; at: string } | { request: string; requestPush: 'landed'; at: string };
+
 type Entry =
   | { path: LaunchPath; at: string }
-  | { requestPush: 'tried'; at: string }
+  | RequestEntry
   | ({ attempt: string; at: string } & Partial<LaunchTarget>)
   | { attempt: string; thread: string; projectId?: string; at: string }
   | DroppedEntry
@@ -128,10 +167,10 @@ function entryOf(line: string): Entry | undefined {
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const fields = value as Record<string, unknown>;
-  const { path: way, requestPush, attempt, thread, projectId, dropped, root, messageSha256: sha, at } = fields;
+  const { path: way, requestPush, request, attempt, thread, projectId, dropped, root, messageSha256: sha, at } = fields;
   if (!isTime(at)) return undefined;
   if (way !== undefined) return way === 'mailbox' || way === 'mcp' ? { path: way, at } : undefined;
-  if (requestPush !== undefined) return requestPush === 'tried' ? { requestPush, at } : undefined;
+  if (request !== undefined || requestPush !== undefined) return requestEntryOf(request, requestPush, at);
   if (!isTime(attempt) || (thread !== undefined && dropped !== undefined)) return undefined;
   if (fields.number !== undefined || fields.sending !== undefined || fields.outcome !== undefined) return sendEntryOf(attempt, at, fields);
   if (dropped !== undefined) return dropped === true ? { attempt, dropped, at } : undefined;
@@ -145,18 +184,26 @@ function entryOf(line: string): Entry | undefined {
   return typeof projectId === 'string' && projectId !== '' ? { attempt, thread, projectId, at } : undefined;
 }
 
-/** Adds `entry` to `history`; the reason it cannot follow the entries before it, if it cannot. */
-function add(history: LaunchHistory, entry: Entry): string | undefined {
+function requestEntryOf(request: unknown, requestPush: unknown, at: string): RequestEntry | undefined {
+  if (request !== undefined && typeof request !== 'string') return undefined;
+  if (requestPush === undefined) return request === undefined ? undefined : { request, at };
+  if (requestPush !== 'tried' && requestPush !== 'landed' && requestPush !== 'refused') return undefined;
+  if (request === undefined) return { requestPush, at };
+  return requestPush === 'landed' ? { request, requestPush, at } : undefined;
+}
+
+/** What the log of `id` holds: its history, the request logged for it, and when its newest entry was written. */
+type LogState = { id: string; history: LaunchHistory; request?: LoggedRequest; newest?: string };
+
+/** Adds `entry` to `state`; the reason it cannot follow the entries before it, if it cannot. */
+function add(state: LogState, entry: Entry): string | undefined {
+  const { history } = state;
   if ('path' in entry) {
     if (history.path !== undefined && history.path !== entry.path) return `the id goes by ${history.path}, so it cannot go by ${entry.path} too`;
     history.path = entry.path;
     return undefined;
   }
-  if ('requestPush' in entry) {
-    if (history.path !== 'mailbox') return 'a request is pushed only for an id that goes by the mailbox';
-    history.requestPushTried = true;
-    return undefined;
-  }
+  if ('request' in entry || 'requestPush' in entry) return addRequest(state, entry);
   const sends = history.sends ?? [];
   if (isSendEntry(entry)) return history.attempts.length > 0 ? 'the log is of a start, so it takes no send entry' : addSend(history, entry);
   if ('dropped' in entry && sends.length > 0) return addSend(history, entry);
@@ -172,6 +219,35 @@ function add(history: LaunchHistory, entry: Entry): string | undefined {
   if (logged.dropped) return `the attempt of ${entry.attempt} was dropped`;
   if ('thread' in entry) Object.assign(logged, { thread: entry.thread }, entry.projectId === undefined ? {} : { projectId: entry.projectId });
   else logged.dropped = true;
+  return undefined;
+}
+
+function addRequest(state: LogState, entry: RequestEntry): string | undefined {
+  const { id, history, request: before } = state;
+  if (history.path !== 'mailbox') return 'a request is pushed only for an id that goes by the mailbox';
+  if ('request' in entry) {
+    const request = parseRequest(entry.request);
+    if ('problem' in request) return `the request cannot be read: ${request.problem}`;
+    if (request.id !== id) return `the request ${request.id} is not of the id ${id}`;
+    if ('requestPush' in entry) {
+      if (!history.requestPushTried) return `no push of a request of ${id} is logged, so none can have landed`;
+      if (before?.push === 'refused') return `the push of the request of ${id} is logged as refused already`;
+      state.request = { text: entry.request, request, push: 'landed' };
+      return undefined;
+    }
+    if (before !== undefined && before.text !== entry.request && before.push !== 'refused') return `the request of ${id} is logged already, and a push of it may be out`;
+    // A refused push left nothing on the remote, so the request logged after it starts with no try.
+    if (before?.push === 'refused') delete history.requestPushTried;
+    state.request = { text: entry.request, request };
+    return undefined;
+  }
+  if (entry.requestPush === 'tried') {
+    history.requestPushTried = true;
+    return undefined;
+  }
+  if (before === undefined || !history.requestPushTried) return `no push of a request of ${id} is logged, so it cannot have ${entry.requestPush === 'landed' ? 'landed' : 'been refused'}`;
+  if (before.push !== undefined && before.push !== entry.requestPush) return `the push of the request of ${id} is logged as ${before.push} already`;
+  before.push = entry.requestPush;
   return undefined;
 }
 
@@ -214,16 +290,17 @@ function addSend(history: LaunchHistory, entry: SendEntry | DroppedEntry): strin
   return undefined;
 }
 
-/** The history the log of `id` holds, and the length in bytes of the entries that make it up. */
-function readLog(file: string, id: string): { history: LaunchHistory; intact: number } {
+/** What the log of `id` holds, and the length in bytes of the entries that make it up. */
+function readLog(file: string, id: string): { state: LogState; intact: number } {
   const bytes = existsSync(file) ? readFileSync(file) : Buffer.alloc(0);
   // Each entry is written with its newline last and is on disk before its write returns, so text after the last
   // newline is a write a crash cut short, which nothing acted on.
   const intact = bytes.lastIndexOf(0x0a) + 1;
-  const history: LaunchHistory = { attempts: [] };
+  const state: LogState = { id, history: { attempts: [] } };
   bytes.subarray(0, intact).toString('utf8').split('\n').slice(0, -1).forEach((line, index) => {
     const entry = entryOf(line);
-    const problem = entry === undefined ? 'it is not a log entry' : add(history, entry);
+    const problem = entry === undefined ? 'it is not a log entry' : add(state, entry);
+    if (entry !== undefined && (state.newest === undefined || Date.parse(entry.at) > Date.parse(state.newest))) state.newest = entry.at;
     if (problem !== undefined) {
       fail(
         !id.startsWith('send-')
@@ -234,7 +311,7 @@ function readLog(file: string, id: string): { history: LaunchHistory; intact: nu
       );
     }
   });
-  return { history, intact };
+  return { state, intact };
 }
 
 function syncFolder(folder: string): void {
@@ -270,27 +347,49 @@ function append(file: string, intact: number, entry: Entry): void {
 
 /** The log of `id` in `file`, which takes calls only while `isOpen`: while the work it was given to runs, under the lock. */
 function launchLog(file: string, id: string, isOpen: () => boolean): LaunchLog {
-  const current = (): { history: LaunchHistory; intact: number } => (isOpen() ? readLog(file, id) : fail(`The launch log ${file} was used once its lock was released.`));
+  const current = (): { state: LogState; intact: number } => (isOpen() ? readLog(file, id) : fail(`The launch log ${file} was used once its lock was released.`));
   const write = (entry: Entry): void => {
     // A line its reader refuses would stop the id for the operator at the next read.
     if (entryOf(JSON.stringify(entry)) === undefined) fail(`Nothing was written to the launch log ${file}: ${JSON.stringify(entry)} is not a log entry.`);
-    const { history, intact } = current();
-    const problem = add(history, entry);
+    const { state, intact } = current();
+    const problem = add(state, entry);
     if (problem !== undefined) fail(`Nothing was written to the launch log ${file}: ${problem}.`);
     append(file, intact, entry);
   };
   const at = (): string => runClock().now().toISOString();
+  const history = (): LaunchHistory => current().state.history;
+  const request = (): LoggedRequest | undefined => current().state.request;
   return {
-    read: () => current().history,
+    read: history,
     recordPath: (way) => {
-      if (current().history.path !== way) write({ path: way, at: at() });
+      if (history().path !== way) write({ path: way, at: at() });
     },
     recordRequestPushTried: () => write({ requestPush: 'tried', at: at() }),
+    readRequest: request,
+    recordRequest: (written) => {
+      const text = requestJson(written);
+      const logged = request();
+      if (logged?.text !== text || logged.push === 'refused') write({ request: text, at: at() });
+    },
+    recordRequestLanded: (text) => {
+      const logged = request();
+      if (logged?.text !== text) write({ request: text, requestPush: 'landed', at: at() });
+      else if (logged.push !== 'landed') write({ requestPush: 'landed', at: at() });
+    },
+    recordRequestRefused: () => {
+      if (request()?.push !== 'refused') write({ requestPush: 'refused', at: at() });
+    },
+    lastWritten: () => current().state.newest ?? statSync(file, { throwIfNoEntry: false })?.mtime.toISOString(),
+    remove: () => {
+      // As every other use: only under the lock, and never a log the operator must look at first.
+      current();
+      rmSync(file, { force: true });
+    },
     recordAttempt: (attempt, target) => write({ attempt, ...target, at: at() }),
     recordThread: (attempt, thread, projectId) => write({ attempt, thread, ...(projectId === undefined ? {} : { projectId }), at: at() }),
     recordDropped: (attempt) => write({ attempt, dropped: true, at: at() }),
     recordSendAttempt: (attempt, messageSha256) => {
-      const number = sendSummary(current().history).reached + 1;
+      const number = sendSummary(history()).reached + 1;
       write({ attempt, number, messageSha256, at: at() });
       return number;
     },
@@ -310,9 +409,10 @@ const held = new Set<string>();
 /**
  * Runs `work` with the launch log of `id` while this process holds its lock; 'busy' at once while another process holds
  * it. The lock is kept for as long as its process runs, however long a launch takes; one whose process is gone is taken
- * over. `work` must be synchronous: the lock is released when it returns.
+ * over. `work` must be synchronous: the lock is released when it returns. With `nested` false, a lock this process
+ * holds already is 'busy' too, for work that must not run inside another use of the log.
  */
-export function withLaunchLog<T>(home: string, id: string, work: (log: LaunchLog) => T): { value: T } | 'busy' {
+export function withLaunchLog<T>(home: string, id: string, work: (log: LaunchLog) => T, { nested = true }: { nested?: boolean } = {}): { value: T } | 'busy' {
   const file = launchLogFile(home, id);
   let released = false;
   const run = (): T => {
@@ -324,7 +424,7 @@ export function withLaunchLog<T>(home: string, id: string, work: (log: LaunchLog
       released = true;
     }
   };
-  if (held.has(file)) return { value: run() };
+  if (held.has(file)) return nested ? { value: run() } : 'busy';
   const target = path.join(localMailboxFolder(home), id);
   return withLockIfFree(target, () => {
     held.add(file);

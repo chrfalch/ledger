@@ -1,7 +1,7 @@
 // LLP 0004 "At most once per start id", "Trust" and "Deadlines and reports": the target's pickup of start requests.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { Console } from 'node:console';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -12,6 +12,7 @@ import { parseResult, type MailboxResult, type StartRequest } from '../tools/led
 import { launchLogFile, messageSha256, withLaunchLog, type LaunchHistory } from '../tools/ledger/mailbox-local.js';
 import { pickUpStarts, type PickupT3 } from '../tools/ledger/mailbox-pickup.js';
 import { claim, pushRequest } from '../tools/ledger/mailbox-store.js';
+import { tidyMailbox } from '../tools/ledger/mailbox-tidy.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { Collected, inRun } from '../tools/ledger/run-io.js';
 import { requestStart } from '../tools/ledger/start-request.js';
@@ -1008,4 +1009,92 @@ test('a restart whose block arrived with its thread is launched with that thread
   assert.equal(fake.state.lookups, 1);
   assert.equal(fake.threads.length, 0);
   assert.deepEqual([resultOn(bare, start.id)?.state, resultOn(bare, start.id)?.thread], ['launched', 'thread-8']);
+});
+
+// ---------------------------------------------------------------------------------------------- the request it serves
+
+const DAY = 24 * 60 * MINUTE;
+
+let removers = 0;
+
+/** The requester removes `file` on the remote, as its own removal of its request, a later step, will make it; the target does not pull it. */
+function removedOnRemote(a: Side, bare: string, file: string): void {
+  const other = path.join(a.h, `remover-${++removers}`);
+  git(a.h, a.h, 'clone', '--quiet', bare, other);
+  git(a.h, other, 'rm', '--quiet', file);
+  git(a.h, other, 'commit', '--quiet', '--no-verify', '-m', 'the requester removes its request');
+  git(a.h, other, 'push', '--quiet', '--no-verify', 'origin', 'HEAD:main');
+}
+
+const checkoutOn = (b: Side, root: string): void => within(b, ({ store }) => store.hosts.write({ host: 'host-b', claims: [], repos: { [APP_KEY]: root }, mailbox: SERVING, writtenAt: T0 }));
+
+test('a denied start whose request is gone, tidied a day later while the clone still holds the request, is not launched once it would pass', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  checkoutOn(b, '/Users/me/elsewhere/app');
+  sync(b);
+  const start = requested(a, b);
+  const fake = fakeT3();
+  pickUp(b, fake.t3);
+  assert.deepEqual([resultOn(bare, start.id)?.state, resultOn(bare, start.id)?.check], ['denied', 'root']);
+  const file = `requests/host-a/${start.id}.json`;
+  removedOnRemote(a, bare, file);
+  b.clock.advance(DAY + MINUTE);
+  within(b, (context) => tidyMailbox(context, b.clock.now()));
+  assert.equal(resultOn(bare, start.id), undefined, 'the denied result is tidied a day after its request went');
+  checkoutOn(b, b.m.app);
+  assert.ok(existsSync(path.join(b.h, '.claude/ledger-data', file)), 'the clone, not pulled since, still holds the request');
+
+  const picked = pickUp(b, fake.t3);
+
+  assert.deepEqual(fake.threads, [], JSON.stringify(picked));
+  assert.deepEqual(fake.added, [], 'no project is added for it');
+  assert.equal(resultOn(bare, start.id), undefined, 'nothing answers a request the remote no longer holds');
+  assert.deepEqual(launchLog(b, start.id).attempts, [], 'no attempt is made');
+});
+
+// ---------------------------------------------------------------------------------------------- a withdrawn request
+
+test('a start whose request the remote no longer holds gets no project, no launch and no result', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  const start = requested(a, b);
+  removedOnRemote(a, bare, `requests/host-a/${start.id}.json`);
+  const fake = fakeT3();
+
+  const picked = pickUp(b, fake.t3);
+
+  assert.deepEqual(fake.added, [], JSON.stringify(picked));
+  assert.deepEqual(fake.threads, []);
+  assert.equal(resultOn(bare, start.id), undefined);
+  assert.deepEqual(launchLog(b, start.id).attempts, []);
+});
+
+test('a refusal of a start whose request the remote no longer holds is not written', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  checkoutOn(b, '/Users/me/elsewhere/app');
+  sync(b);
+  const start = requested(a, b);
+  removedOnRemote(a, bare, `requests/host-a/${start.id}.json`);
+
+  const picked = pickUp(b, fakeT3().t3);
+
+  assert.equal(resultOn(bare, start.id), undefined, JSON.stringify(picked));
+});
+
+test('a start whose request is withdrawn while its project is added gets no failed result, and no launch', async (t) => {
+  for (const addFails of [true, false]) {
+    await t.test(addFails ? 'the add fails' : 'the add works', async (t) => {
+      const { bare, a, b } = await twoHosts(t);
+      const start = requested(a, b);
+      const fake = fakeT3();
+      fake.state.addFails = addFails;
+      fake.state.duringAdd = () => removedOnRemote(a, bare, `requests/host-a/${start.id}.json`);
+
+      const picked = pickUp(b, fake.t3);
+
+      assert.deepEqual(fake.added, [b.m.app], JSON.stringify(picked));
+      assert.deepEqual(fake.threads, []);
+      assert.equal(resultOn(bare, start.id), undefined);
+      assert.deepEqual(launchLog(b, start.id).attempts.map(({ dropped }) => dropped), addFails ? [] : [true], 'a claim on a tip without its request is dropped');
+    });
+  }
 });

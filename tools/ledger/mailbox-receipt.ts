@@ -1,7 +1,8 @@
 // @ref LLP 0004 "Sends": the receipt by which the receiving prompt hook drops a second delivery of a mailbox send.
-import { closeSync, lstatSync, mkdirSync, openSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, openSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fail } from './failure.js';
+import { readFolderEntries } from './files.js';
 import { isSendId } from './mailbox.js';
 import { localMailboxFolder } from './mailbox-local.js';
 
@@ -36,4 +37,21 @@ export function receiveMailboxMessage(home: string, id: string): Receipt {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return 'seen';
     throw error;
   }
+}
+
+/**
+ * Removes the receipts marked before `before`, and gives their ids. Fails, removing nothing, where a folder on the way is
+ * a link or cannot be listed.
+ */
+export function forgetReceipts(home: string, before: Date): string[] {
+  const folder = receivedFolder(home);
+  if (lstatSync(folder, { throwIfNoEntry: false }) === undefined) return [];
+  for (const step of [localMailboxFolder(home), folder]) ownFolder(step);
+  return readFolderEntries(folder).flatMap(({ name }) => {
+    const file = path.join(folder, name);
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!isSendId(name) || stat === undefined || !stat.isFile() || stat.mtimeMs >= before.getTime()) return [];
+    rmSync(file, { force: true });
+    return [name];
+  });
 }
