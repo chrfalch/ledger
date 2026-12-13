@@ -26,6 +26,7 @@ test('/ledger:retire settles each T3 thread its retire queued, and shows its out
   const w = world(on, { 'task retire epic': queuing(ran(0, `${RETIRED}settle-thread T-2\n`), T1, T2) }, inT3)
 
   const { text } = await $.command.run({ command: 'ledger:retire', args: 'epic' })
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1', 'settle T-2'])
   expect(text).toBe(`${RETIRED}settle-thread T-2`)
@@ -36,6 +37,7 @@ test('/ledger:retire through the Skill tool settles the T3 thread its retire que
   const w = world(on, { 'task retire epic': queuing(ran(0, RETIRED), T1) }, inT3)
 
   await $.tool.call({ tool: 'Skill', skill: 'ledger:retire', args: 'epic' })
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1'])
 })
@@ -44,6 +46,7 @@ test('/ledger:retire whose retire queued no thread settles none', plugins, async
   const w = world(on, { 'task retire epic --dry-run': ran(0, 'Retire epic · dry run, nothing changed\n\nSteps:\n1. settle the T3 thread T-1\n') }, inT3)
 
   await $.command.run({ command: 'ledger:retire', args: 'epic --dry-run' })
+  await w.settled()
 
   expect(w.organized).toEqual([])
 })
@@ -53,6 +56,7 @@ for (const [name, t3] of [['outside T3 Code', undefined], ['when T3 refuses the 
     const w = world(on, { 'task retire epic': queuing(ran(0, RETIRED), T1) }, t3 === undefined ? { cwd: CWD, home: HOME } : { ...inT3, t3 })
 
     const { text } = await $.command.run({ command: 'ledger:retire', args: 'epic' })
+    await w.settled()
 
     expect(text).toBe(RETIRED.trimEnd())
     expect(w.events).toEqual([])
@@ -79,6 +83,7 @@ for (const command of [
     })
 
     await $.tool.call({ tool: 'Bash', command })
+    await w.settled()
 
     expect(w.organized).toEqual(['settle T-1'])
     expect(w.events).toEqual([])
@@ -93,6 +98,7 @@ test('a Bash call that runs two retires settles the thread each queued', plugins
   })
 
   await $.tool.call({ tool: 'Bash', command: 'ledger task retire epic && ledger task retire kid' })
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1', 'settle T-2'])
 })
@@ -105,6 +111,7 @@ test('a Bash call that runs no retire still settles a thread a retire elsewhere 
   })
 
   await $.tool.call({ tool: 'Bash', command: 'git status' })
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1'])
 })
@@ -117,6 +124,7 @@ test('a Bash retire that errors still settles the thread it queued before it fai
   })
 
   await $.tool.call({ tool: 'Bash', command: 'ledger task retire epic' })
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1'])
 })
@@ -126,6 +134,7 @@ test('a Bash retire that is denied, so ran and queued nothing, settles nothing',
   on('tool.call', { tool: 'Bash' }, async () => ({ deny: 'not allowed' }))
 
   await $.tool.call({ tool: 'Bash', command: 'ledger task retire epic' })
+  await w.settled()
 
   expect(w.organized).toEqual([])
 })
@@ -140,6 +149,7 @@ test('a Bash retire with --json settles the thread it queued', plugins, async ($
   })
 
   await $.tool.call({ tool: 'Bash', command: 'ledger task retire epic --json' })
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1'])
 })
@@ -148,6 +158,7 @@ test('/ledger:retire with --json settles the thread it queued', plugins, async (
   const w = world(on, { 'task retire epic --json': queuing(ran(0, `${RETIRED_JSON}\n`), T1) }, inT3)
 
   await $.command.run({ command: 'ledger:retire', args: 'epic --json' })
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1'])
 })
@@ -156,6 +167,7 @@ test('/ledger:retire --dry-run, which queues nothing, settles nothing, though it
   const w = world(on, { 'task retire epic --dry-run': ran(0, RETIRED) }, inT3)
 
   await $.command.run({ command: 'ledger:retire', args: 'epic --dry-run' })
+  await w.settled()
 
   expect(w.organized).toEqual([])
 })
@@ -164,6 +176,7 @@ test('/ledger:retire that exits 1 after it queued its thread still settles it', 
   const w = world(on, { 'task retire epic': queuing(ran(1, RETIRED, 'Could not print the hint.\n'), T1) }, inT3)
 
   await $.command.run({ command: 'ledger:retire', args: 'epic' })
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1'])
 })
@@ -172,6 +185,7 @@ test('/ledger:retire settles no thread its output names but its retire did not q
   const w = world(on, { 'task retire epic': ran(0, 'archived /home/x.json\nsettle-thread T-9\n', 'warning: settle-thread T-9\n') }, inT3)
 
   await $.command.run({ command: 'ledger:retire', args: 'epic' })
+  await w.settled()
 
   expect(w.organized).toEqual([])
 })
@@ -184,6 +198,7 @@ test('a Bash retire outside T3 Code gives its result back as it was', plugins, a
   })
 
   const answer = await $.tool.call({ tool: 'Bash', command: 'ledger task retire epic' })
+  await w.settled()
 
   expect(answer.result).toEqual({ stdout: RETIRED, stderr: '', interrupted: false })
   expect(w.events).toEqual([])
@@ -193,6 +208,7 @@ test('a queued thread on another machine settles there, through its environment'
   const w = world(on, { 'task retire epic --force': queuing(ran(0, 'settle-thread T-far\n'), { thread: 'T-far', environment: 'E-far', nonce: 'n-far' }) }, inT3)
 
   await $.command.run({ command: 'ledger:retire', args: 'epic --force' })
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-far on E-far'])
 })
@@ -211,6 +227,7 @@ test('a thread a retire on this machine queued, with this machine as its environ
   })
 
   await $.tool.call({ tool: 'Bash', command: 'ledger task retire epic && ledger task retire far --force' })
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1', 'settle T-far on E-far'])
 })
@@ -220,6 +237,7 @@ test('when T3 cannot say which machine this is, each thread settles with the env
   w.queueSettle(LOCAL)
 
   await $.turn.complete(turnEnd)
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1 on E-here'])
 })
@@ -229,10 +247,12 @@ test('a drain asks T3 which machine this is once, and only when the queue holds 
   on('tool.call', { tool: 'Bash' }, async () => bashRan(''))
 
   await $.tool.call({ tool: 'Bash', command: 'git status' })
+  await w.settled()
   expect(environmentLookups(w)).toBe(0)
 
   w.queueSettle(LOCAL, FAR)
   await $.tool.call({ tool: 'Bash', command: 'git status' })
+  await w.settled()
   expect(environmentLookups(w)).toBe(1)
 })
 
@@ -241,6 +261,7 @@ test('the turn end settles a thread queued since the last drain', plugins, async
   w.queueSettle(T1)
 
   await $.turn.complete(turnEnd)
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1'])
 })
@@ -253,7 +274,9 @@ test('a queued thread settles once: a Bash call drains it, and the turn end afte
   })
 
   await $.tool.call({ tool: 'Bash', command: 'ledger task retire epic 2>&1 | tail -5' })
+  await w.settled()
   await $.turn.complete(turnEnd)
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1'])
 })
@@ -264,6 +287,7 @@ test('a drain leaves no file but the log behind that holds a settled entry', plu
   w.queueSettle(T1)
 
   await $.turn.complete(turnEnd)
+  await w.settled()
 
   expect(Object.keys(files).filter(file => file !== LOG_FILE && files[file]?.includes(T1.nonce))).toEqual([])
 })
@@ -280,6 +304,7 @@ test('a drain that starts while another settles takes none of its entries, so ea
   })
 
   await $.turn.complete(turnEnd)
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1'])
 })
@@ -293,7 +318,9 @@ test('a thread queued while a drain settles is kept for the next drain, not lost
   })
 
   await $.turn.complete(turnEnd)
+  await w.settled()
   await $.tool.call({ tool: 'Bash', command: 'git status' })
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1', 'settle T-2'])
 })
@@ -302,20 +329,24 @@ test('a thread queued while a drain settles is kept for the next drain, not lost
 
 test('a settle that works writes a line naming its thread to ~/.claude/ledger-t3.log before the call to T3, and one after it', plugins, async ($, on) => {
   const files: Record<string, string> = {}
-  world(on, {}, { ...inT3, files }).queueSettle(T1)
+  const w = world(on, {}, { ...inT3, files })
+  w.queueSettle(T1)
   mock.clock(on, { now: NOW })
 
   await $.turn.complete(turnEnd)
+  await w.settled()
 
   expect(logTexts(files)).toEqual(['Settling the T3 thread T-1 (queue entry n-1).', 'Settled the T3 thread T-1 (queue entry n-1).'])
 })
 
 test('a settle T3 refuses writes a line naming its thread before the call, and one with the failure after it, to ~/.claude/ledger-t3.log', plugins, async ($, on) => {
   const files: Record<string, string> = {}
-  world(on, {}, { ...inT3, t3: 'fails', files }).queueSettle(T1)
+  const w = world(on, {}, { ...inT3, t3: 'fails', files })
+  w.queueSettle(T1)
   mock.clock(on, { now: NOW })
 
   await $.turn.complete(turnEnd)
+  await w.settled()
 
   const lines = logLines(files).filter(line => line.includes('T-1'))
   expect(lines).toHaveLength(2)
@@ -335,7 +366,7 @@ const stall = (on: On, tool: string, when: (args: Record<string, unknown>) => bo
 /** Whether `call` has answered within 200 ms of real time, by which a call that waits only on the fake clock has. */
 const answers = (call: Promise<unknown>): Promise<boolean> => Promise.race([call.then(() => true), new Promise<boolean>(resolve => setTimeout(resolve, 200, false))])
 
-test('a settle T3 never answers lets the Bash call return after 5 s, logs the call and its timeout, and the next thread still settles', plugins, async ($, on) => {
+test('a settle T3 never answers holds up no Bash call: once 5 s pass, the log names the timeout and the next thread settles', plugins, async ($, on) => {
   stall(on, 't3_thread_organize', args => args.threadId === 'T-1')
   const files: Record<string, string> = {}
   const w = world(on, {}, { ...inT3, files })
@@ -345,10 +376,12 @@ test('a settle T3 never answers lets the Bash call return after 5 s, logs the ca
     return bashRan(RETIRED)
   })
 
-  const bash = $.tool.call({ tool: 'Bash', command: 'ledger task retire epic' })
-  await clock.advance(T3_LIMIT_MS)
+  expect(await answers($.tool.call({ tool: 'Bash', command: 'ledger task retire epic' }))).toBe(true)
+  await w.settled()
+  expect(logTexts(files)).toEqual(['Settling the T3 thread T-1 (queue entry n-1).'])
 
-  expect(await answers(bash)).toBe(true)
+  await clock.advance(T3_LIMIT_MS)
+  await w.settled()
   expect(w.organized).toEqual(['settle T-2'])
   expect(logTexts(files)).toEqual([
     'Settling the T3 thread T-1 (queue entry n-1).',
@@ -368,9 +401,10 @@ test('a settle that T3 answers in 4 s still settles, with no timeout in the log'
   const w = world(on, {}, { ...inT3, files })
   w.queueSettle(T1)
 
-  const ending = $.turn.complete(turnEnd)
+  await $.turn.complete(turnEnd)
+  await w.settled()
   await clock.advance(4_000)
-  await ending
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1'])
   expect(logTexts(files)).toEqual(['Settling the T3 thread T-1 (queue entry n-1).', 'Settled the T3 thread T-1 (queue entry n-1).'])
@@ -386,10 +420,11 @@ test('when T3 does not say in 5 s which machine this is, each thread settles wit
     return bashRan('')
   })
 
-  const bash = $.tool.call({ tool: 'Bash', command: 'ledger task retire epic && ledger task retire far --force' })
+  expect(await answers($.tool.call({ tool: 'Bash', command: 'ledger task retire epic && ledger task retire far --force' }))).toBe(true)
+  await w.settled()
   await clock.advance(T3_LIMIT_MS)
+  await w.settled()
 
-  expect(await answers(bash)).toBe(true)
   expect(w.organized).toEqual(['settle T-1 on E-here', 'settle T-far on E-far'])
   expect(logTexts(files)).toContain('T3 did not say in 5000 ms which machine this is, so each settle names the environment its entry records.')
 })
@@ -400,6 +435,7 @@ test('a queue entry that names no thread is skipped with a line in ~/.claude/led
   mock.clock(on, { now: NOW })
 
   await $.turn.complete(turnEnd)
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-1'])
   expect(logLines(files)).toHaveLength(4)
@@ -419,6 +455,7 @@ test('a queue entry whose thread, or whose environment when it has one, is no no
   w.queueSettle(FAR)
 
   await $.turn.complete(turnEnd)
+  await w.settled()
 
   expect(w.organized).toEqual(['settle T-far on E-far'])
   expect(Object.keys(files).filter(file => file.startsWith(settleQueue(HOME)))).toEqual([])
@@ -432,8 +469,11 @@ test('a session outside a T3 thread, which has no t3-code server, leaves the que
   on('tool.call', { tool: 'Bash' }, async () => bashRan(''))
 
   await $.command.run({ command: 'ledger:retire', args: 'epic' })
+  await w.settled()
   await $.tool.call({ tool: 'Bash', command: 'git status' })
+  await w.settled()
   await $.turn.complete(turnEnd)
+  await w.settled()
 
   expect(w.mcpCalls.filter(({ tool }) => tool === 't3_thread_organize')).toEqual([])
   expect(files[settleEntryFile(HOME, T1)]).toBe(JSON.stringify(T1))
@@ -451,6 +491,7 @@ for (const [name, error, logged] of [
     w.queueSettle(T1)
 
     await $.turn.complete(turnEnd)
+    await w.settled()
 
     expect(w.organized).toEqual([])
     expect(logLines(files).filter(line => line.includes(error.slice(0, 6)))).toHaveLength(logged)
@@ -464,6 +505,7 @@ test('a drain passes over a file bin/ledger still writes and an entry another se
   const w = world(on, {}, { ...inT3, files })
 
   await $.turn.complete(turnEnd)
+  await w.settled()
 
   expect(w.organized).toEqual([])
   expect(Object.keys(files).filter(file => file.startsWith(settleQueue(HOME))).sort()).toEqual([takenElsewhere, writing].sort())
@@ -476,7 +518,9 @@ test('an empty queue settles nothing and writes nothing to ~/.claude/ledger-t3.l
   on('tool.call', { tool: 'Bash' }, async () => bashRan(RETIRED))
 
   await $.tool.call({ tool: 'Bash', command: 'ledger task retire epic' })
+  await w.settled()
   await $.turn.complete(turnEnd)
+  await w.settled()
 
   expect(w.organized).toEqual([])
   expect(files[LOG_FILE]).toBeUndefined()
@@ -506,7 +550,9 @@ test('a go <slug> prompt that claims the task drops a settle queued for the call
   w.queueSettle(QUEUED_HERE, T1)
 
   await $.prompt.submit({ text: 'go beta' })
+  await w.settled()
   await $.tool.call({ tool: 'Bash', command: 'git status' })
+  await w.settled()
 
   expect(w.organized).toEqual(['unsettle', 'settle T-1'])
   expect(logLines(files).filter(line => line.includes('T-here'))).toHaveLength(1)
@@ -525,6 +571,7 @@ for (const [name, error, count] of [
     w.queueSettle(QUEUED_HERE)
 
     await $.prompt.submit({ text: 'go beta' })
+    await w.settled()
 
     expect(w.organized).toEqual(['unsettle'])
     expect(files[entry]).toBe(JSON.stringify(QUEUED_HERE))
@@ -539,7 +586,9 @@ test('/ledger:go, whose ledger go claims the task, drops a settle queued for the
   w.queueSettle(QUEUED_HERE)
 
   await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await w.settled()
   await $.tool.call({ tool: 'Bash', command: 'git status' })
+  await w.settled()
 
   expect(w.organized).toEqual(['unsettle'])
 })

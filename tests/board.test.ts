@@ -31,6 +31,7 @@ type ExpectedTask = {
   thread?: string;
   environment?: string;
   questionOpen?: string;
+  waiting: { thread: string; task: string; reason: string }[];
   machine?: string;
   pastLimit: boolean;
   designRefs?: { ref: string; number?: string; title?: string; url?: string }[];
@@ -61,6 +62,7 @@ type ExpectedRow = {
   thread?: string;
   environment?: string;
   questionOpen?: string;
+  waiting?: { thread: string; task: string; reason: string }[];
   dependsOn?: { slug: string; repo: string }[];
   labels: string[];
   designRefs?: string[] | 'none';
@@ -164,6 +166,7 @@ describe('buildBoards', () => {
           pr: null,
           thread: 'thread-1',
           environment: 'env-1',
+          waiting: [],
           pastLimit: false,
           labels: ['ios'],
         },
@@ -397,6 +400,17 @@ describe('buildBoards', () => {
     const board = boardOf([row('asking', { status: 'active', questionOpen: '2026-12-11T09:30:00.000Z' }), row('quiet', { status: 'active' })]);
     assert.equal(taskOf(board, 'asking').questionOpen, '2026-12-11T09:30:00.000Z');
     assert.equal('questionOpen' in taskOf(board, 'quiet'), false);
+  });
+
+  test('keeps the children a parent waits on, as Ledger lists them, and gives a parent that waits on none an empty list', () => {
+    const waiting = [
+      { thread: 'f7040ce6', task: 'part', reason: 'step 2: implement the parser' },
+      { thread: '0123abcd', task: 'side', reason: 'asking a question' },
+    ];
+    const board = boardOf([row('epic', { waiting }), row('quiet'), row('none', { waiting: [] })]);
+    assert.deepEqual(taskOf(board, 'epic').waiting, waiting);
+    assert.deepEqual(taskOf(board, 'quiet').waiting, []);
+    assert.deepEqual(taskOf(board, 'none').waiting, []);
   });
 
   test('gives the question mark only to a running task, active or blocked, as a dead session can leave it behind on any other', () => {

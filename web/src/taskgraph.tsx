@@ -5,7 +5,7 @@ import { cardState, type StateFilter } from './cardstate.ts';
 import type { LabelFilter } from './labelfilter.ts';
 import { isCompact, type Layout } from './layout.tsx';
 import type { StatusFilter } from './statusfilter.ts';
-import { filterControls, repoLabel, StatePill, StateSummary } from './taskboard.tsx';
+import { filterControls, repoLabel, StatePill, StateSummary, WaitTag } from './taskboard.tsx';
 import {
   BAND_PADDING,
   fitKey,
@@ -129,6 +129,7 @@ function CardFooter({ task, state, start, shortName, progress, openPr }: ReturnT
           question
         </span>
       )}
+      <WaitTag waiting={task.waiting} className="medium-chip" />
       <StatePill task={task} state={state} />
     </span>
   );

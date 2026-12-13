@@ -315,10 +315,10 @@ export async function launchT3Thread(
   return { thread: typeof link === 'string' ? link : (id.threadId ?? 'a new thread'), ...id }
 }
 
-/** Renames the calling T3 Code thread, whose title /rename leaves as it was; false outside T3 or on a failure. */
-export async function renameT3Thread($: EngineInterface, title: string): Promise<boolean> {
+/** Renames the calling T3 Code thread, or `thread` on the machine `environmentId` when given; false outside T3 or on a failure. */
+export async function renameT3Thread($: EngineInterface, title: string, thread?: { threadId: string; environmentId?: string }): Promise<boolean> {
   try {
-    const { isError } = await $.mcp.call('t3-code', 't3_thread_update', { action: 'rename', title })
+    const { isError } = await $.mcp.call('t3-code', 't3_thread_update', { action: 'rename', ...thread, title })
     return !isError
   } catch {
     return false
