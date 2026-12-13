@@ -442,6 +442,25 @@ let draining: Promise<void> = Promise.resolve()
 /** Whether a drain waits on `draining` and has not yet started; it lists the queue when it starts, so a second adds nothing. */
 let drainWaiting = false
 
+/**
+ * Waits for this session's drains to end, for at most T3_CALL_LIMIT_MS. A claim waits so that a settle of its thread that
+ * a drain has already taken lands before the claim's unsettle, not after it. When the clock cannot set a timer it does not
+ * wait at all, as a drain that hangs would then hold the claim up for good.
+ */
+async function drainsEnded($: EngineInterface): Promise<void> {
+  let expire = () => {}
+  const expired = new Promise<void>(resolve => (expire = resolve))
+  const timer = await t3CallLimit($, expire)
+  if (timer === undefined) return
+  try {
+    await Promise.race([draining, expired])
+  } finally {
+    try {
+      timer.cancel()
+    } catch {}
+  }
+}
+
 /** Drains the settle queue once the drains before it have ended, so that no hook waits on T3 or on the files. */
 function drainSettleQueueLater($: EngineInterface): void {
   if (drainWaiting) return
@@ -553,6 +572,7 @@ export const register: Register = on => {
   on('state.set', { plugin: 'ledger', key: 'claimedTask' }, async ($, e, next) => {
     const written = await next(e)
     if (e.value) {
+      await drainsEnded($)
       await dropQueuedSettlesHere($)
       const { slug } = e.value
       await unsettleT3Thread($)
@@ -584,6 +604,7 @@ export const register: Register = on => {
     const written = await next(e)
     // ledger go claimed the task for this session; go.md has yet to make a new one.
     if (arm?.mode === 'go' && !('isNew' in arm)) {
+      await drainsEnded($)
       await dropQueuedSettlesHere($)
       await unsettleT3Thread($)
     }

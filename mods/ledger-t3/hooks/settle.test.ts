@@ -558,6 +558,80 @@ test('a go <slug> prompt that claims the task drops a settle queued for the call
   expect(logLines(files).filter(line => line.includes('T-here'))).toHaveLength(1)
 })
 
+test("a go <slug> prompt waits for this session's drain that is settling the calling thread, so the settle lands before the unsettle", plugins, async ($, on) => {
+  let release = () => {}
+  const released = new Promise<void>(resolve => (release = resolve))
+  on('mcp.call', { tool: 't3_thread_organize' }, async (_, e, next) => {
+    if (e.args.threadId === QUEUED_HERE.thread) await released
+    return next(e)
+  })
+  const w = world(on, { ...inMain, [resumeBeta]: arrived('beta') }, { ...inT3, cwd: MAIN })
+  mock.clock(on, { now: NOW })
+  on('tool.call', { tool: 'Bash' }, async () => {
+    w.queueSettle(QUEUED_HERE)
+    return bashRan('')
+  })
+
+  await $.tool.call({ tool: 'Bash', command: 'ledger task retire alpha' })
+  await w.settled()
+  const claiming = $.prompt.submit({ text: 'go beta' })
+  await w.settled()
+  expect(w.organized).toEqual([])
+
+  release()
+  await claiming
+  await w.settled()
+  expect(w.organized).toEqual(['settle T-here', 'unsettle'])
+})
+
+test("/ledger:go, whose ledger go claims the task, waits for this session's drain that is settling the calling thread too", plugins, async ($, on) => {
+  let release = () => {}
+  const released = new Promise<void>(resolve => (release = resolve))
+  on('mcp.call', { tool: 't3_thread_organize' }, async (_, e, next) => {
+    if (e.args.threadId === QUEUED_HERE.thread) await released
+    return next(e)
+  })
+  const notParent = ran(1, JSON.stringify({ ok: false, error: 'kid has no child tasks.', code: 'not-a-parent' }))
+  const w = world(on, { [GO_KID]: started('kid'), 'tree run kid --json': notParent }, inT3)
+  mock.clock(on, { now: NOW })
+  on('tool.call', { tool: 'Bash' }, async () => {
+    w.queueSettle(QUEUED_HERE)
+    return bashRan('')
+  })
+
+  await $.tool.call({ tool: 'Bash', command: 'ledger task retire alpha' })
+  await w.settled()
+  const going = $.command.run({ command: 'ledger:go', args: 'kid' })
+  await w.settled()
+  expect(w.organized).toEqual([])
+
+  release()
+  await going
+  await w.settled()
+  expect(w.organized).toEqual(['settle T-here', 'unsettle'])
+})
+
+test('a go <slug> prompt waits at most 5 s for a drain that hangs, then claims and unsettles', plugins, async ($, on) => {
+  on('fs.read', { path: `${settleQueue(HOME)}/.${QUEUED_HERE.nonce}.json.session-1` }, async () => new Promise<never>(() => {}))
+  const w = world(on, { ...inMain, [resumeBeta]: arrived('beta') }, { ...inT3, cwd: MAIN })
+  const clock = mock.clock(on, { now: NOW })
+  on('tool.call', { tool: 'Bash' }, async () => {
+    w.queueSettle(QUEUED_HERE)
+    return bashRan('')
+  })
+
+  await $.tool.call({ tool: 'Bash', command: 'ledger task retire alpha' })
+  await w.settled()
+  const claiming = $.prompt.submit({ text: 'go beta' })
+  await w.settled()
+  expect(w.organized).toEqual([])
+
+  await clock.advance(T3_LIMIT_MS)
+  expect(await answers(claiming)).toBe(true)
+  await w.settled()
+  expect(w.organized).toEqual(['unsettle'])
+})
+
 for (const [name, error, count] of [
   ['a refused', 'EACCES: permission denied', 1],
   ['a missing', "ENOENT: no such file or directory, open (another session's drain took it)", 0],

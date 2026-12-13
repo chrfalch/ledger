@@ -1457,7 +1457,8 @@ add-on's hooks wrap the core's: the add-on is the outer layer. It:
   `~/.claude/ledger-t3-settle/`. It drains that folder after every Bash
   call, after `/ledger:retire`, typed or through the Skill tool, and at
   each turn end, in a session that runs in a T3 thread. Each drain runs
-  after the hook has returned, one after another, so no hook waits on it
+  after the hook has returned, one after another, so no hook waits on it,
+  except a claim, which waits up to 5 s for this session's drain
   (LLP 0001 D61).
 - Has a child task watch its own PR. After a Bash call that ran
   `ledger task pr` in the main session, it reads the task from
@@ -1843,9 +1844,10 @@ because its turn end does not clear the session.
   into a task's worktree. A thread rename is recorded only when it succeeds, so
   a failed one is tried again at the next of these points or turn end. /rename
   stays at the turn end, because the engine refuses a command while a turn runs.
-  A `go <slug>` prompt or `/ledger:go` that claims a task also drops any
-  queued settle of the calling T3 thread, then unsettles it, so a thread
-  that a retire settled becomes active again (LLP 0001 D61). Each prompt also gets the low-disk line of `session-start` as context, when
+  A `go <slug>` prompt or `/ledger:go` that claims a task also waits up to
+  5 s for the session's own settle drain, then drops any queued settle of
+  the calling T3 thread and unsettles it, so a thread that a retire
+  settled becomes active again (LLP 0001 D61). Each prompt also gets the low-disk line of `session-start` as context, when
   the free space is under `LEDGER_DISK_WARN_GB`.
 - `pre-compact`: tells the compaction to keep the task's slug, worktree path
   and next step.
