@@ -208,9 +208,6 @@ export const startBlock = ({ attempt, parent, thread, ...start }: Start): Start 
 /** `old`, an expired start that may have opened a thread, taken over by the caller of `by`: its id, state, host, thread and times go on. */
 export const takenOver = (old: Start, { caller, parent, expires }: Pick<Start, 'caller' | 'parent' | 'expires'>): Start => startBlock({ ...old, caller, parent, expires });
 
-/** A start that expired before it arrived, which `ledger list` shows until the next start replaces it. */
-export const isExpiredStart = (start: Start | undefined, now: Date): boolean => start !== undefined && start.state !== 'arrived' && !isLiveStart(start, now);
-
 const QUESTION_OPEN = /^open since (\S+)$/;
 
 /** The time of a `- question:` bullet, `open since <time>` with the time as toISOString writes it; undefined for any other text. */

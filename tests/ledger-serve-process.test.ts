@@ -1,21 +1,25 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, copyFileSync, existsSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { activityLogFile, type ActivityEntry } from '../tools/ledger/activity-log.js';
-import { cliRunner } from '../tools/ledger/serve.js';
+import { fileStore } from '../tools/ledger/file-store.js';
+import { parseHostRecord, type Mailbox } from '../tools/ledger/hosts.js';
+import { ledgerPaths } from '../tools/ledger/paths.js';
+import { cliRunner, serve as serveInProcess } from '../tools/ledger/serve.js';
 import { commandEnv, git, home, LEDGER_BIN, ledger, ok, repository } from './ledger-core-fixtures.js';
 import { REPO } from './helpers.js';
-import { backgroundPids, ledgerOk, machine, machineEnv, remote, remoteHead, setUp } from './ledger-git-fixtures.js';
+import { backgroundPids, ledgerOk, machine, machineEnv, quietEnv, remote, remoteFiles, remoteHead, remoteText, setUp } from './ledger-git-fixtures.js';
+import { writeSettings } from './ledger-other-machines-shared.js';
 
 type Serving = { child: ChildProcess; url: string; stderr: () => string };
 
 /** Starts bin/ledger serve on a free port under the HOME `h`, and gives it once it says where it listens. */
-async function serve(t: TestContext, h: string): Promise<Serving> {
-  const child = spawn(LEDGER_BIN, ['serve', '--port', '0'], { cwd: h, env: commandEnv(h), stdio: ['ignore', 'pipe', 'pipe'] });
+async function serve(t: TestContext, h: string, env = commandEnv(h)): Promise<Serving> {
+  const child = spawn(LEDGER_BIN, ['serve', '--port', '0'], { cwd: h, env, stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(() => child.kill('SIGKILL'));
   let stdout = '';
   let stderr = '';
@@ -170,4 +174,75 @@ test('a read cliRunner runs starts no background sync, even while the clone has 
   const written = await ledger(list, signal, 'write');
   assert.equal(written.code, 0, written.stderr);
   assert.equal(existsSync(backgroundPids(a.h)), true, 'run as a write, it starts the sync that pushes the new task');
+});
+
+// LLP 0004 "No mailbox": the mailbox field says that this machine's ledger serve takes start requests.
+
+const SERVED_BY = 'a1b2c3d';
+
+/** The mailbox field of the record of host-b in the git clone of `clone`, as its working tree holds it. */
+const cloneMailbox = (clone: string): Mailbox | undefined => {
+  const file = path.join(clone, 'hosts', 'host-b.json');
+  return existsSync(file) ? parseHostRecord(readFileSync(file, 'utf8'))?.mailbox : undefined;
+};
+
+/** The mailbox field of the record of host-b as the remote `bare` holds it, which is what other machines read. */
+const remoteMailbox = (bare: string): Mailbox | undefined =>
+  remoteFiles(bare).includes('hosts/host-b.json') ? parseHostRecord(remoteText(bare, 'hosts/host-b.json'))?.mailbox : undefined;
+
+async function stopWith(served: Serving, signal: NodeJS.Signals): Promise<void> {
+  served.child.kill(signal);
+  const [code] = (await once(served.child, 'exit')) as [number | null];
+  assert.equal(code, 0, served.stderr());
+}
+
+test('with git storage and the writers on, ledger serve writes the mailbox field while it serves, and removes it on SIGTERM and on SIGINT', { timeout: 120_000 }, async (t) => {
+  const bare = remote(t);
+  const m = machine(t, bare);
+  setUp(m);
+  writeSettings(m, { storage: 'git', host: 'host-b', mailboxWriters: true });
+  const env = { ...quietEnv(m), LEDGER_TEST_COMMIT: SERVED_BY };
+
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    const served = await serve(t, m.h, env);
+    const mailbox = remoteMailbox(bare);
+    assert.equal(mailbox?.commit, SERVED_BY, signal);
+    assert.ok(mailbox !== undefined && !Number.isNaN(Date.parse(mailbox.since)), signal);
+    assert.deepEqual(cloneMailbox(m.clone), mailbox, signal);
+    await stopWith(served, signal);
+    assert.equal(remoteMailbox(bare), undefined, signal);
+    assert.equal(cloneMailbox(m.clone), undefined, signal);
+  }
+});
+
+test('with the writers off, or with storage that is not git, ledger serve writes no mailbox field', { timeout: 120_000 }, async (t) => {
+  const m = machine(t, remote(t));
+  setUp(m);
+  writeSettings(m, { storage: 'git', host: 'host-b' });
+  const off = await serve(t, m.h, { ...quietEnv(m), LEDGER_TEST_COMMIT: SERVED_BY });
+  assert.equal(cloneMailbox(m.clone), undefined);
+  await stopWith(off, 'SIGTERM');
+
+  const h = home(t);
+  writeSettings({ h }, { storage: 'file', host: 'host-b', mailboxWriters: true });
+  const files = await serve(t, h, { ...commandEnv(h), LEDGER_TEST_COMMIT: SERVED_BY });
+  assert.equal(fileStore(ledgerPaths(h)).hosts.read('host-b')?.mailbox, undefined);
+  await stopWith(files, 'SIGTERM');
+});
+
+test('ledger serve removes the mailbox field while it still holds its lock, so a server that starts next never has its field removed', { timeout: 60_000 }, async (t) => {
+  const h = home(t);
+  const lock = path.join(h, '.claude', 'ledger-server.lock');
+  const steps: string[] = [];
+  let serving = (): void => {};
+  const printedServing = new Promise<void>((resolve) => (serving = resolve));
+  const mailbox = { open: () => steps.push('open'), close: () => steps.push(existsSync(lock) ? 'close with the lock' : 'close without the lock') };
+
+  const served = serveInProcess({ port: 0, home: h, cwd: h, env: commandEnv(h), print: (text) => text.startsWith('Serving') && serving(), mailbox });
+  await printedServing;
+  process.emit('SIGTERM');
+  await served;
+
+  assert.deepEqual(steps, ['open', 'close with the lock']);
+  assert.equal(existsSync(lock), false);
 });

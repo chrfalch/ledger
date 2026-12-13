@@ -17,7 +17,7 @@ import { hubListener, hubPortHolder, serverLockPath, startServer, type CliRun, t
 import { readServeHub, settingsFile, type ServeHub } from '../tools/ledger/settings.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { markdownTaskLink, taskLink } from '../tools/ledger/task-link.js';
-import { addRepoToThisHost, checkThisHostServeHub, noteThisHost, setThisHostServeHub } from '../tools/ledger/this-host.js';
+import { addRepoToThisHost, checkThisHostServeHub, noteThisHost, setThisHostMailbox, setThisHostServeHub } from '../tools/ledger/this-host.js';
 import { commandEnv, fakeClock, home, ok, repoFixtures, repoKeyOf, runInProcess, runInProcessWith } from './ledger-core-fixtures.js';
 import { REPO } from './helpers.js';
 
@@ -688,6 +688,49 @@ test('the session start keeps the hub address on the record of this machine when
   const stored = fileStore(ledgerPaths(h)).hosts.read('mini-m4');
   assert.equal(stored?.writtenAt, T0, 'the record was not written again');
   assert.equal(stored?.serveHub, HUB_URL);
+});
+
+// --- The mailbox field (LLP 0004 "No mailbox") ---
+
+const MAILBOX = { commit: 'a1b2c3d', since: '2026-11-01T09:00:00.000Z' };
+
+test('setThisHostMailbox sets and removes the mailbox field on the record of this machine, and keeps the rest', (t) => {
+  const h = home(t);
+  settings(h, { host: 'mini-m4' });
+  const store = fileStore(ledgerPaths(h));
+  store.hosts.write(record('mini-m4', { freeGb: 12, serveHub: HUB_URL, repos: { 'github.com/me/app': '/repos/app' } }));
+
+  assert.equal(setThisHostMailbox(store, h, MAILBOX), true);
+  assert.deepEqual(store.hosts.read('mini-m4')?.mailbox, MAILBOX);
+  assert.equal(store.hosts.read('mini-m4')?.serveHub, HUB_URL);
+  assert.equal(setThisHostMailbox(store, h, MAILBOX), false);
+  assert.equal(setThisHostMailbox(store, h, undefined), true);
+  assert.equal(store.hosts.read('mini-m4')?.mailbox, undefined);
+  assert.deepEqual(store.hosts.read('mini-m4')?.repos, { 'github.com/me/app': '/repos/app' });
+  assert.equal(store.hosts.read('mini-m4')?.freeGb, 12);
+  assert.equal(setThisHostMailbox(store, h, undefined), false);
+});
+
+test('a session\'s write of the record of this machine keeps the mailbox field of ledger serve', async (t) => {
+  for (const [what, writeAgain] of [
+    ['noteThisHost', (store: LedgerStore, h: string) => noteThisHost(store, h, [])],
+    ['addRepoToThisHost', (store: LedgerStore, h: string) => addRepoToThisHost(store, h, [], ['github.com/me/app', '/repos/app'])],
+  ] as const) {
+    const h = home(t);
+    settings(h, { host: 'mini-m4' });
+    const store = fileStore(ledgerPaths(h));
+    store.hosts.write(record('mini-m4', { mailbox: MAILBOX, writtenAt: '2026-11-01T10:00:00.000Z' }));
+    assert.equal(sessionRun(h, () => writeAgain(store, h)), true, what);
+    assert.deepEqual(store.hosts.read('mini-m4')?.mailbox, MAILBOX, what);
+  }
+  const h = home(t);
+  settings(h, { host: 'mini-m4' });
+  fileStore(ledgerPaths(h)).hosts.write(record('mini-m4', { mailbox: MAILBOX, writtenAt: '2026-11-01T10:00:00.000Z' }));
+  const input = JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', cwd: h, session_id: 'this-session' });
+  ok(await runInProcessWith(h, h, { clock: fakeClock(T0), env: { LEDGER_TEST_COMMIT: 'e4f5a6b' }, input }, 'hook', 'session-start'));
+  const stored = fileStore(ledgerPaths(h)).hosts.read('mini-m4');
+  assert.equal(stored?.ledgerCommit, 'e4f5a6b', 'the session start wrote the record again');
+  assert.deepEqual(stored?.mailbox, MAILBOX);
 });
 
 // --- Links to the hub ---

@@ -481,6 +481,64 @@ function syncClone(sync: Sync, deadline?: number): void {
 }
 
 /**
+ * `pushed`: the remote holds `commit`, at `tip`, which is `commit` itself or, after a push whose reply was lost, a
+ * later commit another writer pushed on it. `moved`: the remote moved on from `base` to `tip` and holds no `commit`.
+ * `rejected`: the remote, or this clone's pre-push hook, refused the push and the remote is still at `base`. `unknown`:
+ * the push failed, and may have landed or land yet.
+ */
+export type TipPush = { kind: 'pushed'; tip: string } | { kind: 'moved'; tip: string } | { kind: 'rejected'; reason: string } | { kind: 'unknown'; reason: string };
+
+/** A push that git, the remote or this clone's pre-push hook refused, as git's stderr shows it. */
+const REFUSED = /^\s*! \[(?:rejected|remote rejected)\]|^ledger pre-push:/m;
+
+/**
+ * The remote of git storage for a commit that must land as made or not at all, as a mailbox record must (LLP 0004 "At
+ * most once per start id"), checked once as a sync checks it. Each call ends by `deadline`, its lock waits included.
+ * `fetch` fetches the remote's branch under the clone lock and gives its tip, '' when the remote has none. `push` pushes
+ * `commit`, which its caller built on `base`, the tip `fetch` gave: a plain push, which the remote takes only as a
+ * fast-forward, with no lock held through it, so writes here go on meanwhile; nothing in the clone changes but its
+ * remote-tracking ref.
+ */
+export function remoteTip(paths: LedgerPaths, deadline: number): { fetch: () => string; push: (commit: string, base: string) => TipPush } {
+  const clone = setUpClone(paths);
+  const remote = checkedRemote(clone, deadline);
+  checkPrivate(paths, clone, remote.repo, true, deadline);
+  const sync: Sync = { clone, where: paths.tilde(clone), remote, line: () => {}, host: validHost(paths.home), ownHosts: ownHosts(paths.home) };
+  const branch = branchOf(clone, deadline);
+  const upstream = `refs/remotes/origin/${branch}`;
+  const fetched = (): string => withCloneLock(clone, () => fetch(sync, upstream, deadline), { waitMs: waitUntil(deadline) });
+  const push = (commit: string, base: string): TipPush => {
+    checkedOutgoing(sync, base, branch, commit);
+    const pushed = remoteGit(clone, ['push', '--quiet', '--no-follow-tags', remote.url, `${commit}:refs/heads/${branch}`], { deadline });
+    if (pushed.ok) {
+      try {
+        withCloneLock(clone, () => moveForward(clone, upstream, commit), { waitMs: waitUntil(deadline) });
+      } catch (error) {
+        // The push landed; the next fetch moves the ref all the same.
+        if (!(error instanceof Failure)) throw error;
+      }
+      return { kind: 'pushed', tip: commit };
+    }
+    let now: string;
+    try {
+      now = fetched();
+    } catch (error) {
+      if (!(error instanceof Failure)) throw error;
+      return { kind: 'unknown', reason: `git push to ${remote.shown} failed, and the remote could not be read after it: ${error.message.split('\n')[0]}` };
+    }
+    if (now === '') return { kind: 'unknown', reason: `git push to ${remote.shown} failed, and the branch is gone from it since, so whether it took the push is not known` };
+    const holds = ancestry(clone, commit, now, deadline);
+    if (typeof holds === 'object') return { kind: 'unknown', reason: `git push to ${remote.shown} failed, and git could not tell whether the remote took it: ${holds.stderr || 'no error text'}` };
+    if (holds) return { kind: 'pushed', tip: now };
+    if (now !== base) return { kind: 'moved', tip: now };
+    // A remote seen unchanged may yet take a push that timed out or lost its connection; only a refusal is final.
+    if (REFUSED.test(pushed.stderr)) return { kind: 'rejected', reason: `${remote.shown} refused the push: ${pushed.stderr.trim().split('\n')[0]}` };
+    return { kind: 'unknown', reason: `git push to ${remote.shown} failed, and may land all the same: ${pushed.stderr.split('\n')[0] || 'no error text'}` };
+  };
+  return { fetch: fetched, push };
+}
+
+/**
  * Moves `ref` to `commit` when that is a step forward: a fetch while the push ran may have moved it past `commit`
  * already. Call it under the clone lock.
  */
@@ -497,7 +555,18 @@ function moveForward(clone: string, ref: string, commit: string): void {
  * left as it was. Call it under the clone lock.
  */
 function fetch({ clone, where, remote }: Sync, upstream: string, deadline?: number): string {
-  const tip = (ref: string): string => cloneGit(clone, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { deadline }).stdout.trim();
+  const unreadable = (ref: string, read: GitRun): SyncProblem =>
+    new SyncProblem(read.timedOut ? 'timeout' : 'git', `git could not read ${ref} in ${where}: ${read.stderr.split('\n')[0] || 'no error text'}`);
+  const tip = (ref: string): string => {
+    // With --quiet, exit 1 with no words is git's only answer for a ref that does not exist. A ref whose commit is
+    // missing gives that answer too once peeled, so the ref is read first, and only then its commit.
+    const named = cloneGit(clone, ['rev-parse', '--verify', '--quiet', ref], { deadline });
+    if (named.status === 1 && named.stderr === '') return '';
+    if (!named.ok) throw unreadable(ref, named);
+    const commit = cloneGit(clone, ['rev-parse', '--verify', '--quiet', `${named.stdout.trim()}^{commit}`], { deadline });
+    if (!commit.ok) throw unreadable(ref, commit.stderr === '' ? { ...commit, stderr: `it names ${named.stdout.trim()}, which is no commit this clone holds` } : commit);
+    return commit.stdout.trim();
+  };
   // Whatever fetch.showForcedUpdates says: without that check, git moves a branch back with no error.
   const fetched = remoteGit(clone, ['fetch', '--quiet', '--prune', '--no-tags', '--show-forced-updates', remote.url, 'refs/heads/*:refs/remotes/origin/*'], { deadline });
   if (fetched.ok) return tip(upstream);
@@ -1082,11 +1151,10 @@ function staleRecords(clone: string, branch: string, { before, incoming }: { bef
 }
 
 /**
- * The commits to push to `branch`: those HEAD has and `base`, what the fetch found on that branch, does not. They must
+ * The commits to push to `branch`: those `head`, HEAD by default, has and `base`, what the fetch found on that branch, does not. They must
  * change only allowlisted paths, each to a plain file, and add no secret-like text, in a file, a file name or a message.
  */
-function checkedOutgoing({ clone, where }: Sync, base: string, branch: string): { head: string; count: number } {
-  const head = must(cloneGit(clone, ['rev-parse', 'HEAD'])).trim();
+function checkedOutgoing({ clone, where }: Sync, base: string, branch: string, head = must(cloneGit(clone, ['rev-parse', 'HEAD'])).trim()): { head: string; count: number } {
   const range = base === '' ? [head] : [head, '--not', base];
   const count = countOf(clone, range);
   if (count === 0) return { head, count };

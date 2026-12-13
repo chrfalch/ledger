@@ -3,10 +3,11 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { claimClock, liveClaim, readT3Environment } from './claims.js';
 import { diskSpace, diskWarnLevel } from './disk.js';
 import { shortCommit } from './git.js';
-import { hexCommit, hostRecordToWrite, type HostRecord } from './hosts.js';
+import { hexCommit, hostRecordToWrite, type HostRecord, type Mailbox } from './hosts.js';
 import { withLock } from './lock.js';
 import { absoluteMain, ledgerRepo } from './paths.js';
 import { fail } from './failure.js';
@@ -86,6 +87,9 @@ function runningCommit(env: NodeJS.ProcessEnv): Pick<HostRecord, 'ledgerCommit'>
   const commit = measured(env, 'LEDGER_TEST_COMMIT', hexCommit, () => hexCommit(shortCommit(ledgerRepo, 'HEAD')));
   return commit === undefined ? {} : { ledgerCommit: commit };
 }
+
+/** The commit this ledger runs from, as the host record names it; undefined when git cannot tell. */
+export const thisLedgerCommit = (env: NodeJS.ProcessEnv = runEnv()): string | undefined => runningCommit(env).ledgerCommit;
 
 const XCODE_APP = /^Xcode.*\.app$/;
 const SHORT_VERSION = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]*)<\/string>/;
@@ -278,6 +282,21 @@ export function setThisHostShortName(store: LedgerStore, home: string, shortName
     const stored = store.hosts.read(host);
     if (stored === undefined || stored.shortName === shortName) return false;
     store.hosts.write({ ...stored, shortName, writtenAt: runClock().now().toISOString() });
+    return true;
+  });
+}
+
+/**
+ * Sets the mailbox field of ledger serve on this machine's record, or removes it for undefined, and keeps the rest (LLP
+ * 0004 "No mailbox"); a machine with no record yet gets one. Gives whether the record changed.
+ */
+export function setThisHostMailbox(store: LedgerStore, home: string, mailbox: Mailbox | undefined): boolean {
+  const { host } = store;
+  if (host === undefined) return mailbox === undefined ? false : fail('This machine has no host label, so no host record can say that its ledger serve takes start requests.');
+  return withRecordLock(home, () => {
+    const stored = store.hosts.read(host);
+    if (isDeepStrictEqual(stored?.mailbox, mailbox)) return false;
+    store.hosts.write({ ...(stored ?? { host, claims: [], repos: {} }), mailbox, writtenAt: runClock().now().toISOString() });
     return true;
   });
 }

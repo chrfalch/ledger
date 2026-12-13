@@ -51,6 +51,12 @@ function hasUnpushed(clone: string): boolean {
   return !counted.ok || Number(counted.stdout.trim()) > 0;
 }
 
+/** Fails when `folderName`, a folder of the clone, is a symbolic link: a write or read through it could land anywhere. */
+export function refuseLinkedFolder(clone: string, folderName: string, itemName: string, doing: string): void {
+  const folder = path.join(clone, folderName);
+  if (lstatSync(folder, { throwIfNoEntry: false })?.isSymbolicLink()) fail(`${folder} is a symbolic link, so git storage ${doing} no ${itemName} through it. Replace it with a folder.`);
+}
+
 /**
  * The ledger store as files in the clone ~/.claude/ledger-data, with the evidence in ~/.claude/ledger-evidence, the
  * old task list in ~/.claude/ledgers-git.json and the repo aliases in ~/.claude/ledger-aliases-git.json, none of which is
@@ -160,10 +166,6 @@ export function gitStore(paths: LedgerPaths, { backgroundSync, readOnly = false 
     const entries = folderEntries(files.active.repoLocation(repo));
     return entries.some((entry) => entry.isFile() && entry.name.endsWith('.json')) || !entries.some((entry) => entry.isDirectory());
   };
-  const refuseLinkedFolder = (folderName: string, itemName: string, doing: string): void => {
-    const folder = path.join(clone, folderName);
-    if (lstatSync(folder, { throwIfNoEntry: false })?.isSymbolicLink()) fail(`${folder} is a symbolic link, so git storage ${doing} no ${itemName} through it. Replace it with a folder.`);
-  };
   /**
    * Runs `write` under the clone lock; refuses it when the clone's folder is a symbolic link. The commit checks that HEAD
    * holds `file`, a clone path, as written. A `batched` write is left for the next commit, which takes every change.
@@ -172,7 +174,7 @@ export function gitStore(paths: LedgerPaths, { backgroundSync, readOnly = false 
     (folderName: string, itemName: string, file?: string) =>
     <T>(write: () => T, { batched = false } = {}): T =>
       withCloneLock(clone, () => {
-        refuseLinkedFolder(folderName, itemName, 'writes');
+        refuseLinkedFolder(clone, folderName, itemName, 'writes');
         const result = write();
         if (batched) return result;
         wrote = true;
@@ -215,7 +217,7 @@ export function gitStore(paths: LedgerPaths, { backgroundSync, readOnly = false 
     fleet: {
       location: files.fleet.location,
       read: () => {
-        refuseLinkedFolder(FLEET, 'fleet settings', 'reads');
+        refuseLinkedFolder(clone, FLEET, 'fleet settings', 'reads');
         return files.fleet.read();
       },
       write: (dispatch, now) => writeFleet(() => files.fleet.write(dispatch, now)),
