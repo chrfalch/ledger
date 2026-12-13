@@ -1606,7 +1606,7 @@ const LAUNCH_HOLDS_MS = 60 * 60_000;
  * The children that `launched <child> in thread <thread>@<environment> at <UTC time>` notes of `parent` name, which the
  * hook writes on a launch, launched less than LAUNCH_HOLDS_MS before `now`.
  */
-function launchedChildren(parent: Task, now: Date): Set<string> {
+export function launchedChildren(parent: Task, now: Date): Set<string> {
   const notes = ownNotes(parseRecord(serializeLedger(parent.ledger)));
   return new Set(
     notes.flatMap((note) => {

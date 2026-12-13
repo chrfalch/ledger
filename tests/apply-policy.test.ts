@@ -315,7 +315,7 @@ test('applying allow rules a second time changes nothing and keeps your own rule
 
 // An exact list, so a new rule is a deliberate choice: retire, worktrees, store, tree changes and deploy must keep asking.
 test('policy allow rules are exactly the everyday ledger commands', () => {
-  const task = ['new', 'go', 'claim', 'touch', 'release', 'park', 'unpark', 'block', 'unblock', 'pr', 'done', 'show', 'list', 'archive', 'gate'];
+  const task = ['new', 'go', 'claim', 'touch', 'release', 'park', 'unpark', 'block', 'unblock', 'pr', 'done', 'show', 'list', 'archive', 'gate', 'waiting'];
   assert.deepEqual(policyAllow(), [
     'Bash(ledger notes:*)',
     'Bash(ledger go:*)',
@@ -550,4 +550,16 @@ test('apply-policy refuses a kind other than agent or human and writes nothing',
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /--kind/);
   assert.equal(readFileSync(target, 'utf8'), before);
+});
+
+// Read as text, as ledger-t3's instructions import types from 'claude-code', which this repo's typecheck cannot resolve.
+test("the policy allows each ledger command the parent run's instructions tell the agent to run", () => {
+  const source = readFileSync(path.join(REPO, 'mods/ledger-t3/hooks/instructions.ts'), 'utf8');
+  const start = source.indexOf('const parentRunInstructions = ');
+  assert.ok(start >= 0, 'instructions.ts has no parentRunInstructions');
+  const text = source.slice(start, source.indexOf('\n/**', start)).replaceAll('${parent}', 'epic');
+  const commands = [...text.matchAll(/\\`(ledger [^`\\]+)\\`/g)].map(([, command]) => command);
+  assert.ok(commands.length >= 2, `found only ${commands.length} ledger commands`);
+  const prefixes = policyAllow().flatMap((rule) => /^Bash\((.+):\*\)$/.exec(String(rule))?.[1] ?? []);
+  for (const command of commands) assert.ok(prefixes.some((prefix) => command.startsWith(`${prefix} `)), `no allow rule for ${command}`);
 });

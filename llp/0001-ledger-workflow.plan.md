@@ -865,15 +865,16 @@ parent it adds the first wait, then ` +N` for the rest.
 name changes each time the session creates, enters or switches to a task, so
 the session list shows which task each session holds (D43). It shows no state:
 a name refreshes only from its own session, so a state changed elsewhere would
-leave it wrong. One exception, decided 2026-12-12: a T3 parent thread that
-waits on a task below it adds ` · ⏳ waiting for …` to its slug. A child may
-rename its parent's thread for it: at its claim, each prompt and turn end,
-and its retire, abandon or park. The wait changes in the child's session,
-not the parent's, so only the child can keep it current while the parent
-waits without a prompt. One writer gives a T3 thread its title, so the slug
-alone never overwrites the wait, and that writer renames only after fresh
-reads that worked. In T3 Code, the thread title follows the same name; a
-thread rename that fails is tried again at the next chance. How the tool sets
+leave it wrong. A T3 parent thread that waits on a task below it is no
+exception: its title is its slug too. Its agent instead ends each turn
+with a child open with one `⏳` line per open child, which
+`ledger task waiting --save` prints and saves as its next step (LLP 0004,
+"A parent shows what it waits on"). A child may rename its parent's
+thread for it, to the parent's slug: at its claim, each prompt and turn
+end, and its retire, abandon or park. One writer gives a T3 thread its
+title, and it renames only after fresh reads that worked. In T3 Code, the
+thread title follows the same name; a thread rename that fails is tried
+again at the next chance. How the tool sets
 the name is a technical choice; the operator never renames by hand.
 
 A plain "go" lists the claimable tasks. With one, the agent continues. With
@@ -1254,11 +1255,13 @@ Decided 2026-11-19:
   (section 13).
 - **D43** The session name is always the slug of the current task (section 9),
   set on every task change; the T3 thread name follows, and a failed thread
-  rename is retried. Amended 2026-12-12: a waiting parent's T3 thread adds
-  its wait, and a child may rename its parent's thread for it, at its
-  claim, each prompt and turn end, and its retire, abandon or park. A
-  thread that two live tasks record keeps the title it shows (LLP 0004,
-  known limits).
+  rename is retried. Amended 2026-12-12: a child may rename its parent's
+  thread for it, at its claim, each prompt and turn end, and its retire,
+  abandon or park. A thread that two live tasks record keeps the title it
+  shows (LLP 0004, known limits). Amended 2026-12-13: a waiting parent's
+  T3 thread title is its plain slug, with no wait; the parent's agent ends
+  each turn with a child open with the lines `ledger task waiting --save`
+  prints and saves as its next step.
 - **D6** (decided 2026-11-19) Worktrees live in one folder next to the main
   checkout, `<repo>.worktrees/<slug>`, not inside it; the tool finds the main
   checkout through git, not the folder path. Reason: a test runner that
@@ -2275,7 +2278,7 @@ Decided 2026-12-06:
 | Report size (D31) | every `ledger notes` write shortens the report of each reviewed or done step to one line; `ledger notes check` fails over 16,000 characters and names the three largest sections (`tools/ledger/notes.ts`); past ~4k tokens, `notes/ledger-checkpoint.md` has the agent move bulky parts to `.claude/evidence/` first and split into child tasks only when the work splits | none |
 | Deploy permissions (D32) | `settings.policy.json` allows `ledger notes`, `go`, `list`, `show`, `tree show`, `tree next`, `tree ready` and every `task` command except `retire` and `abandon`, the `--help` of `ledger`, `ledger task` and `ledger tree`, the read-only T3 Code tools and `mcp__argent`; deploy merges the list into `~/.claude/settings.json` and removes each rule of `RETIRED_ALLOW_RULES` (`tools/apply-policy.ts`); `bin/deploy --kind agent\|human` saves `machineKind` in `~/.claude/ledger-settings.json`, and on an agent Mac deploy links `hooks/agent/` and merges `settings.policy.agent.json` after the base policy, a human Mac loses those hooks, and a Mac with no kind keeps them as they are (`tools/deploy.ts`); `ledger drift` names where a Mac differs (`tools/ledger/drift.ts`) | none |
 | Merge and goal gates (D4, D15) | `ledger task gate merge` asks *Merge now* and `ledger task gate goal` asks *Goal met* (`tools/ledger/gates.ts`); the PR check's line for a PR whose checks and review passed names the merge gate (`tools/ledger/pr-check.ts`); `ledger task done [<slug>]` marks a task done: one with no PR at once, one with a PR only once gh says it is merged, and it refuses a backlog task and every move the state table refuses (`doneTask` in `tools/ledger/write.ts`); the Merge and Goal met bullets in `rules/10-operating-model.md` run it, then End of task | none |
-| Session name (D43) | renamed to the task's slug on every task change: the prompt hook titles each `go <slug>` the session does not already claim, unless the title is already that; the turn end renames to the worktree's task, else to the task the session claimed, whenever the title differs from the last one it set, and retries a T3 thread rename that has not yet succeeded; a T3 parent thread that waits on a task below it is titled `<slug> · ⏳ waiting for <thread>/<task> doing <reason>`, with ` +N` for more waits and `<task>` the slug of the task waited on, as `ledger task title` computes it for the thread and its environment, failing while a record it needs cannot be read (`threadTitled` in `tools/ledger/cli.ts`); in a session that knows its own thread, that title work is the one writer of the thread's title and renames only after fresh reads that worked, so a thread that no one task records keeps its title, as every thread does while no T3 environment is known, and a session that cannot read `T3CODE_THREAD_ID` renames none (`titleOwnThreadLater`); the parent's hooks rename it after a dispatch, at each prompt submit and turn end, and where the session takes a task, and the child's hooks after a claim a mod runs, at each prompt submit and turn end, and after each retire, abandon or park of it in a Bash script, chains included, each only when T3 shows another title and never while a hook waits (`retitle` and `titleThreadsLater` in `mods/ledger-t3/hooks/title.ts`); each call gives up after 5 seconds, and a read that fails, exits non-zero or gives no whole answer renames nothing; a child that dies with no hook leaves its wait in the parent's title until its claim expires and the parent's next hook event after that | none |
+| Session name (D43) | renamed to the task's slug on every task change: the prompt hook titles each `go <slug>` the session does not already claim, unless the title is already that; the turn end renames to the worktree's task, else to the task the session claimed, whenever the title differs from the last one it set, and retries a T3 thread rename that has not yet succeeded; a T3 parent thread is titled with its plain slug, waits or not, as `ledger task title` gives it for the thread and its environment, failing while a record it needs cannot be read (`threadTitled` in `tools/ledger/cli.ts`); its agent ends each turn with a child open with the lines `ledger task waiting [<parent>]` prints, one per open child, `⏳ waiting for <thread>/<task> doing <reason>` or `⏳ waiting for <task> to start` (`knownOpenChildren` in `tools/ledger/waiting.ts`), which `--save` also makes the parent's next step, joined by `; `, as `parentRunInstructions` in `mods/ledger-t3/hooks/instructions.ts` and `rules/60-subagent-mechanics.md` say; in a session that knows its own thread, that title work is the one writer of the thread's title and renames only after fresh reads that worked, so a thread that no one task records keeps its title, as every thread does while no T3 environment is known, and a session that cannot read `T3CODE_THREAD_ID` renames none (`titleOwnThreadLater`); the parent's hooks rename it after a dispatch, at each prompt submit and turn end, and where the session takes a task, and the child's hooks after a claim a mod runs, at each prompt submit and turn end, and after each retire, abandon or park of it in a Bash script, chains included, each only when T3 shows another title and never while a hook waits (`retitle` and `titleThreadsLater` in `mods/ledger-t3/hooks/title.ts`); each call gives up after 5 seconds, and a read that fails, exits non-zero or gives no whole answer renames nothing | none |
 | Worktree location (D6) | inside the main checkout | unchanged: the session-switch test failed (confirmation on every switch); D42 is the safeguard |
 | Build folders (D44, D45) | `.claude/worktrees/.build/<name>/<configuration>`, from `bin/cc-dd-path`; `rules/90-builds.md` and `hooks/derived-data-gate.sh` use it; retire deletes the task's folder; `ledger worktrees derived-data` is gone; `prune-orphans` matches folder names to worktrees (`tools/ledger/worktrees.ts`) | none |
 | Disk budget (D55) | `ledger task pr` sheds the worktree (`shedWorktree` in `tools/ledger/worktrees.ts`); `installPackages` clones from the main checkout (`tools/ledger/install.ts`); the disk line comes from `tools/ledger/disk.ts` in the session start and prompt hooks (`tools/ledger/hooks.ts`); `ledger worktrees` shows free space and marks shed rows | none |

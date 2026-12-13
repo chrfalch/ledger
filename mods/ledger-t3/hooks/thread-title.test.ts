@@ -255,16 +255,15 @@ test('a session whose read of T3CODE_THREAD_ID fails renames no thread', plugins
   expect(w.events).toEqual(['rename: alpha'])
 })
 
-// A parent's thread shows the first child it waits on after its slug. Its own hooks give it the title `ledger task title`
-// computes for the thread and environment it runs in, and only when T3 shows another.
+// A parent's thread shows its slug, the title `ledger task title` computes for the thread and environment it runs in; the
+// children it waits on are in the answer's `waits` alone. Its own hooks retitle it only when T3 shows another title.
 
 const PARENT_THREAD = 'T-epic'
 const HERE = 'env-desk'
 const TITLE = titleAt(PARENT_THREAD, HERE)
 const C1 = { thread: 'a1b2c3d4', task: 'c1', reason: 'step 2: Write the parser' }
-const WAITS = 'epic · ⏳ waiting for a1b2c3d4/c1 doing step 2: Write the parser'
-const waiting = titled('epic', WAITS, [C1])
-const bare = titled('epic', 'epic')
+const OLD = 'old'
+const slugTitle = titled('epic', 'epic', [C1])
 const aborted = { ...turnEnd, reason: 'aborted', isAborted: true } as const
 
 /** A backlog parent's session in the main checkout, which owns no task there, in its T3 thread on this machine. */
@@ -276,18 +275,18 @@ function parentWorld(on: On, title: Reply, { shown = 'Plan the epic', cwd = MAIN
 const parentTitles = (w: { events: string[] }) => w.events.filter(event => event.startsWith(`t3 ${PARENT_THREAD}:`))
 const titleReads = (w: { calls: string[][] }) => w.calls.filter(([command, verb]) => command === 'task' && verb === 'title')
 
-test("a backlog parent's turn end in the main checkout titles its thread with its slug and the child it waits on", plugins, async ($, on) => {
-  const w = parentWorld(on, waiting)
+test("a backlog parent's turn end in the main checkout retitles its thread to its slug", plugins, async ($, on) => {
+  const w = parentWorld(on, slugTitle)
 
   await $.turn.complete(turnEnd)
   await w.settled()
 
-  expect(w.events).toEqual([`t3 ${PARENT_THREAD}: ${WAITS}`])
-  expect(w.titles[PARENT_THREAD]).toBe(WAITS)
+  expect(w.events).toEqual([`t3 ${PARENT_THREAD}: epic`])
+  expect(w.titles[PARENT_THREAD]).toBe('epic')
 })
 
 test("the parent's thread is looked up by its own thread and environment, with a bounded read", plugins, async ($, on) => {
-  const w = parentWorld(on, waiting)
+  const w = parentWorld(on, slugTitle)
 
   await $.prompt.submit({ text: 'how are the children doing?' })
   await w.settled()
@@ -298,57 +297,57 @@ test("the parent's thread is looked up by its own thread and environment, with a
 })
 
 for (const [name, end] of [['an answer', turnEnd], ['an aborted turn', aborted]] as const) {
-  test(`the parent's thread goes back to its bare slug at the turn end of ${name} once the child is gone`, plugins, async ($, on) => {
-    const w = parentWorld(on, waiting)
+  test(`the parent's thread is retitled to its slug again at the turn end of ${name} once T3 shows another title`, plugins, async ($, on) => {
+    const w = parentWorld(on, slugTitle)
 
     await $.turn.complete(turnEnd)
     await w.settled()
-    w.reply(TITLE, bare)
+    w.titles[PARENT_THREAD] = OLD
     await $.turn.complete(end)
     await w.settled()
 
-    expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: ${WAITS}`, `t3 ${PARENT_THREAD}: epic`])
+    expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: epic`, `t3 ${PARENT_THREAD}: epic`])
   })
 }
 
-test("the parent's thread goes back to its bare slug at the next prompt once the child is gone", plugins, async ($, on) => {
-  const w = parentWorld(on, waiting)
+test("the parent's thread is retitled to its slug again at the next prompt once T3 shows another title", plugins, async ($, on) => {
+  const w = parentWorld(on, slugTitle)
 
   await $.turn.complete(turnEnd)
   await w.settled()
-  w.reply(TITLE, bare)
+  w.titles[PARENT_THREAD] = OLD
   await $.prompt.submit({ text: 'wake' })
   await w.settled()
 
-  expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: ${WAITS}`, `t3 ${PARENT_THREAD}: epic`])
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: epic`, `t3 ${PARENT_THREAD}: epic`])
 })
 
 test("an armed turn end, which completes a switch, still titles the parent's thread", plugins, async ($, on) => {
-  const w = parentWorld(on, waiting)
+  const w = parentWorld(on, slugTitle)
 
   await $.command.run({ command: 'ledger:next' })
   await $.turn.complete(turnEnd)
   await w.settled()
 
   expect(w.completed).toHaveLength(1)
-  expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: ${WAITS}`])
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: epic`])
 })
 
 test('no rename when T3 already shows the title, and a stale title another writer left is set right at the next event', plugins, async ($, on) => {
-  const w = parentWorld(on, waiting, { shown: WAITS })
+  const w = parentWorld(on, slugTitle, { shown: 'epic' })
 
   await $.turn.complete(turnEnd)
   await w.settled()
   expect(parentTitles(w)).toEqual([])
 
-  w.titles[PARENT_THREAD] = `${WAITS} +1`
+  w.titles[PARENT_THREAD] = OLD
   await $.prompt.submit({ text: 'and now?' })
   await w.settled()
   await $.turn.complete(turnEnd)
   await w.settled()
 
-  expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: ${WAITS}`])
-  expect(w.titles[PARENT_THREAD]).toBe(WAITS)
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: epic`])
+  expect(w.titles[PARENT_THREAD]).toBe('epic')
 })
 
 // In T3 the title work alone renames a thread, and only with the title a read of the store that worked gives: the
@@ -359,19 +358,19 @@ const E = worktreeOf('epic')
 /** An active parent's session in its worktree, whose turn end the ledger mod names epic, in its T3 thread on this machine. */
 const activeParentWorld = (on: On, title: Reply, shown?: string) => parentWorld(on, title, { cwd: E, shown, replies: { [sessionAt(E)]: session(E, task('epic')) } })
 
-test("an active parent's thread takes its wait at the turn end, never its bare slug first, and the next turn end renames nothing", plugins, async ($, on) => {
-  const w = activeParentWorld(on, waiting)
+test("an active parent's thread takes its slug from the title work alone at the turn end, and the next turn end renames nothing", plugins, async ($, on) => {
+  const w = activeParentWorld(on, slugTitle)
 
   await $.turn.complete(turnEnd)
   await w.settled()
   await $.turn.complete(turnEnd)
   await w.settled()
 
-  expect(w.events).toEqual(['rename: epic', `t3 ${PARENT_THREAD}: ${WAITS}`])
+  expect(w.events).toEqual(['rename: epic', `t3 ${PARENT_THREAD}: epic`])
 })
 
 test("an active parent's turn end goes on before its thread is renamed", plugins, async ($, on) => {
-  const w = activeParentWorld(on, waiting)
+  const w = activeParentWorld(on, slugTitle)
   const release = w.hold(TITLE)
 
   await $.turn.complete(turnEnd)
@@ -379,17 +378,17 @@ test("an active parent's turn end goes on before its thread is renamed", plugins
 
   release()
   await w.settled()
-  expect(w.events).toEqual(['rename: epic', `t3 ${PARENT_THREAD}: ${WAITS}`])
+  expect(w.events).toEqual(['rename: epic', `t3 ${PARENT_THREAD}: epic`])
 })
 
-test("an active parent's turn end whose read of the title fails renames its thread to nothing, not to its bare slug", plugins, async ($, on) => {
-  const w = activeParentWorld(on, refused('the store is locked'), WAITS)
+test("an active parent's turn end whose read of the title fails renames its thread to nothing, not to the session's title", plugins, async ($, on) => {
+  const w = activeParentWorld(on, refused('the store is locked'), OLD)
 
   await $.turn.complete(turnEnd)
   await w.settled()
 
   expect(w.events).toEqual(['rename: epic'])
-  expect(w.titles[PARENT_THREAD]).toBe(WAITS)
+  expect(w.titles[PARENT_THREAD]).toBe(OLD)
 })
 
 test("a thread that no one task records does not take the session's title", plugins, async ($, on) => {
@@ -403,7 +402,7 @@ test("a thread that no one task records does not take the session's title", plug
 
 test('with no T3 environment to ask the store about, as with links off, no thread is renamed', plugins, async ($, on) => {
   on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
-  const w = world(on, { [sessionAt(E)]: session(E, task('epic')), [TITLE]: waiting }, { cwd: E, t3: 'renames', thread: PARENT_THREAD, titles: { [PARENT_THREAD]: 'Plan the epic' } })
+  const w = world(on, { [sessionAt(E)]: session(E, task('epic')), [TITLE]: slugTitle }, { cwd: E, t3: 'renames', thread: PARENT_THREAD, titles: { [PARENT_THREAD]: 'Plan the epic' } })
 
   await $.turn.complete(turnEnd)
   await w.settled()
@@ -416,34 +415,34 @@ for (const [name, links] of [
   ['answers with an error', async () => ({ value: { isError: true, content: [{ type: 'text', text: 'busy' }] } })],
   ['is refused', async () => ({ deny: 't3-code is down' })],
 ] as const) {
-  test(`an active parent whose read of its T3 environment ${name} keeps the wait its thread shows at an answer turn end`, plugins, async ($, on) => {
+  test(`an active parent whose read of its T3 environment ${name} keeps the title its thread shows at an answer turn end`, plugins, async ($, on) => {
     on('mcp.call', { tool: 't3_environment_links' }, links)
-    const w = activeParentWorld(on, waiting, WAITS)
+    const w = activeParentWorld(on, slugTitle, OLD)
 
     await $.turn.complete(turnEnd)
     await w.settled()
 
     expect(w.events).toEqual(['rename: epic'])
-    expect(w.titles[PARENT_THREAD]).toBe(WAITS)
+    expect(w.titles[PARENT_THREAD]).toBe(OLD)
   })
 }
 
-test("a go <slug> prompt in T3 that claims a waiting parent gives its thread the wait, never its bare slug", plugins, async ($, on) => {
-  const w = parentWorld(on, waiting, { replies: { [sessionAt(MAIN)]: session(MAIN, undefined, [task('epic')]), 'task arrive epic --resume --session session-1 --json': arrived('epic') } })
+test("a go <slug> prompt in T3 that claims a parent retitles its thread to its slug from the title work alone", plugins, async ($, on) => {
+  const w = parentWorld(on, slugTitle, { replies: { [sessionAt(MAIN)]: session(MAIN, undefined, [task('epic')]), 'task arrive epic --resume --session session-1 --json': arrived('epic') } })
 
   await $.prompt.submit({ text: 'go epic' })
   await w.settled()
 
-  expect(w.events).toEqual(['submit: go epic', `t3 ${PARENT_THREAD}: ${WAITS}`])
+  expect(w.events).toEqual(['submit: go epic', `t3 ${PARENT_THREAD}: epic`])
 })
 
 test("the main agent's EnterWorktree in T3 gives the thread the title the title work computes", plugins, async ($, on) => {
-  const w = parentWorld(on, waiting, { replies: { [sessionAt(E)]: session(E, task('epic')) } })
+  const w = parentWorld(on, slugTitle, { replies: { [sessionAt(E)]: session(E, task('epic')) } })
 
   await $.tool.call({ tool: 'EnterWorktree', path: E })
   await w.settled()
 
-  expect(w.events).toEqual([`t3 ${PARENT_THREAD}: ${WAITS}`])
+  expect(w.events).toEqual([`t3 ${PARENT_THREAD}: epic`])
 })
 
 // Only a run that exits 0 with the reply `ledger task title` gives, {ok, slug, title} or {ok, slug: null}, is its answer.
@@ -459,16 +458,17 @@ for (const [name, reply] of [
   ['answers with a slug and no title', done({ slug: 'epic', waits: [] })],
 ] as const) {
   test(`a read of the title that ${name} leaves the title as it is`, plugins, async ($, on) => {
-    const w = parentWorld(on, waiting)
+    const w = parentWorld(on, slugTitle)
 
     await $.turn.complete(turnEnd)
     await w.settled()
+    w.titles[PARENT_THREAD] = OLD
     w.reply(TITLE, reply)
     await $.prompt.submit({ text: 'wake' })
     await w.settled()
 
-    expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: ${WAITS}`])
-    expect(w.titles[PARENT_THREAD]).toBe(WAITS)
+    expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: epic`])
+    expect(w.titles[PARENT_THREAD]).toBe(OLD)
   })
 }
 
@@ -478,7 +478,7 @@ const LIMIT_MS = 5_000
 
 test('a read of the title that hangs gives up after 5 seconds, renames nothing, and the title work after it goes on', plugins, async ($, on) => {
   const clock = mock.clock(on)
-  const w = parentWorld(on, bare, { shown: WAITS })
+  const w = parentWorld(on, slugTitle)
   w.hold(TITLE)
 
   await $.prompt.submit({ text: 'wake' })
@@ -509,7 +509,7 @@ for (const tool of ['t3_environment_links', 't3_thread_read', 't3_thread_update'
   test(`a ${tool} call of the title work that hangs gives up after 5 seconds, and the title work after it goes on`, plugins, async ($, on) => {
     const clock = mock.clock(on)
     hangFirst(on, tool)
-    const w = parentWorld(on, waiting)
+    const w = parentWorld(on, slugTitle)
 
     await $.prompt.submit({ text: 'wake' })
     await w.settled()
@@ -518,14 +518,14 @@ for (const tool of ['t3_environment_links', 't3_thread_read', 't3_thread_update'
     await $.turn.complete(turnEnd)
     await w.settled()
 
-    expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: ${WAITS}`])
+    expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: epic`])
   })
 }
 
-test("an active parent whose first read of its T3 environment hangs keeps the wait its thread shows at an answer turn end", plugins, async ($, on) => {
+test("an active parent whose first read of its T3 environment hangs keeps the title its thread shows at an answer turn end", plugins, async ($, on) => {
   const clock = mock.clock(on)
   hangFirst(on, 't3_environment_links')
-  const w = activeParentWorld(on, waiting, WAITS)
+  const w = activeParentWorld(on, slugTitle, OLD)
 
   await $.turn.complete(turnEnd)
   await w.settled()
@@ -533,13 +533,13 @@ test("an active parent whose first read of its T3 environment hangs keeps the wa
   await w.settled()
 
   expect(w.events).toEqual(['rename: epic'])
-  expect(w.titles[PARENT_THREAD]).toBe(WAITS)
+  expect(w.titles[PARENT_THREAD]).toBe(OLD)
 })
 
 test('an active parent whose every read of its T3 environment hangs renames nothing at an answer turn end', plugins, async ($, on) => {
   const clock = mock.clock(on)
   on('mcp.call', { tool: 't3_environment_links' }, async () => new Promise<never>(() => {}))
-  const w = activeParentWorld(on, waiting, WAITS)
+  const w = activeParentWorld(on, slugTitle, OLD)
 
   await $.turn.complete(turnEnd)
   await w.settled()
@@ -547,7 +547,7 @@ test('an active parent whose every read of its T3 environment hangs renames noth
   await w.settled()
 
   expect(w.events).toEqual(['rename: epic'])
-  expect(w.titles[PARENT_THREAD]).toBe(WAITS)
+  expect(w.titles[PARENT_THREAD]).toBe(OLD)
 })
 
 // No hook waits on the title work: a call of it that hangs holds up no prompt, tool call or turn end.
@@ -610,7 +610,7 @@ test('a rename of the calling thread that hangs holds up no turn end, gives up a
 
 test('a thread whose title T3 cannot read is not renamed', plugins, async ($, on) => {
   on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
-  const w = world(on, { [TITLE]: waiting }, { cwd: MAIN, t3: 'renames', thread: PARENT_THREAD, here: HERE })
+  const w = world(on, { [TITLE]: slugTitle }, { cwd: MAIN, t3: 'renames', thread: PARENT_THREAD, here: HERE })
 
   await $.turn.complete(turnEnd)
   await w.settled()
@@ -632,7 +632,7 @@ test('a thread that no one task records is never renamed, nor its title read', p
 })
 
 test('outside T3 Code no title is read', plugins, async ($, on) => {
-  const w = world(on, { [sessionAt(MAIN)]: session(MAIN), [TITLE]: waiting }, { cwd: MAIN })
+  const w = world(on, { [sessionAt(MAIN)]: session(MAIN), [TITLE]: slugTitle }, { cwd: MAIN })
 
   await $.turn.complete(turnEnd)
   await $.prompt.submit({ text: 'hello' })
@@ -642,7 +642,7 @@ test('outside T3 Code no title is read', plugins, async ($, on) => {
 })
 
 test('the prompt and the turn end go on before the title work ends', plugins, async ($, on) => {
-  const w = parentWorld(on, waiting)
+  const w = parentWorld(on, slugTitle)
   const release = w.hold(TITLE)
 
   await $.prompt.submit({ text: 'hello' })
@@ -652,22 +652,23 @@ test('the prompt and the turn end go on before the title work ends', plugins, as
 
   release()
   await w.settled()
-  expect(w.events).toEqual(['submit: hello', `t3 ${PARENT_THREAD}: ${WAITS}`])
+  expect(w.events).toEqual(['submit: hello', `t3 ${PARENT_THREAD}: epic`])
 })
 
 test('a read that ends late never renames after a newer one: the title work runs one at a time', plugins, async ($, on) => {
-  const w = parentWorld(on, waiting)
+  const w = parentWorld(on, slugTitle)
   const release = w.hold(TITLE)
 
   await $.turn.complete(turnEnd)
   await w.settled()
-  w.reply(TITLE, bare)
+  // The newer read finds the thread recorded for another task, so the two reads give two titles.
+  w.reply(TITLE, titled('beta', 'beta'))
   await $.prompt.submit({ text: 'wake' })
   await w.settled()
   expect(titleReads(w)).toHaveLength(1)
 
   release()
   await w.settled()
-  expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: ${WAITS}`, `t3 ${PARENT_THREAD}: epic`])
-  expect(w.titles[PARENT_THREAD]).toBe('epic')
+  expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: epic`, `t3 ${PARENT_THREAD}: beta`])
+  expect(w.titles[PARENT_THREAD]).toBe('beta')
 })

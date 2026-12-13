@@ -1434,13 +1434,15 @@ add-on's hooks wrap the core's: the add-on is the outer layer. It:
   session's title renames no T3 thread. A session whose read of
   `T3CODE_THREAD_ID` fails renames none at all, as it cannot tell whether
   it runs in T3.
-- Shows a parent's wait in its thread title. While a parent's thread waits
-  on a task below it that the thread started, the title is `<slug> · ⏳
-  waiting for <thread>/<task> doing <reason>`, with ` +N` for more waits,
-  and the bare slug when none is left. `ledger task title --thread <T>
-  --environment <E> --json` computes it, for the one live task that records
-  that thread (`threadTitled` in `tools/ledger/cli.ts`), and fails while a
-  record it needs cannot be read. The parent's hooks ask about their
+- Titles a parent's thread with its plain slug, waits or not. `ledger task
+  title --thread <T> --environment <E> --json` gives it, for the one live
+  task that records that thread (`threadTitled` in `tools/ledger/cli.ts`),
+  with the tasks the thread waits on, and fails while a record it needs
+  cannot be read. The parent's agent names its waits itself: it ends each
+  turn with a child open with the lines `ledger task waiting --save`
+  prints and saves as its next step (LLP 0004, "A parent shows what it waits
+  on"). No hook posts them, as each T3 send starts a turn in the thread
+  it goes to. The parent's hooks ask about their
   own thread after a dispatch launches children, at each prompt submit and
   turn end, and where the session takes a task. The child's hooks ask about
   the thread in the child's `started by` after a claim a mod runs, at each
@@ -1453,10 +1455,7 @@ add-on's hooks wrap the core's: the add-on is the outer layer. It:
   and a read that fails, exits non-zero or gives no whole answer renames
   nothing. The work runs after the hook returns, one job at a time, so no
   hook waits on it (`titleThreadsLater`, `titleOwnThreadLater`,
-  `titleThreadLater`, `titleStartedByLater`). A child that dies with no
-  hook leaves its wait in the title until its claim expires and the
-  parent's next hook event after that (LLP 0004, "A parent shows what it
-  waits on").
+  `titleThreadLater`, `titleStartedByLater`).
 - Settles the T3 threads that retires and abandons queue in
   `~/.claude/ledger-t3-settle/`. It drains that folder after every Bash
   call, after `/ledger:retire`, typed or through the Skill tool, and at

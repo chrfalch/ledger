@@ -650,7 +650,7 @@ export const register: Register = on => {
   }).catch(async ($, e, next) => next(e))
 
   // A retire removes the task's worktree and archives its ledger, so the thread that started each task a script ends is
-  // read before the script runs, and retitled once it has ended the wait.
+  // read before the script runs, and retitled to its slug once the script has ended.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     if (!/\b(retire|abandon|park)\b/.test(e.command)) return next(e)
     const folder = await within($, () => $.session.cwd()).catch(() => undefined)
@@ -702,8 +702,7 @@ export const register: Register = on => {
 
   // The ledger mod names the session at a turn end that does not clear, and a session that knows no T3 thread of its own
   // gives the calling thread the same title then. The main session's picks of a machine end with every turn, also one
-  // that this hook leaves to the ledger mod. Every turn end, however it ended, retitles a parent's thread with its waits
-  // as they stand.
+  // that this hook leaves to the ledger mod. Every turn end, however it ended, retitles a parent's thread to its slug.
   on('turn.complete', async ($, e, next) => {
     // For an entry no hook above drained, such as one a retire in a terminal queued during the turn.
     drainSettleQueueLater($)

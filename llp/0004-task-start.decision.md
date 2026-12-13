@@ -1282,7 +1282,9 @@ question also still falls back to the operator's own box, as today.
 ### A parent shows what it waits on
 
 Decided 2026-12-12 by the operator: the wait shows on every surface, and
-its reason is the child's current plan step.
+its reason is the child's current plan step. Changed 2026-12-13 by the
+operator: the parent's T3 thread title is its plain slug again, and the
+parent's own reply names what it waits on instead.
 
 While a parent's thread waits on a child's thread, Ledger shows:
 
@@ -1324,25 +1326,66 @@ While a parent's thread waits on a child's thread, Ledger shows:
   - The visualiser: a blue chip beside the state pill on board, graph and
     tree cards, from the list rows serve already reads. It adds no card
     state.
-  - The parent's T3 thread title: `<slug> · ⏳ waiting for … +N`, and the
-    bare slug when there is no wait.
+  - The parent's own reply: one line per open child, as its last lines,
+    at the end of each turn while a child is open (see "The parent's
+    reply" below).
+
+  The parent's T3 thread title shows no wait: it is the plain slug.
+- **The parent's reply.** The hidden `ledger task waiting [<parent>]`
+  prints one line per open child of the parent, by slug
+  (`knownOpenChildren` in tools/ledger/waiting.ts). A task the parent
+  waits on gets its wait line, as above. A task below the parent that its
+  thread started, and that has not claimed its task yet, gets
+  `⏳ waiting for <task> to start`. It counts as started by a `launched
+  <task> in thread … at <time>` note in the parent's ledger from the last
+  hour while it is still in the backlog, as `ledger tree run` counts it,
+  or by a `- start:` block whose parent link names the parent's thread
+  and environment while that start has neither arrived nor expired. A
+  child that is done, parked, retired or never started gets no line, and
+  with no open child it prints nothing. `--json` gives `waits` and
+  `starting`. It fails while a record below the parent cannot be read,
+  as `ledger task title` does. With no slug, it is about the task of the
+  worktree it runs in. With `--save` and at least one line, it also makes
+  the lines, joined by `; `, the parent's next step, by the write
+  `ledger notes next` makes, before it prints them. With no line,
+  `--save` writes nothing.
+
+  Before the parent's agent ends a turn with a child open, it runs
+  `ledger task waiting <parent> --save`: the turn whose `/ledger:go
+  <parent>` starts children, and each turn after a child's question or
+  retire wakes its thread. It then ends its reply with the lines printed,
+  one per line, as the reply's last lines. A thread that restarts shows
+  them on resume, from the saved next step. When it prints nothing, no
+  child is open, and the agent sets the parent's real next step with
+  `ledger notes next`. The parent run's instructions say so
+  (`parentRunInstructions` in mods/ledger-t3/hooks/instructions.ts), and
+  so does rule 60. Deploy allows the command (`Bash(ledger task
+  waiting:*)` in settings.policy.json). The saved copy is an ordinary
+  next-step note: no hook reads it as a wait, so the surfaces above stay
+  derived.
+
+  No hook posts the lines into the parent's thread. In T3 0.1.16 every
+  `t3_thread_send` starts a turn in the thread it sends to, and answers
+  a question open there, so a post would wake the parent, or answer the
+  operator's question for them.
 - **One source for the title.** `ledger task title --thread <T>
-  --environment <E> --json` computes it (`threadTitled` in
-  tools/ledger/cli.ts, `threadTitle` in tools/ledger/awareness.ts). It
-  names the one live task, active or backlog, whose Location records
-  thread T on environment E. When no task records them, or more than one
-  does, it gives `"slug": null`. It reads the store alone: no archive, no
-  git call per task. It fails while a record it needs cannot be read,
-  one it cannot open as much as one that is no valid record, as the
-  store's lists leave such a record out:
-  - a record below that task, as a wait it holds would drop from the
-    title unseen;
+  --environment <E> --json` gives it (`threadTitled` in
+  tools/ledger/cli.ts): `slug`, `title`, which is the plain slug, and
+  `waits`, the tasks the thread waits on. It names the one live task,
+  active or backlog, whose Location records thread T on environment E.
+  When no task records them, or more than one does, it gives
+  `"slug": null`. It reads the store alone: no archive, no git call per
+  task. It fails while a record it needs cannot be read, one it cannot
+  open as much as one that is no valid record, as the store's lists
+  leave such a record out:
+  - a record below that task, as a wait it holds would drop from
+    `waits` unseen;
   - any live record, when no readable task records them, as it may be
     the one that does.
 - **Who renames the parent's thread.** The ledger-t3 hooks, on both
-  sides. Each asks `ledger task title` about the thread, reads the title
-  T3 shows with `t3_thread_read`, and renames only when the two differ
-  (`retitle` in mods/ledger-t3/hooks/title.ts). This title work is the
+  sides, to the plain slug `ledger task title` gives. Each asks it about
+  the thread, reads the title T3 shows with `t3_thread_read`, and renames
+  only when the two differ (`retitle` in mods/ledger-t3/hooks/title.ts). This title work is the
   one writer of the title of a session's own thread whenever the
   session knows that thread (`T3CODE_THREAD_ID`). It renames a thread
   only after fresh reads that worked: a `ledger task title` answer that
@@ -1387,35 +1430,31 @@ While a parent's thread waits on a child's thread, Ledger shows:
   (`titleThreadsLater`, `titleOwnThreadLater`, `titleThreadLater` and
   `titleStartedByLater`). Only the read of the ledger of a task a Bash
   script ends runs before the script, as a retire removes it; each of
-  its calls gives up after 5 seconds too. This is the one case where a
-  thread title shows state, and where another session renames a thread
-  (D43 in LLP 0001).
+  its calls gives up after 5 seconds too. This is the one case where
+  another session renames a thread (D43 in LLP 0001).
 
 Known limits:
 
 - A child that dies with no hook leaves a stale claim. Its wait stays
   until the claim expires: `claimExpiryMinutes` after its last activity,
   120 by default. The CLI and web surfaces then drop it with no write,
-  since they derive it. The thread title drops it at the parent's next
-  hook event after that, also for a backlog parent in the main checkout.
-- The two sides run in separate processes, which can race. A parent's
-  read of the store that started before a child's retire can end after
-  the child's rename, and bring back the wait the child just cleared.
-  The next hook event of either side sets the title right.
+  since they derive it, and so does `ledger task waiting`.
+- A child launched over an hour ago that has not claimed its task drops
+  out of `ledger task waiting`, as it does out of the running children of
+  `ledger tree run`. So does a child whose claim went stale.
+- The lines in the parent's reply and its saved next step are as of the
+  end of its turn. What a child does after that shows there only at the
+  parent's next turn.
 - A parent on another machine reads its own copy of the store, which
-  shows a child's retire only once it syncs. Until then the parent's own
-  events can bring back the wait the child cleared. The next event of
-  either side after the sync sets the title right.
+  shows a child's retire only once it syncs. Until then its `ledger task
+  waiting` still names that child.
 - A parent that resumes in a new T3 thread loses its waits, because a
   child's `started by` is written once (see "Parent signal: `started by`").
+  Its saved next step still names the lines of its last turn.
 - A rename that gives up after 5 seconds is not called back, as an MCP
   call cannot be cancelled. It may still land later, also after a newer
   rename of the same thread. The next title work of either side sets the
   title right, as it reads the title T3 shows.
-- A `cd` inside a subshell, as in `(cd ../other; …)`, counts as one the
-  script itself runs. A retire after it is then looked up in that folder,
-  may find no task there, and gives the parent's thread no new title
-  until the parent's next event.
 - A task below the parent is told by its repo, which the walk knows by
   the main checkouts that live tasks name. A task whose line names
   another clone of another repo, a checkout that no live task of that
@@ -1424,11 +1463,9 @@ Known limits:
   cannot tell it is below the parent, so it does not fail.
 - A thread that two live tasks record, as when `go` takes another task
   in a thread whose task stays active, gets no new title. It keeps the
-  one it shows, a wait included, until one of the two leaves the live
-  tasks.
+  one it shows until one of the two leaves the live tasks.
 - A record that cannot be read at one moment and can be at the next may
-  be missed by one title read, which then gives the parent's bare slug.
-  The next event sets the title right.
+  be missed by one read, which then leaves out a wait it holds.
 
 ### Moving an active task
 
