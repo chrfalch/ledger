@@ -738,11 +738,16 @@ async function seenBefore($: EngineInterface, id: string): Promise<boolean> {
 /** The first line a host puts on a message that another session's agent sent, such as `[<host>: the agent in … sent this message, not the user.]`. */
 const AGENT_RELAY = /^\[[^\]:]+: the agent in .* sent this message, not the user\.\]$/
 
-/** A prompt's text after the relay line, and whether another session's agent sent it. */
+/**
+ * A prompt's text after the relay line or one T3 note (LLP 0004, "T3's note"), and whether either came first: such a
+ * prompt is not typed, as a T3 note only ever denies.
+ */
 function relayBody(text: string): { body: string; relayed: boolean } {
-  const [first = '', ...rest] = text.trim().split(/\r?\n/)
-  const relayed = AGENT_RELAY.test(first)
-  return { body: (relayed ? rest.join('\n') : text).trim(), relayed }
+  const trimmed = text.trim()
+  const [first = '', ...rest] = trimmed.split(/\r?\n/)
+  if (AGENT_RELAY.test(first)) return { body: rest.join('\n').trim(), relayed: true }
+  const body = withoutT3Note(trimmed)
+  return { body: body.trim(), relayed: body !== trimmed }
 }
 
 /**
