@@ -15,7 +15,7 @@ import { mergeRecords } from '../tools/ledger/record-merge.js';
 import { parseRecord, readRecordJson, recordJson, renderRecord, type TaskRecord } from '../tools/ledger/record.js';
 import { Collected, inRun } from '../tools/ledger/run-io.js';
 import { sqliteStore } from '../tools/ledger/sqlite-store.js';
-import { launchStart, limitStartSyncForTests, markArrived, RELAUNCH_MS, reserveStart, type Launch, type Reservation, type StartT3, type StartTask } from '../tools/ledger/start-reservation.js';
+import { dropStart, launchStart, limitStartSyncForTests, markArrived, RELAUNCH_MS, reserveStart, type Launch, type Reservation, type StartT3, type StartTask } from '../tools/ledger/start-reservation.js';
 import type { Change, LedgerStore } from '../tools/ledger/store.js';
 import { startMarker } from '../tools/ledger/t3-client.js';
 import { allowRemoteForTests, syncLedgers } from '../tools/ledger/sync.js';
@@ -34,18 +34,30 @@ const MESSAGE = 'go fix-login@github.com/me/app';
 
 type StartAnswer = ReturnType<StartT3['startThread']>;
 type FindAnswer = ReturnType<StartT3['findStartThread']>;
+type AddAnswer = ReturnType<StartT3['addProject']>;
 type Calls = { started: { project: string; message: string; key?: string }[]; looked: { project: string; id: string; since: string }[] };
 
-/** A t3 that notes each call; `start` and `find` answer them, and may throw, as a crash does. */
-function fakeT3({ start, find }: { start?: () => StartAnswer; find?: () => FindAnswer } = {}): StartT3 & { calls: Calls } {
+/**
+ * A t3 that notes each call; `start`, `find` and `add` answer them, and may throw, as a crash does. `order` holds each
+ * lookup, project add and start, as `look <project>`, `add <root>` and `start <project>`, in the order they ran.
+ */
+function fakeT3({ start, find, add }: { start?: () => StartAnswer; find?: () => FindAnswer; add?: () => AddAnswer } = {}): StartT3 & { calls: Calls; order: string[] } {
   const calls: Calls = { started: [], looked: [] };
+  const order: string[] = [];
   return {
     calls,
+    order,
+    addProject: (root) => {
+      order.push(`add ${root}`);
+      return add?.() ?? { kind: 'added' };
+    },
     startThread: (project, message, opts = {}) => {
+      order.push(`start ${project}`);
       calls.started.push({ project, message, ...(opts.idempotencyKey === undefined ? {} : { key: opts.idempotencyKey }) });
       return start?.() ?? { kind: 'started', threadId: `thread-${calls.started.length}` };
     },
     findStartThread: (project, id, since) => {
+      order.push(`look ${project}`);
       calls.looked.push({ project, id, since });
       return find?.() ?? { kind: 'none' };
     },
@@ -334,6 +346,96 @@ test('a lookup that finds no thread relaunches only once the launch began 2 minu
   assert.deepEqual(launch(side, task, first, t3), { kind: 'launched', threadId: 'thread-1', existing: false });
   assert.equal(t3.calls.started.length, 1);
   assert.equal(storedStart(side, task)?.attempt, side.clock.now().toISOString(), 'the relaunch is an attempt of its own');
+});
+
+// ------------------------------------------------------------------------------------------------- project by root
+
+test('a fresh launch gives its root a T3 project of its own before the block turns launching, then starts the thread there', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  let stateAtAdd: string | undefined;
+  const t3 = fakeT3({
+    add: () => {
+      stateAtAdd = storedStart(side, task)?.state;
+      return { kind: 'added' };
+    },
+  });
+  assert.deepEqual(launch(side, task, first, t3), { kind: 'launched', threadId: 'thread-1', existing: false });
+  assert.deepEqual(t3.order, [`add ${PROJECT}`, `start ${PROJECT}`]);
+  assert.equal(stateAtAdd, 'reserved');
+});
+
+test('a fresh launch whose project add fails launches nothing, drops the block and gives why', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  const t3 = fakeT3({ add: () => ({ kind: 'unknown', message: 't3 timed out' }) });
+  assert.deepEqual(launch(side, task, first, t3), { kind: 'notAdded', failure: { kind: 'unknown', message: 't3 timed out' } });
+  assert.deepEqual(t3.order, [`add ${PROJECT}`]);
+  assert.equal(storedStart(side, task), undefined);
+});
+
+for (const [kind, legacyId] of [
+  ['a mailbox id, under its lock', undefined],
+  ['an id that is no mailbox id, with no lock', '-legacy0000A'],
+] as const) {
+  test(`a launch whose project add fails keeps the thread another launch of its start recorded meanwhile: ${kind}`, (t) => {
+    const { side, task } = fileSide(t);
+    const reservedStart = reserved(reserve(side, task, 'caller-a'));
+    const first: Start = legacyId === undefined ? reservedStart : { ...reservedStart, id: legacyId };
+    if (legacyId !== undefined) putStart(side, task, first);
+    let adds = 0;
+    const t3 = fakeT3({
+      add: () => {
+        adds += 1;
+        if (adds > 1) return { kind: 'added' };
+        assert.deepEqual(launch(side, task, first, t3), { kind: 'launched', threadId: 'thread-1', existing: false });
+        return { kind: 'unknown', message: 't3 timed out' };
+      },
+    });
+
+    const outer = launch(side, task, first, t3);
+
+    assert.deepEqual([storedStart(side, task)?.state, storedStart(side, task)?.thread], ['launched', 'thread-1']);
+    assert.deepEqual(outer, { kind: 'launched', threadId: 'thread-1', existing: true });
+    assert.equal(t3.calls.started.length, 1);
+  });
+}
+
+test('a start dropped while its lookup runs gets no project add and no launch', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  launch(side, task, first, fakeT3({ start: () => ({ kind: 'unknown', message: 't3 timed out' }) }));
+  side.clock.advance(RELAUNCH_MS + 1);
+  const t3 = fakeT3({
+    find: () => {
+      within(side, (context) => dropStart(context, task, first));
+      return { kind: 'none' };
+    },
+  });
+
+  assert.deepEqual(launch(side, task, first, t3), { kind: 'lost' });
+  assert.deepEqual(t3.order, [`look ${PROJECT}`]);
+});
+
+test('a takeover whose earlier thread the lookup finds records it, and adds no project', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  assert.throws(() => launch(side, task, first, fakeT3({ start: () => { throw new Error('crashed'); } })), /crashed/);
+  side.clock.advance(EXPIRED);
+  const taken = reserved(reserve(side, task, 'caller-b'));
+  const t3 = fakeT3({ find: () => ({ kind: 'found', threadId: 'thread-old' }) });
+  assert.deepEqual(launch(side, task, taken, t3), { kind: 'launched', threadId: 'thread-old', existing: true });
+  assert.deepEqual(t3.order, [`look ${PROJECT}`]);
+});
+
+test('a relaunch looks for the thread where the last attempt launched before it adds the project', (t) => {
+  const { side, task } = fileSide(t);
+  const first = reserved(reserve(side, task, 'caller-a'));
+  launch(side, task, first, fakeT3({ start: () => ({ kind: 'unknown', message: 't3 timed out' }) }));
+  side.clock.advance(RELAUNCH_MS + 1);
+  const t3 = fakeT3();
+  assert.deepEqual(launch(side, task, first, t3), { kind: 'launched', threadId: 'thread-1', existing: false });
+  assert.deepEqual(t3.order, [`look ${PROJECT}`, `add ${PROJECT}`, `start ${PROJECT}`]);
 });
 
 test('a thread recorded once the start has arrived leaves it arrived', (t) => {
@@ -758,14 +860,22 @@ test('git store: a refused push after a merge took over an earlier start puts th
 
 // ------------------------------------------------------------------------------------------------- the launch log
 
-/** A T3 that keeps the threads it opens and finds them by their start marker, as t3 does; `crash` makes its next start crash. */
-type ModelT3 = StartT3 & { threads: { threadId: string; message: string }[]; starts: number; lookups: number; crash?: 'before the thread' | 'after the thread' };
+/**
+ * A T3 that keeps the threads it opens and finds them by their start marker, as t3 does, and counts its project adds;
+ * `crash` makes its next start crash.
+ */
+type ModelT3 = StartT3 & { threads: { threadId: string; message: string }[]; starts: number; lookups: number; adds: number; crash?: 'before the thread' | 'after the thread' };
 
 function modelT3(): ModelT3 {
   const t3: ModelT3 = {
     threads: [],
     starts: 0,
     lookups: 0,
+    adds: 0,
+    addProject: () => {
+      t3.adds += 1;
+      return { kind: 'added' };
+    },
     startThread: (_project, message) => {
       t3.starts += 1;
       const crash = t3.crash;
@@ -905,7 +1015,7 @@ test('a start whose id another process on this machine is launching is pending, 
   writeFileSync(lock, JSON.stringify({ pid: process.ppid, since: new Date().toISOString(), host: hostname() }));
   const t3 = modelT3();
   assert.deepEqual(launch(side, task, first, t3), { kind: 'pending' });
-  assert.deepEqual([t3.starts, t3.lookups], [0, 0]);
+  assert.deepEqual([t3.starts, t3.lookups, t3.adds], [0, 0, 0]);
   assert.equal(storedStart(side, task)?.state, 'reserved');
 });
 
@@ -995,6 +1105,7 @@ test('a launch logs its project and message, and a restart from another checkout
   let crash = true;
   // A t3 whose lookup finds a thread only in the project it was started in, as t3 thread list --project does.
   const t3: StartT3 = {
+    addProject: () => ({ kind: 'added' }),
     startThread: (project, message) => {
       threads.push({ project, message, threadId: `thread-${threads.length + 1}` });
       if (crash) {

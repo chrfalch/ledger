@@ -1,10 +1,11 @@
 export type ProjectIcon = { kind: 'lucide' | 'emoji' | 'monogram'; name?: string; emoji?: string; text?: string; color?: string }
 
 /**
- * How the mod makes the T3 project of a repo on a machine that has none, before it launches there: it clones `cloneUrl` to
- * `workspaceRoot` when `clone` says so and the folder holds no checkout of the repo yet, registers that folder as `title`,
- * and gives it the icon of the repo's project elsewhere; `faviconPath` is relative to `workspaceRoot`. `repoKeys` are the
- * repo's key and its aliases in lowercase, the key first: a project T3 lists with any of them is of the repo.
+ * How the mod reaches the T3 project of a repo on a machine before it launches there: the project whose root is
+ * `workspaceRoot`, the machine's checkout. With none listed at that root, it clones `cloneUrl` to `workspaceRoot` when
+ * `clone` says so and the folder holds no checkout of the repo yet, registers that folder as `title`, and gives it the
+ * icon of the repo's project elsewhere; `faviconPath` is relative to `workspaceRoot`. `repoKeys` are the repo's key and its
+ * aliases in lowercase, the key first: a project T3 reads with any of them is of the repo.
  */
 export type ProjectSetup = {
   repoKey: string
@@ -18,16 +19,13 @@ export type ProjectSetup = {
 }
 
 /**
- * Another machine `ledger dispatch pick` chose for a backlog task: its T3 environment, its project of the task's repo or the
- * setup of one when it has none, and the thread's settings.
+ * Another machine `ledger dispatch pick` chose for a backlog task: its T3 environment, the setup of its project at its
+ * checkout of the task's repo, and the thread's settings.
  */
-export type DispatchPick = { host: string; here: false; environmentId: string; runtimeMode: string; model: string; provider: string } & (
-  | { projectId: string }
-  | { setup: ProjectSetup }
-)
+export type DispatchPick = { host: string; here: false; environmentId: string; runtimeMode: string; model: string; provider: string; setup: ProjectSetup }
 
-/** This machine as the site of a launch in a new T3 thread: its T3 environment and its project of the repo. */
-export type HereSite = { host: string; here: true; environmentId: string; projectId: string; runtimeMode?: string; model: string; provider: string }
+/** This machine as the site of a launch in a new T3 thread: its T3 environment and the setup of its project at its checkout of the repo. */
+export type HereSite = { host: string; here: true; environmentId: string; runtimeMode?: string; model: string; provider: string; setup: ProjectSetup }
 
 /**
  * The task a launch on the picked machine starts, as `ledger dispatch pick` resolved it: for a parent, its child. `main`
@@ -50,12 +48,12 @@ declare module 'claude-code' {
      * operator's typed answer may name, as `ledger dispatch pick` lists them; `overridden` is why the pick left out the
      * offered machine, which the operator named all the same. `newThread` for a /ledger:go --new-thread run, whose task starts
      * only in a new T3 thread, wherever the operator picks: then `pick` may be this machine, and `here` is this machine's
-     * site for an answer that picks it, none when T3 has no project here for the task.
+     * site for an answer that picks it, none when this machine has no checkout of the task's repo and can clone none.
      * `dispatchApproved`: the token of the option the operator's last answer in a question box picked for that offer, as
      * it stood when the box was called, so the model may start /ledger:go <slug> <token> once; for --dispatch, only while
      * the offer still names the machine `environmentId`. The model's own T3 launch of /ledger:go <task.slug>@<task.key>
-     * --here there is refused all the same, as only code sends a start command. `setupOn` is the host of that machine when
-     * its pick sets up the task's project there first, which only --dispatch does.
+     * --here there is refused all the same, as only code sends a start command. `setupOn` is the host of that machine, whose
+     * project at its checkout only --dispatch finds or sets up.
      * `hereNeedsOperator`: the task whose /ledger:go <slug> --here in session `sessionId` stopped in this turn on a cause only
      * a person can clear, when it is the latest /ledger:go; the operator's "I fixed it" in the next question box approves
      * --here for it once more.

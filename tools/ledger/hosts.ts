@@ -85,6 +85,18 @@ function normalized({ host, shortName, kind, environment, environmentMissing, fr
 
 export const hostRecordJson = (record: HostRecord): string => `${JSON.stringify(normalized(record), null, 2)}\n`;
 
+/**
+ * The checkout `record` names for the repo whose keys are `keys`, its current key first: by each key as it is, else, for
+ * a key that is no path, in any case. Two paths that differ only by case are two folders. The pick and the start both
+ * take it, so that they name one checkout.
+ */
+export function checkoutNamedBy({ repos }: Pick<HostRecord, 'repos'>, keys: readonly string[]): string | undefined {
+  // Own entries only: a legacy key such as constructor must not read what every object inherits.
+  const byKey = (key: string): string | undefined =>
+    Object.hasOwn(repos, key) ? repos[key] : path.isAbsolute(key) ? undefined : Object.entries(repos).find(([recorded]) => recorded.toLowerCase() === key.toLowerCase())?.[1];
+  return keys.map(byKey).find((checkout) => checkout !== undefined);
+}
+
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isWord = (value: unknown): value is string => typeof value === 'string' && /^\S+$/.test(value);
 const isTime = (value: unknown): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value;

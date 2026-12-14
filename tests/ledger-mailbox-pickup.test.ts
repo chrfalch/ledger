@@ -533,6 +533,38 @@ test('a crash after the claim and before the thread start: no launch before 2 mi
   assert.equal(launchLog(b, start.id).attempts.length, 2);
 });
 
+for (const claimed of [false, true]) {
+  test(`a relaunch after a crash ${claimed ? 'after' : 'before'} the claim first adds the project of its root, while no thread of it is known`, async (t) => {
+    const { a, b } = await twoHosts(t);
+    const start = requested(a, b);
+    crashedAfter(b, start.id, { claimed });
+    const fake = fakeT3();
+    const threadsAtAdd: number[] = [];
+    fake.state.duringAdd = () => void threadsAtAdd.push(fake.threads.length);
+
+    b.clock.advance(2 * MINUTE);
+    pickUp(b, fake.t3);
+
+    assert.deepEqual({ added: fake.added, threadsAtAdd, threads: fake.threads.length }, { added: [b.m.app], threadsAtAdd: [0], threads: 1 });
+  });
+}
+
+test('a relaunch whose project add fails gives unknown, as its earlier attempt may have opened a thread, and launches nothing', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  const start = requested(a, b);
+  crashedAfter(b, start.id, { claimed: true });
+  const fake = fakeT3();
+  fake.state.addFails = true;
+
+  b.clock.advance(2 * MINUTE);
+  pickUp(b, fake.t3);
+
+  const result = resultOn(bare, start.id);
+  assert.equal(result?.state, 'unknown');
+  assert.match(result?.reason ?? '', /Workspace root does not exist/);
+  assert.equal(fake.threads.length, 0);
+});
+
 test('a crash after the thread start and before its thread is logged: the lookup finds the thread, and nothing launches again', async (t) => {
   const { bare, a, b } = await twoHosts(t);
   const start = requested(a, b);
@@ -746,6 +778,7 @@ test('startTask applies the absent rule too: the expired result of the target re
     },
     findStartThread: () => ({ kind: 'none' }),
     sendMessage: () => ({ kind: 'sent' }),
+    addProject: () => ({ kind: 'added' }),
   };
 
   const result = within(a, (context) => startTask(context, { name: `fix-login@${APP_KEY}` }, { session: 'session-other' }, t3));

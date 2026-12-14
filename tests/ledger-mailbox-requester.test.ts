@@ -705,6 +705,7 @@ test('a local start that crashed after t3 started its thread keeps its log throu
   let crash = true;
   // A t3 whose lookup finds a thread only in the project it was started in, as t3 thread list --project does.
   const t3: StartT3 = {
+    addProject: () => ({ kind: 'added' }),
     startThread: (project, message) => {
       threads.push({ project, message, threadId: `thread-${threads.length + 1}` });
       if (crash) {

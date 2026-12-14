@@ -929,12 +929,12 @@ A machine can take the task only when all of these hold:
 - Its host record has a T3 environment id.
 - The dispatch settings name it under `"hosts"`.
 - T3 Code reaches it.
-- It has a T3 project for the task's repository, or T3 can make one there.
-  T3 can when the machine's host record names its checkout of the
-  repository. It can also when the repository has a remote on a server, not
-  a local path, and the record names the machine's repos folder. A record
-  that an older ledger wrote names no repos folder, and neither does one
-  whose `"reposFolder"` setting is invalid.
+- T3 can open the thread in the project of its checkout of the task's
+  repository. It can when the machine's host record names its checkout of
+  the repository. It can also when the repository has a remote on a server,
+  not a local path, and the record names the machine's repos folder. A
+  record that an older ledger wrote names no repos folder, and neither does
+  one whose `"reposFolder"` setting is invalid.
 - Its free disk space is above its own low-disk warning level, which is 10%
   of its disk unless `LEDGER_DISK_WARN_GB` sets it.
 - You have not disabled it.
@@ -948,9 +948,10 @@ count; a thread that waits for you does not. A tie goes to this machine.
 
 A machine with no T3 project for the repository ranks like any other. Before
 the add-on starts the thread there, it asks T3 Code for that machine's
-projects again. A project of the repository now there, in any folder, is
-used as it is. Otherwise the add-on looks at the folder for the repository:
-the checkout the host record names there, else `<reposFolder>/<repo label>`.
+projects again, and looks only at the folder for the repository: the
+checkout the host record names there, else `<reposFolder>/<repo label>`. A
+project of the repository in that folder is used as it is. A project of the
+repository in another folder is another checkout of it, and is never used.
 A project in that folder of another repository, or one T3 names no
 repository for, stops the start: that folder is no checkout of the
 repository. The one exception is a repository with no remote, which T3

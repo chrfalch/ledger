@@ -220,6 +220,62 @@ test('a session in another checkout of the same repo is not in place: the thread
   assert.equal(started.project, w.app);
 });
 
+// ------------------------------------------------------------------------------------------------- project by root
+
+test('a launch first gives the checkout a T3 project of its own, then starts the thread by that root', (t) => {
+  const w = world(t);
+  fixLogin(w);
+  recordCheckout(w, w.key, w.app);
+  const t3 = fakeT3();
+
+  as(start(w, 'fix-login', t3), 'started');
+
+  assert.deepEqual(t3.order, [`add ${w.app}`, `start ${w.app}`]);
+});
+
+test('a project add that fails launches nothing, drops the reservation and refuses with t3’s error', (t) => {
+  const w = world(t);
+  fixLogin(w);
+  recordCheckout(w, w.key, w.app);
+  const t3 = fakeT3({ add: () => ({ kind: 'failed', exitCode: 1, message: 'Workspace root does not exist.' }) });
+
+  const refused = as(start(w, 'fix-login', t3), 'refused');
+
+  assert.match(refused.reason, /Workspace root does not exist\./);
+  assert.ok(refused.reason.includes(w.app), refused.reason);
+  assert.deepEqual(t3.calls.started, []);
+  assert.equal(ledgerOf(w, 'fix-login').location.start, undefined, 'the reservation stayed');
+});
+
+test('a takeover of a stale launch looks for its thread before any project add; with none, a failed add drops the block, and the start after it launches', (t) => {
+  const w = world(t);
+  fixLogin(w);
+  seedStart(w, 'fix-login', STALE(w));
+  const failing = fakeT3({ add: () => ({ kind: 'missing' }) });
+
+  const refused = as(start(w, 'fix-login', failing), 'refused');
+
+  assert.match(refused.reason, /t3 is not on the PATH/);
+  assert.deepEqual(failing.order, [`look ${w.app}`, `add ${w.app}`]);
+  assert.equal(ledgerOf(w, 'fix-login').location.start, undefined, 'the block stayed');
+
+  const t3 = fakeT3();
+  as(start(w, 'fix-login', t3), 'started');
+  assert.deepEqual(t3.order, [`add ${w.app}`, `start ${w.app}`]);
+});
+
+test('a takeover of a stale launch whose thread the lookup finds adds no project, and records that thread', (t) => {
+  const w = world(t);
+  fixLogin(w);
+  seedStart(w, 'fix-login', STALE(w));
+  const t3 = fakeT3({ find: () => ({ kind: 'found', threadId: 'thread-9' }) });
+
+  as(start(w, 'fix-login', t3), 'started');
+
+  assert.deepEqual(t3.order, [`look ${w.app}`]);
+  assert.equal(ledgerOf(w, 'fix-login').location.start?.thread, 'thread-9');
+});
+
 // --------------------------------------------------------------------------------------------- with no T3 on this machine
 
 test('with no T3 here, a start from outside the checkout is refused, names the checkout to open a session in, and reserves nothing', async (t) => {

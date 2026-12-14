@@ -19,9 +19,10 @@ import { Collected, inRun } from '../tools/ledger/run-io.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { allowRemoteForTests, syncLedgers } from '../tools/ledger/sync.js';
 import type { MessageDelivery } from '../tools/ledger/t3-client.js';
+import { addRepoToThisHost } from '../tools/ledger/this-host.js';
 import type { Context } from '../tools/ledger/write.js';
-import { fakeClock, LEDGER_BIN, type FakeClock } from './ledger-core-fixtures.js';
-import { APP_KEY, failed, ledgerOk, ledgerOkHere, needsOperator, plainClone, pushFrom, quietEnv, remoteFiles, remoteText, runHere, type Machine } from './ledger-git-fixtures.js';
+import { fakeClock, git, LEDGER_BIN, type FakeClock } from './ledger-core-fixtures.js';
+import { APP_KEY, APP_ORIGIN, failed, ledgerOk, ledgerOkHere, needsOperator, plainClone, pushFrom, quietEnv, remoteFiles, remoteText, runHere, type Machine } from './ledger-git-fixtures.js';
 import { writeSettings } from './ledger-other-machines-shared.js';
 import { onAAndBOnGitStorage } from './ledger-task-move-shared.js';
 
@@ -290,6 +291,22 @@ test('a move whose task has no thread opens a new thread in the task project', a
 
   assert.deepEqual(fake.delivered, []);
   assert.deepEqual(fake.started, [{ root: a.m.app, message: moveLine(slug, request.id), key: request.id }]);
+});
+
+test('a move whose task has no thread opens its new thread in the checkout the host record names, not in the one its ledger names', async (t) => {
+  const slug = 'mv-recorded-checkout';
+  const { a, b } = await owned(t, slug);
+  within(a, ({ store }) => assert.ok(store.active.update(APP_KEY, slug, (text) => setLocationBullet(text, 'thread', undefined))));
+  const recorded = path.join(a.m.h, 'work', 'app');
+  git(a.m.h, a.m.h, 'clone', '--quiet', APP_ORIGIN, recorded);
+  assert.ok(within(a, ({ store }) => addRepoToThisHost(store, a.m.h, [], [APP_KEY, recorded])));
+  sync(a);
+  const request = requested(a, b, slug);
+  const fake = fakeT3();
+
+  pickUp(a, fake.t3);
+
+  assert.deepEqual({ added: fake.added, started: fake.started }, { added: [recorded], started: [{ root: recorded, message: moveLine(slug, request.id), key: request.id }] });
 });
 
 test('a delivery that fails for another reason writes nothing more: the claim stays, and no pickup delivers again', async (t) => {

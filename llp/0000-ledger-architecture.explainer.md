@@ -594,16 +594,23 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    a heavy task. `overridable` lists each machine left out only for soft
    reasons, with its full pick and the reason, so that a machine the
    operator names can start the task (D80 in LLP 0001).
-   A remote pick names `projectId`, its T3 project of the repo, or, when it
-   has none, `setup` (`ProjectSetup`, D84 in LLP 0001). `projectSetup` in
-   `remoteSelection` builds it: `repoKeys`, the key and its aliases in
-   lowercase, the key first, and `workspaceRoot` with `clone`.
-   `workspaceOn` takes the machine's checkout from its record's `repos`,
-   with `clone` false, else `cloneFolder(reposFolder, key)`, the folder
+   Every pick carries `setup` (`ProjectSetup`, D84 in LLP 0001): the
+   thread opens in the T3 project whose root is `workspaceRoot`, set up
+   there first when T3 has none (LLP 0004, "What launch-by-root shipped").
+   `projectSetup` builds it, in `remoteSelection` and, for this machine, in
+   `pickMachine`, whose pick carries `problem` instead when it gets none:
+   `repoKeys`, the key and its aliases in lowercase, the key first, and
+   `workspaceRoot` with `clone`. `workspaceOn` takes the machine's checkout
+   from its record's `repos`, with `clone` false, by `checkoutNamedBy` in
+   `tools/ledger/hosts.ts`: by the current key first, then by each alias in
+   order, each as it is, else in any case, but a key that is an absolute
+   path only in the same case. `ledger task start` reads this machine's
+   record with the same function (`recordedCheckout`), so the pick and the
+   start name one checkout. Else it is `cloneFolder(reposFolder, key)`, the folder
    `ledger go` would clone to, with `clone` true and `cloneUrl` from the
-   repo key. `title`, `projectIcon` and `faviconPath` come from the repo's
-   project in another environment, this machine's first, and the title
-   falls back to the repo name. A `faviconPath` that is absolute, or that
+   repo key. `title`, `projectIcon` and `faviconPath` come from a project of
+   the repo T3 lists, this machine's first, which never chooses where the
+   thread opens, and the title falls back to the repo name. A `faviconPath` that is absolute, or that
    climbs out of the repo after `path.normalize`, is dropped, as it names a
    file on the source machine. When the machine cannot get a setup, the
    reason is `no T3 project for <key>, and <key> has no remote to clone`,
@@ -652,7 +659,10 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
 3. `startGo` in `mods/ledger/hooks/register.ts` writes `ledger.goStart`
    with phase `start` after its checks. The add-on's `state.set` hook on
    that key calls `takeGoStart` in `mods/ledger-t3/hooks/dispatch.ts`, which
-   runs the pick. A pick of this machine with an `askReason`, as for a heavy
+   runs the pick. A pick of this machine with a `problem` first drops the
+   session's offer and the operator's earlier pick, whichever way the run
+   goes on, so no earlier answer starts a thread for the task. A pick of
+   this machine with an `askReason`, as for a heavy
    task that no machine has the memory for, stops /ledger:go with that
    reason. Nothing starts; only the operator can type `/ledger:go <slug>
    --here`. A pick of another machine is stored as the session's
@@ -708,25 +718,30 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    cannot list the links, go starts the task here.
    A `--here` run uses the offer up and starts here. A `--dispatch` run
    stops with the text of the launch. Every launch goes through
-   `launchPassed` in `dispatch.ts`. For a site with `setup`, it first runs
-   `setupProject` in `t3.ts`. That lists the target's projects again, as
-   another session may have set one up since. A list that fails on any
-   page, runs past `MAX_PROJECT_PAGES`, or gives a `nextCursor` that is
-   neither null nor a whole number of 0 or more, launches nothing; the live
-   snapshot instead takes such a cursor as its last page. It uses a project
-   whose repo key is one of `repoKeys`, in any folder. Else a project in
-   `workspaceRoot`, compared after `stripTrailingSlash`, is used only when
-   the repo key is an absolute path, a repo with no remote, and T3 names no
-   repo key for it; one of another repo there, or one with no repo key for
-   a repo with a remote, launches nothing.
+   `launchPassed` in `dispatch.ts`. It first runs `setupProject` in
+   `t3.ts`; a site from an offer an older version of the mod stored, which
+   has no `setup`, launches nothing and says to pick again. `setupProject`
+   lists the target's projects again, as another session may have set one
+   up since. A list that fails on any page, runs past `MAX_PROJECT_PAGES`,
+   or gives a `nextCursor` that is neither null nor a whole number of 0 or
+   more, launches nothing; the live snapshot instead takes such a cursor as
+   its last page. It uses only the project whose root, compared after
+   `stripTrailingSlash`, is `workspaceRoot`: when its repo key is one of
+   `repoKeys`, or T3 names none for a repo with no remote. A project of the
+   repo at another folder is another checkout, and never used. One of
+   another repo at the root, or one with no repo key there for a repo with
+   a remote, launches nothing.
    Otherwise `registerFolder` calls `register`, whose `t3_project_create`
    on `workspaceRoot` answers with `repositoryIdentity` null: T3 fills it
    in a moment later. So `register` reads it back with `t3_project_read`,
    again after each of `IDENTITY_WAITS_MS` (3 s in all, through
    `$.clock.sleep`) while it is null, and keeps the project only when its
    `canonicalKey` is one of `repoKeys`, or null for a repo with no remote,
-   which is read once. Any other project, or one whose read fails, is
-   removed with `t3_project_delete`, unless the list showed it, and
+   which is read once, and when T3 confirms its root: the `workspaceRoot`
+   of the last read, else of the create's answer, must be `workspaceRoot`
+   after `stripTrailingSlash`. A project the create or the read gives at
+   another folder or at none, any other project, or one whose read fails,
+   is removed with `t3_project_delete`, unless the list showed it, and
    launches nothing. This holds for every create, so a host record that
    names a folder now holding another repo launches nothing too.
    When `clone` is true the register comes first, as the folder may hold a
@@ -750,11 +765,13 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    launch of `/ledger:go <slug>@<key> --here` is refused, also after a pick;
    only the add-on's own launch, which it marks before it calls the tool,
    passes. `ownLaunchRefusal` checks the pick and uses nothing up, so the
-   approval stays for `/ledger:go <slug> --dispatch`, which sets the project
-   up when the pick has `setup` and launches from code. The approval records
+   approval stays for `/ledger:go <slug> --dispatch`, which finds or sets up
+   the project at the pick's `setup` root and launches from code. The approval records
    `setupOn` with the host when the operator's answer approves the pick: a
    later offer of the same task may pick another machine, or no longer name
-   the approved one. A subagent's launch is refused with a text that sends
+   the approved one. A `--dispatch` approval stored before approvals had `setupOn`
+   counts as no pick: the refusal says to ask the operator again. A
+   subagent's launch is refused with a text that sends
    the main session to `/ledger:go <slug> --dispatch`.
 
 The add-on's `AskUserQuestion` hook compares the offer shown with the offer
@@ -857,9 +874,11 @@ stop, so go switches here as before. In a T3 thread, a parent never reaches
 with children with a text that says where to run `/ledger:go <parent>`.
 Any other run goes to `offerNewThread`, which stops it every time. It runs
 the pick as `offerMachine` does, but a pick of this machine launches too:
-`hereSite` gives this machine's T3 project of the task's repo, and the
-launch to it runs `ledger task start`, as above. The offer
-holds that site in `newThread.here`, and go.md gets a `new-thread:` line
+`hereSite` gives this machine as a site with the pick's `setup`, the
+checkout its host record names, and the launch to it runs `ledger task
+start`, as above, which finds that checkout itself and adds its project; a
+pick with a runtime mode launches through `setupProject` by root instead.
+The offer holds that site in `newThread.here`, and go.md gets a `new-thread:` line
 after `dispatch:`, then `reason:` when the pick has an `askReason`. The
 `skill.prompt` handler then puts `DISPATCH_NEW_THREAD_IN_T3` before go.md.
 "Start here" approves `--dispatch` to that site (`pickedHere`), and the
@@ -879,7 +898,9 @@ that asks stores `ledger-t3.quickOffer` and stops with a `quick-machine:`
 line, then `reason:`; `QUICK_IN_T3` goes before quick.md. The operator's
 "Start on <host>" answer to a question with "quick work" in it launches the
 work (`answerQuickOffer`); any answer uses the offer up, and `forgetPicks`
-drops it at the turn's end. The `t3_thread_launch` hook passes a message
+drops it at the turn's end. Each `/ledger:quick` drops the offer of an
+earlier one first, so an answer to the earlier question launches nothing.
+The `t3_thread_launch` hook passes a message
 whose first line is the quick-work line only as the add-on's own launch of
 that exact message (`takeSelfLaunch`), never from a subagent. It checks no
 other free-text launch.
@@ -1121,7 +1142,9 @@ task is active there and pushes a `delivering` claim. Then it sends the one
 line `move <slug>@<key> #move:<id>` to the task's thread
 (`pickUpMoves` in `tools/ledger/mailbox-pickup.ts`). A task with no
 thread, a thread T3 does not find, or a thread that takes the line as an
-answer gets a new thread in the task's project instead. The ledger mod's
+answer gets a new thread instead. It opens, after `t3 project add`, in the
+project of the checkout `checkoutOf` finds, the host record's first. The
+ledger mod's
 prompt hook runs `ledger task move --request <id> --session <its session>
 -- <slug>@<key>` for that line. That command moves the task only for the
 one request of its id for this host and task that this host claimed, and
@@ -1732,8 +1755,11 @@ nothing. The start then reserves the task with a `start` block
 (`reserveStart` in `tools/ledger/start-reservation.ts`). When the caller's
 session sits in the task's checkout and holds no other task, the task goes
 on in place: `arriveAt` runs `goTask` and marks the start arrived. Else
-`launchStart` opens one T3 thread in that checkout, with the checkout path
-as its project. Its first message is `go <slug>@<key> #start:<id>`. A
+`launchStart` opens one T3 thread in the project whose root is that
+checkout: it runs `t3 project add` on the checkout, then `t3 thread start`
+by its path, which resolves to that project. An add that fails opens
+nothing, and the start refuses with t3's error (`notAdded`). Its first
+message is `go <slug>@<key> #start:<id>`. A
 parent's start goes to the parent's own thread as a message instead. The
 result is one status: `started`, `in-place`, `starting`, `asks` or
 `refused`. It asks only when the repo is unclear: a repo name or a slug that

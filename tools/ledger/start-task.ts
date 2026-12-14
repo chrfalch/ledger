@@ -369,6 +369,8 @@ function beginNamed(context: Context, name: string, caller: Caller, { startedBy,
       return refused(`The reservation of ${slug} expired before its thread opened. Start it again.`);
     case 'refused':
       return refused(launched.reason);
+    case 'notAdded':
+      return refused(`No thread opened for ${slug}: t3 project add ${checkout} failed: ${t3Failure(launched.failure)}`);
     case 'unknown':
       return refused(`The outcome of the launch of the thread of ${slug} is unknown: ${launched.message.replace(/\.$/, '')}. The start stays launching, so the next start of ${slug} looks for that thread first.`);
     default:

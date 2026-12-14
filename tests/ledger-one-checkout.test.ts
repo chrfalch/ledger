@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { checkoutForGo } from '../tools/ledger/repo-clone.js';
 import { arriveTask, startTask, type ArriveResult, type StartResult } from '../tools/ledger/start-task.js';
-import { backlogTask, fakeRepository, fakeServer, fakeWorktreeTask, ok, THIS_HOST, worktreeOf, type Ran } from './ledger-core-fixtures.js';
+import { backlogTask, fakeRepository, fakeServer, fakeWorktreeTask, ledgerText, ok, THIS_HOST, worktreeOf, type Ran } from './ledger-core-fixtures.js';
 import { fakeT3, inside, liveStart, recordCheckout, seedStart, SESSION, world, type World } from './ledger-task-start-shared.js';
 
 const IN_SESSION = { CLAUDE_CODE_SESSION_ID: SESSION };
@@ -161,6 +161,37 @@ test('task arrive carries a task on in the checkout the record names, and refuse
 
   const arrived = as(arrive(w, w.app), 'arrived');
   assert.equal(arrived.worktree, worktreeOf(w.app, 'fix-login'));
+});
+
+test('dispatch pick from a second checkout picks this machine with the setup of the project at the checkout the record names', async (t) => {
+  const w = world(t);
+  const second = secondCheckout(w);
+  fixLogin(w, second);
+  recordCheckout(w, w.key, w.app);
+  const pickIn = async (...args: string[]): Promise<Record<string, unknown>> => {
+    const { pick } = JSON.parse(ok(await w.runWith(second, { clock: w.clock, env: IN_SESSION }, 'dispatch', 'pick', ...args, '--json'))) as { pick: Record<string, unknown> };
+    return pick;
+  };
+
+  for (const pick of [await pickIn('fix-login'), await pickIn('--quick')]) {
+    assert.equal(pick.here, true, JSON.stringify(pick));
+    assert.deepEqual(pick.setup, { repoKey: w.key, repoKeys: [w.key.toLowerCase()], workspaceRoot: w.app, clone: false, title: path.basename(w.key) });
+  }
+});
+
+test('the pick and the start name the same checkout when the host record has the key of the repo in another case', async (t) => {
+  const w = world(t);
+  const lib = fakeRepository(w.fake, w.h, path.join(w.h, 'repos/lib'), `https://${LIB_KEY}.git`);
+  const second = fakeRepository(w.fake, w.h, path.join(w.h, 'elsewhere/lib'), `https://${LIB_KEY}.git`);
+  w.store.backlog.write(LIB_KEY, 'lib-task', ledgerText({ slug: 'lib-task', main: second, branch: 'lib-task' }));
+  const caseOff = 'GitHub.com/Me/Lib';
+  recordCheckout(w, caseOff, lib);
+  assert.equal(recorded(w)?.[caseOff], lib);
+
+  const { pick } = JSON.parse(ok(await w.runWith(second, { clock: w.clock, env: IN_SESSION }, 'dispatch', 'pick', 'lib-task', '--json'))) as { pick: { setup?: { workspaceRoot: string } } };
+  const started = as<StartResult, 'started'>(inside(w, { env: IN_SESSION }, (context) => startTask(context, { name: 'lib-task' }, {}, fakeT3())), 'started');
+
+  assert.deepEqual({ pick: pick.setup?.workspaceRoot, start: started.project }, { pick: lib, start: lib });
 });
 
 // --------------------------------------------------------------------------------------------------- who writes it

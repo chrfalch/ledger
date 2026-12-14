@@ -636,6 +636,14 @@ export type FakeProject = {
   faviconPath?: string | null
 }
 export type FakeProjectPage = { projects: FakeProject[]; nextCursor: unknown } | { error: string }
+
+const REPO = 'github.com/me/repo'
+
+/** The setup `ledger dispatch pick` gives for the checkout `workspaceRoot` of the repo `key`: no clone, titled after the repo. */
+export const setupAt = (workspaceRoot: string, key = REPO) => ({ repoKey: key, repoKeys: [key], workspaceRoot, clone: false, title: 'repo' })
+
+/** A project T3 lists of the repo `key` whose root is `workspaceRoot`. */
+export const projectAt = (id: string, workspaceRoot: string, key = REPO): FakeProject => ({ id, repositoryIdentity: { canonicalKey: key }, workspaceRoot })
 export type FakeThread = { threadId: string; title?: string; status: string; updatedAt: string; blockedOnThreadWait?: boolean; relationshipToParent?: string }
 
 export const threadLink = (environment: string, { threadId, title = threadId }: FakeThread): string => `[${title}](t3-thread://v2/${environment}/${threadId})`

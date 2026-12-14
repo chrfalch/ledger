@@ -64,9 +64,13 @@ function repoKeyOf(project: Record<string, unknown>): string | null {
   return isRecord(identity) && typeof identity.canonicalKey === 'string' && identity.canonicalKey !== '' ? identity.canonicalKey.toLowerCase() : null
 }
 
+/** The folder T3 names as the root of `project`; undefined when it names none. */
+const rootOf = (project: Record<string, unknown>): string | undefined =>
+  typeof project.workspaceRoot === 'string' && project.workspaceRoot !== '' ? project.workspaceRoot : undefined
+
 function liveProject(project: unknown): LiveProject[] {
   if (!isRecord(project) || typeof project.id !== 'string' || project.id === '') return []
-  const root = typeof project.workspaceRoot === 'string' && project.workspaceRoot !== '' ? project.workspaceRoot : undefined
+  const root = rootOf(project)
   return [
     {
       id: project.id,
@@ -173,13 +177,13 @@ export async function liveFileFresh($: EngineInterface): Promise<boolean> {
 /** A machine to start a thread on, and the thread's settings; with no runtime mode set, T3 uses its default. */
 type ThreadSite = { host: string; environmentId: string; model: string; provider: string; runtimeMode?: string }
 
-/** Where a launch starts a thread: a picked machine, or this one, in its project of the repo, or with the setup of one there. */
-export type LaunchSite = ThreadSite & ({ projectId: string } | { setup: ProjectSetup })
+/** Where a launch starts a thread: a picked machine, or this one, with the setup of its project at its checkout of the repo. */
+export type LaunchSite = ThreadSite & { setup: ProjectSetup }
 
 /** What a launch's setup did on the machine: whether T3 cloned the repo, and why the project got no icon when it did not. */
 export type SetUp = { cloned: boolean; iconError?: string }
 
-export const stripTrailingSlash = (folder: string): string => (folder.length > 1 ? folder.replace(/\/+$/, '') || '/' : folder)
+const stripTrailingSlash = (folder: string): string => (folder.length > 1 ? folder.replace(/\/+$/, '') || '/' : folder)
 
 /** A repo with no remote has the path of its checkout as its key, and T3 names no repo for a project of it. */
 const hasNoRemote = ({ repoKey }: ProjectSetup): boolean => repoKey.startsWith('/')
@@ -188,12 +192,12 @@ const hasNoRemote = ({ repoKey }: ProjectSetup): boolean => repoKey.startsWith('
 const isOfRepo = (setup: ProjectSetup, repoKey: string | null): boolean => (repoKey === null ? hasNoRemote(setup) : setup.repoKeys.includes(repoKey))
 
 /**
- * The T3 project of the repo of `setup` on the machine `environmentId`, which had none at the pick: its folder registered,
- * after a clone when `setup` asks for one, and then given its icon. Another session may have set one up since, so a
- * project T3 lists there now for the repo is used as it is, wherever its folder; so is one in its folder with no repo, for
- * a repo with no remote. Any other project in its folder stops the setup, as that folder is no checkout of the repo. A
- * list that is not whole stops it too, as the project may be on a page T3 did not give. `setUp` when this call made the
- * project, with an `iconError` when only its icon failed, which leaves it fit to launch in.
+ * The T3 project on the machine `environmentId` whose root is the folder of `setup` (LLP 0004, "Project and checkout"). A
+ * project T3 lists at that root is used as it is when it is of the repo, or has no repo for a repo with no remote; one of
+ * the repo at another root is another checkout, and never used. Any other project at that root stops the setup, as that
+ * folder is no checkout of the repo. With none there, the folder is registered, after a clone when `setup` asks for one,
+ * and then given its icon. A list that is not whole stops it too, as the project may be on a page T3 did not give.
+ * `setUp` when this call made the project, with an `iconError` when only its icon failed, which leaves it fit to launch in.
  */
 export async function setupProject(
   $: EngineInterface,
@@ -204,9 +208,7 @@ export async function setupProject(
   if (listed.error !== undefined) return { error: `the list of its projects failed. ${listed.error}` }
   const { projects } = listed
   const folder = stripTrailingSlash(setup.workspaceRoot)
-  const project =
-    projects.find(({ repoKey }) => repoKey !== null && isOfRepo(setup, repoKey)) ??
-    projects.find(({ workspaceRoot }) => workspaceRoot !== undefined && stripTrailingSlash(workspaceRoot) === folder)
+  const project = projects.find(({ workspaceRoot }) => workspaceRoot !== undefined && stripTrailingSlash(workspaceRoot) === folder)
   if (project !== undefined) {
     if (isOfRepo(setup, project.repoKey)) return { projectId: project.id }
     const holder = project.repoKey === null ? 'a T3 project with no repo' : `the project of ${project.repoKey}`
@@ -249,11 +251,15 @@ async function registerFolder(
 /** The waits before each read again of a new project whose repo T3 has not named yet: 3 s in all. */
 const IDENTITY_WAITS_MS = [250, 750, 2000]
 
+/** Whether `root` is the folder of `setup`, a slash at the end aside. */
+const isFolderOf = (setup: ProjectSetup, root: string): boolean => stripTrailingSlash(root) === stripTrailingSlash(setup.workspaceRoot)
+
 /**
- * The project `t3_project_create` makes of the folder of `setup`, once T3 reads it back as a project of the repo. The create
- * answers before T3 names the repo, so a read that names none is tried again after each of IDENTITY_WAITS_MS, unless the
- * repo has no remote, for which T3 names none. A project T3 reads as anything else is removed, unless T3 listed it before
- * the create, as then it is not this setup's to remove. `notCreated` when the create itself failed, as for a missing folder.
+ * The project `t3_project_create` makes of the folder of `setup`, once T3 reads it back as a project of the repo at that
+ * folder. The create answers before T3 names the repo, so a read that names none is tried again after each of
+ * IDENTITY_WAITS_MS, unless the repo has no remote, for which T3 names none. A project T3 gives or reads back at another
+ * folder, at none, or as anything else, is removed, unless T3 listed it before the create, as then it is not this setup's
+ * to remove. `notCreated` when the create itself failed, as for a missing folder.
  */
 async function register(
   $: EngineInterface,
@@ -263,14 +269,33 @@ async function register(
 ): Promise<{ id: string } | { notCreated: string } | { error: string }> {
   const created = await callT3($, 't3_project_create', { environmentId, title: setup.title, workspaceRoot: setup.workspaceRoot })
   if ('error' in created) return { notCreated: created.error }
-  const id = liveProject(created.value)[0]?.id
-  if (id === undefined) return { error: 't3_project_create named no project id' }
-  const read = await readRepoKey($, environmentId, id, hasNoRemote(setup) ? [] : IDENTITY_WAITS_MS)
-  const wrong = 'error' in read ? `T3 could not read back the project it made of ${setup.workspaceRoot}: ${read.error}` : notOfRepo(setup, read.repoKey)
+  const [project] = liveProject(created.value)
+  if (project === undefined) return { error: 't3_project_create named no project id' }
+  const { id, workspaceRoot } = project
+  const wrong =
+    workspaceRoot !== undefined && !isFolderOf(setup, workspaceRoot)
+      ? `T3 gave the project at ${workspaceRoot}, not one at ${setup.workspaceRoot}`
+      : await notReadBack($, environmentId, id, setup, workspaceRoot)
   if (wrong === undefined) return { id }
   if (listed.has(id)) return { error: wrong }
   const deleted = await callT3($, 't3_project_delete', { environmentId, projectId: id })
   return { error: 'error' in deleted ? `${wrong}, and the project T3 made of it was not removed: ${deleted.error}` : wrong }
+}
+
+/**
+ * Why T3 does not read back the project `projectId` it made of the folder of `setup` as a project of the repo of `setup`
+ * at that folder; undefined when it does. The folder of the create's answer, `created`, stands when the read names none.
+ */
+async function notReadBack($: EngineInterface, environmentId: string, projectId: string, setup: ProjectSetup, created: string | undefined): Promise<string | undefined> {
+  const read = await readBack($, environmentId, projectId, hasNoRemote(setup) ? [] : IDENTITY_WAITS_MS)
+  if ('error' in read) return `T3 could not read back the project it made of ${setup.workspaceRoot}: ${read.error}`
+  const notRepo = notOfRepo(setup, read.repoKey)
+  if (notRepo !== undefined) return notRepo
+  // Every folder a read named counts, as a later read that names none must not hide an earlier one at another folder.
+  const other = read.roots.find((root) => !isFolderOf(setup, root))
+  if (other !== undefined) return `T3 read the project back at ${other}, not at ${setup.workspaceRoot}`
+  if (read.roots.length === 0 && created === undefined) return `T3 named no folder for the project it made of ${setup.workspaceRoot}`
+  return undefined
 }
 
 /** Why the project T3 made of the folder of `setup`, which it reads as of the repo `repoKey`, is no project of the repo of `setup`; undefined when it is one. */
@@ -279,11 +304,20 @@ function notOfRepo(setup: ProjectSetup, repoKey: string | null): string | undefi
   return `${setup.workspaceRoot} holds something other than a checkout of ${setup.repoKey}: T3 reads ${repoKey === null ? 'no repo' : `a checkout of ${repoKey}`} there`
 }
 
-/** The repo key T3 names for the project `projectId`, read again after each of `waits` while it names none; null when it never does. */
-async function readRepoKey($: EngineInterface, environmentId: string, projectId: string, waits: readonly number[]): Promise<{ repoKey: string | null } | { error: string }> {
-  const read = async (): Promise<{ repoKey: string | null } | { error: string }> => {
+type ReadBack = { repoKey: string | null; roots: string[] }
+
+/**
+ * What T3 reads back of the project `projectId`: the repo key it names, read again after each of `waits` while it names
+ * none, null when it never does, and the folder each read named.
+ */
+async function readBack($: EngineInterface, environmentId: string, projectId: string, waits: readonly number[]): Promise<ReadBack | { error: string }> {
+  const roots: string[] = []
+  const read = async (): Promise<ReadBack | { error: string }> => {
     const answer = await callT3($, 't3_project_read', { environmentId, projectId })
-    return 'error' in answer ? answer : { repoKey: repoKeyOf(answer.value) }
+    if ('error' in answer) return answer
+    const root = rootOf(answer.value)
+    if (root !== undefined) roots.push(root)
+    return { repoKey: repoKeyOf(answer.value), roots }
   }
   let last = await read()
   for (const wait of waits) {

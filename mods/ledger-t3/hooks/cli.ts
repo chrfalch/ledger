@@ -3,7 +3,7 @@ import type { EngineInterface, PluginState } from 'claude-code'
 type Offer = NonNullable<PluginState['ledger-t3']['dispatchOffer']>
 export type DispatchPick = Extract<Offer['pick'], { here: false }>
 export type HereSite = Extract<Offer['pick'], { here: true }>
-export type ProjectSetup = Extract<DispatchPick, { setup: unknown }>['setup']
+export type ProjectSetup = DispatchPick['setup']
 export type ProjectIcon = NonNullable<ProjectSetup['projectIcon']>
 export type DispatchTask = Offer['task']
 
@@ -110,8 +110,11 @@ export type Moved = { slug: string; from: string; to: string; branch: string; un
 /** `ledger dispatch pick --quick --json`: as Picked, with the main checkout and the repo key of the quick work. */
 export type QuickPicked = MachinePicked<{ quick: { main: string; key: string } }>
 
-/** This machine, as `ledger dispatch pick` picks it, with the thread's settings; `runtimeMode` when its host has one set. */
-export type LocalPick = { host: string; here: true; model: string; provider: string; runtimeMode?: string }
+/**
+ * This machine, as `ledger dispatch pick` picks it, with the thread's settings, `runtimeMode` when its host has one set, and
+ * the setup of its project at its checkout of the repo, else why it has none.
+ */
+export type LocalPick = { host: string; here: true; model: string; provider: string; runtimeMode?: string } & ({ setup: ProjectSetup } | { problem: string })
 
 /**
  * `ledger tree run <parent> --json`: the children of `parent` that run, and those to start now, up to `limit` at a time.

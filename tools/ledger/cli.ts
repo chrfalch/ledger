@@ -1882,7 +1882,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       const reading = (store ??= openToRead(paths, readStorage(home)));
       const showPick = <T extends PickMachineResult>(result: T) =>
         show(result, ({ pick, askReason, excluded }) =>
-          [`Pick: ${pick.host}${'setup' in pick ? ` (sets up the T3 project for ${pick.setup.repoKey} first)` : ''}`, ...(askReason === undefined ? [] : [askReason]), ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'),
+          [`Pick: ${pick.host}${pick.here ? '' : ` (in the T3 project at ${pick.setup.workspaceRoot}${pick.setup.clone ? ', cloned there first' : ''})`}`, ...(askReason === undefined ? [] : [askReason]), ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'),
         );
       const pickFor = (key: string, aliases: readonly string[], noRemote: boolean, main: string | undefined, { requires, badRequires }: Pick<Location, 'requires' | 'badRequires'> = {}) => {
         const now = runClock().now();

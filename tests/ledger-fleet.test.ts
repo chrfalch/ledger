@@ -434,7 +434,7 @@ test('ledger hosts enable removes disabled, also when false, removes a host entr
 test('a host that ledger hosts disable turned off is left out of dispatch pick as overridable', async (t) => {
   const h = storageHome(t, 'file', { dispatch: { hosts: { mini: { runtimeMode: 'auto' } } } });
   rootOn(h);
-  withStore(h, 'file', (store) => store.hosts.write({ host: 'mini', environment: 'mini', claims: [], repos: {}, freeGb: 120, diskWarnGb: 50, writtenAt: T0 }));
+  withStore(h, 'file', (store) => store.hosts.write({ host: 'mini', environment: 'mini', claims: [], repos: { 'github.com/me/app': '/Users/me/src/app' }, freeGb: 120, diskWarnGb: 50, writtenAt: T0 }));
   ok(await hostsCommand(h, 'disable', 'mini'));
   writeFileSync(path.join(h, '.claude/ledger-live.json'), JSON.stringify({ writtenAt: T0, here: 'desk', environments: { mini: { reachable: true, busy: 0, projects: [{ id: 'project', repoKey: 'github.com/me/app' }] } } }));
   const repo = path.join(h, 'app');

@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, ran, session, sessionAt, started, titleAt, titled, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
+import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, session, sessionAt, setupAt, started, titleAt, titled, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
 import { childAskHereMessage, childPickMessage, dispatchUnpickedMessage, launchedMessage, launchFailedMessage, launchMayStartMessage, launchUnpickedMessage, noLocalProjectMessage, onByModelMessage, parentRunFailedMessage } from './instructions'
 
 // /ledger:go of a parent in T3 starts each child that `ledger tree run` names in a T3 thread of its own, which asks this
@@ -19,8 +19,9 @@ const MACHINES: FakeMachines = {
   links: [{ environmentId: 'env-mini', label: 'mini', status: 'reachable' }],
   busy: { 'env-desk': 2, 'env-mini': 0 },
   projects: {
-    'env-desk': [{ id: 'p-desk', repositoryIdentity: { canonicalKey: REPO_KEY } }],
-    'env-mini': [{ id: 'p-mini', repositoryIdentity: { canonicalKey: REPO_KEY } }],
+    'env-desk': [projectAt('p-desk', '/desk/repo')],
+    'env-mini': [projectAt('p-mini', '/mini/repo')],
+    'env-lab': [projectAt('p-lab', '/lab/repo')],
   },
   currentThread: PARENT_THREAD,
   launch: { threadId: 'thread-9', link: 't3://env-mini/thread-9' },
@@ -28,13 +29,13 @@ const MACHINES: FakeMachines = {
 const snapshot = {
   here: HERE,
   environments: {
-    'env-desk': { reachable: true, busy: 2, projects: [{ id: 'p-desk', repoKey: REPO_KEY }] },
-    'env-mini': { reachable: true, busy: 0, projects: [{ id: 'p-mini', repoKey: REPO_KEY }] },
+    'env-desk': { reachable: true, busy: 2, projects: [{ id: 'p-desk', repoKey: REPO_KEY, workspaceRoot: '/desk/repo' }] },
+    'env-mini': { reachable: true, busy: 0, projects: [{ id: 'p-mini', repoKey: REPO_KEY, workspaceRoot: '/mini/repo' }] },
   },
 }
 const LIVE = ['dispatch', 'live', JSON.stringify(snapshot), '--json'].join(' ')
 
-const remote = { host: 'mini', here: false, environmentId: 'env-mini', projectId: 'p-mini', runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
+const remote = { host: 'mini', here: false, environmentId: 'env-mini', setup: setupAt('/mini/repo'), runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
 const candidates = [
   { host: 'mini', here: false, busy: 0, capacity: 4, freeGb: 120, lowDisk: false },
   { host: 'desk', here: true, busy: 2, capacity: 2, freeGb: 300, lowDisk: false },
@@ -292,7 +293,7 @@ test('/ledger:go of a parent notes in the parent ledger each child it launched, 
 })
 
 test('/ledger:go of a parent launches a child picked for this machine here, and notes it with this environment', plugins, async ($, on) => {
-  const here = done({ pick: { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }, ask: true, candidates, excluded: [], task: child('c1') })
+  const here = done({ pick: { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', setup: setupAt('/desk/repo') }, ask: true, candidates, excluded: [], task: child('c1') })
   const note = launchNote('c1', HERE)
   const w = parentWorld(on, { ...treeRun(['c1']), [`dispatch pick c1@${REPO_KEY} --json`]: here, ...noted(note) })
 
@@ -305,7 +306,7 @@ test('/ledger:go of a parent launches a child picked for this machine here, and 
 })
 
 test('/ledger:go of a parent launches a child picked for this machine with the runtime mode the pick names', plugins, async ($, on) => {
-  const pick = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', runtimeMode: 'approval-required' }
+  const pick = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', runtimeMode: 'approval-required', setup: setupAt('/desk/repo') }
   const w = parentWorld(on, { ...treeRun(['c1']), [`dispatch pick c1@${REPO_KEY} --json`]: done({ pick, ask: true, candidates, excluded: [], task: child('c1') }) })
 
   await goEpic($, w, 'typed')
@@ -313,20 +314,79 @@ test('/ledger:go of a parent launches a child picked for this machine with the r
   expect(w.launches.map(({ environmentId, runtimeMode }) => ({ environmentId, runtimeMode }))).toEqual([{ environmentId: HERE, runtimeMode: 'approval-required' }])
 })
 
-const SCRATCH = '/Users/me/scratch'
+/** This machine's pick, with the thread's settings, before its setup or why it has none. */
 const localPick = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }
 
-function scratchParentWorld(on: On, taskPath: string, projects: FakeMachines['projects'][string], replies: Record<string, Reply> = {}) {
+// This machine holds two checkouts of the repo, each a T3 project; its host record names /Users/me/app.
+
+const CHECKOUT = '/Users/me/app'
+const SECOND_CHECKOUT = projectAt('p-second', '/Users/me/second/app')
+const checkoutSetup = setupAt(CHECKOUT)
+const NO_SETUP = 'its repos folder is unknown (its ledger is older than this check, or its reposFolder setting is invalid)'
+
+function twoCheckoutsWorld(on: On, pick: object, here: Partial<FakeMachines>, replies: Record<string, Reply> = {}) {
   mock.clock(on, { now: Date.parse(NOW) })
   on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
-  const task = { slug: 'c1', key: taskPath, main: taskPath }
+  return world(
+    on,
+    {
+      [SESSION]: session(MAIN),
+      'dispatch live *': done({ file: '/home/.claude/ledger-live.json' }),
+      ...treeRun(['c1']),
+      [`dispatch pick c1@${REPO_KEY} --json`]: done({ pick, ask: true, candidates, excluded: [], task: child('c1') }),
+      ...replies,
+    },
+    { cwd: MAIN, machines: { ...MACHINES, ...here } },
+  )
+}
+
+test('/ledger:go of a parent launches a child picked for this machine in the project of the checkout its host record names, not the first project of its repo', plugins, async ($, on) => {
+  const note = launchNote('c1', HERE)
+  const w = twoCheckoutsWorld(on, { ...localPick, setup: checkoutSetup }, { projects: { ...MACHINES.projects, [HERE]: [SECOND_CHECKOUT, projectAt('p-app', CHECKOUT)] } }, noted(note))
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches.map(({ environmentId, projectId, message }) => ({ environmentId, projectId, message }))).toEqual([{ environmentId: HERE, projectId: 'p-app', message: relayedGo('c1') }])
+  expect(noteCalls(w)).toEqual([note])
+})
+
+test('/ledger:go of a parent makes the project of the checkout its host record names for a child picked for this machine, when T3 has none there yet', plugins, async ($, on) => {
+  const note = launchNote('c1', HERE)
+  const here = { projects: { ...MACHINES.projects, [HERE]: [SECOND_CHECKOUT] }, folders: { [HERE]: { [CHECKOUT]: REPO_KEY } } }
+  const w = twoCheckoutsWorld(on, { ...localPick, setup: checkoutSetup }, here, noted(note))
+
+  await goEpic($, w, 'typed')
+
+  expect(w.t3Calls.filter(({ tool }) => tool === 't3_project_create').map(({ args }) => args)).toEqual([{ environmentId: HERE, title: 'repo', workspaceRoot: CHECKOUT }])
+  expect(w.launches.map(({ projectId }) => projectId)).toEqual(['p-created'])
+})
+
+test('/ledger:go of a parent launches no child picked for this machine with no setup, and says why it has no project here', plugins, async ($, on) => {
+  const w = twoCheckoutsWorld(on, { ...localPick, problem: NO_SETUP }, {})
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toEqual([])
+  expect(goMdArgs(w, 'typed')).toContain(`child: ${noLocalProjectMessage(child('c1'), localPick.host, NO_SETUP)}`)
+  expect(goMdArgs(w, 'typed')).toContain(NO_SETUP)
+})
+
+const SCRATCH = '/Users/me/scratch'
+/** The setup of the checkout of a repo with no remote, whose key is the path of that checkout. */
+const scratchSetup = { repoKey: SCRATCH, repoKeys: [SCRATCH.toLowerCase()], workspaceRoot: SCRATCH, clone: false, title: 'scratch' }
+
+/** A parent run whose one child is of the path-keyed repo at SCRATCH, picked for this machine, where T3 lists `projects`. */
+function scratchParentWorld(on: On, projects: FakeMachines['projects'][string], replies: Record<string, Reply> = {}) {
+  mock.clock(on, { now: Date.parse(NOW) })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  const task = { slug: 'c1', key: SCRATCH, main: SCRATCH }
   const w = world(
     on,
     {
       [SESSION]: session(MAIN),
       'dispatch live *': done({ file: '/home/.claude/ledger-live.json' }),
       'tree run epic --json': done({ parent: 'epic', limit: 2, running: [], start: [task] }),
-      [`dispatch pick c1@${taskPath} --json`]: done({ pick: localPick, ask: true, candidates, excluded: [], task }),
+      [`dispatch pick c1@${SCRATCH} --json`]: done({ pick: { ...localPick, setup: scratchSetup }, ask: true, candidates, excluded: [], task }),
       ...replies,
     },
     { cwd: MAIN, machines: { ...MACHINES, projects: { ...MACHINES.projects, [HERE]: projects } } },
@@ -334,10 +394,10 @@ function scratchParentWorld(on: On, taskPath: string, projects: FakeMachines['pr
   return { w, task }
 }
 
-test('/ledger:go of a parent launches a path-keyed child picked for this machine in a no-identity project whose workspaceRoot matches', plugins, async ($, on) => {
+test('/ledger:go of a parent launches a path-keyed child picked for this machine in the project with no repo at its checkout', plugins, async ($, on) => {
   const note = launchNote('c1', HERE)
   const project = { id: 'p-scratch', repositoryIdentity: null, workspaceRoot: `${SCRATCH}/` }
-  const { w, task } = scratchParentWorld(on, SCRATCH, [project], noted(note))
+  const { w, task } = scratchParentWorld(on, [{ id: 'p-other', repositoryIdentity: null, workspaceRoot: '/Users/me/other' }, project], noted(note))
 
   await goEpic($, w, 'typed')
 
@@ -347,28 +407,19 @@ test('/ledger:go of a parent launches a path-keyed child picked for this machine
   expect(noteCalls(w)).toEqual([note])
 })
 
-test('/ledger:go of a parent prints the no-project message for a path-keyed child whose path matches no project on this machine', plugins, async ($, on) => {
-  const { w, task } = scratchParentWorld(on, SCRATCH, [{ id: 'p-other', repositoryIdentity: null, workspaceRoot: '/Users/me/other' }])
+test('/ledger:go of a parent launches no path-keyed child whose checkout T3 holds as the project of a repo with a remote', plugins, async ($, on) => {
+  const { w } = scratchParentWorld(on, [{ id: 'p-remote', repositoryIdentity: { canonicalKey: REPO_KEY }, workspaceRoot: SCRATCH }])
 
   await goEpic($, w, 'typed')
 
   expect(w.launches).toEqual([])
-  expect(goMdArgs(w, 'typed')).toContain(`child: ${noLocalProjectMessage(task, localPick.host)}`)
-})
-
-test('/ledger:go of a parent matches a project with a repoKey only by repoKey, not by workspaceRoot', plugins, async ($, on) => {
-  const { w, task } = scratchParentWorld(on, SCRATCH, [{ id: 'p-remote', repositoryIdentity: { canonicalKey: REPO_KEY }, workspaceRoot: SCRATCH }])
-
-  await goEpic($, w, 'typed')
-
-  expect(w.launches).toEqual([])
-  expect(goMdArgs(w, 'typed')).toContain(`child: ${noLocalProjectMessage(task, localPick.host)}`)
+  expect(goMdArgs(w, 'typed')).toContain(`${SCRATCH} is already the project of ${REPO_KEY}`)
 })
 
 const HEAVY_REASON = 'A heavy task needs 32 GB of memory, and no machine that can take it has that much: this machine has 16 GB.'
 
 test('/ledger:go of a parent launches no child picked for this machine with a reason to ask, and hands go.md that reason for the operator', plugins, async ($, on) => {
-  const pick = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }
+  const pick = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', setup: setupAt('/desk/repo') }
   const askedHere = done({ pick, ask: true, askReason: HEAVY_REASON, candidates, excluded: [], task: child('c1') })
   const w = parentWorld(on, { ...treeRun(['c1']), [`dispatch pick c1@${REPO_KEY} --json`]: askedHere })
 
@@ -551,8 +602,8 @@ test('after the operator answers "Close" to the question about a child the paren
 
 // The operator may name another machine for a child in the Other box, as for any task.
 
-const LAB = { host: 'lab', here: false, environmentId: 'env-lab', projectId: 'p-lab', runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
-const DESK = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }
+const LAB = { host: 'lab', here: false, environmentId: 'env-lab', setup: setupAt('/lab/repo'), runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
+const DESK = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', setup: setupAt('/desk/repo') }
 const LAB_AWAY = 'away until 18:00'
 const C2_QUESTION = `Start c2@${REPO_KEY} on mini? Running threads: 0 of 4 there, 2 of 2 here.`
 const askC2 = {
