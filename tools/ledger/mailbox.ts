@@ -42,8 +42,14 @@ type RequestCommon = {
   deadline: string;
 };
 
+/** Where a target with no checkout of a repo clones it: from `url` into `folder`, in its repos folder. */
+export type StartClone = { url: string; folder: string };
+
 /** `root` is the project root on the target; `clone` is where the target clones a repo it has no checkout of. */
-export type StartRequest = RequestCommon & { kind: 'start'; repo: string; message: string } & ({ root: string } | { clone: { url: string; folder: string } });
+export type StartRequest = RequestCommon & { kind: 'start'; repo: string; message: string } & ({ root: string } | { clone: StartClone });
+
+/** The project root a start launches in: its root, or the folder it clones into. */
+export const startRoot = (request: StartRequest): string => ('root' in request ? request.root : request.clone.folder);
 
 export type SendRequest = RequestCommon & {
   kind: 'send';

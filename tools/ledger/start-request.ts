@@ -2,7 +2,7 @@
 import { fail } from './failure.js';
 import type { Start } from './format.js';
 import { hasMailbox } from './hosts.js';
-import { isMailboxId, requestJson, type MailboxRequest, type StartRequest } from './mailbox.js';
+import { isMailboxId, requestJson, type MailboxRequest, type StartClone, type StartRequest } from './mailbox.js';
 import { withLaunchLog, type LaunchLog } from './mailbox-local.js';
 import { landRequest, linkedRequestFolder, noMailboxWriter, type Off, type Unsupported } from './mailbox-store.js';
 import { runClock } from './run-io.js';
@@ -11,11 +11,15 @@ import type { Context } from './write.js';
 
 /**
  * `repo` is the task's repo key and `start` its live reservation for `to`, as reserveStart wrote it. `message` is the
- * start line, which names the start id; `root` the project root on the target; `thread` the requesting thread, null for a
- * requester with none. `putBack` puts the task's start block back as it was before this start (start-reservation's
- * putBack), for a request that is refused.
+ * start line, which names the start id; `root` the project root on the target, or for a target with no checkout of the
+ * repo, `clone` where it clones it (cloneTarget); `thread` the requesting thread, null for a requester with none.
+ * `putBack` puts the task's start block back as it was before this start (start-reservation's putBack), for a request
+ * that is refused.
  */
-export type StartRequestInput = { repo: string; start: Start; to: string; message: string; root: string; thread: string | null; putBack: () => void };
+export type StartRequestInput = { repo: string; start: Start; to: string; message: string; thread: string | null; putBack: () => void } & (
+  | { root: string; clone?: never }
+  | { clone: StartClone; root?: never }
+);
 
 /**
  * `requested`: the request landed on the remote, and `note` says so when the remote holds it in another text than the
@@ -43,13 +47,17 @@ export type RequestedStart =
  * Each refusal but the first puts the reservation back. Once a try was logged, an earlier push may have landed, so the
  * reservation is kept: a missing field no longer refuses, and a linked folder or a failed push is `unknown`.
  */
-export function requestStart(context: Context, { repo, start, to, message, root, thread, putBack }: StartRequestInput): RequestedStart {
+export function requestStart(context: Context, { repo, start, to, message, root, clone, thread, putBack }: StartRequestInput): RequestedStart {
   const { id } = start;
   if (!isMailboxId(id)) fail(`The start ${id} is from before start ids named mailbox records, so it cannot be requested.`);
   if (start.host !== to) fail(`The start ${id} is reserved for ${start.host}, not ${to}.`);
   if (!startMarker(id).test(message)) fail(`The first message of the start ${id} does not name #start:${id}.`);
+  const place =
+    root !== undefined && clone === undefined ? { root }
+    : clone !== undefined && root === undefined ? { clone: { url: clone.url, folder: clone.folder } }
+    : fail(`The start request ${id} must name either a root or a clone on ${to}, and it names ${root === undefined ? 'neither' : 'both'}.`);
   const host = context.store.host ?? fail('This machine has no valid host label, so it cannot request a start.');
-  const request: StartRequest = { version: 1, kind: 'start', id, from: { host, thread }, to, at: runClock().now().toISOString(), deadline: start.expires, repo, message, root };
+  const request: StartRequest = { version: 1, kind: 'start', id, from: { host, thread }, to, at: runClock().now().toISOString(), deadline: start.expires, repo, message, ...place };
   // Checked before the lock: a path recorded for a store with no mailbox, or while the writers are off, would keep the id off MCP for nothing.
   const none = noMailboxWriter(context);
   if (none !== undefined) return none;

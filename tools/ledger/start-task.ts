@@ -1,15 +1,16 @@
 // @ref LLP 0004#starttask-and-its-inputs — the one code that starts a task, and the arrival that carries a start on.
 import { claimClock, claimLedger, Held, inThread, knownSession, liveClaim, readT3Environment, requiredSession } from './claims.js';
-import { fail, needsOperator } from './failure.js';
+import { fail, Failure, needsOperator } from './failure.js';
 import { isLiveStart, isReadableSlug, mayHaveThread, type Start, type StartParent } from './format.js';
 import { mainCheckout } from './git.js';
+import { requestsFor, resultOf } from './mailbox-store.js';
 import { parseThreadAt, type T3Thread } from './parent-thread.js';
 import { samePath } from './paths.js';
-import { checkoutForGo } from './repo-clone.js';
+import { checkoutForGo, cloneFolder } from './repo-clone.js';
 import { isRepoKey } from './repo-key.js';
 import { isRepoPath, knownRepos, knownReposText, reposNamed, repoList } from './repo-name.js';
 import { runClock, runEnv } from './run-io.js';
-import { hostProblem } from './settings.js';
+import { hostProblem, readReposFolder } from './settings.js';
 import { dropStart, expireStart, holdsTask, isThisMachine, launchStart, markArrived, putBack, recordThread, RELAUNCH_MS, reserveStart, startResult, type StartT3, type StartTask } from './start-reservation.js';
 import type { LedgerStore } from './store.js';
 import { pullAfterMiss, pullForSession } from './sync.js';
@@ -477,6 +478,11 @@ export function arriveTask(context: Context, name: string, how: ArriveHow, { ses
   const taskKey = keyOf(task);
   const cwdMain = mainCheckout(cwd);
   const known = checkoutOf(store, tasks, taskKey, task.main);
+  const reserved = known === undefined ? requestedCloneFolder(context, id, taskKey) : undefined;
+  if (typeof reserved === 'object') return refused(`The start ${id} of ${slug} asked this machine to clone ${taskKey} into its repos folder, and that folder cannot be read: ${reserved.problem}`);
+  if (reserved !== undefined && (cwdMain === undefined || !samePath(cwdMain, reserved))) {
+    return refused(`This session runs in ${cwd}, outside ${reserved}, the folder the start ${id} asked this machine to clone ${taskKey} into, so it cannot carry ${slug} on.`);
+  }
   // A start that knew no checkout here cloned one and opened this thread in it.
   const clone = known === undefined && isCheckoutOf(cwdMain, storedRepo(store, tasks, taskKey).keys) ? cwdMain : undefined;
   const checkout = known ?? clone;
@@ -485,6 +491,31 @@ export function arriveTask(context: Context, name: string, how: ArriveHow, { ses
   const { arrived } = arriveAt(context, task, tasks, checkout, start, session);
   if (clone !== undefined && arrived.status === 'arrived') addRepoToThisHost(store, paths.home, findTasks(store), [taskKey, clone]);
   return arrived;
+}
+
+/**
+ * The folder this machine's pickup cloned the repo `key` into for the start `id`: one its result for the id says it may
+ * have launched a thread for, from a request that asks for a clone into the one folder the pickup accepts. A request
+ * that names any other folder, as a forged one may, launched nothing here. Undefined for a start with no such request,
+ * as `ledger go` and the MCP fallback make their clones with none. A "reposFolder" setting that is invalid gives why.
+ */
+function requestedCloneFolder(context: Context, id: string, key: string): string | { problem: string } | undefined {
+  const { host } = context.store;
+  if (host === undefined) return undefined;
+  const read = resultOf(context, host, id);
+  const state = read.kind === 'read' ? read.result?.state : undefined;
+  if (state !== 'launching' && state !== 'launched' && state !== 'unknown') return undefined;
+  const listed = requestsFor(context, host);
+  const folders = listed.kind === 'read' ? listed.requests.flatMap((each) => (each.kind === 'start' && each.id === id && 'clone' in each ? [each.clone.folder] : [])) : [];
+  if (folders.length === 0) return undefined;
+  let folder: string | undefined;
+  try {
+    folder = cloneFolder(readReposFolder(context.paths.home), key);
+  } catch (error) {
+    if (!(error instanceof Failure)) throw error;
+    return { problem: error.message };
+  }
+  return folder !== undefined && folders.includes(folder) ? folder : undefined;
 }
 
 /**

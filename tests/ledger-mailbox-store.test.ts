@@ -473,6 +473,36 @@ test('a start request records the mailbox path, then writes the request and push
   assert.deepEqual(within(b, (context) => requestsFor(context, 'host-b')), { kind: 'read', requests: [expected], skipped: [] });
 });
 
+test('a start request that asks for a clone writes the clone as given, and no root', async (t) => {
+  const { bare, a } = await twoHosts(t);
+  const start = reserveFor(a);
+  const clone = { url: 'https://github.com/me/app.git', folder: '/Users/b/repos/app' };
+
+  const requested = within(a, (context) =>
+    requestStart(context, { repo: TASK.repo, start, to: 'host-b', message: startLine(start.id), clone, thread: 'thread-a', putBack: () => putBack(context, TASK, start, undefined) }),
+  );
+
+  assert.equal(requested.kind, 'requested', JSON.stringify(requested));
+  const onRemote = parseRequest(remoteText(bare, requestFile(start.id)));
+  assert.ok(!('problem' in onRemote) && onRemote.kind === 'start', JSON.stringify(onRemote));
+  assert.deepEqual('clone' in onRemote ? onRemote.clone : onRemote, clone);
+  assert.equal('root' in onRemote, false);
+});
+
+test('a start request that names both a root and a clone, or neither, fails and pushes nothing', async (t) => {
+  const { bare, a } = await twoHosts(t);
+  const start = reserveFor(a);
+  const common = { repo: TASK.repo, start, to: 'host-b', message: startLine(start.id), thread: 'thread-a' };
+  const clone = { url: 'https://github.com/me/app.git', folder: '/Users/b/repos/app' };
+  const places = [{ root: ROOT, clone }, {}] as unknown as ({ root: string } | { clone: typeof clone })[];
+
+  for (const place of places) {
+    assert.throws(() => within(a, (context) => requestStart(context, { ...common, ...place, putBack: () => putBack(context, TASK, start, undefined) })), /either a root or a clone/, JSON.stringify(place));
+  }
+  assert.equal(has(bare, requestFile(start.id)), false);
+  assert.deepEqual(launchLog(a, start.id), { attempts: [] });
+});
+
 test('a request folder that is a symbolic link refuses the start before any push is logged: the reservation is put back', async (t) => {
   const { bare, a } = await twoHosts(t);
   const start = reserveFor(a);

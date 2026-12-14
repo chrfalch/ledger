@@ -3,9 +3,7 @@ import path from 'node:path';
 import { fail } from './failure.js';
 import { writeAtomic } from './files.js';
 import { checkoutNamedBy, hasMailbox, type HostRecord } from './hosts.js';
-import { isFolderName } from './migrate-repo-ids.js';
-import { cloneFolder, cloneUrl } from './repo-clone.js';
-import { isRepoKey } from './repo-key.js';
+import { cloneOn, cloneUrl } from './repo-clone.js';
 import { badRequiresText, hostFit, type HostFit } from './requires.js';
 import type { DispatchHost, DispatchSettings, RuntimeMode, Weekday } from './settings.js';
 import { byCodeUnit } from './store.js';
@@ -374,12 +372,8 @@ const isProjectOf = (repo: TaskRepo) => (project: LiveProject): boolean => proje
 function workspaceOn(record: HostRecord, repo: TaskRepo): Pick<ProjectSetup, 'workspaceRoot' | 'clone'> | { problem: string } {
   const checkout = checkoutNamedBy(record, [repo.key, ...repo.aliases]);
   if (checkout !== undefined) return { workspaceRoot: checkout, clone: false };
-  // A key that is a path names a remote on this machine only, which the target cannot clone from.
-  if (repo.noRemote || isFolderName(repo.key) || !isRepoKey(repo.key) || path.isAbsolute(repo.key)) return { problem: `${repo.key} has no remote to clone` };
-  const { reposFolder } = record;
-  if (reposFolder === undefined) return { problem: 'its repos folder is unknown (its ledger is older than this check, or its reposFolder setting is invalid)' };
-  const folder = cloneFolder(reposFolder, repo.key);
-  return folder === undefined ? { problem: `${repo.key} names no folder inside its repos folder ${reposFolder}` } : { workspaceRoot: folder, clone: true };
+  const clone = cloneOn(record, repo.key, repo.noRemote);
+  return 'problem' in clone ? clone : { workspaceRoot: clone.folder, clone: true };
 }
 
 /** Whether `faviconPath` names a file inside the repo: relative, and with no `..` that climbs out of it. */
