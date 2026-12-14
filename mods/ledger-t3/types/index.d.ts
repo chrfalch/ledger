@@ -49,8 +49,6 @@ declare module 'claude-code' {
      * offered machine, which the operator named all the same. `newThread` for a /ledger:go --new-thread run, whose task starts
      * only in a new T3 thread, wherever the operator picks: then `pick` may be this machine, and `here` is this machine's
      * site for an answer that picks it, none when this machine has no checkout of the task's repo and can clone none.
-     * `unconfirmed` is a launch of the offer that T3 gave no answer to, which may have started a thread titled `title` in the
-     * project `projectId` on the machine `environmentId`, the host `host`; the next launch of the offer looks for it first.
      * `dispatchApproved`: the token of the option the operator's last answer in a question box picked for that offer, as
      * it stood when the box was called, so the model may start /ledger:go <slug> <token> once; for --dispatch, only while
      * the offer still names the machine `environmentId`. The model's own T3 launch of /ledger:go <task.slug>@<task.key>
@@ -62,6 +60,10 @@ declare module 'claude-code' {
      * `selfLaunch`: the T3 launch of /ledger:go <target> --here in the project `projectId` on the machine `environmentId` that
      * session `sessionId` makes itself to start a pick, or of quick work with exactly `message`, while it runs; the engine
      * runs that call through this mod's t3_thread_launch hook too, which lets it through once.
+     * `launchUnconfirmed`: by launch target, `<slug>@<key>`, the last launch of it that T3 gave no answer to, which may have
+     * started a thread titled `title` in the project `projectId` on the machine `environmentId`, the host `host`. Every later
+     * launch of the target looks for that thread first. It outlives the turn and any offer; a lookup that finds the thread,
+     * or a later launch that T3 confirms, ends it.
      * `quickOffer`: the machine `site` that /ledger:quick of session `sessionId` offered in this turn for the quick work
      * `request`; the operator's answer to the question about it uses it up, and launches the work there on "Start on <host>".
      * `quickThread`: session `sessionId` got the quick-work message as a prompt, so it does that work itself, and its
@@ -81,11 +83,11 @@ declare module 'claude-code' {
         overridable?: { pick: DispatchPick; reason: string }[]
         overridden?: string
         newThread?: { here?: HereSite }
-        unconfirmed?: { host: string; environmentId: string; projectId: string; title: string }
       } | null
       dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string; task: DispatchTask; setupOn?: string } | { slug: string; token: '--here' } | null
       hereNeedsOperator: { sessionId: string; slug: string } | null
       selfLaunch: ({ sessionId: string; environmentId: string; projectId: string } & ({ target: string } | { message: string })) | null
+      launchUnconfirmed: Record<string, { host: string; environmentId: string; projectId: string; title: string }> | null
       quickOffer: { sessionId: string; request: string; site: DispatchPick | HereSite } | null
       quickThread: { sessionId: string } | null
     }

@@ -43,6 +43,7 @@ import {
   launchPickedMessage,
   launchUnansweredMessage,
   launchUnpickedMessage,
+  lookFirstNote,
   machineCheckFailedMessage,
   movedElsewhereMessage,
   movedOnMessage,
@@ -80,6 +81,7 @@ import {
   quickMachineLine,
   quickStartedMessage,
   quickTitle,
+  quickUnansweredMessage,
   quickWorkMessage,
   REASON_FIELD,
   relayedHereMessage,
@@ -99,7 +101,7 @@ type GoStart = NonNullable<PluginState['ledger']['goStart']>
 type StartRun = Extract<GoStart, { phase: 'start' }>
 type Stop = NonNullable<StartRun['stop']>
 type Offer = NonNullable<PluginState['ledger-t3']['dispatchOffer']>
-type Unconfirmed = NonNullable<Offer['unconfirmed']>
+type Unconfirmed = NonNullable<PluginState['ledger-t3']['launchUnconfirmed']>[string]
 type Approval = PluginState['ledger-t3']['dispatchApproved']
 type QuickStart = NonNullable<PluginState['ledger']['quickStart']>
 type QuickStop = NonNullable<QuickStart['stop']>
@@ -109,6 +111,7 @@ const dispatchOffer = { plugin: 'ledger-t3', key: 'dispatchOffer' } as const
 const dispatchApproved = { plugin: 'ledger-t3', key: 'dispatchApproved' } as const
 const hereNeedsOperator = { plugin: 'ledger-t3', key: 'hereNeedsOperator' } as const
 const selfLaunch = { plugin: 'ledger-t3', key: 'selfLaunch' } as const
+const launchUnconfirmed = { plugin: 'ledger-t3', key: 'launchUnconfirmed' } as const
 const quickOffer = { plugin: 'ledger-t3', key: 'quickOffer' } as const
 const quickThread = { plugin: 'ledger-t3', key: 'quickThread' } as const
 
@@ -376,24 +379,73 @@ async function usePick($: EngineInterface): Promise<string | undefined> {
 
 /**
  * `inPlace`: `ledger task start` went on in this session, so /ledger:go goes on as a start here, with no stop of this mod.
- * `unconfirmed`: T3 gave no answer to the launch, which may have started its thread.
+ * `unconfirmed`: T3 gave no answer to the launch, which may have started its thread. `earlier`: the thread is one an
+ * earlier launch that T3 gave no answer to started, on that launch's machine.
  */
-type LaunchOutcome = { launched: boolean; threadId?: string; inPlace?: true; unconfirmed?: Unconfirmed }
+type LaunchOutcome = { launched: boolean; threadId?: string; inPlace?: true; unconfirmed?: Unconfirmed; earlier?: Unconfirmed }
 
 /**
  * Starts the pick's task in a new T3 thread on the picked machine with /ledger:go <slug>@<key> --here, which claims it
  * there; nothing here is claimed or armed. A bare `go <slug>` would make the model there run /ledger:go, which picks a
  * machine again and can send the task on; a slug without its repo could start a task of the same slug in another repo
  * there. On this machine, `ledger task start` starts it instead, except for a child, whose relayed --from is its only
- * parent link until LLP 0004's parent-signal child lands, and a pick with a runtime mode.
+ * parent link until LLP 0004's parent-signal child lands, and a pick with a runtime mode. Every launch path runs through
+ * here, so here the task's launch that T3 gave no answer to is marked, and looked for before any later launch: a thread
+ * found is the launch, and a lookup that fails starts nothing.
  */
 async function launchOn($: EngineInterface, site: LaunchSite, task: DispatchTask, outcome: LaunchOutcome = { launched: false }, from?: string): Promise<string> {
+  const target = launchTarget(task)
+  const earlier = await earlierLaunch($, target)
+  if (earlier !== undefined && 'error' in earlier) {
+    return withNote(threadCheckFailedMessage(target, earlier.at.host, earlier.error), retryLooksNote(target, earlier.at.title, earlier.at.host))
+  }
+  if (earlier !== undefined) {
+    await noteLaunch($, target, { launched: true })
+    outcome.launched = true
+    outcome.threadId = earlier.threadId
+    outcome.earlier = earlier.at
+    return launchFoundMessage(task, earlier.at.host, earlier.thread, from)
+  }
   // `t3 thread start` has no flag for a runtime mode, so a pick that sets one launches through T3's tool, as before.
   if (site.here && from === undefined && site.runtimeMode === undefined) return startHere($, task, site, outcome)
-  const launched = await launchPassed($, site, { title: task.slug, text: relayedGo(task, from), pass: { target: launchTarget(task) } }, outcome)
+  let marked = false
+  const launched = await launchPassed($, site, { title: task.slug, text: relayedGo(task, from), pass: { target } }, outcome).finally(async () => {
+    marked = await noteLaunch($, target, outcome)
+  })
   if ('thread' in launched) return withNote(launchedMessage(task, site.host, launched.thread, from), launched.note)
   if ('notSetUp' in launched) return launchFailedMessage(task.slug, site.host, launched.notSetUp)
-  return (launched.unanswered ? launchUnansweredMessage : launchFailedMessage)(task.slug, site.host, launched.error)
+  if (!launched.unanswered) return launchFailedMessage(task.slug, site.host, launched.error)
+  const unanswered = launchUnansweredMessage(task.slug, site.host, launched.error)
+  return withNote(unanswered, marked && outcome.unconfirmed !== undefined ? retryLooksNote(target, outcome.unconfirmed.title, site.host) : lookFirstNote(task.slug))
+}
+
+/**
+ * The thread of the launch of `target` that T3 gave no answer to, `at`, when T3 lists it now; why T3 could not tell.
+ * Undefined when T3 lists none, or no such launch is marked.
+ */
+async function earlierLaunch($: EngineInterface, target: string): Promise<{ thread: string; threadId: string; at: Unconfirmed } | { error: string; at: Unconfirmed } | undefined> {
+  const at = (await $.state.get(launchUnconfirmed)).value?.[target]
+  if (at === undefined) return undefined
+  const found = await findT3Thread($, at)
+  return found === null ? undefined : { ...found, at }
+}
+
+/**
+ * Marks the launch of `target` that T3 gave no answer to, or ends its mark once a thread of it runs; whether the mark
+ * stands. A write that fails is let go: the launch's text says what became of it, and a mark left over costs one lookup.
+ */
+async function noteLaunch($: EngineInterface, target: string, { launched, unconfirmed }: LaunchOutcome): Promise<boolean> {
+  if (!launched && unconfirmed === undefined) return false
+  try {
+    const { value: marks } = await $.state.get(launchUnconfirmed)
+    if (launched && marks?.[target] === undefined) return false
+    const { [target]: _ended, ...others } = marks ?? {}
+    const next = launched || unconfirmed === undefined ? others : { ...others, [target]: unconfirmed }
+    await $.state.set(launchUnconfirmed, Object.keys(next).length === 0 ? null : next)
+    return !launched
+  } catch {
+    return false
+  }
 }
 
 const withNote = (text: string, note: string | undefined): string => (note === undefined ? text : `${text} ${note}`)
@@ -485,56 +537,28 @@ async function takeOffer($: EngineInterface, sessionId: string, target: string):
  * Starts the task on the machine this session offered for it; a model's run, only while that offer is the machine and the
  * task the operator picked, or a parent run let the orchestrator start. A launch that fails puts the offer back for the
  * rest of the turn, but not the pick nor the mark that lets the orchestrator start it, so that only the operator's new
- * answer to the same question starts it again. When T3 gave no answer to an earlier launch of the offer, the thread T3
- * now lists for it stands for the launch; a list that fails starts nothing, as that thread may run.
+ * answer to the same question starts it again.
  */
 async function launchOffered($: EngineInterface, { sessionId, target }: GoStart, goRun: GoRun): Promise<string | undefined> {
   const offer = await takeOffer($, sessionId, target)
   if (offer === undefined || !isTask(offer.task)) return noDispatchOfferMessage(target)
   if (goRun.by === 'model' && offer.pick.environmentId !== goRun.environmentId) return offerChangedMessage(target)
   if (goRun.by === 'model' && targetOf(goRun.task) !== launchTarget(offer.task)) return offeredTaskChangedMessage(target)
-  const earlier = await earlierLaunch($, offer)
-  if (earlier !== null && 'error' in earlier) {
-    const failed = threadCheckFailedMessage(target, earlier.at.host, earlier.error)
-    return (await keepOffer($, offer, earlier.at)) ? keptMessage(failed, offer, earlier.at) : failed
-  }
-  const outcome: LaunchOutcome = earlier === null ? { launched: false } : { launched: true, threadId: earlier.threadId }
-  const site = earlier?.at ?? offer.pick
-  const text =
-    earlier !== null
-      ? launchFoundMessage(offer.task, site.host, earlier.thread, offer.from)
-      : await launchOn($, offer.pick, offer.task, outcome, offer.from).catch((error: unknown) =>
-          outcome.launched ? startedCleanupFailedMessage(target, offer.pick.host, message(error)) : dispatchFailedMessage(target, message(error)),
-        )
+  const outcome: LaunchOutcome = { launched: false }
+  const text = await launchOn($, offer.pick, offer.task, outcome, offer.from).catch((error: unknown) =>
+    outcome.launched ? startedCleanupFailedMessage(target, offer.pick.host, message(error)) : dispatchFailedMessage(target, message(error)),
+  )
   if (outcome.inPlace) return undefined
   if (outcome.launched) {
     const from = offer.from === undefined ? undefined : threadAt(offer.from)
     if (from !== undefined) titleThreadLater($, from)
+    const site = outcome.earlier ?? offer.pick
     const started = withOverride(text, site.host, offer.overridden)
     return offer.parent === undefined ? started : withLaunchNote($, started, offer.parent, offer.task, outcome, site.environmentId)
   }
-  return (await keepOffer($, offer, outcome.unconfirmed)) ? keptMessage(text, offer, outcome.unconfirmed) : text
+  const kept = !isStalePick(offer.pick) && (await writeOffer($, operatorsOffer(offer)).then(() => true, () => false))
+  return kept ? offerKeptMessage(text, offer.pick.host) : text
 }
-
-/**
- * The thread of the launch of `offer` that T3 gave no answer to, `at`, when T3 lists it now; why T3 could not tell. Null
- * when it lists none, or the offer has no such launch.
- */
-async function earlierLaunch($: EngineInterface, { unconfirmed }: Offer): Promise<{ thread: string; threadId: string; at: Unconfirmed } | { error: string; at: Unconfirmed } | null> {
-  if (unconfirmed === undefined) return null
-  const found = await findT3Thread($, unconfirmed)
-  return found === null ? null : { ...found, at: unconfirmed }
-}
-
-/** Puts `offer` back for the operator's new answer, marked with the launch T3 gave no answer to, if any; whether it is back. */
-async function keepOffer($: EngineInterface, offer: Offer, unconfirmed: Unconfirmed | undefined): Promise<boolean> {
-  if (isStalePick(offer.pick)) return false
-  const { unconfirmed: _settled, ...kept } = operatorsOffer(offer)
-  return writeOffer($, unconfirmed === undefined ? kept : { ...kept, unconfirmed }).then(() => true, () => false)
-}
-
-const keptMessage = (failure: string, { pick }: Offer, unconfirmed: Unconfirmed | undefined): string =>
-  withNote(offerKeptMessage(failure, pick.host), unconfirmed === undefined ? undefined : retryLooksNote(unconfirmed.title, unconfirmed.host))
 
 /**
  * Asks `ledger dispatch pick` where to start the task, with the target as ledger go gets it, so that the pick resolves
@@ -738,7 +762,7 @@ async function launchChild($: EngineInterface, run: ParentRun, site: LaunchSite,
   const text = await launchOn($, site, task, outcome, run.from).catch((error: unknown) =>
     outcome.launched ? startedCleanupFailedMessage(launchTarget(task), site.host, message(error)) : launchFailedMessage(task.slug, site.host, message(error)),
   )
-  return outcome.launched ? withLaunchNote($, text, run.parent, task, outcome, site.environmentId) : text
+  return outcome.launched ? withLaunchNote($, text, run.parent, task, outcome, (outcome.earlier ?? site).environmentId) : text
 }
 
 /** `text`, after the launch of child `task` is noted in the ledger of `parent`; with why not, when the note failed. */
@@ -1043,7 +1067,8 @@ async function launchQuick($: EngineInterface, site: LaunchSite, request: string
   try {
     const launched = await launchPassed($, site, { title: quickTitle(request), text, pass: { message: text } }, outcome)
     if ('thread' in launched) return withNote(quickStartedMessage(site.host, launched.thread), launched.note)
-    return quickNotStartedMessage('error' in launched ? `On ${site.host}, T3 answered: ${launched.error}` : launched.notSetUp)
+    if ('notSetUp' in launched) return quickNotStartedMessage(launched.notSetUp)
+    return launched.unanswered ? quickUnansweredMessage(site.host, launched.error) : quickNotStartedMessage(`On ${site.host}, T3 answered: ${launched.error}`)
   } catch (error) {
     return outcome.launched ? quickStartedMessage(site.host, outcome.threadId ?? 'a new thread') : quickNotStartedMessage(message(error))
   }

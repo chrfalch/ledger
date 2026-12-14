@@ -355,22 +355,31 @@ export async function launchT3Thread(
   return { thread: typeof link === 'string' ? link : (id.threadId ?? 'a new thread'), ...id }
 }
 
+/** Bounds the pages a lookup of a thread reads, as MAX_PROJECT_PAGES does for projects. */
+const MAX_THREAD_PAGES = 20
+
 /**
- * The thread titled exactly `title` in the project `projectId` on the machine `environmentId`, among those T3 lists with a
- * title that holds it: its link, or its id when T3 gives no link. Null when T3 lists none; why not, when the list failed or
- * has more pages, as the thread may be on a page T3 did not give.
+ * The thread titled exactly `title` in the project `projectId` on the machine `environmentId`, among those T3 lists, page by
+ * page, with a title that holds it: its link, or its id when T3 gives no link. Null when T3 lists none; why not, when a page
+ * failed or the pages run past the bound, as the thread may be on a page T3 did not give.
  */
 export async function findT3Thread(
   $: EngineInterface,
   { environmentId, projectId, title }: { environmentId: string; projectId: string; title: string },
 ): Promise<{ thread: string; threadId: string } | { error: string } | null> {
-  const listed = await callT3($, 't3_thread_list', { environmentId, projectId, titleContains: title })
-  if ('error' in listed) return { error: listed.error }
-  const { threads, nextCursor } = listed.value
-  if (!Array.isArray(threads)) return { error: 't3_thread_list answered with no list of threads' }
-  const found = threads.find((thread): thread is { threadId: string; link?: unknown } => isRecord(thread) && thread.title === title && typeof thread.threadId === 'string')
-  if (found !== undefined) return { thread: typeof found.link === 'string' ? found.link : found.threadId, threadId: found.threadId }
-  return nextCursor === null || nextCursor === undefined ? null : { error: `t3_thread_list gave more than one page of threads whose title holds ${title}` }
+  let cursor: number | undefined
+  for (let page = 0; page < MAX_THREAD_PAGES; page++) {
+    const listed = await callT3($, 't3_thread_list', { environmentId, projectId, titleContains: title, ...(cursor === undefined ? {} : { cursor }) })
+    if ('error' in listed) return { error: listed.error }
+    const { threads, nextCursor } = listed.value
+    if (!Array.isArray(threads)) return { error: 't3_thread_list answered with no list of threads' }
+    const found = threads.find((thread): thread is { threadId: string; link?: unknown } => isRecord(thread) && thread.title === title && typeof thread.threadId === 'string')
+    if (found !== undefined) return { thread: typeof found.link === 'string' ? found.link : found.threadId, threadId: found.threadId }
+    if (nextCursor === null || nextCursor === undefined) return null
+    if (!isCursor(nextCursor)) return { error: `t3_thread_list answered with a next cursor that is no whole number of 0 or more: ${JSON.stringify(nextCursor) ?? 'none'}` }
+    cursor = nextCursor
+  }
+  return { error: `T3 listed more than ${MAX_THREAD_PAGES} pages of threads whose title holds ${title}` }
 }
 
 /** Renames the calling T3 Code thread, or `thread` on the machine `environmentId` when given; false outside T3 or on a failure. */

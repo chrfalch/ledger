@@ -290,11 +290,14 @@ export const launchFailedMessage = (slug: string, host: string, error: string): 
 
 /** A launch on `host` that T3 gave no answer to, as when the call timed out: its thread may run all the same. */
 export const launchUnansweredMessage = (slug: string, host: string, error: string): string =>
-  `T3 gave no answer to the launch of ${slug} on ${host}. ${sentence(error)} A new T3 thread for ${slug} may have started there. Look for it in T3 before you start ${slug} again.`
+  `T3 gave no answer to the launch of ${slug} on ${host}. ${sentence(error)} A new T3 thread for ${slug} may have started there.`
 
-/** Said of a kept offer whose launch T3 gave no answer to. */
-export const retryLooksNote = (title: string, host: string): string =>
-  `A retry first looks on ${host} for a T3 thread titled ${title}: if one is there, it starts no second one.`
+/** Said after a launch T3 gave no answer to, while `target` is marked so that its next launch looks for that thread. */
+export const retryLooksNote = (target: string, title: string, host: string): string =>
+  `The next launch of ${target} first looks on ${host} for a T3 thread titled ${title}, and starts no second one if it finds it.`
+
+/** Said after a launch T3 gave no answer to, when the mark that makes the next launch look for its thread was not written. */
+export const lookFirstNote = (slug: string): string => `Look for that thread in T3 before you start ${slug} again.`
 
 /** A retry that found the thread of the launch T3 gave no answer to. */
 export const launchFoundMessage = (task: DispatchTask, host: string, thread: string, from?: string): string =>
@@ -416,6 +419,10 @@ export const isQuickQuestion = (asked: { question: string; options: readonly { l
 
 export const quickStartedMessage = (host: string, thread: string): string =>
   `Started the quick work on ${host} in a new T3 thread: ${thread}. It has no task, and this session is unchanged.`
+
+/** A launch of quick work on `host` that T3 gave no answer to, as when the call timed out: its thread may run all the same. */
+export const quickUnansweredMessage = (host: string, error: string): string =>
+  `T3 gave no answer to the launch of the quick work on ${host}. ${sentence(error)} A new T3 thread for it may have started there. Look for it in T3 before you start the quick work again.`
 
 export const quickNotStartedMessage = (why: string): string =>
   `Could not start the quick work in a new T3 thread. ${sentence(why)} No new T3 thread was opened. Nothing was started.`

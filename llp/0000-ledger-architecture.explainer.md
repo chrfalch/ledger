@@ -717,7 +717,14 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    stops /ledger:go with a message that offers a retry or `--here`. When T3
    cannot list the links, go starts the task here.
    A `--here` run uses the offer up and starts here. A `--dispatch` run
-   stops with the text of the launch. Every launch goes through
+   stops with the text of the launch. State has no atomic update, so two
+   `--dispatch` runs of one target at once could each read the approval
+   and the offer before either uses them up. `takeGoToken` therefore
+   claims the target in memory, with no await between the check and the
+   claim, until the ledger mod's /ledger:go returns or throws
+   (`endGoRun`). A second run of the target in that time, the operator's
+   or the model's, starts nothing and says one is under way
+   (`dispatchUnderWayMessage`). Every launch goes through
    `launchPassed` in `dispatch.ts`. It first runs `setupProject` in
    `t3.ts`; a site from an offer an older version of the mod stored, which
    has no `setup`, launches nothing and says to pick again. `setupProject`
@@ -756,15 +763,33 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    `t3_thread_launch` with `/ledger:go <slug>@<key> --here`, where
    `<slug>@<key>` is the `task` the pick printed, with the key of its repo, so the machine that gets
    the task does not pick again, and starts that task of that repo. A
-   launch that T3 refuses, or that throws, puts the offer back for the rest
-   of the turn, but not the approval: the operator's new "Start on <host>"
-   answer to the same question allows one retry. With `dispatch.auto`, the hook
+   launch that T3 refuses, or that throws before it reaches T3, puts the
+   offer back for the rest of the turn, but not the approval: the
+   operator's new "Start on <host>" answer to the same question allows one
+   retry. A `t3_thread_launch` call that throws, as on a timeout, or whose
+   answer is no error but holds no JSON object, is `unanswered`
+   (`callT3`): its thread may have started. `launchOn`, which every task
+   launch goes through (the offer, `dispatch.auto`, `--on` and a parent
+   run's children), then marks the launch in `ledger-t3.launchUnconfirmed`,
+   by `<slug>@<key>`, with the machine, project, host and title, and its
+   text says the thread may have started. The mark outlives the turn and
+   any new offer. Before any later launch of the target, `launchOn` asks
+   `findT3Thread` in `t3.ts` for the thread titled exactly the slug in that
+   project on that machine: `t3_thread_list` with `titleContains`, page by
+   page, up to `MAX_THREAD_PAGES`. A thread found stands for the launch:
+   the text names it, nothing is launched, and the mark ends. When none is
+   found, the launch goes on, and one that T3 confirms ends the mark. A
+   list that fails, or runs past the bound, launches nothing and keeps the
+   mark. With `dispatch.auto`, the hook
    launches at once. A `t3_thread_launch` that the model calls itself goes
    through the `t3_thread_launch` hook. The send guard (LLP 0004) refuses
    any model launch whose first line is a start command, so the model's own
    launch of `/ledger:go <slug>@<key> --here` is refused, also after a pick;
-   only the add-on's own launch, which it marks before it calls the tool,
-   passes. `ownLaunchRefusal` checks the pick and uses nothing up, so the
+   only the add-on's own launch passes. Before it calls the tool, the
+   add-on writes `ledger-t3.selfLaunch` with the session, the machine, the
+   project and the target, and `takeSelfLaunch` lets a launch through only
+   when all four match, so a launch of the same message into another
+   project is refused. `ownLaunchRefusal` checks the pick and uses nothing up, so the
    approval stays for `/ledger:go <slug> --dispatch`, which finds or sets up
    the project at the pick's `setup` root and launches from code. The approval records
    `setupOn` with the host when the operator's answer approves the pick: a
@@ -902,8 +927,10 @@ drops it at the turn's end. Each `/ledger:quick` drops the offer of an
 earlier one first, so an answer to the earlier question launches nothing.
 The `t3_thread_launch` hook passes a message
 whose first line is the quick-work line only as the add-on's own launch of
-that exact message (`takeSelfLaunch`), never from a subagent. It checks no
-other free-text launch.
+that exact message on the same machine and into the same project
+(`takeSelfLaunch`), never from a subagent. It checks no other free-text
+launch. A quick launch that T3 gave no answer to says its thread may have
+started; it is not marked, and the next one looks for nothing.
 
 `offlineHosts` in `dispatch.ts` gives the hosts whose environment a fresh live
 file lists as not reachable. `listView` in `tools/ledger/views.ts` and
