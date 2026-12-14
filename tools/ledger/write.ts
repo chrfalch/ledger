@@ -79,7 +79,6 @@ import {
   findNamed,
   findNamedOfOneRepo,
   inRepo,
-  isCheckoutOf,
   keyOf,
   mainsHere,
   movedHere,
@@ -659,12 +658,11 @@ const liveLedger = (tasks: Task[], ref: Ref, repoOf: RepoOf = repoKey): Task | u
 };
 
 /**
- * The checkout to start the backlog task `found` in, named from the checkout `named`: `named`, unless the main the
- * ledger names is no checkout of its repo here, as when another machine wrote it. Then the checkout this machine's host
- * record names for the repo comes first (D65).
+ * The checkout to start the backlog task `found` in, named from the checkout `named`, in the order of checkoutHere (LLP
+ * 0004 "Project and checkout"): the checkout this machine's host record names for the repo, else `named`. The main the
+ * ledger names is left out, as it may be another machine's checkout on a shared disk.
  */
-const checkoutToStart = (store: LedgerStore, found: Task, named: string): string =>
-  found.main === undefined || isCheckoutOf(found.main, found.repoKeys) ? named : (recordedCheckout(store, found.repoKeys) ?? named);
+const checkoutToStart = (store: LedgerStore, found: Task, named: string): string => checkoutHere(store, { keys: found.repoKeys, noRemote: false }, undefined, [named]) ?? named;
 
 /**
  * The checkout `ledger go --repo` names, and the key it named the repo by, if any, which picks the repo when the checkout

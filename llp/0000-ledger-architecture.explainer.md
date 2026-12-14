@@ -465,7 +465,22 @@ stays on it, while a host record lives in the store, and git storage pushes
 it as `hosts/<host>.json`. `noteThisHost` in `tools/ledger/this-host.ts`
 writes this machine's record at session start, only when it changed, and
 `ledger hosts` lists every record. `ledger hosts remove <name>` removes the
-record of another machine; it refuses a label among `ownHosts`. The record also
+record of another machine; it refuses a label among `ownHosts`.
+The record's `repos` names one checkout per repo key (LLP 0004 "Project and
+checkout"; `keptRepos` in `tools/ledger/this-host.ts`). A key keeps the
+checkout the stored record names. A session that starts in another checkout
+of the repo does not change it, and an active task whose `- main:` is
+another checkout does not either. A key with no checkout gets its first
+value from the session's checkout or an active task's main. A stored
+checkout that no longer exists, or that is no longer a checkout of its key
+(`isCheckoutOf`), counts as none, so a first value replaces it. A stored key
+that nothing names stays while its folder exists. A clone by `ledger go` or
+a start (`checkoutForGo` in `tools/ledger/repo-clone.ts`) is a first value
+too. Only `addRepoToThisHost` replaces a checkout, and only two commands
+call it: `ledger task arrive` in a clone the start made, and `ledger hosts
+checkout <repo> <path>`. The operator runs that command on the machine. It
+names the repo as `--repo` does, refuses a folder that is no main checkout
+of the repo, and without a path prints the checkout. The record also
 holds `diskWarnGb`, the machine's own low-disk level (`diskWarnLevel` in
 `tools/ledger/disk.ts`), so another machine can tell whether it is low on
 space. It holds the hardware too: `chip`, `perfCores` and `memoryGb`, measured
@@ -1184,7 +1199,10 @@ repo's key that has such a line, or none at all, as a task written by repo name
 has none. Without `@` or `--repo`, it starts the task in the checkout the
 command runs in, as `checkoutToStart` in `tools/ledger/write.ts` keeps it. With
 `<slug>@<key>`, the checkout this machine's host record names for the repo
-comes first.
+comes first. `ledger go --repo`, `ledger task start` and `ledger task arrive`
+find the checkout in one order, with `checkoutHere` in `tools/ledger/tasks.ts`:
+the host record's checkout for the repo, then the ledger's stored path, then
+the checkout the command runs in, where it passes one.
 A worktree path that is not absolute, such as `.claude/worktrees/<slug>`, names
 no main either: it would resolve against the folder the command runs in. Such a
 ledger follows the folder-name rules, as one with no main.

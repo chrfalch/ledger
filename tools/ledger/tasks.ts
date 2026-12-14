@@ -415,12 +415,13 @@ export function recordedCheckout(store: LedgerStore, keys: readonly string[]): s
 
 /**
  * This machine's main checkout of `repo`, which a ledger names by `stored`, a path on the machine that wrote it (LLP 0001
- * D65). In order: `stored`, when it is a checkout of the repo here; the checkout this machine's host record names for the
- * repo; one of `local`, the checkouts the command runs in or names, that is a checkout of the repo; and, for a repo with
- * no remote, one of `local` with no remote and the folder name of the repo's path. No disk is searched.
+ * D65). In order, the one order of ledger go, a start and an arrival (LLP 0004 "Project and checkout"): the checkout
+ * this machine's host record names for the repo; `stored`, when it is a checkout of the repo here; one of `local`, the
+ * checkouts the command runs in or names, that is a checkout of the repo; and, for a repo with no remote, one of `local`
+ * with no remote and the folder name of the repo's path. No disk is searched.
  */
 export function checkoutHere(store: LedgerStore, { keys, noRemote }: StoredRepo, stored: string | undefined, local: readonly string[]): string | undefined {
-  const known = (isCheckoutOf(stored, keys) ? stored : undefined) ?? recordedCheckout(store, keys) ?? local.find((main) => isCheckoutOf(main, keys));
+  const known = recordedCheckout(store, keys) ?? (isCheckoutOf(stored, keys) ? stored : undefined) ?? local.find((main) => isCheckoutOf(main, keys));
   if (known !== undefined || !noRemote) return known;
   return local.find((main) => keys.some((key) => sharesFolderName(main, key)));
 }

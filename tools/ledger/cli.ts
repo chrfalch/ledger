@@ -114,11 +114,12 @@ import { checkedShortName, dispatchOrigin, ownHosts, readDispatchSettings, readH
 import { linkedLedger, linkTarget, namedRepos, ownLedger, sectionText, shownLedger, shownRecord, type ShownLedger } from './show.js';
 import { launchctl, installServeAgent, pause, serveAgentStatus, tailscale, uninstallServeAgent, type ServeAgentHost } from './serve-agent.js';
 import { markdownTaskLink, taskLink, taskNamer } from './task-link.js';
-import { checkThisHostServeHub, setThisHostServeHub, setThisHostShortName } from './this-host.js';
+import { addRepoToThisHost, checkThisHostServeHub, setThisHostServeHub, setThisHostShortName } from './this-host.js';
 import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runActivity, runClock, runConsole, runEnv } from './run-io.js';
 import { DEFAULT_PORT, hubPortHolder, serve } from './serve.js';
 import { isReleasedStart } from './start-reservation.js';
+import { knownReposText, oneRepoNamed, underHome } from './repo-name.js';
 import { byCodeUnit, forgetCreatedCopies, keyAndAliases, type LedgerStore } from './store.js';
 import { initSync, pullAfterMiss, pullLedgers, syncInBackground, syncLedgers } from './sync.js';
 import * as t3Client from './t3-client.js';
@@ -135,7 +136,7 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, retiredCopies, storedCheckout, storedLiveTasks, storedRepo, taskRef, taskRefByKey, theTask, type Task } from './tasks.js';
+import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, isCheckoutOf, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, recordedCheckout, retiredCopies, storedCheckout, storedLiveTasks, storedRepo, taskRef, taskRefByKey, theTask, type Task } from './tasks.js';
 import { arriveResultText, arriveTask, goContext, goStart, isGoResult, startResultText, startTask, type StartTarget } from './start-task.js';
 import { archiveView, formatStartWait, formatWait, listView, parentView, writtenBranch, type ArchiveRow, type Wait } from './views.js';
 import {
@@ -380,10 +381,10 @@ class NoCheckoutHere extends Failure {}
 
 /**
  * This machine's checkout of the repo whose key, alias or label `repo` is, with that repo's key; the `- main:` of the
- * ledger of `slug` in that repo is the stored path checkoutHere tries first, and last for a task moved here (D87). With
- * no checkout here of a repo that has the task, it is cloned, or with `readOnly` that fails. Else, for an absolute path,
- * which another machine may have written as the path of its own checkout, this machine's checkout of the repo whose
- * ledger of `slug` names it (D65).
+ * ledger of `slug` in that repo is the stored path checkoutHere tries after the host record, and last for a task moved
+ * here (D87). With no checkout here of a repo that has the task, it is cloned, or with `readOnly` that fails. Else, for
+ * an absolute path, which another machine may have written as the path of its own checkout, this machine's checkout of
+ * the repo whose ledger of `slug` names it (D65).
  */
 function repoHere(context: Context, slug: string, repo: string, { labels, readOnly }: { labels: boolean; readOnly: boolean }): GoRepo | undefined {
   const { cwd, paths, store } = context;
@@ -2005,6 +2006,31 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         return show({ changed }, () => (changed ? 'Cleared the short name of this machine.' : 'This machine had no short name, so nothing changed.'));
       }
       show({ shortName, changed }, () => (changed ? `Set the short name of this machine to ${shortName}.` : `The short name of this machine is already ${shortName}, so nothing changed.`));
+    });
+  hosts
+    .command('checkout')
+    .description(
+      "Show or set this machine's checkout of a repo, the one folder that ledger go, a start and an arrival use for it here. A session that starts in another checkout of the repo leaves it as it is. Sets it in the record of this machine, which other machines get with their next sync. Run it on the machine it names.",
+    )
+    .argument('<repo>', 'the repo, by its key, an old key, the last part of its key or its label, as --repo names it')
+    .argument('[path]', 'the main checkout of the repo on this machine; without it, prints the checkout')
+    .option('--json', 'print one JSON object: {"ok":true,"repo":"<key>","checkout":"<path>"}, without "checkout" for none; a set adds "changed":true|false')
+    .action((repo: string, folder: string | undefined) => {
+      const { store } = context;
+      const key = oneRepoNamed(store, repo, repo) ?? fail(`${repo} names no repo: no key, alias, label or last segment of a key is ${repo}, ignoring case. ${knownReposText(store)}`);
+      if (folder === undefined) {
+        const checkout = recordedCheckout(store, keyAndAliases(store.aliases.read(), key));
+        return show({ repo: key, ...(checkout === undefined ? {} : { checkout }) }, () =>
+          checkout === undefined ? `This machine has no known checkout of ${key}. Set one with ledger hosts checkout ${key} <path>.` : `This machine's checkout of ${key} is ${checkout}.`,
+        );
+      }
+      const main = path.resolve(cwd, underHome(folder, home));
+      if (!isCheckoutOf(main, [key])) fail(`${main} is no main checkout of ${key}, so it cannot be this machine's checkout of it.`);
+      const host = store.host ?? fail('This machine has no host label, so it has no record to name a checkout in. Set "host" in ~/.claude/ledger-settings.json to lowercase letters, digits and hyphens, such as "work-laptop".');
+      const before = store.hosts.read(host)?.repos;
+      const changed = before === undefined || !Object.hasOwn(before, key) || before[key] !== main;
+      addRepoToThisHost(store, home, findTasks(store), [key, main]);
+      show({ repo: key, checkout: main, changed }, () => (changed ? `This machine's checkout of ${key} is ${main} now.` : `This machine's checkout of ${key} is already ${main}, so nothing changed.`));
     });
   const needsRootForFleet = (now: Date): void => {
     if (!rootState(home, now).on) needsOperator('Changing fleet settings needs root mode. Ask the operator to type /ledger:root, then run this again.');

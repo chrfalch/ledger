@@ -626,6 +626,15 @@ other machines can read it:
   starting with a letter or digit. It is kept as `"shortName"` in that
   machine's `~/.claude/ledger-settings.json`, and other machines see it after
   their next sync.
+- A machine can have two checkouts of one repo, such as `~/work/app` and
+  `~/repos/app`. Its record names one of them, and `ledger go`, a start and
+  an arrival use that one. The first checkout a session starts in is the
+  one named, and a session in the other checkout does not change it.
+  `ledger hosts checkout app` prints it. `ledger hosts checkout app
+  ~/repos/app`, run on the machine, names another one; the folder must be a
+  main checkout of the repo. Name the repo as `--repo` does: by its key, the
+  last part of its key, or its label. Other machines see the change after
+  their next sync.
 - On another machine, `ledger list` shows the task as `active on <host>`, and
   it replaces a backlog ledger with the same repo and slug. `ledger show
   <slug>` prints one line that says the ledger is read-only and names the host,
