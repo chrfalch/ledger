@@ -15,8 +15,14 @@ const repoKey = 'github.com/chrfalch/ledger';
 const oldKey = 'github.com/chrfalch/old';
 const defaults = { auto: false, model: 'claude-opus-5-5', provider: 'claudeAgent', hosts: {}, heavyRepos: [], heavyMinMemoryGb: 32 };
 const config = { runtimeMode: 'approval-required' } as const;
+/** Where record() names the checkout of the repo on `host`. */
+const checkoutOn = (host: string): string => `/Users/${host}/ledger`;
 const record = (host: string, fields: Partial<HostRecord> = {}): HostRecord =>
-  ({ host, environment: host, claims: [], repos: {}, freeGb: 120, diskWarnGb: 99.5, writtenAt: now.toISOString(), ...fields });
+  ({ host, environment: host, claims: [], repos: { [repoKey]: checkoutOn(host) }, freeGb: 120, diskWarnGb: 99.5, writtenAt: now.toISOString(), ...fields });
+/** The record of mini with a checkout of the repo of `main` alone. */
+const miniWith = (main: string, fields: Partial<HostRecord> = {}): HostRecord => record('mini', { repos: { [repoKeyOf(main)]: `/Users/mini/${path.basename(main)}` }, ...fields });
+/** The setup of the project at the checkout record() names on `host`, with no look to copy. */
+const setupAt = (host: string) => ({ repoKey, repoKeys: [repoKey, oldKey], workspaceRoot: checkoutOn(host), clone: false, title: 'ledger' });
 const environment = (busy: number | null, key: string | null = repoKey) =>
   ({ reachable: true, busy, projects: [{ id: 'project', repoKey: key }] });
 const live = (environments: Record<string, ReturnType<typeof environment>>) => ({ writtenAt: now.toISOString(), here: 'desk', environments });
@@ -50,7 +56,7 @@ test('remote exclusions give the first failing check', async () => {
   const { pickMachine } = await import('../tools/ledger/dispatch.js');
   const records = [
     record('no-id', { environment: undefined }), record('unlisted'), record('unknown'), record('offline'),
-    record('wrong-project', { freeGb: 0 }), record('no-level', { diskWarnGb: undefined }),
+    record('wrong-project', { freeGb: 0, repos: {} }), record('no-level', { diskWarnGb: undefined }),
     record('no-free', { freeGb: undefined }), record('low', { freeGb: 80 }), record('equal', { freeGb: 50, diskWarnGb: 50 }),
   ];
   const hosts = Object.fromEntries(records.slice(2).map(({ host }) => [host, config]));
@@ -77,7 +83,7 @@ test('known busy counts, local ties, names and unknown busy counts order eligibl
   }) });
   assert.deepEqual(result.candidates.map(({ host }) => host), ['idle', 'desk', 'alpha', 'zed', 'unknown']);
   assert.deepEqual(result.candidates[0], { host: 'idle', here: false, busy: 0, capacity: 1, load: 0, freeGb: 120, lowDisk: false });
-  assert.deepEqual(result.pick, { host: 'idle', here: false, environmentId: 'idle', projectId: 'project', runtimeMode: config.runtimeMode, model: settings.model, provider: settings.provider });
+  assert.deepEqual(result.pick, { host: 'idle', here: false, environmentId: 'idle', setup: setupAt('idle'), runtimeMode: config.runtimeMode, model: settings.model, provider: settings.provider });
   assert.equal(result.ask, false);
   assert.equal(remoteKey('git@GitHub.com:ChrFalch/Ledger.git', '/tmp'), repoKey);
 });
@@ -93,8 +99,8 @@ test('a local pick carries the runtimeMode of dispatch.hosts for this host, and 
   const { pickMachine } = await import('../tools/ledger/dispatch.js');
   const pick = (hosts: Record<string, typeof config | { runtimeMode: 'full-access' }>) =>
     pickMachine({ ...input, records: [record('desk')], settings: { ...defaults, hosts }, live: live({ desk: environment(0) }) }).pick;
-  assert.deepEqual(pick({ desk: { runtimeMode: 'full-access' }, mini: config }), { host: 'desk', here: true, runtimeMode: 'full-access', model: defaults.model, provider: defaults.provider });
-  assert.deepEqual(pick({ mini: config }), { host: 'desk', here: true, model: defaults.model, provider: defaults.provider });
+  assert.deepEqual(pick({ desk: { runtimeMode: 'full-access' }, mini: config }), { host: 'desk', here: true, runtimeMode: 'full-access', model: defaults.model, provider: defaults.provider, setup: setupAt('desk') });
+  assert.deepEqual(pick({ mini: config }), { host: 'desk', here: true, model: defaults.model, provider: defaults.provider, setup: setupAt('desk') });
 });
 
 test('missing, malformed and stale live snapshots leave only this machine', async (t) => {
@@ -129,7 +135,7 @@ test('dispatch pick CLI gathers remote settings, live projects and host records 
   backlogTask(h, app, { slug: 'idea' });
   writeSettings(h, { auto: true, hosts: { mini: config } });
   const store = openStore(ledgerPaths(h), 'file');
-  store.hosts.write(record('mini'));
+  store.hosts.write(miniWith(app));
   store.hosts.write(record('other'));
   store.close?.();
   writeFileSync(path.join(h, '.claude/ledger-live.json'), JSON.stringify(live({ mini: environment(0, repoKeyOf(app)) })));
@@ -137,7 +143,8 @@ test('dispatch pick CLI gathers remote settings, live projects and host records 
   const result = JSON.parse(ok(await run('--json')));
   assert.equal(result.ok, true);
   assert.equal(result.ask, false);
-  assert.deepEqual(result.pick, { host: 'mini', here: false, environmentId: 'mini', projectId: 'project', runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider });
+  const setup = { repoKey: repoKeyOf(app), repoKeys: [repoKeyOf(app).toLowerCase()], workspaceRoot: '/Users/mini/repo', clone: false, title: path.basename(repoKeyOf(app)) };
+  assert.deepEqual(result.pick, { host: 'mini', here: false, environmentId: 'mini', setup, runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider });
   const lines = ok(await run()).trim().split('\n');
   assert.equal(lines.length, 2);
   assert.match(lines[0], /mini/);
@@ -162,16 +169,20 @@ test('dispatch pick CLI picks no machine, with the reason, on a machine with no 
   assert.equal(ok(await run()).trim(), 'No task ledger has the slug missing.');
 });
 
-/** A home where mini is in dispatch.hosts; `pick` runs `dispatch pick <slug> --json` with a T3 project on mini for `projectRepo` alone. */
+/** A home where mini is in dispatch.hosts, with a checkout of app; `pick` runs `dispatch pick <slug> --json` with a checkout and a T3 project on mini for `projectRepo` alone. */
 function withMini(t: TestContext) {
   const h = home(t);
   const fixtures = repoFixtures(t, h);
   const app = fixtures.addRepo(path.join(h, 'repo'));
   writeSettings(h, { auto: true, hosts: { mini: config } });
-  const store = openStore(ledgerPaths(h), 'file');
-  store.hosts.write(record('mini'));
-  store.close?.();
+  const writeMini = (main: string): void => {
+    const store = openStore(ledgerPaths(h), 'file');
+    store.hosts.write(miniWith(main));
+    store.close?.();
+  };
+  writeMini(app);
   const pick = async (slug: string, projectRepo: string) => {
+    writeMini(projectRepo);
     writeFileSync(path.join(h, '.claude/ledger-live.json'), JSON.stringify(live({ mini: environment(0, repoKeyOf(projectRepo)) })));
     return JSON.parse(ok(await runInProcessWith(h, app, { clock: fakeClock(now.toISOString()) }, 'dispatch', 'pick', slug, '--json')));
   };
@@ -651,7 +662,7 @@ test('a machine left out only for a soft reason is overridable, with the full pi
   const records = [record('desk'), record('away'), record('low', { freeGb: 80 }), record('no-level', { diskWarnGb: undefined }), record('open')];
   const result = pickMachine({ ...input, records, settings: { ...defaults, auto: true, hosts: { away, low: config, 'no-level': config, open: config } },
     live: live({ desk: environment(2), away: environment(0), low: environment(0), 'no-level': environment(0), open: environment(1) }) });
-  const remotePick = (host: string) => ({ host, here: false, environmentId: host, projectId: 'project', runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider });
+  const remotePick = (host: string) => ({ host, here: false, environmentId: host, setup: setupAt(host), runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider });
   assert.deepEqual(result.overridable, [
     { pick: remotePick('away'), reason: 'away until 17:00' },
     { pick: remotePick('low'), reason: 'low disk: 80 GB free, warning level 99.5 GB' },
@@ -668,9 +679,9 @@ test('a heavy task lists a remote with too little or unknown memory as overridab
   const records = [record('desk', { memoryGb: 64 }), record('mini', { memoryGb: 16 }), record('blank')];
   const result = pickMachine({ ...input, heavy: true, records, settings: { ...defaults, hosts: { mini: config, blank: config } },
     live: live({ desk: environment(0), mini: environment(0), blank: environment(0) }) });
-  assert.deepEqual(result.overridable.map(({ pick, reason }) => [pick.host, 'projectId' in pick && pick.projectId, reason]), [
-    ['mini', 'project', 'too little memory for a heavy task: 16 GB, needs 32 GB'],
-    ['blank', 'project', 'no memory size in its record, needed for a heavy task'],
+  assert.deepEqual(result.overridable.map(({ pick, reason }) => [pick.host, pick.setup.workspaceRoot, reason]), [
+    ['mini', checkoutOn('mini'), 'too little memory for a heavy task: 16 GB, needs 32 GB'],
+    ['blank', checkoutOn('blank'), 'no memory size in its record, needed for a heavy task'],
   ]);
 });
 
@@ -680,7 +691,7 @@ test('a machine that also fails a hard check is not overridable, and excluded gi
   const old = new Date(+now - 30 * 86_400_000).toISOString();
   const records = [
     record('no-id', { environment: undefined, freeGb: 1 }), record('unlisted', { freeGb: 1 }), record('no-mode'), record('offline', { freeGb: 1 }),
-    record('wrong-project', { freeGb: 1 }), record('away-offline'), record('stale', { writtenAt: old }), record('stale-low', { writtenAt: old, freeGb: 1 }),
+    record('wrong-project', { freeGb: 1, repos: {} }), record('away-offline'), record('stale', { writtenAt: old }), record('stale-low', { writtenAt: old, freeGb: 1 }),
   ];
   const hosts = { 'no-mode': { capacity: 2 }, offline: config, 'wrong-project': config, 'away-offline': away, stale: config, 'stale-low': config };
   const result = pickMachine({ ...input, records, settings: { ...defaults, hosts },
@@ -705,12 +716,12 @@ test('dispatch pick --json lists the overridable machines with their picks and r
   backlogTask(h, app, { slug: 'idea' });
   writeSettings(h, { hosts: { mini: config } });
   const store = openStore(ledgerPaths(h), 'file');
-  store.hosts.write(record('mini', { freeGb: 80 }));
+  store.hosts.write(miniWith(app, { freeGb: 80 }));
   store.close?.();
   writeFileSync(path.join(h, '.claude/ledger-live.json'), JSON.stringify(live({ mini: environment(0, repoKeyOf(app)) })));
   const result = JSON.parse(ok(await runInProcessWith(h, app, { clock: fakeClock(now.toISOString()) }, 'dispatch', 'pick', 'idea', '--json')));
   assert.deepEqual(result.overridable, [{
-    pick: { host: 'mini', here: false, environmentId: 'mini', projectId: 'project', runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider },
+    pick: { host: 'mini', here: false, environmentId: 'mini', setup: { repoKey: repoKeyOf(app), repoKeys: [repoKeyOf(app).toLowerCase()], workspaceRoot: '/Users/mini/repo', clone: false, title: path.basename(repoKeyOf(app)) }, runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider },
     reason: 'low disk: 80 GB free, warning level 99.5 GB',
   }]);
   assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'low disk: 80 GB free, warning level 99.5 GB' }]);
@@ -729,7 +740,7 @@ test('a machine with no T3 project for the repo is eligible, with a setup that c
   const { pickMachine } = await import('../tools/ledger/dispatch.js');
   const icon = { kind: 'lucide', name: 'book', color: '#336699' } as const;
   const result = pickMachine({ ...input, settings: { ...defaults, auto: true, hosts: { mini: config } },
-    records: [record('desk'), record('mini', { reposFolder: MINI_REPOS })],
+    records: [record('desk'), record('mini', { reposFolder: MINI_REPOS, repos: {} })],
     live: live({
       desk: envWith(1, project('p-desk', repoKey, { title: 'Ledger', projectIcon: icon, faviconPath: 'web/favicon.svg' })),
       mini: envWith(0),
@@ -754,7 +765,7 @@ test('a setup on a machine whose host record names a checkout of the repo, or of
 test('a setup copies the title and icon of a project for the repo in another environment: this machine first, then the others by id', async () => {
   const { pickMachine } = await import('../tools/ledger/dispatch.js');
   const setupOf = (environments: Record<string, ReturnType<typeof envWith>>) => {
-    const { pick } = pickMachine({ ...input, settings: { ...defaults, hosts: { mini: config } }, records: [record('desk', { freeGb: 1 }), record('mini', { reposFolder: MINI_REPOS })],
+    const { pick } = pickMachine({ ...input, settings: { ...defaults, hosts: { mini: config } }, records: [record('desk', { freeGb: 1 }), record('mini', { reposFolder: MINI_REPOS, repos: {} })],
       live: live({ mini: envWith(0), ...environments }) });
     return 'setup' in pick ? pick.setup : undefined;
   };
@@ -770,7 +781,7 @@ test('a setup copies the title and icon of a project for the repo in another env
 test('a setup copies the favicon path of the source project only when it is relative', async () => {
   const { pickMachine } = await import('../tools/ledger/dispatch.js');
   const setupOf = (faviconPath: string) => {
-    const { pick } = pickMachine({ ...input, settings: { ...defaults, hosts: { mini: config } }, records: [record('desk', { freeGb: 1 }), record('mini', { reposFolder: MINI_REPOS })],
+    const { pick } = pickMachine({ ...input, settings: { ...defaults, hosts: { mini: config } }, records: [record('desk', { freeGb: 1 }), record('mini', { reposFolder: MINI_REPOS, repos: {} })],
       live: live({ desk: envWith(0, project('p-desk', repoKey, { faviconPath })), mini: envWith(0) }) });
     return 'setup' in pick ? pick.setup : undefined;
   };
@@ -783,7 +794,7 @@ test('a setup copies the favicon path of the source project only when it is rela
 test('a machine that cannot get a T3 project for the repo stays excluded, and the reason says why', async () => {
   const { pickMachine } = await import('../tools/ledger/dispatch.js');
   const pickFor = (key: string, fields: Partial<HostRecord>, noRemote: boolean) =>
-    pickMachine({ ...input, repoKey: key, aliases: [], noRemote, settings: { ...defaults, hosts: { mini: config } }, records: [record('mini', fields)], live: live({ mini: envWith(0) }) });
+    pickMachine({ ...input, repoKey: key, aliases: [], noRemote, settings: { ...defaults, hosts: { mini: config } }, records: [record('mini', { repos: {}, ...fields })], live: live({ mini: envWith(0) }) });
   const reasonFor = (key: string, fields: Partial<HostRecord>, noRemote = false) => {
     const result = pickFor(key, fields, noRemote);
     assert.deepEqual(result.overridable, []);
@@ -804,26 +815,76 @@ test('a machine that cannot get a T3 project for the repo stays excluded, and th
 
 test('a machine left out only for a soft reason is overridable with its setup pick', async () => {
   const { pickMachine } = await import('../tools/ledger/dispatch.js');
-  const result = pickMachine({ ...input, settings: { ...defaults, hosts: { low: config } }, records: [record('desk'), record('low', { freeGb: 80, reposFolder: MINI_REPOS })],
+  const result = pickMachine({ ...input, settings: { ...defaults, hosts: { low: config } }, records: [record('desk'), record('low', { freeGb: 80, reposFolder: MINI_REPOS, repos: {} })],
     live: live({ desk: environment(0), low: envWith(0) }) });
   assert.deepEqual(result.overridable, [{ pick: { ...remoteFields('low'), setup: cloned }, reason: 'low disk: 80 GB free, warning level 99.5 GB' }]);
 });
 
-test('dispatch pick says when the pick sets up the T3 project first, and --json carries the setup', async (t) => {
+test('dispatch pick names the root of the T3 project it launches in, and whether it clones there first, and --json carries the setup', async (t) => {
   const h = home(t);
-  const app = repoFixtures(t, h).addRepo(path.join(h, 'repo'));
-  backlogTask(h, app, { slug: 'idea' });
+  copyFileSync(path.join(REPO, 'ledger.template.md'), path.join(h, '.claude/ledger.template.md'));
+  const app = repository(h, path.join(h, 'repo'));
+  const key = 'github.com/me/app';
+  git(h, app, 'remote', 'set-url', 'origin', `https://${key}.git`);
+  ok(await runInProcess(h, app, 'task', 'new', 'idea', '--goal', 'In app.'));
   writeSettings(h, { auto: true, hosts: { mini: config } });
-  const store = openStore(ledgerPaths(h), 'file');
-  const key = repoKeyOf(app);
-  store.hosts.write(record('mini', { reposFolder: MINI_REPOS, repos: { [key]: '/Users/mini/app' } }));
-  store.close?.();
+  const writeMini = (fields: Partial<HostRecord>): void => {
+    const store = openStore(ledgerPaths(h), 'file');
+    store.hosts.write(record('mini', { reposFolder: MINI_REPOS, ...fields }));
+    store.close?.();
+  };
+  writeMini({ repos: { [key]: '/Users/mini/app' } });
   writeFileSync(path.join(h, '.claude/ledger-live.json'), JSON.stringify(live({ desk: envWith(2, project('p-desk', key, { title: 'App' })), mini: envWith(0) })));
   const run = (...args: string[]) => runInProcessWith(h, app, { clock: fakeClock(now.toISOString()) }, 'dispatch', 'pick', 'idea', ...args);
 
   const result = JSON.parse(ok(await run('--json')));
-  assert.deepEqual(result.pick, { ...remoteFields('mini'), setup: { repoKey: key, repoKeys: [key.toLowerCase()], workspaceRoot: '/Users/mini/app', clone: false, title: 'App' } });
-  assert.equal(ok(await run()).trim(), `Pick: mini (sets up the T3 project for ${key} first)`);
+  assert.deepEqual(result.pick, { ...remoteFields('mini'), setup: { repoKey: key, repoKeys: [key], workspaceRoot: '/Users/mini/app', clone: false, title: 'App' } });
+  assert.equal(ok(await run()).trim(), 'Pick: mini (in the T3 project at /Users/mini/app)');
+
+  writeMini({ repos: {} });
+  const { setup } = JSON.parse(ok(await run('--json'))).pick as { setup: { workspaceRoot: string; clone: boolean } };
+  assert.equal(setup.clone, true, JSON.stringify(setup));
+  assert.equal(ok(await run()).trim(), `Pick: mini (in the T3 project at ${setup.workspaceRoot}, cloned there first)`);
+});
+
+// --- Launch by the root of the checkout the host record names ---
+
+test('a remote pick sets up the project at the checkout its host record names, never a project of the repo T3 lists at another folder', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const result = pickMachine({ ...input, settings: { ...defaults, auto: true, hosts: { mini: config } },
+    records: [record('desk', { freeGb: 1 }), record('mini', { repos: { [repoKey]: '/Users/mini/ledger' } })],
+    live: live({ mini: envWith(0, project('p-second', repoKey, { workspaceRoot: '/Users/mini/second/ledger' })) }) });
+  assert.deepEqual(result.pick, { ...remoteFields('mini'), setup: { ...inCheckout, workspaceRoot: '/Users/mini/ledger', clone: false } });
+});
+
+test('the local pick carries the setup of the project at this machine’s checkout from its host record, else why it has none', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const localPick = (records: HostRecord[], noRemote = false) =>
+    pickMachine({ ...input, noRemote, settings: defaults, records, live: live({ desk: envWith(0, project('p-second', repoKey, { workspaceRoot: '/Users/desk/second/ledger' })) }) }).pick;
+  const here = { host: 'desk', here: true, model: defaults.model, provider: defaults.provider };
+  assert.deepEqual(localPick([record('desk', { repos: { [oldKey]: '/Users/desk/ledger' } })]), { ...here, setup: { ...inCheckout, workspaceRoot: '/Users/desk/ledger', clone: false } });
+  assert.deepEqual(localPick([record('desk', { reposFolder: '/Users/desk/repos', repos: {} })]), { ...here, setup: { ...cloned, workspaceRoot: '/Users/desk/repos/chrfalch/ledger' } });
+  assert.deepEqual(localPick([record('desk', { repos: {} })]), { ...here, problem: 'its repos folder is unknown (its ledger is older than this check, or its reposFolder setting is invalid)' });
+  assert.deepEqual(localPick([record('desk', { reposFolder: '/Users/desk/repos', repos: {} })], true), { ...here, problem: `${repoKey} has no remote to clone` });
+  assert.deepEqual(localPick([]), { ...here, problem: 'this machine has no host record' });
+});
+
+test('a host record that lists an alias of the repo before its current key gives the checkout of the current key', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const result = pickMachine({ ...input, settings: { ...defaults, auto: true, hosts: { mini: config } },
+    records: [record('desk', { freeGb: 1 }), record('mini', { repos: { [oldKey]: '/Users/mini/old-ledger', [repoKey]: '/Users/mini/ledger' } })],
+    live: live({ mini: envWith(0) }) });
+  assert.deepEqual(result.pick, { ...remoteFields('mini'), setup: { ...inCheckout, workspaceRoot: '/Users/mini/ledger', clone: false } });
+});
+
+test('repo keys that are paths match a host record only in the same case, as two folders apart', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const rootOf = (repos: Record<string, string>): string | undefined => {
+    const { pick } = pickMachine({ ...input, repoKey: '/Users/desk/App', aliases: [], noRemote: true, settings: defaults, records: [record('desk', { repos })], live: live({ desk: envWith(0) }) });
+    return 'setup' in pick ? pick.setup.workspaceRoot : undefined;
+  };
+  assert.equal(rootOf({ '/Users/desk/app': '/Users/desk/app', '/Users/desk/App': '/Users/desk/App' }), '/Users/desk/App');
+  assert.equal(rootOf({ '/Users/desk/app': '/Users/desk/app' }), undefined, 'another folder’s checkout was taken');
 });
 
 // --- Disabled machines ---
@@ -861,7 +922,7 @@ test('a disabled remote is left out as overridable, before an away window or low
     { host: 'off-no-mode', reason: 'no runtimeMode in dispatch.hosts' },
   ]);
   assert.deepEqual(result.overridable, [{
-    pick: { host: 'off', here: false, environmentId: 'off', projectId: 'project', runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider },
+    pick: { host: 'off', here: false, environmentId: 'off', setup: setupAt('off'), runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider },
     reason: 'disabled by the operator',
   }]);
   assert.equal(result.pick.host, 'open');
@@ -978,7 +1039,7 @@ test('dispatch pick CLI reads the requirements of the task', async (t) => {
 test('dispatch pick --move CLI reads the requirements of the task, so it does not pick a machine that fails them', async (t) => {
   const { h, app, fixtures } = withMini(t);
   const store = openStore(ledgerPaths(h), 'file');
-  store.hosts.write(record('mini', { xcode: ['27.2'] }));
+  store.hosts.write(miniWith(app, { xcode: ['27.2'] }));
   store.close?.();
   fixtures.addTask(app, { slug: 'busy' });
   const requires = (line: string): void => {

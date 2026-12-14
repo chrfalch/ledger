@@ -101,9 +101,9 @@ export const NEW_THREAD_FIELD = 'new-thread:'
 
 const NO_PROJECT_HERE = 'T3 has no project here'
 
-/** The `new-thread:` line: this machine, and the repo key `noProjectFor` when T3 has no project here to open a thread in. */
-export const newThreadLine = (host: string, noProjectFor?: string): string =>
-  `${NEW_THREAD_FIELD} ${host}${noProjectFor === undefined ? '' : ` (${NO_PROJECT_HERE} for ${noProjectFor})`}`
+/** The `new-thread:` line: this machine, and with `noProject` the repo it has no project for, and why. */
+export const newThreadLine = (host: string, noProject?: { key: string; why: string }): string =>
+  `${NEW_THREAD_FIELD} ${host}${noProject === undefined ? '' : ` (${NO_PROJECT_HERE} for ${noProject.key}, and ${noProject.why})`}`
 
 /** The field go.md gets after `new-thread:` when the pick of this machine asks for a reason, as an away window. */
 export const REASON_FIELD = 'reason:'
@@ -292,6 +292,9 @@ export const launchFailedMessage = (slug: string, host: string, error: string): 
 export const startNeedsOperatorMessage = (slug: string, host: string, error: string): string =>
   `Could not start ${slug} on ${host}. ${sentence(error)} Nothing was started. A person must act first, so do not start work on ${slug}, and do not run the start again on your own. Put that error in your reply and ask the operator what to do.`
 
+/** Why the pick of an offer that an older version of this mod stored, which names no folder for the thread, launches nothing. */
+export const STALE_PICK = 'The offer is from an older version of this mod and names no folder for the thread. Run the same command again for a new pick'
+
 /** Why a launch on `host`, which had no T3 project for the repo, did not start: T3 could not set one up there. */
 export const projectSetupFailedMessage = (repoKey: string, host: string, error: string): string =>
   `T3 could not set up a project for ${repoKey} on ${host}: ${error}`
@@ -330,10 +333,6 @@ export const offeredTaskChangedMessage = (target: string): string =>
 export const pickWithoutTaskMessage = (target: string, host: string): string =>
   `ledger dispatch pick picked ${host} for ${target} but named no task to start there, so nothing was started here or there.`
 
-/** Why a model's own T3 launch of the operator's pick of `host` for `slug` is refused: `host` has no project of the repo yet. */
-export const launchNeedsSetupMessage = (slug: string, host: string): string =>
-  `${host} has no T3 project for the repo of ${slug} yet, and a launch made by hand would start ${slug} in whatever project it names. Nothing was launched, and the operator's pick of ${host} still stands. Run /ledger:go ${slug} --dispatch: it sets the project up on ${host} first, then starts ${slug} there.`
-
 /** Why a model's own T3 launch of a child is refused when the parent run lets the model start it with /ledger:go `slug` --dispatch. */
 export const launchMayStartMessage = (slug: string, host: string): string =>
   `Nothing was launched. Only code launches the T3 thread that starts ${slug} on ${host}, and the parent run lets you start it: run /ledger:go ${slug} --dispatch, which launches that thread itself.`
@@ -357,9 +356,12 @@ export const launchPickedElsewhereMessage = (slug: string, host: string): string
 export const launchPickedHereMessage = (slug: string): string =>
   `Nothing was launched. The operator's pick starts ${slug} in this session, not in a new T3 thread. Run /ledger:go ${slug} --here.`
 
-/** Why a model's own T3 launch on `host`, the machine the operator picked for `slug`, is refused: only code launches it. */
+/**
+ * Why a model's own T3 launch on `host`, the machine the operator picked for `slug`, is refused: only code launches it, in the
+ * project of `host`'s checkout of the repo, where a launch by hand names a project of its own choosing.
+ */
 export const launchPickedMessage = (slug: string, host: string): string =>
-  `Nothing was launched. Only code launches the T3 thread that starts ${slug} on ${host}, and the operator's pick of ${host} still stands: ask nothing, and pick no machine again. Run /ledger:go ${slug} --dispatch, which launches that thread itself.`
+  `Nothing was launched. Only code launches the T3 thread that starts ${slug} on ${host}, in the project of ${host}'s checkout of its repo: a launch made by hand would start ${slug} in whatever project it names. The operator's pick of ${host} still stands: ask nothing, and pick no machine again. Run /ledger:go ${slug} --dispatch: it finds or sets up that project on ${host} first, then launches that thread itself.`
 
 /**
  * Why a model's own T3 launch of /ledger:go `target` --here is refused when this session offered no machine for `target`.
@@ -442,8 +444,11 @@ export const nothingToStartMessage = (parent: string): string => `No child task 
 
 export const parentRunFailedMessage = (parent: string, error: string): string => `Could not start the child tasks of ${parent}. ${sentence(error)} Nothing was started.`
 
-export const noLocalProjectMessage = (task: DispatchTask, host: string): string =>
-  `Could not start ${task.slug} on ${host}: T3 has no project there for ${task.key}. Nothing was started for it.`
+/** Why `host`, this machine, has no T3 project for the repo `key`: no checkout of it there, and `why` no clone either. */
+export const noProjectHere = (host: string, key: string, why: string): string => `T3 has no project on ${host} for ${key}, and ${why}`
+
+export const noLocalProjectMessage = (task: DispatchTask, host: string, why: string): string =>
+  `Could not start ${task.slug} on ${host}: T3 has no project there for ${task.key}, and ${sentence(why)} Nothing was started for it.`
 
 export const launchNotRecordedMessage = (slug: string, parent: string, error: string): string =>
   `Could not record the launch of ${slug} in ${parent}. ${sentence(error)} The thread still runs it, but a /ledger:go ${parent} before ${slug} claims its task may launch it again.`

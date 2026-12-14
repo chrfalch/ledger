@@ -82,22 +82,35 @@ export const jsonOf = (ran: Ran): Record<string, unknown> => JSON.parse(ok(ran))
 
 type FindAnswer = ReturnType<StartTaskT3['findStartThread']>;
 type SendAnswer = ReturnType<StartTaskT3['sendMessage']>;
+type AddAnswer = ReturnType<StartTaskT3['addProject']>;
 export type T3Calls = {
   started: { project: string; message: string; key?: string; model?: ThreadModel }[];
   looked: { project: string; id: string; since: string }[];
   sent: { thread: string; message: string }[];
 };
 
-/** A t3 that notes each call: every start opens thread-<n>, the lookup finds what `find` gives, by default none, and a send gives what `send` gives, by default sent. */
-export function fakeT3({ find, send }: { find?: () => FindAnswer; send?: () => SendAnswer } = {}): StartTaskT3 & { calls: T3Calls } {
+/**
+ * A t3 that notes each call: every start opens thread-<n>, the lookup finds what `find` gives, by default none, a send
+ * gives what `send` gives, by default sent, and a project add gives what `add` gives, by default added. `order` holds
+ * each lookup, add and start, as `look <project>`, `add <root>` and `start <project>`, in the order they ran.
+ */
+export function fakeT3({ find, send, add }: { find?: () => FindAnswer; send?: () => SendAnswer; add?: () => AddAnswer } = {}): StartTaskT3 & { calls: T3Calls; order: string[] } {
   const calls: T3Calls = { started: [], looked: [], sent: [] };
+  const order: string[] = [];
   return {
     calls,
+    order,
+    addProject: (root) => {
+      order.push(`add ${root}`);
+      return add?.() ?? { kind: 'added' };
+    },
     startThread: (project, message, opts = {}) => {
+      order.push(`start ${project}`);
       calls.started.push({ project, message, ...(opts.idempotencyKey === undefined ? {} : { key: opts.idempotencyKey }), ...(opts.model === undefined ? {} : { model: opts.model }) });
       return { kind: 'started', threadId: `thread-${calls.started.length}` };
     },
     findStartThread: (project, id, since) => {
+      order.push(`look ${project}`);
       calls.looked.push({ project, id, since });
       return find?.() ?? { kind: 'none' };
     },

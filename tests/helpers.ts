@@ -18,7 +18,12 @@ process.on('exit', () => rmSync(STUB_ROOT, { recursive: true, force: true }));
 const NODE_DIR = path.join(STUB_ROOT, 'node-bin');
 mkdirSync(NODE_DIR);
 symlinkSync(process.execPath, path.join(NODE_DIR, 'node'));
-const PATH_WITHOUT_STUB = [NODE_DIR, REAL_GIT && path.dirname(REAL_GIT), process.env.PATH ?? ''].filter(Boolean).join(path.delimiter);
+// A `t3` that fails every call, first on every PATH the tests use: the real one would make projects and threads in the T3
+// Code of whoever runs them. A test that fakes t3 puts its own folder first.
+const NO_T3_DIR = path.join(STUB_ROOT, 'no-t3');
+mkdirSync(NO_T3_DIR);
+writeFileSync(path.join(NO_T3_DIR, 't3'), '#!/bin/sh\necho "the tests run no real t3" >&2\nexit 1\n', { mode: 0o755 });
+const PATH_WITHOUT_STUB = [NO_T3_DIR, NODE_DIR, REAL_GIT && path.dirname(REAL_GIT), process.env.PATH ?? ''].filter(Boolean).join(path.delimiter);
 // Node's own default folder; children inherit the variable, where module.enableCompileCache() would reach this process only.
 process.env.NODE_COMPILE_CACHE ??= path.join(tmpdir(), 'node-compile-cache');
 

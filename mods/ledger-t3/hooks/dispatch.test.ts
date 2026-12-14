@@ -2,12 +2,11 @@ import type { On, PluginState } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 import { LONG_TIMEOUT_MS } from './cli'
-import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, ran, refused, session, started, task, turnEnd, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
+import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, refused, session, setupAt, started, task, turnEnd, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
 import {
   launchAskMessage,
   launchedMessage,
   launchMayStartMessage,
-  launchNeedsSetupMessage,
   launchPickedElsewhereMessage,
   launchPickedHereMessage,
   launchPickedMessage,
@@ -32,11 +31,11 @@ const machines = (fields: Partial<FakeMachines> = {}): FakeMachines => ({
   ],
   busy: { 'env-desk': 2, 'env-mini': 0 },
   projects: {
-    'env-desk': [{ id: 'p-desk', repositoryIdentity: { canonicalKey: 'GitHub.com/Me/Repo' } }],
-    'env-mini': [
-      { id: 'p-mini', repositoryIdentity: { canonicalKey: REPO_KEY } },
-      { id: 'p-scratch', repositoryIdentity: null },
-    ],
+    'env-desk': [{ id: 'p-desk', repositoryIdentity: { canonicalKey: 'GitHub.com/Me/Repo' }, workspaceRoot: '/desk/repo' }],
+    'env-mini': [projectAt('p-mini', '/mini/repo'), { id: 'p-scratch', repositoryIdentity: null }],
+    'env-lab': [projectAt('p-lab', '/lab/repo')],
+    'env-studio': [projectAt('p-studio', '/studio/repo')],
+    'env-mini-2': [projectAt('p-mini-2', '/mini-2/repo')],
   },
   ...fields,
 })
@@ -44,8 +43,8 @@ const machines = (fields: Partial<FakeMachines> = {}): FakeMachines => ({
 const snapshot = {
   here: 'env-desk',
   environments: {
-    'env-desk': { reachable: true, busy: 2, projects: [{ id: 'p-desk', repoKey: REPO_KEY }] },
-    'env-mini': { reachable: true, busy: 0, projects: [{ id: 'p-mini', repoKey: REPO_KEY }, { id: 'p-scratch', repoKey: null }] },
+    'env-desk': { reachable: true, busy: 2, projects: [{ id: 'p-desk', repoKey: REPO_KEY, workspaceRoot: '/desk/repo' }] },
+    'env-mini': { reachable: true, busy: 0, projects: [{ id: 'p-mini', repoKey: REPO_KEY, workspaceRoot: '/mini/repo' }, { id: 'p-scratch', repoKey: null }] },
     'env-old': { reachable: false, busy: null, projects: [] },
   },
 }
@@ -53,14 +52,14 @@ const liveArgv = ['dispatch', 'live', JSON.stringify(snapshot), '--json']
 const LIVE = liveArgv.join(' ')
 const wroteLive = done({ file: '/home/.claude/ledger-live.json' })
 
-const remote = { host: 'mini', here: false, environmentId: 'env-mini', projectId: 'p-mini', runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
+const remote = { host: 'mini', here: false, environmentId: 'env-mini', setup: setupAt('/mini/repo'), runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
 const candidates = [
   { host: 'mini', here: false, busy: 0, capacity: 4, load: 0, freeGb: 120, lowDisk: false },
   { host: 'desk', here: true, busy: 2, capacity: 2, load: 1, freeGb: 300, lowDisk: false },
 ]
 const KID = { slug: 'kid', main: MAIN, key: REPO_KEY }
 const picked = (ask: boolean, pickedTask: { slug: string; main: string; key: string } = KID) => done({ pick: remote, ask, candidates, excluded: [], task: pickedTask })
-const pickedHere = done({ pick: { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }, ask: true, candidates: [...candidates].reverse(), excluded: [] })
+const pickedHere = done({ pick: { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', setup: setupAt('/desk/repo') }, ask: true, candidates: [...candidates].reverse(), excluded: [] })
 const PICK = 'dispatch pick kid --json'
 const pickArgv = ['dispatch', 'pick', 'kid', '--json']
 const GO = 'go kid --session session-1 --json'
@@ -195,7 +194,7 @@ for (const [kind, replies] of [
 const HEAVY_REASON = 'A heavy task needs 32 GB of memory, and no machine that can take it has that much: this machine has 16 GB.'
 
 test('/ledger:go of a task picked for this machine with a reason to ask stops with that reason, and starts nothing', plugins, async ($, on) => {
-  const askedHere = done({ pick: { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }, ask: true, askReason: HEAVY_REASON, candidates: [...candidates].reverse(), excluded: [], task: KID })
+  const askedHere = done({ pick: { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', setup: setupAt('/desk/repo') }, ask: true, askReason: HEAVY_REASON, candidates: [...candidates].reverse(), excluded: [], task: KID })
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: askedHere, [GO]: started('kid') }, { cwd: CWD, machines: machines() })
 
   const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
@@ -209,7 +208,7 @@ test('/ledger:go of a task picked for this machine with a reason to ask stops wi
 })
 
 test('after /ledger:go stops with the reason to ask, the operator may type /ledger:go kid --here to start it here', plugins, async ($, on) => {
-  const askedHere = done({ pick: { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }, ask: true, askReason: HEAVY_REASON, candidates: [...candidates].reverse(), excluded: [], task: KID })
+  const askedHere = done({ pick: { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', setup: setupAt('/desk/repo') }, ask: true, askReason: HEAVY_REASON, candidates: [...candidates].reverse(), excluded: [], task: KID })
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: askedHere, [GO]: started('kid') }, { cwd: CWD, machines: machines() })
 
   await $.command.run({ command: 'ledger:go', args: 'kid' })
@@ -308,8 +307,8 @@ for (const pick of ['Start on mini', 'Start on mini (Recommended)']) {
   })
 }
 
-const LAB = { host: 'lab', here: false, environmentId: 'env-lab', projectId: 'p-lab', runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
-const DESK = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }
+const LAB = { host: 'lab', here: false, environmentId: 'env-lab', setup: setupAt('/lab/repo'), runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
+const DESK = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', setup: setupAt('/desk/repo') }
 const pickedAmong = (alternatives: unknown[]) => done({ pick: remote, ask: true, candidates, excluded: [], task: KID, alternatives })
 
 test('an answer that names another eligible machine in words lets the model run /ledger:go kid --dispatch once, which launches there', plugins, async ($, on) => {
@@ -912,8 +911,8 @@ for (const [pick, token] of [
 const OFFER_CHANGED = /machine offered for kid changed/
 
 for (const [kind, repicked] of [
-  ['another machine', { ...remote, host: 'studio', environmentId: 'env-studio', projectId: 'p-studio' }],
-  ['another machine with the same name', { ...remote, environmentId: 'env-mini-2', projectId: 'p-mini-2' }],
+  ['another machine', { ...remote, host: 'studio', environmentId: 'env-studio', setup: setupAt('/studio/repo') }],
+  ['another machine with the same name', { ...remote, environmentId: 'env-mini-2', setup: setupAt('/mini-2/repo') }],
 ] as const) {
   test(`a "Start on mini" pick launches nothing once a new offer for kid names ${kind}`, plugins, async ($, on) => {
     const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
@@ -945,7 +944,7 @@ test('a "Start on mini" pick still launches kid when a new offer for kid names m
 })
 
 for (const [kind, target, pick] of [
-  ['another machine with the same name', 'kid', { ...remote, environmentId: 'env-mini-2', projectId: 'p-mini-2' }],
+  ['another machine with the same name', 'kid', { ...remote, environmentId: 'env-mini-2', setup: setupAt('/mini-2/repo') }],
   ['another task', 'other', remote],
 ] as const) {
   test(`a "Start on mini" answer approves nothing when a new offer named ${kind} while the question was open`, plugins, async ($, on) => {
@@ -1221,7 +1220,7 @@ test('the live file lists every project of a machine whose T3 lists them on more
 
 test('a later page of projects that fails keeps the projects of the pages before it', plugins, async ($, on) => {
   const projectPages = { 'env-mini': { 0: { projects: [miniProjects[0]], nextCursor: 100 }, 100: { error: 'T3 timed out' } } }
-  const firstPageOnly = { ...snapshot, environments: { ...snapshot.environments, 'env-mini': { ...snapshot.environments['env-mini'], projects: [{ id: 'p-mini', repoKey: REPO_KEY }] } } }
+  const firstPageOnly = { ...snapshot, environments: { ...snapshot.environments, 'env-mini': { ...snapshot.environments['env-mini'], projects: [{ id: 'p-mini', repoKey: REPO_KEY, workspaceRoot: '/mini/repo' }] } } }
   const live = ['dispatch', 'live', JSON.stringify(firstPageOnly), '--json']
   const w = world(on, goKidAround({ [live.join(' ')]: wroteLive }), { cwd: CWD, machines: machines({ projectPages }) })
 
@@ -1302,7 +1301,7 @@ test('a refresh of the live file that fails still runs the Bash call', plugins, 
 })
 
 const T3_LAUNCH = 'mcp__t3-code__t3_thread_launch'
-const studio = { ...remote, host: 'studio', environmentId: 'env-studio', projectId: 'p-studio' }
+const studio = { ...remote, host: 'studio', environmentId: 'env-studio', setup: setupAt('/studio/repo') }
 const launchKid = (environmentId: string, message = '/ledger:go kid@github.com/me/repo --here') =>
   ({ tool: T3_LAUNCH, environmentId, projectId: 'p-mini', title: 'kid', modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus-5-5' }, runtimeMode: 'full-access', message }) as const
 const LAUNCH_UNPICKED = /Nothing was launched/
@@ -1331,6 +1330,41 @@ test('/ledger:go kid with dispatch.auto drops the offer an earlier "Start on min
   expect(text).toMatch(/offered no other machine for kid/)
   expect(w.launches).toEqual([LAUNCH])
 })
+
+const deskWithProblem = (ask: boolean, askReason?: string) =>
+  done({
+    pick: { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', problem: 'this machine has no host record' },
+    ask,
+    ...(askReason === undefined ? {} : { askReason }),
+    candidates: [...candidates].reverse(),
+    excluded: [],
+    task: KID,
+  })
+
+for (const [kind, newer] of [
+  ['goes on here', deskWithProblem(false)],
+  ['asks about this machine', deskWithProblem(true, 'desk is busy: 2 of 2 threads run')],
+] as const) {
+  for (const offeredAgain of [false, true]) {
+    test(`a plain /ledger:go kid whose pick of this machine has no setup and ${kind} drops an earlier "Start on mini" answer, so /ledger:go kid --dispatch ${offeredAgain ? 'once mini is offered again' : 'after it'} starts nothing`, plugins, async ($, on) => {
+      const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+      w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+
+      await $.tool.call(goKid())
+      await $.tool.call(askDispatch)
+      w.reply(PICK, newer)
+      await $.tool.call(goKid())
+      if (offeredAgain) {
+        w.reply(PICK, picked(true))
+        await $.tool.call(goKid())
+      }
+      const dispatched = await $.tool.call(goKid('kid --dispatch'))
+
+      expect(w.launches).toEqual([])
+      expect(dispatched.deny).toMatch(UNPICKED)
+    })
+  }
+}
 
 for (const [later, refused] of [
   ['/ledger:go kid --dispatch', UNPICKED],
@@ -1674,7 +1708,9 @@ test('f. after the operator picked mini, which needs a project set up first, the
   await $.tool.call(askDispatch)
   const own = await $.tool.call(launchKid('env-mini'))
 
-  expect(own.deny).toBe(launchNeedsSetupMessage('kid', 'mini'))
+  expect(own.deny).toBe(launchPickedMessage('kid', 'mini'))
+  expect(own.deny).toContain('finds or sets up that project on mini')
+  expect(advisedGoes(own.deny)).toEqual(['/ledger:go kid --dispatch'])
   expect(direct).toEqual([])
 })
 
@@ -1861,6 +1897,47 @@ function savedWithoutTask(on: On): void {
 test('a --dispatch approval saved without the task its pick resolved lets the model start nothing', plugins, async ($, on) => {
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
   savedWithoutTask(on)
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const answer = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(answer.deny).toMatch(UNPICKED)
+  expect(w.launches).toEqual([])
+})
+
+/** Saves each --dispatch approval as state written before approvals named the host whose project their launch sets up. */
+function savedWithoutSetupOn(on: On): void {
+  on('state.set', { plugin: 'ledger-t3', key: 'dispatchApproved' }, async (_, e, next) => {
+    if (e.value?.token !== '--dispatch') return next(e)
+    const { setupOn: _setupOn, ...saved } = e.value
+    return next({ ...e, value: saved })
+  })
+}
+
+test('a model\'s T3 launch of /ledger:go kid@<key> --here after a "Start on mini" approval saved before approvals named their setup is refused as unpicked: the refusal asks the operator again', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  const direct: unknown[] = []
+  on('tool.call', { tool: T3_LAUNCH }, async (_, e) => {
+    direct.push(e.message)
+    return { result: {} }
+  })
+  savedWithoutSetupOn(on)
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const own = await $.tool.call(launchKid('env-mini'))
+
+  expect(own.deny).toBe(launchAskMessage('kid', 'mini', '--here'))
+  expect(direct).toEqual([])
+  expect(w.launches).toEqual([])
+})
+
+test('a model\'s /ledger:go kid --dispatch after a "Start on mini" approval saved before approvals named their setup is refused as unpicked', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  savedWithoutSetupOn(on)
   w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
 
   await $.tool.call(goKid())

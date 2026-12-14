@@ -216,8 +216,9 @@ function trusted(job: Job, result: MailboxResult | undefined): Trusted | Refused
  * clone. A thread in the log, one the lookup finds where the last attempt launched, or else one its block names, gets
  * launched; a lookup that fails gives unknown. With no thread, it is unknown when no attempt is logged, as anyone who can
  * push can write a claim; when the request is not what its attempts launched; and when its deadline is too close.
- * Otherwise it launches again once the last attempt began 2 minutes ago, unless the remote holds a result other than this
- * machine's claim of a logged attempt, or the request no longer passes "Trust".
+ * Otherwise it launches again once the last attempt began 2 minutes ago, after t3 adds the project of its root, which
+ * gives unknown when it fails, as the earlier attempt may have opened a thread, unless the remote holds a result other than this machine's claim of a logged attempt, or
+ * the request no longer passes "Trust".
  */
 function restart(job: Job, log: LaunchLog, claimed: MailboxResult | undefined): Picked | undefined {
   const { request } = job;
@@ -244,6 +245,10 @@ function restart(job: Job, log: LaunchLog, claimed: MailboxResult | undefined): 
   if (attempts.some((attempt) => attempt.root !== request.root || attempt.messageSha256 !== sha)) return unknown('its request is not the project and message its attempts logged, so it is not launched again');
   if (timeLeft(job.request) < CLAIM_MARGIN_MS) return unknown(`${tooLate(request)} to launch it again`);
   if (runClock().now().getTime() - Math.max(...attempts.map(({ attempt }) => Date.parse(attempt))) < RELAUNCH_MS) return undefined;
+  // As for a fresh launch, the root gets a project of its own before the thread opens by it; no thread of it is known here.
+  const added = job.t3.addProject(request.root);
+  if (added.kind !== 'added') return unknown(`its project add failed, so it is not launched again: ${t3Problem(added)}`);
+  if (timeLeft(job.request) < CLAIM_MARGIN_MS) return unknown(`${tooLate(request)} to launch it again`);
   const remote = remoteResultOf(job.context, job.host, request.id);
   if (remote.kind !== 'read') return left(request, `the remote could not be read before a launch: ${'reason' in remote ? remote.reason : remote.kind}`);
   if (remote.unreadable !== undefined) return left(request, `its result on the remote cannot be read, and may be a claim: ${remote.unreadable}`);
@@ -391,7 +396,8 @@ function pickUpMove(job: MoveJob): Picked | undefined {
 /**
  * "Trust", the deadline, then a new attempt: logged first, then claimed on a tip that still holds the request, then
  * delivered as the one move line to the task's thread; where the task has no thread, or T3 has no such thread, a new
- * thread in the task's project gets the line instead. Without a claim that landed it delivers nothing.
+ * thread gets the line instead, in the project of this machine's checkout of the repo, which checkoutOf finds in the one
+ * order of a start: the host record first. Without a claim that landed it delivers nothing.
  */
 function deliverMove(job: MoveJob, log: LaunchLog): Picked {
   const { request, host } = job;
@@ -421,7 +427,7 @@ function deliverMove(job: MoveJob, log: LaunchLog): Picked {
     // An answer to a waiting question reaches no prompt hook, so the line has to arrive as a prompt elsewhere.
     gone = sent.kind === 'sent' ? `thread ${thread} took the move line as the answer to the one question it waited on` : `T3 has no thread ${thread}`;
   }
-  const root = task.main;
+  const root = checkoutOf(job.context.store, job.tasks(), keyOf(task), task.main);
   if (root === undefined) return delivering(request, `${gone}, and no checkout of it is known to open a thread in, so the claim stays`);
   const added = job.t3.addProject(root);
   if (added.kind !== 'added') return delivering(request, `${gone}, and the project of ${root} could not be added, so the claim stays: ${t3Problem(added)}`);

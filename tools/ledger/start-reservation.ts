@@ -37,9 +37,17 @@ export type Reservation = { kind: 'reserved'; start: Start; pushed: boolean } | 
 /**
  * `pending`: nothing is launched, because a launch of this start began less than 2 minutes ago and its thread is not
  * found yet, because another process on this machine is launching it, or because other writers moved the block on 3
- * times during this launch; `refused`: the launching state could not be pushed, so nothing is launched.
+ * times during this launch; `refused`: the launching state could not be pushed, so nothing is launched; `notAdded`: T3
+ * could not give the root a project, so nothing is launched, and the reservation is dropped.
  */
-export type Launch = { kind: 'launched'; threadId: string; existing: boolean } | { kind: 'lost' } | { kind: 'expired' } | { kind: 'pending' } | { kind: 'refused'; reason: string } | T3Failure;
+export type Launch =
+  | { kind: 'launched'; threadId: string; existing: boolean }
+  | { kind: 'lost' }
+  | { kind: 'expired' }
+  | { kind: 'pending' }
+  | { kind: 'refused'; reason: string }
+  | { kind: 'notAdded'; failure: T3Failure }
+  | T3Failure;
 
 /** `model`: the provider and model the new thread runs with; T3's defaults without it. */
 export type LaunchOptions = { project: string; message: string; inPlace: boolean; model?: ThreadModel };
@@ -47,7 +55,7 @@ export type LaunchOptions = { project: string; message: string; inPlace: boolean
 export type Arrival = { kind: 'arrived'; start: Start } | { kind: 'mismatch'; start?: Start };
 
 /** The t3 calls a launch makes; tests give fakes. */
-export type StartT3 = Pick<typeof t3Client, 'startThread' | 'findStartThread'>;
+export type StartT3 = Pick<typeof t3Client, 'startThread' | 'findStartThread' | 'addProject'>;
 
 /** A start as its caller holds it: two takeovers share an id, so the caller tells them apart. */
 type Owner = Pick<Start, 'id' | 'caller'>;
@@ -88,6 +96,10 @@ function storedStart(store: LedgerStore, { repo, slug }: StartTask): Start | und
 }
 
 const isOwnedBy = (start: Start, { id, caller }: Owner): boolean => start.id === id && start.caller === caller;
+
+/** Whether `start` is still `seen`, the block a launch found: held by `owner`, in the same state and attempt, with no thread. */
+const isSeen = (start: Start | undefined, owner: Owner, seen: Start): start is Start =>
+  start !== undefined && isOwnedBy(start, owner) && start.state === seen.state && start.attempt === seen.attempt && start.thread === undefined;
 
 /** `start` is `mine` still, or the takeover a merge made of it (record-merge.ts), which keeps another id. */
 const isStillMine = (start: Start, mine: Start): boolean => start.caller === mine.caller && (start.id === mine.id || start.expires === mine.expires);
@@ -278,8 +290,9 @@ const withStartId = (message: string, id: string): string => (startMarker(id).te
  * One left launching, by a crash or an unknown outcome, first looks for a thread created since it was first reserved
  * whose first message names the id, in the project its last attempt launched in; with none, it is unknown when an
  * attempt launched in another project or with another message, and else launches again only once the last attempt
- * began 2 minutes ago. An
- * unknown outcome stays launching for the next start to resolve; a failed launch drops the reservation. All of it runs
+ * began 2 minutes ago. A launch first has t3 add `project` as a project of its own, only while the block is still the
+ * one it found. An unknown outcome stays launching for the next start to resolve; a failed launch drops the reservation,
+ * and so does a failed add while the block is still the one it found. All of it runs
  * under this machine's lock of the id, and an attempt in the id's launch log holds a launch back as one in the block
  * does, so an attempt the store no longer holds is not forgotten.
  */
@@ -325,6 +338,18 @@ function launchOnce(context: Context, task: StartTask, owner: Owner, { project, 
     }
     const lastBegan = Math.max(Date.parse(found.start.attempt ?? found.start.since), ...attempts.map(({ attempt }) => Date.parse(attempt)));
     if (runClock().now().getTime() - lastBegan < RELAUNCH_MS) return { kind: 'pending' };
+  }
+  // A launch of the id, or a drop of its start, may have moved the block on during the lookup. The next try reads what
+  // became of it, so a start that is gone, ended or has a thread gets no project add.
+  const current = storedStart(context.store, task);
+  if (!isSeen(current, owner, found.start) || !isLiveStart(current, runClock().now())) return { kind: 'again', owner };
+  // By its root path a thread opens in the deepest project around it, so the root first gets a project of its own. Only
+  // after the lookup, which looks where a thread of an earlier attempt opened, perhaps in a project around the root.
+  const added = t3.addProject(project);
+  if (added.kind !== 'added') {
+    // Only the block this launch saw is dropped: a thread recorded during the add stays, and the next try gives it.
+    const dropped = changeStart(context, task, (start): StartChange<boolean> => (isSeen(start, owner, found.start) ? { result: true, start: null } : { result: false }));
+    return dropped ? { kind: 'notAdded', failure: added } : { kind: 'again', owner };
   }
   // The time of an attempt names it in the log, so a new one never shares the time of one logged before it.
   const attempt = new Date(Math.max(runClock().now().getTime(), ...logged.map(({ attempt: began }) => Date.parse(began) + 1))).toISOString();

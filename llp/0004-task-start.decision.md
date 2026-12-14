@@ -263,9 +263,9 @@ project list, so the target cannot read the id first (project.ts:677-679)
 | `delivering` | a move's claim, pushed before serve delivers the `#move:` line |
 | `denied` | a check in "Trust" refused it; gives the check |
 | `missing-project` | no checkout, and no clone into `reposFolder` is possible |
-| `failed` | `project add` or the clone failed, or a send got a named error (see "Sends"); gives the error, and for a send the attempt count |
+| `failed` | `project add` or the clone failed before any attempt was logged, or a send got a named error (see "Sends"); gives the error, and for a send the attempt count |
 | `expired` | written by the target: the request was past its deadline, or less than 2 minutes were left, so it took no claim. The requester writes no result: it only reports `expired` when no claim has landed by the deadline plus the grace (see "Deadlines and reports") |
-| `unknown` | the outcome is not known: zero or one thread, or zero or one delivery, may exist; for a start, only after a lookup that fails or cannot run |
+| `unknown` | the outcome is not known: zero or one thread, or zero or one delivery, may exist; for a start, only after a lookup that fails or cannot run, or a `project add` that fails on a relaunch |
 
 After `delivering`, a `move` result holds the outcome of `ledger task
 move`, which writes it: `moved`, `unsynced` (moved, but the store does
@@ -2585,3 +2585,71 @@ order.
   record yet gets a whole one.
 - **The accepted gap.** The check ignores old keys (see "Aliases" in
   "Project and checkout").
+
+### What launch-by-root shipped
+
+Part 3 of child 3 opens every thread in the project whose root is the
+target's checkout, the one its host record names.
+
+- **Project add.** `launchOnce` runs `t3 project add` on the root, under
+  the lock of the start id, only when it is about to open a new thread: after
+  a thread recorded or logged, and after the lookup, which still looks where
+  the last attempt launched. So a thread an earlier attempt opened in a
+  project around the root is found, and the add never runs for it. A project
+  already at the root counts as added. An add that fails launches nothing:
+  it drops the reservation, as a failed start does, and `startTask` refuses
+  with t3's error and the checkout. It drops only the block it saw (same
+  owner, state and attempt, no thread), with or without the lock: a thread
+  another launch recorded during the add stays, and the next try gives it.
+  A block dropped or moved on during the lookup gets no add.
+- **Picks.** Every pick carries a setup: its `workspaceRoot` is the checkout
+  that machine's host record names, else the clone folder (`workspaceOn`).
+  The record's checkout is looked up by the current key first, then by each
+  alias in order, each in any case. A key that is a path matches only in the
+  same case, as two such paths are two folders. One function,
+  `checkoutNamedBy` (hosts.ts), does this for the pick and for the start's
+  `recordedCheckout`, so both name one checkout; the start still skips it
+  when it is stale here. A remote pick no longer carries the id of a
+  project of the repo. The pick of this machine carries the setup from its
+  own record, or a `problem` when it has no checkout and can clone none.
+  `dispatch pick` names the root: `Pick: <host> (in the T3 project at
+  <root>)`, with `, cloned there first` when it clones.
+- **The hooks.** `localSite` is gone. A child of a parent run picked here,
+  quick work picked here and the "Start here" of `--new-thread` build their
+  site from the pick's setup. They reach the root's project through MCP, as a
+  remote site does: `setupProject` lists the projects and, with none at the
+  root, creates one there. The hooks run no `t3` command. A pick with a
+  `problem` gives the "no project" message, with that problem as the reason.
+  On any run, plain or `--new-thread`, that pick first uses up the
+  operator's earlier pick and the offer, so a later `--dispatch` launches
+  nothing. Each `/ledger:quick` first drops the quick offer of an earlier
+  one, so an answer to the earlier question launches nothing.
+- **Offers from before.** An offer stored before picks carried a setup names
+  a project of the repo instead. Its launch opens nothing, says to pick
+  again, and the offer is not kept.
+- **The look.** `isProjectOf` only finds the project whose title, icon and
+  favicon a new project copies. It never chooses where a thread launches.
+- **By root only.** `setupProject` takes only a project whose root is the
+  folder of the setup, a slash at the end aside. A project of the repo at
+  another root is another checkout, and is never used. A project of another
+  repo at the root still stops the launch. So does a create that T3 answers
+  with a project at another folder; the setup removes it unless T3 listed it
+  before. T3 must confirm the root of a created project: the read back gives
+  it, else the create's answer. A root read back at another folder, or none
+  at all, stops the launch, and the project goes the same way.
+- **A model's own launch.** Every `--dispatch` approval names its host in
+  `setupOn`, so a model's own `t3_thread_launch` after an approval is always
+  refused. The refusal tells it to run `/ledger:go <slug> --dispatch`, which
+  finds or sets up the project of that checkout first; a "Start here"
+  approval is sent to `--here`. A `--dispatch` approval stored before
+  `setupOn` counts as no pick: the refusal says to ask the operator again.
+- **The mailbox pickup.** A relaunch after a crash runs `t3 project add` on
+  the root first, as a fresh launch does, once no thread of the start is
+  known. An add that fails there gives `unknown`, not `failed`, as the
+  earlier attempt may have opened a thread; on a fresh launch it gives
+  `failed`. A move whose task has no thread
+  opens its new thread in the checkout `checkoutOf` finds, the host
+  record's first; the ledger's `main` is only that order's fallback.
+- **The accepted gap.** MCP does not list an archived project. An archived
+  project at the root makes `t3_project_create` fail, so the launch fails
+  with T3's error. It never opens in a wrong project.

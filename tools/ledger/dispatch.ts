@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fail } from './failure.js';
 import { writeAtomic } from './files.js';
-import type { HostRecord } from './hosts.js';
+import { checkoutNamedBy, type HostRecord } from './hosts.js';
 import { isFolderName } from './migrate-repo-ids.js';
 import { cloneFolder, cloneUrl } from './repo-clone.js';
 import { isRepoKey } from './repo-key.js';
@@ -44,7 +44,10 @@ export type MachineCandidate = {
   lowDisk: boolean;
 };
 
-/** How T3 makes the project of a task's repo on a machine that has none, before it launches there. */
+/**
+ * How T3 reaches the project of a task's repo on a machine before it launches there: the project whose root is the
+ * machine's checkout, made there first when T3 lists none at that root (LLP 0004, "Project and checkout").
+ */
 export type ProjectSetup = {
   repoKey: string;
   /** The repo key and its aliases in lowercase, the key first: a project T3 lists with any of them is of this repo. */
@@ -61,7 +64,7 @@ export type ProjectSetup = {
   faviconPath?: string;
 };
 
-/** A remote machine as the pick: in its T3 project of the task's repo, or with the setup of one when it has none. */
+/** A remote machine as the pick, with the setup of its project at its checkout of the task's repo. */
 export type RemoteMachinePick = {
   host: string;
   here: false;
@@ -69,8 +72,10 @@ export type RemoteMachinePick = {
   runtimeMode: RuntimeMode;
   model: string;
   provider: string;
-} & ({ projectId: string } | { setup: ProjectSetup });
+  setup: ProjectSetup;
+};
 
+/** This machine as the pick, with the setup of its project at its checkout of the task's repo; else why it has none. */
 export type LocalMachinePick = {
   host: string;
   here: true;
@@ -78,7 +83,7 @@ export type LocalMachinePick = {
   runtimeMode?: RuntimeMode;
   model: string;
   provider: string;
-};
+} & ({ setup: ProjectSetup } | { problem: string });
 
 export type MachinePick = RemoteMachinePick | LocalMachinePick;
 
@@ -292,14 +297,15 @@ function diskProblem({ freeGb, diskWarnGb }: HostRecord): string | undefined {
   return freeGb <= diskWarnGb ? `low disk: ${freeGb} GB free, warning level ${diskWarnGb} GB` : undefined;
 }
 
-/** The repo of the task: its key, that key and then its aliases in lowercase, and whether it has no remote. */
-type TaskRepo = { key: string; keys: ReadonlySet<string>; noRemote: boolean };
+/** The repo of the task: its key, its aliases, that key and then its aliases in lowercase, and whether it has no remote. */
+type TaskRepo = { key: string; aliases: readonly string[]; keys: ReadonlySet<string>; noRemote: boolean };
 
+/** Only for the look a setup copies: a project of the repo never chooses where a thread launches. */
 const isProjectOf = (repo: TaskRepo) => (project: LiveProject): boolean => project.repoKey !== null && repo.keys.has(project.repoKey.toLowerCase());
 
 /** Where the machine of `record` gets the repo: the checkout its record names, else a clone in its repos folder; else why it cannot. */
 function workspaceOn(record: HostRecord, repo: TaskRepo): Pick<ProjectSetup, 'workspaceRoot' | 'clone'> | { problem: string } {
-  const checkout = Object.entries(record.repos).find(([key]) => repo.keys.has(key.toLowerCase()))?.[1];
+  const checkout = checkoutNamedBy(record, [repo.key, ...repo.aliases]);
   if (checkout !== undefined) return { workspaceRoot: checkout, clone: false };
   // A key that is a path names a remote on this machine only, which the target cannot clone from.
   if (repo.noRemote || isFolderName(repo.key) || !isRepoKey(repo.key) || path.isAbsolute(repo.key)) return { problem: `${repo.key} has no remote to clone` };
@@ -315,14 +321,18 @@ function isInsideRepo(faviconPath: string): boolean {
   return !path.isAbsolute(normal) && normal !== '..' && !normal.startsWith(`..${path.sep}`);
 }
 
-/** The setup of a T3 project for `repo` in `environment`, which has none, with the look of a project for it in another environment; else why it cannot have one. */
-function projectSetup(record: HostRecord, environment: string, repo: TaskRepo, live: LiveData): { setup: ProjectSetup } | { problem: string } {
+/**
+ * The setup of the T3 project for `repo` in `environment`, at the folder workspaceOn gives the machine of `record`, with the
+ * look of a project for it in another environment; else why it cannot have one.
+ */
+function projectSetup(record: HostRecord, environment: string | undefined, repo: TaskRepo, live: LiveData | undefined): { setup: ProjectSetup } | { problem: string } {
   const workspace = workspaceOn(record, repo);
   if ('problem' in workspace) return workspace;
-  const order = new Set([live.here, ...Object.keys(live.environments).sort(byCodeUnit)]);
+  const environments = live?.environments ?? {};
+  const order = new Set([...(live === undefined ? [] : [live.here]), ...Object.keys(environments).sort(byCodeUnit)]);
   const source = [...order]
     .filter((id) => id !== environment)
-    .flatMap((id) => own(live.environments, id)?.projects ?? [])
+    .flatMap((id) => own(environments, id)?.projects ?? [])
     .find(isProjectOf(repo));
   const { title, projectIcon, faviconPath } = source ?? {};
   return {
@@ -367,8 +377,7 @@ function remoteSelection(
   if (live === undefined) return excluded('no live T3 data');
   const environment = own(live.environments, record.environment);
   if (environment === undefined || !environment.reachable) return excluded('T3 link not reachable');
-  const project = environment.projects.find(isProjectOf(repo));
-  const target = project === undefined ? projectSetup(record, record.environment, repo, live) : { projectId: project.id };
+  const target = projectSetup(record, record.environment, repo, live);
   if ('problem' in target) return excluded(`no T3 project for ${repo.key}, and ${target.problem}`);
   const fit = hostFit(requires, record.xcode);
   if (fit.status === 'unmet') return excluded(fit.reason);
@@ -423,15 +432,16 @@ export function pickMachine({ thisHost, repoKey, aliases, noRemote, records, set
     freeGb: localFree,
     lowDisk: localFree !== null && localWarning !== undefined && localFree <= localWarning,
   };
+  const repo: TaskRepo = { key: repoKey, aliases, keys: new Set([repoKey, ...aliases].map((key) => key.toLowerCase())), noRemote };
   const localRuntimeMode = own(settings.hosts, thisHost)?.runtimeMode;
+  const localTarget = localRecord === undefined ? { problem: 'this machine has no host record' } : projectSetup(localRecord, currentLive?.here, repo, currentLive);
   const localSelection: Selection = {
     candidate: local,
-    pick: { host: thisHost, here: true, ...(localRuntimeMode === undefined ? {} : { runtimeMode: localRuntimeMode }), model: settings.model, provider: settings.provider },
+    pick: { host: thisHost, here: true, ...(localRuntimeMode === undefined ? {} : { runtimeMode: localRuntimeMode }), model: settings.model, provider: settings.provider, ...localTarget },
   };
   const eligible: Selection[] = [];
   const excluded: MachineExclusion[] = [];
   const overridable: PickMachineResult['overridable'] = [];
-  const repo: TaskRepo = { key: repoKey, keys: new Set([repoKey, ...aliases].map((key) => key.toLowerCase())), noRemote };
 
   for (const record of records) {
     if (record.host === thisHost) continue;

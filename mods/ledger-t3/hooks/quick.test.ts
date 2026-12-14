@@ -1,8 +1,8 @@
 import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, refused, turnEnd, world, worktreeOf, type FakeMachines } from './fake-ledger.test-helper'
-import { QUICK_IN_T3, quickWorkMessage } from './instructions'
+import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, refused, setupAt, turnEnd, world, worktreeOf, type FakeMachines } from './fake-ledger.test-helper'
+import { QUICK_IN_T3, quickNotStartedMessage, quickWorkMessage, STALE_PICK } from './instructions'
 
 // /ledger:quick in T3: the quick work starts in a new T3 thread on the machine `ledger dispatch pick --quick` chooses,
 // this one included.
@@ -16,8 +16,8 @@ const machines = (fields: Partial<FakeMachines> = {}): FakeMachines => ({
   links: [{ environmentId: 'env-mini', label: 'mini', status: 'reachable' }],
   busy: { 'env-desk': 2, 'env-mini': 0 },
   projects: {
-    'env-desk': [{ id: 'p-desk', repositoryIdentity: { canonicalKey: REPO_KEY } }],
-    'env-mini': [{ id: 'p-mini', repositoryIdentity: { canonicalKey: REPO_KEY } }],
+    'env-desk': [projectAt('p-desk', '/desk/repo')],
+    'env-mini': [projectAt('p-mini', '/mini/repo')],
   },
   ...fields,
 })
@@ -26,8 +26,8 @@ const LIVE = 'dispatch live *'
 const wroteLive = done({ file: '/home/.claude/ledger-live.json' })
 const QUICK_PICK = `dispatch pick --quick --repo ${CWD} --json`
 
-const MINI = { host: 'mini', here: false, environmentId: 'env-mini', projectId: 'p-mini', runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
-const DESK = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }
+const MINI = { host: 'mini', here: false, environmentId: 'env-mini', setup: setupAt('/mini/repo'), runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
+const DESK = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', setup: setupAt('/desk/repo') }
 const candidates = [
   { host: 'mini', here: false, busy: 0, capacity: 4 },
   { host: 'desk', here: true, busy: 2, capacity: 2 },
@@ -95,6 +95,33 @@ test('/ledger:quick with dispatch.auto picked for this machine starts the reques
   expect(w.markdown()).toBeUndefined()
 })
 
+// This machine holds two checkouts of the repo, each a T3 project; its host record names /Users/me/repo.
+
+const CHECKOUT = '/Users/me/repo'
+const SECOND_CHECKOUT = projectAt('p-second', '/Users/me/second/repo')
+const quickHere = (pick: object) => done({ pick, ask: false, candidates, alternatives: [pick, MINI], excluded: [], overridable: [], quick: { main: MAIN, key: REPO_KEY } })
+
+test('/ledger:quick picked for this machine launches in the project of the checkout its host record names, not the first project of its repo', plugins, async ($, on) => {
+  const t3 = machines({ launch: launched, projects: { 'env-desk': [SECOND_CHECKOUT, projectAt('p-repo', CHECKOUT)], 'env-mini': [] } })
+  const w = world(on, { [LIVE]: wroteLive, [QUICK_PICK]: quickHere({ ...DESK, setup: setupAt(CHECKOUT) }) }, { cwd: CWD, machines: t3 })
+
+  const { text } = await $.command.run(quick())
+
+  expect(w.launches.map(({ environmentId, projectId }) => ({ environmentId, projectId }))).toEqual([{ environmentId: 'env-desk', projectId: 'p-repo' }])
+  expect(text).toContain(launched.link)
+})
+
+test('/ledger:quick picked for this machine with no setup says why it has no project here, and opens no thread', plugins, async ($, on) => {
+  const problem = `${REPO_KEY} has no remote to clone`
+  const { setup: _setup, ...settings } = DESK
+  const w = world(on, { [LIVE]: wroteLive, [QUICK_PICK]: quickHere({ ...settings, problem }) }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run(quick())
+
+  expect(w.launches).toEqual([])
+  expect(text).toBe(quickNotStartedMessage(`T3 has no project on desk for ${REPO_KEY}, and ${problem}`))
+})
+
 /** The body of quick.md as the engine expands it, with the ledger mod's arguments in its block. */
 const quickBody = (args: string | undefined) => `The ledger hook passed:\n\n\`\`\`\n${args ?? ''}\n\`\`\`\n\n1. Do the request here.`
 
@@ -118,6 +145,23 @@ test('a typed /ledger:quick whose pick asks runs quick.md with the machine line,
   expectQuickMessage(w.launches[0]?.message)
   expect(answered.context?.join('\n')).toContain(launched.link)
   expect(again.context ?? []).toEqual([])
+})
+
+test('the operator\'s "Start on mini" answer to a quick-work offer an older version stored launches nothing and says to pick again', plugins, async ($, on) => {
+  const w = world(on, { [LIVE]: wroteLive, [QUICK_PICK]: quickPicked(MINI, true) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  on('state.set', { plugin: 'ledger-t3', key: 'quickOffer' }, async (_, e, next) => {
+    if (e.value === null) return next(e)
+    const { setup: _setup, ...site } = e.value.site
+    return next({ ...e, value: { ...e.value, site: { ...site, projectId: 'p-old' } } as typeof e.value })
+  })
+  w.answerQuestion({ answers: { [QUESTION]: 'Start on mini (Recommended)' } })
+
+  await $.command.run(quick())
+  await $.skill.prompt({ skill: 'ledger:quick', text: quickBody(w.markdown()?.args) })
+  const answered = await $.tool.call(askQuick())
+
+  expect(answered.context?.join('\n')).toContain(quickNotStartedMessage(STALE_PICK))
+  expect(w.launches).toEqual([])
 })
 
 test('a /ledger:quick through the Skill tool whose pick asks runs quick.md with the machine line, which gets the question first, and the operator\'s "Start on mini" answer launches there once', plugins, async ($, on) => {
@@ -233,6 +277,24 @@ test('the quick-work offer does not outlive its turn', plugins, async ($, on) =>
 
   expect(w.launches).toEqual([])
 })
+
+for (const [kind, newer] of [
+  ['fails', refused('the store is locked')],
+  ['picks no machine', done({ pick: null, reason: `${CWD} is not in a git repository` })],
+  ['gives this machine no setup', quickHere({ host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', problem: `${REPO_KEY} has no remote to clone` })],
+] as const) {
+  test(`a later /ledger:quick whose pick ${kind} uses up the earlier quick-work offer, so the "Start on mini" answer to the earlier question launches nothing`, plugins, async ($, on) => {
+    const w = world(on, { [LIVE]: wroteLive, [QUICK_PICK]: quickPicked(MINI, true) }, { cwd: CWD, machines: machines({ launch: launched }) })
+    w.answerQuestion({ answers: { [QUESTION]: 'Start on mini (Recommended)' } })
+
+    await $.command.run(quick())
+    w.reply(QUICK_PICK, newer)
+    await $.command.run(quick())
+    await $.tool.call(askQuick())
+
+    expect(w.launches).toEqual([])
+  })
+}
 
 test('/ledger:quick in a folder outside any checkout picks no machine, so the work goes on here', plugins, async ($, on) => {
   const w = world(on, { [LIVE]: wroteLive, [QUICK_PICK]: done({ pick: null, reason: `${CWD} is not in a git repository` }) }, { cwd: CWD, machines: machines({ launch: launched }) })

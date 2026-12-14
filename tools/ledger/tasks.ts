@@ -3,6 +3,7 @@ import { fail, Failure, needsOperator } from './failure.js';
 import { exists, isFolder, type TimedText } from './files.js';
 import { isReadableSlug, parseLedger, serializeLedger, type Child, type Dependency, type Ledger, type Location, type StatusValue, type TaskRef } from './format.js';
 import { mainCheckout, remoteUrls, worktrees, type Worktree } from './git.js';
+import { checkoutNamedBy } from './hosts.js';
 import { mainOfTaskWorktree, parseArchiveName, samePath } from './paths.js';
 import { parseRecord } from './record.js';
 import { repoKey } from './repo-key.js';
@@ -408,9 +409,9 @@ export function storedRepo(store: LedgerStore, tasks: Task[], key: string): Stor
 
 /** The checkout this machine's host record (D63) names for the repo whose keys are `keys`, when it is a checkout of it. */
 export function recordedCheckout(store: LedgerStore, keys: readonly string[]): string | undefined {
-  const recorded = store.host === undefined ? undefined : store.hosts.read(store.host)?.repos;
-  // Own entries only: a legacy key such as constructor must not read what every object inherits.
-  return keys.map((key) => (recorded !== undefined && Object.hasOwn(recorded, key) ? recorded[key] : undefined)).find((main) => isCheckoutOf(main, keys));
+  const record = store.host === undefined ? undefined : store.hosts.read(store.host);
+  const main = record === undefined ? undefined : checkoutNamedBy(record, keys);
+  return isCheckoutOf(main, keys) ? main : undefined;
 }
 
 /**

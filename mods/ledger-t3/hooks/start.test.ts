@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, ran, refused, session, started, task, world, worktreeOf, type FakeMachines } from './fake-ledger.test-helper'
+import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, refused, session, setupAt, started, task, world, worktreeOf, type FakeMachines } from './fake-ledger.test-helper'
 import { DISPATCH_NEW_THREAD_IN_T3 } from './instructions'
 
 // LLP 0004: a start's first message, `go <slug>@<key> #start:<id>`, is sent only by `ledger task start`, from code; and a
@@ -21,8 +21,8 @@ const machines = (fields: Partial<FakeMachines> = {}): FakeMachines => ({
   links: [{ environmentId: 'env-mini', label: 'mini', status: 'reachable' }],
   busy: { 'env-desk': 2, 'env-mini': 0 },
   projects: {
-    'env-desk': [{ id: 'p-desk', repositoryIdentity: { canonicalKey: REPO_KEY } }],
-    'env-mini': [{ id: 'p-mini', repositoryIdentity: { canonicalKey: REPO_KEY } }],
+    'env-desk': [projectAt('p-desk', '/desk/repo')],
+    'env-mini': [projectAt('p-mini', '/mini/repo')],
   },
   ...fields,
 })
@@ -369,12 +369,12 @@ const LIVE = 'dispatch live *'
 const wroteLive = done({ file: '/home/.claude/ledger-live.json' })
 const PICK = 'dispatch pick kid --json'
 const START = `task start ${KID} --session session-1 --provider claudeAgent --model claude-opus-5-5 --json`
-const DESK = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent' }
+const DESK = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', setup: setupAt('/desk/repo') }
 const candidates = [
   { host: 'desk', here: true, busy: 2, capacity: 2 },
   { host: 'mini', here: false, busy: 0, capacity: 4 },
 ]
-const MINI = { host: 'mini', here: false, environmentId: 'env-mini', projectId: 'p-mini', runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
+const MINI = { host: 'mini', here: false, environmentId: 'env-mini', setup: setupAt('/mini/repo'), runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
 const pickedDesk = (ask: boolean) => done({ pick: DESK, ask, candidates, alternatives: [DESK, MINI], excluded: [], overridable: [], task: { slug: 'kid', main: MAIN, key: REPO_KEY } })
 const startCalls = (w: ReturnType<typeof world>) => w.calls.filter(([command, action]) => command === 'task' && action === 'start')
 const launchCalls = (w: ReturnType<typeof world>) => w.mcpCalls.filter(({ tool }) => tool === 't3_thread_launch')

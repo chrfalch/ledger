@@ -1,7 +1,8 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, session, started, task, world, worktreeOf, type FakeMachines, type FakeProject, type Reply } from './fake-ledger.test-helper'
+import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, session, started, task, world, worktreeOf, type FakeMachines, type FakeProject, type Reply } from './fake-ledger.test-helper'
+import { STALE_PICK } from './instructions'
 
 // A machine whose T3 has no project for the task's repo is picked with the setup of one: before the launch there, the mod
 // clones the repo when asked, registers the project, and gives it the icon of the repo's project elsewhere.
@@ -68,6 +69,8 @@ const reads = (w: ReturnType<typeof world>) => w.t3Calls.filter(({ tool }) => to
 const { cloneUrl: _cloneUrl, ...IN_CHECKOUT } = SETUP
 /** The setup of the checkout the host record of mini names, which needs no clone. */
 const CHECKOUT = { ...IN_CHECKOUT, clone: false }
+/** A project of the repo at another checkout of it on mini. */
+const SECOND = projectAt('p-second', '/Users/me/second/repo')
 /** A repo with no remote, whose key is the path of its checkout, and whose project T3 names no repo for. */
 const PATH_KEY = '/users/me/src/notes'
 const PATH_GO = `/ledger:go kid@${PATH_KEY} --here`
@@ -249,15 +252,6 @@ test('a setup with no icon and no favicon path updates nothing', plugins, async 
   expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, launchIn('p-created')])
 })
 
-test('a project for the repo that T3 lists on the machine by the time of the launch is used as it is, with no clone or register', plugins, async ($, on) => {
-  const w = goWorld(on, picked(false), machines({}, [{ id: 'p-scratch', repositoryIdentity: null }, { id: 'p-late', repositoryIdentity: { canonicalKey: 'GitHub.com/Me/Repo' } }]))
-
-  const { text } = await goKid($)
-
-  expect(setupCalls(w)).toEqual([launchIn('p-late')])
-  expect(text).toContain(launched.link)
-})
-
 for (const [step, fields, calls] of [
   ['clone', { clone: { error: 'destination is not empty' } }, [CREATE, CLONE]],
   ['register', { create: { error: 'workspace root is already a project' } }, [CREATE, CLONE, CREATE]],
@@ -283,6 +277,96 @@ test('a register that names no project id launches nothing, and says so', plugin
   expect(text).toContain(`T3 could not set up a project for ${REPO_KEY} on mini: t3_project_create named no project id`)
 })
 
+test('a register that T3 answers with a project at another folder launches nothing, says where, and leaves a project T3 listed before in place', plugins, async ($, on) => {
+  const parent = { id: 'p-parent', title: 'repos', workspaceRoot: '/Users/me/repos', repositoryIdentity: null }
+  const w = goWorld(on, picked(false, CHECKOUT), machines({ create: parent, ...folderOf(REPO_KEY) }, [parent]))
+
+  const { text } = await goKid($)
+
+  expect(setupCalls(w)).toEqual([CREATE])
+  expect(reads(w)).toEqual([])
+  expect(text).toContain(`T3 could not set up a project for ${REPO_KEY} on mini: T3 gave the project at /Users/me/repos, not one at ${SETUP.workspaceRoot}`)
+})
+
+/**
+ * Has T3 answer `tool` with the project at the folder `root`, or at none for undefined; gives how many answers it changed.
+ * It takes the call before the world does, so it must be set before the world.
+ */
+function answeredAt(on: On, tool: 't3_project_create' | 't3_project_read', root: string | undefined): { changed: number } {
+  const changes = { changed: 0 }
+  on('mcp.call', { server: 't3-code', tool }, async (_, e, next) => {
+    const answered = await next(e)
+    if (!('value' in answered) || answered.value?.isError) return answered
+    const text = answered.value?.content?.[0]?.text
+    if (text === undefined) throw new Error(`${tool} answered with no text to change`)
+    const { workspaceRoot: _root, ...project } = JSON.parse(text) as Record<string, unknown>
+    changes.changed++
+    return { value: { ...answered.value, content: [{ type: 'text', text: JSON.stringify(root === undefined ? project : { ...project, workspaceRoot: root }) }] } }
+  })
+  return changes
+}
+
+test('a register that T3 answers with a project at its folder and a trailing slash is used', plugins, async ($, on) => {
+  const created = answeredAt(on, 't3_project_create', `${SETUP.workspaceRoot}/`)
+  const w = goWorld(on, picked(false, CHECKOUT), machines(folderOf(REPO_KEY)))
+
+  await goKid($)
+
+  expect(created.changed).toBe(1)
+  expect(setupCalls(w)).toEqual([CREATE, UPDATE, launchIn('p-created')])
+})
+
+for (const [created, readBack, why] of [
+  [undefined, '/Users/me/repos', `T3 read the project back at /Users/me/repos, not at ${SETUP.workspaceRoot}`],
+  [SETUP.workspaceRoot, '/Users/me/repos', `T3 read the project back at /Users/me/repos, not at ${SETUP.workspaceRoot}`],
+  [undefined, undefined, `T3 named no folder for the project it made of ${SETUP.workspaceRoot}`],
+] as const) {
+  test(`a register that T3 answers ${created === undefined ? 'with no folder' : 'at its folder'} and reads back ${readBack === undefined ? 'with no folder' : 'at another folder'} removes the project it made, launches nothing, and says why`, plugins, async ($, on) => {
+    answeredAt(on, 't3_project_create', created)
+    answeredAt(on, 't3_project_read', readBack)
+    const w = goWorld(on, picked(false, CHECKOUT), machines(folderOf(REPO_KEY)))
+
+    const { text } = await goKid($)
+
+    expect(setupCalls(w)).toEqual([CREATE, DELETE])
+    expect(w.launches).toEqual([])
+    expect(text).toContain(`T3 could not set up a project for ${REPO_KEY} on mini: ${why}`)
+  })
+}
+
+test('a register whose first read back names no repo at another folder, and whose later read names the repo and no folder, removes the project it made', plugins, async ($, on) => {
+  let read = 0
+  on('mcp.call', { server: 't3-code', tool: 't3_project_read' }, async (_, e, next) => {
+    const answered = await next(e)
+    if (!('value' in answered) || answered.value?.isError) return answered
+    const text = answered.value?.content?.[0]?.text
+    if (text === undefined) throw new Error('t3_project_read answered with no text to change')
+    const { workspaceRoot: _root, repositoryIdentity, ...project } = JSON.parse(text) as Record<string, unknown>
+    const first = read++ === 0
+    const changed = first ? { ...project, repositoryIdentity: null, workspaceRoot: '/Users/me/repos' } : { ...project, repositoryIdentity }
+    return { value: { ...answered.value, content: [{ type: 'text', text: JSON.stringify(changed) }] } }
+  })
+  const w = goWorld(on, picked(false, CHECKOUT), machines(folderOf(REPO_KEY)))
+
+  const { text } = await goKid($)
+
+  expect(read).toBeGreaterThan(1)
+  expect(setupCalls(w)).toEqual([CREATE, DELETE])
+  expect(w.launches).toEqual([])
+  expect(text).toContain(`T3 read the project back at /Users/me/repos, not at ${SETUP.workspaceRoot}`)
+})
+
+test('a register that T3 answers with no folder is used once T3 reads it back at the folder of the setup', plugins, async ($, on) => {
+  const created = answeredAt(on, 't3_project_create', undefined)
+  const readBack = answeredAt(on, 't3_project_read', `${SETUP.workspaceRoot}/`)
+  const w = goWorld(on, picked(false, CHECKOUT), machines(folderOf(REPO_KEY)))
+
+  await goKid($)
+
+  expect([created.changed, readBack.changed]).toEqual([1, 1])
+  expect(setupCalls(w)).toEqual([CREATE, UPDATE, launchIn('p-created')])
+})
+
 test('an icon that T3 cannot set still launches the task, and the text says the icon was not set', plugins, async ($, on) => {
   const w = goWorld(on, picked(false), machines({ update: { error: 'faviconPath must name an image' } }))
 
@@ -291,6 +375,34 @@ test('an icon that T3 cannot set still launches the task, and the text says the 
   expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, UPDATE, launchIn('p-created')])
   expect(text).toContain(launched.link)
   expect(text).toContain('Its icon was not set. faviconPath must name an image.')
+})
+
+/** Saves each offer as an older version of this mod did: its pick names the project p-old of the repo, and no setup. */
+function savedBeforeSetups(on: On): void {
+  on('state.set', { plugin: 'ledger-t3', key: 'dispatchOffer' }, async (_, e, next) => {
+    if (e.value === null) return next(e)
+    const { setup: _setup, ...pick } = e.value.pick
+    return next({ ...e, value: { ...e.value, pick: { ...pick, projectId: 'p-old' } } as typeof e.value })
+  })
+}
+
+test('the operator\'s "Start on mini" pick of an offer an older version stored launches nothing, says to pick again, and keeps no offer', plugins, async ($, on) => {
+  const w = goWorld(on, picked(true))
+  savedBeforeSetups(on)
+  const question = 'Start kid on mini?'
+  w.answerQuestion({ answers: { [question]: 'Start on mini (Recommended)' } })
+  const asked = { tool: 'AskUserQuestion', questions: [{ question, header: 'Machine', options: [{ label: 'Start on mini (Recommended)', description: 'Starts kid on mini.' }, { label: 'Close', description: 'Starts nothing.' }], multiSelect: false }] } as const
+
+  await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid' })
+  await $.tool.call(asked)
+  const dispatched = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid --dispatch' })
+  await $.tool.call(asked)
+  const again = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid --dispatch' })
+
+  expect(setupCalls(w)).toEqual([])
+  expect(dispatched.deny).toContain(STALE_PICK)
+  expect(again.deny).not.toContain(STALE_PICK)
+  expect(w.launches).toEqual([])
 })
 
 test('the operator\'s "Start on mini" pick of a machine with a setup sets the project up there before the launch', plugins, async ($, on) => {
@@ -329,6 +441,21 @@ test('a model\'s own T3 launch for the operator\'s "Start on mini" pick of a mac
   expect(dispatched.deny).toContain(launched.link)
 })
 
+test('a model\'s own T3 launch for the operator\'s "Start on mini" pick is refused with the advice to run /ledger:go kid --dispatch, also when mini has the project at the folder of the setup', plugins, async ($, on) => {
+  const atRoot = { id: 'p-root', repositoryIdentity: { canonicalKey: REPO_KEY }, workspaceRoot: SETUP.workspaceRoot }
+  const w = goWorld(on, picked(true, CHECKOUT), machines({}, [SECOND, atRoot]))
+  const question = 'Start kid on mini?'
+  w.answerQuestion({ answers: { [question]: 'Start on mini (Recommended)' } })
+
+  await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid' })
+  await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question, header: 'Machine', options: [{ label: 'Start on mini (Recommended)', description: 'Starts kid on mini.' }, { label: 'Close', description: 'Starts nothing.' }], multiSelect: false }] })
+  const direct = await $.tool.call({ tool: 'mcp__t3-code__t3_thread_launch', ...launchIn('p-second').args })
+
+  expect(direct.deny).toContain('/ledger:go kid --dispatch')
+  expect(direct.deny).not.toContain('has no T3 project')
+  expect(w.launches).toEqual([])
+})
+
 test('a model\'s own T3 launch on mini, which the operator picked with a setup, is refused after a later pick of the task offers lab, and uses nothing up', plugins, async ($, on) => {
   const w = goWorld(on, picked(true))
   const question = 'Start kid on mini?'
@@ -338,7 +465,7 @@ test('a model\'s own T3 launch on mini, which the operator picked with a setup, 
     passed.push(e.projectId)
     return { result: {} }
   })
-  const lab = { host: 'lab', here: false, environmentId: 'env-lab', projectId: 'p-lab', runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
+  const lab = { host: 'lab', here: false, environmentId: 'env-lab', setup: { ...CHECKOUT, workspaceRoot: '/lab/repo' }, runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
 
   await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid' })
   await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question, header: 'Machine', options: [{ label: 'Start on mini (Recommended)', description: 'Starts kid on mini.' }, { label: 'Close', description: 'Starts nothing.' }], multiSelect: false }] })
@@ -393,14 +520,6 @@ for (const [kind, key] of [
   })
 }
 
-test('a project of an alias of the repo that T3 lists on the machine by the time of the launch is used as it is', plugins, async ($, on) => {
-  const w = goWorld(on, picked(false), machines({}, [{ id: 'p-old', repositoryIdentity: { canonicalKey: OLD_KEY } }]))
-
-  await goKid($)
-
-  expect(setupCalls(w)).toEqual([launchIn('p-old')])
-})
-
 test('a project in the folder of the setup that T3 lists with no repo is no checkout of the repo, and nothing is set up or launched', plugins, async ($, on) => {
   const w = goWorld(on, picked(false), machines({}, [{ id: 'p-folder', repositoryIdentity: null, workspaceRoot: SETUP.workspaceRoot }]))
 
@@ -434,6 +553,34 @@ test('a project of another repo in the folder of the setup is never used, and no
 
   expect(setupCalls(w)).toEqual([])
   expect(text).toContain(`T3 could not set up a project for ${REPO_KEY} on mini: ${SETUP.workspaceRoot} is already the project of github.com/them/other`)
+})
+
+// A machine can hold two checkouts of one repo, each a project: the launch takes the one at the folder of the setup.
+
+test('a project of the repo that T3 lists at another folder is never used: T3 makes the project of the folder of the setup, and the task launches in it', plugins, async ($, on) => {
+  const w = goWorld(on, picked(false, CHECKOUT), machines(folderOf(REPO_KEY), [SECOND]))
+
+  const { text } = await goKid($)
+
+  expect(setupCalls(w)).toEqual([CREATE, UPDATE, launchIn('p-created')])
+  expect(text).toContain(launched.link)
+})
+
+test('a project of the repo at the folder of the setup is used as it is, though T3 lists one of the repo at another folder first', plugins, async ($, on) => {
+  const atRoot = { id: 'p-root', repositoryIdentity: { canonicalKey: 'GitHub.com/Me/Repo' }, workspaceRoot: `${SETUP.workspaceRoot}/` }
+  const w = goWorld(on, picked(false, CHECKOUT), machines({}, [SECOND, atRoot]))
+
+  await goKid($)
+
+  expect(setupCalls(w)).toEqual([launchIn('p-root')])
+})
+
+test('a project of an alias of the repo at the folder of the setup is used as it is', plugins, async ($, on) => {
+  const w = goWorld(on, picked(false, CHECKOUT), machines({}, [{ id: 'p-old', repositoryIdentity: { canonicalKey: OLD_KEY }, workspaceRoot: SETUP.workspaceRoot }]))
+
+  await goKid($)
+
+  expect(setupCalls(w)).toEqual([launchIn('p-old')])
 })
 
 test('a list of the machine\'s projects that fails on any page sets nothing up and launches nothing, and the text names the machine and the error', plugins, async ($, on) => {
