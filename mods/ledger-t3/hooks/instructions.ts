@@ -288,6 +288,22 @@ export const notStartedHereMessage = (target: string, start: Extract<TaskStart, 
 export const launchFailedMessage = (slug: string, host: string, error: string): string =>
   `Could not start ${slug} on ${host}. ${sentence(error)} No new T3 thread was opened. Nothing was started.`
 
+/** A launch on `host` that T3 gave no answer to, as when the call timed out: its thread may run all the same. */
+export const launchUnansweredMessage = (slug: string, host: string, error: string): string =>
+  `T3 gave no answer to the launch of ${slug} on ${host}. ${sentence(error)} A new T3 thread for ${slug} may have started there. Look for it in T3 before you start ${slug} again.`
+
+/** Said of a kept offer whose launch T3 gave no answer to. */
+export const retryLooksNote = (title: string, host: string): string =>
+  `A retry first looks on ${host} for a T3 thread titled ${title}: if one is there, it starts no second one.`
+
+/** A retry that found the thread of the launch T3 gave no answer to. */
+export const launchFoundMessage = (task: DispatchTask, host: string, thread: string, from?: string): string =>
+  `The earlier launch of ${task.slug} on ${host} did start a T3 thread, so no second one was opened. ${launchedMessage(task, host, thread, from)}`
+
+/** A retry that could not check whether the launch T3 gave no answer to started a thread. */
+export const threadCheckFailedMessage = (target: string, host: string, error: string): string =>
+  `Could not check whether the earlier launch of ${target} on ${host} started a T3 thread. ${sentence(error)} Nothing was started, so that no second thread opens.`
+
 /** A start that exited 6, as ledger's startNeedsOperatorMessage words it for a start the prompt hook ran. */
 export const startNeedsOperatorMessage = (slug: string, host: string, error: string): string =>
   `Could not start ${slug} on ${host}. ${sentence(error)} Nothing was started. A person must act first, so do not start work on ${slug}, and do not run the start again on your own. Put that error in your reply and ask the operator what to do.`
@@ -320,6 +336,10 @@ export const machineCheckFailedMessage = (target: string, error: string): string
 
 export const goCheckFailedMessage = (error: string): string =>
   `Could not check this session's pick of a machine for /ledger:go. ${sentence(error)} Nothing was started.`
+
+/** A /ledger:go --dispatch while another of the same target runs in this session, which uses the pick and the offer. */
+export const dispatchUnderWayMessage = (target: string): string =>
+  `Another /ledger:go ${target} --dispatch is under way in this session, so this run started nothing. Wait for the answer of that run.`
 
 export const noDispatchOfferMessage = (target: string): string =>
   `This session offered no other machine for ${target}, so nothing was started. Run /ledger:go ${target} to pick one.`

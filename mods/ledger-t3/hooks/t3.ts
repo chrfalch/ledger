@@ -3,7 +3,7 @@ import type { EngineInterface } from 'claude-code'
 import { ledgerJson, message, type ProjectIcon, type ProjectSetup } from './cli'
 import { sentence } from './instructions'
 
-type T3Answer = { value: Record<string, unknown> } | { error: string }
+type T3Answer = { value: Record<string, unknown> } | { error: string; unanswered?: true }
 
 export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -15,16 +15,19 @@ const parsed = (text: string): unknown => {
   }
 }
 
-/** The JSON object a T3 Code tool answers with, or its error. */
+/**
+ * The JSON object a T3 Code tool answers with, or its error. `unanswered` marks an error that is no answer of T3, as when
+ * the call timed out, or an answer that is no error but holds no JSON object: T3 may have done what the call asked.
+ */
 export async function callT3($: EngineInterface, tool: string, args: Record<string, unknown>): Promise<T3Answer> {
   try {
     const { content, isError, structuredContent } = await $.mcp.call('t3-code', tool, args)
     const text = content.find(block => block.type === 'text')?.text ?? ''
     const value = structuredContent ?? parsed(text)
     if (isError) return { error: isRecord(value) && typeof value.message === 'string' ? value.message : text || `${tool} failed` }
-    return isRecord(value) ? { value } : { error: `${tool} answered with no JSON object` }
+    return isRecord(value) ? { value } : { error: `${tool} answered with no JSON object`, unanswered: true }
   } catch (error) {
-    return { error: message(error) }
+    return { error: message(error), unanswered: true }
   }
 }
 
@@ -328,13 +331,16 @@ async function readBack($: EngineInterface, environmentId: string, projectId: st
   return last
 }
 
-/** Starts `message` in a new T3 Code thread titled `title` at `site`; the thread's link and its id when T3 gives one, or why it did not start. */
+/**
+ * Starts `message` in a new T3 Code thread titled `title` at `site`; the thread's link and its id when T3 gives one, or why
+ * it did not start. `unanswered` when T3 gave no answer, so that the thread may have started all the same.
+ */
 export async function launchT3Thread(
   $: EngineInterface,
   site: ThreadSite & { projectId: string },
   title: string,
   message: string,
-): Promise<{ thread: string; threadId?: string } | { error: string }> {
+): Promise<{ thread: string; threadId?: string } | { error: string; unanswered?: true }> {
   const launched = await callT3($, 't3_thread_launch', {
     environmentId: site.environmentId,
     projectId: site.projectId,
@@ -347,6 +353,24 @@ export async function launchT3Thread(
   const { link, threadId } = launched.value
   const id = typeof threadId === 'string' ? { threadId } : {}
   return { thread: typeof link === 'string' ? link : (id.threadId ?? 'a new thread'), ...id }
+}
+
+/**
+ * The thread titled exactly `title` in the project `projectId` on the machine `environmentId`, among those T3 lists with a
+ * title that holds it: its link, or its id when T3 gives no link. Null when T3 lists none; why not, when the list failed or
+ * has more pages, as the thread may be on a page T3 did not give.
+ */
+export async function findT3Thread(
+  $: EngineInterface,
+  { environmentId, projectId, title }: { environmentId: string; projectId: string; title: string },
+): Promise<{ thread: string; threadId: string } | { error: string } | null> {
+  const listed = await callT3($, 't3_thread_list', { environmentId, projectId, titleContains: title })
+  if ('error' in listed) return { error: listed.error }
+  const { threads, nextCursor } = listed.value
+  if (!Array.isArray(threads)) return { error: 't3_thread_list answered with no list of threads' }
+  const found = threads.find((thread): thread is { threadId: string; link?: unknown } => isRecord(thread) && thread.title === title && typeof thread.threadId === 'string')
+  if (found !== undefined) return { thread: typeof found.link === 'string' ? found.link : found.threadId, threadId: found.threadId }
+  return nextCursor === null || nextCursor === undefined ? null : { error: `t3_thread_list gave more than one page of threads whose title holds ${title}` }
 }
 
 /** Renames the calling T3 Code thread, or `thread` on the machine `environmentId` when given; false outside T3 or on a failure. */

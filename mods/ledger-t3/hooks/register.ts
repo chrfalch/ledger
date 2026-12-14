@@ -7,6 +7,7 @@ import {
   approveAnswer,
   approveRelayedHere,
   dropApproval,
+  endGoRun,
   forgetPicks,
   isRunOf,
   holdsStartId,
@@ -791,6 +792,7 @@ export const register: Register = on => {
       return await next({ ...e, args: taken.args })
     } finally {
       goRun = undefined
+      endGoRun(taken.run)
     }
   }).catch(async ($, e, next) => (next.called ? next(e) : { text: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
 
@@ -805,6 +807,7 @@ export const register: Register = on => {
       return await next({ ...e, args: taken.args })
     } finally {
       goRun = undefined
+      endGoRun(taken.run)
     }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
 
@@ -860,7 +863,7 @@ export const register: Register = on => {
     if (message !== undefined && holdsStartId(message)) return { deny: START_LINE_REFUSED }
     // Quick work has no pick a model could answer, so only this mod's own launch of it passes.
     if (message !== undefined && isQuickWork(message)) {
-      return e.agentId === undefined && (await takeSelfLaunch($, { message }, e.environmentId)) ? next(e) : { deny: QUICK_LAUNCH_REFUSED }
+      return e.agentId === undefined && (await takeSelfLaunch($, { message }, e.environmentId, e.projectId)) ? next(e) : { deny: QUICK_LAUNCH_REFUSED }
     }
     const target = message === undefined ? undefined : RELAYED_HERE.exec(message)?.[1]
     if (target === undefined) {
@@ -869,7 +872,7 @@ export const register: Register = on => {
     }
     // Before the pass is checked, so that a subagent cannot use up this session's own launch.
     if (e.agentId !== undefined) return { deny: LAUNCH_FROM_SUBAGENT }
-    if (await takeSelfLaunch($, { target }, e.environmentId)) return next(e)
+    if (await takeSelfLaunch($, { target }, e.environmentId, e.projectId)) return next(e)
     // Even with the pick, the model's own launch is refused: the pick stays for /ledger:go --dispatch, which launches from code.
     return { deny: await ownLaunchRefusal($, target, e.environmentId) }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
