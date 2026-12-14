@@ -786,7 +786,16 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    hooks module for the session; in state, taking it and ending it would
    each be a write that may fail. It holds the run its token stands for,
    which the `ledger.goStart` hook finds by the task (`goRunOf`), so runs of
-   other tasks at once each keep their own. Every launch goes through
+   other tasks at once each keep their own. A parent run also claims each
+   child, by its slug, around that child's launch (`launchChild`, through
+   `claimTask`): a /ledger:go of the child at that time starts nothing and
+   names the parent's run, and a child that its own run holds gets a
+   `child:` line that names that run and says to start the child again if
+   that run started nothing (`childUnderWayMessage`). A child with the
+   parent's slug in another repo shares the parent's claim and gets that
+   line too. A /ledger:go of the child that ended before the parent run
+   reaches it holds no claim, so the parent run may launch the child a
+   second time. Every launch goes through
    `launchPassed` in `dispatch.ts`. It first runs `setupProject` in
    `t3.ts`; a site from an offer an older version of the mod stored, which
    has no `setup`, launches nothing and says to pick again. `setupProject`
@@ -830,10 +839,20 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    `--dispatch` run uses up the approval of its task, the operator's typed
    one too, so only the operator's new "Start on <host>" answer to the
    same question allows one retry. An approval of another task stays: a
-   model's run uses up the approval that named its task when `takeGoToken`
-   read it (`usesPick`), and the operator's `--dispatch` one that names its
-   task when the run starts. Both compare the bare slug, as the claim does
-   (`sameSlug`), so `kid@<key>` uses up an approval saved as `kid`. A `t3_thread_launch` call that throws, as on a
+   model's run uses up the approval that names its task when `takeGoToken`
+   read it (`usesPick`), matched as the run's gate matches it
+   (`namesPicked`); the operator's `--dispatch` run uses up the one that
+   names its task when the run starts, by the bare slug, as the claim does
+   (`sameSlug`), so `kid@<key>` uses up an approval saved as `kid`.
+   `namesPicked` matches a run's target to the task that a pick, an offer or
+   a "Start here" approval names: `kid@<key>` matches one saved for `kid`,
+   and a bare `kid` matches one for `kid@<key>` when `<key>` is the key the
+   store files this session's repo under (`ledger session --json` gives that
+   key, an alias resolved). `kid@<other key>` matches neither. A relayed
+   approval of one exact command, as a relay's `--here` or "I fixed it",
+   matches only that command. A typed key that is an alias or a main path
+   matches nothing, which refuses the run and launches nothing. A
+   `t3_thread_launch` call that throws, as on a
    timeout, or whose answer is no error but holds no JSON object, is
    `unanswered` (`callT3`): its thread may have started. `launchOn`, which
    every task launch goes through (the offer, `dispatch.auto`, `--on` and a
@@ -853,7 +872,9 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    `MARK_TRIES`; the read after a miss gives the marks as they stand. The
    mark outlives the turn and any new offer. It is this
    session's state by design: a start of the task from another session is
-   guarded by the ledger's own claim on the task. Before any later launch
+   guarded by the ledger's own claim on the task, and so is a
+   `ledger task start` run by hand, which cannot read the add-on's marks.
+   Before any later launch
    of the target, `launchOn` asks `findT3Thread` in `t3.ts` for the thread
    titled exactly the slug in that project on that machine. So does each
    path of `takeGoStart` that lets the task start here (`startHereStop`):
@@ -875,12 +896,16 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    none is found, the launch or the start goes on, and a launch that T3
    confirms ends the mark, as does a
    start here that `ledger task start` confirms as started or in place,
-   and one that `ledger go` claims for this session, which the ledger
-   mod's arm of the go shows (`endLaunchMarks`): from then on the ledger's
-   own claim on the task guards it. The arm names no repo, so a mark of the
-   slug in another repo ends too. A `ledger go` that hands the task to a
-   new work thread writes no arm, so its mark stays, and a later start
-   looks once more. A
+   and one that `ledger go` claims for this session, which the ledger mod's
+   arm of the go shows, or hands to a new work thread, which the ledger mod
+   writes to `ledger.goStart` with phase `handedOff` (`endLaunchMarks`):
+   from then on the ledger's own claim on the task guards it. The arm and
+   the hand-off name the repo by the key the store files it under, and only
+   the mark of that `<slug>@<key>` ends, the key compared in any case. An
+   arm that names no repo, as for a child that `ledger go --from` started in
+   a checkout of another repo, ends the marks of the slug in every repo, as
+   the `ledger go` answer names no repo key. A `ledger go` that answers
+   `starting` keeps the mark. A
    list that fails, answers with no `nextCursor`, runs past the bound, or
    lists a thread whose title cannot be read, which may be that thread,
    launches and starts nothing and keeps the mark: only a `nextCursor` of
@@ -905,8 +930,14 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    engine runs the hook inside the launch's own call, so it cannot wait on
    the launcher, and two hook calls at once could each read the value in
    state before either cleared it. With no pass in memory, a value left in
-   state lets nothing by, so a clear of it that fails is reported only for
-   a launch that went through. `ownLaunchRefusal` checks the pick and uses nothing up, so the
+   state lets nothing by, so a clear of it that fails is reported only for a
+   launch that went through. The stored pass has one slot, yet launches of
+   two tasks at once each pass: the hook on a launch's call reads the pass
+   as that launch's own event chain wrote it, so a later write or clear by
+   the other launch does not reach it. A test holds one launch while the
+   other writes, uses and clears its pass; it fails if the engine ever gives
+   one value to every event chain. `ownLaunchRefusal` checks the pick and
+   uses nothing up, so the
    approval stays for `/ledger:go <slug> --dispatch`, which finds or sets up
    the project at the pick's `setup` root and launches from code. The approval records
    `setupOn` with the host when the operator's answer approves the pick: a
@@ -984,7 +1015,8 @@ as the session stays on the parent. When that pick asks with no
 `orchestratorMayStart`, and its `child:` line (`childPickMessage`) tells
 the agent to run `/ledger:go <child>@<key> --dispatch` itself.
 `takeGoToken` lets that model run through with no `dispatchApproved` when
-the session's offer has the mark and the same target (`orchestratorOffer`),
+the session's offer has the mark and names the same task
+(`orchestratorOffer`, through `namesPicked`),
 and `launchOffered` launches it on the pick, as for the operator's pick.
 Any operator answer to a question about that offer, in a box of several
 questions too, removes the mark (`dispatchPicked`), so after "Close" the
@@ -1798,7 +1830,10 @@ and reads it back. Another mod's
 `task:` and `ledger:` lines, or a `text`, which the run answers with. Then
 `ledger go` does not run, and nothing is armed. When the session lookup or
 `ledger go` exits 6, `needsOperatorArgs` writes phase `stopped`, and a mod
-may add a `retry` command, which go.md's `retry:` line gets. Without such a
+may add a `retry` command, which go.md's `retry:` line gets. When `ledger
+go` answers `started`, as it hands the task to a new work thread, `startGo`
+writes phase `handedOff` with the slug and the repo key, and reads nothing
+back; a write that fails changes nothing. Without such a
 mod, both writes change nothing. A write that fails leaves the run as it
 was. A read that fails after the write ends a start with an error, without
 `ledger go`, because a mod may already have started the task on another
