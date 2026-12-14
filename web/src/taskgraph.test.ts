@@ -34,6 +34,7 @@ import {
   transitiveReduction,
   waitLoops,
   withSearch,
+  edgeTip,
   withSelection,
   type Drawn,
   type GraphFilters,
@@ -375,10 +376,10 @@ describe('taskGraph', () => {
       assert.match(edge.className ?? '', /\bwaits\b/);
     });
 
-    test('with no card selected, a parent and its child have no edge', () => {
+    test('with no card selected, a parent and its child still have a parent edge, added after the layout', () => {
       const tasks = [task('parent', { children: [child('kid')] }), task('kid', { parent: 'parent' })];
       assert.deepEqual(edgesOf(graphOf(tasks)), []);
-      assert.deepEqual(edgesOf(selecting(undefined, tasks)), []);
+      assert.deepEqual(edgesOf(selecting(undefined, tasks)), ['parent: parent -> kid']);
     });
 
     test('a selected card has a parent edge from parent to child, dashed and with no arrow', () => {
@@ -389,7 +390,7 @@ describe('taskGraph', () => {
       assert.match(edge.className ?? '', /\bparent\b/);
     });
 
-    test('a selected child has one edge to its parent and none to its siblings; a selected parent has one to each child', () => {
+    test('each parent link between two cards is one edge, whichever card is selected', () => {
       const tasks = [
         task('parent', { children: [child('kid'), child('sibling')], parent: 'grandparent' }),
         task('grandparent', { children: [child('parent')] }),
@@ -408,11 +409,11 @@ describe('taskGraph', () => {
         task('kid', { parent: 'parent' }),
         task('sibling', { parent: 'parent' }),
       ];
-      assert.deepEqual(edgesOf(selecting('kid', tasks)), []);
+      assert.deepEqual(edgesOf(selecting('kid', tasks)), ['parent: grandparent -> parent']);
       assert.deepEqual(edgesOf(selecting('parent', tasks)), ['parent: grandparent -> parent']);
     });
 
-    test('a selected card has no parent edge to a relative the filters hide, to one past the limit, or to one in another repo', () => {
+    test('no parent edge goes to a relative the filters hide, to one past the limit, or to one in another repo', () => {
       const tasks = [
         task('parent', { children: [child('kid'), child('hidden-kid'), child('old', 'retired'), child('far', 'active', LEDGER)], labels: ['mine'] }),
         task('kid', { parent: 'parent', labels: ['mine'] }),
@@ -422,8 +423,8 @@ describe('taskGraph', () => {
       ];
       const filters = { labels: new Set(['mine']) };
       assert.deepEqual(edgesOf(selecting('parent', tasks, filters)), ['parent: parent -> kid']);
-      assert.deepEqual(edgesOf(selecting('hidden-kid', tasks, filters)), []);
-      assert.deepEqual(edgesOf(selecting('orphan', tasks, filters)), []);
+      assert.deepEqual(edgesOf(selecting('hidden-kid', tasks, filters)), ['parent: parent -> kid']);
+      assert.deepEqual(edgesOf(selecting('orphan', tasks, filters)), ['parent: parent -> kid']);
       assert.ok(selecting('parent', tasks, filters).nodes.every((n) => n.type === 'task'));
     });
 
@@ -479,6 +480,35 @@ describe('taskGraph', () => {
       const graph = await laidOutOf([task('constructor', { dependsOn: [{ slug: 'toString', repo: null }] }), task('toString')]);
       assert.deepEqual(edgesOf(graph), ['waits: toString -> constructor']);
       assert.ok(nodeOf(graph, 'toString').position.y < nodeOf(graph, 'constructor').position.y);
+    });
+  });
+
+  describe('edge tips', () => {
+    const tipsOf = (graph: TaskGraph<GraphTask>) => {
+      const name = (id: string) => {
+        const n = graph.nodes.find((node) => node.id === id)!;
+        return n.type === 'task' ? n.data.task.slug : n.data.slug;
+      };
+      return graph.edges.map((e) => edgeTip(e, name)).sort();
+    };
+
+    test('a parent line says which task is the parent and that it is not a wait', () => {
+      assert.deepEqual(tipsOf(selecting(undefined, [task('parent', { children: [child('kid')] }), task('kid', { parent: 'parent' })])), [
+        'Dashed line: parent is the parent task of kid. It is not a wait.',
+      ]);
+    });
+
+    test('an open wait says who waits for whom, and a met wait that the task waited for is done', () => {
+      const tasks = [task('lib'), task('app', { dependsOn: [{ slug: 'lib', repo: null }] }), task('old', { column: 'retired' }), task('new', { dependsOn: [{ slug: 'old', repo: null }] })];
+      assert.deepEqual(tipsOf(selecting(undefined, tasks)), ['app waits for lib: it can start once lib is done.', 'new waited for old, which is done.']);
+    });
+
+    test('a wait on the parent says it is also the parent, and a wait on a ghost names the ghost', () => {
+      const tasks = [task('parent', { children: [child('kid')] }), task('kid', { parent: 'parent', dependsOn: [{ slug: 'parent', repo: null }, { slug: 'lib', repo: LEDGER }] })];
+      assert.deepEqual(tipsOf(selecting(undefined, tasks)), [
+        'kid waits for lib: it can start once lib is done.',
+        'kid waits for parent: it can start once parent is done. parent is also the parent task of kid.',
+      ]);
     });
   });
 
@@ -662,6 +692,12 @@ describe('taskGraph', () => {
       task('stranger', { column: 'backlog' }),
     ];
 
+    test("a parent line that does not touch the selected card fades, and makes neither of its cards related", () => {
+      const more = [...tasks, task('mum', { children: [child('son')] }), task('son', { parent: 'mum' })];
+      const focus = focusOf(selecting('lead', more));
+      for (const line of ['faded: parent mum -> son', 'faded: mum', 'faded: son', 'focused: parent lead -> kid']) assert.ok(focus.includes(line), line);
+    });
+
     test('a selected card is focused, what it waits for is upstream, what waits for it is downstream, its parent lines are focused and the relatives they reach related; the rest fades', () => {
       assert.deepEqual(focusOf(selecting('lead', tasks)).sort(), [
         'downstream: follower',
@@ -775,12 +811,13 @@ describe('taskGraph', () => {
       );
     });
 
-    test('with nothing, a ghost or an unknown slug selected, nothing is marked and the graph is as it was', () => {
+    test('with nothing, a ghost or an unknown slug selected, nothing is marked and the graph only gains its parent lines', () => {
       const graph = graphOf(tasks);
       const ghost = graph.nodes.find((n) => n.type === 'ghost')!.id;
       for (const selected of [undefined, ghost, 'nowhere']) {
         const shown = withSelection(graph, selected);
-        assert.deepEqual(shown, graph, `selected: ${selected}`);
+        assert.deepEqual({ ...shown, edges: shown.edges.filter((e) => e.data?.kind !== 'parent') }, graph, `selected: ${selected}`);
+        assert.deepEqual(shown.edges.filter((e) => e.data?.kind === 'parent').map((e) => e.id), ['parent:lead->kid'], `selected: ${selected}`);
         assert.deepEqual([...shown.nodes, ...shown.edges].flatMap((x) => marksOf(x.className)), [], `selected: ${selected}`);
       }
     });
