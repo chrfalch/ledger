@@ -3,7 +3,7 @@ import type { EngineInterface } from 'claude-code'
 import { ledgerJson, message, type ProjectIcon, type ProjectSetup } from './cli'
 import { sentence } from './instructions'
 
-type T3Answer = { value: Record<string, unknown> } | { error: string }
+type T3Answer = { value: Record<string, unknown> } | { error: string; unanswered?: true }
 
 export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -15,16 +15,19 @@ const parsed = (text: string): unknown => {
   }
 }
 
-/** The JSON object a T3 Code tool answers with, or its error. */
+/**
+ * The JSON object a T3 Code tool answers with, or its error. `unanswered` marks an error that is no answer of T3, as when
+ * the call timed out, or an answer that is no error but holds no JSON object: T3 may have done what the call asked.
+ */
 export async function callT3($: EngineInterface, tool: string, args: Record<string, unknown>): Promise<T3Answer> {
   try {
     const { content, isError, structuredContent } = await $.mcp.call('t3-code', tool, args)
     const text = content.find(block => block.type === 'text')?.text ?? ''
     const value = structuredContent ?? parsed(text)
     if (isError) return { error: isRecord(value) && typeof value.message === 'string' ? value.message : text || `${tool} failed` }
-    return isRecord(value) ? { value } : { error: `${tool} answered with no JSON object` }
+    return isRecord(value) ? { value } : { error: `${tool} answered with no JSON object`, unanswered: true }
   } catch (error) {
-    return { error: message(error) }
+    return { error: message(error), unanswered: true }
   }
 }
 
@@ -328,13 +331,16 @@ async function readBack($: EngineInterface, environmentId: string, projectId: st
   return last
 }
 
-/** Starts `message` in a new T3 Code thread titled `title` at `site`; the thread's link and its id when T3 gives one, or why it did not start. */
+/**
+ * Starts `message` in a new T3 Code thread titled `title` at `site`; the thread's link and its id when T3 gives one, or why
+ * it did not start. `unanswered` when T3 gave no answer, so that the thread may have started all the same.
+ */
 export async function launchT3Thread(
   $: EngineInterface,
   site: ThreadSite & { projectId: string },
   title: string,
   message: string,
-): Promise<{ thread: string; threadId?: string } | { error: string }> {
+): Promise<{ thread: string; threadId?: string } | { error: string; unanswered?: true }> {
   const launched = await callT3($, 't3_thread_launch', {
     environmentId: site.environmentId,
     projectId: site.projectId,
@@ -347,6 +353,51 @@ export async function launchT3Thread(
   const { link, threadId } = launched.value
   const id = typeof threadId === 'string' ? { threadId } : {}
   return { thread: typeof link === 'string' ? link : (id.threadId ?? 'a new thread'), ...id }
+}
+
+/** Bounds the pages a lookup of a thread reads, as MAX_PROJECT_PAGES does for projects. */
+const MAX_THREAD_PAGES = 20
+
+/** How much earlier than a launch the clock of the machine that made its thread may stamp it, as in tools/ledger/t3-client.ts. */
+const CLOCK_MARGIN_MS = 5 * 60_000
+
+/** Whether T3 stamps `thread` as made before `at`, less the margin; one with no time it can read may be newer. */
+const madeBefore = (thread: Record<string, unknown>, at: number | undefined): boolean =>
+  at !== undefined && typeof thread.createdAt === 'string' && Date.parse(thread.createdAt) < at - CLOCK_MARGIN_MS
+
+const isTitled = (thread: unknown): thread is Record<string, unknown> & { title: string } => isRecord(thread) && typeof thread.title === 'string'
+
+/**
+ * The thread titled exactly `title` in the project `projectId` on the machine `environmentId`, made from `at` on when it
+ * is given, among those T3 lists, page by page, with a title that holds it: its link, or else its id, with its id when T3
+ * gives one. A thread of that title that T3 does not stamp as older counts, so that no doubt leads to a second launch.
+ * Null when T3 lists none; why not, when a page failed, gave no next cursor, or the pages run past the bound, as the
+ * thread may be on a page T3 did not give, or when a page lists a thread whose title cannot be read, as it may be that
+ * thread. Only a next cursor of null ends the list.
+ */
+export async function findT3Thread(
+  $: EngineInterface,
+  { environmentId, projectId, title, at }: { environmentId: string; projectId: string; title: string; at?: number },
+): Promise<{ thread: string; threadId?: string } | { error: string } | null> {
+  let cursor: number | undefined
+  for (let page = 0; page < MAX_THREAD_PAGES; page++) {
+    const listed = await callT3($, 't3_thread_list', { environmentId, projectId, titleContains: title, ...(cursor === undefined ? {} : { cursor }) })
+    if ('error' in listed) return { error: listed.error }
+    const { threads } = listed.value
+    if (!Array.isArray(threads)) return { error: 't3_thread_list answered with no list of threads' }
+    const found = threads.filter(isTitled).find(thread => thread.title === title && !madeBefore(thread, at))
+    if (found !== undefined) {
+      const id = typeof found.threadId === 'string' ? { threadId: found.threadId } : {}
+      return { thread: typeof found.link === 'string' ? found.link : (id.threadId ?? `a T3 thread titled ${title}`), ...id }
+    }
+    if (!threads.every(isTitled)) return { error: 't3_thread_list answered with a thread whose title cannot be read' }
+    if (!('nextCursor' in listed.value)) return { error: 't3_thread_list answered with no next cursor, so more threads may follow' }
+    const { nextCursor } = listed.value
+    if (nextCursor === null) return null
+    if (!isCursor(nextCursor)) return { error: `t3_thread_list answered with a next cursor that is no whole number of 0 or more: ${JSON.stringify(nextCursor) ?? 'none'}` }
+    cursor = nextCursor
+  }
+  return { error: `T3 listed more than ${MAX_THREAD_PAGES} pages of threads whose title holds ${title}` }
 }
 
 /** Renames the calling T3 Code thread, or `thread` on the machine `environmentId` when given; false outside T3 or on a failure. */

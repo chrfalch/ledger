@@ -765,8 +765,28 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    When the live file cannot be written or the pick fails, `takeGoStart`
    stops /ledger:go with a message that offers a retry or `--here`. When T3
    cannot list the links, go starts the task here.
-   A `--here` run uses the offer up and starts here. A `--dispatch` run
-   stops with the text of the launch. Every launch goes through
+   A `--here` run first looks for an earlier launch's thread, as below;
+   only a run that goes on uses the offer up and starts here, so a stop
+   keeps the offer. A `--dispatch` run
+   stops with the text of the launch. Two runs of one task at once could
+   each read the approval and the offer before either uses them up, and
+   each launch. So `takeGoToken` claims the task of every /ledger:go,
+   whatever its token or none, by the slug of the task it names, before it
+   reads or writes any state, with no await between the check and the
+   claim. `slugOf` reads the arguments as the ledger mod does, with the
+   options anywhere: `--from` and `--on` with the word after them, and the
+   repo after an `@` cut off. So `kid`, `--from <thread> kid` and
+   `kid@<key>` take one claim. The ledger matches a slug as it is written,
+   so its case stays. A task of the same slug in another repo shares the
+   claim, and its run stops while the other is under way; that costs a
+   retry. The claim ends when the ledger mod's /ledger:go returns or throws
+   (`endGoRun`). A run of the task in that time, the operator's or the
+   model's, touches no state, starts nothing, and names the run under way
+   (`goUnderWayMessage`). The claim is in memory, as one process holds the
+   hooks module for the session; in state, taking it and ending it would
+   each be a write that may fail. It holds the run its token stands for,
+   which the `ledger.goStart` hook finds by the task (`goRunOf`), so runs of
+   other tasks at once each keep their own. Every launch goes through
    `launchPassed` in `dispatch.ts`. It first runs `setupProject` in
    `t3.ts`; a site from an offer an older version of the mod stored, which
    has no `setup`, launches nothing and says to pick again. `setupProject`
@@ -805,15 +825,88 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    `t3_thread_launch` with `/ledger:go <slug>@<key> --here`, where
    `<slug>@<key>` is the `task` the pick printed, with the key of its repo, so the machine that gets
    the task does not pick again, and starts that task of that repo. A
-   launch that T3 refuses, or that throws, puts the offer back for the rest
-   of the turn, but not the approval: the operator's new "Start on <host>"
-   answer to the same question allows one retry. With `dispatch.auto`, the hook
+   launch that T3 refuses, or that throws before it reaches T3, puts the
+   offer back for the rest of the turn, but not the approval: every
+   `--dispatch` run uses up the approval of its task, the operator's typed
+   one too, so only the operator's new "Start on <host>" answer to the
+   same question allows one retry. An approval of another task stays: a
+   model's run uses up the approval that named its task when `takeGoToken`
+   read it (`usesPick`), and the operator's `--dispatch` one that names its
+   task when the run starts. Both compare the bare slug, as the claim does
+   (`sameSlug`), so `kid@<key>` uses up an approval saved as `kid`. A `t3_thread_launch` call that throws, as on a
+   timeout, or whose answer is no error but holds no JSON object, is
+   `unanswered` (`callT3`): its thread may have started. `launchOn`, which
+   every task launch goes through (the offer, `dispatch.auto`, `--on` and a
+   parent run's children), then marks the launch in
+   `ledger-t3.launchUnconfirmed`, by `<slug>@<key>`, with the machine,
+   project, host and title, and `at`, the time the clock gave just before
+   the call, and its text says the thread may have started. That holds
+   when the clear of the pass after it fails too. `noteLaunch` writes the
+   mark in memory first (`unconfirmedHere`), with no await, then in state,
+   and `earlierLaunch` reads both, so a write in state that throws or
+   misses on each try still has the next start in the session look. A
+   reload of the module ends the marks in memory and leaves those in
+   state. Within one event, a read
+   may give the marks as an earlier read of that event found them, so a
+   launch of another task may have marked its own since: `noteLaunch`
+   writes with `ifVersion`, and on a miss reads again and retries, up to
+   `MARK_TRIES`; the read after a miss gives the marks as they stand. The
+   mark outlives the turn and any new offer. It is this
+   session's state by design: a start of the task from another session is
+   guarded by the ledger's own claim on the task. Before any later launch
+   of the target, `launchOn` asks `findT3Thread` in `t3.ts` for the thread
+   titled exactly the slug in that project on that machine. So does each
+   path of `takeGoStart` that lets the task start here (`startHereStop`):
+   `--here`, an `--on` that names this machine, the session's own task, a
+   pick of this machine, a task not in the backlog, no T3 links, and a
+   `--new-thread` run outside T3. It takes the marks of the slug, as a
+   target here may name no repo, so a mark of the slug in another repo may
+   stop the start too. A take-over looks for none: it is the operator's
+   own choice to take the task from whatever holds it, and the model's
+   take-over needs the operator's pick. The lookup is
+   `t3_thread_list` with `titleContains`, page by page, up to
+   `MAX_THREAD_PAGES`. A thread T3 stamps as made before `at`, less
+   `CLOCK_MARGIN_MS` (5 minutes, as in `tools/ledger/t3-client.ts`) for the
+   clock of that machine, is another, older thread and does not count. One
+   with no time T3 gives, one with no id or link, and, for a mark the clock
+   gave no time for, any thread of that title counts, so that no doubt
+   leads to a second launch. A thread found stands for the launch: the text
+   names it, nothing is launched or started here, and the mark ends. When
+   none is found, the launch or the start goes on, and a launch that T3
+   confirms ends the mark, as does a
+   start here that `ledger task start` confirms as started or in place,
+   and one that `ledger go` claims for this session, which the ledger
+   mod's arm of the go shows (`endLaunchMarks`): from then on the ledger's
+   own claim on the task guards it. The arm names no repo, so a mark of the
+   slug in another repo ends too. A `ledger go` that hands the task to a
+   new work thread writes no arm, so its mark stays, and a later start
+   looks once more. A
+   list that fails, answers with no `nextCursor`, runs past the bound, or
+   lists a thread whose title cannot be read, which may be that thread,
+   launches and starts nothing and keeps the mark: only a `nextCursor` of
+   null ends the list. So does a start here that cannot read the marks.
+   The text (`threadCheckFailedMessage`) says that each later start of the
+   task in the session, but a take-over, checks again, has the operator
+   look in T3 for the thread, and says that the check is this session's
+   own, so a /ledger:go of the task in another T3 thread makes none. With
+   `dispatch.auto`, the hook
    launches at once. A `t3_thread_launch` that the model calls itself goes
    through the `t3_thread_launch` hook. The send guard (LLP 0004) refuses
    any model launch whose first line is a start command, so the model's own
    launch of `/ledger:go <slug>@<key> --here` is refused, also after a pick;
-   only the add-on's own launch, which it marks before it calls the tool,
-   passes. `ownLaunchRefusal` checks the pick and uses nothing up, so the
+   only the add-on's own launch passes. Before it calls the tool, the
+   add-on opens a pass in memory and writes it to `ledger-t3.selfLaunch`,
+   with the session, the machine, the project, the thread's title and the
+   target. `takeSelfLaunch` lets a launch through only when a pass in
+   memory and the value in state, as hooks on its write left it, name all
+   five, so a launch of the same message into another project, or with
+   another title, is refused. It uses the
+   pass in memory up with no await between the check and the removal: the
+   engine runs the hook inside the launch's own call, so it cannot wait on
+   the launcher, and two hook calls at once could each read the value in
+   state before either cleared it. With no pass in memory, a value left in
+   state lets nothing by, so a clear of it that fails is reported only for
+   a launch that went through. `ownLaunchRefusal` checks the pick and uses nothing up, so the
    approval stays for `/ledger:go <slug> --dispatch`, which finds or sets up
    the project at the pick's `setup` root and launches from code. The approval records
    `setupOn` with the host when the operator's answer approves the pick: a
@@ -850,8 +943,8 @@ core's `needsOperatorArgs` writes `ledger.goStart` with phase `stopped`.
 `takeGoStart` stores the stop as `ledger-t3.hereNeedsOperator` and names
 the retry, so go.md's arguments get a `retry: /ledger:go <slug> --here`
 line. The operator's "I fixed it" answer in the next question box approves
-that retry once (`fixedHere`). Each `/ledger:go` run first clears
-`hereNeedsOperator`, so only the stop of the latest run counts. At the end
+that retry once (`fixedHere`). Each `/ledger:go` run that claims its task
+first clears `hereNeedsOperator`, so only the stop of the latest run counts. At the end
 of each turn of the main session, the add-on clears `dispatchOffer`,
 `dispatchApproved` and `hereNeedsOperator` (`forgetPicks`). The core then
 clears the other picks and marks of the turn: `takeOverApproved`,
@@ -955,8 +1048,10 @@ drops it at the turn's end. Each `/ledger:quick` drops the offer of an
 earlier one first, so an answer to the earlier question launches nothing.
 The `t3_thread_launch` hook passes a message
 whose first line is the quick-work line only as the add-on's own launch of
-that exact message (`takeSelfLaunch`), never from a subagent. It checks no
-other free-text launch.
+that exact message on the same machine, into the same project and with the
+same title (`takeSelfLaunch`), never from a subagent. It checks no other free-text
+launch. A quick launch that T3 gave no answer to says its thread may have
+started; it is not marked, and the next one looks for nothing.
 
 `offlineHosts` in `dispatch.ts` gives the hosts whose environment a fresh live
 file lists as not reachable. `listView` in `tools/ledger/views.ts` and

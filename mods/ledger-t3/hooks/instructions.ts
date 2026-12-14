@@ -303,6 +303,36 @@ export const notStartedHereMessage = (target: string, start: Extract<TaskStart, 
 export const launchFailedMessage = (slug: string, host: string, error: string): string =>
   `Could not start ${slug} on ${host}. ${sentence(error)} No new T3 thread was opened. Nothing was started.`
 
+/** A launch on `host` that T3 gave no answer to, as when the call timed out: its thread may run all the same. */
+export const launchUnansweredMessage = (slug: string, host: string, error: string): string =>
+  `T3 gave no answer to the launch of ${slug} on ${host}. ${sentence(error)} A new T3 thread for ${slug} may have started there.`
+
+/** Said after a launch T3 gave no answer to, while `target` is marked so that its next launch looks for that thread. */
+export const retryLooksNote = (target: string, title: string, host: string): string =>
+  `The next launch of ${target} first looks on ${host} for a T3 thread titled ${title}, and starts no second one if it finds it.`
+
+/** Said after a launch T3 gave no answer to, when the mark that makes the next launch look for its thread was not written. */
+export const lookFirstNote = (slug: string): string => `Look for that thread in T3 before you start ${slug} again.`
+
+/** A retry that found the thread of the launch T3 gave no answer to. */
+export const launchFoundMessage = (task: DispatchTask, host: string, thread: string, from?: string): string =>
+  `The earlier launch of ${task.slug} on ${host} did start a T3 thread, so no second one was opened. ${launchedMessage(task, host, thread, from)}`
+
+/** A start here that found the thread of the launch of `target` on `host` that T3 gave no answer to. */
+export const earlierThreadMessage = (target: string, host: string, thread: string): string =>
+  `The earlier launch of ${target} on ${host}, which T3 gave no answer to, did start a T3 thread for the task: ${thread}. So nothing was started here, and this session and its task are unchanged.`
+
+/** Where the lookup for the thread of a launch that T3 gave no answer to does not reach: the marks are this session's state. */
+const ownCheckNote = (target: string): string => `The check is this session's own, so /ledger:go ${target} in another T3 thread makes no such check.`
+
+/** A start or launch that could not check whether the launch of `target` that T3 gave no answer to started its thread. */
+export const threadCheckFailedMessage = (target: string, error: string, { host, title }: { host: string; title: string }): string =>
+  `Could not check whether the earlier launch of ${target} on ${host} started a T3 thread. ${sentence(error)} Nothing was started, so that no second thread opens. Each later start of ${target} in this session, but a take-over, checks again: if T3 lists that thread, the start names it and starts nothing; if T3 lists none, the start goes on. Tell the operator to look in T3 on ${host} for a thread titled ${title}. ${ownCheckNote(target)}`
+
+/** A start here of `target` that could not read this session's marks of launches that T3 gave no answer to. */
+export const marksUnreadMessage = (target: string, error: string): string =>
+  `Could not read this session's marks of launches that T3 gave no answer to, so a T3 thread of ${target} may run already. ${sentence(error)} Nothing was started, so that no second thread opens. Each later start of ${target} in this session, but a take-over, checks again. ${ownCheckNote(target)}`
+
 /** A start that exited 6, as ledger's startNeedsOperatorMessage words it for a start the prompt hook ran. */
 export const startNeedsOperatorMessage = (slug: string, host: string, error: string): string =>
   `Could not start ${slug} on ${host}. ${sentence(error)} Nothing was started. A person must act first, so do not start work on ${slug}, and do not run the start again on your own. Put that error in your reply and ask the operator what to do.`
@@ -335,6 +365,10 @@ export const machineCheckFailedMessage = (target: string, error: string): string
 
 export const goCheckFailedMessage = (error: string): string =>
   `Could not check this session's pick of a machine for /ledger:go. ${sentence(error)} Nothing was started.`
+
+/** A /ledger:go while another of the same task, run with the arguments `given`, is under way in this session. */
+export const goUnderWayMessage = (given: string): string =>
+  `Another ${`/ledger:go ${given}`.trimEnd()} is under way in this session, so this run started nothing. Wait for the answer of that run.`
 
 export const noDispatchOfferMessage = (target: string): string =>
   `This session offered no other machine for ${target}, so nothing was started. Run /ledger:go ${target} to pick one.`
@@ -411,6 +445,10 @@ export const isQuickQuestion = (asked: { question: string; options: readonly { l
 
 export const quickStartedMessage = (host: string, thread: string): string =>
   `Started the quick work on ${host} in a new T3 thread: ${thread}. It has no task, and this session is unchanged.`
+
+/** A launch of quick work on `host` that T3 gave no answer to, as when the call timed out: its thread may run all the same. */
+export const quickUnansweredMessage = (host: string, error: string): string =>
+  `T3 gave no answer to the launch of the quick work on ${host}. ${sentence(error)} A new T3 thread for it may have started there. Look for it in T3 before you start the quick work again.`
 
 export const quickNotStartedMessage = (why: string): string =>
   `Could not start the quick work in a new T3 thread. ${sentence(why)} No new T3 thread was opened. Nothing was started.`

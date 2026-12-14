@@ -968,3 +968,40 @@ test("a child's relayed /ledger:go retitles the parent's thread to its slug as s
 
   expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: epic`])
 })
+
+test('a child launch that T3 gave no answer to is marked: the next run of its parent finds the child\'s thread on mini, and launches no second one', plugins, async ($, on) => {
+  mock.clock(on, { now: Date.parse(NOW) })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  const machines: FakeMachines = { ...MACHINES, unansweredLaunch: { error: 'MCP error -32001: Request timed out', started: true }, titled: { 'env-mini': [] } }
+  const found = ['notes', 'note', '--task', 'epic', `launched c1 in thread thread-1@env-mini at ${NOW}`, '--json']
+  const replies = { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...treeRun(['c1']), ...picks('c1', false), ...noted(found) }
+  const w = world(on, replies, { cwd: MAIN, machines })
+
+  const first = await goEpic($, w, 'typed')
+  const again = await goEpic($, w, 'typed')
+
+  expect(first.prompt).toMatch(/may have started/)
+  expect(again.prompt).toContain('did start a T3 thread')
+  expect(w.t3Calls.filter(({ tool, args }) => tool === 't3_thread_list' && 'titleContains' in args)).toEqual([
+    { tool: 't3_thread_list', args: { environmentId: 'env-mini', projectId: 'p-mini', titleContains: 'c1' } },
+  ])
+  expect(noteCalls(w)).toEqual([found])
+  expect(w.launches).toHaveLength(1)
+})
+
+// A model's run uses up only the pick of its own task.
+
+test('a model-run /ledger:go <child> --dispatch that a parent run allowed keeps the pick of another task: the model\'s /ledger:go kid@<key> --here that a relay approved still starts kid', plugins, async ($, on) => {
+  const kid = `kid@${REPO_KEY}`
+  const goKid = ['go', kid, '--session', 'session-1', '--json']
+  const w = parentWorld(on, { ...treeRun(['c2']), ...picks('c2', true), ...noted(launchNote('c2', 'env-mini')), [goKid.join(' ')]: started('kid') })
+
+  await goEpic($, w, 'typed')
+  await $.prompt.submit({ text: `${RELAYED}\n/ledger:go ${kid} --here` })
+  await $.tool.call(goChild(`c2@${REPO_KEY} --dispatch`))
+  const here = await $.tool.call(goChild(`${kid} --here`))
+
+  expect(here.deny).toBeUndefined()
+  expect(goCalls(w)).toEqual([goKid])
+  expect(w.launches).toHaveLength(1)
+})

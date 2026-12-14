@@ -415,3 +415,44 @@ for (const agentId of ['a1', undefined]) {
     expect(direct).toEqual([])
   })
 }
+
+test('while the pass for the launch of quick work on mini stands, a model\'s T3 launch of the same message on mini into another project is refused', plugins, async ($, on) => {
+  const { w, direct } = guardWorld(on)
+  let message: unknown
+  let release = (): void => undefined
+  const released = new Promise<void>(resolve => (release = resolve))
+  const written = new Promise<void>(wrote => {
+    on('state.set', { plugin: 'ledger-t3', key: 'selfLaunch' }, async (_, e, next) => {
+      const set = await next(e)
+      if (e.value && 'message' in e.value) {
+        message = e.value.message
+        wrote()
+        await released
+      }
+      return set
+    })
+  })
+
+  const going = $.command.run(quick())
+  await written
+  const inOtherProject = await $.tool.call({ tool: T3_LAUNCH, environmentId: 'env-mini', projectId: 'p-other', title: 'quick', message })
+  release()
+  const { text } = await going
+
+  expect(inOtherProject.deny).toMatch(/Nothing was launched/)
+  expect(direct).toEqual([])
+  expect(text).toContain(launched.link)
+  expect(w.launches).toHaveLength(1)
+})
+
+test('a quick launch that T3 gives no answer to says a thread may have started, not that none was opened', plugins, async ($, on) => {
+  const t3 = machines({ launch: launched, unansweredLaunch: { error: 'MCP error -32001: Request timed out', started: true } })
+  world(on, { [LIVE]: wroteLive, [QUICK_PICK]: quickPicked(MINI, false) }, { cwd: CWD, machines: t3 })
+
+  const { text } = await $.command.run(quick())
+
+  expect(text).toContain('Request timed out')
+  expect(text).toMatch(/may have started/)
+  expect(text).not.toMatch(/No new T3 thread was opened/)
+  expect(text).not.toContain('Nothing was started')
+})

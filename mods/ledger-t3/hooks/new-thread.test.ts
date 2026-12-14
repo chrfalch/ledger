@@ -439,3 +439,22 @@ test('R1: /ledger:go of a task here from a folder outside any repo starts it wit
   expect(text).toContain('thread-9')
   expect(goCalls(w)).toEqual([])
 })
+
+test('a start here that ledger task start confirms ends the mark of an earlier launch of kid that T3 gave no answer to, so the next launch looks for no thread', plugins, async ($, on) => {
+  const t3 = machines({ launch: launched, unansweredLaunch: { error: 'MCP error -32001: Request timed out', started: false }, titled: { 'env-mini': [] } })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedMini(false), [START]: startedHere }, { cwd: CWD, machines: t3 })
+  const lookups = () => w.t3Calls.filter(({ tool, args }) => tool === 't3_thread_list' && 'titleContains' in args)
+
+  const unanswered = await $.command.run({ command: 'ledger:go', args: 'kid --new-thread' })
+  w.reply(PICK, pickedDesk(false))
+  const here = await $.command.run({ command: 'ledger:go', args: 'kid --new-thread' })
+  w.reply(PICK, pickedMini(false))
+  const later = await $.command.run({ command: 'ledger:go', args: 'kid --new-thread' })
+
+  expect(unanswered.text).toMatch(/may have started/)
+  expect(here.text).toContain('thread-9')
+  expect(startCalls(w)).toEqual([START.split(' ')])
+  expect(lookups()).toHaveLength(1)
+  expect(later.text).toContain(launched.link)
+  expect(w.launches).toEqual([MINI_LAUNCH, MINI_LAUNCH])
+})
