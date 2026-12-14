@@ -239,6 +239,9 @@ function slugOf(given: string): string {
   return ''
 }
 
+/** Whether `slug`, as a pick saved it, names the task of `target` by its slug, as the claim of a run does. */
+const sameSlug = (slug: string | undefined, target: string): boolean => slug !== undefined && slugOf(slug) === slugOf(target)
+
 /**
  * The arguments the ledger mod's /ledger:go gets, less the token, and the claim of its task, with the run that token
  * stands for, until endGoRun. While a run of the task is under way, a run starts nothing and touches no state. The model
@@ -289,7 +292,7 @@ async function tokenRun($: EngineInterface, args: string, { target, choice, from
   const passed = { args: withFrom(target, from), run: { target, by, ...resolved, ...(from === undefined ? {} : { from }) } }
   if (by === 'operator') return passed
   const { value: approved } = await $.state.get(dispatchApproved)
-  const modelPassed = approved?.slug === target ? { ...passed, run: { ...passed.run, usesPick: true as const } } : passed
+  const modelPassed = sameSlug(approved?.slug, target) ? { ...passed, run: { ...passed.run, usesPick: true as const } } : passed
   if (approved?.slug !== target || approved.token !== choice.token) {
     const offer = choice.token === DISPATCH ? await orchestratorOffer($, target) : undefined
     return offer === undefined ? { text: dispatchUnpickedMessage(target) } : { ...modelPassed, run: { ...modelPassed.run, environmentId: offer.pick.environmentId, task: offer.task } }
@@ -365,19 +368,21 @@ export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun
     const here = run.ownTask && !goRun.elsewhere
     const stop = here ? undefined : await startOn($, run, host).catch((error: unknown) => ({ text: launchFailedMessage(run.target, host, message(error)) }))
     if (stop !== undefined) return { ...run, stop }
+    const earlier = await startHereStop($, run)
+    if (earlier !== undefined) return { ...run, stop: earlier }
     hereRuns.add(goRun)
     await takeOffer($, run.sessionId, run.target)
-    const earlier = await startHereStop($, run)
-    return earlier === undefined ? run : { ...run, stop: earlier }
+    return run
   }
   const runsParent = goRun === undefined && !run.ownTask && !run.takeOver
   const parentRun = runsParent ? await (run.newThread ? refuseParent($, run) : runParent($, run)) : undefined
   if (parentRun !== undefined) return { ...run, stop: parentRun }
   const live = run.ownTask || run.takeOver ? undefined : await readLiveMachines($)
   if (goRun?.token === HERE) {
-    await takeOffer($, run.sessionId, run.target)
     const earlier = await startHereStop($, run)
-    return earlier === undefined ? run : { ...run, stop: earlier }
+    if (earlier !== undefined) return { ...run, stop: earlier }
+    await takeOffer($, run.sessionId, run.target)
+    return run
   }
   if (live !== undefined && 'error' in live) return { ...run, stop: { text: machineCheckFailedMessage(run.target, live.error) } }
   const stop = run.newThread ? await offerNewThread($, run, live) : live === undefined ? await startHereStop($, run) : await offerMachine($, run, live)
@@ -389,7 +394,9 @@ export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun
  * the thread of that launch when T3 lists it now, which ends the mark, or why the lookup failed. Undefined, to go on, when
  * none is marked or T3 lists no thread of it. The slug picks the marks, as a target here may name no repo, so a mark of
  * the slug in another repo may stop the start too. A take-over looks for none: it is the operator's own choice to take
- * the task from whatever holds it, and the model's take-over needs the operator's pick of it.
+ * the task from whatever holds it, and the model's take-over needs the operator's pick of it. A --here or --on run looks
+ * before it uses the offer up: a stop keeps the offer, and a read of the offer that throws, after which the ledger mod
+ * starts the task here, comes after the lookup.
  */
 async function startHereStop($: EngineInterface, { target, takeOver }: StartRun): Promise<Stop | undefined> {
   if (takeOver) return undefined
@@ -446,7 +453,7 @@ async function offerNewThread($: EngineInterface, run: StartRun, live: LiveMachi
  */
 async function usePick($: EngineInterface, { by, target, usesPick }: GoRun): Promise<string | undefined> {
   try {
-    const named = by === 'model' ? usesPick === true : (await $.state.get(dispatchApproved)).value?.slug === target
+    const named = by === 'model' ? usesPick === true : sameSlug((await $.state.get(dispatchApproved)).value?.slug, target)
     if (named) await $.state.set(dispatchApproved, null)
     return undefined
   } catch (error) {
@@ -520,6 +527,19 @@ async function earlierLaunch($: EngineInterface, matches: (target: string) => bo
  * module ends these, and leaves the marks in state.
  */
 const unconfirmedHere = new Map<string, Unconfirmed>()
+
+/**
+ * Ends the mark of each launch of a task of `slug` that T3 gave no answer to, once `ledger go` claimed the task for this
+ * session, as the ledger mod's arm of the go shows: from then on the ledger's own claim on the task guards it, as it
+ * guards a start from another session. The arm names no repo, so a mark of the slug in another repo ends too. A mark
+ * that cannot be read or ended stays, and costs a later start one lookup.
+ */
+export async function endLaunchMarks($: EngineInterface, slug: string): Promise<void> {
+  const stored = await $.state.get(launchUnconfirmed).then(({ value }) => Object.keys(value ?? {}), () => [])
+  for (const target of new Set([...stored, ...unconfirmedHere.keys()])) {
+    if (sameSlug(slug, target)) await noteLaunch($, target, { launched: true })
+  }
+}
 
 /** How many times a write of the marks that another write beat is tried again, on the marks as they stand then. */
 const MARK_TRIES = 5

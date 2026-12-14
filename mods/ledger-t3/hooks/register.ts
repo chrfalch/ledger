@@ -8,6 +8,7 @@ import {
   approveRelayedHere,
   dropApproval,
   endGoRun,
+  endLaunchMarks,
   forgetPicks,
   goRunOf,
   holdsStartId,
@@ -598,6 +599,7 @@ export const register: Register = on => {
     const written = await next(e)
     // ledger go claimed the task for this session; go.md has yet to make a new one.
     if (arm?.mode === 'go' && !('isNew' in arm)) {
+      await endLaunchMarks($, arm.slug)
       await drainsEnded($)
       await dropQueuedSettlesHere($)
       await unsettleT3Thread($)

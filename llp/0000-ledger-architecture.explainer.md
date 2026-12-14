@@ -716,8 +716,9 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    When the live file cannot be written or the pick fails, `takeGoStart`
    stops /ledger:go with a message that offers a retry or `--here`. When T3
    cannot list the links, go starts the task here.
-   A `--here` run uses the offer up and starts here, after the lookup for
-   an earlier launch's thread below. A `--dispatch` run
+   A `--here` run first looks for an earlier launch's thread, as below;
+   only a run that goes on uses the offer up and starts here, so a stop
+   keeps the offer. A `--dispatch` run
    stops with the text of the launch. Two runs of one task at once could
    each read the approval and the offer before either uses them up, and
    each launch. So `takeGoToken` claims the task of every /ledger:go,
@@ -782,7 +783,8 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    same question allows one retry. An approval of another task stays: a
    model's run uses up the approval that named its task when `takeGoToken`
    read it (`usesPick`), and the operator's `--dispatch` one that names its
-   task when the run starts. A `t3_thread_launch` call that throws, as on a
+   task when the run starts. Both compare the bare slug, as the claim does
+   (`sameSlug`), so `kid@<key>` uses up an approval saved as `kid`. A `t3_thread_launch` call that throws, as on a
    timeout, or whose answer is no error but holds no JSON object, is
    `unanswered` (`callT3`): its thread may have started. `launchOn`, which
    every task launch goes through (the offer, `dispatch.auto`, `--on` and a
@@ -823,7 +825,13 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    names it, nothing is launched or started here, and the mark ends. When
    none is found, the launch or the start goes on, and a launch that T3
    confirms ends the mark, as does a
-   start here that `ledger task start` confirms as started or in place. A
+   start here that `ledger task start` confirms as started or in place,
+   and one that `ledger go` claims for this session, which the ledger
+   mod's arm of the go shows (`endLaunchMarks`): from then on the ledger's
+   own claim on the task guards it. The arm names no repo, so a mark of the
+   slug in another repo ends too. A `ledger go` that hands the task to a
+   new work thread writes no arm, so its mark stays, and a later start
+   looks once more. A
    list that fails, answers with no `nextCursor`, runs past the bound, or
    lists a thread whose title cannot be read, which may be that thread,
    launches and starts nothing and keeps the mark: only a `nextCursor` of
