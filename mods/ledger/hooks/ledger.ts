@@ -363,3 +363,41 @@ const MAILBOX_LINE = new RegExp(`(?:^|\\n)#mailbox:(${SEND_ID})$`)
 export const mailboxReceipt = (text: string): string | undefined => MAILBOX_LINE.exec(text.trimEnd())?.[1]
 
 export const secondDeliveryMessage = (id: string): string => `Ledger dropped a second delivery of mailbox message ${id}.`
+
+/** The form of a move id, MOVE_ID of tools/ledger/mailbox.ts. */
+export const MOVE_ID = 'move-[0-9a-f]{20}'
+
+/** A slug a stored ledger may carry, READABLE_SLUG of tools/ledger/format.ts. */
+export const READABLE_SLUG = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
+
+const KEY_HOST = /^(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*|\[[0-9A-Fa-f:.]+\])(?::\d+)?$/
+
+/** A repo key as the store takes one, isRepoKeyShape of tools/ledger/format.ts: so the CLI never reads a key of a move line as a relative path. */
+export function isRepoKeyShape(key: string): boolean {
+  const [host, ...folders] = key.split('/')
+  return folders.length > 0 && !key.includes('\\') && (host === '' || KEY_HOST.test(host)) && folders.every(folder => folder !== '' && folder !== '.' && folder !== '..')
+}
+
+/** The fields of `ledger task move --request --json` for a move that the model is told of. */
+export type MovedByRequest = { to: string; request: { state: 'moved' | 'unsynced'; published: string } }
+
+/** What `ledger task move --request` did, for the model in the thread that got the move line. */
+export const movedMessage = (name: string, id: string, { to, request: { state, published } }: MovedByRequest): string =>
+  [
+    `Ledger moved ${name} to ${to} in code, for the move request ${id} that another machine sent.`,
+    ...(state === 'unsynced' ? [`The ledger store did not sync, so ${to} sees the move only once it does: run ledger store sync.`] : []),
+    ...(published === 'pushed'
+      ? []
+      : published === 'kept'
+        ? ['Its outcome could not be pushed now, so it waits in the store clone for the next sync.']
+        : [`Its outcome is not on the remote (${published}), so the machine that asked may report the move as unknown.`]),
+    `Do not run ledger task move yourself, and do no more work on ${name} here: it belongs to ${to} now.`,
+  ].join('\n')
+
+/** For a refusal ledger wrote as the request's result, so the machine that asked gets it. */
+export const notMovedMessage = (name: string, id: string, said: string): string =>
+  `Ledger ran the move request ${id} in code, and ${name} was not moved. The refusal goes back to the machine that asked:\n${said}\nDo not run ledger task move yourself.`
+
+/** For every other end of the run, as a timeout: the task may have moved, and no outcome may reach the machine that asked. */
+export const unknownMoveMessage = (name: string, id: string, said: string): string =>
+  `Ledger ran the move request ${id} in code, and its outcome is unknown: ${name} may have moved or may still be here, and the machine that asked may get no clear answer. What ledger said:\n${said}\nDo not run ledger task move yourself. Tell the operator.`

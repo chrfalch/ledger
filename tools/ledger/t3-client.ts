@@ -151,6 +151,12 @@ const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\
 /** The hints T3 may add to a thread it did not find (`threadNotFound`, apps/server/src/mcp/threadAccess.ts:113-128). */
 const NOT_FOUND_HINTS = '( Did you mean `[^`]+`\\?)?( Thread ids belong to one environment: for a thread on a linked one, find it with `t3_environment_links` and pass its `environmentId` to a tool that takes one\\.)?';
 
+/** T3's refusal of a send to `thread`, which it does not know (apps/server/src/mcp/threadAccess.ts:336-341 and 350-354). */
+const notFound = (thread: string): RegExp => new RegExp(`^(The thread|Thread ${escaped(thread)}) was not found\\.${NOT_FOUND_HINTS}$`);
+
+/** Whether `error`, the error of a `failed` delivery to `thread`, says T3 has no such thread. */
+export const isThreadNotFound = (thread: string, error: string): boolean => notFound(thread).test(error);
+
 /**
  * The stderr, but for its trailing newlines, with which `t3 thread send` exits 1 when it provably delivered nothing to
  * `thread`: the CLI stopped before it called a tool, or the server refused the call before it dispatched anything. Each
@@ -169,7 +175,7 @@ function refusals(thread: string): RegExp[] {
     /^The server refused the arguments: .*$/,
     // t3_pending_request's readThread and t3_thread_send's loadTargetThread, before any dispatch:
     // apps/server/src/mcp/threadAccess.ts:336-341 and 350-354, OrchestratorMcpService.ts:1620-1634
-    new RegExp(`^(The thread|Thread ${id}) was not found\\.${NOT_FOUND_HINTS}$`),
+    notFound(thread),
     // The caller's access, checked before the tool runs: McpToolAccess.ts:124-135, threadAccess.ts:168-176,
     // OrchestratorMcpService.ts:1538-1546
     /^This tool changes the environment, and this MCP client was approved for read-only access\.$/,

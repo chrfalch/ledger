@@ -542,7 +542,7 @@ test('a push whose reply is lost has landed only when the tip still holds the re
     `mkdir -p "${other}/results/host-b"`,
     `cp "${text}" "${other}/results/host-b/st-1.json"`,
     `"$REAL_GIT" -C "${other}" add -A -f`,
-    `"$REAL_GIT" -C "${other}" commit --quiet --no-verify -m theirs`,
+    `"$REAL_GIT" -C "${other}" -c user.name=test -c user.email=test@example.com commit --quiet --no-verify -m theirs`,
     `"$REAL_GIT" -C "${other}" push --quiet --no-verify "${bare}" HEAD:refs/heads/main`,
   ].join(' && ');
   const lost = wrapPushes(b, `[ -e "${mark}" ] || { touch "${mark}"; "$REAL_GIT" "$@" || exit 1; ${after}; exit 1; }`);
@@ -597,7 +597,7 @@ function otherWritesOnTip(bare: string, other: string, file: string, at: string)
     `mkdir -p "${path.dirname(path.join(other, at))}"`,
     `cp "${file}" "${path.join(other, at)}"`,
     `"$REAL_GIT" -C "${other}" add -A -f`,
-    `"$REAL_GIT" -C "${other}" commit --quiet --no-verify -m theirs`,
+    `"$REAL_GIT" -C "${other}" -c user.name=test -c user.email=test@example.com commit --quiet --no-verify -m theirs`,
     `"$REAL_GIT" -C "${other}" push --quiet --no-verify "${bare}" HEAD:refs/heads/main`,
   ].join(' && ');
 }

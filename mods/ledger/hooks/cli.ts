@@ -79,11 +79,15 @@ const isClaim = (value: unknown): value is Claim =>
  * live claim of another session that made the command refuse; `needsOperator` says a person must act before it can work;
  * `task: null` says the folder has no task.
  */
-export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string; exitCode?: number; held?: Claim; needsOperator?: true; task?: null }
+export type Answer<T> = ({ ok: true } & T) | { ok: false; error: string; exitCode?: number; held?: Claim; needsOperator?: true; task?: null; code?: string }
 
-/** Runs `ledger <args> --json`. Its fields are pinned by tests/ledger-core-json.test.ts, so they are read as `T` without a check. */
+/**
+ * Runs `ledger <args> --json`, with --json before a `--` in `args`, after which every word is an argument. Its fields
+ * are pinned by tests/ledger-core-json.test.ts, so they are read as `T` without a check.
+ */
 export async function ledgerJson<T>($: EngineInterface, args: string[], timeoutMs?: number): Promise<Answer<T>> {
-  const ran = await run($, [...args, '--json'], timeoutMs)
+  const end = args.indexOf('--')
+  const ran = await run($, end < 0 ? [...args, '--json'] : [...args.slice(0, end), '--json', ...args.slice(end)], timeoutMs)
   if ('error' in ran) return { ok: false, error: ran.error }
   let answer: unknown
   try {
@@ -101,6 +105,7 @@ export async function ledgerJson<T>($: EngineInterface, args: string[], timeoutM
     ...('held' in answer && isClaim(answer.held) ? { held: answer.held } : {}),
     ...('needsOperator' in answer && answer.needsOperator === true ? { needsOperator: true } : {}),
     ...('task' in answer && answer.task === null ? { task: null } : {}),
+    ...('code' in answer && typeof answer.code === 'string' ? { code: answer.code } : {}),
   }
 }
 

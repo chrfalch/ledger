@@ -28,7 +28,7 @@ import { KINDS, STAGES } from './kinds.js';
 import { hostsText, listedHosts } from './hosts.js';
 import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type PaintLabels } from './labels.js';
 import { limitLockWaits } from './lock.js';
-import { pickUpSends, pickUpStarts, serveMailbox } from './mailbox-pickup.js';
+import { pickUpMoves, pickUpSends, pickUpStarts, serveMailbox } from './mailbox-pickup.js';
 import { receiveMailboxMessage } from './mailbox-receipt.js';
 import { reportRequests } from './mailbox-report.js';
 import { republishRequests } from './mailbox-requester.js';
@@ -48,6 +48,7 @@ import { isFolderName, messageOf, migrateRepoIds } from './migrate-repo-ids.js';
 import { checkModels, driftText, listModels, modelsRoot, modelsText, readRegistry, type Drift } from './models-cmd.js';
 import { updateModels, updateText, type ModelsChange } from './models-update.js';
 import { moveTarget, moveTask, moveText } from './move.js';
+import { moveByRequest, moveByRequestText } from './move-request.js';
 import { pendingMoves, pendingText } from './pending.js';
 import { repairStore, SEARCH_DEPTH, type RepairContext } from './repair.js';
 import { readPace, reportText, reportWindow, routingReport } from './report.js';
@@ -968,9 +969,17 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       'Hand an active task to another machine: push its branch to origin, then name that machine as its host with a "- moved:" line under ## Location, and leave a note. Run it on the machine the task is on; its worktree must have no uncommitted or untracked files. Then ledger go <slug> on the other machine makes the worktree there from the pushed branch and takes the claim over.',
     )
     .argument('<slug>', 'the task in this repo, or <slug>@<path> for the repo at <path>')
-    .requiredOption('--to <host>', 'the host label of the other machine, as ledger hosts lists it')
+    .option('--to <host>', 'the host label of the other machine, as ledger hosts lists it; needed unless --request names it')
+    .option(
+      '--request <id>',
+      'move only for the move request <id> in the store: one for this task and this machine that ledger serve here claimed as delivering. It moves the task to the machine the request names, which --to, when given, must match; <slug>@<key> also names the task by its repo key. It runs at most once for an id: a run that finds a move begun with no outcome written moves nothing, and fails as unknown. A request past its deadline, a task another session than --session holds live, and any other refusal of the move write the result refused with the reason; a move writes moved, or unsynced when the store did not sync it. A result that cannot be pushed now waits in the store clone for the next sync. Nothing is moved while this machine writes no mailbox records. The prompt hook runs it for a delivered move line',
+    )
+    .option('--session <id>', 'with --request: the session that runs it, whose own live claim does not refuse the move; by default the one CLAUDE_CODE_SESSION_ID names')
     .option('--json', JSON_HELP)
-    .action((slug: string, { to }: { to: string }) => show(moveTask(context, slug, to), moveText));
+    .action((slug: string, { to, request, session }: { to?: string; request?: string; session?: string }) => {
+      if (request !== undefined) return show(moveByRequest(context, slug, request, { to, session }), moveByRequestText);
+      show(moveTask(context, slug, to ?? fail(`Name the machine to move ${slug} to: --to <host>.`)), moveText);
+    });
   taskGroup
     .command('edit')
     .description('Change the goal or the kind of a task that is not retired. A value the task has already writes nothing.')
@@ -1703,7 +1712,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   mailbox
     .command('pickup')
     .description(
-      'Carry out each start or send request for this machine that has no final result yet, as of the last pull: check it; for a start, add its project to T3 and open its thread at most once; for a send, deliver its message at most once in each attempt, and try a refused one again, up to 3 attempts. Then write and push its result. With git storage and "mailboxWriters" on only; otherwise it writes, starts and sends nothing. ledger serve runs it after each pull.',
+      'Carry out each start, send or move request for this machine that has no final result yet, as of the last pull: check it; for a start, add its project to T3 and open its thread at most once; for a send, deliver its message at most once in each attempt, and try a refused one again, up to 3 attempts; for a move, push a delivering claim, then deliver its move line once to the task\'s thread, or to a new thread in its project when the task has none or T3 does not know it. Then write and push its result; a move\'s outcome is written by ledger task move --request. With git storage and "mailboxWriters" on only; otherwise it writes, starts and sends nothing. ledger serve runs it after each pull.',
     )
     .option('--json', 'print one JSON object: {"ok":true,"picked":[...]}, each with "id", "from", "text", and "wrote" and "published", or "left"')
     .action(() => {
@@ -1713,7 +1722,8 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         return json ? printJson({ picked: [], none }) : print(none);
       }
       const sends = pickUpSends(context, { t3: t3Client });
-      const picked = [...starts, ...(Array.isArray(sends) ? sends : [])];
+      const moves = pickUpMoves(context, { t3: t3Client });
+      const picked = [...starts, ...(Array.isArray(sends) ? sends : []), ...(Array.isArray(moves) ? moves : [])];
       if (json) printJson({ picked });
       else picked.forEach(({ text }) => print(text));
     });

@@ -94,12 +94,15 @@ function removal(file: string, why: string, remove: () => Removed | Off | Unsupp
 
 /**
  * Whether anything `history` logs can have reached t3 or the remote: an attempt not dropped, a send attempt that was
- * sending or whose claim push may have landed, or a request push that was tried and not refused. A refusal is logged
+ * sending or whose claim push may have landed, a request push that was tried and not refused, or a move begun. A refusal is logged
  * only while no earlier try can have landed, and a new request is logged after it before any other try. Such a log is
  * the only durable guard against a second launch or delivery of its id, so it is kept for good.
  */
-const mayHaveReachedOut = ({ attempts, sends = [], requestPushTried }: LaunchHistory, request: LoggedRequest | undefined): boolean =>
-  (requestPushTried === true && request?.push !== 'refused') || attempts.some(({ dropped }) => dropped !== true) || sends.some(({ sending, claimInDoubt }) => sending === true || claimInDoubt === true);
+const mayHaveReachedOut = ({ attempts, sends = [], requestPushTried, moveBegun }: LaunchHistory, request: LoggedRequest | undefined): boolean =>
+  (requestPushTried === true && request?.push !== 'refused') ||
+  moveBegun !== undefined ||
+  attempts.some(({ dropped }) => dropped !== true) ||
+  sends.some(({ sending, claimInDoubt }) => sending === true || claimInDoubt === true);
 
 function tidyLaunchLogs(context: StoreContext, now: Date): string[] {
   const { home } = context.paths;

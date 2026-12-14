@@ -1,8 +1,8 @@
-// @ref LLP 0004 "Pickup", "At most once per start id", "Sends" and "Trust": the target's ledger serve carries out the
-// start and send requests that name this machine.
+// @ref LLP 0004 "Pickup", "At most once per start id", "Sends", "Trust" and "Moving an active task": the target's ledger
+// serve carries out the start, send and move requests that name this machine.
 import { fail, Failure } from './failure.js';
 import type { Start } from './format.js';
-import { CLAIM_MARGIN_MS, isClaim, isFinal, resultFor, timeLeft, tooLate, type MailboxRequest, type MailboxResult, type ResultState, type SendRequest, type StartRequest } from './mailbox.js';
+import { CLAIM_MARGIN_MS, isClaim, isFinal, moveLine, resultFor, timeLeft, tooLate, type MailboxRequest, type MailboxResult, type MoveRequest, type ResultState, type SendRequest, type StartRequest } from './mailbox.js';
 import { messageSha256, withLaunchLog, type LaunchAttempt, type LaunchLog } from './mailbox-local.js';
 import { claim, noMailboxWriter, onRemoteTip, pushResult, remoteResultOf, requestsFor, resultOf, withdrawnRequest, type Off, type Over, type Published, type TipReader, type Unsupported } from './mailbox-store.js';
 import { samePath } from './paths.js';
@@ -14,6 +14,7 @@ import type { LedgerStore } from './store.js';
 import { holdsTask, isThisMachine, RELAUNCH_MS } from './start-reservation.js';
 import { checkoutOf, startLine } from './start-task.js';
 import { syncLedgers } from './sync.js';
+import { isThreadNotFound } from './t3-client.js';
 import type * as t3Client from './t3-client.js';
 import { findTasks, keyOf, type Task } from './tasks.js';
 import { setThisHostMailbox, thisLedgerCommit } from './this-host.js';
@@ -48,6 +49,11 @@ type Picking<R extends MailboxRequest> = { context: Context; host: string; reque
 type Job = Picking<StartRequest> & { t3: PickupT3 };
 
 type SendJob = Picking<SendRequest> & { t3: SendT3 };
+
+/** The t3 calls a move's pickup makes: the delivery to the task's thread, and a new thread in its project instead; tests give fakes. */
+export type MoveT3 = Pick<typeof t3Client, 'deliverMessage' | 'startThread' | 'addProject'>;
+
+type MoveJob = Picking<MoveRequest> & { t3: MoveT3 };
 
 /**
  * Runs `pick` on each request that names this machine, as last pulled; `pick` gives undefined for a request it leaves
@@ -94,6 +100,17 @@ export function pickUpStarts(context: Context, { t3 }: { t3: PickupT3 }): Picked
  */
 export function pickUpSends(context: Context, { t3 }: { t3: SendT3 }): Picked[] | Off | Unsupported {
   return pickUpEach(context, ({ request, ...picking }) => (request.kind === 'send' ? pickUpSend({ ...picking, request, t3 }) : undefined));
+}
+
+/**
+ * Picks up each move request for this machine that has no result. A move for a task not active here is denied, and one
+ * too close to its deadline expires; any other is logged, claimed as delivering, and its move line delivered at most
+ * once. A move with a result, or an attempt in its log, is never delivered again: after the claim only ledger task move
+ * on this machine writes its outcome, and a delivery that failed leaves the claim for the requester to report. Writes
+ * nothing, and delivers nothing, unless this machine writes mailbox records.
+ */
+export function pickUpMoves(context: Context, { t3 }: { t3: MoveT3 }): Picked[] | Off | Unsupported {
+  return pickUpEach(context, ({ request, ...picking }) => (request.kind === 'move' ? pickUpMove({ ...picking, request, t3 }) : undefined));
 }
 
 function pickUp(job: Job): Picked | undefined {
@@ -358,6 +375,68 @@ function pickedSend(request: SendRequest, delivered: DeliveredSend): Picked | un
     }
   }
 }
+
+function pickUpMove(job: MoveJob): Picked | undefined {
+  const { context, request } = job;
+  const done = withLaunchLog(context.paths.home, request.id, (log): Picked | undefined => {
+    // Under the lock, so what a pickup of another process wrote before it let go is seen.
+    const stored = storedResult(job);
+    if (typeof stored === 'string') return left(request, stored);
+    if (stored !== undefined || log.read().attempts.some(isLogged)) return undefined;
+    return deliverMove(job, log);
+  });
+  return done === 'busy' ? undefined : done.value;
+}
+
+/**
+ * "Trust", the deadline, then a new attempt: logged first, then claimed on a tip that still holds the request, then
+ * delivered as the one move line to the task's thread; where the task has no thread, or T3 has no such thread, a new
+ * thread in the task's project gets the line instead. Without a claim that landed it delivers nothing.
+ */
+function deliverMove(job: MoveJob, log: LaunchLog): Picked {
+  const { request, host } = job;
+  // A move delivered earlier in this pickup may have handed the task on since the tasks were read.
+  job.reread();
+  const task = activeHere(job);
+  if (task === undefined) return write(job, 'denied', { check: 'task', reason: `${request.task.slug}@${request.task.repo} is no task active on ${host}` }, 'none');
+  if (timeLeft(request) < CLAIM_MARGIN_MS) return write(job, 'expired', { reason: tooLate(request) }, 'none');
+  const line = moveLine(task.slug, keyOf(task), request.id);
+  // The time of an attempt names it in the log, so a new one never shares the time of one logged before it.
+  const attempt = new Date(Math.max(runClock().now().getTime(), ...log.read().attempts.map(({ attempt: began }) => Date.parse(began) + 1))).toISOString();
+  log.recordAttempt(attempt);
+  const taken = claim(job.context, resultFor(job, 'delivering', { at: attempt }), { request });
+  if (taken.kind !== 'claimed') {
+    // A claim in doubt may be on the remote, so its attempt stays logged, and the move is never delivered.
+    if (taken.kind !== 'unknown') log.recordDropped(attempt);
+    if (taken.kind === 'taken') return left(request, `another result for it is on the remote${taken.result === undefined ? '' : `, ${taken.result.state}`}`);
+    return left(request, `its claim did not land: ${'reason' in taken ? taken.reason : `the mailbox is ${taken.kind}`}`);
+  }
+  const { thread } = task.ledger.location;
+  let gone = `${task.slug} has no thread`;
+  if (thread !== undefined) {
+    const sent = job.t3.deliverMessage(thread, line);
+    if (sent.kind === 'sent' && sent.delivery !== 'answered') return delivering(request, `delivered to thread ${thread}`);
+    if (sent.kind === 'unknown') return delivering(request, `the delivery to thread ${thread} may not have arrived, so the claim stays: ${sent.reason}`);
+    if (sent.kind === 'failed' && !isThreadNotFound(thread, sent.error)) return delivering(request, `the delivery to thread ${thread} failed, so the claim stays: ${sent.error}`);
+    // An answer to a waiting question reaches no prompt hook, so the line has to arrive as a prompt elsewhere.
+    gone = sent.kind === 'sent' ? `thread ${thread} took the move line as the answer to the one question it waited on` : `T3 has no thread ${thread}`;
+  }
+  const root = task.main;
+  if (root === undefined) return delivering(request, `${gone}, and no checkout of it is known to open a thread in, so the claim stays`);
+  const added = job.t3.addProject(root);
+  if (added.kind !== 'added') return delivering(request, `${gone}, and the project of ${root} could not be added, so the claim stays: ${t3Problem(added)}`);
+  const started = job.t3.startThread(root, line, { idempotencyKey: request.id });
+  if (started.kind !== 'started') return delivering(request, `${gone}, and t3 gave no thread id back for a new one, so the claim stays: ${t3Problem(started)}`);
+  log.recordThread(attempt, started.threadId, started.projectId);
+  return delivering(request, `${gone}, so it opened thread ${started.threadId} in ${root}`);
+}
+
+/** The task of a move request, when it is active on this machine: its record names this machine, or no other. */
+const activeHere = ({ request: { task }, tasks }: MoveJob): Task | undefined =>
+  tasks().find((each) => each.place === 'active' && each.host === undefined && each.slug === task.slug && each.repoKeys.includes(task.repo));
+
+/** A move whose delivering claim landed, and what became of its delivery, which writes no result. */
+const delivering = ({ kind, id, from }: MoveRequest, detail: string): Picked => ({ id, from: from.host, wrote: 'delivering', published: 'pushed', text: `${kind} ${id} from ${from.host}: delivering, ${detail}` });
 
 /**
  * How ledger serve says in this machine's host record that it takes start requests: the ledger commit that serves them,

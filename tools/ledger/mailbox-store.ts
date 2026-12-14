@@ -526,11 +526,11 @@ export const acknowledgeMessage = (context: StoreContext, of: ParentMessage): Me
   pushMessage(context, { version: 1, id: ackId(of.id), kind: 'ack', task: of.task, parent: of.parent, of: of.id });
 
 /**
- * What a result may replace on the remote: no result, this host's claim, or either. A final result is never replaced, and
- * a result whose writer expects no claim, as a refusal does, never hides one. A send's outcome replaces only the
- * `sending` claim of its own attempt.
+ * What a result may replace on the remote: no result, this host's claim, or either; or only the one claim `claim`, for a
+ * writer that acts on that claim and no other. A final result is never replaced, and a result whose writer expects no
+ * claim, as a refusal does, never hides one. A send's outcome replaces only the `sending` claim of its own attempt.
  */
-export type Over = 'none' | 'claim' | 'claim-or-none';
+export type Over = 'none' | 'claim' | 'claim-or-none' | { claim: MailboxResult };
 
 /**
  * `taken`: the remote holds a result `over` does not allow replacing, `result` when it can be read. `withdrawn`: the
@@ -538,7 +538,14 @@ export type Over = 'none' | 'claim' | 'claim-or-none';
  */
 export type ResultPushed = Published | { kind: 'taken'; result?: MailboxResult } | { kind: 'withdrawn'; reason: string };
 
+/** Whether `text` holds `claim`, a claim of this host's, whatever the text's layout. */
+const holdsClaim = (text: string | undefined, claim: MailboxResult): boolean => {
+  const read = readResult(text);
+  return read !== undefined && isClaim(read.state) && resultJson(read) === resultJson(claim);
+};
+
 function mayReplace(current: string | undefined, over: Over, result: MailboxResult): boolean {
+  if (typeof over === 'object') return over.claim.host === result.host && holdsClaim(current, over.claim);
   if (current === undefined) return over !== 'claim';
   const read = readResult(current);
   if (over === 'none' || read === undefined || read.host !== result.host || !isClaim(read.state)) return false;
@@ -578,6 +585,26 @@ export function pushResult(context: StoreContext, result: MailboxResult, over: O
     syncBy(context, deadline);
     return { kind: 'pushed' };
   });
+}
+
+/**
+ * For a final result of this host that pushResult could not push over `claim`, its own claim, from a writer that runs
+ * only once, as ledger task move does: commits it in the clone over that claim, so the next sync pushes it. Only where
+ * both HEAD and the working tree hold that claim, as anything else there may be newer than it, or clash with what the
+ * remote holds. Gives why it was not kept: undefined only once HEAD holds the result.
+ */
+export function keepOverClaim(context: StoreContext, result: MailboxResult, claim: MailboxResult): string | undefined {
+  const kept = writing(context, (clone): string | undefined => {
+    if (isClaim(result.state)) fail(`A ${result.state} result is a claim, which is never kept for a later push.`);
+    const host = ownFolder(context, result.host, 'result');
+    const file = resultPath(host, result.id);
+    const held = workingText(clone, file);
+    if (claim.id !== result.id || claim.host !== host || !holdsClaim(held, claim)) return `the clone holds no ${claim.state} claim of ${host} for ${result.id} to keep it over`;
+    const text = resultJson(result);
+    const failed = keepInClone(context, clone, { file, text, replaced: held }, Date.now() + PUSH_MS);
+    return textAt(clone, 'HEAD', file) === text ? undefined : (failed ?? `the clone changed under ${file} meanwhile`);
+  });
+  return typeof kept === 'object' ? `the mailbox is ${kept.kind}` : kept;
 }
 
 /**

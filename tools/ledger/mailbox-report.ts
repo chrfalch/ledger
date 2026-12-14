@@ -13,7 +13,7 @@ import { findTasks, keyOf, type Task } from './tasks.js';
 import { otherMachineRecord, type Context } from './write.js';
 
 /** After a request's deadline, one pull interval plus pushes, for a result to reach this host. */
-const REPORT_GRACE_MS = 3 * 60_000;
+export const REPORT_GRACE_MS = 3 * 60_000;
 
 /** A report no final result gave keeps its request this long, so a claim that lands late still gets its correction. */
 const UNSETTLED_KEPT_MS = 24 * 60 * 60_000;
@@ -232,6 +232,12 @@ function outcomeText(request: MailboxRequest, task: MailboxTask | null, outcome:
       return `${about} found no checkout on ${to}${told(result?.reason)}.`;
     case 'failed':
       return `${about} failed on ${to}${told(result?.error)}.`;
+    case 'moved':
+      return `${about} moved it to ${result?.destination ?? (request.kind === 'move' ? request.destination : 'another machine')}.`;
+    case 'unsynced':
+      return `${about}: moved, waiting to sync; start again once it lands.`;
+    case 'refused':
+      return `${about} was refused on ${to}${told(result?.reason)}.`;
     default:
       return `${about} ended ${outcome} on ${to}${told(result?.reason)}.`;
   }
@@ -354,6 +360,7 @@ function keep(watched: Watched, kind: ReportKind, report: LoggedReport, at: stri
     ...(report.thread === undefined ? {} : { thread: report.thread }),
     text: report.text,
     at,
+    ...(request.kind === 'move' ? { operator: request.operator } : {}),
   };
   const pushed = pushMessage(watched.context, message);
   if (pushed.kind === 'pushed') return delivered(watched, kind, 'record', `kept the ${kind} of ${what(request)} as messages/${host}/${message.id}.json${because(why)}`);
