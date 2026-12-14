@@ -1,4 +1,4 @@
-import { Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, useOptionsStore, useReactFlow, useViewportStore, type Node, type NodeProps } from '@xyflow/react';
+import { Background, BaseEdge, Controls, getBezierPath, Handle, Position, ReactFlow, ReactFlowProvider, useOptionsStore, useReactFlow, useViewportStore, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react';
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import type { BoardTask, TaskBoard } from '../../tools/ledger/board.ts';
 import { cardState, type StateFilter } from './cardstate.ts';
@@ -29,11 +29,13 @@ import {
   toggleSelection,
   tracedSlug,
   withSearch,
+  edgeTip,
   withSelection,
   type AreaHeading,
   type BandHeading,
   type Ghost,
   type GhostNode,
+  type GraphEdge,
   type GraphOverlay,
   type GraphProblems,
   type Heading,
@@ -220,6 +222,21 @@ function sizedWithHandles(width: number, height: number): Pick<Node, 'measured' 
 }
 
 const nodeTypes = { task: TaskCardNode, ghost: GhostCardNode, band: BandHeadingNode, groupHeading: GroupHeadingNode };
+
+type TipEdge = Edge<NonNullable<GraphEdge['data']> & { tip: string }, 'tip'>;
+
+// React Flow's own curve, with an SVG title so a hover says what the line means
+function TipEdgeView({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, style, interactionWidth, data }: EdgeProps<TipEdge>) {
+  const [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
+  return (
+    <>
+      <title>{data?.tip}</title>
+      <BaseEdge path={path} markerEnd={markerEnd} style={style} interactionWidth={interactionWidth} />
+    </>
+  );
+}
+
+const edgeTypes = { tip: TipEdgeView };
 
 
 const FIT = { padding: 0.08, maxZoom: 1 };
@@ -584,6 +601,11 @@ function GraphView({ board, layout, panelOpen, selected, onSelect, onlyParent, o
   const viewMoved = useCallback(() => dispatchHover({ type: 'move' }), []);
   const traced = tracedSlug(selected, hover, shownKey);
   const focused = useMemo(() => withSelection(graph, traced), [graph, traced]);
+  const edges = useMemo((): TipEdge[] => {
+    const names = new Map(focused.nodes.map((n) => [n.id, n.type === 'task' ? n.data.task.slug : n.data.slug]));
+    const name = (id: string) => names.get(id) ?? id;
+    return focused.edges.map((e) => ({ ...e, type: 'tip', data: { kind: 'waits', alsoParent: false, ...e.data, tip: edgeTip(e, name) } }));
+  }, [focused]);
   const searched = useMemo(() => withSearch(focused, query), [focused, query]);
   const found = useMemo(() => searchFocus(graph, query), [graph, query]);
   const nodes = useMemo((): GraphNode[] => {
@@ -701,8 +723,9 @@ function GraphView({ board, layout, panelOpen, selected, onSelect, onlyParent, o
               <CardActionsContext value={{ board, selected, onSelect, onToggleNest }}>
                 <ReactFlow<GraphNode>
                   nodes={nodes}
-                  edges={focused.edges}
+                  edges={edges}
                   nodeTypes={nodeTypes}
+                  edgeTypes={edgeTypes}
                   onPaneClick={() => onSelect(undefined)}
                   onNodeMouseEnter={(_, node) => node.type === 'task' && dispatchHover({ type: 'enter', slug: node.id, shownKey })}
                   onNodeMouseLeave={() => dispatchHover({ type: 'leave' })}

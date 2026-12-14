@@ -718,6 +718,8 @@ button.task-chip:hover { border-color: var(--accent); }
 .react-flow__edge.task-edge.met .react-flow__edge-path { stroke: var(--edge-met); stroke-width: 1.25; }
 .react-flow__edge.task-edge.parent .react-flow__edge-path { stroke-width: 1.25; stroke-dasharray: 6 5; }
 .react-flow__edge.task-edge.parent.focused .react-flow__edge-path { stroke: var(--accent); stroke-width: 2; }
+/* React Flow turns pointer events off on edges that cannot be selected; a line still takes the hover that shows its title */
+.react-flow__edge.task-edge.inactive { pointer-events: visibleStroke; }
 .task-graph .upstream { --chain: var(--blue); }
 .task-graph .downstream { --chain: var(--pink); }
 .react-flow__edge.task-edge:is(.upstream, .downstream) .react-flow__edge-path { stroke: var(--chain); stroke-width: 2.5; }
