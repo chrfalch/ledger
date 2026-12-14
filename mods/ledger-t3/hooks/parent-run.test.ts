@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, ran, session, sessionAt, started, titleAt, titled, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
-import { childAskHereMessage, childPickMessage, DISPATCH_UNPICKED, launchedMessage, launchFailedMessage, launchUnpickedMessage, noLocalProjectMessage, onByModelMessage, parentRunFailedMessage } from './instructions'
+import { childAskHereMessage, childPickMessage, DISPATCH_UNPICKED, launchedMessage, launchFailedMessage, launchMayStartMessage, launchUnpickedMessage, noLocalProjectMessage, onByModelMessage, parentRunFailedMessage } from './instructions'
 
 // /ledger:go of a parent in T3 starts each child that `ledger tree run` names in a T3 thread of its own, which asks this
 // thread, not the operator, its questions; the session stays on the parent.
@@ -497,7 +497,7 @@ test('a model\'s own T3 launch of a child the parent run offered with no reason 
     message: relayedGo('c2'),
   })
 
-  expect(answer.deny).toBe(launchUnpickedMessage(`c2@${REPO_KEY}`))
+  expect(answer.deny).toBe(launchMayStartMessage(`c2@${REPO_KEY}`, 'mini'))
   expect(w.launches).toEqual([])
 })
 

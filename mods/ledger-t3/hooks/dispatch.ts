@@ -32,9 +32,14 @@ import {
   isQuickQuestion,
   isQuickWork,
   labelsOf,
+  launchAskMessage,
   launchedMessage,
   launchFailedMessage,
+  launchMayStartMessage,
   launchNeedsSetupMessage,
+  launchPickedElsewhereMessage,
+  launchPickedHereMessage,
+  launchPickedMessage,
   launchUnpickedMessage,
   machineCheckFailedMessage,
   movedElsewhereMessage,
@@ -673,21 +678,41 @@ function localSite(live: LiveMachines, { host, model, provider, runtimeMode }: L
 }
 
 /**
- * Why a model's T3 launch of /ledger:go `target` --here on the machine `environmentId` lacks the operator's "Start on
- * <host>" pick of that machine, for the task the pick resolved; undefined when it has one. A pick holds only while this
- * session's latest offer is of that task, as a newer pick of another task, or of none, ends it. A pick that sets up the
- * project there first is only for /ledger:go --dispatch: the model's launch names a project of its own choosing. The
- * approval says so itself, as a later offer of the task may pick another machine, or name this one no more. It uses
- * nothing up: the model's launch is refused all the same, and the pick stays for /ledger:go --dispatch.
+ * Why a model's own T3 launch of /ledger:go `target` --here on the machine `environmentId` is refused, and what to run
+ * instead, as only code sends a start command, even after the operator's pick. The advice names the slug as this session's
+ * offer or the operator's pick stored it, as typed in the go that made the offer, since the go guard matches a model's
+ * --dispatch or --here to that slug. A pick that sets up the project on its machine first is only for /ledger:go --dispatch: the
+ * model's launch names a project of its own choosing. It uses nothing up, so the pick stays for /ledger:go --dispatch.
  */
-export async function dispatchUnpicked($: EngineInterface, target: string, environmentId: unknown): Promise<string | undefined> {
-  const sessionId = await $.session.id()
-  const { value: approved } = await $.state.get(dispatchApproved)
+export async function ownLaunchRefusal($: EngineInterface, target: string, environmentId: unknown): Promise<string> {
   const { value: offer } = await $.state.get(dispatchOffer)
-  if (offer?.sessionId !== sessionId || targetOf(offer.task) !== target) return launchUnpickedMessage(target)
-  if (approved?.token !== DISPATCH || targetOf(approved.task) !== target || approved.environmentId !== environmentId) return launchUnpickedMessage(target)
-  if (approved.setupOn !== undefined) return launchNeedsSetupMessage(approved.slug, approved.setupOn)
-  return undefined
+  if (offer?.sessionId !== (await $.session.id()) || targetOf(offer.task) !== target) return launchUnpickedMessage(target)
+  const { value: approved } = await $.state.get(dispatchApproved)
+  const { host } = offer.pick
+  if (picksOffer(approved, offer)) {
+    if (approved.token === HERE) return launchPickedHereMessage(approved.slug)
+    if (approved.environmentId !== environmentId) return launchPickedElsewhereMessage(approved.slug, host)
+    if (approved.setupOn !== undefined) return launchNeedsSetupMessage(approved.slug, approved.setupOn)
+    return launchPickedMessage(approved.slug, host)
+  }
+  // takeGoToken tries a stale --dispatch approval of the slug before the offer, and launchOffered then refuses it.
+  const staleDispatch = approved?.slug === offer.slug && approved.token === DISPATCH
+  if (offer.orchestratorMayStart && !staleDispatch) return launchMayStartMessage(offer.slug, host)
+  return launchAskMessage(offer.slug, host, startHereToken(offer))
+}
+
+/**
+ * Whether `approved` is the operator's pick of `offer` as it stands, which a model's /ledger:go of the offer's slug with its
+ * token starts: a --dispatch pick only while the offer names the machine and the task it picked, as launchOffered checks.
+ */
+const picksOffer = (approved: Approval | undefined, offer: Offer): approved is NonNullable<Approval> =>
+  approved?.slug === offer.slug && (approved.token === HERE || (approved.environmentId === offer.pick.environmentId && targetOf(approved.task) === launchTarget(offer.task)))
+
+/** The token the operator's "Start here" approves for `offer`, as pickedHere does; none when its go offered no "Start here". */
+function startHereToken({ from, newThread, pick }: Offer): GoToken | undefined {
+  if (from !== undefined) return undefined
+  if (newThread === undefined) return HERE
+  return newThread.here === undefined || newThread.here.environmentId === pick.environmentId ? undefined : DISPATCH
 }
 
 /** The first line T3 Code puts on a message another thread's agent sent, as t3_thread_launch and t3_thread_send do. */

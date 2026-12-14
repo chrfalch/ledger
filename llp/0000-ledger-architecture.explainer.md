@@ -734,7 +734,7 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    any model launch whose first line is a start command, so the model's own
    launch of `/ledger:go <slug>@<key> --here` is refused, also after a pick;
    only the add-on's own launch, which it marks before it calls the tool,
-   passes. `dispatchUnpicked` checks the pick and uses nothing up, so the
+   passes. `ownLaunchRefusal` checks the pick and uses nothing up, so the
    approval stays for `/ledger:go <slug> --dispatch`, which sets the project
    up when the pick has `setup` and launches from code. The approval records
    `setupOn` with the host when the operator's answer approves the pick: a

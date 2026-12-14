@@ -230,7 +230,7 @@ export const LAUNCH_FROM_SUBAGENT =
 
 /** The deny for a T3 launch whose message starts a task any other way than the --here message launchT3Thread sends. */
 export const UNTRACKED_TASK_LAUNCH =
-  'Nothing was launched. A thread started with this message does not record which thread started it, so its questions would never reach this thread. To start the children of a parent task, run /ledger:go <parent>, which launches each child that is ready. To start one task on another machine, run /ledger:go <slug> --dispatch.'
+  'Nothing was launched. A thread started with this message does not record which thread started it, so its questions would never reach this thread. To start a child of a parent task, run /ledger:go <parent>, which launches each child that is ready. To start any other task, run /ledger:go <slug> with no --dispatch or --here: it picks the machine, then starts the task itself or says what to do next.'
 
 /** The deny for a model's T3 launch or send, from a tool or `t3`, of a start command or a mailbox line, which only ledger code sends. */
 export const START_LINE_REFUSED =
@@ -329,8 +329,39 @@ export const pickWithoutTaskMessage = (target: string, host: string): string =>
 export const launchNeedsSetupMessage = (slug: string, host: string): string =>
   `${host} has no T3 project for the repo of ${slug} yet, and a launch made by hand would start ${slug} in whatever project it names. Nothing was launched, and the operator's pick of ${host} still stands. Run /ledger:go ${slug} --dispatch: it sets the project up on ${host} first, then starts ${slug} there.`
 
+/** Why a model's own T3 launch of a child is refused when the parent run lets the model start it with /ledger:go `slug` --dispatch. */
+export const launchMayStartMessage = (slug: string, host: string): string =>
+  `Nothing was launched. Only code launches the T3 thread that starts ${slug} on ${host}, and the parent run lets you start it: run /ledger:go ${slug} --dispatch, which launches that thread itself.`
+
+/**
+ * Why a model's own T3 launch of the task this session offered `host` for is refused before the operator's pick.
+ * `startHere` is the token the operator's "Start here" lets the model run, as the go offered it; none when the go offered
+ * no "Start here", as for a child, whose session stays on its parent.
+ */
+export const launchAskMessage = (slug: string, host: string, startHere?: '--dispatch' | '--here'): string => {
+  const options = startHere === undefined ? `"${startOnOption(host)} (Recommended)" and "Close"` : `"${startOnOption(host)} (Recommended)", "${START_HERE_OPTION}" and "Close"`
+  const here = startHere === undefined ? '' : ` If "${START_HERE_OPTION}", run /ledger:go ${slug} ${startHere}.`
+  return `Nothing was launched. Only code launches the T3 thread that starts ${slug}, once the operator picked its machine. Ask the operator with AskUserQuestion: "Start ${slug} on ${host}?", with the options ${options}. If the operator picks "${startOnOption(host)}", run /ledger:go ${slug} --dispatch.${here} If "Close", start nothing.`
+}
+
+/** Why a model's own T3 launch on a machine other than `host`, which the operator picked for `slug`, is refused. */
+export const launchPickedElsewhereMessage = (slug: string, host: string): string =>
+  `Nothing was launched. The operator picked ${host} for ${slug}, not the machine this launch names. Run /ledger:go ${slug} --dispatch, which launches ${slug} on ${host} itself.`
+
+/** Why a model's own T3 launch of `slug` is refused when the operator's pick starts it in this session. */
+export const launchPickedHereMessage = (slug: string): string =>
+  `Nothing was launched. The operator's pick starts ${slug} in this session, not in a new T3 thread. Run /ledger:go ${slug} --here.`
+
+/** Why a model's own T3 launch on `host`, the machine the operator picked for `slug`, is refused: only code launches it. */
+export const launchPickedMessage = (slug: string, host: string): string =>
+  `Nothing was launched. Only code launches the T3 thread that starts ${slug} on ${host}, and the operator's pick of ${host} still stands: ask nothing, and pick no machine again. Run /ledger:go ${slug} --dispatch, which launches that thread itself.`
+
+/**
+ * Why a model's own T3 launch of /ledger:go `target` --here is refused when this session offered no machine for `target`.
+ * A started task comes first: no go offers it, and a plain go would run `ledger go` of it in this session.
+ */
 export const launchUnpickedMessage = (target: string): string =>
-  `A thread that runs /ledger:go ${target} --here starts ${target} on its machine, and the operator did not pick that machine for ${target}, or the machine offered for it changed after the pick. Nothing was launched. Do not launch that thread by hand: only code launches it. Run ledger dispatch pick for it again and ask the operator where to start it, then run /ledger:go ${target.split('@')[0]} --dispatch, which launches the thread itself.`
+  `Nothing was launched. Only code launches a T3 thread that runs /ledger:go ${target} --here, once the operator picked its machine, and this session offered no machine for ${target}. If ${target} was started already, tell the operator, and run nothing for it. Else, if ${target} is a child of a parent task, run /ledger:go <parent>; for any other task, run /ledger:go ${target} with no --dispatch or --here. Each one picks the machine, then starts the task itself or says what to do next, such as what to ask the operator.`
 
 /**
  * The first line of the message that starts quick work in a new T3 thread, before the operator's request. The model there

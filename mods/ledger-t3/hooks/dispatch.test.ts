@@ -3,7 +3,19 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { LONG_TIMEOUT_MS } from './cli'
 import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, ran, refused, session, started, task, turnEnd, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
-import { launchedMessage, launchUnpickedMessage, machineCheckFailedMessage, relayedHereMessage } from './instructions'
+import {
+  launchAskMessage,
+  launchedMessage,
+  launchMayStartMessage,
+  launchNeedsSetupMessage,
+  launchPickedElsewhereMessage,
+  launchPickedHereMessage,
+  launchPickedMessage,
+  launchUnpickedMessage,
+  machineCheckFailedMessage,
+  relayedHereMessage,
+  UNTRACKED_TASK_LAUNCH,
+} from './instructions'
 
 const CWD = worktreeOf('epic')
 const SESSION = `session ${CWD} --json`
@@ -1389,7 +1401,7 @@ for (const [message, agentId] of [
 
     expect(answer.deny).toMatch(/Nothing was launched/)
     expect(answer.deny).toContain('/ledger:go <parent>')
-    expect(answer.deny).toContain('/ledger:go <slug> --dispatch')
+    expect(answer.deny).toBe(UNTRACKED_TASK_LAUNCH)
     expect(f.launched).toEqual([])
   })
 }
@@ -1434,19 +1446,18 @@ test('a model\'s T3 launch of /ledger:go kid@<key> --here on the machine the ope
   const own = await $.tool.call(launchKid('env-mini'))
   const dispatched = await $.tool.call(goKid('kid --dispatch'))
 
-  expect(own.deny).toMatch(/Nothing was launched or sent/)
-  expect(own.deny).toContain('#mailbox:')
+  expect(own.deny).toBe(launchPickedMessage('kid', 'mini'))
   expect(direct).toEqual([])
   expect(dispatched.deny).toBe(launchedMessage(KID, 'mini', launched.link))
   expect(w.launches).toEqual([LAUNCH])
 })
 
-test('the refusal of a model\'s unpicked T3 launch of /ledger:go kid@<key> --here sends it to /ledger:go kid --dispatch, not to a launch by hand', plugins, async ($, on) => {
+test('the refusal of a model\'s unpicked T3 launch of /ledger:go kid@<key> --here sends it to a plain /ledger:go kid@<key>, not to a launch by hand', plugins, async ($, on) => {
   launchWorld(on)
 
   const answer = await $.tool.call(launchKid('env-mini'))
 
-  expect(answer.deny).toContain('/ledger:go kid --dispatch')
+  expect(answer.deny).toContain('/ledger:go kid@github.com/me/repo with no --dispatch or --here')
   expect(answer.deny).not.toContain("The launch's message names the task")
 })
 
@@ -1499,6 +1510,203 @@ test('a pass lets one launch by: the hook uses it up, even when the clear after 
   expect(again.deny).toBe(launchUnpickedMessage(KID_TARGET))
   expect(w.launches).toEqual([LAUNCH])
   expect(direct).toEqual([])
+})
+
+// The refusal of a model's own T3 launch names a command the go guard lets through in the state the refusal leaves, with
+// the slug as the go that made the offer stored it: the guard matches --dispatch and --here to that slug as typed.
+
+/** The /ledger:go commands a refusal tells the model to run, each with its token, if any. */
+const advisedGoes = (deny: string | undefined): string[] =>
+  [...(deny ?? '').matchAll(/\b[Rr]un (\/ledger:go \S+(?: --(?:dispatch|here)\b)?)/g)].map(([, go = '']) => go.replace(/[.,;:]+$/, ''))
+const runGo = ($: Parameters<Parameters<typeof test>[2]>[0], go: string) => $.tool.call(goKid(go.replace(/^\/ledger:go /, '')))
+const KEYED_PICK = `dispatch pick ${KID_TARGET} --json`
+
+/** A session in T3 that records each T3 launch the model makes itself, in `direct`, and lets none through. */
+function ownLaunchWorld(on: On, replies: Record<string, Reply>, sessionReply: Reply = session(CWD, task('epic'))) {
+  const w = world(on, { [SESSION]: sessionReply, [LIVE]: wroteLive, ...replies }, { cwd: CWD, machines: machines({ launch: launched }) })
+  const direct: unknown[] = []
+  on('tool.call', { tool: T3_LAUNCH }, async (_, e) => {
+    direct.push(e.message)
+    return { result: {} }
+  })
+  return { w, direct }
+}
+
+for (const [kind, offerOther] of [
+  ['no offer', false],
+  ['an offer of another task only', true],
+] as const) {
+  test(`a. with ${kind} in this session, the refusal of a model's T3 launch of /ledger:go kid@<key> --here advises /ledger:go <parent> or a plain /ledger:go kid@<key>, which the guard lets through`, plugins, async ($, on) => {
+    const { w, direct } = ownLaunchWorld(on, { [KEYED_PICK]: picked(true), 'dispatch pick other --json': picked(true, { ...KID, slug: 'other' }) })
+
+    if (offerOther) await $.tool.call(goKid('other'))
+    const own = await $.tool.call(launchKid('env-mini'))
+
+    expect(own.deny).toBe(launchUnpickedMessage(KID_TARGET))
+    expect(own.deny).toMatch(/^Nothing was launched\. Only code launches/)
+    expect(advisedGoes(own.deny)).toEqual(['/ledger:go <parent>', `/ledger:go ${KID_TARGET}`])
+    expect(own.deny).toContain(`run /ledger:go ${KID_TARGET} with no --dispatch or --here`)
+
+    const go = await runGo($, `/ledger:go ${KID_TARGET}`)
+
+    expect(go.deny ?? '').not.toMatch(UNPICKED)
+    expect(pickCalls(w).at(-1)).toEqual(['dispatch', 'pick', KID_TARGET, '--json'])
+    expect(w.skills.at(-1)?.args).toContain(DISPATCH_LINE)
+    expect(direct).toEqual([])
+  })
+}
+
+const PARENT_THREAD = 'T-epic'
+const NOW = '2026-12-06T09:30:00.000Z'
+const childLaunch = (environmentId: string) => launchKid(environmentId, `/ledger:go ${KID_TARGET} --here --from ${PARENT_THREAD}@env-desk`)
+
+/**
+ * A session on no task, in the T3 thread PARENT_THREAD, at NOW, whose /ledger:go epic runs the parent epic with the one
+ * child kid, and notes a launch of kid on mini in the ledger of epic.
+ */
+function parentRunWorld(on: On, childPick: Reply) {
+  mock.clock(on, { now: Date.parse(NOW) })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  const launchNote = `notes note --task epic launched kid in thread thread-9@env-mini at ${NOW} --json`
+  return ownLaunchWorld(on, { 'tree run epic --json': done({ parent: 'epic', limit: 2, running: [], start: [KID] }), [KEYED_PICK]: childPick, [launchNote]: done({ warnings: [] }) }, session(CWD))
+}
+
+test('b. the refusal of a model\'s T3 launch of a child the parent run lets it start advises /ledger:go <child>@<key> --dispatch as offered, which launches the child', plugins, async ($, on) => {
+  const { w, direct } = parentRunWorld(on, picked(true))
+
+  await $.command.run({ command: 'ledger:go', args: 'epic' })
+  const own = await $.tool.call(childLaunch('env-mini'))
+
+  expect(own.deny).toBe(launchMayStartMessage(KID_TARGET, 'mini'))
+  expect(advisedGoes(own.deny)).toEqual([`/ledger:go ${KID_TARGET} --dispatch`])
+
+  const go = await runGo($, `/ledger:go ${KID_TARGET} --dispatch`)
+
+  expect(go.deny).toContain(launched.link)
+  expect(w.launches.map(({ message }) => message)).toEqual([`/ledger:go ${KID_TARGET} --here --from ${PARENT_THREAD}@env-desk`])
+  expect(direct).toEqual([])
+})
+
+test('the refusal of a model\'s T3 launch of a child whose pick waits for the operator offers no "Start here", as the session stays on its parent', plugins, async ($, on) => {
+  parentRunWorld(on, done({ pick: remote, ask: true, askReason: 'mini is away until 18:00.', candidates, excluded: [], task: KID }))
+
+  await $.command.run({ command: 'ledger:go', args: 'epic' })
+  const own = await $.tool.call(childLaunch('env-mini'))
+
+  expect(own.deny).toBe(launchAskMessage(KID_TARGET, 'mini'))
+  expect(own.deny).not.toContain('Start here')
+  expect(advisedGoes(own.deny)).toEqual([`/ledger:go ${KID_TARGET} --dispatch`])
+})
+
+for (const [answer, token] of [
+  ['Start on mini (Recommended)', '--dispatch'],
+  ['Start here', '--here'],
+] as const) {
+  test(`c. before the operator's pick, the refusal of a model's T3 launch of kid@<key> asks the question of the bare go's offer, and after "${answer}" its /ledger:go kid ${token} goes through`, plugins, async ($, on) => {
+    const { w, direct } = ownLaunchWorld(on, { [PICK]: picked(true), [GO]: started('kid') })
+    w.answerQuestion({ answers: { [DISPATCH_QUESTION]: answer } })
+
+    await $.tool.call(goKid())
+    const own = await $.tool.call(launchKid('env-mini'))
+
+    expect(own.deny).toBe(launchAskMessage('kid', 'mini', '--here'))
+    expect(own.deny).toContain(`"${DISPATCH_QUESTION}"`)
+    expect(own.deny).not.toContain('kid@')
+    expect(advisedGoes(own.deny)).toEqual(['/ledger:go kid --dispatch', '/ledger:go kid --here'])
+
+    await $.tool.call(askDispatch)
+    const go = await runGo($, `/ledger:go kid ${token}`)
+
+    if (token === '--dispatch') {
+      expect(go.deny).toContain(launched.link)
+      expect(w.launches).toEqual([LAUNCH])
+    } else {
+      expect(go.deny).toBeUndefined()
+      expect(goCalls(w)).toEqual([['go', 'kid', '--session', 'session-1', '--json']])
+    }
+    expect(direct).toEqual([])
+  })
+}
+
+test('d. after the operator picked mini, the refusal of a model\'s T3 launch of kid@<key> on another machine names mini and advises /ledger:go kid --dispatch, which launches there', plugins, async ($, on) => {
+  const { w, direct } = ownLaunchWorld(on, { [PICK]: picked(true) })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const own = await $.tool.call(launchKid('env-studio'))
+
+  expect(own.deny).toBe(launchPickedElsewhereMessage('kid', 'mini'))
+  expect(advisedGoes(own.deny)).toEqual(['/ledger:go kid --dispatch'])
+
+  const go = await runGo($, '/ledger:go kid --dispatch')
+
+  expect(go.deny).toContain(launched.link)
+  expect(w.launches).toEqual([LAUNCH])
+  expect(direct).toEqual([])
+})
+
+test('e. after the operator picked "Start here", the refusal of a model\'s T3 launch of kid@<key> advises /ledger:go kid --here, which starts kid in this session', plugins, async ($, on) => {
+  const { w, direct } = ownLaunchWorld(on, { [PICK]: picked(true), [GO]: started('kid') })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start here' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const own = await $.tool.call(launchKid('env-mini'))
+
+  expect(own.deny).toBe(launchPickedHereMessage('kid'))
+  expect(advisedGoes(own.deny)).toEqual(['/ledger:go kid --here'])
+
+  const go = await runGo($, '/ledger:go kid --here')
+
+  expect(go.deny).toBeUndefined()
+  expect(goCalls(w)).toEqual([['go', 'kid', '--session', 'session-1', '--json']])
+  expect(w.launches).toEqual([])
+  expect(direct).toEqual([])
+})
+
+test('f. after the operator picked mini, which needs a project set up first, the refusal of a model\'s T3 launch there says so and advises /ledger:go kid --dispatch', plugins, async ($, on) => {
+  const setupPick = { ...remote, setup: { repoKey: REPO_KEY, repoKeys: [REPO_KEY], workspaceRoot: '/Users/me/repo', clone: false, title: 'repo' } }
+  const { w, direct } = ownLaunchWorld(on, { [PICK]: done({ pick: setupPick, ask: true, candidates, excluded: [], task: KID }) })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const own = await $.tool.call(launchKid('env-mini'))
+
+  expect(own.deny).toBe(launchNeedsSetupMessage('kid', 'mini'))
+  expect(direct).toEqual([])
+})
+
+test('g. after the operator picked mini, the refusal of a model\'s T3 launch of kid@<key> there says the pick still stands and advises /ledger:go kid --dispatch, which launches there', plugins, async ($, on) => {
+  const { w, direct } = ownLaunchWorld(on, { [PICK]: picked(true) })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const own = await $.tool.call(launchKid('env-mini'))
+
+  expect(own.deny).toBe(launchPickedMessage('kid', 'mini'))
+  expect(own.deny).toMatch(/^Nothing was launched\./)
+  expect(own.deny).toContain('still stands')
+  expect(advisedGoes(own.deny)).toEqual(['/ledger:go kid --dispatch'])
+
+  const go = await runGo($, '/ledger:go kid --dispatch')
+
+  expect(go.deny).toContain(launched.link)
+  expect(w.launches).toEqual([LAUNCH])
+  expect(direct).toEqual([])
+})
+
+test('the refusal of a T3 launch that starts an untracked task advises /ledger:go <parent> for a child and a plain /ledger:go <slug> for any other task, never --dispatch or --here', plugins, async ($, on) => {
+  const f = launchWorld(on)
+
+  const answer = await $.tool.call({ tool: T3_LAUNCH, title: 'kid', message: 'go kid' })
+
+  expect(answer.deny).toBe(UNTRACKED_TASK_LAUNCH)
+  expect(advisedGoes(answer.deny)).toEqual(['/ledger:go <parent>', '/ledger:go <slug>'])
+  expect(answer.deny).toContain('run /ledger:go <slug> with no --dispatch or --here')
+  expect(f.launched).toEqual([])
 })
 
 // The task a launch on another machine starts, named with its repo
