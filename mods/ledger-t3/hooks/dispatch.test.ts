@@ -2938,6 +2938,17 @@ test('after a launch T3 gave no answer to, a /ledger:go kid --here whose lookup 
   expect(w.launches).toEqual([LAUNCH])
 })
 
+test('a /ledger:go kid --here that cannot read the marks of launches T3 gave no answer to says so, and starts nothing', plugins, async ($, on) => {
+  on('state.get', { plugin: 'ledger-t3', key: 'launchUnconfirmed' }, async () => ({ deny: 'state launchUnconfirmed is down' }))
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --here' })
+
+  expect(text).toContain('state launchUnconfirmed is down')
+  expect(text).toContain('Nothing was started')
+  expect(goCalls(w)).toEqual([])
+})
+
 test('once a start here found the thread of a launch T3 gave no answer to, the next /ledger:go kid --here starts kid here with no lookup', plugins, async ($, on) => {
   const { w } = await afterUnansweredLaunch($, on)
 
