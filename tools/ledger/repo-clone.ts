@@ -9,7 +9,7 @@ import { runEnv } from './run-io.js';
 import { readReposFolder } from './settings.js';
 import type { LedgerStore } from './store.js';
 import { findTasks, isCheckoutOf, type StoredRepo } from './tasks.js';
-import { addRepoToThisHost } from './this-host.js';
+import { noteThisHost } from './this-host.js';
 
 /** A checkout `ledger go` found or made for a repo this machine knew none of; `cloned` is the address it cloned from. */
 export type RepoCheckout = { main: string; key: string; cloned?: string };
@@ -42,7 +42,8 @@ export function cloneFolder(reposFolder: string, key: string): string | undefine
 /**
  * This machine's checkout of `repo`, for `ledger go <slug>` on a machine that knows none: the folder of the repo's label
  * in the repos folder, cloned from the remote its key names unless a checkout of the repo is there already, then named in
- * this machine's host record. Exit 3 for a repo with no remote, which cannot be cloned, for a folder there that holds
+ * this machine's host record when that names no checkout of the repo yet: a clone never replaces one (LLP 0004 "Project
+ * and checkout"). Exit 3 for a repo with no remote, which cannot be cloned, for a folder there that holds
  * something else, and for a key whose label names no folder below the repos folder; exit 6 when git cannot clone, which
  * leaves no folder it made. Undefined for a key from before D10, a folder name, which names no remote.
  */
@@ -67,6 +68,6 @@ export function checkoutForGo(store: LedgerStore, home: string, slug: string, { 
       needsOperator(`Could not clone ${cloned} to ${main} for ${slug}: ${stderr.split('\n').slice(-3).join(' ')} Clone it by hand. ${byPath}`);
     }
   }
-  addRepoToThisHost(store, home, findTasks(store), [key, main]);
+  noteThisHost(store, home, findTasks(store), [key, main]);
   return { main, key, ...(cloned === undefined ? {} : { cloned }) };
 }

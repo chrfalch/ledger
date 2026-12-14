@@ -13,9 +13,10 @@ import { absoluteMain, ledgerRepo } from './paths.js';
 import { fail } from './failure.js';
 import { runClock, runEnv } from './run-io.js';
 import { isVersion, sortedVersions } from './requires.js';
+import { isFolderHere } from './repo-name.js';
 import { readMachineKind, readReposFolder, readShortName } from './settings.js';
 import type { LedgerStore } from './store.js';
-import type { Task } from './tasks.js';
+import { isCheckoutOf, type Task } from './tasks.js';
 
 const GB = 1e9;
 const GIB = 2 ** 30;
@@ -128,8 +129,8 @@ export const thisHostXcodes = (env: NodeJS.ProcessEnv = runEnv()): string[] | un
 
 /**
  * What this machine's record says now: of `loaded`, the tasks as storedTasks found them, the active ones whose worktree
- * is here give the claims and the repos, and `sessionRepo` is the repo the session starts in. Undefined without a host
- * label.
+ * is here give the claims and the repos, and `sessionRepo` is the repo the session starts in. Its repos are only the
+ * checkouts found now, which keptRepos merges with the stored ones. Undefined without a host label.
  */
 function thisHostRecord(store: LedgerStore, home: string, loaded: readonly Task[], sessionRepo?: RepoAt): HostRecord | undefined {
   if (store.host === undefined) return undefined;
@@ -221,16 +222,50 @@ function rewrite(store: LedgerStore, home: string, host: string, next: (stored: 
   });
 }
 
-/** Writes this machine's record when `needsWrite` says so; gives whether it wrote. A record the store refuses fails, and the earlier one stays. */
-export function noteThisHost(store: LedgerStore, home: string, tasks: readonly Task[], sessionRepo?: RepoAt): boolean {
-  const built = thisHostRecord(store, home, tasks, sessionRepo);
-  return built !== undefined && rewrite(store, home, built.host, (stored) => ({ ...built, shortName: readShortName(home), serveHub: stored?.serveHub, mailbox: stored?.mailbox }));
+/**
+ * One checkout per repo key (LLP 0004 "Project and checkout"): a key keeps the checkout `stored` names while it is one
+ * of that key, so that a session in another checkout of the repo, or a task whose main is one, never moves it. `found`
+ * gives a key with none its first value, and replaces a stored checkout that is gone or is now another repo's. A stored
+ * key that nothing found stays while its folder does. `chosen` replaces the checkout of its key whatever it was.
+ */
+function keptRepos(stored: Readonly<Record<string, string>> = {}, found: Readonly<Record<string, string>>, chosen?: RepoAt): Record<string, string> {
+  const repos = new Map(Object.entries(found));
+  for (const [key, main] of Object.entries(stored)) {
+    const candidate = repos.get(key);
+    // Only a key whose candidate differs costs git calls, so that a session start stays cheap.
+    if (candidate === undefined ? isFolderHere(main) : candidate === main || isCheckoutOf(main, [key])) repos.set(key, main);
+  }
+  if (chosen !== undefined) repos.set(...chosen);
+  return Object.fromEntries(repos);
 }
 
-/** Like noteThisHost, but keeps the repos the stored record already names, so that a checkout the session start found is not dropped. */
+function rewriteThisHost(store: LedgerStore, home: string, built: HostRecord, chosen?: RepoAt): boolean {
+  return rewrite(store, home, built.host, (stored) => ({
+    ...built,
+    shortName: readShortName(home),
+    repos: keptRepos(stored?.repos, built.repos, chosen),
+    serveHub: stored?.serveHub,
+    mailbox: stored?.mailbox,
+  }));
+}
+
+/**
+ * Writes this machine's record when `needsWrite` says so; gives whether it wrote. Its repos keep their checkouts, and
+ * `sessionRepo` or a task's main only fills a key with none (keptRepos). A record the store refuses fails, and the
+ * earlier one stays.
+ */
+export function noteThisHost(store: LedgerStore, home: string, tasks: readonly Task[], sessionRepo?: RepoAt): boolean {
+  const built = thisHostRecord(store, home, tasks, sessionRepo);
+  return built !== undefined && rewriteThisHost(store, home, built);
+}
+
+/**
+ * Like noteThisHost, but `repo` becomes this machine's checkout of its key, replacing the one there. Only an arrival in
+ * a clone and `ledger hosts checkout`, which the operator runs, call it.
+ */
 export function addRepoToThisHost(store: LedgerStore, home: string, tasks: readonly Task[], repo: RepoAt): boolean {
-  const built = thisHostRecord(store, home, tasks, repo);
-  return built !== undefined && rewrite(store, home, built.host, (stored) => ({ ...built, shortName: readShortName(home), repos: { ...stored?.repos, ...built.repos }, serveHub: stored?.serveHub, mailbox: stored?.mailbox }));
+  const built = thisHostRecord(store, home, tasks);
+  return built !== undefined && rewriteThisHost(store, home, built, repo);
 }
 
 const labelForHub = (store: LedgerStore): string =>
