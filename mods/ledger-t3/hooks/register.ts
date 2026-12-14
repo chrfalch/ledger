@@ -6,13 +6,13 @@ import {
   answerQuickOffer,
   approveAnswer,
   approveRelayedHere,
-  dispatchUnpicked,
   dropApproval,
   forgetPicks,
   isRunOf,
   holdsStartId,
   noteQuickThread,
   offerWritten,
+  ownLaunchRefusal,
   quickOfferShown,
   RELAYED_HERE,
   relayedHere,
@@ -871,7 +871,7 @@ export const register: Register = on => {
     if (e.agentId !== undefined) return { deny: LAUNCH_FROM_SUBAGENT }
     if (await takeSelfLaunch($, { target }, e.environmentId)) return next(e)
     // Even with the pick, the model's own launch is refused: the pick stays for /ledger:go --dispatch, which launches from code.
-    return { deny: (await dispatchUnpicked($, target, e.environmentId)) ?? START_LINE_REFUSED }
+    return { deny: await ownLaunchRefusal($, target, e.environmentId) }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
 
   // A child task its parent's thread started asks that thread, which answers for the operator, and waits for its reply.
