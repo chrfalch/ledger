@@ -3105,3 +3105,91 @@ test('the operator\'s /ledger:go kid2 --dispatch, for which this session offered
   expect(dispatched.deny).toBe(launchedMessage(KID, 'mini', launched.link))
   expect(w.launches).toEqual([LAUNCH])
 })
+
+// A start here that went on ends the mark of a launch T3 gave no answer to, as the ledger's own claim on the task guards
+// it from then on.
+
+test('a /ledger:go kid --here whose lookup found no thread of a launch T3 gave no answer to ends its mark once it went on, so that a later /ledger:go kid of the session\'s own task looks for nothing, even while T3 cannot list threads', plugins, async ($, on) => {
+  const t3 = machines({ launch: launched, unansweredLaunch: { error: MCP_TIMEOUT, started: false }, titled: { 'env-mini': [] } })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(false), [GO]: started('kid') }, { cwd: CWD, machines: t3 })
+
+  const first = await $.command.run({ command: 'ledger:go', args: 'kid' })
+  await $.command.run({ command: 'ledger:go', args: 'kid --here' })
+  t3.titledError = 'the thread index is rebuilding'
+  w.reply(SESSION, session(CWD, task('kid')))
+  const later = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(first.text).toMatch(MAY_HAVE_STARTED)
+  expect(later.text ?? '').not.toContain('Could not check')
+  expect(titleLists(w)).toEqual([LIST_KID])
+  expect(goCalls(w)).toEqual([GO.split(' '), GO.split(' ')])
+})
+
+// A start here looks for the thread first, and uses the offer up only once it goes on.
+
+for (const [kind, replies, start] of [
+  ["the operator's /ledger:go kid --here", {}, async ($: Driver) => (await $.command.run({ command: 'ledger:go', args: 'kid --here' })).text],
+  [
+    "the operator's /ledger:go kid --on <this machine>, which the pick names",
+    { [HOSTS]: hostsFail },
+    async ($: Driver, w: ReturnType<typeof world>) => {
+      w.reply(PICK, pickedWith())
+      return (await $.command.run({ command: 'ledger:go', args: 'kid --on desk' })).text
+    },
+  ],
+] as const) {
+  test(`after a launch T3 gave no answer to, ${kind} that finds the launch's thread keeps this session's offer of kid`, plugins, async ($, on) => {
+    const writes = stateWrites(on)
+    const { w } = await afterUnansweredLaunch($, on, replies)
+    w.reply(PICK, picked(true))
+    await $.command.run({ command: 'ledger:go', args: 'kid' })
+    const before = writes.length
+
+    const text = await start($, w)
+
+    expect(text).toContain(DID_START)
+    expect(writes.slice(before)).not.toContain('dispatchOffer')
+    expect(goCalls(w)).toEqual([])
+  })
+}
+
+test('after a launch T3 gave no answer to, a /ledger:go kid --here whose read of the offer fails still finds the launch\'s thread first, and starts nothing', plugins, async ($, on) => {
+  let offerDown = false
+  on('state.get', { plugin: 'ledger-t3', key: 'dispatchOffer' }, async (_, e, next) => (offerDown ? { deny: 'state dispatchOffer is down' } : next(e)))
+  const { w } = await afterUnansweredLaunch($, on)
+  offerDown = true
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --here' })
+
+  expect(text).toContain(DID_START)
+  expect(goCalls(w)).toEqual([])
+})
+
+// A pick is the pick of a task by its slug, whatever repo a run names.
+
+test('the operator\'s /ledger:go kid@<key> --dispatch uses up the "Start on mini" pick saved for kid, so the model\'s /ledger:go kid --dispatch then launches nothing', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  await $.command.run({ command: 'ledger:go', args: 'kid@github.com/me/repo --dispatch' })
+  const dispatched = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(dispatched.deny).toMatch(UNPICKED)
+  expect(w.launches).toEqual([])
+})
+
+test('the model\'s /ledger:go kid --here after the operator\'s "Start here" uses up that pick of kid: a second one is refused', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true), [GO]: started('kid') }, { cwd: CWD, machines: machines() })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start here' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const first = await $.tool.call(goKid('kid --here'))
+  const second = await $.tool.call(goKid('kid --here'))
+
+  expect(first.deny).toBeUndefined()
+  expect(second.deny).toMatch(UNPICKED)
+  expect(goCalls(w)).toEqual([GO.split(' ')])
+})

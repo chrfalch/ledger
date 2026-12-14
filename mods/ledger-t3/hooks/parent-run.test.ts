@@ -957,3 +957,20 @@ test('a child launch that T3 gave no answer to is marked: the next run of its pa
   expect(noteCalls(w)).toEqual([found])
   expect(w.launches).toHaveLength(1)
 })
+
+// A model's run uses up only the pick of its own task.
+
+test('a model-run /ledger:go <child> --dispatch that a parent run allowed keeps the pick of another task: the model\'s /ledger:go kid@<key> --here that a relay approved still starts kid', plugins, async ($, on) => {
+  const kid = `kid@${REPO_KEY}`
+  const goKid = ['go', kid, '--session', 'session-1', '--json']
+  const w = parentWorld(on, { ...treeRun(['c2']), ...picks('c2', true), ...noted(launchNote('c2', 'env-mini')), [goKid.join(' ')]: started('kid') })
+
+  await goEpic($, w, 'typed')
+  await $.prompt.submit({ text: `${RELAYED}\n/ledger:go ${kid} --here` })
+  await $.tool.call(goChild(`c2@${REPO_KEY} --dispatch`))
+  const here = await $.tool.call(goChild(`${kid} --here`))
+
+  expect(here.deny).toBeUndefined()
+  expect(goCalls(w)).toEqual([goKid])
+  expect(w.launches).toHaveLength(1)
+})
