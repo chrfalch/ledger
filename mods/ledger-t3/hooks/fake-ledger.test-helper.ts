@@ -528,7 +528,9 @@ export function world(
       if (e.tool === 't3_thread_launch') launches.push(e.args)
       const unanswered = e.tool === 't3_thread_launch' ? machines.unansweredLaunch : undefined
       if (unanswered !== undefined) {
-        delete machines.unansweredLaunch
+        const times = (unanswered.times ?? 1) - 1
+        if (times === 0) delete machines.unansweredLaunch
+        else machines.unansweredLaunch = { ...unanswered, times }
         if (unanswered.started) startTitled(machines, e.args)
         return { deny: unanswered.error }
       }
@@ -669,10 +671,11 @@ export const threadLink = (environment: string, { threadId, title = threadId }: 
  * of a folder that exists and fails for any other, and update and t3_project_delete work. As real T3 does, create answers
  * with no repositoryIdentity, the new project joins the list, and t3_project_read answers a listed project with its
  * identity; the first `identityLag` reads answer it with none, as T3 fills it in a moment later, and `read` makes each
- * read fail. `unansweredLaunch` makes the next thread launch get no answer, as when its call times out: the call fails
- * with `error`, and with `started` T3 starts the thread all the same. `titled` are, by environment id, the threads a list
- * by title searches, which such a started launch joins, at most `titledPageSize` a page; `titledError` makes each list by
- * title fail.
+ * read fail. `unansweredLaunch` makes the next thread launch, or the next `times` of them, get no answer, as when its
+ * call times out: the call fails with `error`, and with `started` T3 starts the thread all the same, created now.
+ * `titled` are, by environment id, the threads a list by title searches, which such a started launch joins, at most
+ * `titledPageSize` a page; `titledError` makes each list by title fail, and `titledWithoutCursor` answers it with no next
+ * cursor at all.
  */
 export type FakeMachines = {
   here: string
@@ -693,19 +696,21 @@ export type FakeMachines = {
   folders?: Record<string, Record<string, string | null>>
   identityLag?: number
   read?: { error: string }
-  unansweredLaunch?: { error: string; started: boolean }
+  unansweredLaunch?: { error: string; started: boolean; times?: number }
   titled?: Record<string, FakeTitledThread[]>
   titledPageSize?: number
   titledError?: string
+  titledWithoutCursor?: true
 }
 
-export type FakeTitledThread = { threadId: string; title: string; projectId: string; link: string }
+/** A thread a list by title finds; T3 names its id, link and creation time, which a test may leave out as a broken answer would. */
+export type FakeTitledThread = { threadId?: string; title: string; projectId: string; link?: string; createdAt?: string }
 
 /** Adds the thread a launch with `args` started to the threads a list by title searches. */
 function startTitled(machines: FakeMachines, args: Record<string, unknown>): void {
   const environment = String(args.environmentId)
   const thread = { threadId: `thread-${Object.values(machines.titled ?? {}).flat().length + 1}`, title: String(args.title), projectId: String(args.projectId) }
-  const started = { ...thread, link: `t3://${environment}/${thread.threadId}` }
+  const started = { ...thread, link: `t3://${environment}/${thread.threadId}`, createdAt: new Date().toISOString() }
   machines.titled = { ...machines.titled, [environment]: [...(machines.titled?.[environment] ?? []), started] }
 }
 
@@ -737,7 +742,8 @@ function machineAnswer(machines: FakeMachines, tool: string, args: Record<string
         const found = (machines.titled?.[environment] ?? []).filter(({ title, projectId }) => title.includes(titleContains) && projectId === args.projectId)
         const start = typeof args.cursor === 'number' ? args.cursor : 0
         const end = start + (machines.titledPageSize ?? Infinity)
-        return answer({ projectId: args.projectId, currentThreadId: null, threads: found.slice(start, end), nextCursor: end < found.length ? end : null, total: found.length })
+        const page = { projectId: args.projectId, currentThreadId: null, threads: found.slice(start, end), total: found.length }
+        return answer(machines.titledWithoutCursor ? page : { ...page, nextCursor: end < found.length ? end : null })
       }
       const threads = machines.threads?.[environment]
       const fullQuery = args.allProjects === true && args.includeSubagents === false && args.settled === false && args.statuses === undefined
