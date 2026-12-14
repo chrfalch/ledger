@@ -19,11 +19,13 @@ const notResumed = done({ status: 'refused', reason: `kid@${KEY} is no active ta
 const claimedBy = (session: string) => ({ session, since: '2026-11-20T08:00:00Z', active: '2026-11-20T09:30:00Z' })
 const heldBy = (session: string) => ran(3, JSON.stringify({ ok: false, error: `held: session ${session}`, held: claimedBy(session) }))
 const RELAY = '[T3 Code: the agent in T3 thread "06773baa-d50f-4e22-abdb-97401ce007b6" sent this message, not the user.]'
+/** The note T3 puts before a message that `t3 thread send` or another T3 tool sent, as a start's first message came on 2026-12-14. */
+const CLI_NOTE = "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
 const reminder = (w: ReturnType<typeof world>): string => w.reminders.join('\n')
 
 // arrival
 
-for (const text of [`go ${KID} #start:S-1`, `${RELAY}\n\ngo ${KID} #start:S-1`, `go ${KID}   #start:S-1\n`]) {
+for (const text of [`go ${KID} #start:S-1`, `${RELAY}\n\ngo ${KID} #start:S-1`, `${CLI_NOTE}\n\ngo ${KID} #start:S-1`, `go ${KID}   #start:S-1\n`]) {
   test(`the prompt ${JSON.stringify(text)} arrives with its start id in code, and tells the model to enter the worktree it gives`, async ($, on) => {
     const w = world(on, { [arrive('S-1')]: arrived() }, { cwd: MAIN })
 
@@ -223,6 +225,34 @@ test("an agent's go <slug> resumes a task this session holds", async ($, on) => 
   expect(w.argvs()).toEqual([resume('kid').split(' ')])
   expect(reminder(w)).toContain(WORKTREE)
 })
+
+test('a go <slug> after the note of a T3 tool resumes a task this session holds', async ($, on) => {
+  const w = world(on, { [resume('kid')]: arrived() }, { cwd: CWD })
+
+  await $.prompt.submit({ text: `${CLI_NOTE}\n\ngo kid` })
+
+  expect(w.argvs()).toEqual([resume('kid').split(' ')])
+  expect(reminder(w)).toContain(WORKTREE)
+})
+
+test('a go <slug> after the note of a T3 tool is not typed: when it is no resume, it starts nothing', async ($, on) => {
+  const w = world(on, { [resume('kid')]: notResumed, [start('kid')]: done({ status: 'in-place', slug: 'kid', repo: KEY, worktree: WORKTREE, start: 'S-1' }) }, { cwd: CWD })
+
+  await $.prompt.submit({ text: `${CLI_NOTE}\n\ngo kid` })
+
+  expect(w.argvs()).toEqual([resume('kid').split(' ')])
+  expect(reminder(w)).toContain('is no active task, so there is nothing to resume')
+})
+
+for (const text of [`${CLI_NOTE}\n\n${CLI_NOTE}\n\ngo ${KID} #start:S-1`, `please\n\n${CLI_NOTE}\n\ngo ${KID} #start:S-1`]) {
+  test(`the prompt ${JSON.stringify(text)} arrives nowhere: only one leading T3 note may come before the go line`, async ($, on) => {
+    const w = world(on, { [arrive('S-1')]: arrived() }, { cwd: MAIN })
+
+    await $.prompt.submit({ text })
+
+    expect(w.argvs()).toEqual([])
+  })
+}
 
 test("an agent's go <slug> that is no resume starts nothing: it adds the reason, and only the operator starts the task", async ($, on) => {
   const w = world(on, { [resume('kid')]: notResumed, [start('kid')]: done({ status: 'in-place', slug: 'kid', repo: KEY, worktree: WORKTREE, start: 'S-1' }) }, { cwd: CWD })

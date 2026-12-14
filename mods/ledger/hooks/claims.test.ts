@@ -128,9 +128,10 @@ test('a claim that fails for another reason passes the prompt on with a line tha
 })
 
 const RELAYED = '[T3 Code: the agent in T3 thread "06773baa-d50f-4e22-abdb-97401ce007b6" sent this message, not the user.]'
+const CLI_NOTE = "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]"
 
-for (const text of [`${RELAYED}\n\ngo epic\n\nTest rule: while you work, run only the tests you touched.`, `${RELAYED}\ngo epic`, 'go epic\n\nTest rule: run only the tests you touched.']) {
-  test(`the prompt ${JSON.stringify(text)} claims the task: its first paragraph, after a T3 relay line, is go <slug>`, async ($, on) => {
+for (const text of [`${RELAYED}\n\ngo epic\n\nTest rule: while you work, run only the tests you touched.`, `${RELAYED}\ngo epic`, `${CLI_NOTE}\n\ngo epic`, 'go epic\n\nTest rule: run only the tests you touched.']) {
+  test(`the prompt ${JSON.stringify(text)} claims the task: its first paragraph, after a T3 relay line or note, is go <slug>`, async ($, on) => {
     const w = world(on, { [claim('epic')]: claimed('epic') }, { cwd: CWD })
 
     await $.prompt.submit({ text })
@@ -143,6 +144,7 @@ for (const text of [
   'go', 'go epic now', 'let us go epic', 'Go epic', 'goepic', 'go --take-over', 'go -x',
   'please\ngo epic', 'go epic\nand also kid', `${RELAYED}\n\ngo epic and also kid`, `${RELAYED}\n\nplease\ngo epic`,
   '[Note: someone else sent this message, not the user.]\n\ngo epic', `please\n${RELAYED}\n\ngo epic`,
+  `${CLI_NOTE}\n\n${CLI_NOTE}\n\ngo epic`, `${CLI_NOTE}\n\ngo epic and also kid`,
 ]) {
   test(`the prompt ${JSON.stringify(text)} makes no claim`, async ($, on) => {
     const w = world(on, {}, { cwd: CWD })
