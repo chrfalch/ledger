@@ -2823,3 +2823,274 @@ test('a launch with dispatch.auto that T3 gave no answer to, whose pass then cou
   expect(later.text).toContain(launchedMessage(KID, 'mini', STARTED_KID.link))
   expect(w.launches).toEqual([LAUNCH])
 })
+
+// Every /ledger:go claims its task by the bare slug of the task it names, as the ledger mod reads its arguments: a --from
+// before the target, or the repo after an @, names the same task.
+
+const ANY_UNDER_WAY = /^Another \/ledger:go .+ is under way in this session/
+
+for (const other of ['--from T@E kid', 'kid@github.com/me/repo']) {
+  test(`/ledger:go kid and /ledger:go ${other} at once launch kid once, and one run says the other is under way`, plugins, async ($, on) => {
+    const replies = { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(false), [`dispatch pick ${other} --json`]: picked(false) }
+    const w = world(on, replies, { cwd: CWD, machines: machines({ launch: launched }) })
+
+    const runs = await Promise.all([$.command.run({ command: 'ledger:go', args: 'kid' }), $.command.run({ command: 'ledger:go', args: other })])
+    const texts = runs.map(({ text }) => text ?? '')
+
+    expect(w.launches).toEqual([LAUNCH])
+    expect(texts).toContain(launchedMessage(KID, 'mini', launched.link))
+    expect(texts.filter(text => ANY_UNDER_WAY.test(text))).toHaveLength(1)
+  })
+}
+
+// Every start of a task here looks for the thread of its launch that T3 gave no answer to first, as a launch does: a thread
+// found is that launch, and a lookup that fails starts nothing. A take-over is the operator's own choice, and looks for none.
+
+type Driver = Parameters<Parameters<typeof test>[2]>[0]
+
+const DID_START = 'did start a T3 thread'
+const LINKS_OFF = 'T3 links are off'
+const HOW_TO_GO_ON = /checks again[\s\S]*look in T3 on mini for a thread titled kid\.[\s\S]*another T3 thread makes no such check/
+
+/**
+ * A session whose /ledger:go kid with dispatch.auto launched kid on mini with no answer from T3, which started the thread
+ * all the same; `replies` and `fields` add to its world, for the start that comes next.
+ */
+async function afterUnansweredLaunch($: Driver, on: On, replies: Record<string, Reply> = {}, fields: Partial<FakeMachines> = {}) {
+  const t3 = machines({ launch: launched, unansweredLaunch: { error: MCP_TIMEOUT, started: true }, titled: { 'env-mini': [] }, ...fields })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(false), [GO]: started('kid'), ...replies }, { cwd: CWD, machines: t3 })
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+  expect(text).toMatch(MAY_HAVE_STARTED)
+  return { w, t3 }
+}
+
+const STARTS_HERE: [string, Record<string, Reply>, ($: Driver, w: ReturnType<typeof world>, t3: FakeMachines) => Promise<string | undefined>][] = [
+  ["the operator's /ledger:go kid --here", {}, async $ => (await $.command.run({ command: 'ledger:go', args: 'kid --here' })).text],
+  [
+    'the model\'s /ledger:go kid --here after the operator\'s "Start here"',
+    {},
+    async ($, w) => {
+      w.reply(PICK, picked(true))
+      w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start here' } })
+      await $.tool.call(goKid())
+      await $.tool.call(askDispatch)
+      return (await $.tool.call(goKid('kid --here'))).deny
+    },
+  ],
+  ["the operator's /ledger:go kid --on <this machine>", { [HOSTS]: hostRecords }, async $ => (await $.command.run({ command: 'ledger:go', args: 'kid --on desk' })).text],
+  [
+    'a /ledger:go kid whose pick is this machine',
+    {},
+    async ($, w) => {
+      w.reply(PICK, pickedHere)
+      return (await $.command.run({ command: 'ledger:go', args: 'kid' })).text
+    },
+  ],
+  [
+    'a /ledger:go kid while T3 cannot list the machine links',
+    {},
+    async ($, w, t3) => {
+      t3.linksError = LINKS_OFF
+      return (await $.command.run({ command: 'ledger:go', args: 'kid' })).text
+    },
+  ],
+  [
+    'a /ledger:go kid --new-thread outside a T3 thread, which goes on here',
+    {},
+    async ($, w, t3) => {
+      t3.linksError = LINKS_OFF
+      return (await $.command.run({ command: 'ledger:go', args: 'kid --new-thread' })).text
+    },
+  ],
+  [
+    "a /ledger:go kid of the session's own task",
+    {},
+    async ($, w) => {
+      w.reply(SESSION, session(CWD, task('kid')))
+      return (await $.command.run({ command: 'ledger:go', args: 'kid' })).text
+    },
+  ],
+]
+
+for (const [kind, replies, start] of STARTS_HERE) {
+  test(`after a launch T3 gave no answer to, ${kind} first finds the launch's thread on mini, reports it, and starts nothing here`, plugins, async ($, on) => {
+    const { w, t3 } = await afterUnansweredLaunch($, on, replies)
+
+    const text = await start($, w, t3)
+
+    expect(text).toContain(DID_START)
+    expect(text).toContain(STARTED_KID.link)
+    expect(goCalls(w)).toEqual([])
+    expect(titleLists(w)).toEqual([LIST_KID])
+    expect(w.launches).toEqual([LAUNCH])
+  })
+}
+
+test('after a launch T3 gave no answer to, a /ledger:go kid --here whose lookup fails starts nothing, and says how to go on', plugins, async ($, on) => {
+  const { w } = await afterUnansweredLaunch($, on, {}, { titledError: 'the thread index is rebuilding' })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --here' })
+
+  expect(text).toContain('the thread index is rebuilding')
+  expect(text).toContain('Nothing was started')
+  expect(text).toMatch(HOW_TO_GO_ON)
+  expect(goCalls(w)).toEqual([])
+  expect(w.launches).toEqual([LAUNCH])
+})
+
+test('once a start here found the thread of a launch T3 gave no answer to, the next /ledger:go kid --here starts kid here with no lookup', plugins, async ($, on) => {
+  const { w } = await afterUnansweredLaunch($, on)
+
+  const found = await $.command.run({ command: 'ledger:go', args: 'kid --here' })
+  await $.command.run({ command: 'ledger:go', args: 'kid --here' })
+
+  expect(found.text).toContain(DID_START)
+  expect(titleLists(w)).toEqual([LIST_KID])
+  expect(goCalls(w)).toEqual([GO.split(' ')])
+})
+
+test('after a launch T3 gave no answer to, the operator\'s /ledger:go kid --take-over looks for no thread, and takes the task over here', plugins, async ($, on) => {
+  const takeOver = ['go', 'kid', '--session', 'session-1', '--take-over', '--json']
+  const { w } = await afterUnansweredLaunch($, on, { [takeOver.join(' ')]: started('kid') })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid --take-over' })
+
+  expect(titleLists(w)).toEqual([])
+  expect(goCalls(w)).toEqual([takeOver])
+})
+
+test('a lookup that fails after a launch T3 gave no answer to says that each later start checks again, where to look, and that the check is this session\'s own', plugins, async ($, on) => {
+  const w = unansweredLaunchWorld(on, { started: true, pick: picked(false), titledError: 'the thread index is rebuilding' })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(text).toContain('Nothing was started')
+  expect(text).toMatch(HOW_TO_GO_ON)
+  expect(w.launches).toEqual([LAUNCH])
+})
+
+// The mark of a launch T3 gave no answer to stands in this module's memory as well: a write of the stored marks that
+// throws, or misses on each try, still has the next start look first.
+
+const MARKS = { plugin: 'ledger-t3', key: 'launchUnconfirmed' } as const
+
+for (const [kind, lose] of [
+  ['throws', (on: On) => on('state.set', MARKS, async (_, e, next) => (e.value === null ? next(e) : { deny: 'state launchUnconfirmed is down' }))],
+  ['misses on each try', (on: On) => on('state.set', MARKS, async (_, e, next) => (e.value === null ? next(e) : { value: { isSet: false, version: 0 } }))],
+] as const) {
+  test(`after a launch T3 gave no answer to whose mark's write ${kind}, the next /ledger:go kid still finds its thread on mini, and launches no second one`, plugins, async ($, on) => {
+    lose(on)
+    const w = autoUnansweredWorld(on, { unansweredLaunch: { error: MCP_TIMEOUT, started: true } })
+
+    const first = await $.command.run({ command: 'ledger:go', args: 'kid' })
+    const later = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+    expect(first.text).toMatch(MAY_HAVE_STARTED)
+    expect(later.text).toContain(DID_START)
+    expect(titleLists(w)).toEqual([LIST_KID])
+    expect(w.launches).toEqual([LAUNCH])
+  })
+}
+
+// A read of the marks can be stale: within one event the engine gives a read of a key the value that event first read,
+// though a nested event wrote a newer one since. A write with that value's version misses, and is tried again on a fresh
+// read. Here a read held until another launch marked itself stands in for the stale one.
+
+test('a write of the marks after a stale read misses, as the launch of kid marked itself meanwhile, and lands on the retry, which reads them afresh', plugins, async ($, on) => {
+  const w = autoUnansweredWorld(on, { unansweredLaunch: { error: MCP_TIMEOUT, started: true, times: 2 } }, { 'dispatch pick kid2 --json': picked(false, KID2) })
+  let held = false
+  let read = (): void => undefined
+  let release = (): void => undefined
+  const kid2Read = new Promise<void>(resolve => (read = resolve))
+  const released = new Promise<void>(resolve => (release = resolve))
+  on('state.get', MARKS, async (_, e, next) => {
+    const marks = await next(e)
+    if (held || w.launches.length === 0) return marks
+    held = true
+    read()
+    await released
+    return marks
+  })
+  const writes: { marks: string[]; isSet: boolean }[] = []
+  on('state.set', MARKS, async (_, e, next) => {
+    const set = await next(e)
+    writes.push({ marks: Object.keys(e.value ?? {}).sort(), isSet: 'value' in set && set.value?.isSet === true })
+    return set
+  })
+
+  const kid2 = $.command.run({ command: 'ledger:go', args: 'kid2' })
+  await kid2Read
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+  release()
+  await kid2
+
+  expect(writes).toEqual([
+    { marks: ['kid@github.com/me/repo'], isSet: true },
+    { marks: ['kid2@github.com/me/repo'], isSet: false },
+    { marks: ['kid2@github.com/me/repo', 'kid@github.com/me/repo'], isSet: true },
+  ])
+})
+
+// A thread in a list by title whose title cannot be read may be the launch's own, so the lookup fails, and starts nothing.
+
+/** Answers each list of threads by title with `page`; registered before the world, so that it answers in its place. */
+function titledPage(on: On, page: Record<string, unknown>): void {
+  on('mcp.call', { server: 't3-code', tool: 't3_thread_list' } as const, async (_, e, next) =>
+    'titleContains' in e.args ? { value: { content: [{ type: 'text', text: JSON.stringify(page) }], isError: false } } : next(e),
+  )
+}
+
+for (const [kind, threads] of [
+  ['an entry that is no object', [null]],
+  ['an empty entry', [{}]],
+  ['an entry with no title', [{ threadId: 'thread-1', projectId: 'p-mini', link: 't3://env-mini/thread-1' }]],
+  ['an entry whose title is no text', [{ threadId: 'thread-1', title: 7, projectId: 'p-mini' }]],
+  ['a list of threads that is no list', { kid: STARTED_KID }],
+] as const) {
+  test(`a lookup after a launch T3 gave no answer to whose list of threads holds ${kind} says why, and launches nothing`, plugins, async ($, on) => {
+    titledPage(on, { threads, nextCursor: null })
+    const w = autoUnansweredWorld(on)
+
+    await $.command.run({ command: 'ledger:go', args: 'kid' })
+    const retried = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+    expect(retried.text).toContain('Could not check whether the earlier launch of kid@github.com/me/repo on mini started a T3 thread')
+    expect(retried.text).toContain('Nothing was started')
+    expect(w.launches).toEqual([LAUNCH])
+  })
+}
+
+// The pass for this mod's own launch names the thread's title too.
+
+test('while the pass for the launch of kid on mini stands, a model\'s T3 launch of the same message into the same project with another title is refused', plugins, async ($, on) => {
+  const { w, direct } = autoWorld(on)
+  const pass = holdPass(on)
+
+  const going = $.command.run({ command: 'ledger:go', args: 'kid' })
+  await pass.written
+  const retitled = await $.tool.call({ ...launchKid('env-mini'), title: 'kid, by hand' })
+  pass.release()
+  const { text } = await going
+
+  expect(retitled.deny).toBe(launchUnpickedMessage(KID_TARGET))
+  expect(direct).toEqual([])
+  expect(text).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(w.launches).toEqual([LAUNCH])
+})
+
+// An operator's --dispatch uses up only the pick of its own task.
+
+test('the operator\'s /ledger:go kid2 --dispatch, for which this session offered no machine, leaves the "Start on mini" pick of kid, which the model then launches', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const other = await $.command.run({ command: 'ledger:go', args: 'kid2 --dispatch' })
+  const dispatched = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(other.text).toContain('offered no other machine for kid2')
+  expect(dispatched.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(w.launches).toEqual([LAUNCH])
+})
