@@ -671,7 +671,8 @@ export const threadLink = (environment: string, { threadId, title = threadId }: 
  * identity; the first `identityLag` reads answer it with none, as T3 fills it in a moment later, and `read` makes each
  * read fail. `unansweredLaunch` makes the next thread launch get no answer, as when its call times out: the call fails
  * with `error`, and with `started` T3 starts the thread all the same. `titled` are, by environment id, the threads a list
- * by title searches, which such a started launch joins; `titledError` makes each list by title fail.
+ * by title searches, which such a started launch joins, at most `titledPageSize` a page; `titledError` makes each list by
+ * title fail.
  */
 export type FakeMachines = {
   here: string
@@ -694,6 +695,7 @@ export type FakeMachines = {
   read?: { error: string }
   unansweredLaunch?: { error: string; started: boolean }
   titled?: Record<string, FakeTitledThread[]>
+  titledPageSize?: number
   titledError?: string
 }
 
@@ -733,7 +735,9 @@ function machineAnswer(machines: FakeMachines, tool: string, args: Record<string
         if (machines.titledError !== undefined) return answer({ code: 'internal_error', message: machines.titledError }, true)
         const { titleContains } = args
         const found = (machines.titled?.[environment] ?? []).filter(({ title, projectId }) => title.includes(titleContains) && projectId === args.projectId)
-        return answer({ projectId: args.projectId, currentThreadId: null, threads: found, nextCursor: null, total: found.length })
+        const start = typeof args.cursor === 'number' ? args.cursor : 0
+        const end = start + (machines.titledPageSize ?? Infinity)
+        return answer({ projectId: args.projectId, currentThreadId: null, threads: found.slice(start, end), nextCursor: end < found.length ? end : null, total: found.length })
       }
       const threads = machines.threads?.[environment]
       const fullQuery = args.allProjects === true && args.includeSubagents === false && args.settled === false && args.statuses === undefined

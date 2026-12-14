@@ -444,3 +444,15 @@ test('while the pass for the launch of quick work on mini stands, a model\'s T3 
   expect(text).toContain(launched.link)
   expect(w.launches).toHaveLength(1)
 })
+
+test('a quick launch that T3 gives no answer to says a thread may have started, not that none was opened', plugins, async ($, on) => {
+  const t3 = machines({ launch: launched, unansweredLaunch: { error: 'MCP error -32001: Request timed out', started: true } })
+  world(on, { [LIVE]: wroteLive, [QUICK_PICK]: quickPicked(MINI, false) }, { cwd: CWD, machines: t3 })
+
+  const { text } = await $.command.run(quick())
+
+  expect(text).toContain('Request timed out')
+  expect(text).toMatch(/may have started/)
+  expect(text).not.toMatch(/No new T3 thread was opened/)
+  expect(text).not.toContain('Nothing was started')
+})
