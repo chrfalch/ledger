@@ -1,6 +1,7 @@
 // @ref LLP 0004 "On the requester": a start on another machine is a request in the store, which that machine carries out.
 import { fail } from './failure.js';
 import type { Start } from './format.js';
+import { hasMailbox } from './hosts.js';
 import { isMailboxId, requestJson, type MailboxRequest, type StartRequest } from './mailbox.js';
 import { withLaunchLog, type LaunchLog } from './mailbox-local.js';
 import { landRequest, linkedRequestFolder, noMailboxWriter, type Off, type Unsupported } from './mailbox-store.js';
@@ -90,7 +91,7 @@ export function publishRequest(context: Context, log: LaunchLog, request: Mailbo
   // only one git refused surely did not.
   const triedBefore = log.read().requestPushTried === true && logged?.push !== 'refused';
   // LLP 0004 "No mailbox": a request to or from a host whose ledger serve takes none would go unanswered.
-  const unserved = served.find((each) => context.store.hosts.read(each)?.mailbox === undefined);
+  const unserved = served.find((each) => !hasMailbox(context.store.hosts.read(each)));
   if (unserved !== undefined && !triedBefore) return { kind: 'refused', reason: `${unserved} has no mailbox in its host record, so no ledger serve there takes ${kind} requests` };
   log.recordPath('mailbox');
   const linked = linkedRequestFolder(context, from.host, id);

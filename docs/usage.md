@@ -928,7 +928,7 @@ A machine can take the task only when all of these hold:
 
 - Its host record has a T3 environment id.
 - The dispatch settings name it under `"hosts"`.
-- T3 Code reaches it.
+- Its host record has a `mailbox`, or T3 Code reaches it.
 - T3 can open the thread in the project of its checkout of the task's
   repository. It can when the machine's host record names its checkout of
   the repository. It can also when the repository has a remote on a server,
@@ -1027,6 +1027,9 @@ storage only in root mode; see [Switching storage](#switching-storage).
 - `"model"` and `"provider"` choose the model of the new thread. The defaults
   are `"claude-opus-5-5"` and `"claudeAgent"`.
 - `"auto"`, `false` by default, makes `/ledger:go` ask first.
+- `"heavyRepos"` and `"heavyLabels"` list the repo keys and the labels
+  whose tasks are heavy: they need `"heavyMinMemoryGb"` of memory, 32 by
+  default.
 
 To keep new tasks off one machine, disable it, and enable it again later:
 
@@ -1072,13 +1075,44 @@ next `/ledger:go <parent>`.
 
 `ledger dispatch pick <slug> --json` shows the choice without starting
 anything. `pick` names the machine, `ask` says whether go asks first,
-`candidates` lists each machine that can take the task with its running
-threads and free space, `excluded` gives the reason for each machine
-that cannot, and `task` names the task a start there would start, with
-`slug`, `main` and the repo `key`: for a parent, its child. Without
-`--json`, it prints `Pick: <host>` and one line for each machine left out. For a task that is not in the backlog, `pick` is `null`.
-The command only reads the live file, which `/ledger:go` writes. When that file is missing or more than 5 minutes old, it picks this
-machine.
+`candidates` lists each machine that can take the task with its load and
+free space, and `task` names the task a start there would start, with
+`slug`, `main` and the repo `key`: for a parent, its child. A machine
+left out has a reason of one of two kinds. `excluded` lists each one left
+out for a requirement, with `"kind": "requirement"`: it cannot be
+reached, the task's `requires` is not met there, or the task is a child
+it cannot start for (below). A start there is refused even when you name
+the machine. `overridable` lists each one left out only for advice, with
+`"kind": "advice"` and the pick a start there needs: you disabled it, it
+is away, low on disk or at capacity, it has too little memory for a heavy
+task, its Xcode list is unknown, or its T3 reading is not fresh. Naming
+it starts the task there all the same. Without `--json`, it prints
+`Pick: <host>` and one line for each machine left out. For a task that is
+not in the backlog, `pick` is `null`. It is `null` too, with the reason,
+when this machine fails a requirement and no other machine can take the
+task, as a start here would be refused.
+
+The pick reads the store and T3, never the folder it runs in:
+
+- A machine whose host record has a `mailbox`, which `ledger serve` sets
+  there, can be reached. Its load is the number of tasks with a live claim
+  that the store names on it, against its capacity. At capacity it is
+  advice.
+- Any other machine needs a T3 reading: the live file, which `/ledger:go`
+  writes and which counts for 5 minutes, else the last good reading in
+  `~/.claude/ledger-t3-readings.json`. `ledger dispatch live` keeps that
+  file with the time of each reading. A reading from that file is advice,
+  and names its time. With no reading at all, the machine is left out
+  for a requirement. So `ledger serve`, which writes no live file, still
+  picks among the machines with a `mailbox`.
+- A task is heavy when its repo is in `"heavyRepos"`, one of its labels is
+  in `"heavyLabels"`, or this machine's checkout of its repo, as its host
+  record names it, has an Xcode workspace or project.
+- A child task whose parent runs on another machine starts there only
+  when both machines have a `mailbox`, as its questions and its retire
+  wake reach the parent only through it. Otherwise it starts only on the
+  parent's machine, and `ledger go` of it anywhere else is refused, with
+  `--here` too.
 
 `ledger dispatch pick --quick [--repo <path>] --json` picks a machine for
 quick work, which has no task. It uses the repo of the current folder, or of

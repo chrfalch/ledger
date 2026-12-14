@@ -194,6 +194,22 @@ test('ledger go of a parent in a repo B has no checkout of exits 6 and starts no
   }
 });
 
+test('ledger go of a parent in a repo B has no checkout of exits 6 and starts no child, when the parent runs on a machine with no mailbox, and says the clone stays', async (t) => {
+  const { b } = await libOnA(t, [], async (a, lib) => {
+    ok(await a.run(lib, 'task', 'new', 'lib-epic', '--goal', 'A tree in lib.'));
+    ok(await a.run(lib, 'tree', 'add', 'lib-epic', 'lib-task'));
+  });
+  assert.ok(b.store.backlog.update(LIB_KEY, 'lib-epic', (text) => text.replace(/^(- main: .*)$/m, '$1\n- thread: thread-a\n- environment: env-a')));
+  b.store.hosts.write({ host: 'host-a', environment: 'env-a', claims: [], repos: {}, writtenAt: new Date().toISOString() });
+  const clone = path.join(b.h, 'repos', 'me', 'lib');
+
+  const text = needsOperator(await runIn(b, b.app, {}, 'go', 'lib-epic'));
+
+  assert.ok(text.includes('lib-task cannot start on host-b: its parent lib-epic runs on host-a, and host-a has no mailbox.'), text);
+  assert.ok(text.includes(`The clone ${clone} stays, and no worktree was made.`), text);
+  assert.equal(existsSync(path.join(clone, '.claude/worktrees/lib-task')), false, 'the child was started');
+});
+
 test('ledger go of a parent whose ledger names no main still checks the requirement of the child it starts in the clone', async (t) => {
   const { b } = await libTreeOnA(t);
   assert.ok(b.store.backlog.update(LIB_KEY, 'lib-epic', (text) => {

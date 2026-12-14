@@ -65,8 +65,7 @@ function named(host: string | undefined, leftOut?: unknown): MachinePick['machin
 function pickOf(answer: Fields): MachinePick | undefined {
   const reason = textOf(answer.pick === null ? answer.reason : answer.askReason);
   const why = reason === undefined ? {} : { reason };
-  if (answer.pick === null) return { host: null, ...why, machines: [] };
-  const host = hostOf(answer.pick);
+  const host = answer.pick === null ? null : hostOf(answer.pick);
   if (host === undefined) return undefined;
   const machines = [
     ...list(answer.alternatives).flatMap((each) => named(hostOf(each))),

@@ -6,11 +6,13 @@ import {
   LONG_TIMEOUT_MS,
   message,
   relayedGo,
+  type Answer,
   type DispatchPick,
   type DispatchTask,
   type HereSite,
   type LocalPick,
   type Moved,
+  type NoMachine,
   type Picked,
   type QuickPicked,
   type TaskStart,
@@ -51,6 +53,7 @@ import {
   NO_MACHINE_HERE,
   noDispatchOfferMessage,
   noLocalProjectMessage,
+  noMachineMessage,
   noNewThreadMessage,
   noProjectHere,
   nothingToStartMessage,
@@ -151,6 +154,9 @@ const withFrom = (target: string, from: string | undefined): string => (from ===
 
 /** Whether the ledger mod's `goStart` target is this run's; a ledger mod that knows no --from names its whole arguments. */
 export const isRunOf = (run: GoRun, target: string): boolean => target === run.target || target === withFrom(run.target, run.from)
+
+/** A pick of no machine for a task this machine fails a requirement of, as against no pick of a task not in the backlog. */
+const isNoMachine = (picked: Picked): picked is NoMachine<{ task: DispatchTask }> => picked.pick === null && 'excluded' in picked
 
 /** Whether `task` is a task a pick resolved; state saved before a pick named its task holds none. */
 function isTask(task: unknown): task is DispatchTask {
@@ -475,7 +481,8 @@ async function launchOffered($: EngineInterface, { sessionId, target }: GoStart,
 /**
  * Asks `ledger dispatch pick` where to start the task, with the target as ledger go gets it, so that the pick resolves
  * `<slug>@<key>` by its key as go does. Undefined, for a start here, when the task is not in the backlog or the pick is this
- * machine with no reason to ask. Else why nothing starts, when the pick of this machine has a reason to ask or the pick
+ * machine with no reason to ask. A pick of no machine is undefined too, for ledger go to refuse, unless it left a machine
+ * out only for advice: then why nothing starts, and the --on that starts it there. Else why nothing starts, when the pick of this machine has a reason to ask or the pick
  * failed; the `dispatch:` line for go.md's question; or with dispatch.auto the launch's text, or why nothing starts when
  * the pick of another machine names no task to start there. The last two drop this session's offer, and the launch the
  * operator's pick too, so that no earlier answer starts a thread for the task; a pick of this machine with a `problem`
@@ -486,6 +493,12 @@ async function launchOffered($: EngineInterface, { sessionId, target }: GoStart,
 async function offerMachine($: EngineInterface, { sessionId, target, newThread }: StartRun, live: LiveMachines): Promise<Stop | undefined> {
   const picked = await ledgerJson<Picked>($, ['dispatch', 'pick', target])
   if (!picked.ok) return { text: machineCheckFailedMessage(target, picked.error) }
+  if (isNoMachine(picked) && picked.overridable.length > 0) {
+    // As for a pick that asks here: no earlier offer or pick of the turn may outlive a go that stops for the operator.
+    await $.state.set(dispatchApproved, null)
+    await writeOffer($, null)
+    return { text: noMachineMessage(target, picked.reason, picked.overridable, { typeOn: true }) }
+  }
   if (picked.pick === null) return newThread ? { text: noNewThreadMessage(target, picked.reason ?? `${target} is not in the backlog`) } : undefined
   if (picked.pick.here && 'problem' in picked.pick) {
     // As for any newer pick, whichever way this run goes on: no earlier answer may start a thread for the task.
@@ -545,23 +558,26 @@ function siteHere(environmentId: string, pick: LocalPick): HereSite | { problem:
  * that reason. A task active here, the session's own too, is moved to `host` with `ledger task move` first; one an
  * earlier --on moved there already is not moved again. When the pick finds no backlog task, or fails, as for a task
  * active on another machine, why the move pick picks none is why nothing starts. A move pick that fails after a pick
- * that found no backlog task says so, with its error.
+ * that found no backlog task says so, with its error. A pick of no machine, as this one fails a requirement, still
+ * starts the task on a machine left out only for advice; else it says why no machine can.
  */
 async function startOn($: EngineInterface, { target, ownTask }: GoStart, host: string): Promise<Stop | undefined> {
   // A refresh that fails leaves the live file to age out, and the pick then gives each other machine why it is left out.
   await readLiveMachines($)
   const backlog = await ledgerJson<Picked>($, ['dispatch', 'pick', target])
-  const moving = backlog.ok && backlog.pick !== null ? undefined : await ledgerJson<Picked>($, ['dispatch', 'pick', target, '--move'])
-  if (moving?.ok === true && moving.pick === null && moving.reason !== undefined) return { text: notMovedMessage(target, moving.reason) }
-  const picked = moving?.ok === true && moving.pick !== null ? moving : backlog
+  const found = (answer: Answer<Picked>): boolean => answer.ok && (answer.pick !== null || isNoMachine(answer))
+  const moving = found(backlog) ? undefined : await ledgerJson<Picked>($, ['dispatch', 'pick', target, '--move'])
+  if (moving?.ok === true && moving.pick === null && !isNoMachine(moving) && moving.reason !== undefined) return { text: notMovedMessage(target, moving.reason) }
+  const picked = moving !== undefined && found(moving) ? moving : backlog
   if (!picked.ok) return { text: machineCheckFailedMessage(target, picked.error) }
   if (moving?.ok === false) return { text: movePickFailedMessage(target, host, moving.error) }
-  if (picked.pick === null) return { text: notInBacklogMessage(target) }
+  if (picked.pick === null && !isNoMachine(picked)) return { text: notInBacklogMessage(target) }
   const known = namable(picked)
   const named = known.find(({ pick }) => pick.host.toLowerCase() === host.toLowerCase())
   if (named === undefined) {
     const excluded = picked.excluded?.find(machine => machine.host.toLowerCase() === host.toLowerCase())
-    return { text: excluded === undefined ? onUnknownMessage(target, host, known.map(({ pick }) => pick.host)) : onExcludedMessage(target, excluded.host, excluded.reason) }
+    if (excluded !== undefined) return { text: onExcludedMessage(target, excluded.host, excluded.reason) }
+    return { text: isNoMachine(picked) && known.length === 0 ? noMachineMessage(target, picked.reason, [], { typeOn: true }) : onUnknownMessage(target, host, known.map(({ pick }) => pick.host)) }
   }
   const { pick, reason } = named
   if (pick.here) return undefined
@@ -646,6 +662,7 @@ async function startChild($: EngineInterface, run: ParentRun, child: DispatchTas
   const target = launchTarget(child)
   const picked = await ledgerJson<Picked>($, ['dispatch', 'pick', target])
   if (!picked.ok) return childPickFailedMessage(target, picked.error)
+  if (isNoMachine(picked)) return noMachineMessage(target, picked.reason, picked.overridable, { typeOn: false })
   if (picked.pick === null) return notInBacklogMessage(target)
   const { pick, task } = picked
   if (!isTask(task)) return pickWithoutTaskMessage(target, pick.host)

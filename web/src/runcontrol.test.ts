@@ -156,6 +156,27 @@ describe('fetchPick', () => {
     assert.deepEqual(await fetchPick(TASK, fakeClient(json(200, answer))), { outcome: 'ok', pick: { host: null, reason: 'fix-login is parked, not in the backlog', machines: [] } });
   });
 
+  test('a pick of no machine, as this one fails a requirement, still names each machine it left out with its reason', async () => {
+    const answer = {
+      ok: true,
+      pick: null,
+      reason: 'needs xcode>=27.3, has 27.2',
+      overridable: [{ pick: { host: 'lab', here: false }, reason: 'away until 18:00', kind: 'advice' }],
+      excluded: [
+        { host: 'old', reason: 'not in dispatch.hosts', kind: 'requirement' },
+        { host: 'mini', reason: 'needs xcode>=27.3, has 27.2', kind: 'requirement' },
+      ],
+    };
+    assert.deepEqual(await fetchPick(TASK, fakeClient(json(200, answer))), {
+      outcome: 'ok',
+      pick: {
+        host: null,
+        reason: 'needs xcode>=27.3, has 27.2',
+        machines: [{ host: 'lab', leftOut: 'away until 18:00' }, { host: 'old', leftOut: 'not in dispatch.hosts' }, { host: 'mini', leftOut: 'needs xcode>=27.3, has 27.2' }],
+      },
+    });
+  });
+
   test('409 with needsOperator keeps the text and says a person must act', async () => {
     const client = fakeClient(json(409, { ok: false, error: 'ledger dispatch pick exited 6: fix the settings.', needsOperator: true }));
     assert.deepEqual(await fetchPick(TASK, client), { outcome: 'needsOperator', error: 'ledger dispatch pick exited 6: fix the settings.' });
