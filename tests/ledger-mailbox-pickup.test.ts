@@ -254,7 +254,7 @@ test('with the writers switch off, a pickup writes nothing and launches nothing'
   const start = requested(a, b);
   const fake = fakeT3();
 
-  assert.deepEqual(pickUp(b, fake.t3), { kind: 'off' });
+  assert.deepEqual(pickUp(b, fake.t3), { kind: 'off', cause: 'setting' });
 
   assert.equal(fake.threads.length, 0);
   assert.deepEqual(fake.added, []);

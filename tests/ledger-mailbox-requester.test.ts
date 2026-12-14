@@ -759,7 +759,8 @@ test('a result whose clone text differs from HEAD is removed on the remote but s
   pushedResult(b, launched('st-dirty'));
   const file = path.join(clone(b), resultFile('st-dirty'));
   const remoteText = remoteBytes(bare, resultFile('st-dirty'));
-  writeFileSync(file, `${JSON.stringify({ ...launched('st-dirty'), thread: 'thread-2' }, null, 2)}\n`);
+  const laterText = `${JSON.stringify({ ...launched('st-dirty'), thread: 'thread-2' }, null, 2)}\n`;
+  writeFileSync(file, laterText);
   git(b.h, clone(b), 'commit', '--quiet', '--no-verify', '-am', 'a later write of the result here');
   writeFileSync(file, remoteText);
 
@@ -767,6 +768,8 @@ test('a result whose clone text differs from HEAD is removed on the remote but s
 
   assert.equal(has(bare, resultFile('st-dirty')), false);
   assert.ok(existsSync(file));
+  assert.equal(readFileSync(file, 'utf8'), remoteText, 'the working tree keeps its text');
+  assert.equal(`${git(b.h, clone(b), 'show', `HEAD:${resultFile('st-dirty')}`)}\n`, laterText, 'HEAD keeps the later write');
 });
 
 test('tidy runs each part on its own: a broken log, a linked receipt folder and a done result each give their line', async (t) => {

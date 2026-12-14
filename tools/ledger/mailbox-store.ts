@@ -26,6 +26,7 @@ import {
   type MailboxResult,
   type ParentMessage,
 } from './mailbox.js';
+import { mailboxWait, oldHosts, type OldHost } from './mailbox-rollout.js';
 import { ownHosts, readMailboxWriters, readStorage } from './settings.js';
 import { remoteTip, syncLedgers } from './sync.js';
 import type { StoreContext } from './write.js';
@@ -33,8 +34,11 @@ import type { StoreContext } from './write.js';
 /** A file or SQLite store, which has no mailbox: only git storage carries records to other machines. */
 export type Unsupported = { kind: 'unsupported' };
 
-/** The writers' switch is off, so nothing was written or pushed. */
-export type Off = { kind: 'off' };
+/**
+ * The writers are off, so nothing was written or pushed: by the `setting`, "mailboxWriters" false, or, without it, by the
+ * `rollout`, which waits for each host in `waitsFor`, or for any host record at all when that is empty.
+ */
+export type Off = { kind: 'off'; cause: 'setting' } | { kind: 'off'; cause: 'rollout'; waitsFor: OldHost[] };
 
 /** A file in a mailbox folder that holds no record its path allows, and why. */
 export type Skipped = { file: string; problem: string };
@@ -79,7 +83,7 @@ const PUSH_MS = 15_000;
 /** A claim or a request makes at most 3 attempts to push; a remote that other writers move on that often is left for later. */
 const PUSH_ATTEMPTS = 3;
 
-const hasMailbox = ({ paths }: StoreContext): boolean => readStorage(paths.home) === 'git';
+export const hasMailbox = ({ paths }: StoreContext): boolean => readStorage(paths.home) === 'git';
 
 function reading<T>(context: StoreContext, read: (clone: string) => T): T | Unsupported {
   return hasMailbox(context) ? read(setUpClone(context.paths)) : { kind: 'unsupported' };
@@ -88,8 +92,15 @@ function reading<T>(context: StoreContext, read: (clone: string) => T): T | Unsu
 /** Why this machine writes no mailbox record into its store, or undefined when it does. */
 export function noMailboxWriter(context: StoreContext): Off | Unsupported | undefined {
   if (!hasMailbox(context)) return { kind: 'unsupported' };
-  return readMailboxWriters(context.paths.home) ? undefined : { kind: 'off' };
+  const writers = readMailboxWriters(context.paths.home);
+  if (writers !== undefined) return writers ? undefined : { kind: 'off', cause: 'setting' };
+  const records = context.store.hosts.list();
+  const waitsFor = oldHosts(records);
+  return records.length > 0 && waitsFor.length === 0 ? undefined : { kind: 'off', cause: 'rollout', waitsFor };
 }
+
+/** Why the writers are off, as a clause such as "No request was picked up: …" ends with. */
+export const offReason = (off: Off): string => (off.cause === 'setting' ? '"mailboxWriters" is off' : mailboxWait(off.waitsFor));
 
 function writing<T>(context: StoreContext, write: (clone: string) => T): T | Off | Unsupported {
   return noMailboxWriter(context) ?? write(setUpClone(context.paths));

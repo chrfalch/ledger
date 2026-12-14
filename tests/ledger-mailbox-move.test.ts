@@ -144,7 +144,7 @@ test('with the writers off, no move request is written', async (t) => {
 
   const sent = within(b, (context) => requestMove(context, { task: { repo: APP_KEY, slug }, destination: 'machine-b', operator: false, to: 'machine-a', thread: null }));
 
-  assert.deepEqual(sent, { kind: 'off' });
+  assert.deepEqual(sent, { kind: 'off', cause: 'setting' });
   assert.ok(!remoteFiles(bare).some((file) => file.startsWith('requests/')));
 });
 

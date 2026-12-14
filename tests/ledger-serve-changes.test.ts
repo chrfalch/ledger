@@ -1471,7 +1471,7 @@ test('machines: a failed read after a good one sends a snapshot with none', asyn
 // LLP 0004 "Pickup": with git storage and the mailbox writers on, serve picks up start requests after each pull.
 
 const PICKUP_ARGS = ['mailbox', 'pickup', '--json'];
-const PICKING_UP: Partial<ChangeOptions> = { pickUpStarts: true };
+const PICKING_UP: Partial<ChangeOptions> = { mailboxOn: () => true };
 
 test('pickup: serve picks up start requests once at its start and after each pull that works, never after a failed one', async (t) => {
   const { runner, clock, printed } = await harness(t, () => {}, PICKING_UP);
@@ -1491,6 +1491,27 @@ test('pickup: without the option, serve never picks up', async (t) => {
   const { runner, clock } = await harness(t);
   await clock.advance(120_000);
   assert.equal(runner.count(PICKUP_ARGS), 0);
+});
+
+test('pickup: serve asks whether the mailbox is on before each pickup, and runs no pickup or report until it is', async (t) => {
+  let on = false;
+  let asked = 0;
+  const { runner, clock } = await harness(t, () => {}, {
+    mailboxOn: () => {
+      asked += 1;
+      return on;
+    },
+  });
+  assert.equal(asked, 1, 'asked at the start');
+
+  await clock.advance(60_000);
+  assert.equal(asked, 2, 'asked again after a pull that worked');
+  assert.deepEqual([runner.count(PICKUP_ARGS), runner.count(REPORT_ARGS)], [0, 0]);
+
+  on = true;
+  await clock.advance(60_000);
+  await until(() => runner.count(REPORT_ARGS) === 1, 'the report after the first pickup');
+  assert.equal(runner.count(PICKUP_ARGS), 1);
 });
 
 test('pickup: a pickup that still runs is not started again; the next pull after it ends starts one', async (t) => {

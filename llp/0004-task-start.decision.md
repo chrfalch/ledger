@@ -2421,3 +2421,66 @@ settled:
 | a `#move:` line that a thread takes as the answer to its question | here: a new thread; while the old thread's session holds a live claim, that new thread's move ends in `refused` with "Continue there" |
 | the move path when the requester or the owner has no `mailbox` | here: `moveRoute` |
 | a move that finishes after `startTask` returned `unknown` | accepted here; open for start-anywhere |
+
+### What mailbox-switch shipped
+
+Part 6 of child 0 is the switch that turns the writers on. It is still
+`mailboxWriters` in `~/.claude/ledger-settings.json`, now with three values.
+
+- **The setting.** `true` turns the writers on, with no check. `false` turns
+  them off. Without the setting, the writers are on only while every host
+  record in the store, as of the last pull, names a `ledgerCommit` that
+  contains the floor.
+- **The floor.** The floor is 92abf18, `MAILBOX_FLOOR` in
+  mailbox-rollout.ts. It is the last change to the mailbox record formats:
+  d134c1e changed the launch log, and cde682e added the move request. Older
+  code reads those records as broken, and an older pre-push check refuses a
+  pull with mailbox paths.
+- **Contains the floor.** A commit contains the floor when `git merge-base
+  --is-ancestor <floor> <commit>` exits 0 in this machine's ledger checkout;
+  exit 1 says it does not. A process keeps those two answers for each
+  commit. Any other outcome is asked again on the next check.
+- **A commit this checkout lacks.** A host deployed after this machine names
+  a commit its checkout does not have yet. So the check runs one quiet
+  `git fetch` of the default remote, with a 10-second limit, and looks
+  again. Without it, each staggered deploy would turn the mailbox off on
+  the other machines until they deploy too. A process fetches at most once
+  for each commit; a later unknown commit fetches again. A commit that the
+  fetch does not bring, or a fetch that fails, stays unknown.
+- **Old hosts.** A host record is old when it names no `ledgerCommit`, or
+  one that does not contain the floor, that this checkout does not know, or
+  that git could not check. This machine's own record counts too. One old
+  host keeps the writers off on this machine. Nothing falls back or writes
+  anyway: the rollout stops. A store with no host record keeps them off too.
+  A host record file that cannot be read is skipped, as every reader of the
+  records skips it; this part accepts that.
+- **Why it waits.** `ledger mailbox pickup`, `ledger mailbox report` and
+  `ledger task move --request` name each old host and why, such as "the
+  mailbox waits for host-b, whose ledger commit abc1234 does not contain
+  92abf18". With `false`, they say that `"mailboxWriters"` is off.
+- **Serve.** Once it holds its lock, and before it first checks the
+  writers, `ledger serve` writes the commit it runs from in this machine's
+  record and keeps the rest, so a machine just deployed counts at its new
+  commit before a session starts. A second serve, refused the lock, writes
+  nothing. It checks the writers at its start, after each pull and after
+  each change to the store. Its
+  first check, and each change after, writes its `mailbox` field when they
+  are on and removes it when they are off, so a field that a serve which
+  stopped uncleanly left goes at the next start. After a write or a removal
+  that failed, the field may be on the remote or not, so the next check
+  writes or removes it again, whatever it finds; a push that failed is
+  pushed then too.
+  Only while the writers are on does it run the pickup and the reports. So
+  a serve that starts while another host is old turns on once that host's
+  new record arrives, with no restart.
+- **Commit ids only.** A host's `ledgerCommit` counts only as a commit whose
+  full id starts with it. A branch or a tag with that hex name resolves to
+  some other commit, so it counts as unknown.
+- **A gone machine.** A machine that no longer runs keeps its record, so it
+  keeps the mailbox off, until `ledger hosts remove <name>` removes it.
+- **What it turns on.** No caller sends a request yet; start-anywhere is the
+  first. So the switch turns on serve's `mailbox` field, its pickup, the
+  reports and the tidy.
+- **The accepted gap.** `ledgerCommit` is the deployed commit, not the hooks
+  a session runs. A session still on old hooks is a gap until it reloads,
+  as "Rollout" accepts.

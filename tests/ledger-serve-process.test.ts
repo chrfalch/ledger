@@ -222,7 +222,10 @@ test('with the writers off, or with storage that is not git, ledger serve writes
   const m = machine(t, remote(t));
   setUp(m);
   writeSettings(m, { storage: 'git', host: 'host-b' });
-  const off = await serve(t, m.h, { ...quietEnv(m), LEDGER_TEST_COMMIT: SERVED_BY });
+  // A stand-in ledger checkout with no remote, where SERVED_BY is unknown, so the rollout keeps the writers off and its fetch fails at once.
+  const checkout = path.join(m.h, 'ledger-checkout');
+  git(m.h, m.h, 'init', '--quiet', checkout);
+  const off = await serve(t, m.h, { ...quietEnv(m), LEDGER_TEST_COMMIT: SERVED_BY, LEDGER_TEST_LEDGER_REPO: checkout });
   assert.equal(cloneMailbox(m.clone), undefined);
   await stopWith(off, 'SIGTERM');
 
@@ -239,15 +242,37 @@ test('ledger serve removes the mailbox field while it still holds its lock, so a
   const steps: string[] = [];
   let serving = (): void => {};
   const printedServing = new Promise<void>((resolve) => (serving = resolve));
-  const mailbox = { open: () => steps.push('open'), close: () => steps.push(existsSync(lock) ? 'close with the lock' : 'close without the lock') };
+  const withLock = (name: string) => (): void => void steps.push(`${name} ${existsSync(lock) ? 'with' : 'without'} the lock`);
+  const mailbox = { noteCommit: withLock('note the commit'), writersOn: () => true, open: withLock('open'), close: withLock('close') };
 
   const served = serveInProcess({ port: 0, home: h, cwd: h, env: commandEnv(h), print: (text) => text.startsWith('Serving') && serving(), mailbox });
   await printedServing;
   process.emit('SIGTERM');
   await served;
 
-  assert.deepEqual(steps, ['open', 'close with the lock']);
+  assert.deepEqual(steps, ['note the commit with the lock', 'open with the lock', 'close with the lock']);
   assert.equal(existsSync(lock), false);
+});
+
+test('a second ledger serve, refused the lock, writes nothing in the record of this machine', { timeout: 60_000 }, async (t) => {
+  const h = home(t);
+  let serving = (): void => {};
+  const printedServing = new Promise<void>((resolve) => (serving = resolve));
+  const quiet = { noteCommit: () => {}, writersOn: () => false, open: () => {}, close: () => {} };
+  const first = serveInProcess({ port: 0, home: h, cwd: h, env: commandEnv(h), print: (text) => text.startsWith('Serving') && serving(), mailbox: quiet });
+  await printedServing;
+  const steps: string[] = [];
+  const note = (name: string) => (): void => void steps.push(name);
+  const second = { noteCommit: note('note the commit'), writersOn: () => (steps.push('check'), false), open: note('open'), close: note('close') };
+
+  try {
+    await assert.rejects(serveInProcess({ port: 0, home: h, cwd: h, env: commandEnv(h), print: () => {}, mailbox: second }), /already running/);
+  } finally {
+    process.emit('SIGTERM');
+    await first;
+  }
+
+  assert.deepEqual(steps, []);
 });
 
 test('ledger serve reports on the requests of this machine right after its pickup: one past its deadline with no thread is noted on its task', { timeout: 120_000 }, async (t) => {

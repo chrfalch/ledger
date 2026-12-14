@@ -287,6 +287,23 @@ export function setThisHostShortName(store: LedgerStore, home: string, shortName
 }
 
 /**
+ * Sets the commit this ledger runs from on this machine's record, and keeps the rest, so that a machine just deployed
+ * counts at that commit for the mailbox rollout before a session starts (LLP 0004 "Rollout"); a machine with no record
+ * yet gets one. Changes nothing when git cannot tell the commit. Gives whether the record changed.
+ */
+export function setThisHostLedgerCommit(store: LedgerStore, home: string): boolean {
+  const { host } = store;
+  const { ledgerCommit } = runningCommit(runEnv());
+  if (host === undefined || ledgerCommit === undefined) return false;
+  return withRecordLock(home, () => {
+    const stored = store.hosts.read(host);
+    if (stored?.ledgerCommit === ledgerCommit) return false;
+    store.hosts.write({ ...(stored ?? { host, claims: [], repos: {} }), ledgerCommit, writtenAt: runClock().now().toISOString() });
+    return true;
+  });
+}
+
+/**
  * Sets the mailbox field of ledger serve on this machine's record, or removes it for undefined, and keeps the rest (LLP
  * 0004 "No mailbox"); a machine with no record yet gets one. Gives whether the record changed.
  */

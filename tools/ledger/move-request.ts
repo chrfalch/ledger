@@ -6,7 +6,7 @@ import { fail, Failure, firstLine, needsOperator } from './failure.js';
 import { isFinal, isMoveId, MOVE_DEADLINE_MS, newMoveId, resultFor, timeLeft, type MailboxResult, type MailboxTask, type MoveRequest } from './mailbox.js';
 import { withLaunchLog, type LaunchLog } from './mailbox-local.js';
 import { REPORT_GRACE_MS } from './mailbox-report.js';
-import { keepOverClaim, noMailboxWriter, pushResult, remoteResultOf, requestsFor, resultOf, type Off, type Unsupported } from './mailbox-store.js';
+import { keepOverClaim, noMailboxWriter, offReason, pushResult, remoteResultOf, requestsFor, resultOf, type Off, type Unsupported } from './mailbox-store.js';
 import { moveTask, moveText, type MoveResult } from './move.js';
 import { runClock } from './run-io.js';
 import { publishRequest } from './start-request.js';
@@ -73,7 +73,7 @@ const LOCK_WAIT_MS = 30_000;
 export function moveByRequest(context: Context, name: string, id: string, { to, session }: { to?: string; session?: string } = {}): RequestedMoveResult {
   if (!isMoveId(id)) fail(`${id} is no move request id: one is move- and 20 lowercase hex digits.`);
   const off = noMailboxWriter(context);
-  if (off !== undefined) fail(`${off.kind === 'off' ? 'This machine writes no mailbox records, as "mailboxWriters" is off in its settings' : 'This ledger store has no mailbox'}, so ${name} was not moved for the move request ${id}, and no outcome was written.`);
+  if (off !== undefined) fail(`${off.kind === 'off' ? `This machine writes no mailbox records, as ${offReason(off)}` : 'This ledger store has no mailbox'}, so ${name} was not moved for the move request ${id}, and no outcome was written.`);
   const done = withLaunchLog(context.paths.home, id, (log) => moveOnce(context, log, name, id, { to, session }), { nested: false, waitMs: LOCK_WAIT_MS });
   return done === 'busy' ? fail(`Another run holds the move request ${id}, so the outcome of the move of ${name} is unknown here: that run may move it.`) : done.value;
 }

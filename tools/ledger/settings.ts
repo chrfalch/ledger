@@ -179,12 +179,12 @@ export function readFleetParallel(home: string): number {
 }
 
 /**
- * Whether this machine writes mailbox records: "mailboxWriters" in ~/.claude/ledger-settings.json, off without it. No
- * writer is turned on until every host runs the readers and the guard (LLP 0004, "Rollout").
+ * Whether this machine writes mailbox records: "mailboxWriters" in ~/.claude/ledger-settings.json, true or false;
+ * undefined without it, where the writers wait until every host runs the readers and the guard (LLP 0004, "Rollout").
  */
-export function readMailboxWriters(home: string): boolean {
-  const { mailboxWriters = false } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
-  if (typeof mailboxWriters === 'boolean') return mailboxWriters;
+export function readMailboxWriters(home: string): boolean | undefined {
+  const { mailboxWriters } = readSettings(home, 'Fix it, or delete it to use the default settings.') ?? {};
+  if (mailboxWriters === undefined || typeof mailboxWriters === 'boolean') return mailboxWriters;
   return fail(`"mailboxWriters" in ${shownSettingsFile(home)} must be true or false, not ${JSON.stringify(mailboxWriters)}.`);
 }
 

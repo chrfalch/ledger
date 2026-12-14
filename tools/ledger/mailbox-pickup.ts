@@ -4,7 +4,7 @@ import { fail, Failure } from './failure.js';
 import type { Start } from './format.js';
 import { CLAIM_MARGIN_MS, isClaim, isFinal, moveLine, resultFor, timeLeft, tooLate, type MailboxRequest, type MailboxResult, type MoveRequest, type ResultState, type SendRequest, type StartRequest } from './mailbox.js';
 import { messageSha256, withLaunchLog, type LaunchAttempt, type LaunchLog } from './mailbox-local.js';
-import { claim, noMailboxWriter, onRemoteTip, pushResult, remoteResultOf, requestsFor, resultOf, withdrawnRequest, type Off, type Over, type Published, type TipReader, type Unsupported } from './mailbox-store.js';
+import { claim, hasMailbox, noMailboxWriter, onRemoteTip, pushResult, remoteResultOf, requestsFor, resultOf, withdrawnRequest, type Off, type Over, type Published, type TipReader, type Unsupported } from './mailbox-store.js';
 import { samePath } from './paths.js';
 import { parseRecord, readStoredRecord } from './record.js';
 import { runClock } from './run-io.js';
@@ -17,7 +17,7 @@ import { syncLedgers } from './sync.js';
 import { isThreadNotFound } from './t3-client.js';
 import type * as t3Client from './t3-client.js';
 import { findTasks, keyOf, type Task } from './tasks.js';
-import { setThisHostMailbox, thisLedgerCommit } from './this-host.js';
+import { setThisHostLedgerCommit, setThisHostMailbox, thisLedgerCommit } from './this-host.js';
 import type { Context } from './write.js';
 
 /** The t3 calls a pickup makes; tests give fakes. */
@@ -439,17 +439,25 @@ const activeHere = ({ request: { task }, tasks }: MoveJob): Task | undefined =>
 const delivering = ({ kind, id, from }: MoveRequest, detail: string): Picked => ({ id, from: from.host, wrote: 'delivering', published: 'pushed', text: `${kind} ${id} from ${from.host}: delivering, ${detail}` });
 
 /**
- * How ledger serve says in this machine's host record that it takes start requests: the ledger commit that serves them,
- * since when. Each change is committed and pushed at once, as other machines read the field from the remote. Undefined
- * where it takes none: a store with no mailbox, or the writers switch off.
+ * How ledger serve keeps this machine's host record for the mailbox: the ledger commit it runs from, and, while the
+ * writers are on, the mailbox field, which names that commit and since when. Each change is committed and pushed at
+ * once, as other machines read the record from the remote. Undefined for a store with no mailbox.
  */
 export function serveMailbox(context: Context): ServeMailbox | undefined {
-  if (noMailboxWriter(context) !== undefined) return undefined;
+  if (!hasMailbox(context)) return undefined;
   const { paths, store } = context;
-  const publish = (mailbox: Parameters<typeof setThisHostMailbox>[2]): void => {
-    if (setThisHostMailbox(store, paths.home, mailbox)) syncLedgers(paths, () => {}, { daily: true, quiet: true, deadline: Date.now() + SYNC_MS });
+  let unpushed = false;
+  // A change whose push failed is in the clone already, so its retry changes nothing there, and must push all the same.
+  const pushIf = (changed: boolean): void => {
+    if (!changed && !unpushed) return;
+    unpushed = true;
+    syncLedgers(paths, () => {}, { daily: true, quiet: true, deadline: Date.now() + SYNC_MS });
+    unpushed = false;
   };
+  const publish = (mailbox: Parameters<typeof setThisHostMailbox>[2]): void => pushIf(setThisHostMailbox(store, paths.home, mailbox));
   return {
+    noteCommit: () => pushIf(setThisHostLedgerCommit(store, paths.home)),
+    writersOn: () => noMailboxWriter(context) === undefined,
     open: () => publish({ commit: thisLedgerCommit() ?? fail('git cannot tell the commit this ledger runs from, which the field names.'), since: runClock().now().toISOString() }),
     close: () => publish(undefined),
   };
