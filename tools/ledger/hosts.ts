@@ -48,6 +48,9 @@ export type HostRecord = {
 
 export type Mailbox = { commit: string; since: string };
 
+/** Whether the machine of `record` takes mailbox requests (LLP 0004 "No mailbox"): its ledger serve set the field. */
+export const hasMailbox = (record: Pick<HostRecord, 'mailbox'> | undefined): boolean => record?.mailbox !== undefined;
+
 /** Why no T3 environment is known: `no-t3` when there is no environment-id file, `unreadable` when it cannot be read or holds no single word. */
 export type EnvironmentMissing = 'no-t3' | 'unreadable';
 

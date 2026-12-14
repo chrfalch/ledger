@@ -431,6 +431,37 @@ test('/ledger:go of a parent launches no child picked for this machine with a re
   expect(goMdArgs(w, 'typed')).toContain(`/ledger:go c1@${REPO_KEY} --here --from ${FROM} in a new T3 thread`)
 })
 
+test('/ledger:go of a parent launches no child the pick finds no machine for, as this one fails a requirement, and hands go.md the requirement', plugins, async ($, on) => {
+  const unmet = 'By its host record this machine does not meet what the task requires (needs xcode>=27.3, has 27.2), and no other machine that can take the task does.'
+  const noMachine = done({ pick: null, reason: unmet, task: child('c1'), overridable: [], excluded: [{ host: 'desk', reason: 'needs xcode>=27.3, has 27.2', kind: 'requirement' }] })
+  const w = parentWorld(on, { ...treeRun(['c1']), [`dispatch pick c1@${REPO_KEY} --json`]: noMachine })
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toEqual([])
+  expect(noteCalls(w)).toEqual([])
+  const line = goMdArgs(w, 'typed')?.split('\n').find(each => each.startsWith('child: '))
+  expect(line).toContain(unmet)
+  expect(line).toContain(`c1@${REPO_KEY}`)
+  expect(line).not.toContain('found no backlog task')
+})
+
+test('/ledger:go of a parent launches no child the pick finds no machine for, and its line names each machine left out only for advice, with no --on, which would start the child without its parent', plugins, async ($, on) => {
+  const unmet = 'By its host record this machine does not meet what the task requires (needs xcode>=27.3, has 27.2).'
+  const lab = { host: 'lab', here: false, environmentId: 'env-lab', setup: setupAt('/lab/repo'), runtimeMode: 'full-access', model: 'claude-opus-5-5', provider: 'claudeAgent' }
+  const noMachine = done({ pick: null, reason: unmet, task: child('c1'), overridable: [{ pick: lab, reason: 'away until 18:00', kind: 'advice' }], excluded: [{ host: 'desk', reason: 'needs xcode>=27.3, has 27.2', kind: 'requirement' }] })
+  const w = parentWorld(on, { ...treeRun(['c1']), [`dispatch pick c1@${REPO_KEY} --json`]: noMachine })
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toEqual([])
+  const line = goMdArgs(w, 'typed')?.split('\n').find(each => each.startsWith('child: '))
+  expect(line).toContain(unmet)
+  expect(line).toContain('lab: away until 18:00')
+  expect(line).not.toContain('--on')
+  expect(line).not.toContain('No machine can start')
+})
+
 test('/ledger:go of a parent asks where to start a child with the running threads of each machine out of its capacity', plugins, async ($, on) => {
   const w = parentWorld(on, { ...treeRun(['c2']), ...picks('c2', true) })
 
@@ -627,10 +658,10 @@ const pickedAmong = ({ labAway = false } = {}): Record<string, Reply> => ({
     pick: remote,
     ask: true,
     candidates,
-    excluded: labAway ? [{ host: 'lab', reason: LAB_AWAY }] : [],
+    excluded: [],
     task: child('c2'),
     alternatives: labAway ? [remote, DESK] : [remote, LAB, DESK],
-    overridable: labAway ? [{ pick: LAB, reason: LAB_AWAY }] : [],
+    overridable: labAway ? [{ pick: LAB, reason: LAB_AWAY, kind: 'advice' }] : [],
   }),
 })
 

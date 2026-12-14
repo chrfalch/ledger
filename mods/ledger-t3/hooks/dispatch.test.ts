@@ -359,10 +359,10 @@ const pickedWith = ({ ask = true, labAway = false } = {}) =>
     pick: remote,
     ask,
     candidates,
-    excluded: [...(labAway ? [{ host: 'lab', reason: LAB_AWAY }] : []), { host: 'old', reason: OLD_OFFLINE }],
+    excluded: [{ host: 'old', reason: OLD_OFFLINE, kind: 'requirement' }],
     task: KID,
     alternatives: labAway ? [remote, DESK] : [remote, LAB, DESK],
-    overridable: labAway ? [{ pick: LAB, reason: LAB_AWAY }] : [],
+    overridable: labAway ? [{ pick: LAB, reason: LAB_AWAY, kind: 'advice' }] : [],
   })
 
 for (const answer of ['use lab please', 'lab.', 'Start on LAB']) {
@@ -452,6 +452,63 @@ test('the operator\'s /ledger:go kid --on a machine that cannot launch it refuse
   expect(goCalls(w)).toEqual([])
 })
 
+const PARENT_RULE = 'kid cannot start on lab: its parent epic runs on desk, and lab has no mailbox. Its questions and its retire wake could not reach the parent. Start it on desk.'
+
+test('the operator\'s /ledger:go kid --on a machine that fails a requirement refuses with it, as naming a machine overrides only advice', plugins, async ($, on) => {
+  const parentRule = done({
+    pick: remote, ask: true, candidates, task: KID, alternatives: [remote, DESK], overridable: [],
+    excluded: [{ host: 'lab', reason: PARENT_RULE, kind: 'requirement' }, { host: 'old', reason: OLD_OFFLINE, kind: 'requirement' }],
+  })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: parentRule, [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(text).toContain(PARENT_RULE)
+  expect(text.split('on lab:')).toHaveLength(2)
+  expect(text).toContain('not a requirement')
+  expect(w.launches).toEqual([])
+  expect(goCalls(w)).toEqual([])
+})
+
+const DESK_RULE = 'kid cannot start on desk: its parent epic runs on lab, and desk has no mailbox. Its questions and its retire wake could not reach the parent. Start it on lab.'
+/** No machine for kid: this one, desk, fails the parent rule, and lab is left out only as away, which naming it overrides. */
+const noMachine = (overridable: unknown[] = [{ pick: LAB, reason: LAB_AWAY, kind: 'advice' }]) =>
+  done({ pick: null, reason: DESK_RULE, task: KID, overridable, excluded: [{ host: 'old', reason: OLD_OFFLINE, kind: 'requirement' }, { host: 'desk', reason: DESK_RULE, kind: 'requirement' }] })
+
+test('the operator\'s /ledger:go kid --on lab, when the pick picks no machine but left lab out only for advice, launches there with no move, and names the advice', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: noMachine() }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(w.launches).toEqual([LAB_LAUNCH])
+  expect(text).toContain(`lab: ${LAB_AWAY}`)
+  expect(pickCalls(w)).toEqual([pickArgv])
+})
+
+test('the operator\'s /ledger:go kid --on this machine, when the pick picks no machine as this one fails a requirement, refuses with it', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: noMachine(), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on desk' })
+
+  expect(text).toContain(DESK_RULE)
+  expect(text).toContain('not a requirement')
+  expect(pickCalls(w)).toEqual([pickArgv])
+  expect(w.launches).toEqual([])
+  expect(goCalls(w)).toEqual([])
+})
+
+test('the operator\'s /ledger:go kid --on a machine the pick does not know, when no machine can start kid, says why, and starts nothing', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: noMachine([]), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on nowhere' })
+
+  expect(text).toContain(DESK_RULE)
+  expect(text).toContain('nothing was started')
+  expect(pickCalls(w)).toEqual([pickArgv])
+  expect(w.launches).toEqual([])
+  expect(goCalls(w)).toEqual([])
+})
+
 test('the operator\'s /ledger:go kid --on a machine the pick does not know refuses, naming the machines that can start it', plugins, async ($, on) => {
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedWith({ labAway: true }), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
 
@@ -471,7 +528,17 @@ const movedToLab = done({ slug: 'kid', main: MAIN, ledger: 'kid', from: 'desk', 
 const moveCalls = (w: ReturnType<typeof world>) => w.calls.filter(([command, action]) => command === 'task' && action === 'move')
 /** As pickedWith, from `ledger dispatch pick --move`: for a task active here, or with `movedTo` one a move already handed to that machine. */
 const movePicked = (movedTo?: string) =>
-  done({ pick: remote, ask: true, candidates, excluded: [{ host: 'old', reason: OLD_OFFLINE }], task: KID, alternatives: [remote, LAB, DESK], overridable: [], ...(movedTo === undefined ? {} : { movedTo }) })
+  done({ pick: remote, ask: true, candidates, excluded: [{ host: 'old', reason: OLD_OFFLINE, kind: 'requirement' }], task: KID, alternatives: [remote, LAB, DESK], overridable: [], ...(movedTo === undefined ? {} : { movedTo }) })
+
+test('the operator\'s /ledger:go kid --on lab of a task active here, when the move pick picks no machine but left lab out only for advice, moves it there and launches', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: ACTIVE, [MOVE_PICK]: noMachine(), [MOVE]: movedToLab }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
+
+  expect(moveCalls(w)).toEqual([moveArgv])
+  expect(w.launches).toEqual([LAB_LAUNCH])
+  expect(text).toContain(`lab: ${LAB_AWAY}`)
+})
 
 test('the backlog task of an operator\'s /ledger:go kid --on lab launches there with no move', plugins, async ($, on) => {
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedWith() }, { cwd: CWD, machines: machines({ launch: launched }) })
@@ -1189,6 +1256,7 @@ test('/ledger:go kid --dispatch with no machine offered for kid launches nothing
 for (const [kind, reply] of [
   ['an active task', done({ pick: null, reason: 'kid is active, not in the backlog' })],
   ['a new slug', done({ pick: null, reason: 'No task ledger has the slug kid.' })],
+  ['a backlog task this machine fails a requirement of, with no other machine to take it, which ledger go then refuses,', noMachine([])],
 ] as const) {
   test(`/ledger:go of ${kind} picks no machine and goes on as before`, plugins, async ($, on) => {
     const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: reply, [GO]: started('kid') }, { cwd: CWD, machines: machines() })
@@ -1200,6 +1268,19 @@ for (const [kind, reply] of [
     expect(w.launches).toEqual([])
   })
 }
+
+test('/ledger:go of a backlog task this machine fails a requirement of names each machine left out only for advice, and the --on that starts it there, and starts nothing', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: noMachine(), [GO]: started('kid') }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(text).toContain(DESK_RULE)
+  expect(text).toContain(`lab: ${LAB_AWAY}`)
+  expect(text).toContain('Type /ledger:go kid --on lab')
+  expect(text).not.toContain('No machine can start')
+  expect(goCalls(w)).toEqual([])
+  expect(w.launches).toEqual([])
+})
 
 const miniProjects = machines().projects['env-mini']
 const miniProjectCursors = (w: ReturnType<typeof world>) =>
@@ -1329,6 +1410,28 @@ test('/ledger:go kid with dispatch.auto drops the offer an earlier "Start on min
 
   expect(text).toMatch(/offered no other machine for kid/)
   expect(w.launches).toEqual([LAUNCH])
+})
+
+test('/ledger:go kid whose new pick is no machine, with a machine left out only for advice, drops the pick an earlier "Start on mini" answer approved, so the model\'s /ledger:go kid --dispatch launches nothing', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  const approvals: unknown[] = []
+  on('state.set', { plugin: 'ledger-t3', key: 'dispatchApproved' }, async (_, e, next) => {
+    approvals.push(e.value)
+    return next(e)
+  })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  w.reply(PICK, noMachine())
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+  const approvedAfterStop = approvals.at(-1)
+  const answer = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(text).toContain(DESK_RULE)
+  expect(approvedAfterStop).toBeNull()
+  expect(answer.deny).toMatch(UNPICKED)
+  expect(w.launches).toEqual([])
 })
 
 const deskWithProblem = (ask: boolean, askReason?: string) =>

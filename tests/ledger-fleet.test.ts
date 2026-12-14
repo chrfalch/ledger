@@ -342,7 +342,7 @@ test('ledger fleet show names the local settings file without a store copy, and 
   const h = storageHome(t, 'file');
   const shownDefaults = json<Shown>(await fleetCommand(h, 'show', '--json'));
   assert.equal(shownDefaults.source, 'defaults');
-  assert.deepEqual(shownDefaults.dispatch, { auto: false, model: 'claude-opus-5-5', provider: 'claudeAgent', hosts: {}, heavyRepos: [], heavyMinMemoryGb: 32 });
+  assert.deepEqual(shownDefaults.dispatch, { auto: false, model: 'claude-opus-5-5', provider: 'claudeAgent', hosts: {}, heavyRepos: [], heavyLabels: [], heavyMinMemoryGb: 32 });
   assert.match(ok(await fleetCommand(h, 'show')), /default/i);
 
   writeFileSync(settingsFile(h), JSON.stringify({ host: 'desk', dispatch: { auto: true } }));
@@ -441,9 +441,9 @@ test('a host that ledger hosts disable turned off is left out of dispatch pick a
   mkdirSync(repo);
   git(h, repo, 'init', '--quiet');
   git(h, repo, 'remote', 'add', 'origin', 'https://github.com/me/app.git');
-  const picked = json<{ excluded: unknown; overridable: { reason: string }[] }>(await runInProcessWith(h, repo, { clock: fakeClock(T0) }, 'dispatch', 'pick', '--quick', '--json'));
-  assert.deepEqual(picked.excluded, [{ host: 'mini', reason: 'disabled by the operator' }]);
-  assert.deepEqual(picked.overridable.map(({ reason }) => reason), ['disabled by the operator']);
+  const picked = json<{ excluded: unknown; overridable: { reason: string; kind: string }[] }>(await runInProcessWith(h, repo, { clock: fakeClock(T0) }, 'dispatch', 'pick', '--quick', '--json'));
+  assert.deepEqual(picked.excluded, []);
+  assert.deepEqual(picked.overridable.map(({ reason, kind }) => [kind, reason]), [['advice', 'disabled by the operator']]);
 });
 
 // --- storage migration ---

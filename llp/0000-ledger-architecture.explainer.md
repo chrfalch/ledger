@@ -549,8 +549,10 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
 2. `ledger dispatch pick` calls `pickMachine` in `tools/ledger/dispatch.ts`
    with the host records, `readDispatchSettings` in
    `tools/ledger/settings.ts` (the `dispatch` settings: `auto`, `model`,
-   `provider`, `hosts`, `heavyRepos` and `heavyMinMemoryGb`) and the live
-   file. The dispatch settings are the fleet settings in the store, which
+   `provider`, `hosts`, `heavyRepos`, `heavyLabels` and
+   `heavyMinMemoryGb`), the live file, the cached T3 readings and the
+   store's active claims. Every input comes from the store, T3 and this
+   machine's host record, never from the cwd. The dispatch settings are the fleet settings in the store, which
    every machine shares (D75 in LLP 0001): `fleet/settings.json` in git
    storage, `{writtenAt, dispatch}`. `dispatchOrigin` takes them from the
    store when it holds them, else from the `dispatch` key of this machine's
@@ -575,25 +577,62 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    never moves. A host's
    `capacity` overrides `capacityOf`, which gives half the performance cores
    or one thread per 8 GB of memory, whichever is less, and at least 1. A
-   record without both counts 1. A remote record older than 48 h is left
-   out as stale, unless the live file lists its environment as reachable.
-   `isHeavyTask` decides whether the task needs
-   a large machine. The pick returns `{pick, ask, askReason?, candidates,
+   record without both counts 1.
+   A host record with a `mailbox` is reachable: a start there goes through
+   the store's mailbox, so the pick needs no T3 link to it. A remote record
+   older than 48 h is left out as stale, unless it has a `mailbox` or the
+   live file lists its environment as reachable.
+   `writeLiveData` also keeps the last good T3 reading of each environment
+   in `~/.claude/ledger-t3-readings.json`: `{<id>: {readAt, environment}}`.
+   Only a reachable reading replaces one. When the live file is older than
+   5 minutes, or does not list an environment, the pick uses the cached
+   reading, with the advice `no fresh T3 reading; last T3 reading
+   <readAt>`. With no cached reading, a machine without a mailbox is left
+   out: with `no live T3 data` when the live file is missing or older than
+   5 minutes, and with `T3 link not reachable` when the live file is fresh
+   but does not list its environment. A fresh live file that lists the
+   environment as not reachable leaves it out with `T3 link not
+   reachable`, whatever the cache holds. A cached reading never expires.
+   The load of a machine with a `mailbox` comes from the store: its active
+   tasks whose `- host:` names it and whose claim is live
+   (`liveClaimsByHost` in `tools/ledger/claims.ts`). At its capacity it is
+   left out with the advice `at capacity: <n> claimed tasks of <c>`. A
+   machine without a mailbox keeps its busy T3 threads as its load, which
+   only orders the machines.
+   `isHeavyTask` decides whether the task needs a large machine: its repo
+   is in `heavyRepos`, one of its labels is in `heavyLabels`, or the
+   checkout of its repo that this machine's host record names holds an
+   Xcode project.
+   The pick returns `{pick, ask, askReason?, candidates,
    alternatives, excluded, overridable}`, and each candidate has `busy`,
    `capacity` and `load`, which is busy over capacity. `alternatives` is
-   every eligible machine as a pick, `pick` first. `excluded` gives each
-   machine left out with its first reason, and a hard reason comes before
-   a soft one. A hard reason means T3 cannot launch there: no T3
-   environment id, not in `dispatch.hosts`, no `runtimeMode`, no live T3
-   data, a T3 link that is not reachable, no T3 project for the repo and no
-   way to set one up, or a
-   stale record, which counts only while its environment is not reachable.
-   A soft reason leaves the machine able to launch: disabled by the
-   operator, which comes first, an away window, low
-   disk, no disk level in its record, or too little or unknown memory for
-   a heavy task. `overridable` lists each machine left out only for soft
-   reasons, with its full pick and the reason, so that a machine the
-   operator names can start the task (D80 in LLP 0001).
+   every eligible machine as a pick, `pick` first. A machine is left out
+   for a requirement or for advice, with its first reason, and each entry
+   carries its `kind`. `excluded` holds the requirements, `{host, reason,
+   kind: 'requirement'}`. A start where a requirement fails is refused: a
+   stale record, no T3 environment id, not in `dispatch.hosts`, no
+   `runtimeMode`, no T3 reading or a T3 link that is not reachable (for a
+   machine without a mailbox), no T3 project for the repo and no way to set
+   one up, an unmet `- requires:` line, or the parent's rule.
+   `overridable` holds the advice, `{pick, reason, kind: 'advice'}`, with
+   the machine's full pick. Advice leaves the machine able to start the
+   task: disabled by the operator, which comes first, an away window, low
+   disk, no disk level in its record, too little or unknown memory for a
+   heavy task, no `xcode` list, a cached T3 reading, or a mailbox machine
+   at capacity. A machine the operator names, with `--on` or `--here`,
+   overrides advice, never a requirement (D80 in LLP 0001).
+   The parent's rule keeps a child where its questions and its retire wake
+   reach its parent. The parent's machine is the host record whose
+   environment is the parent's `- environment:` (`childOf` in
+   `tools/ledger/parent-thread.ts`). `parentUnreachable` in
+   `tools/ledger/dispatch.ts` refuses any other machine when it or the
+   parent's machine has no mailbox: `<child> cannot start on <host>: its
+   parent <parent> runs on <parent host>, and <host> has no mailbox. Its
+   questions and its retire wake could not reach the parent. Start it on
+   <parent host>.` It names the parent's machine when both lack one. A
+   parent with no `- environment:`, or one no record names, sets no rule.
+   The pick, `ledger go` and a `ledger go` of a task a move handed here
+   check it.
    Every pick carries `setup` (`ProjectSetup`, D84 in LLP 0001): the
    thread opens in the T3 project whose root is `workspaceRoot`, set up
    there first when T3 has none (LLP 0004, "What launch-by-root shipped").
@@ -623,12 +662,16 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    A task's `- requires:` line, such as `xcode>=27.3`, goes to the pick as
    `requires` (D86 in LLP 0001). `hostFit` in `tools/ledger/requires.ts`
    checks it against the `xcode` list of a record. A remote that fails it
-   is left out for a hard reason, such as `needs xcode>=27.3, has 27.2`.
-   A remote whose record has no `xcode` list is left out for the soft
-   reason `xcode unknown`. This machine is never left out: when its record
-   fails the requirements or has no list, it ranks last, and the pick asks
-   with an `askReason` when no other machine can take the task, as for a
-   heavy task. A task with no `- requires:` line picks as before.
+   is left out for a requirement, such as `needs xcode>=27.3, has 27.2`.
+   A remote whose record has no `xcode` list is left out with the advice
+   `xcode unknown`. When this machine's record fails the requirements, or
+   has no list, it ranks last. With no other machine to take the task, a
+   record with no list makes the pick ask, with an `askReason`, as for a
+   heavy task. A record that fails the requirements, or the parent's rule,
+   gives no pick: `machineFor` returns `{pick: null, reason, excluded,
+   overridable}`, as a start here would be refused, and `excluded` lists
+   this machine too. A machine named in `overridable` may still start the
+   task. A task with no `- requires:` line picks as before.
    A `- requires:` line that does not read, or a second line, is kept as
    written: `badRequires` in the record and in `Location`, read by
    `readRequiresLine` in `tools/ledger/requires.ts` in both, and written
@@ -708,9 +751,15 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    starts nothing. When the move pick picks no machine and gives a reason,
    the text gives that reason; when both picks fail, the machine check
    failed. A host of `overridable` adds
-   the reason to the text. A host the pick left out for a hard reason, or
+   the reason to the text. A host the pick left out for a requirement, or
    one it does not know, starts nothing, and the text gives the reason or
-   the hosts that can start the task. A take-over starts the task here,
+   the hosts that can start the task. A pick of no machine, as this one
+   fails a requirement, still lets `--on` name a host of `overridable`;
+   with none, the text gives the requirement. A plain `/ledger:go` of such
+   a task goes on to `ledger go`, which refuses, unless the pick left a
+   machine out only for advice. Then it starts nothing, drops the turn's
+   offer and the operator's pick, and the text names those machines, their
+   advice and the `--on` the operator types to start it there. A take-over starts the task here,
    so `--take-over` with `--on` a host known to be another machine is
    refused, and with any other host it is a `--here` run.
    When the live file cannot be written or the pick fails, `takeGoStart`
@@ -917,7 +966,11 @@ with no `at` time, is not counted. `treeRun` fails with the code
 that names no task (`FailureCode` in `tools/ledger/failure.ts`). On either
 code `runParent` steps aside and `/ledger:go` goes on as for any task: a
 single task starts as before, and a new slug reaches the new-task flow.
-`startChild` runs `ledger dispatch pick` for each child. A pick that needs no
+`startChild` runs `ledger dispatch pick` for each child. A pick of no machine
+launches nothing. The child's line gives the requirement, and names each
+machine left out only for advice with its advice (`noMachineMessage`). It
+gives no `--on`: that start runs no parent run, so the child would not be
+linked to its parent. A pick that needs no
 answer launches the thread with `/ledger:go <child>@<key> --here --from
 <thread>@<environment>`, and `withLaunchNote` writes the `launched` note. A
 pick that asks stores the session's offer with the parent, the `--from`

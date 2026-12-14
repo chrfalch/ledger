@@ -2653,3 +2653,64 @@ target's checkout, the one its host record names.
 - **The accepted gap.** MCP does not list an archived project. An archived
   project at the root makes `t3_project_create` fail, so the launch fails
   with T3's error. It never opens in a wrong project.
+
+### What pick-inputs shipped
+
+The pick takes every input from the store, T3 and this machine's host
+record. Nothing comes from the cwd.
+
+- **Inputs.** The host records give reachability, Xcode lists, memory, disk
+  and each machine's checkout. The fleet settings give `dispatch.hosts`,
+  `heavyRepos` and `heavyLabels`. The live file gives fresh T3 readings,
+  the readings cache gives the last good one, and the store's active
+  claims give the load of mailbox machines. The task's record gives its
+  repo, labels, `- requires:` line and parent.
+- **Reachable by mailbox.** A host record with a `mailbox` is reachable.
+  It is never stale, and a missing or unreachable T3 reading never leaves
+  it out, as its start goes through the mailbox.
+- **The cache.** `writeLiveData` keeps the last reachable reading of each
+  environment in `~/.claude/ledger-t3-readings.json`, with its `readAt`.
+  An unreachable reading never replaces it. With no fresh reading, the
+  pick uses the cached one, as the advice `no fresh T3 reading; last T3
+  reading <readAt>`.
+- **Advice and requirements.** A requirement refuses a start there, even
+  one the operator chose. Advice only ranks a machine out of the pick.
+  `excluded` holds requirements, `{host, reason, kind: 'requirement'}`,
+  and `overridable` holds advice, `{pick, reason, kind: 'advice'}`.
+  `--on` and `--here` override advice, never a requirement.
+- **No machine.** When this machine fails a requirement and no other
+  machine is eligible, the pick gives no machine: `{pick: null, reason,
+  excluded, overridable}`, the shape the CLI already used for no pick.
+  `--on` may still name a machine of `overridable`. With no such machine,
+  a child of a parent run gets a line with the requirement, and a plain
+  `/ledger:go` goes on to `ledger go`, which refuses with the same rule.
+  With one, both name each such machine and its advice, and neither says
+  that no machine can. Only the plain `/ledger:go` adds the `--on` the
+  operator types to start it there. A child's line in a parent run gives
+  none, as a start by `--on` would not link the child to its parent.
+- **Accepted gap: a child's plain go.** A plain `/ledger:go` of a child,
+  typed outside its parent run, still adds the `--on`. That start is not
+  linked to the parent either, as a plain go of a child is not today.
+  Linking it is left to parent-signal (child 4).
+- **Heavy.** A task is heavy when its repo is in `heavyRepos`, one of its
+  labels is in `heavyLabels`, or this machine's checkout of its repo, as
+  its host record names it, holds an Xcode project. The operator chose
+  this. The cwd never counts.
+- **Load.** A mailbox machine's load is its claimed tasks: active records
+  whose `- host:` names it, with a live claim. At capacity it is advice,
+  `at capacity: <n> claimed tasks of <c>`. Machines on the MCP fallback
+  keep their busy-thread count, which only orders them.
+- **The parent's machine.** It is the host record whose environment is the
+  parent's `- environment:`. A parent with none, or one no record names,
+  sets no rule.
+- **Active elsewhere.** A task active on another machine is still a
+  refusal of the whole pick, as before. The parent's rule does not change
+  that.
+- **Where the parent's rule is checked.** The pick, for every machine.
+  `ledger go`, for a backlog task and for a task a move handed here, before
+  anything changes; after a clone the refusal says the clone stays. A
+  refused moved task is not stuck: `ledger task move <slug> --to <host>`
+  on the machine it arrived at hands it on.
+- **The accepted gaps.** A cached reading never expires, and this LLP sets
+  no expiry. A machine T3 has not reached for days still shows its last
+  reading, with its time as advice.

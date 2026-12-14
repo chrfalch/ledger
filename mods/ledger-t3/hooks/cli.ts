@@ -80,22 +80,27 @@ export type TaskStart =
 export type DispatchCandidate = { host: string; here: boolean; busy: number | null; capacity: number }
 
 /**
- * `ledger dispatch pick --json`: no pick, with why, for a task not in the backlog or quick work outside a checkout; else
- * the machine, why the pick asks though dispatch.auto is on, each candidate's load, and the machines left out, with the
- * pick of each one an operator who names it may override; then `of`: the task a launch there starts, or the repo of the
- * quick work.
+ * The machines `ledger dispatch pick` left out: for a requirement, which refuses a start there all the same, and only
+ * for advice, with the pick of each one an operator who names it overrides.
+ */
+type LeftOut = {
+  excluded?: { host: string; reason: string; kind: 'requirement' }[]
+  overridable?: { pick: DispatchPick; reason: string; kind: 'advice' }[]
+}
+
+/**
+ * `ledger dispatch pick --json`: no pick, with why, for a task not in the backlog or quick work outside a checkout; no
+ * machine, with the requirement this one fails and the machines left out, when no other one is eligible; else the
+ * machine, why the pick asks though dispatch.auto is on, each candidate's load and the machines left out; then `of`:
+ * the task a launch there starts, or the repo of the quick work.
  */
 type MachinePicked<Of> =
   | { pick: null; reason?: string }
-  | ({
-      pick: DispatchPick | LocalPick
-      ask: boolean
-      askReason?: string
-      candidates: DispatchCandidate[]
-      alternatives?: (DispatchPick | LocalPick)[]
-      excluded?: { host: string; reason: string }[]
-      overridable?: { pick: DispatchPick; reason: string }[]
-    } & Of)
+  | NoMachine<Of>
+  | ({ pick: DispatchPick | LocalPick; ask: boolean; askReason?: string; candidates: DispatchCandidate[]; alternatives?: (DispatchPick | LocalPick)[] } & LeftOut & Of)
+
+/** No machine for a task: none but this one is eligible, and this one fails a requirement, which `reason` gives. */
+export type NoMachine<Of> = { pick: null; reason: string } & Required<LeftOut> & Partial<Of>
 
 /** With --move, for a task to move rather than start: `movedTo` names the machine a move already handed it to. */
 export type Picked = MachinePicked<{ task: DispatchTask; movedTo?: string }>
