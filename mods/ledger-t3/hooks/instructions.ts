@@ -340,9 +340,9 @@ export const machineCheckFailedMessage = (target: string, error: string): string
 export const goCheckFailedMessage = (error: string): string =>
   `Could not check this session's pick of a machine for /ledger:go. ${sentence(error)} Nothing was started.`
 
-/** A /ledger:go --dispatch while another of the same target runs in this session, which uses the pick and the offer. */
-export const dispatchUnderWayMessage = (target: string): string =>
-  `Another /ledger:go ${target} --dispatch is under way in this session, so this run started nothing. Wait for the answer of that run.`
+/** A /ledger:go while another of the same task, run with the arguments `given`, is under way in this session. */
+export const goUnderWayMessage = (given: string): string =>
+  `Another ${`/ledger:go ${given}`.trimEnd()} is under way in this session, so this run started nothing. Wait for the answer of that run.`
 
 export const noDispatchOfferMessage = (target: string): string =>
   `This session offered no other machine for ${target}, so nothing was started. Run /ledger:go ${target} to pick one.`

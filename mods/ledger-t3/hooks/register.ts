@@ -9,7 +9,7 @@ import {
   dropApproval,
   endGoRun,
   forgetPicks,
-  isRunOf,
+  goRunOf,
   holdsStartId,
   noteQuickThread,
   offerWritten,
@@ -23,7 +23,6 @@ import {
   takeQuickStart,
   takeSelfLaunch,
   t3Thread,
-  type GoRun,
 } from './dispatch'
 import {
   askedParentMessage,
@@ -539,12 +538,6 @@ function swapTypeGo(text: string, slug: string, swap: string): string {
 }
 
 /**
- * The /ledger:go whose token this mod took off, while the ledger mod runs it. It assumes the hooks module is loaded once
- * per session, as the ledger mod's own reservation of a switch does.
- */
-let goRun: GoRun | undefined
-
-/**
  * The ledger mod's current arming, as this mod saw it written: a new object at each write of an arm that is not complete,
  * so that a send can tell whether the arming it went out under still stands. Its arm stands in for one that cannot be
  * read. undefined until this mod sees an arming.
@@ -781,18 +774,17 @@ export const register: Register = on => {
     return skillName(e.skill) === 'ledger:help' && answer.deny === undefined ? { ...answer, context: [...(answer.context ?? []), HELP_IN_T3] } : answer
   })
 
-  // The ledger mod's /ledger:go knows no --dispatch or --here: this hook takes the token off and holds its run while the
-  // mod runs, so that the mod's `ledger.goStart` reaches takeGoStart with it.
+  // The ledger mod's /ledger:go knows no --dispatch or --here: this hook takes the token off and claims the task with its
+  // run while the mod runs, so that the mod's `ledger.goStart` reaches takeGoStart with it, and no other run of the task
+  // goes on meanwhile.
   on('command.run', { command: 'ledger:go' }, async ($, e, next) => {
     if (isGoFields(e.args)) return next(e)
     const taken = await takeGoToken($, e.args ?? '', 'operator')
     if ('text' in taken) return taken
-    goRun = taken.run
     try {
       return await next({ ...e, args: taken.args })
     } finally {
-      goRun = undefined
-      endGoRun(taken.run)
+      endGoRun(taken.claim)
     }
   }).catch(async ($, e, next) => (next.called ? next(e) : { text: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
 
@@ -802,20 +794,17 @@ export const register: Register = on => {
     if (skillName(e.skill) !== 'ledger:go' || e.agentId !== undefined || isGoFields(e.args)) return next(e)
     const taken = await takeGoToken($, e.args ?? '', 'model')
     if ('text' in taken) return { deny: taken.text }
-    goRun = taken.run
     try {
       return await next({ ...e, args: taken.args })
     } finally {
-      goRun = undefined
-      endGoRun(taken.run)
+      endGoRun(taken.claim)
     }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))
 
   // A hook that throws here is skipped and the write lands as the ledger mod made it, which starts the task here.
   on('state.set', { plugin: 'ledger', key: 'goStart' }, async ($, e, next) => {
     if (!e.value) return next(e)
-    const run = goRun !== undefined && isRunOf(goRun, e.value.target) ? goRun : undefined
-    return next({ ...e, value: await takeGoStart($, e.value, run) })
+    return next({ ...e, value: await takeGoStart($, e.value, goRunOf(e.value.target)) })
   })
 
   // Any failure of takeQuickStart stops the work, as a thread may have opened for it. Only a throw of the write itself

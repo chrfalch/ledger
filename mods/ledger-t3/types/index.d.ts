@@ -59,11 +59,17 @@ declare module 'claude-code' {
      * --here for it once more.
      * `selfLaunch`: the T3 launch of /ledger:go <target> --here in the project `projectId` on the machine `environmentId` that
      * session `sessionId` makes itself to start a pick, or of quick work with exactly `message`, while it runs; the engine
-     * runs that call through this mod's t3_thread_launch hook too, which lets it through once.
-     * `launchUnconfirmed`: by launch target, `<slug>@<key>`, the last launch of it that T3 gave no answer to, which may have
-     * started a thread titled `title` in the project `projectId` on the machine `environmentId`, the host `host`. Every later
-     * launch of the target looks for that thread first. It outlives the turn and any offer; a lookup that finds the thread,
-     * or a later launch that T3 confirms, ends it.
+     * runs that call through this mod's t3_thread_launch hook too, which lets it through once. The hook uses up the pass the
+     * mod holds in memory for that launch, and lets it by only while this value, as hooks on its write left it, names the
+     * launch too.
+     * `launchUnconfirmed`: by launch target, `<slug>@<key>`, the last launch of it that T3 gave no answer to, tried at `at`,
+     * in milliseconds since the epoch, when the clock answered, which may have started a thread titled `title` in the
+     * project `projectId` on the machine `environmentId`, the host `host`. Every later launch of the target in this session
+     * looks for that thread first: a thread of that title made from `at`, less a margin for the clock of that machine, on;
+     * with no `at`, any thread of that title. It outlives the turn and any offer; a lookup that finds the thread, a later
+     * launch that T3 confirms, or a start here that `ledger task start` confirms ends it. It is this session's by design: a
+     * start of the task in another session is guarded by the ledger's own claim on the task, which the relayed
+     * /ledger:go --here takes on the machine that runs it.
      * `quickOffer`: the machine `site` that /ledger:quick of session `sessionId` offered in this turn for the quick work
      * `request`; the operator's answer to the question about it uses it up, and launches the work there on "Start on <host>".
      * `quickThread`: session `sessionId` got the quick-work message as a prompt, so it does that work itself, and its
@@ -87,7 +93,7 @@ declare module 'claude-code' {
       dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string; task: DispatchTask; setupOn?: string } | { slug: string; token: '--here' } | null
       hereNeedsOperator: { sessionId: string; slug: string } | null
       selfLaunch: ({ sessionId: string; environmentId: string; projectId: string } & ({ target: string } | { message: string })) | null
-      launchUnconfirmed: Record<string, { host: string; environmentId: string; projectId: string; title: string }> | null
+      launchUnconfirmed: Record<string, { host: string; environmentId: string; projectId: string; title: string; at?: number }> | null
       quickOffer: { sessionId: string; request: string; site: DispatchPick | HereSite } | null
       quickThread: { sessionId: string } | null
     }

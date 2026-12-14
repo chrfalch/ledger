@@ -358,24 +358,38 @@ export async function launchT3Thread(
 /** Bounds the pages a lookup of a thread reads, as MAX_PROJECT_PAGES does for projects. */
 const MAX_THREAD_PAGES = 20
 
+/** How much earlier than a launch the clock of the machine that made its thread may stamp it, as in tools/ledger/t3-client.ts. */
+const CLOCK_MARGIN_MS = 5 * 60_000
+
+/** Whether T3 stamps `thread` as made before `at`, less the margin; one with no time it can read may be newer. */
+const madeBefore = (thread: Record<string, unknown>, at: number | undefined): boolean =>
+  at !== undefined && typeof thread.createdAt === 'string' && Date.parse(thread.createdAt) < at - CLOCK_MARGIN_MS
+
 /**
- * The thread titled exactly `title` in the project `projectId` on the machine `environmentId`, among those T3 lists, page by
- * page, with a title that holds it: its link, or its id when T3 gives no link. Null when T3 lists none; why not, when a page
- * failed or the pages run past the bound, as the thread may be on a page T3 did not give.
+ * The thread titled exactly `title` in the project `projectId` on the machine `environmentId`, made from `at` on when it
+ * is given, among those T3 lists, page by page, with a title that holds it: its link, or else its id, with its id when T3
+ * gives one. A thread of that title that T3 does not stamp as older counts, so that no doubt leads to a second launch.
+ * Null when T3 lists none; why not, when a page failed, gave no next cursor, or the pages run past the bound, as the
+ * thread may be on a page T3 did not give. Only a next cursor of null ends the list.
  */
 export async function findT3Thread(
   $: EngineInterface,
-  { environmentId, projectId, title }: { environmentId: string; projectId: string; title: string },
-): Promise<{ thread: string; threadId: string } | { error: string } | null> {
+  { environmentId, projectId, title, at }: { environmentId: string; projectId: string; title: string; at?: number },
+): Promise<{ thread: string; threadId?: string } | { error: string } | null> {
   let cursor: number | undefined
   for (let page = 0; page < MAX_THREAD_PAGES; page++) {
     const listed = await callT3($, 't3_thread_list', { environmentId, projectId, titleContains: title, ...(cursor === undefined ? {} : { cursor }) })
     if ('error' in listed) return { error: listed.error }
-    const { threads, nextCursor } = listed.value
+    const { threads } = listed.value
     if (!Array.isArray(threads)) return { error: 't3_thread_list answered with no list of threads' }
-    const found = threads.find((thread): thread is { threadId: string; link?: unknown } => isRecord(thread) && thread.title === title && typeof thread.threadId === 'string')
-    if (found !== undefined) return { thread: typeof found.link === 'string' ? found.link : found.threadId, threadId: found.threadId }
-    if (nextCursor === null || nextCursor === undefined) return null
+    const found = threads.find((thread): thread is Record<string, unknown> => isRecord(thread) && thread.title === title && !madeBefore(thread, at))
+    if (found !== undefined) {
+      const id = typeof found.threadId === 'string' ? { threadId: found.threadId } : {}
+      return { thread: typeof found.link === 'string' ? found.link : (id.threadId ?? `a T3 thread titled ${title}`), ...id }
+    }
+    if (!('nextCursor' in listed.value)) return { error: 't3_thread_list answered with no next cursor, so more threads may follow' }
+    const { nextCursor } = listed.value
+    if (nextCursor === null) return null
     if (!isCursor(nextCursor)) return { error: `t3_thread_list answered with a next cursor that is no whole number of 0 or more: ${JSON.stringify(nextCursor) ?? 'none'}` }
     cursor = nextCursor
   }
