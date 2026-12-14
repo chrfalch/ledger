@@ -223,7 +223,12 @@ export const onUnknownMessage = (target: string, host: string, hosts: readonly s
 /** Why `ledger dispatch pick` left out `host`, where a task started all the same because the operator named it. */
 export const overrideNote = (host: string, reason: string): string => `${host}: ${reason} — started there because the operator named it.`
 
-export const DISPATCH_UNPICKED = `/ledger:go --dispatch and --here answer the operator's pick of the machine for a task, so the model may run one only right after the operator picks it, for that task. Nothing was started. First ask the operator with AskUserQuestion, with the options "${startOnOption('<machine>')} (Recommended)", "${START_HERE_OPTION}" and "Close".`
+/**
+ * The deny for a model's --dispatch or --here with no operator pick of a live offer, as when the offer ended with its turn.
+ * A started task comes first: no go offers it, and a plain go would run `ledger go` of it in this session.
+ */
+export const dispatchUnpickedMessage = (target: string): string =>
+  `Nothing was started. /ledger:go --dispatch and --here answer the operator's pick of a machine that a /ledger:go offered, so the model may run one only right after the operator picks it, or when that go's own text says to run it. If ${target} was started already, tell the operator, and run nothing for it. Else, if ${target} is a child of a parent task, run /ledger:go <parent>; for any other task, run /ledger:go ${target} with no --dispatch or --here. Each one picks the machine, then starts the task itself or says what to do next, such as what to ask the operator. A /ledger:go <parent> may do the same for its other children that are ready.`
 
 export const LAUNCH_FROM_SUBAGENT =
   "Nothing was launched. Only code launches a T3 thread that runs /ledger:go <slug>@<key> --here, and only the main session holds the operator's pick of the machine. The main session runs /ledger:go <slug> --dispatch, which launches the thread itself."
