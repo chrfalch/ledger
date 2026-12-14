@@ -1044,6 +1044,20 @@ test('a /ledger:go c1 while /ledger:go epic launches its child c1 says the paren
   expect(childLines(w)).toEqual([`child: ${launchedMessage(child('c1'), 'mini', 't3://env-mini/thread-9', FROM)}`])
 })
 
+test("/ledger:go epic launches its child epic of another repo: the parent run's own claim of epic does not stop it", plugins, async ($, on) => {
+  const LIB = 'github.com/me/lib'
+  const libChild = { slug: 'epic', key: LIB, main: '/code/lib' }
+  const w = parentWorld(on, {
+    'tree run epic --json': done({ parent: 'epic', limit: 2, running: [], start: [libChild] }),
+    [`dispatch pick epic@${LIB} --json`]: done({ pick: remote, ask: false, candidates, excluded: [], task: libChild }),
+    ...noted(launchNote('epic', 'env-mini')),
+  })
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches.map(({ message }) => message)).toEqual([`/ledger:go epic@${LIB} --here --from ${FROM}`])
+})
+
 test('/ledger:go epic while a /ledger:go c1 launches c1 starts no second c1: its child line says that run is under way', plugins, async ($, on) => {
   const launch = holdFirstLaunch(on)
   const w = parentWorld(on, { ...treeRun(['c1']), ...picks('c1', false), ...NOT_A_PARENT_C1 })

@@ -981,8 +981,9 @@ async function startChild($: EngineInterface, run: ParentRun, child: DispatchTas
  * launches it; a /ledger:go of the child meanwhile is told that /ledger:go of the parent is under way.
  */
 async function launchChild($: EngineInterface, run: ParentRun, site: LaunchSite, task: DispatchTask): Promise<string> {
-  const claimed = claimTask(task.slug, run.parent)
-  if ('held' in claimed) return childUnderWayMessage(launchTarget(task), claimed.held.given)
+  // Claims go by the bare slug, so a child of another repo with the parent's slug is already under this run's own claim.
+  const claimed = task.slug === run.parent ? undefined : claimTask(task.slug, run.parent)
+  if (claimed !== undefined && 'held' in claimed) return childUnderWayMessage(launchTarget(task), claimed.held.given)
   try {
     const outcome: LaunchOutcome = { launched: false }
     const text = await launchOn($, site, task, outcome, run.from).catch((error: unknown) =>
@@ -990,7 +991,7 @@ async function launchChild($: EngineInterface, run: ParentRun, site: LaunchSite,
     )
     return outcome.launched ? await withLaunchNote($, text, run.parent, task, outcome, (outcome.earlier ?? site).environmentId) : text
   } finally {
-    endGoRun(claimed.claim)
+    if (claimed !== undefined) endGoRun(claimed.claim)
   }
 }
 

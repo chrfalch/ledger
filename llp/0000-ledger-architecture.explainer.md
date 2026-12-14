@@ -792,8 +792,9 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    names the parent's run, and a child that its own run holds gets a
    `child:` line that names that run and says to start the child again if
    that run started nothing (`childUnderWayMessage`). A child with the
-   parent's slug in another repo shares the parent's claim and gets that
-   line too. A /ledger:go of the child that ended before the parent run
+   parent's slug in another repo is already under the
+   parent run's own claim, so the run launches it with no claim of its own.
+   A /ledger:go of the child that ended before the parent run
    reaches it holds no claim, so the parent run may launch the child a
    second time. Every launch goes through
    `launchPassed` in `dispatch.ts`. It first runs `setupProject` in
@@ -850,8 +851,9 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    store files this session's repo under (`ledger session --json` gives that
    key, an alias resolved). `kid@<other key>` matches neither. A relayed
    approval of one exact command, as a relay's `--here` or "I fixed it",
-   matches only that command. A typed key that is an alias or a main path
-   matches nothing, which refuses the run and launches nothing. A
+   matches only that command. A typed key spelled otherwise than the saved
+   one, as an alias or a main
+   path, matches nothing, which refuses the run and launches nothing. A
    `t3_thread_launch` call that throws, as on a
    timeout, or whose answer is no error but holds no JSON object, is
    `unanswered` (`callT3`): its thread may have started. `launchOn`, which
