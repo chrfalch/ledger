@@ -25,6 +25,7 @@ import {
   childStartFailedMessage,
   childPickLaterMessage,
   childPickMessage,
+  childUnderWayMessage,
   dispatchUnpickedMessage,
   earlierThreadMessage,
   launchNotRecordedMessage,
@@ -244,11 +245,12 @@ function goToken(given: string): GoWords {
 type GoClaim = { task: string; given: string; run?: GoRun }
 
 /**
- * The /ledger:go under way of each task, by its slug. Two runs of one task at once could each read the pick and the offer
- * before either used them up, and each launch. One process holds this module for the session, so the claim lives here,
- * checked and taken with no await between: in state, taking it and ending it would each be a write that may fail. A task
- * of the same slug in another repo shares the claim, so its run stops while the other is under way: that costs a retry,
- * where a claim by repo would need the lookup that resolves the task, which comes after the claim.
+ * The /ledger:go under way of each task, by its slug; for a child, also the /ledger:go of its parent while it launches the
+ * child. Two runs of one task at once could each read the pick and the offer before either used them up, and each
+ * launch. One process holds this module for the session, so the claim lives here, checked and taken with no await
+ * between: in state, taking it and ending it would each be a write that may fail. A task of the same slug in another repo
+ * shares the claim, so its run stops while the other is under way: that costs a retry, where a claim by repo would need
+ * the lookup that resolves the task, which comes after the claim.
  */
 const goClaims = new Map<string, GoClaim>()
 
@@ -284,11 +286,9 @@ const sameSlug = (slug: string | undefined, target: string): boolean => slug !==
 export async function takeGoToken($: EngineInterface, args: string, by: GoRun['by']): Promise<{ args: string; claim: GoClaim } | { text: string }> {
   const given = args.trim()
   const words = goToken(given)
-  const task = slugOf(given)
-  const held = goClaims.get(task)
-  if (held !== undefined) return { text: goUnderWayMessage(held.given) }
-  const claim: GoClaim = { task, given }
-  goClaims.set(task, claim)
+  const claimed = claimTask(slugOf(given), given)
+  if ('held' in claimed) return { text: goUnderWayMessage(claimed.held.given) }
+  const { claim } = claimed
   const taken = await tokenRun($, args, words, by).catch((error: unknown) => {
     endGoRun(claim)
     throw error
@@ -301,7 +301,16 @@ export async function takeGoToken($: EngineInterface, args: string, by: GoRun['b
   return { args: taken.args, claim }
 }
 
-/** Ends the claim takeGoToken gave, once the ledger mod ran its /ledger:go, whether it launched, stopped or threw. */
+/** Claims the task with the slug `task` for a run of /ledger:go `given`, with no await; the claim of the run that holds it, if any. */
+function claimTask(task: string, given: string): { claim: GoClaim } | { held: GoClaim } {
+  const held = goClaims.get(task)
+  if (held !== undefined) return { held }
+  const claim: GoClaim = { task, given }
+  goClaims.set(task, claim)
+  return { claim }
+}
+
+/** Ends a claim takeGoToken or launchChild took, once its run launched, stopped or threw. */
 export function endGoRun(claim: GoClaim): void {
   if (goClaims.get(claim.task) === claim) goClaims.delete(claim.task)
 }
@@ -967,14 +976,22 @@ async function startChild($: EngineInterface, run: ParentRun, child: DispatchTas
 
 /**
  * Launches a child and notes the launch in the parent ledger, where `ledger tree run` counts the child as running before
- * its thread claims it. A launch that throws ends only that child's start, so that the run still tells of the others.
+ * its thread claims it. A launch that throws ends only that child's start, so that the run still tells of the others. The
+ * run claims the child while it launches it, as a /ledger:go of the child would, so that of the two at once only one
+ * launches it; a /ledger:go of the child meanwhile is told that /ledger:go of the parent is under way.
  */
 async function launchChild($: EngineInterface, run: ParentRun, site: LaunchSite, task: DispatchTask): Promise<string> {
-  const outcome: LaunchOutcome = { launched: false }
-  const text = await launchOn($, site, task, outcome, run.from).catch((error: unknown) =>
-    outcome.launched ? startedCleanupFailedMessage(launchTarget(task), site.host, message(error)) : launchFailedMessage(task.slug, site.host, message(error)),
-  )
-  return outcome.launched ? withLaunchNote($, text, run.parent, task, outcome, (outcome.earlier ?? site).environmentId) : text
+  const claimed = claimTask(task.slug, run.parent)
+  if ('held' in claimed) return childUnderWayMessage(launchTarget(task), claimed.held.given)
+  try {
+    const outcome: LaunchOutcome = { launched: false }
+    const text = await launchOn($, site, task, outcome, run.from).catch((error: unknown) =>
+      outcome.launched ? startedCleanupFailedMessage(launchTarget(task), site.host, message(error)) : launchFailedMessage(task.slug, site.host, message(error)),
+    )
+    return outcome.launched ? await withLaunchNote($, text, run.parent, task, outcome, (outcome.earlier ?? site).environmentId) : text
+  } finally {
+    endGoRun(claimed.claim)
+  }
 }
 
 /** `text`, after the launch of child `task` is noted in the ledger of `parent`; with why not, when the note failed. */

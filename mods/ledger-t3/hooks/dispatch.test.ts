@@ -2764,6 +2764,34 @@ test('the operator\'s /ledger:go kid --on mini and /ledger:go kid2 --on mini at 
   expect(kid2.text).toBe(launchedMessage(KID2, 'mini', launched.link))
 })
 
+test('the operator\'s /ledger:go kid --on mini, held once its pass is written until /ledger:go kid2 --on mini wrote, used and cleared its own, still launches kid, and marks nothing', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedOn(KID), ['dispatch pick kid2 --json']: pickedOn(KID2) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  const marks: unknown[] = []
+  on('state.set', MARKS, async (_, e, next) => {
+    if (e.value !== null) marks.push(e.value)
+    return next(e)
+  })
+  let passWrites = 0
+  let release = (): void => undefined
+  const released = new Promise<void>(resolve => (release = resolve))
+  on('state.set', SELF_LAUNCH, async (_, e, next) => {
+    const set = await next(e)
+    if (e.value !== null && ++passWrites === 1) await released
+    return set
+  })
+
+  const kid = $.command.run({ command: 'ledger:go', args: 'kid --on mini' })
+  await until(() => passWrites === 1)
+  const kid2 = await $.command.run({ command: 'ledger:go', args: 'kid2 --on mini' })
+  release()
+  const { text } = await kid
+
+  expect(text).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(kid2.text).toBe(launchedMessage(KID2, 'mini', launched.link))
+  expect(w.launches.map(({ message }) => message)).toEqual(['/ledger:go kid2@github.com/me/repo --here', '/ledger:go kid@github.com/me/repo --here'])
+  expect(marks).toEqual([])
+})
+
 test('a /ledger:go kid --dispatch whose read of the pick ends only after the first run\'s failed launch put the offer back says a run is under way, and launches nothing', plugins, async ($, on) => {
   let reads = 0
   let release = (): void => undefined
