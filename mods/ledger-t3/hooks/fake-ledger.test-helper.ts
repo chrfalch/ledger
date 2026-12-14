@@ -526,6 +526,12 @@ export function world(
     if (machines !== undefined && MACHINE_TOOLS.has(e.tool)) {
       t3Calls.push({ tool: e.tool, args: e.args })
       if (e.tool === 't3_thread_launch') launches.push(e.args)
+      const unanswered = e.tool === 't3_thread_launch' ? machines.unansweredLaunch : undefined
+      if (unanswered !== undefined) {
+        delete machines.unansweredLaunch
+        if (unanswered.started) startTitled(machines, e.args)
+        return { deny: unanswered.error }
+      }
       return { value: machineAnswer(machines, e.tool, e.args) }
     }
     if (e.tool === 't3_thread_organize' && (e.args.action === 'settle' || e.args.action === 'unsettle')) {
@@ -663,7 +669,9 @@ export const threadLink = (environment: string, { threadId, title = threadId }: 
  * of a folder that exists and fails for any other, and update and t3_project_delete work. As real T3 does, create answers
  * with no repositoryIdentity, the new project joins the list, and t3_project_read answers a listed project with its
  * identity; the first `identityLag` reads answer it with none, as T3 fills it in a moment later, and `read` makes each
- * read fail.
+ * read fail. `unansweredLaunch` makes the next thread launch get no answer, as when its call times out: the call fails
+ * with `error`, and with `started` T3 starts the thread all the same. `titled` are, by environment id, the threads a list
+ * by title searches, which such a started launch joins; `titledError` makes each list by title fail.
  */
 export type FakeMachines = {
   here: string
@@ -684,6 +692,19 @@ export type FakeMachines = {
   folders?: Record<string, Record<string, string | null>>
   identityLag?: number
   read?: { error: string }
+  unansweredLaunch?: { error: string; started: boolean }
+  titled?: Record<string, FakeTitledThread[]>
+  titledError?: string
+}
+
+export type FakeTitledThread = { threadId: string; title: string; projectId: string; link: string }
+
+/** Adds the thread a launch with `args` started to the threads a list by title searches. */
+function startTitled(machines: FakeMachines, args: Record<string, unknown>): void {
+  const environment = String(args.environmentId)
+  const thread = { threadId: `thread-${Object.values(machines.titled ?? {}).flat().length + 1}`, title: String(args.title), projectId: String(args.projectId) }
+  const started = { ...thread, link: `t3://${environment}/${thread.threadId}` }
+  machines.titled = { ...machines.titled, [environment]: [...(machines.titled?.[environment] ?? []), started] }
 }
 
 const MACHINE_TOOLS = new Set([
@@ -708,6 +729,12 @@ function machineAnswer(machines: FakeMachines, tool: string, args: Record<string
       if (machines.linksError !== undefined) return answer({ code: 'unavailable', message: machines.linksError }, true)
       return answer({ environmentId: machines.here, links: machines.links, notListed: 'Link it in T3 settings.' })
     case 't3_thread_list': {
+      if (typeof args.titleContains === 'string') {
+        if (machines.titledError !== undefined) return answer({ code: 'internal_error', message: machines.titledError }, true)
+        const { titleContains } = args
+        const found = (machines.titled?.[environment] ?? []).filter(({ title, projectId }) => title.includes(titleContains) && projectId === args.projectId)
+        return answer({ projectId: args.projectId, currentThreadId: null, threads: found, nextCursor: null, total: found.length })
+      }
       const threads = machines.threads?.[environment]
       const fullQuery = args.allProjects === true && args.includeSubagents === false && args.settled === false && args.statuses === undefined
       const start = typeof args.cursor === 'number' ? args.cursor : 0

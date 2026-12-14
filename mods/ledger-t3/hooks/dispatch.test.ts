@@ -2,7 +2,7 @@ import type { On, PluginState } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 import { LONG_TIMEOUT_MS } from './cli'
-import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, refused, session, setupAt, started, task, turnEnd, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
+import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, refused, session, setupAt, started, task, turnEnd, world, worktreeOf, type FakeMachines, type FakeTitledThread, type Reply } from './fake-ledger.test-helper'
 import {
   launchAskMessage,
   launchedMessage,
@@ -2208,4 +2208,176 @@ test('a model\'s malformed /ledger:go kid --on gets the message that only the op
 
   expect(answer.deny).toContain('Only the operator may name the machine')
   expect(goCalls(w)).toEqual([])
+})
+
+// Two /ledger:go --dispatch runs at once in one session: each pick and offer starts one launch at most.
+
+const UNDER_WAY = /^Another \/ledger:go kid --dispatch is under way in this session/
+
+test('two /ledger:go kid --dispatch runs at once after one "Start on mini" pick launch one thread, and the other run says one is under way', plugins, async ($, on) => {
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: machines({ launch: launched }) })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const runs = await Promise.all([$.tool.call(goKid('kid --dispatch')), $.tool.call(goKid('kid --dispatch'))])
+  const denies = runs.map(run => run.deny ?? '')
+
+  expect(w.launches).toEqual([LAUNCH])
+  expect(denies).toContain(launchedMessage(KID, 'mini', launched.link))
+  expect(denies.filter(deny => UNDER_WAY.test(deny))).toHaveLength(1)
+  expect(goCalls(w)).toEqual([])
+})
+
+test('after two /ledger:go kid --dispatch runs at once, a new "Start on mini" answer lets the model run it once more when the launch failed', plugins, async ($, on) => {
+  const { w, fix } = failingLaunchWorld(on, 'T3 refuses')
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const runs = await Promise.all([$.tool.call(goKid('kid --dispatch')), $.tool.call(goKid('kid --dispatch'))])
+  fix()
+  await $.tool.call(askDispatch)
+  const retried = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(runs.filter(run => UNDER_WAY.test(run.deny ?? ''))).toHaveLength(1)
+  expect(retried.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(w.launches).toEqual([LAUNCH, LAUNCH])
+})
+
+// A launch that T3 gave no answer to may have started its thread, so the retry of its offer looks for that thread first.
+
+const MCP_TIMEOUT = 'MCP error -32001: Request timed out'
+const STARTED_KID = { threadId: 'thread-1', title: 'kid', projectId: 'p-mini', link: 't3://env-mini/thread-1' }
+const LIST_KID = { tool: 't3_thread_list', args: { environmentId: 'env-mini', projectId: 'p-mini', titleContains: 'kid' } }
+const MAY_HAVE_STARTED = /may have started/
+
+/**
+ * A session whose operator answers "Start on mini" for kid, and whose first T3 launch times out: T3 started the thread
+ * all the same when `started`. `titled` are other threads on mini that a list by title finds; `titledError` makes that
+ * list fail.
+ */
+function unansweredLaunchWorld(on: On, { started, titled = [], titledError }: { started: boolean; titled?: FakeTitledThread[]; titledError?: string }) {
+  const t3 = machines({ launch: launched, unansweredLaunch: { error: MCP_TIMEOUT, started }, titled: { 'env-mini': titled }, ...(titledError === undefined ? {} : { titledError }) })
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(true) }, { cwd: CWD, machines: t3 })
+  w.answerQuestion({ answers: { [DISPATCH_QUESTION]: 'Start on mini (Recommended)' } })
+  return w
+}
+
+const titleLists = (w: ReturnType<typeof world>) => w.t3Calls.filter(({ tool, args }) => tool === 't3_thread_list' && 'titleContains' in args)
+
+test('a launch of the operator\'s "Start on mini" pick that T3 gives no answer to says a thread may have started, and keeps the offer for a new answer', plugins, async ($, on) => {
+  const w = unansweredLaunchWorld(on, { started: true })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  const failed = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(failed.deny).toContain(MCP_TIMEOUT)
+  expect(failed.deny).toMatch(MAY_HAVE_STARTED)
+  expect(failed.deny).not.toContain('Nothing was started')
+  expect(failed.deny).toMatch(OFFER_KEPT)
+  expect(titleLists(w)).toEqual([])
+})
+
+test('after a launch T3 gave no answer to, the retry a new "Start on mini" answer allows finds its thread on mini, reports it, and launches no second one', plugins, async ($, on) => {
+  const w = unansweredLaunchWorld(on, { started: true })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  await $.tool.call(goKid('kid --dispatch'))
+  await $.tool.call(askDispatch)
+  const retried = await $.tool.call(goKid('kid --dispatch'))
+  await $.tool.call(askDispatch)
+  const again = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(titleLists(w)).toEqual([LIST_KID])
+  expect(retried.deny).toContain(launchedMessage(KID, 'mini', STARTED_KID.link))
+  expect(w.launches).toEqual([LAUNCH])
+  expect(again.deny).toMatch(UNPICKED)
+})
+
+test('after a launch T3 gave no answer to, a retry whose list of threads fails says why, launches nothing, and keeps the offer for a new answer', plugins, async ($, on) => {
+  const w = unansweredLaunchWorld(on, { started: true, titledError: 'the thread index is rebuilding' })
+
+  await $.tool.call(goKid())
+  await $.tool.call(askDispatch)
+  await $.tool.call(goKid('kid --dispatch'))
+  await $.tool.call(askDispatch)
+  const retried = await $.tool.call(goKid('kid --dispatch'))
+  await $.tool.call(askDispatch)
+  const again = await $.tool.call(goKid('kid --dispatch'))
+
+  expect(retried.deny).toContain('the thread index is rebuilding')
+  expect(retried.deny).toContain('Nothing was started')
+  expect(retried.deny).toMatch(OFFER_KEPT)
+  expect(again.deny).toContain('the thread index is rebuilding')
+  expect(titleLists(w)).toEqual([LIST_KID, LIST_KID])
+  expect(w.launches).toEqual([LAUNCH])
+})
+
+for (const [kind, titled] of [
+  ['no thread', []],
+  ['only a thread whose title holds kid', [{ ...STARTED_KID, threadId: 'thread-old', title: 'kid-old' }]],
+  ['a thread titled kid only in another project', [{ ...STARTED_KID, threadId: 'thread-scratch', projectId: 'p-scratch' }]],
+] as const) {
+  test(`after a launch T3 gave no answer to, a retry that finds ${kind} launches kid on mini as before`, plugins, async ($, on) => {
+    const w = unansweredLaunchWorld(on, { started: false, titled: [...titled] })
+
+    await $.tool.call(goKid())
+    await $.tool.call(askDispatch)
+    await $.tool.call(goKid('kid --dispatch'))
+    await $.tool.call(askDispatch)
+    const retried = await $.tool.call(goKid('kid --dispatch'))
+
+    expect(titleLists(w)).toEqual([LIST_KID])
+    expect(retried.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+    expect(w.launches).toEqual([LAUNCH, LAUNCH])
+  })
+}
+
+test('a launch with dispatch.auto that T3 gives no answer to says a thread may have started, not that nothing started', plugins, async ($, on) => {
+  const t3 = machines({ launch: launched, unansweredLaunch: { error: MCP_TIMEOUT, started: true } })
+  world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(false) }, { cwd: CWD, machines: t3 })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(text).toContain(MCP_TIMEOUT)
+  expect(text).toMatch(MAY_HAVE_STARTED)
+  expect(text).not.toContain('Nothing was started')
+})
+
+// The pass for this mod's own launch names the project too: a launch of the same message on the same machine into
+// another project is not this mod's.
+
+/** Holds each write of a pass, once it is written, until `release`; `written` settles at the first. */
+function holdPass(on: On) {
+  let wrote = (): void => undefined
+  let release = (): void => undefined
+  const written = new Promise<void>(resolve => (wrote = resolve))
+  const released = new Promise<void>(resolve => (release = resolve))
+  on('state.set', SELF_LAUNCH, async (_, e, next) => {
+    const set = await next(e)
+    if (e.value !== null) {
+      wrote()
+      await released
+    }
+    return set
+  })
+  return { written, release }
+}
+
+test('while the pass for the launch of kid on mini stands, a model\'s T3 launch of the same message on mini into another project is refused', plugins, async ($, on) => {
+  const { w, direct } = autoWorld(on)
+  const pass = holdPass(on)
+
+  const going = $.command.run({ command: 'ledger:go', args: 'kid' })
+  await pass.written
+  const inOtherProject = await $.tool.call({ ...launchKid('env-mini'), projectId: 'p-scratch' })
+  pass.release()
+  const { text } = await going
+
+  expect(inOtherProject.deny).toBe(launchUnpickedMessage(KID_TARGET))
+  expect(direct).toEqual([])
+  expect(text).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(w.launches).toEqual([LAUNCH])
 })

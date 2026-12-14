@@ -415,3 +415,32 @@ for (const agentId of ['a1', undefined]) {
     expect(direct).toEqual([])
   })
 }
+
+test('while the pass for the launch of quick work on mini stands, a model\'s T3 launch of the same message on mini into another project is refused', plugins, async ($, on) => {
+  const { w, direct } = guardWorld(on)
+  let message: unknown
+  let release = (): void => undefined
+  const released = new Promise<void>(resolve => (release = resolve))
+  const written = new Promise<void>(wrote => {
+    on('state.set', { plugin: 'ledger-t3', key: 'selfLaunch' }, async (_, e, next) => {
+      const set = await next(e)
+      if (e.value && 'message' in e.value) {
+        message = e.value.message
+        wrote()
+        await released
+      }
+      return set
+    })
+  })
+
+  const going = $.command.run(quick())
+  await written
+  const inOtherProject = await $.tool.call({ tool: T3_LAUNCH, environmentId: 'env-mini', projectId: 'p-other', title: 'quick', message })
+  release()
+  const { text } = await going
+
+  expect(inOtherProject.deny).toMatch(/Nothing was launched/)
+  expect(direct).toEqual([])
+  expect(text).toContain(launched.link)
+  expect(w.launches).toHaveLength(1)
+})
