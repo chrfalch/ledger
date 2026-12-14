@@ -4,7 +4,7 @@ import { fail, Failure } from './failure.js';
 import type { Start } from './format.js';
 import { CLAIM_MARGIN_MS, isClaim, isFinal, resultFor, timeLeft, tooLate, type MailboxRequest, type MailboxResult, type ResultState, type SendRequest, type StartRequest } from './mailbox.js';
 import { messageSha256, withLaunchLog, type LaunchAttempt, type LaunchLog } from './mailbox-local.js';
-import { claim, noMailboxWriter, onRemoteTip, pushResult, remoteResultOf, requestsFor, resultOf, type Off, type Over, type Published, type TipReader, type Unsupported } from './mailbox-store.js';
+import { claim, noMailboxWriter, onRemoteTip, pushResult, remoteResultOf, requestsFor, resultOf, withdrawnRequest, type Off, type Over, type Published, type TipReader, type Unsupported } from './mailbox-store.js';
 import { samePath } from './paths.js';
 import { parseRecord, readStoredRecord } from './record.js';
 import { runClock } from './run-io.js';
@@ -127,8 +127,9 @@ const isLogged = ({ dropped }: LaunchAttempt): boolean => dropped !== true;
 const refuse = (job: Picking<MailboxRequest>, { state, check, reason }: Refused): Picked => write(job, state, { ...(check === undefined ? {} : { check }), reason }, 'none');
 
 /**
- * A start this machine never tried: "Trust", its deadline, the project, its deadline again, then "Trust" once more on
- * the store as it is by then, and a launch. Only a block still reserved is launched; one launched before may have a thread.
+ * A start this machine never tried: "Trust", its deadline, the request on the remote's tip, the project, its deadline
+ * again, then "Trust" once more on the store as it is by then, and a launch. Only a block still reserved is launched;
+ * one launched before may have a thread.
  */
 function launchFresh(job: Job, log: LaunchLog): Picked | undefined {
   const trust = trusted(job, undefined);
@@ -136,6 +137,9 @@ function launchFresh(job: Job, log: LaunchLog): Picked | undefined {
   if (trust.start.state !== 'reserved') return resolveEntered(job, trust);
   const { request } = trust;
   if (timeLeft(job.request) < CLAIM_MARGIN_MS) return write(job, 'expired', { reason: tooLate(request) }, 'none');
+  // The clone may still hold a request its requester withdrew, and t3 adds no project for one.
+  const withdrawn = withdrawnRequest(job.context, request);
+  if (withdrawn !== undefined) return left(request, withdrawn);
   const added = job.t3.addProject(request.root);
   // For a start, only the project add or a clone gives failed, so t3's own words say enough.
   if (added.kind !== 'added') return write(job, 'failed', { error: t3Problem(added) }, 'none');
@@ -241,9 +245,9 @@ function restart(job: Job, log: LaunchLog, claimed: MailboxResult | undefined): 
 
 /**
  * A new attempt: logged and on disk first, with what it launches, then claimed, unless this machine holds the claim
- * already, then launched. The claim lands only on a tip whose ledger of the task still holds the reservation, as one
- * read before may have been withdrawn since. Without a claim that landed it launches nothing, and an attempt whose
- * claim surely did not land is logged as dropped.
+ * already, then launched. The claim lands only on a tip that still holds the request as it was read, and whose ledger
+ * of the task still holds the reservation, as either read before may have been withdrawn since. Without a claim that
+ * landed it launches nothing, and an attempt whose claim surely did not land is logged as dropped.
  */
 function launch(job: Job, { request, task }: Trusted, log: LaunchLog, claimed: boolean): Picked | undefined {
   if (claimed) {
@@ -256,7 +260,7 @@ function launch(job: Job, { request, task }: Trusted, log: LaunchLog, claimed: b
   const attempt = new Date(Math.max(runClock().now().getTime(), ...log.read().attempts.map(({ attempt: began }) => Date.parse(began) + 1))).toISOString();
   log.recordAttempt(attempt, { root: request.root, messageSha256: messageSha256(request.message) });
   if (!claimed) {
-    const taken = claim(job.context, resultFor(job, 'launching', { at: attempt }), (read) => reservedAt(job, task, read));
+    const taken = claim(job.context, resultFor(job, 'launching', { at: attempt }), { request, holds: (read) => reservedAt(job, task, read) });
     if (taken.kind !== 'claimed') {
       if (taken.kind !== 'unknown') log.recordDropped(attempt);
       if (taken.kind === 'released') {
@@ -304,10 +308,14 @@ function startAt(store: LedgerStore, { repo, name }: Task, read: TipReader): Sta
   return undefined;
 }
 
-/** Writes `state` over what `over` allows the remote to hold for the request; another result there leaves the request. */
+/**
+ * Writes `state` over what `over` allows the remote to hold for the request; another result there leaves the request.
+ * A result over no result answers the request as it was read, so it is written only while the remote holds it.
+ */
 function write(job: Picking<MailboxRequest>, state: ResultState, fields: Partial<MailboxResult>, over: Over): Picked {
-  const pushed = pushResult(job.context, resultFor(job, state, fields), over);
+  const pushed = pushResult(job.context, resultFor(job, state, fields), over, over === 'claim' ? undefined : job.request);
   if (pushed.kind === 'taken') return left(job.request, takenBy(pushed.result, state));
+  if (pushed.kind === 'withdrawn') return left(job.request, `${pushed.reason}, so it is not ${state}`);
   return wrote(job.request, state, pushed.kind === 'pushed' || pushed.kind === 'unknown' ? pushed.kind : 'not-pushed', fields);
 }
 

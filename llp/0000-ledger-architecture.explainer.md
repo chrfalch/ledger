@@ -1086,6 +1086,14 @@ which holds each start or send id's lock and launch log
 (`tools/ledger/mailbox-local.ts`) and, in `received/`, the `#mailbox:` ids
 the prompt hook has seen (`tools/ledger/mailbox-receipt.ts`).
 
+`ledger mailbox report`, which `ledger serve` runs after each pickup, works
+for the requesting machine. It pushes again this machine's requests whose push
+may not have landed (`tools/ledger/mailbox-requester.ts`). It reports each of
+this machine's requests once, plus at most one correction, to the requesting
+thread, else as a note or a record in `messages/<host>/`
+(`tools/ledger/mailbox-report.ts`). And it removes done records, old launch
+logs and old receipts (`tools/ledger/mailbox-tidy.ts`).
+
 `migrateStorage` in `tools/ledger/migrate.ts` copies everything from one store
 to another, between any two of the three. It reads every copy back before it
 switches the setting. When a copy fails, it removes the copies it made, and

@@ -1,18 +1,21 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { activityLogFile, type ActivityEntry } from '../tools/ledger/activity-log.js';
 import { fileStore } from '../tools/ledger/file-store.js';
+import { gitStore } from '../tools/ledger/git-store.js';
 import { parseHostRecord, type Mailbox } from '../tools/ledger/hosts.js';
+import { requestJson, sendRequestId, type SendRequest } from '../tools/ledger/mailbox.js';
+import { launchLogFile } from '../tools/ledger/mailbox-local.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { cliRunner, serve as serveInProcess } from '../tools/ledger/serve.js';
 import { commandEnv, git, home, LEDGER_BIN, ledger, ok, repository } from './ledger-core-fixtures.js';
 import { REPO } from './helpers.js';
-import { backgroundPids, ledgerOk, machine, machineEnv, quietEnv, remote, remoteFiles, remoteHead, remoteText, setUp } from './ledger-git-fixtures.js';
+import { APP_KEY, backgroundPids, ledgerOk, machine, machineEnv, quietEnv, remote, remoteFiles, remoteHead, remoteText, setUp } from './ledger-git-fixtures.js';
 import { writeSettings } from './ledger-other-machines-shared.js';
 
 type Serving = { child: ChildProcess; url: string; stderr: () => string };
@@ -245,4 +248,46 @@ test('ledger serve removes the mailbox field while it still holds its lock, so a
 
   assert.deepEqual(steps, ['open', 'close with the lock']);
   assert.equal(existsSync(lock), false);
+});
+
+test('ledger serve reports on the requests of this machine right after its pickup: one past its deadline with no thread is noted on its task', { timeout: 120_000 }, async (t) => {
+  const bare = remote(t);
+  const m = machine(t, bare);
+  setUp(m);
+  writeSettings(m, { storage: 'git', host: 'host-a', mailboxWriters: true });
+  ledgerOk(m, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
+  const task = { repo: APP_KEY, slug: 'fix-login' };
+  const hour = 60 * 60_000;
+  const request: SendRequest = {
+    version: 1,
+    kind: 'send',
+    id: sendRequestId(task, 'thread-b', 'msg-1'),
+    from: { host: 'host-a', thread: null },
+    to: 'host-b',
+    at: new Date(Date.now() - 2 * hour).toISOString(),
+    deadline: new Date(Date.now() - hour).toISOString(),
+    thread: 'thread-b',
+    message: 'Use the staging key.',
+    task,
+    messageId: 'msg-1',
+  };
+  // The log a requester leaves once its request landed, as an hour ago.
+  const log = launchLogFile(m.h, request.id);
+  mkdirSync(path.dirname(log), { recursive: true });
+  const written = request.at;
+  writeFileSync(log, [{ path: 'mailbox', at: written }, { request: requestJson(request), at: written }, { requestPush: 'tried', at: written }, { requestPush: 'landed', at: written }].map((entry) => `${JSON.stringify(entry)}\n`).join(''));
+  const noted = (): boolean => {
+    const store = gitStore(ledgerPaths(m.h), { backgroundSync: false });
+    try {
+      return store.backlog.read(task.repo, task.slug)?.text.includes(`Mailbox report: the send request ${request.id}`) ?? false;
+    } finally {
+      store.close?.();
+    }
+  };
+
+  const served = await serve(t, m.h, { ...quietEnv(m), LEDGER_TEST_COMMIT: SERVED_BY });
+  await until(noted, 'the note of the report');
+  await stopWith(served, 'SIGTERM');
+
+  assert.match(readFileSync(log, 'utf8'), /"reportDelivered":"report","by":"note"/);
 });

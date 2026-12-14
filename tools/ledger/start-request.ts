@@ -1,9 +1,9 @@
 // @ref LLP 0004 "On the requester": a start on another machine is a request in the store, which that machine carries out.
 import { fail } from './failure.js';
 import type { Start } from './format.js';
-import { isMailboxId, type MailboxRequest, type StartRequest } from './mailbox.js';
+import { isMailboxId, requestJson, type MailboxRequest, type StartRequest } from './mailbox.js';
 import { withLaunchLog, type LaunchLog } from './mailbox-local.js';
-import { linkedRequestFolder, noMailboxWriter, pushRequest, type Off, type Unsupported } from './mailbox-store.js';
+import { landRequest, linkedRequestFolder, noMailboxWriter, type Off, type Unsupported } from './mailbox-store.js';
 import { runClock } from './run-io.js';
 import { startMarker } from './start-marker.js';
 import type { Context } from './write.js';
@@ -17,12 +17,13 @@ import type { Context } from './write.js';
 export type StartRequestInput = { repo: string; start: Start; to: string; message: string; root: string; thread: string | null; putBack: () => void };
 
 /**
- * `requested`: the request landed on the remote. `refused`: no request is out, and none launches; the reservation is put
- * back. `unknown`: a push failed but may have landed, so the reservation is kept, and a retry pushes the same request.
- * `pending`: another process on this machine holds the start.
+ * `requested`: the request landed on the remote, and `note` says so when the remote holds it in another text than the
+ * one logged, which is the one its target acts on. `refused`: no request is out, and none launches; the reservation is
+ * put back. `unknown`: a push failed but may have landed, so the reservation is kept, and a retry pushes the same
+ * request. `pending`: another process on this machine holds the start.
  */
 export type RequestedStart =
-  | { kind: 'requested'; request: StartRequest }
+  | { kind: 'requested'; request: StartRequest; note?: string }
   | { kind: 'refused'; reason: string }
   | { kind: 'unknown'; reason: string }
   | { kind: 'pending' }
@@ -31,7 +32,7 @@ export type RequestedStart =
 
 /**
  * Asks `to` to start the task: records under the start's lock that its id goes by the mailbox, then logs that a push of
- * its request is tried and tries it (pushRequest), which puts the request in the clone only once it landed. A retry
+ * its request is tried and tries it (landRequest), which puts the request in the clone only once it landed. A retry
  * keeps the request written first. Nothing launches here. `refused` comes only when no push of the request can be out,
  * as no try was logged before:
  * - the id goes by MCP on this machine, and the reservation stays as it is;
@@ -57,28 +58,37 @@ export function requestStart(context: Context, { repo, start, to, message, root,
     // putBack drops the id with its reservation, so no later try of it reads a push logged before the refusal.
     if (published.kind === 'refused') putBack();
     if (published.kind !== 'pushed') return published;
-    return published.request.kind === 'start' ? { kind: 'requested', request: published.request } : fail(`The request ${id} on the remote is no start request.`);
+    const { request: landed, note } = published;
+    return landed.kind === 'start' ? { kind: 'requested', request: landed, ...(note === undefined ? {} : { note }) } : fail(`The request ${id} on the remote is no start request.`);
   });
   return done === 'busy' ? { kind: 'pending' } : done.value;
 }
 
 /**
- * `pushed` gives the request as the remote holds it. `refused`: no push of it can be out. `unknown`: one may have
- * landed, so a retry pushes the same request.
+ * `pushed` gives the request as the remote holds it, and `note` says so when the remote holds it in another text than
+ * the one logged. `refused`: no push of it can be out. `unknown`: one may have landed, so a retry pushes the same
+ * request.
  */
-export type PublishedRequest = { kind: 'pushed'; request: MailboxRequest } | { kind: 'refused'; reason: string } | { kind: 'unknown'; reason: string } | Off | Unsupported;
+export type PublishedRequest = { kind: 'pushed'; request: MailboxRequest; note?: string } | { kind: 'refused'; reason: string } | { kind: 'unknown'; reason: string } | Off | Unsupported;
 
 /**
- * Pushes `request` of this host as its id's lock holder, with `log`: records that the id goes by the mailbox, then that
- * a push is tried, and tries it (pushRequest). `refused` comes only while no push of the id was ever tried: a host of
- * `served` with no mailbox field in its record, a request folder in the clone that is a symbolic link, or a push that
- * surely was not made. Once a try was logged, an earlier push may have landed: a missing field no longer refuses, and a
- * linked folder or a failed push is `unknown`.
+ * Pushes `request` of this host as its id's lock holder, with `log`: records that the id goes by the mailbox, then the
+ * request and that a push is tried, and tries it (landRequest) with the text logged, byte for byte; then logs that it
+ * landed, with the text the remote holds as the id's request, or that it was refused. A request logged before is pushed
+ * in its place while a push of it may be out; with none tried, or its push refused, `request` replaces it. One logged
+ * as landed, or as removed by this host, is `pushed` as logged and never pushed again, as the remote no longer holding
+ * it means it was removed on purpose. `refused` comes only while no push of the id was ever tried: a host of `served`
+ * with no mailbox field in its record, a request folder in the clone that is a symbolic link, or a push that surely was
+ * not made. Once a try was logged, an earlier push may have landed: a missing field no longer refuses, and a linked
+ * folder or a failed push is `unknown`.
  */
 export function publishRequest(context: Context, log: LaunchLog, request: MailboxRequest, served: string[]): PublishedRequest {
   const { kind, id, from, to } = request;
-  // A push of an earlier try may have landed though it was never confirmed, as when this process stopped right after it.
-  const triedBefore = log.read().requestPushTried === true;
+  const logged = log.readRequest();
+  if (logged !== undefined && (logged.push === 'landed' || logged.removal !== undefined)) return { kind: 'pushed', request: logged.request };
+  // A push of an earlier try may have landed though it was never confirmed, as when this process stopped right after it;
+  // only one git refused surely did not.
+  const triedBefore = log.read().requestPushTried === true && logged?.push !== 'refused';
   // LLP 0004 "No mailbox": a request to or from a host whose ledger serve takes none would go unanswered.
   const unserved = served.find((each) => context.store.hosts.read(each)?.mailbox === undefined);
   if (unserved !== undefined && !triedBefore) return { kind: 'refused', reason: `${unserved} has no mailbox in its host record, so no ledger serve there takes ${kind} requests` };
@@ -87,11 +97,21 @@ export function publishRequest(context: Context, log: LaunchLog, request: Mailbo
   if (linked !== undefined) {
     return triedBefore ? { kind: 'unknown', reason: `an earlier push of the ${kind} request may have landed, and this one cannot be made: ${linked}` } : { kind: 'refused', reason: linked };
   }
+  // An id's request never changes while a push of it may be out. A try from before requests were logged left no text,
+  // and may have landed with another: the text is logged once the remote shows the one it holds.
+  if (!triedBefore) log.recordRequest(request);
+  const before = log.readRequest()?.text;
   log.recordRequestPushTried();
-  const pushed = pushRequest(context, request);
+  const pushed = landRequest(context, before ?? requestJson(request));
+  if (pushed.kind === 'pushed') {
+    log.recordRequestLanded(pushed.text);
+    const replaced = before !== undefined && before !== pushed.text;
+    return { kind: 'pushed', request: pushed.request, ...(replaced ? { note: `the remote holds the ${kind} request ${id} in another text than the one logged, which is logged in its place` } : {}) };
+  }
   if (pushed.kind === 'unknown') return { kind: 'unknown', reason: `the ${kind} request may be on the remote, or not: ${pushed.reason}` };
   if (pushed.kind !== 'not-pushed') return pushed;
   if (triedBefore) return { kind: 'unknown', reason: `an earlier push of the ${kind} request may have landed, and this one could not be made: ${pushed.reason}` };
+  log.recordRequestRefused();
   return { kind: 'refused', reason: `the ${kind} request could not be pushed, so ${to} cannot see it: ${pushed.reason}` };
 }
 

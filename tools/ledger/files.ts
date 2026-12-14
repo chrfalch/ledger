@@ -158,6 +158,16 @@ export function folderEntries(folder: string): Dirent[] {
   }
 }
 
+/** The entries of a folder; none when there is no such folder. Any other failure to read it throws, where folderEntries gives none. */
+export function readFolderEntries(folder: string): Dirent[] {
+  try {
+    return readdirSync(folder, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
 /**
  * Sets the access and modified times of `file` to `ms`, to the microsecond. Node 22 on macOS keeps a set time only to the
  * whole microsecond, and a whole millisecond as a double in seconds is often just below it, so the time read back can be

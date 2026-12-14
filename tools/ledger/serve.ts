@@ -41,6 +41,7 @@ const LIST_ARGS = ['list', '--archived', '--json', '--no-pr-check'];
 const PULL_ARGS = ['store', 'pull', '--json'];
 const HOSTS_ARGS = ['hosts', '--json'];
 const PICKUP_ARGS = ['mailbox', 'pickup', '--json'];
+const REPORT_ARGS = ['mailbox', 'report', '--json'];
 /** The read that says what the folder `folder` holds now: the main checkout there and the key of its repo. */
 const sessionArgs = (folder: string): string[] => ['session', '--json', '--', folder];
 
@@ -358,6 +359,17 @@ function pickedLines(stdout: string): string[] {
   return isRecord(printed) && Array.isArray(printed.picked) ? printed.picked.flatMap((picked: unknown) => (isRecord(picked) && typeof picked.text === 'string' ? [picked.text] : [])) : [];
 }
 
+/** The lines ledger mailbox report --json gives. */
+function reportedLines(stdout: string): string[] {
+  let printed: unknown;
+  try {
+    printed = JSON.parse(stdout);
+  } catch {
+    return [];
+  }
+  return isRecord(printed) && Array.isArray(printed.lines) ? printed.lines.filter((line: unknown): line is string => typeof line === 'string') : [];
+}
+
 /**
  * The records of what `ledger hosts --json` printed, each rebuilt from the fields a host record has, since a page on
  * another device gets them; a record that breaks the rules of one is left out. Throws why there are none.
@@ -612,18 +624,36 @@ function followChanges(
   }
 
   let pickingUp = false;
-  /** Skipped while the one before still runs, as a pickup may wait a minute on t3; the next pull or change starts one again. */
+  /**
+   * Skipped while the one before still runs, as a pickup may wait a minute on t3; the next pull or change starts one
+   * again. A pickup that ran is followed by the report on this machine's own requests (LLP 0004 "Deadlines and
+   * reports"), under the same guard, so the two never run at once.
+   */
   const pickUp = async (): Promise<void> => {
     if (!pickUpStarts || pickingUp || signal.aborted) return;
     pickingUp = true;
     try {
       const ran = await cli(PICKUP_ARGS, 'write');
       if (ran.code !== 0) report('Could not pick up the start requests', exitText(PICKUP_ARGS, ran));
-      else if (!signal.aborted) pickedLines(ran.stdout).forEach(print);
+      else if (!signal.aborted) {
+        pickedLines(ran.stdout).forEach(print);
+        await reportOwnRequests();
+      }
     } catch (error) {
       report('Could not pick up the start requests', error);
     } finally {
       pickingUp = false;
+    }
+  };
+
+  const reportOwnRequests = async (): Promise<void> => {
+    const what = "Could not report on this machine's mailbox requests";
+    try {
+      const ran = await cli(REPORT_ARGS, 'write');
+      if (ran.code !== 0) report(what, exitText(REPORT_ARGS, ran));
+      else if (!signal.aborted) reportedLines(ran.stdout).forEach(print);
+    } catch (error) {
+      report(what, error);
     }
   };
 

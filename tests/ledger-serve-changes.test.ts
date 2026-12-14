@@ -1550,3 +1550,52 @@ test('pickup: a watched change of the store, as another process\'s pull makes, s
   await clock.advance(1_000);
   assert.equal(runner.count(PICKUP_ARGS), 2, 'none for a change inside .git');
 });
+
+// LLP 0004 "Deadlines and reports": the requester's serve reports right after each pickup.
+
+const REPORT_ARGS = ['mailbox', 'report', '--json'];
+
+test('report: serve runs ledger mailbox report right after each pickup, one at a time, and prints its lines', async (t) => {
+  const order: string[] = [];
+  let [running, mostAtOnce] = [0, 0];
+  const { runner, clock, printed } = await harness(t, (scripted) => {
+    scripted.state.answer = (args) => {
+      order.push(args.slice(0, 2).join(' '));
+      return args[1] === 'report' ? { code: 0, stdout: JSON.stringify({ ok: true, lines: ['sent the report of the start request st-1 to thread-a'] }), stderr: '' } : undefined;
+    };
+    const { run } = scripted;
+    scripted.run = async (args, signal, kind) => {
+      if (args[0] !== 'mailbox') return run(args, signal, kind);
+      mostAtOnce = Math.max(mostAtOnce, ++running);
+      try {
+        await settle();
+        return await run(args, signal, kind);
+      } finally {
+        running -= 1;
+      }
+    };
+  }, PICKING_UP);
+  await until(() => order.length === 2 && printed.length === 1, 'the first report');
+  assert.deepEqual(order, ['mailbox pickup', 'mailbox report'], 'at the start, the report after the pickup');
+  assert.equal(runner.kinds[runner.calls.findIndex((call) => call.join(' ') === REPORT_ARGS.join(' '))], 'write');
+  assert.deepEqual(printed, ['sent the report of the start request st-1 to thread-a']);
+
+  await clock.advance(60_000);
+  await until(() => order.length === 4, 'the report after the pull');
+  assert.deepEqual(order.slice(2), ['mailbox pickup', 'mailbox report'], 'after a pull that worked');
+  assert.equal(mostAtOnce, 1, 'never two mailbox commands at once');
+});
+
+test('report: without the option, serve never reports, and a report that fails is printed and stops nothing', async (t) => {
+  const off = await harness(t);
+  await off.clock.advance(60_000);
+  assert.equal(off.runner.count(REPORT_ARGS), 0);
+
+  const { runner, clock, printed } = await harness(t, (scripted) => {
+    scripted.state.answer = (args) => (args[1] === 'report' ? { code: 1, stdout: JSON.stringify({ ok: false, error: 'Git storage is not set up.' }), stderr: '' } : undefined);
+  }, PICKING_UP);
+  await until(() => printed.length === 1, 'the failed report');
+  assert.match(printed[0], /^Could not report on this machine's mailbox requests: ledger mailbox report exited 1: .*Git storage is not set up/);
+  await clock.advance(60_000);
+  await until(() => runner.count(REPORT_ARGS) === 2, 'the report after the pull');
+});

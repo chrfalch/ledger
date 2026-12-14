@@ -2160,3 +2160,112 @@ question relay keep today's path until children 4 and 2 move them.
   white space when it decodes it (packages/contracts/src/orchestratorMcp.ts
   in pingdotgg/t3code) [observed by review], so that compare must allow it,
   or the sender must send no leading white space.
+
+### What mailbox-report-move shipped
+
+Part 4 of child 0 is the requesting machine's side. The `move` request went to
+its own part, mailbox-move, and the switch that turns the writers on to the
+last part, mailbox-switch. Every writer still stays behind `mailboxWriters`.
+`ledger mailbox report`, which serve runs after each pickup that worked, runs
+the republish, then the reports, then the tidy, in that order, and prints
+their lines.
+
+- **The request in the log.** The requester logs a request's exact text
+  before its first push, then how the push ended: `landed`, with the text
+  the remote holds, or `refused`. A push in doubt adds nothing. An id's
+  request never changes: a retry pushes the logged text, and while the
+  remote holds another text for the id, that text wins and is logged with a
+  line. Only while no push was tried may a new request replace the logged
+  one. A request logged after a refusal starts fresh.
+- **Republish.** Serve pushes again, byte for byte, each request of this
+  machine whose push was tried, neither landed nor refused, before its
+  deadline. A refused request stays local and is never pushed: its
+  reservation was put back. A request logged `landed`, or logged as removed,
+  is never pushed again.
+- **A claim serves a live request.** A claim, and any result written over no
+  result, is pushed only onto a tip that holds the request it answers. So a
+  stale clone never acts on a request the remote no longer holds. A claim
+  that landed while its request was there may act once, though the request
+  is removed after.
+- **Reports.** The watcher reads this machine's launch logs, so a request
+  removed from the remote is still known. It reports each request once, at
+  the earlier of a final result on the remote or the deadline plus 3
+  minutes. The report, with its text and its task, is logged before any
+  delivery, and every later step uses only the logged task. A correction
+  follows an `expired` report only for a result that shows a claim was
+  taken: a claim, `launched`, `sent`, `unknown`, a `failed` send or a move
+  outcome. The target's own `expired`, `denied`, `missing-project` or a
+  start's `failed` never turns into a false correction. A correction is
+  delivered only after its report.
+- **The thread of a launched start.** A `launched` result, also one that
+  comes after an `unknown` report, records its thread on the start block,
+  only while that block holds the start id. A takeover with a new id is the
+  operator's decision and wins. A record another host owns gets a line and
+  no write.
+- **Delivery.** A report goes to the requesting thread as a send to this
+  machine, with the message id `report-<id>` or `correction-<id>`. A report
+  send is known by a mark in its own log, written before its request, never
+  by its message id. Its own result decides. `sent` counts only while the
+  sent message is the report's text. A report send that is final and not
+  `sent`, or not `sent` by its own deadline plus 3 minutes, goes to the
+  fallback. One that ended `unknown` goes too, so a report may show twice
+  but is never lost.
+- **Fallback.** A task whose record this machine owns gets a note in its
+  ledger, `Mailbox report: …`. Any other task, a note that cannot be
+  written, and a report with no task or no requesting thread get a record:
+  `messages/<host>/report-<id>.json` or `correction-<id>.json`, message
+  kind `report`, with the task, the request id, the outcome, the thread
+  when there is one, the text, and `at`, when the record was begun. The way
+  is logged as begun before it is written. A begun note is written again
+  only while no ledger of the task holds its exact text. Nothing reads the
+  records yet; the page that shows a start id to its outcome is
+  start-anywhere's.
+- **Who removes done records.**
+  - The requester removes its own request once the report is delivered and
+    the outcome came from a final result, or the report is over a day old.
+    A start's request waits while its start block still needs the result.
+    The removal is logged before it is pushed. A begun removal is checked
+    again, result and start block included, on every run before it is
+    retried. A removal waits when the tip it would land on holds a result
+    the run did not read. A report send's request goes once its report is
+    delivered and it is final or past its own deadline plus 3 minutes.
+  - The target removes its result once no request for the id is on the
+    tip and the result is over a day old, a claim over 7 days. A day
+    outlasts every deadline, so a request pushed again before its deadline
+    still finds its final result.
+  - A launch log is removed only when nothing in it can have reached `t3`
+    or the remote, and its newest entry is over 7 days old. Every other
+    launch log is kept for good: it is the only guard against a second
+    launch or delivery under the same id. A receipt mark goes after 2 days,
+    as a send is tried again only within its hour. A report record goes 30
+    days after it was written.
+- **One fetch a run.** The watcher fetches the remote once and reads every
+  result from that tip; each write keeps its own check on the tip it lands
+  on.
+- **Rollout.** Old code reads the new log entries as broken and stops that
+  id. The writers are off until mailbox-switch, which must wait until every
+  host's `ledgerCommit` holds this part, and the `report` message kind.
+
+The points of "Left to the children" for child 0, and where each is settled:
+
+| point | settled in |
+|---|---|
+| fields of requests and results; who removes done ones | store-mailbox; removal here |
+| a crash at each step of "At most once" and "Sends" | mailbox-start, mailbox-send; crashes in reports and removal here |
+| a session's host record write keeps serve's `mailbox` | mailbox-start |
+| how each named error is matched | mailbox-send |
+| a `launched` after an `unknown` report, the operator's decision winning | here |
+| the requester's republish of requests whose push failed | here |
+| the path of a report's fallback record | here: `messages/<host>/report-<id>.json` |
+| a send that answers the one question a thread waits on | mailbox-send; a `#move:` line, mailbox-move; a `#wake:` line, parent-signal |
+| when a start left `reserved` after a refusal may start again | mailbox-start (the absent rule) |
+| which requests stay local after a failed push | here: refused ones |
+| a `failed` send with attempts left at its deadline | mailbox-send; reported `failed` at the grace here |
+| `t3Client` and serve never both deliver one relayed answer | mailbox-send (one deliverer) |
+| the move path with no `mailbox` on a side | mailbox-move |
+| a claim pushed after a reader found the reservation absent | mailbox-start (the claim reads the reservation on its tip) |
+| a move that finishes after `startTask` returned `unknown` | mailbox-move |
+| the target's lookup for its own claim, and the deadline | mailbox-start |
+| a takeover of an expired mailbox start | mailbox-start on the target; re-sending its logged request, start-anywhere |
+| step 7's relaunch deadline check | mailbox-start |
+| the lookup, the lock, the log and the 2-minute wait | mailbox-start |

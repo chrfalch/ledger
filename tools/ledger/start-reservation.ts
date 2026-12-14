@@ -212,10 +212,19 @@ export function expireStart(context: Context, task: StartTask, owner: Owner): vo
 
 /** Records the thread of the start `id`, which exists whatever caller holds the start now; an arrived start stays arrived. */
 export function recordThread(context: Context, task: StartTask, id: string, threadId: string, existing: boolean): Launch {
-  return changeStart(context, task, (start) => ({
-    result: { kind: 'launched', threadId, existing },
-    ...(start?.id !== id ? {} : { start: start.state === 'arrived' ? { ...start, thread: start.thread ?? threadId } : { ...start, state: 'launched', thread: threadId } }),
-  }));
+  recordStartThread(context, task, id, threadId);
+  return { kind: 'launched', threadId, existing };
+}
+
+/**
+ * Records the thread as recordThread does, and gives whether the start block holds the start `id` with that thread now.
+ */
+export function recordStartThread(context: Context, task: StartTask, id: string, threadId: string): boolean {
+  return changeStart(context, task, (start) => {
+    if (start?.id !== id) return { result: false };
+    const recorded: Start = start.state === 'arrived' ? { ...start, thread: start.thread ?? threadId } : { ...start, state: 'launched', thread: threadId };
+    return { result: recorded.thread === threadId, start: recorded };
+  });
 }
 
 /** Launch with `owner` again from the start: another launch of the caller moved it on, or a merge gave it another id. */

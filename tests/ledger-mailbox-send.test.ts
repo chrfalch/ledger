@@ -14,6 +14,7 @@ import { mailboxText, parseResult, requestJson, sendRequestId, type MailboxResul
 import { launchLogFile, messageSha256, withLaunchLog, type SendAttempt, type SendOutcome } from '../tools/ledger/mailbox-local.js';
 import { pickUpSends } from '../tools/ledger/mailbox-pickup.js';
 import { claim, pushRequest, pushResult } from '../tools/ledger/mailbox-store.js';
+import { tidyMailbox } from '../tools/ledger/mailbox-tidy.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
 import { Collected, inRun } from '../tools/ledger/run-io.js';
 import { deliverSend, requestSend, type DeliveredSend, type SendRequestInput, type SendT3 } from '../tools/ledger/send-request.js';
@@ -363,7 +364,7 @@ test('a sent outcome in the log with no result on the remote is pushed from the 
 
   assert.equal(fake.sent.length, 0);
   assert.deepEqual([resultOn(bare, request.id)?.state, resultOn(bare, request.id)?.attempt], ['sent', 1]);
-  const neverTried: SendRequest = { ...request, messageId: 'msg-2', id: sendRequestId(PARENT, CHILD_THREAD, 'msg-2') };
+  const neverTried = requested(a, b, { messageId: 'msg-2' });
   assert.equal(deliver(b, neverTried, fake.t3).kind, 'denied', 'Trust now refuses a send to that thread that was never tried');
 });
 
@@ -1100,4 +1101,213 @@ test('with the writers switch off, requestSend, deliverSend and the send pickup 
   assert.equal(remoteHead(bare), tip);
   assert.equal(existsSync(launchLogFile(b.h, request.id)), false, 'nothing is logged');
   assert.equal(existsSync(launchLogFile(b.h, sendRequestId(PARENT, CHILD_THREAD, 'msg-1'))), false);
+});
+
+// -------------------------------------------------------------------------------------------------------- tidying
+
+test('a send tidied days after its request is gone keeps its log, so a retry of the same message is not delivered again', async (t) => {
+  const { bare, b } = await twoHosts(t);
+  const fake = fakeT3();
+  const fields = input({ to: 'host-b' });
+  assert.equal(within(b, (context) => requestSend(context, fields, { t3: fake.t3 })).kind, 'here');
+  const id = sendRequestId(fields.task, fields.thread, fields.messageId);
+  // As the requester's own removal of its request, a later step, will make it.
+  const other = plainClone(b.m);
+  rmSync(path.join(other, `requests/host-b/${id}.json`));
+  pushFrom(b.m, other, 'the requester removes its request');
+  sync(b);
+  b.clock.advance(8 * 24 * 60 * MINUTE);
+
+  within(b, (context) => tidyMailbox(context, b.clock.now()));
+
+  assert.equal(resultOn(bare, id), undefined, 'the result is removed with its request gone');
+  assert.ok(existsSync(launchLogFile(b.h, id)), 'the log of a send that reached t3 is kept');
+  const again = within(b, (context) => requestSend(context, fields, { t3: fake.t3 }));
+  assert.notEqual(again.kind, 'here', JSON.stringify(again));
+  assert.equal(fake.sent.length, 1);
+});
+
+// ---------------------------------------------------------------------------------------------- the request it serves
+
+/** The requester removes `file` on the remote, as its own removal of its request, a later step, will make it. */
+function removedOnRemote(a: Side, file: string): void {
+  const other = plainClone(a.m, `remover-${path.basename(file, '.json')}`);
+  rmSync(path.join(other, file));
+  pushFrom(a.m, other, 'the requester removes its request');
+}
+
+/**
+ * Another writer pushes `request` again, byte for byte, in its requester's folder, as a stale clone of the requester
+ * could: the requester itself never pushes again a request it logged as landed (LLP 0004 "Deadlines and reports").
+ */
+function putBackOnRemote(side: Side, request: SendRequest): void {
+  const file = `requests/${request.from.host}/${request.id}.json`;
+  const other = plainClone(side.m, `restorer-${request.id}-${side.clock.now().getTime()}`);
+  mkdirSync(path.dirname(path.join(other, file)), { recursive: true });
+  writeFileSync(path.join(other, file), requestJson(request));
+  pushFrom(side.m, other, 'another writer pushes the request again');
+}
+
+const inClone = (side: Side, file: string): boolean => existsSync(path.join(side.h, '.claude/ledger-data', file));
+
+const DAY = 24 * 60 * MINUTE;
+
+/** B's ledger of the child records the child's thread again, so "Trust" passes a send to it. */
+const recordThread = (b: Side): void =>
+  within(b, ({ store }) => store.backlog.write(CHILD.repo, CHILD.slug, located(ledgerText({ slug: CHILD.slug, parent: PARENT.slug }), { thread: CHILD_THREAD })));
+
+test('a denied send whose request is gone, tidied a day later while the clone still holds the request, is not sent once its thread is recorded', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  forgetThread(b);
+  const request = requested(a, b);
+  const fake = fakeT3();
+  pickUp(b, fake.t3);
+  assert.equal(resultOn(bare, request.id)?.state, 'denied');
+  const file = `requests/host-a/${request.id}.json`;
+  removedOnRemote(a, file);
+  b.clock.advance(DAY + MINUTE);
+  within(b, (context) => tidyMailbox(context, b.clock.now()));
+  assert.equal(resultOn(bare, request.id), undefined, 'the denied result is tidied a day after its request went');
+  recordThread(b);
+  assert.ok(inClone(b, file), 'the clone, not pulled since, still holds the request');
+
+  const picked = pickUp(b, fake.t3);
+
+  assert.equal(fake.sent.length, 0, JSON.stringify(picked));
+  assert.equal(resultOn(bare, request.id), undefined, 'nothing answers a request the remote no longer holds');
+  assert.deepEqual(sendsOf(b, request.id), [], 'no attempt is made');
+});
+
+test('a send whose request changed on the remote since the clone read it is not sent as it was read', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  const request = requested(a, b);
+  const changed: SendRequest = { ...request, message: 'Use the production key after all.\n' };
+  const other = plainClone(a.m);
+  writeFileSync(path.join(other, `requests/host-a/${request.id}.json`), requestJson(changed));
+  pushFrom(a.m, other, 'the requester writes its request again with another message');
+  const fake = fakeT3();
+
+  const delivered = deliver(b, request, fake.t3);
+
+  assert.equal(delivered.kind, 'not-delivered', JSON.stringify(delivered));
+  assert.equal(fake.sent.length, 0);
+  assert.equal(resultOn(bare, request.id), undefined);
+});
+
+test('a send pushed again after the target tidied its result is not delivered again: the target\'s kept log holds it', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  const request = requested(a, b);
+  const fake = fakeT3();
+  pickUp(b, fake.t3);
+  assert.equal(resultOn(bare, request.id)?.state, 'sent');
+  removedOnRemote(a, `requests/host-a/${request.id}.json`);
+  b.clock.advance(DAY + MINUTE);
+  within(b, (context) => tidyMailbox(context, b.clock.now()));
+  assert.equal(resultOn(bare, request.id), undefined, 'the sent result is tidied a day after its request went');
+  assert.ok(existsSync(launchLogFile(b.h, request.id)));
+  b.clock.advance(MINUTE);
+
+  putBackOnRemote(a, request);
+  assert.ok(remoteFiles(bare).includes(`requests/host-a/${request.id}.json`), 'the request is on the remote again');
+  sync(b);
+  pickUp(b, fake.t3);
+
+  assert.equal(fake.sent.length, 1);
+  assert.equal(resultOn(bare, request.id)?.state, 'sent');
+});
+
+// ---------------------------------------------------------------------------------------------- a result kept a day
+
+test('a denied send keeps its result a day after its request is gone, so the same request pushed again before its deadline is not delivered, though it would pass now', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  forgetThread(b);
+  const request = requested(a, b);
+  const fake = fakeT3();
+  pickUp(b, fake.t3);
+  assert.equal(resultOn(bare, request.id)?.state, 'denied');
+  const file = `requests/host-a/${request.id}.json`;
+  removedOnRemote(a, file);
+  sync(b);
+  b.clock.advance(10 * MINUTE);
+  within(b, (context) => tidyMailbox(context, b.clock.now()));
+  recordThread(b);
+
+  putBackOnRemote(a, request);
+  assert.equal(remoteText(bare, file), requestJson(request).trim(), 'the same request is on the remote again, before its deadline');
+  sync(b);
+  const picked = pickUp(b, fake.t3);
+
+  assert.deepEqual(fake.sent, [], JSON.stringify(picked));
+  assert.equal(resultOn(bare, request.id)?.state, 'denied');
+});
+
+test('a denied send tidied a day after its request went is past its deadline when the same request is pushed again: it expires, and is never delivered', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  forgetThread(b);
+  const request = requested(a, b);
+  const fake = fakeT3();
+  pickUp(b, fake.t3);
+  removedOnRemote(a, `requests/host-a/${request.id}.json`);
+  sync(b);
+  b.clock.advance(DAY + MINUTE);
+  within(b, (context) => tidyMailbox(context, b.clock.now()));
+  assert.equal(resultOn(bare, request.id), undefined, 'the denied result is tidied a day after its request went');
+  recordThread(b);
+
+  putBackOnRemote(a, request);
+  sync(b);
+  const picked = pickUp(b, fake.t3);
+
+  assert.deepEqual(fake.sent, [], JSON.stringify(picked));
+  assert.equal(resultOn(bare, request.id)?.state, 'expired');
+});
+
+// ---------------------------------------------------------------------------------------- a send to this host, again
+
+test('a send this host made to itself, delivered and its result tidied, is never delivered again when its message id is sent again', async (t) => {
+  const { bare, b } = await twoHosts(t);
+  const fake = fakeT3();
+  const fields = input({ to: 'host-b' });
+  const first = within(b, (context) => requestSend(context, fields, { t3: fake.t3 }));
+  assert.ok(first.kind === 'here', JSON.stringify(first));
+  assert.equal(fake.sent.length, 1);
+  const id = sendRequestId(fields.task, fields.thread, fields.messageId);
+  removedOnRemote(b, `requests/host-b/${id}.json`);
+  sync(b);
+  b.clock.advance(DAY + MINUTE);
+  within(b, (context) => tidyMailbox(context, b.clock.now()));
+  assert.equal(resultOn(bare, id), undefined, 'the result is tidied a day after its request went');
+  putBackOnRemote(b, first.request);
+
+  for (const message of [MESSAGE, 'The same message id, in other words.\n']) {
+    const again = within(b, (context) => requestSend(context, { ...fields, message }, { t3: fake.t3 }));
+    assert.equal(again.kind, 'tried', JSON.stringify(again));
+    sync(b);
+    pickUp(b, fake.t3);
+    b.clock.advance(MINUTE);
+    pickUp(b, fake.t3);
+  }
+
+  assert.equal(fake.sent.length, 1);
+  assert.equal(resultOn(bare, id)?.state, 'sent');
+});
+
+// ---------------------------------------------------------------------------------------------- a withdrawn request
+
+test('a send that Trust refuses, or that is too late, gets no result once the remote no longer holds its request', async (t) => {
+  for (const why of ['refused', 'too late']) {
+    await t.test(why, async (t) => {
+      const { bare, a, b } = await twoHosts(t);
+      if (why === 'refused') forgetThread(b);
+      const request = requested(a, b);
+      removedOnRemote(a, `requests/host-a/${request.id}.json`);
+      if (why === 'too late') b.clock.advance(59 * MINUTE);
+      const fake = fakeT3();
+
+      const picked = pickUp(b, fake.t3);
+
+      assert.equal(resultOn(bare, request.id), undefined, JSON.stringify(picked));
+      assert.equal(fake.sent.length, 0);
+    });
+  }
 });
