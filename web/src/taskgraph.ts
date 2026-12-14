@@ -35,8 +35,8 @@ export type GhostNode = Node<Ghost, 'ghost'>;
 export type GraphNode<T extends GraphTask> = TaskNode<T> | GhostNode;
 /** A node before `layoutGraph` places it; an open nest has no size until then either. */
 type Unplaced<N> = N extends unknown ? Omit<N, 'position'> : never;
-/** alsoParent: a child's edge to the parent it also waits for, drawn once, as the wait; points: the route ELK found, once laid out. The graph draws React Flow's own curve between the cards instead. */
-export type GraphEdge = Edge<{ kind: GraphEdgeKind; alsoParent: boolean; points?: XYPosition[] }>;
+/** alsoParent: a child's edge to the parent it also waits for, drawn once, as the wait; met: the task waited for is done; points: the route ELK found, once laid out. The graph draws React Flow's own curve between the cards instead. */
+export type GraphEdge = Edge<{ kind: GraphEdgeKind; alsoParent: boolean; met?: boolean; points?: XYPosition[] }>;
 
 /** A heading row starts at `top`; the last node under it ends above `bottom`. */
 export interface Heading {
@@ -183,7 +183,7 @@ function edgeOf(kind: GraphEdgeKind, source: string, target: string, { alsoParen
     id: `${kind}:${linkId(source, target)}`,
     source,
     target,
-    data: { kind, alsoParent },
+    data: { kind, alsoParent, ...(met && { met }) },
     className: `task-edge ${kind}${alsoParent ? ' also-parent' : ''}${met ? ' met' : ''}`,
     ...(kind === 'waits' && { markerEnd: arrow(met ? 'var(--edge-met)' : 'var(--edge-default)') }),
   };
@@ -1101,24 +1101,30 @@ export function toggleSelection(selected: string | undefined, slug: string): str
 }
 
 /**
- * The graph with a dashed edge from the selected card's parent and to each of its children, where
- * that relative is a card too, and with what the selected card waits for and what waits for it marked by `focusOn`.
- * The nodes stay where they are, so a click never moves a card.
+ * The graph with a dashed edge for each parent link between two cards, and, when a card is selected, what it waits
+ * for and what waits for it marked by `focusOn`. The nodes stay where they are, so a click never moves a card.
  */
-// parent links are drawn only for the selected card; drawn for every card, most of them cross bands and hide the waits
 export function withSelection<G extends TaskGraph<GraphTask, UnplacedNode>>(graph: G, selected: string | undefined): G {
   const cards = new Map(graph.nodes.flatMap((n) => (n.type === 'task' ? [[n.id, n.data.task] as const] : [])));
-  if (selected === undefined || !cards.has(selected)) return graph;
   const isCard = (r: Ref) => !r.elsewhere && cards.has(r.slug);
   // a child drawn inside its parent's open nest needs no line: the box shows the link, and a line per child crosses every card in it
   const drawn = new Set([...graph.edges.map((e) => linkId(e.source, e.target)), ...graph.nodes.flatMap((n) => (n.parentId ? [linkId(n.parentId, n.id)] : []))]);
   const added = new Map<string, GraphEdge>();
   for (const { from, to } of [...cards.values()].flatMap(parentLinksOf)) {
     const id = linkId(from.slug, to.slug);
-    if (from.slug === to.slug || !isCard(from) || !isCard(to) || (from.slug !== selected && to.slug !== selected) || drawn.has(id)) continue;
+    if (from.slug === to.slug || !isCard(from) || !isCard(to) || drawn.has(id)) continue;
     added.set(id, edgeOf('parent', from.slug, to.slug));
   }
-  return focusOn({ ...graph, edges: [...graph.edges, ...added.values()].sort(byId) }, selected);
+  const withParents = { ...graph, edges: [...graph.edges, ...added.values()].sort(byId) };
+  return selected === undefined || !cards.has(selected) ? withParents : focusOn(withParents, selected);
+}
+
+/** What a line means, for its hover; `name` gives the task a node shows. */
+export function edgeTip(edge: GraphEdge, name: (id: string) => string): string {
+  const [from, to] = [name(edge.source), name(edge.target)];
+  if (edge.data?.kind === 'parent') return `Dashed line: ${from} is the parent task of ${to}. It is not a wait.`;
+  const wait = edge.data?.met ? `${to} waited for ${from}, which is done.` : `${to} waits for ${from}: it can start once ${from} is done.`;
+  return edge.data?.alsoParent ? `${wait} ${from} is also the parent task of ${to}.` : wait;
 }
 
 type FocusMark = 'focused' | 'upstream' | 'downstream' | 'related' | 'faded';
@@ -1154,11 +1160,12 @@ function focusOn<G extends TaskGraph<GraphTask, UnplacedNode>>(graph: G, selecte
   const waits = graph.edges.filter((e) => e.data?.kind === 'waits');
   const upstream = reachable(selected, waits.map((e) => [e.target, e.source]));
   const downstream = reachable(selected, waits.map((e) => [e.source, e.target]));
-  const relatives = new Set(graph.edges.filter((e) => e.data?.kind === 'parent').flatMap((e) => [e.source, e.target]));
+  const touches = (e: GraphEdge) => e.source === selected || e.target === selected;
+  const relatives = new Set(graph.edges.filter((e) => e.data?.kind === 'parent' && touches(e)).flatMap((e) => [e.source, e.target]));
   const nodeMark = (id: string): FocusMark =>
     id === selected ? 'focused' : upstream.has(id) ? 'upstream' : downstream.has(id) ? 'downstream' : relatives.has(id) ? 'related' : 'faded';
   const edgeMark = (e: GraphEdge): FocusMark => {
-    if (e.data?.kind === 'parent') return 'focused';
+    if (e.data?.kind === 'parent') return touches(e) ? 'focused' : 'faded';
     if (e.target === selected || upstream.has(e.target)) return 'upstream';
     return e.source === selected || downstream.has(e.source) ? 'downstream' : 'faded';
   };

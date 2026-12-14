@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, ran, session, sessionAt, started, titleAt, titled, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
-import { childAskHereMessage, childPickMessage, DISPATCH_UNPICKED, launchedMessage, launchFailedMessage, launchMayStartMessage, launchUnpickedMessage, noLocalProjectMessage, onByModelMessage, parentRunFailedMessage } from './instructions'
+import { childAskHereMessage, childPickMessage, dispatchUnpickedMessage, launchedMessage, launchFailedMessage, launchMayStartMessage, launchUnpickedMessage, noLocalProjectMessage, onByModelMessage, parentRunFailedMessage } from './instructions'
 
 // /ledger:go of a parent in T3 starts each child that `ledger tree run` names in a T3 thread of its own, which asks this
 // thread, not the operator, its questions; the session stays on the parent.
@@ -458,7 +458,7 @@ test('a model-run /ledger:go <child> --dispatch that a parent run allowed uses t
   await $.tool.call(goChild(`c2@${REPO_KEY} --dispatch`))
   const again = await $.tool.call(goChild(`c2@${REPO_KEY} --dispatch`))
 
-  expect(again.deny).toBe(DISPATCH_UNPICKED)
+  expect(again.deny).toBe(dispatchUnpickedMessage(`c2@${REPO_KEY}`))
   expect(w.launches).toHaveLength(1)
 })
 
@@ -468,7 +468,7 @@ test('a model-run /ledger:go --dispatch of another child than the one the parent
   await goEpic($, w, 'typed')
   const answer = await $.tool.call(goChild(`c3@${REPO_KEY} --dispatch`))
 
-  expect(answer.deny).toBe(DISPATCH_UNPICKED)
+  expect(answer.deny).toBe(dispatchUnpickedMessage(`c3@${REPO_KEY}`))
   expect(w.launches).toEqual([])
 })
 
@@ -478,7 +478,7 @@ test('a model-run /ledger:go <child> --here after a parent run offered that chil
   await goEpic($, w, 'typed')
   const answer = await $.tool.call(goChild(`c2@${REPO_KEY} --here`))
 
-  expect(answer.deny).toBe(DISPATCH_UNPICKED)
+  expect(answer.deny).toBe(dispatchUnpickedMessage(`c2@${REPO_KEY}`))
   expect(w.launches).toEqual([])
   expect(goCalls(w)).toEqual([])
 })
@@ -507,7 +507,7 @@ test('/ledger:go of a parent whose child\'s remote pick has a reason to ask refu
   await goEpic($, w, 'typed')
   const answer = await $.tool.call(goChild(`c2@${REPO_KEY} --dispatch`))
 
-  expect(answer.deny).toBe(DISPATCH_UNPICKED)
+  expect(answer.deny).toBe(dispatchUnpickedMessage(`c2@${REPO_KEY}`))
   expect(w.launches).toEqual([])
   expect(noteCalls(w)).toEqual([])
 })
@@ -545,7 +545,7 @@ test('after the operator answers "Close" to the question about a child the paren
   })
   const answer = await $.tool.call(goChild(`c2@${REPO_KEY} --dispatch`))
 
-  expect(answer.deny).toBe(DISPATCH_UNPICKED)
+  expect(answer.deny).toBe(dispatchUnpickedMessage(`c2@${REPO_KEY}`))
   expect(w.launches).toEqual([])
 })
 
@@ -635,7 +635,7 @@ test('an operator answer in a box of several questions, one of which names the o
   })
   const answer = await $.tool.call(goChild(`c2@${REPO_KEY} --dispatch`))
 
-  expect(answer.deny).toBe(DISPATCH_UNPICKED)
+  expect(answer.deny).toBe(dispatchUnpickedMessage(`c2@${REPO_KEY}`))
   expect(w.launches).toEqual([])
 })
 
@@ -649,7 +649,7 @@ test('after a failed launch of a child the model started itself, its retry is re
   const retry = await $.tool.call(goChild(`c2@${REPO_KEY} --dispatch`))
 
   expect(first.deny).toMatch(/No retry runs without that answer/)
-  expect(retry.deny).toBe(DISPATCH_UNPICKED)
+  expect(retry.deny).toBe(dispatchUnpickedMessage(`c2@${REPO_KEY}`))
   expect(w.launches).toHaveLength(1)
 })
 
@@ -675,7 +675,7 @@ test('a later /ledger:go in the turn that stops for the operator on a pick of th
   await $.command.run({ command: 'ledger:go', args: 'solo' })
   const answer = await $.tool.call(goChild(`c2@${REPO_KEY} --dispatch`))
 
-  expect(answer.deny).toBe(DISPATCH_UNPICKED)
+  expect(answer.deny).toBe(dispatchUnpickedMessage(`c2@${REPO_KEY}`))
   expect(w.launches).toEqual([])
 })
 
@@ -687,8 +687,46 @@ test('a later /ledger:go of the parent in the turn whose child now asks for this
   await goEpic($, w, 'typed')
   const answer = await $.tool.call(goChild(`c2@${REPO_KEY} --dispatch`))
 
-  expect(answer.deny).toBe(DISPATCH_UNPICKED)
+  expect(answer.deny).toBe(dispatchUnpickedMessage(`c2@${REPO_KEY}`))
   expect(w.launches).toEqual([])
+})
+
+// A model that runs a token with no live offer is told how to make the offer: an offer lives only until its turn ends.
+
+const C2 = `c2@${REPO_KEY}`
+const turnEnd = { answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as const
+
+test('a model\'s /ledger:go <child> --dispatch after its turn\'s offer ended is refused with advice to run /ledger:go <parent>, /ledger:go <target> for any other task, and to tell the operator of a task started already', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRun(['c2']), ...picks('c2', true) })
+
+  await goEpic($, w, 'typed')
+  await $.turn.complete(turnEnd)
+  const answer = await $.tool.call(goChild(`${C2} --dispatch`))
+
+  expect(answer.deny).toBe(dispatchUnpickedMessage(C2))
+  expect(answer.deny).toMatch(/^Nothing was started\. \/ledger:go --dispatch and --here answer the operator's pick[^]*only right after the operator picks it[^]*If \S+ was started already, tell the operator, and run nothing for it\. Else, if \S+ is a child of a parent task, run \/ledger:go <parent>; for any other task, run \/ledger:go \S+ with no --dispatch or --here\. Each one picks the machine[^]*A \/ledger:go <parent> may do the same[^]*$/)
+  expect(answer.deny).toContain(`run /ledger:go ${C2} with no --dispatch or --here`)
+  expect(answer.deny).toContain('starts the task itself or says what to do next, such as what to ask the operator')
+  expect(answer.deny).not.toMatch(/First ask the operator/)
+  expect(w.launches).toEqual([])
+})
+
+test('after a refused --dispatch of a child, /ledger:go <parent> in a new turn offers it again: the operator\'s pick lets one --dispatch launch it with --from, and a second is refused', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRun(['c2']), ...picks('c2', true), ...noted(launchNote('c2', 'env-mini')) })
+  w.answerQuestion({ answers: { [C2_QUESTION]: 'Start on mini (Recommended)' } })
+
+  await goEpic($, w, 'typed')
+  await $.turn.complete(turnEnd)
+  await $.tool.call(goChild(`${C2} --dispatch`))
+  await goEpic($, w, 'typed')
+  await $.tool.call(askC2)
+  const first = await $.tool.call(goChild(`${C2} --dispatch`))
+  const second = await $.tool.call(goChild(`${C2} --dispatch`))
+
+  expect(first.deny).toBe(launchedMessage(child('c2'), 'mini', 't3://env-mini/thread-9', FROM))
+  expect(w.launches.map(({ environmentId, message }) => ({ environmentId, message }))).toEqual([{ environmentId: 'env-mini', message: relayedGo('c2') }])
+  expect(w.launches[0]?.message).toContain(`--from ${FROM}`)
+  expect(second.deny).toBe(dispatchUnpickedMessage(C2))
 })
 
 test('/ledger:go of a parent whose note of a launch fails says so, and keeps the launch', plugins, async ($, on) => {

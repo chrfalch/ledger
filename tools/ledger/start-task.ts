@@ -14,7 +14,8 @@ import { dropStart, expireStart, holdsTask, isThisMachine, launchStart, markArri
 import type { LedgerStore } from './store.js';
 import { pullAfterMiss, pullForSession } from './sync.js';
 import * as t3Client from './t3-client.js';
-import { checkoutHere, findTasks, keyOf, namedChildren, notASlug, notOnThisMachine, recordedCheckout, storedRepo, type Task } from './tasks.js';
+import { addRepoToThisHost } from './this-host.js';
+import { checkoutHere, findTasks, isCheckoutOf, keyOf, namedChildren, notASlug, notOnThisMachine, storedRepo, type Task } from './tasks.js';
 import { sleep } from './wait.js';
 import { createBacklogTask, currentTask, goPick, goPicked, goTask, noteNewTask, otherMachineRecord, taskFields, updateLedger, type Context, type GoRepo, type GoResult, type TaskOptions } from './write.js';
 
@@ -120,10 +121,7 @@ function namedTask({ store, paths }: Context, name: string): { task: Task; tasks
 }
 
 /** This machine's checkout of the repo `key`: the one its host record names, else `main`, the one a ledger names (LLP 0004, "Project and checkout"). */
-export function checkoutOf(store: LedgerStore, tasks: Task[], key: string, main: string | undefined): string | undefined {
-  const repo = storedRepo(store, tasks, key);
-  return recordedCheckout(store, repo.keys) ?? checkoutHere(store, repo, main, []);
-}
+export const checkoutOf = (store: LedgerStore, tasks: Task[], key: string, main: string | undefined): string | undefined => checkoutHere(store, storedRepo(store, tasks, key), main, []);
 
 /** Why an active task cannot start here: its record names another machine, which alone changes it. */
 function activeElsewhere(store: LedgerStore, task: Task): string | undefined {
@@ -474,11 +472,17 @@ export function arriveTask(context: Context, name: string, how: ArriveHow, { ses
   if (!isThisMachine(store, start.host)) return refused(`The start ${id} of ${slug} is reserved for ${start.host}, not for this machine.`);
   const elsewhere = activeElsewhere(store, task);
   if (elsewhere !== undefined) return refused(elsewhere);
-  const checkout = checkoutOf(store, tasks, keyOf(task), task.main);
-  if (checkout === undefined) return refused(`This machine has no checkout of ${keyOf(task)}, so ${slug} cannot start here.`);
+  const taskKey = keyOf(task);
   const cwdMain = mainCheckout(cwd);
-  if (cwdMain === undefined || !samePath(cwdMain, checkout)) return refused(`This session runs in ${cwd}, outside ${checkout}, this machine's checkout of ${keyOf(task)}, so it cannot carry ${slug} on.`);
-  return arriveAt(context, task, tasks, checkout, start, session).arrived;
+  const known = checkoutOf(store, tasks, taskKey, task.main);
+  // A start that knew no checkout here cloned one and opened this thread in it.
+  const clone = known === undefined && isCheckoutOf(cwdMain, storedRepo(store, tasks, taskKey).keys) ? cwdMain : undefined;
+  const checkout = known ?? clone;
+  if (checkout === undefined) return refused(`This machine has no checkout of ${taskKey}, so ${slug} cannot start here.`);
+  if (cwdMain === undefined || !samePath(cwdMain, checkout)) return refused(`This session runs in ${cwd}, outside ${checkout}, this machine's checkout of ${taskKey}, so it cannot carry ${slug} on.`);
+  const { arrived } = arriveAt(context, task, tasks, checkout, start, session);
+  if (clone !== undefined && arrived.status === 'arrived') addRepoToThisHost(store, paths.home, findTasks(store), [taskKey, clone]);
+  return arrived;
 }
 
 /**

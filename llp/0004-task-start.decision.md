@@ -73,7 +73,11 @@ start-path-llp. This document names functions, not lines. [observed]
   `/ledger:task --start` adds the model steps of its `--new-thread` step.
 - **Offers.** A model's "Start here" passes only with a stored offer
   (`dispatchPicked`). A failed check returns before it writes one
-  (`offerMachine`). A child is never picked here (`pickedHere`).
+  (`offerMachine`). A child is never picked here (`pickedHere`). A
+  model's `--dispatch` or `--here` that no pick or offer allows is
+  refused with advice: tell the operator about a task started already,
+  else run `/ledger:go <parent>` for a child or `/ledger:go <slug>` for
+  any other task (`dispatchUnpickedMessage`).
 - **Two parent links.**
   - Questions use the child's `- started by:`, which arrives as `--from`.
     A `ledger go` without `--from` deletes it (`goTask`).
@@ -978,9 +982,46 @@ matches by root too (see "The MCP fallback").
 | a checkout | `t3 project add <root>`, then `t3 thread start <root>` |
 | no checkout | `git clone` into its `reposFolder`, then the same; `arrive` writes the clone into that machine's own host record |
 
-`ledger go` and `arrive` find the checkout in the same order: the host
-record, then the stored path. Take a session whose cwd is another checkout
-of the same repo key:
+A machine can have two checkouts of one repo. Its host record names one
+checkout per repo key, by these rules:
+
+- **Keep.** A key that has a checkout in the stored record keeps it. A
+  session that starts in another checkout of the same repo does not
+  change it. An active task whose `main` is another checkout does not
+  change it either.
+- **First value.** A key with no checkout yet gets one from the session's
+  checkout or from an active task's `main`. So a fresh machine gets its
+  checkouts with no command.
+- **Stale.** A stored checkout that no longer exists, or that is no longer
+  a checkout of its key (`isCheckoutOf`), counts as none. A first value
+  replaces it. A stored key that nothing names stays while its folder
+  exists.
+- **Who replaces.** Only two writers replace a checkout that is there:
+  `arrive` in a clone that the start made, and the operator command
+  `ledger hosts checkout <repo> <path>`. A clone by `ledger go` or by a
+  start is a first value, so it never replaces a checkout.
+- **Aliases.** The check is against the current key alone, not its old
+  keys. A checkout whose remote still has an old key counts as stale, and
+  `ledger hosts checkout` refuses it. This gap is accepted.
+
+`ledger hosts checkout <repo> [path]` names the repo as `--repo` does: by
+its key, an old key, the last part of its key, or its label. Without a
+path, it prints this machine's checkout of the repo. With a path, it
+refuses a folder that is no main checkout of the repo. Otherwise it sets
+the checkout in this machine's record, and the next sync takes it to the
+other machines. `--json` gives `repo`, `checkout`, and `changed` for a
+set.
+
+`ledger go`, the start and `arrive` find the checkout in one order, with
+one function (`checkoutHere`, tasks.ts): the host record's checkout for
+the key first, then the task's stored path. A command that passes its cwd
+tries it last. An explicit `<slug>@<path>` of another checkout of the repo
+resolves to the recorded checkout too. A bare `ledger go <slug>` takes the
+recorded checkout, else the checkout it runs in (`checkoutToStart`). It
+skips the stored path, which can be another machine's checkout on a
+shared disk. `arrive` also takes its cwd when it is a checkout of the
+key and neither of the two names a checkout: that is a clone the start
+made. Take a session whose cwd is another checkout of the same repo key:
 
 - **For in place:** it is not in place, because `EnterWorktree` accepts only
   worktrees of the session's own checkout. The start opens a thread in the
@@ -1765,6 +1806,26 @@ host record's checkout per repo key: a session's cwd no longer overwrites
 it (`thisHostRecord`). Only `arrive` after a clone sets it, and so does an
 operator command that names a checkout.
 
+Child 3 ships as six parts, each after the one before:
+
+1. **dispatch-one-checkout:** one checkout per repo key in the host
+   record, the checkout order, and `ledger hosts checkout` (see "Project
+   and checkout").
+2. **dispatch-guard-answer:** the operator's pick in the widget lets
+   exactly one `--dispatch` through.
+3. **launch-by-root:** `project add`, then a launch by root on every path,
+   quick work included. It removes `localSite`, the key-only `isProjectOf`
+   and the first-key choice.
+4. **pick-inputs:** the machine inputs, the readings cache, advice versus
+   requirements, the mailbox rule for a parent and a child, and a hub pick
+   that sees every machine that answers.
+5. **remote-start-mailbox:** `startTask` to another machine through the
+   mailbox, and the clone on the target with its folder and key check. The
+   folder it verified is reserved, and `arrive` uses it. Also the MCP
+   fallback's lock and log.
+6. **repo-name-titles:** T3 titles in repo by name, with the confirm rule.
+   It removes task.md's `--new-thread` step.
+
 **4. parent-signal** (new), after 1 and 3; its sends to another machine
 use child 0's mailbox. It moves `launchOn`, which stays as the MCP
 fallback, to the code-written start line. Then it removes the producer
@@ -2490,3 +2551,37 @@ Part 6 of child 0 is the switch that turns the writers on. It is still
 - **The accepted gap.** `ledgerCommit` is the deployed commit, not the hooks
   a session runs. A session still on old hooks is a gap until it reloads,
   as "Rollout" accepts.
+
+### What dispatch-one-checkout shipped
+
+Part 1 of child 3 gives each repo key one checkout in this machine's host
+record. It also gives `ledger go`, the start and `arrive` one checkout
+order.
+
+- **The rule.** `keptRepos` in this-host.ts merges the stored repos with
+  the checkouts a write finds. A key keeps its stored checkout. A found
+  checkout fills a key with none, and replaces one that is gone or that
+  `isCheckoutOf` refuses. A stored key that nothing found stays while its
+  folder exists. Only a key whose found checkout differs costs git calls,
+  so a session start stays cheap.
+- **Who replaces.** Only `addRepoToThisHost` replaces a checkout. Two
+  callers use it: `arrive` in a clone, and `ledger hosts checkout`.
+  `noteThisHost`, which the session start runs, never replaces one.
+- **The clone.** `checkoutForGo` writes its clone as a first value through
+  `noteThisHost`. So a clone into a fresh key is in the record at once,
+  and a clone never replaces a checkout.
+- **Arrival in a clone.** `arrive` takes its cwd when the record and the
+  stored path name no checkout here and the cwd is a checkout of the key.
+  After the task arrives, it names that clone in the record.
+- **The order.** `checkoutHere` tries the host record first, then the
+  stored path, then the checkouts the command passes. `checkoutOf` in
+  start-task.ts, the start, `arrive`, the mailbox pickup and `ledger go
+  --repo` use it. `checkoutToStart`, for a bare `ledger go <slug>`, uses it
+  with no stored path, so a stored path that is another machine's
+  checkout on a shared disk never wins over the cwd.
+- **The command.** `ledger hosts checkout <repo> [path] [--json]` resolves
+  the repo with `oneRepoNamed`. It refuses a folder that is no main
+  checkout of the key, and a machine with no host label. A machine with no
+  record yet gets a whole one.
+- **The accepted gap.** The check ignores old keys (see "Aliases" in
+  "Project and checkout").
