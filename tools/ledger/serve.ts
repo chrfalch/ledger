@@ -94,12 +94,19 @@ export type ChangeOptions = {
   activityHome?: string;
   /** With it, hello and snapshot carry `machines`, the host record of each machine, read with ledger hosts --json at each load of the list. */
   machines?: boolean;
-  /** With it, the server runs ledger mailbox pickup at its start and again after each store pull that works, one at a time, and prints what it did. */
-  pickUpStarts?: boolean;
+  /**
+   * With it, the server asks it at its start and after each store pull that works, and while it gives true runs ledger
+   * mailbox pickup, then ledger mailbox report, one at a time, and prints what they did.
+   */
+  mailboxOn?: () => boolean;
 };
 
-/** How ledger serve says in this machine's host record that it takes start requests (LLP 0004 "No mailbox"). */
-export type ServeMailbox = { open(): void; close(): void };
+/**
+ * How ledger serve keeps this machine's host record for the mailbox (LLP 0004 "No mailbox", "Rollout"): `noteCommit`
+ * writes the commit it runs from, `writersOn` says whether the mailbox writers are on as of the last pull, and `open`
+ * and `close` write and remove the field that says it takes requests.
+ */
+export type ServeMailbox = { noteCommit(): void; writersOn(): boolean; open(): void; close(): void };
 
 export type LedgerServer = {
   /** http://127.0.0.1:<port> */
@@ -440,7 +447,7 @@ const unfollowed: Followed = { snapshot: () => undefined, loaded: () => Promise.
  * the task done, until done goes through, and sends each try as `write`. Stops every timer, watcher and write once `signal` aborts.
  */
 function followChanges(
-  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, firstPrPollMs = prEveryMs, debounceMs = DEBOUNCE_MS, watchPath = watchPaths, schedule = scheduleTimeout, boardSources, activityHome, machines: readsMachines = false, pickUpStarts = false }: ChangeOptions,
+  { storePaths, print, gh, onPrChange, pullEveryMs = PULL_EVERY_MS, prEveryMs = PR_EVERY_MS, firstPrPollMs = prEveryMs, debounceMs = DEBOUNCE_MS, watchPath = watchPaths, schedule = scheduleTimeout, boardSources, activityHome, machines: readsMachines = false, mailboxOn }: ChangeOptions,
   { cli, broadcast, signal, thisHost }: Background,
 ): Followed {
   const timers = new Set<() => void>();
@@ -630,9 +637,10 @@ function followChanges(
    * reports"), under the same guard, so the two never run at once.
    */
   const pickUp = async (): Promise<void> => {
-    if (!pickUpStarts || pickingUp || signal.aborted) return;
+    if (mailboxOn === undefined || pickingUp || signal.aborted) return;
     pickingUp = true;
     try {
+      if (!mailboxOn()) return;
       const ran = await cli(PICKUP_ARGS, 'write');
       if (ran.code !== 0) report('Could not pick up the start requests', exitText(PICKUP_ARGS, ran));
       else if (!signal.aborted) {
@@ -1539,9 +1547,34 @@ function reportFailure(print: (text: string) => void, what: string, work: () => 
 }
 
 /**
+ * Whether the mailbox writers are on, asked before each pickup. The first check notes the commit this machine runs
+ * from, so that it counts at that commit. The first answer, and each change of it, writes or removes the mailbox field
+ * to match, so a field a serve that stopped uncleanly left is removed while the writers are off. After a write that
+ * failed, the field may be on the remote or not, so the next check acts whatever it finds. A pickup runs only once the
+ * server holds its lock, so a second server that is refused writes nothing.
+ */
+export function mailboxSwitch(mailbox: ServeMailbox, print: (text: string) => void): () => boolean {
+  let noted = false;
+  let published: boolean | undefined;
+  return () => {
+    if (!noted) {
+      noted = true;
+      reportFailure(print, 'Could not write the ledger commit this machine runs from on its record', () => mailbox.noteCommit());
+    }
+    const on = mailbox.writersOn();
+    if (on !== published) {
+      const what = on ? 'Could not say in the record of this machine, on the remote, that it takes start requests' : 'Could not remove the mailbox field from the record of this machine on the remote';
+      published = reportFailure(print, what, () => (on ? mailbox.open() : mailbox.close())) ? on : undefined;
+    }
+    return on;
+  };
+}
+
+/**
  * `ledger serve`: serves until SIGINT or SIGTERM, reading through this checkout's bin/ledger in `cwd` with `env`. With
- * `mailbox`, it takes start requests: it writes the mailbox field once it serves, picks the requests up, and removes the
- * field when it stops.
+ * `mailbox`, once it holds its lock, it writes the commit it runs from on this machine's record, and takes start
+ * requests while the mailbox writers are on: it checks them before each pickup, writes the mailbox field when they turn
+ * on and removes it when they turn off, picks the requests up while they are on, and removes the field when it stops.
  */
 export async function serve({ port, home, cwd, env, print, mailbox }: { port: number; home: string; cwd: string; env: NodeJS.ProcessEnv; print: (text: string) => void; mailbox?: ServeMailbox }): Promise<void> {
   let stop = (): void => {};
@@ -1553,13 +1586,20 @@ export async function serve({ port, home, cwd, env, print, mailbox }: { port: nu
       port,
       lockPath: serverLockPath(home),
       run: cliRunner({ cwd, env }),
-      changes: { storePaths: storePaths(home), print, gh: ghRunner(env), firstPrPollMs: 0, boardSources: localBoardSources(env), activityHome: home, machines: true, pickUpStarts: mailbox !== undefined },
+      changes: {
+        storePaths: storePaths(home),
+        print,
+        gh: ghRunner(env),
+        firstPrPollMs: 0,
+        boardSources: localBoardSources(env),
+        activityHome: home,
+        machines: true,
+        ...(mailbox === undefined ? {} : { mailboxOn: mailboxSwitch(mailbox, print) }),
+      },
       thisHost: validHost(home),
       webDist: pageBuilder({ cache: pageCache(home), print, env }),
       hub: hubListener(home, port),
     });
-    // Only once the server holds its lock, so a second server that is refused never removes the field of the first.
-    if (mailbox !== undefined) reportFailure(print, 'Could not say in the record of this machine, on the remote, that it takes start requests', () => mailbox.open());
     try {
       const toHub = server.hubAddress === undefined ? '' : `, and to Tailscale Serve for "serve.hub" on http://${HOST}:${server.hubAddress.port}`;
       print(`Serving the tasks on ${server.url}${toHub}. Press Ctrl-C to stop.`);

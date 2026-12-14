@@ -49,18 +49,18 @@ const gitSide = (m: Machine, clock: FakeClock): Side => ({ h: m.h, env: quietEnv
 
 const clone = (side: Side): string => path.join(side.h, '.claude/ledger-data');
 
-/** Host A, the requester, with the task fix-login, and host B, the target, on one remote; the writers are on unless `writers` is false. */
+/** Host A, the requester, with the task fix-login, and host B, the target, on one remote; "mailboxWriters" is `writers`, true unless given. */
 async function twoHosts(t: TestContext, { writers = true } = {}): Promise<{ bare: string; a: Side; b: Side }> {
   const bare = remote(t);
   const am = machine(t, bare);
   await setUpHere(am);
-  writeSettings(am, { storage: 'git', host: 'host-a', ...(writers ? { mailboxWriters: true } : {}) });
+  writeSettings(am, { storage: 'git', host: 'host-a', mailboxWriters: writers });
   await ledgerOkHere(am, 'task', 'new', 'fix-login', '--goal', 'Users cannot log in.');
   await ledgerOkHere(am, 'store', 'sync');
   const bm = machine(t, bare);
   answerGh(bm.h, { visibility: 'PRIVATE', isEmpty: false });
   await setUpHere(bm);
-  writeSettings(bm, { storage: 'git', host: 'host-b', ...(writers ? { mailboxWriters: true } : {}) });
+  writeSettings(bm, { storage: 'git', host: 'host-b', mailboxWriters: writers });
   allowRemoteForTests(bare);
   const clock = fakeClock(T0);
   const sides = { bare, a: gitSide(am, clock), b: gitSide(bm, clock) };
@@ -152,13 +152,16 @@ test('a request and a result are written as text that parses back to them', () =
 
 // ----------------------------------------------------------------------------------------------------- the switch
 
-test('the mailbox writers are off by default: no request or result is pushed or claimed', async (t) => {
-  const { bare, a, b } = await twoHosts(t, { writers: false });
-  assert.equal(readMailboxWriters(a.h), false);
+test('without the setting, the mailbox writers are off while a host record names no ledger commit: no request or result is pushed or claimed', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  for (const [side, host] of [[a, 'host-a'], [b, 'host-b']] as const) writeSettings(side, { storage: 'git', host });
+  pull(b);
+  assert.equal(readMailboxWriters(a.h), undefined);
+  const off = { kind: 'off', cause: 'rollout', waitsFor: [{ host: 'host-a', why: 'no-commit' }, { host: 'host-b', why: 'no-commit' }] };
 
-  assert.deepEqual(within(a, (context) => pushRequest(context, startRequest('st-1'))), { kind: 'off' });
-  assert.deepEqual(within(b, (context) => pushResult(context, launching('st-1', { state: 'launched', thread: 'thread-9' }), 'claim')), { kind: 'off' });
-  assert.deepEqual(within(b, (context) => claim(context, launching('st-1'))), { kind: 'off' });
+  assert.deepEqual(within(a, (context) => pushRequest(context, startRequest('st-1'))), off);
+  assert.deepEqual(within(b, (context) => pushResult(context, launching('st-1', { state: 'launched', thread: 'thread-9' }), 'claim')), off);
+  assert.deepEqual(within(b, (context) => claim(context, launching('st-1'))), off);
 
   for (const side of [a, b]) for (const folder of ['requests', 'results']) assert.equal(existsSync(path.join(clone(side), folder)), false, folder);
   assert.deepEqual(remoteFiles(bare).filter((file) => /^(requests|results)\//.test(file)), []);
@@ -815,7 +818,7 @@ test('the start request is behind the writers switch: off, it records no path an
   const { bare, a } = await twoHosts(t, { writers: false });
   const start = reserveFor(a);
 
-  assert.deepEqual(request(a, start), { kind: 'off' });
+  assert.deepEqual(request(a, start), { kind: 'off', cause: 'setting' });
 
   assert.deepEqual(launchLog(a, start.id), { attempts: [] });
   assert.equal(has(bare, requestFile(start.id)), false);
@@ -986,7 +989,7 @@ test('an acknowledgement is written once, in this host\'s folder, however often 
 
 test('the send and message writers are behind the writers switch too', async (t) => {
   const { bare, a, b } = await twoHosts(t, { writers: false });
-  const off = { kind: 'off' };
+  const off = { kind: 'off', cause: 'setting' };
 
   assert.deepEqual(within(b, (context) => claim(context, sending(1))), off);
   assert.deepEqual(within(b, (context) => claim(context, sending(2))), off);

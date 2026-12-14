@@ -1093,9 +1093,9 @@ test('with the writers switch off, requestSend, deliverSend and the send pickup 
   const fake = fakeT3();
   const tip = remoteHead(bare);
 
-  assert.deepEqual(within(b, (context) => requestSend(context, relayed(), { t3: fake.t3 })), { kind: 'off' });
-  assert.deepEqual(deliver(b, request, fake.t3), { kind: 'off' });
-  assert.deepEqual(pickUp(b, fake.t3), { kind: 'off' });
+  assert.deepEqual(within(b, (context) => requestSend(context, relayed(), { t3: fake.t3 })), { kind: 'off', cause: 'setting' });
+  assert.deepEqual(deliver(b, request, fake.t3), { kind: 'off', cause: 'setting' });
+  assert.deepEqual(pickUp(b, fake.t3), { kind: 'off', cause: 'setting' });
 
   assert.equal(fake.sent.length, 0);
   assert.equal(remoteHead(bare), tip);

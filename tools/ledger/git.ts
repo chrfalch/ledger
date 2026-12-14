@@ -52,12 +52,12 @@ export function gitTimedOut(folder: string): boolean {
 const MAX_OUTPUT = 256 * 1024 * 1024;
 
 /** One git command in `folder`; `timedOut` when it was stopped after `timeout` ms. */
-export type GitRunner = (folder: string, args: string[], env: NodeJS.ProcessEnv, timeout?: number) => { ok: boolean; stdout: string; stderr: string; timedOut?: boolean };
+export type GitRunner = (folder: string, args: string[], env: NodeJS.ProcessEnv, timeout?: number) => { ok: boolean; stdout: string; stderr: string; timedOut?: boolean; status?: number | null };
 
 const spawnGit: GitRunner = (folder, args, env, timeout) => {
   const result = spawnSync('git', ['-C', folder, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, env, maxBuffer: MAX_OUTPUT });
   const timedOut = result.error !== undefined && 'code' in result.error && result.error.code === 'ETIMEDOUT';
-  return { ok: result.status === 0, stdout: result.stdout ?? '', stderr: result.stderr ?? '', timedOut };
+  return { ok: result.status === 0, status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '', timedOut };
 };
 
 let replacement: GitRunner | undefined;
@@ -72,8 +72,11 @@ export function replaceGitForTests(runner: GitRunner | undefined): GitRunner | u
   return replaced;
 }
 
-/** One git command in `folder`, behind the limits of limitGitCalls and through the runner of replaceGitForTests. */
-export function run(folder: string, args: string[], env = runEnv()): { ok: boolean; stdout: string; stderr: string } {
+/**
+ * One git command in `folder`, behind the limits of limitGitCalls and through the runner of replaceGitForTests. `status`
+ * is git's exit code, where git ran to an end and the runner gives one.
+ */
+export function run(folder: string, args: string[], env = runEnv()): { ok: boolean; stdout: string; stderr: string; status?: number | null } {
   const unanswering = { ok: false, stdout: '', stderr: `git did not answer in ${folder}` };
   const markUnanswered = (): void => {
     const stopped = path.resolve(folder);
@@ -85,9 +88,9 @@ export function run(folder: string, args: string[], env = runEnv()): { ok: boole
     markUnanswered();
     return unanswering;
   }
-  const { ok, stdout, stderr, timedOut } = (replacement ?? spawnGit)(folder, args, env, timeout);
+  const { ok, stdout, stderr, timedOut, status } = (replacement ?? spawnGit)(folder, args, env, timeout);
   if (timedOut) markUnanswered();
-  return { ok, stdout, stderr: stderr.trim() };
+  return { ok, stdout, stderr: stderr.trim(), ...(status === undefined ? {} : { status }) };
 }
 
 function git(folder: string, ...args: string[]): string | undefined {

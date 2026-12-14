@@ -1067,15 +1067,19 @@ version's allowlist, until it is updated.
 The same three take the mailbox records of LLP 0004:
 `<folder>/<host>/<id>.json` for the folders `requests`, `results` and
 `messages`, at that depth only. `tools/ledger/mailbox.ts` holds their types
-and parsers; their writers stay off until the `mailboxWriters` setting is
-on. Only the host in the path writes a
+and parsers. Their writers are on with `mailboxWriters` true and off with
+false; without that setting, they wait until every host record names a
+ledger commit that contains the floor of LLP 0004, "What mailbox-switch
+shipped". Only the host in the path writes a
 record. The pre-push hook refuses a push whose new commits change a record
 in another host's folder; a merge is judged by what it changes against all
 its parents. `commitChanges` puts such a change back before it commits, as it
 does for another host's active record. The hook names this machine's host
 labels, so ledger writes it again when they change. The host record's
 `mailbox` field, `{commit, since}`, is kept by every session write of the
-record; `ledger serve` sets it once it takes requests (LLP 0004).
+record. `ledger serve` writes the record's `ledgerCommit` as it starts, sets
+the field while the mailbox writers are on, and removes it when they turn
+off or it stops (LLP 0004).
 
 The send guard in `mods/ledger-t3/hooks/send-guard.ts` denies a model's send,
 launch, handoff, import or new thread whose first line, after T3's note, is a

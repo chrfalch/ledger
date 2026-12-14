@@ -731,26 +731,42 @@ test('a report whose task cannot even be looked up, as its folder cannot be read
   assert.ok(has(bare, `messages/host-a/report-${send.id}.json`));
 });
 
+/** How long after the send it reports a report send is written, so that its deadline is its own, never that send's. */
+const REPORTED_LATER = 10 * MINUTE;
+
+/** The deadline of the report send of `send`, as its own launch log holds it, after `send`'s own deadline. */
+function reportSendDeadline(side: Side, send: SendRequest): number {
+  const logged = loggedRequest(side, sendRequestId(OWN, REQUESTER_THREAD, `report-${send.id}`)) ?? assert.fail('the report send is not logged');
+  const deadline = Date.parse(logged.request.deadline);
+  assert.equal(deadline, Date.parse(send.deadline) + REPORTED_LATER);
+  return deadline;
+}
+
+/** The notes in OWN's ledger that report `id`. */
+const notesOf = (side: Side, id: string): number => ledgerOf(side, OWN).split('\n').filter((line) => line.includes(`Mailbox report: the send request ${id} `)).length;
+
 test('a report send whose push stays in doubt goes to the note once its deadline plus 3 minutes has passed', async (t) => {
   const { a, b } = await twoHosts(t);
   const send = sendFrom(a, REQUESTER_THREAD, { task: OWN });
   sentOnB(b, send.id);
+  at(a, Date.parse(T0) + REPORTED_LATER);
   // Every push hangs up, so the report send may be on the remote, or not; fetches go through.
   const inDoubt = wrapGit(a, 'push', HUNG_UP);
   const fake = fakeT3();
   const first = report(inDoubt, fake.t3);
   assert.ok(first.some((line) => line.includes('may be on the remote, or not')), JSON.stringify(first));
-  // The deadline of the report send, an hour after it was written.
-  const deadline = Date.parse(T0) + 60 * MINUTE;
+  const deadline = reportSendDeadline(a, send);
 
   at(a, deadline + GRACE - 1);
   report(inDoubt, fake.t3);
   assert.equal(reportsOf(a, send.id).report?.delivered, undefined);
+  assert.equal(notesOf(a, send.id), 0);
   at(a, deadline + GRACE);
+  report(inDoubt, fake.t3);
   report(inDoubt, fake.t3);
 
   assert.equal(reportsOf(a, send.id).report?.delivered, 'note');
-  assert.match(ledgerOf(a, OWN), new RegExp(`Mailbox report: the send request ${send.id} `));
+  assert.equal(notesOf(a, send.id), 1);
   assert.equal(fake.sent.length, 0);
 });
 
@@ -759,10 +775,11 @@ test('a report send whose request throws on every try goes to the note once its 
   const send = sendFrom(a, REQUESTER_THREAD, { task: OWN });
   sentOnB(b, send.id);
   const fake = fakeT3();
+  at(a, Date.parse(T0) + REPORTED_LATER);
   report(wrapGit(a, 'push', HUNG_UP), fake.t3);
+  const deadline = reportSendDeadline(a, send);
   // The report send's log takes no entry, so each try of its request throws.
   const reportSendLog = launchLogFile(a.h, sendRequestId(OWN, REQUESTER_THREAD, `report-${send.id}`));
-  const deadline = Date.parse(T0) + 60 * MINUTE;
 
   chmodSync(reportSendLog, 0o444);
   try {
@@ -770,14 +787,16 @@ test('a report send whose request throws on every try goes to the note once its 
     const waiting = report(a, fake.t3);
     assert.ok(waiting.some((line) => line.includes('may be on the remote, or not')), JSON.stringify(waiting));
     assert.equal(reportsOf(a, send.id).report?.delivered, undefined);
+    assert.equal(notesOf(a, send.id), 0);
     at(a, deadline + GRACE);
+    report(a, fake.t3);
     report(a, fake.t3);
   } finally {
     chmodSync(reportSendLog, 0o644);
   }
 
   assert.equal(reportsOf(a, send.id).report?.delivered, 'note');
-  assert.match(ledgerOf(a, OWN), new RegExp(`Mailbox report: the send request ${send.id} `));
+  assert.equal(notesOf(a, send.id), 1);
   assert.equal(fake.sent.length, 0);
 });
 
@@ -1085,7 +1104,7 @@ test('ledger mailbox report runs republish, the reports and tidy, and prints the
 
 test('ledger mailbox report says why it did nothing while the writers are off, or with a store that is not git', async (t) => {
   const { a } = await twoHosts(t);
-  writeSettings(a.m, { storage: 'git', host: 'host-a' });
+  writeSettings(a.m, { storage: 'git', host: 'host-a', mailboxWriters: false });
 
   const off = await runInProcessWith(a.h, a.m.app, { clock: a.clock, env: a.env }, 'mailbox', 'report', '--json');
 

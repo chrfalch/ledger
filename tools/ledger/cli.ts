@@ -32,7 +32,8 @@ import { pickUpMoves, pickUpSends, pickUpStarts, serveMailbox } from './mailbox-
 import { receiveMailboxMessage } from './mailbox-receipt.js';
 import { reportRequests } from './mailbox-report.js';
 import { republishRequests } from './mailbox-requester.js';
-import { noMailboxWriter } from './mailbox-store.js';
+import { MAILBOX_FLOOR } from './mailbox-rollout.js';
+import { noMailboxWriter, offReason } from './mailbox-store.js';
 import { tidyMailbox } from './mailbox-tidy.js';
 import { addMeterEvent, askedEvent, meteredText, meterTarget, sessionEvent, type Asked, type SessionOptions } from './meter.js';
 import type { MeterEvent } from './meter-log.js';
@@ -1706,19 +1707,20 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       if (json) printJson({ changed });
     });
 
+  const writersRule = `It acts only with git storage, and only while the mailbox writers are on: "mailboxWriters" true turns them on and false turns them off; without that setting, they are on once every host record in the store names a ledger commit that contains ${MAILBOX_FLOOR.slice(0, 7)}`;
   const mailbox = program
     .command('mailbox', { hidden: true })
     .description('The store mailbox of LLP 0004, which ledger serve and the prompt hook run.');
   mailbox
     .command('pickup')
     .description(
-      'Carry out each start, send or move request for this machine that has no final result yet, as of the last pull: check it; for a start, add its project to T3 and open its thread at most once; for a send, deliver its message at most once in each attempt, and try a refused one again, up to 3 attempts; for a move, push a delivering claim, then deliver its move line once to the task\'s thread, or to a new thread in its project when the task has none or T3 does not know it. Then write and push its result; a move\'s outcome is written by ledger task move --request. With git storage and "mailboxWriters" on only; otherwise it writes, starts and sends nothing. ledger serve runs it after each pull.',
+      `Carry out each start, send or move request for this machine that has no final result yet, as of the last pull: check it; for a start, add its project to T3 and open its thread at most once; for a send, deliver its message at most once in each attempt, and try a refused one again, up to 3 attempts; for a move, push a delivering claim, then deliver its move line once to the task's thread, or to a new thread in its project when the task has none or T3 does not know it. Then write and push its result; a move's outcome is written by ledger task move --request. ${writersRule}. Otherwise it writes, starts and sends nothing, and says why. ledger serve runs it after each pull.`,
     )
     .option('--json', 'print one JSON object: {"ok":true,"picked":[...]}, each with "id", "from", "text", and "wrote" and "published", or "left"')
     .action(() => {
       const starts = pickUpStarts(context, { t3: t3Client });
       if (!Array.isArray(starts)) {
-        const none = `No request was picked up: ${starts.kind === 'off' ? '"mailboxWriters" is off' : 'only git storage has a mailbox'}.`;
+        const none = `No request was picked up: ${starts.kind === 'off' ? offReason(starts) : 'only git storage has a mailbox'}.`;
         return json ? printJson({ picked: [], none }) : print(none);
       }
       const sends = pickUpSends(context, { t3: t3Client });
@@ -1730,13 +1732,13 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   mailbox
     .command('report')
     .description(
-      "Report on each request this machine sent: push again each one whose push may not have landed; report its outcome once, when its target's result is final or 3 minutes past its deadline, to the thread that asked, by a send on this machine, or else as a note in the task's ledger or a record in this machine's messages folder; correct a late claim once; then remove the requests, results, launch logs, receipts and records this machine is done with. With git storage and \"mailboxWriters\" on only; otherwise it writes, sends and removes nothing. ledger serve runs it after each pickup.",
+      `Report on each request this machine sent: push again each one whose push may not have landed; report its outcome once, when its target's result is final or 3 minutes past its deadline, to the thread that asked, by a send on this machine, or else as a note in the task's ledger or a record in this machine's messages folder; correct a late claim once; then remove the requests, results, launch logs, receipts and records this machine is done with. ${writersRule}. Otherwise it writes, sends and removes nothing, and says why. ledger serve runs it after each pickup.`,
     )
     .option('--json', 'print one JSON object: {"ok":true,"lines":[...]}, a line for each thing it did or could not do; where the writers are off or the storage is not git, "none" says so')
     .action(() => {
       const off = noMailboxWriter(context);
       if (off !== undefined) {
-        const none = `No request was reported on: ${off.kind === 'off' ? '"mailboxWriters" is off' : 'only git storage has a mailbox'}.`;
+        const none = `No request was reported on: ${off.kind === 'off' ? offReason(off) : 'only git storage has a mailbox'}.`;
         return json ? printJson({ lines: [], none }) : print(none);
       }
       const now = runClock().now();
@@ -2198,7 +2200,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const serveCommand = program
     .command('serve')
     .description(
-      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: / and /index.html, the task page, built with Vite on the first request, /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port>, or that has a Tailscale-User-* or X-Forwarded-* header, as a proxy adds, gets 403. With "serve.hub" in ~/.claude/ledger-settings.json, as ledger serve install --tailscale sets it, the server also listens on the hub port for Tailscale Serve, on 127.0.0.1 too: "serve.hubPort", else <port>+1. There it serves only a request for the name of "serve.hub", with :<https port> where "serve.hub.httpsPort" is set, whose Tailscale-User-Login header is one of its logins, and a label edit only from the page of https://<name>, or https://<name>:<https port> where that is set. /events opens with a hello event that carries the task list and boards, the task board of each repo, then sends a snapshot event each time either changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh about each PR of a task that is neither done nor retired, a task on another machine too: first once the first task list loads, then every 3 minutes. From that answer each task row of /tasks, hello and snapshot gets the reviewState that ledger list --json gives, and a change of it is a snapshot. On its own it writes only for the merged PR of a waiting task on this machine: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. With git storage and "mailboxWriters" on, it also takes start requests from other machines: it puts a mailbox field in the record of this machine while it runs, and at its start and after each pull it runs ledger mailbox pickup, which opens the thread of each request here at most once and pushes its result, and prints what that did. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1. On macOS, ledger serve install has launchd keep it running, ledger serve uninstall stops that, and ledger serve status says how it stands.',
+      'Serve every task as JSON over HTTP on 127.0.0.1 until Ctrl-C. Each read runs ledger list or show with --no-pr-check, or ledger tree show, which never asks GitHub; no read pushes the store. GET routes: / and /index.html, the task page, built with Vite on the first request, /health, /tasks, /tasks/<repo>/<slug> with the repo key URL-encoded, /trees/<slug>, and /events, a stream of Server-Sent Events. POST /tasks/<repo>/<slug>/labels takes a JSON body such as {"add":["sdk-59"],"remove":["ios"]}, with Content-Type: application/json and an X-Ledger-Request header, and runs ledger notes label add and remove; an Origin other than http://127.0.0.1:<port> or http://localhost:<port> gets 403. A request whose Host is not 127.0.0.1:<port> or localhost:<port>, or that has a Tailscale-User-* or X-Forwarded-* header, as a proxy adds, gets 403. With "serve.hub" in ~/.claude/ledger-settings.json, as ledger serve install --tailscale sets it, the server also listens on the hub port for Tailscale Serve, on 127.0.0.1 too: "serve.hubPort", else <port>+1. There it serves only a request for the name of "serve.hub", with :<https port> where "serve.hub.httpsPort" is set, whose Tailscale-User-Login header is one of its logins, and a label edit only from the page of https://<name>, or https://<name>:<https port> where that is set. /events opens with a hello event that carries the task list and boards, the task board of each repo, then sends a snapshot event each time either changes, so a page needs no read of /tasks first. The server watches the store, runs ledger store pull every minute, and asks gh about each PR of a task that is neither done nor retired, a task on another machine too: first once the first task list loads, then every 3 minutes. From that answer each task row of /tasks, hello and snapshot gets the reviewState that ledger list --json gives, and a change of it is a snapshot. On its own it writes only for the merged PR of a waiting task on this machine: ledger notes stage pr pass while the stage is pr, then ledger task done. It prints each of those writes. With git storage, it writes the ledger commit it runs from in the record of this machine as it starts, and takes start requests from other machines while the mailbox writers are on, as ledger mailbox pickup says: at its start and after each pull it checks them, puts a mailbox field in the record of this machine once they are on and removes it once they are off or it stops, and while they are on it runs ledger mailbox pickup, which opens the thread of each request here at most once and pushes its result, and prints what that did. Every write, a label edit too, goes out as a write event. One server runs at a time: ~/.claude/ledger-server.lock holds its process id, and a second ledger serve exits 1. On macOS, ledger serve install has launchd keep it running, ledger serve uninstall stops that, and ledger serve status says how it stands.',
     )
     .option('--port <n>', 'the port to listen on', String(DEFAULT_PORT))
     .action(async ({ port }: { port: string }) => {
