@@ -49,33 +49,46 @@ test('a move whose store did not sync, or whose outcome waits in the clone, says
   expect(reminder(w)).toContain('next sync')
 })
 
-test('a move that ledger refuses, with the refusal written for the machine that asked, tells the model why', async ($, on) => {
-  const refusal = 'kid was not moved: it is running on machine-a, where session s-2 holds its claim, last active at 2026-12-14T10:00:00Z. Continue there.'
-  const w = world(on, { [MOVE]: ran(1, refused(refusal, 'move-refused')) }, { cwd: MAIN })
+for (const [what, refusal] of [
+  ['a task another session holds', 'kid was not moved: it is running on machine-a, where session s-2 holds its claim, last active at 2026-12-14T10:00:00Z. Continue there.'],
+  ['a task no longer active here', `${KID} is no active task on machine-a, so it was not moved.`],
+] as const) {
+  test(`a move that ledger refuses for ${what}, with the refusal written for the machine that asked, tells the model why`, async ($, on) => {
+    const w = world(on, { [MOVE]: ran(1, refused(refusal, 'move-refused')) }, { cwd: MAIN })
 
-  await $.prompt.submit({ text: LINE })
+    await $.prompt.submit({ text: LINE })
 
-  expect(reminder(w)).toContain(refusal)
-  expect(reminder(w)).toContain('was not moved')
-  expect(reminder(w)).toContain('The refusal goes back to the machine that asked')
-  expect(reminder(w)).toContain('Do not run ledger task move')
-})
+    expect(reminder(w)).toContain(refusal)
+    expect(reminder(w)).toContain('was not moved')
+    expect(reminder(w)).toContain('The refusal goes back to the machine that asked')
+    expect(reminder(w)).toContain('Do not run ledger task move')
+  })
+}
 
-for (const [what, reply] of [
-  ['a failure with no clear outcome', ran(6, refused('The move of kid for move-0123456789abcdef0123 was begun before, and no outcome was written, so its outcome is unknown.'))],
-  ['a refusal not written for the machine that asked', ran(1, refused('kid is parked.\nThe refused result is not on the remote (unknown).'))],
-  ['output that is no JSON', ran(1, '', 'TypeError: boom')],
-  ['a timeout', { deny: 'timed out' }],
+const BEGUN = `A move of kid for the move request ${ID} began at 2026-12-14T10:00:00.000Z and wrote no outcome, so its outcome is unknown: it may have moved. It is not moved again; check where kid is before anything else moves it.`
+const BUSY = `Another run holds the move request ${ID}, so the outcome of the move of kid is unknown here: that run may move it.`
+const UNWRITTEN = `kid is parked, so it was not moved. Unpark it first: ledger task unpark kid\nThe refused result of the move request ${ID} is not on the remote (unknown), so the machine that asked may report the move as unknown.`
+
+// `said` is ledger's own text, which the reminder quotes as it is: a refusal not on the remote says the task was not
+// moved, and a begun move that it is not moved again. Only the hook's own words must never say so.
+for (const [what, reply, said] of [
+  ['a move begun with no outcome written', ran(6, JSON.stringify({ ok: false, error: BEGUN, needsOperator: true })), BEGUN],
+  ['another run that holds the request', ran(1, refused(BUSY)), BUSY],
+  ['a refusal not written for the machine that asked', ran(1, refused(UNWRITTEN)), UNWRITTEN],
+  ['output that is no JSON', ran(1, '', 'TypeError: boom'), ''],
+  ['a timeout', { deny: 'timed out' }, ''],
 ] as const) {
   test(`after ${what}, the model is told the outcome of the move is unknown, never that it was not moved`, async ($, on) => {
     const w = world(on, { [MOVE]: reply }, { cwd: MAIN })
 
     await $.prompt.submit({ text: LINE })
 
-    expect(reminder(w)).toContain('outcome is unknown')
-    expect(reminder(w)).not.toContain('not moved')
-    expect(reminder(w)).not.toContain('refusal')
-    expect(reminder(w)).toContain('Do not run ledger task move')
+    const own = reminder(w).replace(said, '')
+    expect(reminder(w)).toContain(said)
+    expect(own).toContain('outcome is unknown')
+    expect(own).not.toContain('not moved')
+    expect(own).not.toContain('refusal')
+    expect(own).toContain('Do not run ledger task move')
   })
 }
 

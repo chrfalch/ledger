@@ -27,11 +27,15 @@ function logged<T>(h: string, id: string, work: (log: LaunchLog) => T): T {
 const lines = (h: string, id: string): Record<string, unknown>[] =>
   readFileSync(launchLogFile(h, id), 'utf8').split('\n').filter((line) => line !== '').map((line) => JSON.parse(line) as Record<string, unknown>);
 
-/** Another process that holds the lock of `id` until `release` is called. */
-async function heldElsewhere(h: string, id: string): Promise<{ release: () => Promise<void> }> {
+/**
+ * Another process that holds the lock of `id` until `release` is called, or, with `forMs`, until that long passed: a
+ * withLaunchLog that waits blocks this process, so no timer here could release it.
+ */
+async function heldElsewhere(h: string, id: string, { forMs }: { forMs?: number } = {}): Promise<{ release: () => Promise<void> }> {
+  const hold = forMs === undefined ? 'readFileSync(0)' : `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${forMs})`;
   const script = `import { withLaunchLog } from ${JSON.stringify(MODULE)};
 import { readFileSync } from 'node:fs';
-withLaunchLog(${JSON.stringify(h)}, ${JSON.stringify(id)}, () => { process.stdout.write('held\\n'); readFileSync(0); });`;
+withLaunchLog(${JSON.stringify(h)}, ${JSON.stringify(id)}, () => { process.stdout.write('held\\n'); ${hold}; });`;
   const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { stdio: ['pipe', 'pipe', 'inherit'] });
   const exited = new Promise<void>((resolve) => child.on('exit', () => resolve()));
   await new Promise<void>((resolve, reject) => {
@@ -61,6 +65,31 @@ test('a lock another process holds keeps the same id out, and no other id', asyn
     await holder.release();
   }
   assert.deepEqual(withLaunchLog(h, 'R-1', () => 'ran'), { value: 'ran' });
+});
+
+test('a wait for a lock another process holds past it gives busy, and the work never runs', async (t) => {
+  const h = home(t);
+  const holder = await heldElsewhere(h, 'R-1');
+  let ran = false;
+  try {
+    const began = Date.now();
+    assert.equal(withLaunchLog(h, 'R-1', () => (ran = true), { waitMs: 300 }), 'busy');
+    assert.ok(Date.now() - began >= 300, 'it waited out waitMs');
+  } finally {
+    await holder.release();
+  }
+  assert.equal(ran, false);
+});
+
+test('a wait for a lock another process releases within it runs the work and gives its value', async (t) => {
+  const h = home(t);
+  const holder = await heldElsewhere(h, 'R-1', { forMs: 500 });
+  try {
+    assert.equal(withLaunchLog(h, 'R-1', () => 'ran'), 'busy', 'the holder still holds the lock as the wait begins');
+    assert.deepEqual(withLaunchLog(h, 'R-1', () => 'ran', { waitMs: 10_000 }), { value: 'ran' });
+  } finally {
+    await holder.release();
+  }
 });
 
 test('a launch nested in one that holds the id in this process goes on', (t) => {

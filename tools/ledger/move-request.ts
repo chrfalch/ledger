@@ -65,10 +65,11 @@ const LOCK_WAIT_MS = 30_000;
  * task `name`, also as `<slug>@<key>`, to the destination of the move request `id`, only for the one request of that id
  * for this host, of this task, that this host claimed as delivering to that destination, so prompt text alone moves
  * nothing. `to`, when given, must be that destination. Under the request's lock, and at most once: a move begun is
- * logged first, and a run that finds one logged with no outcome written moves nothing and fails as unknown. A request
- * past its deadline, a task another session than `session` holds live, and every refusal of the move itself write
- * `refused`, with the refusal as its reason, and fail as the refusal does, with the code `move-refused`. A move writes
- * `moved`, or `unsynced` when the store did not sync it. Nothing is done while this machine writes no mailbox records.
+ * logged first, and a run that finds one logged with no outcome written moves nothing and fails as unknown. A task not
+ * active here, with no checkout here, or of another slug than the request's, a request past its deadline, a task another
+ * session than `session` holds live, and every refusal of the move itself write `refused`, with the refusal as its
+ * reason, and fail as the refusal does, with the code `move-refused`. A move writes `moved`, or `unsynced` when the
+ * store did not sync it. Nothing is done while this machine writes no mailbox records.
  */
 export function moveByRequest(context: Context, name: string, id: string, { to, session }: { to?: string; session?: string } = {}): RequestedMoveResult {
   if (!isMoveId(id)) fail(`${id} is no move request id: one is move- and 20 lowercase hex digits.`);
@@ -82,23 +83,27 @@ function moveOnce(context: Context, log: LaunchLog, name: string, id: string, { 
   const { request, claim, host } = claimedRequest(context, name, id, to);
   const begun = log.read().moveBegun;
   if (begun !== undefined) needsOperator(`A move of ${name} for the move request ${id} began at ${begun} and wrote no outcome, so its outcome is unknown: it may have moved. It is not moved again; check where ${name} is before anything else moves it.`);
-  const { task, local } = taskOf(context, name, request, host);
   const refuse = (failure: Failure): never => {
     const published = publish(context, { request, host, claim }, 'refused', firstLine(failure));
     if (published === 'pushed' || published === 'kept') throw new Failure(failure.message, failure.exitCode, 'move-refused');
     throw new Failure(`${failure.message}\nThe refused result of the move request ${id} is not on the remote (${published}), so the machine that asked may report the move as unknown.`, failure.exitCode);
   };
+  const { task, local } = refusing(() => taskOf(context, name, request, host), refuse);
   if (timeLeft(request) <= 0) refuse(new Failure(`The move request ${id} passed its deadline, ${request.deadline}, so ${task.slug} was not moved.`));
   log.recordMoveBegun();
-  let moved: MoveResult;
+  const moved = refusing(() => moveTask(context, local, request.destination, { claimsOf: { session: knownSession(session) } }), refuse);
+  const state = moved.unsynced === undefined ? 'moved' : 'unsynced';
+  return { ...moved, request: { id, state, published: publish(context, { request, host, claim }, state, moved.unsynced) } };
+}
+
+/** What `work` gives, with each Failure it throws handed to `refuse`; any other error goes on as it is. */
+function refusing<T>(work: () => T, refuse: (failure: Failure) => never): T {
   try {
-    moved = moveTask(context, local, request.destination, { claimsOf: { session: knownSession(session) } });
+    return work();
   } catch (error) {
     if (error instanceof Failure) refuse(error);
     throw error;
   }
-  const state = moved.unsynced === undefined ? 'moved' : 'unsynced';
-  return { ...moved, request: { id, state, published: publish(context, { request, host, claim }, state, moved.unsynced) } };
 }
 
 /**

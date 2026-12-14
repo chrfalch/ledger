@@ -266,7 +266,8 @@ project list, so the target cannot read the id first (project.ts:677-679)
 After `delivering`, a `move` result holds the outcome of `ledger task
 move`, which writes it: `moved`, `unsynced` (moved, but the store does
 not hold it yet), or a refusal with its reason (see "Moving an active
-task").
+task"). Its id is a move id, as its request's is. A move result with
+another id does not read.
 
 A `thread start` that fails without a thread id gives no `failed`: the
 target cannot tell whether T3 made the thread [inferred]. Its claim stays
@@ -2356,8 +2357,8 @@ request yet. Start-anywhere (child 5) is the first.
   of that request. It takes the destination from the request. `--to` is
   then optional; when given, it must match. The name `<slug>@<key>` of
   the move line names the task that serve found for the request. A wrong
-  id, task, host or destination, or a request with no such claim, fails
-  and writes nothing. So does a run while this machine writes no mailbox
+  id, host or destination, or a request with no such claim, fails and
+  writes nothing. So does a run while this machine writes no mailbox
   records.
 - **At most once.** The command runs under the request id's lock. It
   waits up to 30 seconds for it, as serve holds the lock while it
@@ -2369,6 +2370,11 @@ request yet. Start-anywhere (child 5) is the first.
   at the deadline plus the grace.
 - **Its outcome.** `ledger task move` writes the final result over its
   own claim:
+  - Each failure to find the task gives `refused`: a task that is not
+    active on this host, that has no checkout here, or whose slug is not
+    the request's, and any other failure of the lookup by name. Nothing
+    has moved at that point. Its reason is the first line of the failure.
+    The command fails as a refusal of the move does, below.
   - A request past its deadline gives `refused`.
   - A task with a live claim of another session gives `refused`. The
     claim of the session that runs the command, which `--session` or
