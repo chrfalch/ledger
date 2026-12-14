@@ -186,7 +186,7 @@ test('/ledger:go of the own task of the session arms no previous task: the same 
 
   await $.command.run({ command: 'ledger:go', args: 'epic' })
 
-  expect(w.armed).toEqual([{ mode: 'go', slug: 'epic', sessionId: 'session-1', worktree: CWD }])
+  expect(w.armed).toEqual([{ mode: 'go', slug: 'epic', sessionId: 'session-1', worktree: CWD, repo: 'repo' }])
   expect(w.markdown()?.args).toBe('task: epic\nledger: epic')
 })
 
@@ -1472,7 +1472,7 @@ test('/ledger:go in a session with no person at the prompt hands go.md the typed
   await $.turn.complete(turnEnd)
 
   expect(w.markdown()).toEqual({ command: 'ledger:go', args: `task: kid\nledger: epic\n${continueTypedArgs('kid')}` })
-  expect(w.armed).toEqual([{ mode: 'go', slug: 'kid', sessionId: 'session-1', previous: { slug: 'epic', worktree: CWD, main: MAIN }, typed: true }])
+  expect(w.armed).toEqual([{ mode: 'go', slug: 'kid', sessionId: 'session-1', previous: { slug: 'epic', worktree: CWD, main: MAIN }, typed: true, repo: 'repo' }])
   expect(w.events).toEqual([`log: ${notClearedMessage('go', 'kid')}`])
 })
 
@@ -1570,7 +1570,7 @@ test('/ledger:go with no person at the prompt, after the model queued go <slug> 
   await $.tool.call(queueGo('kid'))
   await $.turn.complete(turnEnd)
 
-  expect(w.armed).toEqual([{ mode: 'go', slug: 'kid', sessionId: 'session-1', previous: { slug: 'epic', worktree: CWD, main: MAIN }, typed: true }])
+  expect(w.armed).toEqual([{ mode: 'go', slug: 'kid', sessionId: 'session-1', previous: { slug: 'epic', worktree: CWD, main: MAIN }, typed: true, repo: 'repo' }])
   expect(w.events).toEqual([`log: ${notClearedMessage('go', 'kid')}`])
 })
 
@@ -1615,7 +1615,7 @@ const T3_WORDS = ['T3', 't3_thread', 't3-code']
 const expectNoT3 = (text: string | undefined) => {
   for (const word of T3_WORDS) expect(text).not.toContain(word)
 }
-const GO_KID_ARM = { mode: 'go', slug: 'kid', sessionId: 'session-1', previous: { slug: 'epic', worktree: CWD, main: MAIN } }
+const GO_KID_ARM = { mode: 'go', slug: 'kid', sessionId: 'session-1', previous: { slug: 'epic', worktree: CWD, main: MAIN }, repo: 'repo' }
 const RELEASE = ['task', 'release', '--all', '--session', 'session-1']
 
 test('/ledger:go with no person at the prompt hands go.md no T3 instruction', async ($, on) => {
@@ -1969,6 +1969,14 @@ test('/ledger:go writes ledger.goStart at its start, after the session lookup an
   expect(w.markdown()).toEqual({ command: 'ledger:go', args: 'task: kid\nledger: epic' })
   expect(w.armed).toEqual([GO_KID_ARM])
   expect(w.mcp).toEqual([])
+})
+
+test('the arm of /ledger:go kid names the repo key of the checkout ledger go started kid in, so that another mod tells kid from a task of its slug in another repo', async ($, on) => {
+  const w = world(on, { [SESSION]: done({ folder: CWD, removed: false, main: MAIN, repo: 'github.com/me/repo', own: false, ledgers: [] }), [GO_KID]: started('kid') }, { cwd: CWD })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(w.armed).toEqual([{ mode: 'go', slug: 'kid', sessionId: 'session-1', repo: 'github.com/me/repo' }])
 })
 
 for (const [kind, args, fields] of [

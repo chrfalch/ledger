@@ -99,6 +99,7 @@ import {
   startOnOption,
   threadCheckFailedMessage,
 } from './instructions'
+import { readSession } from './session'
 import { environmentLinks, findT3Thread, launchT3Thread, readLiveMachines, setupProject, type LaunchSite, type LiveMachines } from './t3'
 import { threadAt, titleThreadLater } from './title'
 
@@ -176,6 +177,31 @@ function isTask(task: unknown): task is DispatchTask {
 }
 
 const targetOf = (task: unknown): string | undefined => (isTask(task) ? launchTarget(task) : undefined)
+
+function splitTarget(target: string): { slug: string; key?: string } {
+  const at = target.indexOf('@')
+  return at === -1 ? { slug: target } : { slug: target.slice(0, at), key: target.slice(at + 1) }
+}
+
+/** The store compares repo keys in any case. */
+const sameKey = (a: string | undefined, b: string | undefined): boolean => a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase()
+
+/** The key the store files the repo of this session's folder under; undefined when `ledger session` does not tell. */
+async function sessionKey($: EngineInterface): Promise<string | undefined> {
+  return (await readSession($, await $.session.cwd()))?.repo
+}
+
+/**
+ * Whether `target` names the task of an offer or a pick: as the run it answers named it, or by the slug and repo key of the
+ * task its pick resolved, with a bare slug standing for the task of that slug in this session's repo. A pick that names
+ * no task, such as the --here a relay or "I fixed it" approves, approves only the command it names.
+ */
+async function namesPicked($: EngineInterface, { slug, task }: { slug: string; task?: unknown }, target: string): Promise<boolean> {
+  if (target === slug) return true
+  if (!isTask(task)) return false
+  const named = splitTarget(target)
+  return named.slug === task.slug && sameKey(named.key ?? (await sessionKey($)), task.key)
+}
 
 const FROM_LAST = /\s+--from\s+(\S+)$/
 const ON_WORD = /(?:^|\s)--on(?:\s|$)/
@@ -298,8 +324,9 @@ async function tokenRun($: EngineInterface, args: string, { target, choice, from
   const passed = { args: withFrom(target, from), run: { target, by, ...resolved, ...(from === undefined ? {} : { from }) } }
   if (by === 'operator') return passed
   const { value: approved } = await $.state.get(dispatchApproved)
-  const modelPassed = sameSlug(approved?.slug, target) ? { ...passed, run: { ...passed.run, usesPick: true as const } } : passed
-  if (approved?.slug !== target || approved.token !== choice.token) {
+  const named = !!approved && (await namesPicked($, approved, target))
+  const modelPassed = named ? { ...passed, run: { ...passed.run, usesPick: true as const } } : passed
+  if (!approved || !named || approved.token !== choice.token) {
     const offer = choice.token === DISPATCH ? await orchestratorOffer($, target) : undefined
     return offer === undefined ? { text: dispatchUnpickedMessage(target) } : { ...modelPassed, run: { ...modelPassed.run, environmentId: offer.pick.environmentId, task: offer.task } }
   }
@@ -315,7 +342,7 @@ async function tokenRun($: EngineInterface, args: string, { target, choice, from
  */
 async function orchestratorOffer($: EngineInterface, target: string): Promise<Offer | undefined> {
   const { value: offer } = await $.state.get(dispatchOffer)
-  if (offer?.orchestratorMayStart !== true || offer.slug !== target || !isTask(offer.task)) return undefined
+  if (offer?.orchestratorMayStart !== true || !(await namesPicked($, offer, target)) || !isTask(offer.task)) return undefined
   return offer.sessionId === (await $.session.id()) ? offer : undefined
 }
 
@@ -356,6 +383,10 @@ async function isThisMachine($: EngineInterface, host: string): Promise<boolean 
  * keeps --here, and the operator's "I fixed it" approves it.
  */
 export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun | undefined): Promise<GoStart> {
+  if (run.phase === 'handedOff') {
+    await endLaunchMarks($, run.slug, run.repo)
+    return run
+  }
   if (run.phase === 'stopped') {
     if (!goesHere(goRun)) return run
     await $.state.set(hereNeedsOperator, { sessionId: run.sessionId, slug: goRun.target })
@@ -535,15 +566,21 @@ async function earlierLaunch($: EngineInterface, matches: (target: string) => bo
 const unconfirmedHere = new Map<string, Unconfirmed>()
 
 /**
- * Ends the mark of each launch of a task of `slug` that T3 gave no answer to, once `ledger go` claimed the task for this
- * session, as the ledger mod's arm of the go shows: from then on the ledger's own claim on the task guards it, as it
- * guards a start from another session. The arm names no repo, so a mark of the slug in another repo ends too. A mark
- * that cannot be read or ended stays, and costs a later start one lookup.
+ * Ends the mark of the launch of the task `<slug>@<repo>` that T3 gave no answer to, once `ledger go` claimed the task
+ * for this session or started it in its own work thread, as the ledger mod's arm or hand-off of the go shows: from then
+ * on the ledger's own claim on the task guards it, as it guards a start from another session. Repo keys compare in any
+ * case. With no `repo`, as from a ledger mod whose arm names none, the mark of each task of `slug` ends, in any repo. A
+ * mark that cannot be read or ended stays, and costs a later start one lookup.
  */
-export async function endLaunchMarks($: EngineInterface, slug: string): Promise<void> {
+export async function endLaunchMarks($: EngineInterface, slug: string, repo?: string): Promise<void> {
   const stored = await $.state.get(launchUnconfirmed).then(({ value }) => Object.keys(value ?? {}), () => [])
+  const ends = (target: string): boolean => {
+    if (repo === undefined) return sameSlug(slug, target)
+    const marked = splitTarget(target)
+    return marked.slug === slugOf(slug) && sameKey(marked.key, repo)
+  }
   for (const target of new Set([...stored, ...unconfirmedHere.keys()])) {
-    if (sameSlug(slug, target)) await noteLaunch($, target, { launched: true })
+    if (ends(target)) await noteLaunch($, target, { launched: true })
   }
 }
 
@@ -690,7 +727,7 @@ export async function takeSelfLaunch($: EngineInterface, launch: SelfLaunchKey, 
 /** Uses up the machine this session offered for `target`; undefined when it offered none. */
 async function takeOffer($: EngineInterface, sessionId: string, target: string): Promise<Offer | undefined> {
   const { value: offer } = await $.state.get(dispatchOffer)
-  if (offer?.sessionId !== sessionId || offer.slug !== target) return undefined
+  if (offer?.sessionId !== sessionId || !(await namesPicked($, offer, target))) return undefined
   await writeOffer($, null)
   return offer
 }
@@ -1123,7 +1160,7 @@ const dispatchApproval = (shown: Offer, pick: DispatchPick | HereSite): Approval
  */
 async function pickedHere($: EngineInterface, shown: Offer): Promise<Approval> {
   if (shown.from !== undefined) return null
-  if (shown.newThread === undefined) return { slug: shown.slug, token: HERE }
+  if (shown.newThread === undefined) return { slug: shown.slug, token: HERE, ...(isTask(shown.task) ? { task: shown.task } : {}) }
   const { here } = shown.newThread
   if (here === undefined) return null
   await writeOffer($, { ...shown, pick: here })

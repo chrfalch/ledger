@@ -426,9 +426,15 @@ function withParentThread(row: ReturnType<typeof listed>, thread: T3Thread | und
   return { ...row, parent: { ...row.parent, thread } };
 }
 
+/** The key the store files the repo at `main` under, as `dispatch pick` resolves it: a key that is an alias gives the key it stands for. */
+function storedKey(store: LedgerStore, main: string): string {
+  const key = repoKey(main);
+  return store.aliases.read().get(key) ?? key;
+}
+
 /**
  * The ledgers a session in `folder` works on, as `ledger hook session-start` finds them; none when the folder is gone.
- * `main` is the main checkout of the repo that holds the folder.
+ * `main` is the main checkout of the repo that holds the folder, and `repo` the key the store files that repo under.
  */
 function session(store: LedgerStore, folder: string) {
   if (!exists(folder)) return { folder, removed: true, own: false, ledgers: [] };
@@ -438,7 +444,7 @@ function session(store: LedgerStore, folder: string) {
   return {
     folder,
     removed: false,
-    ...(main === undefined ? {} : { main, repo: repoKey(main) }),
+    ...(main === undefined ? {} : { main, repo: storedKey(store, main) }),
     own: found.own,
     ...(title === undefined ? {} : { title }),
     ledgers: found.tasks.map((task) => {

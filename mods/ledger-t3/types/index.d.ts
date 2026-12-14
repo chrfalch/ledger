@@ -53,7 +53,8 @@ declare module 'claude-code' {
      * it stood when the box was called, so the model may start /ledger:go <slug> <token> once; for --dispatch, only while
      * the offer still names the machine `environmentId`. The model's own T3 launch of /ledger:go <task.slug>@<task.key>
      * --here there is refused all the same, as only code sends a start command. `setupOn` is the host of that machine, whose
-     * project at its checkout only --dispatch finds or sets up.
+     * project at its checkout only --dispatch finds or sets up. A --here approval names the offer's `task` when the
+     * operator picked this machine in its question.
      * `hereNeedsOperator`: the task whose /ledger:go <slug> --here in session `sessionId` stopped in this turn on a cause only
      * a person can clear, when it is the latest /ledger:go; the operator's "I fixed it" in the next question box approves
      * --here for it once more.
@@ -91,7 +92,7 @@ declare module 'claude-code' {
         overridden?: string
         newThread?: { here?: HereSite }
       } | null
-      dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string; task: DispatchTask; setupOn?: string } | { slug: string; token: '--here' } | null
+      dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string; task: DispatchTask; setupOn?: string } | { slug: string; token: '--here'; task?: DispatchTask } | null
       hereNeedsOperator: { sessionId: string; slug: string } | null
       selfLaunch: ({ sessionId: string; environmentId: string; projectId: string; title: string } & ({ target: string } | { message: string })) | null
       launchUnconfirmed: Record<string, { host: string; environmentId: string; projectId: string; title: string; at?: number }> | null
