@@ -1,5 +1,8 @@
-/** The code a JSON failure carries, for a caller that acts on one failure in particular. */
-export type FailureCode = 'not-a-parent' | 'no-such-task';
+/**
+ * The code a JSON failure carries, for a caller that acts on one failure in particular. `move-refused`: ledger task move
+ * --request refused the move, and the refused result for its requester is on the remote or waits in the store clone.
+ */
+export type FailureCode = 'not-a-parent' | 'no-such-task' | 'move-refused';
 
 /**
  * An error for the person at the terminal: printed to stderr, and the command exits with `exitCode`. With --json, its

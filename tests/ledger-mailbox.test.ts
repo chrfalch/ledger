@@ -49,7 +49,7 @@ const startRoot = { ...common, kind: 'start', id: 'st-1a2b3c', repo: 'github.com
 const startClone = { ...common, kind: 'start', id: 'st-4d5e6f', repo: 'github.com/me/app', message: 'go fix-login', clone: { url: 'https://github.com/me/app.git', folder: '/Users/me/repos/app' } };
 const send = { ...common, kind: 'send', id: sendRequestId(APP_TASK, 'thread-9', 'msg-1'), thread: 'thread-9', message: 'Yes, ship it.', task: APP_TASK, messageId: 'msg-1' };
 const relayed = { ...send, task: PARENT, id: sendRequestId(PARENT, 'thread-9', 'msg-1'), relay: { parent: PARENT, child: CHILD } };
-const move = { ...common, from: { host: 'mini-m4', thread: null }, kind: 'move', id: 'mv-7a8b', task: APP_TASK, destination: 'mini-m4', operator: true };
+const move = { ...common, from: { host: 'mini-m4', thread: null }, kind: 'move', id: 'move-7a8b0000000000000000', task: APP_TASK, destination: 'mini-m4', operator: true };
 
 const json = (value: unknown): string => JSON.stringify(value);
 
@@ -129,10 +129,10 @@ const VALID_RESULTS: Record<string, unknown>[] = [
   result({ kind: 'send', id: send.id, state: 'sending', attempt: 1 }),
   result({ kind: 'send', id: send.id, state: 'sent', attempt: 2 }),
   result({ kind: 'send', id: send.id, state: 'failed', attempt: 3, error: 'No running T3 Code server uses it' }),
-  result({ kind: 'move', id: 'mv-7a8b', state: 'delivering' }),
-  result({ kind: 'move', id: 'mv-7a8b', state: 'moved' }),
-  result({ kind: 'move', id: 'mv-7a8b', state: 'unsynced' }),
-  result({ kind: 'move', id: 'mv-7a8b', state: 'refused', reason: 'the worktree has changes' }),
+  result({ kind: 'move', id: 'mv-7a8b', destination: 'mini-m4', operator: true, state: 'delivering' }),
+  result({ kind: 'move', id: 'mv-7a8b', destination: 'mini-m4', operator: true, state: 'moved' }),
+  result({ kind: 'move', id: 'mv-7a8b', destination: 'mini-m4', operator: true, state: 'unsynced' }),
+  result({ kind: 'move', id: 'mv-7a8b', destination: 'mini-m4', operator: true, state: 'refused', reason: 'the worktree has changes' }),
 ];
 
 test('a result of each state reads back as written, and drops a field it does not know', () => {
@@ -173,7 +173,7 @@ test('a claim is no final result; a failed send is final only after its last att
   };
   assert.equal(MAX_SEND_ATTEMPTS, 3);
   assert.equal(isFinal(read({ state: 'launching' })), false);
-  assert.equal(isFinal(read({ kind: 'move', state: 'delivering' })), false);
+  assert.equal(isFinal(read({ kind: 'move', destination: 'mini-m4', operator: true, state: 'delivering' })), false);
   assert.equal(isFinal(read({ state: 'launched', thread: 'thread-2' })), true);
   assert.equal(isFinal(read({ state: 'unknown' })), true);
   assert.equal(isFinal(read({ state: 'failed', error: 'project add failed' })), true, 'a failed start');

@@ -22,9 +22,13 @@ import {
   isDescription,
   isGoArgs,
   isNewSlug,
+  isRepoKeyShape,
   lookupFailedMessage,
   mailboxReceipt,
   midTurnClearPointReminder,
+  MOVE_ID,
+  movedMessage,
+  type MovedByRequest,
   needsOperatorLine,
   newThreadMixMessage,
   NEXT_FROM_SUBAGENT,
@@ -33,6 +37,7 @@ import {
   notCheckedMessage,
   notClearedMessage,
   notCreatedMessage,
+  notMovedMessage,
   notResumedMessage,
   notStartedMessage,
   oneSwitchPerTurnMessage,
@@ -43,6 +48,7 @@ import {
   QUICK_FROM_SUBAGENT,
   QUICK_USAGE,
   quickStartUnreadMessage,
+  READABLE_SLUG,
   removedFolderMessage,
   retireHint,
   ROOT_USAGE,
@@ -61,11 +67,13 @@ import {
   threadStartMessage,
   touchStoppedMessage,
   typedOnlyMessage,
+  unknownMoveMessage,
   type BranchFacts,
   type CarriedOn,
   type Switch,
   type GoFields,
 } from './ledger'
+import { withoutT3Note } from './t3-note'
 
 type Armed = NonNullable<PluginState['ledger']['armed']>
 type GoArm = Extract<Armed, { mode: 'go' }>
@@ -762,6 +770,26 @@ function goPrompt(text: string): GoPrompt | undefined {
  */
 type ClaimLine = { text: string; asks: boolean }
 
+const MOVE_LINE = new RegExp(`^move ([^@\\s]+)@(\\S+) #move:(${MOVE_ID})$`)
+
+/**
+ * The task and the move id of `text` when, after at most one T3 note, it is exactly the one line a move request delivers
+ * (LLP 0004, "Moving an active task"), with a slug and a repo key as the store takes them.
+ */
+function moveLine(text: string): { name: string; id: string } | undefined {
+  const [, slug, key, id] = MOVE_LINE.exec(withoutT3Note(text).trimEnd()) ?? []
+  if (slug === undefined || key === undefined || id === undefined) return undefined
+  return READABLE_SLUG.test(slug) && isRepoKeyShape(key) ? { name: `${slug}@${key}`, id } : undefined
+}
+
+/** The line a move line or a go prompt adds for the model; none for any other prompt. */
+async function promptLine($: EngineInterface, text: string): Promise<ClaimLine | undefined> {
+  const move = moveLine(text)
+  if (move !== undefined) return moveAtPrompt($, move).catch((error): ClaimLine => ({ text: unknownMoveMessage(move.name, move.id, message(error)), asks: false }))
+  const go = goPrompt(text)
+  return go === undefined ? undefined : goAtPrompt($, go).catch((error): ClaimLine => ({ text: notStartedMessage(go.name, message(error)), asks: false }))
+}
+
 /**
  * Names the task a "Take over" pick may approve, and the `--from` its take-over keeps. A lost record only makes that pick
  * approve nothing.
@@ -803,6 +831,17 @@ async function goAtPrompt($: EngineInterface, { name, start, relayed }: GoPrompt
 }
 
 const slugOf = (name: string): string => name.split('@', 1)[0] ?? name
+
+/**
+ * Runs the move a delivered move line asks for, in code, so the model never runs it. ledger task move --request checks
+ * the request in the store and takes the destination from it, so the prompt's text alone moves nothing. It runs for
+ * this session, whose own claim does not refuse it; the name goes after `--`, as a stored slug may begin with a dash.
+ */
+async function moveAtPrompt($: EngineInterface, { name, id }: { name: string; id: string }): Promise<ClaimLine> {
+  const moved = await ledgerJson<MovedByRequest>($, ['task', 'move', '--request', id, '--session', await $.session.id(), '--', name], LONG_TIMEOUT_MS)
+  if (moved.ok) return { text: movedMessage(name, id, moved), asks: false }
+  return { text: moved.code === 'move-refused' ? notMovedMessage(name, id, moved.error) : unknownMoveMessage(name, id, moved.error), asks: false }
+}
 
 async function arrivalLine($: EngineInterface, sessionId: string, name: string, arrived: Answer<Arrival>): Promise<ClaimLine> {
   if (!arrived.ok) return startFailed(name, arrived)
@@ -1350,8 +1389,7 @@ export const register: Register = (on, options) => {
     const id = mailboxReceipt(e.text)
     if (id !== undefined && (await seenBefore($, id))) return { drop: secondDeliveryMessage(id) }
     if (e.command !== undefined) return next(e)
-    const go = goPrompt(e.text)
-    const claim = go === undefined ? undefined : await goAtPrompt($, go).catch((error): ClaimLine => ({ text: notStartedMessage(go.name, message(error)), asks: false }))
+    const claim = await promptLine($, e.text)
     // The operator's question has the turn to itself, so the offer waits for a later prompt.
     const tokens = claim?.asks ? undefined : await takeClearPoint($).catch(() => undefined)
     const lines = [claim?.text, tokens === undefined ? undefined : clearPointReminder(tokens)].filter(line => line !== undefined)

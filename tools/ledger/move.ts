@@ -1,8 +1,8 @@
-import { claimLedger, inThread } from './claims.js';
+import { claimClock, claimLedger, inThread, otherClaim } from './claims.js';
 import { setLocationBullet } from './edit.js';
 import { fail, needsOperator } from './failure.js';
 import { exists, isFolder } from './files.js';
-import { movedText, type Claim, type Location, type Moved } from './format.js';
+import { movedText, parseLedger, type Claim, type Location, type Moved } from './format.js';
 import { addWorktree, branchExists, changedFiles, checkoutWorktree, commitOf, commitsAhead, containsCommit, currentBranch, deleteBranchAt, fastForward, fetchBranch, pushBranch, removeLinkedWorktree, removeWorktree, shortCommit, worktrees } from './git.js';
 import { samePath, taskWorktree } from './paths.js';
 import { addOwnNotes, parseRecord, renderRecord } from './record.js';
@@ -94,6 +94,9 @@ function pushMove({ paths, store }: Context, to: string): Pick<MoveResult, 'unsy
   }
 }
 
+const heldElsewhere = (slug: string, host: string, { session, active }: Claim): string =>
+  `${slug} was not moved: it is running on ${host}, where session ${session} holds its claim, last active at ${active}. Continue there.`;
+
 /** The note a move leaves under ## Notes, which tells whoever reads the ledger on either machine what to do next. */
 const handoverNote = (slug: string, branch: string, { from, at, commit }: Moved, to: string): string =>
   `Moved from ${from} to ${to} at ${at}; branch ${branch} pushed at ${commit}. On ${to}, run ledger go ${slug}.`;
@@ -103,9 +106,11 @@ const handoverNote = (slug: string, branch: string, { from, at, commit }: Moved,
  * to origin, then names `to` as its host with a moved mark that `ledger go` there acts on, and syncs the store. Its
  * claim, worktree, thread and environment stay as they are until then. Every check, and the push, comes before the
  * record changes. A task moved here that ledger go has not taken up yet is handed on with no push, as its branch is on
- * origin already at the commit its moved mark names. A parent task is refused: its child tasks move one by one.
+ * origin already at the commit its moved mark names. A parent task is refused: its child tasks move one by one. With
+ * `claimsOf`, a live claim of any session but `claimsOf.session` refuses the move too, checked before the push and again
+ * as the record changes, so a session that takes the task while its branch is pushed keeps it.
  */
-export function moveTask(context: Context, name: string, to: string): MoveResult {
+export function moveTask(context: Context, name: string, to: string, { claimsOf }: { claimsOf?: { session: string | undefined } } = {}): MoveResult {
   const { store, paths } = context;
   const { task, ref, tasks } = liveTask(context, name);
   const { slug } = task;
@@ -114,6 +119,11 @@ export function moveTask(context: Context, name: string, to: string): MoveResult
   const arriving = movedHere(store, task) ? task.ledger.location.moved : undefined;
   const source: { worktree: string } | { moved: Moved } = arriving === undefined ? { worktree: checkMovable(task) } : { moved: arriving };
   const from = store.host ?? fail(`${hostProblem(paths.home) ?? 'This machine has no host label.'} A move names the machine it leaves, so ${slug} was not moved.`);
+  const refuseClaimed = (claim: Claim | undefined): void => {
+    const live = claimsOf === undefined ? undefined : otherClaim(claim, claimsOf.session, claimClock(paths.home));
+    if (live !== undefined) fail(heldElsewhere(slug, from, live));
+  };
+  refuseClaimed(task.ledger.location.claim);
   const host = newHost(store, slug, to);
   checkRequirements(store, slug, host, task.ledger.location);
   const branch = task.ledger.location.branch ?? fail(`${task.file} names no branch, so ${slug} has no branch to push and was not moved.`);
@@ -122,6 +132,7 @@ export function moveTask(context: Context, name: string, to: string): MoveResult
   // updateActive, as a task moved here counts as elsewhere until go makes its worktree, which updateLedger refuses.
   const noLocation = (): never => fail(`${task.file} has no ## Location section.`);
   updateActive(context, task, (text) => {
+    refuseClaimed(parseLedger(text).location.claim);
     const marked = setLocationBullet(setLocationBullet(text, 'host', host) ?? noLocation(), 'moved', movedText(moved)) ?? noLocation();
     const record = parseRecord(marked);
     addOwnNotes(record, [handoverNote(slug, branch, moved, host)]);

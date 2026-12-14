@@ -1,6 +1,6 @@
 // @ref LLP 0004 "Each machine starts its own threads" and "Messages to the parent": the records of the mailbox, their
 // readers, and the writers' text of a request and a result.
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { fail } from './failure.js';
 import { isReadableSlug, isRepoKeyShape } from './format.js';
@@ -100,6 +100,10 @@ export type MailboxResult = {
   reason?: string;
   /** How the thread took a `sent` send, such as `answered`: as the answer to the one question it waited on. */
   delivery?: string;
+  /** The machine a move result's task moves to, as its request names it, so a waiter matches the outcome to its move. */
+  destination?: string;
+  /** Whether the operator asked for the move, as its request says; every move result carries it, and no other. */
+  operator?: boolean;
 };
 
 export type MessageKind = 'wake' | 'question' | 'ack' | 'report';
@@ -119,7 +123,7 @@ export type ParentMessage = {
  * longer holds its start id. `outcome` is the state reported, and `thread` the thread a launched start opened. `at` is
  * when this host began to write it, from which it is kept 30 days.
  */
-export type ReportMessage = { version: 1; id: string; kind: 'report'; task?: MailboxTask; request: string; outcome: ResultState; thread?: string; text: string; at: string };
+export type ReportMessage = { version: 1; id: string; kind: 'report'; task?: MailboxTask; request: string; outcome: ResultState; thread?: string; text: string; at: string; operator?: boolean };
 
 export type MailboxMessage = ParentMessage | ReportMessage;
 
@@ -145,7 +149,7 @@ export const timeLeft = ({ deadline }: MailboxRequest): number => Date.parse(dea
 /** Why the target takes no claim for `request`, when less than CLAIM_MARGIN_MS is left. */
 export const tooLate = ({ deadline }: MailboxRequest): string => `less than ${CLAIM_MARGIN_MS / 60_000} minutes were left before its deadline, ${deadline}`;
 
-/** The result `host`, the target, writes now for `request`. */
+/** The result `host`, the target, writes now for `request`; a move result names the destination and operator of its request. */
 export const resultFor = ({ request, host }: { request: MailboxRequest; host: string }, state: ResultState, fields: Partial<MailboxResult> = {}): MailboxResult => ({
   version: 1,
   id: request.id,
@@ -153,6 +157,7 @@ export const resultFor = ({ request, host }: { request: MailboxRequest; host: st
   host,
   at: runClock().now().toISOString(),
   state,
+  ...(request.kind === 'move' ? { destination: request.destination, operator: request.operator } : {}),
   ...fields,
 });
 
@@ -171,6 +176,27 @@ export const sendRequestId = (task: MailboxTask, thread: string, messageId: stri
  * receiving prompt hook knows the request and drops a second delivery of it.
  */
 export const mailboxText = ({ message, id }: Pick<SendRequest, 'message' | 'id'>): string => `${message}\n#mailbox:${id}`;
+
+/** The form of every id newMoveId makes. */
+export const MOVE_ID = 'move-[0-9a-f]{20}';
+
+const MOVE = new RegExp(`^${MOVE_ID}$`);
+export const isMoveId = (value: unknown): value is string => typeof value === 'string' && MOVE.test(value);
+
+/** How long a move request lasts: as long as the hooks wait for ledger task move (LONG_TIMEOUT_MS of the T3 hooks). */
+export const MOVE_DEADLINE_MS = 10 * 60_000;
+
+/**
+ * How much later than MOVE_DEADLINE_MS after its time a move request's deadline may be and still be read: slack for the
+ * requester's clock, small against the wait of the hooks, so no request keeps its owner acting for long past it.
+ */
+export const CLOCK_SKEW_MS = 60_000;
+
+/** A new id for each move request: a retried move is a new request, as the one before may have moved the task. */
+export const newMoveId = (): string => `move-${randomBytes(10).toString('hex')}`;
+
+/** The one line a move request delivers to the owner, whose prompt hook runs ledger task move for it. */
+export const moveLine = (slug: string, key: string, id: string): string => `move ${slug}@${key} #move:${id}`;
 
 const ID = new RegExp(`^${MAILBOX_ID}$`);
 /** Whether `value` can be the id of a record, and so name a file: also of a start's lock and launch log on this machine. */
@@ -241,6 +267,9 @@ export const parseRequest = (text: string): MailboxRequest | MailboxProblem =>
       return { ...start, clone: { url: need(clone.url, isWord, '"clone.url" is no URL'), folder: need(clone.folder, isAbsolute, '"clone.folder" is no absolute path') } };
     }
     if (kind === 'move') {
+      // The owner's ledger task move takes only this form, so a request in another would be delivered for nothing.
+      if (!isMoveId(common.id)) throw new Broken('"id" is no move id');
+      if (Date.parse(common.deadline) - Date.parse(common.at) > MOVE_DEADLINE_MS + CLOCK_SKEW_MS) throw new Broken(`"deadline" is more than ${MOVE_DEADLINE_MS / 60_000} minutes after "at"`);
       return { ...common, kind, task: taskOf(value.task, '"task"'), destination: need(value.destination, isHost, '"destination" is no host label'), operator: need(value.operator, isFlag, '"operator" is no true or false') };
     }
     const relay = optional(value.relay, isObject, '"relay" is no relay');
@@ -272,9 +301,14 @@ export const parseResult = (text: string): MailboxResult | MailboxProblem =>
     const project = optional(value.project, isWord, '"project" is no project id');
     const check = state === 'denied' ? need(value.check, isText, 'a denied result names its check') : optional(value.check, isText, '"check" is empty');
     const error = state === 'failed' ? need(value.error, isText, 'a failed result names its error') : optional(value.error, isText, '"error" is empty');
-    const reason = optional(value.reason, isText, '"reason" is empty');
+    const reason = state === 'refused' ? need(value.reason, isText, 'a refused result names its reason') : optional(value.reason, isText, '"reason" is empty');
     if (value.delivery !== undefined && state !== 'sent') throw new Broken('only a sent result names its delivery');
     const delivery = optional(value.delivery, isWord, '"delivery" is no word');
+    const move = kind === 'move';
+    if (!move && value.destination !== undefined) throw new Broken('only a move result names its destination');
+    if (!move && value.operator !== undefined) throw new Broken('only a move result says whether the operator asked');
+    const destination = move ? need(value.destination, isHost, 'a move result names its destination as a host label') : undefined;
+    const operator = move ? need(value.operator, isFlag, 'a move result says whether the operator asked, as true or false') : undefined;
     return {
       version: 1,
       id: need(value.id, isMailboxId, '"id" is no record id'),
@@ -289,6 +323,8 @@ export const parseResult = (text: string): MailboxResult | MailboxProblem =>
       ...(error === undefined ? {} : { error }),
       ...(reason === undefined ? {} : { reason }),
       ...(delivery === undefined ? {} : { delivery }),
+      ...(destination === undefined ? {} : { destination }),
+      ...(operator === undefined ? {} : { operator }),
     };
   });
 
@@ -310,6 +346,7 @@ export const parseMessage = (text: string): MailboxMessage | MailboxProblem =>
     const { kind } = value;
     if (kind === 'report') {
       const thread = optional(value.thread, isWord, '"thread" is no thread id');
+      const operator = optional(value.operator, isFlag, '"operator" is no true or false');
       return {
         version: 1,
         id,
@@ -320,6 +357,7 @@ export const parseMessage = (text: string): MailboxMessage | MailboxProblem =>
         ...(thread === undefined ? {} : { thread }),
         text: need(value.text, isText, '"text" is empty'),
         at: need(value.at, isTime, '"at" is no ISO time'),
+        ...(operator === undefined ? {} : { operator }),
       };
     }
     const common = { version: 1 as const, id, task: taskOf(value.task, '"task"'), parent: taskOf(value.parent, '"parent"') };

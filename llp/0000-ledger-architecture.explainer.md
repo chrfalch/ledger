@@ -1082,7 +1082,7 @@ launch, handoff, import or new thread whose first line, after T3's note, is a
 start command, or that holds a `#mailbox:` line. It covers the MCP tools and
 `t3 thread send` and `t3 thread start` in Bash, and denies a Bash message it
 cannot read. The store write guard also covers `~/.claude/ledger-mailbox/`,
-which holds each start or send id's lock and launch log
+which holds each start, send or move id's lock and launch log
 (`tools/ledger/mailbox-local.ts`) and, in `received/`, the `#mailbox:` ids
 the prompt hook has seen (`tools/ledger/mailbox-receipt.ts`).
 
@@ -1093,6 +1093,28 @@ this machine's requests once, plus at most one correction, to the requesting
 thread, else as a note or a record in `messages/<host>/`
 (`tools/ledger/mailbox-report.ts`). And it removes done records, old launch
 logs and old receipts (`tools/ledger/mailbox-tidy.ts`).
+
+A task that another machine owns can move through the mailbox (LLP 0004,
+"Moving an active task"). `requestMove` in `tools/ledger/move-request.ts`
+writes a `move` request to the owner. Its id is `move-` and 20 hex digits,
+new for each request. The owner's `ledger mailbox pickup` checks that the
+task is active there and pushes a `delivering` claim. Then it sends the one
+line `move <slug>@<key> #move:<id>` to the task's thread
+(`pickUpMoves` in `tools/ledger/mailbox-pickup.ts`). A task with no
+thread, a thread T3 does not find, or a thread that takes the line as an
+answer gets a new thread in the task's project instead. The ledger mod's
+prompt hook runs `ledger task move --request <id> --session <its session>
+-- <slug>@<key>` for that line. That command moves the task only for the
+one request of its id for this host and task that this host claimed, and
+takes the destination from the request. It runs under the id's lock, and
+logs that the move began first, so no second run moves the task again.
+A live claim of another session refuses the move; the claim of the
+session that runs it does not. It writes `moved`, `unsynced` or `refused`
+over the claim. A result whose
+push fails waits in the store clone for the next sync. `waitForMove` reads
+the result on the remote for the machine that asked. `moveRoute` uses the
+mailbox only when both host records have `mailbox`; otherwise the move
+goes in session, as before.
 
 `migrateStorage` in `tools/ledger/migrate.ts` copies everything from one store
 to another, between any two of the three. It reads every copy back before it

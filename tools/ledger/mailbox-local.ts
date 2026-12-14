@@ -4,7 +4,7 @@ import { closeSync, existsSync, fsyncSync, ftruncateSync, mkdirSync, openSync, r
 import path from 'node:path';
 import { fail } from './failure.js';
 import { readFolderEntries } from './files.js';
-import { withLockIfFree } from './lock.js';
+import { LockWait, withLock, withLockIfFree } from './lock.js';
 import { isMailboxId, isResultState, isSendId, isTime, MAX_SEND_ATTEMPTS, parseRequest, requestJson, type MailboxRequest, type MailboxTask, type ResultState } from './mailbox.js';
 import { runClock } from './run-io.js';
 
@@ -52,9 +52,10 @@ export type SendAttempt = { attempt: string; number: number; messageSha256: stri
 
 /**
  * `requestPushTried`: a push of a request for the id was tried, so the remote may hold one, whatever that try returned.
- * A log holds either a start's `attempts` or a send's `sends`, which only a send's log has.
+ * A log holds either a start's `attempts` or a send's `sends`, which only a send's log has. `moveBegun`: when ledger task
+ * move --request first began to move the task of a move request, which may then have moved whatever became of the run.
  */
-export type LaunchHistory = { path?: LaunchPath; requestPushTried?: true; attempts: LaunchAttempt[]; sends?: SendAttempt[] };
+export type LaunchHistory = { path?: LaunchPath; requestPushTried?: true; attempts: LaunchAttempt[]; sends?: SendAttempt[]; moveBegun?: string };
 
 /** How a push of an id's request ended: `landed` on the remote, or `refused`, surely not pushed. A push in doubt logs neither. */
 export type RequestPushOutcome = 'landed' | 'refused';
@@ -188,6 +189,8 @@ export type LaunchLog = {
   recordSendAttempt(attempt: string, messageSha256: string): number;
   recordSending(attempt: string): void;
   recordSendOutcome(attempt: string, outcome: SendOutcome): void;
+  /** Right before ledger task move --request moves the task of the move request: no later run moves it again. */
+  recordMoveBegun(): void;
 };
 
 type DroppedEntry = { attempt: string; dropped: true; claimInDoubt?: true; at: string };
@@ -217,7 +220,8 @@ type Entry =
   | ({ attempt: string; at: string } & Partial<LaunchTarget>)
   | { attempt: string; thread: string; projectId?: string; at: string }
   | DroppedEntry
-  | SendEntry;
+  | SendEntry
+  | { moveBegun: true; at: string };
 
 const isSendEntry = (entry: Entry): entry is SendEntry => 'number' in entry || 'sending' in entry || 'outcome' in entry;
 
@@ -265,6 +269,7 @@ function entryOf(line: string): Entry | undefined {
   if (request !== undefined || requestPush !== undefined) return requestEntryOf(request, requestPush, at);
   if (fields.delivers !== undefined) return isReportKind(fields.delivers) && isMailboxId(fields.of) ? { delivers: fields.delivers, of: fields.of, at } : undefined;
   if ([fields.report, fields.reportBegun, fields.reportDelivered, fields.threadRecorded].some((field) => field !== undefined)) return reportEntryOf(fields, at);
+  if (fields.moveBegun !== undefined) return fields.moveBegun === true ? { moveBegun: true, at } : undefined;
   if (!isTime(attempt) || (thread !== undefined && dropped !== undefined)) return undefined;
   if (fields.number !== undefined || fields.sending !== undefined || fields.outcome !== undefined) return sendEntryOf(attempt, at, fields);
   if (dropped !== undefined) {
@@ -331,6 +336,10 @@ function add(state: LogState, entry: Entry): string | undefined {
   if ('request' in entry || 'requestPush' in entry || 'requestRemoval' in entry) return addRequest(state, entry);
   if ('delivers' in entry) return addReportSend(state, entry);
   if ('report' in entry || 'reportBegun' in entry || 'reportDelivered' in entry || 'threadRecorded' in entry) return addReport(state, entry);
+  if ('moveBegun' in entry) {
+    history.moveBegun ??= entry.at;
+    return undefined;
+  }
   const sends = history.sends ?? [];
   if (isSendEntry(entry)) return history.attempts.length > 0 ? 'the log is of a start, so it takes no send entry' : addSend(history, entry);
   if ('dropped' in entry && sends.length > 0) return addSend(history, entry);
@@ -598,6 +607,7 @@ function launchLog(file: string, id: string, isOpen: () => boolean): LaunchLog {
     },
     recordSending: (attempt) => write({ attempt, sending: true, at: at() }),
     recordSendOutcome: (attempt, outcome) => write({ attempt, outcome, at: at() }),
+    recordMoveBegun: () => write({ moveBegun: true, at: at() }),
   };
 }
 
@@ -611,11 +621,11 @@ const held = new Set<string>();
 
 /**
  * Runs `work` with the launch log of `id` while this process holds its lock; 'busy' at once while another process holds
- * it. The lock is kept for as long as its process runs, however long a launch takes; one whose process is gone is taken
- * over. `work` must be synchronous: the lock is released when it returns. With `nested` false, a lock this process
- * holds already is 'busy' too, for work that must not run inside another use of the log.
+ * it, or once `waitMs` passed with it held. The lock is kept for as long as its process runs, however long a launch
+ * takes; one whose process is gone is taken over. `work` must be synchronous: the lock is released when it returns. With
+ * `nested` false, a lock this process holds already is 'busy' too, for work that must not run inside another use of the log.
  */
-export function withLaunchLog<T>(home: string, id: string, work: (log: LaunchLog) => T, { nested = true }: { nested?: boolean } = {}): { value: T } | 'busy' {
+export function withLaunchLog<T>(home: string, id: string, work: (log: LaunchLog) => T, { nested = true, waitMs }: { nested?: boolean; waitMs?: number } = {}): { value: T } | 'busy' {
   const file = launchLogFile(home, id);
   let released = false;
   const run = (): T => {
@@ -629,12 +639,22 @@ export function withLaunchLog<T>(home: string, id: string, work: (log: LaunchLog
   };
   if (held.has(file)) return nested ? { value: run() } : 'busy';
   const target = path.join(localMailboxFolder(home), id);
-  return withLockIfFree(target, () => {
+  let began = false;
+  const holding = (): T => {
+    began = true;
     held.add(file);
     try {
       return run();
     } finally {
       held.delete(file);
     }
-  }, { keepWhileRunning: true });
+  };
+  if (waitMs === undefined) return withLockIfFree(target, holding, { keepWhileRunning: true });
+  try {
+    return { value: withLock(target, holding, { waitMs, keepWhileRunning: true }) };
+  } catch (error) {
+    // A lock wait in `work` is its own failure, not this lock's.
+    if (error instanceof LockWait && !began) return 'busy';
+    throw error;
+  }
 }

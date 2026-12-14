@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { mailboxReceipt, SEND_ID as MOD_SEND_ID } from '../mods/ledger/hooks/ledger.js';
-import { withoutT3Note } from '../mods/ledger-t3/hooks/t3-note.js';
-import { SEND_ID } from '../tools/ledger/mailbox.js';
+import { isRepoKeyShape as modIsRepoKeyShape, mailboxReceipt, MOVE_ID as MOD_MOVE_ID, READABLE_SLUG as MOD_READABLE_SLUG, SEND_ID as MOD_SEND_ID } from '../mods/ledger/hooks/ledger.js';
+import { withoutT3Note as ledgerWithoutT3Note } from '../mods/ledger/hooks/t3-note.js';
+import { withoutT3Note as ledgerT3WithoutT3Note } from '../mods/ledger-t3/hooks/t3-note.js';
+import { isRepoKeyShape, READABLE_SLUG } from '../tools/ledger/format.js';
+import { MOVE_ID, SEND_ID } from '../tools/ledger/mailbox.js';
 
 // Lives here, not in the mods' tests: `claude plugin test` lets a mod import its own files only.
 
 const NOTE = "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]";
 
-{
-  const mod = 'ledger-t3';
+for (const [mod, withoutT3Note] of [
+  ['ledger-t3', ledgerT3WithoutT3Note],
+  ['ledger', ledgerWithoutT3Note],
+] as const) {
   test(`${mod}: one T3 note line and the blank line after it are removed`, () => {
     assert.equal(withoutT3Note(`${NOTE}\n\nhello\n#mailbox:send-1`), 'hello\n#mailbox:send-1');
     assert.equal(withoutT3Note(`${NOTE}\r\n\r\nhello`), 'hello');
@@ -37,6 +41,17 @@ const ID = 'send-0123456789abcdef0123';
 
 test('the receipt takes a send id as the store\'s mailbox makes it', () => {
   assert.equal(MOD_SEND_ID, SEND_ID);
+});
+
+test('the prompt hook takes a move id as the store\'s mailbox makes it', () => {
+  assert.equal(MOD_MOVE_ID, MOVE_ID);
+});
+
+test('the prompt hook reads the slug and repo key of a move line with the grammar of the store', () => {
+  assert.equal(MOD_READABLE_SLUG.source, READABLE_SLUG.source);
+  assert.equal(MOD_READABLE_SLUG.flags, READABLE_SLUG.flags);
+  const keys = ['github.com/me/repo', 'host:8080/a/b', '[::1]:22/me/repo', '/Users/me/repo', '.', './repo', '../repo', '~/repo', 'repo', 'github.com', 'github.com//repo', 'github.com/./repo', 'a\\b/c', '/', 'http://x/y', 'git@github.com:me/repo'];
+  for (const key of keys) assert.equal(modIsRepoKeyShape(key), isRepoKeyShape(key), key);
 });
 
 test('the receipt reads the #mailbox: id of the last line only', () => {

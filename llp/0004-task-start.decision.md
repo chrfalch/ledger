@@ -185,8 +185,10 @@ host, its time and its deadline.
 - **`move`:** its id is the move id. Its deadline is 10 minutes, as long
   as the hooks wait for `ledger task move` today (`LONG_TIMEOUT_MS`,
   mods/ledger-t3/hooks/cli.ts:22, used at dispatch.ts:535) [observed].
-  The request is itself the reservation for the thread it may open, so
-  nothing is written on the other host's task.
+  A move request whose deadline is more than 10 minutes and a clock skew
+  of 1 minute after its time does not read. The request is itself the
+  reservation for the thread it may open, so nothing is written on the
+  other host's task.
 
 **Records and their writers.**
 
@@ -1480,12 +1482,15 @@ elsewhere, the task moves first. Only the owning host can push its work:
    `delivering` claim, then delivers `move <slug>@<key> #move:<id>` to the
    task's thread, or to a new thread in its project (see "Pickup").
 2. **Checks.** When `#move:` arrives, that host's prompt hook runs `ledger
-   task move` in code, as today. It checks the request id in the store
-   first, so prompt text alone cannot trigger a move. A session that
-   holds the claim and is live refuses the move, and the operator gets
-   "Continue there" instead. `ledger task move` writes the final outcome.
-3. **Wait.** `startTask` waits up to 10 minutes, the move request's
-   deadline, for the owner's final result record. That record must match
+   task move` in code, as today, for the session that got the line. It
+   checks the request id in the store first, so prompt text alone cannot
+   trigger a move. A live claim of another session refuses the move, and
+   the operator gets "Continue there" instead. The claim of the session
+   that got the line does not refuse it. `ledger task move` writes the
+   final outcome.
+3. **Wait.** `startTask` waits for the owner's final result record until
+   the move request's deadline plus the reports' grace: 10 and 3 minutes,
+   13 minutes in all. The request's deadline stays 10 minutes. That record must match
    the request id and destination, must be the successful outcome of
    `ledger task move`, and its push must have landed. `delivering`,
    `expired` and `denied` do not let it go on. Then `startTask` reserves
@@ -1664,7 +1669,7 @@ its own threads", and the send guard in "Who the operator is":
 
 The clone and `project add` on the target are child 3's.
 
-Child 0 ships as four tasks, each after the one before:
+Child 0 ships as six tasks, each after the one before:
 
 1. **store-mailbox:** the records and their parsers, the allowlist, the
    pre-push check, the host record's `mailbox` field, and the send guard.
@@ -1674,8 +1679,11 @@ Child 0 ships as four tasks, each after the one before:
    "Trust", the claim, the restart and the lookup; serve's `mailbox` field.
 3. **mailbox-send:** sends, their attempts and named errors, the receipt
    check, and `messages/` with its acknowledgement writer.
-4. **mailbox-report-move:** the requester's reports, the republish, the
-   `move` request, and the switch that turns the writers on.
+4. **mailbox-report-move:** the requester's reports and the republish.
+5. **mailbox-move:** the `move` request, its pickup in `ledger serve`,
+   `ledger task move --request` and its prompt hook, and the requester's
+   wait.
+6. **mailbox-switch:** the switch that turns the writers on.
 
 **Rollout.** Child 0 first ships the readers and the send guard: the
 allowlist paths for `requests/`, `results/` and `messages/`, the pre-push
@@ -1774,8 +1782,9 @@ fallback, to the code-written start line. Then it removes the producer
 **5. start-anywhere** (new), after 0 for the `move` request, and after 2,
 3 and 4:
 
-- moving an active task through `move` requests: the wait of 10 minutes,
-  and the final result that `ledger task move` writes;
+- moving an active task through `move` requests: the wait of 13 minutes,
+  the deadline plus the grace, and the final result that `ledger task
+  move` writes;
 - the visualiser's routes and the start states;
 - the removal of Copy.
 
@@ -1800,7 +1809,8 @@ not a decision here.
     taken as the answer to that question, not as a new turn
     (pingdotgg/t3code apps/server/src/cli/thread.ts:1104-1145, 1167-1180)
     [observed]; whether the prompt hook then still sees a mailbox send,
-    a `#wake:` or a `#move:` line, and what serve does if not;
+    a `#wake:` or a `#move:` line, and what serve does if not. For a
+    `#move:` line, shipped in mailbox-move: serve opens a new thread;
   - when a start left `reserved` after `denied`, `missing-project` or a
     failed clone may start again;
   - which requests stay local after a failed push, for the republish;
@@ -1809,12 +1819,14 @@ not a decision here.
   - a test that `t3Client` and serve never both deliver one same-machine
     relayed answer;
   - the move path when the requester or the owner has no `mailbox`
-    (today's in-session path stays for it);
+    (today's in-session path stays for it). Shipped in mailbox-move
+    (`moveRoute`);
   - a claim pushed after another reader found the reservation absent: the
     push-latency bound is the only guard today;
   - a move that finishes on the owner after `startTask` returned
     `refused` with reason `unknown`, and the second move request a new
-    start then writes;
+    start then writes. Accepted in mailbox-move, and open for
+    start-anywhere (child 5);
   - when the target runs the lookup for its own `launching` claim, and
     how a new attempt fits the request's deadline;
   - how a takeover of an expired mailbox start asks the target for the
@@ -1852,6 +1864,8 @@ not a decision here.
   - legacy addresses.
 - **Child 5:**
   - a move under every task state in the table;
+  - a move that lands on the owner after the wait returned `unknown`
+    (see "What mailbox-move shipped");
   - the page following a start id through to arrival, refusal or expiry.
 - **Each child** names a check, run before and after, for each R1–R4
   criterion it touches.
@@ -2264,8 +2278,146 @@ The points of "Left to the children" for child 0, and where each is settled:
 | `t3Client` and serve never both deliver one relayed answer | mailbox-send (one deliverer) |
 | the move path with no `mailbox` on a side | mailbox-move |
 | a claim pushed after a reader found the reservation absent | mailbox-start (the claim reads the reservation on its tip) |
-| a move that finishes after `startTask` returned `unknown` | mailbox-move |
+| a move that finishes after `startTask` returned `unknown` | mailbox-move: accepted; open for start-anywhere |
 | the target's lookup for its own claim, and the deadline | mailbox-start |
 | a takeover of an expired mailbox start | mailbox-start on the target; re-sending its logged request, start-anywhere |
 | step 7's relaunch deadline check | mailbox-start |
 | the lookup, the lock, the log and the 2-minute wait | mailbox-start |
+
+### What mailbox-move shipped
+
+Part 5 of child 0 is the `move` request. Its writers stay behind
+`mailboxWriters`, which mailbox-switch turns on. No caller writes a move
+request yet. Start-anywhere (child 5) is the first.
+
+- **The request.** `requestMove` writes a `move` request. Its id is `move-`
+  and 20 random lowercase hex digits. Each request gets a new id, as the
+  move before may have moved the task. A move request whose id has another
+  form does not read. Its deadline is 10 minutes after its time. A
+  request whose deadline is more than 10 minutes plus `CLOCK_SKEW_MS`, 1
+  minute, after its time does not read. It is logged and pushed as a
+  start request is.
+- **The operator flag.** The request carries the operator flag, and so do
+  its results and the report records of its requester. Nothing in this
+  part acts on it.
+- **The route.** `moveRoute` gives the mailbox only when this machine
+  writes mailbox records and both host records have `mailbox`. Otherwise
+  the move goes in session, as before.
+- **Results.** Every move result names its `destination` and its
+  `operator` flag, as its request names them. No other result names
+  either. A `refused` result must name its reason.
+- **Pickup.** Serve takes the request id's lock first, and runs every
+  step below under it. It takes a move request with no result in this
+  order:
+  1. "Trust": the task must be active on this host. Its record names this
+     host, or no other. Otherwise the result is `denied`, by the check
+     `task`.
+  2. The deadline: with less than 2 minutes left, the result is
+     `expired`, and serve takes no claim.
+  3. Serve logs the attempt.
+  4. Serve pushes the `delivering` claim, fast-forward only, onto a tip
+     that still holds the request.
+  5. Serve delivers exactly `move <slug>@<key> #move:<id>` to the task's
+     thread.
+
+  A move with any result, or with a logged attempt, is never delivered
+  again. Serve reads the tasks again for each move request. So after a
+  move that one pickup delivered, the next request for that task is
+  `denied`.
+- **A new thread.** Serve opens a new thread in the task's project in
+  three cases: the task has no thread; T3 says its thread is not found;
+  or T3 took the line as the answer to the one question the thread waited
+  on. An answer reaches no prompt hook, so the line must arrive as a
+  prompt. Serve adds the project at the task's main checkout first. The
+  new thread gets only the move line.
+- **A failed delivery.** Any other failed or uncertain delivery writes
+  nothing more. The `delivering` claim stays. At the deadline plus the
+  grace, the requester reports it as `unknown`.
+- **The prompt hook.** The ledger mod's prompt hook removes one T3 note
+  and trailing white space first. When the rest is exactly the move line,
+  with a slug and a repo key as the store reads them, the hook runs
+  `ledger task move --request <id> --session <its session> --json --
+  <slug>@<key>` in code, with the long timeout. The `--` keeps a slug
+  that begins with a dash an argument. A key that the CLI would read as a
+  relative path, such as `.`, is no move line. The hook gives the model
+  the outcome as context, and tells it not to run the move itself:
+  - a move says where the task went;
+  - a refusal written for the requester (the JSON code `move-refused`)
+    says that the task was not moved and that the refusal goes back;
+  - anything else, a timeout included, says that the outcome is unknown.
+
+  The mod keeps its own copies of t3-note.ts, the move id form, the slug
+  form and the repo key check. tests/ledger-mod-receipt.test.ts holds the
+  copies the same.
+- **`ledger task move --request`.** It moves only for the one request of
+  its id to this host, of this task, in its requester's folder. Two
+  requests of one id, from two folders, move nothing. This host's claim
+  of the id must be `delivering`, with the destination and operator flag
+  of that request. It takes the destination from the request. `--to` is
+  then optional; when given, it must match. The name `<slug>@<key>` of
+  the move line names the task that serve found for the request. A wrong
+  id, task, host or destination, or a request with no such claim, fails
+  and writes nothing. So does a run while this machine writes no mailbox
+  records.
+- **At most once.** The command runs under the request id's lock. It
+  waits up to 30 seconds for it, as serve holds the lock while it
+  delivers the line. A run that does not get the lock fails, and says
+  that the outcome is unknown. Before it moves the task, the command
+  logs that the move began. A later run that finds that entry, with the
+  claim still the last result, moves nothing. It fails with exit 6 and
+  says that the outcome is unknown. The requester then reports `unknown`
+  at the deadline plus the grace.
+- **Its outcome.** `ledger task move` writes the final result over its
+  own claim:
+  - A request past its deadline gives `refused`.
+  - A task with a live claim of another session gives `refused`. The
+    claim of the session that runs the command, which `--session` or
+    `CLAUDE_CODE_SESSION_ID` names, does not. The refusal says that the
+    task is running there, names the session, and ends "Continue there."
+    The check runs before the branch push, and again in the locked update
+    of the record after it. So a session that takes the task during the
+    push keeps it.
+  - Each refusal of the move itself gives `refused`. Its reason is the
+    first line of the refusal. The command still fails with the exit code
+    of that refusal, and with the JSON code `move-refused` once the
+    refused result is on the remote or waits in the clone.
+  - A move gives `moved`. A move whose store sync failed gives
+    `unsynced`, with the sync error as its reason.
+- **A result that waits.** No later run writes the outcome again. So when
+  its push fails, the result is committed in the store clone, over this
+  host's claim. The next sync pushes it. This happens only where the
+  clone holds the claim the command checked, so it never covers a newer
+  result. The push, too, replaces only that claim. The result counts as
+  kept only once the clone's HEAD holds it; a commit that fails is not
+  kept.
+- **The wait.** `waitForMove` reads the owner's result on the remote
+  until a final one is there. So a `moved` result counts only once its
+  push landed. It gives `moved` only for a `moved` result of its id and
+  destination. Every other final result gives `refused`, with a reason:
+  the refusal's reason, `denied`, `expired`, or, for `unsynced`, "moved,
+  waiting to sync; start again once it lands". It waits until the
+  deadline plus 3 minutes, 13 minutes in all. Then a claim or a result
+  that cannot be read gives `unknown`. No result at all gives `expired`.
+- **Reports.** The requester's report gives each move outcome its own
+  words. `moved` names the machine the task moved to. `unsynced` reads
+  "moved, waiting to sync; start again once it lands". `refused` gives its
+  reason.
+- **The window.** A move can land on the owner after the wait returned
+  `unknown`. This happens when `ledger task move` starts before the
+  deadline, and its result lands after the deadline plus the grace. This
+  part accepts that window. Start-anywhere must handle such a move, and
+  the second move request that a new start then writes.
+- **The send guard.** The send guard of ledger-t3 still refuses a model's
+  send or launch of a move line (mods/ledger-t3/hooks/start.test.ts)
+  [observed]. Serve sends the line itself with `t3 thread send`. No model
+  tool call carries it, so the guard does not see it [observed].
+
+The points of "Left to the children" for the move, and where each is
+settled:
+
+| point | settled in |
+|---|---|
+| the `move` request, its own reservation, and its `delivering` claim | here |
+| a `#move:` line that a thread takes as the answer to its question | here: a new thread; while the old thread's session holds a live claim, that new thread's move ends in `refused` with "Continue there" |
+| the move path when the requester or the owner has no `mailbox` | here: `moveRoute` |
+| a move that finishes after `startTask` returned `unknown` | accepted here; open for start-anywhere |
