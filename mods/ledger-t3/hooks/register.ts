@@ -850,9 +850,10 @@ export const register: Register = on => {
   on('tool.call', { tool: 'mcp__t3-code__t3_thread_launch' }, async ($, e, next) => {
     const message = typeof e.message === 'string' ? e.message.trim() : undefined
     if (message !== undefined && holdsStartId(message)) return { deny: START_LINE_REFUSED }
+    const call = { environmentId: e.environmentId, projectId: e.projectId, title: e.title }
     // Quick work has no pick a model could answer, so only this mod's own launch of it passes.
     if (message !== undefined && isQuickWork(message)) {
-      return e.agentId === undefined && (await takeSelfLaunch($, { message }, e.environmentId, e.projectId)) ? next(e) : { deny: QUICK_LAUNCH_REFUSED }
+      return e.agentId === undefined && (await takeSelfLaunch($, { message }, call)) ? next(e) : { deny: QUICK_LAUNCH_REFUSED }
     }
     const target = message === undefined ? undefined : RELAYED_HERE.exec(message)?.[1]
     if (target === undefined) {
@@ -861,7 +862,7 @@ export const register: Register = on => {
     }
     // Before the pass is checked, so that a subagent cannot use up this session's own launch.
     if (e.agentId !== undefined) return { deny: LAUNCH_FROM_SUBAGENT }
-    if (await takeSelfLaunch($, { target }, e.environmentId, e.projectId)) return next(e)
+    if (await takeSelfLaunch($, { target }, call)) return next(e)
     // Even with the pick, the model's own launch is refused: the pick stays for /ledger:go --dispatch, which launches from code.
     return { deny: await ownLaunchRefusal($, target, e.environmentId) }
   }).catch(async ($, e, next) => (next.called ? next(e) : { deny: goCheckFailedMessage(next.error.message ?? next.error.kind) }))

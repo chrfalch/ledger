@@ -303,9 +303,20 @@ export const lookFirstNote = (slug: string): string => `Look for that thread in 
 export const launchFoundMessage = (task: DispatchTask, host: string, thread: string, from?: string): string =>
   `The earlier launch of ${task.slug} on ${host} did start a T3 thread, so no second one was opened. ${launchedMessage(task, host, thread, from)}`
 
-/** A retry that could not check whether the launch T3 gave no answer to started a thread. */
-export const threadCheckFailedMessage = (target: string, host: string, error: string): string =>
-  `Could not check whether the earlier launch of ${target} on ${host} started a T3 thread. ${sentence(error)} Nothing was started, so that no second thread opens.`
+/** A start here that found the thread of the launch of `target` on `host` that T3 gave no answer to. */
+export const earlierThreadMessage = (target: string, host: string, thread: string): string =>
+  `The earlier launch of ${target} on ${host}, which T3 gave no answer to, did start a T3 thread for the task: ${thread}. So nothing was started here, and this session and its task are unchanged.`
+
+/** Where the lookup for the thread of a launch that T3 gave no answer to does not reach: the marks are this session's state. */
+const ownCheckNote = (target: string): string => `The check is this session's own, so /ledger:go ${target} in another T3 thread makes no such check.`
+
+/** A start or launch that could not check whether the launch of `target` that T3 gave no answer to started its thread. */
+export const threadCheckFailedMessage = (target: string, error: string, { host, title }: { host: string; title: string }): string =>
+  `Could not check whether the earlier launch of ${target} on ${host} started a T3 thread. ${sentence(error)} Nothing was started, so that no second thread opens. Each later start of ${target} in this session, but a take-over, checks again: if T3 lists that thread, the start names it and starts nothing; if T3 lists none, the start goes on. Tell the operator to look in T3 on ${host} for a thread titled ${title}. ${ownCheckNote(target)}`
+
+/** A start here of `target` that could not read this session's marks of launches that T3 gave no answer to. */
+export const marksUnreadMessage = (target: string, error: string): string =>
+  `Could not read this session's marks of launches that T3 gave no answer to, so a T3 thread of ${target} may run already. ${sentence(error)} Nothing was started, so that no second thread opens. Each later start of ${target} in this session, but a take-over, checks again. ${ownCheckNote(target)}`
 
 /** A start that exited 6, as ledger's startNeedsOperatorMessage words it for a start the prompt hook ran. */
 export const startNeedsOperatorMessage = (slug: string, host: string, error: string): string =>

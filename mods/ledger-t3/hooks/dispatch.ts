@@ -24,6 +24,7 @@ import {
   childPickLaterMessage,
   childPickMessage,
   dispatchUnpickedMessage,
+  earlierThreadMessage,
   launchNotRecordedMessage,
   dispatchFailedMessage,
   dispatchLine,
@@ -45,6 +46,7 @@ import {
   launchUnpickedMessage,
   lookFirstNote,
   machineCheckFailedMessage,
+  marksUnreadMessage,
   movedElsewhereMessage,
   movedOnMessage,
   movedUnsyncedMessage,
@@ -141,9 +143,10 @@ const GO_TOKENS: readonly GoToken[] = [DISPATCH, HERE]
  * A /ledger:go whose token answers the question where to start its task, or with --on names the machine `host` for it
  * instead, from this mod's hook until the ledger mod returned. `environmentId` and `task` are the machine and the task the
  * operator's pick approved for a model's --dispatch. `from` is the parent's thread that launched the task, which the
- * ledger mod passes on to `ledger go`.
+ * ledger mod passes on to `ledger go`. `usesPick`: the operator's pick named the task of a model's run when takeGoToken
+ * read it, so the run uses that pick up.
  */
-export type GoRun = { target: string; by: 'operator' | 'model'; environmentId?: string; task?: DispatchTask; from?: string } & GoChoice
+export type GoRun = { target: string; by: 'operator' | 'model'; environmentId?: string; task?: DispatchTask; from?: string; usesPick?: true } & GoChoice
 
 /**
  * What the token of a /ledger:go stands for: an answer to the question where to start its task, or `--on <host>`, with
@@ -203,20 +206,38 @@ function goToken(given: string): GoWords {
 }
 
 /**
- * A /ledger:go under way in this session, of the task `task`, with the arguments `given`; `run` is what its token stands
- * for, once takeGoToken read it.
+ * A /ledger:go under way in this session, of the task with the slug `task`, with the arguments `given`; `run` is what its
+ * token stands for, once takeGoToken read it.
  */
 type GoClaim = { task: string; given: string; run?: GoRun }
 
 /**
- * The /ledger:go under way of each task, by the first word of its target. Two runs of one task at once could each read
- * the pick and the offer before either used them up, and each launch. One process holds this module for the session, so
- * the claim lives here, checked and taken with no await between: in state, taking it and ending it would each be a
- * write that may fail.
+ * The /ledger:go under way of each task, by its slug. Two runs of one task at once could each read the pick and the offer
+ * before either used them up, and each launch. One process holds this module for the session, so the claim lives here,
+ * checked and taken with no await between: in state, taking it and ending it would each be a write that may fail. A task
+ * of the same slug in another repo shares the claim, so its run stops while the other is under way: that costs a retry,
+ * where a claim by repo would need the lookup that resolves the task, which comes after the claim.
  */
 const goClaims = new Map<string, GoClaim>()
 
-const taskOf = (target: string): string => target.split(/\s+/, 1)[0] ?? ''
+const FROM = '--from'
+const OPTIONS_WITH_VALUE: readonly string[] = [FROM, ON]
+const FLAG_OPTIONS: readonly string[] = [DISPATCH, HERE, NEW_THREAD, TAKE_OVER]
+
+/**
+ * The slug of the task that /ledger:go `given` names: its first word that is no option and no option's value, with the
+ * repo after an @ cut off. The ledger mod takes --from anywhere, so options may stand before the task. The ledger matches
+ * a slug as it is written, so its case stays.
+ */
+function slugOf(given: string): string {
+  const words = given.trim().split(/\s+/)
+  for (let at = 0; at < words.length; at++) {
+    const word = words[at] ?? ''
+    if (OPTIONS_WITH_VALUE.includes(word)) at++
+    else if (!FLAG_OPTIONS.includes(word)) return word.split('@', 1)[0] ?? ''
+  }
+  return ''
+}
 
 /**
  * The arguments the ledger mod's /ledger:go gets, less the token, and the claim of its task, with the run that token
@@ -228,7 +249,7 @@ const taskOf = (target: string): string => target.split(/\s+/, 1)[0] ?? ''
 export async function takeGoToken($: EngineInterface, args: string, by: GoRun['by']): Promise<{ args: string; claim: GoClaim } | { text: string }> {
   const given = args.trim()
   const words = goToken(given)
-  const task = taskOf(words.target)
+  const task = slugOf(given)
   const held = goClaims.get(task)
   if (held !== undefined) return { text: goUnderWayMessage(held.given) }
   const claim: GoClaim = { task, given }
@@ -252,7 +273,7 @@ export function endGoRun(claim: GoClaim): void {
 
 /** The run under way whose token stands for the ledger mod's `goStart` of `target`; none for a run with no token. */
 export function goRunOf(target: string): GoRun | undefined {
-  const run = goClaims.get(taskOf(target))?.run
+  const run = goClaims.get(slugOf(target))?.run
   return run !== undefined && isRunOf(run, target) ? run : undefined
 }
 
@@ -268,14 +289,15 @@ async function tokenRun($: EngineInterface, args: string, { target, choice, from
   const passed = { args: withFrom(target, from), run: { target, by, ...resolved, ...(from === undefined ? {} : { from }) } }
   if (by === 'operator') return passed
   const { value: approved } = await $.state.get(dispatchApproved)
+  const modelPassed = approved?.slug === target ? { ...passed, run: { ...passed.run, usesPick: true as const } } : passed
   if (approved?.slug !== target || approved.token !== choice.token) {
     const offer = choice.token === DISPATCH ? await orchestratorOffer($, target) : undefined
-    return offer === undefined ? { text: dispatchUnpickedMessage(target) } : { ...passed, run: { ...passed.run, environmentId: offer.pick.environmentId, task: offer.task } }
+    return offer === undefined ? { text: dispatchUnpickedMessage(target) } : { ...modelPassed, run: { ...modelPassed.run, environmentId: offer.pick.environmentId, task: offer.task } }
   }
-  if (approved.token === HERE) return passed
+  if (approved.token === HERE) return modelPassed
   // An approval saved before approvals named their setup is stale, as ownLaunchRefusal holds for the model's own launch.
   if (approved.setupOn === undefined) return { text: dispatchUnpickedMessage(target) }
-  return isTask(approved.task) ? { ...passed, run: { ...passed.run, environmentId: approved.environmentId, task: approved.task } } : { text: dispatchUnpickedMessage(target) }
+  return isTask(approved.task) ? { ...modelPassed, run: { ...modelPassed.run, environmentId: approved.environmentId, task: approved.task } } : { text: dispatchUnpickedMessage(target) }
 }
 
 /**
@@ -320,8 +342,9 @@ async function isThisMachine($: EngineInterface, host: string): Promise<boolean 
  * a take-over, the live file is refreshed; then a --dispatch run starts the task on the machine this session offered, a
  * --here run uses that offer up and goes on here, and any other run asks `ledger dispatch pick` where to start it. In T3,
  * a --new-thread run always stops: its task starts in a new T3 thread, on this machine too, or not at all, and a parent's
- * not at all. Outside T3 it goes on here. When a --here run stops for a person, its retry keeps --here, and the
- * operator's "I fixed it" approves it.
+ * not at all. Outside T3 it goes on here. Each start here but a take-over first looks for the thread of the task's
+ * launch that T3 gave no answer to, as a launch does (startHereStop). When a --here run stops for a person, its retry
+ * keeps --here, and the operator's "I fixed it" approves it.
  */
 export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun | undefined): Promise<GoStart> {
   if (run.phase === 'stopped') {
@@ -329,7 +352,7 @@ export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun
     await $.state.set(hereNeedsOperator, { sessionId: run.sessionId, slug: goRun.target })
     return { ...run, retry: `/ledger:go ${goRun.target} ${HERE}${goRun.from === undefined ? '' : ` --from ${goRun.from}`}` }
   }
-  const unused = goRun?.by === 'model' || goRun?.token === DISPATCH ? await usePick($) : undefined
+  const unused = goRun?.by === 'model' || goRun?.token === DISPATCH ? await usePick($, goRun) : undefined
   if (unused !== undefined) return { ...run, stop: { text: unused } }
   // The ledger mod would start the task here if this hook threw, which is not what the operator picked.
   if (goRun?.token === DISPATCH) {
@@ -344,7 +367,8 @@ export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun
     if (stop !== undefined) return { ...run, stop }
     hereRuns.add(goRun)
     await takeOffer($, run.sessionId, run.target)
-    return run
+    const earlier = await startHereStop($, run)
+    return earlier === undefined ? run : { ...run, stop: earlier }
   }
   const runsParent = goRun === undefined && !run.ownTask && !run.takeOver
   const parentRun = runsParent ? await (run.newThread ? refuseParent($, run) : runParent($, run)) : undefined
@@ -352,11 +376,31 @@ export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun
   const live = run.ownTask || run.takeOver ? undefined : await readLiveMachines($)
   if (goRun?.token === HERE) {
     await takeOffer($, run.sessionId, run.target)
-    return run
+    const earlier = await startHereStop($, run)
+    return earlier === undefined ? run : { ...run, stop: earlier }
   }
   if (live !== undefined && 'error' in live) return { ...run, stop: { text: machineCheckFailedMessage(run.target, live.error) } }
-  const stop = run.newThread ? await offerNewThread($, run, live) : live === undefined ? undefined : await offerMachine($, run, live)
+  const stop = run.newThread ? await offerNewThread($, run, live) : live === undefined ? await startHereStop($, run) : await offerMachine($, run, live)
   return stop === undefined ? run : { ...run, stop }
+}
+
+/**
+ * The stop of a start of the task of `run` here while a launch of a task of its slug that T3 gave no answer to is marked:
+ * the thread of that launch when T3 lists it now, which ends the mark, or why the lookup failed. Undefined, to go on, when
+ * none is marked or T3 lists no thread of it. The slug picks the marks, as a target here may name no repo, so a mark of
+ * the slug in another repo may stop the start too. A take-over looks for none: it is the operator's own choice to take
+ * the task from whatever holds it, and the model's take-over needs the operator's pick of it.
+ */
+async function startHereStop($: EngineInterface, { target, takeOver }: StartRun): Promise<Stop | undefined> {
+  if (takeOver) return undefined
+  const slug = slugOf(target)
+  // A throw would skip the goStart hook, and the ledger mod would then start the task here with no lookup.
+  const earlier = await earlierLaunch($, each => slugOf(each) === slug).catch((error: unknown) => ({ unread: message(error) }))
+  if (earlier === undefined) return undefined
+  if ('unread' in earlier) return { text: marksUnreadMessage(target, earlier.unread) }
+  if ('error' in earlier) return { text: threadCheckFailedMessage(earlier.target, earlier.error, earlier.mark) }
+  await noteLaunch($, earlier.target, { launched: true })
+  return { text: earlierThreadMessage(earlier.target, earlier.mark.host, earlier.thread) }
 }
 
 /** The T3 thread this session runs in; undefined outside T3, where no t3-code server answers. */
@@ -383,10 +427,10 @@ async function refuseParent($: EngineInterface, { target }: StartRun): Promise<S
 
 /**
  * The stop of a --new-thread run, which in T3 goes on in this session only when `ledger task start` went on in place.
- * Undefined outside T3, where no mod can open a new session, so the run switches here as a plain /ledger:go does.
+ * Outside T3 no mod can open a new session, so the run switches here as a plain /ledger:go does, after its lookup.
  */
 async function offerNewThread($: EngineInterface, run: StartRun, live: LiveMachines | undefined): Promise<Stop | undefined> {
-  if (live === undefined && (await t3Thread($)) === undefined) return undefined
+  if (live === undefined && (await t3Thread($)) === undefined) return startHereStop($, run)
   if (run.ownTask) return { text: noNewThreadMessage(run.target, `${run.target} is this session's own task, which runs here`) }
   if (run.takeOver) return { text: noNewThreadMessage(run.target, 'A take-over starts the task in this session') }
   if (live === undefined) return { text: noNewThreadMessage(run.target, NO_MACHINE_HERE) }
@@ -395,12 +439,15 @@ async function offerNewThread($: EngineInterface, run: StartRun, live: LiveMachi
 }
 
 /**
- * Uses up the operator's pick that a model's run answers, or that an operator's --dispatch would leave standing, as a launch
- * that fails keeps its offer for a new answer only. Why not, when the write fails, as the run may not go on then.
+ * Uses up the operator's pick of the task of `run` that a model's run answers, as takeGoToken found it, or that an
+ * operator's --dispatch would leave standing, as a launch that fails keeps its offer for a new answer only. A pick of
+ * another task stays, as the run answers none of it. Why not, when the read or the write fails, as the run may not go on
+ * then.
  */
-async function usePick($: EngineInterface): Promise<string | undefined> {
+async function usePick($: EngineInterface, { by, target, usesPick }: GoRun): Promise<string | undefined> {
   try {
-    await $.state.set(dispatchApproved, null)
+    const named = by === 'model' ? usesPick === true : (await $.state.get(dispatchApproved)).value?.slug === target
+    if (named) await $.state.set(dispatchApproved, null)
     return undefined
   } catch (error) {
     return goCheckFailedMessage(message(error))
@@ -420,15 +467,13 @@ type LaunchOutcome = { launched: boolean; threadId?: string; inPlace?: true; unc
  * machine again and can send the task on; a slug without its repo could start a task of the same slug in another repo
  * there. On this machine, `ledger task start` starts it instead, except for a child, whose relayed --from is its only
  * parent link until LLP 0004's parent-signal child lands, and a pick with a runtime mode. Every launch path runs through
- * here, so here the task's launch that T3 gave no answer to is marked, and looked for before any later launch: a thread
- * found is the launch, and a lookup that fails starts nothing.
+ * here, so here the task's launch that T3 gave no answer to is marked, and looked for before any later launch, as
+ * startHereStop does before a start here: a thread found is the launch, and a lookup that fails starts nothing.
  */
 async function launchOn($: EngineInterface, site: LaunchSite, task: DispatchTask, outcome: LaunchOutcome = { launched: false }, from?: string): Promise<string> {
   const target = launchTarget(task)
-  const earlier = await earlierLaunch($, target)
-  if (earlier !== undefined && 'error' in earlier) {
-    return withNote(threadCheckFailedMessage(target, earlier.mark.host, earlier.error), retryLooksNote(target, earlier.mark.title, earlier.mark.host))
-  }
+  const earlier = await earlierLaunch($, each => each === target)
+  if (earlier !== undefined && 'error' in earlier) return threadCheckFailedMessage(target, earlier.error, earlier.mark)
   if (earlier !== undefined) {
     await noteLaunch($, target, { launched: true })
     outcome.launched = true
@@ -449,29 +494,47 @@ async function launchOn($: EngineInterface, site: LaunchSite, task: DispatchTask
   return withNote(unanswered, marked && outcome.unconfirmed !== undefined ? retryLooksNote(target, outcome.unconfirmed.title, site.host) : lookFirstNote(task.slug))
 }
 
+/** The launch of `target` that T3 gave no answer to, `mark`, with its thread that T3 lists now, or why T3 could not tell. */
+type Earlier = { target: string; mark: Unconfirmed } & ({ thread: string; threadId?: string } | { error: string })
+
 /**
- * The thread of the launch of `target` that T3 gave no answer to, `mark`, when T3 lists it now; why T3 could not tell.
- * Undefined when T3 lists none, or no such launch is marked.
+ * The first marked launch that T3 gave no answer to, of a target that `matches`, whose thread T3 lists now or whose
+ * lookup failed; the marks are those in state and those in memory. Undefined when T3 lists no thread of any, or none is
+ * marked.
  */
-async function earlierLaunch($: EngineInterface, target: string): Promise<{ thread: string; threadId?: string; mark: Unconfirmed } | { error: string; mark: Unconfirmed } | undefined> {
-  const mark = (await $.state.get(launchUnconfirmed)).value?.[target]
-  if (mark === undefined) return undefined
-  const found = await findT3Thread($, mark)
-  return found === null ? undefined : { ...found, mark }
+async function earlierLaunch($: EngineInterface, matches: (target: string) => boolean): Promise<Earlier | undefined> {
+  const { value: stored } = await $.state.get(launchUnconfirmed)
+  // The mark in memory wins, as noteLaunch writes it first.
+  const marks = new Map([...Object.entries(stored ?? {}), ...unconfirmedHere])
+  for (const [target, mark] of marks) {
+    if (!matches(target)) continue
+    const found = await findT3Thread($, mark)
+    if (found !== null) return { target, mark, ...found }
+  }
+  return undefined
 }
+
+/**
+ * The mark of each launch of this session that T3 gave no answer to, by target, as noteLaunch last wrote it. A write of
+ * the marks in state that throws or misses on each try still leaves the mark here, for earlierLaunch. A reload of this
+ * module ends these, and leaves the marks in state.
+ */
+const unconfirmedHere = new Map<string, Unconfirmed>()
 
 /** How many times a write of the marks that another write beat is tried again, on the marks as they stand then. */
 const MARK_TRIES = 5
 
 /**
- * Marks the launch of `target` that T3 gave no answer to, or ends its mark once a thread of it runs; whether the mark
- * stands. Within one event, a read may give the marks as an earlier read of that event found them, without the mark of
- * a launch written since. So the write lands only while the marks stand at the version read, and a miss, after which a
- * read gives what stands, is tried again. A write that fails is let go: the launch's text says what became of it, and a
- * mark left over costs one lookup.
+ * Marks the launch of `target` that T3 gave no answer to, or ends its mark once a thread of it runs: in memory first,
+ * with no await, then in state; whether the mark stands in state. Within one event, a read may give the marks as an
+ * earlier read of that event found them, without the mark of a launch written since. So the write lands only while the
+ * marks stand at the version read, and a miss, after which a read gives what stands, is tried again on a new read. A
+ * write that fails is let go: the launch's text says what became of it, and a mark left over costs one lookup.
  */
 async function noteLaunch($: EngineInterface, target: string, { launched, unconfirmed }: LaunchOutcome): Promise<boolean> {
-  if (!launched && unconfirmed === undefined) return false
+  if (launched) unconfirmedHere.delete(target)
+  else if (unconfirmed === undefined) return false
+  else unconfirmedHere.set(target, unconfirmed)
   try {
     for (let tries = 0; tries < MARK_TRIES; tries++) {
       const { value: marks, version } = await $.state.get(launchUnconfirmed)
@@ -540,7 +603,7 @@ async function launchPassed(
   const project = await siteProject($, site)
   if ('notSetUp' in project) return project
   const { projectId } = project
-  const pass: Pass = { sessionId: await $.session.id(), environmentId: site.environmentId, projectId, ...key }
+  const pass: Pass = { sessionId: await $.session.id(), environmentId: site.environmentId, projectId, title, ...key }
   openPasses.add(pass)
   try {
     await $.state.set(selfLaunch, pass)
@@ -572,23 +635,28 @@ type Pass = NonNullable<PluginState['ledger-t3']['selfLaunch']>
  */
 const openPasses = new Set<Pass>()
 
-/** Whether `pass` lets by the launch `launch` of session `sessionId` into the project `projectId` on `environmentId`. */
-const passes = (pass: Pass | null | undefined, launch: SelfLaunchKey, sessionId: string, environmentId: unknown, projectId: unknown): boolean =>
+/** The fields of a t3_thread_launch call that its pass must name: its machine, its project and its thread's title. */
+type LaunchCall = { environmentId: unknown; projectId: unknown; title: unknown }
+
+/** Whether `pass` lets by the launch `launch` of session `sessionId` made with the fields of `call`. */
+const passes = (pass: Pass | null | undefined, launch: SelfLaunchKey, sessionId: string, { environmentId, projectId, title }: LaunchCall): boolean =>
   pass?.sessionId === sessionId &&
   pass.environmentId === environmentId &&
   pass.projectId === projectId &&
+  pass.title === title &&
   ('target' in launch ? 'target' in pass && pass.target === launch.target : 'message' in pass && pass.message === launch.message)
 
 /**
- * Uses up the pass launchPassed opened for this session's own launch in the project `projectId` on `environmentId` of
- * /ledger:go `target` --here, or of quick work with exactly `message`; false, using up nothing, for any other launch. The
- * pass as state holds it must name the launch too, as a hook on its write may have changed it.
+ * Uses up the pass launchPassed opened for this session's own launch, on the machine, into the project and with the
+ * title that `call` names, of /ledger:go `target` --here, or of quick work with exactly `message`; false, using up
+ * nothing, for any other launch. The pass as state holds it must name the launch too, as a hook on its write may have
+ * changed it.
  */
-export async function takeSelfLaunch($: EngineInterface, launch: SelfLaunchKey, environmentId: unknown, projectId: unknown): Promise<boolean> {
+export async function takeSelfLaunch($: EngineInterface, launch: SelfLaunchKey, call: LaunchCall): Promise<boolean> {
   const { value: stored } = await $.state.get(selfLaunch)
   const sessionId = await $.session.id()
-  const open = [...openPasses].find(pass => passes(pass, launch, sessionId, environmentId, projectId))
-  if (open === undefined || !passes(stored, launch, sessionId, environmentId, projectId)) return false
+  const open = [...openPasses].find(pass => passes(pass, launch, sessionId, call))
+  if (open === undefined || !passes(stored, launch, sessionId, call)) return false
   openPasses.delete(open)
   return true
 }
@@ -631,25 +699,26 @@ async function launchOffered($: EngineInterface, { sessionId, target }: GoStart,
 /**
  * Asks `ledger dispatch pick` where to start the task, with the target as ledger go gets it, so that the pick resolves
  * `<slug>@<key>` by its key as go does. Undefined, for a start here, when the task is not in the backlog or the pick is this
- * machine with no reason to ask. Else why nothing starts, when the pick of this machine has a reason to ask or the pick
- * failed; the `dispatch:` line for go.md's question; or with dispatch.auto the launch's text, or why nothing starts when
- * the pick of another machine names no task to start there. The last two drop this session's offer, and the launch the
- * operator's pick too, so that no earlier answer starts a thread for the task; a pick of this machine with a `problem`
- * drops both, whichever way the run goes on. A --new-thread run is undefined only when
+ * machine with no reason to ask, unless startHereStop stops it. Else why nothing starts, when the pick of this machine
+ * has a reason to ask or the pick failed; the `dispatch:` line for go.md's question; or with dispatch.auto the launch's
+ * text, or why nothing starts when the pick of another machine names no task to start there. The last two drop this
+ * session's offer, and the launch the operator's pick too, so that no earlier answer starts a thread for the task; a pick
+ * of this machine with a `problem` drops both, whichever way the run goes on. A --new-thread run is undefined only when
  * its start went on in this session: its pick of this machine launches or offers a new thread here as for another
  * machine, with `new-thread:`, and a `reason:` when it asks for one, after the `dispatch:` line.
  */
-async function offerMachine($: EngineInterface, { sessionId, target, newThread }: StartRun, live: LiveMachines): Promise<Stop | undefined> {
+async function offerMachine($: EngineInterface, run: StartRun, live: LiveMachines): Promise<Stop | undefined> {
+  const { sessionId, target, newThread } = run
   const picked = await ledgerJson<Picked>($, ['dispatch', 'pick', target])
   if (!picked.ok) return { text: machineCheckFailedMessage(target, picked.error) }
-  if (picked.pick === null) return newThread ? { text: noNewThreadMessage(target, picked.reason ?? `${target} is not in the backlog`) } : undefined
+  if (picked.pick === null) return newThread ? { text: noNewThreadMessage(target, picked.reason ?? `${target} is not in the backlog`) } : startHereStop($, run)
   if (picked.pick.here && 'problem' in picked.pick) {
     // As for any newer pick, whichever way this run goes on: no earlier answer may start a thread for the task.
     await $.state.set(dispatchApproved, null)
     await writeOffer($, null)
   }
   if (picked.pick.here && !newThread) {
-    if (!picked.ask || picked.askReason === undefined) return undefined
+    if (!picked.ask || picked.askReason === undefined) return startHereStop($, run)
     // An earlier offer of the turn, which the model might start itself, must not outlive a go that stops for the operator.
     await writeOffer($, null)
     return { text: askHereMessage(target, picked.askReason) }

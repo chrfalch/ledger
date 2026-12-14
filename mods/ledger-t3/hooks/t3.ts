@@ -365,12 +365,15 @@ const CLOCK_MARGIN_MS = 5 * 60_000
 const madeBefore = (thread: Record<string, unknown>, at: number | undefined): boolean =>
   at !== undefined && typeof thread.createdAt === 'string' && Date.parse(thread.createdAt) < at - CLOCK_MARGIN_MS
 
+const isTitled = (thread: unknown): thread is Record<string, unknown> & { title: string } => isRecord(thread) && typeof thread.title === 'string'
+
 /**
  * The thread titled exactly `title` in the project `projectId` on the machine `environmentId`, made from `at` on when it
  * is given, among those T3 lists, page by page, with a title that holds it: its link, or else its id, with its id when T3
  * gives one. A thread of that title that T3 does not stamp as older counts, so that no doubt leads to a second launch.
  * Null when T3 lists none; why not, when a page failed, gave no next cursor, or the pages run past the bound, as the
- * thread may be on a page T3 did not give. Only a next cursor of null ends the list.
+ * thread may be on a page T3 did not give, or when a page lists a thread whose title cannot be read, as it may be that
+ * thread. Only a next cursor of null ends the list.
  */
 export async function findT3Thread(
   $: EngineInterface,
@@ -382,11 +385,12 @@ export async function findT3Thread(
     if ('error' in listed) return { error: listed.error }
     const { threads } = listed.value
     if (!Array.isArray(threads)) return { error: 't3_thread_list answered with no list of threads' }
-    const found = threads.find((thread): thread is Record<string, unknown> => isRecord(thread) && thread.title === title && !madeBefore(thread, at))
+    const found = threads.filter(isTitled).find(thread => thread.title === title && !madeBefore(thread, at))
     if (found !== undefined) {
       const id = typeof found.threadId === 'string' ? { threadId: found.threadId } : {}
       return { thread: typeof found.link === 'string' ? found.link : (id.threadId ?? `a T3 thread titled ${title}`), ...id }
     }
+    if (!threads.every(isTitled)) return { error: 't3_thread_list answered with a thread whose title cannot be read' }
     if (!('nextCursor' in listed.value)) return { error: 't3_thread_list answered with no next cursor, so more threads may follow' }
     const { nextCursor } = listed.value
     if (nextCursor === null) return null
