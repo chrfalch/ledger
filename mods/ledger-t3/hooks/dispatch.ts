@@ -982,7 +982,7 @@ async function startChild($: EngineInterface, run: ParentRun, child: DispatchTas
  */
 async function launchChild($: EngineInterface, run: ParentRun, site: LaunchSite, task: DispatchTask): Promise<string> {
   // Claims go by the bare slug, so a child of another repo with the parent's slug is already under this run's own claim.
-  const claimed = task.slug === run.parent ? undefined : claimTask(task.slug, run.parent)
+  const claimed = task.slug === run.parent && goClaims.has(run.parent) ? undefined : claimTask(task.slug, run.parent)
   if (claimed !== undefined && 'held' in claimed) return childUnderWayMessage(launchTarget(task), claimed.held.given)
   try {
     const outcome: LaunchOutcome = { launched: false }

@@ -851,8 +851,8 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    store files this session's repo under (`ledger session --json` gives that
    key, an alias resolved). `kid@<other key>` matches neither. A relayed
    approval of one exact command, as a relay's `--here` or "I fixed it",
-   matches only that command. A typed key spelled otherwise than the saved
-   one, as an alias or a main
+   matches only that command. A typed key other than the saved one, case
+   aside, as an alias or a main
    path, matches nothing, which refuses the run and launches nothing. A
    `t3_thread_launch` call that throws, as on a
    timeout, or whose answer is no error but holds no JSON object, is
