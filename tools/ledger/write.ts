@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { claimLedger, inThread, refuseIfHeld } from './claims.js';
-import { hostOfflineMessage, offlineHosts, readLiveData } from './dispatch.js';
+import { hostOfflineMessage, offlineHosts, parentUnreachable, readLiveData } from './dispatch.js';
 import {
   addChild,
   addDecision,
@@ -65,7 +65,7 @@ import { keyAndAliases, type Change, type LedgerStore } from './store.js';
 import { checkoutForGo } from './repo-clone.js';
 import { pullAfterMiss } from './sync.js';
 import { pauseForTest } from './wait.js';
-import { parseThreadAt, type T3Thread } from './parent-thread.js';
+import { childOf, parseThreadAt, type T3Thread } from './parent-thread.js';
 import {
   activeTask,
   archiveCopiesOf,
@@ -86,6 +86,7 @@ import {
   standInRepoOf,
   storedMainHere,
   storedRepo,
+  storedRepoOf,
   isDone,
   listedChildren,
   locateChild,
@@ -711,6 +712,19 @@ function requirementsHere(store: LedgerStore, slug: string, lines: RequiresLines
 }
 
 /**
+ * Exits 6 when `task` is a child whose parent runs on another machine, and this one or the parent's has no mailbox to
+ * carry its questions and its retire wake (LLP 0004 "Offline and unreachable machines"). Like a failed requirement, it
+ * refuses also when the operator chose this machine. `left`, the last sentence, says what the refusal leaves.
+ */
+function refuseFarParent(store: LedgerStore, task: Task, tasks: Task[], left = 'Nothing changed.'): void {
+  const here = store.host;
+  if (here === undefined) return;
+  const child = childOf(store, task, storedRepoOf(tasks));
+  const refusal = child && parentUnreachable(store.hosts.list(), child, here);
+  if (refusal !== undefined) needsOperator(`${refusal} ${left}`);
+}
+
+/**
  * refuseUnmet, before go clones the repo of `task` (D86), to save a needless clone, then the context's beforeClone. Only
  * for a task with no children: the child a parent starts may be one only the clone shows, and a wrong refusal is worse
  * than a needless clone. goTask checks the task it starts before its worktree, and alone warns of what it leaves
@@ -821,7 +835,9 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
 export function goPicked(context: Context, { chain, found, tasks, repoOfNamed, repo, target, movedFrom }: GoPick, { session, takeOver = false, startedBy }: Omit<GoOptions, 'pulled'> = {}): GoResult {
   const { cwd, store } = context;
   if (found.place === 'backlog' || movedFrom !== undefined) {
-    requirementsHere(store, found.slug, found.ledger.location, repo?.cloned === undefined ? undefined : `The clone ${repo.main} stays, and no worktree was made.`);
+    const left = repo?.cloned === undefined ? undefined : `The clone ${repo.main} stays, and no worktree was made.`;
+    requirementsHere(store, found.slug, found.ledger.location, left);
+    refuseFarParent(store, found, tasks, left);
   }
   const cwdMain = mainCheckout(cwd);
   const inCwdRepo = cwdMain !== undefined && samePath(cwdMain, target.main);

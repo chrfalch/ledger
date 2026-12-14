@@ -9,23 +9,23 @@ import { activityOff, noticingChanges, RunActivity } from './activity-log.js';
 import { recordOf, stageOf, statusLineText, taskTitle } from './awareness.js';
 import { AUTONOMY_LEVEL_NAMES } from './autonomy.js';
 import { autoClean, cleanScratch } from './cleanup.js';
-import { claimClock, claimResultText, claimTask, Held, knownSession, releaseAll, releaseTask, requiredSession, touchAll, touchTask, type AllResult } from './claims.js';
+import { claimClock, claimResultText, claimTask, Held, knownSession, liveClaimsByHost, releaseAll, releaseTask, requiredSession, touchAll, touchTask, type AllResult } from './claims.js';
 import { limitCloneGitCalls } from './clone.js';
 import { systemClock, type Clock } from './clock.js';
 import { deployLatest } from './deploy-latest.js';
-import { isHeavyTask, offlineHosts, pickMachine, readLiveData, writeLiveData, type PickMachineResult } from './dispatch.js';
+import { isHeavyTask, machineFor, offlineHosts, readLiveData, readT3Readings, writeLiveData, type NoMachine, type PickMachineResult } from './dispatch.js';
 import { driftLines } from './drift.js';
 import { fail, Failure, NEEDS_OPERATOR, needsOperator } from './failure.js';
 import { exists } from './files.js';
 import { finalizeQuestion } from './finalize.js';
 import { changeFleet, fleetText, SETTABLE, settingKey, settingValue, shownFleet, withoutDisabled, withoutSetting, withSetting } from './fleet.js';
-import { parseLedger, planProgress, plainLine, titleText, withTitleSlug, type Location } from './format.js';
+import { parseLedger, planProgress, plainLine, titleText, withTitleSlug } from './format.js';
 import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, PR_GATE, prQuestion, RETRO_GATE, retroQuestion } from './gates.js';
 import { checkoutRoot, limitGitCalls, mainCheckout, prFacts, prQuery, resetGitLimits, type PrFacts } from './git.js';
 import { logHookFailure, oneLine } from './hook-failures.js';
 import { answerHook, HOOK_EVENTS, sessionLedgers, sessionTitle, type HookContext, type HookEvent, type SessionLedgers } from './hooks.js';
 import { KINDS, STAGES } from './kinds.js';
-import { hostsText, listedHosts } from './hosts.js';
+import { checkoutNamedBy, hostsText, listedHosts } from './hosts.js';
 import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type PaintLabels } from './labels.js';
 import { limitLockWaits } from './lock.js';
 import { pickUpMoves, pickUpSends, pickUpStarts, serveMailbox } from './mailbox-pickup.js';
@@ -39,7 +39,7 @@ import { addMeterEvent, askedEvent, meteredText, meterTarget, sessionEvent, type
 import type { MeterEvent } from './meter-log.js';
 import { markQuestion, openedAt, questionText } from './question.js';
 import { ledgerBin, ledgerPaths, ledgerRepo as LEDGER_REPO, realPath, type LedgerPaths } from './paths.js';
-import { parentThread, parseThreadAt, type T3Thread } from './parent-thread.js';
+import { childOf, parentThread, parseThreadAt, type T3Thread } from './parent-thread.js';
 import { forgetRepoKeys, isRepoKey, repoKey, repoLabel } from './repo-key.js';
 import { checkoutForGo } from './repo-clone.js';
 import { migrateStorage } from './migrate.js';
@@ -136,7 +136,7 @@ import {
   worktreesView,
   type PruneReport,
 } from './worktrees.js';
-import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, isCheckoutOf, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, recordedCheckout, retiredCopies, storedCheckout, storedLiveTasks, storedRepo, taskRef, taskRefByKey, theTask, type Task } from './tasks.js';
+import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, isCheckoutOf, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, recordedCheckout, retiredCopies, storedCheckout, storedLiveTasks, storedRepo, storedRepoOf, taskRef, taskRefByKey, theTask, type Task } from './tasks.js';
 import { arriveResultText, arriveTask, goContext, goStart, isGoResult, startResultText, startTask, type StartTarget } from './start-task.js';
 import { archiveView, formatStartWait, formatWait, listView, parentView, writtenBranch, type ArchiveRow, type Wait } from './views.js';
 import {
@@ -1880,23 +1880,42 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       if (quick && move) fail('ledger dispatch pick --move picks for a task, not for quick work.', 2);
       const noPick = (reason: string) => (json ? console.log(JSON.stringify({ ok: true, pick: null, reason })) : print(reason));
       const reading = (store ??= openToRead(paths, readStorage(home)));
-      const showPick = <T extends PickMachineResult>(result: T) =>
-        show(result, ({ pick, askReason, excluded }) =>
-          [`Pick: ${pick.host}${pick.here ? '' : ` (in the T3 project at ${pick.setup.workspaceRoot}${pick.setup.clone ? ', cloned there first' : ''})`}`, ...(askReason === undefined ? [] : [askReason]), ...excluded.map(({ host, reason }) => `${host}: ${reason}`)].join('\n'),
+      const showPick = <T extends PickMachineResult | NoMachine>(result: T) =>
+        show(result, (shown) =>
+          [
+            ...(shown.pick === null
+              ? [shown.reason]
+              : [
+                  `Pick: ${shown.pick.host}${shown.pick.here ? '' : ` (in the T3 project at ${shown.pick.setup.workspaceRoot}${shown.pick.setup.clone ? ', cloned there first' : ''})`}`,
+                  ...(shown.askReason === undefined ? [] : [shown.askReason]),
+                ]),
+            ...shown.excluded.map(({ host, reason }) => `${host}: ${reason}`),
+            ...shown.overridable.map(({ pick: { host }, reason }) => `${host}: ${reason} (advice: naming ${host} overrides it)`),
+          ].join('\n'),
         );
-      const pickFor = (key: string, aliases: readonly string[], noRemote: boolean, main: string | undefined, { requires, badRequires }: Pick<Location, 'requires' | 'badRequires'> = {}) => {
+      // LLP 0004 "Machine": every input comes from the store, T3 and this machine's host record, never from the cwd.
+      const pickFor = (key: string, aliases: readonly string[], noRemote: boolean, of?: { task: Task; tasks: Task[] }) => {
         const now = runClock().now();
         const settings = readDispatchSettings(home, reading?.fleet);
-        return pickMachine({
-          thisHost: reading?.host ?? readHost(home),
+        const thisHost = reading?.host ?? readHost(home);
+        const records = reading?.hosts.list() ?? [];
+        const keys = [key, ...aliases];
+        const thisRecord = records.find((record) => record.host === thisHost);
+        const { requires, badRequires, labels = [] } = of?.task.ledger.location ?? {};
+        const child = of === undefined || reading === undefined ? undefined : childOf(reading, of.task, storedRepoOf(of.tasks));
+        return machineFor({
+          thisHost,
           repoKey: key,
           aliases,
           noRemote,
-          records: reading?.hosts.list() ?? [],
+          records,
           settings,
           live: readLiveData(home, now),
+          readings: readT3Readings(home),
+          ...(reading === undefined ? {} : { activeClaims: liveClaimsByHost(reading, claimClock(home)) }),
+          ...(child === undefined ? {} : { childOf: child }),
           now,
-          heavy: isHeavyTask([key, ...aliases], settings.heavyRepos, main),
+          heavy: isHeavyTask({ repoKeys: keys, labels }, settings, thisRecord === undefined ? undefined : checkoutNamedBy(thisRecord, keys)),
           requires,
           badRequires,
         });
@@ -1909,7 +1928,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         const found = repoKey(main);
         const key = repoAliases.get(found) ?? found;
         // repoKey gives the path of the checkout only when no remote names the repo.
-        return showPick({ ...pickFor(key, keyAndAliases(repoAliases, key), found === main, main), quick: { main, key } });
+        return showPick({ ...pickFor(key, keyAndAliases(repoAliases, key), found === main), quick: { main, key } });
       }
       const { slug, atRepo } = slugAndRepo(name, repo);
       const unknown = `No task ledger has the slug ${slug}.`;
@@ -1919,7 +1938,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         if ('reason' in target) return noPick(target.reason);
         const { task, ref, tasks, movedTo } = target;
         const key = keyOf(task);
-        return showPick({ ...pickFor(key, task.repoKeys, storedRepo(store, tasks, key).noRemote, ref.main, task.ledger.location), task: { slug: ref.slug, main: ref.main, key }, ...(movedTo === undefined ? {} : { movedTo }) });
+        return showPick({ ...pickFor(key, task.repoKeys, storedRepo(store, tasks, key).noRemote, { task, tasks }), task: { slug: ref.slug, main: ref.main, key }, ...(movedTo === undefined ? {} : { movedTo }) });
       }
       let named: GoRepo | undefined;
       try {
@@ -1935,7 +1954,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       // A retired task has no live ledger, so its archive copy answers with its status.
       const task = live ?? theTask(tasks, picked);
       if (task.status !== 'backlog') return noPick(`${task.slug} is ${task.status}, not in the backlog`);
-      showPick({ ...pickFor(keyOf(task), task.repoKeys, storedRepo(store, tasks, keyOf(task)).noRemote, picked.main, task.ledger.location), task: { slug: picked.slug, main: picked.main, key: keyOf(task) } });
+      showPick({ ...pickFor(keyOf(task), task.repoKeys, storedRepo(store, tasks, keyOf(task)).noRemote, { task, tasks }), task: { slug: picked.slug, main: picked.main, key: keyOf(task) } });
     });
   dispatch
     .command('live', { hidden: true })

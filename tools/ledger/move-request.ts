@@ -3,6 +3,7 @@
 import { knownSession } from './claims.js';
 import type { Clock } from './clock.js';
 import { fail, Failure, firstLine, needsOperator } from './failure.js';
+import { hasMailbox } from './hosts.js';
 import { isFinal, isMoveId, MOVE_DEADLINE_MS, newMoveId, resultFor, timeLeft, type MailboxResult, type MailboxTask, type MoveRequest } from './mailbox.js';
 import { withLaunchLog, type LaunchLog } from './mailbox-local.js';
 import { REPORT_GRACE_MS } from './mailbox-report.js';
@@ -213,6 +214,6 @@ function outcomeOf(result: MailboxResult, destination: string): MoveWait {
  * request; else in session, as before.
  */
 export function moveRoute(context: Context, owner: string, destination: string): 'mailbox' | 'in-session' {
-  const served = (host: string): boolean => context.store.hosts.read(host)?.mailbox !== undefined;
+  const served = (host: string): boolean => hasMailbox(context.store.hosts.read(host));
   return noMailboxWriter(context) === undefined && served(owner) && served(destination) ? 'mailbox' : 'in-session';
 }

@@ -45,6 +45,21 @@ export function liveClaimSessions(store: LedgerStore, clock: ClaimClock): Set<st
   return new Set(records.flatMap(({ text }) => liveClaim(parseLedger(text).location.claim, clock)?.session ?? []));
 }
 
+/**
+ * The live claims on the active tasks in the store, counted by the host each record names: the load of a machine that
+ * takes mailbox requests (LLP 0004 "Machine"). The `claims` of a host record only follow, at its next write.
+ */
+export function liveClaimsByHost(store: LedgerStore, clock: ClaimClock): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const repo of store.active.repos()) {
+    for (const { text } of store.active.list(repo)) {
+      const { host, claim } = parseLedger(text).location;
+      if (host !== undefined && liveClaim(claim, clock) !== undefined) counts.set(host, (counts.get(host) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
 /** The live claim of a session other than `session`; with no session known, any live claim. */
 export function otherClaim(claim: Claim | undefined, session: string | undefined, clock: ClaimClock): Claim | undefined {
   const live = liveClaim(claim, clock);

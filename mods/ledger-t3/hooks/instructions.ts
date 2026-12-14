@@ -212,9 +212,24 @@ export const ON_USAGE =
 export const onTakeOverMessage = (target: string, host: string): string =>
   `A take-over starts ${target} on this machine, so it cannot name ${host}. Nothing was started. Type /ledger:go ${target} --take-over to take it over here.`
 
-/** An operator's /ledger:go --on a machine `ledger dispatch pick` left out for a reason that naming it does not override. */
+/**
+ * An operator's /ledger:go --on a machine `ledger dispatch pick` left out for a requirement, which naming it does not
+ * override. A reason such as the parent's rule names the task and the machine itself, so it stands alone.
+ */
 export const onExcludedMessage = (target: string, host: string, reason: string): string =>
-  `Could not start ${target} on ${host}: ${reason}. Naming a machine overrides only a reason such as the operator's disabled flag, an away window, low disk or too little memory, and T3 cannot start a task on ${host} now. Nothing was started.`
+  `${reason.includes(` cannot start on ${host}: `) ? sentence(reason) : `Could not start ${target} on ${host}: ${sentence(reason)}`} Naming a machine overrides advice, such as the operator's disabled flag, an away window, low disk or too little memory, but not a requirement such as this one. Nothing was started.`
+
+/**
+ * A task `ledger dispatch pick` found no machine for, as this one fails a requirement, `reason`, and no other one is
+ * eligible; `advised` are the machines it left out only for advice. `typeOn` adds the operator's --on that starts the task
+ * on one of them all the same; a child's line gives none, as that start would not link the child to its parent.
+ */
+export const noMachineMessage = (target: string, reason: string, advised: readonly { pick: { host: string }; reason: string }[], { typeOn }: { typeOn: boolean }): string => {
+  if (advised.length === 0) return `${sentence(reason)} No machine can start ${target} now, so nothing was started.`
+  const hosts = advised.map(({ pick, reason }) => `${pick.host}: ${reason}`).join('; ')
+  const on = advised.length === 1 ? advised[0].pick.host : '<machine>, naming one of them,'
+  return `${sentence(reason)} Left out only for advice: ${hosts}.${typeOn ? ` Type /ledger:go ${target} --on ${on} to start it there all the same.` : ''} Nothing was started.`
+}
 
 /** An operator's /ledger:go --on a machine `ledger dispatch pick` does not know; `hosts` are those that can start the task. */
 export const onUnknownMessage = (target: string, host: string, hosts: readonly string[]): string =>

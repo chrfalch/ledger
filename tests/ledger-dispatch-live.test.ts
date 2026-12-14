@@ -32,6 +32,25 @@ test('dispatch live refuses a snapshot of the wrong shape and writes nothing', a
   }
 });
 
+test('dispatch live keeps the last good reading of each machine in ledger-t3-readings.json, and a later reading that cannot reach one keeps its earlier one', async (t) => {
+  const h = home(t);
+  const readingsFile = path.join(h, '.claude/ledger-t3-readings.json');
+  const later = '2026-12-05T10:04:00.000Z';
+  const reachable = { ...environments, 'env-mini': { reachable: true, busy: 1, projects: [] } };
+  ok(await run(h, h, 'dispatch', 'live', JSON.stringify({ here: 'env-desk', environments: reachable }), '--json'));
+  assert.deepEqual(JSON.parse(readFileSync(readingsFile, 'utf8')), {
+    'env-desk': { readAt: now, environment: reachable['env-desk'] },
+    'env-mini': { readAt: now, environment: reachable['env-mini'] },
+  });
+
+  const desk = { ...environments['env-desk'], busy: 4 };
+  ok(await runInProcessWith(h, h, { clock: fakeClock(later) }, 'dispatch', 'live', JSON.stringify({ here: 'env-desk', environments: { ...environments, 'env-desk': desk } }), '--json'));
+  assert.deepEqual(JSON.parse(readFileSync(readingsFile, 'utf8')), {
+    'env-desk': { readAt: later, environment: desk },
+    'env-mini': { readAt: now, environment: reachable['env-mini'] },
+  });
+});
+
 const withProject = (fields: object) => ({ 'env-desk': { ...environments['env-desk'], projects: [{ id: 'p-desk', repoKey: 'github.com/me/app', ...fields }] } });
 
 test('dispatch live keeps the title, icon and favicon path of a project', async (t) => {

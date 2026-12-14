@@ -5,6 +5,7 @@ import { isMachineKind, type MachineKind } from '../machine-kind.js';
 import { defaultModel, registry } from '../models.js';
 import { fail, Failure } from './failure.js';
 import { exists, writeAtomic } from './files.js';
+import { isLabel } from './labels.js';
 import { withLock } from './lock.js';
 import { ledgerPaths } from './paths.js';
 import type { HostRecord } from './hosts.js';
@@ -65,12 +66,14 @@ export type DispatchSettings = {
   hosts: Record<string, DispatchHost>;
   /** Repo keys in lowercase whose tasks count as heavy. */
   heavyRepos: string[];
+  /** Labels whose tasks count as heavy. */
+  heavyLabels: string[];
   /** The memory in GB a machine needs for a heavy task. */
   heavyMinMemoryGb: number;
 };
 
 /** The keys `ledger fleet set` may name: those of DispatchSettings, and those of a DispatchHost under hosts.<host>. */
-export const DISPATCH_KEYS = ['auto', 'model', 'provider', 'hosts', 'heavyRepos', 'heavyMinMemoryGb'] as const satisfies readonly (keyof DispatchSettings)[];
+export const DISPATCH_KEYS = ['auto', 'model', 'provider', 'hosts', 'heavyRepos', 'heavyLabels', 'heavyMinMemoryGb'] as const satisfies readonly (keyof DispatchSettings)[];
 export const DISPATCH_HOST_KEYS = ['runtimeMode', 'capacity', 'away', 'timeZone', 'disabled'] as const satisfies readonly (keyof DispatchHost)[];
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -127,13 +130,16 @@ export function readDispatchSettings(home: string, fleet?: Fleet): DispatchSetti
 export function parseDispatchSettings(dispatch: unknown, where: string): DispatchSettings {
   const invalid = (key: string, allowed: string): never => fail(`"${key}" in ${where} must be ${allowed}.`);
   if (!isObject(dispatch)) return invalid('dispatch', 'a JSON object');
-  const { auto = false, model = defaultModel(registry(), 'dispatch').id, provider = 'claudeAgent', hosts = {}, heavyRepos = [], heavyMinMemoryGb = 32 } = dispatch;
+  const { auto = false, model = defaultModel(registry(), 'dispatch').id, provider = 'claudeAgent', hosts = {}, heavyRepos = [], heavyLabels = [], heavyMinMemoryGb = 32 } = dispatch;
   if (typeof auto !== 'boolean') return invalid('dispatch.auto', 'true or false');
   if (typeof model !== 'string' || !model.trim()) return invalid('dispatch.model', 'a nonempty string');
   if (typeof provider !== 'string' || !provider.trim()) return invalid('dispatch.provider', 'a nonempty string');
   if (!isObject(hosts)) return invalid('dispatch.hosts', 'a JSON object keyed by host label');
   if (!Array.isArray(heavyRepos) || !heavyRepos.every((key: unknown): key is string => typeof key === 'string' && key.trim() !== '')) {
     return invalid('dispatch.heavyRepos', 'an array of repo keys, such as ["github.com/me/app"]');
+  }
+  if (!Array.isArray(heavyLabels) || !heavyLabels.every((label: unknown): label is string => typeof label === 'string' && isLabel(label.trim().toLowerCase()))) {
+    return invalid('dispatch.heavyLabels', 'an array of labels, such as ["ios"]');
   }
   if (typeof heavyMinMemoryGb !== 'number' || !Number.isFinite(heavyMinMemoryGb) || heavyMinMemoryGb <= 0) return invalid('dispatch.heavyMinMemoryGb', 'a number of GB above 0, such as 32');
   const entries = Object.entries(hosts).map(([host, config]) => {
@@ -160,7 +166,15 @@ export function parseDispatchSettings(dispatch: unknown, where: string): Dispatc
       },
     ] as const;
   });
-  return { auto, model, provider, hosts: Object.fromEntries(entries), heavyRepos: heavyRepos.map((key) => key.toLowerCase()), heavyMinMemoryGb };
+  return {
+    auto,
+    model,
+    provider,
+    hosts: Object.fromEntries(entries),
+    heavyRepos: heavyRepos.map((key) => key.toLowerCase()),
+    heavyLabels: heavyLabels.map((label) => label.trim().toLowerCase()),
+    heavyMinMemoryGb,
+  };
 }
 
 /** How long a claim lasts with no activity: "claimExpiryMinutes" in ~/.claude/ledger-settings.json, two hours without it. */

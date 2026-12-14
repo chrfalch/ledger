@@ -13,7 +13,7 @@ import { REPO } from './helpers.js';
 const now = new Date('2026-12-03T10:00:00.000Z');
 const repoKey = 'github.com/chrfalch/ledger';
 const oldKey = 'github.com/chrfalch/old';
-const defaults = { auto: false, model: 'claude-opus-5-5', provider: 'claudeAgent', hosts: {}, heavyRepos: [], heavyMinMemoryGb: 32 };
+const defaults = { auto: false, model: 'claude-opus-5-5', provider: 'claudeAgent', hosts: {}, heavyRepos: [], heavyLabels: [], heavyMinMemoryGb: 32 };
 const config = { runtimeMode: 'approval-required' } as const;
 /** Where record() names the checkout of the repo on `host`. */
 const checkoutOn = (host: string): string => `/Users/${host}/ledger`;
@@ -64,10 +64,13 @@ test('remote exclusions give the first failing check', async () => {
     offline: { ...environment(0), reachable: false }, 'wrong-project': environment(0, null),
     'no-level': environment(0), 'no-free': environment(0), low: environment(0), equal: environment(0),
   }) });
-  assert.deepEqual(Object.fromEntries(result.excluded.map(({ host, reason }) => [host, reason])), {
-    'no-id': 'no T3 environment id', unlisted: 'not in dispatch.hosts', unknown: 'T3 link not reachable', offline: 'T3 link not reachable',
-    'wrong-project': unknownReposFolder, 'no-level': 'no disk level in its record', 'no-free': 'no disk level in its record',
-    low: 'low disk: 80 GB free, warning level 99.5 GB', equal: 'low disk: 50 GB free, warning level 50 GB',
+  assert.deepEqual(Object.fromEntries(result.excluded.map(({ host, reason, kind }) => [host, [kind, reason]])), {
+    'no-id': ['requirement', 'no T3 environment id'], unlisted: ['requirement', 'not in dispatch.hosts'], unknown: ['requirement', 'T3 link not reachable'],
+    offline: ['requirement', 'T3 link not reachable'], 'wrong-project': ['requirement', unknownReposFolder],
+  });
+  assert.deepEqual(Object.fromEntries(result.overridable.map(({ pick, reason, kind }) => [pick.host, [kind, reason]])), {
+    'no-level': ['advice', 'no disk level in its record'], 'no-free': ['advice', 'no disk level in its record'],
+    low: ['advice', 'low disk: 80 GB free, warning level 99.5 GB'], equal: ['advice', 'low disk: 50 GB free, warning level 50 GB'],
   });
   assert.deepEqual(result.candidates.map(({ host }) => host), ['desk']);
   assert.equal(result.ask, true);
@@ -114,7 +117,7 @@ test('missing, malformed and stale live snapshots leave only this machine', asyn
     assert.equal(data, undefined);
     const result = pickMachine({ ...input, records: [record('mini'), record('unlisted')], live: data, settings: { ...defaults, hosts: { mini: config } } });
     assert.deepEqual(result.candidates, [{ host: 'desk', here: true, busy: null, capacity: 1, load: null, freeGb: null, lowDisk: false }]);
-    assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'no live T3 data' }, { host: 'unlisted', reason: 'not in dispatch.hosts' }]);
+    assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'no live T3 data', kind: 'requirement' }, { host: 'unlisted', reason: 'not in dispatch.hosts', kind: 'requirement' }]);
     assert.equal(result.pick.here, true);
     assert.ok(!('projectId' in result.pick) && !('runtimeMode' in result.pick));
   }
@@ -336,7 +339,7 @@ test('dispatch pick takes the hosts from the fleet settings in the store over th
   store.close?.();
   const result = await pick('idea', app);
   assert.equal(result.pick?.host, 'desk', JSON.stringify(result));
-  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'not in dispatch.hosts' }]);
+  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'not in dispatch.hosts', kind: 'requirement' }]);
 });
 
 test('dispatch pick of an active parent with a backlog child picks for the child', async (t) => {
@@ -385,7 +388,7 @@ test('capacity is the override, else half the performance cores or one per 8 GB 
 test('a host with only a capacity in dispatch.hosts is no remote candidate', async () => {
   const { pickMachine } = await import('../tools/ledger/dispatch.js');
   const result = pickMachine({ ...input, records: [record('mini')], settings: { ...defaults, hosts: { mini: { capacity: 4 } } }, live: live({ mini: environment(0) }) });
-  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'no runtimeMode in dispatch.hosts' }]);
+  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'no runtimeMode in dispatch.hosts', kind: 'requirement' }]);
   assert.deepEqual(result.candidates.map(({ host }) => host), ['desk']);
 });
 
@@ -440,8 +443,9 @@ test('a stale remote record is no reason to exclude a machine that the live snap
 
 test('a task is heavy when a repo key or alias is in dispatch.heavyRepos, or when its main checkout has an Xcode project', async (t) => {
   const { isHeavyTask } = await import('../tools/ledger/dispatch.js');
-  assert.equal(isHeavyTask([repoKey, oldKey], ['github.com/chrfalch/old'], undefined), true);
-  assert.equal(isHeavyTask([repoKey], ['github.com/chrfalch/old'], undefined), false);
+  const heavyIf = (repoKeys: string[], heavyRepos: string[], checkout: string | undefined) => isHeavyTask({ repoKeys, labels: [] }, { heavyRepos, heavyLabels: [] }, checkout);
+  assert.equal(heavyIf([repoKey, oldKey], ['github.com/chrfalch/old'], undefined), true);
+  assert.equal(heavyIf([repoKey], ['github.com/chrfalch/old'], undefined), false);
   const h = home(t);
   const checkout = (name: string, ...folders: string[]) => {
     const main = path.join(h, name);
@@ -449,12 +453,12 @@ test('a task is heavy when a repo key or alias is in dispatch.heavyRepos, or whe
     for (const folder of folders) mkdirSync(path.join(main, folder), { recursive: true });
     return main;
   };
-  assert.equal(isHeavyTask([repoKey], [], checkout('workspace', 'ios/App.xcworkspace')), true);
-  assert.equal(isHeavyTask([repoKey], [], checkout('project', 'ios/App.xcodeproj')), true);
-  assert.equal(isHeavyTask([repoKey], [], checkout('mac', 'App.xcodeproj')), true);
-  assert.equal(isHeavyTask([repoKey], [], checkout('web', 'src', 'ios/notes')), false);
-  assert.equal(isHeavyTask([repoKey], [], checkout('deep', 'apps/ios/App.xcodeproj')), false);
-  assert.equal(isHeavyTask([repoKey], [], path.join(h, 'missing')), false);
+  assert.equal(heavyIf([repoKey], [], checkout('workspace', 'ios/App.xcworkspace')), true);
+  assert.equal(heavyIf([repoKey], [], checkout('project', 'ios/App.xcodeproj')), true);
+  assert.equal(heavyIf([repoKey], [], checkout('mac', 'App.xcodeproj')), true);
+  assert.equal(heavyIf([repoKey], [], checkout('web', 'src', 'ios/notes')), false);
+  assert.equal(heavyIf([repoKey], [], checkout('deep', 'apps/ios/App.xcodeproj')), false);
+  assert.equal(heavyIf([repoKey], [], path.join(h, 'missing')), false);
 });
 
 test('a heavy task excludes remote machines with too little or unknown memory, and ranks a small machine here after one that qualifies', async () => {
@@ -462,9 +466,10 @@ test('a heavy task excludes remote machines with too little or unknown memory, a
   const records = [record('desk', { memoryGb: 16, perfCores: 8 }), record('mini', { memoryGb: 16 }), record('blank'), record('max', { memoryGb: 64, perfCores: 12 })];
   const result = pickMachine({ ...input, heavy: true, records, settings: { ...defaults, auto: true, hosts: { mini: config, blank: config, max: config } },
     live: live({ desk: environment(0), mini: environment(0), blank: environment(0), max: environment(3) }) });
-  assert.deepEqual(Object.fromEntries(result.excluded.map(({ host, reason }) => [host, reason])), {
-    mini: 'too little memory for a heavy task: 16 GB, needs 32 GB',
-    blank: 'no memory size in its record, needed for a heavy task',
+  assert.deepEqual(result.excluded, []);
+  assert.deepEqual(Object.fromEntries(result.overridable.map(({ pick, reason, kind }) => [pick.host, [kind, reason]])), {
+    mini: ['advice', 'too little memory for a heavy task: 16 GB, needs 32 GB'],
+    blank: ['advice', 'no memory size in its record, needed for a heavy task'],
   });
   assert.deepEqual(result.candidates.map(({ host }) => host), ['max', 'desk']);
   assert.equal(result.pick.host, 'max');
@@ -487,20 +492,25 @@ test('when no machine has the memory for a heavy task, this machine is the pick,
   const records = [record('desk', { memoryGb: 16 }), record('mini', { memoryGb: 24 })];
   const result = pickMachine({ ...input, heavy: true, records, settings: { ...defaults, auto: true, heavyMinMemoryGb: 48, hosts: { mini: config } },
     live: live({ desk: environment(4), mini: environment(0) }) });
-  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'too little memory for a heavy task: 24 GB, needs 48 GB' }]);
+  assert.deepEqual(result.excluded, []);
+  assert.deepEqual(result.overridable.map(({ pick, reason, kind }) => [pick.host, kind, reason]), [['mini', 'advice', 'too little memory for a heavy task: 24 GB, needs 48 GB']]);
   assert.equal(result.pick.here, true);
   assert.equal(result.ask, true);
   assert.match(result.askReason ?? '', /heavy task.*48 GB/);
 });
 
-test('dispatch pick CLI counts a task heavy for an Xcode project in its checkout, or for its repo in dispatch.heavyRepos', async (t) => {
+test('dispatch pick CLI counts a task heavy for an Xcode project in the checkout this machine\'s host record names, or for its repo in dispatch.heavyRepos', async (t) => {
   const { h, app, pick } = withMini(t);
   backlogTask(h, app, { slug: 'idea' });
+  const store = openStore(ledgerPaths(h), 'file');
+  store.hosts.write(record('desk', { repos: { [repoKeyOf(app)]: app } }));
+  store.close?.();
   assert.equal((await pick('idea', app)).pick.host, 'mini');
 
   writeSettings(h, { auto: true, hosts: { mini: config }, heavyRepos: [repoKeyOf(app).toUpperCase()] });
   const listed = await pick('idea', app);
-  assert.deepEqual(listed.excluded, [{ host: 'mini', reason: 'no memory size in its record, needed for a heavy task' }]);
+  assert.deepEqual(listed.excluded, []);
+  assert.deepEqual(listed.overridable.map(({ pick, reason, kind }: { pick: { host: string }; reason: string; kind: string }) => [pick.host, kind, reason]), [['mini', 'advice', 'no memory size in its record, needed for a heavy task']]);
   assert.equal(listed.pick.here, true);
   assert.equal(listed.ask, true);
   assert.equal(typeof listed.askReason, 'string');
@@ -594,7 +604,8 @@ test('pickMachine excludes an away remote and keeps a remote outside its away wi
     },
     live: live({ desk: environment(2), mini: environment(0), open: environment(1) }),
   });
-  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'away until 17:00' }]);
+  assert.deepEqual(result.excluded, []);
+  assert.deepEqual(result.overridable.map(({ pick, reason, kind }) => [pick.host, kind, reason]), [['mini', 'advice', 'away until 17:00']]);
   assert.deepEqual(result.candidates.map(({ host }) => host), ['open', 'desk']);
   assert.equal(result.pick.host, 'open');
   assert.equal(result.ask, false);
@@ -617,7 +628,8 @@ test('when this machine is away, pickMachine picks an eligible remote even when 
     },
     live: live({ desk: environment(0), mini: environment(0), other: environment(3) }),
   });
-  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'away until 17:00' }]);
+  assert.deepEqual(result.excluded, []);
+  assert.deepEqual(result.overridable.map(({ pick, reason, kind }) => [pick.host, kind, reason]), [['mini', 'advice', 'away until 17:00']]);
   assert.deepEqual(result.candidates.map(({ host }) => host), ['other', 'desk']);
   assert.equal(result.pick.host, 'other');
   assert.equal(result.ask, false);
@@ -664,11 +676,11 @@ test('a machine left out only for a soft reason is overridable, with the full pi
     live: live({ desk: environment(2), away: environment(0), low: environment(0), 'no-level': environment(0), open: environment(1) }) });
   const remotePick = (host: string) => ({ host, here: false, environmentId: host, setup: setupAt(host), runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider });
   assert.deepEqual(result.overridable, [
-    { pick: remotePick('away'), reason: 'away until 17:00' },
-    { pick: remotePick('low'), reason: 'low disk: 80 GB free, warning level 99.5 GB' },
-    { pick: remotePick('no-level'), reason: 'no disk level in its record' },
+    { pick: remotePick('away'), reason: 'away until 17:00', kind: 'advice' },
+    { pick: remotePick('low'), reason: 'low disk: 80 GB free, warning level 99.5 GB', kind: 'advice' },
+    { pick: remotePick('no-level'), reason: 'no disk level in its record', kind: 'advice' },
   ]);
-  assert.deepEqual(result.excluded, result.overridable.map(({ pick, reason }) => ({ host: pick.host, reason })));
+  assert.deepEqual(result.excluded, []);
   assert.equal(result.pick.host, 'open');
   assert.deepEqual(result.alternatives.map(({ host }) => host), ['open', 'desk']);
   assert.equal(result.ask, false);
@@ -706,7 +718,7 @@ test('a machine that also fails a hard check is not overridable, and excluded gi
 test('with no live T3 data no machine is overridable', async () => {
   const { pickMachine } = await import('../tools/ledger/dispatch.js');
   const result = pickMachine({ ...input, records: [record('mini', { freeGb: 1 })], settings: { ...defaults, hosts: { mini: config } } });
-  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'no live T3 data' }]);
+  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'no live T3 data', kind: 'requirement' }]);
   assert.deepEqual(result.overridable, []);
 });
 
@@ -723,8 +735,9 @@ test('dispatch pick --json lists the overridable machines with their picks and r
   assert.deepEqual(result.overridable, [{
     pick: { host: 'mini', here: false, environmentId: 'mini', setup: { repoKey: repoKeyOf(app), repoKeys: [repoKeyOf(app).toLowerCase()], workspaceRoot: '/Users/mini/repo', clone: false, title: path.basename(repoKeyOf(app)) }, runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider },
     reason: 'low disk: 80 GB free, warning level 99.5 GB',
+    kind: 'advice',
   }]);
-  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'low disk: 80 GB free, warning level 99.5 GB' }]);
+  assert.deepEqual(result.excluded, []);
 });
 
 // --- Setting up a T3 project on a machine that has none for the repo ---
@@ -817,7 +830,7 @@ test('a machine left out only for a soft reason is overridable with its setup pi
   const { pickMachine } = await import('../tools/ledger/dispatch.js');
   const result = pickMachine({ ...input, settings: { ...defaults, hosts: { low: config } }, records: [record('desk'), record('low', { freeGb: 80, reposFolder: MINI_REPOS, repos: {} })],
     live: live({ desk: environment(0), low: envWith(0) }) });
-  assert.deepEqual(result.overridable, [{ pick: { ...remoteFields('low'), setup: cloned }, reason: 'low disk: 80 GB free, warning level 99.5 GB' }]);
+  assert.deepEqual(result.overridable, [{ pick: { ...remoteFields('low'), setup: cloned }, reason: 'low disk: 80 GB free, warning level 99.5 GB', kind: 'advice' }]);
 });
 
 test('dispatch pick names the root of the T3 project it launches in, and whether it clones there first, and --json carries the setup', async (t) => {
@@ -917,13 +930,13 @@ test('a disabled remote is left out as overridable, before an away window or low
   const result = pickMachine({ ...input, records, settings: { ...defaults, auto: true, hosts },
     live: live({ desk: environment(2), off: environment(0), 'off-offline': { ...environment(0), reachable: false }, 'off-no-mode': environment(0), open: environment(1) }) });
   assert.deepEqual(result.excluded, [
-    { host: 'off', reason: 'disabled by the operator' },
-    { host: 'off-offline', reason: 'T3 link not reachable' },
-    { host: 'off-no-mode', reason: 'no runtimeMode in dispatch.hosts' },
+    { host: 'off-offline', reason: 'T3 link not reachable', kind: 'requirement' },
+    { host: 'off-no-mode', reason: 'no runtimeMode in dispatch.hosts', kind: 'requirement' },
   ]);
   assert.deepEqual(result.overridable, [{
     pick: { host: 'off', here: false, environmentId: 'off', setup: setupAt('off'), runtimeMode: config.runtimeMode, model: defaults.model, provider: defaults.provider },
     reason: 'disabled by the operator',
+    kind: 'advice',
   }]);
   assert.equal(result.pick.host, 'open');
   assert.equal(result.ask, false);
@@ -958,30 +971,43 @@ test('a task that requires an Xcode excludes a remote that fails it for good, an
   const hosts = { old: config, none: config, blank: config, new: config };
   const result = pickMachine({ ...input, requires: ['xcode>=27.3'], records, settings: { ...defaults, auto: true, hosts },
     live: live({ desk: environment(1), old: environment(0), none: environment(0), blank: environment(0), new: environment(0) }) });
-  assert.deepEqual(Object.fromEntries(result.excluded.map(({ host, reason }) => [host, reason])), {
-    old: 'needs xcode>=27.3, has 27.2.0', none: 'needs xcode>=27.3, has none', blank: 'xcode unknown',
+  assert.deepEqual(Object.fromEntries(result.excluded.map(({ host, reason, kind }) => [host, [kind, reason]])), {
+    old: ['requirement', 'needs xcode>=27.3, has 27.2.0'], none: ['requirement', 'needs xcode>=27.3, has none'],
   });
-  assert.deepEqual(result.overridable.map(({ pick, reason }) => [pick.host, reason]), [['blank', 'xcode unknown']]);
+  assert.deepEqual(result.overridable.map(({ pick, reason, kind }) => [pick.host, kind, reason]), [['blank', 'advice', 'xcode unknown']]);
   assert.deepEqual(result.candidates.map(({ host }) => host), ['new', 'desk']);
   assert.equal(result.ask, false);
 });
 
-test('when this machine fails a requirement it ranks after each remote that meets it, and is the pick with a question only when none does', async () => {
-  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+test('when this machine fails a requirement it ranks after each remote that meets it, and when none does the pick picks no machine, with the reason', async () => {
+  const { pickMachine, machineFor } = await import('../tools/ledger/dispatch.js');
   const settings = { ...defaults, auto: true, hosts: { mini: config } };
-  const pick = (mini: Partial<HostRecord>) =>
-    pickMachine({ ...input, requires: ['xcode>=27.3'], records: [record('desk', { xcode: ['27.2'] }), record('mini', mini)], settings, live: live({ desk: environment(0), mini: environment(3) }) });
+  const machines = (mini: Partial<HostRecord>) =>
+    ({ ...input, requires: ['xcode>=27.3'], records: [record('desk', { xcode: ['27.2'] }), record('mini', mini)], settings, live: live({ desk: environment(0), mini: environment(3) }) });
 
-  const elsewhere = pick({ xcode: ['27.3'] });
+  const elsewhere = pickMachine(machines({ xcode: ['27.3'] }));
   assert.deepEqual(elsewhere.candidates.map(({ host }) => host), ['mini', 'desk']);
   assert.equal(elsewhere.pick.host, 'mini');
   assert.equal(elsewhere.ask, false);
   assert.equal(elsewhere.askReason, undefined);
+  assert.deepEqual(machineFor(machines({ xcode: ['27.3'] })), elsewhere);
 
-  const nowhere = pick({ xcode: ['27.2'] });
-  assert.equal(nowhere.pick.here, true);
-  assert.equal(nowhere.ask, true);
-  assert.match(nowhere.askReason ?? '', /needs xcode>=27\.3, has 27\.2/);
+  const nowhere = machineFor(machines({ xcode: ['27.2'] }));
+  assert.equal(nowhere.pick, null);
+  assert.match('reason' in nowhere ? nowhere.reason : '', /needs xcode>=27\.3, has 27\.2/);
+  assert.deepEqual(nowhere.excluded.map(({ host, kind }) => [host, kind]), [['mini', 'requirement'], ['desk', 'requirement']]);
+});
+
+test('a pick of no machine, as this machine fails a requirement, does not say no other machine meets it when one is left out only for advice', async () => {
+  const { machineFor } = await import('../tools/ledger/dispatch.js');
+  const settings = { ...defaults, auto: true, hosts: { mini: { ...config, disabled: true } } };
+  const result = machineFor({ ...input, requires: ['xcode>=27.3'], records: [record('desk', { xcode: ['27.2'] }), record('mini', { xcode: ['27.3'] })], settings,
+    live: live({ desk: environment(0), mini: environment(0) }) });
+  assert.equal(result.pick, null);
+  assert.ok('reason' in result, JSON.stringify(result));
+  assert.match(result.reason, /needs xcode>=27\.3, has 27\.2/);
+  assert.doesNotMatch(result.reason, /no other machine/);
+  assert.deepEqual(result.overridable.map(({ pick, reason }) => [pick.host, reason]), [['mini', 'disabled by the operator']]);
 });
 
 test('this machine with no Xcode list ranks last for a task with requirements, and the question says its Xcode is unknown', async () => {
@@ -1026,7 +1052,8 @@ test('dispatch pick CLI reads the requirements of the task', async (t) => {
   const file = backlogTask(h, app, { slug: 'idea' });
   writeFileSync(file, readFileSync(file, 'utf8').replace('- worktree: <path>', '- worktree: <path>\n- requires: xcode>=27.3'));
   const result = await pick('idea', app);
-  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'xcode unknown' }]);
+  assert.deepEqual(result.excluded, []);
+  assert.deepEqual(result.overridable.map(({ pick, reason, kind }: { pick: { host: string }; reason: string; kind: string }) => [pick.host, kind, reason]), [['mini', 'advice', 'xcode unknown']]);
   assert.equal(result.pick.here, true);
   assert.equal(result.ask, true);
 
@@ -1054,7 +1081,7 @@ test('dispatch pick --move CLI reads the requirements of the task, so it does no
 
   requires('xcode>=27.3');
   const result = await movePick();
-  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'needs xcode>=27.3, has 27.2' }], JSON.stringify(result));
+  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'needs xcode>=27.3, has 27.2', kind: 'requirement' }], JSON.stringify(result));
   assert.notEqual(result.pick.host, 'mini');
 
   requires('Xcode>=27.3');

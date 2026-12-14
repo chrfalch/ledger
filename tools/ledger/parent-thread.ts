@@ -1,3 +1,4 @@
+import type { ChildOf } from './dispatch.js';
 import { parseLedger, type Ledger } from './format.js';
 import { samePath } from './paths.js';
 import { repoKey } from './repo-key.js';
@@ -47,6 +48,18 @@ function parentLedgers(store: LedgerStore, task: Task, repoOf: RepoOf): Ledger[]
   const inRepo = repo === undefined ? [] : live(keyAndAliases(aliases, aliases.get(repo) ?? repo));
   if (inRepo.length > 0 || parent.main === undefined) return inRepo;
   return live([...new Set([...store.active.repos(), ...store.backlog.repos()])]);
+}
+
+/**
+ * `task` as the child of a parent that runs on a known host: the one whose record names the T3 environment of the
+ * parent's thread, as a `thread@environment` address names its host (LLP 0004 "Parent signal"). Undefined for a task
+ * with no parent, or one whose parent runs in no thread a host record names.
+ */
+export function childOf(store: LedgerStore, task: Task, repoOf: RepoOf = repoKey): ChildOf | undefined {
+  const parent = task.ledger.location.parent;
+  const environment = parent === undefined ? undefined : parentThread(store, task, repoOf)?.environment;
+  const host = environment === undefined ? undefined : store.hosts.list().find((record) => record.environment === environment)?.host;
+  return parent === undefined || host === undefined ? undefined : { slug: task.slug, parent: parent.slug, host };
 }
 
 /** The `- thread:` and `- environment:` Location bullets of the parent of `task`, from the first of its live ledgers that names a thread. */
