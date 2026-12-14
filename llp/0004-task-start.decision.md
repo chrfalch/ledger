@@ -73,7 +73,11 @@ start-path-llp. This document names functions, not lines. [observed]
   `/ledger:task --start` adds the model steps of its `--new-thread` step.
 - **Offers.** A model's "Start here" passes only with a stored offer
   (`dispatchPicked`). A failed check returns before it writes one
-  (`offerMachine`). A child is never picked here (`pickedHere`).
+  (`offerMachine`). A child is never picked here (`pickedHere`). A
+  model's `--dispatch` or `--here` that no pick or offer allows is
+  refused with advice: tell the operator about a task started already,
+  else run `/ledger:go <parent>` for a child or `/ledger:go <slug>` for
+  any other task (`dispatchUnpickedMessage`).
 - **Two parent links.**
   - Questions use the child's `- started by:`, which arrives as `--from`.
     A `ledger go` without `--from` deletes it (`goTask`).

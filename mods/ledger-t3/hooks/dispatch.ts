@@ -23,7 +23,7 @@ import {
   childStartFailedMessage,
   childPickLaterMessage,
   childPickMessage,
-  DISPATCH_UNPICKED,
+  dispatchUnpickedMessage,
   launchNotRecordedMessage,
   dispatchFailedMessage,
   dispatchLine,
@@ -206,10 +206,10 @@ export async function takeGoToken($: EngineInterface, args: string, by: GoRun['b
   const { value: approved } = await $.state.get(dispatchApproved)
   if (approved?.slug !== target || approved.token !== choice.token) {
     const offer = choice.token === DISPATCH ? await orchestratorOffer($, target) : undefined
-    return offer === undefined ? { text: DISPATCH_UNPICKED } : { ...passed, run: { ...passed.run, environmentId: offer.pick.environmentId, task: offer.task } }
+    return offer === undefined ? { text: dispatchUnpickedMessage(target) } : { ...passed, run: { ...passed.run, environmentId: offer.pick.environmentId, task: offer.task } }
   }
   if (approved.token === HERE) return passed
-  return isTask(approved.task) ? { ...passed, run: { ...passed.run, environmentId: approved.environmentId, task: approved.task } } : { text: DISPATCH_UNPICKED }
+  return isTask(approved.task) ? { ...passed, run: { ...passed.run, environmentId: approved.environmentId, task: approved.task } } : { text: dispatchUnpickedMessage(target) }
 }
 
 /**
