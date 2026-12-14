@@ -166,6 +166,9 @@ test('a move id is move- and 20 hex digits; a move request with another id, and 
   const { operator: _operator, ...unasked } = moved;
   assert.ok('problem' in parseResult(JSON.stringify(unasked)), 'a move result says whether the operator asked');
   assert.ok('problem' in parseResult(JSON.stringify({ ...moved, operator: 'yes' })), '"operator" is true or false');
+  for (const id of ['st-1', 'mv-7a8b', 'move-0123456789ABCDEF0123']) {
+    assert.ok('problem' in parseResult(JSON.stringify({ ...moved, id })), `a move result of the id ${id}`);
+  }
   const start = { version: 1, id: 'st-1', kind: 'start', host: 'machine-a', at: common.at, state: 'expired' };
   assert.ok(!('problem' in parseResult(JSON.stringify(start))));
   assert.ok('problem' in parseResult(JSON.stringify({ ...start, destination: 'machine-b' })), 'only a move result names a destination');
@@ -594,6 +597,68 @@ test('ledger task move --request past the deadline of its request writes refused
   const result = resultOn(bare, request.id);
   assert.equal(result?.state, 'refused');
   assert.match(result?.reason ?? '', /passed its deadline/);
+  assert.equal(hostOf(a, slug), 'machine-a');
+});
+
+/** The JSON failure of a run that exits 1. */
+const failedJson = (ran: Awaited<ReturnType<typeof runHere>>): { ok: boolean; error: string; code?: string } => JSON.parse(failed(ran)) as { ok: boolean; error: string; code?: string };
+
+const moveBegun = (a: Side, id: string) => within(a, () => withLaunchLog(a.m.h, id, (log) => log.read().moveBegun));
+
+test('ledger task move --request for a task no longer active on this host writes refused, by its repo key or its slug, and begins no move', async (t) => {
+  const slug = 'mv-by-retired';
+  const { a, b, bare } = await owned(t, slug);
+  const byKey = delivered(a, b, slug);
+  const bySlug = delivered(a, b, slug);
+  await ledgerOkHere(a.m, 'task', 'retire', slug, '--force');
+
+  const keyed = failedJson(await runHere(a.m, ['task', 'move', '--request', byKey.id, '--session', 'a-session', '--json', '--', `${slug}@${APP_KEY}`]));
+  const slugged = failedJson(await moveBy(a.m, slug, 'machine-b', bySlug.id));
+
+  assert.deepEqual(keyed, { ok: false, error: `${slug}@${APP_KEY} is no active task on machine-a, so it was not moved.`, code: 'move-refused' });
+  assert.equal(slugged.code, 'move-refused', slugged.error);
+  for (const [request, shown] of [
+    [byKey, keyed],
+    [bySlug, slugged],
+  ] as const) {
+    const result = resultOn(bare, request.id);
+    assert.deepEqual({ state: result?.state, reason: result?.reason, destination: result?.destination }, { state: 'refused', reason: shown.error.split('\n')[0], destination: 'machine-b' });
+    assert.deepEqual(moveBegun(a, request.id), { value: undefined });
+  }
+});
+
+test('ledger task move --request for a task this host knows no checkout of writes refused and begins no move', async (t) => {
+  const slug = 'mv-by-no-checkout';
+  const { a, b, bare } = await owned(t, slug);
+  const request = delivered(a, b, slug);
+  within(a, ({ store }) =>
+    assert.ok(store.active.update(APP_KEY, slug, (text) => setLocationBullet(setLocationBullet(text, 'main', undefined) ?? text, 'worktree', path.join(a.m.h, 'gone', slug)))),
+  );
+  sync(a);
+
+  const shown = failedJson(await runHere(a.m, ['task', 'move', '--request', request.id, '--session', 'a-session', '--json', '--', `${slug}@${APP_KEY}`]));
+
+  assert.deepEqual(shown, { ok: false, error: `This machine knows no checkout of ${slug}, so it was not moved.`, code: 'move-refused' });
+  const result = resultOn(bare, request.id);
+  assert.deepEqual({ state: result?.state, reason: result?.reason }, { state: 'refused', reason: shown.error });
+  assert.deepEqual(moveBegun(a, request.id), { value: undefined });
+  assert.equal(hostOf(a, slug), 'machine-a');
+});
+
+test('ledger task move --request naming another task than its request writes refused and moves neither', async (t) => {
+  const slug = 'mv-by-other-slug';
+  const asked = `${slug}-asked`;
+  const { a, b, bare } = await owned(t, slug);
+  const request = requested(a, b, asked);
+  answer(a, request, 'delivering');
+  sync(a);
+
+  const shown = failedJson(await moveBy(a.m, slug, 'machine-b', request.id));
+
+  assert.deepEqual(shown, { ok: false, error: `The move request ${request.id} moves ${asked}@${APP_KEY}, not ${slug}, so ${slug} was not moved.`, code: 'move-refused' });
+  const result = resultOn(bare, request.id);
+  assert.deepEqual({ state: result?.state, reason: result?.reason }, { state: 'refused', reason: shown.error });
+  assert.deepEqual(moveBegun(a, request.id), { value: undefined });
   assert.equal(hostOf(a, slug), 'machine-a');
 });
 

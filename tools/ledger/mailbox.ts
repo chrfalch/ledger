@@ -307,6 +307,8 @@ export const parseResult = (text: string): MailboxResult | MailboxProblem =>
     const move = kind === 'move';
     if (!move && value.destination !== undefined) throw new Broken('only a move result names its destination');
     if (!move && value.operator !== undefined) throw new Broken('only a move result says whether the operator asked');
+    // Only a request of a move id is read as a move request, so a move result of another id answers none.
+    if (move && !isMoveId(value.id)) throw new Broken('"id" is no move id');
     const destination = move ? need(value.destination, isHost, 'a move result names its destination as a host label') : undefined;
     const operator = move ? need(value.operator, isFlag, 'a move result says whether the operator asked, as true or false') : undefined;
     return {
