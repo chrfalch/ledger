@@ -309,6 +309,19 @@ test('ledger fleet set writes the dispatch settings as the dispatch rules read t
   assert.deepEqual(json<{ dispatch: unknown }>(await fleetCommand(h, 'set', 'heavyRepos', '["github.com/Me/App"]', '--json')).dispatch, { ...kept, heavyRepos: ['github.com/me/app'] });
 });
 
+test('ledger fleet set keeps dispatch.accounts as written, without its defaults, across later sets', async (t) => {
+  const h = storageHome(t, 'file');
+  rootOn(h);
+  const accounts = { pool: ['claude-work', 'claude-home'], block5h: 90 };
+  ok(await fleetCommand(h, 'set', 'accounts', JSON.stringify(accounts)));
+  ok(await fleetCommand(h, 'set', 'auto', 'true'));
+  assert.deepEqual(fleet(h, 'file')?.dispatch, { accounts, auto: true });
+  const refused = await fleetCommand(h, 'set', 'accounts', '{"block5h":101}');
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /dispatch\.accounts\.block5h/);
+  assert.deepEqual(fleet(h, 'file')?.dispatch, { accounts, auto: true });
+});
+
 test('ledger fleet show reads the store the run was given', async (t) => {
   const h = storageHome(t, 'file');
   const store = memoryStore({ home: h });
@@ -429,6 +442,18 @@ test('ledger hosts enable removes disabled, also when false, removes a host entr
   withStore(h, 'file', (store) => store.fleet.write(dispatch, new Date(T1)));
   assert.deepEqual(json<unknown>(await hostsCommand(h, 'enable', 'open', '--json')), { ok: true, enabled: 'open', changed: false });
   assert.deepEqual(fleet(h, 'file'), { writtenAt: T1, dispatch }, 'enable wrote the fleet settings with nothing to change');
+});
+
+test('ledger hosts enable keeps the accounts pool of a host entry', async (t) => {
+  const h = storageHome(t, 'file');
+  rootOn(h);
+  writeHostRecord(h, 'mini');
+  const accounts = { pool: ['claude-work', 'claude-home'] };
+  ok(await fleetCommand(h, 'set', 'hosts.mini.accounts', JSON.stringify(accounts)));
+  ok(await hostsCommand(h, 'disable', 'mini'));
+  assert.deepEqual(fleet(h, 'file')?.dispatch, { hosts: { mini: { accounts, disabled: true } } });
+  ok(await hostsCommand(h, 'enable', 'mini'));
+  assert.deepEqual(fleet(h, 'file')?.dispatch, { hosts: { mini: { accounts } } });
 });
 
 test('a host that ledger hosts disable turned off is left out of dispatch pick as overridable', async (t) => {
