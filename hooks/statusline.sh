@@ -37,6 +37,49 @@ if printf '%s' "$input" | jq -e '(.rate_limits.five_hour? != null) or (.rate_lim
       fi
     fi
   fi
+
+  # Fallback writer of the account usage file (LLP 0007, "The usage file"): the readings go under each instance id
+  # whose dispatch.accounts.configDirs entry is this session's config dir. A malformed dispatch.accounts, configDirs
+  # or usageFile writes nothing. Only the top-level block counts, as dispatch.hosts.<host>.accounts may set a pool alone.
+  settings="$HOME/.claude/ledger-settings.json"
+  if [ -f "$settings" ]; then
+    target=$(jq -r --arg home "$HOME" --arg dir "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" '
+      def expand: (if . == "~" or startswith("~/") then $home + .[1:] else . end) | sub("/+$"; "");
+      .dispatch.accounts
+      | select(type == "object")
+      | (.usageFile // "~/.claude/state/account-usage.json") as $file
+      | (.configDirs // {}) as $dirs
+      | select($file | type == "string" and (startswith("/") or startswith("~/")) and (endswith("/") | not) and (contains("\n") | not))
+      | select($dirs | type == "object" and all(to_entries[]; (.key | test("^[a-zA-Z][a-zA-Z0-9_-]*$")) and (.value | type == "string" and test("\\S"))))
+      | [$dirs | to_entries[] | select((.value | expand) == ($dir | expand)) | .key]
+      | select(length > 0)
+      | ($file | expand), tojson' "$settings" 2>/dev/null)
+    usage_file=${target%%$'\n'*}
+    ids=${target#*$'\n'}
+    # mv would replace a symlink, which is the tracker's, with a file, and would move the file into a folder.
+    if [ -n "$target" ] && [ "$usage_file" != "$target" ] && [ ! -L "$usage_file" ] && [ ! -d "$usage_file" ]; then
+      usage_dir=${usage_file%/*}
+      if mkdir -p "${usage_dir:-/}" 2>/dev/null; then
+        old=(--arg raw "")
+        [ -f "$usage_file" ] && old=(--rawfile raw "$usage_file")
+        tmp=$(mktemp "${usage_dir:-}/.${usage_file##*/}.XXXXXX" 2>/dev/null) || tmp=""
+        if [ -n "$tmp" ]; then
+          if printf '%s' "$input" | jq --argjson ids "$ids" "${old[@]}" '
+            first(($raw | try fromjson catch null), null) as $old
+            | (if ($old | type) == "object" and ($old.accounts | type) == "object" then $old else {accounts: {}} end) as $base
+            | ({writtenAt: (now | todate)}
+               + (.rate_limits | with_entries(select((.key == "five_hour" or .key == "seven_day") and .value != null)))) as $entry
+            | reduce $ids[] as $id ($base; .accounts[$id] = $entry)' >"$tmp" 2>/dev/null &&
+            chmod "$(printf '%o' $((0666 & ~$(umask))))" "$tmp" 2>/dev/null; then
+            # No lock: another session or the tracker writing at the same moment can drop its entry until its next write.
+            mv -f "$tmp" "$usage_file" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+          else
+            rm -f "$tmp" 2>/dev/null
+          fi
+        fi
+      fi
+    fi
+  fi
 fi
 
 exit 0
