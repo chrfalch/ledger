@@ -212,6 +212,21 @@ test('dispatch pick --json names the task it picked for: a backlog task itself, 
   assert.deepEqual((await pick('epic', lib)).task, { slug: 'lib-part', main: lib, key: repoKeyOf(lib) });
 });
 
+test('dispatch pick --json names the parent of a child as ledger notes note --task takes it, also of a parent in another repo, and none for a task with no parent', async (t) => {
+  const { h, app, fixtures, pick } = withMini(t);
+  const lib = fixtures.addRepo(path.join(h, 'repos/lib'));
+  backlogTask(h, app, { slug: 'idea' });
+  backlogTask(h, app, { slug: 'epic', children: ['- part', `- lib-part @ ${lib}`] });
+  backlogTask(h, app, { slug: 'part', parent: 'epic' });
+  backlogTask(h, lib, { slug: 'lib-part', parent: `epic @ ${app}` });
+
+  assert.equal((await pick('idea', app)).parent, undefined);
+  assert.equal((await pick('part', app)).parent, `epic@${app}`);
+  const libPart = await pick(`lib-part@${lib}`, lib);
+  assert.equal(libPart.task.slug, 'lib-part');
+  assert.equal(libPart.parent, `epic@${app}`);
+});
+
 test('dispatch pick --json lists every eligible machine, this one too, as an alternative, the pick first', async (t) => {
   const { h, app, pick } = withMini(t);
   backlogTask(h, app, { slug: 'idea' });

@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, session, sessionAt, setupAt, started, titleAt, titled, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
-import { childAskHereMessage, childPickMessage, childUnderWayMessage, dispatchUnpickedMessage, goUnderWayMessage, launchedMessage, launchFailedMessage, launchMayStartMessage, launchUnpickedMessage, noLocalProjectMessage, onByModelMessage, parentRunFailedMessage } from './instructions'
+import { childAskHereMessage, childPickMessage, childUnderWayMessage, dispatchUnpickedMessage, goUnderWayMessage, launchedMessage, launchFailedMessage, launchMayStartMessage, launchNotRecordedMessage, launchUnpickedMessage, noLocalProjectMessage, onByModelMessage, parentRunFailedMessage } from './instructions'
 
 // /ledger:go of a parent in T3 starts each child that `ledger tree run` names in a T3 thread of its own, which asks this
 // thread, not the operator, its questions; the session stays on the parent.
@@ -1090,5 +1090,107 @@ for (const [kind, launch] of [
     expect(prompt).toContain(kind === 'launched' ? 'Started c1 on mini' : 'mini refused the runtime mode')
     expect(text).not.toMatch(/under way/)
     expect(w.launches).toHaveLength(2)
+  })
+}
+
+// A /ledger:go of a child ends its claim once it launched the child, so the parent ledger's note of that launch is what
+// keeps a later /ledger:go of the parent from launching the child again.
+
+test('after /ledger:go c1 launched the child c1, /ledger:go epic launches no second c1: its parent note counts c1 as running', plugins, async ($, on) => {
+  const directNote = ['notes', 'note', '--task', `epic@${MAIN}`, `launched c1 in thread thread-9@env-mini at ${NOW}`, '--json']
+  mock.clock(on, { now: Date.parse(NOW) })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  const replies: Record<string, Reply> = {
+    [SESSION]: session(MAIN),
+    [LIVE]: done({ file: '/home/.claude/ledger-live.json' }),
+    [`dispatch pick c1 --json`]: done({ pick: remote, ask: false, candidates, excluded: [], task: child('c1'), parent: `epic@${MAIN}` }),
+    [`dispatch pick c1@${REPO_KEY} --json`]: done({ pick: remote, ask: false, candidates, excluded: [], task: child('c1'), parent: `epic@${MAIN}` }),
+    ...NOT_A_PARENT_C1,
+    ...noted(directNote),
+    ...noted(launchNote('c1', 'env-mini')),
+  }
+  const w = world(on, replies, { cwd: MAIN, machines: MACHINES })
+
+  await $.command.run({ command: 'ledger:go', args: 'c1' })
+  // As `ledger tree run` reads the parent ledger: a launch note there counts c1 as running.
+  const recorded = noteCalls(w).some(note => note.join(' ') === directNote.join(' '))
+  Object.assign(replies, treeRun(recorded ? [] : ['c1'], recorded ? ['c1'] : []))
+  await goEpic($, w, 'typed')
+
+  expect(noteCalls(w)).toEqual([directNote])
+  expect(w.launches).toHaveLength(1)
+  expect(goMdArgs(w, 'typed')?.split('\n')).toContain('running: c1')
+})
+
+const c1Picks = (fields: Record<string, unknown> = {}): Record<string, Reply> => {
+  const reply = done({ pick: remote, ask: false, candidates, excluded: [], task: child('c1'), parent: `epic@${MAIN}`, ...fields })
+  return { 'dispatch pick c1 --json': reply, [`dispatch pick c1@${REPO_KEY} --json`]: reply }
+}
+const directNote = (thread = 'thread-9') => ['notes', 'note', '--task', `epic@${MAIN}`, `launched c1 in thread ${thread}@env-mini at ${NOW}`, '--json']
+
+function childWorld(on: On, replies: Record<string, Reply>, machines: FakeMachines = MACHINES) {
+  mock.clock(on, { now: Date.parse(NOW) })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  return world(on, { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...NOT_A_PARENT_C1, ...replies }, { cwd: MAIN, machines })
+}
+
+test('a /ledger:go c1 whose launch ran but whose cleanup threw says that its note in the parent ledger failed', plugins, async ($, on) => {
+  const w = childWorld(on, { ...c1Picks(), [directNote().join(' ')]: ran(1, JSON.stringify({ ok: false, error: 'epic is locked' })) })
+  on('state.set', { plugin: 'ledger-t3', key: 'selfLaunch' }, async (_, e, next) => (e.value === null && w.launches.length > 0 ? { deny: 'state selfLaunch is down' } : next(e)))
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'c1' })
+
+  expect(w.launches).toHaveLength(1)
+  expect(text).toContain('clearing the launch pass afterwards failed')
+  expect(text).toContain(launchNotRecordedMessage('c1', `epic@${MAIN}`, 'epic is locked'))
+})
+
+test('the operator\'s /ledger:go c1 --on mini notes the launch of c1 in its parent ledger once', plugins, async ($, on) => {
+  const w = childWorld(on, { ...c1Picks({ alternatives: [remote] }), ...noted(directNote()) })
+
+  await $.command.run({ command: 'ledger:go', args: 'c1 --on mini' })
+
+  expect(w.launches).toHaveLength(1)
+  expect(noteCalls(w)).toEqual([directNote()])
+})
+
+test('a /ledger:go c1 that finds the thread of its earlier launch T3 gave no answer to notes that thread in its parent ledger once', plugins, async ($, on) => {
+  const machines: FakeMachines = { ...MACHINES, unansweredLaunch: { error: 'MCP error -32001: Request timed out', started: true }, titled: { 'env-mini': [] } }
+  const w = childWorld(on, { ...c1Picks(), ...noted(directNote('thread-1')) }, machines)
+
+  const first = await $.command.run({ command: 'ledger:go', args: 'c1' })
+  const again = await $.command.run({ command: 'ledger:go', args: 'c1' })
+
+  expect(first.text).toMatch(/may have started/)
+  expect(again.text).toContain('did start a T3 thread')
+  expect(w.launches).toHaveLength(1)
+  expect(noteCalls(w)).toEqual([directNote('thread-1')])
+})
+
+test('the operator\'s /ledger:go c2 --dispatch of the offer a parent run stored notes the launch in the parent ledger once', plugins, async ($, on) => {
+  const note = launchNote('c2', 'env-mini')
+  const w = parentWorld(on, { ...treeRun(['c2']), ...picks('c2', true), ...noted(note) })
+
+  await goEpic($, w, 'typed')
+  await $.command.run({ command: 'ledger:go', args: `c2@${REPO_KEY} --dispatch` })
+
+  expect(w.launches.map(({ message }) => message)).toEqual([relayedGo('c2')])
+  expect(noteCalls(w)).toEqual([note])
+})
+
+for (const cleanup of ['went through', 'threw'] as const) {
+  test(`a /ledger:go c1 whose clock fails as it notes the launch, after a cleanup that ${cleanup}, says the note failed and keeps any cleanup error`, plugins, async ($, on) => {
+    on('clock.now', async () => (w.launches.length > 0 ? { deny: 'the clock is down' } : { value: Date.parse(NOW) }))
+    on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+    const w = world(on, { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...NOT_A_PARENT_C1, ...c1Picks() }, { cwd: MAIN, machines: MACHINES })
+    if (cleanup === 'threw') on('state.set', { plugin: 'ledger-t3', key: 'selfLaunch' }, async (_, e, next) => (e.value === null && w.launches.length > 0 ? { deny: 'state selfLaunch is down' } : next(e)))
+
+    const { text } = await $.command.run({ command: 'ledger:go', args: 'c1' })
+
+    expect(w.launches).toHaveLength(1)
+    expect(text).toContain(`Could not record the launch of c1 in epic@${MAIN}.`)
+    expect(text).toContain('the clock is down')
+    if (cleanup === 'threw') expect(text).toContain('state selfLaunch is down')
+    else expect(text).toContain(launchedMessage(child('c1'), 'mini', 't3://env-mini/thread-9'))
   })
 }

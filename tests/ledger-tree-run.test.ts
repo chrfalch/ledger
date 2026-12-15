@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
+import { Console } from 'node:console';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { gitStore } from '../tools/ledger/git-store.js';
+import { pushResult } from '../tools/ledger/mailbox-store.js';
+import { ledgerPaths } from '../tools/ledger/paths.js';
+import { Collected, inRun } from '../tools/ledger/run-io.js';
 import { settingsFile } from '../tools/ledger/settings.js';
+import { syncLedgers } from '../tools/ledger/sync.js';
 import type { Clock } from '../tools/ledger/clock.js';
-import { backlogTask, fakeClock, home, readLedgerFile, repoFixtures, repoKeyOf, runInProcessWith, worktreeOf, type Ran } from './ledger-core-fixtures.js';
+import { backlogTask, fakeClock, home, ledgerText, readLedgerFile, repoFixtures, repoKeyOf, runInProcessWith, worktreeOf, type Ran } from './ledger-core-fixtures.js';
+import { APP_KEY, machine, quietEnv, remote, runHere, setUpHere } from './ledger-git-fixtures.js';
+import { writeSettings } from './ledger-other-machines-shared.js';
 
 /** A HOME with the repo ~/repos/app, and a T3 Code home whose environment-id file names E1. */
 function setup(t: TestContext) {
@@ -207,6 +215,62 @@ test('tree run --json counts a backlog child the parent notes as launched as run
 
   assert.deepEqual(run.running, ['first']);
   assert.deepEqual(run.start, startOf(app, 'second'));
+});
+
+const reserved = (h: string, app: string, child: string, expires: string): void => {
+  const file = backlogTask(h, app, { slug: child, parent: 'epic' });
+  const start = `- start: s1 reserved on desk by session-1 since 2026-12-06T17:58:00.000Z, expires ${expires}`;
+  writeFileSync(file, readLedgerFile(file).replace('- design refs: none', `- design refs: none\n${start}`));
+};
+
+test('tree run --json counts a backlog child with a live start reservation as running, and does not start it again', async (t) => {
+  const { h, app, t3Home } = setup(t);
+  backlogParent(h, app, ['first', 'second', 'third']);
+  reserved(h, app, 'first', '2026-12-06T18:08:00.000Z');
+
+  const run = done(await json(h, app, { thread: 'T1', t3Home, clock: fakeClock(NOW) }, 'tree', 'run', 'epic'));
+
+  assert.deepEqual(run.running, ['first']);
+  assert.deepEqual(run.start, startOf(app, 'second'));
+});
+
+test('tree run --json starts a backlog child whose start reservation expired', async (t) => {
+  const { h, app, t3Home } = setup(t);
+  backlogParent(h, app, ['first', 'second', 'third']);
+  reserved(h, app, 'first', '2026-12-06T17:59:00.000Z');
+
+  const run = done(await json(h, app, { thread: 'T1', t3Home, clock: fakeClock(NOW) }, 'tree', 'run', 'epic'));
+
+  assert.deepEqual(run.running, []);
+  assert.deepEqual(run.start, startOf(app, 'first', 'second'));
+});
+
+test('tree run --json starts a backlog child whose start is live by its time, but whose target released it with an expired result', async (t) => {
+  const m = machine(t, remote(t));
+  await setUpHere(m);
+  writeSettings(m, { storage: 'git', host: 'host-a', mailboxWriters: true });
+  const now = Date.now();
+  const start = `- start: st-1 reserved on host-a by session-1 since ${new Date(now - 60_000).toISOString()}, expires ${new Date(now + 9 * 60_000).toISOString()}`;
+  const child = (slug: string) => ledgerText({ slug, main: m.app, parent: 'epic' });
+  inRun({ env: quietEnv(m), console: new Console(new Collected()), clock: fakeClock(new Date(now).toISOString()) }, () => {
+    const paths = ledgerPaths(m.h);
+    const store = gitStore(paths, { backgroundSync: false });
+    try {
+      store.backlog.write(APP_KEY, 'epic', ledgerText({ slug: 'epic', main: m.app, children: ['- first', '- second'] }));
+      store.backlog.write(APP_KEY, 'first', child('first').replace('- design refs: none', `- design refs: none\n${start}`));
+      store.backlog.write(APP_KEY, 'second', child('second'));
+      syncLedgers(paths, () => {}, { quiet: true });
+      const pushed = pushResult({ paths, store }, { version: 1, id: 'st-1', kind: 'start', host: 'host-a', at: new Date(now).toISOString(), state: 'expired' }, 'none');
+      assert.equal(pushed.kind, 'pushed', JSON.stringify(pushed));
+    } finally {
+      store.close?.();
+    }
+  });
+
+  const run = done(await runHere(m, ['tree', 'run', 'epic', '--json']));
+
+  assert.deepEqual(run.running, []);
+  assert.deepEqual((run.start as { slug: string }[]).map(({ slug }) => slug), ['first', 'second']);
 });
 
 test('tree run --json gives the running children by order, those claimed and those only launched alike', async (t) => {

@@ -102,8 +102,11 @@ type MachinePicked<Of> =
 /** No machine for a task: none but this one is eligible, and this one fails a requirement, which `reason` gives. */
 export type NoMachine<Of> = { pick: null; reason: string } & Required<LeftOut> & Partial<Of>
 
-/** With --move, for a task to move rather than start: `movedTo` names the machine a move already handed it to. */
-export type Picked = MachinePicked<{ task: DispatchTask; movedTo?: string }>
+/**
+ * With --move, for a task to move rather than start: `movedTo` names the machine a move already handed it to. `parent`
+ * names the parent of a child, as `ledger notes note --task` takes it.
+ */
+export type Picked = MachinePicked<{ task: DispatchTask; parent?: string; movedTo?: string }>
 
 /**
  * `ledger task move --json`: the machine the task left, the one it now names as its host, and the branch it pushed;

@@ -65,6 +65,7 @@ import { keyAndAliases, type Change, type LedgerStore } from './store.js';
 import { checkoutForGo } from './repo-clone.js';
 import { pullAfterMiss } from './sync.js';
 import { pauseForTest } from './wait.js';
+import { holdsTask, startResult } from './start-reservation.js';
 import { childOf, parseThreadAt, type T3Thread } from './parent-thread.js';
 import {
   activeTask,
@@ -1635,10 +1636,11 @@ export function launchedChildren(parent: Task, now: Date): Set<string> {
 /**
  * `ledger tree run <parent>`. Run in a T3 thread, it records that thread, its environment and the main checkout in the
  * parent's Location, so that a retired child wakes this thread. Its running children, by order, are those started and
- * not done, and the ready ones a launched note of the last hour names, which run before they claim their task; it gives
- * the other ready children, as `ledger tree ready` finds them, that "fleetParallel" leaves room for beside those. A task
- * with no child is no parent, and fails with the code not-a-parent; a slug no ledger of the repo has fails with the code
- * no-such-task, so that a caller can tell a new task from one that is no parent.
+ * not done, and the ready ones a launched note of the last hour names or a start reservation holds, which run before
+ * they claim their task; it gives the other ready children, as `ledger tree ready` finds them, that "fleetParallel"
+ * leaves room for beside those. A task with no child is no parent, and fails with the code not-a-parent; a slug no
+ * ledger of the repo has fails with the code no-such-task, so that a caller can tell a new task from one that is no
+ * parent.
  */
 export function treeRun(context: Context, parentName: string): TreeRun {
   const ref = taskRefByKey(context, parentName);
@@ -1653,7 +1655,13 @@ export function treeRun(context: Context, parentName: string): TreeRun {
     });
   }
   const childOf = (chain: Ref[]): Task | undefined => locateChild(tasks, chain[chain.length - 1], chain[chain.length - 2]);
-  const launched = launchedChildren(task, runClock().now());
+  const now = runClock().now();
+  const launched = launchedChildren(task, now);
+  // Read as reserveStart reads it, so a start that its target released early with an expired result is to start again.
+  const isReserved = (child: Task | undefined): boolean => {
+    const start = child?.ledger.location.start;
+    return start !== undefined && holdsTask(start, startResult(context, start), now);
+  };
   const walk: Walk = { blocked: [], running: [] };
   const running: string[] = [];
   const ready: Ref[][] = [];
@@ -1664,7 +1672,7 @@ export function treeRun(context: Context, parentName: string): TreeRun {
   for (const chain of startable(tasks, { task, ref }, walk, [ref], repoKey, mainsHere(context.store, tasks, checkoutsOf(context.cwd, ref.main)))) {
     takeStarted();
     const { slug } = chain[chain.length - 1];
-    if (launched.has(slug)) running.push(slug);
+    if (launched.has(slug) || isReserved(childOf(chain))) running.push(slug);
     else ready.push(chain);
   }
   takeStarted();
