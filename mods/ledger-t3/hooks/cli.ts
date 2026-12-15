@@ -67,12 +67,17 @@ export async function ledgerJson<T>($: EngineInterface, args: string[], timeoutM
 
 /**
  * `ledger task start --json`: a thread it opened on `host`, another start under way there, this session going on in the
- * task's `worktree`, or none for a parent, one question with its options, or why nothing started.
+ * task's `worktree`, or none for a parent, one question with its options, or why nothing started. With `--on` another
+ * machine: the start `start` waits in the mailbox of `host`, or `line`, the start line, is this session's to launch on
+ * `host` over MCP, in its checkout `root` there, or in the folder `clone` makes from `url`, while the start holds the
+ * task until `expires`.
  */
 export type TaskStart =
   | { status: 'started'; slug: string; repo: string; host: string; thread: string }
   | { status: 'starting'; slug: string; repo: string; host: string }
   | { status: 'in-place'; slug: string; repo: string; worktree?: string }
+  | { status: 'requested'; slug: string; repo: string; host: string; start: string; note?: string }
+  | ({ status: 'relay'; slug: string; repo: string; host: string; start: string; expires: string; line: string } & ({ root: string } | { clone: { url: string; folder: string } }))
   | { status: 'asks'; question: string; options: string[] }
   | { status: 'refused'; reason: string }
 

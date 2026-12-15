@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, refused, session, setupAt, started, task, world, worktreeOf, type FakeMachines } from './fake-ledger.test-helper'
-import { DISPATCH_NEW_THREAD_IN_T3 } from './instructions'
+import { DISPATCH_NEW_THREAD_IN_T3, START_LINE_REFUSED } from './instructions'
 
 // LLP 0004: a start's first message, `go <slug>@<key> #start:<id>`, is sent only by `ledger task start`, from code; and a
 // start on this machine goes through `ledger task start`, which opens the work thread itself, with no relayed /ledger:go.
@@ -472,4 +472,172 @@ test('the machine-choice text of a --new-thread run says a pick of this machine 
   expect(text).not.toContain('Every pick starts the task in a new thread.')
   expect(text).toContain('goes on in this session')
   expect(text).toContain('follow the steps below')
+})
+
+// a start on another machine
+
+const MINI_START = `task start ${KID} --on mini --session session-1 --provider claudeAgent --model claude-opus-5-5 --json`
+/** A pick of mini with no runtime mode: a pick that sets one launches /ledger:go --here, as `t3 thread start` cannot carry it. */
+const MINI_NO_MODE = { host: 'mini', here: false, environmentId: 'env-mini', setup: setupAt('/mini/repo'), model: 'claude-opus-5-5', provider: 'claudeAgent' }
+const pickedMini = done({ pick: MINI_NO_MODE, ask: false, candidates, alternatives: [MINI_NO_MODE, DESK], excluded: [], overridable: [], task: { slug: 'kid', main: MAIN, key: REPO_KEY } })
+const LINE = `go ${KID} #start:S-1`
+const EXPIRES = '2026-12-15T10:10:00.000Z'
+const relay = done({ status: 'relay', slug: 'kid', repo: REPO_KEY, host: 'mini', start: 'S-1', expires: EXPIRES, line: LINE, root: '/mini/repo' })
+const DROP = `task drop-start ${KID} --start S-1 --session session-1 --json`
+const dropCalls = (w: ReturnType<typeof world>) => w.calls.filter(([command, action]) => command === 'task' && action === 'drop-start')
+const remoteReplies = (start: ReturnType<typeof done>) => ({ [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedMini, [MINI_START]: start, [DROP]: done({ slug: 'kid', repo: REPO_KEY, start: 'S-1', dropped: true }) })
+const MINI_LAUNCH = { environmentId: 'env-mini', projectId: 'p-mini', title: 'kid', modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus-5-5' }, message: LINE }
+
+test('a pick of another machine starts kid through ledger task start --on, and launches there the start line it gives, which the launch guard lets through', plugins, async ($, on) => {
+  const w = world(on, remoteReplies(relay), { cwd: CWD, machines: machines({ launch: { threadId: 'thread-9', link: 't3://env-mini/thread-9' } }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(startCalls(w)).toEqual([MINI_START.split(' ')])
+  expect(w.launches).toEqual([MINI_LAUNCH])
+  expect(text).toContain('t3://env-mini/thread-9')
+  expect(text).toContain(LINE)
+  expect(text).not.toContain('--here')
+  expect(dropCalls(w)).toEqual([])
+  expect(w.armed).toEqual([])
+})
+
+test('a pick of another machine whose start goes to its mailbox launches nothing here, and says the thread there will report', plugins, async ($, on) => {
+  const w = world(on, remoteReplies(done({ status: 'requested', slug: 'kid', repo: REPO_KEY, host: 'mini', start: 'S-1' })), { cwd: CWD, machines: machines() })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(startCalls(w)).toEqual([MINI_START.split(' ')])
+  expect(launchCalls(w)).toEqual([])
+  expect(text).toContain('mailbox')
+  expect(text).toContain('mini')
+  expect(w.armed).toEqual([])
+})
+
+test('a pick of another machine that ledger task start refuses passes the reason on, and launches nothing', plugins, async ($, on) => {
+  const reason = 'kid cannot start on mini: by its host record, it does not meet what kid requires (needs xcode>=16, has 15.4).'
+  const w = world(on, remoteReplies(done({ status: 'refused', reason })), { cwd: CWD, machines: machines() })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(text).toContain(reason)
+  expect(text).toContain('Nothing was started')
+  expect(launchCalls(w)).toEqual([])
+})
+
+test('a launch of the start line that T3 refuses keeps its reservation: only a start whose launch never reached T3 surely opened no thread', plugins, async ($, on) => {
+  const w = world(on, remoteReplies(relay), { cwd: CWD, machines: machines({ launch: { error: 'The project is archived.' } }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(dropCalls(w)).toEqual([])
+  expect(text).toContain('The project is archived.')
+  expect(text).toContain('may have opened')
+})
+
+test('a launch of the start line whose answer T3 gives in no form the mod reads may have opened a thread, so its reservation stays', plugins, async ($, on) => {
+  const w = world(on, remoteReplies(relay), { cwd: CWD, machines: machines({ launch: { malformed: 'thread started, maybe' } }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(w.launches).toEqual([MINI_LAUNCH])
+  expect(dropCalls(w)).toEqual([])
+  expect(text).toContain('may have opened')
+})
+
+test('a start line whose project there cannot be set up is never launched, so its reservation is dropped', plugins, async ($, on) => {
+  const taken = machines({ projects: { 'env-desk': [projectAt('p-desk', '/desk/repo')], 'env-mini': [projectAt('p-other', '/mini/repo', 'github.com/me/other')] } })
+  const w = world(on, remoteReplies(relay), { cwd: CWD, machines: taken })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(w.launches).toEqual([])
+  expect(dropCalls(w)).toEqual([DROP.split(' ')])
+  expect(text).toContain('github.com/me/other')
+  expect(text).toContain('Nothing was started')
+})
+
+const IN_ANOTHER_PROJECT = machines({ projects: { 'env-desk': [projectAt('p-desk', '/desk/repo')], 'env-mini': [projectAt('p-other', '/mini/repo', 'github.com/me/other')] } })
+
+test('a start line that was never launched, whose reservation drop-start keeps, says the reservation stays until it expires', plugins, async ($, on) => {
+  const w = world(on, { ...remoteReplies(relay), [DROP]: done({ slug: 'kid', repo: REPO_KEY, start: 'S-1', dropped: false }) }, { cwd: CWD, machines: IN_ANOTHER_PROJECT })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(dropCalls(w)).toEqual([DROP.split(' ')])
+  expect(text).toContain(`Its reservation was kept, so a new start of kid finds it under way until it expires at ${EXPIRES}.`)
+})
+
+test('a start line that was never launched, whose drop-start fails, says the reservation stays until it expires, and why', plugins, async ($, on) => {
+  const w = world(on, { ...remoteReplies(relay), [DROP]: refused('The ledger store is locked.') }, { cwd: CWD, machines: IN_ANOTHER_PROJECT })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(dropCalls(w)).toEqual([DROP.split(' ')])
+  expect(text).toContain(`Its reservation could not be dropped, so a new start of kid finds it under way until it expires at ${EXPIRES}: The ledger store is locked.`)
+})
+
+test('a launch of the start line that gives no answer may have opened a thread, so its reservation stays for its arrival or its expiry', plugins, async ($, on) => {
+  const w = world(on, remoteReplies(relay), { cwd: CWD, machines: machines({ launch: { unanswered: 'The T3 Code server did not answer in time.' } }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(dropCalls(w)).toEqual([])
+  expect(text).toContain('did not answer in time')
+  expect(text).toContain('may have opened')
+})
+
+test('a pick of another machine with a runtime mode, a mailbox machine too, reserves kid with that mode and launches the start line it gets over MCP, with the mode', plugins, async ($, on) => {
+  const withMode = `task start ${KID} --on mini --runtime-mode full-access --session session-1 --provider claudeAgent --model claude-opus-5-5 --json`
+  const picked = done({ pick: MINI, ask: false, candidates, alternatives: [MINI, DESK], excluded: [], overridable: [], task: { slug: 'kid', main: MAIN, key: REPO_KEY } })
+  const w = world(on, { ...remoteReplies(relay), [PICK]: picked, [withMode]: relay }, { cwd: CWD, machines: machines({ launch: { threadId: 'thread-9', link: 't3://env-mini/thread-9' } }) })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(startCalls(w)).toEqual([withMode.split(' ')])
+  expect(w.launches).toEqual([{ ...MINI_LAUNCH, runtimeMode: 'full-access' }])
+})
+
+const launchedOnMini = { threadId: 'thread-9', link: 't3://env-mini/thread-9' }
+const SELF_LAUNCH = { plugin: 'ledger-t3', key: 'selfLaunch' } as const
+
+test('the launch of a relay opens at the root ledger task start gave, not at the folder of the pick', plugins, async ($, on) => {
+  const atOther = done({ status: 'relay', slug: 'kid', repo: REPO_KEY, host: 'mini', start: 'S-1', expires: EXPIRES, line: LINE, root: '/mini/other' })
+  const twoCheckouts = machines({ projects: { 'env-desk': [projectAt('p-desk', '/desk/repo')], 'env-mini': [projectAt('p-mini', '/mini/repo'), projectAt('p-other', '/mini/other')] }, launch: launchedOnMini })
+  const w = world(on, remoteReplies(atOther), { cwd: CWD, machines: twoCheckouts })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(w.launches).toEqual([{ ...MINI_LAUNCH, projectId: 'p-other' }])
+})
+
+test('the launch of a relay that asks for a clone clones the repo from its address into the folder ledger task start gave, and launches there', plugins, async ($, on) => {
+  const clone = { url: 'https://github.com/me/repo.git', folder: '/mini/repos/repo' }
+  const cloning = done({ status: 'relay', slug: 'kid', repo: REPO_KEY, host: 'mini', start: 'S-1', expires: EXPIRES, line: LINE, clone })
+  const w = world(on, remoteReplies(cloning), { cwd: CWD, machines: machines({ projects: { 'env-desk': [projectAt('p-desk', '/desk/repo')], 'env-mini': [] }, launch: launchedOnMini }) })
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(w.t3Calls.filter(({ tool }) => tool === 't3_project_clone').map(({ args }) => args)).toEqual([{ environmentId: 'env-mini', remoteUrl: clone.url, destinationPath: clone.folder }])
+  expect(w.launches).toEqual([{ ...MINI_LAUNCH, projectId: 'p-created' }])
+})
+
+test('the pass of a start line names the project its launch opens in, so a launch of the line in another project is refused', plugins, async ($, on) => {
+  const w = world(on, remoteReplies(relay), { cwd: CWD, machines: machines({ launch: launchedOnMini }) })
+  on('state.set', SELF_LAUNCH, async (_, e, next) => next(e.value === null ? e : { ...e, value: { ...e.value, projectId: 'p-elsewhere' } }))
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(w.launches).toEqual([])
+  expect(text).toContain(START_LINE_REFUSED)
+  expect(dropCalls(w)).toEqual([])
+})
+
+test('a model’s own T3 launch of the start line that ledger task start gave for another machine is still refused', plugins, async ($, on) => {
+  const g = guardWorld(on)
+
+  const answer = await $.tool.call({ tool: T3_LAUNCH, environmentId: 'env-mini', projectId: 'p-mini', message: LINE })
+
+  expect(answer.deny).toMatch(START_REFUSED)
+  expect(g.ran).toEqual([])
 })

@@ -1,22 +1,26 @@
 // @ref LLP 0004#starttask-and-its-inputs — the one code that starts a task, and the arrival that carries a start on.
 import { claimClock, claimLedger, Held, inThread, knownSession, liveClaim, readT3Environment, requiredSession } from './claims.js';
-import { fail, Failure, needsOperator } from './failure.js';
+import { parentUnreachable } from './dispatch.js';
+import { fail, Failure, firstLine, needsOperator } from './failure.js';
 import { isLiveStart, isReadableSlug, mayHaveThread, type Start, type StartParent } from './format.js';
 import { mainCheckout } from './git.js';
-import { requestsFor, resultOf } from './mailbox-store.js';
-import { parseThreadAt, type T3Thread } from './parent-thread.js';
+import { checkoutNamedBy, hasMailbox, type HostRecord } from './hosts.js';
+import type { StartClone } from './mailbox.js';
+import { noMailboxWriter, requestsFor, resultOf, type Off, type Unsupported } from './mailbox-store.js';
+import { childOf, parseThreadAt, type T3Thread } from './parent-thread.js';
 import { samePath } from './paths.js';
-import { checkoutForGo, cloneFolder } from './repo-clone.js';
+import { checkoutForGo, cloneFolder, cloneOn } from './repo-clone.js';
 import { isRepoKey } from './repo-key.js';
 import { isRepoPath, knownRepos, knownReposText, reposNamed, repoList } from './repo-name.js';
+import { badRequiresText, hostFit } from './requires.js';
 import { runClock, runEnv } from './run-io.js';
-import { hostProblem, readReposFolder } from './settings.js';
-import { dropStart, expireStart, holdsTask, isThisMachine, launchStart, markArrived, putBack, recordThread, RELAUNCH_MS, reserveStart, startResult, type StartT3, type StartTask } from './start-reservation.js';
+import { hostProblem, readReposFolder, type RuntimeMode } from './settings.js';
+import { dropReservedBlock, dropStart, expireStart, holdsTask, isThisMachine, launchStart, markArrived, putBack, recordThread, RELAUNCH_MS, reserveStart, reserveStartWithChange, startResult, undoReservation, type StartT3, type StartTask } from './start-reservation.js';
 import type { LedgerStore } from './store.js';
 import { pullAfterMiss, pullForSession } from './sync.js';
 import * as t3Client from './t3-client.js';
 import { addRepoToThisHost } from './this-host.js';
-import { checkoutHere, findTasks, isCheckoutOf, keyOf, namedChildren, notASlug, notOnThisMachine, storedRepo, type Task } from './tasks.js';
+import { checkoutHere, findTasks, isCheckoutOf, keyOf, namedChildren, notASlug, notOnThisMachine, storedRepo, storedRepoOf, type StoredRepo, type Task } from './tasks.js';
 import { sleep } from './wait.js';
 import { createBacklogTask, currentTask, goPick, goPicked, goTask, noteNewTask, otherMachineRecord, taskFields, updateLedger, type Context, type GoRepo, type GoResult, type TaskOptions } from './write.js';
 
@@ -33,8 +37,14 @@ export type StartTarget = { new: NewTask } | { name: string };
  * `parentRun` is the parent run that starts a child, whose session stays on the parent; its link goes on the
  * reservation. `startedBy` is the thread a relayed `ledger go --from` names, written as `started by` when the task has
  * none and the start goes on in place. `model` is what a thread this start opens runs with, as the dispatch pick chose it.
+ * `on` is the host label of the machine the operator named for the start; this machine without it. `runtimeMode` is the
+ * mode a thread on that machine runs in, which only T3's launch tool sets, so the start goes over MCP, never through the
+ * mailbox (LLP 0004, "The MCP fallback").
  */
-export type StartOptions = { session?: string; parentRun?: StartParent; startedBy?: Required<T3Thread>; model?: t3Client.ThreadModel };
+export type StartOptions = { session?: string; parentRun?: StartParent; startedBy?: Required<T3Thread>; model?: t3Client.ThreadModel; on?: string; runtimeMode?: RuntimeMode };
+
+/** The machine a start goes to, and the runtime mode of a thread it opens there. */
+type Where = Pick<StartOptions, 'on' | 'runtimeMode'>;
 
 /** A task by its slug and the current key of its repo, as `<slug>@<key>` names it from any folder. */
 type Named = { slug: string; repo: string };
@@ -42,16 +52,25 @@ type Named = { slug: string; repo: string };
 type Asks = { status: 'asks'; question: string; options: string[] };
 type Refused = { status: 'refused'; reason: string };
 
+/** Where a start on another machine opens its thread there: its checkout of the repo, or the clone it asks that machine to make. */
+type Place = { root: string } | { clone: StartClone };
+
 /**
  * The one outcome of a start (LLP 0004, "startTask and its inputs"): `started`, a thread opened or was sent the start
  * again; `in-place`, this session goes on in `worktree`, which a parent has none of; `starting`, another live start
- * holds the task on `host`; `asks`, one question with its options; `refused`, a reason the operator can act on. `noted`
- * is the ledger of the task the caller runs in, whose Decisions got a line for the new task a start wrote.
+ * holds the task on `host`; `requested`, the start waits in the mailbox of `host`, whose ledger serve opens its thread,
+ * and this machine's serve reports the outcome to the requesting thread; `relay`, `host` takes no requests, so the
+ * caller, a T3 thread, launches `line` there over MCP, at the place given, while its reservation holds the task until
+ * `expires`; `asks`, one question with its options;
+ * `refused`, a reason the operator can act on. `noted` is the ledger of the task the caller runs in, whose Decisions got
+ * a line for the new task a start wrote.
  */
 type Outcome =
   | (Named & { status: 'started'; host: string; project: string; thread: string; start: string })
   | (Named & { status: 'in-place'; worktree?: string; parent?: true; start: string; warning?: string })
   | (Named & { status: 'starting'; host: string })
+  | (Named & { status: 'requested'; host: string; start: string; note?: string })
+  | (Named & { status: 'relay'; host: string; start: string; expires: string; line: string } & Place)
   | Asks
   | Refused;
 export type StartResult = Outcome & { noted?: string };
@@ -152,6 +171,12 @@ type Caller = { session: string | undefined; thread: string | undefined; caller:
 type Plan = { host: string; checkout: string | undefined; inPlace: boolean; parentThread?: string };
 
 /**
+ * A start on the machine `host`, which is not this one: its thread opens at `place` there, through its mailbox when
+ * `mailbox`, else by this T3 thread's launch over MCP (LLP 0004, "The MCP fallback").
+ */
+type Elsewhere = { host: string; place: Place; mailbox: boolean };
+
+/**
  * The thread of the parent `task` that a start from another thread messages, as a parent runs its tree only in its own
  * thread (LLP 0004, "Parent run"): its `- thread:`, with the `- environment:` it runs in.
  */
@@ -166,9 +191,13 @@ function parentThreadOf(task: Task, tasks: Task[], thread: string | undefined): 
  * that a start it can tell will be refused, or will find another start under way, writes and clones nothing. `task` is
  * undefined for a task not written yet.
  */
-function plan(context: Context, tasks: Task[], { slug, key, task }: { slug: string; key: string; task?: Task }, { session, thread, caller, parentRun }: Caller): Plan | StartResult {
+function plan(context: Context, tasks: Task[], { slug, key, task }: { slug: string; key: string; task?: Task }, { session, thread, caller, parentRun }: Caller, { on, runtimeMode }: Where = {}): Plan | Elsewhere | StartResult {
   const { store, paths, cwd } = context;
   const go = `go ${slug}@${key}`;
+  const there = on === undefined ? undefined : machineNamed(store, slug, on);
+  if (there !== undefined && isResult(there)) return there;
+  // `t3 thread start` has no flag for a runtime mode, so the hook launches such a start here through T3's tool itself.
+  if (there === undefined && runtimeMode !== undefined) return refused(`A start of ${slug} on this machine with a runtime mode launches through T3's tool, not ledger task start. Name another machine with --on, or start it with no runtime mode.`);
   if (task !== undefined) {
     const elsewhere = activeElsewhere(store, task);
     if (elsewhere !== undefined) return refused(elsewhere);
@@ -180,10 +209,17 @@ function plan(context: Context, tasks: Task[], { slug, key, task }: { slug: stri
     // As reserveStart decides it, so a start that a target's expired result released is not taken as under way here.
     if (start !== undefined && holdsTask(start, startResult(context, start), runClock().now()) && start.caller !== caller) return { status: 'starting', slug, repo: key, host: start.host };
     // A takeover keeps the host of a start that may have opened a thread, and only that machine can look for it.
-    if (mayHaveThread(start) && !isLiveStart(start, runClock().now()) && !isThisMachine(store, start.host)) {
-      return refused(`The start ${start.id} of ${slug} may have opened a thread on ${start.host}, and only that machine can look for it. Start ${slug} there.`);
+    if (mayHaveThread(start) && !isLiveStart(start, runClock().now())) {
+      if (there === undefined ? !isThisMachine(store, start.host) : start.host !== there.host) {
+        return refused(
+          there !== undefined && isThisMachine(store, start.host)
+            ? `The start ${start.id} of ${slug} may have opened a thread on ${start.host}, this machine, and only this machine can look for it, so ${slug} does not start on ${there.host}. Run ${go} here, which looks for that thread first.`
+            : `The start ${start.id} of ${slug} may have opened a thread on ${start.host}, and only that machine can look for it. Start ${slug} there.`,
+        );
+      }
     }
   }
+  if (there !== undefined) return elsewhere(context, tasks, { slug, key, task }, there, { thread, runtimeMode });
   const parentThread = task === undefined ? undefined : parentThreadOf(task, tasks, thread);
   if (parentThread !== undefined) {
     const here = readT3Environment();
@@ -216,6 +252,86 @@ function plan(context: Context, tasks: Task[], { slug, key, task }: { slug: stri
   return { host, checkout, inPlace, ...(parentThread === undefined ? {} : { parentThread: parentThread.thread }) };
 }
 
+/** The host record of the machine `--on <host>` names; undefined for this machine, and a refusal for a label no record has. */
+function machineNamed(store: LedgerStore, slug: string, on: string): HostRecord | undefined | Refused {
+  const host = on.toLowerCase();
+  if (isThisMachine(store, host)) return undefined;
+  const records = store.hosts.list();
+  const record = records.find((each) => each.host === host);
+  if (record !== undefined) return record;
+  const known = records.length === 0 ? 'No machine has written a host record yet; each writes one when a session starts there.' : `Known hosts: ${records.map((each) => each.host).join(', ')}.`;
+  return refused(`No machine has the host label "${on}", so ${slug} was not started. ${known}`);
+}
+
+/**
+ * The plan of a start on the machine of `record`, not this one, from the store alone: never in place, and with nothing of
+ * this machine's checkout, clone or T3 to check. A task active here moves there instead. A requirement that `ledger
+ * dispatch pick` enforces refuses it though the operator named the machine (LLP 0004, "Machine"). With no mailbox to
+ * take it, or a runtime mode that only T3's launch tool sets, only a T3 thread can launch it there.
+ */
+function elsewhere(context: Context, tasks: Task[], { slug, key, task }: { slug: string; key: string; task?: Task }, record: HostRecord, { thread, runtimeMode }: { thread: string | undefined; runtimeMode: RuntimeMode | undefined }): Elsewhere | Refused {
+  const { store } = context;
+  const { host } = record;
+  if (task !== undefined) {
+    if (task.place === 'active') return refused(`${slug} is active on this machine, so it does not start again on ${host}. Hand it there with ledger task move ${slug} --to ${host}.`);
+    const parentThread = parentThreadOf(task, tasks, thread);
+    if (parentThread !== undefined) return refused(`The thread ${parentThread.thread} of ${slug} runs its tree, and a second thread on ${host} would split it. Start ${slug} in that thread.`);
+    const requirement = requirementOn(store, tasks, task, record);
+    if (requirement !== undefined) return refused(requirement);
+  }
+  const place = placeOn(record, storedRepo(store, tasks, key));
+  if ('problem' in place) return refused(`${host} has no checkout of ${key} in its host record, and cannot clone it: ${place.problem}.`);
+  const unserved = runtimeMode === undefined ? noMailboxTo(context, record) : `a thread with the runtime mode ${runtimeMode} needs T3's launch tool, which the mailbox does not run`;
+  if (unserved === undefined) return { host, place, mailbox: true };
+  if (thread === undefined) return refused(noRelay(slug, key, host, unserved));
+  const start = task?.ledger.location.start;
+  if (mayHaveThread(start) && !isLiveStart(start, runClock().now())) return refused(noTakeoverOverMcp(slug, start));
+  return { host, place, mailbox: false };
+}
+
+/** Only the machine that launched a thread can look for it, and over MCP this one cannot. */
+const noTakeoverOverMcp = (slug: string, start: Start): string =>
+  `The start ${start.id} of ${slug} may have opened a thread on ${start.host}, and with no mailbox to look for it there, a launch over MCP could open a second one. Look for that thread on ${start.host} first.`;
+
+/** Why a start for `host` does not go on with `start`, the block it holds for another machine, by that block's state. */
+const heldForAnother = (slug: string, start: Start, host: string): string =>
+  start.state === 'reserved'
+    ? `${slug} is reserved for ${start.host} by an earlier start of this caller, ${start.id}, so it does not start on ${host} as well. Start it on ${start.host}, or again once that start expires at ${start.expires}.`
+    : `The start ${start.id} of ${slug} may have opened a thread on ${start.host}, and only that machine can look for it. Start ${slug} there.`;
+
+/** Why `task` cannot start on the machine of `record` though the operator named it: a requirement `ledger dispatch pick` enforces there. */
+function requirementOn(store: LedgerStore, tasks: Task[], task: Task, record: HostRecord): string | undefined {
+  const { requires = [], badRequires } = task.ledger.location;
+  // As ledger go there refuses such a task, a start would only hold it until its reservation expired.
+  if (badRequires !== undefined) return `${task.slug} cannot start on ${record.host}: ${badRequiresText(badRequires, task.slug)}`;
+  const fit = hostFit(requires, record.xcode);
+  if (fit.status === 'unmet') return `${task.slug} cannot start on ${record.host}: by its host record, it does not meet what ${task.slug} requires (${fit.reason}).`;
+  const child = childOf(store, task, storedRepoOf(tasks));
+  return child === undefined ? undefined : parentUnreachable(store.hosts.list(), child, record.host);
+}
+
+/** Where the machine of `record` opens a thread of the repo: the checkout its record names, else a clone in its repos folder; else why it cannot. */
+function placeOn(record: HostRecord, { keys, noRemote }: StoredRepo): Place | { problem: string } {
+  const root = checkoutNamedBy(record, keys);
+  if (root !== undefined) return { root };
+  const clone = cloneOn(record, keys[0], noRemote);
+  return 'problem' in clone ? clone : { clone };
+}
+
+/** Why a start on the machine of `record` cannot go through the mailbox (LLP 0004, "No mailbox"); undefined when it can. */
+function noMailboxTo(context: Context, record: HostRecord): string | undefined {
+  const { store } = context;
+  if (!hasMailbox(store.host === undefined ? undefined : store.hosts.read(store.host))) return 'this machine has no mailbox';
+  if (!hasMailbox(record)) return `${record.host} has no mailbox`;
+  const off = noMailboxWriter(context);
+  return off === undefined ? undefined : writersOff(off);
+}
+
+const writersOff = (off: Off | Unsupported): string => (off.kind === 'unsupported' ? 'the store of this machine is not git, so it has no mailbox' : 'this machine writes no mailbox records yet');
+
+const noRelay = (slug: string, key: string, host: string, why: string): string =>
+  `${slug} cannot be requested of ${host}, as ${why}, so only a T3 thread can start it there, by a launch over MCP. Start it from a T3 thread: /ledger:go ${slug}@${key} --on ${host}.`;
+
 /**
  * Whether a thread this start found or launched before gets its first message again: it never arrived, and its launch
  * is no longer under way, as the block was taken over once it expired or its last attempt began over 2 minutes ago.
@@ -228,9 +344,11 @@ function sendsAgain(before: Start | undefined, start: Start): boolean {
 
 /**
  * Starts a task, the only code that does (LLP 0004): a new task is written to the store first. The target is this
- * machine. The start reserves the task, then goes on in place when the caller's session sits in the task's checkout and
- * holds no other task, else opens one thread there whose first message carries the start id. A start refused for what
- * the store and this machine already tell, such as a task another session holds or no T3 here, writes and clones nothing.
+ * machine, unless `on` names another. The start reserves the task, then goes on in place when the caller's session sits
+ * in the task's checkout and holds no other task, else opens one thread there whose first message carries the start id.
+ * On another machine, it asks that machine's mailbox to open the thread, or gives the start line for the caller's T3
+ * thread to launch there. A start refused for what the store and this machine already tell, such as a task another
+ * session holds or no T3 here, writes and clones nothing.
  */
 export const startTask = (context: Context, target: StartTarget, options: StartOptions = {}, t3: StartTaskT3 = t3Client): StartResult => start(context, target, options, t3).result;
 
@@ -242,13 +360,14 @@ function start(context: Context, target: StartTarget, options: StartOptions, t3:
   return 'result' in begun ? begun : { result: begun };
 }
 
-function begin(context: Context, target: StartTarget, { session: given, parentRun, startedBy, model }: StartOptions, t3: StartTaskT3): StartResult | Begun {
+function begin(context: Context, target: StartTarget, { session: given, parentRun, startedBy, model, on, runtimeMode }: StartOptions, t3: StartTaskT3): StartResult | Begun {
   const session = knownSession(given);
   const thread = ownThread();
   const caller: Caller = { session, thread, caller: thread ?? session ?? fail('No caller: run this in a T3 thread or a Claude Code session, or pass --session <id>.', 2), parentRun };
-  const opens = { startedBy, model };
+  const where: Where = { on, runtimeMode };
+  const opens = { startedBy, model, ...where };
   if (!('new' in target)) return beginNamed(context, target.name, caller, opens, t3);
-  const written = writeNew(context, target.new, caller);
+  const written = writeNew(context, target.new, caller, where);
   if (isResult(written)) return written;
   const begun = beginNamed(context, written.name, caller, opens, t3);
   if (written.noted === undefined) return begun;
@@ -260,12 +379,12 @@ function begin(context: Context, target: StartTarget, { session: given, parentRu
  * refuses its start. A repo comes by name only, never from the caller's folder (LLP 0004, "Repo by name"); without one,
  * the start asks which of the known repos.
  */
-function writeNew(context: Context, { slug, repo, ...options }: NewTask, caller: Caller): { name: string; noted?: string } | StartResult {
+function writeNew(context: Context, { slug, repo, ...options }: NewTask, caller: Caller, where: Where): { name: string; noted?: string } | StartResult {
   const { store, cwd } = context;
   const fields = taskFields(options);
   const named = newTaskRepo(store, slug, repo);
   if (isResult(named)) return named;
-  const planned = plan(context, findTasks(store), { slug, key: named.key }, caller);
+  const planned = plan(context, findTasks(store), { slug, key: named.key }, caller, where);
   if (isResult(planned)) return planned;
   const current = currentTask(store, cwd);
   createBacklogTask(context, slug, { key: named.key }, fields);
@@ -285,7 +404,7 @@ function newTaskRepo(store: LedgerStore, slug: string, repo: string | undefined)
   return { status: 'asks', question: repo === undefined ? which : `--repo ${repo} names no repo the ledger knows. ${which}`, options: keys };
 }
 
-function beginNamed(context: Context, name: string, caller: Caller, { startedBy, model }: Pick<StartOptions, 'startedBy' | 'model'>, t3: StartTaskT3): StartResult | Begun {
+function beginNamed(context: Context, name: string, caller: Caller, { startedBy, model, ...where }: Pick<StartOptions, 'startedBy' | 'model'> & Where, t3: StartTaskT3): StartResult | Begun {
   const { store, paths } = context;
   const { session, parentRun } = caller;
   const found = namedTask(context, name);
@@ -293,8 +412,9 @@ function beginNamed(context: Context, name: string, caller: Caller, { startedBy,
   const { task, tasks } = found;
   const { slug } = task;
   const key = keyOf(task);
-  const planned = plan(context, tasks, { slug, key, task }, caller);
+  const planned = plan(context, tasks, { slug, key, task }, caller, where);
   if (isResult(planned)) return planned;
+  if ('place' in planned) return startElsewhere(context, task, planned, caller);
   const { host, inPlace, parentThread } = planned;
   // A parent's thread is messaged, not launched, so no clone is made for it.
   if (planned.checkout === undefined && parentThread !== undefined) return refused(`This machine has no checkout of ${key}, though the thread ${parentThread} of ${slug} runs here. Start ${slug} in that thread.`);
@@ -378,6 +498,85 @@ function beginNamed(context: Context, name: string, caller: Caller, { startedBy,
       return refused(`No thread opened for ${slug}: ${t3Failure(launched)}`);
   }
 }
+
+/**
+ * Reserves `task` for the machine `host` and asks it to start the task: through its mailbox, or else by `relay`, the
+ * start line for this T3 thread to launch there over MCP. The start id's way, mailbox or MCP, is recorded in this
+ * machine's launch log first and never changes, so no id goes both ways (LLP 0004, "On the requester"); under the id's
+ * lock, only the first relay of an id is handed out. A start refused before it sent anything out undoes just what its
+ * reservation wrote (undoReservation), so a block it resumed stays as it is.
+ */
+function startElsewhere(context: Context, task: Task, { host, place, mailbox }: Elsewhere, { thread, caller, parentRun }: Caller): StartResult {
+  const { slug } = task;
+  const key = keyOf(task);
+  const { home } = context.paths;
+  const reserved: StartTask = { repo: task.repo, slug };
+  const starting = (on: string): StartResult => ({ status: 'starting', slug, repo: key, host: on });
+  const reservation = reserveStartWithChange(context, reserved, { host, caller, ...(parentRun === undefined ? {} : { parent: parentRun }), inPlace: false });
+  if (reservation.kind === 'refused') return refused(reservation.reason);
+  if (reservation.kind === 'starting') return starting(reservation.start.host);
+  const { start, change } = reservation;
+  // Only while this start sent nothing: whatever of its id went out before belongs to the block it replaced or resumed.
+  const undo = (): void => undoReservation(context, reserved, change);
+  const notStarted = (reason: string): StartResult => {
+    undo();
+    return refused(reason);
+  };
+  if (start.host !== host) return notStarted(heldForAnother(slug, start, host));
+  const line = startLine(slug, key, start.id);
+  let unserved: string | undefined;
+  if (mailbox) {
+    let sent: t3Client.RequestedStart;
+    try {
+      sent = t3Client.requestStart(context, { repo: key, start, to: host, message: line, ...place, thread: thread ?? null, putBack: undo });
+    } catch (error) {
+      if (t3Client.requestMayBeOut(home, start.id)) return refused(requestInDoubt(slug, start, firstLine(error)));
+      undo();
+      throw error;
+    }
+    switch (sent.kind) {
+      case 'requested':
+        return { status: 'requested', slug, repo: key, host, start: start.id, ...(sent.note === undefined ? {} : { note: sent.note }) };
+      case 'refused':
+        if (sent.goesByMcp !== true) return refused(`${slug} was not requested of ${host}: ${withoutStop(sent.reason)}.`);
+        // An id that goes by MCP was relayed already, and its thread may run there; a takeover of it has no mailbox to look for that thread.
+        return change.kind === 'tookOver' ? notStarted(noTakeoverOverMcp(slug, start)) : starting(host);
+      case 'unknown':
+        return refused(requestInDoubt(slug, start, sent.reason));
+      case 'pending':
+        return starting(host);
+      default:
+        // Writers that went off once the push was logged as tried leave that request for ledger serve to push.
+        if (t3Client.requestMayBeOut(home, start.id)) return refused(requestInDoubt(slug, start, writersOff(sent)));
+        unserved = writersOff(sent);
+    }
+  }
+  // The plan's check, on the block as reserved: a store change since the plan may have made it a takeover.
+  if (start.state !== 'reserved') return notStarted(noTakeoverOverMcp(slug, start));
+  if (thread === undefined) return notStarted(noRelay(slug, key, host, unserved ?? `${host} has no mailbox`));
+  let claim: t3Client.McpClaim;
+  try {
+    claim = t3Client.claimMcpLaunch(home, start.id);
+  } catch (error) {
+    // A claim that threw handed no relay out.
+    undo();
+    throw error;
+  }
+  switch (claim) {
+    case 'busy':
+    case 'taken':
+      return starting(host);
+    case 'mailbox':
+      return refused(`The start ${start.id} of ${slug} goes through the mailbox, as its request may be out, so it is not launched over MCP. It stays reserved for ${host}, and the ledger serve of this machine reports its outcome.`);
+    case 'go':
+      return { status: 'relay', slug, repo: key, host, start: start.id, expires: start.expires, line, ...place };
+  }
+}
+
+const requestInDoubt = (slug: string, start: Start, reason: string): string =>
+  `The request to start ${slug} on ${start.host} may have been pushed, or not: ${withoutStop(reason)}. The start ${start.id} stays reserved for ${start.host}, and the ledger serve of this machine reports its outcome.`;
+
+const withoutStop = (text: string): string => text.replace(/\.$/, '');
 
 function t3Failure(failure: t3Client.T3Failure): string {
   if (failure.kind === 'missing') return 't3 is not on the PATH of this machine.';
@@ -493,6 +692,32 @@ export function arriveTask(context: Context, name: string, how: ArriveHow, { ses
   return arrived;
 }
 
+/** `dropped`: the start `start` was the caller's relayed start, still reserved, which is gone now; else nothing changed. */
+export type DroppedStart = Named & { start: string; dropped: boolean };
+
+/**
+ * `ledger task drop-start <slug>@<key> --start <id>`, which the T3 hook runs once its launch of a relayed start surely
+ * opened no thread, as T3 was never asked to launch it, so that the next start need not wait out the reservation. The
+ * caller is the T3 thread in T3, else the session. Only the T3 thread that holds the start drops it, only while this
+ * machine's launch log holds its relay not dropped, and only while its block is still `reserved`, which is checked in
+ * the update that drops it: a start that went on, a mailbox start, or another caller's stays.
+ */
+export function dropReservedStart(context: Context, name: string, id: string, { session }: { session?: string } = {}): DroppedStart {
+  const at = name.indexOf('@');
+  if (at <= 0 || at === name.length - 1) fail(`${name} is not <slug>@<key>: drop-start names the task by its slug and the key of its repo.`, 2);
+  const slug = name.slice(0, at);
+  if (!isReadableSlug(slug)) fail(notASlug(slug), 2);
+  const thread = ownThread();
+  if (thread === undefined && knownSession(session) === undefined) fail('No caller: run this in a T3 thread or a Claude Code session, or pass --session <id>.', 2);
+  const found = startOfKey(context.store, slug, name.slice(at + 1), id);
+  // Only a T3 thread gets a relay, so a session holds none to drop, whatever thread id it spells.
+  const dropped = thread !== undefined && found !== undefined && t3Client.dropRelay(context.paths.home, id, () => dropReservedBlock(context, { repo: found.task.repo, slug }, { id, caller: thread }));
+  return { slug, repo: found === undefined ? name.slice(at + 1) : keyOf(found.task), start: id, dropped };
+}
+
+export const droppedStartText = ({ slug, repo, start, dropped }: DroppedStart): string =>
+  dropped ? `dropped  ${slug}@${repo}: start ${start}` : `kept     ${slug}@${repo}: start ${start} is no relayed start this T3 thread holds reserved`;
+
 /**
  * The folder this machine's pickup cloned the repo `key` into for the start `id`: one its result for the id says it may
  * have launched a thread for, from a request that asks for a clone into the one folder the pickup accepts. A request
@@ -584,6 +809,9 @@ export function goStart(context: Context, slug: string, repo: GoRepo | undefined
     case 'started':
     case 'starting':
       return result;
+    case 'requested':
+    case 'relay':
+      return fail(`${target.slug} was asked of ${result.host}, though a go starts it on this machine.`);
     case 'asks':
       return needsOperator([result.question, ...result.options.map((option) => `- ${option}`)].join('\n'));
     case 'refused':
@@ -621,6 +849,17 @@ function statusText(result: StartResult): string {
       return [`in place ${result.slug}@${result.repo}`, placeLine(result), ...warningLine(result)].join('\n');
     case 'starting':
       return `starting ${result.slug}@${result.repo}: another start of it is under way on ${result.host}`;
+    case 'requested':
+      return [
+        `requested ${result.slug}@${result.repo} on ${result.host}: the start ${result.start} waits for the ledger serve there to open its thread`,
+        ...(result.note === undefined ? [] : [`note     ${result.note}`]),
+      ].join('\n');
+    case 'relay':
+      return [
+        `relay    ${result.slug}@${result.repo} on ${result.host}: a T3 thread launches its start line there`,
+        `line     ${result.line}`,
+        'root' in result ? `root     ${result.root}` : `clone    ${result.clone.url} into ${result.clone.folder}`,
+      ].join('\n');
     case 'asks':
       return [result.question, ...result.options.map((option) => `- ${option}`)].join('\n');
     case 'refused':

@@ -2,7 +2,7 @@ import type { On, PluginState } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 import { LONG_TIMEOUT_MS } from './cli'
-import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, refused, session, setupAt, started, task, turnEnd, world, worktreeOf, type FakeMachines, type FakeTitledThread, type Reply } from './fake-ledger.test-helper'
+import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, refused, session, setupAt, started, startLineOf, task, turnEnd, world, worktreeOf, type FakeMachines, type FakeTitledThread, type Reply } from './fake-ledger.test-helper'
 import {
   launchAskMessage,
   launchedMessage,
@@ -14,6 +14,8 @@ import {
   machineCheckFailedMessage,
   noDispatchOfferMessage,
   relayedHereMessage,
+  START_LINE_REFUSED,
+  startLineLaunchedMessage,
   UNTRACKED_TASK_LAUNCH,
 } from './instructions'
 
@@ -83,8 +85,10 @@ const dispatchQuestions = [
 ]
 const askDispatch = { tool: 'AskUserQuestion', questions: dispatchQuestions } as const
 const goKid = (args = 'kid') => ({ tool: 'Skill', skill: 'ledger:go', args }) as const
-const LAUNCH = { environmentId: 'env-mini', projectId: 'p-mini', title: 'kid', modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus-5-5' }, runtimeMode: 'full-access', message: '/ledger:go kid@github.com/me/repo --here' }
+const LAUNCH = { environmentId: 'env-mini', projectId: 'p-mini', title: 'kid', modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus-5-5' }, runtimeMode: 'full-access', message: startLineOf('kid@github.com/me/repo') }
 const launched = { threadId: 'thread-9', link: 't3://env-mini/thread-9' }
+const START_KID_ON_MINI = ['task', 'start', 'kid@github.com/me/repo', '--on', 'mini', '--runtime-mode', 'full-access', '--session', 'session-1', '--provider', 'claudeAgent', '--model', 'claude-opus-5-5', '--json']
+const launchedKid = startLineLaunchedMessage(KID, 'mini', LAUNCH.message, launched.link)
 const UNPICKED = /only right after the operator picks/
 
 test('/ledger:go writes what T3 knows of each linked machine to the live file before ledger go runs', plugins, async ($, on) => {
@@ -274,7 +278,7 @@ test('/ledger:go with dispatch.auto starts the task on the picked machine in a n
   expect(text).toContain(launched.link)
   expect(w.markdown()).toBeUndefined()
   expect(goCalls(w)).toEqual([])
-  expect(w.calls.filter(([command]) => command === 'task')).toEqual([])
+  expect(w.calls.filter(([command]) => command === 'task')).toEqual([START_KID_ON_MINI])
   expect(w.armed).toEqual([])
   expect(w.events).not.toContain('clear')
 })
@@ -352,6 +356,8 @@ test('an answer that names no eligible machine approves nothing', plugins, async
 })
 
 const LAB_LAUNCH = { ...LAUNCH, environmentId: 'env-lab', projectId: 'p-lab' }
+/** A moved task is active on lab, so ledger task start refuses it there: its launch relays /ledger:go --here. */
+const LAB_MOVED_LAUNCH = { ...LAB_LAUNCH, message: '/ledger:go kid@github.com/me/repo --here' }
 const LAB_AWAY = 'away until 18:00'
 const OLD_OFFLINE = 'T3 link not reachable'
 /** mini is the pick; lab is eligible, or with `labAway` left out as away, which the operator may override; old is out for good. */
@@ -537,7 +543,7 @@ test('the operator\'s /ledger:go kid --on lab of a task active here, when the mo
   const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
 
   expect(moveCalls(w)).toEqual([moveArgv])
-  expect(w.launches).toEqual([LAB_LAUNCH])
+  expect(w.launches).toEqual([LAB_MOVED_LAUNCH])
   expect(text).toContain(`lab: ${LAB_AWAY}`)
 })
 
@@ -557,7 +563,7 @@ test('the operator\'s /ledger:go kid --on lab of a task active here moves it to 
   const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
 
   expect(moveCalls(w)).toEqual([moveArgv])
-  expect(w.launches).toEqual([LAB_LAUNCH])
+  expect(w.launches).toEqual([LAB_MOVED_LAUNCH])
   expect(text).toContain('Moved kid from desk to lab')
   expect(text).toContain(launched.link)
   expect(text).toContain('If no T3 thread for kid shows up on lab, open a session on lab and type /ledger:go kid there.')
@@ -582,7 +588,7 @@ test('the operator\'s /ledger:go kid --on lab of a task already moved to lab lau
   const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
 
   expect(moveCalls(w)).toEqual([])
-  expect(w.launches).toEqual([LAB_LAUNCH])
+  expect(w.launches).toEqual([LAB_MOVED_LAUNCH])
   expect(text).toContain('kid was moved to lab already')
   expect(text).toContain(launched.link)
   expect(text).toContain('/ledger:go kid there')
@@ -717,7 +723,7 @@ test('a move on a store with no remote still launches on lab, and says lab sees 
   const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on lab' })
 
   expect(moveCalls(w)).toEqual([moveArgv])
-  expect(w.launches).toEqual([LAB_LAUNCH])
+  expect(w.launches).toEqual([LAB_MOVED_LAUNCH])
   expect(text).toContain('Moved kid from desk to lab')
   expect(text).toContain(LOCAL_STORE)
   expect(text).toContain(launched.link)
@@ -744,7 +750,7 @@ test('the launch a picked /ledger:go kid --dispatch makes passes its own t3_thre
   await $.tool.call(askDispatch)
   const answer = await $.tool.call(goKid('kid --dispatch'))
 
-  expect(answer.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(answer.deny).toBe(launchedKid)
   expect(w.launches).toEqual([LAUNCH])
 })
 
@@ -804,7 +810,7 @@ for (const [failure, error] of LAUNCH_FAILURES) {
     const again = await $.tool.call(goKid('kid --dispatch'))
 
     expect(failed.deny).toContain(error)
-    expect(retried.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+    expect(retried.deny).toBe(launchedKid)
     expect(w.launches).toEqual([...Array(launchesBefore).fill(LAUNCH), LAUNCH])
     expect(again.deny).toMatch(UNPICKED)
     expect(goCalls(w)).toEqual([])
@@ -1586,7 +1592,7 @@ test('a model\'s T3 launch of /ledger:go kid@<key> --here on the machine the ope
 
   expect(own.deny).toBe(launchPickedMessage('kid', 'mini'))
   expect(direct).toEqual([])
-  expect(dispatched.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(dispatched.deny).toBe(launchedKid)
   expect(w.launches).toEqual([LAUNCH])
 })
 
@@ -1619,7 +1625,7 @@ test('a model\'s T3 launch of /ledger:go kid@<key> --here, with no pick and no p
 })
 
 for (const [kind, pass] of [
-  ['another task', { target: 'other@github.com/me/repo', environmentId: 'env-mini' }],
+  ['another task', { target: 'other@github.com/me/repo', message: startLineOf('other@github.com/me/repo'), environmentId: 'env-mini' }],
   ['another machine', { target: KID_TARGET, environmentId: 'env-studio' }],
   ['another session', { sessionId: 'session-2', target: KID_TARGET, environmentId: 'env-mini' }],
 ] as const) {
@@ -1630,7 +1636,7 @@ for (const [kind, pass] of [
     const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
     const named = await $.tool.call(launchKid(pass.environmentId, `/ledger:go ${pass.target} --here`))
 
-    expect(text).toContain(launchUnpickedMessage(KID_TARGET))
+    expect(text).toContain(START_LINE_REFUSED)
     expect(named.deny).toBe(launchUnpickedMessage(pass.target))
     expect(w.launches).toEqual([])
     expect(direct).toEqual([])
@@ -1644,7 +1650,7 @@ test('a pass lets one launch by: the hook uses it up, even when the clear after 
   const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
   const again = await $.tool.call(launchKid('env-mini'))
 
-  expect(text).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(text).toBe(launchedKid)
   expect(again.deny).toBe(launchUnpickedMessage(KID_TARGET))
   expect(w.launches).toEqual([LAUNCH])
   expect(direct).toEqual([])
@@ -1858,12 +1864,12 @@ const machineQuestion = (slug: string) => ({
   questions: [{ ...dispatchQuestions[0], question: `Start ${slug} on mini?` }],
 }) as const
 
-test('/ledger:go kid with dispatch.auto launches /ledger:go kid@<key> --here, which names the repo of the task by its key', plugins, async ($, on) => {
+test('/ledger:go kid with dispatch.auto launches the start line of kid@<key>, which names the repo of the task by its key', plugins, async ($, on) => {
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(false) }, { cwd: CWD, machines: machines({ launch: launched }) })
 
   await $.command.run({ command: 'ledger:go', args: 'kid' })
 
-  expect(w.launches.map(({ message }) => message)).toEqual(['/ledger:go kid@github.com/me/repo --here'])
+  expect(w.launches.map(({ message }) => message)).toEqual([startLineOf('kid@github.com/me/repo')])
 })
 
 test('/ledger:go kid@<key> gives ledger dispatch pick kid@<key> as it is, which it resolves by the key as ledger go does', plugins, async ($, on) => {
@@ -1880,7 +1886,7 @@ test('/ledger:go of a parent with dispatch.auto launches the child the pick reso
 
   await $.command.run({ command: 'ledger:go', args: 'epic' })
 
-  expect(w.launches).toEqual([{ ...LAUNCH, message: '/ledger:go kid@github.com/me/lib --here' }])
+  expect(w.launches).toEqual([{ ...LAUNCH, message: startLineOf('kid@github.com/me/lib') }])
 })
 
 test('after the operator picks "Start on mini" for a parent, /ledger:go epic --dispatch launches the child the pick resolved it to', plugins, async ($, on) => {
@@ -1892,7 +1898,7 @@ test('after the operator picks "Start on mini" for a parent, /ledger:go epic --d
   const answer = await $.tool.call(goKid('epic --dispatch'))
 
   expect(answer.deny).toContain(launched.link)
-  expect(w.launches).toEqual([{ ...LAUNCH, message: '/ledger:go kid@github.com/me/lib --here' }])
+  expect(w.launches).toEqual([{ ...LAUNCH, message: startLineOf('kid@github.com/me/lib') }])
 })
 
 test('a /ledger:go kid@<key> --here that another machine\'s thread sent lets the model run it this turn, for that repo', plugins, async ($, on) => {
@@ -2121,7 +2127,7 @@ for (const [target, question] of [
     const answer = await $.tool.call(goKid(`${target} --dispatch`))
 
     expect(answer.deny).toContain(launched.link)
-    expect(w.launches).toEqual([{ ...LAUNCH, message: '/ledger:go kid@github.com/me/lib --here' }])
+    expect(w.launches).toEqual([{ ...LAUNCH, message: startLineOf('kid@github.com/me/lib') }])
   })
 }
 
@@ -2328,7 +2334,7 @@ test('two /ledger:go kid --dispatch runs at once after one "Start on mini" pick 
   const denies = runs.map(run => run.deny ?? '')
 
   expect(w.launches).toEqual([LAUNCH])
-  expect(denies).toContain(launchedMessage(KID, 'mini', launched.link))
+  expect(denies).toContain(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
   expect(denies.filter(deny => UNDER_WAY.test(deny))).toHaveLength(1)
   expect(goCalls(w)).toEqual([])
 })
@@ -2344,7 +2350,7 @@ test('after two /ledger:go kid --dispatch runs at once, a new "Start on mini" an
   const retried = await $.tool.call(goKid('kid --dispatch'))
 
   expect(runs.filter(run => UNDER_WAY.test(run.deny ?? ''))).toHaveLength(1)
-  expect(retried.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(retried.deny).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
   expect(w.launches).toEqual([LAUNCH, LAUNCH])
 })
 
@@ -2353,7 +2359,7 @@ test('after two /ledger:go kid --dispatch runs at once, a new "Start on mini" an
 const MCP_TIMEOUT = 'MCP error -32001: Request timed out'
 const STARTED_KID = { threadId: 'thread-1', title: 'kid', projectId: 'p-mini', link: 't3://env-mini/thread-1' }
 const LIST_KID = { tool: 't3_thread_list', args: { environmentId: 'env-mini', projectId: 'p-mini', titleContains: 'kid' } }
-const MAY_HAVE_STARTED = /may have started/
+const MAY_HAVE_OPENED = /may have opened/
 
 /**
  * A session whose operator answers "Start on mini" for kid, and whose first T3 launch times out: T3 started the thread
@@ -2386,7 +2392,7 @@ test('a launch of the operator\'s "Start on mini" pick that T3 gives no answer t
   const failed = await $.tool.call(goKid('kid --dispatch'))
 
   expect(failed.deny).toContain(MCP_TIMEOUT)
-  expect(failed.deny).toMatch(MAY_HAVE_STARTED)
+  expect(failed.deny).toMatch(MAY_HAVE_OPENED)
   expect(failed.deny).not.toContain('Nothing was started')
   expect(failed.deny).toMatch(OFFER_KEPT)
   expect(titleLists(w)).toEqual([])
@@ -2404,7 +2410,7 @@ test('after a launch T3 gave no answer to, the retry a new "Start on mini" answe
   const again = await $.tool.call(goKid('kid --dispatch'))
 
   expect(titleLists(w)).toEqual([LIST_KID])
-  expect(retried.deny).toContain(launchedMessage(KID, 'mini', STARTED_KID.link))
+  expect(retried.deny).toContain(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), STARTED_KID.link))
   expect(w.launches).toEqual([LAUNCH])
   expect(again.deny).toMatch(UNPICKED)
 })
@@ -2443,7 +2449,7 @@ for (const [kind, titled] of [
     const retried = await $.tool.call(goKid('kid --dispatch'))
 
     expect(titleLists(w)).toEqual([LIST_KID])
-    expect(retried.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+    expect(retried.deny).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
     expect(w.launches).toEqual([LAUNCH, LAUNCH])
   })
 }
@@ -2455,7 +2461,7 @@ test('a launch with dispatch.auto that T3 gives no answer to says a thread may h
   const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
 
   expect(text).toContain(MCP_TIMEOUT)
-  expect(text).toMatch(MAY_HAVE_STARTED)
+  expect(text).toMatch(MAY_HAVE_OPENED)
   expect(text).not.toContain('Nothing was started')
 })
 
@@ -2491,7 +2497,7 @@ test('while the pass for the launch of kid on mini stands, a model\'s T3 launch 
 
   expect(inOtherProject.deny).toBe(launchUnpickedMessage(KID_TARGET))
   expect(direct).toEqual([])
-  expect(text).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(text).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
   expect(w.launches).toEqual([LAUNCH])
 })
 
@@ -2509,7 +2515,7 @@ test('after a launch T3 gave no answer to, a later turn\'s new offer and "Start 
   const later = await $.tool.call(goKid('kid --dispatch'))
 
   expect(titleLists(w)).toEqual([LIST_KID])
-  expect(later.deny).toContain(launchedMessage(KID, 'mini', STARTED_KID.link))
+  expect(later.deny).toContain(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), STARTED_KID.link))
   expect(w.launches).toEqual([LAUNCH])
 })
 
@@ -2524,7 +2530,7 @@ test('after a launch T3 gave no answer to, a new /ledger:go kid in the same turn
   const later = await $.tool.call(goKid('kid --dispatch'))
 
   expect(titleLists(w)).toEqual([LIST_KID])
-  expect(later.deny).toContain(launchedMessage(KID, 'mini', STARTED_KID.link))
+  expect(later.deny).toContain(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), STARTED_KID.link))
   expect(w.launches).toEqual([LAUNCH])
 })
 
@@ -2534,9 +2540,9 @@ test('after a launch with dispatch.auto that T3 gave no answer to, the next /led
   const first = await $.command.run({ command: 'ledger:go', args: 'kid' })
   const later = await $.command.run({ command: 'ledger:go', args: 'kid' })
 
-  expect(first.text).toMatch(MAY_HAVE_STARTED)
+  expect(first.text).toMatch(MAY_HAVE_OPENED)
   expect(titleLists(w)).toEqual([LIST_KID])
-  expect(later.text).toContain(launchedMessage(KID, 'mini', STARTED_KID.link))
+  expect(later.text).toContain(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), STARTED_KID.link))
   expect(w.launches).toEqual([LAUNCH])
 })
 
@@ -2546,10 +2552,21 @@ test('after the operator\'s /ledger:go kid --on mini that T3 gave no answer to, 
   const first = await $.command.run({ command: 'ledger:go', args: 'kid --on mini' })
   const later = await $.command.run({ command: 'ledger:go', args: 'kid --on mini' })
 
-  expect(first.text).toMatch(MAY_HAVE_STARTED)
+  expect(first.text).toMatch(MAY_HAVE_OPENED)
   expect(titleLists(w)).toEqual([LIST_KID])
-  expect(later.text).toContain(launchedMessage(KID, 'mini', STARTED_KID.link))
+  expect(later.text).toContain(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), STARTED_KID.link))
   expect(w.launches).toEqual([LAUNCH])
+})
+
+test('a mark an older version wrote, which names no launched text, still finds its thread on mini, and says the thread runs the relayed /ledger:go', plugins, async ($, on) => {
+  const older = { 'kid@github.com/me/repo': { host: 'mini', environmentId: 'env-mini', projectId: 'p-mini', title: 'kid' } }
+  on('state.get', { plugin: 'ledger-t3', key: 'launchUnconfirmed' }, async () => ({ value: { value: older, version: 1 } }))
+  const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(false) }, { cwd: CWD, machines: machines({ launch: launched, titled: { 'env-mini': [STARTED_KID] } }) })
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(text).toContain(launchedMessage(KID, 'mini', STARTED_KID.link))
+  expect(w.launches).toEqual([])
 })
 
 test('after a launch with dispatch.auto that T3 gave no answer to, a lookup that fails launches nothing, and the next /ledger:go kid looks again', plugins, async ($, on) => {
@@ -2574,7 +2591,7 @@ test('once a lookup found the thread of a launch T3 gave no answer to, a later /
   const later = await $.command.run({ command: 'ledger:go', args: 'kid' })
 
   expect(titleLists(w)).toEqual([LIST_KID])
-  expect(later.text).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(later.text).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
   expect(w.launches).toEqual([LAUNCH, LAUNCH])
 })
 
@@ -2585,8 +2602,8 @@ test('once a later launch of kid is confirmed after a launch T3 gave no answer t
   const confirmed = await $.command.run({ command: 'ledger:go', args: 'kid' })
   const later = await $.command.run({ command: 'ledger:go', args: 'kid' })
 
-  expect(confirmed.text).toBe(launchedMessage(KID, 'mini', launched.link))
-  expect(later.text).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(confirmed.text).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
+  expect(later.text).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
   expect(titleLists(w)).toEqual([LIST_KID])
   expect(w.launches).toEqual([LAUNCH, LAUNCH, LAUNCH])
 })
@@ -2604,7 +2621,7 @@ test('a lookup after a launch T3 gave no answer to finds the thread titled kid o
   const retried = await $.tool.call(goKid('kid --dispatch'))
 
   expect(titleLists(w)).toEqual([LIST_KID, { ...LIST_KID, args: { ...LIST_KID.args, cursor: 1 } }, { ...LIST_KID, args: { ...LIST_KID.args, cursor: 2 } }])
-  expect(retried.deny).toContain(launchedMessage(KID, 'mini', 't3://env-mini/thread-3'))
+  expect(retried.deny).toContain(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), 't3://env-mini/thread-3'))
   expect(w.launches).toEqual([LAUNCH])
 })
 
@@ -2636,7 +2653,7 @@ test('the operator\'s and the model\'s /ledger:go kid --dispatch at once after o
   const texts = [typed.text ?? '', called.deny ?? '']
 
   expect(w.launches).toEqual([LAUNCH])
-  expect(texts).toContain(launchedMessage(KID, 'mini', launched.link))
+  expect(texts).toContain(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
   expect(texts.filter(text => UNDER_WAY.test(text))).toHaveLength(1)
 })
 
@@ -2664,7 +2681,7 @@ test('a /ledger:go kid --dispatch whose run throws ends its claim, so the next o
   const next = await $.tool.call(goKid('kid --dispatch'))
 
   expect(crashed).toMatch(/^threw /)
-  expect(next.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(next.deny).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
   expect(w.launches).toEqual([LAUNCH])
 })
 
@@ -2742,7 +2759,7 @@ test('a launch with dispatch.auto of kid2 that T3 gives no answer to keeps the m
   const later = await $.command.run({ command: 'ledger:go', args: 'kid' })
   const later2 = await $.command.run({ command: 'ledger:go', args: 'kid2' })
 
-  expect(unanswered.filter(({ text }) => MAY_HAVE_STARTED.test(text ?? ''))).toHaveLength(2)
+  expect(unanswered.filter(({ text }) => MAY_HAVE_OPENED.test(text ?? ''))).toHaveLength(2)
   expect(titleLists(w)).toEqual([LIST_KID, LIST_KID2])
   expect(later.text).toContain('did start a T3 thread')
   expect(later2.text).toContain('did start a T3 thread')
@@ -2759,9 +2776,9 @@ test('the operator\'s /ledger:go kid --on mini and /ledger:go kid2 --on mini at 
   release()
   const { text } = await kid
 
-  expect(w.launches.map(({ message }) => message)).toEqual(['/ledger:go kid2@github.com/me/repo --here', '/ledger:go kid@github.com/me/repo --here'])
-  expect(text).toBe(launchedMessage(KID, 'mini', launched.link))
-  expect(kid2.text).toBe(launchedMessage(KID2, 'mini', launched.link))
+  expect(w.launches.map(({ message }) => message)).toEqual([startLineOf('kid2@github.com/me/repo'), startLineOf('kid@github.com/me/repo')])
+  expect(text).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
+  expect(kid2.text).toBe(startLineLaunchedMessage(KID2, 'mini', startLineOf('kid2@github.com/me/repo'), launched.link))
 })
 
 test('the operator\'s /ledger:go kid --on mini, held once its pass is written until /ledger:go kid2 --on mini wrote, used and cleared its own, still launches kid, and marks nothing', plugins, async ($, on) => {
@@ -2786,9 +2803,9 @@ test('the operator\'s /ledger:go kid --on mini, held once its pass is written un
   release()
   const { text } = await kid
 
-  expect(text).toBe(launchedMessage(KID, 'mini', launched.link))
-  expect(kid2.text).toBe(launchedMessage(KID2, 'mini', launched.link))
-  expect(w.launches.map(({ message }) => message)).toEqual(['/ledger:go kid2@github.com/me/repo --here', '/ledger:go kid@github.com/me/repo --here'])
+  expect(text).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
+  expect(kid2.text).toBe(startLineLaunchedMessage(KID2, 'mini', startLineOf('kid2@github.com/me/repo'), launched.link))
+  expect(w.launches.map(({ message }) => message)).toEqual([startLineOf('kid2@github.com/me/repo'), startLineOf('kid@github.com/me/repo')])
   expect(marks).toEqual([])
 })
 
@@ -2836,7 +2853,7 @@ test('a plain /ledger:go kid with dispatch.auto while the model\'s picked /ledge
 
   expect(plain.text).toMatch(UNDER_WAY)
   expect(written).toEqual([])
-  expect(dispatched.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(dispatched.deny).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
   expect(w.launches).toEqual([LAUNCH])
 })
 
@@ -2876,7 +2893,7 @@ test('while a launch with dispatch.auto that T3 gave no answer to winds up, its 
   const later = await $.command.run({ command: 'ledger:go', args: 'kid' })
 
   expect(overlapping.text).toMatch(PLAIN_UNDER_WAY)
-  expect(later.text).toContain(launchedMessage(KID, 'mini', STARTED_KID.link))
+  expect(later.text).toContain(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), STARTED_KID.link))
   expect(w.launches).toEqual([LAUNCH])
 })
 
@@ -2895,7 +2912,7 @@ for (const [kind, createdAt, launches] of [
     const retried = await $.command.run({ command: 'ledger:go', args: 'kid' })
 
     expect(titleLists(w)).toEqual([LIST_KID])
-    expect(retried.text).toContain(launches.length === 1 ? 'did start a T3 thread' : launchedMessage(KID, 'mini', launched.link))
+    expect(retried.text).toContain(launches.length === 1 ? 'did start a T3 thread' : startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
     expect(w.launches).toEqual([...launches])
   })
 }
@@ -2950,9 +2967,9 @@ test('a launch with dispatch.auto that T3 gave no answer to, whose pass then cou
   const later = await $.command.run({ command: 'ledger:go', args: 'kid' })
 
   expect(text).toContain(MCP_TIMEOUT)
-  expect(text).toMatch(MAY_HAVE_STARTED)
+  expect(text).toMatch(MAY_HAVE_OPENED)
   expect(text).not.toContain('No new T3 thread was opened')
-  expect(later.text).toContain(launchedMessage(KID, 'mini', STARTED_KID.link))
+  expect(later.text).toContain(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), STARTED_KID.link))
   expect(w.launches).toEqual([LAUNCH])
 })
 
@@ -2970,7 +2987,7 @@ for (const other of ['--from T@E kid', 'kid@github.com/me/repo']) {
     const texts = runs.map(({ text }) => text ?? '')
 
     expect(w.launches).toEqual([LAUNCH])
-    expect(texts).toContain(launchedMessage(KID, 'mini', launched.link))
+    expect(texts).toContain(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
     expect(texts.filter(text => ANY_UNDER_WAY.test(text))).toHaveLength(1)
   })
 }
@@ -2992,7 +3009,7 @@ async function afterUnansweredLaunch($: Driver, on: On, replies: Record<string, 
   const t3 = machines({ launch: launched, unansweredLaunch: { error: MCP_TIMEOUT, started: true }, titled: { 'env-mini': [] }, ...fields })
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(false), [GO]: started('kid'), ...replies }, { cwd: CWD, machines: t3 })
   const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
-  expect(text).toMatch(MAY_HAVE_STARTED)
+  expect(text).toMatch(MAY_HAVE_OPENED)
   return { w, t3 }
 }
 
@@ -3129,7 +3146,7 @@ for (const [kind, lose] of [
     const first = await $.command.run({ command: 'ledger:go', args: 'kid' })
     const later = await $.command.run({ command: 'ledger:go', args: 'kid' })
 
-    expect(first.text).toMatch(MAY_HAVE_STARTED)
+    expect(first.text).toMatch(MAY_HAVE_OPENED)
     expect(later.text).toContain(DID_START)
     expect(titleLists(w)).toEqual([LIST_KID])
     expect(w.launches).toEqual([LAUNCH])
@@ -3218,7 +3235,7 @@ test('while the pass for the launch of kid on mini stands, a model\'s T3 launch 
 
   expect(retitled.deny).toBe(launchUnpickedMessage(KID_TARGET))
   expect(direct).toEqual([])
-  expect(text).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(text).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
   expect(w.launches).toEqual([LAUNCH])
 })
 
@@ -3234,7 +3251,7 @@ test('the operator\'s /ledger:go kid2 --dispatch, for which this session offered
   const dispatched = await $.tool.call(goKid('kid --dispatch'))
 
   expect(other.text).toContain('offered no other machine for kid2')
-  expect(dispatched.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(dispatched.deny).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
   expect(w.launches).toEqual([LAUNCH])
 })
 
@@ -3251,7 +3268,7 @@ test('a /ledger:go kid --here whose lookup found no thread of a launch T3 gave n
   w.reply(SESSION, session(CWD, task('kid')))
   const later = await $.command.run({ command: 'ledger:go', args: 'kid' })
 
-  expect(first.text).toMatch(MAY_HAVE_STARTED)
+  expect(first.text).toMatch(MAY_HAVE_OPENED)
   expect(later.text ?? '').not.toContain('Could not check')
   expect(titleLists(w)).toEqual([LIST_KID])
   expect(goCalls(w)).toEqual([GO.split(' '), GO.split(' ')])
@@ -3269,7 +3286,7 @@ async function markedKid($: Driver, on: On, replies: Record<string, Reply>) {
   const t3 = machines({ launch: launched, unansweredLaunch: { error: MCP_TIMEOUT, started: false }, titled: { 'env-mini': [] } })
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: picked(false), ...replies }, { cwd: CWD, machines: t3 })
   const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
-  expect(text).toMatch(MAY_HAVE_STARTED)
+  expect(text).toMatch(MAY_HAVE_OPENED)
   return { w, t3 }
 }
 
@@ -3347,7 +3364,7 @@ test('the operator\'s /ledger:go kid@<other repo> --here after /ledger:go kid of
   const dispatched = await $.command.run({ command: 'ledger:go', args: 'kid --dispatch' })
 
   expect(offered).toBe(1)
-  expect(dispatched.text).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(dispatched.text).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
   expect(w.launches).toEqual([LAUNCH])
 })
 
@@ -3359,7 +3376,7 @@ test('the model\'s /ledger:go kid@<key> --dispatch after the operator\'s "Start 
   await $.tool.call(askDispatch)
   const dispatched = await $.tool.call(goKid(`${KID_TARGET} --dispatch`))
 
-  expect(dispatched.deny).toBe(launchedMessage(KID, 'mini', launched.link))
+  expect(dispatched.deny).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
   expect(w.launches).toEqual([LAUNCH])
 })
 

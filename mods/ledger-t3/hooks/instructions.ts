@@ -278,11 +278,33 @@ export const askHereMessage = (target: string, reason: string): string =>
 export const childAskHereMessage = (target: string, reason: string, parent: string, from?: string): string =>
   `${sentence(reason)} Nothing was started for ${target}. Tell the operator this reason. Only the operator can start it on this machine: the operator may type /ledger:go ${target} --here${from === undefined ? '' : ` --from ${from}`} in a new T3 thread on this machine, not in this thread, which stays on ${parent}.`
 
-export const launchedMessage = (task: DispatchTask, host: string, thread: string, from?: string): string =>
-  `Started ${task.slug} on ${host}: a new T3 thread there runs ${relayedGo(task, from)}: ${thread}. This session and its task are unchanged, and nothing was claimed here.`
+export const launchedMessage = (task: DispatchTask, host: string, thread: string, from?: string): string => threadRunsMessage(task, host, relayedGo(task, from), thread)
+
+/** A new T3 thread on `host` that runs `text`, the first message it was launched with. */
+const threadRunsMessage = (task: DispatchTask, host: string, text: string, thread: string): string =>
+  `Started ${task.slug} on ${host}: a new T3 thread there runs ${text}: ${thread}. This session and its task are unchanged, and nothing was claimed here.`
+
+/** A start `ledger task start --on` sent to the mailbox of its host, whose ledger serve opens the work thread there. */
+export const requestedThereMessage = ({ slug, repo, host, note }: Extract<TaskStart, { status: 'requested' }>): string =>
+  `Asked ${host} to start ${slug}@${repo}: the start waits in its mailbox, and its ledger serve opens the work thread there. This thread gets the outcome once ${host} reports it. This session and its task are unchanged, and nothing was claimed here.${note === undefined ? '' : ` Note: ${sentence(note)}`}`
+
+/** The start line `ledger task start --on` gave, launched on its machine in a new T3 thread. */
+export const startLineLaunchedMessage = (task: DispatchTask, host: string, line: string, thread: string): string => threadRunsMessage(task, host, line, thread)
+
+/** A launch of the start line on `host` that failed, or that T3 answered in no form the mod reads, so a thread may run it there all the same. */
+export const startLineInDoubtMessage = (slug: string, host: string, error: string): string =>
+  `The launch of ${slug} on ${host} reported no thread, yet it may have opened one there: only a launch never asked of T3 surely opened none. ${sentence(error)} Its start stays reserved for ${host} until a thread there arrives with it, or for 10 minutes, so a new start of ${slug} finds it under way until then. Tell the operator.`
+
+/** Why a launch that surely opened no thread still holds its reservation, until `expires`: drop-start kept it. */
+export const startKeptNote = (slug: string, expires: string): string =>
+  `Its reservation was kept, so a new start of ${slug} finds it under way until it expires at ${expires}.`
+
+/** Why a launch that surely opened no thread still holds its reservation, until `expires`: the drop of it failed. */
+export const startNotDroppedNote = (slug: string, expires: string, error: string): string =>
+  `Its reservation could not be dropped, so a new start of ${slug} finds it under way until it expires at ${expires}: ${sentence(error)}`
 
 /** What `ledger task start` did for a start on this machine, which goes on in a thread it opened, or in this session. */
-export function startedHereMessage(start: Exclude<TaskStart, { status: 'asks' | 'refused' }>): string {
+export function startedHereMessage(start: Extract<TaskStart, { status: 'started' | 'starting' | 'in-place' }>): string {
   const task = `${start.slug}@${start.repo}`
   switch (start.status) {
     case 'started':
@@ -314,9 +336,9 @@ export const retryLooksNote = (target: string, title: string, host: string): str
 /** Said after a launch T3 gave no answer to, when the mark that makes the next launch look for its thread was not written. */
 export const lookFirstNote = (slug: string): string => `Look for that thread in T3 before you start ${slug} again.`
 
-/** A retry that found the thread of the launch T3 gave no answer to. */
-export const launchFoundMessage = (task: DispatchTask, host: string, thread: string, from?: string): string =>
-  `The earlier launch of ${task.slug} on ${host} did start a T3 thread, so no second one was opened. ${launchedMessage(task, host, thread, from)}`
+/** A retry that found the thread of the launch T3 gave no answer to, which was launched with `text`. */
+export const launchFoundMessage = (task: DispatchTask, host: string, thread: string, text: string): string =>
+  `The earlier launch of ${task.slug} on ${host} did start a T3 thread, so no second one was opened. ${threadRunsMessage(task, host, text, thread)}`
 
 /** A start here that found the thread of the launch of `target` on `host` that T3 gave no answer to. */
 export const earlierThreadMessage = (target: string, host: string, thread: string): string =>

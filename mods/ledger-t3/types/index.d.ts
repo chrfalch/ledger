@@ -61,13 +61,14 @@ declare module 'claude-code' {
      * a person can clear, when it is the latest /ledger:go; the operator's "I fixed it" in the next question box approves
      * --here for it once more.
      * `selfLaunch`: the T3 launch of /ledger:go <target> --here in the project `projectId` on the machine `environmentId`, of
-     * a thread titled `title`, that session `sessionId` makes itself to start a pick, or of quick work with exactly
-     * `message`, while it runs; the engine runs that call through this mod's t3_thread_launch hook too, which lets it
-     * through once. The hook uses up the pass the mod holds in memory for that launch, and lets it by only while this
-     * value, as hooks on its write left it, names the launch too.
+     * a thread titled `title`, that session `sessionId` makes itself to start a pick, or of exactly `message`, quick work
+     * or the start line `ledger task start --on` gave, while it runs; the engine runs that call through this mod's
+     * t3_thread_launch hook too, which lets it through once. The hook uses up the pass the mod holds in memory for that
+     * launch, and lets it by only while this value, as hooks on its write left it, names the launch too.
      * `launchUnconfirmed`: by launch target, `<slug>@<key>`, the last launch of it that T3 gave no answer to, tried at `at`,
      * in milliseconds since the epoch, when the clock answered, which may have started a thread titled `title` in the
-     * project `projectId` on the machine `environmentId`, the host `host`. Every later launch of the target in this session,
+     * project `projectId` on the machine `environmentId`, the host `host`, with the first message `text`; a mark an older
+     * version wrote names no `text`, and its launch was the relayed /ledger:go. Every later launch of the target in this session,
      * and every start here of a task of its slug but a take-over, looks for that thread first: a thread of that title made
      * from `at`, less a margin for the clock of that machine, on; with no `at`, any thread of that title. The mod keeps each
      * mark in memory too, so that a write of it here that fails still has the next start look. It outlives the turn and any
@@ -97,7 +98,7 @@ declare module 'claude-code' {
       dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string; task: DispatchTask; setupOn?: string } | { slug: string; token: '--here'; task?: DispatchTask } | null
       hereNeedsOperator: { sessionId: string; slug: string } | null
       selfLaunch: ({ sessionId: string; environmentId: string; projectId: string; title: string } & ({ target: string } | { message: string })) | null
-      launchUnconfirmed: Record<string, { host: string; environmentId: string; projectId: string; title: string; at?: number }> | null
+      launchUnconfirmed: Record<string, { host: string; environmentId: string; projectId: string; title: string; text?: string; at?: number }> | null
       quickOffer: { sessionId: string; request: string; site: DispatchPick | HereSite } | null
       quickThread: { sessionId: string } | null
     }

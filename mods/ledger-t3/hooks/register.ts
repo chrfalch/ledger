@@ -851,8 +851,11 @@ export const register: Register = on => {
   // child's questions would never reach the parent.
   on('tool.call', { tool: 'mcp__t3-code__t3_thread_launch' }, async ($, e, next) => {
     const message = typeof e.message === 'string' ? e.message.trim() : undefined
-    if (message !== undefined && holdsStartId(message)) return { deny: START_LINE_REFUSED }
     const call = { environmentId: e.environmentId, projectId: e.projectId, title: e.title }
+    // Only this mod's own launch of the start line `ledger task start --on` gave passes.
+    if (message !== undefined && holdsStartId(message)) {
+      return e.agentId === undefined && (await takeSelfLaunch($, { message }, call)) ? next(e) : { deny: START_LINE_REFUSED }
+    }
     // Quick work has no pick a model could answer, so only this mod's own launch of it passes.
     if (message !== undefined && isQuickWork(message)) {
       return e.agentId === undefined && (await takeSelfLaunch($, { message }, call)) ? next(e) : { deny: QUICK_LAUNCH_REFUSED }

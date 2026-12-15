@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { Console } from 'node:console';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -117,6 +118,27 @@ export function fakeT3({ find, send, add }: { find?: () => FindAnswer; send?: ()
     sendMessage: (thread, message) => {
       calls.sent.push({ thread, message });
       return send?.() ?? { kind: 'sent' };
+    },
+  };
+}
+
+const LAUNCH_LOG_MODULE = path.resolve(import.meta.dirname, '../tools/ledger/mailbox-local.ts');
+
+/** Another process that holds the lock of `id` in the HOME `h` until `release` is called. */
+export async function heldElsewhere(h: string, id: string): Promise<{ release: () => Promise<void> }> {
+  const script = `import { withLaunchLog } from ${JSON.stringify(LAUNCH_LOG_MODULE)};
+import { readFileSync } from 'node:fs';
+withLaunchLog(${JSON.stringify(h)}, ${JSON.stringify(id)}, () => { process.stdout.write('held\\n'); readFileSync(0); });`;
+  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const exited = new Promise<void>((resolve) => child.on('exit', () => resolve()));
+  await new Promise<void>((resolve, reject) => {
+    child.stdout.on('data', (chunk: Buffer) => chunk.toString().includes('held') && resolve());
+    child.on('exit', (code) => reject(new Error(`the holder exited ${code} before it held the lock`)));
+  });
+  return {
+    release: async () => {
+      child.stdin.end();
+      await exited;
     },
   };
 }

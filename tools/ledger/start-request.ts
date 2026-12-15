@@ -13,7 +13,7 @@ import type { Context } from './write.js';
  * `repo` is the task's repo key and `start` its live reservation for `to`, as reserveStart wrote it. `message` is the
  * start line, which names the start id; `root` the project root on the target, or for a target with no checkout of the
  * repo, `clone` where it clones it (cloneTarget); `thread` the requesting thread, null for a requester with none.
- * `putBack` puts the task's start block back as it was before this start (start-reservation's putBack), for a request
+ * `putBack` undoes what this start wrote of the task's start block (start-reservation's undoReservation), for a request
  * that is refused.
  */
 export type StartRequestInput = { repo: string; start: Start; to: string; message: string; thread: string | null; putBack: () => void } & (
@@ -24,12 +24,13 @@ export type StartRequestInput = { repo: string; start: Start; to: string; messag
 /**
  * `requested`: the request landed on the remote, and `note` says so when the remote holds it in another text than the
  * one logged, which is the one its target acts on. `refused`: no request is out, and none launches; the reservation is
- * put back. `unknown`: a push failed but may have landed, so the reservation is kept, and a retry pushes the same
- * request. `pending`: another process on this machine holds the start.
+ * put back, but for `goesByMcp`, an id that goes by MCP on this machine, whose reservation stays as it is. `unknown`: a
+ * push failed but may have landed, so the reservation is kept, and a retry pushes the same request. `pending`: another
+ * process on this machine holds the start.
  */
 export type RequestedStart =
   | { kind: 'requested'; request: StartRequest; note?: string }
-  | { kind: 'refused'; reason: string }
+  | { kind: 'refused'; reason: string; goesByMcp?: true }
   | { kind: 'unknown'; reason: string }
   | { kind: 'pending' }
   | Off
@@ -40,7 +41,7 @@ export type RequestedStart =
  * its request is tried and tries it (landRequest), which puts the request in the clone only once it landed. A retry
  * keeps the request written first. Nothing launches here. `refused` comes only when no push of the request can be out,
  * as no try was logged before:
- * - the id goes by MCP on this machine, and the reservation stays as it is;
+ * - the id goes by MCP on this machine (`goesByMcp`), and the reservation stays as it is;
  * - this host or `to` has no mailbox field in its host record, so no ledger serve takes the request;
  * - a request folder in the clone is a symbolic link;
  * - the push was surely not made, or the remote refused it.
@@ -62,9 +63,9 @@ export function requestStart(context: Context, { repo, start, to, message, root,
   const none = noMailboxWriter(context);
   if (none !== undefined) return none;
   const done = withLaunchLog(context.paths.home, id, (log): RequestedStart => {
-    if (log.read().path === 'mcp') return { kind: 'refused', reason: `the start ${id} goes by MCP on this machine, so no request is written for it` };
+    if (log.read().path === 'mcp') return { kind: 'refused', reason: `the start ${id} goes by MCP on this machine, so no request is written for it`, goesByMcp: true };
     const published = publishRequest(context, log, request, [host, to]);
-    // putBack drops the id with its reservation, so no later try of it reads a push logged before the refusal.
+    // putBack drops an id this start reserved with its reservation, so no later try of it reads a push logged before the refusal.
     if (published.kind === 'refused') putBack();
     if (published.kind !== 'pushed') return published;
     const { request: landed, note } = published;
@@ -135,4 +136,57 @@ export function checkMcpLaunch(home: string, id: string): McpCheck {
     return 'go';
   });
   return done === 'busy' ? 'busy' : done.value;
+}
+
+/**
+ * The MCP fallback's claim of the start `id`: `go` once this call logged the id's path as MCP and its relay, the start
+ * line handed to this T3 thread to launch, as an attempt; `taken` when a relay of it is logged already, as its thread may
+ * run, or, once dropped, as an id is relayed once at most and the next start gets a new one; `mailbox` when the id goes
+ * by the mailbox; `busy` while another process holds its lock.
+ */
+export type McpClaim = 'go' | 'taken' | 'mailbox' | 'busy';
+
+/** Claims the relay of the start `id` under its lock, so of two starts that resume one reservation only one relays it. */
+export function claimMcpLaunch(home: string, id: string): McpClaim {
+  const done = withLaunchLog(home, id, (log): McpClaim => {
+    const { path, attempts } = log.read();
+    if (path === 'mailbox') return 'mailbox';
+    if (attempts.length > 0) return 'taken';
+    log.recordPath('mcp');
+    log.recordAttempt(runClock().now().toISOString());
+    return 'go';
+  });
+  return done === 'busy' ? 'busy' : done.value;
+}
+
+/**
+ * Drops the relay of the start `id`, which the T3 hook launched nothing for, under its lock: only while the id goes by
+ * MCP and its log holds a relay not dropped, and only once `drop`, the drop of its reservation, went through. That relay
+ * is then logged as dropped, as t3 never ran for it. False for any other id, and while another process holds its lock.
+ */
+export function dropRelay(home: string, id: string, drop: () => boolean): boolean {
+  if (!isMailboxId(id)) return false;
+  const done = withLaunchLog(home, id, (log) => {
+    const { path, attempts } = log.read();
+    const relay = path === 'mcp' ? attempts.find(({ dropped }) => dropped !== true) : undefined;
+    if (relay === undefined || !drop()) return false;
+    log.recordDropped(relay.attempt);
+    return true;
+  });
+  return done !== 'busy' && done.value;
+}
+
+/**
+ * Whether a push of the request of the start `id` may be out, by its launch log: one was logged as tried and not
+ * refused, so it may have landed, or ledger serve pushes it yet (republishRequests). A log that cannot be read, or whose
+ * lock another process holds, cannot tell, so one may be; an id from before start ids named mailbox records has no log.
+ */
+export function requestMayBeOut(home: string, id: string): boolean {
+  if (!isMailboxId(id)) return false;
+  try {
+    const done = withLaunchLog(home, id, (log) => log.read().requestPushTried === true && log.readRequest()?.push !== 'refused');
+    return done === 'busy' || done.value;
+  } catch {
+    return true;
+  }
 }

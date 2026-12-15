@@ -3,7 +3,7 @@ import { startMarker } from './start-marker.js';
 
 export { startMarker };
 // A start on another machine is a request in the store; t3Client stays the one module every start goes through.
-export { checkMcpLaunch, requestStart, type McpCheck, type RequestedStart, type StartRequestInput } from './start-request.js';
+export { checkMcpLaunch, claimMcpLaunch, dropRelay, requestMayBeOut, requestStart, type McpCheck, type McpClaim, type RequestedStart, type StartRequestInput } from './start-request.js';
 // So is a send, which t3Client delivers at once when it is for this machine.
 export { requestSend, type DeliveredSend, type RequestedSend, type SendRequestInput, type SendT3 } from './send-request.js';
 

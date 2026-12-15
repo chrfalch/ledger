@@ -110,7 +110,7 @@ import { openStore, openToRead } from './open-store.js';
 import { discardedText, discardTask } from './discard.js';
 import { abandonTask, retireTask, retireText } from './retire.js';
 import { ROOT_MINUTES, rootMinutes, rootSegment, rootState, rootStateText, switchRootOff, switchRootOn } from './root.js';
-import { checkedShortName, dispatchOrigin, ownHosts, readDispatchSettings, readHost, readLinkBaseOrNone, readShortName, readStorage, resolveLinkBase, setShortName, shownSettingsFile, STORAGES, type DispatchHost, type Storage } from './settings.js';
+import { checkedShortName, dispatchOrigin, ownHosts, readDispatchSettings, readHost, readLinkBaseOrNone, readShortName, readStorage, resolveLinkBase, RUNTIME_MODES, setShortName, shownSettingsFile, STORAGES, type DispatchHost, type RuntimeMode, type Storage } from './settings.js';
 import { linkedLedger, linkTarget, namedRepos, ownLedger, sectionText, shownLedger, shownRecord, type ShownLedger } from './show.js';
 import { launchctl, installServeAgent, pause, serveAgentStatus, tailscale, uninstallServeAgent, type ServeAgentHost } from './serve-agent.js';
 import { markdownTaskLink, taskLink, taskNamer } from './task-link.js';
@@ -137,7 +137,7 @@ import {
   type PruneReport,
 } from './worktrees.js';
 import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, isCheckoutOf, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, recordedCheckout, retiredCopies, storedCheckout, storedLiveTasks, storedRepo, storedRepoOf, taskRef, taskRefByKey, theTask, type Task } from './tasks.js';
-import { arriveResultText, arriveTask, goContext, goStart, isGoResult, startResultText, startTask, type StartTarget } from './start-task.js';
+import { arriveResultText, arriveTask, droppedStartText, dropReservedStart, goContext, goStart, isGoResult, startResultText, startTask, type StartTarget } from './start-task.js';
 import { archiveView, formatStartWait, formatWait, listView, parentView, writtenBranch, type ArchiveRow, type Wait } from './views.js';
 import {
   blockTask,
@@ -869,7 +869,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   taskGroup
     .command('start')
     .description(
-      'Start a task on this machine, the one way to start one: a new task with --new, or the task or parent <slug>[@<repo>] names. It reserves the task, then goes on in this session when the session runs in the checkout of the task\'s repo and holds no other task, else opens one T3 thread in that checkout whose first message is "go <slug>@<key> #start:<id>". A repo this machine has no checkout of is cloned first. It gives one status, each with exit 0: started, in-place, starting (another start of the task is under way), asks (one question, with its options) or refused (with the reason). A failure, such as a slug a new task cannot take, a failed clone or a failed package install, exits non-zero as ledger go does, with its error; exit 6 when a person must act first.',
+      'Start a task, the one way to start one: a new task with --new, or the task or parent <slug>[@<repo>] names. It reserves the task, then goes on in this session when the session runs in the checkout of the task\'s repo and holds no other task, else opens one T3 thread in that checkout whose first message is "go <slug>@<key> #start:<id>". A repo this machine has no checkout of is cloned first. With --on another machine, that machine opens the thread: through its mailbox when both machines have one, else by a launch over MCP from the calling T3 thread. It gives one status, each with exit 0: started, in-place, starting (another start of the task is under way), requested (the start waits in the mailbox of the other machine), relay (the calling T3 thread launches the start line there), asks (one question, with its options) or refused (with the reason). A failure, such as a slug a new task cannot take, a failed clone or a failed package install, exits non-zero as ledger go does, with its error; exit 6 when a person must act first.',
     )
     .argument('[task]', 'the task or parent: <slug>, searched in every repo, or <slug>@<repo>, with the repo as --repo names it')
     .option('--new', 'write a new backlog task to the store first, by --slug, --goal, --design-refs, --repo, --kind and --label, as ledger task new does')
@@ -881,9 +881,11 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .addOption(labelOption('with --new, a label for the task; repeat it for each label'))
     .addOption(new Option('--provider <id>', 'the T3 provider instance a thread it opens runs with, with --model').hideHelp())
     .addOption(new Option('--model <slug>', 'the model a thread it opens runs with, with --provider').hideHelp())
+    .option('--on <host>', 'start it on the machine with this host label, as ledger hosts lists it; this machine\'s own label starts it here. A requirement that ledger dispatch pick enforces, such as the task\'s - requires: line, refuses it there all the same')
+    .addOption(new Option('--runtime-mode <mode>', 'with --on another machine, the runtime mode of the thread there, which only T3\'s launch tool sets: the start never goes through the mailbox, and gives relay').choices(RUNTIME_MODES).hideHelp())
     .addOption(sessionOption())
-    .option('--json', 'print one JSON object: {"ok":true,"status":"started"|"in-place"|"starting"|"asks"|"refused",...}; started has slug, repo, host, project, thread and start, in-place slug, repo, start and worktree, or parent: true for a parent, starting slug, repo and host, asks question and options, refused reason')
-    .action((name: string | undefined, { new: isNew = false, slug, goal, designRefs, repo, kind, label, session, provider, model }: { new?: boolean; slug?: string; goal?: string; designRefs?: string; repo?: string; kind?: string; label?: string[]; session?: string; provider?: string; model?: string }) => {
+    .option('--json', 'print one JSON object: {"ok":true,"status":"started"|"in-place"|"starting"|"requested"|"relay"|"asks"|"refused",...}; started has slug, repo, host, project, thread and start, in-place slug, repo, start and worktree, or parent: true for a parent, starting slug, repo and host, requested slug, repo, host, start and a note when the remote holds the request in another text, relay slug, repo, host, start, expires, line and root or clone {url, folder}, asks question and options, refused reason')
+    .action((name: string | undefined, { new: isNew = false, slug, goal, designRefs, repo, kind, label, session, provider, model, on, runtimeMode }: { new?: boolean; slug?: string; goal?: string; designRefs?: string; repo?: string; kind?: string; label?: string[]; session?: string; provider?: string; model?: string; on?: string; runtimeMode?: RuntimeMode }) => {
       if ((provider === undefined) !== (model === undefined)) fail('ledger task start takes --provider and --model together, as t3 thread start does.', 2);
       let target: StartTarget;
       if (isNew) {
@@ -894,8 +896,16 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         if ([slug, goal, designRefs, repo, kind, label].some((given) => given !== undefined)) fail(`--slug, --goal, --design-refs, --repo, --kind and --label go with --new. Name the repo of ${name} as <slug>@<repo>.`, 2);
         target = { name };
       }
-      show(startTask(context, target, { session, ...(provider === undefined || model === undefined ? {} : { model: { provider, model } }) }), startResultText);
+      show(startTask(context, target, { session, ...(provider === undefined || model === undefined ? {} : { model: { provider, model } }), ...(on === undefined ? {} : { on }), ...(runtimeMode === undefined ? {} : { runtimeMode }) }), startResultText);
     });
+  taskGroup
+    .command('drop-start', { hidden: true })
+    .description('Drop a start relayed to this T3 thread, as the T3 hook does once its launch of the start line on another machine surely opened no thread, as it never reached T3, so that the next start need not wait out the reservation. Only the T3 thread that holds the start drops it, only while this machine logged its relay and its block is still reserved; any other start stays, outside T3 every one.')
+    .argument('<task>', '<slug>@<key>: the task, and the key of its repo')
+    .requiredOption('--start <id>', 'the start id the launch carried')
+    .addOption(sessionOption())
+    .option('--json', 'print one JSON object: {"ok":true,"slug":...,"repo":...,"start":...,"dropped":true|false}')
+    .action((name: string, { start, session }: { start: string; session?: string }) => show(dropReservedStart(context, name, start, { session }), droppedStartText));
   taskGroup
     .command('arrive', { hidden: true })
     .description('Carry a start on in this session, as the prompt hook and ledger task start do: --start <id> needs a live start of this machine with that id, and gives the worktree to enter; --resume goes on with an active task this session holds, or that --from handed it at a clear point.')

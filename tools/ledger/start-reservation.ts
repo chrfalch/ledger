@@ -35,6 +35,17 @@ export type ReserveOptions = { host: string; caller: string; parent?: StartParen
 export type Reservation = { kind: 'reserved'; start: Start; pushed: boolean } | { kind: 'starting'; start: Start } | { kind: 'refused'; reason: string };
 
 /**
+ * What a reservation did to the task's start block, so that a start refused before anything of it went out undoes just
+ * that (undoReservation): `fresh` wrote `written` where no block held the task, over `replaced`, a block that no longer
+ * did, if there was one; `tookOver` wrote `written` over `replaced`, a start that may have opened a thread; `resumed`
+ * found the caller's own block holding the task and left it as it was.
+ */
+export type ReservationChange = { kind: 'fresh'; written: Start; replaced?: Start } | { kind: 'tookOver'; written: Start; replaced: Start } | { kind: 'resumed' };
+
+/** A Reservation, with what it did to the block when it reserved. */
+export type ChangedReservation = Exclude<Reservation, { kind: 'reserved' }> | (Extract<Reservation, { kind: 'reserved' }> & { change: ReservationChange });
+
+/**
  * `pending`: nothing is launched, because a launch of this start began less than 2 minutes ago and its thread is not
  * found yet, because another process on this machine is launching it, or because other writers moved the block on 3
  * times during this launch; `refused`: the launching state could not be pushed, so nothing is launched; `notAdded`: T3
@@ -166,28 +177,41 @@ function pushStart({ paths }: Context): string | undefined {
  * on one store only one reserves. Git storage then pushes it within 15 s; the rebase of a rejected push merges the start
  * blocks (record-merge.ts), so a caller whose block lost to one pushed first is told that start is on.
  */
-export function reserveStart(context: Context, task: StartTask, { host, caller, parent, inPlace }: ReserveOptions): Reservation {
+export function reserveStart(context: Context, task: StartTask, options: ReserveOptions): Reservation {
+  const reservation = reserveStartWithChange(context, task, options);
+  if (reservation.kind !== 'reserved') return reservation;
+  const { change: _change, ...reserved } = reservation;
+  return reserved;
+}
+
+/** reserveStart, which also gives what it did to the block, for a caller that may have to undo it (undoReservation). */
+export function reserveStartWithChange(context: Context, task: StartTask, { host, caller, parent, inPlace }: ReserveOptions): ChangedReservation {
   const active = context.store.active.read(task.repo, task.slug);
   const elsewhere = active === undefined ? undefined : otherMachineRecord(context.store, task.slug, active.text);
   if (elsewhere !== undefined) return { kind: 'refused', reason: elsewhere };
-  const claimed = changeStart(context, task, (stored, now): StartChange<{ reservation: Reservation; before?: Start }> => {
-    if (stored !== undefined && holdsTask(stored, startResult(context, stored), now)) return { result: { reservation: stored.caller === caller ? { kind: 'reserved', start: stored, pushed: true } : { kind: 'starting', start: stored }, before: stored } };
+  const claimed = changeStart(context, task, (stored, now): StartChange<ChangedReservation> => {
+    if (stored !== undefined && holdsTask(stored, startResult(context, stored), now)) return { result: stored.caller === caller ? { kind: 'reserved', start: stored, pushed: true, change: { kind: 'resumed' } } : { kind: 'starting', start: stored } };
     const expires = new Date(now.getTime() + START_MS).toISOString();
     const start = mayHaveThread(stored) ? takenOver(stored, { caller, parent, expires }) : startBlock({ id: newId(), state: 'reserved', host, caller, since: now.toISOString(), expires, parent });
     if (!isDeepStrictEqual(parseStart(startText(start)), start)) fail(`No start was reserved for ${task.slug}: its host, caller and parent thread and environment must each be one word without commas, and its parent a repo key and slug.`, 2);
-    return { result: { reservation: { kind: 'reserved', start, pushed: true }, ...(stored === undefined ? {} : { before: stored }) }, start };
+    const change: ReservationChange = mayHaveThread(stored) ? { kind: 'tookOver', written: start, replaced: stored } : { kind: 'fresh', written: start, ...(stored === undefined ? {} : { replaced: stored }) };
+    return { result: { kind: 'reserved', start, pushed: true, change }, start };
   });
-  const { reservation, before } = claimed;
-  if (reservation.kind !== 'reserved' || !isGitStorage(context)) return reservation;
-  const mine = reservation.start;
+  if (claimed.kind !== 'reserved' || !isGitStorage(context)) return claimed;
+  const { start: mine, change } = claimed;
   const problem = pushStart(context);
   const now = storedStart(context.store, task);
   if (now === undefined) return { kind: 'refused', reason: `the start of ${task.slug} was removed while it was pushed` };
   if (!isStillMine(now, mine)) return { kind: 'starting', start: now };
-  if (problem === undefined) return { kind: 'reserved', start: now, pushed: true };
-  if (inPlace && isThisMachine(context.store, host) && isThisMachine(context.store, now.host)) return { kind: 'reserved', start: now, pushed: false };
-  putBack(context, task, mine, before);
+  if (problem === undefined) return { kind: 'reserved', start: now, pushed: true, change };
+  if (inPlace && isThisMachine(context.store, host) && isThisMachine(context.store, now.host)) return { kind: 'reserved', start: now, pushed: false, change };
+  undoReservation(context, task, change);
   return { kind: 'refused', reason: problem };
+}
+
+/** Undoes what a reservation wrote (putBack), for a start refused before anything of it went out; a resumed block was not its to change. */
+export function undoReservation(context: Context, task: StartTask, change: ReservationChange): void {
+  if (change.kind !== 'resumed') putBack(context, task, change.written, change.replaced);
 }
 
 /** The task's start block as the remote held it at the last fetch, for git storage; undefined where it held none. */
@@ -215,6 +239,11 @@ export function putBack(context: Context, task: StartTask, written: Start, befor
 /** Drops the start block `owner` holds, as only the caller it names may; any other block, or none, stays. */
 export function dropStart(context: Context, task: StartTask, owner: Owner): void {
   changeStart(context, task, (start) => ({ result: undefined, ...(start !== undefined && isOwnedBy(start, owner) ? { start: null } : {}) }));
+}
+
+/** Drops the start block `owner` holds while it is still `reserved`, so that a start that went on since stays; whether it did. */
+export function dropReservedBlock(context: Context, task: StartTask, owner: Owner): boolean {
+  return changeStart(context, task, (start): StartChange<boolean> => (start !== undefined && isOwnedBy(start, owner) && start.state === 'reserved' ? { result: true, start: null } : { result: false }));
 }
 
 /** Ends the start block `owner` holds now, keeping its id and thread, so that a later start takes it over and finds that thread. */
