@@ -1,5 +1,6 @@
 // @ref LLP 0004 "Pickup", "At most once per start id", "Sends", "Trust" and "Moving an active task": the target's ledger
 // serve carries out the start, send and move requests that name this machine.
+import { accountText, launchModelHere } from './accounts.js';
 import { fail, Failure } from './failure.js';
 import { exists } from './files.js';
 import type { Start } from './format.js';
@@ -161,6 +162,7 @@ function launchFresh(job: Job, log: LaunchLog): Picked | undefined {
   // The clone may still hold a request its requester withdrew, and t3 adds no project for one.
   const withdrawn = withdrawnRequest(job.context, request);
   if (withdrawn !== undefined) return left(request, withdrawn);
+  const pooled = poolHere(job);
   if (clone !== undefined && !exists(root)) {
     const failed = cloneRepo(clone.url, root);
     if (failed !== undefined) return write(job, 'failed', { error: `could not clone ${clone.url} into ${root}: ${failed.error}` }, 'none');
@@ -176,7 +178,7 @@ function launchFresh(job: Job, log: LaunchLog): Picked | undefined {
   const now = trusted(job, stored);
   if (now.kind === 'refused') return refuse(job, now);
   if (now.start.state !== 'reserved') return resolveEntered(job, now);
-  return launch(job, now, log, false);
+  return launch(job, now, log, false, pooled);
 }
 
 /**
@@ -320,16 +322,27 @@ function restart(job: Job, log: LaunchLog, claimed: MailboxResult | undefined): 
   if (trust.start.state !== 'reserved') {
     return trust.start.thread === undefined ? unknown(`its block is ${trust.start.state}, so it is not launched again`) : write(job, 'launched', { thread: trust.start.thread }, over);
   }
-  return launch(job, trust, log, ownClaim);
+  return launch(job, trust, log, ownClaim, poolHere(job));
 }
+
+/** The account the thread of a launch here runs on, as launchModelHere picks it; undefined without a pool. */
+type Pooled = ReturnType<typeof launchModelHere>;
+
+/**
+ * The pick of a thread's Claude account on this machine, where the usage readings are (LLP 0007, "Thread launch"). Its
+ * callers make it before the clone and the attempt, so that settings that fail to parse leave the request for a later
+ * pickup with nothing cloned or logged.
+ */
+const poolHere = (job: Job): Pooled => launchModelHere(job.context.paths.home, job.context.store.fleet, job.host);
 
 /**
  * A new attempt: logged and on disk first, with what it launches, then claimed, unless this machine holds the claim
- * already, then launched. The claim lands only on a tip that still holds the request as it was read, and whose ledger
- * of the task still holds the reservation, as either read before may have been withdrawn since. Without a claim that
- * landed it launches nothing, and an attempt whose claim surely did not land is logged as dropped.
+ * already, then launched on `pooled`, the account poolHere picked. The claim lands only on a tip that still holds the
+ * request as it was read, and whose ledger of the task still holds the reservation, as either read before may have been
+ * withdrawn since. Without a claim that landed it launches nothing, and an attempt whose claim surely did not land is
+ * logged as dropped.
  */
-function launch(job: Job, { request, root, task }: Trusted, log: LaunchLog, claimed: boolean): Picked | undefined {
+function launch(job: Job, { request, root, task }: Trusted, log: LaunchLog, claimed: boolean, pooled: Pooled): Picked | undefined {
   if (claimed) {
     // With the claim already held, no claim is pushed to check the reservation on the tip, so it is read there.
     const held = onRemoteTip(job.context, (read) => reservedAt(job, task, read));
@@ -353,10 +366,17 @@ function launch(job: Job, { request, root, task }: Trusted, log: LaunchLog, clai
       return left(request, `its claim did not land: ${'reason' in taken ? taken.reason : `the mailbox is ${taken.kind}`}`);
     }
   }
-  const started = job.t3.startThread(root, request.message, { idempotencyKey: request.id });
+  const started = job.t3.startThread(root, request.message, { idempotencyKey: request.id, ...(pooled?.model === undefined ? {} : { model: pooled.model }) });
   if (started.kind !== 'started') return left(request, `t3 gave no thread id back, so its claim stays launching: ${t3Problem(started)}`);
   log.recordThread(attempt, started.threadId, started.projectId);
-  return write(job, 'launched', { thread: started.threadId, ...(started.projectId === undefined ? {} : { project: started.projectId }) }, 'claim');
+  return write(job, 'launched', { thread: started.threadId, ...(started.projectId === undefined ? {} : { project: started.projectId }) }, 'claim', pooledText(pooled));
+}
+
+/** The account of a new thread as a pickup's text names it; none without a pool. */
+function pooledText(pooled: Pooled): string | undefined {
+  if (pooled === undefined) return undefined;
+  const { account } = pooled;
+  return account.instanceId === undefined ? account.reason : `on account ${accountText(account)}`;
 }
 
 /** The thread that the start block of the request's id names in the store, as last pulled, whatever the block's state. */
@@ -390,23 +410,25 @@ function startAt(store: LedgerStore, { repo, name }: Task, read: TipReader): Sta
 
 /**
  * Writes `state` over what `over` allows the remote to hold for the request; another result there leaves the request.
- * A result over no result answers the request as it was read, so it is written only while the remote holds it.
+ * A result over no result answers the request as it was read, so it is written only while the remote holds it. `note`
+ * goes in the text only, after the detail of the result.
  */
-function write(job: Picking<MailboxRequest>, state: ResultState, fields: Partial<MailboxResult>, over: Over): Picked {
+function write(job: Picking<MailboxRequest>, state: ResultState, fields: Partial<MailboxResult>, over: Over, note?: string): Picked {
   const pushed = pushResult(job.context, resultFor(job, state, fields), over, over === 'claim' ? undefined : job.request);
   if (pushed.kind === 'taken') return left(job.request, takenBy(pushed.result, state));
   if (pushed.kind === 'withdrawn') return left(job.request, `${pushed.reason}, so it is not ${state}`);
-  return wrote(job.request, state, pushed.kind === 'pushed' || pushed.kind === 'unknown' ? pushed.kind : 'not-pushed', fields);
+  return wrote(job.request, state, pushed.kind === 'pushed' || pushed.kind === 'unknown' ? pushed.kind : 'not-pushed', fields, note);
 }
 
 const takenBy = (other: MailboxResult | undefined, state: ResultState): string => `the remote holds another result for it${other === undefined ? '' : `, ${other.state}`}, so it is not ${state}`;
 
 /** That the pickup wrote `state`, with `fields`, for `request`, and whether that is on the remote. */
-function wrote({ kind, id, from }: MailboxRequest, state: ResultState, published: Published['kind'], fields: Partial<MailboxResult>): Picked {
+function wrote({ kind, id, from }: MailboxRequest, state: ResultState, published: Published['kind'], fields: Partial<MailboxResult>, note?: string): Picked {
   const check = fields.check === undefined ? '' : ` by the check ${fields.check}`;
   const detail = fields.thread === undefined ? (fields.error ?? fields.reason ?? fields.delivery) : `thread ${fields.thread}`;
+  const details = [detail, note].filter((part) => part !== undefined).map((part) => `, ${part}`).join('');
   const unsure = published === 'pushed' ? '' : `; ${published === 'unknown' ? 'it may not be' : 'it is not'} on the remote yet, so the next pickup writes it again`;
-  return { id, from: from.host, wrote: state, published, text: `${kind} ${id} from ${from.host}: ${state}${check}${detail === undefined ? '' : `, ${detail}`}${unsure}` };
+  return { id, from: from.host, wrote: state, published, text: `${kind} ${id} from ${from.host}: ${state}${check}${details}${unsure}` };
 }
 
 /**
@@ -464,6 +486,9 @@ function deliverMove(job: MoveJob, log: LaunchLog): Picked {
   const task = activeHere(job);
   if (task === undefined) return write(job, 'denied', { check: 'task', reason: `${request.task.slug}@${request.task.repo} is no task active on ${host}` }, 'none');
   if (timeLeft(request) < CLAIM_MARGIN_MS) return write(job, 'expired', { reason: tooLate(request) }, 'none');
+  // A new thread below runs on the pool's account (LLP 0007, "Thread launch"); picked before the attempt, so that
+  // settings that fail to parse leave the request for a later pickup with nothing logged.
+  const pooled = launchModelHere(job.context.paths.home, job.context.store.fleet, host);
   const line = moveLine(task.slug, keyOf(task), request.id);
   // The time of an attempt names it in the log, so a new one never shares the time of one logged before it.
   const attempt = new Date(Math.max(runClock().now().getTime(), ...log.read().attempts.map(({ attempt: began }) => Date.parse(began) + 1))).toISOString();
@@ -489,10 +514,11 @@ function deliverMove(job: MoveJob, log: LaunchLog): Picked {
   if (root === undefined) return delivering(request, `${gone}, and no checkout of it is known to open a thread in, so the claim stays`);
   const added = job.t3.addProject(root);
   if (added.kind !== 'added') return delivering(request, `${gone}, and the project of ${root} could not be added, so the claim stays: ${t3Problem(added)}`);
-  const started = job.t3.startThread(root, line, { idempotencyKey: request.id });
+  const started = job.t3.startThread(root, line, { idempotencyKey: request.id, ...(pooled?.model === undefined ? {} : { model: pooled.model }) });
   if (started.kind !== 'started') return delivering(request, `${gone}, and t3 gave no thread id back for a new one, so the claim stays: ${t3Problem(started)}`);
   log.recordThread(attempt, started.threadId, started.projectId);
-  return delivering(request, `${gone}, so it opened thread ${started.threadId} in ${root}`);
+  const noted = pooledText(pooled);
+  return delivering(request, `${gone}, so it opened thread ${started.threadId} in ${root}${noted === undefined ? '' : `, ${noted}`}`);
 }
 
 /** The task of a move request, when it is active on this machine: its record names this machine, or no other. */

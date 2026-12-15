@@ -407,6 +407,15 @@ test('a host with only a capacity in dispatch.hosts is no remote candidate', asy
   assert.deepEqual(result.candidates.map(({ host }) => host), ['desk']);
 });
 
+test('a host with only an accounts pool in dispatch.hosts is no remote candidate, and one with a runtimeMode too is', async () => {
+  const { pickMachine } = await import('../tools/ledger/dispatch.js');
+  const accounts = { pool: ['claude-work', 'claude-home'] };
+  const records = [record('mini'), record('max')];
+  const result = pickMachine({ ...input, records, settings: { ...defaults, hosts: { mini: { accounts }, max: { ...config, accounts } } }, live: live({ mini: environment(0), max: environment(0) }) });
+  assert.deepEqual(result.excluded, [{ host: 'mini', reason: 'no runtimeMode in dispatch.hosts', kind: 'requirement' }]);
+  assert.deepEqual(result.candidates.map(({ host }) => host).sort(), ['desk', 'max']);
+});
+
 test('machines order by load, busy threads over capacity, before free disk', async () => {
   const { pickMachine } = await import('../tools/ledger/dispatch.js');
   const records = [
@@ -925,7 +934,7 @@ test('dispatch settings allow a host with only disabled, and refuse a disabled t
   for (const [dispatch, message] of [
     [{ hosts: { mini: { disabled: 'yes' } } }, /dispatch\.hosts\.mini\.disabled.*true or false/],
     [{ hosts: { mini: { disabled: 1 } } }, /dispatch\.hosts\.mini\.disabled.*true or false/],
-    [{ hosts: { mini: {} } }, /dispatch\.hosts\.mini.*runtimeMode, capacity, away or disabled/],
+    [{ hosts: { mini: {} } }, /dispatch\.hosts\.mini.*runtimeMode, capacity, away, disabled or accounts/],
   ] as const) {
     writeSettings(h, dispatch);
     assert.throws(() => settings.readDispatchSettings(h), message, JSON.stringify(dispatch));

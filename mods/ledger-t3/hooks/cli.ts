@@ -70,10 +70,11 @@ export async function ledgerJson<T>($: EngineInterface, args: string[], timeoutM
  * task's `worktree`, or none for a parent, one question with its options, or why nothing started. With `--on` another
  * machine: the start `start` waits in the mailbox of `host`, or `line`, the start line, is this session's to launch on
  * `host` over MCP, in its checkout `root` there, or in the folder `clone` makes from `url`, while the start holds the
- * task until `expires`.
+ * task until `expires`. A new thread it opened here with a pool of Claude accounts and no --provider names its
+ * `account`, or with no `instanceId` why the pool is not used.
  */
 export type TaskStart =
-  | { status: 'started'; slug: string; repo: string; host: string; thread: string }
+  | { status: 'started'; slug: string; repo: string; host: string; thread: string; account?: { instanceId?: string; reason: string } }
   | { status: 'starting'; slug: string; repo: string; host: string }
   | { status: 'in-place'; slug: string; repo: string; worktree?: string }
   | { status: 'requested'; slug: string; repo: string; host: string; start: string; note?: string }
@@ -113,13 +114,14 @@ type LeftOut = {
 /**
  * `ledger dispatch pick --json`: no pick, with why, for a task not in the backlog or quick work outside a checkout; no
  * machine, with the requirement this one fails and the machines left out, when no other one is eligible; else the
- * machine, why the pick asks though dispatch.auto is on, each candidate's load and the machines left out; then `of`:
+ * machine, why the pick asks though dispatch.auto is on, each candidate's load, the machines left out, and with a pool of
+ * Claude accounts the `account` of the pick (LLP 0007); then `of`:
  * the task a launch there starts, or the repo of the quick work.
  */
 type MachinePicked<Of> =
   | { pick: null; reason?: string }
   | NoMachine<Of>
-  | ({ pick: DispatchPick | LocalPick; ask: boolean; askReason?: string; candidates: DispatchCandidate[]; alternatives?: (DispatchPick | LocalPick)[] } & LeftOut & Of)
+  | ({ pick: DispatchPick | LocalPick; ask: boolean; askReason?: string; candidates: DispatchCandidate[]; alternatives?: (DispatchPick | LocalPick)[]; account?: DispatchAccount['account'] } & LeftOut & Of)
 
 /** No machine for a task: none but this one is eligible, and this one fails a requirement, which `reason` gives. */
 export type NoMachine<Of> = { pick: null; reason: string } & Required<LeftOut> & Partial<Of>
@@ -148,6 +150,19 @@ export type QuickPicked = MachinePicked<{ quick: { main: string; key: string } }
  * the setup of its project at its checkout of the repo, else why it has none.
  */
 export type LocalPick = { host: string; here: true; model: string; provider: string; runtimeMode?: string } & ({ setup: ProjectSetup } | { problem: string })
+
+/** A Claude account a launch runs on, by its T3 instance id, and why the pool picked it. */
+type LaunchAccount = { instanceId: string; reason: string }
+
+/**
+ * `ledger dispatch account <host> --json` (LLP 0007, "Thread launch"): no `account` without a pool, when a launch runs on
+ * dispatch.provider. For this machine the account picked, or with no `instanceId` why the pool is not used here; for
+ * another machine, which picks its own, the `fallback` a launch there that no ledger picks for runs on.
+ */
+export type DispatchAccount = {
+  host: string
+  account?: LaunchAccount | { instanceId?: undefined; reason: string } | { deferred: true; host: string; reason: string; fallback: LaunchAccount }
+}
 
 /**
  * `ledger tree run <parent> --json`: the children of `parent` that run, and those to start now, up to `limit` at a time.

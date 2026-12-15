@@ -1,4 +1,5 @@
 // @ref LLP 0004#starttask-and-its-inputs — the one code that starts a task, and the arrival that carries a start on.
+import { accountText, launchModelHere, type AccountNote } from './accounts.js';
 import { claimClock, claimLedger, Held, inThread, knownSession, liveClaim, readT3Environment, requiredSession } from './claims.js';
 import { parentUnreachable, readLiveData } from './dispatch.js';
 import { fail, Failure, firstLine, needsOperator } from './failure.js';
@@ -36,12 +37,13 @@ export type StartTarget = { new: NewTask } | { name: string };
 /**
  * `parentRun` is the parent run that starts a child, whose session stays on the parent; its link goes on the
  * reservation. `startedBy` is the thread a relayed `ledger go --from` names, written as `started by` when the task has
- * none and the start goes on in place. `model` is what a thread this start opens runs with, as the dispatch pick chose it.
- * `on` is the host label of the machine the operator named for the start; this machine without it. `runtimeMode` is the
- * mode a thread on that machine runs in, which only T3's launch tool sets, so the start goes over MCP, never through the
- * mailbox (LLP 0004, "The MCP fallback").
+ * none and the start goes on in place. `model` is what a thread this start opens runs with, as the dispatch pick chose it;
+ * without one, a pool of Claude accounts in the dispatch settings may give one (LLP 0007, "Thread launch"), else
+ * `defaultModel` when given. `on` is the host label of the machine the operator named for the start; this machine
+ * without it. `runtimeMode` is the mode a thread on that machine runs in, which only T3's launch tool sets, so the start
+ * goes over MCP, never through the mailbox (LLP 0004, "The MCP fallback").
  */
-export type StartOptions = { session?: string; parentRun?: StartParent; startedBy?: Required<T3Thread>; model?: t3Client.ThreadModel; on?: string; runtimeMode?: RuntimeMode };
+export type StartOptions = { session?: string; parentRun?: StartParent; startedBy?: Required<T3Thread>; model?: t3Client.ThreadModel; defaultModel?: t3Client.ThreadModel; on?: string; runtimeMode?: RuntimeMode };
 
 /** The machine a start goes to, and the runtime mode of a thread it opens there. */
 type Where = Pick<StartOptions, 'on' | 'runtimeMode'>;
@@ -66,7 +68,7 @@ type Place = { root: string } | { clone: StartClone };
  * a line for the new task a start wrote.
  */
 type Outcome =
-  | (Named & { status: 'started'; host: string; project: string; thread: string; start: string })
+  | (Named & { status: 'started'; host: string; project: string; thread: string; start: string; account?: AccountNote })
   | (Named & { status: 'in-place'; worktree?: string; parent?: true; start: string; warning?: string })
   | (Named & { status: 'starting'; host: string })
   | (Named & { status: 'requested'; host: string; start: string; note?: string })
@@ -363,12 +365,12 @@ function start(context: Context, target: StartTarget, options: StartOptions, t3:
   return 'result' in begun ? begun : { result: begun };
 }
 
-function begin(context: Context, target: StartTarget, { session: given, parentRun, startedBy, model, on, runtimeMode }: StartOptions, t3: StartTaskT3): StartResult | Begun {
+function begin(context: Context, target: StartTarget, { session: given, parentRun, startedBy, model, defaultModel, on, runtimeMode }: StartOptions, t3: StartTaskT3): StartResult | Begun {
   const session = knownSession(given);
   const thread = ownThread();
   const caller: Caller = { session, thread, caller: thread ?? session ?? fail('No caller: run this in a T3 thread or a Claude Code session, or pass --session <id>.', 2), parentRun };
   const where: Where = { on, runtimeMode };
-  const opens = { startedBy, model, ...where };
+  const opens = { startedBy, model, defaultModel, ...where };
   if (!('new' in target)) return beginNamed(context, target.name, caller, opens, t3);
   const written = writeNew(context, target.new, caller, where);
   if (isResult(written)) return written;
@@ -410,7 +412,7 @@ function newTaskRepo(store: LedgerStore, home: string, slug: string, repo: strin
   return { status: 'asks', question: repo === undefined ? which : `--repo ${repo} names no repo the ledger knows. ${which}`, options: keys };
 }
 
-function beginNamed(context: Context, name: string, caller: Caller, { startedBy, model, ...where }: Pick<StartOptions, 'startedBy' | 'model'> & Where, t3: StartTaskT3): StartResult | Begun {
+function beginNamed(context: Context, name: string, caller: Caller, { startedBy, model, defaultModel, ...where }: Pick<StartOptions, 'startedBy' | 'model' | 'defaultModel'> & Where, t3: StartTaskT3): StartResult | Begun {
   const { store, paths } = context;
   const { session, parentRun } = caller;
   const found = namedTask(context, name);
@@ -424,6 +426,9 @@ function beginNamed(context: Context, name: string, caller: Caller, { startedBy,
   const { host, inPlace, parentThread } = planned;
   // A parent's thread is messaged, not launched, so no clone is made for it.
   if (planned.checkout === undefined && parentThread !== undefined) return refused(`This machine has no checkout of ${key}, though the thread ${parentThread} of ${slug} runs here. Start ${slug} in that thread.`);
+  // Before the clone and the reservation, so that dispatch settings that fail to parse leave neither behind.
+  const pooled = model === undefined && !inPlace && parentThread === undefined ? launchModelHere(paths.home, store.fleet, host) : undefined;
+  const opens = model ?? pooled?.model ?? defaultModel;
   const checkout = planned.checkout ?? checkoutForGo(store, paths.home, slug, storedRepo(store, tasks, key))?.main;
   if (checkout === undefined) return refused(`This machine has no checkout of ${key}, and that key names no remote to clone it from. Copy a checkout of it here, then start ${slug} again.`);
 
@@ -483,10 +488,12 @@ function beginNamed(context: Context, name: string, caller: Caller, { startedBy,
     recordThread(context, reserved, start.id, parentThread, true);
     return startedIn(parentThread);
   }
-  const launched = launchStart(context, reserved, owner, { project: checkout, message: go, inPlace: false, ...(model === undefined ? {} : { model }) }, t3);
+  const launched = launchStart(context, reserved, owner, { project: checkout, message: go, inPlace: false, ...(opens === undefined ? {} : { model: opens }) }, t3);
   switch (launched.kind) {
     case 'launched': {
-      return !launched.existing || !sendsAgain(before, start) ? startedIn(launched.threadId) : sendAgain(launched.threadId);
+      // A thread an earlier attempt opened runs on whatever account that attempt had.
+      if (!launched.existing) return { ...startedIn(launched.threadId), ...(pooled === undefined ? {} : { account: pooled.account }) };
+      return sendsAgain(before, start) ? sendAgain(launched.threadId) : startedIn(launched.threadId);
     }
     case 'pending':
       return { status: 'starting', slug, repo: key, host: start.host };
@@ -899,7 +906,12 @@ export function startResultText(result: StartResult): string {
 function statusText(result: StartResult): string {
   switch (result.status) {
     case 'started':
-      return [`started  ${result.slug}@${result.repo} on ${result.host}`, `thread   ${result.thread}`, `project  ${result.project}`].join('\n');
+      return [
+        `started  ${result.slug}@${result.repo} on ${result.host}`,
+        `thread   ${result.thread}`,
+        `project  ${result.project}`,
+        ...(result.account === undefined ? [] : [`account  ${accountText(result.account)}`]),
+      ].join('\n');
     case 'in-place':
       return [`in place ${result.slug}@${result.repo}`, placeLine(result), ...warningLine(result)].join('\n');
     case 'starting':

@@ -1030,6 +1030,8 @@ storage only in root mode; see [Switching storage](#switching-storage).
 - `"heavyRepos"` and `"heavyLabels"` list the repo keys and the labels
   whose tasks are heavy: they need `"heavyMinMemoryGb"` of memory, 32 by
   default.
+- `"accounts"` names a pool of Claude accounts for the new threads. See
+  [Several Claude accounts](#several-claude-accounts).
 
 To keep new tasks off one machine, disable it, and enable it again later:
 
@@ -1257,6 +1259,176 @@ link to the new thread. When the launch fails or cannot happen, it stops
 with a plain message, and the work does not happen in this session either.
 Outside a git repository, the pick names no machine, and the work happens in
 this session.
+
+#### Several Claude accounts
+
+Every new T3 thread runs on one Claude subscription, the one that
+`"provider"` names. That account can run out of its 5-hour or weekly quota
+while your other accounts sit idle. A pool of accounts spreads the work: each
+new thread starts on the account with the most quota you can still use.
+
+Each account is a provider instance of Claude in T3 Code, with its own
+`CLAUDE_CONFIG_DIR`, so its own login. Add the instances in T3 Code first.
+Their ids are the keys T3 keeps under `"providerInstances"` in
+`~/.t3/userdata/settings.json`, such as `claude-work`. An id belongs to one
+machine: nothing syncs it to your other machines.
+
+Then name the ids under `"accounts"` in the dispatch settings:
+
+```json
+{
+  "model": "claude-opus-5-5",
+  "hosts": {
+    "mac-mini": { "runtimeMode": "full-access" },
+    "studio": {
+      "runtimeMode": "full-access",
+      "accounts": { "pool": ["claude-office", "claude-personal"] }
+    }
+  },
+  "accounts": {
+    "pool": ["claude-work", "claude-home"],
+    "usageFile": "~/.claude/state/account-usage.json",
+    "block5h": 95,
+    "block7d": 98,
+    "soonMinutes": 20,
+    "configDirs": {
+      "claude-work": "~/.claude-work",
+      "claude-home": "~/.claude-home"
+    }
+  }
+}
+```
+
+`ledger fleet set` changes them as it does any dispatch setting:
+
+```bash
+ledger fleet set accounts '{"pool":["claude-work","claude-home"]}'
+ledger fleet set hosts.studio.accounts '{"pool":["claude-office","claude-personal"]}'
+```
+
+- `"pool"` lists the instance ids, in the order you prefer them. A pool of
+  one id, or none, changes nothing. The pool takes the place of
+  `"provider"` only when `"model"` is a Claude model, and the model stays
+  as it is.
+- `"accounts"` under a host replaces the pool on that machine. `"pool"` is
+  the only key it may hold. A machine whose instance ids differ from the
+  shared pool needs it.
+- `"usageFile"` is the file the usage is read from. It is an absolute path
+  or one that starts with `~/`.
+- `"block5h"` and `"block7d"` hold an account back once its 5-hour or its
+  weekly use reaches that percentage. The defaults are 95 and 98.
+- `"soonMinutes"`, 20 by default: a 5-hour window that resets within this
+  many minutes does not hold an account back.
+- `"configDirs"` maps an instance id to its `CLAUDE_CONFIG_DIR`, for the
+  status line (see below).
+
+A value that breaks a rule, or a key this list does not name, makes every
+pick fail with a message that names the key. A start that opens a new
+thread, or any move, then stops before it changes anything. `ledger task
+start` stops before it clones or reserves the task; a start in place, or in
+its parent's thread, does not read the pool. `ledger serve` stops before it
+claims a request, and tries it again at its next pickup.
+
+**The usage file.** T3 Code tells nothing about how much of each account is
+used. So ledger reads the usage from a file:
+
+```json
+{
+  "writtenAt": "2026-12-15T09:00:00Z",
+  "accounts": {
+    "claude-work": {
+      "five_hour": { "used_percentage": 42, "resets_at": 1797336000 },
+      "seven_day": { "used_percentage": 61, "resets_at": 1797800000 }
+    }
+  }
+}
+```
+
+The fields are the ones Claude's status line gets in `rate_limits`:
+`used_percentage` runs from 0 to 100, and `resets_at` is in seconds since
+1970. An account may carry its own `"writtenAt"`, which then counts in place
+of the file's.
+
+Your own usage tracker writes the file; ledger ships none. The status line
+script is a fallback for plain `claude` sessions, as T3 sessions do not run
+the status line. It writes its session's readings under each instance id
+whose `configDirs` entry is the session's `CLAUDE_CONFIG_DIR`, or
+`~/.claude` when that is not set.
+
+A 5-hour reading older than 15 minutes is unknown, and so is a weekly
+reading older than 12 hours. So is a reading written more than 5 minutes
+ahead of this machine's clock, and one whose reset has passed or lies more
+than 8 days ahead. A file that is missing or broken makes every account
+unknown, and the pick still works.
+
+**How the pick ranks the accounts.** First it drops each pool entry that
+this machine's T3 does not have, that is not a Claude instance, or that is
+turned off in T3. With fewer than two left, the pool is not used on this
+machine. It ranks the rest:
+
+1. An account with both readings, and not held back, gets a score. Weekly
+   quota left counts for more when its week resets soon, as what is left at
+   the reset is lost. A low 5-hour use raises the score. The highest score
+   comes first.
+2. An account with a reading missing comes next, in pool order.
+3. An account held back comes last, the one free again soonest first.
+
+The first account wins. With no readings at all, that is the first entry
+left in the pool. When every account is held back, it is the one that is
+free again soonest. [LLP 0007](../llp/0007-account-pool.decision.md) gives
+the formula.
+
+**Where it picks.** Each new thread picks its account on the machine it opens
+on, just before it opens. That holds for a start with `/ledger:go` or
+`ledger task start`, for quick work, for a start that `ledger serve` picks up
+from the mailbox, and for a move that needs a new thread on its new machine.
+A thread that already runs keeps its account. A start or quick work on
+another machine through T3 Code, not through its mailbox, has no ledger there
+to pick, so it takes the first of that machine's pool.
+
+The reply after the launch names the account and why:
+
+```text
+The new thread runs on account claude-work (most weekly quota per hour left).
+```
+
+`ledger task start` prints the account, or why the pool is not used, on its
+own `account` line. In a launch the T3 add-on makes, a pool that is not used
+names the provider the thread runs on, and why. When ledger fails to name an
+account there, or takes more than 5 seconds, the thread starts on
+`"provider"`; when `ledger dispatch pick` showed a pool, the reply says no
+account could be picked.
+
+**Checking the pick.** `ledger dispatch account [<host>]` prints the account
+a new thread would start on, on this machine or on `<host>`:
+
+```text
+$ ledger dispatch account
+Account: claude-home (most weekly quota per hour left)
+```
+
+With `--json`, its `account` also gives `ranked`, each account with its
+`state` (`ok`, `unknown` or `blocked`), its `score` and why, and `skipped`,
+the pool entries this machine's T3 cannot use. For another machine it prints
+`picked on <host>`, as that machine picks for itself, and the account a start
+there through T3 Code takes. With no pool, it says the thread runs on
+`"provider"`, and `--json` gives no `account`.
+
+`ledger dispatch pick <slug> --json` carries the same `account` for the
+machine it picks, and without `--json` it prints an `Account:` line. That is
+advice: the launch picks again, as the usage or the machine may have changed.
+
+Limits:
+
+- A clear point does not move a task to another account yet. A task keeps
+  its thread's account until it starts in a new thread.
+- The status line reads `configDirs` and `usageFile` only from `"dispatch"`
+  in this machine's `~/.claude/ledger-settings.json`, never from the fleet
+  settings in the store. Once the store holds those, keep both keys in the
+  local file too, for the status line alone.
+- The writers take no lock. When the status line and your tracker, or two
+  sessions, write the file at the same moment, one account's readings can be
+  lost until its next write.
 
 ### Parent tasks
 
