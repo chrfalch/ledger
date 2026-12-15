@@ -9,7 +9,9 @@ type T3Thread = { thread: string; environment?: string }
  * folder, and `repo` the key the store files that repo under; `own` says whether its one ledger is the folder's own
  * task. A parent's `thread` is the T3 thread the parent task
  * runs in, and the T3 environment of that thread's machine when the parent records one. `startedBy` is the T3 thread of
- * the parent's run that launched the task, which asks that thread its questions.
+ * the parent's run that launched the task, given only for a task with a parent signal: a `- started by:` line that names
+ * its parent. The folder's own task with one also has `parentAddress`, where its questions go: the parent's thread now,
+ * else that one.
  */
 export type Session = {
   folder: string
@@ -17,7 +19,7 @@ export type Session = {
   repo?: string
   own?: boolean
   title?: string
-  ledgers: { slug: string; title?: string; parent?: { slug: string; main?: string; thread?: T3Thread }; startedBy?: T3Thread }[]
+  ledgers: { slug: string; title?: string; parent?: { slug: string; main?: string; thread?: T3Thread }; startedBy?: T3Thread; parentAddress?: T3Thread }[]
 }
 
 const isSession = (answer: unknown): answer is Session =>

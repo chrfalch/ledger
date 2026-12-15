@@ -40,7 +40,7 @@ import { addMeterEvent, askedEvent, meteredText, meterTarget, sessionEvent, type
 import type { MeterEvent } from './meter-log.js';
 import { markQuestion, openedAt, questionText } from './question.js';
 import { ledgerBin, ledgerPaths, ledgerRepo as LEDGER_REPO, realPath, type LedgerPaths } from './paths.js';
-import { childOf, parentThread, parseThreadAt, type T3Thread } from './parent-thread.js';
+import { childOf, parentSignal, parentThread, parseThreadAt, signalledParent, type T3Thread } from './parent-thread.js';
 import { forgetRepoKeys, isRepoKey, repoKey, repoLabel } from './repo-key.js';
 import { checkoutForGo } from './repo-clone.js';
 import { migrateStorage } from './migrate.js';
@@ -438,6 +438,8 @@ function storedKey(store: LedgerStore, main: string): string {
 /**
  * The ledgers a session in `folder` works on, as `ledger hook session-start` finds them; none when the folder is gone.
  * `main` is the main checkout of the repo that holds the folder, and `repo` the key the store files that repo under.
+ * A ledger with a parent signal has `startedBy`, its thread; the folder's own task then has `parentAddress` too, where
+ * its questions go, and its parent's thread from the lookup that gives that address.
  */
 function session(store: LedgerStore, folder: string) {
   if (!exists(folder)) return { folder, removed: true, own: false, ledgers: [] };
@@ -451,11 +453,13 @@ function session(store: LedgerStore, folder: string) {
     own: found.own,
     ...(title === undefined ? {} : { title }),
     ledgers: found.tasks.map((task) => {
-      const { startedBy: by } = task.ledger.location;
-      const startedBy = by === undefined ? undefined : parseThreadAt(by);
+      const signal = parentSignal(store, task);
+      const signalled = found.own && signal !== undefined ? signalledParent(store, task, signal) : undefined;
+      const thread = found.own && signal === undefined ? parentThread(store, task) : signalled?.thread;
       return {
-        ...withParentThread(listed(task), found.own ? parentThread(store, task) : undefined),
-        ...(startedBy === undefined ? {} : { startedBy }),
+        ...withParentThread(listed(task), thread),
+        ...(signal === undefined ? {} : { startedBy: { thread: signal.thread, environment: signal.environment } }),
+        ...(signalled === undefined ? {} : { parentAddress: signalled.address }),
         children: task.ledger.children.map(({ slug, main, mark }) => ({
           slug,
           ...((main ?? task.main) === undefined ? {} : { main: main ?? task.main }),

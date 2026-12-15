@@ -8,7 +8,7 @@ const RECORDED = `Recorded PR ${URL} on kid; the task is waiting.\n`
 const bashRan = (stdout: string) => ({ result: { stdout, stderr: '', interrupted: false } })
 const plugins = { plugins: [LEDGER] }
 
-const child = { ...task('kid'), parent: { slug: 'epic', main: '/repo' } }
+const child = { ...task('kid'), parent: { slug: 'epic', main: '/repo' }, startedBy: { thread: 'T-epic', environment: 'env-mini' } }
 const childSession = { [sessionAt(CWD)]: session(CWD, child) }
 const loneSession = { [sessionAt(CWD)]: session(CWD, task('kid')) }
 
@@ -31,6 +31,16 @@ for (const command of [`ledger task pr ${URL}`, `cd ${CWD} && /repo/bin/ledger t
 
 test('a task without a parent records its PR with nothing added', plugins, async ($, on) => {
   world(on, loneSession, { cwd: CWD, t3: 'renames' })
+  on('tool.call', { tool: 'Bash' }, async () => bashRan(RECORDED))
+
+  const answer = await $.tool.call({ tool: 'Bash', command: `ledger task pr ${URL}` })
+
+  expect(answer.context ?? []).toEqual([])
+})
+
+test('a child task with no parent signal, as one the operator started or whose started by names another parent, records its PR with nothing added', plugins, async ($, on) => {
+  const { startedBy: _, ...unsignalled } = child
+  world(on, { [sessionAt(CWD)]: session(CWD, unsignalled) }, { cwd: CWD, t3: 'renames' })
   on('tool.call', { tool: 'Bash' }, async () => bashRan(RECORDED))
 
   const answer = await $.tool.call({ tool: 'Bash', command: `ledger task pr ${URL}` })

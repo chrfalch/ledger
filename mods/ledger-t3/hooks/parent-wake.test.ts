@@ -25,11 +25,15 @@ const ASK = {
 
 type Thread = { thread: string; environment?: string }
 
-/** The ledger of `part`, a child of `epic` that the parent's thread `startedBy` started, whose parent runs in `parentThread`. */
+/**
+ * The ledger of `part`, a child of `epic` that the parent's thread `startedBy` started, whose parent runs in `parentThread`.
+ * As `ledger session` gives it, a child with a parent signal has the address its questions go to: the parent's thread,
+ * else the one that started it.
+ */
 const child = ({ startedBy, parentThread }: { startedBy?: Thread; parentThread?: Thread } = {}) => ({
   ...task('part'),
   parent: { slug: 'epic', main: MAIN, ...(parentThread === undefined ? {} : { thread: parentThread }) },
-  ...(startedBy === undefined ? {} : { startedBy }),
+  ...(startedBy === undefined ? {} : { startedBy, parentAddress: parentThread ?? startedBy }),
 })
 
 const HOME = '/home/operator'
@@ -115,6 +119,15 @@ test('a question in a child that a parent thread on another machine started goes
   for (const part of ['part', 'T-part', QUESTION, 'SQLite (Recommended)', 'Files']) expect(message).toContain(part)
 })
 
+test("a question in a child goes to the parent's thread now, which the session gives as the address, not the thread that started it", plugins, async ($, on) => {
+  const w = childWorld(on, child({ startedBy: { thread: 'T-start', environment: 'env-desk' }, parentThread: { thread: 'T-epic', environment: 'env-mini' } }))
+
+  await $.tool.call(ASK)
+
+  expect(w.sends).toHaveLength(1)
+  expect(w.sends[0]).toMatchObject({ threadId: 'T-epic', environmentId: 'env-mini' })
+})
+
 test('a question in a child that a parent thread on this machine started goes to that thread with no environment', plugins, async ($, on) => {
   const w = childWorld(on, child({ startedBy: { thread: 'T-epic', environment: 'env-desk' } }))
 
@@ -192,6 +205,9 @@ test('a question whose read of its T3 thread takes over 15 seconds is asked of t
 
 const quiet: Record<string, { ledger: object; thread?: string | null; own?: boolean; agentId?: string }> = {
   'a question in a child the operator started, whose parent records a thread': { ledger: child({ parentThread: { thread: 'T-epic', environment: 'env-mini' } }) },
+  "a question in a child whose started by names another parent, which the session gives no address": {
+    ledger: { ...task('part'), parent: { slug: 'epic', main: MAIN, thread: { thread: 'T-epic', environment: 'env-mini' } } },
+  },
   "a subagent's question in a child a parent thread started": { ledger: child({ startedBy: { thread: 'T-epic' } }), agentId: 'a1' },
   'a question in a task with no parent': { ledger: task('part') },
   'a question in the main checkout, which has no task of its own': { ledger: child({ startedBy: { thread: 'T-epic' } }), own: false },

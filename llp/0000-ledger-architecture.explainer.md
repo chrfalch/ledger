@@ -1234,9 +1234,13 @@ bullet, so a re-run keeps the first parent (LLP 0004, "Parent signal"). The
 "Take over" retry
 of a held child keeps the `--from` of the go that found it held, in the
 same session (`heldTask.from` in `mods/ledger/hooks/register.ts`). The add-on's
-`AskUserQuestion` hook in such a child sends the questions to that thread
-with `t3_thread_send` and denies the box; when the send fails, or the child
-has no `startedBy`, the box shows. The parent's agent answers as D71 in LLP
+`AskUserQuestion` hook in such a child sends the questions to the parent's
+address with `t3_thread_send` and denies the box: the parent's own thread
+when it records one, else the thread in `started by`. Only a child whose
+`started by` names its parent has an address. When the send fails, or the
+child has none, the box shows. `ledger tree remove` deletes the child's
+`started by` with its parent line (LLP 0004, "What parent-signal
+shipped"). The parent's agent answers as D71 in LLP
 0001 says. A retired child's wake line ends `Run /ledger:go <parent>.`
 
 **A new-thread run.** `/ledger:go <slug> --new-thread` sets `newThread:
@@ -1896,12 +1900,13 @@ add-on's hooks wrap the core's: the add-on is the outer layer. It:
   on"). No hook posts them, as each T3 send starts a turn in the thread
   it goes to. The parent's hooks ask about their
   own thread after a dispatch launches children, at each prompt submit and
-  turn end, and where the session takes a task. The child's hooks ask about
-  the thread in the child's `started by` after a claim a mod runs, at each
-  prompt submit and turn end, and after each retire, abandon or park of it
-  in a Bash script, chains of `&&`, `;` and `|` included, read before the
-  command runs. Each reads the title T3 shows and renames only when it
-  differs (`retitle` in `mods/ledger-t3/hooks/title.ts`), so a thread
+  turn end, and where the session takes a task. For a child with a parent
+  signal, the child's hooks ask about the thread in its `started by` after
+  a claim a mod runs, at each prompt submit and turn end, and after each
+  retire, abandon or park of it in a Bash script, chains of `&&`, `;` and
+  `|` included, read before the command runs. Each reads the title T3
+  shows and renames only when it differs (`retitle` in
+  `mods/ledger-t3/hooks/title.ts`), so a thread
   that no one task records keeps its title, and so does every thread
   while no T3 environment is known. Each call gives up after 5 seconds,
   and a read that fails, exits non-zero or gives no whole answer renames

@@ -25,7 +25,7 @@ import {
 import { fail, Failure, needsOperator } from './failure.js';
 import { exists, isFolder, readText, writeAtomic } from './files.js';
 import { clonedText, installPackages, type PackagesRestored } from './install.js';
-import { findSection, isNewSlug, isPlaceholder, isReadableSlug, openingFence, isRepoKeyShape, parseDependencies, parseLedger, serializeLedger, showDependencies, startBlock, type Child, type ChildMark, type Claim, type Dependency, type Location, type Status, type StatusValue, type TaskRef } from './format.js';
+import { findSection, isNewSlug, isPlaceholder, isReadableSlug, openingFence, isRepoKeyShape, parseDependencies, parseLedger, serializeLedger, showDependencies, startBlock, type Child, type ChildMark, type Claim, type Dependency, type Location, type StartParent, type Status, type StatusValue, type TaskRef } from './format.js';
 import {
   addWorktree,
   branchExists,
@@ -66,7 +66,7 @@ import { checkoutForGo } from './repo-clone.js';
 import { pullAfterMiss } from './sync.js';
 import { pauseForTest } from './wait.js';
 import { holdsTask, startResult } from './start-reservation.js';
-import { childOf, parseThreadAt, type T3Thread } from './parent-thread.js';
+import { childOf, parseThreadAt, startedByLine, type T3Thread } from './parent-thread.js';
 import {
   activeTask,
   archiveCopiesOf,
@@ -703,7 +703,7 @@ export type Arriving = { id: string; thread?: string };
  * `pulled` says this go pulled the store already, as for the clone of another repo it goes on in: a go pulls once at most.
  * `arriving` is the start an arrival carries on, which its launch may record a thread on while the go makes the worktree.
  */
-type GoOptions = { session?: string; takeOver?: boolean; startedBy?: Required<T3Thread>; pulled?: boolean; arriving?: Arriving };
+type GoOptions = { session?: string; takeOver?: boolean; startedBy?: StartParent | Required<T3Thread>; pulled?: boolean; arriving?: Arriving };
 
 /**
  * Exits 6 when this machine fails a requirement of the task `slug` (D86), by the Xcode versions it has now, as its
@@ -848,8 +848,8 @@ export function goPick(context: Context, slug: string, repo: GoRepo | undefined,
  * With no session known, or for a task of another repo than the one it runs in, nothing is claimed. A task of a repo
  * this machine knows no checkout of starts in the checkout checkoutForGo finds or clones. Last, the worktree's
  * packages are installed when it needs it; a failed install exits INSTALL_FAILED and keeps the started task, claim
- * included, so the same start installs again. `startedBy`, the T3 thread that starts the task, goes in its
- * `- started by:` Location bullet when it has none; a bullet it has stays, whatever starts it again.
+ * included, so the same start installs again. `startedBy`, the T3 thread that starts the task, with its parent task when
+ * known, goes in its `- started by:` Location bullet when it has none; a bullet it has stays, whatever starts it again.
  */
 export function goTask(context: Context, slug: string, repo: GoRepo | undefined, { pulled = false, ...options }: GoOptions = {}): GoResult {
   return goPicked(context, goPick(context, slug, repo, pulled), options);
@@ -886,7 +886,7 @@ export function goPicked(context: Context, { chain, found, tasks, repoOfNamed, r
   const parked = parkedOf(location);
   if (parked !== undefined) updateActive(context, record, unpark);
   // @ref LLP 0004#parent-signal-started-by — written once, when the task has none; resumes and re-runs keep it.
-  if (startedBy !== undefined && location.startedBy === undefined) updateActive(context, record, (text) => setLocationBullet(text, 'started by', `${startedBy.thread}@${startedBy.environment}`));
+  if (startedBy !== undefined && location.startedBy === undefined) updateActive(context, record, (text) => setLocationBullet(text, 'started by', startedByLine(startedBy, () => store.hosts.list())));
   const warnings: string[] = [];
   let marked: GoResult['marked'];
   const parentLine = location.parent;
@@ -1565,10 +1565,12 @@ function removeChildTask(context: Context, tasks: Task[], parent: Linked, childR
     const listed = linesOf(parent, childRef, text, mainHere);
     return listed.length === 0 ? undefined : removeChildren(text, listed.map(({ line }) => line));
   });
-  // The order only places a task among the children of its parent, so it goes with the parent line.
+  // The order places a task among the children of its parent, and started by names the parent, so both go with the parent line.
   updateLedger(context, child, (text) => {
     const bullet = parseLedger(text).location.parent;
-    return namesParent(bullet, childRef.main, parent, mainHere) ? setLocationBullet(removeLine(text, bullet.line), 'order', undefined) : undefined;
+    if (!namesParent(bullet, childRef.main, parent, mainHere)) return undefined;
+    const unordered = setLocationBullet(removeLine(text, bullet.line), 'order', undefined);
+    return unordered && setLocationBullet(unordered, 'started by', undefined);
   });
   return { action: 'remove', parent: parent.ref, child: childRef };
 }

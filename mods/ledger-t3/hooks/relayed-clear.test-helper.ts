@@ -28,7 +28,8 @@ export const PICKED_CLEAR = relayed(PARENT, answer(CLEAR_QUESTION, 'Save, clear 
 export function childWorld(on: On) {
   mock.clock(on)
   on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? 'T-part' : undefined }))
-  const ledger = { ...task('part'), parent: { slug: 'epic', main: MAIN }, startedBy: { thread: PARENT, environment: 'env-mini' } }
+  const startedBy = { thread: PARENT, environment: 'env-mini' }
+  const ledger = { ...task('part'), parent: { slug: 'epic', main: MAIN }, startedBy, parentAddress: startedBy }
   const session = done({ folder: CWD, removed: false, main: MAIN, repo: 'repo', own: true, title: 'part', ledgers: [ledger] })
   return world(on, { [sessionAt(CWD)]: session }, { cwd: CWD, machines: MACHINES, send: 'queues' })
 }

@@ -23,7 +23,7 @@ import {
   removeLinkedWorktree,
 } from './git.js';
 import { ledgerBin, realPath, samePath } from './paths.js';
-import { parentThread, type T3Thread } from './parent-thread.js';
+import { signalledParentThread, type T3Thread } from './parent-thread.js';
 import { addOwnNotes, ownNotes, parseRecord, renderRecord, storedText } from './record.js';
 import { repoKey, repoLabel } from './repo-key.js';
 import { runConsole, runEnv } from './run-io.js';
@@ -79,7 +79,7 @@ export type RetireFacts = {
   mainHere: MainHere;
   /** The parent the ledger names, at this machine's checkout of its repo; undefined for none, or for one whose repo has no known checkout here, which a warning names. */
   parent?: Ref;
-  /** The T3 thread of the parent, which a retire wakes, also when the parent is another machine's task. */
+  /** The T3 thread of the parent, which a retire wakes, also when the parent is another machine's task; none for a task with no parent signal. */
   parentThread?: T3Thread;
   /** A text of the ledger as it is archived, with this machine's paths in it; `text` is so already. */
   localize: (text: string) => string;
@@ -235,8 +235,8 @@ function wakeText({ thread, environment }: T3Thread, childName: string, parent: 
 }
 
 /**
- * How a child hands control back to its parent: a retire wakes the parent's thread. An abandon, or a parent with no
- * thread, gets the line to continue the parent in its own session.
+ * How a child hands control back to its parent: a retire wakes the parent's thread. An abandon, a child with no parent
+ * signal, or a parent with no thread, gets the line to continue the parent in its own session.
  */
 function handBack({ parentThread: thread, command }: RetireFacts, childName: string, parent: string): RetireAction[] {
   if (thread === undefined || command.verb === 'abandon') return [{ kind: 'hint', text: `Hand back to ${parent}: continue it in its own session.` }];
@@ -628,7 +628,7 @@ export function readRetire(context: Context, slug: string | undefined, command: 
     };
   }
   const parent = parentHere(store, tasks, task, main, warnings);
-  const thread = parentThread(store, task);
+  const thread = signalledParentThread(store, task);
   const localize = (stored: string): string => localized(stored, task, main, parent);
   const text = localize(withoutClaim(serializeLedger(task.ledger)));
   const archive = archiveFacts(store, repoKey(main), text, evidence);
@@ -686,7 +686,7 @@ function readRetireIn({ store }: Context, named: string, slug: string | undefine
   const retiredCopy = leftoverCopy(store, command, task, archive);
   const parent = task.ledger.location.parent;
   const repoOf = storedRepoOf(tasks, { main, key: archiveRepo });
-  const thread = parentThread(store, task, repoOf);
+  const thread = signalledParentThread(store, task, repoOf);
   return {
     task,
     ref: { slug: task.slug, main },

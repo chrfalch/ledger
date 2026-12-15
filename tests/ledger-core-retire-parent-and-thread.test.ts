@@ -89,10 +89,41 @@ test('ledger retire marks a child retired in a parent in another repo, copies it
 const wakeLine = (thread: string, child: string, parent: string, environment?: string): string =>
   `Wake the thread of ${parent}: call t3_thread_send with threadId "${thread}", ${environment === undefined ? '' : `environmentId "${environment}", `}mode "queue" and message "Child ${child} of ${parent} was retired. Run /ledger:go ${parent}."`;
 
+/** The parent signal of a child its parent's run started (LLP 0004 "Parent signal"), in the old form, whose parent is its parent line's. */
+const STARTED_BY = '- started by: T-start@E-start';
+
+// Until the wake is a message (retire-wake-messages), it goes only to the thread the parent records.
+test('ledger retire of a child whose parent records no thread hands back to the parent, and wakes not the thread its started by names', async (t) => {
+  const { h, app, addTask } = setup(t);
+  addTask({ slug: 'epic', children: ['- part'] });
+  withLocation(addTask({ slug: 'part', parent: 'epic' }), `- started by: ${repoKeyOf(app)}/epic T-start@E-start`);
+  const stdout = ok(await runInProcess(h, app, 'task', 'retire', 'part'));
+  assert.doesNotMatch(stdout, /t3_thread_send|T-start/);
+  assert.ok(stdout.split('\n').includes(HAND_BACK), stdout);
+});
+
+test('ledger retire of a child with no started by wakes nothing, though its parent records a thread, and hands back to the parent', async (t) => {
+  const { h, app, addTask } = setup(t);
+  withLocation(addTask({ slug: 'epic', children: ['- part'] }), '- thread: T-loc', '- environment: E-loc');
+  addTask({ slug: 'part', parent: 'epic' });
+  const stdout = ok(await runInProcess(h, app, 'task', 'retire', 'part'));
+  assert.doesNotMatch(stdout, /t3_thread_send|T-loc/);
+  assert.ok(stdout.split('\n').includes(HAND_BACK), stdout);
+});
+
+test('ledger retire of a child whose started by names another parent wakes nothing and hands back to the parent', async (t) => {
+  const { h, app, addTask } = setup(t);
+  withLocation(addTask({ slug: 'epic', children: ['- part'] }), '- thread: T-loc', '- environment: E-loc');
+  withLocation(addTask({ slug: 'part', parent: 'epic' }), `- started by: ${repoKeyOf(app)}/umbrella T-start@E-start`);
+  const stdout = ok(await runInProcess(h, app, 'task', 'retire', 'part'));
+  assert.doesNotMatch(stdout, /t3_thread_send|T-loc|T-start/);
+  assert.ok(stdout.split('\n').includes(HAND_BACK), stdout);
+});
+
 test('ledger retire of a child wakes the thread its parent Location names, with its environment, and tells it to run /ledger:go of the parent', async (t) => {
   const { h, app, addTask } = setup(t);
   const epic = addTask({ slug: 'epic', children: ['- part', '- sibling'] });
-  addTask({ slug: 'part', parent: 'epic' });
+  withLocation(addTask({ slug: 'part', parent: 'epic' }), STARTED_BY);
   backlogTask(h, app, { slug: 'sibling', parent: 'epic' });
   withLocation(epic, '- thread: T-loc', '- environment: E-loc');
   ok(await runInProcess(h, app, 'notes', 'note', '--task', 'epic', 'fleet thread T-fleet'));
@@ -106,12 +137,13 @@ function remoteParent(t: TestContext, ...bullets: string[]) {
   const { h, app, addTask } = setup(t);
   const parent = ledgerText({ slug: 'epic', main: app, worktree: worktreeOf(app, 'epic'), children: ['- part'] });
   const epic = putActive(h, app, 'epic', parent.replace('- design refs: none', ['- design refs: none', '- host: other-mac', ...bullets].join('\n')));
-  addTask({ slug: 'part', parent: 'epic', report: ['Done.'] });
-  return { h, app, epic };
+  const part = addTask({ slug: 'part', parent: 'epic', report: ['Done.'] });
+  return { h, app, epic, part };
 }
 
 test('ledger retire of a child whose parent is active on another machine still wakes the parent thread, and says to mark it there', async (t) => {
-  const { h, app, epic } = remoteParent(t, '- thread: T-far', '- environment: E-far');
+  const { h, app, epic, part } = remoteParent(t, '- thread: T-far', '- environment: E-far');
+  withLocation(part, STARTED_BY);
   const before = read(epic);
   const ran = await runInProcess(h, app, 'task', 'retire', 'part');
   const stdout = ok(ran);
@@ -132,9 +164,9 @@ test('ledger retire of a child whose parent on another machine names no thread h
 function childOfEpic(t: TestContext, ...bullets: string[]) {
   const { h, app, addTask } = setup(t);
   withLocation(addTask({ slug: 'epic', children: ['- part', '- sibling'] }), ...bullets);
-  addTask({ slug: 'part', parent: 'epic' });
+  const part = addTask({ slug: 'part', parent: 'epic' });
   backlogTask(h, app, { slug: 'sibling', parent: 'epic' });
-  return { h, app };
+  return { h, app, part };
 }
 
 test('ledger retire of a child whose parent records its thread only in a fleet thread note wakes nothing and hands back to the parent', async (t) => {
@@ -153,14 +185,16 @@ test('ledger retire of a child whose parent records no thread wakes nothing and 
 });
 
 test("ledger retire run in the parent's own thread wakes nothing", async (t) => {
-  const { h, app } = childOfEpic(t, '- thread: T-1');
+  const { h, app, part } = childOfEpic(t, '- thread: T-1');
+  withLocation(part, STARTED_BY);
   const stdout = ok(await runInProcessWith(h, app, { env: { T3CODE_THREAD_ID: 'T-1' } }, 'task', 'retire', 'part'));
   assert.doesNotMatch(stdout, /t3_thread_send|Hand back/);
   assert.equal(existsSync(worktreeOf(app, 'part')), false);
 });
 
 test('ledger task abandon of a child and ledger retire --dry-run wake no parent thread', async (t) => {
-  const { h, app } = childOfEpic(t, '- thread: T-1');
+  const { h, app, part } = childOfEpic(t, '- thread: T-1');
+  withLocation(part, STARTED_BY);
   assert.doesNotMatch(ok(await runInProcess(h, app, 'task', 'retire', 'part', '--dry-run')), /t3_thread_send/);
   const abandoned = await runInProcess(h, app, 'task', 'abandon', 'part', '--reason', 'not needed');
   assert.equal(abandoned.status, 0, abandoned.stderr);
@@ -172,7 +206,7 @@ test('ledger task abandon of a child hands back to the parent, with or without a
   for (const bullets of [[], ['- thread: T-loc', '- environment: E-loc']]) {
     const { h, app, addTask } = setup(t);
     withLocation(addTask({ slug: 'epic', children: ['- part'] }), ...bullets);
-    addTask({ slug: 'part', parent: 'epic' });
+    withLocation(addTask({ slug: 'part', parent: 'epic' }), STARTED_BY);
     const abandoned = await runInProcess(h, app, 'task', 'abandon', 'part', '--reason', 'not needed');
     assert.equal(abandoned.status, 0, abandoned.stderr);
     assert.ok(abandoned.stdout.split('\n').includes(HAND_BACK), abandoned.stdout);
@@ -181,7 +215,8 @@ test('ledger task abandon of a child hands back to the parent, with or without a
 });
 
 test('ledger task abandon --dry-run of a child shows the hand-back line it would print', async (t) => {
-  const { h, app } = childOfEpic(t, '- thread: T-1');
+  const { h, app, part } = childOfEpic(t, '- thread: T-1');
+  withLocation(part, STARTED_BY);
   const stdout = ok(await runInProcess(h, app, 'task', 'abandon', 'part', '--reason', 'not needed', '--dry-run'));
   assert.ok(stdout.split('\n').includes(`Then it prints: ${HAND_BACK}`), stdout);
   assert.doesNotMatch(stdout, /t3_thread_send/);
@@ -199,7 +234,7 @@ test('ledger retire of a child whose parent has two live ledgers warns, and stil
   const { h, app, addTask } = setup(t);
   withLocation(addTask({ slug: 'epic', children: ['- part'] }), '- thread: T-loc');
   withLocation(putActive(h, app, 'epic-copy', ledgerText({ slug: 'epic', worktree: worktreeOf(app, 'epic-copy'), children: ['- part'] })), '- thread: T-loc');
-  addTask({ slug: 'part', parent: 'epic' });
+  withLocation(addTask({ slug: 'part', parent: 'epic' }), STARTED_BY);
   const ran = await runInProcess(h, app, 'task', 'retire', 'part');
   assert.ok(ok(ran).split('\n').includes(wakeLine('T-loc', 'part', 'epic')), ran.stdout);
   assert.match(ran.stderr, /the parent epic has 2 ledgers \(.*\), so no ## Children line is marked and the report is not copied\./);
@@ -210,7 +245,7 @@ test('ledger retire of a child whose parent repo has no checkout here warns, and
   const far = path.join(h, 'far-machine/lib');
   const parent = ledgerText({ slug: 'umbrella', main: far, worktree: worktreeOf(far, 'umbrella'), children: [`- part @ ${app}`] });
   putActive(h, far, 'umbrella', parent.replace('- design refs: none', '- design refs: none\n- host: far-machine\n- thread: T-far\n- environment: E-far'), 'github.com/me/lib');
-  addTask({ slug: 'part', parent: `umbrella @ ${far}` });
+  withLocation(addTask({ slug: 'part', parent: `umbrella @ ${far}` }), STARTED_BY);
   const ran = await runInProcess(h, app, 'task', 'retire', 'part');
   assert.ok(ok(ran).split('\n').includes(wakeLine('T-far', `part @ ${app}`, 'umbrella', 'E-far')), ran.stdout);
   assert.match(ran.stderr, /no ## Children line of the parent umbrella is marked and the report is not copied/);
