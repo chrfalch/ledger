@@ -8,7 +8,7 @@ const withAccounts = (accounts: unknown) => parse({ accounts });
 const failsNaming = (dispatch: unknown, key: string) =>
   assert.throws(() => parse(dispatch), (error: Error) => error.message.startsWith(`"${key}" in ${where} `), `fails naming ${key}`);
 
-const defaults = { pool: [], usageFile: '~/.claude/state/account-usage.json', block5h: 95, block7d: 98, soonMinutes: 20, switchAtClearPoint: true, configDirs: {} };
+const defaults = { pool: [], usageFile: '~/.claude/state/account-usage.json', block5h: 95, block7d: 98, soonMinutes: 20, configDirs: {} };
 
 test('dispatch settings without accounts parse as before, with no accounts', () => {
   const parsed = parse({ auto: true, hosts: { mini: { capacity: 2 } } });
@@ -23,7 +23,6 @@ test('a full accounts block parses with its values', () => {
     block5h: 90,
     block7d: 99.5,
     soonMinutes: 0,
-    switchAtClearPoint: false,
     configDirs: { 'claude-work': '~/.claude-work', claude_home2: '/opt/claude-home' },
   };
   assert.deepEqual(withAccounts(accounts).accounts, accounts);
@@ -53,7 +52,7 @@ test('each bad accounts value fails naming its key', () => {
     [{ block7d: Number.NaN }, 'dispatch.accounts.block7d'],
     [{ soonMinutes: -5 }, 'dispatch.accounts.soonMinutes'],
     [{ soonMinutes: Number.POSITIVE_INFINITY }, 'dispatch.accounts.soonMinutes'],
-    [{ switchAtClearPoint: 'yes' }, 'dispatch.accounts.switchAtClearPoint'],
+    [{ switchAtClearPoint: true }, 'dispatch.accounts.switchAtClearPoint'],
     [{ configDirs: ['~/.claude'] }, 'dispatch.accounts.configDirs'],
     [{ configDirs: { a: '' } }, 'dispatch.accounts.configDirs.a'],
     [{ configDirs: { a: 1 } }, 'dispatch.accounts.configDirs.a'],

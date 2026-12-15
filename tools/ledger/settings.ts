@@ -67,12 +67,11 @@ export type DispatchAccounts = {
   block5h: number;
   block7d: number;
   soonMinutes: number;
-  switchAtClearPoint: boolean;
   /** Instance id → its CLAUDE_CONFIG_DIR, for the statusline fallback writer. */
   configDirs: Record<string, string>;
 };
 /** The values of the keys of "dispatch.accounts" it leaves out, as of a pool that dispatch.hosts alone sets. */
-export const ACCOUNT_DEFAULTS: Readonly<Omit<DispatchAccounts, 'pool' | 'configDirs'>> = { usageFile: '~/.claude/state/account-usage.json', block5h: 95, block7d: 98, soonMinutes: 20, switchAtClearPoint: true };
+export const ACCOUNT_DEFAULTS: Readonly<Omit<DispatchAccounts, 'pool' | 'configDirs'>> = { usageFile: '~/.claude/state/account-usage.json', block5h: 95, block7d: 98, soonMinutes: 20 };
 /** A host's own pool, as instance ids belong to one machine. */
 export type HostAccounts = Pick<DispatchAccounts, 'pool'>;
 /** A host in dispatch.hosts: `runtimeMode` lets dispatch start tasks there; `capacity` sets how many threads it runs at full load; `away` and `timeZone` set weekly windows when it is unavailable; `disabled` keeps new tasks off it until the operator enables it again; `accounts` replaces the shared pool there. */
@@ -129,7 +128,7 @@ function parseAwayWindows(raw: unknown, key: string, invalid: (key: string, allo
 type Invalid = (key: string, allowed: string) => never;
 type NoSetting = (key: string, known: readonly string[]) => never;
 
-const ACCOUNTS_KEYS = ['pool', 'usageFile', 'block5h', 'block7d', 'soonMinutes', 'switchAtClearPoint', 'configDirs'] as const satisfies readonly (keyof DispatchAccounts)[];
+const ACCOUNTS_KEYS = ['pool', 'usageFile', 'block5h', 'block7d', 'soonMinutes', 'configDirs'] as const satisfies readonly (keyof DispatchAccounts)[];
 const HOST_ACCOUNTS_KEYS = ['pool'] as const satisfies readonly (keyof HostAccounts)[];
 
 const INSTANCE_ID = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
@@ -154,21 +153,20 @@ function parsePool(raw: unknown, key: string, invalid: Invalid): string[] {
 function parseAccounts(raw: unknown, key: string, invalid: Invalid, noSetting: NoSetting): DispatchAccounts {
   if (!isObject(raw)) return invalid(key, 'a JSON object, such as {"pool": ["claude-work", "claude-home"]}');
   checkKnownKeys(raw, key, ACCOUNTS_KEYS, noSetting);
-  const { pool = [], usageFile = ACCOUNT_DEFAULTS.usageFile, block5h = ACCOUNT_DEFAULTS.block5h, block7d = ACCOUNT_DEFAULTS.block7d, soonMinutes = ACCOUNT_DEFAULTS.soonMinutes, switchAtClearPoint = ACCOUNT_DEFAULTS.switchAtClearPoint, configDirs = {} } = raw;
+  const { pool = [], usageFile = ACCOUNT_DEFAULTS.usageFile, block5h = ACCOUNT_DEFAULTS.block5h, block7d = ACCOUNT_DEFAULTS.block7d, soonMinutes = ACCOUNT_DEFAULTS.soonMinutes, configDirs = {} } = raw;
   if (typeof usageFile !== 'string' || !(path.isAbsolute(usageFile) || usageFile.startsWith('~/'))) {
     return invalid(`${key}.usageFile`, 'an absolute path or one under ~, such as "~/.claude/state/account-usage.json"');
   }
   if (!isPercentage(block5h)) return invalid(`${key}.block5h`, 'a percentage from 0 to 100, such as 95');
   if (!isPercentage(block7d)) return invalid(`${key}.block7d`, 'a percentage from 0 to 100, such as 98');
   if (typeof soonMinutes !== 'number' || !Number.isFinite(soonMinutes) || soonMinutes < 0) return invalid(`${key}.soonMinutes`, 'a number of minutes from 0, such as 20');
-  if (typeof switchAtClearPoint !== 'boolean') return invalid(`${key}.switchAtClearPoint`, 'true or false');
   if (!isObject(configDirs)) return invalid(`${key}.configDirs`, 'a JSON object from instance id to CLAUDE_CONFIG_DIR, such as {"claude-work": "~/.claude-work"}');
   const dirs = Object.entries(configDirs).map(([id, dir]) => {
     if (!INSTANCE_ID.test(id)) return invalid(`${key}.configDirs.${id}`, `a key that is ${INSTANCE_ID_RULE}`);
     if (typeof dir !== 'string' || !dir.trim()) return invalid(`${key}.configDirs.${id}`, 'a nonempty string, the CLAUDE_CONFIG_DIR of the instance');
     return [id, dir] as const;
   });
-  return { pool: parsePool(pool, `${key}.pool`, invalid), usageFile, block5h, block7d, soonMinutes, switchAtClearPoint, configDirs: Object.fromEntries(dirs) };
+  return { pool: parsePool(pool, `${key}.pool`, invalid), usageFile, block5h, block7d, soonMinutes, configDirs: Object.fromEntries(dirs) };
 }
 
 function parseHostAccounts(raw: unknown, key: string, invalid: Invalid, noSetting: NoSetting): HostAccounts {

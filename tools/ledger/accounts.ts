@@ -27,6 +27,8 @@ const HOUR = 60 * MINUTE;
 const MAX_AGE = { five_hour: 15 * MINUTE, seven_day: 12 * HOUR } as const;
 /** How far ahead of this machine's clock a writer's clock may run before its readings are not trusted. */
 const MAX_SKEW = 5 * MINUTE;
+/** A weekly window starts over within 7 days, so a reset further ahead than this is malformed, as one in milliseconds is. */
+const MAX_RESET_AHEAD = 8 * 24 * HOUR;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -43,7 +45,7 @@ function parseWindow(raw: unknown, writtenAt: Date, maxAge: number, now: Date): 
   if (typeof used !== 'number' || !(used >= 0 && used <= 100)) return undefined;
   if (typeof resets !== 'number' || !Number.isFinite(resets)) return undefined;
   const resetsAt = new Date(resets * 1000);
-  return resetsAt > now ? { usedPercentage: used, resetsAt } : undefined;
+  return resetsAt > now && resetsAt.getTime() - now.getTime() <= MAX_RESET_AHEAD ? { usedPercentage: used, resetsAt } : undefined;
 }
 
 function parseAccount(raw: unknown, fileWrittenAt: Date | undefined, now: Date): AccountReadings {
@@ -83,7 +85,12 @@ function inTime(ms: number): string {
 
 type Assessed = RankedAccount & { blockedUntil: number };
 
-function assess(instanceId: string, { fiveHour, sevenDay }: AccountReadings, now: Date, { block5h, block7d, soonMinutes }: AccountLimits): Assessed {
+/** `reading` while its window runs at `now`: one that started over says nothing of the account any more. */
+const running = (reading: Reading | undefined, now: Date): Reading | undefined => (reading !== undefined && reading.resetsAt > now ? reading : undefined);
+
+function assess(instanceId: string, readings: AccountReadings, now: Date, { block5h, block7d, soonMinutes }: AccountLimits): Assessed {
+  const fiveHour = running(readings.fiveHour, now);
+  const sevenDay = running(readings.sevenDay, now);
   const until = (reading: Reading): number => reading.resetsAt.getTime() - now.getTime();
   const fiveHourSoon = fiveHour !== undefined && until(fiveHour) <= soonMinutes * MINUTE;
   const blocking = [

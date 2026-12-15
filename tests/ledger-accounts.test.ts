@@ -155,6 +155,28 @@ test('a reading whose resets_at has passed is unknown', () => {
   assert.deepEqual(usage.get('a') ?? {}, {});
 });
 
+test('a resets_at more than 8 days ahead, as one in epoch milliseconds is, is malformed, so unknown', () => {
+  const DAY_MINUTES = 24 * 60;
+  const inMillis = (used_percentage: number, resetsInMinutes: number) => ({ used_percentage, resets_at: inMinutes(resetsInMinutes).getTime() });
+  const usage = parseAccountUsage({
+    writtenAt: iso(1),
+    accounts: {
+      millis: { five_hour: inMillis(10, 100), seven_day: inMillis(20, 3000) },
+      beyond: { five_hour: window(10, 100), seven_day: window(20, 8 * DAY_MINUTES + 1) },
+      edge: { five_hour: window(10, 100), seven_day: window(20, 8 * DAY_MINUTES) },
+    },
+  }, now);
+  assert.deepEqual(usage.get('millis') ?? {}, {});
+  assert.deepEqual(usage.get('beyond'), { fiveHour: reading(10, 100) });
+  assert.deepEqual(usage.get('edge'), { fiveHour: reading(10, 100), sevenDay: reading(20, 8 * DAY_MINUTES) });
+});
+
+test('pickAccount takes a reading whose reset has passed as unknown, even when its caller passes one', () => {
+  const result = pick(['passed', 'other'], { passed: { fiveHour: reading(99, -5), sevenDay: reading(20, 0) }, other: known(10, 2, 50, 100) });
+  assert.equal(result.instanceId, 'other');
+  assert.deepEqual(result.ranked[1], { instanceId: 'passed', score: null, state: 'unknown', why: 'no readings' });
+});
+
 test('wrong shapes make the account or window unknown, and never throw', () => {
   const good = window(10, 100);
   for (const json of [null, 'text', 3, [], {}, { writtenAt: iso(1) }, { writtenAt: iso(1), accounts: [] }, { writtenAt: 'soon', accounts: { a: { five_hour: good } } }, { accounts: { a: { five_hour: good } } }]) {
