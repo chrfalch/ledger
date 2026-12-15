@@ -71,6 +71,8 @@ export type DispatchAccounts = {
   /** Instance id → its CLAUDE_CONFIG_DIR, for the statusline fallback writer. */
   configDirs: Record<string, string>;
 };
+/** The values of the keys of "dispatch.accounts" it leaves out, as of a pool that dispatch.hosts alone sets. */
+export const ACCOUNT_DEFAULTS: Readonly<Omit<DispatchAccounts, 'pool' | 'configDirs'>> = { usageFile: '~/.claude/state/account-usage.json', block5h: 95, block7d: 98, soonMinutes: 20, switchAtClearPoint: true };
 /** A host's own pool, as instance ids belong to one machine. */
 export type HostAccounts = Pick<DispatchAccounts, 'pool'>;
 /** A host in dispatch.hosts: `runtimeMode` lets dispatch start tasks there; `capacity` sets how many threads it runs at full load; `away` and `timeZone` set weekly windows when it is unavailable; `disabled` keeps new tasks off it until the operator enables it again; `accounts` replaces the shared pool there. */
@@ -152,7 +154,7 @@ function parsePool(raw: unknown, key: string, invalid: Invalid): string[] {
 function parseAccounts(raw: unknown, key: string, invalid: Invalid, noSetting: NoSetting): DispatchAccounts {
   if (!isObject(raw)) return invalid(key, 'a JSON object, such as {"pool": ["claude-work", "claude-home"]}');
   checkKnownKeys(raw, key, ACCOUNTS_KEYS, noSetting);
-  const { pool = [], usageFile = '~/.claude/state/account-usage.json', block5h = 95, block7d = 98, soonMinutes = 20, switchAtClearPoint = true, configDirs = {} } = raw;
+  const { pool = [], usageFile = ACCOUNT_DEFAULTS.usageFile, block5h = ACCOUNT_DEFAULTS.block5h, block7d = ACCOUNT_DEFAULTS.block7d, soonMinutes = ACCOUNT_DEFAULTS.soonMinutes, switchAtClearPoint = ACCOUNT_DEFAULTS.switchAtClearPoint, configDirs = {} } = raw;
   if (typeof usageFile !== 'string' || !(path.isAbsolute(usageFile) || usageFile.startsWith('~/'))) {
     return invalid(`${key}.usageFile`, 'an absolute path or one under ~, such as "~/.claude/state/account-usage.json"');
   }

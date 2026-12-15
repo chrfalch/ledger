@@ -1,7 +1,8 @@
-// @ref LLP 0007#the-usage-file, LLP 0007#scoring — the usage readings of the Claude accounts, and the pick among them.
+// @ref LLP 0007#the-usage-file, LLP 0007#scoring, LLP 0007#where-the-pick-happens — the usage readings of the Claude accounts, and the pick among them.
+import { modelWithId, registry } from '../models.js';
 import { readText } from './files.js';
 import { underHome } from './repo-name.js';
-import type { DispatchAccounts } from './settings.js';
+import { ACCOUNT_DEFAULTS, poolFor, type DispatchAccounts, type DispatchSettings } from './settings.js';
 
 /** One rate-limit window of an account: the percentage used, and when the window starts over. */
 export type Reading = { usedPercentage: number; resetsAt: Date };
@@ -117,4 +118,90 @@ export function pickAccount(pool: readonly string[], readings: AccountUsage, now
   ];
   const ranked = ordered.map(({ instanceId, score, state, why }) => ({ instanceId, score, state, why }));
   return { instanceId: ranked[0].instanceId, reason: reasonFor(ranked[0], ranked), ranked };
+}
+
+/** The T3 provider instances of a machine by id: the driver each runs, and whether the operator left it on. */
+export type T3Instances = ReadonlyMap<string, { driver: string; enabled: boolean }>;
+/** A pool entry that this machine cannot launch a Claude thread on, and why. */
+export type SkippedAccount = { instanceId: string; why: string };
+/** The T3 instance a launch runs on in place of dispatch.provider, and why. */
+export type LaunchAccount = { instanceId: string; reason: string };
+/** The account of a launch on this machine, picked among the pool entries that are Claude instances of its T3. */
+export type PickedAccount = LaunchAccount & { ranked: RankedAccount[]; skipped: SkippedAccount[] };
+/** A pool that the check on this machine leaves with fewer than two accounts: the launch uses dispatch.provider, and `reason` says why. */
+export type UnusedPool = { instanceId: undefined; reason: string; skipped: SkippedAccount[] };
+/**
+ * The account of a launch on another machine, which that machine's ledger serve picks as it starts the thread;
+ * `fallback` is for a launch there that no ledger picks for, as through MCP to a machine with no mailbox.
+ */
+export type DeferredAccount = { deferred: true; host: string; reason: string; fallback: LaunchAccount };
+export type AccountChoice = PickedAccount | UnusedPool | DeferredAccount;
+/** What a pick on this machine reads: the usage file under `home`, at `now`, and the provider instances of its T3. */
+export type AccountSource = { home: string; now: Date; t3Instances: () => T3Instances };
+
+const CLAUDE_DRIVER = 'claudeAgent';
+
+/** The provider instances in T3's settings.json at `file`; a file that cannot be read or parsed has none. */
+export function readT3Instances(file: string): T3Instances {
+  let json: unknown;
+  try {
+    json = JSON.parse(readText(file));
+  } catch {
+    return new Map();
+  }
+  if (!isObject(json) || !isObject(json.providerInstances)) return new Map();
+  return new Map(
+    Object.entries(json.providerInstances).flatMap(([id, instance]) =>
+      isObject(instance) && typeof instance.driver === 'string' ? [[id, { driver: instance.driver, enabled: instance.enabled !== false }] as const] : [],
+    ),
+  );
+}
+
+const isClaudeModel = (model: string): boolean => modelWithId(registry(), model)?.provider === 'anthropic';
+
+/** The pool of `host` when it takes the place of dispatch.provider: two accounts or more, for a Claude dispatch.model. */
+function launchPool(settings: DispatchSettings, host: string): string[] | undefined {
+  const pool = poolFor(settings, host);
+  return pool.length >= 2 && isClaudeModel(settings.model) ? pool : undefined;
+}
+
+function whySkipped(instance: { driver: string; enabled: boolean } | undefined): string | undefined {
+  if (instance === undefined) return 'no T3 instance here';
+  if (instance.driver !== CLAUDE_DRIVER) return `a ${instance.driver} instance, not Claude`;
+  return instance.enabled ? undefined : 'turned off in T3';
+}
+
+const firstOf = (pool: readonly string[]): LaunchAccount => ({ instanceId: pool[0], reason: 'no readings' });
+
+/**
+ * The account of a launch on `host` (LLP 0007, "Thread launch"); undefined without a pool of two or more or for a
+ * dispatch.model that is not Claude's. On this machine it is picked by the usage file among the pool entries its T3 has
+ * as Claude instances; another machine picks its own when its ledger serve starts the thread.
+ */
+export function pickAccountForHost(settings: DispatchSettings, { host, here }: { host: string; here: boolean }, { home, now, t3Instances }: AccountSource): AccountChoice | undefined {
+  const pool = launchPool(settings, host);
+  if (pool === undefined) return undefined;
+  if (!here) return { deferred: true, host, reason: `picked on ${host}`, fallback: firstOf(pool) };
+  const instances = t3Instances();
+  const skipped = pool.flatMap((instanceId) => {
+    const why = whySkipped(instances.get(instanceId));
+    return why === undefined ? [] : [{ instanceId, why }];
+  });
+  const usable = pool.filter((id) => !skipped.some(({ instanceId }) => instanceId === id));
+  const skippedText = `skipped ${skipped.map(({ instanceId: id, why }) => `${id} (${why})`).join(', ')}`;
+  const unused: UnusedPool = { instanceId: undefined, reason: `pool not used: ${skippedText}`, skipped };
+  if (usable.length < 2) return unused;
+  const accounts = settings.accounts ?? ACCOUNT_DEFAULTS;
+  const { instanceId, reason, ranked } = pickAccount(usable, readAccountUsage(accounts.usageFile, now, home), now, accounts);
+  if (instanceId === undefined) return unused;
+  return { instanceId, reason: skipped.length === 0 ? reason : `${reason}; ${skippedText}`, ranked, skipped };
+}
+
+/**
+ * The account of a launch on another machine that no ledger there picks for, as the MCP fallback to a machine with no
+ * mailbox: the first of its pool, unchecked, as this machine has neither its readings nor its T3 instances.
+ */
+export function firstAccountOf(settings: DispatchSettings, host: string): LaunchAccount | undefined {
+  const pool = launchPool(settings, host);
+  return pool === undefined ? undefined : firstOf(pool);
 }

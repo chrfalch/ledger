@@ -5,6 +5,8 @@ import { readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { isatty } from 'node:tty';
+import { t3Home } from '../t3-home.js';
+import { pickAccountForHost, readT3Instances, type AccountChoice } from './accounts.js';
 import { activityOff, noticingChanges, RunActivity } from './activity-log.js';
 import { recordOf, stageOf, statusLineText, taskTitle } from './awareness.js';
 import { AUTONOMY_LEVEL_NAMES } from './autonomy.js';
@@ -1923,13 +1925,14 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       if (quick && move) fail('ledger dispatch pick --move picks for a task, not for quick work.', 2);
       const noPick = (reason: string) => (json ? console.log(JSON.stringify({ ok: true, pick: null, reason })) : print(reason));
       const reading = (store ??= openToRead(paths, readStorage(home)));
-      const showPick = <T extends PickMachineResult | NoMachine>(result: T) =>
+      const showPick = <T extends (PickMachineResult & { account?: AccountChoice }) | NoMachine>(result: T) =>
         show(result, (shown) =>
           [
             ...(shown.pick === null
               ? [shown.reason]
               : [
                   `Pick: ${shown.pick.host}${shown.pick.here ? '' : ` (in the T3 project at ${shown.pick.setup.workspaceRoot}${shown.pick.setup.clone ? ', cloned there first' : ''})`}`,
+                  ...(shown.account === undefined ? [] : [`Account: ${'deferred' in shown.account || shown.account.instanceId === undefined ? shown.account.reason : `${shown.account.instanceId} (${shown.account.reason})`}`]),
                   ...(shown.askReason === undefined ? [] : [shown.askReason]),
                 ]),
             ...shown.excluded.map(({ host, reason }) => `${host}: ${reason}`),
@@ -1946,7 +1949,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         const thisRecord = records.find((record) => record.host === thisHost);
         const { requires, badRequires, labels = [] } = of?.task.ledger.location ?? {};
         const child = of === undefined || reading === undefined ? undefined : childOf(reading, of.task, storedRepoOf(of.tasks));
-        return machineFor({
+        const result = machineFor({
           thisHost,
           repoKey: key,
           aliases,
@@ -1962,6 +1965,9 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
           requires,
           badRequires,
         });
+        const t3Settings = path.join(t3Home(runEnv(), home), 'userdata/settings.json');
+        const account = result.pick === null ? undefined : pickAccountForHost(settings, result.pick, { home, now, t3Instances: () => readT3Instances(t3Settings) });
+        return account === undefined ? result : { ...result, account };
       };
       if (name === undefined) {
         const folder = repo === undefined ? cwd : path.resolve(cwd, repo);
