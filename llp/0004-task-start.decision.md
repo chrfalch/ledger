@@ -1804,9 +1804,10 @@ remote launches) and 1:
 - the checkout order;
 - quick work by root.
 
-Then it removes `localSite` and task.md's `--new-thread` step. It keeps
-`relayedGo`, which `launchOn` still sends until child 4. (Changed by
-remote-start-mailbox: `launchOn` now sends the start line for every
+Then it removes `localSite` and task.md's `--new-thread` step. (Changed
+by repo-name-titles: the `--new-thread` step stays until `startTask` picks
+the machine itself.) It keeps `relayedGo`, which `launchOn` still sends
+until child 4. (Changed by remote-start-mailbox: `launchOn` now sends the start line for every
 remote start but a child's and a moved task's.) It also fixes the
 host record's checkout per repo key: a session's cwd no longer overwrites
 it (`thisHostRecord`). Only `arrive` after a clone sets it, and so does an
@@ -1830,7 +1831,9 @@ Child 3 ships as six parts, each after the one before:
    folder it verified is reserved, and `arrive` uses it. Also the MCP
    fallback's lock and log.
 6. **repo-name-titles:** T3 titles in repo by name, with the confirm rule.
-   It removes task.md's `--new-thread` step.
+   It removes task.md's `--new-thread` step. (Changed by repo-name-titles:
+   that step stays. Its removal moves to the child where `startTask` picks
+   the machine itself; see "What repo-name-titles shipped".)
 
 **4. parent-signal** (new), after 1 and 3; its sends to another machine
 use child 0's mailbox. It moves `launchOn`, which stays as the MCP
@@ -2834,3 +2837,35 @@ there. That machine's serve clones the repo when it has no checkout.
     a hook start to it goes by MCP, as it carries a runtime mode. So such a
     start fails at launch when T3 cannot reach that machine.
 
+### What repo-name-titles shipped
+
+Part 6 of child 3 lets a new task's `--repo` name a T3 project title.
+
+- **What matches.** `ledger task new --repo <name>` and `ledger task start
+  --new --repo <name>` also match each T3 project title of a fresh live
+  file, ignoring case and only as a whole. A title names the repo of its
+  project, by the current key its `repoKey` has through the aliases. It
+  names only a repo the ledger knows, as a typed key must be one. A
+  project with no title or no repo names nothing. With no fresh live file,
+  no title counts. A known key named exactly still wins alone. Otherwise
+  the title hits join the key, alias, last segment and label hits. A name
+  shaped like an address may still match a title.
+- **The confirm rule.** The live file lacks a machine when a host record
+  has a T3 environment that the file does not list, or lists as not
+  reachable. A project there may have the same title. So when one key is
+  matched, only by titles, and the live file lacks a machine, the match is
+  confirmed first:
+  - `task start --new` gives `asks`, with one question and the key as its
+    one option. go.md adds a second option, "None of these", which starts
+    nothing.
+  - `task new` is refused with exit 1, naming the key. Rerunning with that
+    key matches it exactly, so it needs no confirm.
+
+  A host record of a machine that is gone keeps every title-only match
+  asking, until `ledger hosts remove` drops that record.
+- **Not after `@`.** A `<slug>@<repo>` name, the `@<key>` of the tree
+  commands and `ledger go --repo` read no title.
+- **task.md's `--new-thread` step stays.** `ledger task start` picks no
+  machine without `--on`. The machine pick lives only in the `--new-thread`
+  path of the ledger-t3 hook. The operator decided on 2026-12-15 that the
+  step goes in the child where `startTask` picks the machine itself.

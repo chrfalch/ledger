@@ -43,7 +43,9 @@ it, such as `api` or `github.com/acme/api`. The task then lands in that repo,
 whatever folder this session is in. When the operator named no repo,
 `<repo>` is `.`, the repo of the checkout this session is in. If the script
 refuses the repo, it lists the repos it could mean. Ask the operator which
-one, and run step 5 again with it.
+one, and run step 5 again with it. When it lists one repo, add a second
+option "None of these", which writes nothing. On it, ask the operator in one
+line which repo is meant, and stop.
 The script prints the key of each task's repo on its `repo:` line. After
 each `@` below, `<key>` is that key, never the name the operator said: after
 an `@`, the script reads a key or a path, never a name. For a task written
