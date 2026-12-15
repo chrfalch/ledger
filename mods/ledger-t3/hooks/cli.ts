@@ -81,6 +81,23 @@ export type TaskStart =
   | { status: 'asks'; question: string; options: string[] }
   | { status: 'refused'; reason: string }
 
+/**
+ * `ledger task reserve --host --json`: the start reserved for a parent run's launch of a child; another start of the
+ * child under way on `host`, or a launch of it that a parent notes, `noted`; or why no thread may be launched for it.
+ */
+export type ChildReservation =
+  | { status: 'reserved'; start: string; host: string }
+  | { status: 'starting'; host: string; own?: true }
+  | { status: 'starting'; noted: true }
+  | { status: 'refused'; reason: string }
+
+/**
+ * `ledger task reserve --thread --json`: whether the start holds the thread now, and the parent to note the launch in;
+ * `reason` says why the run's start did not take the thread, and is absent when the run holds no start of the task, as
+ * there is nothing to record. `--parent --json` gives the parent alone.
+ */
+export type ThreadRecorded = { recorded?: boolean; reason?: string; parent?: string }
+
 /** A machine `ledger dispatch pick` ranked: its running threads, and the threads it runs at full load. */
 export type DispatchCandidate = { host: string; here: boolean; busy: number | null; capacity: number }
 
@@ -111,7 +128,10 @@ export type NoMachine<Of> = { pick: null; reason: string } & Required<LeftOut> &
  * With --move, for a task to move rather than start: `movedTo` names the machine a move already handed it to. `parent`
  * names the parent of a child, as `ledger notes note --task` takes it.
  */
-export type Picked = MachinePicked<{ task: DispatchTask; parent?: string; movedTo?: string }>
+export type Picked = MachinePicked<{ task: DispatchTask; parent?: string; movedTo?: string }> | UnderWay
+
+/** No pick, as a start under way or a launch its parent notes holds the task, which `reason` gives; with the task a pick names. */
+export type UnderWay = { pick: null; reason: string; underWay: true; task: DispatchTask; parent?: string }
 
 /**
  * `ledger task move --json`: the machine the task left, the one it now names as its host, and the branch it pushed;

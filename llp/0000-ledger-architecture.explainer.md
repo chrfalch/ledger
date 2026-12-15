@@ -737,10 +737,15 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    machine; either run then goes on as a `--here` run, its stop for a
    person and its retry included. Any other host runs
    `startOn`, which runs the pick and launches on that machine with no
-   question, whatever `dispatch.auto` says. When the pick finds no backlog
-   task, or fails, as for a task active on another machine, `startOn` runs
-   `ledger dispatch pick <slug> --move`. For an active task here, the
-   session's own task included, it runs
+   question, whatever `dispatch.auto` says. A pick of no machine marked
+   `underWay`, as a start or a parent note holds the task, moves and
+   launches nothing (`underWayStop`). It looks for the thread of this
+   session's launch of the task that T3 gave no answer to, as `launchOn`
+   does before a launch (`earlierThread`). A thread T3 lists is reported
+   as that launch's; with none, the text gives the pick's reason. When the
+   pick finds no backlog task, or fails, as for a task active on another
+   machine, `startOn` runs `ledger dispatch pick <slug> --move`. For an
+   active task here, the session's own task included, it runs
    `ledger task move <slug> --to <host>` before the launch (`moveTo`), with
    the longest timeout. A refused move shows the refusal, and nothing
    starts. A move that gives no answer starts nothing, and the text says
@@ -798,13 +803,161 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    reaches it holds no claim. The parent run still launches the child no
    second time: that go noted its launch in the parent ledger
    (`noteChildLaunch`), or its start here reserved the child, and
-   `treeRun` counts both as running. The reverse order is still open: a
-   /ledger:go of the child after a parent run launched it launches it
-   again. Two more cases are open: a parent run that reads `treeRun`
-   while a go of the child in another session is still launching it,
-   and a remote launch with no answer from T3 whose thread a later
-   --here go finds, which writes no note. Task child-go-after-parent-launch
-   follows these up. Every launch goes through
+   `treeRun` counts both as running. Three more cases are closed. The
+   first is a /ledger:go of the child after a parent run launched it. The
+   second is a parent run that reads `treeRun` while a go of the child in
+   another session is still launching it. The third is a remote launch
+   with no answer from T3 whose thread a later --here go finds. They are
+   closed in four ways:
+   - **A parent run reserves each child before it launches it.**
+     `launchChild` runs the hidden `ledger task reserve <slug>@<key>
+     --host <host> --from <thread>@<environment>` (`child-launch.ts`).
+     `launchOffered` does the same for the offer of a child that the run
+     stored, whether the operator's pick or the orchestrator's own
+     --dispatch launches it: both go through `launchReserved`. The
+     start's caller is `parent-run:<thread>` (`parentRunCaller`), which no
+     session or thread is, so every go of the child, the parent's own
+     thread's too, finds the start another caller's. The start is
+     `launching`, with the parent link. What holds the child is decided by
+     the store update that writes the start (`reserveStartWithChange`
+     with `launchOnce`), never by what the run read before it. A start another
+     caller holds stops the launch, with no thread. A live start this run
+     holds stops it too, and the child's line says it is this run's own:
+     two processes of one parent thread share the caller, and the later
+     one leaves the first one's start as it is. The same update checks
+     that the child is still in the backlog, so a go that made it active
+     after the run read it keeps its start, and the run launches nothing.
+     A takeover of an expired start that may have opened a thread, also
+     one of this run's own, is undone and refused: the update says what
+     it wrote over (a `tookOver` change), and that start is put back
+     (`undoReservation`). A takeover that a git merge made ends at once,
+     with its id and thread, as the push made the remote hold it as the
+     run's (`withdrawReservation`).
+     Once its start is written, and with git storage pushed, the run reads
+     the parent notes again (`isLaunchNoted`). A launch that a parent of
+     the child noted since the run's `treeRun`, as `startHereStop` notes a
+     thread it found, stops the launch too, and the run drops its new
+     start. After the launch, `--thread` records the thread on the start,
+     and `--drop` drops the start of a launch that surely opened none. Both
+     name the run by `--from`, as `--host` does, and exit 2 without it: a
+     caller read from the thread or session the command runs in could
+     match no start, and the record would be lost with no error.
+     `--thread` checks the start and writes the thread in one store update
+     (`recordOwnThread`), so a thread that another process recorded
+     meanwhile is never written over. When it records nothing, the child's
+     line says the thread is on no start (`settleReservation`). A launch
+     that T3 gave no answer to keeps its start `launching`.
+   - **`ledger dispatch pick` gives no pick** while a start holds the task
+     (`holdsTask`), or while a note of the last hour in any parent of the
+     task names it (`isLaunchNoted`): a parent run notes each launch in the
+     parent it runs, which may be a parent of the child's own parent.
+     `treeRun` reads every parent of a child the same way. That no-pick is
+     marked `underWay`, with the `task` and `parent` a pick gives, so the
+     operator's `--on` looks for its launch's thread rather than a move.
+   - **`startHereStop` records the thread it found** before it ends the
+     mark. With the thread's id, it asks `--thread`, with this session's
+     thread and environment as `--from`, to record it. Only a start of
+     the parent run in this session takes it; with none, as after a
+     launch that reserved none or outside T3, the note alone holds the
+     thread. For a child it writes the parent note, as `launchOn` does
+     after a launch; a thread T3 gave no id of is noted as
+     `unknown@<environment>`, as the note only holds the child. The parent
+     is the one `ledger task reserve` names: a `- parent:` line with no
+     repo is a task of the child's own repo, so it is named by this
+     machine's checkout of that repo, wherever the go runs. A record that
+     is not written, or a note that fails, keeps the mark, so the next go
+     looks again. With no start of this parent run to record on, the note
+     alone ends the mark.
+   - **The relayed --here go of the child arrives on its parent run's
+     start.** With `--from`, `goStart` first pulls the store, as the start
+     may come from another machine. It arrives on the start only from a T3
+     thread other than the parent's, when the start's caller is that parent
+     run and its parent link is `--from`; once the start names a thread,
+     only from that thread. A sync in another process may bring the start
+     only after that match. So a go whose own start then finds a start
+     under way matches once more, on the store as it is then, and arrives
+     on that start when it matches. The parent run's `--thread` may land
+     while the go makes the worktree, which changes the backlog ledger
+     that the go removes only as it read it. The go then reads the ledger
+     once more and goes on when that record is the only change, in its
+     own thread (`threadRecordedOn`); the arrived start names that thread.
+
+   With git storage, the `reserved` block is pushed at once, by
+   `reserveStart`, and so is the `launching` state, before the launch
+   (`markLaunching`). A crash after the launch then leaves a `launching`
+   start, which a takeover keeps with its id and host, and which a start
+   on another machine refuses. A `launching` state that cannot be pushed
+   drops the start and launches nothing. The recorded thread and the drop
+   are pushed at the next sync: until then other machines see the start
+   `launching`, as after a launch that T3 gave no answer to. A start that
+   `reserveLaunch` undoes or drops before any launch is pushed at once
+   (`withdrawReservation`).
+
+   The relayed message names no start id, as `launchRelayedGo` builds it,
+   and so carries no `#start` marker. So no start finds a parent run's child
+   thread by its id (`findStartThread`). Only the parent session's own
+   mark finds that thread, by its title. A launch that T3 gave no answer
+   to holds the child while its start is live, 10 minutes. After that,
+   every later parent run's reservation is refused: it takes the expired
+   `launching` start over, and `reserveLaunch` undoes that takeover.
+   Before that refusal reaches the operator, a run in the session that
+   launched the child looks for the thread by its title with that mark,
+   as `launchOn` does before a launch (`foundLaunch`). A thread it finds
+   is recorded on the start and noted in the parent, as `startHereStop`
+   records one, and the child's line says it runs. A run in another
+   session, or a lookup that finds no thread, leaves the refusal until a
+   person starts the child by hand. A hand start on the start's host
+   (`startTask`) takes the start over and looks for its thread by id.
+   When the first thread exists but was never found, that lookup finds
+   none, and the start opens a second thread.
+
+   Known limits of the reservation:
+   - A child that is itself a parent bypasses it: `goStart` hands a task
+     with children of its own to `goPicked`, which reads no start, so a go
+     of that child goes on in its session while a parent run's start holds
+     it.
+   - A `--thread` or `--drop` that fails leaves the start `launching`.
+     Unless the child's thread arrives on it, every parent run refuses the
+     child once its 10 minutes are over, until a person starts it by hand.
+   - A cross-repo `- parent:` line that names another machine's checkout
+     path finds no parent on this machine for `ledger dispatch pick` and
+     `reserveLaunch`, which read it as written. So once the start's 10
+     minutes are over, they miss the launch that parent notes there.
+     `treeRun` maps such a path to this machine's checkout (`mainsHere`).
+
+   Case 2 is closed for a parent run's launch, also of an offer it stored,
+   and for every start through `startTask`. Since remote-start-mailbox,
+   that covers all but one other launch of a backlog child, which the end
+   of this paragraph names:
+   `launchOn` starts a pick with no `--from` through `ledger task start`
+   (`startByLedger`), with `--on <host>` for another machine, and that
+   reserves before anything launches. So a /ledger:go of the child in
+   another session, whichever machine its pick names, and a parent run stop
+   each other: the later of the two finds the other's start and is
+   `starting` (tests/ledger-child-launch.test.ts). `ledger dispatch pick`
+   still reads the local clone with no pull, so a session on another
+   machine whose clone lacks a parent run's start can still pick the child.
+   Its start then loses that start's merge when it pushes, and is
+   `starting` too (tests/ledger-start-reservation.test.ts). One launch of a
+   child still reserves nothing before the thread opens: a new thread on
+   this machine with a runtime mode, which a `--new-thread` run, or the
+   --dispatch of its offer, launches with the relayed
+   `/ledger:go <slug>@<key> --here` and no `--from`. `ledger task start`
+   refuses a runtime mode on this machine, as `t3 thread start` sets none,
+   and that go names no start id and no parent run, so no start could be
+   matched to the thread that arrives. Until that thread's go reserves the
+   child, only the parent note that `noteChildLaunch` writes after the
+   launch holds it, and `ledger go`, which reads no parent note, starts
+   the child again. The relayed launch of a task that `startOn` moved
+   reserves nothing either, but that task is active, not in the backlog.
+
+   Open item, for the parent-signal child: a start holds the child for 10
+   minutes, and the parent note holds it for 60 minutes. In between, a
+   /ledger:go of the child by hand gets no pick, and its lookup finds no
+   thread. `ledger go` then starts the child in that session, as `goStart`
+   does not read parent notes.
+
+   Every launch goes through
    `launchPassed` in `dispatch.ts`. It first runs `setupProject` in
    `t3.ts`; a site from an offer an older version of the mod stored, which
    has no `setup`, launches nothing and says to pick again. `setupProject`
@@ -887,6 +1040,9 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    session's state by design: a start of the task from another session is
    guarded by the ledger's own claim on the task, and so is a
    `ledger task start` run by hand, which cannot read the add-on's marks.
+   A parent run's launch of a child is also guarded across sessions: the
+   run reserves the child in the store before it launches it (`ledger task
+   reserve`), and every other start reads that reservation.
    Before any later launch
    of the target, `launchOn` asks `findT3Thread` in `t3.ts` for the thread
    titled exactly the slug in that project on that machine. So does each
@@ -1008,9 +1164,10 @@ parent to `runParent` in `dispatch.ts`. It runs `ledger tree run <parent>
 environment and the main checkout in the parent's Location, also for a
 backlog parent. It returns the ready children to start, at most
 `fleetParallel` (`readFleetParallel` in `tools/ledger/settings.ts`, default
-2) minus those running. A child runs when it is started, when a parent
-note `launched <child> in thread <thread>@<environment> at <ISO time>` from
-the last 60 minutes names it (`launchedChildren`), or when a start
+2) minus those running. A child runs when it is started, when a note
+`launched <child> in thread <thread>@<environment> at <ISO time>` from
+the last 60 minutes names it, in the parent or in any parent of the child
+(`launchedChildren`, `isLaunchNoted`), or when a start
 reservation holds it as a start would find it (`holdsTask`): a reservation
 that expired, or that its target released early with an `expired` result,
 does not. After that, a child that has not
@@ -1024,7 +1181,9 @@ single task starts as before, and a new slug reaches the new-task flow.
 launches nothing. The child's line gives the requirement, and names each
 machine left out only for advice with its advice (`noMachineMessage`). It
 gives no `--on`: that start runs no parent run, so the child would not be
-linked to its parent. A pick that needs no
+linked to its parent. No pick at all, as while a start holds the child or
+a parent notes its launch, launches nothing either, and the child's line
+gives the pick's reason (`childNotPickedMessage`). A pick that needs no
 answer launches the thread with `/ledger:go <child>@<key> --here --from
 <thread>@<environment>`, and `noteChildLaunch` writes the `launched` note.
 `launchOn` writes that note for every launch of a child in a thread, also

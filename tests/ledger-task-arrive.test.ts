@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { recordStartThread } from '../tools/ledger/start-reservation.js';
 import { arriveTask, type ArriveResult } from '../tools/ledger/start-task.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { backlogTask, fakeRepository, fakeWorktreeTask, ok, worktreeOf } from './ledger-core-fixtures.js';
@@ -273,6 +274,88 @@ test('arrive --start whose start is taken over while it arrives gives the worktr
   assert.match(arrived.warning ?? '', /Live-1.*Other-2/);
   const { location } = ledgerOf(w, 'fix-login');
   assert.deepEqual([location.start?.id, location.start?.state, location.claim?.session], ['Other-2', 'reserved', SESSION]);
+});
+
+test('arrive --start arrives though the launch of its start records this thread on the backlog ledger while it makes the worktree', (t) => {
+  const w = world(t);
+  reservedTask(w, { state: 'launching' });
+  let recorded = false;
+  const recordedOnCreate = (store: LedgerStore): LedgerStore => ({
+    ...store,
+    active: {
+      ...store.active,
+      create: (repo, slug, text) => {
+        if (!recorded) recorded = inside(w, { cwd: w.app }, (context) => recordStartThread(context, { repo: w.key, slug }, 'Live-1', 'thread-arrived'));
+        return store.active.create(repo, slug, text);
+      },
+    },
+  });
+
+  as(inside(w, { cwd: w.app, env: IN_THREAD, store: recordedOnCreate }, (context) => arriveTask(context, `fix-login@${w.key}`, { start: 'Live-1' }, {})), 'arrived');
+
+  assert.ok(recorded);
+  assert.equal(w.store.backlog.read(w.key, 'fix-login'), undefined);
+  const { location } = ledgerOf(w, 'fix-login');
+  assert.deepEqual([location.start?.id, location.start?.state, location.start?.thread, location.claim?.session], ['Live-1', 'arrived', 'thread-arrived', SESSION]);
+});
+
+/**
+ * Arrives in `env` on the launching start Live-1 of fix-login, while the launch of that start records `thread` on the
+ * backlog ledger just before the active record is written, and, with `otherLine`, another command changes its goal then.
+ */
+function arriveWhileRecorded(w: World, env: NodeJS.ProcessEnv, thread: string, { otherLine = false } = {}): ArriveResult {
+  reservedTask(w, { state: 'launching' });
+  let changed = false;
+  const changedOnCreate = (store: LedgerStore): LedgerStore => ({
+    ...store,
+    active: {
+      ...store.active,
+      create: (repo, slug, text) => {
+        if (!changed) {
+          changed = true;
+          assert.ok(inside(w, { cwd: w.app }, (context) => recordStartThread(context, { repo: w.key, slug }, 'Live-1', thread)));
+          if (otherLine) assert.ok(w.store.backlog.update(w.key, slug, (ledger) => ledger.replace('Goal of fix-login.', 'Another goal of fix-login.')));
+        }
+        return store.active.create(repo, slug, text);
+      },
+    },
+  });
+  return inside(w, { cwd: w.app, env, store: changedOnCreate }, (context) => arriveTask(context, `fix-login@${w.key}`, { start: 'Live-1' }, {}));
+}
+
+/** That the arrival started nothing: no active record or worktree is left, and the backlog ledger keeps Live-1 with `thread`. */
+function assertNothingStarted(w: World, thread: string): void {
+  assert.equal(w.store.active.has(w.key, 'fix-login'), false);
+  assert.equal(existsSync(worktreeOf(w.app, 'fix-login')), false);
+  const { location } = ledgerOf(w, 'fix-login');
+  assert.deepEqual([location.start?.id, location.start?.state, location.start?.thread], ['Live-1', 'launched', thread]);
+}
+
+const CHANGED = /Another command changed the backlog ledger/;
+
+test('arrive --start starts nothing when the launch of its start records another thread while it makes the worktree', (t) => {
+  const w = world(t);
+
+  assert.throws(() => arriveWhileRecorded(w, IN_THREAD, 'thread-other'), CHANGED);
+
+  assertNothingStarted(w, 'thread-other');
+});
+
+test('arrive --start starts nothing when the launch of its start records this thread and another line of the backlog ledger changes while it makes the worktree', (t) => {
+  const w = world(t);
+
+  assert.throws(() => arriveWhileRecorded(w, IN_THREAD, 'thread-arrived', { otherLine: true }), CHANGED);
+
+  assertNothingStarted(w, 'thread-arrived');
+  assert.match(w.store.backlog.read(w.key, 'fix-login')?.text ?? '', /Another goal of fix-login\./);
+});
+
+test('arrive --start in no T3 thread starts nothing when the launch of its start records a thread while it makes the worktree', (t) => {
+  const w = world(t);
+
+  assert.throws(() => arriveWhileRecorded(w, { CLAUDE_CODE_SESSION_ID: SESSION }, 'thread-arrived'), CHANGED);
+
+  assertNothingStarted(w, 'thread-arrived');
 });
 
 test('arrive --start keeps a started by line it cannot read', (t) => {

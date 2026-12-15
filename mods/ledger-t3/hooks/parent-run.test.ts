@@ -1,8 +1,8 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, session, sessionAt, setupAt, started, startLineOf, titleAt, titled, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
-import { childAskHereMessage, childPickMessage, childUnderWayMessage, dispatchUnpickedMessage, goUnderWayMessage, launchedMessage, launchFailedMessage, launchMayStartMessage, launchNotRecordedMessage, launchUnpickedMessage, noLocalProjectMessage, onByModelMessage, parentRunFailedMessage, startLineLaunchedMessage } from './instructions'
+import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, refused, session, sessionAt, setupAt, started, startLineOf, titleAt, titled, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
+import { childAskHereMessage, childPickMessage, childStartingMessage, childUnderWayMessage, dispatchUnpickedMessage, goUnderWayMessage, launchedMessage, launchFailedMessage, launchMayStartMessage, launchNotRecordedMessage, launchUnpickedMessage, noLocalProjectMessage, onByModelMessage, parentRunFailedMessage, startLineLaunchedMessage } from './instructions'
 
 // /ledger:go of a parent in T3 starts each child that `ledger tree run` names in a T3 thread of its own, which asks this
 // thread, not the operator, its questions; the session stays on the parent.
@@ -969,23 +969,23 @@ test("a child's relayed /ledger:go retitles the parent's thread to its slug as s
   expect(parentTitles(w)).toEqual([`t3 ${PARENT_THREAD}: epic`])
 })
 
-test('a child launch that T3 gave no answer to is marked: the next run of its parent finds the child\'s thread on mini, and launches no second one', plugins, async ($, on) => {
+test('a child launch that T3 gave no answer to keeps its start: the next run of its parent counts the child as running while that start holds it, and launches no second one', plugins, async ($, on) => {
   mock.clock(on, { now: Date.parse(NOW) })
   on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
   const machines: FakeMachines = { ...MACHINES, unansweredLaunch: { error: 'MCP error -32001: Request timed out', started: true }, titled: { 'env-mini': [] } }
-  const found = ['notes', 'note', '--task', 'epic', `launched c1 in thread thread-1@env-mini at ${NOW}`, '--json']
-  const replies = { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...treeRun(['c1']), ...picks('c1', false), ...noted(found) }
+  const replies: Record<string, Reply> = { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...treeRun(['c1']), ...picks('c1', false) }
   const w = world(on, replies, { cwd: MAIN, machines })
 
   const first = await goEpic($, w, 'typed')
-  const again = await goEpic($, w, 'typed')
+  // As `ledger tree run` reads the store: the start the run reserved for c1 stays launching, live for 10 minutes.
+  Object.assign(replies, treeRun([], ['c1']))
+  await goEpic($, w, 'typed')
 
   expect(first.prompt).toMatch(/may have started/)
-  expect(again.prompt).toContain('did start a T3 thread')
-  expect(w.t3Calls.filter(({ tool, args }) => tool === 't3_thread_list' && 'titleContains' in args)).toEqual([
-    { tool: 't3_thread_list', args: { environmentId: 'env-mini', projectId: 'p-mini', titleContains: 'c1' } },
-  ])
-  expect(noteCalls(w)).toEqual([found])
+  expect(goMdArgs(w, 'typed')?.split('\n')).toContain('running: c1')
+  expect(childLines(w)).toEqual([])
+  expect(w.t3Calls.filter(({ tool, args }) => tool === 't3_thread_list' && 'titleContains' in args)).toEqual([])
+  expect(noteCalls(w)).toEqual([])
   expect(w.launches).toHaveLength(1)
 })
 
@@ -1082,16 +1082,256 @@ for (const [kind, launch] of [
     mock.clock(on, { now: Date.parse(NOW) })
     on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
     const replies = { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...treeRun(['c1']), ...picks('c1', false), ...NOT_A_PARENT_C1, ...noted(launchNote('c1', 'env-mini')) }
+    // As `ledger go` answers while the start the parent run reserved for c1 holds it.
+    if (kind === 'launched') Object.assign(replies, { 'go c1 --session session-1 --json': done({ status: 'starting', slug: 'c1', repo: REPO_KEY, host: 'mini' }) })
     const w = world(on, replies, { cwd: MAIN, machines: { ...MACHINES, launch } })
 
     const { prompt } = await goEpic($, w, 'typed')
+    // As `ledger dispatch pick` reads the store: the start the parent run reserved for c1 holds it unless the run dropped it.
+    if (startStands(w, 'c1')) Object.assign(replies, heldPicks('c1'))
     const { text } = await $.command.run({ command: 'ledger:go', args: 'c1' })
 
     expect(prompt).toContain(kind === 'launched' ? 'Started c1 on mini' : 'mini refused the runtime mode')
-    expect(text).not.toMatch(/under way in this session/)
-    expect(w.launches).toHaveLength(2)
+    expect(text).not.toBe(goUnderWayMessage('c1'))
+    if (kind === 'launched') expect(text).toBe(`Another start of c1@${REPO_KEY} is under way on mini, so nothing new started. This session stays as it is and claimed nothing.`)
+    else expect(text).not.toMatch(/under way in this session/)
+    expect(w.launches).toHaveLength(kind === 'launched' ? 1 : 2)
   })
 }
+
+// A parent run reserves each child before it launches it, with `ledger task reserve`: the one record in the store that
+// tells every other start of the child, in any session, that its launch is under way.
+
+const reserveCall = (slug: string) => ['task', 'reserve', `${slug}@${REPO_KEY}`, '--host', 'mini', '--from', FROM, '--session', 'session-1', '--json']
+const recordCall = (slug: string, thread: string) => ['task', 'reserve', `${slug}@${REPO_KEY}`, '--thread', thread, '--from', FROM, '--session', 'session-1', '--json']
+const dropCall = (slug: string) => ['task', 'reserve', `${slug}@${REPO_KEY}`, '--drop', '--from', FROM, '--session', 'session-1', '--json']
+const reserveCalls = (w: ReturnType<typeof world>) => w.calls.filter(([command, action]) => command === 'task' && action === 'reserve')
+
+/** Whether the start a parent run reserved for `slug` stands: reserved, and not dropped since. */
+const startStands = (w: ReturnType<typeof world>, slug: string): boolean => {
+  const calls = reserveCalls(w).filter(call => call[2] === `${slug}@${REPO_KEY}`)
+  return calls.some(call => call.includes('--host')) && !calls.some(call => call.includes('--drop'))
+}
+
+/** The no-pick `ledger dispatch pick` gives for `slug` while a start holds it. */
+const heldPicks = (slug: string): Record<string, Reply> => {
+  const reply = done({ pick: null, reason: `${slug} has a start under way on mini, so no machine is picked for another start.`, underWay: true, task: child(slug), parent: `epic@${MAIN}` })
+  return { [`dispatch pick ${slug} --json`]: reply, [`dispatch pick ${slug}@${REPO_KEY} --json`]: reply }
+}
+
+test('/ledger:go epic reserves its child c1 on the picked machine for this thread, then records the thread it launched on that start', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRun(['c1']), ...picks('c1', false), ...noted(launchNote('c1', 'env-mini')) })
+
+  await goEpic($, w, 'typed')
+
+  expect(reserveCalls(w)).toEqual([reserveCall('c1'), recordCall('c1', 'thread-9')])
+  expect(w.launches).toHaveLength(1)
+})
+
+test('/ledger:go epic launches no c1 whose start another session holds: its line says that start is under way', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRun(['c1']), ...picks('c1', false), [reserveCall('c1').join(' ')]: done({ status: 'starting', host: 'desk' }) })
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toEqual([])
+  expect(childLines(w)).toEqual([`child: ${childStartingMessage(`c1@${REPO_KEY}`, 'desk')}`])
+  expect(reserveCalls(w)).toEqual([reserveCall('c1')])
+  expect(noteCalls(w)).toEqual([])
+})
+
+for (const [why, reply, error] of [
+  ['refused', done({ status: 'refused', reason: 'the start could not be pushed' }), 'the start could not be pushed'],
+  ['failed', refused('the store is locked'), 'the store is locked'],
+] as const) {
+  test(`/ledger:go epic launches no c1 whose reservation ${why}: its line says why nothing started`, plugins, async ($, on) => {
+    const w = parentWorld(on, { ...treeRun(['c1']), ...picks('c1', false), [reserveCall('c1').join(' ')]: reply })
+
+    await goEpic($, w, 'typed')
+
+    expect(w.launches).toEqual([])
+    expect(childLines(w)?.[0]).toContain('Could not start c1 on mini.')
+    expect(childLines(w)?.[0]).toContain(error)
+  })
+}
+
+test('/ledger:go epic drops the start of a c1 whose launch T3 refused', plugins, async ($, on) => {
+  mock.clock(on, { now: Date.parse(NOW) })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  const w = world(on, { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...treeRun(['c1']), ...picks('c1', false) }, { cwd: MAIN, machines: { ...MACHINES, launch: { error: 'mini refused the runtime mode' } } })
+
+  await goEpic($, w, 'typed')
+
+  expect(reserveCalls(w)).toEqual([reserveCall('c1'), dropCall('c1')])
+})
+
+test('/ledger:go epic says in the child\'s line that the thread it launched is recorded on no start, when no start of this run is left to record it on', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRun(['c1']), ...picks('c1', false), ...noted(launchNote('c1', 'env-mini')), [recordCall('c1', 'thread-9').join(' ')]: done({ recorded: false, parent: `epic@${MAIN}` }) })
+
+  await goEpic($, w, 'typed')
+
+  expect(childLines(w)?.[0]).toContain('Could not record that thread on the start of')
+  expect(childLines(w)?.[0]).toContain(launchedMessage(child('c1'), 'mini', 't3://env-mini/thread-9', FROM))
+  expect(reserveCalls(w)).toEqual([reserveCall('c1'), recordCall('c1', 'thread-9')])
+})
+
+test('/ledger:go epic keeps the start of a c1 whose launch T3 gave no answer to, recording no thread on it', plugins, async ($, on) => {
+  mock.clock(on, { now: Date.parse(NOW) })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  const machines: FakeMachines = { ...MACHINES, unansweredLaunch: { error: 'MCP error -32001: Request timed out', started: true }, titled: { 'env-mini': [] } }
+  const w = world(on, { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...treeRun(['c1']), ...picks('c1', false) }, { cwd: MAIN, machines })
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toHaveLength(1)
+  expect(reserveCalls(w)).toEqual([reserveCall('c1')])
+})
+
+// A launch that T3 gave no answer to writes no parent note; the start it reserved holds c1 until a later go finds its thread.
+
+test('/ledger:go epic that finds its own earlier start of c1 under way says it is this run\'s own start', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRun(['c1']), ...picks('c1', false), [reserveCall('c1').join(' ')]: done({ status: 'starting', host: 'mini', own: true }) })
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toEqual([])
+  expect(childLines(w)).toEqual([`child: ${childStartingMessage(`c1@${REPO_KEY}`, 'mini', true)}`])
+  expect(childLines(w)?.[0]).not.toContain('Another start')
+})
+
+test('/ledger:go epic launches no c1 whose launch its parent noted after the tree run read it: its line says that launch has its thread', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRun(['c1']), ...picks('c1', false), [reserveCall('c1').join(' ')]: done({ status: 'starting', noted: true }) })
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toEqual([])
+  expect(childLines(w)?.[0]).toContain('was launched in a thread of its own less than an hour ago, as its parent notes')
+  expect(childLines(w)?.[0]).not.toContain('Another start')
+})
+
+test('/ledger:go epic says why dispatch pick picked no machine for a child whose start is under way, not that it found no backlog task', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRun(['c1']), ...heldPicks('c1') })
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches).toEqual([])
+  expect(reserveCalls(w)).toEqual([])
+  expect(childLines(w)?.[0]).toContain('c1 has a start under way on mini, so no machine is picked for another start.')
+  expect(childLines(w)?.[0]).not.toContain('found no backlog task')
+})
+
+/** A parent session whose launch of c1 T3 gave no answer to, though it started thread-1 on mini; `replies` may be added to. */
+function unansweredWorld(on: On, replies: Record<string, Reply>) {
+  mock.clock(on, { now: Date.parse(NOW) })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  const machines: FakeMachines = { ...MACHINES, unansweredLaunch: { error: 'MCP error -32001: Request timed out', started: true }, titled: { 'env-mini': [] } }
+  const all: Record<string, Reply> = { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...treeRun(['c1']), ...picks('c1', false), ...NOT_A_PARENT_C1, ...replies }
+  return { w: world(on, all, { cwd: MAIN, machines }), machines, replies: all }
+}
+
+test('a /ledger:go c1 whose record of the found thread fails keeps the mark: the next /ledger:go c1 finds the thread and records it again', plugins, async ($, on) => {
+  const { w, replies } = unansweredWorld(on, { [recordCall('c1', 'thread-1').join(' ')]: refused('the store is locked') })
+
+  await goEpic($, w, 'typed')
+  Object.assign(replies, heldPicks('c1'))
+  const first = await $.command.run({ command: 'ledger:go', args: 'c1' })
+  const again = await $.command.run({ command: 'ledger:go', args: 'c1' })
+
+  expect(first.text).toContain('did start a T3 thread')
+  expect(first.text).toContain('the store is locked')
+  expect(again.text).toContain('did start a T3 thread')
+  expect(reserveCalls(w).filter(call => call.includes('--thread'))).toEqual([recordCall('c1', 'thread-1'), recordCall('c1', 'thread-1')])
+})
+
+test('a /ledger:go c1 whose found thread the run\'s start does not take keeps the mark and notes nothing: the next /ledger:go c1 finds the thread and records it again', plugins, async ($, on) => {
+  const reason = 'Its start S-1 names another thread, thread-0.'
+  const { w, replies } = unansweredWorld(on, { [recordCall('c1', 'thread-1').join(' ')]: done({ recorded: false, reason, parent: `epic@${MAIN}` }), ...noted(directNote('thread-1')) })
+
+  await goEpic($, w, 'typed')
+  Object.assign(replies, heldPicks('c1'))
+  const first = await $.command.run({ command: 'ledger:go', args: 'c1' })
+  const again = await $.command.run({ command: 'ledger:go', args: 'c1' })
+
+  expect(first.text).toContain('did start a T3 thread')
+  expect(first.text).toContain(reason)
+  expect(again.text).toContain('did start a T3 thread')
+  expect(reserveCalls(w).filter(call => call.includes('--thread'))).toEqual([recordCall('c1', 'thread-1'), recordCall('c1', 'thread-1')])
+  expect(noteCalls(w)).toEqual([])
+})
+
+test('a /ledger:go c1 that finds the thread of an unanswered launch when no start of the run is left to record it on notes it in the parent, and that note ends the mark', plugins, async ($, on) => {
+  const { w, replies } = unansweredWorld(on, { [recordCall('c1', 'thread-1').join(' ')]: done({ recorded: false, parent: `epic@${MAIN}` }), ...noted(directNote('thread-1')) })
+
+  await goEpic($, w, 'typed')
+  Object.assign(replies, heldPicks('c1'))
+  const first = await $.command.run({ command: 'ledger:go', args: 'c1' })
+  const again = await $.command.run({ command: 'ledger:go', args: 'c1' })
+
+  expect(first.text).toContain('did start a T3 thread')
+  expect(noteCalls(w)).toEqual([directNote('thread-1')])
+  expect(again.text).not.toContain('did start a T3 thread')
+  expect(reserveCalls(w).filter(call => call.includes('--thread'))).toEqual([recordCall('c1', 'thread-1')])
+})
+
+test('a /ledger:go c1 that finds the thread of an unanswered launch with no id still notes the launch in the parent ledger', plugins, async ($, on) => {
+  const parentCall = ['task', 'reserve', `c1@${REPO_KEY}`, '--parent', '--session', 'session-1', '--json']
+  const unknownNote = ['notes', 'note', '--task', `epic@${MAIN}`, `launched c1 in thread unknown@env-mini at ${NOW}`, '--json']
+  const { w, machines, replies } = unansweredWorld(on, { [parentCall.join(' ')]: done({ parent: `epic@${MAIN}` }), ...noted(unknownNote) })
+
+  await goEpic($, w, 'typed')
+  for (const thread of machines.titled?.['env-mini'] ?? []) delete thread.threadId
+  Object.assign(replies, heldPicks('c1'))
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'c1' })
+
+  expect(text).toContain('did start a T3 thread')
+  expect(reserveCalls(w)).toEqual([reserveCall('c1'), parentCall])
+  expect(noteCalls(w)).toEqual([unknownNote])
+})
+
+test('a /ledger:go c1 that finds the thread of the parent run\'s unanswered launch records it on the start and in the parent: a later /ledger:go epic launches no second c1', plugins, async ($, on) => {
+  mock.clock(on, { now: Date.parse(NOW) })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  const machines: FakeMachines = { ...MACHINES, unansweredLaunch: { error: 'MCP error -32001: Request timed out', started: true }, titled: { 'env-mini': [] } }
+  const replies: Record<string, Reply> = {
+    [SESSION]: session(MAIN),
+    [LIVE]: done({ file: '/home/.claude/ledger-live.json' }),
+    ...treeRun(['c1']),
+    ...picks('c1', false),
+    ...NOT_A_PARENT_C1,
+    [recordCall('c1', 'thread-1').join(' ')]: done({ recorded: true, parent: `epic@${MAIN}` }),
+    ...noted(directNote('thread-1')),
+  }
+  const w = world(on, replies, { cwd: MAIN, machines })
+
+  await goEpic($, w, 'typed')
+  if (startStands(w, 'c1')) Object.assign(replies, heldPicks('c1'))
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'c1' })
+  // As `ledger tree run` reads the parent ledger: a launch note there counts c1 as running.
+  const noted1 = noteCalls(w).some(note => note.join(' ') === directNote('thread-1').join(' '))
+  Object.assign(replies, treeRun(noted1 ? [] : ['c1'], noted1 ? ['c1'] : []))
+  await goEpic($, w, 'typed')
+
+  expect(text).toContain('did start a T3 thread')
+  expect(reserveCalls(w)).toEqual([reserveCall('c1'), recordCall('c1', 'thread-1')])
+  expect(noteCalls(w)).toEqual([directNote('thread-1')])
+  expect(w.launches).toHaveLength(1)
+  expect(goMdArgs(w, 'typed')?.split('\n')).toContain('running: c1')
+})
+
+test('/ledger:go epic whose reservation of c1 is refused, as the start its unanswered launch left ran out, finds that launch\'s thread by its title and records it: no second c1, no hand start', plugins, async ($, on) => {
+  const expired = `The start S-1 of c1 may have opened a thread on mini. Look for a thread of c1 on mini; when none runs it, ledger task start c1@${REPO_KEY} there takes the start over.`
+  const { w, replies } = unansweredWorld(on, { [recordCall('c1', 'thread-1').join(' ')]: done({ recorded: true, parent: `epic@${MAIN}` }), ...noted(directNote('thread-1')) })
+
+  await goEpic($, w, 'typed')
+  // As `ledger task reserve` answers once that start ran out: it undoes its takeover of the start, which may have a thread.
+  Object.assign(replies, { [reserveCall('c1').join(' ')]: done({ status: 'refused', reason: expired }) })
+  await goEpic($, w, 'typed')
+
+  expect(childLines(w)?.[0]).toContain('The earlier launch of c1 on mini did start a T3 thread, so no second one was opened.')
+  expect(childLines(w)?.[0]).not.toContain('Could not start')
+  expect(reserveCalls(w).filter(call => call.includes('--thread'))).toEqual([recordCall('c1', 'thread-1')])
+  expect(noteCalls(w)).toEqual([directNote('thread-1')])
+  expect(w.launches).toHaveLength(1)
+})
 
 // A /ledger:go of a child ends its claim once it launched the child, so the parent ledger's note of that launch is what
 // keeps a later /ledger:go of the parent from launching the child again.
@@ -1176,6 +1416,73 @@ test('the operator\'s /ledger:go c2 --dispatch of the offer a parent run stored 
 
   expect(w.launches.map(({ message }) => message)).toEqual([relayedGo('c2')])
   expect(noteCalls(w)).toEqual([note])
+})
+
+// The --dispatch of an offer a parent run stored launches the child with that run's --from, so it reserves the child for
+// that run first, as the run does when it launches a child itself, and settles that start after the launch.
+
+for (const by of ['operator', 'orchestrator'] as const) {
+  test(`the ${by}'s /ledger:go c2 --dispatch of the offer a parent run stored reserves c2 for that run first, then records the thread it launched on that start`, plugins, async ($, on) => {
+    const w = parentWorld(on, { ...treeRun(['c2']), ...picks('c2', true), ...noted(launchNote('c2', 'env-mini')) })
+
+    await goEpic($, w, 'typed')
+    if (by === 'operator') await $.command.run({ command: 'ledger:go', args: `${C2} --dispatch` })
+    else await $.tool.call(goChild(`${C2} --dispatch`))
+
+    expect(reserveCalls(w)).toEqual([reserveCall('c2'), recordCall('c2', 'thread-9')])
+    expect(w.launches.map(({ message }) => message)).toEqual([relayedGo('c2')])
+  })
+}
+
+test('/ledger:go c2 --dispatch of a parent run\'s offer launches no c2 whose start another session holds: it says that start is under way', plugins, async ($, on) => {
+  const w = parentWorld(on, { ...treeRun(['c2']), ...picks('c2', true), [reserveCall('c2').join(' ')]: done({ status: 'starting', host: 'desk' }) })
+
+  await goEpic($, w, 'typed')
+  const { text } = await $.command.run({ command: 'ledger:go', args: `${C2} --dispatch` })
+
+  expect(text).toBe(childStartingMessage(C2, 'desk'))
+  expect(w.launches).toEqual([])
+  expect(reserveCalls(w)).toEqual([reserveCall('c2')])
+  expect(noteCalls(w)).toEqual([])
+})
+
+test('/ledger:go c2 --dispatch of a parent run\'s offer drops the start it reserved when T3 refused the launch', plugins, async ($, on) => {
+  mock.clock(on, { now: Date.parse(NOW) })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  const w = world(on, { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...treeRun(['c2']), ...picks('c2', true) }, { cwd: MAIN, machines: { ...MACHINES, launch: { error: 'mini refused the runtime mode' } } })
+
+  await goEpic($, w, 'typed')
+  const { text } = await $.command.run({ command: 'ledger:go', args: `${C2} --dispatch` })
+
+  expect(text).toContain('mini refused the runtime mode')
+  expect(reserveCalls(w)).toEqual([reserveCall('c2'), dropCall('c2')])
+})
+
+test('after /ledger:go c2 --dispatch launched the child a parent run offered, /ledger:go c2 in the parent\'s thread finds its start under way and opens no second thread', plugins, async ($, on) => {
+  mock.clock(on, { now: Date.parse(NOW) })
+  on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+  const notAParent = { 'tree run c2 --json': ran(1, JSON.stringify({ ok: false, error: 'c2 has no child tasks.', code: 'not-a-parent' })) }
+  const replies: Record<string, Reply> = { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...treeRun(['c2']), ...picks('c2', true), ...notAParent, ...noted(launchNote('c2', 'env-mini')) }
+  const w = world(on, replies, { cwd: MAIN, machines: MACHINES })
+
+  await goEpic($, w, 'typed')
+  await $.command.run({ command: 'ledger:go', args: `${C2} --dispatch` })
+  // As the ledger answers while the start the --dispatch reserved for c2 holds it, before the thread it launched claims c2.
+  if (startStands(w, 'c2')) Object.assign(replies, heldPicks('c2'), { 'go c2 --session session-1 --json': done({ status: 'starting', slug: 'c2', repo: REPO_KEY, host: 'mini' }) })
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'c2' })
+
+  expect(text).toBe(`Another start of ${C2} is under way on mini, so nothing new started. This session stays as it is and claimed nothing.`)
+  expect(w.launches).toHaveLength(1)
+})
+
+test('/ledger:go of a parent reserves a child picked for this machine with a runtime mode on this machine before it launches it there', plugins, async ($, on) => {
+  const pick = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', runtimeMode: 'approval-required', setup: setupAt('/desk/repo') }
+  const w = parentWorld(on, { ...treeRun(['c1']), [`dispatch pick c1@${REPO_KEY} --json`]: done({ pick, ask: false, candidates, excluded: [], task: child('c1') }) })
+
+  await goEpic($, w, 'typed')
+
+  expect(reserveCalls(w)[0]).toEqual(['task', 'reserve', `c1@${REPO_KEY}`, '--host', 'desk', '--from', FROM, '--session', 'session-1', '--json'])
+  expect(w.launches.map(({ environmentId, runtimeMode, message }) => ({ environmentId, runtimeMode, message }))).toEqual([{ environmentId: HERE, runtimeMode: 'approval-required', message: relayedGo('c1') }])
 })
 
 for (const cleanup of ['went through', 'threw'] as const) {

@@ -235,6 +235,9 @@ export const noMachineMessage = (target: string, reason: string, advised: readon
 export const onUnknownMessage = (target: string, host: string, hosts: readonly string[]): string =>
   `ledger dispatch pick knows no machine ${host} for ${target}, so nothing was started. The machines it can start ${target} on: ${hosts.join(', ')}.`
 
+/** An operator's --on `host` for a task that a start under way, or a launch its parent notes, holds, as `reason` says. */
+export const onUnderWayMessage = (host: string, reason: string): string => `${sentence(reason)} Nothing was started on ${host}. This session and its task are unchanged.`
+
 /** Why `ledger dispatch pick` left out `host`, where a task started all the same because the operator named it. */
 export const overrideNote = (host: string, reason: string): string => `${host}: ${reason} — started there because the operator named it.`
 
@@ -528,10 +531,17 @@ export const noLocalProjectMessage = (task: DispatchTask, host: string, why: str
 export const launchNotRecordedMessage = (slug: string, parent: string, error: string): string =>
   `Could not record the launch of ${slug} in ${parent}. ${sentence(error)} The thread still runs it, but a /ledger:go ${parent} before ${slug} claims its task may launch it again.`
 
+/** A thread of `target`, launched or found after T3 gave its launch no answer, whose record on the task's start failed. */
+export const threadNotRecordedMessage = (target: string, error: string): string =>
+  `Could not record that thread on the start of ${target}. ${sentence(error)} The thread still runs it, but another start of ${target} before it claims its task may launch it again.`
+
 export const childPickFailedMessage = (target: string, error: string): string =>
   `Could not check which machine should start ${target}. ${sentence(error)} Nothing was started for it.`
 
 export const notInBacklogMessage = (target: string): string => `ledger dispatch pick found no backlog task ${target}, so nothing was started for it.`
+
+/** A child of a parent run that `ledger dispatch pick` picked no machine for, as `reason` says: a start of it under way, say. */
+export const childNotPickedMessage = (target: string, reason: string): string => `${sentence(reason)} This run launched nothing for ${target}.`
 
 /** An operator's --on for a task not in the backlog, which `ledger dispatch pick --move` found no machine to move to, as `why` says. */
 export const notMovedMessage = (target: string, why: string): string => `${target} was not moved: ${sentence(why)} Nothing was started.`
@@ -612,6 +622,19 @@ export const childPickLaterMessage = (task: DispatchTask, host: string, parent: 
 /** A child that a /ledger:go `given` of this session is starting, or deciding about, while the parent run reaches it. */
 export const childUnderWayMessage = (target: string, given: string): string =>
   `Another /ledger:go ${given} is under way in this session, so this run started nothing for ${target}. The answer of that run says what became of it; if it started nothing, start ${target} again once it ends.`
+
+/**
+ * A child whose start is under way on `host`, as `ledger task reserve` found it when the parent run reached it: another
+ * session's or machine's start, or, `own`, one of this parent run's.
+ */
+export const childStartingMessage = (target: string, host: string, own = false): string =>
+  own
+    ? `This parent run already launched ${target} on ${host}, and that launch has not claimed its task yet, so no second thread was launched for it.`
+    : `Another start of ${target} is under way on ${host}, so this run launched no second thread for it. That start's own thread claims it.`
+
+/** A child whose launch a parent of it notes within the hour, as `ledger task reserve` read it once the run reserved it. */
+export const childLaunchNotedMessage = (target: string): string =>
+  `${target} was launched in a thread of its own less than an hour ago, as its parent notes, and that thread has not claimed it yet, so this run launched no second thread for it.`
 
 /** What the parent's agent does while its children run, each in a T3 thread that sends this thread its questions. */
 const parentRunInstructions = (parent: string): string => `Each child thread sends its questions to this thread, not to the operator. A question arrives as a message that names the child task, its T3 thread and the question with its options. Do not start a child here. Launch a child thread only with /ledger:go ${parent}, or with /ledger:go <child> --dispatch when its \`child:\` line or the operator's pick of a machine says to: the hook refuses a launch whose message starts a task.
