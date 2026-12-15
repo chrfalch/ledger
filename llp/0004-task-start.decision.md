@@ -3121,3 +3121,12 @@ only by it. Who writes `started by` does not change yet.
     old `ledger session` gives no `parentAddress`. Deploy installs the
     mods from the checkout whose `bin/ledger` it links, so one deploy
     updates both.
+  - A parent line whose main, on this machine, is a folder inside an
+    unrelated checkout resolves to that checkout's repo, as `repoKey`
+    does before this part. An old-form line may then relay to a namesake
+    there, and a new-form line may read as no signal.
+  - The floor counts only host records that read (`Hosts.list`), as the
+    mailbox floor does. A machine with a broken or missing record does not
+    hold it back. Once parent-run-start sets the floor, records that
+    cannot be read stop a go after its claim. parent-run-start decides
+    both.
