@@ -549,8 +549,8 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
 2. `ledger dispatch pick` calls `pickMachine` in `tools/ledger/dispatch.ts`
    with the host records, `readDispatchSettings` in
    `tools/ledger/settings.ts` (the `dispatch` settings: `auto`, `model`,
-   `provider`, `hosts`, `heavyRepos`, `heavyLabels` and
-   `heavyMinMemoryGb`), the live file, the cached T3 readings and the
+   `provider`, `hosts`, `heavyRepos`, `heavyLabels`, `heavyMinMemoryGb`
+   and `accounts`), the live file, the cached T3 readings and the
    store's active claims. Every input comes from the store, T3 and this
    machine's host record, never from the cwd. The dispatch settings are the fleet settings in the store, which
    every machine shares (D75 in LLP 0001): `fleet/settings.json` in git
@@ -699,6 +699,19 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    for the task it starts. A task that is active already is not checked, as its
    worktree exists. `ledger task new --requires` with `--stack` or `--here`
    runs the same check before it writes anything.
+   With a pool of two or more Claude accounts in `dispatch.accounts`, and
+   a Claude `dispatch.model`, the pick also carries `account`, from
+   `pickAccountForHost` in `tools/ledger/accounts.ts` (LLP 0007). For this
+   machine it ranks the pool entries that its T3 has as Claude instances
+   by the usage file. For another machine it is deferred, with the first
+   of that machine's pool as `fallback`. This `account` is advice: each
+   launch picks again on the machine it runs on. `ledger task start`, a
+   mailbox pickup that opens a thread for a start or a move, and the
+   add-on's launch through T3, which runs `ledger dispatch account <host>
+   --json`, each pass the picked T3 instance id as the thread's provider,
+   and the launch text names it. For another machine the add-on passes
+   that machine's `fallback` unchecked. A pool that is missing, of one
+   entry, or that this machine cannot use, launches as without a pool.
 3. `startGo` in `mods/ledger/hooks/register.ts` writes `ledger.goStart`
    with phase `start` after its checks. The add-on's `state.set` hook on
    that key calls `takeGoStart` in `mods/ledger-t3/hooks/dispatch.ts`, which
@@ -2386,9 +2399,12 @@ runs through `hooks/logged.sh`, except the status line:
 
 - `statusline.sh` is the status line. It prints the folder, the git branch,
   the model and the five-hour and seven-day usage percentages. It writes those
-  rate limits to `~/.claude/state/usage-snapshot.json`. After the branch it
-  shows what `ledger statusline <folder>` prints: the task and stage, read
-  from the store alone, with no pull and no gh (D28), then `ROOT <minutes>m`
+  rate limits to `~/.claude/state/usage-snapshot.json`. With
+  `dispatch.accounts.configDirs` in the local `~/.claude/ledger-settings.json`,
+  it also merges them into the account usage file, under each instance id
+  whose config dir is this session's `CLAUDE_CONFIG_DIR` (LLP 0007). After
+  the branch it shows what `ledger statusline <folder>` prints: the task and
+  stage, read from the store alone, with no pull and no gh (D28), then `ROOT <minutes>m`
   while `ledger root` is on.
 - `usage-pace.sh` runs on each prompt, and only when the Sol or Astra
   implementer agent is deployed. It reads that snapshot and adds a routing
