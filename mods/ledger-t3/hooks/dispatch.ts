@@ -14,6 +14,7 @@ import {
   type Moved,
   type NoMachine,
   type Picked,
+  type ProjectSetup,
   type QuickPicked,
   type TaskStart,
   type TreeRun,
@@ -91,13 +92,18 @@ import {
   quickWorkMessage,
   REASON_FIELD,
   relayedHereMessage,
+  requestedThereMessage,
   retryLooksNote,
   sentence,
   STALE_PICK,
   START_HERE_OPTION,
   startedCleanupFailedMessage,
   startedHereMessage,
+  startKeptNote,
+  startLineLaunchedMessage,
+  startLineInDoubtMessage,
   startNeedsOperatorMessage,
+  startNotDroppedNote,
   startOnOption,
   threadCheckFailedMessage,
 } from './instructions'
@@ -516,17 +522,22 @@ async function usePick($: EngineInterface, { by, target, usesPick }: GoRun): Pro
 type LaunchOutcome = { launched: boolean; threadId?: string; inPlace?: true; unconfirmed?: Unconfirmed; earlier?: Unconfirmed }
 
 /**
- * Starts the pick's task in a new T3 thread on the picked machine with /ledger:go <slug>@<key> --here, which claims it
- * there; nothing here is claimed or armed. A bare `go <slug>` would make the model there run /ledger:go, which picks a
- * machine again and can send the task on; a slug without its repo could start a task of the same slug in another repo
- * there. On this machine, `ledger task start` starts it instead, except for a child, whose relayed --from is its only
- * parent link until LLP 0004's parent-signal child lands, and a pick with a runtime mode. Every launch path runs through
- * here, so here the task's launch that T3 gave no answer to is marked, and looked for before any later launch, as
- * startHereStop does before a start here: a thread found is the launch, and a lookup that fails starts nothing. So here
- * too a thread of a child, launched or found, is noted in its parent's ledger, as no claim of this session outlives the
- * launch; a start here needs no note, as `ledger task start` reserves the child.
+ * Starts the pick's task on the picked machine, with nothing here claimed or armed, through `ledger task start`, which
+ * reserves it (LLP 0004, "Each machine starts its own threads"). Some starts launch /ledger:go <slug>@<key> --here
+ * instead (launchRelayedGo): a child, whose relayed --from is its only parent link until LLP 0004's parent-signal child
+ * lands; a pick of this machine with a runtime mode; and a task `moved` there, which is active there already, so that
+ * `ledger task start` refuses it and its thread there resumes it. Every launch path runs through here, so here the task's
+ * launch that T3 gave no answer to is looked for before any later launch, as startHereStop does before a start here: a
+ * thread found is the launch, and a lookup that fails starts nothing. A found thread of a child is noted in its parent's
+ * ledger, as launchNoted notes a launched one.
  */
-async function launchOn($: EngineInterface, site: LaunchSite, task: DispatchTask, outcome: LaunchOutcome = { launched: false }, from?: string): Promise<string> {
+async function launchOn(
+  $: EngineInterface,
+  site: LaunchSite,
+  task: DispatchTask,
+  outcome: LaunchOutcome = { launched: false },
+  { from, moved = false }: { from?: string; moved?: boolean } = {},
+): Promise<string> {
   const target = launchTarget(task)
   const earlier = await earlierLaunch($, each => each === target)
   if (earlier !== undefined && 'error' in earlier) return threadCheckFailedMessage(target, earlier.error, earlier.mark)
@@ -535,28 +546,62 @@ async function launchOn($: EngineInterface, site: LaunchSite, task: DispatchTask
     outcome.launched = true
     if (earlier.threadId !== undefined) outcome.threadId = earlier.threadId
     outcome.earlier = earlier.mark
-    return withNote(launchFoundMessage(task, earlier.mark.host, earlier.thread, from), await noteChildLaunch($, task, outcome, earlier.mark.environmentId))
+    return withNote(launchFoundMessage(task, earlier.mark.host, earlier.thread, earlier.mark.text ?? relayedGo(task, from)), await noteChildLaunch($, task, outcome, earlier.mark.environmentId))
   }
-  // `t3 thread start` has no flag for a runtime mode, so a pick that sets one launches through T3's tool, as before.
-  if (site.here && from === undefined && site.runtimeMode === undefined) return startHere($, task, site, outcome)
+  // `t3 thread start` has no flag for a runtime mode, so a pick of this machine that sets one launches through T3's tool,
+  // as before. On another machine, `ledger task start --runtime-mode` gives the start line for T3's tool to launch.
+  if (from === undefined && !moved && (!site.here || site.runtimeMode === undefined)) {
+    // A stale pick names no folder to launch a start line at there, so it reserves nothing there.
+    if (!site.here && isStalePick(site)) return launchFailedMessage(task.slug, site.host, STALE_PICK)
+    return startByLedger($, task, site, outcome)
+  }
+  return launchRelayedGo($, site, task, outcome, from)
+}
+
+/**
+ * Starts the task in a new T3 thread at `site` with /ledger:go <slug>@<key> --here, which claims it there. A bare
+ * `go <slug>` would make the model there run /ledger:go, which picks a machine again and can send the task on; a slug
+ * without its repo could start a task of the same slug in another repo there.
+ */
+async function launchRelayedGo($: EngineInterface, site: LaunchSite, task: DispatchTask, outcome: LaunchOutcome, from?: string): Promise<string> {
+  const target = launchTarget(task)
+  const { launched, marked, unrecorded } = await launchNoted($, site, task, { title: task.slug, text: relayedGo(task, from), pass: { target } }, outcome)
+  if ('thread' in launched) return withNote(withNote(launchedMessage(task, site.host, launched.thread, from), launched.note), unrecorded)
+  if ('notSetUp' in launched) return launchFailedMessage(task.slug, site.host, launched.notSetUp)
+  if (!launched.unanswered) return launchFailedMessage(task.slug, site.host, launched.error)
+  return withNote(launchUnansweredMessage(task.slug, site.host, launched.error), unansweredNote(target, site.host, marked, outcome))
+}
+
+/**
+ * launchPassed for a launch of `task`'s thread, which marks a launch that T3 gave no answer to, for the next launch to look
+ * for its thread, or ends the mark once a thread runs; `marked` once the mark stands in state. A thread of a child is
+ * noted in its parent's ledger, as no claim of this session outlives the launch; `unrecorded` says why the note failed.
+ * Both are done even when the cleanup after the launch throws, as the thread runs all the same; that throw then carries
+ * why the note failed.
+ */
+async function launchNoted(
+  $: EngineInterface,
+  site: LaunchSite,
+  task: DispatchTask,
+  launch: { title: string; text: string; pass: SelfLaunchKey },
+  outcome: LaunchOutcome,
+): Promise<{ launched: Awaited<ReturnType<typeof launchPassed>>; marked: boolean; unrecorded?: string }> {
   let marked = false
   let unrecorded: string | undefined
-  // Noted even when the cleanup after the launch throws, as the thread runs all the same; the caller's text for that
-  // throw then carries why the note failed.
-  const launched = await launchPassed($, site, { title: task.slug, text: relayedGo(task, from), pass: { target } }, outcome)
+  const launched = await launchPassed($, site, launch, outcome)
     .finally(async () => {
-      marked = await noteLaunch($, target, outcome)
+      marked = await noteLaunch($, launchTarget(task), outcome)
       if (outcome.launched) unrecorded = await noteChildLaunch($, task, outcome, site.environmentId)
     })
     .catch((error: unknown) => {
       throw unrecorded === undefined ? error : new Error(`${sentence(message(error))} ${unrecorded}`)
     })
-  if ('thread' in launched) return withNote(withNote(launchedMessage(task, site.host, launched.thread, from), launched.note), unrecorded)
-  if ('notSetUp' in launched) return launchFailedMessage(task.slug, site.host, launched.notSetUp)
-  if (!launched.unanswered) return launchFailedMessage(task.slug, site.host, launched.error)
-  const unanswered = launchUnansweredMessage(task.slug, site.host, launched.error)
-  return withNote(unanswered, marked && outcome.unconfirmed !== undefined ? retryLooksNote(target, outcome.unconfirmed.title, site.host) : lookFirstNote(task.slug))
+  return { launched, marked, ...(unrecorded === undefined ? {} : { unrecorded }) }
 }
+
+/** What a launch that T3 gave no answer to says of the next one: that it looks for this one's thread, when it is marked. */
+const unansweredNote = (target: string, host: string, marked: boolean, { unconfirmed }: LaunchOutcome): string =>
+  marked && unconfirmed !== undefined ? retryLooksNote(target, unconfirmed.title, host) : lookFirstNote(slugOf(target))
 
 /** The launch of `target` that T3 gave no answer to, `mark`, with its thread that T3 lists now, or why T3 could not tell. */
 type Earlier = { target: string; mark: Unconfirmed } & ({ thread: string; threadId?: string } | { error: string })
@@ -636,21 +681,64 @@ async function noteLaunch($: EngineInterface, target: string, { launched, unconf
 const withNote = (text: string, note: string | undefined): string => (note === undefined ? text : `${text} ${note}`)
 
 /**
- * Starts `task` on this machine, the host of `site`, with `ledger task start`, which reserves it and opens its work
- * thread with the provider and model of `site`, or goes on in this session (LLP 0004, "Where the work runs"): no relayed /ledger:go and no launch of this mod. `outcome.launched`
- * turns true once the task is under way, in a thread or here. A start that went on ends the mark of an earlier launch of
- * the task that T3 gave no answer to; one that waits on another start under way leaves it.
+ * Starts `task` on the host of `site` with `ledger task start`, with the provider and model of `site` (LLP 0004, "Where
+ * the work runs"). On this machine it opens the work thread itself, or goes on in this session. On another, it asks that
+ * machine's mailbox to open the thread, or gives the start line, which this session launches there with the runtime
+ * mode of `site` (launchStartLine); a start with a runtime mode always gets the start line, as no mailbox sets one.
+ * `outcome.launched` turns true once the task is under way, in a thread or here. A start that went on ends the mark of an
+ * earlier launch of the task that T3 gave no answer to; one that waits on another start under way leaves it. A start
+ * that opens no thread of this session's own needs no note in a child's parent ledger, as `ledger task start` reserves
+ * the child.
  */
-async function startHere($: EngineInterface, task: DispatchTask, { host, provider, model }: LaunchSite, outcome: LaunchOutcome): Promise<string> {
+async function startByLedger($: EngineInterface, task: DispatchTask, site: LaunchSite, outcome: LaunchOutcome): Promise<string> {
+  const { host, here, provider, model, runtimeMode } = site
   const target = launchTarget(task)
-  const started = await ledgerJson<TaskStart>($, ['task', 'start', target, '--session', await $.session.id(), '--provider', provider, '--model', model], LONG_TIMEOUT_MS)
+  const on = here ? [] : ['--on', host, ...(runtimeMode === undefined ? [] : ['--runtime-mode', runtimeMode])]
+  const started = await ledgerJson<TaskStart>($, ['task', 'start', target, ...on, '--session', await $.session.id(), '--provider', provider, '--model', model], LONG_TIMEOUT_MS)
   if (!started.ok) return (started.needsOperator ? startNeedsOperatorMessage : launchFailedMessage)(task.slug, host, started.error)
-  if (started.status === 'asks' || started.status === 'refused') return notStartedHereMessage(target, started)
-  outcome.launched = true
-  if (started.status === 'started') outcome.threadId = started.thread
-  if (started.status === 'in-place') outcome.inPlace = true
-  if (started.status !== 'starting') await noteLaunch($, target, { launched: true })
-  return startedHereMessage(started)
+  switch (started.status) {
+    case 'asks':
+    case 'refused':
+      return notStartedHereMessage(target, started)
+    case 'relay':
+      return launchStartLine($, site, task, started, outcome)
+    case 'requested':
+      outcome.launched = true
+      await noteLaunch($, target, { launched: true })
+      return requestedThereMessage(started)
+    default:
+      outcome.launched = true
+      if (started.status === 'started') outcome.threadId = started.thread
+      if (started.status === 'in-place') outcome.inPlace = true
+      if (started.status !== 'starting') await noteLaunch($, target, { launched: true })
+      return startedHereMessage(started)
+  }
+}
+
+type Relay = Extract<TaskStart, { status: 'relay' }>
+
+/**
+ * Launches `line`, the start line `ledger task start --on` gave, in a new T3 thread at the root or clone it gave, with the
+ * environment, model and runtime mode of `site`; the launch guard lets it through once. Only a start whose launch never
+ * reached T3, as its project could not be set up, surely opened no thread, so only then is its reservation dropped, for
+ * the next start not to wait it out. Any error or answer of the launch itself may hide a thread, so the reservation stays
+ * for that thread's arrival or its expiry. As a relayed /ledger:go is, the launch is marked or noted by launchNoted.
+ */
+async function launchStartLine($: EngineInterface, site: LaunchSite, task: DispatchTask, relay: Relay, outcome: LaunchOutcome): Promise<string> {
+  const { start, expires, line } = relay
+  const target = launchTarget(task)
+  const { launched, marked, unrecorded } = await launchNoted($, { ...site, setup: placedSetup(site.setup, relay) }, task, { title: task.slug, text: line, pass: { message: line } }, outcome)
+  if ('thread' in launched) return withNote(withNote(startLineLaunchedMessage(task, site.host, line, launched.thread), launched.note), unrecorded)
+  if ('error' in launched) return withNote(startLineInDoubtMessage(task.slug, site.host, launched.error), launched.unanswered ? unansweredNote(target, site.host, marked, outcome) : undefined)
+  const failed = launchFailedMessage(task.slug, site.host, launched.notSetUp)
+  const dropped = await ledgerJson<{ dropped: boolean }>($, ['task', 'drop-start', target, '--start', start, '--session', await $.session.id()])
+  if (!dropped.ok) return `${failed} ${startNotDroppedNote(task.slug, expires, dropped.error)}`
+  return dropped.dropped ? failed : `${failed} ${startKeptNote(task.slug, expires)}`
+}
+
+/** `setup` at the folder `ledger task start` named for the relay, which decides where its thread opens: its root, or a clone. */
+function placedSetup({ cloneUrl: _picked, ...setup }: ProjectSetup, relay: Relay): ProjectSetup {
+  return 'root' in relay ? { ...setup, workspaceRoot: relay.root, clone: false } : { ...setup, workspaceRoot: relay.clone.folder, clone: true, cloneUrl: relay.clone.url }
 }
 
 type SelfLaunchKey = { target: string } | { message: string }
@@ -672,10 +760,11 @@ const isStalePick = (site: LaunchSite): boolean => !('setup' in site)
 
 /**
  * Starts `text` in a new T3 thread at `site`, after T3 set up the project there when the pick asks for one; `notSetUp`, with
- * nothing launched, when that failed. The pick and the offer are used up by now, so `pass` lets this launch by the
- * t3_thread_launch hook, which the engine runs for it. `outcome.launched` turns true once T3 started the thread, with the
- * thread's id when T3 gave one, so that a caller knows a thread runs even when the cleanup after it throws.
- * `outcome.unconfirmed` names the thread to look for, and when the launch was tried, when T3 gave no answer.
+ * nothing launched, when that failed. The pick and the offer are used up by now, so `pass` lets this launch, in this
+ * project, by the t3_thread_launch hook, which the engine runs for it. `outcome.launched` turns true once T3 started the
+ * thread, with the thread's id when T3 gave one, so that a caller knows a thread runs even when the cleanup after it throws.
+ * `outcome.unconfirmed` names the thread to look for, the text it was launched with, and when the launch was tried, when
+ * T3 gave no answer.
  */
 async function launchPassed(
   $: EngineInterface,
@@ -694,7 +783,7 @@ async function launchPassed(
     const at = await $.clock.now().catch(() => undefined)
     const launched = await launchT3Thread($, { ...site, projectId }, title, text)
     outcome.launched = !('error' in launched)
-    if ('error' in launched && launched.unanswered) outcome.unconfirmed = { host: site.host, environmentId: site.environmentId, projectId, title, ...(at === undefined ? {} : { at }) }
+    if ('error' in launched && launched.unanswered) outcome.unconfirmed = { host: site.host, environmentId: site.environmentId, projectId, title, text, ...(at === undefined ? {} : { at }) }
     if ('error' in launched) return launched
     if (launched.threadId !== undefined) outcome.threadId = launched.threadId
     return { thread: launched.thread, ...(project.note === undefined ? {} : { note: project.note }) }
@@ -731,9 +820,9 @@ const passes = (pass: Pass | null | undefined, launch: SelfLaunchKey, sessionId:
 
 /**
  * Uses up the pass launchPassed opened for this session's own launch, on the machine, into the project and with the
- * title that `call` names, of /ledger:go `target` --here, or of quick work with exactly `message`; false, using up
- * nothing, for any other launch. The pass as state holds it must name the launch too, as a hook on its write may have
- * changed it.
+ * title that `call` names, of /ledger:go `target` --here, or of exactly `message`, quick work or a start line; false,
+ * using up nothing, for any other launch. The pass as state holds it must name the launch too, as a hook on its write may
+ * have changed it.
  */
 export async function takeSelfLaunch($: EngineInterface, launch: SelfLaunchKey, call: LaunchCall): Promise<boolean> {
   const { value: stored } = await $.state.get(selfLaunch)
@@ -764,7 +853,7 @@ async function launchOffered($: EngineInterface, { sessionId, target }: GoStart,
   if (goRun.by === 'model' && offer.pick.environmentId !== goRun.environmentId) return offerChangedMessage(target)
   if (goRun.by === 'model' && targetOf(goRun.task) !== launchTarget(offer.task)) return offeredTaskChangedMessage(target)
   const outcome: LaunchOutcome = { launched: false }
-  const text = await launchOn($, offer.pick, withParent(offer.task, offer.parent), outcome, offer.from).catch((error: unknown) =>
+  const text = await launchOn($, offer.pick, withParent(offer.task, offer.parent), outcome, { from: offer.from }).catch((error: unknown) =>
     outcome.launched ? startedCleanupFailedMessage(target, offer.pick.host, message(error)) : dispatchFailedMessage(target, message(error)),
   )
   if (outcome.inPlace) return undefined
@@ -891,7 +980,8 @@ async function startOn($: EngineInterface, { target, ownTask }: GoStart, host: s
   const unsynced = move?.moved?.unsynced
   if (move?.moved !== undefined && unsynced !== undefined) return { text: movedUnsyncedMessage(target, picked.task.slug, pick.host, { ...move.moved, unsynced }, ownTask) }
   const outcome: LaunchOutcome = { launched: false }
-  const text = await launchOn($, pick, withParent(picked.task, picked.parent), outcome).catch((error: unknown) =>
+  // A moved task is active there already, which `ledger task start` refuses, so its thread there resumes it as before.
+  const text = await launchOn($, pick, withParent(picked.task, picked.parent), outcome, { moved: move !== undefined }).catch((error: unknown) =>
     outcome.launched ? startedCleanupFailedMessage(target, pick.host, message(error)) : launchFailedMessage(target, pick.host, message(error)),
   )
   const started = outcome.launched ? withOverride(text, pick.host, reason) : text
@@ -995,7 +1085,7 @@ async function launchChild($: EngineInterface, run: ParentRun, site: LaunchSite,
   if (claimed !== undefined && 'held' in claimed) return childUnderWayMessage(launchTarget(task), claimed.held.given)
   try {
     const outcome: LaunchOutcome = { launched: false }
-    return await launchOn($, site, withParent(task, run.parent), outcome, run.from).catch((error: unknown) =>
+    return await launchOn($, site, withParent(task, run.parent), outcome, { from: run.from }).catch((error: unknown) =>
       outcome.launched ? startedCleanupFailedMessage(launchTarget(task), site.host, message(error)) : launchFailedMessage(task.slug, site.host, message(error)),
     )
   } finally {

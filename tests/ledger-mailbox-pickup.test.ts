@@ -1,23 +1,25 @@
 // LLP 0004 "At most once per start id", "Trust" and "Deadlines and reports": the target's pickup of start requests.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { Console } from 'node:console';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setLocationBullet } from '../tools/ledger/edit.js';
 import { parseLedger, startText, type Start } from '../tools/ledger/format.js';
+import { replaceGitForTests, type GitRunner } from '../tools/ledger/git.js';
 import { gitStore } from '../tools/ledger/git-store.js';
-import { parseResult, type MailboxResult, type StartRequest } from '../tools/ledger/mailbox.js';
+import { parseResult, requestJson, type MailboxResult, type StartRequest } from '../tools/ledger/mailbox.js';
 import { launchLogFile, messageSha256, withLaunchLog, type LaunchHistory } from '../tools/ledger/mailbox-local.js';
 import { pickUpStarts, type PickupT3 } from '../tools/ledger/mailbox-pickup.js';
 import { claim, pushRequest } from '../tools/ledger/mailbox-store.js';
 import { tidyMailbox } from '../tools/ledger/mailbox-tidy.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
+import { cloneUrl } from '../tools/ledger/repo-clone.js';
 import { Collected, inRun } from '../tools/ledger/run-io.js';
 import { requestStart } from '../tools/ledger/start-request.js';
 import { dropStart, holdsTask, isAbsentStart, markArrived, putBack, reserveStart, type StartTask } from '../tools/ledger/start-reservation.js';
-import { startTask, type StartTaskT3 } from '../tools/ledger/start-task.js';
+import { arriveTask, startTask, type ArriveResult, type StartTaskT3 } from '../tools/ledger/start-task.js';
 import { startMarker } from '../tools/ledger/start-marker.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { allowRemoteForTests, syncLedgers } from '../tools/ledger/sync.js';
@@ -285,15 +287,405 @@ test('a start for a repo key the target has no checkout of is missing-project', 
   assert.deepEqual(fake.added, []);
 });
 
-test('a start that asks for a clone is missing-project, as cloning ships later', async (t) => {
+// ----------------------------------------------------------------------------------------------------------- clone
+
+/**
+ * twoHosts with no checkout of app on B: B's record names none, and neither machine's checkout is there, so the task's
+ * stored path names none either. `folder` is where B clones app: the folder of its label in B's repos folder, ~/repos.
+ */
+async function noCheckoutOnB(t: TestContext): Promise<{ bare: string; a: Side; b: Side; folder: string }> {
+  const sides = await twoHosts(t);
+  const { a, b } = sides;
+  within(b, ({ store }) => store.hosts.write({ host: 'host-b', claims: [], repos: {}, mailbox: SERVING, writtenAt: T0 }));
+  sync(b);
+  for (const app of [a.m.app, b.m.app]) rmSync(app, { recursive: true, force: true });
+  return { ...sides, folder: b.m.app };
+}
+
+const CLONE_URL = cloneUrl(APP_KEY);
+
+/** A reserves the task for B and requests its start there with a clone into `folder`, as t3Client does; B pulls the request. */
+function requestedClone(a: Side, b: Side, folder: string): Start {
+  const start = reserveFor(a);
+  const sent = within(a, (context) =>
+    requestStart(context, { repo: TASK.repo, start, to: 'host-b', message: startLine(start.id), clone: { url: CLONE_URL, folder }, thread: 'thread-a', putBack: () => putBack(context, TASK, start, undefined) }),
+  );
+  assert.equal(sent.kind, 'requested', JSON.stringify(sent));
+  pull(b);
+  return start;
+}
+
+const recordOfB = (b: Side) => within(b, ({ store }) => store.hosts.read('host-b'));
+
+test('a start that asks for a clone on a host with no checkout clones the repo into the folder, adds its project and launches there', async (t) => {
+  const { bare, a, b, folder } = await noCheckoutOnB(t);
+  const start = requestedClone(a, b, folder);
+  const fake = fakeT3();
+
+  pickUp(b, fake.t3);
+
+  assert.ok(existsSync(path.join(folder, '.git')), 'the repo is cloned into the folder');
+  assert.deepEqual(fake.added, [folder]);
+  assert.deepEqual(fake.threads, [{ threadId: 'thread-1', root: folder, message: startLine(start.id) }]);
+  assert.equal(resultOn(bare, start.id)?.state, 'launched');
+  assert.equal(launchLog(b, start.id).attempts[0]?.root, folder, 'the attempt logs the folder as its root');
+  assert.deepEqual(recordOfB(b)?.repos, {}, 'the pickup leaves the host record to arrive');
+});
+
+test('a start that asks for a clone into a folder that already holds a checkout of the repo launches there without a clone', async (t) => {
+  const { bare, a, b, folder } = await noCheckoutOnB(t);
+  git(b.h, b.h, 'clone', '--quiet', CLONE_URL, folder);
+  writeFileSync(path.join(folder, 'kept.txt'), 'mine\n');
+  const start = requestedClone(a, b, folder);
+  const fake = fakeT3();
+
+  pickUp(b, fake.t3);
+
+  assert.ok(existsSync(path.join(folder, 'kept.txt')), 'the checkout is left as it was');
+  assert.deepEqual(fake.threads.map(({ root }) => root), [folder]);
+  assert.equal(resultOn(bare, start.id)?.state, 'launched');
+});
+
+test('a clone into a folder that is not the one the repo maps to in the repos folder is denied with the check folder', async (t) => {
+  const { bare, a, b } = await noCheckoutOnB(t);
+  const start = reserveFor(a);
+  const other = path.join(b.h, 'repos', 'app-2');
+  forged(a, b, start.id, { clone: { url: CLONE_URL, folder: other } });
+  const fake = fakeT3();
+
+  pickUp(b, fake.t3);
+
+  refusedWith(bare, b, fake, start.id, { state: 'denied', check: 'folder' });
+  assert.deepEqual(fake.added, []);
+  assert.equal(existsSync(other), false);
+});
+
+test('a clone from another address than the one the repo key names is denied with the check url', async (t) => {
+  const { bare, a, b, folder } = await noCheckoutOnB(t);
+  const start = reserveFor(a);
+  forged(a, b, start.id, { clone: { url: 'https://github.com/someone/else.git', folder } });
+  const fake = fakeT3();
+
+  pickUp(b, fake.t3);
+
+  refusedWith(bare, b, fake, start.id, { state: 'denied', check: 'url' });
+  assert.deepEqual(fake.added, []);
+  assert.equal(existsSync(folder), false);
+});
+
+test('a clone asked of a host whose record names a checkout of the repo is denied with the check root', async (t) => {
   const { bare, a, b } = await twoHosts(t);
   const start = reserveFor(a);
-  forged(a, b, start.id, { clone: { url: 'https://github.com/me/app.git', folder: path.join(b.h, 'repos', 'app-2') } });
+  const folder = path.join(b.h, 'repos', 'app-2');
+  forged(a, b, start.id, { clone: { url: CLONE_URL, folder } });
+  const fake = fakeT3();
+
+  pickUp(b, fake.t3);
+
+  refusedWith(bare, b, fake, start.id, { state: 'denied', check: 'root' });
+  assert.equal(existsSync(folder), false);
+});
+
+test('a clone into a folder that holds something else is missing-project, and the folder is left as it was', async (t) => {
+  const { bare, a, b, folder } = await noCheckoutOnB(t);
+  mkdirSync(folder);
+  writeFileSync(path.join(folder, 'notes.txt'), 'not a checkout\n');
+  const start = reserveFor(a);
+  forged(a, b, start.id, { clone: { url: CLONE_URL, folder } });
   const fake = fakeT3();
 
   pickUp(b, fake.t3);
 
   refusedWith(bare, b, fake, start.id, { state: 'missing-project' });
+  assert.deepEqual(fake.added, []);
+  assert.ok(existsSync(path.join(folder, 'notes.txt')));
+});
+
+test('a clone that git fails is failed with git\'s error, before any attempt: no folder is left, no project added, nothing launched', async (t) => {
+  const { bare, a, b, folder } = await noCheckoutOnB(t);
+  appendFileSync(path.join(b.h, '.gitconfig'), `[url "${path.join(b.h, 'no-such-origin')}"]\n\tinsteadOf = ${CLONE_URL}\n`);
+  const start = requestedClone(a, b, folder);
+  const fake = fakeT3();
+
+  pickUp(b, fake.t3);
+
+  const result = resultOn(bare, start.id);
+  assert.equal(result?.state, 'failed');
+  // The last lines of git's own error, as ledger go gives them.
+  assert.match(result?.error ?? '', /could not clone .* into .*: .*the repository exists/);
+  assert.equal(existsSync(folder), false, 'the failed clone leaves no folder');
+  assert.ok(existsSync(path.dirname(folder)), 'the repos folder, which the clone did not make, stays');
+  assert.deepEqual(fake.added, []);
+  assert.equal(fake.threads.length, 0);
+  assert.deepEqual(launchLog(b, start.id), { attempts: [] });
+});
+
+test('a crash after the claim of a clone start: the restart looks for its thread in the folder, and neither clones nor launches again', async (t) => {
+  const { bare, a, b, folder } = await noCheckoutOnB(t);
+  const start = requestedClone(a, b, folder);
+  const fake = fakeT3();
+  fake.state.duringStart = () => {
+    throw new Error('crash');
+  };
+  pickUp(b, fake.t3);
+  fake.state.duringStart = undefined;
+  assert.equal(resultOn(bare, start.id)?.state, 'launching');
+  // Gone, so a clone by the restart would show.
+  rmSync(folder, { recursive: true, force: true });
+
+  b.clock.advance(3 * MINUTE);
+  pickUp(b, fake.t3);
+
+  assert.deepEqual(fake.lookedIn, [folder]);
+  assert.equal(fake.threads.length, 1);
+  assert.equal(resultOn(bare, start.id)?.state, 'launched');
+  assert.equal(existsSync(folder), false, 'the restart clones nothing');
+});
+
+test('a clone folder that resolves to the folder the repo maps to, but is not that very text, is denied with the check folder, and nothing is made', async (t) => {
+  const { bare, a, b, folder } = await noCheckoutOnB(t);
+  const reposFolder = path.dirname(folder);
+  const untidy = [`${reposFolder}/../climbed/../${path.basename(reposFolder)}/app`, `${folder}/`, `${reposFolder}//app`];
+  for (const [n, asked] of untidy.entries()) {
+    const start = reserveFor(a, { caller: `caller-${n}` });
+    forged(a, b, start.id, { clone: { url: CLONE_URL, folder: asked } });
+    const fake = fakeT3();
+
+    pickUp(b, fake.t3);
+
+    refusedWith(bare, b, fake, start.id, { state: 'denied', check: 'folder' });
+    assert.deepEqual(fake.added, [], asked);
+    assert.equal(existsSync(folder), false, asked);
+    assert.equal(existsSync(path.join(b.h, 'climbed')), false, asked);
+    a.clock.advance(11 * MINUTE);
+    pull(a);
+  }
+});
+
+test('a clone start on a host whose reposFolder setting is invalid is missing-project, with the reason', async (t) => {
+  const { bare, a, b, folder } = await noCheckoutOnB(t);
+  writeSettings(b.m, { storage: 'git', host: 'host-b', mailboxWriters: true, reposFolder: 'relative/repos' });
+  const start = requestedClone(a, b, folder);
+  const fake = fakeT3();
+
+  pickUp(b, fake.t3);
+
+  refusedWith(bare, b, fake, start.id, { state: 'missing-project' });
+  assert.match(resultOn(bare, start.id)?.reason ?? '', /reposFolder/);
+  assert.deepEqual(fake.added, []);
+});
+
+test('a clone whose folder cannot be made, as a file stands where a parent folder should be, is failed, and nothing is launched', async (t) => {
+  const { bare, a, b } = await noCheckoutOnB(t);
+  const blocked = path.join(b.h, 'blocked');
+  writeFileSync(blocked, 'a file, not a folder\n');
+  writeSettings(b.m, { storage: 'git', host: 'host-b', mailboxWriters: true, reposFolder: path.join(blocked, 'repos') });
+  const start = requestedClone(a, b, path.join(blocked, 'repos', 'app'));
+  const fake = fakeT3();
+
+  pickUp(b, fake.t3);
+
+  const result = resultOn(bare, start.id);
+  assert.equal(result?.state, 'failed', JSON.stringify(result));
+  assert.match(result?.error ?? '', /ENOTDIR|not a directory/);
+  assert.deepEqual(fake.added, []);
+  assert.equal(fake.threads.length, 0);
+  assert.deepEqual(launchLog(b, start.id), { attempts: [] });
+});
+
+test('a clone start of an old key of the repo clones from the address of its current key into the folder of its current key', async (t) => {
+  const { bare, a, b, folder } = await noCheckoutOnB(t);
+  const old = path.join(path.dirname(APP_KEY), 'old-app');
+  // On B, whose store the pickup reads; the store sync of this fixture does not carry the alias map.
+  within(b, ({ store }) => store.aliases.add(old, APP_KEY));
+  const start = reserveFor(a);
+  forged(a, b, start.id, { repo: old, clone: { url: CLONE_URL, folder } });
+  const fake = fakeT3();
+
+  pickUp(b, fake.t3);
+
+  assert.equal(resultOn(bare, start.id)?.state, 'launched', JSON.stringify(resultOn(bare, start.id)));
+  assert.deepEqual(fake.threads.map(({ root }) => root), [folder]);
+  assert.ok(existsSync(path.join(folder, '.git')));
+});
+
+test('a clone start of a repo with no remote is missing-project, and nothing is cloned', async (t) => {
+  const { bare, a, b, folder } = await noCheckoutOnB(t);
+  // A task whose checkout is the folder of its key is one of a repo with no remote (hadNoRemote).
+  within(a, ({ store }) => assert.ok(store.backlog.update(TASK.repo, TASK.slug, (text) => setLocationBullet(text, 'main', APP_KEY) ?? assert.fail('no ## Location'))));
+  sync(a);
+  const start = reserveFor(a);
+  forged(a, b, start.id, { clone: { url: CLONE_URL, folder } });
+  const fake = fakeT3();
+
+  pickUp(b, fake.t3);
+
+  refusedWith(bare, b, fake, start.id, { state: 'missing-project' });
+  assert.match(resultOn(bare, start.id)?.reason ?? '', /no remote/);
+  assert.equal(existsSync(folder), false);
+});
+
+/** Git as spawnGit runs it, with `before` run first for each clone. */
+const gitWith = (before: () => void): GitRunner => (folder, args, env, timeout) => {
+  if (args[0] === 'clone') before();
+  const ran = spawnSync('git', ['-C', folder, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, env });
+  return { ok: ran.status === 0, status: ran.status, stdout: ran.stdout ?? '', stderr: ran.stderr ?? '' };
+};
+
+test('a clone slow enough to leave less than 2 minutes before the deadline is expired: no claim and no thread', async (t) => {
+  const { bare, a, b, folder } = await noCheckoutOnB(t);
+  const start = requestedClone(a, b, folder);
+  const fake = fakeT3();
+  replaceGitForTests(gitWith(() => b.clock.advance(8.5 * MINUTE)));
+  try {
+    pickUp(b, fake.t3);
+  } finally {
+    replaceGitForTests(undefined);
+  }
+
+  assert.equal(resultOn(bare, start.id)?.state, 'expired');
+  assert.equal(fake.threads.length, 0);
+  assert.deepEqual(launchLog(b, start.id), { attempts: [] }, 'no attempt, so no claim');
+});
+
+// ------------------------------------------------------------------------------------------- a recorded checkout
+
+const REAL_GIT = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+
+/** `side` with a git that runs the shell text `once` before its first fetch, as of the request on the remote's tip. */
+function onFirstFetch(side: Side, once: string): Side {
+  const folder = path.join(side.h, 'git-wrapper');
+  mkdirSync(folder, { recursive: true });
+  const wrapper = path.join(folder, 'git');
+  const ran = path.join(folder, 'ran');
+  writeFileSync(wrapper, ['#!/bin/sh', 'case " $* " in', `  *" fetch "*) [ -e "${ran}" ] || { ${once}; : > "${ran}"; } ;;`, 'esac', `exec "${REAL_GIT}" "$@"`, ''].join('\n'));
+  chmodSync(wrapper, 0o755);
+  return { ...side, env: { ...side.env, PATH: `${folder}${path.delimiter}${side.env.PATH ?? ''}` } };
+}
+
+test('a clone request that names the recorded checkout never clones, also when the checkout is gone by the time it would', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  // So only B's record names a checkout of app.
+  rmSync(a.m.app, { recursive: true, force: true });
+  const start = reserveFor(a);
+  forged(a, b, start.id, { clone: { url: bare, folder: b.m.app } });
+  const fake = fakeT3();
+
+  // Trust passes on the checkout; it is gone by the fetch that reads the request on the remote's tip, before any clone.
+  pickUp(onFirstFetch(b, `rm -rf "${b.m.app}"`), fake.t3);
+
+  assert.equal(existsSync(b.m.app), false, 'nothing is cloned from the address of the request');
+  assert.equal(fake.threads.length, 0);
+  // The fake t3 adds any project; the check after it finds no checkout, and the address the request names.
+  assert.deepEqual(fake.added, [b.m.app]);
+  const result = resultOn(bare, start.id);
+  assert.deepEqual([result?.state, result?.check], ['denied', 'url'], JSON.stringify(result));
+});
+
+for (const [how, place] of [
+  ['a root through a symbolic link', (b: Side) => ({ root: path.join(b.h, 'linked-repos', 'app') })],
+  ['a root with a slash at its end', (b: Side) => ({ root: `${b.m.app}/` })],
+  ['a clone into the checkout through a symbolic link', (b: Side) => ({ clone: { url: CLONE_URL, folder: path.join(b.h, 'linked-repos', 'app') } })],
+] as const) {
+  test(`a start that names the recorded checkout by ${how} launches in the checkout's own text`, async (t) => {
+    const { bare, a, b } = await twoHosts(t);
+    symlinkSync(path.dirname(b.m.app), path.join(b.h, 'linked-repos'));
+    const start = reserveFor(a);
+    forged(a, b, start.id, place(b));
+    const fake = fakeT3();
+
+    pickUp(b, fake.t3);
+
+    assert.equal(resultOn(bare, start.id)?.state, 'launched', JSON.stringify(resultOn(bare, start.id)));
+    assert.deepEqual([fake.added, fake.threads.map(({ root }) => root)], [[b.m.app], [b.m.app]]);
+    assert.equal(launchLog(b, start.id).attempts[0]?.root, b.m.app);
+  });
+}
+
+// --------------------------------------------------------------------------------------------- arrive in a clone
+
+const SESSION_B = 'session-b';
+
+/** `ledger task arrive fix-login@<key> --start <id>` on B, in a thread whose cwd is `cwd`, with the store as last pulled. */
+const arriveOnB = (b: Side, cwd: string, id: string): ArriveResult =>
+  inRun({ env: { ...b.env, CLAUDE_CODE_SESSION_ID: SESSION_B, T3CODE_THREAD_ID: 'thread-1' }, console: new Console(new Collected()), clock: b.clock }, () => {
+    const store = b.open();
+    try {
+      return arriveTask({ paths: ledgerPaths(b.h), cwd, store }, `${TASK.slug}@${APP_KEY}`, { start: id }, { pull: () => {}, pause: () => {} });
+    } finally {
+      store.close?.();
+    }
+  });
+
+test('arrive in the folder a clone start reserved carries the task on there, and names the folder in the host record', async (t) => {
+  const { a, b, folder } = await noCheckoutOnB(t);
+  const start = requestedClone(a, b, folder);
+  pickUp(b, fakeT3().t3);
+
+  const arrived = arriveOnB(b, folder, start.id);
+
+  assert.equal(arrived.status, 'arrived', JSON.stringify(arrived));
+  assert.equal(recordOfB(b)?.repos[APP_KEY], folder);
+});
+
+test('arrive in another checkout of the repo than the folder its clone start reserved is refused, and names that folder', async (t) => {
+  const { a, b, folder } = await noCheckoutOnB(t);
+  const other = path.join(b.h, 'elsewhere', 'app');
+  git(b.h, b.h, 'clone', '--quiet', CLONE_URL, other);
+  const start = requestedClone(a, b, folder);
+  pickUp(b, fakeT3().t3);
+
+  const refused = arriveOnB(b, other, start.id);
+
+  assert.equal(refused.status, 'refused', JSON.stringify(refused));
+  assert.ok('reason' in refused && refused.reason.includes(folder), JSON.stringify(refused));
+  assert.deepEqual(recordOfB(b)?.repos, {});
+});
+
+test('arrive after a clone start on a host whose reposFolder setting has gone bad refuses with the reason, and does not throw', async (t) => {
+  const { a, b, folder } = await noCheckoutOnB(t);
+  const start = requestedClone(a, b, folder);
+  pickUp(b, fakeT3().t3);
+  writeSettings(b.m, { storage: 'git', host: 'host-b', mailboxWriters: true, reposFolder: 'relative/repos' });
+
+  const refused = arriveOnB(b, folder, start.id);
+
+  assert.equal(refused.status, 'refused', JSON.stringify(refused));
+  assert.ok('reason' in refused && /reposFolder/.test(refused.reason), JSON.stringify(refused));
+  assert.deepEqual(recordOfB(b)?.repos, {});
+});
+
+test('a second request of the start id, in another host\'s folder and naming another folder, does not change the folder arrive takes', async (t) => {
+  const { a, b, folder } = await noCheckoutOnB(t);
+  const start = requestedClone(a, b, folder);
+  pickUp(b, fakeT3().t3);
+  const other = path.join(b.h, 'elsewhere', 'app');
+  git(b.h, b.h, 'clone', '--quiet', CLONE_URL, other);
+  // In a folder that sorts before host-a's, as a forger would put it, with no hook to stop the push.
+  const forger = plainClone(a.m, 'forger');
+  const forgedRequest: StartRequest = { version: 1, kind: 'start', id: start.id, from: { host: 'aaa-host', thread: null }, to: 'host-b', at: T0, deadline: start.expires, repo: APP_KEY, message: startLine(start.id), clone: { url: CLONE_URL, folder: other } };
+  mkdirSync(path.join(forger, 'requests', 'aaa-host'), { recursive: true });
+  writeFileSync(path.join(forger, 'requests', 'aaa-host', `${start.id}.json`), requestJson(forgedRequest));
+  pushFrom(a.m, forger, 'a forged request');
+  pull(b);
+
+  const refused = arriveOnB(b, other, start.id);
+  assert.equal(refused.status, 'refused', JSON.stringify(refused));
+  const arrived = arriveOnB(b, folder, start.id);
+  assert.equal(arrived.status, 'arrived', JSON.stringify(arrived));
+});
+
+test('arrive with no request for its start takes any checkout of the repo it runs in, as before', async (t) => {
+  const { a, b } = await noCheckoutOnB(t);
+  const other = path.join(b.h, 'elsewhere', 'app');
+  git(b.h, b.h, 'clone', '--quiet', CLONE_URL, other);
+  const start = reserveFor(a);
+  pull(b);
+
+  const arrived = arriveOnB(b, other, start.id);
+
+  assert.equal(arrived.status, 'arrived', JSON.stringify(arrived));
+  assert.equal(recordOfB(b)?.repos[APP_KEY], other);
 });
 
 test('a start whose root is not the target\'s checkout of the repo is denied with the check root', async (t) => {

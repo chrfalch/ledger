@@ -1,8 +1,8 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, session, sessionAt, setupAt, started, titleAt, titled, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
-import { childAskHereMessage, childPickMessage, childUnderWayMessage, dispatchUnpickedMessage, goUnderWayMessage, launchedMessage, launchFailedMessage, launchMayStartMessage, launchNotRecordedMessage, launchUnpickedMessage, noLocalProjectMessage, onByModelMessage, parentRunFailedMessage } from './instructions'
+import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, session, sessionAt, setupAt, started, startLineOf, titleAt, titled, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
+import { childAskHereMessage, childPickMessage, childUnderWayMessage, dispatchUnpickedMessage, goUnderWayMessage, launchedMessage, launchFailedMessage, launchMayStartMessage, launchNotRecordedMessage, launchUnpickedMessage, noLocalProjectMessage, onByModelMessage, parentRunFailedMessage, startLineLaunchedMessage } from './instructions'
 
 // /ledger:go of a parent in T3 starts each child that `ledger tree run` names in a T3 thread of its own, which asks this
 // thread, not the operator, its questions; the session stays on the parent.
@@ -1069,8 +1069,8 @@ test('/ledger:go epic while a /ledger:go c1 launches c1 starts no second c1: its
   const { text } = await childRun
 
   expect(childLines(w)).toEqual([`child: ${childUnderWayMessage(`c1@${REPO_KEY}`, 'c1')}`])
-  expect(w.launches.map(({ message }) => message)).toEqual([`/ledger:go c1@${REPO_KEY} --here`])
-  expect(text).toBe(launchedMessage(child('c1'), 'mini', 't3://env-mini/thread-9'))
+  expect(w.launches.map(({ message }) => message)).toEqual([startLineOf(`c1@${REPO_KEY}`)])
+  expect(text).toBe(startLineLaunchedMessage(child('c1'), 'mini', startLineOf('c1@github.com/me/repo'), 't3://env-mini/thread-9'))
   expect(noteCalls(w)).toEqual([])
 })
 
@@ -1088,7 +1088,7 @@ for (const [kind, launch] of [
     const { text } = await $.command.run({ command: 'ledger:go', args: 'c1' })
 
     expect(prompt).toContain(kind === 'launched' ? 'Started c1 on mini' : 'mini refused the runtime mode')
-    expect(text).not.toMatch(/under way/)
+    expect(text).not.toMatch(/under way in this session/)
     expect(w.launches).toHaveLength(2)
   })
 }
@@ -1161,7 +1161,7 @@ test('a /ledger:go c1 that finds the thread of its earlier launch T3 gave no ans
   const first = await $.command.run({ command: 'ledger:go', args: 'c1' })
   const again = await $.command.run({ command: 'ledger:go', args: 'c1' })
 
-  expect(first.text).toMatch(/may have started/)
+  expect(first.text).toMatch(/may have opened/)
   expect(again.text).toContain('did start a T3 thread')
   expect(w.launches).toHaveLength(1)
   expect(noteCalls(w)).toEqual([directNote('thread-1')])
@@ -1191,6 +1191,6 @@ for (const cleanup of ['went through', 'threw'] as const) {
     expect(text).toContain(`Could not record the launch of c1 in epic@${MAIN}.`)
     expect(text).toContain('the clock is down')
     if (cleanup === 'threw') expect(text).toContain('state selfLaunch is down')
-    else expect(text).toContain(launchedMessage(child('c1'), 'mini', 't3://env-mini/thread-9'))
+    else expect(text).toContain(startLineLaunchedMessage(child('c1'), 'mini', startLineOf('c1@github.com/me/repo'), 't3://env-mini/thread-9'))
   })
 }

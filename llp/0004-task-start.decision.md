@@ -475,7 +475,9 @@ that cannot take part. Other sections point here.
   whole race, also for one that several machines share, which `pushMove`
   supports (see "Reservation and store sync").
 
-**The MCP fallback.** `launchOn` stays for machines without `mailbox`. It
+**The MCP fallback.** `launchOn` stays for machines without `mailbox`.
+(Changed by remote-start-mailbox: a hook start with a runtime mode takes it
+on mailbox machines too; see "What remote-start-mailbox shipped".) It
 finds the project by root, not by key:
 
 - a project from MCP `t3_project_list` whose root is the checkout;
@@ -491,7 +493,9 @@ So an id never goes both ways (see "On the requester").
 
 The fallback pick still uses the live file's busy-thread counts. From
 child 4 on, `launchOn` sends the code-written start line in place of
-`relayedGo`.
+`relayedGo`. (remote-start-mailbox did this first for every remote start
+but a child's and a moved task's: see "What remote-start-mailbox
+shipped".)
 
 **Latency.** A request waits up to one pull interval (60 s), plus the
 requester's push and the target's push of the result. Its report waits for
@@ -1801,7 +1805,9 @@ remote launches) and 1:
 - quick work by root.
 
 Then it removes `localSite` and task.md's `--new-thread` step. It keeps
-`relayedGo`, which `launchOn` still sends until child 4. It also fixes the
+`relayedGo`, which `launchOn` still sends until child 4. (Changed by
+remote-start-mailbox: `launchOn` now sends the start line for every
+remote start but a child's and a moved task's.) It also fixes the
 host record's checkout per repo key: a session's cwd no longer overwrites
 it (`thisHostRecord`). Only `arrive` after a clone sets it, and so does an
 operator command that names a checkout.
@@ -1828,7 +1834,9 @@ Child 3 ships as six parts, each after the one before:
 
 **4. parent-signal** (new), after 1 and 3; its sends to another machine
 use child 0's mailbox. It moves `launchOn`, which stays as the MCP
-fallback, to the code-written start line. Then it removes the producer
+fallback, to the code-written start line. (remote-start-mailbox did this
+first for every remote start but a child's and a moved task's: see "What
+remote-start-mailbox shipped".) Then it removes the producer
 `relayedGo` together with its receivers: `RELAYED_HERE`,
 `approveRelayedHere` and `relayedHereMessage`.
 
@@ -1939,7 +1947,8 @@ above:
 
 - **This machine only.** `startTask` starts a task only on this machine.
   Remote launches, and a parent run's child, keep the relayed `--here`
-  until a later child replaces it.
+  until a later child replaces it. (Changed by remote-start-mailbox: see
+  below.)
 - **A runtime mode keeps the old launch.** A local start passes the pick's
   provider and model to `t3 thread start`. A pick with a runtime mode
   launches through T3's tool with the relayed `--here`, as before, since
@@ -2053,6 +2062,9 @@ part 4 turns it on.
   id. It writes only the local log, so it is outside the switch. Neither
   is wired in yet: `startTask` targets only this machine, and `launchOn`
   carries no start id, until later children replace the relayed `--here`.
+  (Changed by remote-start-mailbox: `ledger task start --on` calls
+  `requestStart`, and the start path uses `claimMcpLaunch` in place of
+  `checkMcpLaunch`, which only tests call now; see below.)
 - **The pickup.** Serve runs `ledger mailbox pickup` at start and after
   each pull that works, never two at once. For each start request to this
   host with no final result, it takes the lock and reads the log first:
@@ -2060,7 +2072,8 @@ part 4 turns it on.
     so no refusal is ever written over a possible launch;
   - otherwise it runs Trust, `t3 project add`, the deadline check, then
     log, claim, launch and `launched`.
-  A request with a `clone` gets `missing-project` until child 3. The start
+  A request with a `clone` gets `missing-project` until child 3. (Changed by
+  remote-start-mailbox, which clones: see below.) The start
   line must equal the one `startTask` builds for that reservation. The
   deadline is the earlier of the request's deadline and the reservation's
   expiry; a request whose deadline is later is `denied`. The task, its
@@ -2547,7 +2560,8 @@ Part 6 of child 0 is the switch that turns the writers on. It is still
   keeps the mailbox off, until `ledger hosts remove <name>` removes it.
 - **What it turns on.** No caller sends a request yet; start-anywhere is the
   first. So the switch turns on serve's `mailbox` field, its pickup, the
-  reports and the tidy.
+  reports and the tidy. (Changed by remote-start-mailbox: `ledger task start
+  --on` sends start requests; see below.)
 - **The accepted gap.** `ledgerCommit` is the deployed commit, not the hooks
   a session runs. A session still on old hooks is a gap until it reloads,
   as "Rollout" accepts.
@@ -2572,7 +2586,8 @@ order.
   and a clone never replaces a checkout.
 - **Arrival in a clone.** `arrive` takes its cwd when the record and the
   stored path name no checkout here and the cwd is a checkout of the key.
-  After the task arrives, it names that clone in the record.
+  After the task arrives, it names that clone in the record. (Narrowed by
+  remote-start-mailbox for a clone a mailbox start asked for: see below.)
 - **The order.** `checkoutHere` tries the host record first, then the
   stored path, then the checkouts the command passes. `checkoutOf` in
   start-task.ts, the start, `arrive`, the mailbox pickup and `ledger go
@@ -2667,7 +2682,9 @@ record. Nothing comes from the cwd.
   repo, labels, `- requires:` line and parent.
 - **Reachable by mailbox.** A host record with a `mailbox` is reachable.
   It is never stale, and a missing or unreachable T3 reading never leaves
-  it out, as its start goes through the mailbox.
+  it out, as its start goes through the mailbox. (Changed by
+  remote-start-mailbox: a hook start with a runtime mode goes over MCP
+  there too; see below.)
 - **The cache.** `writeLiveData` keeps the last reachable reading of each
   environment in `~/.claude/ledger-t3-readings.json`, with its `readAt`.
   An unreachable reading never replaces it. With no fresh reading, the
@@ -2714,3 +2731,106 @@ record. Nothing comes from the cwd.
 - **The accepted gaps.** A cached reading never expires, and this LLP sets
   no expiry. A machine T3 has not reached for days still shows its last
   reading, with its time as advice.
+
+### What remote-start-mailbox shipped
+
+Part 5 of child 3 starts a task on another machine with no model step
+there. That machine's serve clones the repo when it has no checkout.
+
+- **Clone on the target.** The pickup takes a `clone` request only when
+  this machine knows no checkout of the repo, and:
+  - the folder is, as text, `cloneFolder` of its own `reposFolder` and the
+    repo's current key;
+  - the url is `cloneUrl` of that key;
+  - the folder is absent, or already a checkout of the repo.
+
+  A wrong folder or url is `denied`, by the check `folder` or `url`. No
+  remote, a key that is a folder name, a key whose folder would fall
+  outside `reposFolder`, a bad `reposFolder` setting, or a folder that
+  holds something else gives `missing-project`. When this
+  machine knows a checkout, a request that does not name it is `denied`, by
+  the check `root`. That checkout launches by its own text, never cloned.
+- **The clone.** It runs under the start id's lock, before `project add` and
+  the deadline check after it. A failed clone gives `failed`, and removes
+  only the empty folders this call made. `ledger go` shares the clone code
+  and keeps its messages.
+- **The reserved folder.** The start's own mailbox request reserves the
+  folder, not a new field in the `- start:` line: the strict START pattern
+  of older clients reads a block with a new field as no start. `arrive`
+  takes the clone folder only when this host's result for the id is
+  `launching`, `launched` or `unknown`, and a request to this host names
+  exactly that folder. A session in another folder is refused.
+- **`ledger task start --on <host> [--runtime-mode <mode>]`.** It plans the
+  start from the store alone. These still refuse it: a task active here
+  (with the `ledger task move` advice), a parent thread that runs the
+  task's tree, a bad or unmet `- requires:` line, and the mailbox rule for
+  a parent and a child. The thread opens at the target's recorded
+  checkout, else at the clone `cloneOn` gives. The hidden `--runtime-mode`
+  needs `--on` another machine.
+- **Two statuses.** `requested`: the start waits in the target's mailbox.
+  That path needs no runtime mode, a `mailbox` on both host records, and
+  the writers on. `relay`: the calling T3 thread launches the start line
+  there over MCP, at the root or clone it names. Outside T3, a start that
+  cannot take the mailbox is refused, and the undo rule below says what
+  stays reserved.
+- **One relay per id.** `claimMcpLaunch` logs the path `mcp` and the relay
+  under the start id's lock. Any attempt logged before, dropped ones
+  included, gives `taken`, so a second caller gets `starting`.
+- **`ledger task drop-start`.** This hidden command drops a relayed start
+  that surely opened no thread. It drops only a block still `reserved`,
+  whose relay is logged, held by the calling T3 thread.
+- **Undo.** A reservation is `fresh`, `tookOver` or `resumed`. A start
+  refused before it sent anything undoes only what this run wrote, so a
+  resumed block stays. `requestMayBeOut` keeps the reservation once a
+  request push was tried and not refused, or when the log cannot tell.
+- **Runtime mode.** The operator decided this on 2026-12-14. Every remote
+  pick carries a runtime mode, as `dispatch.hosts` requires one, and `t3
+  thread start` and `configure` have no flag for it. So a hook start with a
+  runtime mode goes by the MCP relay, on mailbox machines too. The mailbox
+  path serves starts with no runtime mode until the t3 CLI can set one. So
+  far only a start typed at a terminal is one: the visualiser starts no
+  task yet.
+- **The start line over MCP.** The operator chose this ahead of
+  parent-signal. Every remote start but a child's sends the start line that
+  code wrote. A child launched with `--from`, and a task that `startOn`
+  moved first, keep `relayedGo`: the first until parent-signal, the second
+  as `ledger task start` refuses a task active on another machine.
+- **The hook.** It drops a reservation only when the project setup failed
+  before any launch call; any other failure may hide a thread. Its
+  self-launch pass names the session, environment, project, title and the
+  message or target, and is taken from memory (`openPasses`, from #331 and
+  #333), so only one launch takes it. The launch goes at the relay's root
+  or clone. A start-line launch that T3 gives no answer to is marked, and
+  looked for before a later start, as main's other launches are; the mark
+  keeps the start line, so a found thread is reported with it.
+- **R1 across machines.** Before: a remote start sent `/ledger:go
+  <slug>@<key> --here`, which needed a model step on the target, and the
+  requester held no reservation. After: the test "R1: task start --on
+  host-b on host-a opens one thread on host-b whose first message is the
+  start line, and its arrival there claims the task, with no other step"
+  (tests/ledger-mailbox-start-on.test.ts) runs `task start --on` on host
+  A, the pickup on host B and `arriveTask` on B, which claims with no
+  model step. That test covers the mailbox path. The hook's MCP relay is
+  covered in two parts: mods/ledger-t3/hooks/start.test.ts asserts its launch carries the start
+  line, and the same `arriveTask` takes that line on the target. After
+  deploy, a hook start from one machine to another must
+  open one work thread that arrives holding the claim. go-after-t3-note
+  shipped as #332 (513b630): the prompt hook removes T3's note before it
+  matches `go … #start:`, so such a thread arrives.
+- **Left to the children.** Both points for child 3 are settled here.
+- **The accepted gaps.**
+  - A forged `--session` naming another thread's id, from another machine,
+    can resume a reservation (see "What a forger can do").
+  - A model that runs `--on` by hand strands a reservation for up to 10
+    minutes.
+  - `drop-start` cannot tell the hook from a model in the same thread.
+  - A crash after the relay claim gives `starting` until the reservation
+    expires.
+  - Resending a mailbox start that never arrived is start-anywhere's.
+  - A restart compares its root with the logged one by text.
+  - Of two requests with one id in two requester folders, the first in
+    sort order wins.
+  - The pick counts a mailbox machine as reachable with no T3 reading, but
+    a hook start to it goes by MCP, as it carries a runtime mode. So such a
+    start fails at launch when T3 cannot reach that machine.
+

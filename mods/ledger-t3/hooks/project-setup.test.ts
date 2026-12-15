@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, session, started, task, world, worktreeOf, type FakeMachines, type FakeProject, type Reply } from './fake-ledger.test-helper'
+import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, session, started, startLineOf, task, world, worktreeOf, type FakeMachines, type FakeProject, type Reply } from './fake-ledger.test-helper'
 import { STALE_PICK } from './instructions'
 
 // A machine whose T3 has no project for the task's repo is picked with the setup of one: before the launch there, the mod
@@ -63,6 +63,8 @@ const launchIn = (projectId: string, slug = 'kid', message = `/ledger:go ${slug}
   tool: 't3_thread_launch',
   args: { environmentId: 'env-mini', projectId, title: slug, modelSelection: MODEL, runtimeMode: 'full-access', message },
 })
+/** The launch of the start line of kid that `ledger task start --on` gives, the mod's own launch of a pick. */
+const launchLineIn = (projectId: string, key = REPO_KEY) => launchIn(projectId, 'kid', startLineOf(`kid@${key}`))
 /** The ids of the projects the mod read back from T3, in order. */
 const reads = (w: ReturnType<typeof world>) => w.t3Calls.filter(({ tool }) => tool === 't3_project_read').map(({ args }) => args.projectId)
 
@@ -73,7 +75,6 @@ const CHECKOUT = { ...IN_CHECKOUT, clone: false }
 const SECOND = projectAt('p-second', '/Users/me/second/repo')
 /** A repo with no remote, whose key is the path of its checkout, and whose project T3 names no repo for. */
 const PATH_KEY = '/users/me/src/notes'
-const PATH_GO = `/ledger:go kid@${PATH_KEY} --here`
 const pathPicked = done({
   pick: setupPick({ repoKey: PATH_KEY, repoKeys: [PATH_KEY], workspaceRoot: PATH_KEY, clone: false, title: 'notes' }),
   ask: false,
@@ -123,7 +124,7 @@ test('a pick with a setup clones the repo when its folder is missing, registers 
 
   const { text } = await goKid($)
 
-  expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, UPDATE, launchIn('p-created')])
+  expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, UPDATE, launchLineIn('p-created')])
   expect(text).toContain(launched.link)
   expect(text).toContain(`cloned ${REPO_KEY} to ${SETUP.workspaceRoot}`)
 })
@@ -133,7 +134,7 @@ test('a setup of a checkout that is already on the machine registers it with no 
 
   const { text } = await goKid($)
 
-  expect(setupCalls(w)).toEqual([CREATE, UPDATE, launchIn('p-created')])
+  expect(setupCalls(w)).toEqual([CREATE, UPDATE, launchLineIn('p-created')])
   expect(text).toContain(launched.link)
 })
 
@@ -144,7 +145,7 @@ test('a project whose repo T3 names only a moment after the register is read aga
 
   const { text } = await goKid($)
 
-  expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, UPDATE, launchIn('p-created')])
+  expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, UPDATE, launchLineIn('p-created')])
   expect(reads(w)).toEqual(['p-created', 'p-created', 'p-created'])
   expect(w.sleeps).toHaveLength(2)
   expect(text).toContain(launched.link)
@@ -199,7 +200,7 @@ test('a setup of a repo with no remote registers its checkout, which T3 names no
 
   const { text } = await goKid($)
 
-  expect(setupCalls(w)).toEqual([{ tool: 't3_project_create', args: { environmentId: 'env-mini', title: 'notes', workspaceRoot: PATH_KEY } }, launchIn('p-created', 'kid', PATH_GO)])
+  expect(setupCalls(w)).toEqual([{ tool: 't3_project_create', args: { environmentId: 'env-mini', title: 'notes', workspaceRoot: PATH_KEY } }, launchLineIn('p-created', PATH_KEY)])
   expect(reads(w)).toEqual(['p-created'])
   expect(w.sleeps).toEqual([])
   expect(text).toContain(launched.link)
@@ -249,7 +250,7 @@ test('a setup with no icon and no favicon path updates nothing', plugins, async 
 
   await goKid($)
 
-  expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, launchIn('p-created')])
+  expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, launchLineIn('p-created')])
 })
 
 for (const [step, fields, calls] of [
@@ -313,7 +314,7 @@ test('a register that T3 answers with a project at its folder and a trailing sla
   await goKid($)
 
   expect(created.changed).toBe(1)
-  expect(setupCalls(w)).toEqual([CREATE, UPDATE, launchIn('p-created')])
+  expect(setupCalls(w)).toEqual([CREATE, UPDATE, launchLineIn('p-created')])
 })
 
 for (const [created, readBack, why] of [
@@ -364,7 +365,7 @@ test('a register that T3 answers with no folder is used once T3 reads it back at
   await goKid($)
 
   expect([created.changed, readBack.changed]).toEqual([1, 1])
-  expect(setupCalls(w)).toEqual([CREATE, UPDATE, launchIn('p-created')])
+  expect(setupCalls(w)).toEqual([CREATE, UPDATE, launchLineIn('p-created')])
 })
 
 test('an icon that T3 cannot set still launches the task, and the text says the icon was not set', plugins, async ($, on) => {
@@ -372,7 +373,7 @@ test('an icon that T3 cannot set still launches the task, and the text says the 
 
   const { text } = await goKid($)
 
-  expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, UPDATE, launchIn('p-created')])
+  expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, UPDATE, launchLineIn('p-created')])
   expect(text).toContain(launched.link)
   expect(text).toContain('Its icon was not set. faviconPath must name an image.')
 })
@@ -405,6 +406,21 @@ test('the operator\'s "Start on mini" pick of an offer an older version stored l
   expect(w.launches).toEqual([])
 })
 
+test('the operator\'s pick of another machine from an offer an older version stored reserves nothing there: no ledger task start runs for it', plugins, async ($, on) => {
+  const w = goWorld(on, picked(true))
+  savedBeforeSetups(on)
+  const question = 'Start kid on mini?'
+  w.answerQuestion({ answers: { [question]: 'Start on mini (Recommended)' } })
+  const asked = { tool: 'AskUserQuestion', questions: [{ question, header: 'Machine', options: [{ label: 'Start on mini (Recommended)', description: 'Starts kid on mini.' }, { label: 'Close', description: 'Starts nothing.' }], multiSelect: false }] } as const
+
+  await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid' })
+  await $.tool.call(asked)
+  const dispatched = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid --dispatch' })
+
+  expect(dispatched.deny).toContain(STALE_PICK)
+  expect(w.calls.filter(([command, action]) => command === 'task' && (action === 'start' || action === 'drop-start'))).toEqual([])
+})
+
 test('the operator\'s "Start on mini" pick of a machine with a setup sets the project up there before the launch', plugins, async ($, on) => {
   const w = goWorld(on, picked(true))
   const question = 'Start kid on mini?'
@@ -414,7 +430,7 @@ test('the operator\'s "Start on mini" pick of a machine with a setup sets the pr
   await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question, header: 'Machine', options: [{ label: 'Start on mini (Recommended)', description: 'Starts kid on mini.' }, { label: 'Close', description: 'Starts nothing.' }], multiSelect: false }] })
   const dispatched = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid --dispatch' })
 
-  expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, UPDATE, launchIn('p-created')])
+  expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, UPDATE, launchLineIn('p-created')])
   expect(dispatched.deny).toContain(launched.link)
 })
 
@@ -437,7 +453,7 @@ test('a model\'s own T3 launch for the operator\'s "Start on mini" pick of a mac
 
   const dispatched = await $.tool.call({ tool: 'Skill', skill: 'ledger:go', args: 'kid --dispatch' })
 
-  expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, UPDATE, launchIn('p-created')])
+  expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, UPDATE, launchLineIn('p-created')])
   expect(dispatched.deny).toContain(launched.link)
 })
 
@@ -484,7 +500,7 @@ test('the operator\'s /ledger:go kid --on mini, a machine with a setup, sets the
 
   const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on mini' })
 
-  expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, UPDATE, launchIn('p-created')])
+  expect(setupCalls(w)).toEqual([CREATE, CLONE, CREATE, UPDATE, launchLineIn('p-created')])
   expect(text).toContain(launched.link)
   expect(text).toContain(`cloned ${REPO_KEY} to ${SETUP.workspaceRoot}`)
 })
@@ -499,7 +515,7 @@ for (const [kind, key] of [
 
     const { text } = await goKid($)
 
-    expect(setupCalls(w)).toEqual([CREATE, UPDATE, launchIn('p-created')])
+    expect(setupCalls(w)).toEqual([CREATE, UPDATE, launchLineIn('p-created')])
     expect(text).toContain(`made a project of the checkout ${SETUP.workspaceRoot}`)
     expect(text).not.toContain('cloned')
   })
@@ -534,7 +550,7 @@ test('a project in the folder of a repo with no remote that T3 lists with no rep
 
   await goKid($)
 
-  expect(setupCalls(w)).toEqual([launchIn('p-notes', 'kid', PATH_GO)])
+  expect(setupCalls(w)).toEqual([launchLineIn('p-notes', PATH_KEY)])
 })
 
 test('a project of another repo in the folder of the setup, spelled with a trailing slash, is never used either', plugins, async ($, on) => {
@@ -562,7 +578,7 @@ test('a project of the repo that T3 lists at another folder is never used: T3 ma
 
   const { text } = await goKid($)
 
-  expect(setupCalls(w)).toEqual([CREATE, UPDATE, launchIn('p-created')])
+  expect(setupCalls(w)).toEqual([CREATE, UPDATE, launchLineIn('p-created')])
   expect(text).toContain(launched.link)
 })
 
@@ -572,7 +588,7 @@ test('a project of the repo at the folder of the setup is used as it is, though 
 
   await goKid($)
 
-  expect(setupCalls(w)).toEqual([launchIn('p-root')])
+  expect(setupCalls(w)).toEqual([launchLineIn('p-root')])
 })
 
 test('a project of an alias of the repo at the folder of the setup is used as it is', plugins, async ($, on) => {
@@ -580,7 +596,7 @@ test('a project of an alias of the repo at the folder of the setup is used as it
 
   await goKid($)
 
-  expect(setupCalls(w)).toEqual([launchIn('p-old')])
+  expect(setupCalls(w)).toEqual([launchLineIn('p-old')])
 })
 
 test('a list of the machine\'s projects that fails on any page sets nothing up and launches nothing, and the text names the machine and the error', plugins, async ($, on) => {

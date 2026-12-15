@@ -1,22 +1,26 @@
 // @ref LLP 0004 "Pickup", "At most once per start id", "Sends", "Trust" and "Moving an active task": the target's ledger
 // serve carries out the start, send and move requests that name this machine.
 import { fail, Failure } from './failure.js';
+import { exists } from './files.js';
 import type { Start } from './format.js';
-import { CLAIM_MARGIN_MS, isClaim, isFinal, moveLine, resultFor, timeLeft, tooLate, type MailboxRequest, type MailboxResult, type MoveRequest, type ResultState, type SendRequest, type StartRequest } from './mailbox.js';
+import { CLAIM_MARGIN_MS, isClaim, isFinal, moveLine, resultFor, startRoot, timeLeft, tooLate, type MailboxRequest, type MailboxResult, type MoveRequest, type ResultState, type SendRequest, type StartClone, type StartRequest } from './mailbox.js';
 import { messageSha256, withLaunchLog, type LaunchAttempt, type LaunchLog } from './mailbox-local.js';
 import { claim, hasMailbox, noMailboxWriter, onRemoteTip, pushResult, remoteResultOf, requestsFor, resultOf, withdrawnRequest, type Off, type Over, type Published, type TipReader, type Unsupported } from './mailbox-store.js';
+import { isFolderName } from './migrate-repo-ids.js';
 import { samePath } from './paths.js';
 import { parseRecord, readStoredRecord } from './record.js';
+import { cloneFolder, cloneRepo, cloneUrl } from './repo-clone.js';
 import { runClock } from './run-io.js';
 import { deliverSend, type DeliveredSend, type SendT3 } from './send-request.js';
 import type { ServeMailbox } from './serve.js';
+import { readReposFolder } from './settings.js';
 import type { LedgerStore } from './store.js';
 import { holdsTask, isThisMachine, RELAUNCH_MS } from './start-reservation.js';
 import { checkoutOf, startLine } from './start-task.js';
 import { syncLedgers } from './sync.js';
 import { isThreadNotFound } from './t3-client.js';
 import type * as t3Client from './t3-client.js';
-import { findTasks, keyOf, type Task } from './tasks.js';
+import { findTasks, isCheckoutOf, keyOf, storedRepo, type Task } from './tasks.js';
 import { setThisHostLedgerCommit, setThisHostMailbox, thisLedgerCommit } from './this-host.js';
 import type { Context } from './write.js';
 
@@ -32,11 +36,11 @@ export type Picked = { id: string; from: string; text: string } & ({ wrote: Resu
 /** As long as a start's reservation has for its push. */
 const SYNC_MS = 15_000;
 
-/** A start request that names its project root on this machine, as every request but a clone does. */
-type Placed = StartRequest & { root: string };
+/** Where a start launches: `root`; and `clone`, the clone into it that "Trust" checked, when this machine has no checkout of the repo. */
+type Placed = { kind: 'placed'; root: string; clone?: StartClone };
 
-/** `start` is the block of the reservation that holds the request, in the ledger of `task`. */
-type Trusted = { kind: 'trusted'; request: Placed; task: Task; start: Start };
+/** As placed, with `start`, the block of the reservation that holds the request, in the ledger of `task`. */
+type Trusted = Omit<Placed, 'kind'> & { kind: 'trusted'; request: StartRequest; task: Task; start: Start };
 
 type Refused = { kind: 'refused'; state: 'missing-project' | 'denied'; check?: string; reason: string };
 
@@ -144,21 +148,25 @@ const isLogged = ({ dropped }: LaunchAttempt): boolean => dropped !== true;
 const refuse = (job: Picking<MailboxRequest>, { state, check, reason }: Refused): Picked => write(job, state, { ...(check === undefined ? {} : { check }), reason }, 'none');
 
 /**
- * A start this machine never tried: "Trust", its deadline, the request on the remote's tip, the project, its deadline
- * again, then "Trust" once more on the store as it is by then, and a launch. Only a block still reserved is launched;
- * one launched before may have a thread.
+ * A start this machine never tried: "Trust", its deadline, the request on the remote's tip, the clone it asks for, the
+ * project, its deadline again, then "Trust" once more on the store as it is by then, and a launch. Only a block still
+ * reserved is launched; one launched before may have a thread.
  */
 function launchFresh(job: Job, log: LaunchLog): Picked | undefined {
   const trust = trusted(job, undefined);
   if (trust.kind === 'refused') return refuse(job, trust);
   if (trust.start.state !== 'reserved') return resolveEntered(job, trust);
-  const { request } = trust;
+  const { request, root, clone } = trust;
   if (timeLeft(job.request) < CLAIM_MARGIN_MS) return write(job, 'expired', { reason: tooLate(request) }, 'none');
   // The clone may still hold a request its requester withdrew, and t3 adds no project for one.
   const withdrawn = withdrawnRequest(job.context, request);
   if (withdrawn !== undefined) return left(request, withdrawn);
-  const added = job.t3.addProject(request.root);
-  // For a start, only the project add or a clone gives failed, so t3's own words say enough.
+  if (clone !== undefined && !exists(root)) {
+    const failed = cloneRepo(clone.url, root);
+    if (failed !== undefined) return write(job, 'failed', { error: `could not clone ${clone.url} into ${root}: ${failed.error}` }, 'none');
+  }
+  const added = job.t3.addProject(root);
+  // For a start, only the clone above and the project add give failed, so git's or t3's own words say enough.
   if (added.kind !== 'added') return write(job, 'failed', { error: t3Problem(added) }, 'none');
   if (timeLeft(job.request) < CLAIM_MARGIN_MS) return write(job, 'expired', { reason: tooLate(request) }, 'none');
   // A pull while the project was added may have dropped or changed the reservation.
@@ -175,29 +183,26 @@ function launchFresh(job: Job, log: LaunchLog): Picked | undefined {
  * A request whose block is launching or launched, as a launch by MCP writes it, may have a thread that this machine never
  * logged: it gets the thread of its block, or the one the lookup finds, and is never launched.
  */
-function resolveEntered(job: Job, { request, start }: Trusted): Picked {
+function resolveEntered(job: Job, { request, root, start }: Trusted): Picked {
   if (start.thread !== undefined) return write(job, 'launched', { thread: start.thread }, 'claim-or-none');
-  const looked = job.t3.findStartThread(request.root, request.id, start.attempt ?? start.since);
+  const looked = job.t3.findStartThread(root, request.id, start.attempt ?? start.since);
   if (looked.kind === 'found') return write(job, 'launched', { thread: looked.threadId }, 'claim-or-none');
   const why = looked.kind === 'none' ? 'no thread of it was found' : `the lookup of its thread failed: ${t3Problem(looked)}`;
   return write(job, 'unknown', { reason: `${why}, and its block is ${start.state}, so it may have one and is not launched` }, 'claim-or-none');
 }
 
 /**
- * In this order: a clone, or a repo key with no checkout here, is missing-project; a root that is not this machine's
- * checkout of the key is denied; so is a request that no reservation for this machine holds, with `result` the store's
- * result for it, one whose deadline is later than its reservation expires, and a message that is not the start line of
- * that reservation. A reservation that ran out with its deadline passes, so that its request, checked in full, expires.
+ * In this order: where the request launches (placed); a request that no reservation for this machine holds is denied,
+ * with `result` the store's result for it, and so is one whose deadline is later than its reservation expires, and a
+ * message that is not the start line of that reservation. A reservation that ran out with its deadline passes, so that
+ * its request, checked in full, expires.
  */
 function trusted(job: Job, result: MailboxResult | undefined): Trusted | Refused {
   const { request, host } = job;
   const { store } = job.context;
-  if (!('root' in request)) return { kind: 'refused', state: 'missing-project', reason: `${host} clones no repo for a start yet, and the request names no checkout of ${request.repo}` };
-  const tasks = job.tasks();
-  const task = tasks.find((each) => each.place !== 'archive' && each.ledger.location.start?.id === request.id);
-  const checkout = checkoutOf(store, tasks, request.repo, task?.main);
-  if (checkout === undefined) return { kind: 'refused', state: 'missing-project', reason: `${host} has no checkout of ${request.repo}` };
-  if (!samePath(request.root, checkout)) return { kind: 'refused', state: 'denied', check: 'root', reason: `${request.root} is not the checkout of ${request.repo} on ${host}, ${checkout}` };
+  const place = placeOf(job);
+  if (place.kind === 'refused') return place;
+  const task = startTaskOf(job);
   const start = task?.ledger.location.start;
   const unreserved: Refused = { kind: 'refused', state: 'denied', check: 'reservation', reason: `no task of ${request.repo} holds the start ${request.id} for ${host}` };
   if (task === undefined || start === undefined || !task.repoKeys.includes(request.repo) || !isThisMachine(store, start.host)) return unreserved;
@@ -208,7 +213,58 @@ function trusted(job: Job, result: MailboxResult | undefined): Trusted | Refused
   }
   const expected = startLine(task.slug, keyOf(task), request.id);
   if (request.message !== expected) return { kind: 'refused', state: 'denied', check: 'message', reason: `its message is not the start line of its reservation, ${expected}` };
-  return { kind: 'trusted', request, task, start };
+  return { ...place, kind: 'trusted', request, task, start };
+}
+
+/** The live task whose start block is the request's, in the store as last read. */
+const startTaskOf = ({ request, tasks }: Job): Task | undefined => tasks().find((each) => each.place !== 'archive' && each.ledger.location.start?.id === request.id);
+
+/** Where the request launches, by placed, with this machine's checkout of its repo. */
+const placeOf = (job: Job): Placed | Refused => placed(job, job.tasks(), checkoutOf(job.context.store, job.tasks(), job.request.repo, startTaskOf(job)?.main));
+
+/**
+ * The root the request launches in. With `checkout`, this machine's checkout of the repo, it is that checkout, in its own
+ * text, which the request must name, as its root or as the folder of a clone made before; a request that names another
+ * is denied with the check root, and nothing is cloned for one that asks for a clone. With none, a request that names a root is missing-project, and one that asks for a clone launches in
+ * its folder only when this machine can clone the repo (missing-project), the folder is, as text, the one the repo's
+ * current key maps to in this machine's repos folder (denied, check folder), the address is the one that key names
+ * (denied, check url), and the folder is not there yet or holds a checkout of the repo already (missing-project). The
+ * text is the root as it is, so it must be the tidy one: a `..`, or a slash too many, would make or name another folder.
+ */
+function placed({ request, host, context }: Job, tasks: Task[], checkout: string | undefined): Placed | Refused {
+  const root = startRoot(request);
+  const { repo } = request;
+  if (checkout !== undefined) {
+    // The request's own text may only resolve to the checkout, through a link or a slash too many, or name a folder gone since.
+    if (samePath(root, checkout)) return { kind: 'placed', root: checkout };
+    const reason = 'root' in request ? `${root} is not the checkout of ${repo} on ${host}, ${checkout}` : `it asks for a clone into ${root}, but ${host} has a checkout of ${repo}, ${checkout}, so the request should name that checkout as its root`;
+    return { kind: 'refused', state: 'denied', check: 'root', reason };
+  }
+  if (!('clone' in request)) return { kind: 'refused', state: 'missing-project', reason: `${host} has no checkout of ${repo}` };
+  const { url, folder } = request.clone;
+  // As cloneTarget gives the requester the folder and address of the current key, and the reservation matches old keys.
+  const key = context.store.aliases.read().get(repo) ?? repo;
+  const { keys, noRemote } = storedRepo(context.store, tasks, key);
+  const missing = (why: string): Refused => ({ kind: 'refused', state: 'missing-project', reason: `${host} has no checkout of ${repo}, and ${why}` });
+  if (noRemote || isFolderName(key)) return missing('it has no remote to clone it from');
+  const reposFolder = reposFolderHere(context.paths.home);
+  if (typeof reposFolder !== 'string') return missing(`it has no repos folder to clone it into: ${reposFolder.problem}`);
+  const expected = cloneFolder(reposFolder, key);
+  if (expected === undefined) return missing(`it names no folder inside the repos folder ${reposFolder} to clone it into`);
+  if (folder !== expected) return { kind: 'refused', state: 'denied', check: 'folder', reason: `${folder} is not the folder ${key} is cloned into on ${host}, ${expected}` };
+  if (url !== cloneUrl(key)) return { kind: 'refused', state: 'denied', check: 'url', reason: `${url} is not the address ${key} is cloned from, ${cloneUrl(key)}` };
+  if (exists(folder) && !isCheckoutOf(folder, keys)) return missing(`${folder} holds something else, so it cannot be cloned there`);
+  return { kind: 'placed', root: folder, clone: request.clone };
+}
+
+/** This machine's repos folder; for a "reposFolder" setting that is invalid, why. */
+function reposFolderHere(home: string): string | { problem: string } {
+  try {
+    return readReposFolder(home);
+  } catch (error) {
+    if (!(error instanceof Failure)) throw error;
+    return { problem: error.message };
+  }
 }
 
 /**
@@ -227,10 +283,12 @@ function restart(job: Job, log: LaunchLog, claimed: MailboxResult | undefined): 
   const over: Over = attempts.length === 0 ? 'claim' : 'claim-or-none';
   const logged = attempts.find((attempt) => attempt.thread !== undefined);
   if (logged?.thread !== undefined) return write(job, 'launched', { thread: logged.thread, ...(logged.projectId === undefined ? {} : { project: logged.projectId }) }, over);
-  if (!('root' in request)) return write(job, 'unknown', { reason: 'its request names no project root to look for its thread in' }, over);
+  const place = placeOf(job);
+  // A start this machine launched went in the root placed gave; one it may no longer place is looked for in its own.
+  const root = place.kind === 'placed' ? place.root : startRoot(request);
   const last = attempts.at(-1);
   const began = [...attempts.map(({ attempt }) => attempt), ...(claimed === undefined ? [] : [claimed.at])].map(Date.parse);
-  const looked = job.t3.findStartThread(last?.root ?? request.root, request.id, new Date(Math.min(...began)).toISOString());
+  const looked = job.t3.findStartThread(last?.root ?? root, request.id, new Date(Math.min(...began)).toISOString());
   if (looked.kind === 'found') {
     if (last !== undefined) log.recordThread(last.attempt, looked.threadId);
     return write(job, 'launched', { thread: looked.threadId }, over);
@@ -242,11 +300,11 @@ function restart(job: Job, log: LaunchLog, claimed: MailboxResult | undefined): 
   const unknown = (why: string): Picked => write(job, 'unknown', { reason: `no thread of it was found, and ${why}` }, over);
   if (last === undefined) return unknown(`its claim is in no launch attempt of ${job.host}, which so launches nothing for it`);
   const sha = messageSha256(request.message);
-  if (attempts.some((attempt) => attempt.root !== request.root || attempt.messageSha256 !== sha)) return unknown('its request is not the project and message its attempts logged, so it is not launched again');
+  if (attempts.some((attempt) => attempt.root !== root || attempt.messageSha256 !== sha)) return unknown('its request is not the project and message its attempts logged, so it is not launched again');
   if (timeLeft(job.request) < CLAIM_MARGIN_MS) return unknown(`${tooLate(request)} to launch it again`);
   if (runClock().now().getTime() - Math.max(...attempts.map(({ attempt }) => Date.parse(attempt))) < RELAUNCH_MS) return undefined;
   // As for a fresh launch, the root gets a project of its own before the thread opens by it; no thread of it is known here.
-  const added = job.t3.addProject(request.root);
+  const added = job.t3.addProject(root);
   if (added.kind !== 'added') return unknown(`its project add failed, so it is not launched again: ${t3Problem(added)}`);
   if (timeLeft(job.request) < CLAIM_MARGIN_MS) return unknown(`${tooLate(request)} to launch it again`);
   const remote = remoteResultOf(job.context, job.host, request.id);
@@ -271,7 +329,7 @@ function restart(job: Job, log: LaunchLog, claimed: MailboxResult | undefined): 
  * of the task still holds the reservation, as either read before may have been withdrawn since. Without a claim that
  * landed it launches nothing, and an attempt whose claim surely did not land is logged as dropped.
  */
-function launch(job: Job, { request, task }: Trusted, log: LaunchLog, claimed: boolean): Picked | undefined {
+function launch(job: Job, { request, root, task }: Trusted, log: LaunchLog, claimed: boolean): Picked | undefined {
   if (claimed) {
     // With the claim already held, no claim is pushed to check the reservation on the tip, so it is read there.
     const held = onRemoteTip(job.context, (read) => reservedAt(job, task, read));
@@ -280,7 +338,7 @@ function launch(job: Job, { request, task }: Trusted, log: LaunchLog, claimed: b
   }
   // The time of an attempt names it in the log, so a new one never shares the time of one logged before it.
   const attempt = new Date(Math.max(runClock().now().getTime(), ...log.read().attempts.map(({ attempt: began }) => Date.parse(began) + 1))).toISOString();
-  log.recordAttempt(attempt, { root: request.root, messageSha256: messageSha256(request.message) });
+  log.recordAttempt(attempt, { root, messageSha256: messageSha256(request.message) });
   if (!claimed) {
     const taken = claim(job.context, resultFor(job, 'launching', { at: attempt }), { request, holds: (read) => reservedAt(job, task, read) });
     if (taken.kind !== 'claimed') {
@@ -295,7 +353,7 @@ function launch(job: Job, { request, task }: Trusted, log: LaunchLog, claimed: b
       return left(request, `its claim did not land: ${'reason' in taken ? taken.reason : `the mailbox is ${taken.kind}`}`);
     }
   }
-  const started = job.t3.startThread(request.root, request.message, { idempotencyKey: request.id });
+  const started = job.t3.startThread(root, request.message, { idempotencyKey: request.id });
   if (started.kind !== 'started') return left(request, `t3 gave no thread id back, so its claim stays launching: ${t3Problem(started)}`);
   log.recordThread(attempt, started.threadId, started.projectId);
   return write(job, 'launched', { thread: started.threadId, ...(started.projectId === undefined ? {} : { project: started.projectId }) }, 'claim');

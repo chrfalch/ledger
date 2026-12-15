@@ -1,5 +1,7 @@
 import type { On, PluginState, Register } from 'claude-code'
 
+import type { ProjectSetup } from './cli'
+
 /** Test kit: a fake `bin/ledger`, a fake T3 Code server, and a stub of the ledger mod that ledger-t3 builds on. */
 
 type Ran = { exitCode: number; stdout: string; stderr: string; isStdoutTruncated: false; isStderrTruncated: false }
@@ -28,6 +30,52 @@ export const done = (fields: object): Reply => ran(0, JSON.stringify({ ok: true,
 export const refused = (error: string, exitCode = 1): Reply => ran(exitCode, JSON.stringify({ ok: false, error }, null, 2))
 
 export const MAIN = '/repo'
+
+/** The start id each default `ledger task start --on` reply reserves. */
+export const REMOTE_START = 'S-1'
+
+/** When the reservation of each default `ledger task start --on` reply expires. */
+const REMOTE_START_EXPIRES = '2026-12-15T10:10:00.000Z'
+
+/** The start line a default `ledger task start --on` reply gives for `target`, `<slug>@<key>`. */
+export const startLineOf = (target: string): string => `go ${target} #start:${REMOTE_START}`
+
+/**
+ * The default reply to `ledger task start <target> --on <host> ... --json`, a start on another machine: `relay`, its start
+ * line for the hook to launch there, at the folder of the setup `setups` holds for that host, as both that start and the
+ * dispatch pick read it from the host's record; and to `ledger task drop-start`, which drops it. Undefined for any other
+ * call.
+ */
+function remoteStartReply([command, action, target = '', ...rest]: string[], setups: ReadonlyMap<string, ProjectSetup>): Reply | undefined {
+  if (command !== 'task' || rest.at(-1) !== '--json') return undefined
+  const [slug = target, repo = ''] = target.split(/@(.*)/)
+  if (action === 'start' && rest.includes('--on')) {
+    const host = rest[rest.indexOf('--on') + 1] ?? ''
+    const setup = setups.get(host)
+    if (setup === undefined) return { deny: `no dispatch pick of ${host} was answered, so the fake ledger knows no folder there` }
+    const place = setup.clone ? { clone: { url: setup.cloneUrl, folder: setup.workspaceRoot } } : { root: setup.workspaceRoot }
+    return done({ status: 'relay', slug, repo, host, start: REMOTE_START, expires: REMOTE_START_EXPIRES, line: startLineOf(target), ...place })
+  }
+  if (action === 'drop-start') return done({ slug, repo, start: REMOTE_START, dropped: true })
+  return undefined
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** The setup of each machine a `ledger dispatch pick` reply names, by host: its pick, alternatives and overridable picks. */
+function pickedSetups(reply: Reply): [string, ProjectSetup][] {
+  if (!('value' in reply)) return []
+  let answer: unknown
+  try {
+    answer = JSON.parse(reply.value.stdout)
+  } catch {
+    return []
+  }
+  if (!isObject(answer)) return []
+  const overridable = Array.isArray(answer.overridable) ? answer.overridable.map(each => (isObject(each) ? each.pick : undefined)) : []
+  const sites: unknown[] = [answer.pick, ...(Array.isArray(answer.alternatives) ? answer.alternatives : []), ...overridable]
+  return sites.flatMap(site => (isObject(site) && typeof site.host === 'string' && isObject(site.setup) ? [[site.host, site.setup as ProjectSetup] as [string, ProjectSetup]] : []))
+}
 export const worktreeOf = (slug: string, main = MAIN): string => `${main}/.claude/worktrees/${slug}`
 
 export const task = (slug: string, title = slug) => ({ slug, title, main: MAIN, status: 'active', worktree: worktreeOf(slug), goal: '', next: '', current: null, finished: false })
@@ -398,6 +446,7 @@ export function world(
   const skills: { skill: string; args?: string }[] = []
   const reminders: string[] = []
   const holds = new Map<string, Promise<void>>()
+  const setups = new Map<string, ProjectSetup>()
   let markdown: { command: string; args?: string } | undefined
   let worktreeAnswer: { deny?: string; isError?: true } = {}
   let questionAnswer: { answers: Record<string, string> } = { answers: {} }
@@ -427,7 +476,8 @@ export function world(
     calls.push(args)
     timeouts[args.join(' ')] = e.init?.timeoutMs
     const liveFallback = args.length === 4 && args[0] === 'dispatch' && args[1] === 'live' && args[3] === '--json' ? replies['dispatch live *'] : undefined
-    const reply = replies[args.join(' ')] ?? liveFallback ?? { deny: `no reply for: ledger ${args.join(' ')}` }
+    const reply = replies[args.join(' ')] ?? liveFallback ?? remoteStartReply(args, setups) ?? { deny: `no reply for: ledger ${args.join(' ')}` }
+    if (args[0] === 'dispatch' && args[1] === 'pick') for (const [host, setup] of pickedSetups(reply)) setups.set(host, setup)
     const held = holds.get(args.join(' '))
     holds.delete(args.join(' '))
     await held
@@ -552,6 +602,8 @@ export function world(
         if (unanswered.started) startTitled(machines, e.args)
         return { deny: unanswered.error }
       }
+      if (e.tool === 't3_thread_launch' && machines.launch !== undefined && 'unanswered' in machines.launch) return { deny: machines.launch.unanswered }
+      if (e.tool === 't3_thread_launch' && machines.launch !== undefined && 'malformed' in machines.launch) return { value: { content: [{ type: 'text', text: machines.launch.malformed }], isError: false } }
       return { value: machineAnswer(machines, e.tool, e.args) }
     }
     if (e.tool === 't3_thread_organize' && (e.args.action === 'settle' || e.args.action === 'unsettle')) {
@@ -678,7 +730,8 @@ export const threadLink = (environment: string, { threadId, title = threadId }: 
  * What the t3-code server knows of the machines: this one's environment `here`, the `links` to the others, and per
  * environment id the threads running there and its projects. `projectPages` lists an environment's projects in pages
  * instead, keyed by the integer cursor that asks for each, as real T3 takes it; the first page, asked with no cursor, is
- * under 0. `launch` is what a thread launch answers; an error by default. `linksError` makes t3_environment_links fail.
+ * under 0. `launch` is what a thread launch answers; an error by default, with `unanswered`, no answer at all, as when the
+ * call times out, and with `malformed`, that text and no JSON object. `linksError` makes t3_environment_links fail.
  * `threads` are the threads a full, unsettled list of an environment pages through, at most `threadPageSize` a page, with
  * `currentThread` as the calling thread. `threadListFails` makes an environment's list fail from the page that starts at
  * `atCursor`, 0 being the first. `pending` is, by environment id, then thread id, what t3_pending_request `list` answers
@@ -701,7 +754,7 @@ export type FakeMachines = {
   busy: Record<string, number>
   projects: Record<string, FakeProject[]>
   projectPages?: Record<string, Record<number, FakeProjectPage>>
-  launch?: { threadId: string; link: string } | { error: string }
+  launch?: { threadId: string; link: string } | { error: string } | { unanswered: string } | { malformed: string }
   linksError?: string
   threads?: Record<string, FakeThread[]>
   threadPageSize?: number
@@ -835,6 +888,8 @@ function machineAnswer(machines: FakeMachines, tool: string, args: Record<string
       return answer({ deleted: args.projectId })
     default: {
       const launch = machines.launch ?? { error: 'no launch in this test' }
+      if ('unanswered' in launch) throw new Error(launch.unanswered)
+      if ('malformed' in launch) throw new Error('a malformed launch answer is given before machineAnswer')
       return 'error' in launch ? answer({ code: 'orchestration_error', message: launch.error }, true) : answer({ ...launch, projectId: args.projectId, runId: null, status: null })
     }
   }

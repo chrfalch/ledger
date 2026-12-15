@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, refused, session, setupAt, started, task, turnEnd, world, worktreeOf, type FakeMachines } from './fake-ledger.test-helper'
+import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, refused, session, setupAt, started, startLineOf, task, turnEnd, world, worktreeOf, type FakeMachines } from './fake-ledger.test-helper'
 import { noNewThreadMessage, noProjectHere } from './instructions'
 
 // /ledger:go <slug> --new-thread: the task starts in a new T3 thread on the machine the pick chooses, this one included,
@@ -43,7 +43,7 @@ const MODEL = { instanceId: 'claudeAgent', model: 'claude-opus-5-5' }
 const START = `task start kid@${REPO_KEY} --session session-1 --provider claudeAgent --model claude-opus-5-5 --json`
 const startedHere = done({ status: 'started', slug: 'kid', repo: REPO_KEY, host: 'desk', project: MAIN, thread: 'thread-9', start: 'S-1' })
 const startCalls = (w: ReturnType<typeof world>) => w.calls.filter(([command, action]) => command === 'task' && action === 'start')
-const MINI_LAUNCH = { environmentId: 'env-mini', projectId: 'p-mini', title: 'kid', modelSelection: MODEL, runtimeMode: 'full-access', message: RELAYED }
+const MINI_LAUNCH = { environmentId: 'env-mini', projectId: 'p-mini', title: 'kid', modelSelection: MODEL, runtimeMode: 'full-access', message: startLineOf('kid@github.com/me/repo') }
 const launched = { threadId: 'thread-9', link: 't3://new/thread-9' }
 
 const goKid = (args: string) => ({ tool: 'Skill', skill: 'ledger:go', args }) as const
@@ -440,6 +440,8 @@ test('R1: /ledger:go of a task here from a folder outside any repo starts it wit
   expect(goCalls(w)).toEqual([])
 })
 
+const START_ON_MINI = `task start kid@${REPO_KEY} --on mini --runtime-mode full-access --session session-1 --provider claudeAgent --model claude-opus-5-5 --json`
+
 test('a start here that ledger task start confirms ends the mark of an earlier launch of kid that T3 gave no answer to, so the next launch looks for no thread', plugins, async ($, on) => {
   const t3 = machines({ launch: launched, unansweredLaunch: { error: 'MCP error -32001: Request timed out', started: false }, titled: { 'env-mini': [] } })
   const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: pickedMini(false), [START]: startedHere }, { cwd: CWD, machines: t3 })
@@ -451,9 +453,9 @@ test('a start here that ledger task start confirms ends the mark of an earlier l
   w.reply(PICK, pickedMini(false))
   const later = await $.command.run({ command: 'ledger:go', args: 'kid --new-thread' })
 
-  expect(unanswered.text).toMatch(/may have started/)
+  expect(unanswered.text).toMatch(/may have opened/)
   expect(here.text).toContain('thread-9')
-  expect(startCalls(w)).toEqual([START.split(' ')])
+  expect(startCalls(w)).toEqual([START_ON_MINI.split(' '), START.split(' '), START_ON_MINI.split(' ')])
   expect(lookups()).toHaveLength(1)
   expect(later.text).toContain(launched.link)
   expect(w.launches).toEqual([MINI_LAUNCH, MINI_LAUNCH])
