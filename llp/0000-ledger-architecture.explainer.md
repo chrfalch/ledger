@@ -963,14 +963,20 @@ Within one event, the engine gives a hook the first value it read of a key
 again, even after a hook of a nested event wrote a newer one; the plugin
 tests show this [observed].
 
-A launch on this machine relays nothing: `launchOn` in `dispatch.ts` runs
-`ledger task start <slug>@<key>` (`startHere`), which opens the thread or
-goes on in this session. There are two exceptions. A child a parent run
-starts keeps the relay, as its `--from` is its only parent link until LLP
-0004's parent-signal child lands. A pick whose host sets a runtime mode
-keeps the relay too, as `t3 thread start` has no flag for it. On another machine, the prompt is T3's relay line followed by
-exactly `/ledger:go <slug>@<key> --here`, with `--from <thread>@<environment>`
-after it for a child a parent run started. `relayedHere` in
+Most launches relay no `/ledger:go`: `launchOn` in `dispatch.ts` runs
+`ledger task start <slug>@<key>` (`startByLedger`). On this machine that
+opens the thread or goes on in this session. On another machine it runs
+with `--on <host>`: the target's mailbox opens the thread, or the hook
+launches there over MCP the start line that the command gave (LLP 0004,
+"What remote-start-mailbox shipped"). Three launches keep the relay. A
+child a parent run starts keeps it, as its `--from` is its only parent
+link until LLP 0004's parent-signal child lands. A pick of this machine
+whose host sets a runtime mode keeps it, as `t3 thread start` has no flag
+for it. A task that `startOn` moved first keeps it, as `ledger task start`
+refuses a task active on another machine. A relayed prompt is T3's relay
+line followed by exactly `/ledger:go <slug>@<key> --here`, with
+`--from <thread>@<environment>` after it for a child a parent run started.
+`relayedHere` in
 `dispatch.ts` reads `<slug>@<key>` and the `--from`, and `approveRelayedHere` sets
 `dispatchApproved` to `--here` for it, so the model there may run the
 command once in that turn. The core passes `<slug>@<key>` to `ledger go`,
