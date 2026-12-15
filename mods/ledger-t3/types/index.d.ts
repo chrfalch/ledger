@@ -51,6 +51,8 @@ declare module 'claude-code' {
      * offered machine, which the operator named all the same. `newThread` for a /ledger:go --new-thread run, whose task starts
      * only in a new T3 thread, wherever the operator picks: then `pick` may be this machine, and `here` is this machine's
      * site for an answer that picks it, none when this machine has no checkout of the task's repo and can clone none.
+     * `pooled`: the pick named a Claude account, so the dispatch settings have a pool of them (LLP 0007), and a launch whose
+     * own pick of an account fails says so.
      * `dispatchApproved`: the token of the option the operator's last answer in a question box picked for that offer, as
      * it stood when the box was called, so the model may start /ledger:go <slug> <token> once; for --dispatch, only while
      * the offer still names the machine `environmentId`. The model's own T3 launch of /ledger:go <task.slug>@<task.key>
@@ -77,6 +79,7 @@ declare module 'claude-code' {
      * own claim on the task, which the relayed /ledger:go --here takes on the machine that runs it.
      * `quickOffer`: the machine `site` that /ledger:quick of session `sessionId` offered in this turn for the quick work
      * `request`; the operator's answer to the question about it uses it up, and launches the work there on "Start on <host>".
+     * `pooled` as for `dispatchOffer`.
      * `quickThread`: session `sessionId` got the quick-work message as a prompt, so it does that work itself, and its
      * /ledger:quick launches no other thread.
      */
@@ -94,12 +97,13 @@ declare module 'claude-code' {
         overridable?: { pick: DispatchPick; reason: string }[]
         overridden?: string
         newThread?: { here?: HereSite }
+        pooled?: true
       } | null
       dispatchApproved: { slug: string; token: '--dispatch'; environmentId: string; task: DispatchTask; setupOn?: string } | { slug: string; token: '--here'; task?: DispatchTask } | null
       hereNeedsOperator: { sessionId: string; slug: string } | null
       selfLaunch: ({ sessionId: string; environmentId: string; projectId: string; title: string } & ({ target: string } | { message: string })) | null
       launchUnconfirmed: Record<string, { host: string; environmentId: string; projectId: string; title: string; text?: string; at?: number }> | null
-      quickOffer: { sessionId: string; request: string; site: DispatchPick | HereSite } | null
+      quickOffer: { sessionId: string; request: string; site: DispatchPick | HereSite; pooled?: true } | null
       quickThread: { sessionId: string } | null
     }
   }

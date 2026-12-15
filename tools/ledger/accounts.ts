@@ -1,8 +1,13 @@
 // @ref LLP 0007#the-usage-file, LLP 0007#scoring, LLP 0007#where-the-pick-happens — the usage readings of the Claude accounts, and the pick among them.
+import path from 'node:path';
 import { modelWithId, registry } from '../models.js';
+import { t3Home } from '../t3-home.js';
 import { readText } from './files.js';
 import { underHome } from './repo-name.js';
-import { ACCOUNT_DEFAULTS, poolFor, type DispatchAccounts, type DispatchSettings } from './settings.js';
+import { runClock, runEnv } from './run-io.js';
+import { ACCOUNT_DEFAULTS, poolFor, readDispatchSettings, type DispatchAccounts, type DispatchSettings } from './settings.js';
+import type { Fleet } from './store.js';
+import type { ThreadModel } from './t3-client.js';
 
 /** One rate-limit window of an account: the percentage used, and when the window starts over. */
 export type Reading = { usedPercentage: number; resetsAt: Date };
@@ -204,4 +209,32 @@ export function pickAccountForHost(settings: DispatchSettings, { host, here }: {
 export function firstAccountOf(settings: DispatchSettings, host: string): LaunchAccount | undefined {
   const pool = launchPool(settings, host);
   return pool === undefined ? undefined : firstOf(pool);
+}
+
+/** A pick on this machine at `now`: the usage file under `home`, and the provider instances of the T3 that T3CODE_HOME names. */
+export const accountSourceHere = (home: string, now: Date): AccountSource => ({
+  home,
+  now,
+  t3Instances: () => readT3Instances(path.join(t3Home(runEnv(), home), 'userdata/settings.json')),
+});
+
+/** The account as a launch's text names it: the instance it runs on and why, or only why the pool is not used. */
+export type AccountNote = { instanceId?: string; reason: string };
+
+export const accountText = ({ instanceId, reason }: AccountNote): string => (instanceId === undefined ? reason : `${instanceId} (${reason})`);
+
+/** `choice` as `ledger dispatch pick` and `ledger dispatch account` print it. */
+export const choiceText = (choice: AccountChoice): string => ('deferred' in choice ? choice.reason : accountText(choice));
+
+/**
+ * The thread model of a launch on this machine, `host`, that its caller gave none (LLP 0007, "Thread launch"): the
+ * account the pool picks, with dispatch.model, and the account for the launch's text. Undefined without a pool, so the
+ * launch is today's; with a pool this machine cannot use, no model either, and the account says why.
+ */
+export function launchModelHere(home: string, fleet: Fleet | undefined, host: string): { model?: ThreadModel; account: AccountNote } | undefined {
+  const settings = readDispatchSettings(home, fleet);
+  const choice = pickAccountForHost(settings, { host, here: true }, accountSourceHere(home, runClock().now()));
+  if (choice === undefined || 'deferred' in choice) return undefined;
+  const { instanceId, reason } = choice;
+  return instanceId === undefined ? { account: { reason } } : { model: { provider: instanceId, model: settings.model }, account: { instanceId, reason } };
 }

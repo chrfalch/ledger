@@ -306,6 +306,17 @@ export const startKeptNote = (slug: string, expires: string): string =>
 export const startNotDroppedNote = (slug: string, expires: string, error: string): string =>
   `Its reservation could not be dropped, so a new start of ${slug} finds it under way until it expires at ${expires}: ${sentence(error)}`
 
+/**
+ * The Claude account a launch's new thread runs on, by its T3 instance id, and why (LLP 0007, "Thread launch"); with no
+ * `instanceId`, the pool is not used, and the thread runs on `provider`.
+ */
+export const accountNote = ({ instanceId, reason }: { instanceId?: string; reason: string }, provider: string): string =>
+  instanceId === undefined ? `The new thread runs on ${provider}: ${sentence(reason)}` : `The new thread runs on account ${instanceId} (${reason}).`
+
+/** A launch that runs on `provider`, dispatch.provider, as `ledger dispatch account` failed with `error`. */
+export const accountPickFailedNote = (provider: string, error: string): string =>
+  `The new thread runs on ${provider}, dispatch.provider, as no Claude account could be picked for it. ${sentence(error)}`
+
 /** What `ledger task start` did for a start on this machine, which goes on in a thread it opened, or in this session. */
 export function startedHereMessage(start: Extract<TaskStart, { status: 'started' | 'starting' | 'in-place' }>): string {
   const task = `${start.slug}@${start.repo}`

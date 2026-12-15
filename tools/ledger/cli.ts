@@ -5,8 +5,7 @@ import { readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { isatty } from 'node:tty';
-import { t3Home } from '../t3-home.js';
-import { pickAccountForHost, readT3Instances, type AccountChoice } from './accounts.js';
+import { accountSourceHere, accountText, choiceText, pickAccountForHost, type AccountChoice } from './accounts.js';
 import { activityOff, noticingChanges, RunActivity } from './activity-log.js';
 import { recordOf, stageOf, statusLineText, taskTitle } from './awareness.js';
 import { AUTONOMY_LEVEL_NAMES } from './autonomy.js';
@@ -883,14 +882,16 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .option('--repo <name>', 'with --new, the repo of the new task: its key, an old key, the last part of its key, its label or the title of its T3 project, ignoring case; a name of several repos asks which, and so does no --repo, among every repo the ledger knows')
     .option('--kind <kind>', `with --new, the kind of task: ${KINDS}; code by default`)
     .addOption(labelOption('with --new, a label for the task; repeat it for each label'))
-    .addOption(new Option('--provider <id>', 'the T3 provider instance a thread it opens runs with, with --model').hideHelp())
-    .addOption(new Option('--model <slug>', 'the model a thread it opens runs with, with --provider').hideHelp())
+    .addOption(new Option('--provider <id>', 'the T3 provider instance a thread it opens runs with, with --model, in place of the account a pool of Claude accounts would pick').hideHelp())
+    .addOption(new Option('--default-provider <id>', 'the T3 provider instance a thread it opens runs with, with --model, unless a pool of Claude accounts picks one').hideHelp())
+    .addOption(new Option('--model <slug>', 'the model a thread it opens runs with, with --provider or --default-provider').hideHelp())
     .option('--on <host>', 'start it on the machine with this host label, as ledger hosts lists it; this machine\'s own label starts it here. A requirement that ledger dispatch pick enforces, such as the task\'s - requires: line, refuses it there all the same')
     .addOption(new Option('--runtime-mode <mode>', 'with --on another machine, the runtime mode of the thread there, which only T3\'s launch tool sets: the start never goes through the mailbox, and gives relay').choices(RUNTIME_MODES).hideHelp())
     .addOption(sessionOption())
-    .option('--json', 'print one JSON object: {"ok":true,"status":"started"|"in-place"|"starting"|"requested"|"relay"|"asks"|"refused",...}; started has slug, repo, host, project, thread and start, in-place slug, repo, start and worktree, or parent: true for a parent, starting slug, repo and host, requested slug, repo, host, start and a note when the remote holds the request in another text, relay slug, repo, host, start, expires, line and root or clone {url, folder}, asks question and options, refused reason')
-    .action((name: string | undefined, { new: isNew = false, slug, goal, designRefs, repo, kind, label, session, provider, model, on, runtimeMode }: { new?: boolean; slug?: string; goal?: string; designRefs?: string; repo?: string; kind?: string; label?: string[]; session?: string; provider?: string; model?: string; on?: string; runtimeMode?: RuntimeMode }) => {
-      if ((provider === undefined) !== (model === undefined)) fail('ledger task start takes --provider and --model together, as t3 thread start does.', 2);
+    .option('--json', 'print one JSON object: {"ok":true,"status":"started"|"in-place"|"starting"|"requested"|"relay"|"asks"|"refused",...}; started has slug, repo, host, project, thread and start, and with a pool of Claude accounts and no --provider, account: {"instanceId","reason"} for the account its new thread runs on, or {"reason"} for a pool not used, in-place slug, repo, start and worktree, or parent: true for a parent, starting slug, repo and host, requested slug, repo, host, start and a note when the remote holds the request in another text, relay slug, repo, host, start, expires, line and root or clone {url, folder}, asks question and options, refused reason')
+    .action((name: string | undefined, { new: isNew = false, slug, goal, designRefs, repo, kind, label, session, provider, defaultProvider, model, on, runtimeMode }: { new?: boolean; slug?: string; goal?: string; designRefs?: string; repo?: string; kind?: string; label?: string[]; session?: string; provider?: string; defaultProvider?: string; model?: string; on?: string; runtimeMode?: RuntimeMode }) => {
+      if (provider !== undefined && defaultProvider !== undefined) fail('ledger task start takes --provider or --default-provider, not both.', 2);
+      if (((provider ?? defaultProvider) === undefined) !== (model === undefined)) fail('ledger task start takes --provider and --model together, or --default-provider and --model, as t3 thread start does.', 2);
       let target: StartTarget;
       if (isNew) {
         if (name !== undefined) fail(`--new takes the slug of the new task from --slug, not ${name}.`, 2);
@@ -900,7 +901,9 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         if ([slug, goal, designRefs, repo, kind, label].some((given) => given !== undefined)) fail(`--slug, --goal, --design-refs, --repo, --kind and --label go with --new. Name the repo of ${name} as <slug>@<repo>.`, 2);
         target = { name };
       }
-      show(startTask(context, target, { session, ...(provider === undefined || model === undefined ? {} : { model: { provider, model } }), ...(on === undefined ? {} : { on }), ...(runtimeMode === undefined ? {} : { runtimeMode }) }), startResultText);
+      const given = (id: string | undefined) => (id === undefined || model === undefined ? undefined : { provider: id, model });
+      const [explicit, fallback] = [given(provider), given(defaultProvider)];
+      show(startTask(context, target, { session, ...(explicit === undefined ? {} : { model: explicit }), ...(fallback === undefined ? {} : { defaultModel: fallback }), ...(on === undefined ? {} : { on }), ...(runtimeMode === undefined ? {} : { runtimeMode }) }), startResultText);
     });
   taskGroup
     .command('drop-start', { hidden: true })
@@ -1932,7 +1935,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
               ? [shown.reason]
               : [
                   `Pick: ${shown.pick.host}${shown.pick.here ? '' : ` (in the T3 project at ${shown.pick.setup.workspaceRoot}${shown.pick.setup.clone ? ', cloned there first' : ''})`}`,
-                  ...(shown.account === undefined ? [] : [`Account: ${'deferred' in shown.account || shown.account.instanceId === undefined ? shown.account.reason : `${shown.account.instanceId} (${shown.account.reason})`}`]),
+                  ...(shown.account === undefined ? [] : [`Account: ${choiceText(shown.account)}`]),
                   ...(shown.askReason === undefined ? [] : [shown.askReason]),
                 ]),
             ...shown.excluded.map(({ host, reason }) => `${host}: ${reason}`),
@@ -1965,8 +1968,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
           requires,
           badRequires,
         });
-        const t3Settings = path.join(t3Home(runEnv(), home), 'userdata/settings.json');
-        const account = result.pick === null ? undefined : pickAccountForHost(settings, result.pick, { home, now, t3Instances: () => readT3Instances(t3Settings) });
+        const account = result.pick === null ? undefined : pickAccountForHost(settings, result.pick, accountSourceHere(home, now));
         return account === undefined ? result : { ...result, account };
       };
       if (name === undefined) {
@@ -2015,6 +2017,25 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
         return underWay(`${task.slug} was launched in a thread of its own less than an hour ago, as its parent notes, and that thread has not claimed it yet, so no machine is picked for another start.`);
       }
       showPick({ ...pickFor(keyOf(task), task.repoKeys, storedRepo(store, tasks, keyOf(task)).noRemote, { task, tasks }), ...of });
+    });
+  dispatch
+    .command('account')
+    .description(
+      'Pick the Claude account a new thread on a machine runs on, from its pool in dispatch.accounts (LLP 0007). On this machine the usage file ranks the pool entries that are Claude instances of its T3. Another machine picks its own as its ledger serve starts the thread; a launch there that no ledger picks for runs on the first of its pool. The ledger-t3 add-on runs it before each launch.',
+    )
+    .argument('[host]', 'the machine of the launch; this machine when not given')
+    .option('--json', 'print one JSON object: {"ok":true,"host":...,"account":...}; "account" is as ledger dispatch pick gives it, and is absent with no pool of two or more for a Claude dispatch.model, when a launch runs on dispatch.provider')
+    .action((named: string | undefined) => {
+      const reading = (store ??= openToRead(paths, readStorage(home)));
+      const thisHost = reading?.host ?? readHost(home);
+      const host = named ?? thisHost ?? fail('This machine has no host label, so name the machine: ledger dispatch account <host>.', 2);
+      const settings = readDispatchSettings(home, reading?.fleet);
+      const account = pickAccountForHost(settings, { host, here: host === thisHost }, accountSourceHere(home, runClock().now()));
+      show({ host, ...(account === undefined ? {} : { account }) }, () => {
+        if (account === undefined) return `No pool of Claude accounts for ${host}: a launch there runs on ${settings.provider}.`;
+        const fallback = 'deferred' in account ? `; a launch there that no ledger picks for runs on ${accountText(account.fallback)}` : '';
+        return `Account: ${choiceText(account)}${fallback}`;
+      });
     });
   dispatch
     .command('live', { hidden: true })

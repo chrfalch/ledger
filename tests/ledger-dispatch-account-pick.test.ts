@@ -172,3 +172,45 @@ test('dispatch pick --json says why a pool the check leaves with one account is 
   assert.deepEqual(result.account, { reason: 'pool not used: skipped tight (no T3 instance here)', skipped: [{ instanceId: 'tight', why: 'no T3 instance here' }] });
   assert.match(await text(), /^Account: pool not used: skipped tight \(no T3 instance here\)$/m);
 });
+
+/** `dispatch account [host]` on desk, the one machine, with `dispatch` and the T3 provider instances `providerInstances`. */
+function accountOn(t: TestContext, dispatch: Record<string, unknown>, providerInstances: Record<string, unknown> = { tight: claude, roomy: claude }) {
+  const h = usageHome(t);
+  writeFileSync(settingsFile(h), JSON.stringify({ host: 'desk', dispatch }));
+  const t3 = path.join(h, '.t3');
+  mkdirSync(path.join(t3, 'userdata'), { recursive: true });
+  writeFileSync(path.join(t3, 'userdata/settings.json'), JSON.stringify({ providerInstances }));
+  const run = (...args: string[]) => runInProcessWith(h, h, { clock: fakeClock(now.toISOString()), env: { T3CODE_HOME: t3 } }, 'dispatch', 'account', ...args);
+  return { json: async (...args: string[]) => JSON.parse(ok(await run(...args, '--json'))), text: async (...args: string[]) => ok(await run(...args)).trimEnd() };
+}
+
+const POOL = { accounts: { pool: ['tight', 'roomy'], usageFile: '~/usage.json' } };
+
+test('dispatch account picks the account of a launch on this machine when it names none, and on the machine it names', async (t) => {
+  const { json, text } = accountOn(t, POOL);
+  for (const args of [[], ['desk']]) {
+    const result = await json(...args);
+    assert.equal(result.host, 'desk');
+    assert.equal(result.account.instanceId, 'roomy', JSON.stringify(result));
+    assert.equal(result.account.reason, 'most weekly quota per hour left');
+  }
+  assert.equal(await text(), 'Account: roomy (most weekly quota per hour left)');
+});
+
+test('dispatch account of another machine leaves the pick to it, with the first of its pool for a launch there no ledger picks for', async (t) => {
+  const { json, text } = accountOn(t, { ...POOL, hosts: { mini: { accounts: { pool: ['mini-b', 'mini-a'] } } } });
+  assert.deepEqual((await json('mini')).account, { deferred: true, host: 'mini', reason: 'picked on mini', fallback: { instanceId: 'mini-b', reason: 'no readings' } });
+  assert.equal(await text('mini'), 'Account: picked on mini; a launch there that no ledger picks for runs on mini-b (no readings)');
+});
+
+test('dispatch account with no pool names no account, and says the launch runs on dispatch.provider', async (t) => {
+  const { json, text } = accountOn(t, { provider: 'work' });
+  const result = await json();
+  assert.deepEqual(result, { ok: true, host: 'desk' });
+  assert.equal(await text(), 'No pool of Claude accounts for desk: a launch there runs on work.');
+});
+
+test('dispatch account says why a pool this machine cannot use is not used', async (t) => {
+  const { json } = accountOn(t, POOL, { roomy: claude });
+  assert.deepEqual((await json()).account, { reason: 'pool not used: skipped tight (no T3 instance here)', skipped: [{ instanceId: 'tight', why: 'no T3 instance here' }] });
+});

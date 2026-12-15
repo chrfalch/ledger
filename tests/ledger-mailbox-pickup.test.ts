@@ -22,6 +22,7 @@ import { dropStart, holdsTask, isAbsentStart, markArrived, putBack, reserveStart
 import { arriveTask, startTask, type ArriveResult, type StartTaskT3 } from '../tools/ledger/start-task.js';
 import { startMarker } from '../tools/ledger/start-marker.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
+import type { ThreadModel } from '../tools/ledger/t3-client.js';
 import { allowRemoteForTests, syncLedgers } from '../tools/ledger/sync.js';
 import type { Context } from '../tools/ledger/write.js';
 import { fakeClock, git, ok, runInProcessWith, type FakeClock } from './ledger-core-fixtures.js';
@@ -139,6 +140,8 @@ type FakeThread = { threadId: string; root: string; message: string };
 /** A t3 that keeps the threads it starts, finds a start's thread by its marker, and can be made to fail or to run `during` a call. */
 function fakeT3() {
   const threads: FakeThread[] = [];
+  /** The provider and model of each thread start, undefined for one with neither. */
+  const models: (ThreadModel | undefined)[] = [];
   const added: string[] = [];
   const lookedIn: string[] = [];
   const state = {
@@ -153,9 +156,10 @@ function fakeT3() {
     projectId: undefined as string | undefined,
   };
   const t3: PickupT3 = {
-    startThread: (root, message) => {
+    startThread: (root, message, opts) => {
       const threadId = `thread-${threads.length + 1}`;
       threads.push({ threadId, root, message });
+      models.push(opts?.model);
       state.duringStart?.();
       if (state.noThreadId) return { kind: 'unknown', message: 't3 timed out' };
       return { kind: 'started', threadId, ...(state.projectId === undefined ? {} : { projectId: state.projectId }) };
@@ -173,7 +177,7 @@ function fakeT3() {
       return state.addFails ? { kind: 'failed', exitCode: 1, message: 'Workspace root does not exist.' } : { kind: 'added' };
     },
   };
-  return { t3, threads, added, state, lookedIn };
+  return { t3, threads, models, added, state, lookedIn };
 }
 
 const pickUp = (side: Side, t3: PickupT3) => within(side, (context) => pickUpStarts(context, { t3 }));
@@ -196,6 +200,47 @@ test('a start request is launched once on the target: one thread, then launched 
   pickUp(b, fake.t3);
   assert.equal(fake.threads.length, 1);
   assert.equal(fake.state.lookups, 0, 'a launched result is final, so no pickup looks again');
+});
+
+// LLP 0007, "Thread launch": a launch through the mailbox picks its Claude account on the target, where its readings are.
+
+const CLAUDE = { driver: 'claudeAgent', enabled: true };
+const resetsIn = (hours: number): number => Math.round(Date.parse(T0) / 1000 + hours * 3600);
+
+/** Gives B the pool tight and roomy, where roomy has more weekly quota per hour left, and both as Claude instances of its T3. */
+function poolOn(b: Side): void {
+  writeSettings(b.m, { storage: 'git', host: 'host-b', mailboxWriters: true, dispatch: { model: 'claude-opus-5-5', accounts: { pool: ['tight', 'roomy'], usageFile: '~/usage.json' } } });
+  const window = (used: number, hours: number) => ({ used_percentage: used, resets_at: resetsIn(hours) });
+  const accounts = { tight: { five_hour: window(10, 3), seven_day: window(80, 100) }, roomy: { five_hour: window(10, 3), seven_day: window(20, 100) } };
+  writeFileSync(path.join(b.h, 'usage.json'), JSON.stringify({ writtenAt: T0, accounts }));
+  mkdirSync(path.join(b.h, '.t3/userdata'), { recursive: true });
+  writeFileSync(path.join(b.h, '.t3/userdata/settings.json'), JSON.stringify({ providerInstances: { tight: CLAUDE, roomy: CLAUDE } }));
+}
+
+test('with no pool on the target, a start request opens its thread with no provider, as before', async (t) => {
+  const { a, b } = await twoHosts(t);
+  requested(a, b);
+  const fake = fakeT3();
+
+  const picked = pickUp(b, fake.t3);
+
+  assert.deepEqual(fake.models, [undefined]);
+  assert.ok(Array.isArray(picked) && picked.length === 1, JSON.stringify(picked));
+  assert.doesNotMatch(picked[0]?.text ?? '', /account/);
+});
+
+test('a start request opens its thread on the account the target picks from its pool, with dispatch.model, and the pickup names it', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  poolOn(b);
+  const start = requested(a, b);
+  const fake = fakeT3();
+
+  const picked = pickUp(b, fake.t3);
+
+  assert.deepEqual(fake.models, [{ provider: 'roomy', model: 'claude-opus-5-5' }]);
+  assert.equal(resultOn(bare, start.id)?.state, 'launched');
+  assert.ok(Array.isArray(picked) && picked.length === 1, JSON.stringify(picked));
+  assert.match(picked[0]?.text ?? '', /: launched, thread thread-1, on account roomy \(most weekly quota per hour left\)$/);
 });
 
 test('a pickup that runs while another pickup of this process is launching the same start launches nothing more', async (t) => {
@@ -415,6 +460,23 @@ test('a clone that git fails is failed with git\'s error, before any attempt: no
   assert.match(result?.error ?? '', /could not clone .* into .*: .*the repository exists/);
   assert.equal(existsSync(folder), false, 'the failed clone leaves no folder');
   assert.ok(existsSync(path.dirname(folder)), 'the repos folder, which the clone did not make, stays');
+  assert.deepEqual(fake.added, []);
+  assert.equal(fake.threads.length, 0);
+  assert.deepEqual(launchLog(b, start.id), { attempts: [] });
+});
+
+test('dispatch settings that fail to parse leave a clone start for a later pickup, with nothing cloned, added or logged', async (t) => {
+  const { bare, a, b, folder } = await noCheckoutOnB(t);
+  const start = requestedClone(a, b, folder);
+  writeSettings(b.m, { storage: 'git', host: 'host-b', mailboxWriters: true, dispatch: { accounts: { pool: 'tight' } } });
+  const fake = fakeT3();
+
+  const picked = pickUp(b, fake.t3);
+
+  assert.ok(Array.isArray(picked) && picked.length === 1, JSON.stringify(picked));
+  assert.match(picked[0]?.text ?? '', /dispatch\.accounts\.pool/);
+  assert.equal(resultOn(bare, start.id), undefined);
+  assert.equal(existsSync(folder), false, 'nothing is cloned');
   assert.deepEqual(fake.added, []);
   assert.equal(fake.threads.length, 0);
   assert.deepEqual(launchLog(b, start.id), { attempts: [] });

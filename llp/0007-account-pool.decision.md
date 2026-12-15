@@ -27,8 +27,9 @@ through the official `claude` binary that T3 runs under that account's own
 login. Ledger never relays requests, pools tokens or calls an API with a
 borrowed token.
 
-With no pool, or a pool of one account, nothing changes: Ledger uses
-`dispatch.provider`, as today.
+With no pool, or a pool of one account, nothing changes: every launch
+passes the same provider it passes today, `dispatch.provider` or none at
+all, which leaves T3's default.
 
 ## What T3 allows (T3 Code v0.1.16)
 

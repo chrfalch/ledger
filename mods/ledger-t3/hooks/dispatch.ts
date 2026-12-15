@@ -8,6 +8,7 @@ import {
   relayedGo,
   type Answer,
   type ChildReservation,
+  type DispatchAccount,
   type DispatchPick,
   type DispatchTask,
   type HereSite,
@@ -23,6 +24,8 @@ import {
   type UnderWay,
 } from './cli'
 import {
+  accountNote,
+  accountPickFailedNote,
   askHereMessage,
   childAskHereMessage,
   childLaunchNotedMessage,
@@ -576,14 +579,14 @@ type LaunchOutcome = { launched: boolean; threadId?: string; inPlace?: true; unc
  * `ledger task start` refuses it and its thread there resumes it. Every launch path runs through here, so here the task's
  * launch that T3 gave no answer to is looked for before any later launch, as startHereStop does before a start here: a
  * thread found is the launch, and a lookup that fails starts nothing. A found thread of a child is noted in its parent's
- * ledger, as launchNoted notes a launched one.
+ * ledger, as launchNoted notes a launched one. `pooled`: the pick named a Claude account, as for launchAccount.
  */
 async function launchOn(
   $: EngineInterface,
   site: LaunchSite,
   task: DispatchTask,
   outcome: LaunchOutcome = { launched: false },
-  { from, moved = false }: { from?: string; moved?: boolean } = {},
+  { from, moved = false, pooled = false }: { from?: string; moved?: boolean; pooled?: boolean } = {},
 ): Promise<string> {
   const found = await earlierThread($, task, outcome, from)
   if (found !== undefined) return found
@@ -592,9 +595,9 @@ async function launchOn(
   if (from === undefined && !moved && (!site.here || site.runtimeMode === undefined)) {
     // A stale pick names no folder to launch a start line at there, so it reserves nothing there.
     if (!site.here && isStalePick(site)) return launchFailedMessage(task.slug, site.host, STALE_PICK)
-    return startByLedger($, task, site, outcome)
+    return startByLedger($, task, site, outcome, pooled)
   }
-  return launchRelayedGo($, site, task, outcome, from)
+  return launchRelayedGo($, site, task, outcome, pooled, from)
 }
 
 /**
@@ -620,21 +623,21 @@ async function earlierThread($: EngineInterface, task: DispatchTask, outcome: La
  * `go <slug>` would make the model there run /ledger:go, which picks a machine again and can send the task on; a slug
  * without its repo could start a task of the same slug in another repo there.
  */
-async function launchRelayedGo($: EngineInterface, site: LaunchSite, task: DispatchTask, outcome: LaunchOutcome, from?: string): Promise<string> {
+async function launchRelayedGo($: EngineInterface, site: LaunchSite, task: DispatchTask, outcome: LaunchOutcome, pooled: boolean, from?: string): Promise<string> {
   const target = launchTarget(task)
-  const { launched, marked, unrecorded } = await launchNoted($, site, task, { title: task.slug, text: relayedGo(task, from), pass: { target } }, outcome)
-  if ('thread' in launched) return withNote(withNote(launchedMessage(task, site.host, launched.thread, from), launched.note), unrecorded)
+  const { launched, marked, unrecorded, accountNoted } = await launchNoted($, site, task, { title: task.slug, text: relayedGo(task, from), pass: { target } }, outcome, pooled)
+  if ('thread' in launched) return withNote(withNote(withNote(launchedMessage(task, site.host, launched.thread, from), accountNoted), launched.note), unrecorded)
   if ('notSetUp' in launched) return launchFailedMessage(task.slug, site.host, launched.notSetUp)
   if (!launched.unanswered) return launchFailedMessage(task.slug, site.host, launched.error)
   return withNote(launchUnansweredMessage(task.slug, site.host, launched.error), unansweredNote(target, site.host, marked, outcome))
 }
 
 /**
- * launchPassed for a launch of `task`'s thread, which marks a launch that T3 gave no answer to, for the next launch to look
- * for its thread, or ends the mark once a thread runs; `marked` once the mark stands in state. A thread of a child is
- * noted in its parent's ledger, as no claim of this session outlives the launch; `unrecorded` says why the note failed.
- * Both are done even when the cleanup after the launch throws, as the thread runs all the same; that throw then carries
- * why the note failed.
+ * launchPassed for a launch of `task`'s thread, on the Claude account launchAccount picks, which `accountNoted` names;
+ * it marks a launch that T3 gave no answer to, for the next launch to look for its thread, or ends the mark once a thread
+ * runs; `marked` once the mark stands in state. A thread of a child is noted in its parent's ledger, as no claim of this
+ * session outlives the launch; `unrecorded` says why the note failed. Both are done even when the cleanup after the
+ * launch throws, as the thread runs all the same; that throw then carries why the note failed.
  */
 async function launchNoted(
   $: EngineInterface,
@@ -642,10 +645,12 @@ async function launchNoted(
   task: DispatchTask,
   launch: { title: string; text: string; pass: SelfLaunchKey },
   outcome: LaunchOutcome,
-): Promise<{ launched: Awaited<ReturnType<typeof launchPassed>>; marked: boolean; unrecorded?: string }> {
+  pooled: boolean,
+): Promise<{ launched: Awaited<ReturnType<typeof launchPassed>>; marked: boolean; unrecorded?: string; accountNoted?: string }> {
+  const { onAccount, note: accountNoted } = await launchAccount($, site, pooled)
   let marked = false
   let unrecorded: string | undefined
-  const launched = await launchPassed($, site, launch, outcome)
+  const launched = await launchPassed($, onAccount, launch, outcome)
     .finally(async () => {
       marked = await noteLaunch($, launchTarget(task), outcome)
       if (outcome.launched) unrecorded = await noteChildLaunch($, task, outcome, site.environmentId)
@@ -653,7 +658,7 @@ async function launchNoted(
     .catch((error: unknown) => {
       throw unrecorded === undefined ? error : new Error(`${sentence(message(error))} ${unrecorded}`)
     })
-  return { launched, marked, ...(unrecorded === undefined ? {} : { unrecorded }) }
+  return { launched, marked, ...(unrecorded === undefined ? {} : { unrecorded }), ...(accountNoted === undefined ? {} : { accountNoted }) }
 }
 
 /** What a launch that T3 gave no answer to says of the next one: that it looks for this one's thread, when it is marked. */
@@ -737,6 +742,32 @@ async function noteLaunch($: EngineInterface, target: string, { launched, unconf
 
 const withNote = (text: string, note: string | undefined): string => (note === undefined ? text : `${text} ${note}`)
 
+/** How long a launch waits for its account; past it, the launch goes on as without a pool. */
+const ACCOUNT_TIMEOUT_MS = 5_000
+
+/** Whether `ledger dispatch pick` named an account for its pick, so the dispatch settings have a pool of Claude accounts. */
+const hasPool = (picked: object): boolean => 'account' in picked && picked.account !== undefined
+
+/** The mark an offer keeps of a pick that showed a pool, for the launch an answer to it makes. */
+const pooledMark = (picked: object): { pooled?: true } => (hasPool(picked) ? { pooled: true } : {})
+
+/**
+ * `site` on the Claude account `ledger dispatch account` picks for a launch there, with the note that names it for the
+ * launch's text (LLP 0007, "Thread launch"); `site` as it is, with no note, without a pool. The account is asked for at
+ * launch, as the machine launched on may not be the one the pick named. A launch through T3 on another machine has no
+ * ledger there to pick for it, so it takes that machine's fallback, the first of its pool. A call that fails launches on
+ * dispatch.provider all the same, as a launch without the pool would, and says so only when the pick showed a pool,
+ * `pooled`.
+ */
+async function launchAccount($: EngineInterface, site: LaunchSite, pooled: boolean): Promise<{ onAccount: LaunchSite; note?: string }> {
+  const picked = await ledgerJson<DispatchAccount>($, ['dispatch', 'account', site.host], ACCOUNT_TIMEOUT_MS)
+  if (!picked.ok) return pooled ? { onAccount: site, note: accountPickFailedNote(site.provider, picked.error) } : { onAccount: site }
+  const { account } = picked
+  if (account === undefined) return { onAccount: site }
+  if ('deferred' in account) return { onAccount: { ...site, provider: account.fallback.instanceId }, note: accountNote(account.fallback, site.provider) }
+  return { onAccount: { ...site, provider: account.instanceId ?? site.provider }, note: accountNote(account, site.provider) }
+}
+
 /**
  * Starts `task` on the host of `site` with `ledger task start`, with the provider and model of `site` (LLP 0004, "Where
  * the work runs"). On this machine it opens the work thread itself, or goes on in this session. On another, it asks that
@@ -745,20 +776,23 @@ const withNote = (text: string, note: string | undefined): string => (note === u
  * `outcome.launched` turns true once the task is under way, in a thread or here. A start that went on ends the mark of an
  * earlier launch of the task that T3 gave no answer to; one that waits on another start under way leaves it. A start
  * that opens no thread of this session's own needs no note in a child's parent ledger, as `ledger task start` reserves
- * the child.
+ * the child. The Claude account a thread runs on is picked on the machine that opens it (LLP 0007, "Thread launch"): here
+ * by `ledger task start`, with the provider of `site` as its default for no pool or a pool it does not use, which names the
+ * account only for a thread it opened, not one an earlier start opened; there by that machine's ledger serve for a
+ * mailbox start, and by launchStartLine, which takes that machine's fallback, for a start line.
  */
-async function startByLedger($: EngineInterface, task: DispatchTask, site: LaunchSite, outcome: LaunchOutcome): Promise<string> {
+async function startByLedger($: EngineInterface, task: DispatchTask, site: LaunchSite, outcome: LaunchOutcome, pooled: boolean): Promise<string> {
   const { host, here, provider, model, runtimeMode } = site
   const target = launchTarget(task)
   const on = here ? [] : ['--on', host, ...(runtimeMode === undefined ? [] : ['--runtime-mode', runtimeMode])]
-  const started = await ledgerJson<TaskStart>($, ['task', 'start', target, ...on, '--session', await $.session.id(), '--provider', provider, '--model', model], LONG_TIMEOUT_MS)
+  const started = await ledgerJson<TaskStart>($, ['task', 'start', target, ...on, '--session', await $.session.id(), '--default-provider', provider, '--model', model], LONG_TIMEOUT_MS)
   if (!started.ok) return (started.needsOperator ? startNeedsOperatorMessage : launchFailedMessage)(task.slug, host, started.error)
   switch (started.status) {
     case 'asks':
     case 'refused':
       return notStartedHereMessage(target, started)
     case 'relay':
-      return launchStartLine($, site, task, started, outcome)
+      return launchStartLine($, site, task, started, outcome, pooled)
     case 'requested':
       outcome.launched = true
       await noteLaunch($, target, { launched: true })
@@ -768,7 +802,8 @@ async function startByLedger($: EngineInterface, task: DispatchTask, site: Launc
       if (started.status === 'started') outcome.threadId = started.thread
       if (started.status === 'in-place') outcome.inPlace = true
       if (started.status !== 'starting') await noteLaunch($, target, { launched: true })
-      return startedHereMessage(started)
+      if (started.status !== 'started' || started.account === undefined) return startedHereMessage(started)
+      return withNote(startedHereMessage(started), accountNote(started.account, provider))
   }
 }
 
@@ -781,11 +816,11 @@ type Relay = Extract<TaskStart, { status: 'relay' }>
  * the next start not to wait it out. Any error or answer of the launch itself may hide a thread, so the reservation stays
  * for that thread's arrival or its expiry. As a relayed /ledger:go is, the launch is marked or noted by launchNoted.
  */
-async function launchStartLine($: EngineInterface, site: LaunchSite, task: DispatchTask, relay: Relay, outcome: LaunchOutcome): Promise<string> {
+async function launchStartLine($: EngineInterface, site: LaunchSite, task: DispatchTask, relay: Relay, outcome: LaunchOutcome, pooled: boolean): Promise<string> {
   const { start, expires, line } = relay
   const target = launchTarget(task)
-  const { launched, marked, unrecorded } = await launchNoted($, { ...site, setup: placedSetup(site.setup, relay) }, task, { title: task.slug, text: line, pass: { message: line } }, outcome)
-  if ('thread' in launched) return withNote(withNote(startLineLaunchedMessage(task, site.host, line, launched.thread), launched.note), unrecorded)
+  const { launched, marked, unrecorded, accountNoted } = await launchNoted($, { ...site, setup: placedSetup(site.setup, relay) }, task, { title: task.slug, text: line, pass: { message: line } }, outcome, pooled)
+  if ('thread' in launched) return withNote(withNote(withNote(startLineLaunchedMessage(task, site.host, line, launched.thread), accountNoted), launched.note), unrecorded)
   if ('error' in launched) return withNote(startLineInDoubtMessage(task.slug, site.host, launched.error), launched.unanswered ? unansweredNote(target, site.host, marked, outcome) : undefined)
   const failed = launchFailedMessage(task.slug, site.host, launched.notSetUp)
   const dropped = await ledgerJson<{ dropped: boolean }>($, ['task', 'drop-start', target, '--start', start, '--session', await $.session.id()])
@@ -912,7 +947,8 @@ async function launchOffered($: EngineInterface, { sessionId, target }: GoStart,
   if (goRun.by === 'model' && targetOf(goRun.task) !== launchTarget(offer.task)) return offeredTaskChangedMessage(target)
   const outcome: LaunchOutcome = { launched: false }
   const task = withParent(offer.task, offer.parent)
-  const launch = offer.from === undefined ? launchOn($, offer.pick, task, outcome) : launchReserved($, { sessionId, from: offer.from }, offer.pick, task, outcome)
+  const pooled = offer.pooled === true
+  const launch = offer.from === undefined ? launchOn($, offer.pick, task, outcome, { pooled }) : launchReserved($, { sessionId, from: offer.from }, offer.pick, task, outcome, pooled)
   const text = await launch.catch((error: unknown) =>
     outcome.launched ? startedCleanupFailedMessage(target, offer.pick.host, message(error)) : dispatchFailedMessage(target, message(error)),
   )
@@ -974,12 +1010,12 @@ async function offerMachine($: EngineInterface, run: StartRun, live: LiveMachine
     await writeOffer($, null)
     const outcome: LaunchOutcome = { launched: false }
     // A throw would leave the ledger mod to start the task here, which the pick did not choose.
-    const text = await launchOn($, pick, task, outcome).catch((error: unknown) =>
+    const text = await launchOn($, pick, task, outcome, { pooled: hasPool(picked) }).catch((error: unknown) =>
       outcome.launched ? startedCleanupFailedMessage(target, pick.host, message(error)) : launchFailedMessage(target, pick.host, message(error)),
     )
     return outcome.inPlace ? undefined : { text }
   }
-  await writeOffer($, { sessionId, slug: target, pick, task, alternatives: picked.alternatives, overridable: picked.overridable, ...(newThread ? { newThread: 'problem' in here ? {} : { here } } : {}) })
+  await writeOffer($, { sessionId, slug: target, pick, task, alternatives: picked.alternatives, overridable: picked.overridable, ...(newThread ? { newThread: 'problem' in here ? {} : { here } } : {}), ...pooledMark(picked) })
   const local = picked.candidates.find(candidate => candidate.here)
   const remote = picked.candidates.find(candidate => candidate.host === pick.host)
   const line = dispatchLine(pick.host, remote, local)
@@ -1043,7 +1079,7 @@ async function startOn($: EngineInterface, { target, ownTask }: GoStart, host: s
   if (move?.moved !== undefined && unsynced !== undefined) return { text: movedUnsyncedMessage(target, picked.task.slug, pick.host, { ...move.moved, unsynced }, ownTask) }
   const outcome: LaunchOutcome = { launched: false }
   // A moved task is active there already, which `ledger task start` refuses, so its thread there resumes it as before.
-  const text = await launchOn($, pick, withParent(picked.task, picked.parent), outcome, { moved: move !== undefined }).catch((error: unknown) =>
+  const text = await launchOn($, pick, withParent(picked.task, picked.parent), outcome, { moved: move !== undefined, pooled: hasPool(picked) }).catch((error: unknown) =>
     outcome.launched ? startedCleanupFailedMessage(target, pick.host, message(error)) : launchFailedMessage(target, pick.host, message(error)),
   )
   const started = outcome.launched ? withOverride(text, pick.host, reason) : text
@@ -1136,13 +1172,13 @@ async function startChild($: EngineInterface, run: ParentRun, child: DispatchTas
   if (pick.here) {
     if (picked.ask && picked.askReason !== undefined) return childAskHereMessage(target, picked.askReason, run.parent, run.from)
     const site = siteHere(run.here, pick)
-    return 'problem' in site ? noLocalProjectMessage(task, pick.host, site.problem) : await launchChild($, run, site, task)
+    return 'problem' in site ? noLocalProjectMessage(task, pick.host, site.problem) : await launchChild($, run, site, task, hasPool(picked))
   }
-  if (!picked.ask) return await launchChild($, run, pick, task)
+  if (!picked.ask) return await launchChild($, run, pick, task, hasPool(picked))
   if (run.offered) return childPickLaterMessage(task, pick.host, run.parent)
   const { askReason, alternatives, overridable } = picked
   const mayStart = askReason === undefined ? { orchestratorMayStart: true as const } : {}
-  await writeOffer($, { sessionId: run.sessionId, slug: launchTarget(task), pick, task, from: run.from, parent: run.parent, alternatives, overridable, ...mayStart })
+  await writeOffer($, { sessionId: run.sessionId, slug: launchTarget(task), pick, task, from: run.from, parent: run.parent, alternatives, overridable, ...mayStart, ...pooledMark(picked) })
   run.offered = true
   const local = picked.candidates.find(candidate => candidate.here)
   const remote = picked.candidates.find(candidate => candidate.host === pick.host)
@@ -1156,12 +1192,12 @@ async function startChild($: EngineInterface, run: ParentRun, child: DispatchTas
  * launches it; a /ledger:go of the child meanwhile is told that /ledger:go of the parent is under way. That claim is this
  * session's alone, so the run first reserves the child in the store (reserveChild), which every other start reads.
  */
-async function launchChild($: EngineInterface, run: ParentRun, site: LaunchSite, task: DispatchTask): Promise<string> {
+async function launchChild($: EngineInterface, run: ParentRun, site: LaunchSite, task: DispatchTask, pooled: boolean): Promise<string> {
   // Claims go by the bare slug, so a child of another repo with the parent's slug is already under this run's own claim.
   const claimed = task.slug === run.parent && goClaims.has(run.parent) ? undefined : claimTask(task.slug, run.parent)
   if (claimed !== undefined && 'held' in claimed) return childUnderWayMessage(launchTarget(task), claimed.held.given)
   try {
-    return await launchReserved($, run, site, withParent(task, run.parent), { launched: false })
+    return await launchReserved($, run, site, withParent(task, run.parent), { launched: false }, pooled)
   } finally {
     if (claimed !== undefined) endGoRun(claimed.claim)
   }
@@ -1172,10 +1208,10 @@ async function launchChild($: EngineInterface, run: ParentRun, site: LaunchSite,
  * and settles that start after the launch (settleReservation): the run's own launch of a child, and the launch of an
  * offer the run stored. `outcome` turns `launched` once the child is under way, in this launch or in another.
  */
-async function launchReserved($: EngineInterface, run: ParentLaunch, site: LaunchSite, task: DispatchTask, outcome: LaunchOutcome): Promise<string> {
+async function launchReserved($: EngineInterface, run: ParentLaunch, site: LaunchSite, task: DispatchTask, outcome: LaunchOutcome, pooled: boolean): Promise<string> {
   const unreserved = await reserveChild($, run, site, task, outcome)
   if (unreserved !== undefined) return unreserved
-  const text = await launchOn($, site, task, outcome, { from: run.from }).catch((error: unknown) =>
+  const text = await launchOn($, site, task, outcome, { from: run.from, pooled }).catch((error: unknown) =>
     outcome.launched ? startedCleanupFailedMessage(launchTarget(task), site.host, message(error)) : launchFailedMessage(task.slug, site.host, message(error)),
   )
   return withNote(text, await settleReservation($, launchTarget(task), outcome, run))
@@ -1515,8 +1551,8 @@ export async function takeQuickStart($: EngineInterface, { sessionId, request, c
   if (picked.pick === null) return undefined
   const site = picked.pick.here ? siteHere(live.here, picked.pick) : picked.pick
   if ('problem' in site) return { text: quickNotStartedMessage(noProjectHere(picked.pick.host, picked.quick.key, site.problem)) }
-  if (!picked.ask) return { text: await launchQuick($, site, request) }
-  await $.state.set(quickOffer, { sessionId, request, site })
+  if (!picked.ask) return { text: await launchQuick($, site, request, hasPool(picked)) }
+  await $.state.set(quickOffer, { sessionId, request, site, ...pooledMark(picked) })
   const local = picked.candidates.find(candidate => candidate.here)
   const there = picked.candidates.find(candidate => candidate.host === site.host)
   return { lines: [quickMachineLine(site.host, there, local), ...(picked.askReason === undefined ? [] : [`${REASON_FIELD} ${picked.askReason}`])] }
@@ -1542,15 +1578,16 @@ export async function answerQuickOffer(
   const question = questions.find(each => each.question === picked?.question)
   if (!shown || picked === undefined || question === undefined || !isQuickQuestion(question, shown.site.host) || shown.sessionId !== (await $.session.id())) return undefined
   await $.state.set(quickOffer, null)
-  return labelsOf(startOnOption(shown.site.host)).includes(picked.answer) ? launchQuick($, shown.site, shown.request) : undefined
+  return labelsOf(startOnOption(shown.site.host)).includes(picked.answer) ? launchQuick($, shown.site, shown.request, shown.pooled === true) : undefined
 }
 
-async function launchQuick($: EngineInterface, site: LaunchSite, request: string): Promise<string> {
+async function launchQuick($: EngineInterface, site: LaunchSite, request: string, pooled: boolean): Promise<string> {
   const text = quickWorkMessage(request)
   const outcome: LaunchOutcome = { launched: false }
   try {
-    const launched = await launchPassed($, site, { title: quickTitle(request), text, pass: { message: text } }, outcome)
-    if ('thread' in launched) return withNote(quickStartedMessage(site.host, launched.thread), launched.note)
+    const { onAccount, note: accountNoted } = await launchAccount($, site, pooled)
+    const launched = await launchPassed($, onAccount, { title: quickTitle(request), text, pass: { message: text } }, outcome)
+    if ('thread' in launched) return withNote(withNote(quickStartedMessage(site.host, launched.thread), accountNoted), launched.note)
     if ('notSetUp' in launched) return quickNotStartedMessage(launched.notSetUp)
     return launched.unanswered ? quickUnansweredMessage(site.host, launched.error) : quickNotStartedMessage(`On ${site.host}, T3 answered: ${launched.error}`)
   } catch (error) {

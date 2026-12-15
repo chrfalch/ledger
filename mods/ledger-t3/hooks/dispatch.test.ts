@@ -87,7 +87,7 @@ const askDispatch = { tool: 'AskUserQuestion', questions: dispatchQuestions } as
 const goKid = (args = 'kid') => ({ tool: 'Skill', skill: 'ledger:go', args }) as const
 const LAUNCH = { environmentId: 'env-mini', projectId: 'p-mini', title: 'kid', modelSelection: { instanceId: 'claudeAgent', model: 'claude-opus-5-5' }, runtimeMode: 'full-access', message: startLineOf('kid@github.com/me/repo') }
 const launched = { threadId: 'thread-9', link: 't3://env-mini/thread-9' }
-const START_KID_ON_MINI = ['task', 'start', 'kid@github.com/me/repo', '--on', 'mini', '--runtime-mode', 'full-access', '--session', 'session-1', '--provider', 'claudeAgent', '--model', 'claude-opus-5-5', '--json']
+const START_KID_ON_MINI = ['task', 'start', 'kid@github.com/me/repo', '--on', 'mini', '--runtime-mode', 'full-access', '--session', 'session-1', '--default-provider', 'claudeAgent', '--model', 'claude-opus-5-5', '--json']
 const launchedKid = startLineLaunchedMessage(KID, 'mini', LAUNCH.message, launched.link)
 const UNPICKED = /only right after the operator picks/
 

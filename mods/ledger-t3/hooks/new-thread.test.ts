@@ -40,7 +40,7 @@ const pickedDesk = (ask: boolean, askReason?: string) =>
 
 const RELAYED = '/ledger:go kid@github.com/me/repo --here'
 const MODEL = { instanceId: 'claudeAgent', model: 'claude-opus-5-5' }
-const START = `task start kid@${REPO_KEY} --session session-1 --provider claudeAgent --model claude-opus-5-5 --json`
+const START = `task start kid@${REPO_KEY} --session session-1 --default-provider claudeAgent --model claude-opus-5-5 --json`
 const startedHere = done({ status: 'started', slug: 'kid', repo: REPO_KEY, host: 'desk', project: MAIN, thread: 'thread-9', start: 'S-1' })
 const startCalls = (w: ReturnType<typeof world>) => w.calls.filter(([command, action]) => command === 'task' && action === 'start')
 const MINI_LAUNCH = { environmentId: 'env-mini', projectId: 'p-mini', title: 'kid', modelSelection: MODEL, runtimeMode: 'full-access', message: startLineOf('kid@github.com/me/repo') }
@@ -424,14 +424,14 @@ test('R1: /ledger:go of a task here from a folder outside any repo starts it wit
       [`tree show ${KID_AT} --json`]: noChildren,
       [LIVE]: wroteLive,
       [`dispatch pick ${KID_AT} --json`]: pickedDesk(false),
-      [`task start ${KID_AT} --session session-1 --provider claudeAgent --model claude-opus-5-5 --json`]: done({ status: 'started', slug: 'kid', repo: REPO_KEY, host: 'desk', project: MAIN, thread: 'thread-9', start: 'S-1' }),
+      [`task start ${KID_AT} --session session-1 --default-provider claudeAgent --model claude-opus-5-5 --json`]: done({ status: 'started', slug: 'kid', repo: REPO_KEY, host: 'desk', project: MAIN, thread: 'thread-9', start: 'S-1' }),
     },
     { cwd: NOWHERE, machines: machines({ launch: launched }) },
   )
 
   const { text } = await $.command.run({ command: 'ledger:go', args: `${KID_AT} --new-thread` })
 
-  expect(w.calls.filter(([command, action]) => command === 'task' && action === 'start')).toEqual([['task', 'start', KID_AT, '--session', 'session-1', '--provider', 'claudeAgent', '--model', 'claude-opus-5-5', '--json']])
+  expect(w.calls.filter(([command, action]) => command === 'task' && action === 'start')).toEqual([['task', 'start', KID_AT, '--session', 'session-1', '--default-provider', 'claudeAgent', '--model', 'claude-opus-5-5', '--json']])
   expect(w.mcpCalls.filter(({ tool }) => tool === 't3_thread_launch')).toEqual([])
   expect(w.launches).toEqual([])
   expect(w.sends).toEqual([])
@@ -440,7 +440,7 @@ test('R1: /ledger:go of a task here from a folder outside any repo starts it wit
   expect(goCalls(w)).toEqual([])
 })
 
-const START_ON_MINI = `task start kid@${REPO_KEY} --on mini --runtime-mode full-access --session session-1 --provider claudeAgent --model claude-opus-5-5 --json`
+const START_ON_MINI = `task start kid@${REPO_KEY} --on mini --runtime-mode full-access --session session-1 --default-provider claudeAgent --model claude-opus-5-5 --json`
 
 test('a start here that ledger task start confirms ends the mark of an earlier launch of kid that T3 gave no answer to, so the next launch looks for no thread', plugins, async ($, on) => {
   const t3 = machines({ launch: launched, unansweredLaunch: { error: 'MCP error -32001: Request timed out', started: false }, titled: { 'env-mini': [] } })
