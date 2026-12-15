@@ -15,7 +15,7 @@ import { isRepoPath, knownRepos, knownReposText, reposNamed, repoList } from './
 import { badRequiresText, hostFit } from './requires.js';
 import { runClock, runEnv } from './run-io.js';
 import { hostProblem, readReposFolder, type RuntimeMode } from './settings.js';
-import { dropReservedBlock, dropStart, expireStart, holdsTask, isThisMachine, launchStart, markArrived, putBack, recordThread, RELAUNCH_MS, reserveStart, reserveStartWithChange, startResult, undoReservation, type StartT3, type StartTask } from './start-reservation.js';
+import { dropReservedBlock, dropStart, expireStart, holdsTask, isThisMachine, launchStart, markArrived, parentRunCaller, putBack, recordThread, RELAUNCH_MS, reserveStart, reserveStartWithChange, startResult, undoReservation, type StartT3, type StartTask } from './start-reservation.js';
 import type { LedgerStore } from './store.js';
 import { pullAfterMiss, pullForSession } from './sync.js';
 import * as t3Client from './t3-client.js';
@@ -89,6 +89,7 @@ export type ArriveResult = (Named & { status: 'arrived'; worktree?: string; pare
 
 /** How long an arrival pulls for a start id another machine may not have pushed yet, the pulls included. */
 const ARRIVAL_WAIT_MS = 30_000;
+const GO_FROM_PULL_MS = 15_000;
 const PULL_EVERY_MS = 1_000;
 
 const refused = (reason: string): Refused => ({ status: 'refused', reason });
@@ -618,7 +619,8 @@ function arriveAt(context: Context, task: Task, tasks: Task[], checkout: string,
   }
   // goTask writes it only when the task has none, so a resume or a re-run keeps the first.
   const by = (start.parent === undefined ? undefined : parseThreadAt(`${start.parent.thread}@${start.parent.environment}`)) ?? startedBy;
-  const gone = goTask(context, slug, { main: checkout, key }, { ...(session === undefined ? {} : { session }), ...(by === undefined ? {} : { startedBy: by }), pulled: true });
+  const arriving = { id: start.id, ...(thread === undefined ? {} : { thread }) };
+  const gone = goTask(context, slug, { main: checkout, key }, { ...(session === undefined ? {} : { session }), ...(by === undefined ? {} : { startedBy: by }), pulled: true, arriving });
   return { arrived: arrived({ status: 'arrived', slug, repo: key, worktree: gone.worktree }, `this session holds ${slug} now`), gone };
 }
 
@@ -656,7 +658,7 @@ export function arriveTask(context: Context, name: string, how: ArriveHow, { ses
     return isResult(repo) ? repo : resume(context, slug, repo.key, session, how.from);
   }
   const key = name.slice(at + 1);
-  const { store, paths, cwd } = context;
+  const { store, paths } = context;
   const pullWithin = pull ?? ((ms: number): void => pullForSession(paths, runClock().now().getTime() + ms));
   const id = how.start;
   const deadline = runClock().now().getTime() + ARRIVAL_WAIT_MS;
@@ -669,27 +671,39 @@ export function arriveTask(context: Context, name: string, how: ArriveHow, { ses
     if (found === undefined && left() > 0) pause(Math.min(PULL_EVERY_MS, left()));
   }
   const { task, tasks, start } = found;
-  if (start.state === 'arrived') return refused(`The start ${id} of ${slug} has arrived already.`);
-  if (!isLiveStart(start, runClock().now())) return refused(`The start ${id} of ${slug} expired at ${start.expires}. Start it again.`);
-  if (!isThisMachine(store, start.host)) return refused(`The start ${id} of ${slug} is reserved for ${start.host}, not for this machine.`);
+  return arriveOn(context, task, tasks, start, session).arrived;
+}
+
+/**
+ * Carries the start `start` of `task` on in this session, as arriveAt does, once it is live, reserved for this machine,
+ * and this session sits in this machine's checkout of the task's repo.
+ */
+function arriveOn(context: Context, task: Task, tasks: Task[], start: Start, session: string): Arrival {
+  const { store, paths, cwd } = context;
+  const { slug } = task;
+  const { id } = start;
+  const not = (reason: string): Arrival => ({ arrived: refused(reason) });
+  if (start.state === 'arrived') return not(`The start ${id} of ${slug} has arrived already.`);
+  if (!isLiveStart(start, runClock().now())) return not(`The start ${id} of ${slug} expired at ${start.expires}. Start it again.`);
+  if (!isThisMachine(store, start.host)) return not(`The start ${id} of ${slug} is reserved for ${start.host}, not for this machine.`);
   const elsewhere = activeElsewhere(store, task);
-  if (elsewhere !== undefined) return refused(elsewhere);
+  if (elsewhere !== undefined) return not(elsewhere);
   const taskKey = keyOf(task);
   const cwdMain = mainCheckout(cwd);
   const known = checkoutOf(store, tasks, taskKey, task.main);
   const reserved = known === undefined ? requestedCloneFolder(context, id, taskKey) : undefined;
-  if (typeof reserved === 'object') return refused(`The start ${id} of ${slug} asked this machine to clone ${taskKey} into its repos folder, and that folder cannot be read: ${reserved.problem}`);
+  if (typeof reserved === 'object') return not(`The start ${id} of ${slug} asked this machine to clone ${taskKey} into its repos folder, and that folder cannot be read: ${reserved.problem}`);
   if (reserved !== undefined && (cwdMain === undefined || !samePath(cwdMain, reserved))) {
-    return refused(`This session runs in ${cwd}, outside ${reserved}, the folder the start ${id} asked this machine to clone ${taskKey} into, so it cannot carry ${slug} on.`);
+    return not(`This session runs in ${cwd}, outside ${reserved}, the folder the start ${id} asked this machine to clone ${taskKey} into, so it cannot carry ${slug} on.`);
   }
   // A start that knew no checkout here cloned one and opened this thread in it.
   const clone = known === undefined && isCheckoutOf(cwdMain, storedRepo(store, tasks, taskKey).keys) ? cwdMain : undefined;
   const checkout = known ?? clone;
-  if (checkout === undefined) return refused(`This machine has no checkout of ${taskKey}, so ${slug} cannot start here.`);
-  if (cwdMain === undefined || !samePath(cwdMain, checkout)) return refused(`This session runs in ${cwd}, outside ${checkout}, this machine's checkout of ${taskKey}, so it cannot carry ${slug} on.`);
-  const { arrived } = arriveAt(context, task, tasks, checkout, start, session);
-  if (clone !== undefined && arrived.status === 'arrived') addRepoToThisHost(store, paths.home, findTasks(store), [taskKey, clone]);
-  return arrived;
+  if (checkout === undefined) return not(`This machine has no checkout of ${taskKey}, so ${slug} cannot start here.`);
+  if (cwdMain === undefined || !samePath(cwdMain, checkout)) return not(`This session runs in ${cwd}, outside ${checkout}, this machine's checkout of ${taskKey}, so it cannot carry ${slug} on.`);
+  const arrival = arriveAt(context, task, tasks, checkout, start, session);
+  if (clone !== undefined && arrival.arrived.status === 'arrived') addRepoToThisHost(store, paths.home, findTasks(store), [taskKey, clone]);
+  return arrival;
 }
 
 /** `dropped`: the start `start` was the caller's relayed start, still reserved, which is gone now; else nothing changed. */
@@ -776,7 +790,8 @@ function resume(context: Context, slug: string, key: string, session: string, fr
   return { status: 'arrived', slug, repo: keyOf(task), ...(task.worktree === undefined ? {} : { worktree: task.worktree }) };
 }
 
-export type GoStartOptions = { session?: string; takeOver?: boolean; from?: Required<T3Thread> };
+/** `pull` pulls the store within the milliseconds it is given, before a go --from decides; tests give a fake. */
+export type GoStartOptions = { session?: string; takeOver?: boolean; from?: Required<T3Thread>; pull?: (ms: number) => void };
 
 /** What `ledger go` gives: what goTask did, in this session, or a thread that opened or is opening for the task. */
 export type GoStarted = (GoResult & { status?: 'in-place'; start?: string }) | Extract<StartResult, { status: 'started' | 'starting' }>;
@@ -792,22 +807,42 @@ export const isGoResult = (result: GoStarted): result is Extract<GoStarted, GoRe
  * through startTask of `<slug>@<key>`, a parent's first ready child included: in place it gives what goTask did, a
  * thread it gives as startTask does, a question exits 6, and a refusal exits 1 with its reason.
  */
-export function goStart(context: Context, slug: string, repo: GoRepo | undefined, { session: given, takeOver = false, from }: GoStartOptions = {}, t3: StartTaskT3 = t3Client): GoStarted {
+export function goStart(context: Context, slug: string, repo: GoRepo | undefined, { session: given, takeOver = false, from, pull }: GoStartOptions = {}, t3: StartTaskT3 = t3Client): GoStarted {
   const session = knownSession(given);
   const options = { ...(session === undefined ? {} : { session }), takeOver, ...(from === undefined ? {} : { startedBy: from }) };
   if (session === undefined && ownThread() === undefined) return goTask(context, slug, repo, options);
+  if (from !== undefined && ownThread() !== undefined) {
+    // The parent run pushed its start before it launched this thread, maybe on another machine whose store lacks it yet;
+    // a go that reserved anew would lose that start's merge and wait for it.
+    const pullWithin = pull ?? ((ms: number): void => pullForSession(context.paths, runClock().now().getTime() + ms));
+    pullWithin(GO_FROM_PULL_MS);
+  }
   const pick = goPick(goContext(context, session), slug, repo);
   const { found, tasks, chain, target, movedFrom } = pick;
   const { claim } = found.ledger.location;
   const held = claim !== undefined && (claim.session === session || liveClaim(claim, claimClock(context.paths.home)) !== undefined);
   const resumes = found.place === 'active' && (takeOver || held);
   if (resumes || movedFrom !== undefined || namedChildren(found, tasks).length > 0) return goPicked(context, pick, options);
+  // Arrives on the start of `task` that the parent run in `from` reserved for this thread, when there is one.
+  const arrival = (task: Task, all: Task[]): GoStarted | undefined => {
+    const launched = from === undefined ? undefined : launchedFor(context, task, from);
+    if (launched === undefined || session === undefined) return undefined;
+    const { arrived, gone } = arriveOn(context, task, all, launched, session);
+    if (arrived.status === 'refused') return fail(arrived.reason);
+    return gone === undefined ? fail(`${task.slug} arrived with no worktree.`) : { ...gone, ...(chain.length === 0 ? {} : { chain }), status: 'in-place', start: launched.id };
+  };
+  const arrived = arrival(found, tasks);
+  if (arrived !== undefined) return arrived;
   const { result, gone } = start(context, { name: `${target.slug}@${keyOf(found)}` }, { ...(session === undefined ? {} : { session }), ...(from === undefined ? {} : { startedBy: from }) }, t3);
   switch (result.status) {
     case 'in-place':
       return gone === undefined ? fail(`${target.slug} went on in place with no worktree.`) : { ...gone, ...(chain.length === 0 ? {} : { chain }), status: 'in-place', start: result.start };
+    case 'starting': {
+      // A sync of another process may have brought the parent run's start after the match above: it is the start under way.
+      const now = taskOfKey(context.store, found.slug, keyOf(found));
+      return (now.task === undefined ? undefined : arrival(now.task, now.tasks)) ?? result;
+    }
     case 'started':
-    case 'starting':
       return result;
     case 'requested':
     case 'relay':
@@ -817,6 +852,21 @@ export function goStart(context: Context, slug: string, repo: GoRepo | undefined
     case 'refused':
       return fail(result.reason);
   }
+}
+
+/**
+ * The start of `task` that the parent run in the thread `from` reserved (`ledger task reserve`) before it launched this
+ * thread, on which this go arrives, where any other start waits for it. Only a T3 thread other than the parent's own
+ * arrives, on a start whose caller is that parent run and whose parent link is `from`; once the start names a thread,
+ * only that thread does.
+ */
+function launchedFor(context: Context, task: Task, from: Required<T3Thread>): Start | undefined {
+  const thread = ownThread();
+  const { start } = task.ledger.location;
+  if (thread === undefined || thread === from.thread || start === undefined || start.caller !== parentRunCaller(from.thread)) return undefined;
+  if (start.parent?.thread !== from.thread || start.parent.environment !== from.environment) return undefined;
+  if (start.thread !== undefined && start.thread !== thread) return undefined;
+  return holdsTask(start, startResult(context, start), runClock().now()) ? start : undefined;
 }
 
 /**

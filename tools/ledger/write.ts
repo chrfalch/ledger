@@ -25,7 +25,7 @@ import {
 import { fail, Failure, needsOperator } from './failure.js';
 import { exists, isFolder, readText, writeAtomic } from './files.js';
 import { clonedText, installPackages, type PackagesRestored } from './install.js';
-import { findSection, isNewSlug, isPlaceholder, isReadableSlug, openingFence, isRepoKeyShape, parseDependencies, parseLedger, serializeLedger, showDependencies, type Child, type ChildMark, type Claim, type Dependency, type Location, type Status, type StatusValue, type TaskRef } from './format.js';
+import { findSection, isNewSlug, isPlaceholder, isReadableSlug, openingFence, isRepoKeyShape, parseDependencies, parseLedger, serializeLedger, showDependencies, startBlock, type Child, type ChildMark, type Claim, type Dependency, type Location, type Status, type StatusValue, type TaskRef } from './format.js';
 import {
   addWorktree,
   branchExists,
@@ -552,9 +552,10 @@ function hereTask(context: Context, given: string | undefined, { goal, refs, kin
 /**
  * Starts the backlog task `slug` in the checkout `main` of its repo, filed under `repo`: the repo's key, or an old key
  * that is an alias of it. Filed under that key, it is a task of this repo whatever its `- main:` line names, also when
- * it has none, as a task written by repo key has none. Exit 2 for no backlog task.
+ * it has none, as a task written by repo key has none. Exit 2 for no backlog task. The backlog ledger goes only as it
+ * was read, or, for `arriving`, with the thread its start's launch recorded on it since (threadRecordedOn).
  */
-function promote(context: Context, slug: string, main: string, repo: string): Started {
+function promote(context: Context, slug: string, main: string, repo: string, arriving?: Arriving): Started {
   const { store } = context;
   const backlog = store.backlog.read(repo, slug) ?? fail(withHint(store, `No backlog task ${slug} for the repo at ${main}.`), 2);
   const { text } = backlog;
@@ -569,12 +570,27 @@ function promote(context: Context, slug: string, main: string, repo: string): St
     ({ worktree, branch, base: from }) => fillLedger(text, { slug, worktree, branch, base: from }),
     () => {
       // A throw here makes startWorktree remove the new active record, worktree and branch, so the task stays one backlog ledger.
-      if (!store.backlog.remove(backlog.repo, backlog.name, text)) {
+      if (store.backlog.remove(backlog.repo, backlog.name, text)) return;
+      const now = store.backlog.read(backlog.repo, backlog.name)?.text;
+      const recorded = arriving !== undefined && now !== undefined && threadRecordedOn(text, now, arriving);
+      if (!recorded || !store.backlog.remove(backlog.repo, backlog.name, now)) {
         fail(`Another command changed the backlog ledger ${backlog.location} while ${slug} was being started. Nothing was started. Run ledger go ${slug} again.`);
       }
     },
   );
   return started;
+}
+
+/**
+ * Whether the backlog ledger `now` is `read` but for the thread `arriving` runs in, which the launch of the start it
+ * carries on recorded since (recordOwnThread, recordStartThread): that start, launched in that thread. So the arrival
+ * goes on as it would have on `now`, and markArrived names that same thread. Any other change, or another thread, is not.
+ */
+function threadRecordedOn(read: string, now: string, { id, thread }: Arriving): boolean {
+  const before = parseLedger(read).location.start;
+  if (thread === undefined || before?.id !== id) return false;
+  const recorded = startBlock({ ...before, state: 'launched', thread });
+  return isDeepStrictEqual(parseLedger(now).location.start, recorded) && setLocationBullet(read, 'start', undefined) === setLocationBullet(now, 'start', undefined);
 }
 
 /**
@@ -679,8 +695,14 @@ function notGoneHere({ paths, store }: Context, task: Task): string {
   return notOnThisMachine(task);
 }
 
-/** `pulled` says this go pulled the store already, as for the clone of another repo it goes on in: a go pulls once at most. */
-type GoOptions = { session?: string; takeOver?: boolean; startedBy?: Required<T3Thread>; pulled?: boolean };
+/** The start `id` an arrival carries on (start-task.ts, arriveAt), and the T3 thread it arrives in, if any. */
+export type Arriving = { id: string; thread?: string };
+
+/**
+ * `pulled` says this go pulled the store already, as for the clone of another repo it goes on in: a go pulls once at most.
+ * `arriving` is the start an arrival carries on, which its launch may record a thread on while the go makes the worktree.
+ */
+type GoOptions = { session?: string; takeOver?: boolean; startedBy?: Required<T3Thread>; pulled?: boolean; arriving?: Arriving };
 
 /**
  * Exits 6 when this machine fails a requirement of the task `slug` (D86), by the Xcode versions it has now, as its
@@ -833,7 +855,7 @@ export function goTask(context: Context, slug: string, repo: GoRepo | undefined,
 }
 
 /** goTask for the task goPick picked, so that a caller that picked it already does not pick, or clone, again. */
-export function goPicked(context: Context, { chain, found, tasks, repoOfNamed, repo, target, movedFrom }: GoPick, { session, takeOver = false, startedBy }: Omit<GoOptions, 'pulled'> = {}): GoResult {
+export function goPicked(context: Context, { chain, found, tasks, repoOfNamed, repo, target, movedFrom }: GoPick, { session, takeOver = false, startedBy, arriving }: Omit<GoOptions, 'pulled'> = {}): GoResult {
   const { cwd, store } = context;
   if (found.place === 'backlog' || movedFrom !== undefined) {
     const left = repo?.cloned === undefined ? undefined : `The clone ${repo.main} stays, and no worktree was made.`;
@@ -851,7 +873,7 @@ export function goPicked(context: Context, { chain, found, tasks, repoOfNamed, r
       ? { ledger: found.file, worktree: arrived.worktree, branch: arrived.branch, promoted: false }
       : found.place === 'active' && found.worktree !== undefined
         ? { ledger: found.file, worktree: found.worktree, ...(found.branch === undefined ? {} : { branch: found.branch }), promoted: false }
-        : { ...promote(context, target.slug, target.main, found.repo), promoted: true };
+        : { ...promote(context, target.slug, target.main, found.repo, arriving), promoted: true };
   const record = place.promoted ? { repo: repoKey(target.main), name: target.slug } : found;
   const { tookOverFrom } =
     arrived ?? (claimFor === undefined ? {} : claimLedger(context, { slug: target.slug, file: place.ledger, repo: record.repo, name: record.name }, claimFor, { takeOver }));
@@ -1634,10 +1656,22 @@ export function launchedChildren(parent: Task, now: Date): Set<string> {
 }
 
 /**
+ * Whether a parent of `task`, of the checkout `main`, notes a launch of it within LAUNCH_HOLDS_MS: its own parent, or any
+ * above it, as a parent run notes each child it launches in the parent it runs, however deep the child.
+ */
+export function isLaunchNoted(tasks: Task[], task: Task, main: string, now: Date, mainHere: MainHere = asWritten): boolean {
+  return ancestors(tasks, { task, ref: { slug: task.slug, main } }, mainHere).some((ref) => {
+    const parent = findNamed(tasks, ref).find(({ place }) => place !== 'archive');
+    return parent !== undefined && launchedChildren(parent, now).has(task.slug);
+  });
+}
+
+/**
  * `ledger tree run <parent>`. Run in a T3 thread, it records that thread, its environment and the main checkout in the
  * parent's Location, so that a retired child wakes this thread. Its running children, by order, are those started and
- * not done, and the ready ones a launched note of the last hour names or a start reservation holds, which run before
- * they claim their task; it gives the other ready children, as `ledger tree ready` finds them, that "fleetParallel"
+ * not done, and the ready ones a launched note of the last hour in any parent of theirs names (isLaunchNoted) or a start
+ * reservation holds, which run before they claim their task; it gives the other ready children, as `ledger tree ready`
+ * finds them, that "fleetParallel"
  * leaves room for beside those. A task with no child is no parent, and fails with the code not-a-parent; a slug no
  * ledger of the repo has fails with the code no-such-task, so that a caller can tell a new task from one that is no
  * parent.
@@ -1656,7 +1690,14 @@ export function treeRun(context: Context, parentName: string): TreeRun {
   }
   const childOf = (chain: Ref[]): Task | undefined => locateChild(tasks, chain[chain.length - 1], chain[chain.length - 2]);
   const now = runClock().now();
+  const mainHere = mainsHere(context.store, tasks, checkoutsOf(context.cwd, ref.main));
   const launched = launchedChildren(task, now);
+  // A run of a parent above this one or below it notes the child's launch in that parent, not in this one.
+  const isLaunched = (chain: Ref[]): boolean => {
+    const { slug, main } = chain[chain.length - 1];
+    const child = childOf(chain);
+    return launched.has(slug) || (child !== undefined && isLaunchNoted(tasks, child, main, now, mainHere));
+  };
   // Read as reserveStart reads it, so a start that its target released early with an expired result is to start again.
   const isReserved = (child: Task | undefined): boolean => {
     const start = child?.ledger.location.start;
@@ -1669,10 +1710,10 @@ export function treeRun(context: Context, parentName: string): TreeRun {
   const takeStarted = (): void => {
     for (const chain of walk.running.splice(0)) if (!isDone(childOf(chain))) running.push(chain[chain.length - 1].slug);
   };
-  for (const chain of startable(tasks, { task, ref }, walk, [ref], repoKey, mainsHere(context.store, tasks, checkoutsOf(context.cwd, ref.main)))) {
+  for (const chain of startable(tasks, { task, ref }, walk, [ref], repoKey, mainHere)) {
     takeStarted();
     const { slug } = chain[chain.length - 1];
-    if (launched.has(slug) || isReserved(childOf(chain))) running.push(slug);
+    if (isLaunched(chain) || isReserved(childOf(chain))) running.push(slug);
     else ready.push(chain);
   }
   takeStarted();

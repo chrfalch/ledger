@@ -5,6 +5,8 @@ import { hostname } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { reserveLaunch } from '../tools/ledger/child-launch.js';
+import { setLocationBullet } from '../tools/ledger/edit.js';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { parseLedger, parseStart, startText, type Start } from '../tools/ledger/format.js';
 import { gitStore } from '../tools/ledger/git-store.js';
@@ -15,7 +17,8 @@ import { mergeRecords } from '../tools/ledger/record-merge.js';
 import { parseRecord, readRecordJson, recordJson, renderRecord, type TaskRecord } from '../tools/ledger/record.js';
 import { Collected, inRun } from '../tools/ledger/run-io.js';
 import { sqliteStore } from '../tools/ledger/sqlite-store.js';
-import { dropStart, launchStart, limitStartSyncForTests, markArrived, RELAUNCH_MS, reserveStart, type Launch, type Reservation, type StartT3, type StartTask } from '../tools/ledger/start-reservation.js';
+import { dropStart, holdsTask, launchStart, limitStartSyncForTests, markArrived, markLaunching, recordStartThread, RELAUNCH_MS, reserveStart, type Launch, type Reservation, type StartT3, type StartTask } from '../tools/ledger/start-reservation.js';
+import { startTask } from '../tools/ledger/start-task.js';
 import type { Change, LedgerStore } from '../tools/ledger/store.js';
 import { startMarker } from '../tools/ledger/t3-client.js';
 import { allowRemoteForTests, syncLedgers } from '../tools/ledger/sync.js';
@@ -1144,4 +1147,85 @@ test('a restart with another project or message than its attempt logged, and no 
     assert.equal(t3.starts, 1, JSON.stringify(changed));
     assert.equal(storedStart(side, task)?.state, 'launching', 'it stays launching for a later start to resolve');
   }
+});
+
+// -------------------------------------------------------------------------------- a parent run's launch, git storage
+
+test('git store: a parent run\'s launching state is pushed before its launch, so another machine that pulls sees it launching', async (t) => {
+  const { bare, a } = await twoMachines(t);
+  const mine = reserved(reserve(a, GIT_TASK, 'caller-a'));
+
+  const marked = within(a, (context) => markLaunching(context, GIT_TASK, mine));
+
+  assert.deepEqual(marked, { kind: 'launching' });
+  assert.equal(remoteStart(bare)?.state, 'launching');
+});
+
+test('git store: a parent run\'s launching state that cannot be pushed launches nothing, and drops the start', async (t) => {
+  const { bare, a } = await twoMachines(t);
+  const mine = reserved(reserve(a, GIT_TASK, 'caller-a'));
+  renameSync(bare, `${bare}-away`);
+
+  const marked = within(a, (context) => markLaunching(context, GIT_TASK, mine));
+
+  assert.equal(marked.kind, 'refused', JSON.stringify(marked));
+  assert.equal(storedStart(a, GIT_TASK), undefined);
+});
+
+test('git store: a parent run\'s reservation that the merge turns into a takeover of an expired start that may have opened a thread is refused, and holds the task no longer', async (t) => {
+  const { bare, a, b } = await twoMachines(t);
+  const write = (side: Side, name: string, value: string): void =>
+    within(side, ({ store }) => assert.ok(store.backlog.update(APP_KEY, 'fix-login', (text) => setLocationBullet(text, name, value) ?? assert.fail('no ## Location'))));
+  write(a, 'parent', 'epic');
+  pull(a);
+  pull(b);
+  const now = a.clock.now().getTime();
+  const earlier: Start = { id: 'Old-1', state: 'launching', host: 'far-away', caller: 'caller-a', since: new Date(now - 20 * MINUTE).toISOString(), expires: new Date(now - MINUTE).toISOString() };
+  write(a, 'start', startText(earlier));
+  pull(a);
+
+  const answer = within({ ...b, env: { ...b.env, T3CODE_THREAD_ID: 'thread-epic' } }, (context) => reserveLaunch(context, `fix-login@${APP_KEY}`, { host: 'mini-b', from: 'thread-epic@env-epic' }));
+
+  assert.equal(answer.status, 'refused', JSON.stringify(answer));
+  assert.match((answer as { reason: string }).reason, /Old-1/);
+  const remote = remoteStart(bare);
+  assert.equal(remote?.id, 'Old-1');
+  assert.equal(remote !== undefined && holdsTask(remote, undefined, b.clock.now()), false, JSON.stringify(remote));
+});
+
+test('git store: a parent run\'s own live start that a merge moved on, as another machine recorded its thread, is that run\'s own: nothing launches, and the merged start stays', async (t) => {
+  const { bare, a, b } = await twoMachines(t);
+  within(a, ({ store }) => assert.ok(store.backlog.update(APP_KEY, 'fix-login', (text) => setLocationBullet(text, 'parent', 'epic') ?? assert.fail('no ## Location'))));
+  pull(a);
+  pull(b);
+  const inParent: Side = { ...b, env: { ...b.env, T3CODE_THREAD_ID: 'thread-epic' } };
+  const reserveOnB = () => within(inParent, (context) => reserveLaunch(context, `fix-login@${APP_KEY}`, { host: 'mini-a', from: 'thread-epic@env-epic' }));
+  const first = reserveOnB();
+  assert.equal(first.status, 'reserved', JSON.stringify(first));
+  pull(a);
+  assert.ok(within(a, (context) => recordStartThread(context, GIT_TASK, (first as { start: string }).start, 'thread-c1')));
+  pull(a);
+
+  const again = reserveOnB();
+
+  assert.deepEqual(again, { status: 'starting', host: 'mini-a', own: true });
+  for (const merged of [remoteStart(bare), storedStart(b, GIT_TASK)]) assert.deepEqual([merged?.state, merged?.thread], ['launched', 'thread-c1'], JSON.stringify(merged));
+});
+
+test('git store: a start on another machine from a clone that has not pulled a parent run\'s start of the child, as the hook makes one for a child that clone picked, loses that start\'s merge: it is starting, and the parent run\'s start stays', async (t) => {
+  const { bare, a, b } = await twoMachines(t);
+  within(a, ({ store }) => assert.ok(store.backlog.update(APP_KEY, 'fix-login', (text) => setLocationBullet(text, 'parent', 'epic') ?? assert.fail('no ## Location'))));
+  pull(a);
+  pull(b);
+  const reserved = within({ ...a, env: { ...a.env, T3CODE_THREAD_ID: 'thread-epic' } }, (context) => reserveLaunch(context, `fix-login@${APP_KEY}`, { host: 'mini-a', from: 'thread-epic@env-epic' }));
+  assert.equal(reserved.status, 'reserved', JSON.stringify(reserved));
+  within(b, ({ store }) => store.hosts.write({ host: 'host-c', claims: [], repos: { [APP_KEY]: '/Users/c/repos/app' }, reposFolder: '/Users/c/repos', writtenAt: b.clock.now().toISOString() }));
+  assert.equal(storedStart(b, GIT_TASK), undefined, 'b has not pulled the parent run\'s start, so its dispatch pick finds the child free');
+  const t3 = { ...fakeT3(), sendMessage: () => assert.fail('a start on another machine sends no message') };
+
+  const started = within({ ...b, env: { ...b.env, T3CODE_THREAD_ID: 'thread-b' } }, (context) => startTask(context, { name: `fix-login@${APP_KEY}` }, { on: 'host-c' }, t3));
+
+  assert.deepEqual(started, { status: 'starting', slug: 'fix-login', repo: APP_KEY, host: 'mini-a' });
+  assert.equal(remoteStart(bare)?.id, (reserved as { start: string }).start);
+  assert.deepEqual(t3.calls.started, []);
 });

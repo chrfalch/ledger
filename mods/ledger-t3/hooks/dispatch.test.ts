@@ -2546,10 +2546,19 @@ test('after a launch with dispatch.auto that T3 gave no answer to, the next /led
   expect(w.launches).toEqual([LAUNCH])
 })
 
+/** `ledger dispatch pick kid` while a start under way, or a launch its parent notes, holds kid, as `reason` says. */
+const underWay = (reason: string) => done({ pick: null, reason, underWay: true, task: KID })
+const HELD_ON_MINI = 'kid has a start under way on mini, so no machine is picked for another start.'
+/** `ledger dispatch pick kid --move` for kid in the backlog. */
+const IN_BACKLOG = done({ pick: null, reason: 'kid is in the backlog, so it has no worktree to move. ledger dispatch pick kid picks a machine to start it on.' })
+
 test('after the operator\'s /ledger:go kid --on mini that T3 gave no answer to, the same --on finds its thread on mini and launches no second one', plugins, async ($, on) => {
   const w = unansweredLaunchWorld(on, { started: true, pick: pickedWith({ ask: true }) })
 
   const first = await $.command.run({ command: 'ledger:go', args: 'kid --on mini' })
+  // As the ledger answers while the start the first `ledger task start --on mini` reserved holds kid.
+  w.reply(PICK, underWay(HELD_ON_MINI))
+  w.reply(MOVE_PICK, IN_BACKLOG)
   const later = await $.command.run({ command: 'ledger:go', args: 'kid --on mini' })
 
   expect(first.text).toMatch(MAY_HAVE_OPENED)
@@ -2557,6 +2566,23 @@ test('after the operator\'s /ledger:go kid --on mini that T3 gave no answer to, 
   expect(later.text).toContain(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), STARTED_KID.link))
   expect(w.launches).toEqual([LAUNCH])
 })
+
+for (const [held, reason] of [
+  ['a start under way', 'kid has a start under way on desk, so no machine is picked for another start.'],
+  ['a launch its parent notes', 'kid was launched in a thread of its own less than an hour ago, as its parent notes, and that thread has not claimed it yet, so no machine is picked for another start.'],
+] as const) {
+  test(`the operator's /ledger:go kid --on mini while ${held} holds kid says why, tries no move, and launches nothing`, plugins, async ($, on) => {
+    const w = world(on, { [SESSION]: session(CWD, task('epic')), [LIVE]: wroteLive, [PICK]: underWay(reason), [MOVE_PICK]: IN_BACKLOG }, { cwd: CWD, machines: machines({ launch: launched }) })
+
+    const { text } = await $.command.run({ command: 'ledger:go', args: 'kid --on mini' })
+
+    expect(text).toContain(reason)
+    expect(text).not.toContain('was not moved')
+    expect(pickCalls(w)).toEqual([pickArgv])
+    expect(w.launches).toEqual([])
+    expect(goCalls(w)).toEqual([])
+  })
+}
 
 test('a mark an older version wrote, which names no launched text, still finds its thread on mini, and says the thread runs the relayed /ledger:go', plugins, async ($, on) => {
   const older = { 'kid@github.com/me/repo': { host: 'mini', environmentId: 'env-mini', projectId: 'p-mini', title: 'kid' } }

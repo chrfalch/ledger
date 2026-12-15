@@ -29,6 +29,18 @@ export const done = (fields: object): Reply => ran(0, JSON.stringify({ ok: true,
 
 export const refused = (error: string, exitCode = 1): Reply => ran(exitCode, JSON.stringify({ ok: false, error }, null, 2))
 
+/**
+ * What `ledger task reserve` answers when a test gives no reply of its own: a fresh start of the host `--host` names, a
+ * thread recorded on it, or the start dropped. A parent run makes these calls around each launch of a child.
+ */
+function reserveReply(args: string[]): Reply | undefined {
+  if (args[0] !== 'task' || args[1] !== 'reserve') return undefined
+  if (args.includes('--thread')) return done({ recorded: true })
+  if (args.includes('--drop')) return done({ dropped: true })
+  if (args.includes('--parent')) return done({})
+  return done({ status: 'reserved', start: 'start-1', host: args[args.indexOf('--host') + 1] })
+}
+
 export const MAIN = '/repo'
 
 /** The start id each default `ledger task start --on` reply reserves. */
@@ -195,6 +207,11 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
       const answer: { status?: string; slug?: string; repo?: string } = go.exitCode === 0 ? JSON.parse(go.stdout) : {}
       return answer.status === 'started' && answer.slug !== undefined && answer.repo !== undefined ? { slug: answer.slug, repo: answer.repo } : undefined
     }
+    /** What the ledger mod says of a go that found another start of the task under way (threadStartMessage). */
+    const underWay = (go: Ran): string | undefined => {
+      const answer: { status?: string; slug?: string; repo?: string; host?: string } = go.exitCode === 0 ? JSON.parse(go.stdout) : {}
+      return answer.status === 'starting' ? `Another start of ${answer.slug}@${answer.repo} is under way on ${answer.host}, so nothing new started. This session stays as it is and claimed nothing.` : undefined
+    }
 
     on('command.run', { command: 'ledger:go' }, async ($, e, next) => {
       const { target, takeOver, newThread } = goTarget(e.args)
@@ -225,6 +242,8 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
         await $.state.set({ plugin: 'ledger', key: 'goStart' }, { phase: 'handedOff', sessionId, target, ...handed })
         return { text: `Started ${handed.slug}@${handed.repo} in a new T3 thread.` }
       }
+      const starting = underWay(go)
+      if (starting !== undefined) return { text: starting }
       if (isStarted(go)) await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'go', slug: target, sessionId, ...typed, ...repoOf(lookup) })
       else if (go.exitCode === 2) await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'go', slug: target, sessionId, ...typed, isNew: true, main: '/repo' })
       else return { text: `Could not start task ${target}.` }
@@ -476,7 +495,7 @@ export function world(
     calls.push(args)
     timeouts[args.join(' ')] = e.init?.timeoutMs
     const liveFallback = args.length === 4 && args[0] === 'dispatch' && args[1] === 'live' && args[3] === '--json' ? replies['dispatch live *'] : undefined
-    const reply = replies[args.join(' ')] ?? liveFallback ?? remoteStartReply(args, setups) ?? { deny: `no reply for: ledger ${args.join(' ')}` }
+    const reply = replies[args.join(' ')] ?? liveFallback ?? remoteStartReply(args, setups) ?? reserveReply(args) ?? { deny: `no reply for: ledger ${args.join(' ')}` }
     if (args[0] === 'dispatch' && args[1] === 'pick') for (const [host, setup] of pickedSetups(reply)) setups.set(host, setup)
     const held = holds.get(args.join(' '))
     holds.delete(args.join(' '))

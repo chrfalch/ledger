@@ -118,7 +118,7 @@ import { addRepoToThisHost, checkThisHostServeHub, setThisHostServeHub, setThisH
 import { sqliteFile } from './sqlite-store.js';
 import { Collected, inRun, runActivity, runClock, runConsole, runEnv } from './run-io.js';
 import { DEFAULT_PORT, hubPortHolder, serve } from './serve.js';
-import { isReleasedStart } from './start-reservation.js';
+import { holdsTask, isReleasedStart, startResult } from './start-reservation.js';
 import { knownReposText, oneRepoNamed, underHome } from './repo-name.js';
 import { byCodeUnit, forgetCreatedCopies, keyAndAliases, type LedgerStore } from './store.js';
 import { initSync, pullAfterMiss, pullLedgers, syncInBackground, syncLedgers } from './sync.js';
@@ -137,6 +137,7 @@ import {
   type PruneReport,
 } from './worktrees.js';
 import { archivedTasks, checkoutHere, checkoutsOf, childrenOf, dependenciesOf, findNamedOfOneRepo, findTasks, isCheckoutOf, keyOf, mainsHere, movedHere, namedChildren, orderedChildren, parentProgress, recordedCheckout, retiredCopies, storedCheckout, storedLiveTasks, storedRepo, storedRepoOf, taskRef, taskRefByKey, theTask, type Task } from './tasks.js';
+import { childReservationText, dropLaunch, launchParent, recordLaunch, reserveLaunch } from './child-launch.js';
 import { arriveResultText, arriveTask, droppedStartText, dropReservedStart, goContext, goStart, isGoResult, startResultText, startTask, type StartTarget } from './start-task.js';
 import { archiveView, formatStartWait, formatWait, listView, parentView, writtenBranch, type ArchiveRow, type Wait } from './views.js';
 import {
@@ -153,6 +154,7 @@ import {
   editText,
   goTarget,
   goText,
+  isLaunchNoted,
   launchedChildren,
   markMergedDone,
   orderChildren,
@@ -919,6 +921,31 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       if ((start === undefined) === !resume) fail('ledger task arrive takes one of --start <id> and --resume.', 2);
       if (start !== undefined && from !== undefined) fail('--from goes with --resume only.', 2);
       show(arriveTask(context, name, start === undefined ? { resume: true, ...(from === undefined ? {} : { from }) } : { start }, { session }), arriveResultText);
+    });
+  taskGroup
+    .command('reserve', { hidden: true })
+    .description(
+      "Reserve a backlog child for a parent run before the run's hook launches the child's thread, as ledger task start reserves a start it launches itself: --host <host> --from <thread>@<environment> reserves it for the parent run in that thread, launching on <host>, with the parent link that the launched thread's ledger go --from arrives on. Then --thread <id> --from <thread>@<environment> records the thread that launch opened on that run's start and gives the parent to note the launch in; --drop --from <thread>@<environment> drops that run's start of a launch that opened no thread; --parent only gives the parent.",
+    )
+    .argument('<task>', '<slug>@<key>: the child, and the key of its repo')
+    .option('--host <host>', 'the machine the launch opens the thread on')
+    .option('--from <thread>@<environment>', "the parent run's T3 thread and its environment, as the launched ledger go --from names them; --host, --thread and --drop need it")
+    .option('--thread <id>', 'record the thread the launch opened')
+    .option('--drop', 'drop the start of a launch that opened no thread')
+    .option('--parent', 'give the parent to note a launch in, and change nothing')
+    .addOption(sessionOption())
+    .option('--json', 'print one JSON object: {"ok":true,...}; with --host "status" reserved with start and host, starting with the host of the start under way, or with "noted" for a launch a parent of it notes, or refused with reason; with --thread "recorded", the "reason" when a start of this parent run did not take the thread, and the "parent"; with --drop "dropped"; with --parent the "parent"')
+    .action((name: string, { host, from, thread, drop = false, parent = false }: { host?: string; from?: string; thread?: string; drop?: boolean; parent?: boolean }) => {
+      if ([host !== undefined, thread !== undefined, drop, parent].filter(Boolean).length !== 1) fail('ledger task reserve takes one of --host <host>, --thread <id>, --drop and --parent.', 2);
+      if (parent) {
+        if (from !== undefined) fail('--parent changes nothing, so it takes no --from.', 2);
+        return show(launchParent(context, name), (found) => found.parent ?? 'no parent');
+      }
+      // Named, not read from this process's thread or session, so a missing caller fails instead of matching no start.
+      const run = from ?? fail("ledger task reserve --host, --thread and --drop need --from <thread>@<environment>, the parent run's thread.", 2);
+      if (host !== undefined) return show(reserveLaunch(context, name, { host, from: run }), childReservationText);
+      if (thread !== undefined) return show(recordLaunch(context, name, { thread, from: run }), ({ recorded }) => (recorded ? `recorded ${thread}` : 'not recorded'));
+      show(dropLaunch(context, name, { from: run }), ({ dropped }) => (dropped ? 'dropped' : 'not dropped'));
     });
   taskGroup
     .command('claim')
@@ -1970,10 +1997,18 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       // A retired task has no live ledger, so its archive copy answers with its status.
       const task = live ?? theTask(tasks, picked);
       if (task.status !== 'backlog') return noPick(`${task.slug} is ${task.status}, not in the backlog`);
+      const { start, parent } = task.ledger.location;
       // A launch of a child notes it in this parent, as `ledger notes note --task` names it, so tree run does not start it again.
-      const { parent } = task.ledger.location;
-      const ofParent = parent === undefined ? {} : { parent: `${parent.slug}@${parent.main ?? picked.main}` };
-      showPick({ ...pickFor(keyOf(task), task.repoKeys, storedRepo(store, tasks, keyOf(task)).noRemote, { task, tasks }), task: { slug: picked.slug, main: picked.main, key: keyOf(task) }, ...ofParent });
+      const of = { task: { slug: picked.slug, main: picked.main, key: keyOf(task) }, ...(parent === undefined ? {} : { parent: `${parent.slug}@${parent.main ?? picked.main}` }) };
+      // As `ledger tree run` reads them: a start under way, or a launch its parent noted, has its own thread on the way. The
+      // task comes with the no-pick, so that the operator's --on of it can look for the thread of that launch.
+      const underWay = (reason: string) => show({ pick: null, reason, underWay: true, ...of }, () => reason);
+      const now = runClock().now();
+      if (start !== undefined && holdsTask(start, startResult(context, start), now)) return underWay(`${task.slug} has a start under way on ${start.host}, so no machine is picked for another start.`);
+      if (isLaunchNoted(tasks, task, picked.main, now)) {
+        return underWay(`${task.slug} was launched in a thread of its own less than an hour ago, as its parent notes, and that thread has not claimed it yet, so no machine is picked for another start.`);
+      }
+      showPick({ ...pickFor(keyOf(task), task.repoKeys, storedRepo(store, tasks, keyOf(task)).noRemote, { task, tasks }), ...of });
     });
   dispatch
     .command('live', { hidden: true })
