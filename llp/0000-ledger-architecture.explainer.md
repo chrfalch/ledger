@@ -868,9 +868,12 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    every task launch goes through (the offer, `dispatch.auto`, `--on` and a
    parent run's children), then marks the launch in
    `ledger-t3.launchUnconfirmed`, by `<slug>@<key>`, with the machine,
-   project, host and title, and `at`, the time the clock gave just before
-   the call, and its text says the thread may have started. That holds
-   when the clear of the pass after it fails too. `noteLaunch` writes the
+   project, host and title, `text`, the first message it launched, and
+   `at`, the time the clock gave just before the call. Its text says the
+   thread may have started, or for a start line that it may have opened.
+   That holds when the clear of the pass after it fails too. A later launch
+   that finds the thread reports it with the mark's `text`; a mark an older
+   version wrote has none, and is reported as the relayed `/ledger:go`. `noteLaunch` writes the
    mark in memory first (`unconfirmedHere`), with no await, then in state,
    and `earlierLaunch` reads both, so a write in state that throws or
    misses on each try still has the next start in the session look. A
@@ -931,8 +934,9 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    launch of `/ledger:go <slug>@<key> --here` is refused, also after a pick;
    only the add-on's own launch passes. Before it calls the tool, the
    add-on opens a pass in memory and writes it to `ledger-t3.selfLaunch`,
-   with the session, the machine, the project, the thread's title and the
-   target. `takeSelfLaunch` lets a launch through only when a pass in
+   with the session, the machine, the project, the thread's title and
+   either the target or, for a start line or quick work, the exact
+   message. `takeSelfLaunch` lets a launch through only when a pass in
    memory and the value in state, as hooks on its write left it, name all
    five, so a launch of the same message into another project, or with
    another title, is refused. It uses the

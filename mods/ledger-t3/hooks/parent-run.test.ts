@@ -1088,7 +1088,7 @@ for (const [kind, launch] of [
     const { text } = await $.command.run({ command: 'ledger:go', args: 'c1' })
 
     expect(prompt).toContain(kind === 'launched' ? 'Started c1 on mini' : 'mini refused the runtime mode')
-    expect(text).not.toMatch(/is under way/)
+    expect(text).not.toMatch(/under way in this session/)
     expect(w.launches).toHaveLength(2)
   })
 }

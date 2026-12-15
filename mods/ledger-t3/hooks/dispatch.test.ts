@@ -2491,11 +2491,11 @@ test('while the pass for the launch of kid on mini stands, a model\'s T3 launch 
 
   const going = $.command.run({ command: 'ledger:go', args: 'kid' })
   await pass.written
-  const inOtherProject = await $.tool.call({ ...launchKid('env-mini'), projectId: 'p-scratch' })
+  const inOtherProject = await $.tool.call({ ...launchKid('env-mini', startLineOf('kid@github.com/me/repo')), projectId: 'p-scratch' })
   pass.release()
   const { text } = await going
 
-  expect(inOtherProject.deny).toBe(launchUnpickedMessage(KID_TARGET))
+  expect(inOtherProject.deny).toBe(START_LINE_REFUSED)
   expect(direct).toEqual([])
   expect(text).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
   expect(w.launches).toEqual([LAUNCH])
@@ -2863,7 +2863,7 @@ test('two model T3 launches at once of the message the pass names, on its machin
 
   const going = $.command.run({ command: 'ledger:go', args: 'kid' })
   await pass.written
-  await Promise.all([$.tool.call(launchKid('env-mini')), $.tool.call(launchKid('env-mini'))])
+  await Promise.all([$.tool.call(launchKid('env-mini', startLineOf('kid@github.com/me/repo'))), $.tool.call(launchKid('env-mini', startLineOf('kid@github.com/me/repo')))])
   pass.release()
   await going
 
@@ -3229,11 +3229,11 @@ test('while the pass for the launch of kid on mini stands, a model\'s T3 launch 
 
   const going = $.command.run({ command: 'ledger:go', args: 'kid' })
   await pass.written
-  const retitled = await $.tool.call({ ...launchKid('env-mini'), title: 'kid, by hand' })
+  const retitled = await $.tool.call({ ...launchKid('env-mini', startLineOf('kid@github.com/me/repo')), title: 'kid, by hand' })
   pass.release()
   const { text } = await going
 
-  expect(retitled.deny).toBe(launchUnpickedMessage(KID_TARGET))
+  expect(retitled.deny).toBe(START_LINE_REFUSED)
   expect(direct).toEqual([])
   expect(text).toBe(startLineLaunchedMessage(KID, 'mini', startLineOf('kid@github.com/me/repo'), launched.link))
   expect(w.launches).toEqual([LAUNCH])
