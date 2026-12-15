@@ -587,6 +587,10 @@ export const childStartFailedMessage = (target: string, error: string): string =
 export const childPickLaterMessage = (task: DispatchTask, host: string, parent: string): string =>
   `${task.slug} also waits for the operator's pick of a machine, ${host}. Only one pick is asked at a time, so it is asked at the next /ledger:go ${parent}. Nothing was started for it.`
 
+/** A child that a /ledger:go `given` of this session is starting, or deciding about, while the parent run reaches it. */
+export const childUnderWayMessage = (target: string, given: string): string =>
+  `Another /ledger:go ${given} is under way in this session, so this run started nothing for ${target}. The answer of that run says what became of it; if it started nothing, start ${target} again once it ends.`
+
 /** What the parent's agent does while its children run, each in a T3 thread that sends this thread its questions. */
 const parentRunInstructions = (parent: string): string => `Each child thread sends its questions to this thread, not to the operator. A question arrives as a message that names the child task, its T3 thread and the question with its options. Do not start a child here. Launch a child thread only with /ledger:go ${parent}, or with /ledger:go <child> --dispatch when its \`child:\` line or the operator's pick of a machine says to: the hook refuses a launch whose message starts a task.
 

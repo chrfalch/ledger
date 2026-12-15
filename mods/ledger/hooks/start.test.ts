@@ -328,6 +328,46 @@ for (const status of ['started', 'starting'] as const) {
   }
 }
 
+/** Records each value /ledger:go writes to ledger.goStart. */
+function goStarts(on: Parameters<typeof world>[0]): unknown[] {
+  const written: unknown[] = []
+  on('state.set', { plugin: 'ledger', key: 'goStart' }, async (_, e, next) => {
+    written.push(e.value)
+    return next(e)
+  })
+  return written
+}
+
+test('/ledger:go kid whose ledger go opened a work thread hands kid off in ledger.goStart, with its slug and repo key, after its start', async ($, on) => {
+  world(on, { [SESSION]: session(CWD, task('epic')), 'go kid --session session-1 --json': threadStarted('started') }, { cwd: CWD })
+  const written = goStarts(on)
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(written).toEqual([
+    { phase: 'start', sessionId: 'session-1', target: 'kid', ownTask: false, takeOver: false },
+    { phase: 'handedOff', sessionId: 'session-1', target: 'kid', slug: 'kid', repo: KEY },
+  ])
+})
+
+test('/ledger:go kid whose ledger go found another start of kid under way hands nothing off, as nothing new started', async ($, on) => {
+  world(on, { [SESSION]: session(CWD, task('epic')), 'go kid --session session-1 --json': threadStarted('starting') }, { cwd: CWD })
+  const written = goStarts(on)
+
+  await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(written).toEqual([{ phase: 'start', sessionId: 'session-1', target: 'kid', ownTask: false, takeOver: false }])
+})
+
+test('/ledger:go kid whose hand-off write is refused still says where the work goes on', async ($, on) => {
+  world(on, { [SESSION]: session(CWD, task('epic')), 'go kid --session session-1 --json': threadStarted('started') }, { cwd: CWD })
+  on('state.set', { plugin: 'ledger', key: 'goStart' }, async (_, e, next) => (e.value?.phase === 'handedOff' ? { deny: 'state goStart is down' } : next(e)))
+
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'kid' })
+
+  expect(text).toContain('thread-9')
+})
+
 test('/ledger:go through the Skill tool whose ledger go opened a work thread answers with where the work goes on, and arms no clear', async ($, on) => {
   const w = world(on, { [SESSION]: session(CWD, task('epic')), 'go kid --session session-1 --json': threadStarted('started') }, { cwd: CWD })
 

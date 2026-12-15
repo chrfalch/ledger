@@ -254,7 +254,7 @@ for (const by of ['operator', 'model'] as const) {
 
     expect(reply ?? '').not.toMatch(NO_THREAD)
     expect(goCalls(w)).toEqual([GO.split(' ')])
-    expect(w.armed).toEqual([{ mode: 'go', slug: 'kid', sessionId: 'session-1' }])
+    expect(w.armed).toEqual([{ mode: 'go', slug: 'kid', sessionId: 'session-1', repo: 'github.com/me/repo' }])
     expect(w.launches).toEqual([])
   })
 }

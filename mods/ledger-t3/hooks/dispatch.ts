@@ -25,6 +25,7 @@ import {
   childStartFailedMessage,
   childPickLaterMessage,
   childPickMessage,
+  childUnderWayMessage,
   dispatchUnpickedMessage,
   earlierThreadMessage,
   launchNotRecordedMessage,
@@ -99,6 +100,7 @@ import {
   startOnOption,
   threadCheckFailedMessage,
 } from './instructions'
+import { readSession } from './session'
 import { environmentLinks, findT3Thread, launchT3Thread, readLiveMachines, setupProject, type LaunchSite, type LiveMachines } from './t3'
 import { threadAt, titleThreadLater } from './title'
 
@@ -177,6 +179,31 @@ function isTask(task: unknown): task is DispatchTask {
 
 const targetOf = (task: unknown): string | undefined => (isTask(task) ? launchTarget(task) : undefined)
 
+function splitTarget(target: string): { slug: string; key?: string } {
+  const at = target.indexOf('@')
+  return at === -1 ? { slug: target } : { slug: target.slice(0, at), key: target.slice(at + 1) }
+}
+
+/** The store compares repo keys in any case. */
+const sameKey = (a: string | undefined, b: string | undefined): boolean => a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase()
+
+/** The key the store files the repo of this session's folder under; undefined when `ledger session` does not tell. */
+async function sessionKey($: EngineInterface): Promise<string | undefined> {
+  return (await readSession($, await $.session.cwd()))?.repo
+}
+
+/**
+ * Whether `target` names the task of an offer or a pick: as the run it answers named it, or by the slug and repo key of the
+ * task its pick resolved, with a bare slug standing for the task of that slug in this session's repo. A pick that names
+ * no task, such as the --here a relay or "I fixed it" approves, approves only the command it names.
+ */
+async function namesPicked($: EngineInterface, { slug, task }: { slug: string; task?: unknown }, target: string): Promise<boolean> {
+  if (target === slug) return true
+  if (!isTask(task)) return false
+  const named = splitTarget(target)
+  return named.slug === task.slug && sameKey(named.key ?? (await sessionKey($)), task.key)
+}
+
 const FROM_LAST = /\s+--from\s+(\S+)$/
 const ON_WORD = /(?:^|\s)--on(?:\s|$)/
 const ON_LAST = /(?:^|\s+)--on\s+([^\s-]\S*)$/
@@ -218,11 +245,12 @@ function goToken(given: string): GoWords {
 type GoClaim = { task: string; given: string; run?: GoRun }
 
 /**
- * The /ledger:go under way of each task, by its slug. Two runs of one task at once could each read the pick and the offer
- * before either used them up, and each launch. One process holds this module for the session, so the claim lives here,
- * checked and taken with no await between: in state, taking it and ending it would each be a write that may fail. A task
- * of the same slug in another repo shares the claim, so its run stops while the other is under way: that costs a retry,
- * where a claim by repo would need the lookup that resolves the task, which comes after the claim.
+ * The /ledger:go under way of each task, by its slug; for a child, also the /ledger:go of its parent while it launches the
+ * child. Two runs of one task at once could each read the pick and the offer before either used them up, and each
+ * launch. One process holds this module for the session, so the claim lives here, checked and taken with no await
+ * between: in state, taking it and ending it would each be a write that may fail. A task of the same slug in another repo
+ * shares the claim, so its run stops while the other is under way: that costs a retry, where a claim by repo would need
+ * the lookup that resolves the task, which comes after the claim.
  */
 const goClaims = new Map<string, GoClaim>()
 
@@ -258,11 +286,9 @@ const sameSlug = (slug: string | undefined, target: string): boolean => slug !==
 export async function takeGoToken($: EngineInterface, args: string, by: GoRun['by']): Promise<{ args: string; claim: GoClaim } | { text: string }> {
   const given = args.trim()
   const words = goToken(given)
-  const task = slugOf(given)
-  const held = goClaims.get(task)
-  if (held !== undefined) return { text: goUnderWayMessage(held.given) }
-  const claim: GoClaim = { task, given }
-  goClaims.set(task, claim)
+  const claimed = claimTask(slugOf(given), given)
+  if ('held' in claimed) return { text: goUnderWayMessage(claimed.held.given) }
+  const { claim } = claimed
   const taken = await tokenRun($, args, words, by).catch((error: unknown) => {
     endGoRun(claim)
     throw error
@@ -275,7 +301,16 @@ export async function takeGoToken($: EngineInterface, args: string, by: GoRun['b
   return { args: taken.args, claim }
 }
 
-/** Ends the claim takeGoToken gave, once the ledger mod ran its /ledger:go, whether it launched, stopped or threw. */
+/** Claims the task with the slug `task` for a run of /ledger:go `given`, with no await; the claim of the run that holds it, if any. */
+function claimTask(task: string, given: string): { claim: GoClaim } | { held: GoClaim } {
+  const held = goClaims.get(task)
+  if (held !== undefined) return { held }
+  const claim: GoClaim = { task, given }
+  goClaims.set(task, claim)
+  return { claim }
+}
+
+/** Ends a claim takeGoToken or launchChild took, once its run launched, stopped or threw. */
 export function endGoRun(claim: GoClaim): void {
   if (goClaims.get(claim.task) === claim) goClaims.delete(claim.task)
 }
@@ -298,8 +333,9 @@ async function tokenRun($: EngineInterface, args: string, { target, choice, from
   const passed = { args: withFrom(target, from), run: { target, by, ...resolved, ...(from === undefined ? {} : { from }) } }
   if (by === 'operator') return passed
   const { value: approved } = await $.state.get(dispatchApproved)
-  const modelPassed = sameSlug(approved?.slug, target) ? { ...passed, run: { ...passed.run, usesPick: true as const } } : passed
-  if (approved?.slug !== target || approved.token !== choice.token) {
+  const named = !!approved && (await namesPicked($, approved, target))
+  const modelPassed = named ? { ...passed, run: { ...passed.run, usesPick: true as const } } : passed
+  if (!approved || !named || approved.token !== choice.token) {
     const offer = choice.token === DISPATCH ? await orchestratorOffer($, target) : undefined
     return offer === undefined ? { text: dispatchUnpickedMessage(target) } : { ...modelPassed, run: { ...modelPassed.run, environmentId: offer.pick.environmentId, task: offer.task } }
   }
@@ -315,7 +351,7 @@ async function tokenRun($: EngineInterface, args: string, { target, choice, from
  */
 async function orchestratorOffer($: EngineInterface, target: string): Promise<Offer | undefined> {
   const { value: offer } = await $.state.get(dispatchOffer)
-  if (offer?.orchestratorMayStart !== true || offer.slug !== target || !isTask(offer.task)) return undefined
+  if (offer?.orchestratorMayStart !== true || !(await namesPicked($, offer, target)) || !isTask(offer.task)) return undefined
   return offer.sessionId === (await $.session.id()) ? offer : undefined
 }
 
@@ -356,6 +392,10 @@ async function isThisMachine($: EngineInterface, host: string): Promise<boolean 
  * keeps --here, and the operator's "I fixed it" approves it.
  */
 export async function takeGoStart($: EngineInterface, run: GoStart, goRun: GoRun | undefined): Promise<GoStart> {
+  if (run.phase === 'handedOff') {
+    await endLaunchMarks($, run.slug, run.repo)
+    return run
+  }
   if (run.phase === 'stopped') {
     if (!goesHere(goRun)) return run
     await $.state.set(hereNeedsOperator, { sessionId: run.sessionId, slug: goRun.target })
@@ -535,15 +575,21 @@ async function earlierLaunch($: EngineInterface, matches: (target: string) => bo
 const unconfirmedHere = new Map<string, Unconfirmed>()
 
 /**
- * Ends the mark of each launch of a task of `slug` that T3 gave no answer to, once `ledger go` claimed the task for this
- * session, as the ledger mod's arm of the go shows: from then on the ledger's own claim on the task guards it, as it
- * guards a start from another session. The arm names no repo, so a mark of the slug in another repo ends too. A mark
- * that cannot be read or ended stays, and costs a later start one lookup.
+ * Ends the mark of the launch of the task `<slug>@<repo>` that T3 gave no answer to, once `ledger go` claimed the task
+ * for this session or started it in its own work thread, as the ledger mod's arm or hand-off of the go shows: from then
+ * on the ledger's own claim on the task guards it, as it guards a start from another session. Repo keys compare in any
+ * case. With no `repo`, as from a ledger mod whose arm names none, the mark of each task of `slug` ends, in any repo. A
+ * mark that cannot be read or ended stays, and costs a later start one lookup.
  */
-export async function endLaunchMarks($: EngineInterface, slug: string): Promise<void> {
+export async function endLaunchMarks($: EngineInterface, slug: string, repo?: string): Promise<void> {
   const stored = await $.state.get(launchUnconfirmed).then(({ value }) => Object.keys(value ?? {}), () => [])
+  const ends = (target: string): boolean => {
+    if (repo === undefined) return sameSlug(slug, target)
+    const marked = splitTarget(target)
+    return marked.slug === slugOf(slug) && sameKey(marked.key, repo)
+  }
   for (const target of new Set([...stored, ...unconfirmedHere.keys()])) {
-    if (sameSlug(slug, target)) await noteLaunch($, target, { launched: true })
+    if (ends(target)) await noteLaunch($, target, { launched: true })
   }
 }
 
@@ -690,7 +736,7 @@ export async function takeSelfLaunch($: EngineInterface, launch: SelfLaunchKey, 
 /** Uses up the machine this session offered for `target`; undefined when it offered none. */
 async function takeOffer($: EngineInterface, sessionId: string, target: string): Promise<Offer | undefined> {
   const { value: offer } = await $.state.get(dispatchOffer)
-  if (offer?.sessionId !== sessionId || offer.slug !== target) return undefined
+  if (offer?.sessionId !== sessionId || !(await namesPicked($, offer, target))) return undefined
   await writeOffer($, null)
   return offer
 }
@@ -930,14 +976,23 @@ async function startChild($: EngineInterface, run: ParentRun, child: DispatchTas
 
 /**
  * Launches a child and notes the launch in the parent ledger, where `ledger tree run` counts the child as running before
- * its thread claims it. A launch that throws ends only that child's start, so that the run still tells of the others.
+ * its thread claims it. A launch that throws ends only that child's start, so that the run still tells of the others. The
+ * run claims the child while it launches it, as a /ledger:go of the child would, so that of the two at once only one
+ * launches it; a /ledger:go of the child meanwhile is told that /ledger:go of the parent is under way.
  */
 async function launchChild($: EngineInterface, run: ParentRun, site: LaunchSite, task: DispatchTask): Promise<string> {
-  const outcome: LaunchOutcome = { launched: false }
-  const text = await launchOn($, site, task, outcome, run.from).catch((error: unknown) =>
-    outcome.launched ? startedCleanupFailedMessage(launchTarget(task), site.host, message(error)) : launchFailedMessage(task.slug, site.host, message(error)),
-  )
-  return outcome.launched ? withLaunchNote($, text, run.parent, task, outcome, (outcome.earlier ?? site).environmentId) : text
+  // Claims go by the bare slug, so a child of another repo with the parent's slug is already under this run's own claim.
+  const claimed = task.slug === run.parent && goClaims.has(run.parent) ? undefined : claimTask(task.slug, run.parent)
+  if (claimed !== undefined && 'held' in claimed) return childUnderWayMessage(launchTarget(task), claimed.held.given)
+  try {
+    const outcome: LaunchOutcome = { launched: false }
+    const text = await launchOn($, site, task, outcome, run.from).catch((error: unknown) =>
+      outcome.launched ? startedCleanupFailedMessage(launchTarget(task), site.host, message(error)) : launchFailedMessage(task.slug, site.host, message(error)),
+    )
+    return outcome.launched ? await withLaunchNote($, text, run.parent, task, outcome, (outcome.earlier ?? site).environmentId) : text
+  } finally {
+    if (claimed !== undefined) endGoRun(claimed.claim)
+  }
 }
 
 /** `text`, after the launch of child `task` is noted in the ledger of `parent`; with why not, when the note failed. */
@@ -1123,7 +1178,7 @@ const dispatchApproval = (shown: Offer, pick: DispatchPick | HereSite): Approval
  */
 async function pickedHere($: EngineInterface, shown: Offer): Promise<Approval> {
   if (shown.from !== undefined) return null
-  if (shown.newThread === undefined) return { slug: shown.slug, token: HERE }
+  if (shown.newThread === undefined) return { slug: shown.slug, token: HERE, ...(isTask(shown.task) ? { task: shown.task } : {}) }
   const { here } = shown.newThread
   if (here === undefined) return null
   await writeOffer($, { ...shown, pick: here })

@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 import { done, LEDGER, MAIN, MCP_TOOL_HOOKS, projectAt, ran, session, sessionAt, setupAt, started, titleAt, titled, world, worktreeOf, type FakeMachines, type Reply } from './fake-ledger.test-helper'
-import { childAskHereMessage, childPickMessage, dispatchUnpickedMessage, launchedMessage, launchFailedMessage, launchMayStartMessage, launchUnpickedMessage, noLocalProjectMessage, onByModelMessage, parentRunFailedMessage } from './instructions'
+import { childAskHereMessage, childPickMessage, childUnderWayMessage, dispatchUnpickedMessage, goUnderWayMessage, launchedMessage, launchFailedMessage, launchMayStartMessage, launchUnpickedMessage, noLocalProjectMessage, onByModelMessage, parentRunFailedMessage } from './instructions'
 
 // /ledger:go of a parent in T3 starts each child that `ledger tree run` names in a T3 thread of its own, which asks this
 // thread, not the operator, its questions; the session stays on the parent.
@@ -1005,3 +1005,90 @@ test('a model-run /ledger:go <child> --dispatch that a parent run allowed keeps 
   expect(goCalls(w)).toEqual([goKid])
   expect(w.launches).toHaveLength(1)
 })
+
+// A parent run claims each child while it launches it, as a /ledger:go of the child claims it: of the parent run and a
+// /ledger:go of the child at once, only one launches the child.
+
+const childLines = (w: ReturnType<typeof world>) => goMdArgs(w, 'typed')?.split('\n').filter(line => line.startsWith('child: '))
+const NOT_A_PARENT_C1 = { 'tree run c1 --json': ran(1, JSON.stringify({ ok: false, error: 'c1 has no child tasks.', code: 'not-a-parent' })) }
+
+/** Holds the first T3 launch until `release`; `arrived` settles once it came. */
+function holdFirstLaunch(on: On) {
+  let arrive = (): void => undefined
+  let release = (): void => undefined
+  const arrived = new Promise<void>(resolve => (arrive = resolve))
+  const released = new Promise<void>(resolve => (release = resolve))
+  let first = true
+  on('mcp.call', { server: 't3-code', tool: 't3_thread_launch' }, async (_, e, next) => {
+    if (!first) return next(e)
+    first = false
+    arrive()
+    await released
+    return next(e)
+  })
+  return { arrived, release }
+}
+
+test('a /ledger:go c1 while /ledger:go epic launches its child c1 says the parent run is under way, and c1 launches once', plugins, async ($, on) => {
+  const launch = holdFirstLaunch(on)
+  const w = parentWorld(on, { ...treeRun(['c1']), ...picks('c1', false), ...NOT_A_PARENT_C1, ...noted(launchNote('c1', 'env-mini')) })
+
+  const parentRun = goEpic($, w, 'typed')
+  await launch.arrived
+  const { text } = await $.command.run({ command: 'ledger:go', args: 'c1' })
+  launch.release()
+  await parentRun
+
+  expect(text).toBe(goUnderWayMessage('epic'))
+  expect(w.launches.map(({ message }) => message)).toEqual([relayedGo('c1')])
+  expect(childLines(w)).toEqual([`child: ${launchedMessage(child('c1'), 'mini', 't3://env-mini/thread-9', FROM)}`])
+})
+
+test("/ledger:go epic launches its child epic of another repo: the parent run's own claim of epic does not stop it", plugins, async ($, on) => {
+  const LIB = 'github.com/me/lib'
+  const libChild = { slug: 'epic', key: LIB, main: '/code/lib' }
+  const w = parentWorld(on, {
+    'tree run epic --json': done({ parent: 'epic', limit: 2, running: [], start: [libChild] }),
+    [`dispatch pick epic@${LIB} --json`]: done({ pick: remote, ask: false, candidates, excluded: [], task: libChild }),
+    ...noted(launchNote('epic', 'env-mini')),
+  })
+
+  await goEpic($, w, 'typed')
+
+  expect(w.launches.map(({ message }) => message)).toEqual([`/ledger:go epic@${LIB} --here --from ${FROM}`])
+})
+
+test('/ledger:go epic while a /ledger:go c1 launches c1 starts no second c1: its child line says that run is under way', plugins, async ($, on) => {
+  const launch = holdFirstLaunch(on)
+  const w = parentWorld(on, { ...treeRun(['c1']), ...picks('c1', false), ...NOT_A_PARENT_C1 })
+
+  const childRun = $.command.run({ command: 'ledger:go', args: 'c1' })
+  await launch.arrived
+  await goEpic($, w, 'typed')
+  launch.release()
+  const { text } = await childRun
+
+  expect(childLines(w)).toEqual([`child: ${childUnderWayMessage(`c1@${REPO_KEY}`, 'c1')}`])
+  expect(w.launches.map(({ message }) => message)).toEqual([`/ledger:go c1@${REPO_KEY} --here`])
+  expect(text).toBe(launchedMessage(child('c1'), 'mini', 't3://env-mini/thread-9'))
+  expect(noteCalls(w)).toEqual([])
+})
+
+for (const [kind, launch] of [
+  ['launched', MACHINES.launch],
+  ['T3 refused', { error: 'mini refused the runtime mode' }],
+] as const) {
+  test(`after /ledger:go epic ${kind} its child c1, its claim of c1 is ended: a /ledger:go c1 is not told a run is under way`, plugins, async ($, on) => {
+    mock.clock(on, { now: Date.parse(NOW) })
+    on('env.get', async (_, e) => ({ value: e.name === 'T3CODE_THREAD_ID' ? PARENT_THREAD : undefined }))
+    const replies = { [SESSION]: session(MAIN), [LIVE]: done({ file: '/home/.claude/ledger-live.json' }), ...treeRun(['c1']), ...picks('c1', false), ...NOT_A_PARENT_C1, ...noted(launchNote('c1', 'env-mini')) }
+    const w = world(on, replies, { cwd: MAIN, machines: { ...MACHINES, launch } })
+
+    const { prompt } = await goEpic($, w, 'typed')
+    const { text } = await $.command.run({ command: 'ledger:go', args: 'c1' })
+
+    expect(prompt).toContain(kind === 'launched' ? 'Started c1 on mini' : 'mini refused the runtime mode')
+    expect(text).not.toMatch(/under way/)
+    expect(w.launches).toHaveLength(2)
+  })
+}

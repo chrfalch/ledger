@@ -262,14 +262,20 @@ async function startGo(
     const typed = await typing($)
     const started = await ledgerJson<GoAnswer>($, ['go', target, ...(from === undefined ? [] : ['--from', from]), '--session', sessionId, ...(takeOver ? [TAKE_OVER] : [])], LONG_TIMEOUT_MS)
     // The task's own work thread runs it, so this session neither follows it nor clears.
-    if (started.ok && (started.status === 'started' || started.status === 'starting')) return { text: threadStartMessage(started) }
+    if (started.ok && (started.status === 'started' || started.status === 'starting')) {
+      // A report that fails only leaves another mod's own guard of the task in place.
+      if (started.status === 'started') await $.state.set(goStart, { phase: 'handedOff', sessionId, target, slug: started.slug, repo: started.repo }).catch(() => undefined)
+      return { text: threadStartMessage(started) }
+    }
     let arm: GoArm
     let fields: GoFields
     if (started.ok) {
       // A parent's thread launched this session for the child alone, so it follows the child into its repo.
       if (started.main !== here && from === undefined) return { text: startedElsewhereMessage(started) }
       const same = own !== undefined && own.slug === started.slug && own.main === started.main
-      arm = { mode: 'go', slug: started.slug, sessionId, ...typed, ...(own === undefined ? {} : same ? { worktree: own.worktree } : { previous: previousOf(own) }) }
+      // The session's key names the task's repo only when ledger go started the task in the session's checkout.
+      const repo = started.main === here && session.repo !== undefined ? { repo: session.repo } : {}
+      arm = { mode: 'go', slug: started.slug, sessionId, ...typed, ...(own === undefined ? {} : same ? { worktree: own.worktree } : { previous: previousOf(own) }), ...repo }
       fields = { ...goFields(started, here), ...typed }
     } else if (started.held !== undefined) {
       await recordHeld($, sessionId, target, from)

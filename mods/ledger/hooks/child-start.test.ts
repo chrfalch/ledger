@@ -49,6 +49,15 @@ test('a child launched by its parent thread with no person at the prompt arms th
   expect(w.events).toEqual([`log: ${notClearedMessage('go', 'kid')}`])
 })
 
+test('the arm of a child that ledger go started in another checkout than the session\'s names no repo key, as the session\'s key need not be the child\'s', async ($, on) => {
+  const w = freshThread(on)
+
+  await $.command.run({ command: 'ledger:go', args: `${TARGET} --from ${FROM}` })
+
+  expect(w.armed).toHaveLength(1)
+  expect(w.armed[0]).not.toHaveProperty('repo')
+})
+
 test('a child launched by its parent thread in an interactive session switches to the child and sends go <child>, though ledger go started it in another checkout', async ($, on) => {
   const w = freshThread(on)
 

@@ -34,7 +34,7 @@ export const task = (slug: string, title = slug) => ({ slug, title, main: MAIN, 
 
 /** `ledger session <folder> --json` for a session in the worktree of `own`, or in `folder` with no own ledger. */
 export function session(folder: string, own?: ReturnType<typeof task>, others: ReturnType<typeof task>[] = []): Reply {
-  return done({ folder, removed: false, main: MAIN, repo: 'repo', own: own !== undefined, ...(own === undefined ? {} : { title: own.title }), ledgers: own === undefined ? others : [own] })
+  return done({ folder, removed: false, main: MAIN, repo: 'github.com/me/repo', own: own !== undefined, ...(own === undefined ? {} : { title: own.title }), ledgers: own === undefined ? others : [own] })
 }
 
 export const sessionAt = (folder: string): string => `session ${folder} --json`
@@ -139,6 +139,14 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
     }
     const goArgv = (target: string, sessionId: string, takeOver: boolean): string[] => [BIN, 'go', target, '--session', sessionId, ...(takeOver ? [TAKE_OVER] : []), '--json']
     const isStarted = (go: Ran): boolean => go.exitCode === 0 && JSON.parse(go.stdout).main === '/repo'
+    const repoOf = (lookup: Ran): { repo?: string } => {
+      const { repo }: { repo?: string } = lookup.exitCode === 0 ? JSON.parse(lookup.stdout) : {}
+      return repo === undefined ? {} : { repo }
+    }
+    const handedOff = (go: Ran): { slug: string; repo: string } | undefined => {
+      const answer: { status?: string; slug?: string; repo?: string } = go.exitCode === 0 ? JSON.parse(go.stdout) : {}
+      return answer.status === 'started' && answer.slug !== undefined && answer.repo !== undefined ? { slug: answer.slug, repo: answer.repo } : undefined
+    }
 
     on('command.run', { command: 'ledger:go' }, async ($, e, next) => {
       const { target, takeOver, newThread } = goTarget(e.args)
@@ -164,7 +172,12 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
         const { value: run } = await $.state.get({ plugin: 'ledger', key: 'goStart' })
         return next({ ...e, args: stoppedArgs(run ?? { phase: 'stopped', sessionId, target }, target, ledger, go).args })
       }
-      if (isStarted(go)) await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'go', slug: target, sessionId, ...typed })
+      const handed = handedOff(go)
+      if (handed !== undefined) {
+        await $.state.set({ plugin: 'ledger', key: 'goStart' }, { phase: 'handedOff', sessionId, target, ...handed })
+        return { text: `Started ${handed.slug}@${handed.repo} in a new T3 thread.` }
+      }
+      if (isStarted(go)) await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'go', slug: target, sessionId, ...typed, ...repoOf(lookup) })
       else if (go.exitCode === 2) await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'go', slug: target, sessionId, ...typed, isNew: true, main: '/repo' })
       else return { text: `Could not start task ${target}.` }
       return next({ ...e, args: goArgs(target, ledger, 'typed' in typed ? continueTyped(target) : []) })
@@ -242,8 +255,13 @@ export const LEDGER: { name: string; tier: 'user'; register: Register } = {
         const { value: run } = await $.state.get({ plugin: 'ledger', key: 'goStart' })
         return next({ ...e, args: stoppedArgs(run ?? { phase: 'stopped', sessionId, target }, target, ledger, go).args })
       }
+      const handed = handedOff(go)
+      if (handed !== undefined) {
+        await $.state.set({ plugin: 'ledger', key: 'goStart' }, { phase: 'handedOff', sessionId, target, ...handed })
+        return { deny: `Started ${handed.slug}@${handed.repo} in a new T3 thread.` }
+      }
       if (!isStarted(go)) return { deny: `Could not start task ${target}.` }
-      await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'go', slug: target, sessionId })
+      await $.state.set({ plugin: 'ledger', key: 'armed' }, { mode: 'go', slug: target, sessionId, ...repoOf(lookup) })
       return next({ ...e, args: goArgs(target, ledger, []) })
     }).catch(async ($, e, next) => (next.called ? next(e) : { deny: `The ledger check failed: ${next.error.message ?? next.error.kind}` }))
     on('turn.complete', async ($, e, next) => {

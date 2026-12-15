@@ -10,12 +10,13 @@ export type PreviousTask = { slug: string; worktree: string; main?: string; pare
  * session started, as under the Agent SDK, whose host cuts the turn of a submitted prompt. The turn end of a typed switch,
  * even one cut short, never clears, as another mod may have queued its new session; the operator clears and types
  * `go <slug>` if none starts. A /ledger:close names the `worktree` of its task, whose build folders the turn end prunes, as
- * after /ledger:next and /ledger:go. So does a /ledger:go of the session's own task, which has no `previous` task.
+ * after /ledger:next and /ledger:go. So does a /ledger:go of the session's own task, which has no `previous` task. `repo`
+ * is the key of the repo of the task a /ledger:go started, when it is the repo of the session's checkout.
  */
 export type LedgerArmed = (
   | { mode: 'close'; slug: string; worktree?: string }
   | { mode: 'next'; slug: string; previous: PreviousTask; typed?: true }
-  | { mode: 'go'; slug: string; sessionId: string; previous?: PreviousTask; worktree?: string; typed?: true }
+  | { mode: 'go'; slug: string; sessionId: string; previous?: PreviousTask; worktree?: string; typed?: true; repo?: string }
   | { mode: 'go'; slug: string; sessionId: string; previous?: PreviousTask; worktree?: string; typed?: true; isNew: true; main: string }
   | { mode: 'park'; slug: string; reason: string }
 ) &
@@ -72,6 +73,17 @@ export type GoStart =
       target: string
       /** Set by a mod: the command go.md's "I fixed it" runs, in place of `/ledger:go <task>`. */
       retry?: string
+    }
+  | {
+      /**
+       * `ledger go` started the task `<slug>@<repo>` in its own new work thread, so this session neither claimed nor armed
+       * it. Only a report: the mod reads nothing back, and a write that fails is let go.
+       */
+      phase: 'handedOff'
+      sessionId: string
+      target: string
+      slug: string
+      repo: string
     }
 
 /**

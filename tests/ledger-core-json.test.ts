@@ -1014,6 +1014,13 @@ test('session --json names the repo key of the repo that holds the folder, and n
   assert.equal(done(await json(h, app, 'session', h)).repo, undefined);
 });
 
+test('session --json names the key the store files the repo under, when the key of its remote is an alias of that key', async (t) => {
+  const { h, app, addTask } = setup(t);
+  addTask({ slug: 'epic' });
+  fileStore(ledgerPaths(h)).aliases.add(repoKeyOf(app), 'github.com/me/app');
+  assert.equal(done(await json(h, app, 'session', worktreeOf(app, 'epic'))).repo, 'github.com/me/app');
+});
+
 test('session, list and go --json give each main checkout as its real path, also when a ledger or --repo names it through a symbolic link', async (t) => {
   const { h, app } = setup(t, { realGit: true });
   const link = path.join(h, 'links/app');
