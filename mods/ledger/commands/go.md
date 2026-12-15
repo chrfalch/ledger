@@ -160,7 +160,9 @@ ledger, so the ledger steps below still apply.
    - `refused`: nothing started. Put the reason in your reply.
    - A question with `- ` option lines: nothing was written yet. Ask it with
      AskUserQuestion, word for word, with those options. Then run the same
-     command again with `--repo <the chosen option>`.
+     command again with `--repo <the chosen option>`. When the question has
+     one option, add a second option "None of these", which starts nothing.
+     On it, ask the operator in one line which repo is meant, and stop.
 6. If `ledger task start` fails with an exit other than 5 or 6, put its
    error in your reply, then still do the ledger steps.
    If it exits 5, only the package install failed: the worktree and its

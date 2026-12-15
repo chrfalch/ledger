@@ -1,6 +1,6 @@
 // @ref LLP 0004#starttask-and-its-inputs — the one code that starts a task, and the arrival that carries a start on.
 import { claimClock, claimLedger, Held, inThread, knownSession, liveClaim, readT3Environment, requiredSession } from './claims.js';
-import { parentUnreachable } from './dispatch.js';
+import { parentUnreachable, readLiveData } from './dispatch.js';
 import { fail, Failure, firstLine, needsOperator } from './failure.js';
 import { isLiveStart, isReadableSlug, mayHaveThread, type Start, type StartParent } from './format.js';
 import { mainCheckout } from './git.js';
@@ -11,7 +11,7 @@ import { childOf, parseThreadAt, type T3Thread } from './parent-thread.js';
 import { samePath } from './paths.js';
 import { checkoutForGo, cloneFolder, cloneOn } from './repo-clone.js';
 import { isRepoKey } from './repo-key.js';
-import { isRepoPath, knownRepos, knownReposText, reposNamed, repoList } from './repo-name.js';
+import { isRepoPath, knownRepos, knownReposText, reposNamed, repoList, t3Titles, titleOnlyText, titleToConfirm, type T3Titles } from './repo-name.js';
 import { badRequiresText, hostFit } from './requires.js';
 import { runClock, runEnv } from './run-io.js';
 import { hostProblem, readReposFolder, type RuntimeMode } from './settings.js';
@@ -105,8 +105,10 @@ function ownThread(): string | undefined {
 }
 
 /** The repo the operator's `name` names (repo-name.ts): its current key, or the question of which one, or why none. */
-function namedRepo(store: LedgerStore, name: string, typed: string): { key: string } | Asks | Refused {
-  const keys = isRepoKey(name) ? reposNamed(store, name) : [];
+function namedRepo(store: LedgerStore, name: string, typed: string, t3?: T3Titles): { key: string } | Asks | Refused {
+  const keys = isRepoKey(name) ? reposNamed(store, name, t3) : [];
+  const toConfirm = t3 === undefined ? undefined : titleToConfirm(store, name, t3, keys);
+  if (toConfirm !== undefined) return { status: 'asks', question: `${titleOnlyText(typed, toConfirm)} Is ${toConfirm} meant?`, options: [toConfirm] };
   if (keys.length === 1) return { key: keys[0] };
   if (keys.length === 0) return refused(`${typed} names no repo: no key, alias, label or last segment of a key is ${name}, ignoring case. ${knownReposText(store)}`);
   return { status: 'asks', question: `${typed} names ${keys.length} repos: ${repoList(keys)}. Which one is meant?`, options: keys };
@@ -381,9 +383,9 @@ function begin(context: Context, target: StartTarget, { session: given, parentRu
  * the start asks which of the known repos.
  */
 function writeNew(context: Context, { slug, repo, ...options }: NewTask, caller: Caller, where: Where): { name: string; noted?: string } | StartResult {
-  const { store, cwd } = context;
+  const { store, cwd, paths } = context;
   const fields = taskFields(options);
-  const named = newTaskRepo(store, slug, repo);
+  const named = newTaskRepo(store, paths.home, slug, repo);
   if (isResult(named)) return named;
   const planned = plan(context, findTasks(store), { slug, key: named.key }, caller, where);
   if (isResult(planned)) return planned;
@@ -394,11 +396,14 @@ function writeNew(context: Context, { slug, repo, ...options }: NewTask, caller:
 }
 
 /**
- * The repo `repo` names for the new task `slug`. A name that matches nothing, or none given, asks which of every known
- * repo (LLP 0004, "Repo by name"); a path is refused, as nothing comes from a folder.
+ * The repo `repo` names for the new task `slug`, T3 project titles of the live file in HOME `home` included. A name that
+ * matches nothing, or none given, asks which of every known repo (LLP 0004, "Repo by name"); a path is refused, as
+ * nothing comes from a folder.
  */
-function newTaskRepo(store: LedgerStore, slug: string, repo: string | undefined): { key: string } | Asks | Refused {
-  if (repo !== undefined && (isRepoPath(repo) || (isRepoKey(repo) && reposNamed(store, repo).length > 0))) return namedRepo(store, repo, `--repo ${repo}`);
+function newTaskRepo(store: LedgerStore, home: string, slug: string, repo: string | undefined): { key: string } | Asks | Refused {
+  if (repo !== undefined && isRepoPath(repo)) return namedRepo(store, repo, `--repo ${repo}`);
+  const t3 = t3Titles(store, readLiveData(home, runClock().now()));
+  if (repo !== undefined && isRepoKey(repo) && reposNamed(store, repo, t3).length > 0) return namedRepo(store, repo, `--repo ${repo}`, t3);
   const keys = knownRepos(store);
   if (keys.length === 0) return refused(`Name the repo of the new task ${slug} with --repo <name>. ${knownReposText(store)}`);
   const which = `Which repo is the new task ${slug} for?`;

@@ -53,7 +53,7 @@ import { badRequiresText, hostFit, requirementsOf, requiresText, type RequiresLi
 import { thisHostXcodes } from './this-host.js';
 import { ownNotes, parseRecord, renderRecord, storedText } from './record.js';
 import { githubRepo, remoteKey, repoKey, repoLabel } from './repo-key.js';
-import { isFolderHere, isRepoPath, knownReposText, oneRepoNamed, underHome } from './repo-name.js';
+import { isFolderHere, isRepoPath, knownReposText, oneRepoNamed, t3Titles, underHome } from './repo-name.js';
 import { runClock, runConsole, runEnv } from './run-io.js';
 import { arriveMoved } from './move.js';
 import { holdsUnmovedLedger } from './unmoved.js';
@@ -394,9 +394,9 @@ export type NewTaskRepo = { key: string; main?: string };
 /**
  * The repo `--repo <repo>` names for a new task (LLP 0004 "Repo by name"). A path (isRepoPath) names the checkout that
  * holds it, as serve passes one; where no checkout is, the repo whose key or old key that path is, as a refusal lists
- * the path keys of other machines. Any other text names the one repo reposNamed finds for it. Without --repo, the repo
- * of the checkout the command runs in. A checkout's repo goes by the key it has now, also where its remote still has an
- * old one. A refusal lists the repos it could mean, which never depend on the folder it runs in.
+ * the path keys of other machines. Any other text names the one repo reposNamed finds for it, T3 project titles in.
+ * Without --repo, the repo of the checkout the command runs in. A checkout's repo goes by the key it has now, also where
+ * its remote still has an old one. A refusal lists the repos it could mean, which never depend on the folder it runs in.
  */
 function newTaskRepo({ cwd, store, paths }: Context, repo: string | undefined): NewTaskRepo {
   const inCheckout = (folder: string): NewTaskRepo | undefined => {
@@ -412,7 +412,8 @@ function newTaskRepo({ cwd, store, paths }: Context, repo: string | undefined): 
     const folder = path.resolve(cwd, underHome(repo, paths.home));
     return inCheckout(folder) ?? { key: oneRepoNamed(store, folder, typed) ?? fail(`${typed} is no folder in a git checkout, and no repo the ledger knows has that path as its key. ${knownReposText(store)}`) };
   }
-  const key = oneRepoNamed(store, repo, typed) ?? fail(`${typed} names no repo: no key, alias, label or last segment of a key is ${repo}, ignoring case. ${knownReposText(store)} A checkout is named by its path, such as ./${repo}.`);
+  const t3 = t3Titles(store, readLiveData(paths.home, runClock().now()));
+  const key = oneRepoNamed(store, repo, typed, t3) ?? fail(`${typed} names no repo: no key, alias, label, last segment of a key or T3 project title is ${repo}, ignoring case. ${knownReposText(store)} A checkout is named by its path, such as ./${repo}.`);
   return { key };
 }
 

@@ -856,7 +856,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .addOption(new Option('--requires <requirement>', `what a machine must have to start the task, for the "- requires:" line: ${REQUIREMENT_HELP}; repeat it for each`).argParser(repeated))
     .option('--stack', 'make the worktree and branch at once, on top of the current branch')
     .option('--here', 'add a ledger to this linked worktree instead; prints no start line')
-    .option('--repo <name>', 'write the task for the repo <name> names, ignoring case: its key, an old key, the last part of its key or its label, such as chrfalch/ledger; or for the checkout that holds a path, such as ~/repos/app, and where no checkout is, for the repo whose key that path is. A relative path needs ./ or ../: a bare folder name is a name')
+    .option('--repo <name>', 'write the task for the repo <name> names, ignoring case: its key, an old key, the last part of its key, its label, such as chrfalch/ledger, or the title of its T3 project; or for the checkout that holds a path, such as ~/repos/app, and where no checkout is, for the repo whose key that path is. A relative path needs ./ or ../: a bare folder name is a name')
     .option('--revive', 'use a slug that a retired task of this repo had; without it, such a slug is refused')
     .option('--json', JSON_HELP)
     .action((slug: string | undefined, options: TaskOptions) => show(createTask(context, slug, options), createdText));
@@ -878,7 +878,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .option('--slug <slug>', 'with --new, the slug of the new task')
     .option('--goal <text>', 'with --new, one paragraph: the problem, then what done looks like')
     .option('--design-refs <n,n>', 'with --new, the LLP numbers for the "- design refs:" line, comma-separated')
-    .option('--repo <name>', 'with --new, the repo of the new task: its key, an old key, the last part of its key or its label, ignoring case; a name of several repos asks which, and so does no --repo, among every repo the ledger knows')
+    .option('--repo <name>', 'with --new, the repo of the new task: its key, an old key, the last part of its key, its label or the title of its T3 project, ignoring case; a name of several repos asks which, and so does no --repo, among every repo the ledger knows')
     .option('--kind <kind>', `with --new, the kind of task: ${KINDS}; code by default`)
     .addOption(labelOption('with --new, a label for the task; repeat it for each label'))
     .addOption(new Option('--provider <id>', 'the T3 provider instance a thread it opens runs with, with --model').hideHelp())
