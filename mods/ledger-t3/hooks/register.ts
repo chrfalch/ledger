@@ -173,8 +173,9 @@ type ParentAsk = { relayed: true; thread: string; slug: string } | { relayed: fa
 type RelayProgress = { stage: 'thread' | 'lookup' | 'found' | 'sending'; expired: boolean }
 
 /**
- * Sends the questions of the question box of the session's own task to the T3 thread of the parent's run that started the
- * task, which answers them for the operator. No send starts once `progress` has expired, as the box shows by then.
+ * Sends the questions of the question box of the session's own task to its parent, at the address `ledger session` gives
+ * a task with a parent signal, which answers them for the operator. No send starts once `progress` has expired, as the
+ * box shows by then.
  */
 async function askParent($: EngineInterface, questions: Questions, progress: RelayProgress): Promise<ParentAsk> {
   try {
@@ -183,17 +184,17 @@ async function askParent($: EngineInterface, questions: Questions, progress: Rel
     progress.stage = 'lookup'
     const session = await readSession($, await $.session.cwd())
     const task = session?.own === true && session.ledgers.length === 1 ? session.ledgers[0] : undefined
-    const startedBy = task?.startedBy
-    if (task === undefined || startedBy === undefined || startedBy.thread === thisThread) return { relayed: false }
+    const parent = task?.parentAddress
+    if (task === undefined || parent === undefined || parent.thread === thisThread) return { relayed: false }
     progress.stage = 'found'
     const here = (await environmentLinks($))?.here
     // Unknown links leave the environment in: a send to this machine by its id beats one to the wrong machine.
-    const elsewhere = startedBy.environment !== here ? startedBy.environment : undefined
+    const elsewhere = parent.environment !== here ? parent.environment : undefined
     const text = childQuestionMessage(task.slug, thisThread, here, questions)
     if (progress.expired) return { relayed: false }
     progress.stage = 'sending'
-    const sent = await sendToT3Thread($, startedBy.thread, text, elsewhere)
-    return sent ? { relayed: true, thread: startedBy.thread, slug: task.slug } : { relayed: false, reason: `the send to ${startedBy.thread} failed` }
+    const sent = await sendToT3Thread($, parent.thread, text, elsewhere)
+    return sent ? { relayed: true, thread: parent.thread, slug: task.slug } : { relayed: false, reason: `the send to ${parent.thread} failed` }
   } catch (error) {
     const found = progress.stage === 'found' || progress.stage === 'sending'
     return { relayed: false, reason: found ? `error: ${message(error)}` : undefined }
@@ -506,10 +507,11 @@ function recordedPr(stdout: string): { url: string; slug: string } | undefined {
   return url === undefined || slug === undefined ? undefined : { url, slug }
 }
 
+/** Whether `slug` is the session's own task and a child with a parent signal, whose PR its own thread watches. */
 async function isOwnChildTask($: EngineInterface, slug: string): Promise<boolean> {
   const session = await readSession($, await $.session.cwd())
   const own = session?.own === true ? session.ledgers[0] : undefined
-  return own?.slug === slug && own.parent !== undefined
+  return own?.slug === slug && own.startedBy !== undefined
 }
 
 const withT3Help = (help: string): string => `${help}\n${HELP_IN_T3}`

@@ -12,16 +12,16 @@ import { runEnv } from './run-io.js';
 export const MAILBOX_FLOOR = '92abf18fb7076f0c36573297bf150f978956211b';
 
 /**
- * A host that keeps the mailbox writers off: its record names no ledger commit, or one that does not contain the floor,
- * that this checkout does not know, or that git could not check against the floor.
+ * A host that keeps the writers of a floor off: its record names no ledger commit, or one that does not contain the
+ * floor, that this checkout does not know, or that git could not check against the floor.
  */
 export type OldHost = { host: string } & ({ why: 'no-commit' } | { why: 'lacks-floor' | 'unknown' | 'unchecked'; commit: string });
 
-/** The floor and the checkout that knows it; tests give a checkout of their own, with its own floor. */
-function floorCheck(): { repo: string; floor: string } {
-  const { LEDGER_TEST_LEDGER_REPO, LEDGER_TEST_MAILBOX_FLOOR } = runEnv();
-  return { repo: LEDGER_TEST_LEDGER_REPO || ledgerRepo, floor: LEDGER_TEST_MAILBOX_FLOOR || MAILBOX_FLOOR };
-}
+/** The checkout that knows the floors; tests give one of their own. */
+const floorCheckout = (): string => runEnv().LEDGER_TEST_LEDGER_REPO || ledgerRepo;
+
+/** The mailbox floor; tests give their own. */
+const mailboxFloor = (): string => runEnv().LEDGER_TEST_MAILBOX_FLOOR || MAILBOX_FLOOR;
 
 type Verdict = 'contains' | 'lacks-floor' | 'unknown' | 'unchecked';
 
@@ -45,8 +45,8 @@ function lookUp(repo: string, commit: string): { full: string } | { why: 'unknow
   return full.toLowerCase().startsWith(commit.toLowerCase()) ? { full } : { why: 'unknown' };
 }
 
-function verdictOf(commit: string): Verdict {
-  const { repo, floor } = floorCheck();
+function verdictOf(commit: string, floor: string): Verdict {
+  const repo = floorCheckout();
   const key = `${repo}\0${floor}\0${commit}`;
   const known = answers.get(key);
   if (known !== undefined) return known;
@@ -66,17 +66,20 @@ function verdictOf(commit: string): Verdict {
   return answer;
 }
 
-/** The hosts among `records` whose ledger commit does not contain the floor, in their order. */
-export function oldHosts(records: HostRecord[]): OldHost[] {
+/** The hosts among `records` whose ledger commit does not contain `floor`, in their order. */
+export function hostsBelow(floor: string, records: HostRecord[]): OldHost[] {
   return records.flatMap(({ host, ledgerCommit }): OldHost[] => {
     if (ledgerCommit === undefined) return [{ host, why: 'no-commit' }];
-    const verdict = verdictOf(ledgerCommit);
+    const verdict = verdictOf(ledgerCommit, floor);
     return verdict === 'contains' ? [] : [{ host, why: verdict, commit: ledgerCommit }];
   });
 }
 
+/** The hosts among `records` whose ledger commit does not contain the mailbox floor, in their order. */
+export const oldHosts = (records: HostRecord[]): OldHost[] => hostsBelow(mailboxFloor(), records);
+
 /** The floor as messages name it. */
-const shownFloor = (): string => floorCheck().floor.slice(0, 7);
+const shownFloor = (): string => mailboxFloor().slice(0, 7);
 
 function waitReason(old: OldHost): string {
   switch (old.why) {

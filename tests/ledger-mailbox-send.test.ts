@@ -829,6 +829,81 @@ test('a send to a task\'s thread, or to the parent\'s thread its started by name
   assert.equal(resultOn(bare, toParent.id)?.state, 'sent');
 });
 
+// LLP 0004 "Parent signal": a task vouches for its parent's thread only by its parent signal.
+
+/** A writes the backlog task `slug` of APP_KEY with `startedBy`, and `parent` as its parent line when given. */
+function startedTask(a: Side, slug: string, startedBy: string, parent?: string): MailboxTask {
+  within(a, ({ store }) => store.backlog.write(APP_KEY, slug, located(ledgerText({ slug, ...(parent === undefined ? {} : { parent }) }), { 'started by': startedBy })));
+  sync(a);
+  return { repo: APP_KEY, slug };
+}
+
+test('a send to a thread that only the started by of a task with no parent line names is denied by the check thread', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  const orphan = startedTask(a, 'orphan', 'thread-orphan@env-a');
+  const request = requested(a, b, { thread: 'thread-orphan', task: orphan, messageId: 'wake-1' });
+  const fake = fakeT3();
+
+  pickUp(b, fake.t3);
+
+  deniedWith(bare, b, fake, request.id, 'thread');
+});
+
+test('a send to a thread that only a new-form started by names, naming a parent of another slug, is denied by the check thread', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  const stray = startedTask(a, 'stray', `${APP_KEY}/umbrella thread-stray@env-a`, PARENT.slug);
+  const request = requested(a, b, { thread: 'thread-stray', task: stray, messageId: 'wake-1' });
+  const fake = fakeT3();
+
+  pickUp(b, fake.t3);
+
+  deniedWith(bare, b, fake, request.id, 'thread');
+});
+
+test('a send to a thread that only a new-form started by names, naming the parent\'s slug in another repo this host knows, is denied by the check thread', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  const elsewhere = 'github.com/me/elsewhere';
+  within(a, ({ store }) => store.backlog.write(elsewhere, PARENT.slug, ledgerText({ slug: PARENT.slug })));
+  const stray = startedTask(a, 'stray', `${elsewhere}/${PARENT.slug} thread-stray@env-a`, PARENT.slug);
+  const request = requested(a, b, { thread: 'thread-stray', task: stray, messageId: 'wake-1' });
+  const fake = fakeT3();
+
+  pickUp(b, fake.t3);
+
+  deniedWith(bare, b, fake, request.id, 'thread');
+});
+
+test('a send to the parent\'s thread that a new-form started by names is delivered', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  const child = startedTask(a, 'signalled', `${APP_KEY}/${PARENT.slug} thread-new@env-a`, PARENT.slug);
+  const request = requested(a, b, { thread: 'thread-new', task: child, messageId: 'wake-1' });
+  const fake = fakeT3();
+
+  pickUp(b, fake.t3);
+
+  assert.deepEqual(fake.sent.map(({ thread }) => thread), ['thread-new']);
+  assert.equal(resultOn(bare, request.id)?.state, 'sent');
+});
+
+test('a new-form started by whose parent line names a main that is itself a repo key this host knows counts only when it names that key', async (t) => {
+  const { bare, a, b } = await twoHosts(t);
+  // A repo with no remote has its main checkout's path as its key.
+  const plain = '/work/plain';
+  within(a, ({ store }) => store.backlog.write(plain, 'plain-parent', ledgerText({ slug: 'plain-parent' })));
+  const stray = startedTask(a, 'stray', `${APP_KEY}/plain-parent thread-stray@env-a`, `plain-parent @ ${plain}`);
+  const child = startedTask(a, 'signalled', `${plain}/plain-parent thread-plain@env-a`, `plain-parent @ ${plain}`);
+  const fake = fakeT3();
+
+  const toStray = requested(a, b, { thread: 'thread-stray', task: stray, messageId: 'wake-1' });
+  pickUp(b, fake.t3);
+  deniedWith(bare, b, fake, toStray.id, 'thread');
+
+  const toChild = requested(a, b, { thread: 'thread-plain', task: child, messageId: 'wake-2' });
+  pickUp(b, fake.t3);
+  assert.deepEqual(fake.sent.map(({ thread }) => thread), ['thread-plain']);
+  assert.equal(resultOn(bare, toChild.id)?.state, 'sent');
+});
+
 test('a relayed answer from the host that owns the parent\'s record, naming the parent and its child, is delivered', async (t) => {
   const { bare, a, b } = await twoHosts(t);
   const request = requested(a, b, { relay: { parent: PARENT, child: CHILD } });

@@ -4,7 +4,7 @@ import { fail } from './failure.js';
 import { CLAIM_MARGIN_MS, isClaim, isFinal, mailboxText, requestJson, resultFor, sendRequestId, timeLeft, tooLate, type MailboxResult, type MailboxTask, type ResultState, type SendRequest } from './mailbox.js';
 import { messageSha256, sendSummary, withLaunchLog, type LaunchLog, type SendAttempt, type SendOutcome } from './mailbox-local.js';
 import { claim, noMailboxWriter, pushResult, remoteResultOf, type Claimed, type Off, type Over, type Published, type Unsupported } from './mailbox-store.js';
-import { parseThreadAt } from './parent-thread.js';
+import { parentSignal } from './parent-thread.js';
 import { runClock, runEnv } from './run-io.js';
 import { publishRequest } from './start-request.js';
 import type * as t3Client from './t3-client.js';
@@ -123,14 +123,14 @@ type Untrusted = { check: 'thread' | 'relay'; reason: string };
 
 /**
  * "Trust" for a send: a task ledger in this store, an archived one too, records its thread, as the task's own thread or
- * as the parent's thread its `started by` names. A relayed answer also names an active parent task and a live child
+ * as the parent's thread its parent signal names. A relayed answer also names an active parent task and a live child
  * task whose parent line names that parent, goes to the child's thread, and is in the folder of the host that owns the
  * parent's record, which is the host in it.
  */
-function untrusted({ request, host, tasks }: Job): Untrusted | undefined {
+function untrusted({ context, request, host, tasks }: Job): Untrusted | undefined {
   const all = tasks();
-  const recordsThread = ({ ledger: { location } }: Task): boolean =>
-    location.thread === request.thread || (location.startedBy !== undefined && parseThreadAt(location.startedBy)?.thread === request.thread);
+  const repoOf = storedRepoOf(all);
+  const recordsThread = (task: Task): boolean => task.ledger.location.thread === request.thread || parentSignal(context.store, task, repoOf)?.thread === request.thread;
   if (!all.some(recordsThread)) return { check: 'thread', reason: `no task ledger on ${host} records the thread ${request.thread}` };
   if (request.relay === undefined) return undefined;
   const { parent, child } = request.relay;

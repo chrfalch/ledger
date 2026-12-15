@@ -1,7 +1,7 @@
 import { recordOf, stageOf } from './awareness.js';
 import { liveClaim, type ClaimClock } from './claims.js';
 import { isLiveStart, planProgress } from './format.js';
-import { parseThreadAt } from './parent-thread.js';
+import { startedByThread } from './parent-thread.js';
 import { samePath } from './paths.js';
 import { byCodeUnit, keyAndAliases, type LedgerCollection, type LedgerStore } from './store.js';
 import { keyOf, locateChild, storedRepoOf, type RepoOf, type Task } from './tasks.js';
@@ -77,7 +77,7 @@ function waitsAmong(below: Below[], { thread, environment }: { thread: string; e
     .flatMap(({ task }) => {
       if (task === undefined || task.place !== 'active' || task.status !== 'active') return [];
       const { thread: own, startedBy, claim } = task.ledger.location;
-      const by = startedBy === undefined ? undefined : parseThreadAt(startedBy);
+      const by = startedBy === undefined ? undefined : startedByThread(startedBy);
       if (own === undefined || own === thread || by?.thread !== thread || by.environment !== environment || liveClaim(claim, clock) === undefined) return [];
       return [{ thread: shortThread(own), task: task.slug, reason: reasonOf(task) }];
     })

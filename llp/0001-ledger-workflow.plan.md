@@ -1798,7 +1798,10 @@ Decided 2026-12-06:
   partly replaced by LLP 0004 on 2026-12-12: `ledger go --from` writes
   `- started by:` only when the child has none, and no go removes it, so a
   re-run keeps the first parent; the relayed `--here --from` launch of a
-  child still holds)
+  child still holds; since parent-signal, `started by` has a second form
+  that names the parent, and the relay and the retire wake go only to a
+  child whose line names its parent: see LLP 0004 "What parent-signal
+  shipped")
   In T3, `/ledger:go` of a parent runs its children, and the
   separate `/ledger-t3:fleet` command is removed. It runs
   `ledger tree run <parent> --json`. That command records the parent's

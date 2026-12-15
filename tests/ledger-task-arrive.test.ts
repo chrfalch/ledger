@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { replaceGitForTests } from '../tools/ledger/git.js';
 import { recordStartThread } from '../tools/ledger/start-reservation.js';
 import { arriveTask, type ArriveResult } from '../tools/ledger/start-task.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
-import { backlogTask, fakeRepository, fakeWorktreeTask, ok, worktreeOf } from './ledger-core-fixtures.js';
-import { ENVIRONMENT, inside, jsonOf, ledgerOf, liveStart, MINUTE, recordCheckout, seedStart, SESSION, world, type World } from './ledger-task-start-shared.js';
+import { backlogTask, fakeCommit, fakeRepository, fakeWorktreeTask, ok, worktreeOf } from './ledger-core-fixtures.js';
+import { ENVIRONMENT, inside, jsonOf, ledgerOf, liveStart, MINUTE, NOW, recordCheckout, seedStart, SESSION, world, type World } from './ledger-task-start-shared.js';
 
 const IN_THREAD = { CLAUDE_CODE_SESSION_ID: SESSION, T3CODE_THREAD_ID: 'thread-arrived' };
 const parentOf = (w: World, repoKey = w.key) => ({ repoKey, slug: 'epic', thread: 'thread-epic', environment: 'env-epic' });
@@ -51,6 +52,93 @@ test('arrive --start keeps a started by the task has, and records the arriving t
   const { location } = ledgerOf(w, 'fix-login');
   assert.equal(location.startedBy, 'thread-first@env-first');
   assert.equal(location.start?.thread, 'thread-arrived');
+});
+
+// LLP 0004 "Parent signal": the new form waits for STARTED_BY_FLOOR, which a test sets with LEDGER_TEST_STARTED_BY_FLOOR.
+
+const LEDGER_CHECKOUT = 'ledger';
+
+/**
+ * A stand-in ledger checkout with the commits `old` and then `floor`, which LEDGER_TEST_STARTED_BY_FLOOR makes the floor,
+ * and the host records of `ledgerCommits`, each naming its ledger commit.
+ */
+function startedByFloor(w: World, ledgerCommits: (commits: { old: string; floor: string }) => Record<string, string>): NodeJS.ProcessEnv {
+  const checkout = w.repos.addRepo(path.join(w.h, LEDGER_CHECKOUT));
+  const old = fakeCommit(w.fake, checkout, 'old');
+  const floor = fakeCommit(w.fake, checkout, 'floor');
+  for (const [host, ledgerCommit] of Object.entries(ledgerCommits({ old, floor }))) {
+    w.store.hosts.write({ ...(w.store.hosts.read(host) ?? { host, claims: [], repos: {}, writtenAt: NOW }), ledgerCommit });
+  }
+  return { LEDGER_TEST_LEDGER_REPO: checkout, LEDGER_TEST_STARTED_BY_FLOOR: floor };
+}
+
+/**
+ * arrive with `env` added. The floor check reads git's exit status, which the fake git leaves out, so in the stand-in
+ * ledger checkout an answer gets the status real git gives it: 0, else 1.
+ */
+function arriveWith(w: World, env: NodeJS.ProcessEnv): ArriveResult {
+  const checkout = path.join(w.h, LEDGER_CHECKOUT);
+  const previous = replaceGitForTests((folder, args, ...rest) => {
+    const answer = w.fake.runner(folder, args, ...rest);
+    return folder === checkout ? { ...answer, status: answer.ok ? 0 : 1 } : answer;
+  });
+  try {
+    return inside(w, { cwd: w.app, env: { ...IN_THREAD, ...env } }, (context) => arriveTask(context, `fix-login@${w.key}`, { start: 'Live-1' }, { pause: (ms) => w.clock.advance(ms) }));
+  } finally {
+    replaceGitForTests(previous);
+  }
+}
+
+test('arrive --start writes started by in the new form, with the parent of the reservation, once every host record contains the floor', (t) => {
+  const w = world(t);
+  reservedTask(w, { parent: parentOf(w) });
+  const env = startedByFloor(w, ({ floor }) => ({ [w.store.host ?? assert.fail('no host')]: floor, 'host-b': floor }));
+
+  as(arriveWith(w, env), 'arrived');
+
+  assert.equal(ledgerOf(w, 'fix-login').location.startedBy, `${w.key}/epic thread-epic@env-epic`);
+});
+
+test('arrive --start writes started by in the old form while a host record lacks the floor', (t) => {
+  const w = world(t);
+  reservedTask(w, { parent: parentOf(w) });
+  const env = startedByFloor(w, ({ old, floor }) => ({ [w.store.host ?? assert.fail('no host')]: floor, 'host-b': old }));
+
+  as(arriveWith(w, env), 'arrived');
+
+  assert.equal(ledgerOf(w, 'fix-login').location.startedBy, 'thread-epic@env-epic');
+});
+
+test('arrive --start writes started by in the old form while no floor is set', (t) => {
+  const w = world(t);
+  reservedTask(w, { parent: parentOf(w) });
+  const { LEDGER_TEST_LEDGER_REPO } = startedByFloor(w, ({ floor }) => ({ [w.store.host ?? assert.fail('no host')]: floor }));
+
+  as(arriveWith(w, { LEDGER_TEST_LEDGER_REPO }), 'arrived');
+
+  assert.equal(ledgerOf(w, 'fix-login').location.startedBy, 'thread-epic@env-epic');
+});
+
+test('arrive --start of a reservation with no parent writes no started by (R3)', (t) => {
+  const w = world(t);
+  reservedTask(w);
+  const env = startedByFloor(w, ({ floor }) => ({ [w.store.host ?? assert.fail('no host')]: floor }));
+
+  as(arriveWith(w, env), 'arrived');
+
+  assert.equal(ledgerOf(w, 'fix-login').location.startedBy, undefined);
+});
+
+test('arrive --start writes no started by from a parent link it cannot read, whatever the floor', (t) => {
+  for (const floorMet of [false, true]) {
+    const w = world(t);
+    reservedTask(w, { parent: { ...parentOf(w), environment: 'env-epic@X' } });
+    const env = startedByFloor(w, ({ floor }) => ({ [w.store.host ?? assert.fail('no host')]: floor }));
+
+    as(arriveWith(w, floorMet ? env : {}), 'arrived');
+
+    assert.equal(ledgerOf(w, 'fix-login').location.startedBy, undefined, `floor met: ${floorMet}`);
+  }
 });
 
 test('arrive --start refuses a start id the task does not hold, after waiting 30 s for it to appear', (t) => {

@@ -1726,9 +1726,12 @@ children").
 - **go.md.** The `--new-thread` argument hint and its paragraph. Takeover,
   recovery and retry stay.
 - **The relayed message.** `relayedGo`, `RELAYED_HERE`,
-  `approveRelayedHere` and `relayedHereMessage`.
+  `approveRelayedHere` and `relayedHereMessage`. (Changed by
+  parent-signal: they go in start-anywhere, as the moved-task start and
+  the local start with a runtime mode still send `relayedGo`.)
 - **The parent link by flag.** `--from` on `ledger go`, and the deletion of
-  `started by` in `goTask`.
+  `started by` in `goTask`. (Changed by parent-signal: `--from` goes in
+  parent-run-start. `goTask` already deleted no `started by`.)
 - **The offer gate.** `dispatchPicked`, `pickedHere`, `takeDispatch`,
   `orchestratorMayStart` and the `--dispatch` step.
 - **Model-run start texts.** `DISPATCH_IN_T3`, `DISPATCH_NEW_THREAD_IN_T3`,
@@ -1741,7 +1744,8 @@ children").
   `launchQuick`, and the hooks' MCP launch and send calls, once `t3Client`
   covers them. `launchOn` itself stays as the fallback for machines without
   a mailbox.
-- **The printed retire wake.**
+- **The printed retire wake.** (Changed by parent-signal: it goes in
+  retire-wake-messages.)
 - **Copy** in the visualiser, and its own copy of the command format.
 
 What stays:
@@ -1968,6 +1972,25 @@ remote-start-mailbox shipped".) Then it removes the producer
 - the PR-watch instruction;
 - message records, sends through `t3Client`, the wake, and the serve retry.
 
+(Changed by parent-signal: child 4 ships as four parts, each after the one
+before:
+
+1. **parent-signal:** the `started by` format, its readers, the address at
+   send time, and the write floor, which stays off.
+2. **parent-run-start:** the parent run through `startTask`, the parent's
+   arrival records its thread, `--from` goes, and the guard tests the
+   reservation. It sets `STARTED_BY_FLOOR`.
+3. **retire-wake-messages:** the wake record, the CLI's send, the
+   `#wake:` hook, the acknowledgement, the serve retry, and the R4 test.
+4. **question-relay-messages:** relays through `t3Client`, their
+   acknowledgements, the pending question dropped, and `ledger deploy`
+   checks `t3`.
+
+The removal of `RELAYED_HERE`, `approveRelayedHere` and
+`relayedHereMessage` moves to start-anywhere, decided by the operator on
+2026-12-15. The moved-task start and the local start with a runtime mode
+still send `relayedGo`, so its receivers stay until then.)
+
 **5. start-anywhere** (new), after 0 for the `move` request, and after 2,
 3 and 4:
 
@@ -1975,7 +1998,9 @@ remote-start-mailbox shipped".) Then it removes the producer
   the deadline plus the grace, and the final result that `ledger task
   move` writes;
 - the visualiser's routes and the start states;
-- the removal of Copy.
+- the removal of Copy;
+- the removal of `RELAYED_HERE`, `approveRelayedHere` and
+  `relayedHereMessage` (added by parent-signal).
 
 ### Left to the children
 
@@ -2047,10 +2072,15 @@ not a decision here.
   - a target folder and repo key checked before a clone;
   - the verified folder reserved with the start, and used by `arrive`.
 - **Child 4:**
-  - a cross-machine retire, with a wake and a retry, as the R4 test;
-  - acknowledgements for questions as well as wakes;
-  - a pending question dropped once the operator's box is answered;
-  - legacy addresses.
+  - a cross-machine retire, with a wake and a retry, as the R4 test
+    (changed by parent-signal: in retire-wake-messages);
+  - acknowledgements for questions as well as wakes (changed by
+    parent-signal: a wake's in retire-wake-messages, a question's in
+    question-relay-messages);
+  - a pending question dropped once the operator's box is answered
+    (changed by parent-signal: in question-relay-messages);
+  - legacy addresses. (Changed by parent-signal: shipped there. Readers
+    take both forms, and writers keep the old one until the floor.)
 - **Child 5:**
   - a move under every task state in the table;
   - a move that lands on the owner after the wait returned `unknown`
@@ -2987,3 +3017,107 @@ Part 6 of child 3 lets a new task's `--repo` name a T3 project title.
   machine without `--on`. The machine pick lives only in the `--new-thread`
   path of the ledger-t3 hook. The operator decided on 2026-12-15 that the
   step goes in the child where `startTask` picks the machine itself.
+
+### What parent-signal shipped
+
+Part 1 of child 4 gives a child one parent signal, and sends to the parent
+only by it. Who writes `started by` does not change yet.
+
+- **What is read.** `- started by:` in either form. The new form is
+  `<repo key>/<parent slug> <thread>@<environment>`. The old form is
+  `<thread>@<environment>`, and its parent slug is the slug of the task's
+  `- parent:` line. `parseStartedBy` in tools/ledger/parent-thread.ts reads
+  both. `parseThreadAt` stays, for `--from`.
+- **The slug check.** `parentSignal` gives a task's signal. A task has none
+  when its line does not read, when it has no `- parent:` line, or when
+  the line names another parent. The slug must match the parent line's.
+- **The repo key check.** It applies only to a new-form line, and only
+  when the parent's repo is a key the store knows: one it files ledgers
+  under, or an alias. Then the keys must match, each through the aliases.
+  The parent's repo is the task's own for a parent line with no main.
+  Otherwise it is the key of that main, or the main itself when a lookup
+  in the store alone finds none: a repo with no remote goes by its main
+  checkout's path. A parent's main on a machine this one is not gives a
+  key no store knows, such as the path itself. Then only the slug counts.
+  Decided by the coordinator on 2026-12-15.
+- **Finding the parent.** A new-form line names the parent's repo, so the
+  parent's ledgers are looked up in that repo and its aliases only, by
+  slug alone: the main and children a parent records may be another
+  machine's paths. A parent of the same slug in another repo never stands
+  in for it. An old-form line looks in the parent line's repo, as before.
+  Beyond it, only a parent at the line's main counts, not one that only
+  lists the child, as that may be a namesake of another tree. With no
+  parent found, the address is the thread in `started by`. Decided by the
+  coordinator on 2026-12-15.
+- **The address rule.** `signalledParent` resolves where a message to the
+  parent goes, when it is sent. It is the parent's current `- thread:` and
+  `- environment:`, when the parent records a thread. Otherwise it is the
+  thread in `started by`. A parent's thread with no environment that is
+  the thread in `started by` takes that line's environment. A task with no
+  signal has no address.
+- **Who reads it.**
+  - The question relay: `ledger session --json` gives the session's own
+    task `parentAddress`, and `askParent` sends there. Its parent's
+    `thread` comes from the same lookup, so the two agree.
+  - The retire wake: it still goes only to the thread the parent records
+    (`signalledParentThread`), now only for a task with a signal. A parent
+    that records no thread gets the hand-back line, as before. The address
+    rule reaches the wake in retire-wake-messages. Decided by the
+    coordinator on 2026-12-15.
+  - The PR-watch instruction: only a child with a signal gets it.
+  - The send's "Trust" check: a task vouches for the parent's thread only
+    by its signal.
+  - The parent's wait: it reads the thread of either form, also on a task
+    with no `- parent:` line. It still matches the thread and environment
+    against the parent's own, with no slug check.
+  - `ledger session --json` gives `startedBy` only for a task with a
+    signal, so the T3 titles read only those.
+- **The floor.** A writer writes the new form only when every host record
+  names a ledger commit that contains `STARTED_BY_FLOOR`. It uses the
+  mailbox floor's check (`hostsBelow` in tools/ledger/mailbox-rollout.ts).
+  A writer that does not know the parent's key and slug, as with
+  `--from`, writes the old form. It reads the host records only for the
+  new form, so records it cannot read stop no start that writes the old
+  one. `arrive` writes nothing from a reservation's parent link that no
+  `started by` value holds. The floor is unset in this part, so every
+  writer writes the old form. A host before this part reads the new form
+  as no signal, and would send its parent nothing. parent-run-start sets
+  the floor. Tests set it with `LEDGER_TEST_STARTED_BY_FLOOR`.
+- **What clears it.** `tree remove` deletes it with the parent line and the
+  order. Nothing else does.
+- **Accepted gaps.**
+  - A child with no signal gets no relay, no wake and no PR-watch, though
+    its parent records a thread. This includes a child the operator
+    started (R3).
+  - An old-form line takes its slug from the parent line, so the slug
+    check cannot catch it. A line written before this part, on a child
+    whose parent line changed by hand, still names the old thread.
+  - A task below a backlog child, which `ledger tree run` starts from the
+    parent's thread: its reservation's parent link names its own parent,
+    the backlog child, with the run's thread (`parentRun` in
+    tools/ledger/child-launch.ts). So its line, in either form, names the
+    backlog child, and its signal holds. Its questions go to the run's
+    thread, as the backlog child records none, and the parent waits on it.
+    Its retire hands back to the backlog child, which records no thread,
+    until retire-wake-messages.
+  - After a retire, the T3 title is redone for the thread in `started by`,
+    not for the address.
+  - When the reservation's parent link does not read, `arrive` writes the
+    `--from` thread instead, as before this part (`arriveAt` in
+    tools/ledger/start-task.ts). `--from` goes in parent-run-start.
+  - `ledger session`, which the question hook runs on every question,
+    still runs git per ledger to find the repo of the parent's main, as
+    before this part.
+  - Two machines that record one checkout path for different repos can
+    make the "Trust" check take the wrong repo for a parent's main. The
+    lookup is `storedRepoOf` in tools/ledger/tasks.ts, from before this
+    part.
+  - The retire wake of an old-form child finds the parent as before this
+    part. Beyond the parent line's repo, a namesake that lists the child
+    still counts, so the wake can go to the parent of another tree, where
+    the relay goes to the thread in `started by`. retire-wake-messages
+    moves the wake to the address.
+  - A new hook with an old CLI on one machine relays no question, as the
+    old `ledger session` gives no `parentAddress`. Deploy installs the
+    mods from the checkout whose `bin/ledger` it links, so one deploy
+    updates both.

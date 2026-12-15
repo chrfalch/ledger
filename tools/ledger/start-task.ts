@@ -7,7 +7,7 @@ import { mainCheckout } from './git.js';
 import { checkoutNamedBy, hasMailbox, type HostRecord } from './hosts.js';
 import type { StartClone } from './mailbox.js';
 import { noMailboxWriter, requestsFor, resultOf, type Off, type Unsupported } from './mailbox-store.js';
-import { childOf, parseThreadAt, type T3Thread } from './parent-thread.js';
+import { childOf, readableParentLink, type T3Thread } from './parent-thread.js';
 import { samePath } from './paths.js';
 import { checkoutForGo, cloneFolder, cloneOn } from './repo-clone.js';
 import { isRepoKey } from './repo-key.js';
@@ -623,7 +623,7 @@ function arriveAt(context: Context, task: Task, tasks: Task[], checkout: string,
     return { arrived: arrived({ status: 'arrived', slug, repo: key, parent: true }, 'this thread is its thread all the same') };
   }
   // goTask writes it only when the task has none, so a resume or a re-run keeps the first.
-  const by = (start.parent === undefined ? undefined : parseThreadAt(`${start.parent.thread}@${start.parent.environment}`)) ?? startedBy;
+  const by = (start.parent === undefined ? undefined : readableParentLink(start.parent)) ?? startedBy;
   const arriving = { id: start.id, ...(thread === undefined ? {} : { thread }) };
   const gone = goTask(context, slug, { main: checkout, key }, { ...(session === undefined ? {} : { session }), ...(by === undefined ? {} : { startedBy: by }), pulled: true, arriving });
   return { arrived: arrived({ status: 'arrived', slug, repo: key, worktree: gone.worktree }, `this session holds ${slug} now`), gone };

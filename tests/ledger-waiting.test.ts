@@ -114,6 +114,20 @@ test('no wait for a child another thread or environment started, or none recorde
   assert.deepEqual(waitsOf([by(undefined)]), []);
 });
 
+test('a child whose started by has the new form, naming the parent by repo key and slug, is a wait as the old form is', () => {
+  const child = childOf('part', { location: [] });
+  const newForm = taskOf('part', 'active', {
+    location: [`- main: ${MAIN}`, '- parent: epic', LIVE_CLAIM, CHILD_THREAD, `- started by: ${REPO}/epic mcp:aaaabbbb-1111-2222-3333-444455556666@E1`],
+  });
+  assert.deepEqual(waitsOf([newForm]), waitsOf([child]));
+  assert.equal(waitsOf([newForm]).length, 1);
+});
+
+test('a child whose ledger has no parent line is a wait when its started by of the old form names the parent thread', () => {
+  const orphan = taskOf('part', 'active', { location: [`- main: ${MAIN}`, LIVE_CLAIM, CHILD_THREAD, BY_PARENT] });
+  assert.deepEqual(waitsOf([orphan]).map(({ task }) => task), ['part']);
+});
+
 test('no wait for a child with no thread of its own yet', () => {
   const child = taskOf('part', 'active', { location: [`- main: ${MAIN}`, '- parent: epic', LIVE_CLAIM, BY_PARENT] });
   assert.deepEqual(waitsOf([child]), []);
