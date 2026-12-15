@@ -1960,7 +1960,10 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       // A retired task has no live ledger, so its archive copy answers with its status.
       const task = live ?? theTask(tasks, picked);
       if (task.status !== 'backlog') return noPick(`${task.slug} is ${task.status}, not in the backlog`);
-      showPick({ ...pickFor(keyOf(task), task.repoKeys, storedRepo(store, tasks, keyOf(task)).noRemote, { task, tasks }), task: { slug: picked.slug, main: picked.main, key: keyOf(task) } });
+      // A launch of a child notes it in this parent, as `ledger notes note --task` names it, so tree run does not start it again.
+      const { parent } = task.ledger.location;
+      const ofParent = parent === undefined ? {} : { parent: `${parent.slug}@${parent.main ?? picked.main}` };
+      showPick({ ...pickFor(keyOf(task), task.repoKeys, storedRepo(store, tasks, keyOf(task)).noRemote, { task, tasks }), task: { slug: picked.slug, main: picked.main, key: keyOf(task) }, ...ofParent });
     });
   dispatch
     .command('live', { hidden: true })

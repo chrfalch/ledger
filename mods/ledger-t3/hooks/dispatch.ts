@@ -92,6 +92,7 @@ import {
   REASON_FIELD,
   relayedHereMessage,
   retryLooksNote,
+  sentence,
   STALE_PICK,
   START_HERE_OPTION,
   startedCleanupFailedMessage,
@@ -521,7 +522,9 @@ type LaunchOutcome = { launched: boolean; threadId?: string; inPlace?: true; unc
  * there. On this machine, `ledger task start` starts it instead, except for a child, whose relayed --from is its only
  * parent link until LLP 0004's parent-signal child lands, and a pick with a runtime mode. Every launch path runs through
  * here, so here the task's launch that T3 gave no answer to is marked, and looked for before any later launch, as
- * startHereStop does before a start here: a thread found is the launch, and a lookup that fails starts nothing.
+ * startHereStop does before a start here: a thread found is the launch, and a lookup that fails starts nothing. So here
+ * too a thread of a child, launched or found, is noted in its parent's ledger, as no claim of this session outlives the
+ * launch; a start here needs no note, as `ledger task start` reserves the child.
  */
 async function launchOn($: EngineInterface, site: LaunchSite, task: DispatchTask, outcome: LaunchOutcome = { launched: false }, from?: string): Promise<string> {
   const target = launchTarget(task)
@@ -532,15 +535,23 @@ async function launchOn($: EngineInterface, site: LaunchSite, task: DispatchTask
     outcome.launched = true
     if (earlier.threadId !== undefined) outcome.threadId = earlier.threadId
     outcome.earlier = earlier.mark
-    return launchFoundMessage(task, earlier.mark.host, earlier.thread, from)
+    return withNote(launchFoundMessage(task, earlier.mark.host, earlier.thread, from), await noteChildLaunch($, task, outcome, earlier.mark.environmentId))
   }
   // `t3 thread start` has no flag for a runtime mode, so a pick that sets one launches through T3's tool, as before.
   if (site.here && from === undefined && site.runtimeMode === undefined) return startHere($, task, site, outcome)
   let marked = false
-  const launched = await launchPassed($, site, { title: task.slug, text: relayedGo(task, from), pass: { target } }, outcome).finally(async () => {
-    marked = await noteLaunch($, target, outcome)
-  })
-  if ('thread' in launched) return withNote(launchedMessage(task, site.host, launched.thread, from), launched.note)
+  let unrecorded: string | undefined
+  // Noted even when the cleanup after the launch throws, as the thread runs all the same; the caller's text for that
+  // throw then carries why the note failed.
+  const launched = await launchPassed($, site, { title: task.slug, text: relayedGo(task, from), pass: { target } }, outcome)
+    .finally(async () => {
+      marked = await noteLaunch($, target, outcome)
+      if (outcome.launched) unrecorded = await noteChildLaunch($, task, outcome, site.environmentId)
+    })
+    .catch((error: unknown) => {
+      throw unrecorded === undefined ? error : new Error(`${sentence(message(error))} ${unrecorded}`)
+    })
+  if ('thread' in launched) return withNote(withNote(launchedMessage(task, site.host, launched.thread, from), launched.note), unrecorded)
   if ('notSetUp' in launched) return launchFailedMessage(task.slug, site.host, launched.notSetUp)
   if (!launched.unanswered) return launchFailedMessage(task.slug, site.host, launched.error)
   const unanswered = launchUnansweredMessage(task.slug, site.host, launched.error)
@@ -753,16 +764,14 @@ async function launchOffered($: EngineInterface, { sessionId, target }: GoStart,
   if (goRun.by === 'model' && offer.pick.environmentId !== goRun.environmentId) return offerChangedMessage(target)
   if (goRun.by === 'model' && targetOf(goRun.task) !== launchTarget(offer.task)) return offeredTaskChangedMessage(target)
   const outcome: LaunchOutcome = { launched: false }
-  const text = await launchOn($, offer.pick, offer.task, outcome, offer.from).catch((error: unknown) =>
+  const text = await launchOn($, offer.pick, withParent(offer.task, offer.parent), outcome, offer.from).catch((error: unknown) =>
     outcome.launched ? startedCleanupFailedMessage(target, offer.pick.host, message(error)) : dispatchFailedMessage(target, message(error)),
   )
   if (outcome.inPlace) return undefined
   if (outcome.launched) {
     const from = offer.from === undefined ? undefined : threadAt(offer.from)
     if (from !== undefined) titleThreadLater($, from)
-    const site = outcome.earlier ?? offer.pick
-    const started = withOverride(text, site.host, offer.overridden)
-    return offer.parent === undefined ? started : withLaunchNote($, started, offer.parent, offer.task, outcome, site.environmentId)
+    return withOverride(text, (outcome.earlier ?? offer.pick).host, offer.overridden)
   }
   const kept = !isStalePick(offer.pick) && (await writeOffer($, operatorsOffer(offer)).then(() => true, () => false))
   return kept ? offerKeptMessage(text, offer.pick.host) : text
@@ -803,11 +812,11 @@ async function offerMachine($: EngineInterface, run: StartRun, live: LiveMachine
     await writeOffer($, null)
     return { text: askHereMessage(target, picked.askReason) }
   }
-  const { task } = picked
-  if (!isTask(task)) {
+  if (!isTask(picked.task)) {
     await writeOffer($, null)
     return { text: pickWithoutTaskMessage(target, picked.pick.host) }
   }
+  const task = withParent(picked.task, picked.parent)
   const here = hereSite(live.here, picked)
   const pick = picked.pick.here ? here : picked.pick
   if ('problem' in pick) return { text: noNewThreadMessage(target, noProjectHere(picked.pick.host, task.key, pick.problem)) }
@@ -882,7 +891,7 @@ async function startOn($: EngineInterface, { target, ownTask }: GoStart, host: s
   const unsynced = move?.moved?.unsynced
   if (move?.moved !== undefined && unsynced !== undefined) return { text: movedUnsyncedMessage(target, picked.task.slug, pick.host, { ...move.moved, unsynced }, ownTask) }
   const outcome: LaunchOutcome = { launched: false }
-  const text = await launchOn($, pick, picked.task, outcome).catch((error: unknown) =>
+  const text = await launchOn($, pick, withParent(picked.task, picked.parent), outcome).catch((error: unknown) =>
     outcome.launched ? startedCleanupFailedMessage(target, pick.host, message(error)) : launchFailedMessage(target, pick.host, message(error)),
   )
   const started = outcome.launched ? withOverride(text, pick.host, reason) : text
@@ -975,7 +984,7 @@ async function startChild($: EngineInterface, run: ParentRun, child: DispatchTas
 }
 
 /**
- * Launches a child and notes the launch in the parent ledger, where `ledger tree run` counts the child as running before
+ * Launches a child, which launchOn notes in the parent ledger, where `ledger tree run` counts the child as running before
  * its thread claims it. A launch that throws ends only that child's start, so that the run still tells of the others. The
  * run claims the child while it launches it, as a /ledger:go of the child would, so that of the two at once only one
  * launches it; a /ledger:go of the child meanwhile is told that /ledger:go of the parent is under way.
@@ -986,22 +995,33 @@ async function launchChild($: EngineInterface, run: ParentRun, site: LaunchSite,
   if (claimed !== undefined && 'held' in claimed) return childUnderWayMessage(launchTarget(task), claimed.held.given)
   try {
     const outcome: LaunchOutcome = { launched: false }
-    const text = await launchOn($, site, task, outcome, run.from).catch((error: unknown) =>
+    return await launchOn($, site, withParent(task, run.parent), outcome, run.from).catch((error: unknown) =>
       outcome.launched ? startedCleanupFailedMessage(launchTarget(task), site.host, message(error)) : launchFailedMessage(task.slug, site.host, message(error)),
     )
-    return outcome.launched ? await withLaunchNote($, text, run.parent, task, outcome, (outcome.earlier ?? site).environmentId) : text
   } finally {
     if (claimed !== undefined) endGoRun(claimed.claim)
   }
 }
 
-/** `text`, after the launch of child `task` is noted in the ledger of `parent`; with why not, when the note failed. */
-async function withLaunchNote($: EngineInterface, text: string, parent: string, task: DispatchTask, { threadId }: LaunchOutcome, environmentId: string): Promise<string> {
-  const noted =
-    threadId === undefined
-      ? { ok: false as const, error: 'T3 gave no id for the new thread' }
-      : await ledgerJson($, ['notes', 'note', '--task', parent, `launched ${task.slug} in thread ${threadId}@${environmentId} at ${new Date(await $.clock.now()).toISOString()}`])
-  return noted.ok ? text : `${text} ${launchNotRecordedMessage(task.slug, parent, noted.error)}`
+/** `task` as the child of `parent`, when that is known; a parent run's own name for it wins over the one the pick gives. */
+const withParent = (task: DispatchTask, parent: string | undefined): DispatchTask => (parent === undefined ? task : { ...task, parent })
+
+/**
+ * Notes the launch of `task`, when it is a child, in the ledger of its parent, where `ledger tree run` counts the child as
+ * running before its thread claims it; why not, when the note failed. It never throws, as launchOn runs it after a launch,
+ * where a throw would hide the launch's own outcome.
+ */
+async function noteChildLaunch($: EngineInterface, { slug, parent }: DispatchTask, { threadId }: LaunchOutcome, environmentId: string): Promise<string | undefined> {
+  if (parent === undefined) return undefined
+  try {
+    const noted =
+      threadId === undefined
+        ? { ok: false as const, error: 'T3 gave no id for the new thread' }
+        : await ledgerJson($, ['notes', 'note', '--task', parent, `launched ${slug} in thread ${threadId}@${environmentId} at ${new Date(await $.clock.now()).toISOString()}`])
+    return noted.ok ? undefined : launchNotRecordedMessage(slug, parent, noted.error)
+  } catch (error) {
+    return launchNotRecordedMessage(slug, parent, message(error))
+  }
 }
 
 /**

@@ -795,8 +795,16 @@ the `ledger.goStart` key (see The T3 add-on). The data flows in three steps:
    parent's slug in another repo is already under the
    parent run's own claim, so the run launches it with no claim of its own.
    A /ledger:go of the child that ended before the parent run
-   reaches it holds no claim, so the parent run may launch the child a
-   second time. Every launch goes through
+   reaches it holds no claim. The parent run still launches the child no
+   second time: that go noted its launch in the parent ledger
+   (`noteChildLaunch`), or its start here reserved the child, and
+   `treeRun` counts both as running. The reverse order is still open: a
+   /ledger:go of the child after a parent run launched it launches it
+   again. Two more cases are open: a parent run that reads `treeRun`
+   while a go of the child in another session is still launching it,
+   and a remote launch with no answer from T3 whose thread a later
+   --here go finds, which writes no note. Task child-go-after-parent-launch
+   follows these up. Every launch goes through
    `launchPassed` in `dispatch.ts`. It first runs `setupProject` in
    `t3.ts`; a site from an offer an older version of the mod stored, which
    has no `setup`, launches nothing and says to pick again. `setupProject`
@@ -990,10 +998,13 @@ parent to `runParent` in `dispatch.ts`. It runs `ledger tree run <parent>
 environment and the main checkout in the parent's Location, also for a
 backlog parent. It returns the ready children to start, at most
 `fleetParallel` (`readFleetParallel` in `tools/ledger/settings.ts`, default
-2) minus those running. A child runs when it is started, or when a parent
+2) minus those running. A child runs when it is started, when a parent
 note `launched <child> in thread <thread>@<environment> at <ISO time>` from
-the last 60 minutes names it (`launchedChildren`). After that, a child that
-has not claimed its task is ready to start again. A note in the old format,
+the last 60 minutes names it (`launchedChildren`), or when a start
+reservation holds it as a start would find it (`holdsTask`): a reservation
+that expired, or that its target released early with an `expired` result,
+does not. After that, a child that has not
+claimed its task is ready to start again. A note in the old format,
 with no `at` time, is not counted. `treeRun` fails with the code
 `not-a-parent` for a task with no children and `no-such-task` for a slug
 that names no task (`FailureCode` in `tools/ledger/failure.ts`). On either
@@ -1005,7 +1016,9 @@ machine left out only for advice with its advice (`noMachineMessage`). It
 gives no `--on`: that start runs no parent run, so the child would not be
 linked to its parent. A pick that needs no
 answer launches the thread with `/ledger:go <child>@<key> --here --from
-<thread>@<environment>`, and `withLaunchNote` writes the `launched` note. A
+<thread>@<environment>`, and `noteChildLaunch` writes the `launched` note.
+`launchOn` writes that note for every launch of a child in a thread, also
+for a /ledger:go of the child, whose pick names the parent (`parent`). A
 pick that asks stores the session's offer with the parent, the `--from`
 and the pick's `alternatives` and `overridable`, one child per run. The
 operator's "Start on <host>" answer launches it as above. An answer in the

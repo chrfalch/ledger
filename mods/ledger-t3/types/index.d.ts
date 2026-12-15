@@ -29,9 +29,11 @@ export type HereSite = { host: string; here: true; environmentId: string; runtim
 
 /**
  * The task a launch on the picked machine starts, as `ledger dispatch pick` resolved it: for a parent, its child. `main`
- * is its main checkout on this machine, `key` the key of its repo, which names the repo on every machine.
+ * is its main checkout on this machine, `key` the key of its repo, which names the repo on every machine. `parent`, for a
+ * child, names its parent as `ledger notes note --task` takes it, so that a launch of the child is noted there; the
+ * pick gives it beside the task.
  */
-export type DispatchTask = { slug: string; main: string; key: string }
+export type DispatchTask = { slug: string; main: string; key: string; parent?: string }
 
 declare module 'claude-code' {
   interface PluginState {
