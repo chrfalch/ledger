@@ -57,8 +57,25 @@ export type RuntimeMode = (typeof RUNTIME_MODES)[number];
 const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 export type Weekday = (typeof WEEKDAYS)[number];
 export type AwayWindow = { days: Weekday[]; from: string; to: string };
-/** A host in dispatch.hosts: `runtimeMode` lets dispatch start tasks there; `capacity` sets how many threads it runs at full load; `away` and `timeZone` set weekly windows when it is unavailable; `disabled` keeps new tasks off it until the operator enables it again. */
-export type DispatchHost = { runtimeMode?: RuntimeMode; capacity?: number; away?: AwayWindow[]; timeZone?: string; disabled?: boolean };
+/**
+ * The Claude accounts that dispatch picks among (LLP 0007, "Settings"). `pool` holds T3 instance ids in order of
+ * preference; `usageFile` keeps its leading ~, as the fleet settings are shared by machines whose homes differ.
+ */
+export type DispatchAccounts = {
+  pool: string[];
+  usageFile: string;
+  block5h: number;
+  block7d: number;
+  soonMinutes: number;
+  /** Instance id → its CLAUDE_CONFIG_DIR, for the statusline fallback writer. */
+  configDirs: Record<string, string>;
+};
+/** The values of the keys of "dispatch.accounts" it leaves out, as of a pool that dispatch.hosts alone sets. */
+export const ACCOUNT_DEFAULTS: Readonly<Omit<DispatchAccounts, 'pool' | 'configDirs'>> = { usageFile: '~/.claude/state/account-usage.json', block5h: 95, block7d: 98, soonMinutes: 20 };
+/** A host's own pool, as instance ids belong to one machine. */
+export type HostAccounts = Pick<DispatchAccounts, 'pool'>;
+/** A host in dispatch.hosts: `runtimeMode` lets dispatch start tasks there; `capacity` sets how many threads it runs at full load; `away` and `timeZone` set weekly windows when it is unavailable; `disabled` keeps new tasks off it until the operator enables it again; `accounts` replaces the shared pool there. */
+export type DispatchHost = { runtimeMode?: RuntimeMode; capacity?: number; away?: AwayWindow[]; timeZone?: string; disabled?: boolean; accounts?: HostAccounts };
 export type DispatchSettings = {
   auto: boolean;
   model: string;
@@ -70,11 +87,13 @@ export type DispatchSettings = {
   heavyLabels: string[];
   /** The memory in GB a machine needs for a heavy task. */
   heavyMinMemoryGb: number;
+  /** Absent without "dispatch.accounts". */
+  accounts?: DispatchAccounts;
 };
 
 /** The keys `ledger fleet set` may name: those of DispatchSettings, and those of a DispatchHost under hosts.<host>. */
-export const DISPATCH_KEYS = ['auto', 'model', 'provider', 'hosts', 'heavyRepos', 'heavyLabels', 'heavyMinMemoryGb'] as const satisfies readonly (keyof DispatchSettings)[];
-export const DISPATCH_HOST_KEYS = ['runtimeMode', 'capacity', 'away', 'timeZone', 'disabled'] as const satisfies readonly (keyof DispatchHost)[];
+export const DISPATCH_KEYS = ['auto', 'model', 'provider', 'hosts', 'heavyRepos', 'heavyLabels', 'heavyMinMemoryGb', 'accounts'] as const satisfies readonly (keyof DispatchSettings)[];
+export const DISPATCH_HOST_KEYS = ['runtimeMode', 'capacity', 'away', 'timeZone', 'accounts', 'disabled'] as const satisfies readonly (keyof DispatchHost)[];
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isWeekday = (value: unknown): value is Weekday => WEEKDAYS.some((day) => day === value);
@@ -106,6 +125,56 @@ function parseAwayWindows(raw: unknown, key: string, invalid: (key: string, allo
   });
 }
 
+type Invalid = (key: string, allowed: string) => never;
+type NoSetting = (key: string, known: readonly string[]) => never;
+
+const ACCOUNTS_KEYS = ['pool', 'usageFile', 'block5h', 'block7d', 'soonMinutes', 'configDirs'] as const satisfies readonly (keyof DispatchAccounts)[];
+const HOST_ACCOUNTS_KEYS = ['pool'] as const satisfies readonly (keyof HostAccounts)[];
+
+const INSTANCE_ID = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
+const INSTANCE_ID_RULE = 'a T3 instance id: a letter, then letters, digits, _ and -, such as "claude-work"';
+
+const isPercentage = (value: unknown): value is number => typeof value === 'number' && value >= 0 && value <= 100;
+
+function checkKnownKeys(object: Record<string, unknown>, key: string, known: readonly string[], noSetting: NoSetting): void {
+  const unknown = Object.keys(object).find((name) => !known.includes(name));
+  if (unknown !== undefined) noSetting(`${key}.${unknown}`, known);
+}
+
+function parsePool(raw: unknown, key: string, invalid: Invalid): string[] {
+  if (!Array.isArray(raw)) return invalid(key, 'an array of T3 instance ids, such as ["claude-work", "claude-home"]');
+  return raw.map((id: unknown, index) => {
+    if (typeof id !== 'string' || !INSTANCE_ID.test(id)) return invalid(`${key}[${index}]`, INSTANCE_ID_RULE);
+    if (raw.indexOf(id) !== index) return invalid(`${key}[${index}]`, `an instance id the pool names once, not ${JSON.stringify(id)} again`);
+    return id;
+  });
+}
+
+function parseAccounts(raw: unknown, key: string, invalid: Invalid, noSetting: NoSetting): DispatchAccounts {
+  if (!isObject(raw)) return invalid(key, 'a JSON object, such as {"pool": ["claude-work", "claude-home"]}');
+  checkKnownKeys(raw, key, ACCOUNTS_KEYS, noSetting);
+  const { pool = [], usageFile = ACCOUNT_DEFAULTS.usageFile, block5h = ACCOUNT_DEFAULTS.block5h, block7d = ACCOUNT_DEFAULTS.block7d, soonMinutes = ACCOUNT_DEFAULTS.soonMinutes, configDirs = {} } = raw;
+  if (typeof usageFile !== 'string' || !(path.isAbsolute(usageFile) || usageFile.startsWith('~/'))) {
+    return invalid(`${key}.usageFile`, 'an absolute path or one under ~, such as "~/.claude/state/account-usage.json"');
+  }
+  if (!isPercentage(block5h)) return invalid(`${key}.block5h`, 'a percentage from 0 to 100, such as 95');
+  if (!isPercentage(block7d)) return invalid(`${key}.block7d`, 'a percentage from 0 to 100, such as 98');
+  if (typeof soonMinutes !== 'number' || !Number.isFinite(soonMinutes) || soonMinutes < 0) return invalid(`${key}.soonMinutes`, 'a number of minutes from 0, such as 20');
+  if (!isObject(configDirs)) return invalid(`${key}.configDirs`, 'a JSON object from instance id to CLAUDE_CONFIG_DIR, such as {"claude-work": "~/.claude-work"}');
+  const dirs = Object.entries(configDirs).map(([id, dir]) => {
+    if (!INSTANCE_ID.test(id)) return invalid(`${key}.configDirs.${id}`, `a key that is ${INSTANCE_ID_RULE}`);
+    if (typeof dir !== 'string' || !dir.trim()) return invalid(`${key}.configDirs.${id}`, 'a nonempty string, the CLAUDE_CONFIG_DIR of the instance');
+    return [id, dir] as const;
+  });
+  return { pool: parsePool(pool, `${key}.pool`, invalid), usageFile, block5h, block7d, soonMinutes, configDirs: Object.fromEntries(dirs) };
+}
+
+function parseHostAccounts(raw: unknown, key: string, invalid: Invalid, noSetting: NoSetting): HostAccounts {
+  if (!isObject(raw)) return invalid(key, 'a JSON object with a pool, such as {"pool": ["claude-work", "claude-home"]}');
+  checkKnownKeys(raw, key, HOST_ACCOUNTS_KEYS, noSetting);
+  return { pool: parsePool(raw.pool, `${key}.pool`, invalid) };
+}
+
 /** Where the dispatch settings come from (D75): the fleet settings in the store, "dispatch" in the local settings file, or neither. */
 export type DispatchSource = 'store' | 'local file' | 'defaults';
 
@@ -129,6 +198,7 @@ export function readDispatchSettings(home: string, fleet?: Fleet): DispatchSetti
 /** `dispatch` checked and filled in with defaults; a failure names `where`, the place it was read from. */
 export function parseDispatchSettings(dispatch: unknown, where: string): DispatchSettings {
   const invalid = (key: string, allowed: string): never => fail(`"${key}" in ${where} must be ${allowed}.`);
+  const noSetting = (key: string, known: readonly string[]): never => fail(`"${key}" in ${where} is no setting. Use ${new Intl.ListFormat('en', { type: 'disjunction' }).format(known)}.`);
   if (!isObject(dispatch)) return invalid('dispatch', 'a JSON object');
   const { auto = false, model = defaultModel(registry(), 'dispatch').id, provider = 'claudeAgent', hosts = {}, heavyRepos = [], heavyLabels = [], heavyMinMemoryGb = 32 } = dispatch;
   if (typeof auto !== 'boolean') return invalid('dispatch.auto', 'true or false');
@@ -145,8 +215,8 @@ export function parseDispatchSettings(dispatch: unknown, where: string): Dispatc
   const entries = Object.entries(hosts).map(([host, config]) => {
     const key = `dispatch.hosts.${host}`;
     if (!isHostLabel(host)) return invalid(key, SET_HOST);
-    if (!isObject(config) || (config.runtimeMode === undefined && config.capacity === undefined && config.away === undefined && config.disabled === undefined)) {
-      return invalid(key, 'a JSON object with at least one of runtimeMode, capacity, away or disabled');
+    if (!isObject(config) || (config.runtimeMode === undefined && config.capacity === undefined && config.away === undefined && config.disabled === undefined && config.accounts === undefined)) {
+      return invalid(key, 'a JSON object with at least one of runtimeMode, capacity, away, disabled or accounts');
     }
     const runtimeMode = RUNTIME_MODES.find(mode => mode === config.runtimeMode);
     if (config.runtimeMode !== undefined && runtimeMode === undefined) return invalid(`${key}.runtimeMode`, RUNTIME_MODES.map(mode => JSON.stringify(mode)).join(' or '));
@@ -155,6 +225,7 @@ export function parseDispatchSettings(dispatch: unknown, where: string): Dispatc
     if (disabled !== undefined && typeof disabled !== 'boolean') return invalid(`${key}.disabled`, 'true or false');
     if (timeZone !== undefined && !isTimeZone(timeZone)) return invalid(`${key}.timeZone`, 'a time zone that Intl accepts, such as "Europe/Oslo"');
     const away = config.away === undefined ? undefined : parseAwayWindows(config.away, `${key}.away`, invalid);
+    const hostAccounts = config.accounts === undefined ? undefined : parseHostAccounts(config.accounts, `${key}.accounts`, invalid, noSetting);
     return [
       host,
       {
@@ -163,9 +234,11 @@ export function parseDispatchSettings(dispatch: unknown, where: string): Dispatc
         ...(timeZone === undefined ? {} : { timeZone }),
         ...(away === undefined ? {} : { away }),
         ...(disabled === undefined ? {} : { disabled }),
+        ...(hostAccounts === undefined ? {} : { accounts: hostAccounts }),
       },
     ] as const;
   });
+  const accounts = dispatch.accounts === undefined ? undefined : parseAccounts(dispatch.accounts, 'dispatch.accounts', invalid, noSetting);
   return {
     auto,
     model,
@@ -174,8 +247,13 @@ export function parseDispatchSettings(dispatch: unknown, where: string): Dispatc
     heavyRepos: heavyRepos.map((key) => key.toLowerCase()),
     heavyLabels: heavyLabels.map((label) => label.trim().toLowerCase()),
     heavyMinMemoryGb,
+    ...(accounts === undefined ? {} : { accounts }),
   };
 }
+
+/** The pool of accounts on `host`: its own pool in dispatch.hosts, else the shared one, else none. */
+export const poolFor = ({ hosts, accounts }: DispatchSettings, host: string): string[] =>
+  (Object.hasOwn(hosts, host) ? hosts[host].accounts?.pool : undefined) ?? accounts?.pool ?? [];
 
 /** How long a claim lasts with no activity: "claimExpiryMinutes" in ~/.claude/ledger-settings.json, two hours without it. */
 export function readClaimExpiryMinutes(home: string): number {

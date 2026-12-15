@@ -160,7 +160,8 @@ function checkedDispatch(dispatch: Record<string, unknown>): Record<string, unkn
     if (error instanceof Failure) fail(`${error.message} Nothing was written.`);
     throw error;
   }
-  return Object.fromEntries(Object.keys(dispatch).filter(isDispatchKey).map((key) => [key, checked[key]]));
+  // The accounts block as written: its parse adds defaults, and a stored default would hide a later change of it.
+  return Object.fromEntries(Object.keys(dispatch).filter(isDispatchKey).map((key) => [key, key === 'accounts' ? dispatch.accounts : checked[key]]));
 }
 
 /**

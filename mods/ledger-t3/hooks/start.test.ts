@@ -368,7 +368,7 @@ for (const [name, call] of [
 const LIVE = 'dispatch live *'
 const wroteLive = done({ file: '/home/.claude/ledger-live.json' })
 const PICK = 'dispatch pick kid --json'
-const START = `task start ${KID} --session session-1 --provider claudeAgent --model claude-opus-5-5 --json`
+const START = `task start ${KID} --session session-1 --default-provider claudeAgent --model claude-opus-5-5 --json`
 const DESK = { host: 'desk', here: true, model: 'claude-opus-5-5', provider: 'claudeAgent', setup: setupAt('/desk/repo') }
 const candidates = [
   { host: 'desk', here: true, busy: 2, capacity: 2 },
@@ -476,7 +476,7 @@ test('the machine-choice text of a --new-thread run says a pick of this machine 
 
 // a start on another machine
 
-const MINI_START = `task start ${KID} --on mini --session session-1 --provider claudeAgent --model claude-opus-5-5 --json`
+const MINI_START = `task start ${KID} --on mini --session session-1 --default-provider claudeAgent --model claude-opus-5-5 --json`
 /** A pick of mini with no runtime mode: a pick that sets one launches /ledger:go --here, as `t3 thread start` cannot carry it. */
 const MINI_NO_MODE = { host: 'mini', here: false, environmentId: 'env-mini', setup: setupAt('/mini/repo'), model: 'claude-opus-5-5', provider: 'claudeAgent' }
 const pickedMini = done({ pick: MINI_NO_MODE, ask: false, candidates, alternatives: [MINI_NO_MODE, DESK], excluded: [], overridable: [], task: { slug: 'kid', main: MAIN, key: REPO_KEY } })
@@ -588,7 +588,7 @@ test('a launch of the start line that gives no answer may have opened a thread, 
 })
 
 test('a pick of another machine with a runtime mode, a mailbox machine too, reserves kid with that mode and launches the start line it gets over MCP, with the mode', plugins, async ($, on) => {
-  const withMode = `task start ${KID} --on mini --runtime-mode full-access --session session-1 --provider claudeAgent --model claude-opus-5-5 --json`
+  const withMode = `task start ${KID} --on mini --runtime-mode full-access --session session-1 --default-provider claudeAgent --model claude-opus-5-5 --json`
   const picked = done({ pick: MINI, ask: false, candidates, alternatives: [MINI, DESK], excluded: [], overridable: [], task: { slug: 'kid', main: MAIN, key: REPO_KEY } })
   const w = world(on, { ...remoteReplies(relay), [PICK]: picked, [withMode]: relay }, { cwd: CWD, machines: machines({ launch: { threadId: 'thread-9', link: 't3://env-mini/thread-9' } }) })
 

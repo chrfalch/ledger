@@ -18,7 +18,7 @@ import { ledgerPaths } from '../tools/ledger/paths.js';
 import { Collected, inRun } from '../tools/ledger/run-io.js';
 import type { LedgerStore } from '../tools/ledger/store.js';
 import { allowRemoteForTests, syncLedgers } from '../tools/ledger/sync.js';
-import type { MessageDelivery } from '../tools/ledger/t3-client.js';
+import type { MessageDelivery, ThreadModel } from '../tools/ledger/t3-client.js';
 import { addRepoToThisHost } from '../tools/ledger/this-host.js';
 import type { Context } from '../tools/ledger/write.js';
 import { fakeClock, git, LEDGER_BIN, type FakeClock } from './ledger-core-fixtures.js';
@@ -97,6 +97,8 @@ const moveLine = (slug: string, id: string): string => `move ${slug}@${APP_KEY} 
 function fakeT3() {
   const delivered: { thread: string; text: string }[] = [];
   const started: { root: string; message: string; key?: string }[] = [];
+  /** The provider and model of each thread start, undefined for one with neither. */
+  const models: (ThreadModel | undefined)[] = [];
   const added: string[] = [];
   const state = { reply: (): MessageDelivery => ({ kind: 'sent' }) };
   const t3: MoveT3 = {
@@ -106,6 +108,7 @@ function fakeT3() {
     },
     startThread: (root, message, opts) => {
       started.push({ root, message, ...(opts?.idempotencyKey === undefined ? {} : { key: opts.idempotencyKey }) });
+      models.push(opts?.model);
       return { kind: 'started', threadId: 'thread-new', projectId: 'project-a' };
     },
     addProject: (root) => {
@@ -113,7 +116,7 @@ function fakeT3() {
       return { kind: 'added' };
     },
   };
-  return { t3, delivered, started, added, state };
+  return { t3, delivered, started, models, added, state };
 }
 
 const pickUp = (side: Side, t3: MoveT3) => within(side, (context) => pickUpMoves(context, { t3 }));
@@ -291,6 +294,42 @@ test('a move whose task has no thread opens a new thread in the task project', a
 
   assert.deepEqual(fake.delivered, []);
   assert.deepEqual(fake.started, [{ root: a.m.app, message: moveLine(slug, request.id), key: request.id }]);
+});
+
+/** Gives A the pool tight and roomy, where roomy has more weekly quota per hour left, and both as Claude instances of its T3. */
+function poolOn(a: Side): void {
+  writeSettings(a.m, { storage: 'git', host: 'machine-a', mailboxWriters: true, dispatch: { model: 'claude-opus-5-5', accounts: { pool: ['tight', 'roomy'], usageFile: '~/usage.json' } } });
+  const now = a.clock.now();
+  const window = (used: number, hours: number) => ({ used_percentage: used, resets_at: Math.round(now.getTime() / 1000 + hours * 3600) });
+  const accounts = { tight: { five_hour: window(10, 3), seven_day: window(80, 100) }, roomy: { five_hour: window(10, 3), seven_day: window(20, 100) } };
+  writeFileSync(path.join(a.m.h, 'usage.json'), JSON.stringify({ writtenAt: now.toISOString(), accounts }));
+  mkdirSync(path.join(a.m.h, '.t3/userdata'), { recursive: true });
+  const claude = { driver: 'claudeAgent', enabled: true };
+  writeFileSync(path.join(a.m.h, '.t3/userdata/settings.json'), JSON.stringify({ providerInstances: { tight: claude, roomy: claude } }));
+}
+
+test('a move whose task has no thread opens its new thread with no provider without a pool, and on the account the pool picks with one', async (t) => {
+  for (const pool of [false, true]) {
+    const slug = pool ? 'mv-pooled' : 'mv-unpooled';
+    const { a, b } = await owned(t, slug);
+    if (pool) poolOn(a);
+    within(a, ({ store }) => assert.ok(store.active.update(APP_KEY, slug, (text) => setLocationBullet(text, 'thread', undefined))));
+    sync(a);
+    requested(a, b, slug);
+    const fake = fakeT3();
+
+    const picked = pickUp(a, fake.t3);
+
+    assert.ok(Array.isArray(picked) && picked.length === 1, JSON.stringify(picked));
+    const text = picked[0]?.text ?? '';
+    if (pool) {
+      assert.deepEqual(fake.models, [{ provider: 'roomy', model: 'claude-opus-5-5' }]);
+      assert.match(text, /opened thread thread-new in .*, on account roomy \(most weekly quota per hour left\)$/);
+    } else {
+      assert.deepEqual(fake.models, [undefined]);
+      assert.doesNotMatch(text, /account/);
+    }
+  }
 });
 
 test('a move whose task has no thread opens its new thread in the checkout the host record names, not in the one its ledger names', async (t) => {

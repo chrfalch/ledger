@@ -380,7 +380,8 @@ export const MCP_TOOL_HOOKS: { name: string; tier: 'user'; register: Register } 
 
 /**
  * The engine around the two mods. `replies` are keyed by the arguments after bin/ledger, joined by spaces; any other call
- * is refused. `events` records, in order, each /clear, /rename, prompt submit and ui.log line, and each T3 thread rename as
+ * is refused, but `dispatch account <host>`, which answers as with no pool of Claude accounts. `events` records, in
+ * order, each /clear, /rename, prompt submit and ui.log line, and each T3 thread rename as
  * `t3: <title>` for the calling thread, or as `t3 <threadId>: <title>`, with `@<environmentId>` when the rename names one,
  * for a thread it names. `titles` holds the title T3 shows for each thread, which t3_thread_read answers and each rename
  * that works changes: by its id, `<id>@<environmentId>` for a thread named with its environment, and the calling thread
@@ -495,7 +496,8 @@ export function world(
     calls.push(args)
     timeouts[args.join(' ')] = e.init?.timeoutMs
     const liveFallback = args.length === 4 && args[0] === 'dispatch' && args[1] === 'live' && args[3] === '--json' ? replies['dispatch live *'] : undefined
-    const reply = replies[args.join(' ')] ?? liveFallback ?? remoteStartReply(args, setups) ?? reserveReply(args) ?? { deny: `no reply for: ledger ${args.join(' ')}` }
+    const noPool = args.length === 4 && args[0] === 'dispatch' && args[1] === 'account' && args[3] === '--json' ? done({ host: args[2] }) : undefined
+    const reply = replies[args.join(' ')] ?? liveFallback ?? remoteStartReply(args, setups) ?? reserveReply(args) ?? noPool ?? { deny: `no reply for: ledger ${args.join(' ')}` }
     if (args[0] === 'dispatch' && args[1] === 'pick') for (const [host, setup] of pickedSetups(reply)) setups.set(host, setup)
     const held = holds.get(args.join(' '))
     holds.delete(args.join(' '))

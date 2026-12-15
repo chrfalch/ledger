@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { isLiveStart } from '../tools/ledger/format.js';
+import { settingsFile } from '../tools/ledger/settings.js';
 import { arriveTask, startTask, type StartResult } from '../tools/ledger/start-task.js';
 import { backlogTask, fakeRepository, fakeServer, fakeWorktreeTask, ledgerText, ok, putActive, THIS_HOST, worktreeOf } from './ledger-core-fixtures.js';
-import { ENVIRONMENT, fakeT3, inside, jsonOf, ledgerOf, liveStart, MINUTE, recordCheckout, recordParentThread, seedStart, SESSION, world, type World } from './ledger-task-start-shared.js';
+import { ENVIRONMENT, fakeT3, inside, jsonOf, ledgerOf, liveStart, MINUTE, NOW, recordCheckout, recordParentThread, seedStart, SESSION, world, type World } from './ledger-task-start-shared.js';
 
 const IN_SESSION = { CLAUDE_CODE_SESSION_ID: SESSION };
 
@@ -491,6 +493,204 @@ test('task start takes --provider and --model together only', async (t) => {
   assert.equal(both.status, 'refused', JSON.stringify(both));
   assert.equal(alone.status, 2, alone.stdout);
   assert.match(alone.stdout + alone.stderr, /--provider and --model/);
+});
+
+// LLP 0007, "Thread launch": with a pool of Claude accounts, a thread a start opens runs on the account picked here.
+
+const CLAUDE = { driver: 'claudeAgent', enabled: true };
+const ROOMY = { provider: 'roomy', model: 'claude-opus-5-5' };
+const PICKED = { instanceId: 'roomy', reason: 'most weekly quota per hour left' };
+const resetsIn = (hours: number): number => Math.round(Date.parse(NOW) / 1000 + hours * 3600);
+/** `roomy` has more weekly quota per hour left than `tight`. */
+const USAGE = {
+  writtenAt: NOW,
+  accounts: {
+    tight: { five_hour: { used_percentage: 10, resets_at: resetsIn(3) }, seven_day: { used_percentage: 80, resets_at: resetsIn(100) } },
+    roomy: { five_hour: { used_percentage: 10, resets_at: resetsIn(3) }, seven_day: { used_percentage: 20, resets_at: resetsIn(100) } },
+  },
+};
+
+/** Gives `w` the pool tight and roomy, their usage, and the T3 provider instances `instances` of this machine. */
+function pooled(w: World, instances: Record<string, typeof CLAUDE> = { tight: CLAUDE, roomy: CLAUDE }): void {
+  writeFileSync(settingsFile(w.h), JSON.stringify({ dispatch: { model: 'claude-opus-5-5', accounts: { pool: ['tight', 'roomy'], usageFile: '~/usage.json' } } }));
+  writeFileSync(path.join(w.h, 'usage.json'), JSON.stringify(USAGE));
+  writeFileSync(path.join(w.h, '.t3/userdata/settings.json'), JSON.stringify({ providerInstances: instances }));
+}
+
+test('with no pool, a start opens its thread with no provider and names no account, as before', (t) => {
+  const w = world(t);
+  fixLogin(w);
+  const t3 = fakeT3();
+
+  const started = as(start(w, 'fix-login', t3), 'started');
+
+  assert.deepEqual(t3.calls.started.map(({ model }) => model), [undefined]);
+  assert.equal(Object.hasOwn(started, 'account'), false, JSON.stringify(started));
+});
+
+test('with a pool, a start opens its thread on the account picked here, with dispatch.model, and names the account and why', (t) => {
+  const w = world(t);
+  fixLogin(w);
+  pooled(w);
+  const t3 = fakeT3();
+
+  const started = as(start(w, 'fix-login', t3), 'started');
+
+  assert.deepEqual(t3.calls.started.map(({ model }) => model), [ROOMY]);
+  assert.deepEqual(started.account, PICKED);
+});
+
+test('a provider and model the caller gives win over the pool', (t) => {
+  const w = world(t);
+  fixLogin(w);
+  pooled(w);
+  const t3 = fakeT3();
+
+  const started = as(inside(w, { env: IN_SESSION }, (context) => startTask(context, { name: 'fix-login' }, { model: OPUS }, t3)), 'started');
+
+  assert.deepEqual(t3.calls.started.map(({ model }) => model), [OPUS]);
+  assert.equal(Object.hasOwn(started, 'account'), false, JSON.stringify(started));
+});
+
+test('a pool that this machine leaves with one Claude instance opens the thread as before, and the start says why the pool is not used', (t) => {
+  const w = world(t);
+  fixLogin(w);
+  pooled(w, { roomy: CLAUDE });
+  const t3 = fakeT3();
+
+  const started = as(start(w, 'fix-login', t3), 'started');
+
+  assert.deepEqual(t3.calls.started.map(({ model }) => model), [undefined]);
+  assert.deepEqual(started.account, { reason: 'pool not used: skipped tight (no T3 instance here)' });
+});
+
+test('a start that goes on in place picks no account', (t) => {
+  const w = world(t);
+  fixLogin(w);
+  recordCheckout(w, w.key, w.app);
+  pooled(w);
+  const t3 = fakeT3();
+
+  const result = start(w, 'fix-login', t3, { cwd: w.app });
+
+  assert.equal(result.status, 'in-place', JSON.stringify(result));
+  assert.equal(Object.hasOwn(result, 'account'), false, JSON.stringify(result));
+});
+
+const startWithDefault = (w: World, t3: ReturnType<typeof fakeT3>): StartResult =>
+  inside(w, { env: IN_SESSION }, (context) => startTask(context, { name: 'fix-login' }, { defaultModel: OPUS }, t3));
+
+test('a default provider and model are what the thread opens with when there is no pool, and no account is named', (t) => {
+  const w = world(t);
+  fixLogin(w);
+  const t3 = fakeT3();
+
+  const started = as(startWithDefault(w, t3), 'started');
+
+  assert.deepEqual(t3.calls.started.map(({ model }) => model), [OPUS]);
+  assert.equal(Object.hasOwn(started, 'account'), false, JSON.stringify(started));
+});
+
+test('a default provider and model give way to the account the pool picks', (t) => {
+  const w = world(t);
+  fixLogin(w);
+  pooled(w);
+  const t3 = fakeT3();
+
+  const started = as(startWithDefault(w, t3), 'started');
+
+  assert.deepEqual(t3.calls.started.map(({ model }) => model), [ROOMY]);
+  assert.deepEqual(started.account, PICKED);
+});
+
+test('a default provider and model are what the thread opens with when this machine leaves the pool unused, and the start says why', (t) => {
+  const w = world(t);
+  fixLogin(w);
+  pooled(w, { roomy: CLAUDE });
+  const t3 = fakeT3();
+
+  const started = as(startWithDefault(w, t3), 'started');
+
+  assert.deepEqual(t3.calls.started.map(({ model }) => model), [OPUS]);
+  assert.deepEqual(started.account, { reason: 'pool not used: skipped tight (no T3 instance here)' });
+});
+
+test('task start takes --default-provider with --model only, and never beside --provider', async (t) => {
+  const w = world(t, { t3: false });
+  fixLogin(w);
+  const run = (...args: string[]) => w.runWith(w.h, { clock: w.clock, env: IN_SESSION }, 'task', 'start', 'fix-login', ...args, '--json');
+
+  const both = jsonOf(await run('--default-provider', 'claudeAgent', '--model', 'claude-opus-5-5'));
+  const alone = await run('--default-provider', 'claudeAgent');
+  const beside = await run('--default-provider', 'claudeAgent', '--provider', 'claudeAgent', '--model', 'claude-opus-5-5');
+
+  assert.equal(both.status, 'refused', JSON.stringify(both));
+  for (const ran of [alone, beside]) assert.equal(ran.status, 2, ran.stdout);
+  assert.match(alone.stdout + alone.stderr, /--default-provider/);
+  assert.match(beside.stdout + beside.stderr, /--default-provider/);
+});
+
+/** A `t3` first on PATH that adds projects and starts thread-1, noting the arguments of each thread start. */
+function t3OnPath(t: TestContext, w: World): () => string[] {
+  const bin = path.join(w.h, 't3-bin');
+  const starts = path.join(w.h, 't3-starts');
+  mkdirSync(bin);
+  const script = ['#!/bin/sh', 'case "$1 $2" in', '  "thread start")', '    case " $* " in *" --help "*) exit 0 ;; esac', `    echo "$*" >> "${starts}"; cat > /dev/null`, `    echo '{"threadId":"thread-1"}' ;;`, '  "project add") ;;', '  *) echo "t3: unexpected $*" >&2; exit 2 ;;', 'esac', ''];
+  writeFileSync(path.join(bin, 't3'), script.join('\n'), { mode: 0o755 });
+  const before = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${before ?? ''}`;
+  t.after(() => {
+    process.env.PATH = before;
+  });
+  return () => (existsSync(starts) ? readFileSync(starts, 'utf8').split('\n').filter((line) => line !== '') : []);
+}
+
+test('ledger task start with a pool runs t3 thread start with the picked account and dispatch.model, and prints the account', async (t) => {
+  const w = world(t);
+  fixLogin(w);
+  pooled(w);
+  const starts = t3OnPath(t, w);
+
+  backlogTask(w.h, w.app, { slug: 'fix-logout' }, { store: w.store });
+
+  const json = jsonOf(await w.runWith(w.h, { clock: w.clock, env: IN_SESSION }, 'task', 'start', 'fix-login', '--json'));
+  const text = ok(await w.runWith(w.h, { clock: w.clock, env: IN_SESSION }, 'task', 'start', 'fix-logout'));
+
+  assert.equal(json.status, 'started', JSON.stringify(json));
+  assert.deepEqual(json.account, PICKED);
+  assert.match(starts()[0] ?? '', /^thread start --json --provider roomy --model claude-opus-5-5 /);
+  assert.match(text, /^account +roomy \(most weekly quota per hour left\)$/m);
+});
+
+test('with no pool, ledger task start --default-provider runs t3 thread start with exactly the arguments --provider gives', async (t) => {
+  const w = world(t);
+  fixLogin(w);
+  backlogTask(w.h, w.app, { slug: 'fix-logout' }, { store: w.store });
+  const starts = t3OnPath(t, w);
+  const run = (slug: string, flag: string) => w.runWith(w.h, { clock: w.clock, env: IN_SESSION }, 'task', 'start', slug, flag, 'claudeAgent', '--model', 'claude-opus-5-5', '--json');
+
+  const byDefault = jsonOf(await run('fix-login', '--default-provider'));
+  const explicit = jsonOf(await run('fix-logout', '--provider'));
+
+  assert.equal(byDefault.status, 'started', JSON.stringify(byDefault));
+  assert.equal(explicit.status, 'started', JSON.stringify(explicit));
+  assert.equal(Object.hasOwn(byDefault, 'account'), false, JSON.stringify(byDefault));
+  const [first = '', second = ''] = starts();
+  assert.match(first, /^thread start --json --provider claudeAgent --model claude-opus-5-5 /);
+  assert.equal(first.replace(/--idempotency-key \S+/, ''), second.replace(/--idempotency-key \S+/, ''));
+});
+
+test('ledger task start --provider wins over the pool', async (t) => {
+  const w = world(t);
+  fixLogin(w);
+  pooled(w);
+  const starts = t3OnPath(t, w);
+
+  const json = jsonOf(await w.runWith(w.h, { clock: w.clock, env: IN_SESSION }, 'task', 'start', 'fix-login', '--provider', 'claudeAgent', '--model', 'claude-opus-5-5', '--json'));
+
+  assert.equal(json.status, 'started', JSON.stringify(json));
+  assert.equal(Object.hasOwn(json, 'account'), false, JSON.stringify(json));
+  assert.match(starts()[0] ?? '', /^thread start --json --provider claudeAgent --model claude-opus-5-5 /);
 });
 
 // ------------------------------------------------------------------------------------------------- A7 a missing clone
