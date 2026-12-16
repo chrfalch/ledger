@@ -1,4 +1,5 @@
 import type { ActivityPage, Command, InlineRow, Item, Layout, Placement, Space, SpaceView } from '../core/planning.js';
+import type { Fleet } from '../server/fleet.js';
 import type { FixtureCommand } from '../server/commands.js';
 
 export class Rejected extends Error {}
@@ -33,6 +34,10 @@ export async function load(spaceId?: string, signal?: AbortSignal) {
   const id = spaceId ?? remembered?.id ?? spaces[0]?.id;
   const result = id ? await request<SpaceView>(`/api/spaces/${encodeURIComponent(id)}`, { signal }) : undefined;
   return { spaces, view: result?.data, viewTag: result?.viewTag };
+}
+
+export async function loadFleet(signal: AbortSignal) {
+  return (await request<Fleet>('/api/fleet', { signal })).data;
 }
 
 export async function loadActivity(spaceId: string, viewTag: string, signal: AbortSignal, before?: number) {

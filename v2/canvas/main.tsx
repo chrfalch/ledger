@@ -6,6 +6,7 @@ import { ThemeSwitch } from '../../web/src/theme.tsx';
 import { Activity } from './Activity';
 import { Canvas } from './Canvas';
 import { Icon } from './icons';
+import { Machines } from './Machines';
 import { Sheet, type Panel } from './Sheet';
 import '@xyflow/react/dist/style.css';
 import './styles.css';
@@ -17,9 +18,12 @@ function App() {
   const [{ spaces, view, viewTag }, setData] = useState<Awaited<ReturnType<typeof load>>>({
     spaces: [], view: undefined, viewTag: undefined,
   });
-  const [panel, setPanel] = useState<Panel | { type: 'activity' }>();
+  const [panel, setPanel] = useState<Panel | { type: 'activity' } | { type: 'machines' }>();
   const activityButton = useRef<HTMLButtonElement>(null);
+  const machinesButton = useRef<HTMLButtonElement>(null);
+  const machinesOpen = panel?.type === 'machines';
   const activityOpen = panel?.type === 'activity';
+  const drawerOpen = activityOpen || machinesOpen;
   const jump = useRef<(id: string) => void>(null);
   const [focusId, setFocusId] = useState<string>();
   const [busy, setBusy] = useState(true);
@@ -39,7 +43,7 @@ function App() {
   }
 
   async function refresh(id?: string, focus?: string, keepDetails?: string) {
-    if (activityOpen) setPanel(undefined);
+    if (drawerOpen) setPanel(undefined);
     setBusy(true);
     setProblem(undefined);
     try {
@@ -177,7 +181,12 @@ function App() {
             </div>
           </>}
           <button className="refresh" title="Refresh" disabled={busy} onClick={() => refresh(space?.id)}><Icon name="refresh" /></button>
-          {space && <button ref={activityButton} className="activity-toggle" title="Activity" aria-label="Activity"
+          <button ref={machinesButton} className="drawer-toggle" title="Machines" aria-label="Machines"
+            aria-expanded={machinesOpen} disabled={disabled}
+            onClick={() => setPanel(machinesOpen ? undefined : { type: 'machines' })}>
+            <Icon name="machines" /><span>Machines</span>
+          </button>
+          {space && <button ref={activityButton} className="drawer-toggle" title="Activity" aria-label="Activity"
             aria-expanded={activityOpen} disabled={disabled || !viewTag}
             onClick={() => setPanel(activityOpen ? undefined : { type: 'activity' })}>
             <Icon name="activity" /><span>Activity</span>
@@ -188,10 +197,11 @@ function App() {
           <span>Parent to child</span>
           <span>Drag prerequisite → waiting task</span>
         </div>}
-        {(!panel || activityOpen) && notice}
+        {(!panel || drawerOpen) && notice}
         <div className="surface" onClick={event => {
-          if (activityOpen && event.target === event.currentTarget) setPanel(undefined);
+          if (drawerOpen && event.target === event.currentTarget) setPanel(undefined);
         }}>
+          {machinesOpen && <Machines close={() => { setPanel(undefined); machinesButton.current?.focus(); }} />}
           {activityOpen && view && viewTag && <Activity key={viewTag} view={view} viewTag={viewTag}
             close={() => { setPanel(undefined); activityButton.current?.focus(); }}
             refresh={() => refresh(view.space.id)}
@@ -200,7 +210,7 @@ function App() {
               jump.current?.(id);
               requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
             }} />}
-          <div className="board" inert={activityOpen}>
+          <div className="board" inert={drawerOpen}>
             {entries.length ? <Canvas key={space!.id + ':' + focusId} entries={entries} focusId={focusId} jump={jump}
               setGesturing={setGesturing}
               busy={disabled} open={open} save={save} visit={visit}
@@ -215,7 +225,7 @@ function App() {
           </div>
         </div>
       </main>
-      {panel && !activityOpen && <Sheet key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
+      {panel && !drawerOpen && <Sheet key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
         notice={notice} visit={visit} close={() => { if (!busy) setPanel(undefined); }} save={save} />}
     </div>
   );

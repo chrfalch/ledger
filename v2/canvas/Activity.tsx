@@ -86,7 +86,7 @@ export function Activity({ view, viewTag, close, jump, refresh }: {
     }
   }, [status]);
 
-  return <aside className="activity" aria-labelledby="activity-heading"
+  return <aside className="drawer activity" aria-labelledby="activity-heading"
     onKeyDown={event => { if (event.key === 'Escape') close(); }}>
     <header>
       <div>
@@ -95,7 +95,7 @@ export function Activity({ view, viewTag, close, jump, refresh }: {
       </div>
       <button autoFocus title="Close activity" onClick={close}><Icon name="close" /></button>
     </header>
-    <div className="activity-body">
+    <div className="drawer-body">
       {entries.length > 0 && <ol ref={list}>
         {entries.map(event => {
           const item = cards.get(event.itemId)!;

@@ -3,6 +3,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
+import { readFleet } from './fleet.js';
 import { applyFixtureCommand, type FixtureCommand } from './commands.js';
 
 const loopback = '127.0.0.1';
@@ -89,7 +90,7 @@ async function serveStatic(path: string, root: string, response: ServerResponse)
 }
 
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
-  serve?: { host: string; login: string }) {
+  serve?: { host: string; login: string }, fleetFile?: string) {
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
     throw Error('Expected Tailscale Serve hostname with port and login');
   }
@@ -121,6 +122,10 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     }
     const path = request.url ?? '';
     if (request.method === 'GET') {
+      if (path === '/api/fleet') {
+        const fleet = await readFleet(fleetFile).catch(() => { throw new RequestError(503, 'Machine feed unavailable'); });
+        return json(response, 200, fleet);
+      }
       if (path === '/api/spaces') return json(response, 200, store.listSpaces());
       const space = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
       if (space) {
