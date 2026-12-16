@@ -32,7 +32,11 @@ Both close their browsers and servers on exit.
 - B1 and R1 matched 14 synthetic placement cases. Account selection on
   the target and admission under real contention still need R2 proof.
 - P1 exercises authenticated HTTP over loopback with restart and lost
-  replies. No live credentials, two-machine transport or restore proof.
+  replies. [Snapshot recovery](inbox/README.md) now covers four points
+  from before acceptance through acknowledgement. Stop the old hub and
+  workers first. Missing or conflicting journal evidence keeps the
+  disposable hub frozen. Live enrollment, production fencing and
+  two-machine recovery remain unverified.
 
 ## 2026-12-16 · First planning fixture
 
