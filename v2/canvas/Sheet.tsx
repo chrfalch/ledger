@@ -3,10 +3,12 @@ import type { Command, Item, SpaceView } from '../core/planning.js';
 import { newItem, uuid } from './api';
 import { Icon } from './icons';
 
-export type Panel = { type: 'add' | 'create-space' | 'rename-space' } | { type: 'details'; id: string };
+export type Panel = { type: 'add' | 'create-space' | 'rename-space' }
+  | { type: 'details'; id: string }
+  | { type: 'row'; id: string; rowId?: string };
 type Entry = SpaceView['entries'][number];
 
-export function Sheet({ panel, view, entry, close, disabled, save, notice }: {
+export function Sheet({ panel, view, entry, close, disabled, save, notice, visit }: {
   panel: Panel;
   view?: SpaceView;
   entry?: Entry;
@@ -14,14 +16,24 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice }: {
   disabled: boolean;
   save: (commands: Command[]) => void;
   notice: ReactNode;
+  visit: (id: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const { item, placement } = entry ?? {};
   const space = view?.space;
-  const [title, setTitle] = useState(item?.title ?? (panel.type === 'rename-space' ? space!.title : ''));
+  const editingRow = panel.type === 'row';
+  const row = editingRow ? entry?.rows?.find(r => r.rowId === panel.rowId) : undefined;
+  const parent = item?.parentId && view?.entries.find(e => e.item.id === item.parentId)?.item;
+  const initialTitle = editingRow ? row?.title : panel.type === 'rename-space' ? space!.title : item?.title;
+  // On conflict, keep edited fields and pick up fresh values for untouched ones.
+  const [draftTitle, setTitle] = useState<string>();
+  const [draftLink, setLink] = useState<string>();
+  const title = draftTitle ?? initialTitle ?? '';
+  const link = draftLink ?? row?.link ?? '';
   const [kind, setKind] = useState<Item['kind']>('idea');
   const [confirm, setConfirm] = useState(false);
   const heading = {
+    row: row ? 'Edit subtask' : 'Add subtask',
     add: 'Add item', 'create-space': 'New space', 'rename-space': 'Rename space', details: 'Item details',
   }[panel.type];
 
@@ -42,6 +54,14 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice }: {
         return save([{ action: 'create-space', operation: uuid(), spaceId: uuid(), title: name }]);
       case 'rename-space':
         return save([{ action: 'rename-space', operation: uuid(), spaceId: space!.id, revision: space!.revision, title: name }]);
+      case 'row': {
+        const fields = { operation: uuid(), parentId: panel.id, title: name, link: link.trim() || null };
+        if (panel.rowId) {
+          if (!row || row.promoted) return;
+          return save([{ ...fields, action: 'edit-row', rowId: row.rowId, revision: row.revision }]);
+        }
+        return save([{ ...fields, action: 'create-row', rowId: uuid(), revision: 0 }]);
+      }
       case 'details':
         return save([{ action: 'rename', operation: uuid(), id: item!.id, revision: item!.revision, title: name }]);
     }
@@ -58,7 +78,11 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice }: {
         {notice}
         {item && <div className={item.kind}>
           <span className="kind"><Icon name={item.kind} />{item.kind}</span>
-          <h3>{item.title}</h3>
+          <h3>{row?.title ?? item.title}</h3>
+          {row && <p>{item.title}{row.link && <> · {row.link}</>}</p>}
+          {!editingRow && parent && <button className="parent" disabled={disabled} onClick={() => visit(parent.id)}>
+            <Icon name="branch" />Parent · {parent.title}
+          </button>}
         </div>}
         <form onSubmit={event => { event.preventDefault(); submit(); }}>
           <fieldset disabled={disabled}>
@@ -71,10 +95,14 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice }: {
               <input required value={title} placeholder={panel.type === 'add' ? `Give your ${kind} a title` : ''}
                 onChange={event => setTitle(event.target.value)} />
             </label>
-            {item && <p>Renaming or promoting this item changes it in every space.</p>}
-            <button className="primary" disabled={!title.trim() || title.trim() === item?.title ||
-              (panel.type === 'rename-space' && title.trim() === space?.title)}>
-              {item || panel.type === 'rename-space' ? 'Save name' : panel.type === 'add' ? `Add ${kind}` : 'Create space'}
+            {editingRow && <label>Link (optional)
+              <input type="url" value={link} placeholder="https:// or t3-thread://" onChange={event => setLink(event.target.value)} />
+            </label>}
+            {item && <p>{editingRow ? 'Subtask edits apply in every space.' : 'Renaming or promoting this item changes it in every space.'}</p>}
+            <button className="primary" disabled={!title.trim() ||
+              (title.trim() === initialTitle && link.trim() === (row?.link ?? ''))}>
+              {editingRow ? (row ? 'Save subtask' : 'Add subtask') :
+                item || panel.type === 'rename-space' ? 'Save name' : panel.type === 'add' ? `Add ${kind}` : 'Create space'}
             </button>
             {item?.kind === 'idea' &&
               <button type="button" className="secondary" disabled={title !== item.title}
@@ -83,8 +111,10 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice }: {
               </button>}
           </fieldset>
         </form>
-        {item && placement && space && <>
+        {!editingRow && item && placement && space && <>
           <dl>
+            {item.completed !== undefined && <><dt>Progress</dt><dd>{item.completed ? 'Completed' : 'Open'}</dd></>}
+            {item.link && <><dt>Link</dt><dd><a href={item.link} rel="noreferrer" target="_blank">{item.link}</a></dd></>}
             <dt>Item ID</dt><dd><code>{item.id}</code></dd>
             <dt>Revision</dt><dd>{item.revision}</dd>
             <dt>Space</dt><dd>{space.title}</dd>

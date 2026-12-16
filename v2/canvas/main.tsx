@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Command } from '../core/planning.js';
-import { load, Rejected, send, update } from './api';
+import { load, Rejected, send } from './api';
 import { Canvas } from './Canvas';
 import { Icon } from './icons';
 import { Sheet, type Panel } from './Sheet';
@@ -22,11 +22,11 @@ function App() {
   const entries = view?.entries ?? [];
   const bookmarks = entries.filter(entry => entry.placement.bookmarked);
   const ideas = entries.filter(entry => entry.item.kind === 'idea').length;
-  const selected = panel?.type === 'details' ? entries.find(entry => entry.item.id === panel.id) : undefined;
+  const selected = panel && 'id' in panel ? entries.find(entry => entry.item.id === panel.id) : undefined;
   const disabled = busy || !!problem?.retry;
   const open = (id: string) => setPanel({ type: 'details', id });
 
-  function openBookmark(id: string) {
+  function visit(id: string) {
     jump.current?.(id);
     open(id);
   }
@@ -61,21 +61,24 @@ function App() {
         completed++;
       }
       setPanel(undefined);
-      await refresh(id, first.action === 'create' ? first.id : undefined);
+      await refresh(id, first.action === 'create' ? first.id : first.action === 'promote-row' ? first.childId : undefined);
     } catch (error) {
       if (error instanceof Rejected && !completed) {
         // Refresh on conflict, but keep the draft and require an explicit new submission.
         try {
           const latest = await load(space?.id);
           setData(latest);
-          if (selected && !latest.view?.entries.some(e => e.item.id === selected.item.id)) setPanel(undefined);
+          const current = latest.view?.entries.find(e => e.item.id === selected?.item.id);
+          if (selected && !current) setPanel(undefined);
+          if (panel?.type === 'row' && panel.rowId &&
+              current?.rows?.find(row => row.rowId === panel.rowId)?.promoted) setPanel(undefined);
           setProblem({ message: `${error.message}. Review the latest version before trying again.` });
         } catch (readError) {
           setProblem({ message: `${error.message}. Refresh failed. ${describe(readError)}`, retry: () => refresh(space?.id) });
         }
       } else {
         // A response can be lost after commit. Replay the exact IDs, including
-        // both steps of creation, so a retry never creates a duplicate item.
+        // both steps of creation or promotion, so a retry never creates a duplicate item.
         const reason = completed ? 'Item created, placement unconfirmed.' : 'Save unconfirmed.';
         setProblem({ message: `${reason} ${describe(error)}`, retry: () => save(commands) });
       }
@@ -117,10 +120,10 @@ function App() {
         <section className="bookmarks">
           <h2>Bookmarks</h2>
           {bookmarks.map(({ item }) => <button key={item.id} className={`nav-row ${item.kind}`} disabled={disabled}
-            onClick={() => openBookmark(item.id)}><Icon name={item.kind} /><span>{item.title}</span></button>)}
+            onClick={() => visit(item.id)}><Icon name={item.kind} /><span>{item.title}</span></button>)}
           {!bookmarks.length && <p>Bookmark a card to find it here.</p>}
           <select aria-label="Bookmarks" value="" disabled={disabled || !bookmarks.length}
-            onChange={event => openBookmark(event.target.value)}>
+            onChange={event => visit(event.target.value)}>
             <option value="" disabled>Bookmarks ({bookmarks.length})</option>
             {bookmarks.map(({ item }) => <option key={item.id} value={item.id}>{item.title}</option>)}
           </select>
@@ -143,8 +146,8 @@ function App() {
         {!panel && notice}
         <div className="surface">
           {entries.length ? <Canvas key={space!.id + ':' + entries.length} entries={entries} focusId={focusId} jump={jump}
-            busy={disabled} open={open}
-            change={(placement, changes) => save([update(placement, changes)])} /> :
+            busy={disabled} open={open} save={save} visit={visit}
+            editRow={(id, rowId) => setPanel({ type: 'row', id, rowId })} /> :
             <div className="empty">
               <Icon name="space" />
               <h2>{busy ? 'Loading canvas…' : space ? 'This space is empty' : 'No space open'}</h2>
@@ -154,8 +157,8 @@ function App() {
             </div>}
         </div>
       </main>
-      {panel && <Sheet panel={panel} view={view} entry={selected} disabled={disabled}
-        notice={notice} close={() => { if (!busy) setPanel(undefined); }} save={save} />}
+      {panel && <Sheet key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
+        notice={notice} visit={visit} close={() => { if (!busy) setPanel(undefined); }} save={save} />}
     </div>
   );
 }

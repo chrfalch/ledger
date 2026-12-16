@@ -1,4 +1,4 @@
-import type { Command, Item, Layout, Placement, Space, SpaceView } from '../core/planning.js';
+import type { Command, InlineRow, Item, Layout, Placement, Space, SpaceView } from '../core/planning.js';
 
 export class Rejected extends Error {}
 
@@ -13,6 +13,9 @@ async function request<T>(path: string, command?: Command): Promise<T> {
     }),
   });
   const data = await response.json();
+  // A server error can arrive after a write committed. Only a definite
+  // rejection should allow a new operation instead of replaying the old one.
+  if (response.status >= 500) throw new Error(data.error || 'Fixture unavailable');
   if (!response.ok) throw new Rejected(data.error || `Request failed (${response.status})`);
   return data;
 }
@@ -28,11 +31,23 @@ export async function load(spaceId?: string) {
 export const send = (command: Command) => request<unknown>('/api/commands', command);
 export const uuid = () => crypto.randomUUID();
 
+function place(spaceId: string, itemId: string): Command {
+  return { action: 'add-placement', operation: uuid(), spaceId, itemId, revision: 0 };
+}
+
+export function promoteRow(spaceId: string, { parentId, rowId, revision }: InlineRow): Command[] {
+  const childId = uuid();
+  return [
+    { action: 'promote-row', operation: uuid(), parentId, rowId, revision, childId },
+    place(spaceId, childId),
+  ];
+}
+
 export function newItem(spaceId: string, kind: Item['kind'], title: string): Command[] {
   const id = uuid();
   return [
     { action: 'create', operation: uuid(), id, kind, title },
-    { action: 'add-placement', operation: uuid(), spaceId, itemId: id, revision: 0 },
+    place(spaceId, id),
   ];
 }
 

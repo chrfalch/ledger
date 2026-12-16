@@ -236,3 +236,23 @@ dd { text-align: right; overflow-wrap: anywhere; }
   dialog { margin: auto 0 0; width: 100%; height: auto; max-height: 92dvh; border-radius: 18px 18px 0 0; }
   .sheet { padding-bottom: max(24px, env(safe-area-inset-bottom)); gap: 16px; }
 }
+
+.surface .react-flow { --xy-edge-stroke: var(--accent); --xy-edge-stroke-width: 2; }
+.card .react-flow__handle { visibility: hidden; }
+.card:not(.folded) .content { height: 130px; }
+.progress { font-variant-numeric: tabular-nums; letter-spacing: 0; }
+.subtasks { margin: 0 9px; box-shadow: 0 -1px var(--border); font-size: 12px; }
+.rows { max-height: 128px; overflow: auto; overscroll-behavior: contain; }
+.row { display: flex; align-items: center; height: 32px; }
+.row input { flex: none; margin: 0 2px 0 7px; width: 15px; height: 15px; accent-color: var(--kind); cursor: pointer; }
+.row-title { flex: 1; min-width: 0; color: var(--text); justify-content: start; }
+.row-title span, .parent { overflow: hidden; text-overflow: ellipsis; }
+.row-title small { flex: none; }
+.row input:checked + button span { text-decoration: line-through; color: var(--muted); }
+.row a { display: grid; place-items: center; width: 32px; height: 32px; }
+.row a:hover { background: var(--muted-bg); border-radius: 7px; }
+.row :focus-visible { outline-offset: -2px; }
+.sheet .parent { display: block; max-width: 100%; margin-top: 6px; color: var(--kind); }
+.parent svg { vertical-align: middle; }
+.sheet p { overflow-wrap: anywhere; }
+.sheet a { color: var(--accent); }
