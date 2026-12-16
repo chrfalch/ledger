@@ -40,7 +40,7 @@ test('independent sessions pair before any task exists and cannot exchange grant
   const left = hub.share(first, [one]);
   const right = hub.share(second, [two]);
 
-  assert.deepEqual(Object.keys(a).sort(), ['challenge', 'read', 'subscribe']);
+  assert.deepEqual(Object.keys(a).sort(), ['addRow', 'challenge', 'promoteRow', 'read', 'subscribe']);
   assert.throws(() => a.read(first), denied);
   assert.throws(() => a.read(right), denied);
   assert.throws(() => b.read.call(a, left), denied);

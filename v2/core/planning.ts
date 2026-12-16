@@ -309,43 +309,60 @@ export class PlanningStore {
   apply(input: Command): Result;
   apply(input: Command): Result {
     const command = canonical(input);
-    const request = JSON.stringify(command);
-    const { operation } = command;
+    return this.#transaction(() => this.#record(command));
+  }
+
+  promoteAndPlace(input: Extract<RowCommand, { action: 'promote-row' }>, spaceId: string, placementOperation: string) {
+    const promotion = canonical(input);
+    if (promotion.action !== 'promote-row') throw Error('Expected promotion');
+    const placement = canonical({
+      action: 'add-placement', operation: placementOperation, itemId: promotion.childId, spaceId, revision: 0,
+    });
     return this.#transaction(() => {
-      const prior = this.#db.prepare('SELECT request, result FROM events WHERE operation=?').get(operation);
-      if (prior) {
-        if (prior.request !== request) throw Error('Operation reused with different inputs');
-        return JSON.parse(String(prior.result)) as Result;
-      }
-      let item: string | null = null;
-      let space: string | null = null;
-      let rowId: string | null = null;
-      let dependsOn: string | null = null;
-      let result: Result;
-      if ('id' in command) {
-        item = command.id;
-        result = this.#applyItem(command);
-      } else if ('itemId' in command) {
-        item = command.itemId;
-        space = command.spaceId;
-        result = this.#applyPlacement(command);
-      } else if ('rowId' in command) {
-        item = command.parentId;
-        rowId = command.rowId;
-        result = this.#applyRow(command);
-      } else if ('taskId' in command) {
-        item = command.taskId;
-        dependsOn = command.dependsOn;
-        result = this.#applyDependency(command);
-      } else {
-        space = command.spaceId;
-        result = this.#applySpace(command);
-      }
-      this.#db.prepare('INSERT INTO events(operation,item,space,rowId,dependsOn,revision,request,result) VALUES (?,?,?,?,?,?,?,?)')
-        .run(operation, item, space, rowId, dependsOn, 'row' in result ? result.row.revision : result.revision,
-          request, JSON.stringify(result));
+      const result = this.#record(promotion, placement) as RowPromotion;
+      this.#record(placement, promotion);
       return result;
     });
+  }
+
+  #record(command: Command, paired?: Command): Result {
+    // Both receipts bind the complete pair so a retry cannot change the destination
+    // or reuse a standalone promotion to publish an existing child.
+    const request = JSON.stringify(paired ? { ...command, paired } : command);
+    const { operation } = command;
+    const prior = this.#db.prepare('SELECT request, result FROM events WHERE operation=?').get(operation);
+    if (prior) {
+      if (prior.request !== request) throw Error('Operation reused with different inputs');
+      return JSON.parse(String(prior.result)) as Result;
+    }
+    let item: string | null = null;
+    let space: string | null = null;
+    let rowId: string | null = null;
+    let dependsOn: string | null = null;
+    let result: Result;
+    if ('id' in command) {
+      item = command.id;
+      result = this.#applyItem(command);
+    } else if ('itemId' in command) {
+      item = command.itemId;
+      space = command.spaceId;
+      result = this.#applyPlacement(command);
+    } else if ('rowId' in command) {
+      item = command.parentId;
+      rowId = command.rowId;
+      result = this.#applyRow(command);
+    } else if ('taskId' in command) {
+      item = command.taskId;
+      dependsOn = command.dependsOn;
+      result = this.#applyDependency(command);
+    } else {
+      space = command.spaceId;
+      result = this.#applySpace(command);
+    }
+    this.#db.prepare('INSERT INTO events(operation,item,space,rowId,dependsOn,revision,request,result) VALUES (?,?,?,?,?,?,?,?)')
+      .run(operation, item, space, rowId, dependsOn, 'row' in result ? result.row.revision : result.revision,
+        request, JSON.stringify(result));
+    return result;
   }
 
   #applyItem(command: ItemCommand): Item {

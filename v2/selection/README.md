@@ -1,10 +1,10 @@
-# C2 read-only selected context fixture
+# C2 selected context fixture
 
 This exercises the selection rules in [LLP 0009](../../llp/0009-ledger-v2.rfc.md#canvas-and-selected-context)
 with synthetic data. S1 in [LLP 0011](../../llp/0011-ledger-v2-implementation.plan.md)
 remains blocked. Keep private sharing disabled and use direct canvas edits.
 
-Run `npx tsx --test v2/selection/fixture.test.ts` from the repository root.
+Run `npx tsx --test v2/selection/*.test.ts` from the repository root.
 The tests use an in-memory PlanningStore, an explicit clock and synchronous
 delivery. Run `npm run test:v2` and `npm run typecheck:v2` for integration.
 
@@ -19,9 +19,9 @@ Only the test harness holds the fixture, including its store and controls.
 2. The channel requests a single-use challenge. The harness simulates an
    authenticated operator confirming the expected identity with `confirm`.
    A challenge lasts 30 seconds. A new challenge replaces the previous one.
-3. The operator uses `share` to issue a new grant for each selection.
+3. The operator uses `share` to issue a read grant for each selection.
    Each grant copies item IDs and revisions and inherits the pairing's
-   five-minute deadline. The only data operations are `read` and `subscribe`.
+   five-minute deadline. A read grant permits only `read` and `subscribe`.
    The fixture instance binds these handles to one store. `resetAuthority`
    starts a new authority epoch and discards all sessions and challenges.
 4. The harness calls `publish(itemId)` to simulate a refresh. Only selected
@@ -37,7 +37,45 @@ Reads and refreshes expose only ID, revision, kind and title. Sharing a
 title shares its literal text. The fixture omits links, parent and source
 row IDs, dependencies, placements, rows and history. It has no search or
 attachment lookup. The private attachment test uses a promoted row's URL.
-There is no write, execution, ownership, operator approval or answer path.
+There is no execution, ownership, operator approval or answer path.
+
+## Opting in to one edit
+
+The harness can separately call `grantEdit(pairing, parent, space, placementRevision)`.
+It supplies the selected task and destination space as ID and revision pairs,
+plus the revision of the task's active placement there. The fixture copies and
+checks all three at issue and before each write, including retries. A rename,
+layout change, removal or removal followed by re-addition invalidates the edit.
+The grant inherits the same pairing deadline and revocation rules. It cannot
+read or subscribe. Sharing a child later requires a new read grant.
+
+The channel can use the edit token for just two calls.
+
+1. `addRow(token, { operation, parentId, spaceId, title })` appends one
+   incomplete, unlinked row. It returns only `{ rowId, revision }`.
+2. `promoteRow(token, { operation, parentId, spaceId, rowId, revision })`
+   promotes that original row at revision 1 and places the resulting child
+   only in the approved space. It returns only `{ childId, revision }`.
+   A later edit to the row prevents promotion even if its revision is known.
+
+Rows and parentage are shared across views of the task. Other spaces can
+show the row and its promotion status. Only the approved space gains the
+child placement. The channel receives neither sibling counts nor store
+errors that might identify hidden data.
+
+Use a distinct operation ID per call and repeat the same inputs after a lost
+reply. IDs are local to the grant and allow 1–91 ASCII letters, digits,
+underscores or hyphens. The fixture allocates the row, child and placement
+operation IDs up front. The store checks canonical inputs and returns the
+original receipt on replay. A second operation cannot create another row or
+child. Replaying a completed promotion never restores a removed placement.
+
+The synthetic channel commits promotion and placement in one SQLite
+transaction. A failed placement leaves the original inline row intact.
+Both receipts bind the destination and both operations. Expiry or
+revocation after a lost reply blocks retries while preserving the placed
+child. These tests cover synchronous fixture calls. They do not establish
+durable grants or authorisation across concurrent writers.
 
 ## What S1 still needs
 
@@ -52,5 +90,4 @@ arguments, operator confirmation and session replacement on the deployed
 adapter. Test revocation during real delivery. Attempt to reach a private
 canary through integrated and separate browsers, page tools and local files.
 Record versions and results. A full-access agent may bypass filtering through
-those routes. Scoped, version-checked edits and destination checks remain a
-later C2 slice.
+those routes. Keep both read and edit grants confined to this fixture.
