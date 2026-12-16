@@ -57,7 +57,7 @@ export async function loadHistory(spaceId: string, itemId: string, signal?: Abor
   return result.data;
 }
 
-export const send = (command: FixtureCommand) => request<unknown>('/api/commands', { command });
+export const send = (command: FixtureCommand) => request<unknown>(command.action === 'arrange' ? '/api/arrange' : '/api/commands', { command });
 export const uuid = () => crypto.randomUUID();
 
 export function promoteRow(spaceId: string, { parentId, rowId, revision }: InlineRow): FixtureCommand {

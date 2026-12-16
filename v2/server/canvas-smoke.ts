@@ -193,7 +193,12 @@ try {
       assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
       await page.getByRole('button', { name: /Theme: Dark/ }).click();
       await button('Auto layout').click();
-      await button('Manual layout').waitFor();
+      await button('Undo layout').click();
+      await button('Undo layout').waitFor({ state: 'detached' });
+      assert.deepEqual(placements().map(p => p.position), before.map(p => p.position));
+      await button('Auto layout').click();
+      await button('Undo layout').waitFor();
+      await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.arrange')?.disabled);
       await dependency.locator('.react-flow__edge-path').waitFor({ state: 'attached' });
       assert.match((await dependency.locator('.react-flow__edge-path').getAttribute('d'))!, /C/);
       assert.equal(await tangent(), 'vertical');
@@ -214,6 +219,8 @@ try {
       const screen = page.viewportSize()!;
       for (const size of [{ width: 360, height: 640 }, screen]) {
         await page.setViewportSize(size);
+        await button('Auto layout').click();
+        await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.arrange')?.disabled);
         await page.waitForFunction(() => {
           const board = document.querySelector('.react-flow')!.getBoundingClientRect();
           const bottom = document.querySelector('.zoom')!.getBoundingClientRect().top;
@@ -222,15 +229,16 @@ try {
             r.top >= board.top && r.bottom <= bottom);
         });
       }
-      await button('Manual layout').click();
-      await button('Auto layout').waitFor();
-      assert.deepEqual(placements(), before);
+      assert.notDeepEqual(placements(), before);
+      await button('Undo layout').waitFor();
+      await page.locator('.react-flow__node.draggable').first().waitFor();
       const path = dependency.locator('.react-flow__edge-path');
       const original = await path.getAttribute('d');
-      const start = (await card.boundingBox())!;
-      await page.mouse.move(start.x + 40, start.y + 32);
+      await card.locator('.content').hover();
+      const start = (await card.locator('.content').boundingBox())!;
+      await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
       await page.mouse.down();
-      await page.mouse.move(start.x + 66, start.y + 50, { steps: 8 });
+      await page.mouse.move(start.x + start.width / 2 + 26, start.y + start.height / 2 + 18, { steps: 8 });
       await page.locator('.react-flow__node.dragging').waitFor();
       assert.equal(await path.count(), 1, 'keep the edge during drag');
       assert.notEqual(await path.getAttribute('d'), original);

@@ -15,7 +15,7 @@ type Actions = {
   open: (id: string) => void;
   visit: (id: string) => void;
   editRow: (id: string, rowId?: string) => void;
-  save: (commands: FixtureCommand[]) => Promise<void>;
+  save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
 type CardNode = Node<Entry & Actions & { titles: Map<string, string> }, 'card'>;
 
@@ -120,17 +120,18 @@ function anchors(from: CardNode, to: CardNode) {
     : { sourceHandle: 'up', targetHandle: 'below' };
 }
 
-function Zoom({ auto, toggle, failed, drawing }: { drawing?: Map<string, Position>; auto: boolean; toggle: () => void; failed: boolean }) {
+function Zoom({ arrange, undo, busy, failed, refit }: {
+  arrange: () => void; undo?: () => void; busy: boolean; failed: boolean; refit: number;
+}) {
   const { zoom } = useViewport();
   const { zoomIn, zoomOut, fitView, getViewport, setViewport } = useReactFlow();
   const controls = useRef<HTMLDivElement>(null);
-  // Refit only on new ELK geometry or a change to the actual canvas area.
-  // Polling and user pan/zoom leave the viewport alone.
+  const [fitted, setFitted] = useState(0);
   useEffect(() => {
-    if (!drawing) return;
-    const frame = requestAnimationFrame(() => { void fitView(autoFit); });
+    if (!refit) return;
+    const frame = requestAnimationFrame(() => { void fitView(autoFit).then(() => setFitted(refit)); });
     return () => cancelAnimationFrame(frame);
-  }, [drawing, fitView]);
+  }, [refit, fitView]);
   useEffect(() => {
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
     if (!flow) return;
@@ -152,11 +153,12 @@ function Zoom({ auto, toggle, failed, drawing }: { drawing?: Map<string, Positio
       <button title="Zoom out" onClick={() => zoomOut()}><Icon name="minus" /></button>
       <output>{Math.round(zoom * 100)}%</output>
       <button title="Zoom in" onClick={() => zoomIn()}><Icon name="add" /></button>
-      <button className="arrange" aria-pressed={auto} onClick={toggle}
-        title={auto ? 'Return to saved positions to drag cards' : 'Arrange by prerequisites and parent links'}>
-        {auto ? 'Manual layout' : failed ? 'Retry layout' : 'Auto layout'}
+      <button className="arrange" disabled={busy || fitted !== refit} onClick={arrange}
+        title="Arrange visible cards to fit this window and save their positions">
+        {failed ? 'Retry layout' : 'Auto layout'}
       </button>
-      <button title="Fit to view" onClick={() => fitView(auto ? autoFit : fit)}><Icon name="fit" /></button>
+      {undo && <button aria-label="Undo layout" title="Undo layout" disabled={busy || fitted !== refit} onClick={undo}>↶</button>}
+      <button title="Fit to view" onClick={() => fitView(refit ? autoFit : fit)}><Icon name="fit" /></button>
     </div>
   );
 }
@@ -171,50 +173,64 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
   const [drag, setDrag] = useState<{ id: string; position: Position }>();
   const [compact] = useState(() => matchMedia('(max-width: 680px)').matches);
   const cards = useMemo(() => layout(entries, compact), [entries, compact]);
-  const preference = 'ledger.canvas.layered.' + entries[0].placement.spaceId;
-  const [auto, setAuto] = useState(() => {
-    try { return localStorage.getItem(preference) === 'true'; } catch { return false; }
-  });
+  const active = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
-  function toggle() {
+  const [refit, setRefit] = useState(0);
+  type Arrangement = Extract<FixtureCommand, { action: 'arrange' }>;
+  const [undo, setUndo] = useState<Arrangement>();
+  const spaceId = entries[0].placement.spaceId;
+  const canUndo = undo && undo.moves.every(m => entries.some(e =>
+    e.item.id === m.itemId && e.placement.revision === m.revision));
+  async function arrange() {
+    const element = board.current;
+    if (!element || pending || actions.busy) return;
+    setPending(true);
     setFailed(false);
-    setAuto(!auto);
-    try { localStorage.setItem(preference, String(!auto)); } catch { /* Session only. */ }
-  }
-  const [drawing, setDrawing] = useState<Awaited<ReturnType<typeof import('./layered').layered>>>();
-  const [area, setArea] = useState<{ w: number; h: number }>();
-  useEffect(() => {
-    if (!auto || !board.current) return;
-    const observer = new ResizeObserver(([{ contentRect }]) => {
+    setGesturing(true);
+    try {
       const { x, top, bottom } = autoFit.padding;
-      const w = Math.max(1, contentRect.width - 2 * x);
-      const h = Math.max(1, contentRect.height - top - bottom);
-      setArea(old => old?.w === w && old.h === h ? old : { w, h });
-    });
-    observer.observe(board.current);
-    return () => observer.disconnect();
-  }, [auto, board]);
-  const geometry = auto ? JSON.stringify(cards.map(({ entry: { item, dependencyIds }, height }) =>
-    ({ id: item.id, height, parent: item.parentId, dependencies: dependencyIds }))) : '';
-  useEffect(() => {
-    if (!geometry) { setDrawing(undefined); return; }
-    if (!area) return;
-    let cancelled = false;
-    void import('./layered').then(({ layered }) => layered(JSON.parse(geometry), area.w / area.h)).then(result => {
-      if (!cancelled) setDrawing(result);
-    }).catch(() => {
-      if (!cancelled) { setAuto(false); setFailed(true); }
-    });
-    return () => { cancelled = true; };
-  }, [geometry, area]);
-  const arranged = auto ? drawing : undefined;
+      const { layered } = await import('./layered');
+      const positions = await layered(cards.map(({ entry: { item, dependencyIds, rows = [] }, height }) => {
+        const checked = rows.filter(r => r.completed).length;
+        const band = item.kind === 'idea' ? 3 : !checked ? 2 : checked === rows.length ? 0 : 1;
+        return { id: item.id, height, parent: item.parentId, dependencies: dependencyIds, band };
+      }), Math.max(1, element.clientWidth - 2 * x), Math.max(1, element.clientHeight - top - bottom));
+      if (!active.current || board.current !== element) return;
+      const moves: Arrangement['moves'] = [];
+      const previous: Arrangement['moves'] = [];
+      for (const { entry: { placement: p } } of cards) {
+        const position = positions.get(p.itemId);
+        if (!position) throw Error('Incomplete layout');
+        if (p.position?.x === position.x && p.position.y === position.y) continue;
+        const common = { itemId: p.itemId, folded: p.folded, bookmarked: p.bookmarked };
+        moves.push({ ...common, revision: p.revision, position });
+        previous.push({ ...common, revision: p.revision + 1, position: p.position });
+      }
+      if (moves.length) {
+        const saved = await actions.save([{ action: 'arrange', operation: uuid(), spaceId, moves }]);
+        if (!saved) return;
+        setUndo({ action: 'arrange', operation: uuid(), spaceId, moves: previous });
+      }
+      setRefit(n => n + 1);
+    } catch {
+      setFailed(true);
+    } finally {
+      setPending(false);
+      setGesturing(false);
+    }
+  }
   const titles = useMemo(() => new Map(entries.map(({ item }) => [item.id, item.title])), [entries]);
   const nodes: CardNode[] = cards.map(({ entry, position, height }) => ({
     id: entry.item.id, type: 'card', data: { ...entry, ...actions, titles },
     // Controlled nodes need measured dimensions to retain their handle bounds
     // when a drag replaces the node objects on each pointer move.
     width, height, measured: { width, height },
-    position: drag?.id === entry.item.id ? drag.position : arranged?.get(entry.item.id) ?? position,
+    position: drag?.id === entry.item.id ? drag.position : position,
     dragging: drag?.id === entry.item.id,
     zIndex: drag?.id === entry.item.id ? 1 : 0,
   }));
@@ -237,20 +253,20 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
     }
   }
 
-  if (auto && !drawing) return <div className="empty" role="status">Arranging tasks…</div>;
+
   // Start at a readable scale on phones. Fit to view still shows every card.
   const nearby = nodes.filter(({ position }) =>
     Math.abs(position.x - cards[0].position.x) < 40 && Math.abs(position.y - cards[0].position.y) <= 340);
-  const initial = auto ? autoFit : compact ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : fit;
+  const initial = compact ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : fit;
   return (
-    <ReactFlow<CardNode> key={auto ? 'auto' : 'manual'} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={initial}
+    <ReactFlow<CardNode> nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={initial}
       onInit={flow => {
         jump.current = id => {
           const node = flow.getNode(id);
           if (node) void flow.setCenter(node.position.x + width / 2, node.position.y + node.height! / 2, { zoom: 1 });
         };
       }}
-      nodesDraggable={!auto && !actions.busy} nodesFocusable={false} nodesConnectable={!actions.busy}
+      nodesDraggable={!pending && !actions.busy} nodesFocusable={false} nodesConnectable={!actions.busy}
       edgeTypes={edgeTypes} connectOnClick={false}
       onMoveStart={() => setGesturing(true)} onMoveEnd={() => setGesturing(false)}
       onConnectStart={() => setGesturing(true)} onConnectEnd={() => setGesturing(false)}
@@ -265,7 +281,7 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
       onEdgeClick={(_, edge) => {
         if (edge.type === 'dependency' && !actions.busy) actions.open(edge.target);
       }}
-      elementsSelectable={false} deleteKeyCode={null} minZoom={auto ? 0.01 : 0.1} maxZoom={2}
+      elementsSelectable={false} deleteKeyCode={null} minZoom={0.01} maxZoom={2}
       proOptions={{ hideAttribution: true }}
       onNodeDragStart={() => setGesturing(true)}
       onNodeDrag={(_, { id, position }) => setDrag({ id, position })}
@@ -275,7 +291,12 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
         setDrag(undefined);
       }}>
       <Background gap={20} size={1} color="var(--dots)" />
-      <Zoom drawing={arranged} auto={auto} toggle={toggle} failed={failed} />
+      <Zoom arrange={arrange} refit={refit} busy={pending || actions.busy} failed={failed}
+        undo={canUndo && undo ? async () => {
+          if (!await actions.save([undo])) return;
+          setUndo(undefined);
+          setRefit(n => n + 1);
+        } : undefined} />
     </ReactFlow>
   );
 }

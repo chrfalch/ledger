@@ -103,6 +103,7 @@ function App() {
       const keepDetails = 'taskId' in first && panel?.type === 'details' ? panel.id : undefined;
       if (!keepDetails) setPanel(undefined);
       await refresh(id, first.action === 'create-and-place' ? first.id : 'childId' in first ? first.childId : undefined, keepDetails);
+      return true;
     } catch (error) {
       if (error instanceof Rejected && !completed) {
         // Refresh on conflict, but keep the draft and require an explicit new submission.
@@ -122,6 +123,7 @@ function App() {
         const reason = completed ? 'Some changes saved.' : 'Save unconfirmed.';
         setProblem({ message: `${reason} ${describe(error)}`, retry: () => save(commands) });
       }
+      return false;
     } finally {
       setBusy(false);
     }

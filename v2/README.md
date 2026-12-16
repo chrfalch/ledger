@@ -120,10 +120,15 @@ releasing the loopback port to another application.
 
 ## Layout and navigation
 
-Choose **Auto layout** beside the zoom controls for a top-down ELK drawing
-of visible cards, parent links and prerequisites. **Manual layout** restores
-the saved positions and enables dragging. The choice stays in this browser
-per space. Scroll horizontally to pan and vertically to zoom. Use the theme
+Choose **Auto layout** once to arrange and fit the visible cards in the
+current space. ELK places linked cards by dependency and parent links.
+For larger graphs the canvas compares horizontal and vertical drawings.
+Loose cards form separate groups for fully checked, partially checked and
+unchecked tasks, then ideas. The grid width depends on the available area
+and card sizes. Positions save together across devices. Cards stay draggable.
+Use **Undo layout** before moving a changed card or leaving the view.
+Resizing never rearranges the board. Choose **Auto layout** again to
+recalculate or **Fit to view** to adjust zoom only. Scroll horizontally to pan and vertically to zoom. Use the theme
 switch beside Ledger to cycle through System, Light and Dark.
 
 Card chips show the item kind, checked rows and visible prerequisites.

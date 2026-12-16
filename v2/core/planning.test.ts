@@ -877,3 +877,18 @@ test('createAndPlace replay does not resurrect removed placements and preserves 
   reopened.apply({ action: 'add-placement', operation: 'share-task', spaceId: 'other', itemId: createdTask.id, revision: 0 });
   assert.deepEqual(reopened.activity('other'), { entries: [expected[1]] });
 });
+
+test('arrange commits all placements together and binds retries to the complete drawing', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
+  const moves = ['x', 'y'].map((id, x) => {
+    store.createAndPlace({ ...create, id, operation: id }, 's', 'place-' + id);
+    return { itemId: id, revision: 1, bookmarked: false, folded: false, position: { x, y: 2 } };
+  });
+  assert.throws(() => store.arrange('draw', 's', [moves[0], { ...moves[1], revision: 2 }]), /Stale/);
+  assert.equal(store.getPlacement('s', 'x')?.revision, 1);
+  const saved = store.arrange('draw', 's', moves);
+  assert.deepEqual(store.arrange('draw', 's', moves), saved);
+  assert.throws(() => store.arrange('draw', 's', moves.slice(0, 1)), /reused/);
+});

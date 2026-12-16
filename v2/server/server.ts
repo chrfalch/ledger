@@ -46,8 +46,9 @@ function json(response: ServerResponse, status: number, data: unknown) {
   response.end(JSON.stringify(data));
 }
 
-async function readCommand(request: IncomingMessage): Promise<FixtureCommand> {
-  if (Number(request.headers['content-length']) > bodyLimit) {
+async function readCommand(request: IncomingMessage, arrangement: boolean): Promise<FixtureCommand> {
+  const limit = arrangement ? 512 * 1024 : bodyLimit;
+  if (Number(request.headers['content-length']) > limit) {
     throw new RequestError(413, 'Command body too large');
   }
   const chunks: Buffer[] = [];
@@ -56,7 +57,7 @@ async function readCommand(request: IncomingMessage): Promise<FixtureCommand> {
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     const buffer = chunk as Buffer;
     size += buffer.length;
-    if (size > bodyLimit) throw new RequestError(413, 'Command body too large');
+    if (size > limit) throw new RequestError(413, 'Command body too large');
     chunks.push(buffer);
   }
   try {
@@ -157,14 +158,16 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || path !== '/api/commands') throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/commands' && path !== '/api/arrange')) throw new RequestError(404, 'Not found');
     const fixture = request.headersDistinct['x-ledger-fixture'];
     if (fixture?.length !== 1 || fixture[0] !== '1') throw new RequestError(403, 'Expected fixture header');
     const contentType = request.headersDistinct['content-type'];
     if (contentType?.length !== 1 || !/^application\/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?$/i.test(contentType[0])) {
       throw new RequestError(415, 'Expected application/json');
     }
-    const command = await readCommand(request);
+    const arrangement = path === '/api/arrange';
+    const command = await readCommand(request, arrangement);
+    if (arrangement !== (command.action === 'arrange')) throw new RequestError(400, 'Wrong command route');
     let result;
     try {
       result = applyFixtureCommand(store, command);

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { visibleTaskIds } from './visibility.js';
@@ -345,6 +346,20 @@ export class PlanningStore {
     return this.#transaction(() => this.#record(command));
   }
 
+  arrange(operation: string, spaceId: string, moves: Omit<Placement, 'spaceId'>[]) {
+    if (!Array.isArray(moves) || !moves.length) throw Error('Expected placements');
+    const seen = new Set<string>();
+    const commands = moves.map((move, index) => {
+      if (seen.has(move.itemId)) throw Error('Duplicate placement');
+      seen.add(move.itemId);
+      return canonical({ ...move, action: 'update-placement', spaceId,
+        operation: index ? createHash('sha256').update(operation + ':' + index).digest('hex') : operation });
+    });
+    // Bind every receipt to the full drawing without storing N copies of it.
+    const batch = createHash('sha256').update(JSON.stringify(commands)).digest('hex');
+    return this.#transaction(() => commands.map(command => this.#record(command, batch)));
+  }
+
   createAndPlace(input: Extract<ItemCommand, { action: 'create' }>, spaceId: string, placementOperation: string): Item {
     const creation = canonical(input);
     if (creation.action !== 'create') throw Error('Expected creation');
@@ -373,7 +388,7 @@ export class PlanningStore {
     });
   }
 
-  #record(command: Command, paired?: Command): Result {
+  #record(command: Command, paired?: Command | string): Result {
     // Both receipts bind the complete pair so a retry cannot change the destination
     // or reuse a standalone create or promotion to place an existing item.
     const request = JSON.stringify(paired ? { ...command, paired } : command);
