@@ -46,14 +46,15 @@ function seed(store: PlanningStore) {
     { id: 'baseline', kind: 'task', title: 'Compare placement and meter baselines', spaces: ['release'] },
     { id: 'handoff', kind: 'idea', title: 'Document the v2 fixture walkthrough', spaces: ['release'] },
   ] as const;
-  for (const [index, { id, kind, title, spaces }] of items.entries()) {
+  const columns = { canvas: 0, release: 0 };
+  for (const { id, kind, title, spaces } of items) {
     store.apply({ action: 'create', operation: `seed-${id}`, id, kind, title });
     for (const spaceId of spaces) {
       const key = { spaceId, itemId: id };
       const placement = store.apply({ action: 'add-placement', operation: `seed-add-${spaceId}-${id}`, revision: 0, ...key });
       store.apply({
         action: 'update-placement', operation: `seed-layout-${spaceId}-${id}`, revision: placement.revision,
-        position: { x: spaceId === 'canvas' ? 80 + index * 280 : 140 + (index % 3) * 280, y: spaceId === 'canvas' ? 100 : 260 },
+        position: { x: 80 + columns[spaceId]++ * 340, y: spaceId === 'canvas' ? 100 : 260 },
         folded: id === 'handoff', bookmarked: id === 'shared-layout' && spaceId === 'release', ...key,
       });
     }

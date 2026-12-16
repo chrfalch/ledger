@@ -46,6 +46,10 @@ test('loopback fixture serves planning data, validates requests, and persists co
       assert.deepEqual(spaces.map(space => space.id), ['canvas', 'release']);
       const views = await Promise.all(spaces.map(async space =>
         await (await fetch(url + '/api/spaces/' + space.id)).json() as SpaceView));
+      for (const { entries } of views) {
+        const positions = entries.map(entry => JSON.stringify(entry.placement.position));
+        assert.equal(new Set(positions).size, entries.length, 'seed cards need distinct positions');
+      }
       const shared = views.map(view => view.entries.find(entry => entry.item.id === command.id)!);
       assert.deepEqual(shared[0].item, shared[1].item);
       assert.notDeepEqual(shared[0].placement.position, shared[1].placement.position);
