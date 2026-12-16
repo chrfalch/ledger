@@ -1,14 +1,23 @@
 import { closeSync, openSync } from 'node:fs';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 
-export type Item = { id: string; kind: 'idea' | 'task'; title: string; revision: number };
+export type Item = {
+  id: string; kind: 'idea' | 'task'; title: string; revision: number;
+  parentId?: string; sourceRowId?: string; link?: string | null; completed?: boolean;
+};
+export type InlineRow = {
+  rowId: string; parentId: string; position: number; revision: number;
+  title: string; link: string | null; completed: boolean; promoted: boolean; childId?: string;
+};
+export type RowPromotion = { row: InlineRow; child: Item };
 export type Space = { id: string; title: string; revision: number };
 export type Position = { x: number; y: number };
 export type Layout = { position: Position | null; folded: boolean; bookmarked: boolean };
 type PlacementKey = { spaceId: string; itemId: string };
 export type Placement = PlacementKey & Layout & { revision: number };
 export type RemovedPlacement = PlacementKey & { revision: number; removed: true };
-export type SpaceView = { space: Space; entries: { item: Item; placement: Placement }[] };
+type SpaceEntry = { item: Item; placement: Placement; rows?: InlineRow[] };
+export type SpaceView = { space: Space; entries: SpaceEntry[] };
 
 export type ItemCommand = { operation: string; id: string } & (
   | { action: 'create'; kind: Item['kind']; title: string }
@@ -27,8 +36,15 @@ export type PlacementCommand = PlacementEdit & (
   | ({ action: 'update-placement' } & Layout)
   | { action: 'remove-placement' }
 );
-export type Command = ItemCommand | SpaceCommand | PlacementCommand;
-type Result = Item | Space | Placement | RemovedPlacement;
+type RowEdit = { operation: string; parentId: string; rowId: string; revision: number };
+type RowFields = { title: string; link: string | null; completed: boolean };
+export type RowCommand = RowEdit & (
+  | ({ action: 'create-row'; title: string } & Partial<Omit<RowFields, 'title'>>)
+  | ({ action: 'edit-row' } & Partial<RowFields>)
+  | { action: 'promote-row'; childId: string }
+);
+export type Command = ItemCommand | SpaceCommand | PlacementCommand | RowCommand;
+type Result = Item | Space | Placement | RemovedPlacement | InlineRow | RowPromotion;
 
 function canonical(input: Command): Command {
   const { operation, action } = input;
@@ -54,6 +70,22 @@ function canonical(input: Command): Command {
         throw Error('Invalid layout flags');
       }
       break;
+    case 'create-row':
+      command = {
+        operation, action, parentId: input.parentId, rowId: input.rowId, revision: input.revision,
+        title: input.title, link: input.link === undefined ? null : input.link,
+        completed: input.completed === undefined ? false : input.completed,
+      };
+      break;
+    case 'edit-row':
+      command = {
+        operation, action, parentId: input.parentId, rowId: input.rowId, revision: input.revision,
+        title: input.title, link: input.link, completed: input.completed,
+      };
+      break;
+    case 'promote-row':
+      command = { operation, action, parentId: input.parentId, rowId: input.rowId, revision: input.revision, childId: input.childId };
+      break;
     default: throw Error('Invalid action');
   }
   if (Object.keys(input).some(key => !Object.hasOwn(command, key))) throw Error('Unexpected field');
@@ -61,14 +93,25 @@ function canonical(input: Command): Command {
   if ('id' in command) ids.push(command.id);
   if ('spaceId' in command) ids.push(command.spaceId);
   if ('itemId' in command) ids.push(command.itemId);
+  if ('rowId' in command) ids.push(command.parentId, command.rowId);
+  if ('childId' in command) ids.push(command.childId);
   for (const value of ids) {
     if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(value)) throw Error('Invalid ID');
   }
-  if ('title' in command && (typeof command.title !== 'string' ||
+  if ('title' in command && !(action === 'edit-row' && command.title === undefined) && (typeof command.title !== 'string' ||
       !command.title.trim() || /[\uD800-\uDFFF]/u.test(command.title) || command.title.includes('\0'))) throw Error('Invalid title');
+  if ('link' in command && command.link !== undefined && command.link !== null) {
+    const link = command.link;
+    if (typeof link !== 'string' || /[\uD800-\uDFFF\s\u0000-\u001f\u007f]/u.test(link)) throw Error('Invalid link');
+    const url = URL.parse(link);
+    if (!url || !['https:', 'http:', 't3-thread:'].includes(url.protocol)) throw Error('Invalid link');
+  }
+  if ('completed' in command && command.completed !== undefined && typeof command.completed !== 'boolean') {
+    throw Error('Invalid completion');
+  }
   if (command.action === 'create' && command.kind !== 'idea' && command.kind !== 'task') throw Error('Invalid kind');
   if ('revision' in command && (!Number.isSafeInteger(command.revision) ||
-      command.revision < (command.action === 'add-placement' ? 0 : 1))) {
+      command.revision < (action === 'add-placement' || action === 'create-row' ? 0 : 1))) {
     throw Error('Invalid revision');
   }
   return command;
@@ -95,7 +138,32 @@ function placementFromRow(row: Record<string, SQLOutputValue>): Placement {
   };
 }
 
-const fixtureVersion = 2;
+function inlineRowFromRow(row: Record<string, SQLOutputValue>): InlineRow {
+  return {
+    rowId: row.rowId as string,
+    parentId: row.parentId as string,
+    position: row.position as number,
+    revision: row.rowRevision as number,
+    title: row.rowTitle as string,
+    link: row.link as string | null,
+    completed: row.completed === 1,
+    promoted: row.promoted === 1,
+    ...(row.childId === null ? {} : { childId: row.childId as string }),
+  };
+}
+
+function itemFromRow(row: Record<string, SQLOutputValue>): Item {
+  return {
+    id: row.itemId as string,
+    kind: row.kind as Item['kind'],
+    title: row.title as string,
+    revision: row.itemRevision as number,
+    ...(row.originId === null ? {} : { link: row.originLink as string | null, completed: row.originCompleted === 1 }),
+    ...(row.originParentId === null ? {} : { parentId: row.originParentId as string, sourceRowId: row.originId as string }),
+  };
+}
+
+const fixtureVersion = 3;
 
 // Synthetic planning fixtures only. No binding to the installed Ledger home.
 export class PlanningStore {
@@ -152,14 +220,26 @@ export class PlanningStore {
             CHECK ((x IS NULL) = (y IS NULL)),
             CHECK (removed = 0 OR (x IS NULL AND folded = 0 AND bookmarked = 0))
           ) STRICT;
+          CREATE TABLE inline_rows (
+            id TEXT PRIMARY KEY, parentId TEXT NOT NULL REFERENCES items(id),
+            position INTEGER NOT NULL, revision INTEGER NOT NULL,
+            title TEXT NOT NULL, link TEXT, completed INTEGER NOT NULL CHECK (completed IN (0, 1)),
+            childId TEXT UNIQUE REFERENCES items(id),
+            UNIQUE (parentId, position), UNIQUE (parentId, id),
+            CHECK (parentId != childId)
+          ) STRICT;
           CREATE TABLE events (
             sequence INTEGER PRIMARY KEY, operation TEXT UNIQUE NOT NULL,
-            item TEXT REFERENCES items(id), space TEXT REFERENCES spaces(id), revision INTEGER NOT NULL,
+            item TEXT REFERENCES items(id), space TEXT REFERENCES spaces(id),
+            rowId TEXT, revision INTEGER NOT NULL,
             request TEXT NOT NULL, result TEXT NOT NULL,
             CHECK (item IS NOT NULL OR space IS NOT NULL),
-            FOREIGN KEY (space, item) REFERENCES placements(spaceId, itemId)
+            CHECK (rowId IS NULL OR (space IS NULL AND item IS NOT NULL)),
+            FOREIGN KEY (space, item) REFERENCES placements(spaceId, itemId),
+            FOREIGN KEY (item, rowId) REFERENCES inline_rows(parentId, id)
           ) STRICT;
-          CREATE UNIQUE INDEX item_event_revision ON events(item, revision) WHERE space IS NULL;
+          CREATE UNIQUE INDEX item_event_revision ON events(item, revision) WHERE space IS NULL AND rowId IS NULL;
+          CREATE UNIQUE INDEX row_event_revision ON events(rowId, revision) WHERE rowId IS NOT NULL;
           CREATE UNIQUE INDEX space_event_revision ON events(space, revision) WHERE item IS NULL;
           CREATE UNIQUE INDEX placement_event_revision ON events(space, item, revision)
             WHERE space IS NOT NULL AND item IS NOT NULL;
@@ -189,6 +269,9 @@ export class PlanningStore {
   apply(input: Exclude<PlacementCommand, { action: 'remove-placement' }>): Placement;
   apply(input: Extract<PlacementCommand, { action: 'remove-placement' }>): RemovedPlacement;
   apply(input: PlacementCommand): Placement | RemovedPlacement;
+  apply(input: Extract<RowCommand, { action: 'promote-row' }>): RowPromotion;
+  apply(input: Exclude<RowCommand, { action: 'promote-row' }>): InlineRow;
+  apply(input: RowCommand): InlineRow | RowPromotion;
   apply(input: Command): Result;
   apply(input: Command): Result {
     const command = canonical(input);
@@ -202,6 +285,7 @@ export class PlanningStore {
       }
       let item: string | null = null;
       let space: string | null = null;
+      let rowId: string | null = null;
       let result: Result;
       if ('id' in command) {
         item = command.id;
@@ -210,12 +294,17 @@ export class PlanningStore {
         item = command.itemId;
         space = command.spaceId;
         result = this.#applyPlacement(command);
+      } else if ('rowId' in command) {
+        item = command.parentId;
+        rowId = command.rowId;
+        result = this.#applyRow(command);
       } else {
         space = command.spaceId;
         result = this.#applySpace(command);
       }
-      this.#db.prepare('INSERT INTO events(operation,item,space,revision,request,result) VALUES (?,?,?,?,?,?)')
-        .run(operation, item, space, result.revision, request, JSON.stringify(result));
+      this.#db.prepare('INSERT INTO events(operation,item,space,rowId,revision,request,result) VALUES (?,?,?,?,?,?,?)')
+        .run(operation, item, space, rowId, 'row' in result ? result.row.revision : result.revision,
+          request, JSON.stringify(result));
       return result;
     });
   }
@@ -285,14 +374,69 @@ export class PlanningStore {
     return { spaceId, itemId, revision, position, folded, bookmarked };
   }
 
+  #applyRow(command: RowCommand): InlineRow | RowPromotion {
+    const { parentId, rowId } = command;
+    if (this.get(parentId)?.kind !== 'task') throw Error('Expected a parent task');
+    const stored = this.#db.prepare(`
+      SELECT id AS rowId, parentId, position, revision AS rowRevision, title AS rowTitle,
+             link, completed, childId, childId IS NOT NULL AS promoted
+      FROM inline_rows WHERE id=?
+    `).get(rowId);
+    if (command.action === 'create-row') {
+      if ((stored?.rowRevision ?? 0) !== command.revision) throw Error('Stale revision');
+      if (stored) throw Error('Row already exists');
+      const { title, link = null, completed = false } = command;
+      const inserted = this.#db.prepare(`
+        INSERT INTO inline_rows (id, parentId, position, revision, title, link, completed)
+        SELECT ?, ?, COALESCE(MAX(position), 0) + 1, 1, ?, ?, ?
+        FROM inline_rows WHERE parentId=?
+        RETURNING position
+      `).get(rowId, parentId, title, link, Number(completed), parentId);
+      return { rowId, parentId, position: inserted!.position as number, revision: 1, title, link, completed, promoted: false };
+    }
+    if (!stored || stored.parentId !== parentId) throw Error('Unknown row');
+    const before = inlineRowFromRow(stored);
+    if (before.revision !== command.revision) throw Error('Stale revision');
+    if (before.promoted) throw Error('Row already promoted');
+    const revision = before.revision + 1;
+    if (command.action === 'promote-row') {
+      const { childId } = command;
+      const { title, link, completed } = before;
+      const item = this.#applyItem({ action: 'create', operation: command.operation, id: childId, kind: 'task', title });
+      this.#db.prepare('UPDATE inline_rows SET childId=?, revision=? WHERE id=?').run(childId, revision, rowId);
+      return {
+        row: { ...before, revision, promoted: true, childId },
+        child: { ...item, parentId, sourceRowId: rowId, link, completed },
+      };
+    }
+    const { title = before.title, link = before.link, completed = before.completed } = command;
+    this.#db.prepare('UPDATE inline_rows SET title=?, link=?, completed=?, revision=? WHERE id=?')
+      .run(title, link, Number(completed), revision, rowId);
+    return { ...before, title, link, completed, revision };
+  }
+
   get(id: string): Item | undefined {
-    const row = this.#db.prepare('SELECT * FROM items WHERE id=?').get(id);
-    return row && { ...row } as Item;
+    const row = this.#db.prepare(`
+      SELECT i.id AS itemId, i.kind, i.title, i.revision AS itemRevision,
+             origin.id AS originId, origin.parentId AS originParentId,
+             origin.link AS originLink, origin.completed AS originCompleted
+      FROM items i LEFT JOIN inline_rows origin ON origin.childId=i.id WHERE i.id=?
+    `).get(id);
+    return row && itemFromRow(row);
   }
 
   history(id: string): Item[] {
-    return this.#db.prepare('SELECT result FROM events WHERE item=? AND space IS NULL ORDER BY revision').all(id)
-      .map(row => JSON.parse(String(row.result)) as Item);
+    // The final event for a promoted row is also the child's creation event.
+    return this.#db.prepare(`
+      SELECT result, sequence FROM events WHERE item=? AND space IS NULL AND rowId IS NULL
+      UNION ALL
+      SELECT e.result, e.sequence FROM inline_rows r
+      JOIN events e ON e.rowId=r.id AND e.revision=r.revision WHERE r.childId=?
+      ORDER BY sequence
+    `).all(id, id).map(row => {
+      const result = JSON.parse(String(row.result)) as Item | RowPromotion;
+      return 'child' in result ? result.child : result;
+    });
   }
 
   listSpaces(): Space[] {
@@ -304,25 +448,35 @@ export class PlanningStore {
     const rows = this.#db.prepare(`
       SELECT s.id AS spaceId, s.title AS spaceTitle, s.revision AS spaceRevision,
              i.id AS itemId, i.kind, i.title, i.revision AS itemRevision,
-             p.revision, p.x, p.y, p.folded, p.bookmarked
+             p.revision, p.x, p.y, p.folded, p.bookmarked,
+             r.id AS rowId, r.parentId, r.position, r.revision AS rowRevision,
+             r.title AS rowTitle, r.link, r.completed, r.childId IS NOT NULL AS promoted,
+             child.itemId AS childId, parent.itemId AS originParentId,
+             origin.id AS originId, origin.link AS originLink, origin.completed AS originCompleted
       FROM spaces s
       LEFT JOIN placements p ON p.spaceId=s.id AND p.removed=0
       LEFT JOIN items i ON i.id=p.itemId
-      WHERE s.id=? ORDER BY i.id
+      LEFT JOIN inline_rows r ON r.parentId=i.id
+      LEFT JOIN inline_rows origin ON origin.childId=i.id
+      LEFT JOIN placements child ON child.spaceId=s.id AND child.itemId=r.childId AND child.removed=0
+      LEFT JOIN placements parent ON parent.spaceId=s.id AND parent.itemId=origin.parentId AND parent.removed=0
+      WHERE s.id=? ORDER BY i.id, r.position
     `).all(spaceId);
     const first = rows[0];
     if (!first) return undefined;
     const space: Space = { id: spaceId, title: first.spaceTitle as string, revision: first.spaceRevision as number };
-    const entries = rows.filter(row => row.itemId !== null).map(row => ({
-      item: {
-        id: row.itemId as string,
-        kind: row.kind as Item['kind'],
-        title: row.title as string,
-        revision: row.itemRevision as number,
-      },
-      placement: placementFromRow(row),
-    }));
-    return { space, entries };
+    const entries = new Map<string, SpaceEntry>();
+    for (const row of rows) {
+      if (row.itemId === null) continue;
+      const id = row.itemId as string;
+      let entry = entries.get(id);
+      if (!entry) {
+        entry = { item: itemFromRow(row), placement: placementFromRow(row) };
+        entries.set(id, entry);
+      }
+      if (row.rowId !== null) (entry.rows ??= []).push(inlineRowFromRow(row));
+    }
+    return { space, entries: [...entries.values()] };
   }
 
   // Removed placements retain their last revision so re-adds can reject stale writes.
