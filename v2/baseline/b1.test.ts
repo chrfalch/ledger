@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -106,16 +106,17 @@ test('captures real v1 routingReport metrics and coverage gaps deterministically
   );
 });
 
-test('captures full B1 baseline across real v1 starts, refusals, and interrupted pickups without leaks', () => {
-  const tmpBefore = new Set(readdirSync(os.tmpdir()).filter((name) => name.startsWith('ledger-v2-b1-')));
+test('captures full B1 baseline across real v1 starts, refusals, and interrupted pickups without leaks', t => {
+  // Concurrent baseline captures can own other directories in the system temp root.
+  const root = mkdtempSync(os.tmpdir() + '/ledger-test-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.mock.method(os, 'tmpdir', () => root);
 
   const report = captureV1BaselineReport();
   const localRepeat = captureLocalWorkflowBaseline();
 
   // Verify no disposable B1 temp directories were left behind.
-  const tmpAfter = readdirSync(os.tmpdir()).filter((name) => name.startsWith('ledger-v2-b1-'));
-  const leaked = tmpAfter.filter((name) => !tmpBefore.has(name));
-  assert.deepEqual(leaked, [], `leaked disposable temp dirs: ${leaked.join(', ')}`);
+  assert.deepEqual(readdirSync(root), []);
 
   // Pin deterministic B1 contract digest so any drift in real v1 behavior surfaces immediately.
   assert.equal(

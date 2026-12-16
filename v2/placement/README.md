@@ -20,27 +20,70 @@ The deferred account snapshot includes the unchecked v1 MCP fallback for
 comparison. R2 must obtain and bind an account selection verified by the
 target before releasing a launch.
 
-## Narrow v1 comparison
+## Full B1 replay and comparison
 
-Move the existing dispatch settings validation ahead of `createBacklogTask`
-for a local combined create-and-start that opens a new thread with an implicit
-provider. Keep the existing account conditions for explicit providers, in-place
-starts and parent threads. This changes when the parser runs, so the B1
-placement and account decisions for valid inputs are the same.
+`replayB1Baseline(report)` in [`replay.ts`](replay.ts) replays a complete B1
+baseline report (`v2/baseline/report.ts`) against both the actual v2 shadow
+resolver (`resolvePlacement`) and the narrower v1 fix
+(`startTaskWithEarlyLocalSettingsCheck`), failing (`ok: false`) on any
+unexplained drift in contract digest, placement decisions, workflow baselines,
+narrower-v1 local trials, meter baselines or inventory metadata.
 
-| Workflow | v1 | Early local v1 check | R1 resolver |
-| --- | --- | --- | --- |
-| Valid B1 inputs | Captured placement and account decision | Same decision, with the local settings check moved earlier | 14 exact matches |
-| Local create-and-start with a duplicate account ID | Fails after creating the backlog task, before reservation or launch | Fails before creating the task | Rejects the same settings while evaluating placement |
-| Remote start with missing target validation | Mailbox requests can precede pickup and its settings check | Same remote path | Returns a shadow decision from the supplied observations. R2 must defer creation until the target replies |
+### Expected differences
 
-The local failure comparison runs the actual v1 start against an isolated
-store and fake T3, then trials the early check with the same invalid settings.
-Both attempts make zero T3 calls. The remote row follows from v1's
-`startElsewhere` and mailbox pickup ordering. Target refusal and timeout,
-explicit backlog creation, and start recovery need workflow verification in R2.
+- **Placement suite (14 B1 captures):** `resolvePlacement` and the narrower v1
+  fix both match 14/14 captured B1 placement and account decisions with zero
+  divergences. The deferred remote account snapshot retains v1's unchecked
+  fallback for R1 parity; R2 must replace it with target-verified account
+  binding before launching.
+- **Invalid `dispatch.accounts.pool` preflight (`refused-start-invalid-account-pool-backlog-gap`):**
+  - *B1 v1:* throws after `createBacklogTask` persists `b1-bad-pool`, stranding
+    a backlog task requiring manual cleanup.
+  - *Narrower v1 fix (measured across all 6 isolated local B1 workflows):*
+    matches 5/6 local workflows identically and changes only the invalid-pool
+    workflow (`store.backlogSlugs: ['b1-bad-pool'] -> []`,
+    `strandedState: true -> false`, `manualRepairRequired: true -> false`,
+    `observedGaps: ['new-task-persisted-before-account-settings-validation'] -> []`,
+    with zero T3 calls). Explicit providers, in-place starts, local
+    `runtimeMode` refusals and missing-T3 refusals remain unchanged.
+  - *v2 shadow placement preflight:* `resolvePlacement` rejects the same
+    malformed `dispatch.accounts.pool` before returning any placement decision,
+    performing zero writes or launches.
 
-Run `npm run test:v2` and `npm run typecheck:v2`.
+### Explicitly unavailable comparisons (no invented v2 outcomes)
+
+- **v2 workflow execution (12/12 B1 workflows — `unavailable`):** R1 performs
+  shadow placement replay only. v2 task execution, reservations, worktrees,
+  local `runtimeMode` enforcement, remote inbox pickup, reporting and crash
+  recovery are tracked by LLP 0011 **P1 / W1a / R2**. No v2 execution outcomes
+  are fabricated in R1.
+- **Narrower v1 fix on remote mailbox workflows (6/12 B1 workflows —
+  `not-applicable`):** Moving local dispatch settings validation ahead of
+  `createBacklogTask` in `writeNew` does not alter existing-task `--on` mailbox
+  request/pickup/report/recovery paths or their observed v1 gaps.
+- **Meter and usage attribution (3 synthetic scenarios + 2-task / 7-gap real
+  `routingReport` baseline — v2 `unavailable`, narrower v1 `not-applicable`):**
+  R1 has no v2 metering or transcript extraction pipeline; real usage,
+  deduplication and Codex transcript coverage are tracked by **R2 / O1**.
+
+## Running R1 checks
+
+Fast placement and R1 replay tests (avoids rerunning the ~14s remote git B1
+baseline by verifying against the pinned B1 contract digest):
+
+```sh
+npx tsx --test v2/placement/*.test.ts
+npm run typecheck:v2
+```
+
+Replay directly against a fresh full B1 report (or a saved B1 JSON report):
+
+```sh
+npx tsx v2/placement/replay.ts
+npx tsx v2/placement/replay.ts --b1 /path/to/b1-report.json [--json]
+```
+
+Full v2 suite: `npm run test:v2` and `npm run typecheck:v2`.
 
 ## Live Codex suggestion
 
