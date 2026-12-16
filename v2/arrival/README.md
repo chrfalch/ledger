@@ -1,21 +1,66 @@
 # W1a worker journal experiment
 
-The worker records a previously authorised pickup before invoking the adapter.
-Only the first insertion permits a call. A retry sees uncertainty until a
-trusted verifier independently confirms the exact request, effective runtime,
-account binding, thread and first run. Losing the reply or crashing before
-the call can leave the operation blocked. Never infer success from prompt
-text or start a second thread after a timeout.
+The worker records a previously authorised pickup before invoking an adapter.
+Only the first insertion permits a call. A crash even before that call leaves
+the operation uncertain. Recovery never issues a new launch permit.
 
-On 2026-12-16 a read-only T3 delegation from M5 Pro 1 to M5 Pro 2
-returned one Codex Astra 6.3 run in approval-required mode. The server
-reported the originating environment and thread. The worker reported a
-read-only sandbox and restricted network. This was a T3 probe outside
-the journal. The remote thread read exposed no explicit request key.
-Provider enforcement and authoritative correlation after a lost response
-and restart still need independent proof before enabling execution.
+## Installed interface checked on 2026-12-16
 
-The tests use disposable SQLite databases and synthetic signing keys.
-Production still requires target verification of the subscription pin,
-central admission with atomic capacity reservation, an off-host recovery
-barrier and a trusted adapter. The planning canvas has no launch route.
+Read-only inspection covered local CLI help and the MCP tool declarations.
+No thread contents, private stores or live launch calls were needed.
+
+- T3 CLI v0.1.16 `thread start --help` offers provider, model and options.
+  It exposes neither a client request ID nor a thread runtime mode.
+  The top-level `--mode` selects web or desktop. The `list`, `show` and
+  `configure` help offers no lookup by launch key.
+- MCP `t3_thread_launch` takes `clientRequestId` and `runtimeMode` and advises
+  reusing the ID after a lost reply. Repeating a launch is an effect.
+  The inspected read tools expose no authoritative mapping by that key.
+  `task_status` needs a task ID from a delegation. Thread search explicitly
+  has incomplete coverage.
+- `t3_thread_read` reports origin, project, thread mode, messages and recent
+  runs, including an optional executed model. Its declared fields do not
+  establish the original launch key, effective provider restrictions or
+  subscription binding. A title, copied first prompt or worker self-report
+  cannot fill those gaps.
+
+A previous read-only delegation from M5 Pro 1 to M5 Pro 2 returned one
+Codex Astra 6.3 run in approval-required mode. The server reported the
+originating environment and thread. The worker reported a read-only sandbox
+and restricted network. That probe ran outside this journal.
+
+## Disposable verification fixture
+
+`new T3ArrivalVerifier()` refuses new pickups. With synthetic authorities
+only, the fixture tests one explicit approval-required profile with a
+read-only sandbox and restricted network. This profile is a test assumption.
+The experiment does not establish how a live provider implements that mode.
+
+Pass the verifier to `ArrivalJournal`. Include the caller, client request ID,
+environment and absolute project root in the request's `binding`. Schema 2
+pins them with the installation, session, project, initial message digest,
+account and execution settings. The client request ID is unique per journal.
+Use a fresh disposable file for this schema. The callback verifier remains
+available for the original generic journal tests.
+
+After a lost reply, `recover(operationId)` reads the saved request and
+requires two independent Ed25519 signatures over synthetic JSON records.
+
+1. A complete creation lookup by environment and client request ID must
+   prove exactly one matching assignment, actual first prompt digest,
+   thread and first run.
+2. The runtime authority must confirm that same launch, effective model,
+   provider instance, subscription, effort, mode and restrictions.
+
+A direct `reconcile(receipt)` checks both records again and requires the
+claimed thread and run to match. Failed reads and missing, ambiguous or
+unverified evidence leave the attempt uncertain. An arrived operation
+replays from disk even while the adapter is offline.
+
+Run `node_modules/.bin/tsx --test v2/arrival/*.test.ts` from the repo root.
+The tests use synthetic keys and temporary SQLite journals. No signing
+service, T3 execution path or board route is implemented. W1a still needs
+a trustworthy live lookup, independent enforcement and account evidence,
+and the interrupted two-machine experiment in [LLP 0011](../../llp/0011-ledger-v2-implementation.plan.md).
+Production execution also requires admission, atomic capacity reservation,
+target-side subscription checks and the off-host recovery barrier.
