@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Command, Item, SpaceView } from '../core/planning.js';
 import { visibleTaskIds } from '../core/visibility.js';
-import { newItem, prerequisite, uuid } from './api';
+import { loadHistory, newItem, prerequisite, uuid, type ItemHistoryEntry } from './api';
 import { Icon } from './icons';
 
 export type Panel = { type: 'add' | 'create-space' | 'rename-space' }
@@ -48,6 +48,72 @@ function Prerequisites({ entry, entries, disabled, save }: {
         }}>Add prerequisite</button>
       </>}
     </fieldset>
+  );
+}
+
+function formatHistory(entries: ItemHistoryEntry[]) {
+  return entries.map((entry, index) => {
+    const previous = entries[index - 1];
+    let change: string;
+    let title: string | undefined = entry.title;
+    if (!previous) {
+      change = `Created as ${entry.kind}`;
+    } else if (entry.kind !== previous.kind && entry.title !== previous.title) {
+      change = `Promoted from ${previous.kind} to ${entry.kind} and renamed`;
+    } else if (entry.kind !== previous.kind) {
+      change = `Promoted from ${previous.kind} to ${entry.kind}`;
+      title = undefined;
+    } else if (entry.title !== previous.title) {
+      change = 'Renamed';
+    } else {
+      change = 'Updated';
+    }
+    return { revision: entry.revision, change, title };
+  }).reverse();
+}
+
+function History({ spaceId, itemId, revision }: { spaceId: string; itemId: string; revision: number }) {
+  const [state, setState] = useState<
+    | { status: 'loading' }
+    | { status: 'ready'; entries: ItemHistoryEntry[] }
+    | { status: 'error'; message: string }
+  >({ status: 'loading' });
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setState({ status: 'loading' });
+    void loadHistory(spaceId, itemId, controller.signal).then(
+      entries => { if (!controller.signal.aborted) setState({ status: 'ready', entries }); },
+      cause => {
+        if (controller.signal.aborted) return;
+        setState({ status: 'error', message: cause instanceof Error ? cause.message : 'Request failed' });
+      },
+    );
+    return () => controller.abort();
+  }, [spaceId, itemId, revision, attempt]);
+
+  const rows = state.status === 'ready' ? formatHistory(state.entries) : [];
+  return (
+    <div className="history" role="region" aria-labelledby="history-heading">
+      <div className="history-header">
+        <h4 id="history-heading">History</h4>
+        {state.status === 'ready' && <small>{rows.length} {rows.length === 1 ? 'revision' : 'revisions'}</small>}
+      </div>
+      <p>Title and promotion revisions for this item.</p>
+      {state.status === 'loading' && <p role="status">Loading history…</p>}
+      {state.status === 'error' && <div className="history-error" role="status">
+        <span>Could not load history. {state.message}</span>
+        <button type="button" className="secondary" onClick={() => setAttempt(count => count + 1)}>Retry</button>
+      </div>}
+      {state.status === 'ready' && (rows.length ? <ol reversed>
+        {rows.map(row => <li key={row.revision}>
+          <code className="rev">r{row.revision}</code>
+          <span className="change">{row.change}</span>
+          {row.title && <span className="snapshot">{row.title}</span>}
+        </li>)}
+      </ol> : <p>No recorded revisions.</p>)}
+    </div>
   );
 }
 
@@ -165,6 +231,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
             <dt>Position</dt><dd>{placement.position ?
               `${Math.round(placement.position.x)}, ${Math.round(placement.position.y)}` : 'Automatic'}</dd>
           </dl>
+          <History spaceId={space.id} itemId={item.id} revision={item.revision} />
           <div className="remove">
             {confirm && <p>Remove this card from {space.title}? The item stays in Ledger and in any other spaces.</p>}
             <button className="danger" disabled={disabled} onClick={() => confirm ?
