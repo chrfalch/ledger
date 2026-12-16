@@ -31,6 +31,15 @@ type SpaceEntry = {
 };
 export type SpaceView = { space: Space; entries: SpaceEntry[] };
 
+export type ActivityEntry = { sequence: number; itemId: string; revision: number } & (
+  | { action: 'create' | 'rename' | 'promote'; kind: Item['kind']; title: string }
+  | { action: 'create-row' | 'edit-row'; rowId: string; title: string; completed: boolean }
+  | { action: 'promote-row'; rowId: string; childId: string }
+  | { action: 'add-dependency' | 'remove-dependency'; dependsOn: string }
+);
+export type ActivityQuery = { before?: number; limit?: number };
+export type ActivityPage = { entries: ActivityEntry[]; nextBefore?: number };
+
 export type ItemCommand = { operation: string; id: string } & (
   | { action: 'create'; kind: Item['kind']; title: string }
   | { action: 'rename'; revision: number; title: string }
@@ -146,6 +155,30 @@ function canonicalPosition(position: Position | null): Position | null {
     throw Error('Invalid position');
   }
   return { x: x === 0 ? 0 : x, y: y === 0 ? 0 : y };
+}
+
+function activityFromRow(row: Record<string, SQLOutputValue>): ActivityEntry {
+  const event = {
+    sequence: row.sequence as number,
+    itemId: row.itemId as string,
+    revision: row.revision as number,
+  };
+  const { action } = row;
+  switch (action) {
+    case 'create':
+    case 'rename':
+    case 'promote':
+      return { ...event, action, kind: row.kind as Item['kind'], title: row.title as string };
+    case 'create-row':
+    case 'edit-row':
+      return { ...event, action, rowId: row.rowId as string, title: row.title as string, completed: row.completed === 1 };
+    case 'promote-row':
+      return { ...event, action, rowId: row.rowId as string, childId: row.childId as string };
+    case 'add-dependency':
+    case 'remove-dependency':
+      return { ...event, action, dependsOn: row.dependsOn as string };
+    default: throw Error('Unexpected activity action');
+  }
 }
 
 function placementFromRow(row: Record<string, SQLOutputValue>): Placement {
@@ -282,8 +315,8 @@ export class PlanningStore {
     }
   }
 
-  #transaction<T>(execute: () => T): T {
-    this.#db.exec('BEGIN IMMEDIATE');
+  #transaction<T>(execute: () => T, mode: 'read' | 'write' = 'write'): T {
+    this.#db.exec(mode === 'read' ? 'BEGIN' : 'BEGIN IMMEDIATE');
     try {
       const result = execute();
       this.#db.exec('COMMIT');
@@ -531,6 +564,36 @@ export class PlanningStore {
       const result = JSON.parse(String(row.result)) as Item | RowPromotion;
       return 'child' in result ? result.child : result;
     });
+  }
+
+  activity(spaceId: string, { before, limit = 50 }: ActivityQuery = {}): ActivityPage | undefined {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw Error('Invalid activity limit');
+    if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) throw Error('Invalid activity cursor');
+
+    // Read placements, folds and events from the same SQLite snapshot.
+    return this.#transaction(() => {
+      const view = this.view(spaceId);
+      if (!view) return undefined;
+      const visible = visibleTaskIds(view.entries);
+      for (const { item } of view.entries) if (item.kind === 'idea') visible.add(item.id);
+      if (!visible.size) return { entries: [] };
+
+      // Filter both ends before taking the extra event that proves another page exists.
+      const rows = this.#db.prepare(`
+        WITH visible(id) AS (SELECT value FROM json_each(?))
+        SELECT sequence, item AS itemId, revision, rowId, dependsOn,
+               json_extract(request, '$.action') AS action, json_extract(request, '$.childId') AS childId,
+               json_extract(result, '$.kind') AS kind, json_extract(result, '$.title') AS title,
+               json_extract(result, '$.completed') AS completed
+        FROM events
+        WHERE sequence <= ? AND space IS NULL AND item IN visible
+          AND (dependsOn IS NULL OR dependsOn IN visible)
+          AND (childId IS NULL OR childId IN visible)
+        ORDER BY sequence DESC LIMIT ?
+      `).all(JSON.stringify([...visible]), before === undefined ? Number.MAX_SAFE_INTEGER : before - 1, limit + 1);
+      const entries = rows.slice(0, limit).map(activityFromRow);
+      return rows.length > limit ? { entries, nextBefore: entries.at(-1)!.sequence } : { entries };
+    }, 'read');
   }
 
   listSpaces(): Space[] {
