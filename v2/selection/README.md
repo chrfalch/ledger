@@ -91,3 +91,14 @@ adapter. Test revocation during real delivery. Attempt to reach a private
 canary through integrated and separate browsers, page tools and local files.
 Record versions and results. A full-access agent may bypass filtering through
 those routes. Keep both read and edit grants confined to this fixture.
+
+## S1 identity experiment
+
+The standalone pairing verifier tests signed runtime identity, operator
+consent, generation changes and isolation evidence for both browser modes.
+It is deliberately disconnected from the HTTP server and the local client.
+Its in-memory state does not survive a restart. Its per-call signature
+identifies a session and an action. It does not authorise specific item IDs
+or edit arguments. Bind a verified request to a separate selection grant
+and verify its payload before applying any edit. Never enable private
+sharing on the strength of these synthetic tests.
