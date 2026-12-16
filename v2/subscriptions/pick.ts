@@ -6,17 +6,20 @@ export interface Binding {
   provider: string;
 }
 export interface Reservation extends Binding { session: string }
+export type Subscription = { id: string; provider: string; slots: number };
 export interface Pool {
-  subscriptions: readonly { id: string; provider: string; slots: number }[];
+  subscriptions: readonly Subscription[];
   bindings: readonly Binding[];
   reservations: readonly Reservation[];
   // Effective remaining percentage after the provider's window and hold rules.
   reports: readonly { subscription: string; at: number; remaining: number }[];
 }
 
-export function pickSubscription(pool: Pool, request: {
+export type SubscriptionRequest = {
   machine: string; provider: string; session: string; now: number; maxAgeMs: number;
-}) {
+};
+
+export function pickSubscription(pool: Pool, request: SubscriptionRequest) {
   const { machine, provider, session, now, maxAgeMs } = request;
   if (![machine, provider, session].every(Boolean) || !Number.isSafeInteger(now) ||
       !Number.isSafeInteger(maxAgeMs) || maxAgeMs < 0) throw Error('Invalid subscription request');

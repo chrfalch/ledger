@@ -1,23 +1,39 @@
-# Fleet subscription planning
+# R2b fleet subscriptions
 
-This optional experiment extends LLP 0007's launch-time account choice.
-The registry names each logical subscription once. Each eligible worker
-maps that ID to its own verified provider instance. Credentials and usage
-transcripts stay local. A matching instance name or quota percentage is
-insufficient evidence that two machines share a subscription.
+This opt-in LLP 0007 experiment uses synthetic inputs and one central
+SQLite authority. Credentials, provider settings and transcripts stay
+local. It has no dispatch or launch route.
 
-Call `pickSubscription` for a candidate target with a consistent fleet
-snapshot. Supply only authorised bindings and authenticated observations
-for enrolled subscriptions. Times are milliseconds. Workers apply provider
-window rules and report effective remaining percentages, including zero
-for a hold. The lowest fresh report wins until it ages out. Rank by that
-percentage times free concurrent slots across the fleet, breaking ties in
-registry order. This score is a heuristic, not a token estimate.
+Call `SubscriptionRegistry.create(db)` once on a fresh fixture, after
+creating the R2a journal if used. Reopen with `new SubscriptionRegistry(db)`.
+The caller owns the Node `DatabaseSync` connection and its busy timeout.
+Standalone allocation uses `BEGIN IMMEDIATE`. Inside R2a it uses a savepoint
+on the supplied connection, so admission and its pin commit or roll back
+together. An outer transaction must commit before relying on its result.
 
-A reservation pins a globally unique session to one worker and instance.
-A pinned result identifies an existing session even during quota loss.
-Rebalance only for a genuinely new session after a verified handoff.
-Before launch, the authority must recompute and reserve atomically, and
-the target must revalidate its binding. The picker alone cannot resolve
-races or prove provider identity. No live accounts or dispatch routes
-use this experiment. Existing single-provider behaviour stays unchanged.
+- `register({ id, provider, slots })` names a logical subscription once.
+  `bind({ machine, instance, subscription, provider })` records each verified
+  local alias. Matching names or quota readings cannot establish identity.
+- `report({ ...binding, at, remaining }, now)` takes an authenticated effective
+  percentage after provider window rules. Zero means held. Times are authority
+  milliseconds. The lowest fresh report across hosts wins until it ages out.
+- `reserve({ machine, provider, session, now, maxAgeMs })` runs the pure
+  `pickSubscription` against fresh reports and active fleet pins. It ranks
+  by remaining percentage times free slots, then registration order.
+  Results are `reserved` or `pinned` with a pin, or `blocked` with a reason.
+  A replay identifies an existing pin even during quota loss.
+- In R2a's admission callback use `new SubscriptionRegistry(db).reserveNew(request)`
+  with the start's host and session and the resolved provider. It returns
+  the exact reservation or throws on replay or refusal. At pickup compare
+  independent target evidence with the assignment and call `isPinned(pin)`
+  for a read-only registry check. A pin alone grants no execution rights.
+- After verified reconciliation, `release(pin)` returns true only for the
+  exact active assignment. Released session IDs stay retired. After an
+  authorised handoff, `rebalance(pin, freshRequest)` atomically releases
+  and reserves a new session. Failure leaves the previous pin intact.
+
+The caller supplies authentication, target checks, time policy and
+handoff evidence. No automatic expiry releases uncertain work. The
+disposable fixture retains usage history and retired IDs.
+
+Run `node_modules/.bin/tsx --test v2/subscriptions/*.test.ts`.
