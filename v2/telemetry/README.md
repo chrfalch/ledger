@@ -16,7 +16,7 @@ The caller supplies machine identity and heartbeat time. Nothing is published he
   usage or an incomplete response yield null. The CLI context may differ from
   a T3 provider instance and multiple hosts may share one subscription.
   Never add these percentages or use them to authorize dispatch.
-- **Capabilities** are fixed evidence labels. “Codex quota” identifies a readable
+- **Capabilities** are fixed evidence labels. `codex.quota` identifies a readable
   percentage. A completed Antigravity run selecting gemini-4-neon within 24 hours
   is historical evidence only. The local T3 usage caches track consumption.
   No supported live Neon allowance was found, so Neon contributes no percentage.

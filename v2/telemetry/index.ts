@@ -62,7 +62,7 @@ async function limits() {
   }
 }
 
-function remaining(response: unknown, now: number): number | null {
+function remaining(response: unknown, now: number) {
   if (!record(response) || response.ordinaryUsageAllowed !== true) return null;
   const { rateLimits: bucket, rateLimitsByLimitId: buckets } = response;
   if (!record(bucket) || bucket.limitId !== 'codex' || bucket.individualLimit !== null ||
@@ -70,6 +70,7 @@ function remaining(response: unknown, now: number): number | null {
       !record(buckets) || Object.keys(buckets).length !== 1 || !isDeepStrictEqual(bucket, buckets.codex)) return null;
 
   let left = 100;
+  let until = Infinity;
   const windows = bucket.secondary === null ? [bucket.primary] : [bucket.primary, bucket.secondary];
   for (const window of windows) {
     if (!record(window)) return null;
@@ -78,9 +79,10 @@ function remaining(response: unknown, now: number): number | null {
         typeof resetsAt !== 'number' || !Number.isSafeInteger(resetsAt) ||
         typeof windowDurationMins !== 'number' || !Number.isSafeInteger(windowDurationMins) ||
         resetsAt * 1000 <= now || resetsAt * 1000 - now > windowDurationMins * 60000) return null;
+    until = Math.min(until, resetsAt * 1000);
     left = Math.min(left, 100 - usedPercent);
   }
-  return Math.floor(left);
+  return { percent: Math.floor(left), until };
 }
 
 function recent(value: unknown, now: number, age: number) {
@@ -89,18 +91,42 @@ function recent(value: unknown, now: number, age: number) {
   return time >= now - age && time <= now && new Date(time).toISOString() === value;
 }
 
+// Read activity each heartbeat, but query the provider at most once per
+// minute. Revalidate reset times on each use and discard private RPC fields.
+export function workerSampler(sources: Sources = { activity, limits, now: Date.now }) {
+  let next = 0;
+  let cached: { percent: number; until: number } | undefined;
+  return async () => {
+    const start = sources.now();
+    if (start >= next || start < next - 60000) {
+      next = start + 60000;
+      cached = undefined;
+      const result = await sources.limits().catch(() => null);
+      const quota = remaining(result, sources.now());
+      if (quota) cached = { percent: quota.percent, until: Math.min(next, quota.until) };
+    }
+    const runs = await sources.activity().catch(() => null);
+    const now = sources.now();
+    return aggregate(runs, cached && now < cached.until ? cached.percent : null, now);
+  };
+}
+
 export async function sample(sources: Sources = { activity, limits, now: Date.now }): Promise<Sample> {
   const [runs, usage] = await Promise.allSettled([sources.activity(), sources.limits()]);
   const now = sources.now();
-  const subscriptionRemaining = usage.status === 'fulfilled' ? remaining(usage.value, now) : null;
-  const capabilities = subscriptionRemaining === null ? [] : ['Codex quota'];
+  const subscriptionRemaining = usage.status === 'fulfilled' ? remaining(usage.value, now)?.percent ?? null : null;
+  return aggregate(runs.status === 'fulfilled' ? runs.value : null, subscriptionRemaining, now);
+}
+
+function aggregate(value: unknown, subscriptionRemaining: number | null, now: number): Sample {
+  const capabilities = subscriptionRemaining === null ? [] : ['codex.quota'];
   let runningTasks = null;
-  if (runs.status === 'fulfilled' && record(runs.value)) {
-    const { updated, busy, invalid, neon } = runs.value;
+  if (record(value)) {
+    const { updated, busy, invalid, neon } = value;
     if (recent(updated, now, 60000) && invalid === 0 &&
         typeof busy === 'number' && Number.isSafeInteger(busy) && busy >= 0) {
       runningTasks = busy;
-      if (recent(neon, now, 86400000)) capabilities.push('Neon completed in last 24h');
+      if (recent(neon, now, 86400000)) capabilities.push('neon.completed.24h');
     }
   }
   return { runningTasks, subscriptionRemaining, capabilities };

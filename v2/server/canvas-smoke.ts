@@ -386,15 +386,15 @@ try {
       await page.clock.fastForward(3000);
       await panel.getByText('build · test').waitFor();
       const machines = panel.locator('ul li');
-      assert.match(await machines.first().innerText(), /Running tasks 0\s+Subscription left 0%/);
+      assert.match(await machines.first().innerText(), /Active T3 runs 0\s+Codex quota left 0%/);
       assert.match(await machines.last().innerText(), /Stale · 2m ago/);
-      assert.match(await machines.last().innerText(), /Running tasks Unknown\s+Subscription left Unknown/);
+      assert.match(await machines.last().innerText(), /Active T3 runs Unknown\s+Codex quota left Unknown/);
       assert.match(await panel.locator('ol li').first().innerText(), /lab → desk\s+delivered/);
       assert.doesNotMatch(await panel.innerText(), /private/);
       assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
       await page.clock.fastForward(60000);
       await machines.first().getByText('Stale · 1m ago').waitFor();
-      assert.match(await machines.first().innerText(), /Running tasks Unknown\s+Subscription left Unknown/);
+      assert.match(await machines.first().innerText(), /Active T3 runs Unknown\s+Codex quota left Unknown/);
       const recovered = await page.evaluate(() => Date.now());
       await writeFile(fleetFile, JSON.stringify({
         machines: [
@@ -405,9 +405,9 @@ try {
       }));
       await page.clock.fastForward(3000);
       await machines.first().getByText(/Reporting ·/).waitFor();
-      assert.match(await machines.first().innerText(), /Running tasks 2\s+Subscription left 81%/);
+      assert.match(await machines.first().innerText(), /Active T3 runs 2\s+Codex quota left 81%/);
       assert.match(await machines.last().innerText(), /Clock ahead/);
-      assert.match(await machines.last().innerText(), /Running tasks Unknown\s+Subscription left Unknown/);
+      assert.match(await machines.last().innerText(), /Active T3 runs Unknown\s+Codex quota left Unknown/);
       await writeFile(fleetFile, '{"private":');
       await page.clock.fastForward(3000);
       await panel.getByText('Machine feed unavailable. Retrying…').waitFor();

@@ -70,10 +70,11 @@ function Snapshot({ fleet: { machines, events }, now }: { fleet: Fleet; now: num
               {stale ? 'Stale · ' : current ? 'Reporting · ' : ''}{age(elapsed)}
             </span>
           </div>
-          <p>{capabilities.length ? capabilities.join(' · ') : 'No capabilities reported'}</p>
+          <p>{capabilities.length ? capabilities.map(c => c === 'neon.completed.24h' ? 'Neon completed a run in the last 24h' :
+            c === 'codex.quota' ? 'Codex CLI' : c).join(' · ') : 'No capabilities reported'}</p>
           <div className="machine-metrics">
-            <span>Running tasks <b>{current && runningTasks !== null ? runningTasks : 'Unknown'}</b></span>
-            <span>Subscription left <b>{!current || subscriptionRemaining === null ? 'Unknown' : subscriptionRemaining + '%'}</b></span>
+            <span>Active T3 runs <b>{current && runningTasks !== null ? runningTasks : 'Unknown'}</b></span>
+            <span>Codex quota left <b>{!current || subscriptionRemaining === null ? 'Unknown' : subscriptionRemaining + '%'}</b></span>
           </div>
         </li>;
       })}

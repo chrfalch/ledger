@@ -37,3 +37,11 @@ cycle. Bound its runtime and observe the same shutdown signal in the callback
 if needed. The loop waits for sampling to settle before closing. A rejected
 or invalid sample skips that cycle. Optional `onFailure` receives only
 `sample`, `delivery` or `conflict`.
+
+Append `--metrics` after the config path to opt into the local
+[telemetry sampler](../telemetry/README.md). The worker reads aggregate
+T3 activity on each report and checks the local Codex CLI quota at most
+once a minute. It drops the percentage at the earliest window reset or
+cache expiry. Unknown values remain null. The `codex.quota` and
+`neon.completed.24h` labels describe observations only. Neither authorizes
+work or establishes remaining Neon quota.

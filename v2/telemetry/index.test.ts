@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
-import { activitySql, sample } from './index.js';
+import { activitySql, sample, workerSampler } from './index.js';
 
 const now = Date.UTC(2026, 11, 16);
 const iso = (offset = 0) => new Date(now + offset).toISOString();
@@ -20,7 +20,7 @@ function read(activity: unknown, limits: unknown) {
 
 test('only approved fields and labels escape, with the tightest Codex window', async () => {
   assert.deepEqual(await read({ ...runs, title: 'private' }, usage({ secondary: { ...primary, usedPercent: 90 } })), {
-    runningTasks: 0, subscriptionRemaining: 10, capabilities: ['Codex quota', 'Neon completed in last 24h'],
+    runningTasks: 0, subscriptionRemaining: 10, capabilities: ['codex.quota', 'neon.completed.24h'],
   });
   assert.equal((await read(null, usage({ primary: { ...primary, usedPercent: 100 } }))).subscriptionRemaining, 0);
 });
@@ -29,7 +29,7 @@ test('stale, future, malformed and inconsistent projections never imply idle', a
   for (const patch of [{ updated: iso(-60001) }, { updated: iso(1) }, { updated: null },
     { busy: -1 }, { busy: 0.5 }, { invalid: 1 }]) {
     assert.deepEqual(await read({ ...runs, ...patch }, usage()), {
-      runningTasks: null, subscriptionRemaining: 75, capabilities: ['Codex quota'],
+      runningTasks: null, subscriptionRemaining: 75, capabilities: ['codex.quota'],
     });
   }
 });
@@ -76,4 +76,24 @@ test('missing executables resolve to unknown', { timeout: 1000 }, async () => {
     if (path === undefined) delete process.env.PATH;
     else process.env.PATH = path;
   }
+});
+
+test('heartbeats refresh activity independently and drop cached quota at reset or failure', async () => {
+  let elapsed = 0;
+  let calls = 0;
+  const measure = workerSampler({
+    now: () => now + elapsed,
+    activity: async () => ({ ...runs, updated: iso(elapsed), busy: elapsed / 1000 }),
+    limits: async () => ++calls === 1 ? usage({ primary: { ...primary, resetsAt: now / 1000 + 20 } }) : null,
+  });
+  assert.equal((await measure()).subscriptionRemaining, 75);
+  elapsed = 15000;
+  assert.deepEqual(await measure(), { runningTasks: 15, subscriptionRemaining: 75,
+    capabilities: ['codex.quota', 'neon.completed.24h'] });
+  elapsed = 30000;
+  assert.equal((await measure()).subscriptionRemaining, null);
+  assert.equal(calls, 1);
+  elapsed = 60000;
+  assert.equal((await measure()).subscriptionRemaining, null);
+  assert.equal(calls, 2);
 });

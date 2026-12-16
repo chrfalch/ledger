@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { readConfig, validateConfig } from './config.js';
+import { workerSampler } from '../telemetry/index.js';
 import { runReporter } from './index.js';
 
 const config = {
@@ -120,4 +121,29 @@ test('storage outages stop after three attempts', { timeout: 4000 }, async () =>
     },
   });
   assert.equal(attempts, 3);
+});
+
+test('reporter accepts telemetry identifiers without sending raw provider metadata', { timeout: 3000 }, async () => {
+  const controller = new AbortController();
+  const now = Date.now();
+  const bucket = { limitId: 'codex', individualLimit: null, spendControlReached: false,
+    rateLimitReachedType: null, secondary: null,
+    primary: { usedPercent: 42, windowDurationMins: 60, resetsAt: Math.floor(now / 1000) + 600 } };
+  const sample = workerSampler({
+    now: () => now,
+    activity: async () => ({ updated: new Date(now).toISOString(), busy: 2, invalid: 0, neon: new Date(now).toISOString() }),
+    limits: async () => ({ ordinaryUsageAllowed: true, rateLimits: bucket, rateLimitsByLimitId: { codex: bucket }, accountId: 'private' }),
+  });
+  let sent: Record<string, unknown> = {};
+  await runReporter({ config, sample, database: ':memory:', signal: controller.signal,
+    onFailure: () => controller.abort(),
+    fetch: async (_, init) => {
+      sent = JSON.parse(String(init?.body));
+      controller.abort();
+      return Response.json({ machine: config.machine, sequence: 1, receivedAt: now });
+    },
+  });
+  assert.deepEqual(sent, { machine: config.machine, installation: config.installation, sequence: 1,
+    sentAt: sent.sentAt, runningTasks: 2, subscriptionRemaining: 58,
+    capabilities: ['codex.quota', 'neon.completed.24h'] });
 });
