@@ -68,7 +68,7 @@ function App() {
       }
       const keepDetails = 'taskId' in first && panel?.type === 'details' ? panel.id : undefined;
       if (!keepDetails) setPanel(undefined);
-      await refresh(id, first.action === 'create' ? first.id : 'childId' in first ? first.childId : undefined, keepDetails);
+      await refresh(id, first.action === 'create-and-place' ? first.id : 'childId' in first ? first.childId : undefined, keepDetails);
     } catch (error) {
       if (error instanceof Rejected && !completed) {
         // Refresh on conflict, but keep the draft and require an explicit new submission.
@@ -84,8 +84,8 @@ function App() {
           setProblem({ message: `${error.message}. Refresh failed. ${describe(readError)}`, retry: () => refresh(space?.id) });
         }
       } else {
-        // Replay the original commands, including both operation IDs for a promotion.
-        const reason = completed ? 'Item created, placement unconfirmed.' : 'Save unconfirmed.';
+        // Replay the original commands, including both operation IDs for paired writes.
+        const reason = completed ? 'Some changes saved.' : 'Save unconfirmed.';
         setProblem({ message: `${reason} ${describe(error)}`, retry: () => save(commands) });
       }
     } finally {

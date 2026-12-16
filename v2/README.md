@@ -41,6 +41,10 @@ clears the list and offers a canvas refresh. There is no background polling.
 The journal supplies order only. Activity omits timestamps, links, layout
 edits and execution events.
 
+**Add item** creates an idea or task and places it in the active space
+in one transaction. Retry after a lost reply reuses the same item and
+operation IDs, so the card appears once in Activity.
+
 Use **Promote to child task** on an inline subtask to place it below
 its parent in the active space. Other spaces show **Outside space**.
 The canvas sends one `promote-and-place` command to `POST /api/commands`.

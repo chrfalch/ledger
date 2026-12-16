@@ -55,10 +55,6 @@ export async function loadHistory(spaceId: string, itemId: string, signal?: Abor
 export const send = (command: FixtureCommand) => request<unknown>('/api/commands', { command });
 export const uuid = () => crypto.randomUUID();
 
-function place(spaceId: string, itemId: string): Command {
-  return { action: 'add-placement', operation: uuid(), spaceId, itemId, revision: 0 };
-}
-
 export function promoteRow(spaceId: string, { parentId, rowId, revision }: InlineRow): FixtureCommand {
   return {
     action: 'promote-and-place', operation: uuid(), parentId, rowId, revision, childId: uuid(),
@@ -66,12 +62,8 @@ export function promoteRow(spaceId: string, { parentId, rowId, revision }: Inlin
   };
 }
 
-export function newItem(spaceId: string, kind: Item['kind'], title: string): Command[] {
-  const id = uuid();
-  return [
-    { action: 'create', operation: uuid(), id, kind, title },
-    place(spaceId, id),
-  ];
+export function newItem(spaceId: string, kind: Item['kind'], title: string): FixtureCommand {
+  return { action: 'create-and-place', operation: uuid(), id: uuid(), kind, title, spaceId, placementOperation: uuid() };
 }
 
 export function update(placement: Placement, changes: Partial<Layout>): Command {

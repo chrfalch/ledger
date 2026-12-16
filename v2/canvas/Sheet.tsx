@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { Command, Item, SpaceView } from '../core/planning.js';
+import type { FixtureCommand } from '../server/commands.js';
+import type { Item, SpaceView } from '../core/planning.js';
 import { visibleTaskIds } from '../core/visibility.js';
 import { loadHistory, newItem, prerequisite, uuid, type ItemHistoryEntry } from './api';
 import { Icon } from './icons';
@@ -13,7 +14,7 @@ function Prerequisites({ entry, entries, disabled, save }: {
   entry: Entry;
   entries: Entry[];
   disabled: boolean;
-  save: (commands: Command[]) => void;
+  save: (commands: FixtureCommand[]) => void;
 }) {
   const [choice, setChoice] = useState('');
   const visible = visibleTaskIds(entries);
@@ -123,7 +124,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
   entry?: Entry;
   close: () => void;
   disabled: boolean;
-  save: (commands: Command[]) => void;
+  save: (commands: FixtureCommand[]) => void;
   notice: ReactNode;
   visit: (id: string) => void;
 }) {
@@ -158,7 +159,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
     if (!name || disabled) return;
     switch (panel.type) {
       case 'add':
-        return save(newItem(space!.id, kind, name));
+        return save([newItem(space!.id, kind, name)]);
       case 'create-space':
         return save([{ action: 'create-space', operation: uuid(), spaceId: uuid(), title: name }]);
       case 'rename-space':

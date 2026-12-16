@@ -30,7 +30,7 @@ try {
   let failLoad = true;
   let failHistory = true;
   let failActivity = true;
-  let dropPlacement = false;
+  let dropCreation = false;
   let dropPromotion = false;
   const commands: FixtureCommand[] = [];
   const historyRequests: string[] = [];
@@ -81,8 +81,8 @@ try {
           dropPromotion = false;
           return route.fulfill({ status: 503, json: { error: 'Lost promotion response' } });
         }
-        if (command.action === 'add-placement' && dropPlacement) {
-          dropPlacement = false;
+        if (command.action === 'create-and-place' && dropCreation) {
+          dropCreation = false;
           return route.abort();
         }
         return route.fulfill({ json });
@@ -183,10 +183,16 @@ try {
   await button('Add item').click();
   await button('task').click();
   await page.getByLabel('Title', { exact: true }).fill('Retry safely');
-  dropPlacement = true;
+  const creationIndex = commands.length;
+  dropCreation = true;
   await button('Add task').click();
   await button('Retry').click();
   await page.getByText('Retry safely').waitFor();
+  const creation = commands[creationIndex];
+  assert.ok(creation.action === 'create-and-place');
+  assert.deepEqual(commands.slice(creationIndex), [creation, creation]);
+  assert.equal(creation.spaceId, 'research');
+  assert.equal(store.activity('research')!.entries.filter(e => e.itemId === creation.id).length, 1);
   assert.equal(store.view('research')!.entries.length, 1);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ colorScheme: 'dark' });

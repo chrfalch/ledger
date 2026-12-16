@@ -118,6 +118,21 @@ async function rowFixture(t: TestContext) {
   return { store, url, send, parentId, childId, promote, pair };
 }
 
+test('HTTP creation and placement roll back and replay together', async t => {
+  const { store, send } = await rowFixture(t);
+  const command = {
+    action: 'create-and-place', operation: 'new-card', id: 'card', kind: 'idea', title: 'Plan',
+    spaceId: 'canvas', placementOperation: 'place-card',
+  };
+  assert.equal((await send({ ...command, spaceId: 'missing' })).status, 404);
+  assert.equal(store.get(command.id), undefined);
+  assert.equal((await send(command)).status, 200);
+  assert.equal((await send(command)).status, 200);
+  assert.equal((await send({ ...command, spaceId: 'release' })).status, 409);
+  assert.equal(store.getPlacement('release', command.id), undefined);
+  assert.equal(store.activity('canvas')!.entries.filter(e => e.itemId === command.id).length, 1);
+});
+
 test('HTTP promotion rolls back the row, child and receipts if placement fails', async t => {
   const { store, send, pair, childId } = await rowFixture(t);
   const before = store.view('canvas');
