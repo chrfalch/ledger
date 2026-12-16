@@ -9,24 +9,31 @@ npm run test:v2
 npm run typecheck:v2
 ```
 
-Use disposable databases and synthetic notes. The in-process tests give the hub and each
-installation separate SQLite files and supply a clock in milliseconds.
+Use disposable databases and synthetic notes. The durable tests give the hub
+and each installation separate SQLite files and supply a clock in milliseconds.
 The caller owns the connections. Reopen each file with its original role and
 installation. A fixture marker guards against accidental reuse of other stores.
 
-- `Mailbox.prepare` resolves the target and saves a complete request.
-  Retry `send` with its saved ID. Replacing a host requires a new send.
-- `Hub.pending` only reads queued notes. `Mailbox.receive` journals the
-  binding, requests an attempt and saves the grant before inserting the note
-  and pending receipt in one transaction. Text stays data.
-- `Mailbox.reconnect` flushes receipts, matches unresolved hub attempts
-  against local history, then picks up queued notes. At the deadline a
-  granted attempt becomes `unknown`. A retained journal and intact inbox can
-  prove failure under the local write lock. Missing history leaves it unknown.
+The Mailbox methods that contact the hub are asynchronous. Pass either the
+in-process `Hub` or an `InboxHttpClient` to the same methods.
 
-The in-process mailbox assumes one intact local store per installation.
-Expiry runs on hub calls. These tests simulate missed replies and rollback
-and reopen the SQLite files.
+- `await mailbox.prepare(transport, targetHost, text)` resolves the target
+  and saves the bound request. Retry `await mailbox.send(transport, id)`
+  with its saved ID if the response is lost. Replacing a host requires a new
+  request.
+- `await mailbox.receive(transport, note)` journals the binding before
+  requesting an attempt, saves the confirmed grant, and writes the inbox note
+  and pending receipt in one transaction. Network calls run between local
+  transactions. Note text stays data.
+- `await mailbox.reconnect(transport)` flushes receipts, pages through
+  unresolved attempts to match them against local history, then pages through
+  queued notes and flushes again. At expiry a granted attempt becomes
+  `unknown`. An intact journal and inbox can prove failure under the local
+  write lock. Missing history leaves the hub state unknown.
+
+The mailbox assumes one intact local store per installation. Expiry runs on
+hub calls. The receiver also checks its own clock under the inbox write lock
+before starting a local insertion. The loopback trial uses a shared clock.
 
 ## Loopback HTTP fixture
 
@@ -36,6 +43,11 @@ the Hub and close the fixture when the test ends. The fixture returns a URL
 and an in-memory map from installation IDs to random bearer credentials.
 Each request uses `Authorization: Bearer <credential>`. The Hub checks that
 installation's active enrollment and its access to the requested message.
+
+Create a client with `new InboxHttpClient(fixture.url, installation, credential)`.
+The client connects directly to IPv4 loopback. When reopening the fixture,
+build clients with its new URL and credentials and reopen the original SQLite
+files. Outbox requests and receipts survive the credential change.
 
 | Operation | Request |
 |---|---|
@@ -59,12 +71,16 @@ JSON and 16 KiB of decoded UTF-8 text. Acknowledgements allow up to 16 KiB of
 encoded JSON. The fixture counts streamed bytes, rejects compressed bodies
 with 415 and returns 413 for bodies or text above their limits.
 
-The HTTP tests use in-memory SQLite and drop acceptance, grant and receipt
-responses at a loopback relay. The durable Mailbox tests remain in process.
-Remaining pilot work includes connecting the durable Mailbox over HTTP,
-production enrollment and transport, notifications, retention and restore
-fencing, and tests across two machines with disconnects and restarts.
-Power-loss durability and clock synchronization also remain unverified.
+The durable HTTP tests drop acceptance, grant and receipt responses at a
+loopback relay after the hub commits. They reopen the three SQLite files
+with a fresh HTTP listener and exercise paging, concurrent reconnects and
+recovery after expiry. The separate in-process tests cover local transaction
+rollback and corrupt grant replies.
+
+Remaining pilot work includes production enrollment and transport,
+notifications, retention and restore fencing, and tests across two machines
+with disconnects and process restarts. Power-loss durability and clock
+synchronization remain unverified.
 The fixture has no deployment, CLI, hook or execution integration. The hub
 drops terminal bodies and retains identities and results. Local fixtures
 retain their data until discarded.

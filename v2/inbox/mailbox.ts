@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { Hub } from './hub.js';
 import { checkLabel, encode, initialize, transaction } from './note.js';
 import type { Address, Grant, Note, Outcome, Receipt, Status } from './note.js';
+import { maxPageSize, type InboxTransport } from './transport.js';
 
 const schema = `
   CREATE TABLE outbox (id TEXT PRIMARY KEY, body TEXT NOT NULL, acceptance TEXT) STRICT;
@@ -40,8 +40,9 @@ export class Mailbox {
     initialize(db, JSON.stringify(['mailbox-v1', this.host, this.actor]), schema);
   }
 
-  prepare(hub: Hub, target: string, text: string): string {
-    const to = hub.resolve(this.actor, target);
+  async prepare(hub: InboxTransport, target: string, text: string): Promise<string> {
+    const to = await hub.resolve(this.actor, target);
+    if (to.host !== target) throw new Error('Wrong host');
     const id = randomUUID();
     const { body } = encode({
       version: 1, type: 'machine.note', id, createdAt: new Date(this.now()).toISOString(),
@@ -58,10 +59,12 @@ export class Mailbox {
     }));
   }
 
-  send(hub: Hub, id: string): Status {
+  async send(hub: InboxTransport, id: string): Promise<Status> {
     const row = this.db.prepare('SELECT body FROM outbox WHERE id = ?').get(id);
     if (!row) throw new Error('No saved request');
-    const result = hub.post(this.actor, JSON.parse(String(row.body)));
+    const note: Note = JSON.parse(String(row.body));
+    const result = await hub.post(this.actor, note);
+    checkStatus(result, id, encode(note).digest);
     this.db.prepare('UPDATE outbox SET acceptance = ? WHERE id = ?').run(JSON.stringify(result), id);
     return result;
   }
@@ -75,35 +78,40 @@ export class Mailbox {
     return this.db.prepare('SELECT * FROM journal WHERE id = ?').get(id) as Entry | undefined;
   }
 
-  receive(hub: Hub, note: Note) {
+  async receive(hub: InboxTransport, note: Note) {
     const { body, digest } = encode(note);
+    const { id } = note;
     if (note.to.host !== this.host || note.to.installation !== this.actor) {
       throw new Error('Wrong recipient');
     }
+    const existing = this.entry(id);
+    if (existing && existing.digest !== digest) throw new Error('Journal conflict');
+    if (existing?.outcome) return;
+    // A stale fetch cannot reconstruct missing history for an existing grant.
+    const status = await hub.status(this.actor, id);
+    checkStatus(status, id, digest);
+    if (status.state !== 'queued') return;
+
     const request = transaction(this.db, () => {
-      const prior = this.entry(note.id);
+      const prior = this.entry(id);
       if (prior && prior.digest !== digest) throw new Error('Journal conflict');
       if (prior?.outcome) return false;
-      // A stale fetch cannot reconstruct missing history for an existing grant.
-      const status = hub.status(this.actor, note.id);
-      if (status.digest !== digest) throw new Error('Wrong digest');
-      if (status.state !== 'queued') return false;
       if (!prior) {
         this.db.prepare('INSERT INTO journal (id, body, digest, installation) VALUES (?, ?, ?, ?)')
-          .run(note.id, body, digest, this.actor);
+          .run(id, body, digest, this.actor);
       }
       return true;
     });
     if (request) {
-      const grant = hub.attempt(this.actor, note.id, digest);
-      if (grant) this.complete(hub, note.id, grant);
+      const grant = await hub.attempt(this.actor, id, digest);
+      if (grant) await this.complete(hub, id, grant);
     }
   }
 
-  private complete(hub: Hub, id: string, grant: Grant) {
+  private async complete(hub: InboxTransport, id: string, grant: Grant) {
     // Local history cannot verify the first token. Confirm it before a
     // corrupt reply can poison the durable journal and every later retry.
-    const current = hub.lookup(this.actor, id);
+    const current = await hub.lookup(this.actor, id);
     if (!current) return;
     const { token, expiresAt } = grant;
     if (current.token !== token || current.expiresAt !== expiresAt) {
@@ -123,14 +131,17 @@ export class Mailbox {
     });
     if (!saved) return;
 
+    const status = await hub.status(this.actor, id);
+    checkStatus(status, id, grant.digest);
+    const { state } = status;
+    if (status.expiresAt !== expiresAt) throw new Error('Grant expiry does not match status');
+    if (state !== 'attempting' && state !== 'unknown') return;
+
     // The grant survives a rollback here. The same write lock protects both
     // delivery and proof that an intact journal has no corresponding insertion.
     transaction(this.db, () => {
       const row = this.entry(id);
       if (!row || row.outcome || row.token !== token) return;
-      // A slow receiver clock cannot reopen an attempt closed by the hub.
-      const { state } = hub.status(this.actor, id);
-      if (state !== 'attempting' && state !== 'unknown') return;
       let outcome: Outcome;
       if (state === 'attempting' && this.now() < expiresAt) {
         this.db.prepare('INSERT INTO inbox VALUES (?, ?)').run(id, row.body);
@@ -150,23 +161,42 @@ export class Mailbox {
       FROM journal WHERE outcome IS NOT NULL AND uploaded = 0`).all() as Receipt[];
   }
 
-  flush(hub: Hub) {
+  async flush(hub: InboxTransport) {
     for (const receipt of this.pendingReceipts()) {
-      hub.acknowledge(this.actor, receipt);
+      const status = await hub.acknowledge(this.actor, receipt);
+      checkStatus(status, receipt.id, receipt.digest);
+      if (status.state !== receipt.outcome || status.expiresAt !== receipt.expiresAt) {
+        throw new Error('Receipt does not match hub');
+      }
       this.db.prepare('UPDATE journal SET uploaded = 1 WHERE id = ?').run(receipt.id);
     }
   }
 
-  reconnect(hub: Hub) {
-    this.flush(hub);
-    const unresolved = new Set(hub.unresolved(this.actor));
-    const journal = this.db.prepare('SELECT id FROM journal WHERE outcome IS NULL').all();
-    for (const { id } of journal) {
-      if (!unresolved.has(String(id))) continue;
-      const grant = hub.lookup(this.actor, String(id));
-      if (grant) this.complete(hub, String(id), grant);
+  async reconnect(hub: InboxTransport, pageSize = maxPageSize) {
+    await this.flush(hub);
+    let after = 0;
+    while (true) {
+      const { items, next } = await hub.unresolvedPage(this.actor, after, pageSize);
+      for (const id of items) {
+        const entry = this.entry(id);
+        if (!entry || entry.outcome) continue;
+        const grant = await hub.lookup(this.actor, id);
+        if (grant) await this.complete(hub, id, grant);
+      }
+      if (next === null) break;
+      after = next;
     }
-    for (const note of hub.pending(this.actor)) this.receive(hub, note);
-    this.flush(hub);
+    after = 0;
+    while (true) {
+      const { items, next } = await hub.pendingPage(this.actor, after, pageSize);
+      for (const note of items) await this.receive(hub, note);
+      if (next === null) break;
+      after = next;
+    }
+    await this.flush(hub);
   }
+}
+
+function checkStatus(status: Status, id: string, digest: string) {
+  if (status.id !== id || status.digest !== digest) throw new Error('Status does not match request');
 }

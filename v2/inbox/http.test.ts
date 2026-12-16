@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { startInboxHttpFixture } from './http.js';
+import { InboxHttpClient } from './http-client.js';
 import { Hub } from './hub.js';
+import { Mailbox } from './mailbox.js';
 import { day, encode, type Grant, type Note, type Status } from './note.js';
 
 const sender = { host: 'alpha', installation: 'a1' };
@@ -56,12 +61,17 @@ async function fixture(t: TestContext) {
 
 // Forward the real request, then close the downstream socket without forwarding
 // the hub's reply. The upstream response proves the transition had committed.
-async function loseReply(url: string, token: string, path: string, body: unknown) {
+async function dropReply(url: string, call: (relayUrl: string) => Promise<unknown>, error: RegExp | typeof TypeError) {
   let upstreamStatus: number | undefined;
   const relay = createServer((incoming, outgoing) => {
     const upstream = request(url + incoming.url, {
       method: incoming.method, headers: incoming.headers,
     }, response => {
+      if (incoming.method !== 'POST') {
+        outgoing.writeHead(response.statusCode!, response.headers);
+        response.pipe(outgoing);
+        return;
+      }
       upstreamStatus = response.statusCode;
       response.destroy();
       outgoing.destroy();
@@ -72,11 +82,7 @@ async function loseReply(url: string, token: string, path: string, body: unknown
   await new Promise<void>(resolve => relay.listen(0, '127.0.0.1', resolve));
   try {
     const { port } = relay.address() as AddressInfo;
-    await assert.rejects(fetch(`http://127.0.0.1:${port}${path}`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }), TypeError);
+    await assert.rejects(call(`http://127.0.0.1:${port}`), error);
     assert.equal(upstreamStatus, 200);
   } finally {
     await new Promise<void>((resolve, reject) => {
@@ -85,6 +91,167 @@ async function loseReply(url: string, token: string, path: string, body: unknown
     });
   }
 }
+
+function loseReply(url: string, token: string, path: string, body: unknown) {
+  return dropReply(url, relayUrl => fetch(relayUrl + path, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }), TypeError);
+}
+
+async function durableFixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'ledger-inbox-http-'));
+  const receiverPath = join(dir, 'receiver');
+  let time = Date.UTC(2026, 11, 16);
+  const now = () => time;
+  async function connect(enroll = false) {
+    const hubDb = new DatabaseSync(join(dir, 'hub'));
+    const senderDb = new DatabaseSync(join(dir, 'sender'));
+    const receiverDb = new DatabaseSync(receiverPath);
+    const hub = new Hub(hubDb, now);
+    if (enroll) for (const address of [sender, receiver]) hub.enroll(address);
+    const http = await startInboxHttpFixture(hub, [sender.installation, receiver.installation]);
+    const client = (installation: string, url = http.url) =>
+      new InboxHttpClient(url, installation, http.credentials.get(installation)!);
+    return {
+      hub, http, client, receiverDb,
+      sender: new Mailbox(senderDb, sender, now),
+      receiver: new Mailbox(receiverDb, receiver, now),
+      sendClient: client(sender.installation),
+      receiveClient: client(receiver.installation),
+      async close() {
+        await http.close();
+        for (const db of [hubDb, senderDb, receiverDb]) db.close();
+      },
+    };
+  }
+  const f = {
+    ...await connect(true),
+    receiverPath,
+    advance(ms: number) { time += ms; },
+    async restart() {
+      await f.close();
+      Object.assign(f, await connect());
+    },
+    state: async (id: string) => (await f.sendClient.status(sender.installation, id)).state,
+    async queue() {
+      const id = await f.sender.prepare(f.sendClient, receiver.host, 'Synthetic note 🧪\u0000');
+      await f.sender.send(f.sendClient, id);
+      return f.sender.outbox().find(row => row.note.id === id)!.note;
+    },
+  };
+  t.after(async () => {
+    await f.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return f;
+}
+
+test('durable HTTP outbox replays a lost acceptance after restart and delivers all pending pages', async t => {
+  const f = await durableFixture(t);
+  const a = sender.installation;
+  const b = receiver.installation;
+  assert.throws(() => new InboxHttpClient('http://192.0.2.1:8080', a, 'x'.repeat(43)), /loopback/);
+  const invalid = new InboxHttpClient(f.http.url, a, 'x'.repeat(43));
+  await assert.rejects(f.sender.prepare(invalid, receiver.host, 'Synthetic'), { status: 401 });
+  assert.deepEqual(f.sender.outbox(), []);
+
+  const id = await f.sender.prepare(f.sendClient, receiver.host, 'Lost acceptance 🧪');
+  const [{ note }] = f.sender.outbox();
+  f.advance(2_000);
+  await dropReply(f.http.url, url => f.sender.send(f.client(a, url), id), /socket hang up/);
+  const accepted = await f.sendClient.status(a, id);
+  await f.restart();
+  assert.deepEqual(f.sender.outbox(), [{ note, acceptance: null }]);
+  f.advance(day - 1);
+  assert.deepEqual(await f.sender.send(f.sendClient, id), accepted);
+  const expected = [note, await f.queue(), await f.queue()];
+  await f.receiver.reconnect(f.receiveClient, 1);
+  await f.restart();
+  await f.receiver.reconnect(f.receiveClient, 1);
+  assert.deepEqual(f.receiver.inbox(), expected);
+  assert.deepEqual(f.receiver.pendingReceipts(), []);
+  assert.deepEqual(await f.receiveClient.pendingPage(b, 0, 1), { items: [], next: null });
+  for (const { id } of expected) assert.equal(await f.state(id), 'delivered');
+});
+
+for (const late of [false, true]) {
+  test(`durable HTTP mailbox recovers paged lost grants ${late ? 'after' : 'before'} expiry`, async t => {
+    const f = await durableFixture(t);
+    const b = receiver.installation;
+    const notes = [await f.queue(), await f.queue()];
+    const unjournaled = await f.queue();
+    const unmatched = await f.receiveClient.attempt(b, unjournaled.id, encode(unjournaled).digest);
+    assert.ok(unmatched);
+    const grants = [];
+    for (const note of notes) {
+      await dropReply(f.http.url, url => f.receiver.receive(f.client(b, url), note), /socket hang up/);
+      grants.push((await f.receiveClient.lookup(b, note.id))!);
+    }
+
+    if (late) f.advance(day);
+    await f.restart();
+    assert.deepEqual(f.receiverDb.prepare('SELECT token FROM journal ORDER BY rowid').all().map(row => row.token),
+      [null, null]);
+    assert.deepEqual(await f.receiveClient.pendingPage(b, 0, 1), { items: [], next: null });
+    for (const note of notes) assert.equal(await f.state(note.id), late ? 'unknown' : 'attempting');
+    await Promise.all([f.receiver.reconnect(f.receiveClient, 1), f.receiver.reconnect(f.receiveClient, 1)]);
+    await f.restart();
+    await f.receiver.receive(f.receiveClient, unjournaled);
+    await f.receiver.reconnect(f.receiveClient, 1);
+    for (const grant of grants) {
+      assert.equal(await f.state(grant.id), late ? 'failed' : 'delivered');
+      assert.equal(await f.receiveClient.lookup(b, grant.id), undefined);
+      assert.equal(f.receiverDb.prepare('SELECT token FROM journal WHERE id = ?').get(grant.id)?.token, grant.token);
+    }
+    assert.equal(await f.state(unjournaled.id), late ? 'unknown' : 'attempting');
+    assert.deepEqual(f.receiver.inbox(), late ? [] : notes);
+    assert.deepEqual(f.receiver.pendingReceipts(), []);
+  });
+}
+
+test('durable HTTP mailbox replays a lost receipt after correcting unknown', async t => {
+  const f = await durableFixture(t);
+  const b = receiver.installation;
+  const note = await f.queue();
+  await f.receiver.receive(f.receiveClient, note);
+  const receipts = f.receiver.pendingReceipts();
+  assert.equal(receipts[0].outcome, 'delivered');
+  f.advance(day);
+  await f.restart();
+  assert.equal(await f.state(note.id), 'unknown');
+  await dropReply(f.http.url, url => f.receiver.reconnect(f.client(b, url), 1), /socket hang up/);
+  assert.equal(await f.state(note.id), 'delivered');
+  await f.restart();
+  assert.deepEqual(f.receiver.pendingReceipts(), receipts);
+  await f.receiver.reconnect(f.receiveClient, 1);
+  await f.receiver.receive(f.receiveClient, note);
+  assert.deepEqual(f.receiver.inbox(), [note]);
+  assert.deepEqual(f.receiver.pendingReceipts(), []);
+  assert.equal(await f.state(note.id), 'delivered');
+});
+
+test('HTTP delivery checks the deadline locally after a delayed status and keeps the writer unlocked', async t => {
+  const f = await durableFixture(t);
+  const note = await f.queue();
+  const writer = new DatabaseSync(f.receiverPath);
+  t.after(() => writer.close());
+  const status = f.hub.status.bind(f.hub);
+  t.mock.method(f.hub, 'status', (...args: Parameters<Hub['status']>) => {
+    writer.exec('BEGIN IMMEDIATE');
+    writer.exec('ROLLBACK');
+    const result = status(...args);
+    if (result.state === 'attempting') f.advance(day);
+    return result;
+  });
+  await f.receiver.receive(f.receiveClient, note);
+  assert.deepEqual(f.receiver.inbox(), []);
+  assert.equal(f.receiver.pendingReceipts()[0].outcome, 'failed');
+  assert.equal(await f.state(note.id), 'unknown');
+  await f.receiver.reconnect(f.receiveClient);
+  assert.equal(await f.state(note.id), 'failed');
+});
 
 test('HTTP retry recovers lost acceptance, attempt and receipt replies', async t => {
   const f = await fixture(t);

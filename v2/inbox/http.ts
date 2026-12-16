@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { type Hub, maxPageSize } from './hub.js';
+import type { Hub } from './hub.js';
 import { checkLabel, InboxError, type Note } from './note.js';
+import { maxPageSize } from './transport.js';
 
 const loopback = '127.0.0.1';
 const messagePath = '/board/messages';
