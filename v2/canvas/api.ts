@@ -1,9 +1,10 @@
 import type { Command, InlineRow, Item, Layout, Placement, Space, SpaceView } from '../core/planning.js';
+import type { FixtureCommand } from '../server/commands.js';
 
 export class Rejected extends Error {}
 export type ItemHistoryEntry = Pick<Item, 'revision' | 'kind' | 'title'>;
 
-async function request<T>(path: string, command?: Command, signal?: AbortSignal): Promise<T> {
+async function request<T>(path: string, command?: FixtureCommand, signal?: AbortSignal): Promise<T> {
   const timeout = AbortSignal.timeout(15000);
   const response = await fetch(path, {
     cache: 'no-store',
@@ -38,19 +39,18 @@ export function loadHistory(spaceId: string, itemId: string, signal?: AbortSigna
   );
 }
 
-export const send = (command: Command) => request<unknown>('/api/commands', command);
+export const send = (command: FixtureCommand) => request<unknown>('/api/commands', command);
 export const uuid = () => crypto.randomUUID();
 
 function place(spaceId: string, itemId: string): Command {
   return { action: 'add-placement', operation: uuid(), spaceId, itemId, revision: 0 };
 }
 
-export function promoteRow(spaceId: string, { parentId, rowId, revision }: InlineRow): Command[] {
-  const childId = uuid();
-  return [
-    { action: 'promote-row', operation: uuid(), parentId, rowId, revision, childId },
-    place(spaceId, childId),
-  ];
+export function promoteRow(spaceId: string, { parentId, rowId, revision }: InlineRow): FixtureCommand {
+  return {
+    action: 'promote-and-place', operation: uuid(), parentId, rowId, revision, childId: uuid(),
+    spaceId, placementOperation: uuid(),
+  };
 }
 
 export function newItem(spaceId: string, kind: Item['kind'], title: string): Command[] {

@@ -3,7 +3,8 @@ import {
   useReactFlow, useViewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
 import { useMemo, useState, type RefObject } from 'react';
-import type { Command, Position, SpaceView } from '../core/planning.js';
+import type { Position, SpaceView } from '../core/planning.js';
+import type { FixtureCommand } from '../server/commands.js';
 import { prerequisite, promoteRow, update, uuid } from './api';
 import { layout, width } from './layout';
 import { Icon } from './icons';
@@ -14,7 +15,7 @@ type Actions = {
   open: (id: string) => void;
   visit: (id: string) => void;
   editRow: (id: string, rowId?: string) => void;
-  save: (commands: Command[]) => Promise<void>;
+  save: (commands: FixtureCommand[]) => Promise<void>;
 };
 type CardNode = Node<Entry & Actions & { titles: Map<string, string> }, 'card'>;
 
@@ -40,7 +41,7 @@ function Subtasks({ rows = [], placement, item, busy, editRow, visit, save, titl
               </>}
             {link && <a href={link} target="_blank" rel="noreferrer" title={link} aria-label={`Link for ${title}`}><Icon name="link" /></a>}
             {!row.promoted && <button title="Promote to child task" disabled={busy}
-              onClick={() => save(promoteRow(placement.spaceId, row))}><Icon name="promote" /></button>}
+              onClick={() => save([promoteRow(placement.spaceId, row)])}><Icon name="promote" /></button>}
           </div>;
         })}
       </div>
