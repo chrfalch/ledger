@@ -6,7 +6,7 @@ export type Vertex = { id: string; height: number; parent?: string; dependencies
 const elk = new ELK();
 
 // Like v1, use ELK for placement and React Flow for the curves.
-export async function layered(vertices: Vertex[]) {
+export async function layered(vertices: Vertex[], aspect: number) {
   const edges: ElkExtendedEdge[] = [];
   const ids = new Set(vertices.map(v => v.id));
   for (const { id, parent, dependencies } of vertices) {
@@ -20,6 +20,7 @@ export async function layered(vertices: Vertex[]) {
     layoutOptions: {
       'elk.algorithm': 'layered',
       'elk.direction': 'DOWN',
+      'elk.aspectRatio': String(aspect),
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
       'elk.layered.nodePlacement.bk.fixedAlignment': 'BALANCED',
       'elk.spacing.nodeNode': '48',

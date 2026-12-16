@@ -211,9 +211,32 @@ try {
       await page.waitForFunction(x => document.querySelector('[data-id="shared-layout"]')!.getBoundingClientRect().x > x - 5, left);
       await page.mouse.wheel(0, 100);
       await page.waitForFunction(z => document.querySelector('.zoom output')!.textContent !== z, initialZoom);
+      const screen = page.viewportSize()!;
+      for (const size of [{ width: 360, height: 640 }, screen]) {
+        await page.setViewportSize(size);
+        await page.waitForFunction(() => {
+          const board = document.querySelector('.react-flow')!.getBoundingClientRect();
+          const bottom = document.querySelector('.zoom')!.getBoundingClientRect().top;
+          const cards = Array.from(document.querySelectorAll('.react-flow__node'), n => n.getBoundingClientRect());
+          return cards.length > 1 && cards.every(r => r.left >= board.left && r.right <= board.right &&
+            r.top >= board.top && r.bottom <= bottom);
+        });
+      }
       await button('Manual layout').click();
       await button('Auto layout').waitFor();
       assert.deepEqual(placements(), before);
+      const path = dependency.locator('.react-flow__edge-path');
+      const original = await path.getAttribute('d');
+      const start = (await card.boundingBox())!;
+      await page.mouse.move(start.x + 40, start.y + 32);
+      await page.mouse.down();
+      await page.mouse.move(start.x + 66, start.y + 50, { steps: 8 });
+      await page.locator('.react-flow__node.dragging').waitFor();
+      assert.equal(await path.count(), 1, 'keep the edge during drag');
+      assert.notEqual(await path.getAttribute('d'), original);
+      await page.mouse.up();
+      await ready();
+      await path.waitFor({ state: 'attached' });
 
       await card.locator('.content').click();
       await add('keyboard');

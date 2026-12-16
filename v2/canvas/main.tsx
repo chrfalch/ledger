@@ -24,6 +24,7 @@ function App() {
   const machinesOpen = panel?.type === 'machines';
   const activityOpen = panel?.type === 'activity';
   const drawerOpen = activityOpen || machinesOpen;
+  const board = useRef<HTMLDivElement>(null);
   const jump = useRef<(id: string) => void>(null);
   const [focusId, setFocusId] = useState<string>();
   const [busy, setBusy] = useState(true);
@@ -210,8 +211,8 @@ function App() {
               jump.current?.(id);
               requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
             }} />}
-          <div className="board" inert={drawerOpen}>
-            {entries.length ? <Canvas key={space!.id + ':' + focusId} entries={entries} focusId={focusId} jump={jump}
+          <div className="board" ref={board} inert={drawerOpen}>
+            {entries.length ? <Canvas board={board} key={space!.id + ':' + focusId} entries={entries} focusId={focusId} jump={jump}
               setGesturing={setGesturing}
               busy={disabled} open={open} save={save} visit={visit}
               editRow={(id, rowId) => setPanel({ type: 'row', id, rowId })} /> :

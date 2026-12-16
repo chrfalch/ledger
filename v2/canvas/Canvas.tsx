@@ -1,6 +1,6 @@
 import {
   Background, BaseEdge, getBezierPath, Handle, MarkerType, Position as Side, ReactFlow,
-  useReactFlow, useViewport, type Edge, type EdgeProps, type Node, type NodeProps,
+  useReactFlow, useUpdateNodeInternals, useViewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { Position, SpaceView } from '../core/planning.js';
@@ -20,6 +20,7 @@ type Actions = {
 type CardNode = Node<Entry & Actions & { titles: Map<string, string> }, 'card'>;
 
 const fit = { padding: 32, maxZoom: 1.12 };
+const autoFit = { padding: { x: 16, top: 16, bottom: 76 }, maxZoom: 1 };
 
 function Subtasks({ rows = [], placement, item, busy, editRow, visit, save, titles }: CardNode['data']) {
   return (
@@ -50,7 +51,9 @@ function Subtasks({ rows = [], placement, item, busy, editRow, visit, save, titl
   );
 }
 
-function Card({ data }: NodeProps<CardNode>) {
+function Card({ data, id, height }: NodeProps<CardNode>) {
+  const refreshHandles = useUpdateNodeInternals();
+  useEffect(() => { refreshHandles(id); }, [refreshHandles, id, height, data.item.kind]);
   const { item, placement, open, save, busy, rows = [] } = data;
   const { folded, bookmarked } = placement;
   const done = rows.filter(row => row.completed).length;
@@ -117,10 +120,17 @@ function anchors(from: CardNode, to: CardNode) {
     : { sourceHandle: 'up', targetHandle: 'below' };
 }
 
-function Zoom({ auto, toggle, failed }: { auto: boolean; toggle: () => void; failed: boolean }) {
+function Zoom({ auto, toggle, failed, drawing }: { drawing?: Map<string, Position>; auto: boolean; toggle: () => void; failed: boolean }) {
   const { zoom } = useViewport();
   const { zoomIn, zoomOut, fitView, getViewport, setViewport } = useReactFlow();
   const controls = useRef<HTMLDivElement>(null);
+  // Refit only on new ELK geometry or a change to the actual canvas area.
+  // Polling and user pan/zoom leave the viewport alone.
+  useEffect(() => {
+    if (!drawing) return;
+    const frame = requestAnimationFrame(() => { void fitView(autoFit); });
+    return () => cancelAnimationFrame(frame);
+  }, [drawing, fitView]);
   useEffect(() => {
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
     if (!flow) return;
@@ -146,12 +156,13 @@ function Zoom({ auto, toggle, failed }: { auto: boolean; toggle: () => void; fai
         title={auto ? 'Return to saved positions to drag cards' : 'Arrange by prerequisites and parent links'}>
         {auto ? 'Manual layout' : failed ? 'Retry layout' : 'Auto layout'}
       </button>
-      <button title="Fit to view" onClick={() => fitView(fit)}><Icon name="fit" /></button>
+      <button title="Fit to view" onClick={() => fitView(auto ? autoFit : fit)}><Icon name="fit" /></button>
     </div>
   );
 }
 
-export function Canvas({ entries, focusId, jump, setGesturing, ...actions }: Actions & {
+export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions }: Actions & {
+  board: RefObject<HTMLDivElement | null>;
   entries: Entry[];
   focusId?: string;
   jump: RefObject<((id: string) => void) | null>;
@@ -171,24 +182,40 @@ export function Canvas({ entries, focusId, jump, setGesturing, ...actions }: Act
     try { localStorage.setItem(preference, String(!auto)); } catch { /* Session only. */ }
   }
   const [drawing, setDrawing] = useState<Awaited<ReturnType<typeof import('./layered').layered>>>();
+  const [area, setArea] = useState<{ w: number; h: number }>();
+  useEffect(() => {
+    if (!auto || !board.current) return;
+    const observer = new ResizeObserver(([{ contentRect }]) => {
+      const { x, top, bottom } = autoFit.padding;
+      const w = Math.max(1, contentRect.width - 2 * x);
+      const h = Math.max(1, contentRect.height - top - bottom);
+      setArea(old => old?.w === w && old.h === h ? old : { w, h });
+    });
+    observer.observe(board.current);
+    return () => observer.disconnect();
+  }, [auto, board]);
   const geometry = auto ? JSON.stringify(cards.map(({ entry: { item, dependencyIds }, height }) =>
     ({ id: item.id, height, parent: item.parentId, dependencies: dependencyIds }))) : '';
   useEffect(() => {
     if (!geometry) { setDrawing(undefined); return; }
+    if (!area) return;
     let cancelled = false;
-    void import('./layered').then(({ layered }) => layered(JSON.parse(geometry))).then(result => {
+    void import('./layered').then(({ layered }) => layered(JSON.parse(geometry), area.w / area.h)).then(result => {
       if (!cancelled) setDrawing(result);
     }).catch(() => {
       if (!cancelled) { setAuto(false); setFailed(true); }
     });
     return () => { cancelled = true; };
-  }, [geometry]);
+  }, [geometry, area]);
   const arranged = auto ? drawing : undefined;
   const titles = useMemo(() => new Map(entries.map(({ item }) => [item.id, item.title])), [entries]);
   const nodes: CardNode[] = cards.map(({ entry, position, height }) => ({
     id: entry.item.id, type: 'card', data: { ...entry, ...actions, titles },
-    width, height,
+    // Controlled nodes need measured dimensions to retain their handle bounds
+    // when a drag replaces the node objects on each pointer move.
+    width, height, measured: { width, height },
     position: drag?.id === entry.item.id ? drag.position : arranged?.get(entry.item.id) ?? position,
+    dragging: drag?.id === entry.item.id,
     zIndex: drag?.id === entry.item.id ? 1 : 0,
   }));
   const visible = new Map(nodes.map(node => [node.id, node]));
@@ -214,7 +241,7 @@ export function Canvas({ entries, focusId, jump, setGesturing, ...actions }: Act
   // Start at a readable scale on phones. Fit to view still shows every card.
   const nearby = nodes.filter(({ position }) =>
     Math.abs(position.x - cards[0].position.x) < 40 && Math.abs(position.y - cards[0].position.y) <= 340);
-  const initial = compact ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : fit;
+  const initial = auto ? autoFit : compact ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : fit;
   return (
     <ReactFlow<CardNode> key={auto ? 'auto' : 'manual'} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={initial}
       onInit={flow => {
@@ -238,7 +265,7 @@ export function Canvas({ entries, focusId, jump, setGesturing, ...actions }: Act
       onEdgeClick={(_, edge) => {
         if (edge.type === 'dependency' && !actions.busy) actions.open(edge.target);
       }}
-      elementsSelectable={false} deleteKeyCode={null} minZoom={0.1} maxZoom={2}
+      elementsSelectable={false} deleteKeyCode={null} minZoom={auto ? 0.01 : 0.1} maxZoom={2}
       proOptions={{ hideAttribution: true }}
       onNodeDragStart={() => setGesturing(true)}
       onNodeDrag={(_, { id, position }) => setDrag({ id, position })}
@@ -248,7 +275,7 @@ export function Canvas({ entries, focusId, jump, setGesturing, ...actions }: Act
         setDrag(undefined);
       }}>
       <Background gap={20} size={1} color="var(--dots)" />
-      <Zoom auto={auto} toggle={toggle} failed={failed} />
+      <Zoom drawing={arranged} auto={auto} toggle={toggle} failed={failed} />
     </ReactFlow>
   );
 }
