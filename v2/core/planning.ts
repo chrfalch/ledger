@@ -1,3 +1,4 @@
+import { report, recent, type Report, type Update } from './progress.js';
 import { requirements } from './requirements.js';
 import { createHash } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
@@ -26,6 +27,7 @@ export type RemovedPlacement = PlacementKey & { revision: number; removed: true 
 export type Dependency = DependencyEdge & { revision: number; removed?: never };
 export type RemovedDependency = DependencyEdge & { revision: number; removed: true };
 type SpaceEntry = {
+  updates?: Update[];
   item: Item;
   placement: Placement;
   rows?: InlineRow[];
@@ -647,6 +649,8 @@ export class PlanningStore {
       .map(row => ({ ...row }) as Space);
   }
 
+  report(input: Report) { return this.#transaction(() => report(this.#db, input)); }
+
   view(spaceId: string): SpaceView | undefined {
     const rows = this.#db.prepare(`
       SELECT s.id AS spaceId, s.title AS spaceTitle, s.revision AS spaceRevision,
@@ -691,6 +695,7 @@ export class PlanningStore {
     }
     const view = { space, entries: [...entries.values()] };
     const visible = visibleTaskIds(view.entries);
+    for (const [id, updates] of recent(this.#db, spaceId, visible)) entries.get(id)!.updates = updates;
     for (const [id, json] of dependencies) {
       if (!visible.has(id)) continue;
       const entry = entries.get(id)!;

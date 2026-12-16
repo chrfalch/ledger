@@ -13,6 +13,11 @@ export function workspace(store: PlanningStore, spaceId: string, action: string,
   if (action === 'list') return view.entries.map(({ item }) => ({ id: item.id, title: item.title, revision: item.revision }));
   if (action === 'show' && arg) return entry(arg);
   if (action === 'activity') return store.activity(spaceId, { limit: 15 });
+  if (action === 'report' && arg) {
+    const data = JSON.parse(arg);
+    entry(data.itemId);
+    return store.report({ ...data, spaceId });
+  }
   if (action !== 'apply' || !arg) throw Error('Expected list, show ID, activity or apply JSON');
   const command: FixtureCommand = JSON.parse(arg);
   if ('spaceId' in command && command.spaceId !== spaceId) throw Error('Wrong workspace');

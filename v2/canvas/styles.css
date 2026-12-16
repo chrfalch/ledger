@@ -419,3 +419,10 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .start-preview { display: grid; gap: 8px; overflow-wrap: anywhere; min-width: 0; }
 .start-preview h4 { margin: 4px 0 0; }
 .start-preview pre { white-space: pre-wrap; font: inherit; background: var(--muted-bg); padding: 10px; border-radius: 8px; margin: 0; max-height: 180px; overflow: auto; }
+
+.chip.report { overflow: hidden; font-weight: 650; border-color: transparent; background: light-dark(#dce7ff, #303e71); color: light-dark(#193776, #cfddff); }
+.chip.report.Blocked { background: light-dark(#fee3bd, #523211); color: light-dark(#783a00, #ffd399); }
+.chip.report.Verified { background: light-dark(#d5f5e4, #123f35); color: light-dark(#12503c, #96efd1); }
+.reports > div { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.reports time { margin-left: 8px; color: var(--muted); font-size: 11px; }
+.reports p { margin: 6px 0 0; font-size: 14px; overflow-wrap: anywhere; }

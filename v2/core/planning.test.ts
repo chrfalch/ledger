@@ -925,3 +925,27 @@ test('requirements follow a shared task across spaces, edits, replay and restart
   reopened.apply({ ...save, operation: 'clear', revision: 4, requirements: [] });
   assert.deepEqual(reopened.get('one')!.requirements, []);
 });
+
+test('local progress survives restart, scoped to one space without changing plans', t => {
+  const path = file(t);
+  const first = PlanningStore.create(path);
+  for (const spaceId of ['lab', 'other']) {
+    first.apply({ action: 'create-space', operation: spaceId, spaceId, title: spaceId });
+  }
+  const item = first.createAndPlace({ ...create, kind: 'task' }, 'lab', 'put');
+  first.apply({ action: 'add-placement', spaceId: 'other', itemId: item.id, revision: 0,
+    operation: 'share' });
+  const report = { itemId: item.id, spaceId: 'lab', revision: 0, stage: 'Working', agent: 'A', note: 'First' } as const;
+  assert.equal(first.report(report), 1);
+  assert.equal(first.report(report), 1);
+  assert.throws(() => first.report({ ...report, note: 'Changed' }), /Stale/);
+  assert.throws(() => first.report({ ...report, note: ' ' }), /Invalid/);
+  assert.throws(() => first.report({ ...report, spaceId: 'elsewhere' }), /placed/);
+  for (let revision = 1; revision <= 6; revision++) first.report({ ...report, revision });
+  first.close();
+  const store = PlanningStore.open(path);
+  t.after(() => store.close());
+  assert.deepEqual(store.view('lab')!.entries[0].updates!.map(u => u.revision), [7, 6, 5, 4, 3]);
+  assert.equal(store.view('other')!.entries[0].updates, undefined);
+  assert.deepEqual(store.history(item.id), [item]);
+});

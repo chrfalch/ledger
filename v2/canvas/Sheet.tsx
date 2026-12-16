@@ -220,6 +220,14 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
             <Icon name="branch" />Parent · {parent.title}
           </button>}
         </div>}
+        {!row && entry?.updates && <section className="reports" aria-label="Progress reports">
+          <h4>Progress reports</h4>
+          {entry.updates.map(update => <div key={update.revision}>
+            <span className={'chip report ' + update.stage}>{update.stage} · {update.agent}</span>
+            <time dateTime={new Date(update.at).toISOString()}>{new Date(update.at).toLocaleString()}</time>
+            <p>{update.note}</p>
+          </div>)}
+        </section>}
         <form onSubmit={event => { event.preventDefault(); submit(); }}>
           <fieldset disabled={disabled}>
             {panel.type === 'add' && <div className="kinds">

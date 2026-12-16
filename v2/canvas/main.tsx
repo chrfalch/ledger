@@ -64,7 +64,7 @@ function App() {
   useEffect(() => { void refresh(); }, []);
 
   useEffect(() => {
-    if (disabled || panel || gesturing) return;
+    if (disabled || (panel && panel.type !== 'details') || gesturing) return;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number;
@@ -73,6 +73,17 @@ function App() {
         if (document.hidden) return;
         const next = await load(space?.id, signal);
         if (signal.aborted || document.hidden) return;
+        if (panel?.type === 'details') {
+          // Refresh only coordinator notes. Drafts and their revision guards
+          // must stay attached to the version that the operator opened.
+          const updates = next.view?.entries.find(e => e.item.id === panel.id)?.updates;
+          setData(current => {
+            if (!current.view || current.view.space.id !== space?.id) return current;
+            const entries = current.view.entries.map(e => e.item.id === panel.id ? { ...e, updates } : e);
+            return { ...current, view: { ...current.view, entries } };
+          });
+          return;
+        }
         if (next.viewTag !== viewTag || JSON.stringify(next.spaces) !== JSON.stringify(spaces)) {
           setData(next);
         }

@@ -380,6 +380,22 @@ try {
       assert.equal(await rows.filter({ hasText: 'Promoted subtask to child task' }).count(), 1);
       assert.match(await rows.first().innerText(), /Run CI/);
     });
+    await run(async store => {
+      await ready();
+      await card.waitFor();
+      store.report({ itemId: 'shared-layout', spaceId: 'canvas', revision: 0,
+        agent: 'Neon', stage: 'Working', note: 'Testing overlap' });
+      await card.locator('.report').filter({ hasText: 'Working' }).waitFor();
+      await card.locator('.content').press('Enter');
+      await page.getByRole('region', { name: 'Progress reports' }).getByText('Testing overlap').waitFor();
+      const draft = page.getByLabel('Title', { exact: true });
+      await draft.fill('Draft in progress');
+      store.report({ itemId: 'shared-layout', spaceId: 'canvas', revision: 1,
+        agent: 'Neon', stage: 'Review', note: 'Ready for review' });
+      await page.getByText('Ready for review', { exact: true }).waitFor();
+      assert.equal(await draft.inputValue(), 'Draft in progress');
+      await button('Close').click();
+    });
     await page.clock.install();
     await run(async () => {
       await ready();

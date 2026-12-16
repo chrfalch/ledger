@@ -139,3 +139,23 @@ Teal marks a task with no checked rows, indigo marks partial checklist
 progress, and muted cards with green accents have every row checked.
 Ideas are violet. These are planning cues only. A checked row records a
 manual flag and does not confirm delivery, a merge or an agent run.
+
+### Coordinator updates
+
+On the trusted planning host, use the same local client as for `show`.
+The first report takes revision zero. For subsequent updates read the newest
+`updates[0].revision` with `show`. A stale edit fails, and repeating the latest
+identical report with the same input revision is safe.
+
+```sh
+"$plan" report '{"itemId":"task-id","revision":0,"agent":"Codex","stage":"Working","note":"Checking restart behaviour"}'
+```
+
+Reports are manual observations for one space. Working, Review, Blocked and
+Verified describe the reported work and have no effect on task completion,
+execution rights or prerequisites. The badge shows the latest report. Task
+details show the five most recent notes with local timestamps. The active
+canvas and open details poll every two seconds. Reports do not change plan
+revisions or appear in the planning Activity list. There is no HTTP write
+route for reports. The first local report adds a progress table to the v2
+fixture. Keep credentials, transcripts and sensitive details out of notes.

@@ -56,6 +56,7 @@ function Card({ data, id, height }: NodeProps<CardNode>) {
   useEffect(() => { refreshHandles(id); }, [refreshHandles, id, height, data.item.kind]);
   const { item, placement, open, save, busy, rows = [] } = data;
   const { folded, bookmarked } = placement;
+  const latest = data.updates?.[0];
   const done = rows.filter(row => row.completed).length;
   const needs = data.dependencyIds?.length ?? 0;
   const state = item.kind === 'idea' ? 'idea' : done && done === rows.length
@@ -79,12 +80,15 @@ function Card({ data, id, height }: NodeProps<CardNode>) {
         {!folded && <code>{item.id}</code>}
         <strong>{item.title}</strong>
         <span className="chips">
-          {rows.length > 0 && <span className="chip progress" title="Subtasks completed">{done}/{rows.length} checked</span>}
+          {latest && <span className={'chip report ' + latest.stage} title={latest.note}>
+            {latest.stage}{!folded && ' · ' + latest.agent}
+          </span>}
+          {(!latest || !folded) && rows.length > 0 && <span className="chip progress" title="Subtasks completed">{done}/{rows.length} checked</span>}
           {!folded && needs > 0 && <span className="chip needs"
             title={data.dependencyIds!.map(id => data.titles.get(id)).join(', ')}>
-            {needs} prereq{needs === 1 ? '' : 's'}
+            {latest ? '↳ ' + needs : needs + (needs === 1 ? ' prereq' : ' prereqs')}
           </span>}
-          {!folded && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
+          {!latest && !folded && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
         </span>
       </button>
       {!folded && item.kind === 'task' && <Subtasks {...data} />}
