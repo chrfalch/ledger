@@ -117,6 +117,27 @@ the claim and show uncertainty. This passes the duplicate-prevention check
 but leaves the milestone open. Require exactly one verified arrival for
 each successful run, including recovery, before advancing to O1.
 
+### Hybrid orchestration trial
+
+Use a trusted parent to plan two steps, research and synthesis. At
+registration pin the plan revision, deadline and whether synthesis needs
+parent review. Ledger owns the repeatable work. On completion, capacity
+change or restart, scan the registered pair and recheck admission. A
+known capacity deferral can retry the same operation. An uncertain pickup
+holds its claim. A queued wake never counts as a decision.
+
+When review is required the parent evaluates the research and chooses
+whether to continue within scope or bring a proposed change to the
+operator. The first decision survives restart. Escalation leaves synthesis
+unreserved. A new scope or deadline needs a newly authorised plan.
+
+The [trial](../v2/hybrid/hybrid.test.ts) drives scans, a recording queue
+and parent choices directly. It assumes a trusted caller and a successful
+research receipt. It tests admission only. A real worker must recheck
+budget and authority at pickup. Live event wiring, operator approval,
+parent replacement, T3 delivery and off-host recovery remain separate
+gates. No production execution rule changes in this experiment.
+
 ## Module boundaries and data
 
 Keep the prototype under `v2/` with its own typecheck and fast test entry.
