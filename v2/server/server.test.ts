@@ -4,7 +4,7 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import type { Space, SpaceView } from '../core/planning.js';
+import type { ActivityPage, Space, SpaceView } from '../core/planning.js';
 import { openFixture } from './fixture.js';
 import { startFixtureServer } from './server.js';
 
@@ -279,4 +279,68 @@ test('item history endpoint returns allowlisted revisions for placed items witho
   assert.equal((await fetch(url + '/api/spaces/canvas/items/inbox/history', {
     headers: { Origin: 'http://evil.example' },
   })).status, 403);
+});
+
+test('HTTP activity validates the entire query and serves only loopback GETs for known spaces', async t => {
+  const { url, store } = await rowFixture(t);
+  const path = url + '/api/spaces/canvas/activity';
+  for (const query of [
+    'limit=0', 'limit=101', 'limit=-1', 'limit=1.2', 'limit=1&limit=2', 'before=', 'before=0',
+    'before=9007199254740992', 'before=2e1', 'before=+2', 'before=1&before=1', 'limit=2&bad=1',
+    'before=1%00', 'limit=1&&before=2', 'limit=2&', 'constructor=1',
+  ]) {
+    const response = await fetch(path + '?' + query);
+    assert.equal(response.status, 400, query);
+    assert.equal(typeof (await response.json()).error, 'string');
+  }
+  assert.equal((await fetch(path, { method: 'POST' })).status, 404);
+  assert.equal((await fetch(path, { headers: { Origin: 'https://example.invalid' } })).status, 403);
+  assert.equal((await fetch(url + '/api/spaces/unknown/activity')).status, 404);
+  assert.equal((await fetch(url + '/api/spaces/canvas%2Frelease/activity')).status, 404);
+  const response = await fetch(path + '?before=9007199254740991&limit=100');
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await response.json(), store.activity('canvas'));
+  store.apply({ action: 'create-space', operation: 'empty', spaceId: 'empty', title: 'Empty' });
+  assert.deepEqual(await (await fetch(url + '/api/spaces/empty/activity')).json(), { entries: [] });
+});
+
+test('HTTP activity pages exclude hidden endpoints, raw commands and links, and reject a stale view', async t => {
+  const { url, store, send, pair, childId, parentId } = await rowFixture(t);
+  assert.equal((await send(pair)).status, 200);
+  store.apply({ action: 'create-row', operation: 'private-op', parentId: childId, rowId: 'check',
+    revision: 0, title: 'Child step', link: 'https://example.invalid/private' });
+  store.apply({ action: 'add-dependency', operation: 'child-edge', taskId: 'keyboard', dependsOn: childId, revision: 0 });
+  store.apply({ action: 'add-dependency', operation: 'other-edge', taskId: 'keyboard', dependsOn: 'baseline', revision: 0 });
+
+  const path = url + '/api/spaces/canvas';
+  const tag = (await fetch(path)).headers.get('x-ledger-view')!;
+  const headers = { 'X-Ledger-View': tag };
+  const read = async (query = '', space = 'canvas') => {
+    const response = await fetch(url + '/api/spaces/' + space + '/activity' + query);
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    assert.doesNotMatch(text, /private|example\.invalid|link|operation|request|result|timestamp|actor/);
+    return JSON.parse(text) as ActivityPage;
+  };
+  const all = await read();
+  assert.deepEqual(all.entries.map(e => e.action),
+    ['add-dependency', 'create-row', 'promote-row', 'create-row', 'create', 'create', 'create']);
+  assert.doesNotMatch(JSON.stringify(all), /baseline|handoff/);
+  assert.doesNotMatch(JSON.stringify(await read('', 'release')), /layout-child|Child step|promote-row|keyboard|inbox/);
+  const first = await read('?limit=2');
+  assert.deepEqual(first, { entries: all.entries.slice(0, 2), nextBefore: all.entries[1].sequence });
+  const older = '?limit=5&before=' + first.nextBefore;
+  assert.equal((await fetch(path + '/activity' + older, { headers })).status, 200);
+  store.apply({ action: 'rename', operation: 'newer', id: 'keyboard', revision: 1, title: 'New name' });
+  assert.deepEqual(await read(older), { entries: all.entries.slice(2) });
+
+  store.apply({ action: 'update-placement', operation: 'fold', itemId: parentId, spaceId: 'canvas',
+    revision: 2, folded: true, bookmarked: false, position: null });
+  const stale = await fetch(path + '/activity' + older, { headers });
+  assert.equal(stale.status, 409);
+  assert.deepEqual(await stale.json(), { error: 'Space view changed' });
+  assert.doesNotMatch(JSON.stringify(await read()), /layout-child|Child step|promote-row|dependency/);
+  assert.deepEqual((await read(older)).entries, all.entries.slice(3));
+  store.apply({ action: 'remove-placement', operation: 'remove', itemId: childId, spaceId: 'canvas', revision: 1 });
+  assert.doesNotMatch(JSON.stringify(await read()), /layout-child|Child step|promote-row|dependency/);
 });

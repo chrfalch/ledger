@@ -64,7 +64,7 @@ function Card({ data }: NodeProps<CardNode>) {
         <Handle id="prerequisite" className="port" type="source" position={Side.Right} isConnectableEnd={false}
           title="Drag to the left port of a task that waits for this one">→</Handle>
       </>}
-      <button className="content" disabled={busy} onClick={() => open(item.id)} title={item.title}>
+      <button id={'card-' + item.id} className="content" disabled={busy} onClick={() => open(item.id)} title={item.title}>
         <span className="kind"><Icon name={item.kind} />{!folded && item.kind}
           {!folded && item.completed && ' · Done'}
           {rows.length > 0 && <span className="progress" title="Subtasks completed">
