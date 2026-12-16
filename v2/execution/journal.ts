@@ -1,0 +1,181 @@
+import { createHash } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import type { Reservation } from '../subscriptions/pick.js';
+import { Barrier, type FixtureWitness } from './barrier.js';
+
+export { FixtureWitness, Unconfirmed } from './barrier.js';
+
+export type Settings = { provider: string; model: string; runtime: string; policyRevision: string };
+export type Start = {
+  operation: string; caller: string; task: string; repo: string; host: string; installation: string;
+  parentRun: string | null; session: string | null;
+  provider: string | null; model: string | null; runtime: string | null;
+};
+export type Operation = {
+  start: Start; digest: string; settings: Settings; pin: Reservation | null;
+  state: 'registered' | 'refused' | 'queued' | 'uncertain' | 'unused' | 'finished';
+  detail: string | null;
+};
+
+export type Inspection =
+  | { kind: 'deferred' | 'refused'; reason: string }
+  | { kind: 'ready'; policyRevision: string; validUntil: number;
+      hostLimit: number; outside: number; parentLimit?: number };
+type Inspect = (operation: Operation) => Inspection;
+type Reserve = (db: DatabaseSync, start: Start, settings: Settings) => Reservation;
+type Release = (db: DatabaseSync, pin: Reservation) => boolean;
+
+const live = "state IN ('queued','uncertain')";
+const schema = `
+  CREATE TABLE starts (
+    operation TEXT PRIMARY KEY, task TEXT NOT NULL, host TEXT NOT NULL, parentRun TEXT,
+    state TEXT NOT NULL, snapshot TEXT NOT NULL
+  ) STRICT;
+  CREATE UNIQUE INDEX live_task ON starts(task) WHERE ${live};
+`;
+
+function label(value: string) {
+  if (typeof value !== 'string' || !value.trim() || value.includes('\0') || /[\uD800-\uDFFF]/u.test(value)) {
+    throw Error('Invalid start field');
+  }
+  return value;
+}
+
+function identity(input: Start) {
+  const { operation, caller, task, repo, host, installation, parentRun, session, provider, model, runtime } = input;
+  const start = { operation, caller, task, repo, host, installation, parentRun, session, provider, model, runtime };
+  if (Object.keys(input).some(key => !Object.hasOwn(start, key))) throw Error('Unexpected start field');
+  for (const value of [operation, caller, task, repo, host, installation]) label(value);
+  for (const value of [parentRun, session, provider, model, runtime]) if (value !== null) label(value);
+  return { start, digest: createHash('sha256').update(JSON.stringify(start)).digest('hex') };
+}
+
+function count(n: number) {
+  if (!Number.isSafeInteger(n) || n < 0) throw Error('Invalid capacity observation');
+  return n;
+}
+
+export class ExecutionJournal {
+  private constructor(private db: DatabaseSync, private barrier: Barrier) {}
+
+  static create(db: DatabaseSync, witness: FixtureWitness) {
+    return new ExecutionJournal(db, new Barrier(db, witness, schema));
+  }
+
+  static open(db: DatabaseSync, witness: FixtureWitness) {
+    return new ExecutionJournal(db, new Barrier(db, witness));
+  }
+
+  recover() { this.barrier.recover(); }
+
+  private find(operation: string): Operation | undefined {
+    const row = this.db.prepare('SELECT snapshot FROM starts WHERE operation=?').get(label(operation));
+    return row && JSON.parse(String(row.snapshot));
+  }
+
+  private save(op: Operation) {
+    const { operation, task, host, parentRun } = op.start;
+    this.db.prepare(`INSERT INTO starts VALUES (?,?,?,?,?,?) ON CONFLICT(operation)
+      DO UPDATE SET state=excluded.state, snapshot=excluded.snapshot`)
+      .run(operation, task, host, parentRun, op.state, JSON.stringify(op));
+    return op;
+  }
+
+  status(operation: string, caller: string) {
+    return this.barrier.run(() => {
+      const op = this.find(operation);
+      if (!op || op.start.caller !== caller) throw Error('Unknown start');
+      return op;
+    });
+  }
+
+  register(input: Start, defaults: Settings) {
+    const { start, digest } = identity(input);
+    return this.barrier.run(() => {
+      const prior = this.find(start.operation);
+      if (prior) {
+        if (prior.digest !== digest) throw Error('Conflicting start');
+        return prior;
+      }
+      const settings = {
+        provider: label(start.provider ?? defaults.provider),
+        model: label(start.model ?? defaults.model),
+        runtime: label(start.runtime ?? defaults.runtime),
+        policyRevision: label(defaults.policyRevision),
+      };
+      return this.save({ start, digest, settings, state: 'registered', pin: null, detail: null });
+    });
+  }
+
+  // Exclude this operation at pickup. Outside load already excludes all hub reservations.
+  private blocked(op: Operation, inspection: Inspection) {
+    if (inspection.kind !== 'ready') return label(inspection.reason);
+    const { operation, host, parentRun } = op.start;
+    if (inspection.policyRevision !== op.settings.policyRevision ||
+        count(inspection.validUntil) <= Date.now()) return 'Stale preflight';
+    const used = (column: 'host' | 'parentRun', value: string) => Number(this.db.prepare(
+      `SELECT count(*) AS n FROM starts WHERE ${live} AND ${column}=? AND operation<>?`
+    ).get(value, operation)!.n);
+    if (used('host', host) + count(inspection.outside) >= count(inspection.hostLimit)) return 'Host full';
+    if (parentRun && used('parentRun', parentRun) >= count(inspection.parentLimit!)) return 'Parent full';
+  }
+
+  reserve(input: Start, inspect: Inspect, reserveSubscription?: Reserve) {
+    const { start, digest } = identity(input);
+    return this.barrier.run(() => {
+      const op = this.find(start.operation);
+      if (!op || op.digest !== digest) throw Error('Unknown or conflicting start');
+      if (op.state !== 'registered') return op;
+      const owner = this.db.prepare(`SELECT operation FROM starts WHERE ${live} AND task=?`).get(start.task);
+      if (owner) return { ...op, detail: 'Task reserved', owner: String(owner.operation) };
+      const inspection = inspect(structuredClone(op));
+      const detail = this.blocked(op, inspection);
+      if (inspection.kind === 'refused') return this.save({ ...op, state: 'refused', detail: inspection.reason });
+      if (detail) return { ...op, detail };
+
+      if (start.session !== null) {
+        if (!reserveSubscription) throw Error('Subscription reservation required');
+        const pin = reserveSubscription(this.db, structuredClone(start), { ...op.settings });
+        if (pin.session !== start.session || pin.provider !== op.settings.provider || pin.machine !== start.host) {
+          throw Error('Wrong subscription pin');
+        }
+        op.pin = { session: pin.session, provider: pin.provider, machine: pin.machine,
+          instance: label(pin.instance), subscription: label(pin.subscription) };
+      } else if (reserveSubscription) throw Error('Missing subscription session');
+      return this.save({ ...op, state: 'queued' });
+    });
+  }
+
+  private assigned(operation: string, installation: string) {
+    const op = this.find(operation);
+    if (!op || op.start.installation !== installation) throw Error('Wrong installation');
+    return op;
+  }
+
+  // A fixture pickup simulates crossing the effect boundary. Never repeat an
+  // uncertain pickup, even after an interrupted acknowledgement.
+  pickup(operation: string, installation: string, inspect: Inspect) {
+    return this.barrier.run(() => {
+      const op = this.assigned(operation, installation);
+      if (op.state !== 'queued') return { picked: false, op };
+      const detail = this.blocked(op, inspect(structuredClone(op)));
+      if (detail) return { picked: false, op: { ...op, detail } };
+      return { picked: true, op: this.save({ ...op, state: 'uncertain' }) };
+    });
+  }
+
+  reconcile(operation: string, installation: string, outcome: 'unused' | 'finished',
+            evidence: string, releaseSubscription?: Release) {
+    return this.barrier.run(() => {
+      const op = this.assigned(operation, installation);
+      label(evidence);
+      if (op.state === outcome && op.detail === evidence) return op;
+      if ((outcome !== 'unused' && outcome !== 'finished') ||
+          (op.state !== 'uncertain' && !(op.state === 'queued' && outcome === 'unused'))) {
+        throw Error('Invalid reconciliation');
+      }
+      if (op.pin && releaseSubscription?.(this.db, { ...op.pin }) !== true) throw Error('Pin release failed');
+      return this.save({ ...op, state: outcome, detail: evidence });
+    });
+  }
+}
