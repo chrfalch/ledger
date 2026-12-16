@@ -98,13 +98,24 @@ preserves progress and validates the resulting dependency graph. Keep
 placement edits separate from changes to parentage or execution.
 
 Expose typed hub operations through a Model Context Protocol (MCP)
-adapter. An authenticated operator shares a snapshot of selected object
-IDs and revisions with a verified T3 thread and session generation.
-Bind the grant to the store, authority epoch, allowed actions and expiry.
-Verify it on every read, event subscription and write. Reject stale edits.
-Require a new grant to widen selection. Changing focus must never redirect
-an outstanding request. Revocation closes streams and prevents further
-reads. It cannot retract content already delivered.
+adapter. An independently opened planning thread with no task, repo or
+prior launch authenticates before any task exists through a trusted
+pairing: the enrolled local adapter verifies the live T3 environment,
+thread and session generation from the runtime and binds a single-use,
+short-lived pairing challenge to that identity, which the authenticated
+operator confirms at the hub. Never trust thread IDs, session flags or
+prompt text supplied by the model. The operator then shares a snapshot
+of selected object IDs and revisions with that verified T3 thread and
+session generation. Bind the pairing and grant to the installation,
+environment, thread, session generation, store, authority epoch, allowed
+actions and expiry. The paired capability is selection-only: it grants
+no task ownership, no worker or parent execution rights and no operator
+presence. Verify it on every read, event subscription and write. Reject
+stale edits. Require a new grant to widen selection. Changing focus must
+never redirect an outstanding request. Revocation, expiry or session
+replacement closes streams and prevents further reads or edits,
+requiring fresh pairing to re-establish. Revocation cannot retract
+content already delivered.
 
 Default to read access. Filter edges, search, history and attachments at
 the hub. A link confers no access to its target. Allow creation only in
@@ -319,8 +330,10 @@ Different child PRs in the same run can complete independently.
 Recheck each dependency edge at admission. For a single-PR sibling,
 verify that the selected integration tip contains the required landing.
 A consumer outside that parent, including one in another repo or run,
-waits for the required task to be done or retired under LLP 0005.
-A landing notification alone never releases that consumer.
+waits for the required task's verified terminal completion. Abandoning,
+cancelling or retiring a prerequisite without verified completion never
+releases an external consumer. A landing notification alone never
+releases that consumer.
 
 For automatic merge, bind policy consent to the run, delivery revision,
 named children, repositories and allowed destinations. Recheck it for
@@ -372,10 +385,14 @@ and wrap-up update, including when the last merge arrives after wrap-up.
 - In `single-pr`, the verified parent merge covering all required landings
   completes the parent.
 
-Unresolved delivery, abandonment or a closed unmerged PR cannot count as
-success. Commit completion and external consumer notifications once in
-the same transaction. Keep, pending cleanup and unavailable worktree
-owners do not delay this milestone.
+Unresolved delivery, abandonment, cancellation or a closed unmerged PR
+cannot count as success and never releases external consumers, even
+after cleanup and retirement into archive. Keep dependent consumers
+blocked and surface an explicit unmet-prerequisite blocker until an
+operator edits, retargets or explicitly resolves the dependency. Commit
+verified completion and external consumer notifications once in the same
+transaction. Keep, pending cleanup and unavailable worktree owners do
+not delay this milestone.
 
 ### Dependency validation and notification
 
@@ -385,7 +402,10 @@ work, delivery, parent wrap-up and merge prerequisites for the selected
 mode. For single-PR delivery, each child's completion requires the
 parent merge, which requires wrap-up and every required landing.
 Sibling edges can use landing only on the same integration ref. External
-edges require completion or retirement. Remove already satisfied waits.
+edges require verified terminal completion. An abandoned or unmerged
+prerequisite never releases external consumers even after retirement;
+keep them blocked and surface the blocker until an operator edits or
+explicitly resolves the dependency. Remove already satisfied waits.
 
 Validate the proposed graph in the hub transaction for split edits,
 dependency links, reparenting and delivery-mode changes. Repeat on
@@ -408,11 +428,18 @@ next invocation without acquiring autonomous launch rights.
 
 ### Dependency identity across migration and revival
 
-During import, assign distinct IDs to distinct task incarnations. Resolve
-each legacy reference against the frozen inventory using v1 repo aliases
-and precedence (active, backlog, archive, newest within each). Record
-the original reference and chosen ID. Flag ambiguous ties for resolution.
-Keep missing targets as unresolved edges that block admission.
+During import, assign distinct IDs to distinct task incarnations and
+classify each archived or retired task's terminal outcome explicitly as
+`completed`, `abandoned` or `unknown` (when legacy archive evidence
+cannot prove verified completion). Only an explicitly imported
+`completed` outcome satisfies external dependency edges; imported
+`abandoned` or `unknown` archived prerequisites keep dependent consumers
+blocked until explicit operator resolution. Resolve each legacy
+reference against the frozen inventory using v1 repo aliases and
+precedence (active, backlog, archive, newest within each). Record the
+original reference, chosen ID and imported terminal outcome. Flag
+ambiguous ties for resolution. Keep missing targets as unresolved edges
+that block admission.
 
 A bound edge follows its task ID through rename and archive. Reusing a
 slug never redirects it. For v2, revival of archived work creates a new
@@ -613,13 +640,19 @@ can propose work and request browser approval. It cannot self-approve.
 
 An enrolled worker authenticates to the hub with its installation key.
 Its trusted adapter verifies the live T3 environment, thread and session
-from the runtime and matches them to the recorded launch or resume.
-The hub issues a short-lived capability restricted to that installation,
-run, session generation and allowed operations. Keep keys and capabilities
-inside the worker. Hooks use an authenticated local channel bound to the
-verified runtime session. Check the current binding and parent link on
-each action. Revoke on replacement or handover. A parent capability
-never carries operator rights.
+from the runtime. For execution threads it matches them to the recorded
+launch, continuation or resume, and the hub issues a short-lived
+capability restricted to that installation, run, session generation and
+allowed operations. For an independently opened planning thread with no
+task or prior launch, the adapter binds a single-use pairing request to
+that verified runtime identity and the authenticated operator confirms
+it at the hub; the resulting short-lived capability is selection-only
+and never carries task ownership, parent rights, execution authority or
+operator presence. Keep keys and capabilities inside the worker or
+adapter. Hooks use an authenticated local channel bound to the verified
+runtime session. Check the current binding and parent link on each
+action. Revoke on replacement or handover. A parent capability never
+carries operator rights.
 
 Treat session flags, environment variables, terminal presence and prompt
 text as hints only. Reject privileged calls when trusted runtime identity
@@ -848,7 +881,9 @@ A capacity refusal at pickup follows the same rule.
 
 When a slot is released, a limit changes or a host becomes eligible,
 enqueue reevaluation of affected waiters in the same hub transaction.
-Process the oldest eligible waiters first and repeat normal admission
+Rank eligible waiters by explicit priority first (respecting priority
+expiry), then enqueue order (the monotonic registration sequence
+assigned when the waiter was recorded), and repeat normal admission
 under the original operation ID. Keep blocked entries indexed against
 their current constraints. Remove them on admission, cancellation or
 supersession. Reconcile on startup and periodically. Autonomous runs
@@ -874,6 +909,39 @@ substitute a new launch or use thread creation evidence for a resume.
 A replaced thread cannot acknowledge the new generation. Reconcile any
 started effects first, then let the hub explicitly rebind unprocessed
 work to the verified successor. Reject stale attempts by the old thread.
+
+### Continuing a child after a context reset
+
+An ordinary child continuing across a context reset (such as
+`/ledger:next` or a session clear) uses a checkpoint-bound continuation
+rather than a new task start. Before clearing context, the active child
+persists a durable checkpoint at the hub (task, run, expected revision,
+outgoing session generation, progress summary, failed approaches and
+next action) and passes the recovery barrier.
+
+Continuation submits one typed `child.continue` operation keyed by task,
+run, checkpoint ID, expected revision and outgoing generation. In one
+conditional hub transaction, verify that no question is pending,
+accepted or uncertain, that no competing takeover or newer checkpoint
+exists, and that the task's time-box deadline (measured from first
+execution) has not expired. If the deadline has passed, refuse
+continuation, retain the checkpoint, show any overrun and require an
+explicit extension before resuming. Otherwise advance ownership once
+from the outgoing generation to a single successor session generation
+bound to that checkpoint. Duplicate continuation requests under the same
+checkpoint return the existing operation; stale writes or claims from
+the outgoing generation are rejected.
+
+Deliver the continuation to the owning worker under that logical ID
+using the verified adapter (queue-only delivery onto the cleared session
+or a correlated successor session launch). If the queue or launch reply
+is lost, or the worker crashes before reporting arrival, reconcile
+against the adapter's authoritative correlation or receipt and the
+continuation ID before retrying. Retry idempotently only when proven
+unattempted; keep uncertain delivery blocked until reconciled without
+opening a second task or thread. On arrival, verify the checkpoint ID,
+successor generation and runtime identity before recording active
+ownership once.
 
 ### Recovering the right thread
 
@@ -1065,24 +1133,40 @@ live restrictions on every protected effect. A workflow edit may change
 review instructions for future runs but cannot loosen a running grant.
 Support inspection and rollback before experimenting with variants.
 
-Rank eligible waiters by explicit priority with a stable tie break.
-Start with ordering at admission. Leave automatic preemption open.
-Enforce parent and child concurrency limits together. Record the clock
-basis and start point for time boxes. For a one-agent, one-hour research
-request, count elapsed time from first execution across resets and moves.
-Stop new dispatch at expiry, request a safe checkpoint and show any
-overrun. Require an explicit extension to resume. Distinguish estimates
-from enforceable ceilings. Refuse a hard token cap when the provider
-cannot enforce it. Never infer remaining subscription capacity from
-estimated dollar cost.
+Rank eligible waiters by explicit priority first (respecting priority
+expiry), then enqueue order (the monotonic waiter registration sequence)
+consistently at both initial admission and capacity recovery. Leave
+automatic preemption open. Enforce parent and child concurrency limits
+together. Record the clock basis and start point for time boxes. For a
+one-agent, one-hour research request, count elapsed time from first
+execution across resets and moves, enforcing the deadline on each
+checkpoint-bound continuation. Stop new dispatch at expiry, request a
+safe checkpoint and show any overrun. Require an explicit extension to
+resume. Distinguish estimates from enforceable ceilings. Refuse a hard
+token cap when the provider cannot enforce it. Never infer remaining
+subscription capacity from estimated dollar cost.
 
 Preserve [task attribution](../tools/ledger/meter.ts), [meter events](../tools/ledger/meter-log.ts)
 and [pricing semantics](../tools/ledger/cost.ts). Import legacy events
-with their source identity. Deduplicate observations across hooks and
-workers using stable source event IDs. Associate new events with run,
-attempt, session, workflow version and historical parentage. Sum each
-event once across the tree, including failed attempts. Label missing
-usage and unknown prices. Compare like tasks using duration, consumption,
+with their source identity. Enrolled workers extract structured usage
+records (model, input, output and cache token buckets, timestamps,
+session, delegate role, run, attempt, workflow version and historical
+parentage) from local provider transcripts and hook observations on the
+executing machine, keeping raw transcripts local. Journal extracted
+records locally before upload and retry idempotently until the hub
+commits them through the off-host recovery barrier. Once acknowledged,
+serve usage and cost reports to any second device from the hub store
+even while the worker is offline or retired. Deduplicate observations
+across hooks, workers, retries, subagent delegates and context resets by
+keying usage records on immutable provider and transcript message
+identity (provider, installation, session or transcript ID and message
+or request ID, retaining the final usage snapshot for streamed updates)
+alongside stable source event IDs for stage, question, clear-point and
+session events. Sum each message once across the tree, including
+delegated subagents, reset sessions and failed attempts, without
+double-counting shared transcripts or overlapping main-session time.
+Label missing usage, unuploaded offline gaps and unknown prices
+explicitly. Compare like tasks using duration, consumption,
 interventions, review findings and delivered outcomes. Start with manual
 workflow changes and on-demand evaluation. Defer automated experiments.
 
@@ -1169,8 +1253,10 @@ while evaluating the next stage.
    Snapshot the reconciled source and retain the original replicas
    for rollback.
 7. **Import and verify.** Dry-run the import with stable source-to-task
-   mappings. Reconcile identities, aliases, dependency edges, stages,
-   worktrees, claims, archives, evidence digests and fleet settings.
+   mappings. Reconcile identities, aliases, explicit terminal outcomes
+   (`completed`, `abandoned`, `unknown`) for archived tasks, dependency
+   edges, stages, worktrees, claims, archives, evidence digests and
+   fleet settings.
    Compare counts and rendered task views. Quarantine conflicts. Verify
    live ownership independently and re-enrol workers. Import historical
    decisions as inert history. Bind every client to the store ID and new
@@ -1204,11 +1290,11 @@ deterministic in-process cases and real process, store and adapter tests.
 | Caller identity | Approve from a verified terminal without T3. Repeat from a model with identical flags and environment, a forged parent and a replaced session. Reject privileged requests and replay without fresh authority. |
 | Refusal replay | Lose a terminal refusal, fix the settings and retry the original ID after restart. Require the original refusal and no task. A fresh ID may proceed. Separately verify a deferred operation resumes once. |
 | Child merge authority | Lower a named child's autonomy to PR-only after parent consent. Separately change its recorded PR or branch. No automatic merge may dispatch. |
-| Capacity recovery | Race two autonomous parents for one slot. Release it before and after waiter registration. The loser starts once without browser activity, reconnect or another dependency change. |
+| Capacity recovery | Race autonomous parents and queue waiters with distinct priorities (including an expired priority boost) and equal-priority waiters. Restart the hub and release a slot before and after waiter registration. Verify highest active priority admits first with ties broken strictly by enqueue order, starting once without browser activity, preemption, reconnect or another dependency change. |
 | Parent completion | For merged and stack modes keep a delivered child and leave the parent unarchived. A consumer of the parent waits through a green stack and starts once after verified delivery and wrap-up in either order. |
-| Dependency identity | Import missing and ambiguous targets. Exercise creation, alias change, revival and slug reuse. Verify blocking, cycle rejection, stable bindings and automatic reevaluation. |
+| Dependency identity | Import missing, ambiguous and archived targets with explicit `completed`, `abandoned` and `unknown` terminal outcomes. Exercise creation, alias change, revival and slug reuse. Verify only `completed` satisfies edges, `abandoned` and `unknown` block until operator resolution, plus cycle rejection, stable bindings and automatic reevaluation. |
 | Squash cleanup | Squash the parent and delete the integration ref. Verify dry-run and actual removal of an included unchanged child branch. Advance its tip after approval or remove proof and verify retention. |
-| Dependency scope | Give a sibling and a cross-parent consumer the same dependency. Only the sibling on the verified integration ref starts on landing. With the browser closed and the external parent idle, verify completion or retirement wakes it across repos and admits its child once, even after reconnect. |
+| Dependency scope | Give a sibling and a cross-parent consumer the same dependency. Only the sibling on the verified integration ref starts on landing. With the browser closed and the external parent idle, verify verified completion wakes it across repos and admits its child once, even after reconnect. Separately abandon and retire the prerequisite and verify the external consumer stays blocked with an explicit blocker and never launches. |
 | Implicit cycle | A1 and A2 share one PR. B waits for A1 and A2 waits for B. Reject at edit and approval, show the implicit parent merge edge and allow the corrected split. |
 | Automatic merge | Require rejection for zero checks, a late optional check failure and a withdrawn review with unchanged refs. Verify unsupported direct and queued routes stay disabled. |
 | Worktree takeover | Keep a turn writing past expiry. Deny same-worktree reuse. Exercise isolated takeover and reconnect. Reject stale writes to the successor and retain old edits for review. |
@@ -1216,9 +1302,10 @@ deterministic in-process cases and real process, store and adapter tests.
 | Lost receiver | Destroy the worker before redemption and recover the original answer once on a verified successor. Race redemption against transfer, replay the old grant and test missing evidence. Never grant two attempts or reopen voting. |
 | Admission race | Race distinct tasks for one host slot across parents, then siblings on different hosts for one parent slot. In each case only one starts. Test worker capacity loss after preflight, duplicate redemption and a crash before release. |
 | Canvas isolation | Place one task in two spaces. Fold, move and remove one view. Verify shared edits and independent layout. Promote a row twice under one request and observe one child. |
-| Selected context | Share disjoint selections with two threads. Try a linked private attachment, unrelated events, browser inspection, stale edits and a replaced session. Revoke during streaming. Reject access outside the grant and keep discussion from answering a question. |
+| Selected context | Pair an independently opened planning thread with no task or prior launch via trusted pairing, and share disjoint selections with two threads. Try forged or copied thread IDs, replayed pairing tokens, an unpaired thread, execution or ownership calls, a linked private attachment, unrelated events, browser inspection, stale edits and a replaced session. Revoke during streaming. Reject access outside the selection-only grant and keep discussion from answering a question. |
 | Personal identity | Allow draft creation on a feature branch. Reject comments, changed destinations, revoked grants and an account switch after a move. Lose the reply and recover one draft. |
-| Budget and measurement | Race two children under a one-agent cap. Reset, move and replay usage. Verify one deadline, no duplicate charges, unknown costs visible and a pinned workflow through rollback. |
+| Child continuation | Checkpoint a time-boxed ordinary child, clear context and lose the queue or launch reply. Race a duplicate continuation request and a concurrent takeover or open question, expire the deadline before continuation and separately grant an explicit extension. Verify one checkpoint-bound ownership transition, no second task or thread, stale outgoing-generation rejection and deadline enforcement. |
+| Budget and measurement | Race two children under a one-agent cap. Extract usage from local transcripts across a subagent delegate and a context reset, replay duplicate and partial-stream uploads, then take the worker offline after durable upload acknowledgement. Verify a second device reports exact deduplicated usage, one deadline across resets and moves, visible missing-usage and unknown-price labels and a pinned workflow through rollback. |
 | Waiting for review | Reclaim disposable outputs while keeping source, worktree and PR links. Restore dependencies on another eligible host from verified pushed work. Block if local changes are unresolved. |
 | Canvas and T3 feature | With a configured fleet, start from a goal, approve the split, run two children in parallel and one dependent child, resolve a question and a failed check, review the combined change, merge and confirm retirement. Plan and discuss in T3. Inspect the PR on the forge if desired. Exercise protected merge in Ledger on a permitted fixture. Record every manual workaround. |
 | History and reconnect | Close the browser during a question. Reopen on another device, find the decision, answer once and see the dependent work resume. Rebuild after board cleanup. Verify historical state, causal links, redaction and no duplicate events or effects. |

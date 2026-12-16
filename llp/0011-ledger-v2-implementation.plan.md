@@ -1,0 +1,131 @@
+# LLP 0011: Building Ledger v2 alongside v1
+
+**Type:** Plan
+**Status:** Draft
+**Date:** 2026-12-16
+**Related:** LLP 0002, LLP 0008, LLP 0009, LLP 0010
+
+## First use
+
+Plan Ledger's remaining work on its own canvas. Open a space, create ideas
+and tasks, move and fold branches, and ask a T3 thread to edit a selected
+plan. Reopen it from disk. Keep real execution on v1 during this trial.
+Use [the working model](0010-ledger-v2-vision.explainer.md) for outcomes
+and [the RFC](0009-ledger-v2.rfc.md) for the production gates.
+
+Target small PRs at `feature/ledger-v2`. Keep its integration PR in draft.
+No changes to the installed CLI, default server, deploy scripts or live
+data during these trials. Discard isolated fixtures to roll back. Never
+open a v1 database as a fixture. Track work by the IDs below in PRs until
+the canvas can hold the plan. Record test commands, unresolved evidence
+and the next dependency at each handoff.
+
+## Work breakdown
+
+| ID | Needs | Work and exit test |
+|---|---|---|
+| F1 | — | Isolated TypeScript service and SQLite file. Create, rename and promote an idea. Prove replay, stale edit rejection, atomic history and reopen. |
+| B1 | — | Freeze v1 baseline alongside F1. Capture v1 workflow outcomes, placement decisions, live routes, adapter versions, suite timings and baseline usage and meter coverage gaps. |
+| F2 | F1 | Add spaces, placements, child and dependency edges, inline rows and promotion. Show one task in two spaces. Move a view without changing parentage. Reject cycles. |
+| C1 | F2 | Local fixture API and React canvas. Reuse graph layout and sheets where separable. Exercise editing, folding and position recovery after refresh. |
+| S1 | — | Prove caller identity, trusted pairing for independently opened planning threads and selection confinement in T3. See experiments below. |
+| C2 | C1, S1 | Implement trusted planning-thread pairing and hub-enforced selection grants before R2. Ship read-only sharing first, then version-checked scoped edits (add a row from T3 and promote it in an authorised destination; no execution rights). Verify another thread cannot read shared tasks, stale edits fail, live revocation closes streams and blocks access, and integrated plus separate browser bypass tests pass. Plan the next slices here. |
+| P1 | — | Run the isolated LLP 0008 inbox pilot on two opted-in machines. Prove installation binding, inbox delivery, receipts, private streams and recovery tests independently of v2 execution. |
+| W1a | — | Probe remote launch provenance and requested runtime-mode enforcement on two opted-in machines (gate for R2). See experiments below. |
+| W1b | — | Probe queue-only wake during an open question and applied-answer consumption proof on real adapters (gate for O1). See experiments below. |
+| R1 | F1, B1 | Replay captured B1 decisions through the v2 resolver and picker without effects. Explain every divergence and compare the same workflows against a smaller v1 fix. |
+| R2 | R1, P1, W1a, C1 | Add enrolment, durable operations, off-host recovery journal (verified before ack or effect release), execution grants, placement, target-side account checks and core metering (local transcript extraction and durable upload). On fresh disposable fixtures, prove one start through CLI and canvas, race CLI and canvas, and interrupt pickup; compare arrival, manual steps and recovery against v1 and a smaller v1 fix. |
+| O1 | R2, C2, W1b | Extend R2 metering across one time-boxed research child through delegates, checkpoint-bound context reset, question, applied answer and parent wake. Verify message-level usage deduplication and replay history and usage reports on a second device while the worker is offline. |
+| O2 | O1 | Exercise parallel trees, priority-then-enqueue ordering, capacity recovery, budgets, permission changes, workflow versions and recovery under contention. |
+| D1 | — | Probe actual forge merge enforcement on a disposable repo as specified in LLP 0009. Keep unsupported routes off. Gates protected merges only, not draft or restore trials. |
+| D2a | O2 | Verify delegated draft publication, single-PR landing, remote evidence durability and operator-approved retirement on disposable repos with protected merges disabled. |
+| D2b | D2a, D1 | Verify protected single-PR merge under D1-proven forge enforcement, then independently qualify stack and merged modes. |
+| M1 | D2a | Compare v1 outcomes and rehearse whole-store import (with explicit archived terminal outcomes), off-host journal and snapshot restore, offline-worker reconciliation and reverse migration against the full RFC matrix before any cutover decision (protected-merge cutover additionally requires D2b). |
+
+Run B1, S1, P1, W1a, W1b, D1 and design review independently of F1.
+Implement selection grants in C2 before any T3 sharing or R2 execution.
+An unavailable adapter blocks only its dependent routes. Keep direct
+canvas editing usable. D1 gates protected merges only; if it fails, keep
+protected merges off while continuing draft trials (D2a) and restore or
+migration rehearsals (M1). No implementation may substitute an agent's
+assertion for a protected decision. No merge to main follows
+automatically from finishing this list.
+
+## Module boundaries and data
+
+Keep the prototype under `v2/` with its own typecheck and fast test entry.
+Use Node 22.13+ with built-in SQLite available for the prototype. Leave
+v1's Node support untouched. Start with in-process methods. Add HTTP and
+MCP as clients of the same validated commands. The service alone owns the
+database. Keep UI components independent of storage and T3.
+
+- F1 stores stable item ID, kind, title and revision. Each append-only
+  event also holds its operation ID, canonical request and original result.
+  Use one transaction and unique constraints. Reject an ID reused with
+  different inputs. Only synthetic non-sensitive planning data is allowed.
+- F2 adds spaces, membership keyed by space and item, per-view layout,
+  ordered rows and typed edges. Validate the graph before committing edits.
+- C2 introduces trusted planning-thread pairing and selection grant
+  records (bound to installation, thread, session generation, store,
+  authority epoch, object IDs and revisions, allowed actions, expiry and
+  revocation) before R2. Ship hub-filtered read-only selection sharing
+  first, then version-checked scoped edits inside authorised
+  destinations, proven with live revocation and browser bypass tests.
+- R2 extends the grant model from C2 with execution and operator-presence
+  action grants, and introduces separate authenticated operations,
+  claims, private payload storage, pending work, receipts, the off-host
+  encrypted append-only recovery journal barrier (verified before
+  acknowledging success or releasing any effect) and core metering.
+  Record metering by source event, session, attempt and workflow version
+  from the first real run, extracting usage from local transcripts with
+  durable upload, reusing v1 pricing and attribution tests, keeping
+  estimates distinct from observed usage and recording failed or
+  unresolved attempts and missing-usage labels. Replace prototype
+  acknowledgement with the RFC recovery protocol before shared execution.
+  Import fixtures explicitly or discard them. Never silently upgrade.
+- O1 builds on R2 metering and recovery with checkpoint-bound child
+  continuation across context resets, time-box deadline enforcement,
+  message-level usage deduplication across delegates and resets,
+  queue-only wakes, applied-answer receipts and second-device history
+  and usage reporting while the worker is offline.
+
+Reuse v1 worktree guards, identity checks, hooks, account selection and
+model registry behind tested adapters. Keep Git mailbox readers until
+drain and rollback rehearsal. Remove duplicate paths only against the
+replacement map in LLP 0009. Defer custom graphs, embedded HTML, full
+playback controls and workflow experiments until the primary path works.
+
+## Experiments and feedback
+
+**S1.** Use an independently opened planning thread with no task yet,
+two sessions, two selections and a private canary outside both. Verify
+the hub authenticates the calling session via trusted runtime pairing
+independently of tool arguments. Test read-only filtering first, then
+version-checked edits, stale selection, live revocation, indirect links
+and broader integrated and separate browser bypass attempts. Record
+adapter versions and actual outcomes. If confinement fails, disable
+isolated sharing, use synthetic fixtures only and report the gap.
+
+**P1.** Run the isolated LLP 0008 inbox pilot on two opted-in machines
+before shared v2 execution. Verify installation binding, inbox delivery,
+receipts, private streams and recovery tests without granting thread
+execution rights.
+
+**W1a (R2 gate).** Send one uniquely identified harmless launch request
+to a disposable checkout on two opted-in machines. Lose the launch
+reply, restart the worker and distinguish a quoted marker from the real
+launch. Require verified provenance, enforcement of the requested
+runtime mode and one arrival. Record uncertainty without retrying an
+ambiguous effect.
+
+**W1b (O1 gate).** On real adapters, prove the worker can queue a wake
+during an open question without answering it, identify the exact pending
+question request and verify durable applied-answer consumption before
+recording the decision applied.
+
+**Test loop.** Run `npm run test:v2` and `npm run typecheck:v2` on each
+slice. Use deterministic in-process fixtures, fake clocks and injected
+failures. Keep one disk reopen check. Aim for a core suite under two
+seconds locally, measuring elapsed time before adopting any hard limit.
+Separate network, browser, real T3 and forge checks. Record which were
+actually run. Run `npm run llp` for document changes.

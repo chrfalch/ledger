@@ -15,7 +15,9 @@
     "llp": "tsx tools/llp-refs.ts",
     "test": "files=$(tsx tools/quick-tests.ts) && tsx --test $files",
     "test:full": "tsx --test tests/*.test.ts web/src/*.test.ts docs/graph-demo/*.test.ts",
-    "typecheck": "tsc --noEmit && tsc -p web --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p web --noEmit",
+    "test:v2": "tsx --test \"v2/**/*.test.ts\"",
+    "typecheck:v2": "tsc -p v2 --noEmit"
   },
   "dependencies": {
     "@clack/prompts": "^1.8.1",
