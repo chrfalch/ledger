@@ -101,7 +101,14 @@ export class Mailbox {
   }
 
   private complete(hub: Hub, id: string, grant: Grant) {
+    // Local history cannot verify the first token. Confirm it before a
+    // corrupt reply can poison the durable journal and every later retry.
+    const current = hub.lookup(this.actor, id);
+    if (!current) return;
     const { token, expiresAt } = grant;
+    if (current.token !== token || current.expiresAt !== expiresAt) {
+      throw new Error('Grant does not match hub');
+    }
     const saved = transaction(this.db, () => {
       const row = this.entry(id);
       if (!row || row.outcome) return false;

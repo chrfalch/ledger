@@ -306,3 +306,22 @@ test('a mismatched grant cannot be saved or used, but a matching lookup can reco
   assert.deepEqual(f.receiver.inbox(), [note]);
   assert.equal(f.state(note.id), 'delivered');
 });
+
+for (const field of ['token', 'expiresAt'] as const) {
+  test(`a corrupt ${field} in the initial grant does not poison recovery`, t => {
+    const f = fixture(t);
+    const note = f.queue();
+    const attempt = f.hub.attempt.bind(f.hub);
+    t.mock.method(f.hub, 'attempt', (...args: Parameters<Hub['attempt']>) => {
+      const grant = attempt(...args)!;
+      return { ...grant, [field]: field === 'token' ? 'wrong' : grant.expiresAt + day };
+    });
+    assert.throws(() => f.receiver.receive(f.hub, note), /match hub/);
+    assert.deepEqual(f.receiver.inbox(), []);
+    assert.equal(f.receiverDb.prepare('SELECT token FROM journal').get()?.token, null);
+    f.restart();
+    f.receiver.reconnect(f.hub);
+    assert.deepEqual(f.receiver.inbox(), [note]);
+    assert.equal(f.state(note.id), 'delivered');
+  });
+}
