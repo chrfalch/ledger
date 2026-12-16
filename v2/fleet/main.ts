@@ -1,6 +1,9 @@
 import { lstatSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { readConfig } from '../reporter/config.js';
+import { workerSampler } from '../telemetry/index.js';
+import { runLocalReporter } from './local.js';
 import { HeartbeatHub } from './hub.js';
 import { serveOrigin, startHeartbeatServer } from './http.js';
 
@@ -26,14 +29,23 @@ try {
     console.log('Enrolled', machine, installation, 'until', new Date(expiresAt).toISOString());
   } else if (action === 'revoke' && args.length === 1) {
     if (!hub.revoke(args[0])) throw Error('Unknown installation');
-  } else if (action === 'serve' && args.length === 2 && /^[1-9]\d{0,4}$/.test(args[1])) {
+  } else if (action === 'serve' && (args.length === 2 || (args.length === 4 && args[2] === '--local-metrics')) && /^[1-9]\d{0,4}$/.test(args[1])) {
+    const config = args.length === 4 ? readConfig(args[3]) : undefined;
+    if (config && (config.origin !== serveOrigin(args[0]) || config.machine !== 'm5-1')) throw Error('Wrong hub config');
     const server = await startHeartbeatServer(hub, join(directory, 'fleet.json'), args[0], Number(args[1]));
     console.log('Heartbeat receiver listening on 127.0.0.1:' + server.port);
+    const controller = new AbortController();
+    const local = config && runLocalReporter(hub, {
+      config, database: join(directory, 'local-counter.sqlite'), signal: controller.signal,
+      sample: workerSampler(), onFailure: reason => console.error('Local heartbeat failed', reason),
+    }).catch(() => console.error('Local reporter stopped. Check enrollment and counter storage.'));
     await new Promise<void>(resolve => {
       process.once('SIGINT', () => resolve());
       process.once('SIGTERM', () => resolve());
     });
+    controller.abort();
     await server.close();
+    await local;
   } else {
     throw Error('Expected enroll, revoke or serve. See v2/fleet/README.md');
   }

@@ -99,3 +99,21 @@ an older snapshot while the writer is down. This assumes an intact local
 database and trusted clocks. After loss or rollback, discard old credentials
 and provision fresh installations in a new directory. Stop the receiver,
 remove the temporary mapping and discard private files after the rehearsal.
+
+## Hub machine reporting
+
+When the Serve address is unreachable from its own host, enroll m5-1
+with the reserved login `local-m5-1` and pass `--local-metrics <config-file>`
+after the port in the serve command. Keep the file private on the hub.
+This opts into the [worker sampler](../telemetry/README.md). The local
+reporter runs in the trusted hub process, persists sequences in
+`local-counter.sqlite` and submits directly to the same authorization and
+receipt transaction. The projection picks up local receipts within one
+second. Remote reporters still require HTTPS and Serve identity. Local
+reporter failure leaves the remote listener running.
+
+The 2026-12-16 pilot used two 24-hour enrollments. M5-2 continued reporting
+over Serve after a hub process restart. The MacBook read both sightings
+less than 15 seconds old and the three prior note transitions via the
+canvas endpoint. This covers reporting only. Quota readings can refer to
+the same account and must never be added together.
