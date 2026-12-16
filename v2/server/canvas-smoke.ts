@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { run as plan } from '../client/cli.js';
 import { chromium } from 'playwright';
 import { openFixture } from './fixture.js';
 import { startFixtureServer } from './server.js';
@@ -262,6 +263,22 @@ try {
       const box = (await focused.boundingBox())!;
       assert.ok(box.x >= 0 && box.x + box.width <= 360 && box.y >= 0 && box.y + box.height <= 640);
       assert.equal(await activity.count(), 0);
+
+      // A trusted external planner edits the open space through the HTTP API.
+      const args = ['--url', new URL(page.url()).origin];
+      await plan([...args, 'add-row', 'release', 'shared-layout', '--row', 'ci',
+        '--title', 'Run CI', '--operation', 'add-ci']);
+      const promote = [...args, 'promote', 'release', 'shared-layout', '--row', 'ci',
+        '--revision', '1', '--child', 'ci-task', '--operation', 'promote-ci', '--placement-operation', 'place-ci'];
+      await plan(promote);
+      await plan(promote);
+      await plan([...args, 'verify', 'release', 'shared-layout', '--row', 'ci', '--child', 'ci-task']);
+      await button('Refresh').click();
+      await page.locator('[data-id="ci-task"] strong').filter({ hasText: 'Run CI' }).waitFor();
+      await toggle.click();
+      await rows.first().getByText('Promoted subtask to child task').waitFor();
+      assert.equal(await rows.filter({ hasText: 'Promoted subtask to child task' }).count(), 1);
+      assert.match(await rows.first().innerText(), /Run CI/);
     });
     assert.equal(staleViews, 1);
     assert.deepEqual(rejections, [400, 409]);
