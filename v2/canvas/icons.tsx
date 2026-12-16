@@ -11,6 +11,8 @@ const paths = {
   edit: 'm4 15 12-12 5 5L9 20l-6 1 1-6Zm9-9 5 5',
   fit: 'M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5',
   refresh: 'M20 10a8 8 0 1 0-1 6M20 4v6h-6',
+  branch: 'M5 4v10q0 4 4 4h10m-4-4 4 4-4 4',
+  link: 'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2m3 6a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2',
   promote: 'M5 19 19 5M7 5h12v12',
 };
 

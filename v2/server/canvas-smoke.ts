@@ -19,6 +19,9 @@ try {
   const directory = await mkdtemp(join(tmpdir(), 'ledger-canvas-smoke-'));
   const card = page.locator('[data-id="shared-layout"]');
   const title = 'Review shared canvas placement';
+  const rowTitle = 'Test on a smaller screen';
+  const child = page.locator('.card strong').filter({ hasText: rowTitle });
+  const edge = page.locator('.react-flow__edge-path');
   const button = (name: string) => page.getByRole('button', { name, exact: true });
 
   async function run(check: () => Promise<void>) {
@@ -42,7 +45,17 @@ try {
       await page.getByLabel('Title', { exact: true }).fill(title);
       await button('Save name').click();
       await card.getByText(title).waitFor();
+      await card.getByText('Add subtask').click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByLabel('Title', { exact: true }).fill(rowTitle);
+      await dialog.getByRole('button', { name: 'Add subtask' }).click();
+      await card.getByRole('checkbox', { name: rowTitle }).click();
+      await card.getByText('1/1').waitFor();
+      await card.getByTitle('Promote to child task').click();
+      await child.waitFor();
+      await edge.waitFor({ state: 'attached' });
       await card.getByTitle('Fold', { exact: true }).click();
+      await child.waitFor({ state: 'detached' });
       await card.getByTitle('Unfold').waitFor();
       await button('Add item').click();
       await button('task').click();
@@ -53,9 +66,18 @@ try {
     await run(async () => {
       await page.getByText('Check persistence', { exact: true }).waitFor();
       await card.getByTitle('Unfold').waitFor();
+      assert.equal(await child.count(), 0);
+      await card.getByTitle('Unfold').click();
+      await child.waitFor();
+      await edge.waitFor({ state: 'attached' });
+      await card.getByTitle(/Open child/).click();
+      await page.getByRole('dialog').getByText('Completed').waitFor();
+      await button('Close').click();
       await button('v2 release planning').click();
       await card.getByTitle('Remove bookmark').waitFor();
       await card.getByTitle('Fold', { exact: true }).waitFor();
+      assert.equal(await child.count(), 0);
+      assert.equal(await edge.count(), 0);
       assert.equal(await card.getByText(title).count(), 1);
       assert.equal(await page.getByText('Check persistence', { exact: true }).count(), 0);
     });
