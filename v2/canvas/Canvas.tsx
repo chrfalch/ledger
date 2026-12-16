@@ -2,7 +2,7 @@ import {
   Background, BaseEdge, getSmoothStepPath, Handle, MarkerType, Position as Side, ReactFlow,
   useReactFlow, useViewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
-import { useMemo, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { Position, SpaceView } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { prerequisite, promoteRow, update, uuid } from './api';
@@ -53,9 +53,13 @@ function Subtasks({ rows = [], placement, item, busy, editRow, visit, save, titl
 function Card({ data }: NodeProps<CardNode>) {
   const { item, placement, open, save, busy, rows = [] } = data;
   const { folded, bookmarked } = placement;
+  const done = rows.filter(row => row.completed).length;
+  const needs = data.dependencyIds?.length ?? 0;
+  const state = item.kind === 'idea' ? 'idea' : done && done === rows.length
+    ? 'complete' : done ? 'partial' : 'planned';
   const bookmark = bookmarked ? 'Remove bookmark' : 'Bookmark';
   return (
-    <article className={`card ${item.kind} ${folded ? 'folded' : ''}`}>
+    <article className={`card ${state} ${item.kind} ${folded ? 'folded' : ''}`}>
       <Handle id="parent" type="target" position={Side.Top} isConnectable={false} />
       <Handle id="children" type="source" position={Side.Bottom} isConnectable={false} />
       {item.kind === 'task' && <>
@@ -65,14 +69,16 @@ function Card({ data }: NodeProps<CardNode>) {
           title="Drag to the left port of a task that waits for this one">→</Handle>
       </>}
       <button id={'card-' + item.id} className="content" disabled={busy} onClick={() => open(item.id)} title={item.title}>
-        <span className="kind"><Icon name={item.kind} />{!folded && item.kind}
-          {!folded && item.completed && ' · Done'}
-          {rows.length > 0 && <span className="progress" title="Subtasks completed">
-            {rows.filter(row => row.completed).length}/{rows.length}
-          </span>}
-        </span>
-        <strong>{item.title}</strong>
         {!folded && <code>{item.id}</code>}
+        <strong>{item.title}</strong>
+        <span className="chips">
+          {rows.length > 0 && <span className="chip progress" title="Subtasks completed">{done}/{rows.length} checked</span>}
+          {!folded && needs > 0 && <span className="chip needs"
+            title={data.dependencyIds!.map(id => data.titles.get(id)).join(', ')}>
+            {needs} prereq{needs === 1 ? '' : 's'}
+          </span>}
+          {!folded && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
+        </span>
       </button>
       {!folded && item.kind === 'task' && <Subtasks {...data} />}
       <div className="card-actions nodrag">
@@ -95,16 +101,41 @@ function DependencyEdge(props: EdgeProps<Edge<{ above: number }>>) {
   return <BaseEdge path={path} markerEnd={props.markerEnd} />;
 }
 
-const edgeTypes = { dependency: DependencyEdge };
+function RoutedEdge({ data, markerEnd }: EdgeProps) {
+  return <BaseEdge path={String(data?.path)} markerEnd={markerEnd} />;
+}
 
-function Zoom() {
+const edgeTypes = { dependency: DependencyEdge, routed: RoutedEdge };
+
+function Zoom({ auto, toggle, failed }: { auto: boolean; toggle: () => void; failed: boolean }) {
   const { zoom } = useViewport();
-  const { zoomIn, zoomOut, fitView } = useReactFlow();
+  const { zoomIn, zoomOut, fitView, getViewport, setViewport } = useReactFlow();
+  const controls = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const flow = controls.current?.closest<HTMLElement>('.react-flow');
+    if (!flow) return;
+    const pan = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) return;
+      if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
+      const distance = event.deltaX;
+      const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? flow.clientWidth : 1;
+      event.preventDefault();
+      event.stopPropagation();
+      const viewport = getViewport();
+      void setViewport({ ...viewport, x: viewport.x - distance * scale });
+    };
+    flow.addEventListener('wheel', pan, { passive: false, capture: true });
+    return () => flow.removeEventListener('wheel', pan, true);
+  }, [getViewport, setViewport]);
   return (
-    <div className="zoom" role="group" aria-label="Canvas zoom">
+    <div ref={controls} className="zoom" role="group" aria-label="Canvas zoom">
       <button title="Zoom out" onClick={() => zoomOut()}><Icon name="minus" /></button>
       <output>{Math.round(zoom * 100)}%</output>
       <button title="Zoom in" onClick={() => zoomIn()}><Icon name="add" /></button>
+      <button className="arrange" aria-pressed={auto} onClick={toggle}
+        title={auto ? 'Return to saved positions to drag cards' : 'Arrange by prerequisites and parent links'}>
+        {auto ? 'Manual layout' : failed ? 'Retry layout' : 'Auto layout'}
+      </button>
       <button title="Fit to view" onClick={() => fitView(fit)}><Icon name="fit" /></button>
     </div>
   );
@@ -119,11 +150,35 @@ export function Canvas({ entries, focusId, jump, setGesturing, ...actions }: Act
   const [drag, setDrag] = useState<{ id: string; position: Position }>();
   const [compact] = useState(() => matchMedia('(max-width: 680px)').matches);
   const cards = useMemo(() => layout(entries, compact), [entries, compact]);
+  const preference = 'ledger.canvas.layered.' + entries[0].placement.spaceId;
+  const [auto, setAuto] = useState(() => {
+    try { return localStorage.getItem(preference) === 'true'; } catch { return false; }
+  });
+  const [failed, setFailed] = useState(false);
+  function toggle() {
+    setFailed(false);
+    setAuto(!auto);
+    try { localStorage.setItem(preference, String(!auto)); } catch { /* Session only. */ }
+  }
+  const [drawing, setDrawing] = useState<Awaited<ReturnType<typeof import('./layered').layered>>>();
+  const geometry = auto ? JSON.stringify(cards.map(({ entry: { item, dependencyIds }, height }) =>
+    ({ id: item.id, height, parent: item.parentId, dependencies: dependencyIds }))) : '';
+  useEffect(() => {
+    if (!geometry) { setDrawing(undefined); return; }
+    let cancelled = false;
+    void import('./layered').then(({ layered }) => layered(JSON.parse(geometry))).then(result => {
+      if (!cancelled) setDrawing(result);
+    }).catch(() => {
+      if (!cancelled) { setAuto(false); setFailed(true); }
+    });
+    return () => { cancelled = true; };
+  }, [geometry]);
+  const arranged = auto ? drawing : undefined;
   const titles = useMemo(() => new Map(entries.map(({ item }) => [item.id, item.title])), [entries]);
   const nodes: CardNode[] = cards.map(({ entry, position, height }) => ({
     id: entry.item.id, type: 'card', data: { ...entry, ...actions, titles },
     width, height,
-    position: drag?.id === entry.item.id ? drag.position : position,
+    position: drag?.id === entry.item.id ? drag.position : arranged?.positions.get(entry.item.id) ?? position,
     zIndex: drag?.id === entry.item.id ? 1 : 0,
   }));
   const visible = new Map(nodes.map(node => [node.id, node]));
@@ -145,19 +200,28 @@ export function Canvas({ entries, focusId, jump, setGesturing, ...actions }: Act
     }
   }
 
+  if (auto && !drawing) return <div className="empty" role="status">Arranging tasks…</div>;
+  if (arranged) for (const edge of edges) {
+    const path = arranged.paths.get(edge.id);
+    if (path) {
+      edge.type = 'routed';
+      edge.data = { path };
+    }
+  }
+
   // Start at a readable scale on phones. Fit to view still shows every card.
   const nearby = nodes.filter(({ position }) =>
     Math.abs(position.x - cards[0].position.x) < 40 && Math.abs(position.y - cards[0].position.y) <= 340);
   const initial = compact ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : fit;
   return (
-    <ReactFlow<CardNode> nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={initial}
+    <ReactFlow<CardNode> key={auto ? 'auto' : 'manual'} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={initial}
       onInit={flow => {
         jump.current = id => {
           const node = flow.getNode(id);
           if (node) void flow.setCenter(node.position.x + width / 2, node.position.y + node.height! / 2, { zoom: 1 });
         };
       }}
-      nodesDraggable={!actions.busy} nodesFocusable={false} nodesConnectable={!actions.busy}
+      nodesDraggable={!auto && !actions.busy} nodesFocusable={false} nodesConnectable={!actions.busy}
       edgeTypes={edgeTypes} connectOnClick={false}
       onMoveStart={() => setGesturing(true)} onMoveEnd={() => setGesturing(false)}
       onConnectStart={() => setGesturing(true)} onConnectEnd={() => setGesturing(false)}
@@ -182,7 +246,7 @@ export function Canvas({ entries, focusId, jump, setGesturing, ...actions }: Act
         setDrag(undefined);
       }}>
       <Background gap={20} size={1} color="var(--dots)" />
-      <Zoom />
+      <Zoom auto={auto} toggle={toggle} failed={failed} />
     </ReactFlow>
   );
 }

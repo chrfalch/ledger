@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { FixtureCommand } from '../server/commands.js';
 import { load, Rejected, send } from './api';
+import { ThemeSwitch } from '../../web/src/theme.tsx';
 import { Activity } from './Activity';
 import { Canvas } from './Canvas';
 import { Icon } from './icons';
@@ -136,6 +137,7 @@ function App() {
             <path d="M8 6v15h13M13 6v10h8" fill="none" stroke="white" strokeWidth="2.5" />
           </svg>
           Ledger
+          <ThemeSwitch />
         </div>
         <section>
           <div className="section-title">

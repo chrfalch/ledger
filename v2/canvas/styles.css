@@ -1,5 +1,6 @@
 :root {
   color-scheme: light dark;
+  --border-strong: light-dark(#b9bec8, #454b57);
   --bg: light-dark(#f5f6f8, #0e1014);
   --dots: light-dark(#d3d7e0, #30343e);
   --surface: light-dark(#fff, #181b21);
@@ -128,11 +129,14 @@ header {
 .zoom button:last-child { margin-left: 6px; position: relative; }
 .zoom button:last-child::before { content: ''; position: absolute; left: -4px; height: 20px; border-left: 1px solid var(--border); }
 
+.card.task { --kind: light-dark(#0f766e, #2dd4bf); }
+.card.partial { --kind: light-dark(#4f46e5, #a5b4fc); }
+.card.complete { --kind: light-dark(#15803d, #4ade80); box-shadow: none; }
 .card {
   position: relative;
   height: 100%;
-  background: color-mix(in srgb, var(--kind) 4%, var(--surface));
-  border: 1px solid color-mix(in srgb, var(--kind) 36%, var(--border));
+  background: light-dark(color-mix(in srgb, var(--kind) 11%, var(--surface)), color-mix(in srgb, var(--kind) 17%, var(--surface)));
+  border: 1px solid color-mix(in srgb, var(--kind) 65%, var(--border-strong));
   border-radius: 12px;
   box-shadow: var(--shadow);
 }
@@ -147,7 +151,7 @@ header {
   flex-direction: column;
   align-items: start;
   justify-content: start;
-  gap: 11px;
+  gap: 8px;
   cursor: grab;
   text-align: left;
   white-space: normal;
@@ -156,16 +160,22 @@ header {
 .card-actions { display: flex; position: absolute; top: 7px; right: 7px; }
 .card-actions svg { color: currentColor; }
 .card-actions button[aria-pressed=true] svg { color: var(--kind); fill: currentColor; }
-.kind {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--kind);
-  text-transform: uppercase;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+.theme-switch { margin-left: auto; }
+.chips { display: flex; align-items: center; gap: 5px; margin-top: auto; max-width: 100%; }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px;
+  border-radius: 999px; border: 1px solid var(--border-strong); font-size: 10.5px;
+  white-space: nowrap; color: var(--muted); background: var(--surface);
 }
+.chip.kind, .chip.needs { background: var(--kind); color: light-dark(white, #0e1014); border-color: transparent; font-weight: 600; }
+.chip.kind svg { color: inherit; width: 12px; height: 12px; }
+.chip.needs { background: light-dark(#1d4ed8, #93c5fd); }
+.folded .chips { margin: 0 0 0 auto; }
+.folded .chip { font-size: 10px; padding-inline: 4px; }
+.card.complete { background: light-dark(#eef0f3, #121419); }
+.card.complete strong { color: light-dark(#4b5563, #b4bac4); }
 .card strong { font-size: 15px; line-height: 1.35; font-weight: 650; letter-spacing: -0.01em; }
 .card:not(.folded) strong {
   display: -webkit-box;
@@ -174,7 +184,7 @@ header {
   overflow-wrap: anywhere;
   overflow: hidden;
 }
-.card code { font: 11.5px ui-monospace, monospace; color: var(--muted); max-width: 100%; margin-top: auto; }
+.card code { font: 700 13px ui-monospace, monospace; color: color-mix(in srgb, var(--kind) 45%, var(--text)); max-width: calc(100% - 62px); }
 .folded .content, .folded .content:hover:enabled { height: 100%; flex-direction: row; align-items: center; padding-right: 74px; }
 .folded .card-actions { top: 9px; }
 .folded strong { font-size: 13px; }
@@ -370,3 +380,8 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
   .activity { width: 100%; border: 0; box-shadow: none; }
   .activity-body { padding-bottom: max(18px, env(safe-area-inset-bottom)); }
 }
+.zoom .arrange { width: auto; padding: 0 9px; font-size: 12px; white-space: nowrap; }
+.zoom .arrange[aria-pressed=true] { color: var(--accent); background: var(--muted-bg); }
+
+.react-flow__node:not(.draggable) .card .content { cursor: pointer; }
+.react-flow { overscroll-behavior-x: contain; }

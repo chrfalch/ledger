@@ -114,3 +114,17 @@ v1 route intact. This mode checks the forwarded host, login and browser
 origin. It trusts the local host because local processes can supply the
 same headers. Use only sample plans. Disable the Serve route before
 releasing the loopback port to another application.
+
+## Layout and navigation
+
+Choose **Auto layout** beside the zoom controls for a top-down ELK drawing
+of visible cards, parent links and prerequisites. **Manual layout** restores
+the saved positions and enables dragging. The choice stays in this browser
+per space. Scroll horizontally to pan and vertically to zoom. Use the theme
+switch beside Ledger to cycle through System, Light and Dark.
+
+Card chips show the item kind, checked rows and visible prerequisites.
+Teal marks a task with no checked rows, indigo marks partial checklist
+progress, and muted cards with green accents have every row checked.
+Ideas are violet. These are planning cues only. A checked row records a
+manual flag and does not confirm delivery, a merge or an agent run.
