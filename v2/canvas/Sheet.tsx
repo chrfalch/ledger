@@ -3,6 +3,7 @@ import type { FixtureCommand } from '../server/commands.js';
 import type { Item, SpaceView } from '../core/planning.js';
 import { visibleTaskIds } from '../core/visibility.js';
 import { loadHistory, newItem, prerequisite, uuid, type ItemHistoryEntry } from './api';
+import { PlacementPreview } from './PlacementPreview';
 import { Icon } from './icons';
 
 export type Panel = { type: 'add' | 'create-space' | 'rename-space' }
@@ -248,6 +249,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
         </form>
         {!editingRow && item && placement && space && <>
           <CopyForT3 key={item.revision} spaceId={space.id} item={item} />
+          {item.kind === 'task' && <PlacementPreview id={item.id} />}
           {item.kind === 'task' && <Prerequisites entry={entry!} entries={view!.entries} disabled={disabled} save={save} />}
           <dl>
             {item.completed !== undefined && <><dt>Progress</dt><dd>{item.completed ? 'Completed' : 'Open'}</dd></>}

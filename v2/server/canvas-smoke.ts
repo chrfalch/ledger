@@ -429,6 +429,34 @@ try {
       await page.clock.fastForward(5000);
       await resumed;
       assert.equal(fleetReads, before);
+
+      const lastSeen = await page.evaluate(() => Date.now());
+      const common = { lastSeen, runningTasks: 0, subscriptionRemaining: 60 };
+      await writeFile(fleetFile, JSON.stringify({
+        machines: [
+          { ...common, id: 'desk', capabilities: ['codex.quota', 'runtime.node26'] },
+          { ...common, id: 'lab', runningTasks: 1, capabilities: ['codex.quota', 'repo.org.app', 'tool.xcode'] },
+        ], events: [],
+      }));
+      const preview = page.locator('.task-placement');
+      const openPreview = async () => {
+        await button('Fit to view').click();
+        await card.locator('.content').click();
+        await preview.locator('summary').click();
+        await preview.getByLabel('Local checkout').waitFor();
+      };
+      await openPreview();
+      assert.equal(await preview.locator('strong').innerText(), 'desk');
+      await preview.getByLabel('Local checkout').selectOption('repo.org.app');
+      await preview.getByLabel('Require Xcode').check();
+      assert.equal(await preview.locator('strong').innerText(), 'lab');
+      await preview.getByLabel('Node runtime').selectOption('runtime.node26');
+      assert.equal(await preview.locator('strong').innerText(), 'No suggestion yet');
+      await button('Close').click();
+      await openPreview();
+      assert.equal(await preview.getByLabel('Local checkout').inputValue(), 'repo.org.app');
+      assert.ok(await preview.getByLabel('Require Xcode').isChecked());
+      await button('Close').click();
     });
     assert.equal(staleViews, 1);
     assert.deepEqual(rejections, [400, 409]);

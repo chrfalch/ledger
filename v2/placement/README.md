@@ -55,3 +55,23 @@ This preview is for a generic Codex task. It cannot establish repository
 access, runtime support, available slots or the target account. It never
 reserves capacity or triggers execution. The v1 comparison above remains
 separate from this live preview.
+
+## Per-task preview
+
+Open a task's details and expand **Where to run this task · Codex**.
+Choose a local checkout, the worker's Node major version and optionally
+Xcode. Each selected requirement must appear in the same fresh report.
+A saved requirement remains selected even when no machine reports it.
+These preferences live in browser storage keyed by task ID, across spaces
+on that origin. They do not edit the shared plan or authorize execution.
+
+For the metrics-enabled reporter and hub, set `LEDGER_CHECKOUTS` to a JSON
+object mapping lowercase GitHub owner/repository names to absolute local
+checkout paths. Example: `{"org/app":"/work/app"}`. An empty object opts
+into toolchain evidence alone. Each report checks up to 12 configured
+checkout roots, origin identity and a local HEAD commit. Owner and repo
+components accept letters, digits, underscores and hyphens. The encoded
+label must fit 48 characters. Only matching names are published. No file
+contents, paths or remote URLs are sent. Node identifies the reporter
+runtime. Xcode means xcodebuild returned a version. Other installed Node
+versions, SDK readiness, clean worktrees and forge permissions are unverified.

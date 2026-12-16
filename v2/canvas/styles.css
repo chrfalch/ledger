@@ -409,3 +409,10 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 }
 .machines .machine-advice h3 { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
 .machine-advice strong { font-size: 17px; color: var(--accent); }
+.task-placement summary { cursor: pointer; font-weight: 650; }
+.placement-options { margin-top: 14px; }
+.placement-options select { width: 100%; }
+.placement-options .tool-option { display: flex; align-items: center; }
+.placement-options .machine-advice { margin: 0; overflow-wrap: anywhere; }
+.placement-options p { font-size: 12px; }
+.placement-options .machine-advice p { margin-top: 6px; }

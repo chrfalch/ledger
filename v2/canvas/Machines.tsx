@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Fleet } from '../server/fleet.js';
-import { advise, freshness } from '../placement/advice.js';
+import { advise, capabilityName, freshness } from '../placement/advice.js';
 import { loadFleet } from './api';
 import { Icon } from './icons';
 
@@ -13,7 +13,7 @@ function age(ms: number) {
   return Math.floor(seconds / 86400) + 'd ago';
 }
 
-export function Machines({ close }: { close: () => void }) {
+export function useFleet() {
   const [feed, setFeed] = useState<{ fleet: Fleet; now: number } | 'error'>();
   useEffect(() => {
     const controller = new AbortController();
@@ -37,6 +37,11 @@ export function Machines({ close }: { close: () => void }) {
     };
   }, []);
 
+  return feed;
+}
+
+export function Machines({ close }: { close: () => void }) {
+  const feed = useFleet();
   return <aside className="drawer machines" aria-labelledby="machines-heading"
     onKeyDown={event => { if (event.key === 'Escape') close(); }}>
     <header>
@@ -78,8 +83,7 @@ function Snapshot({ fleet: { machines, events }, now }: { fleet: Fleet; now: num
               {status === 'stale' ? 'Stale · ' : current ? 'Reporting · ' : ''}{age(elapsed)}
             </span>
           </div>
-          <p>{capabilities.length ? capabilities.map(c => c === 'neon.completed.24h' ? 'Neon completed a run in the last 24h' :
-            c === 'codex.quota' ? 'Codex CLI' : c).join(' · ') : 'No capabilities reported'}</p>
+          <p>{capabilities.length ? capabilities.map(capabilityName).join(' · ') : 'No capabilities reported'}</p>
           <div className="machine-metrics">
             <span>Active T3 runs <b>{current && runningTasks !== null ? runningTasks : 'Unknown'}</b></span>
             <span>Codex quota left <b>{!current || subscriptionRemaining === null ? 'Unknown' : subscriptionRemaining + '%'}</b></span>

@@ -23,3 +23,15 @@ test('missing evidence, empty quota and stale or future sightings cannot win', (
   assert.deepEqual(advise([], now).picks, []);
   assert.deepEqual(advise([a], now + 60000).picks, ['a']);
 });
+
+test('check all task requirements before comparing load and quota', () => {
+  const required = ['repo.org.app', 'runtime.node26', 'tool.xcode'];
+  const matched = { ...b, capabilities: [...b.capabilities, ...required] };
+  const result = advise([a, matched], now, required);
+  assert.deepEqual(result.picks, ['b']);
+  assert.equal(result.rows[0].reason, 'Unverified: org/app, Node 26, Xcode');
+  for (const missing of required) {
+    const partial = { ...matched, capabilities: matched.capabilities.filter(c => c !== missing) };
+    assert.deepEqual(advise([partial], now, required).picks, []);
+  }
+});
