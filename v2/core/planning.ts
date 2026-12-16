@@ -1,3 +1,4 @@
+import { closeSync, openSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 export type Item = { id: string; kind: 'idea' | 'task'; title: string; revision: number };
@@ -7,37 +8,65 @@ export type Command = { operation: string; id: string } & (
   | { action: 'promote'; revision: number }
 );
 
-function validate(command: Command) {
+function canonical(input: Command): Command {
+  const { operation, id, action } = input;
+  let command: Command;
+  switch (action) {
+    case 'create': command = { operation, id, action, kind: input.kind, title: input.title }; break;
+    case 'rename': command = { operation, id, action, revision: input.revision, title: input.title }; break;
+    case 'promote': command = { operation, id, action, revision: input.revision }; break;
+    default: throw Error('Invalid action');
+  }
+  if (Object.keys(input).some(key => !Object.hasOwn(command, key))) throw Error('Unexpected field');
   for (const value of [command.operation, command.id]) {
     if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(value)) throw Error('Invalid ID');
   }
   if (command.action !== 'promote' && (typeof command.title !== 'string' ||
-      !command.title.trim() || command.title.includes('\0'))) throw Error('Invalid title');
+      !command.title.trim() || /[\uD800-\uDFFF]/u.test(command.title) || command.title.includes('\0'))) throw Error('Invalid title');
   if (command.action === 'create') {
     if (command.kind !== 'idea' && command.kind !== 'task') throw Error('Invalid kind');
-  } else if (command.action !== 'rename' && command.action !== 'promote') {
-    throw Error('Invalid action');
+
   } else if (!Number.isSafeInteger(command.revision) || command.revision < 1) {
     throw Error('Invalid revision');
   }
+  return command;
 }
 
 // Synthetic planning fixtures only. No binding to the installed Ledger home.
 export class PlanningStore {
   readonly #db: DatabaseSync;
 
-  constructor(file = ':memory:') {
+  static create(file: string) {
+    closeSync(openSync(file, 'wx', 0o600));
+    return new PlanningStore(file, true);
+  }
+
+  static open(file: string) {
+    const probe = new DatabaseSync(file, { readOnly: true });
+    try {
+      PlanningStore.#verify(probe);
+    } finally {
+      probe.close();
+    }
+    return new PlanningStore(file, false);
+  }
+
+  static memory() { return new PlanningStore(':memory:', true); }
+
+  static #verify(db: DatabaseSync) {
+    if (db.prepare('PRAGMA application_id').get()?.application_id !== 0x4c563250 ||
+        db.prepare('PRAGMA user_version').get()?.user_version !== 1)
+      throw Error('Expected a v2 planning fixture');
+  }
+
+  private constructor(file: string, create: boolean) {
     this.#db = new DatabaseSync(file);
     try {
+      if (!create) {
+        PlanningStore.#verify(this.#db);
+        return;
+      }
       this.#transaction(() => {
-        const schema = this.#db.prepare('SELECT name FROM sqlite_schema LIMIT 1').get();
-        if (schema) {
-          const marker = this.#db.prepare('PRAGMA application_id').get();
-          const version = this.#db.prepare('PRAGMA user_version').get();
-          if (marker?.application_id !== 0x4c563250 || version?.user_version !== 1)
-            throw Error('Expected a v2 planning fixture');
-          return;
-        }
         this.#db.exec(`
           PRAGMA application_id = 0x4c563250;
           PRAGMA user_version = 1;
@@ -70,9 +99,9 @@ export class PlanningStore {
     }
   }
 
-  apply(command: Command): Item {
-    validate(command);
-    const request = JSON.stringify(command, Object.keys(command).sort());
+  apply(input: Command): Item {
+    const command = canonical(input);
+    const request = JSON.stringify(command);
     const { operation, id } = command;
     return this.#transaction(() => {
       const prior = this.#db.prepare('SELECT request, result FROM events WHERE operation=?').get(operation);
