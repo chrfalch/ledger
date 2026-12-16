@@ -5,8 +5,7 @@ import { width } from './layout';
 export type Vertex = { id: string; height: number; parent?: string; dependencies?: string[] };
 const elk = new ELK();
 
-// Match v1's flow direction and route around cards, including long waits
-// across several layers. No coordinates are written to the planning store.
+// Like v1, use ELK for placement and React Flow for the curves.
 export async function layered(vertices: Vertex[]) {
   const edges: ElkExtendedEdge[] = [];
   const ids = new Set(vertices.map(v => v.id));
@@ -21,7 +20,6 @@ export async function layered(vertices: Vertex[]) {
     layoutOptions: {
       'elk.algorithm': 'layered',
       'elk.direction': 'DOWN',
-      'elk.edgeRouting': 'ORTHOGONAL',
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
       'elk.layered.nodePlacement.bk.fixedAlignment': 'BALANCED',
       'elk.spacing.nodeNode': '48',
@@ -33,12 +31,5 @@ export async function layered(vertices: Vertex[]) {
   });
   const positions = new Map<string, Position>();
   for (const node of graph.children ?? []) positions.set(node.id, { x: node.x!, y: node.y! });
-  const paths = new Map<string, string>();
-  for (const edge of graph.edges ?? []) {
-    const section = edge.sections?.[0];
-    if (!section) continue;
-    const points = [section.startPoint, ...section.bendPoints ?? [], section.endPoint];
-    paths.set(edge.id, 'M' + points.map(({ x, y }) => x + ',' + y).join(' L'));
-  }
-  return { positions, paths };
+  return positions;
 }

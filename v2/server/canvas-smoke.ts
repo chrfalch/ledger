@@ -76,6 +76,7 @@ try {
       await card.getByTitle('Promote to child task').click();
       await child.waitFor();
       await edge.waitFor({ state: 'attached' });
+      assert.match((await edge.getAttribute('d'))!, /C/);
       assert.deepEqual(actions.slice(start), ['promote-and-place']);
       const promoted = store.view('canvas')!.entries.find(e => e.item.title === rowTitle)!;
       assert.equal(promoted.item.parentId, 'shared-layout');
@@ -144,6 +145,12 @@ try {
     });
     const keyboard = page.locator('[data-id="keyboard"]');
     const dependency = page.locator('.react-flow__edge.dependency');
+    const tangent = () => dependency.locator('.react-flow__edge-path').evaluate(element => {
+      const path = element as SVGPathElement;
+      const start = path.getPointAtLength(0);
+      const next = path.getPointAtLength(1);
+      return Math.abs(next.x - start.x) > Math.abs(next.y - start.y) ? 'horizontal' : 'vertical';
+    });
     const choose = page.getByLabel('Choose a prerequisite');
     const remove = button(`Remove prerequisite ${title} (shared-layout)`);
     const pair = { taskId: 'keyboard', dependsOn: 'shared-layout' };
@@ -166,6 +173,8 @@ try {
       await dependency.waitFor({ state: 'attached' });
       assert.equal(await dependency.getAttribute('aria-label'), `${store.get('keyboard')!.title} waits for ${title}`);
       assert.ok(await dependency.locator('.react-flow__edge-path').getAttribute('marker-end'));
+      assert.match((await dependency.locator('.react-flow__edge-path').getAttribute('d'))!, /C/);
+      assert.equal(await tangent(), 'horizontal');
       assert.deepEqual(store.getDependency('keyboard', 'shared-layout'), { ...pair, revision: 1 });
       assert.deepEqual(placements(), before);
       await keyboard.getByText('1 prereq').waitFor();
@@ -176,6 +185,8 @@ try {
       await button('Auto layout').click();
       await button('Manual layout').waitFor();
       await dependency.locator('.react-flow__edge-path').waitFor({ state: 'attached' });
+      assert.match((await dependency.locator('.react-flow__edge-path').getAttribute('d'))!, /C/);
+      assert.equal(await tangent(), 'vertical');
       assert.ok((await keyboard.boundingBox())!.y > (await card.boundingBox())!.y);
       const pane = page.locator('.react-flow__pane');
       const box = (await pane.boundingBox())!;

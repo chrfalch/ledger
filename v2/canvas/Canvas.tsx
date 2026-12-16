@@ -1,5 +1,5 @@
 import {
-  Background, BaseEdge, getSmoothStepPath, Handle, MarkerType, Position as Side, ReactFlow,
+  Background, BaseEdge, getBezierPath, Handle, MarkerType, Position as Side, ReactFlow,
   useReactFlow, useViewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
@@ -60,6 +60,10 @@ function Card({ data }: NodeProps<CardNode>) {
   const bookmark = bookmarked ? 'Remove bookmark' : 'Bookmark';
   return (
     <article className={`card ${state} ${item.kind} ${folded ? 'folded' : ''}`}>
+      <Handle id="up" type="source" position={Side.Top} isConnectable={false} />
+      <Handle id="below" type="target" position={Side.Bottom} isConnectable={false} />
+      <Handle id="left" type="source" position={Side.Left} isConnectable={false} />
+      <Handle id="right" type="target" position={Side.Right} isConnectable={false} />
       <Handle id="parent" type="target" position={Side.Top} isConnectable={false} />
       <Handle id="children" type="source" position={Side.Bottom} isConnectable={false} />
       {item.kind === 'task' && <>
@@ -93,19 +97,25 @@ function Card({ data }: NodeProps<CardNode>) {
 
 const nodeTypes = { card: Card };
 
-function DependencyEdge(props: EdgeProps<Edge<{ above: number }>>) {
-  // Route backwards connections above the cards instead of through their titles.
-  const [path] = getSmoothStepPath({
-    ...props, offset: 14, centerY: props.sourceX >= props.targetX ? props.data?.above : undefined,
-  });
-  return <BaseEdge path={path} markerEnd={props.markerEnd} />;
+function Curve({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
+  const [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
+  return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
 }
 
-function RoutedEdge({ data, markerEnd }: EdgeProps) {
-  return <BaseEdge path={String(data?.path)} markerEnd={markerEnd} />;
-}
+const edgeTypes = { dependency: Curve, parent: Curve };
 
-const edgeTypes = { dependency: DependencyEdge, routed: RoutedEdge };
+// Use the facing sides for neighbours. Prefer vertical links across ELK layers.
+function anchors(from: CardNode, to: CardNode) {
+  const dx = to.position.x - from.position.x;
+  const dy = to.position.y - from.position.y;
+  const gapY = dy >= 0 ? dy - from.height! : -dy - to.height!;
+  if (Math.abs(dx) >= width && (gapY < 0 || Math.abs(dx) - width > gapY + width / 2)) {
+    return dx > 0 ? { sourceHandle: 'prerequisite', targetHandle: 'waits' }
+      : { sourceHandle: 'left', targetHandle: 'right' };
+  }
+  return dy >= 0 ? { sourceHandle: 'children', targetHandle: 'parent' }
+    : { sourceHandle: 'up', targetHandle: 'below' };
+}
 
 function Zoom({ auto, toggle, failed }: { auto: boolean; toggle: () => void; failed: boolean }) {
   const { zoom } = useViewport();
@@ -178,37 +188,29 @@ export function Canvas({ entries, focusId, jump, setGesturing, ...actions }: Act
   const nodes: CardNode[] = cards.map(({ entry, position, height }) => ({
     id: entry.item.id, type: 'card', data: { ...entry, ...actions, titles },
     width, height,
-    position: drag?.id === entry.item.id ? drag.position : arranged?.positions.get(entry.item.id) ?? position,
+    position: drag?.id === entry.item.id ? drag.position : arranged?.get(entry.item.id) ?? position,
     zIndex: drag?.id === entry.item.id ? 1 : 0,
   }));
   const visible = new Map(nodes.map(node => [node.id, node]));
   const edges: Edge[] = [];
-  for (const { id, data: { item, dependencyIds }, position } of nodes) {
+  for (const to of nodes) {
+    const { id, data: { item, dependencyIds } } = to;
     if (item.parentId) edges.push({
-      id: `parent:${id}`, source: item.parentId, target: id, sourceHandle: 'children', targetHandle: 'parent',
-      ariaLabel: `${titles.get(item.parentId)} is parent of ${item.title}`, type: 'smoothstep',
+      id: `parent:${id}`, source: item.parentId, target: id, ...anchors(visible.get(item.parentId)!, to),
+      ariaLabel: `${titles.get(item.parentId)} is parent of ${item.title}`, type: 'parent',
     });
     for (const source of dependencyIds ?? []) {
       const from = visible.get(source);
       if (!from) continue;
       edges.push({
-        id: `dependency:${source}:${id}`, source, target: id, sourceHandle: 'prerequisite', targetHandle: 'waits',
+        id: `dependency:${source}:${id}`, source, target: id, ...anchors(from, to),
         type: 'dependency', className: 'dependency', ariaLabel: `${item.title} waits for ${from.data.item.title}`,
-        data: { above: Math.min(from.position.y, position.y) - 20 },
         markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--dependency)', width: 16, height: 16 },
       });
     }
   }
 
   if (auto && !drawing) return <div className="empty" role="status">Arranging tasks…</div>;
-  if (arranged) for (const edge of edges) {
-    const path = arranged.paths.get(edge.id);
-    if (path) {
-      edge.type = 'routed';
-      edge.data = { path };
-    }
-  }
-
   // Start at a readable scale on phones. Fit to view still shows every card.
   const nearby = nodes.filter(({ position }) =>
     Math.abs(position.x - cards[0].position.x) < 40 && Math.abs(position.y - cards[0].position.y) <= 340);
