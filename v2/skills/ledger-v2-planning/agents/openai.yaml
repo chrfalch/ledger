@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ledger v2 Planning"
+  short_description: "Plan subtasks on a local Ledger v2 sample canvas"
+  default_prompt: "Use $ledger-v2-planning to inspect my local sample canvas and suggest a CI subtask."
