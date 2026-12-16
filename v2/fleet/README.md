@@ -28,7 +28,7 @@ JSON to 4096 bytes. Example synthetic report
   Persist the sequence before sending. Never reset it on restart.
 - The last three fields are optional, defaulting to `[]`, `null`, `null`
   on **each** report. Use only synthetic or explicitly opted-in data.
-  Capabilities are up to 16 distinct strings matching `^[a-z][a-z0-9._-]{0,47}$`.
+  Capabilities are up to 16 distinct strings matching `^[A-Za-z][A-Za-z0-9._ -]{0,47}$`.
   Running tasks is null or an integer from 0 to 10000. Subscription remaining
   is null or a finite percentage from 0 to 100. No extra fields.
 - Success is HTTP 200 with JSON `{"machine":"m5-1","sequence":1,"receivedAt":1800000000123}`.
@@ -40,3 +40,60 @@ JSON to 4096 bytes. Example synthetic report
 - Expect 400 for invalid data, 401/403 for authentication, binding, expiry
   or revocation failures, 413 for oversize, 415 for unsupported encoding or
   media type and 503 for storage failure. No enrollment or command endpoint.
+
+## Disposable hub
+
+Use a trusted local directory, Node 26 with built-in SQLite and the repo's
+installed dependencies. The receiver collects nothing on its own. There
+is no task, mailbox, account, remote execution or production integration.
+
+```sh
+npx tsx --test v2/fleet/*.test.ts
+npm run typecheck:v2
+
+umask 077
+d=$(mktemp -d)
+node_modules/.bin/esbuild v2/fleet/main.ts --bundle --platform=node --format=esm --outfile="$d/hub.mjs"
+node "$d/hub.mjs" enroll "$d" m5-1 pilot@example.test 3600 "$d/first.json"
+node "$d/hub.mjs" enroll "$d" m5-2 pilot@example.test 3600 "$d/second.json"
+node "$d/hub.mjs" serve "$d" hub.example.ts.net:8445 7424
+```
+
+Substitute the exact Serve host and permitted login for each installation.
+Enrollment lasts 1–86400 seconds. Each new mode-0600 credential file contains
+`machine`, `installation`, `token` and `expiresAt` (Unix milliseconds). Transfer
+each privately only to its own sender, then remove the hub-side copy.
+Keep the installation IDs printed by enrollment for local revocation.
+Never commit the fixtures, pass tokens on the command line or send credentials
+over plaintext outside loopback. Use a dedicated tailnet-only HTTPS Serve
+mapping to `http://127.0.0.1:7424` and restrict tailnet access to the test
+participants. No public exposure. Serve identity headers can be forged
+locally, so a bearer credential is also mandatory.
+
+Run `node "$d/hub.mjs" revoke "$d" "$installation"` to remove one installation
+while serving. Revoke before replacing even an expired enrollment. Re-enroll
+to get a fresh identity and token. The SQLite database stores only token
+hashes, bindings and the latest report and receipt per machine. Admission
+rechecks expiry and revocation after reading the body. The projection updates
+on receipt and checks for changes every second. Expired and revoked machines
+disappear. A silent machine retains its last sighting, with metrics and
+capabilities cleared after 60 seconds.
+
+## Canvas projection and recovery
+
+Stop the inbox pilot before copying its optional `fleet.json` into the private
+directory. Run one hub writer. Point the existing fixture server's
+`--fleet-file` at `$d/fleet.json`. Startup reads the existing snapshot through
+the canvas validator, keeps its ordered events and rebuilds machines from
+authenticated receipts only. Invalid input stops startup. Publication uses a
+mode-0600 temporary file and same-directory rename, subject to the reader's
+1 MiB limit. Keep the pilot snapshot small enough for both reports.
+
+Restart with the same directory and clock in sync. A failed write after
+SQLite commit can return 503. Retry the same report within its time window.
+The next successful projection or restart repairs the file from SQLite.
+No restart, retry or pilot event advances a sighting. The canvas may retain
+an older snapshot while the writer is down. This assumes an intact local
+database and trusted clocks. After loss or rollback, discard old credentials
+and provision fresh installations in a new directory. Stop the receiver,
+remove the temporary mapping and discard private files after the rehearsal.
