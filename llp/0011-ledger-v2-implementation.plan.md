@@ -90,6 +90,33 @@ higher. Do not release work until the recovery journal covers the pin.
 Record usage for the admitted session and its attempts even if the worker
 later fails. Recheck the remaining budget before authorising more work.
 
+### Two-machine rehearsal for R2
+
+Use M5 Pro 1 for the disposable authority and M5 Pro 2 for the worker
+and an independently stored recovery copy. This tests loss of the hub.
+It cannot establish survival of simultaneous loss of both machines.
+Keep the development board, v1 store and real account credentials out
+of the rehearsal. Use a fresh namespace for each trial.
+
+Prepare four tracks alongside W1a. Run these first with a recording
+adapter that cannot start a process. C2 and W1a remain mandatory before
+enabling shared execution. A simulated pickup never counts as arrival.
+
+| Track | Fault to inject | Evidence to retain |
+| --- | --- | --- |
+| Enrolment and recovery | Revoke an installation, disconnect the encrypted journal, then lose the hub after a confirmed write | Refusal for the old worker, no release during the outage, restored operation and original pin |
+| Account and usage | Change the target binding before pickup, drop an upload reply, then disconnect the worker | Refused mismatch, one count per message, visible missing coverage from a second device |
+| CLI and canvas | Start separately, then race distinct requests for the same task | One reservation, no losing claim, timings and manual steps against B1 and the narrower v1 fix |
+| Interrupted pickup | Stop before pickup and separately lose the launch reply after acceptance | Original operation, authenticated creation and arrival evidence, no second launch |
+| W1a | Delay visibility and present a decoy thread quoting the marker | Verified effective runtime restrictions and unique launch correlation independent of prompt text |
+
+For the live trial use one harmless read-only task in a disposable
+checkout. Record operation, installation, attempt and receipt IDs without
+credentials or transcript content. If provenance is inconclusive, retain
+the claim and show uncertainty. This passes the duplicate-prevention check
+but leaves the milestone open. Require exactly one verified arrival for
+each successful run, including recovery, before advancing to O1.
+
 ## Module boundaries and data
 
 Keep the prototype under `v2/` with its own typecheck and fast test entry.
