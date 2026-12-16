@@ -41,3 +41,17 @@ Both attempts make zero T3 calls. The remote row follows from v1's
 explicit backlog creation, and start recovery need workflow verification in R2.
 
 Run `npm run test:v2` and `npm run typecheck:v2`.
+
+## Live Codex suggestion
+
+The Machines panel runs `advise` on the latest fleet snapshot. A machine
+needs a current heartbeat, a known T3 run count and a positive Codex CLI
+quota reading. Unknown load never counts as idle. Prefer fewer active runs,
+then higher remaining quota. Show all equally ranked machines. Percentages
+may refer to the same subscription and are never summed. Recent Neon
+activity provides no evidence of remaining allowance.
+
+This preview is for a generic Codex task. It cannot establish repository
+access, runtime support, available slots or the target account. It never
+reserves capacity or triggers execution. The v1 comparison above remains
+separate from this live preview.

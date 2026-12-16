@@ -375,7 +375,7 @@ try {
       const now = await page.evaluate(() => Date.now());
       await writeFile(fleetFile, JSON.stringify({
         machines: [
-          { id: 'desk', lastSeen: now, capabilities: ['build', 'test'], runningTasks: 0, subscriptionRemaining: 0 },
+          { id: 'desk', lastSeen: now, capabilities: ['build', 'test', 'codex.quota'], runningTasks: 0, subscriptionRemaining: 0 },
           { id: 'lab', lastSeen: now - 120000, capabilities: [], runningTasks: null, subscriptionRemaining: null },
         ],
         events: [
@@ -385,6 +385,9 @@ try {
       }));
       await page.clock.fastForward(3000);
       await panel.getByText('build · test').waitFor();
+      const advice = panel.getByRole('region', { name: 'Placement suggestion' });
+      await advice.getByText('No suggestion yet').waitFor();
+      await panel.getByText('No Codex quota left').waitFor();
       const machines = panel.locator('ul li');
       assert.match(await machines.first().innerText(), /Active T3 runs 0\s+Codex quota left 0%/);
       assert.match(await machines.last().innerText(), /Stale · 2m ago/);
@@ -398,13 +401,14 @@ try {
       const recovered = await page.evaluate(() => Date.now());
       await writeFile(fleetFile, JSON.stringify({
         machines: [
-          { id: 'desk', lastSeen: recovered, capabilities: ['build'], runningTasks: 2, subscriptionRemaining: 81 },
+          { id: 'desk', lastSeen: recovered, capabilities: ['codex.quota'], runningTasks: 2, subscriptionRemaining: 81 },
           { id: 'lab', lastSeen: recovered + 60000, capabilities: [], runningTasks: 0, subscriptionRemaining: 100 },
         ],
         events: [],
       }));
       await page.clock.fastForward(3000);
       await machines.first().getByText(/Reporting ·/).waitFor();
+      await advice.getByText('desk', { exact: true }).waitFor();
       assert.match(await machines.first().innerText(), /Active T3 runs 2\s+Codex quota left 81%/);
       assert.match(await machines.last().innerText(), /Clock ahead/);
       assert.match(await machines.last().innerText(), /Active T3 runs Unknown\s+Codex quota left Unknown/);
@@ -412,6 +416,7 @@ try {
       await page.clock.fastForward(3000);
       await panel.getByText('Machine feed unavailable. Retrying…').waitFor();
       assert.doesNotMatch(await panel.innerText(), /private|desk/);
+      assert.equal(await advice.count(), 0);
       assert.ok(fleetErrors > 0);
       await rm(fleetFile);
       await page.clock.fastForward(3000);

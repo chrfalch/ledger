@@ -400,3 +400,12 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .machine-line > span.stale { color: var(--danger); }
 .machine-metrics { flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--muted); }
 .machines b { color: var(--text); font-weight: 600; }
+.machine-advice {
+  margin: 12px 0 4px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
+}
+.machines .machine-advice h3 { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
+.machine-advice strong { font-size: 17px; color: var(--accent); }

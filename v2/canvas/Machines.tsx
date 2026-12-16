@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Fleet } from '../server/fleet.js';
+import { advise, freshness } from '../placement/advice.js';
 import { loadFleet } from './api';
 import { Icon } from './icons';
 
@@ -54,20 +55,27 @@ export function Machines({ close }: { close: () => void }) {
 }
 
 function Snapshot({ fleet: { machines, events }, now }: { fleet: Fleet; now: number }) {
+  const advice = advise(machines, now);
   const recent = events.toSorted((a, b) => b.at - a.at).slice(0, 8);
   if (!machines.length && !recent.length) return <p role="status">No machine feed yet.</p>;
   return <>
-    {!machines.length && <p>No machines reported.</p>}
+    {!machines.length ? <p>No machines reported.</p> :
+      <section className="machine-advice" aria-label="Placement suggestion">
+        <h3>Next Codex task</h3>
+        <strong>{advice.picks.join(' or ') || 'No suggestion yet'}</strong>
+        <p>{advice.reason}</p>
+        <p>Preview only · Repository access and runtime requirements unchecked.</p>
+      </section>}
     <ul>
-      {machines.map(({ id, lastSeen, capabilities, runningTasks, subscriptionRemaining }) => {
+      {machines.map(({ id, lastSeen, capabilities, runningTasks, subscriptionRemaining }, index) => {
         const elapsed = now - lastSeen;
-        const stale = elapsed > 60_000;
-        const current = !stale && elapsed >= -1000;
+        const status = freshness(lastSeen, now);
+        const current = status === 'current';
         return <li key={id}>
           <div className="machine-line">
             <strong>{id}</strong>
             <span className={current ? undefined : 'stale'}>
-              {stale ? 'Stale · ' : current ? 'Reporting · ' : ''}{age(elapsed)}
+              {status === 'stale' ? 'Stale · ' : current ? 'Reporting · ' : ''}{age(elapsed)}
             </span>
           </div>
           <p>{capabilities.length ? capabilities.map(c => c === 'neon.completed.24h' ? 'Neon completed a run in the last 24h' :
@@ -76,6 +84,7 @@ function Snapshot({ fleet: { machines, events }, now }: { fleet: Fleet; now: num
             <span>Active T3 runs <b>{current && runningTasks !== null ? runningTasks : 'Unknown'}</b></span>
             <span>Codex quota left <b>{!current || subscriptionRemaining === null ? 'Unknown' : subscriptionRemaining + '%'}</b></span>
           </div>
+          {advice.rows[index].reason && <p>{advice.rows[index].reason}</p>}
         </li>;
       })}
     </ul>
