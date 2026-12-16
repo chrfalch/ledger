@@ -555,3 +555,154 @@ test('the dependency schema guard leaves row-era fixtures untouched', t => {
   assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='dependencies'").get(), undefined);
   assert.equal(db.prepare('SELECT title FROM inline_rows WHERE id=?').get('row-z')?.title, 'Add coverage');
 });
+
+function activitySpace(store: PlanningStore, spaceId: string, ...items: string[]) {
+  store.apply({ action: 'create-space', operation: spaceId, spaceId, title: spaceId });
+  for (const itemId of items) {
+    store.apply({ action: 'add-placement', operation: `place-${spaceId}-${itemId}`, spaceId, itemId, revision: 0 });
+  }
+}
+
+test('activity projects each committed planning action once in recorded order after retries and reopen', t => {
+  const path = file(t);
+  const store = PlanningStore.create(path);
+  const child = promoteRow.childId;
+  const add = { ...addDependency, dependsOn: child };
+  const remove = { ...removeDependency, dependsOn: child };
+  store.apply(create);
+  store.apply({ action: 'rename', operation: 'rename', id: 'one', revision: 1, title: 'Startup' });
+  store.apply({ action: 'promote', operation: 'promote', id: 'one', revision: 2 });
+  store.apply(addRow);
+  store.apply(editRow);
+  store.apply(promoteRow);
+  store.apply({ action: 'rename', operation: 'rename-child', id: child, revision: 1, title: 'Coverage' });
+  task(store, 'consumer');
+  store.apply(add);
+  store.apply(remove);
+  activitySpace(store, 'all', 'one', child, 'consumer');
+  store.apply({ action: 'rename-space', operation: 'rename-space', spaceId: 'all', revision: 1, title: 'All' });
+  store.close();
+
+  const reopened = PlanningStore.open(path);
+  t.after(() => reopened.close());
+  for (const command of [create, addRow, editRow, promoteRow, add, remove]) reopened.apply(command);
+  assert.throws(() => reopened.apply({ ...add, operation: 'stale' }), /Stale/);
+  // A read must work while another connection holds the writer reservation.
+  const writer = new DatabaseSync(path);
+  t.after(() => writer.close());
+  writer.exec('BEGIN IMMEDIATE');
+  const itemId = 'one';
+  const rowId = addRow.rowId;
+  assert.deepEqual(reopened.activity('all'), { entries: [
+    { sequence: 10, action: 'remove-dependency', itemId: 'consumer', revision: 2, dependsOn: child },
+    { sequence: 9, action: 'add-dependency', itemId: 'consumer', revision: 1, dependsOn: child },
+    { sequence: 8, action: 'create', itemId: 'consumer', revision: 1, kind: 'task', title: 'Shared title' },
+    { sequence: 7, action: 'rename', itemId: child, revision: 2, kind: 'task', title: 'Coverage' },
+    { sequence: 6, action: 'promote-row', itemId, revision: 3, rowId, childId: child },
+    { sequence: 5, action: 'edit-row', itemId, revision: 2, rowId, title: editRow.title, completed: true },
+    { sequence: 4, action: 'create-row', itemId, revision: 1, rowId, title: addRow.title, completed: false },
+    { sequence: 3, action: 'promote', itemId, revision: 3, kind: 'task', title: 'Startup' },
+    { sequence: 2, action: 'rename', itemId, revision: 2, kind: 'idea', title: 'Startup' },
+    { sequence: 1, action: 'create', itemId, revision: 1, kind: 'idea', title: create.title },
+  ] });
+});
+
+test('activity pages skip unrelated events and stay stable when newer events arrive', t => {
+  const path = file(t);
+  const store = PlanningStore.create(path);
+  t.after(() => store.close());
+  assert.equal(store.activity('missing'), undefined);
+  activitySpace(store, 'empty');
+  assert.deepEqual(store.activity('empty'), { entries: [] });
+  store.apply(create);
+  activitySpace(store, 'ideas', 'one');
+  const rename = (revision: number) => ({
+    action: 'rename', operation: `rename-${revision}`, id: 'one', title: `Idea ${revision}`, revision,
+  } as const);
+  for (const revision of [1, 2, 3]) {
+    store.apply(rename(revision));
+    task(store, `unplaced-${revision}`);
+  }
+  const original = store.activity('ideas')!.entries;
+  assert.deepEqual(original.map(e => e.revision), [4, 3, 2, 1]);
+  const first = store.activity('ideas', { limit: 2 })!;
+  assert.deepEqual(first, { entries: original.slice(0, 2), nextBefore: original[1].sequence });
+
+  const writer = PlanningStore.open(path);
+  t.after(() => writer.close());
+  writer.apply(rename(4));
+  assert.equal(store.activity('ideas', { limit: 1 })!.entries[0].revision, 5);
+  const query = { before: first.nextBefore, limit: 2 };
+  const last = store.activity('ideas', query);
+  assert.deepEqual(last, { entries: original.slice(2) });
+  assert.deepEqual(store.activity('ideas', query), last);
+  assert.deepEqual(store.activity('ideas', { before: original.at(-1)!.sequence }), { entries: [] });
+  for (const invalid of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => store.activity('ideas', { limit: invalid }), /limit/);
+    assert.throws(() => store.activity('ideas', { before: invalid }), /cursor/);
+  }
+  assert.throws(() => store.activity('ideas', { limit: 101 }), /limit/);
+});
+
+test('activity hides cross-space and removed endpoints including promotion origins and inherited fields', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  store.apply({ ...create, kind: 'task' });
+  store.apply(addRow);
+  store.apply(editRow);
+  activitySpace(store, 'child-only');
+  store.promoteAndPlace(promoteRow, 'child-only', 'private-placement');
+  store.promoteAndPlace(promoteRow, 'child-only', 'private-placement');
+  const child = promoteRow.childId;
+  store.apply({ action: 'rename', operation: 'rename-child', id: child, revision: 1, title: 'Visible' });
+  task(store, 'consumer');
+  store.apply({ ...addDependency, dependsOn: child });
+  store.apply({ ...removeDependency, dependsOn: child });
+  activitySpace(store, 'parents', 'one', 'consumer');
+  activitySpace(store, 'both', 'one', 'consumer', child);
+
+  assert.deepEqual(store.activity('child-only', { limit: 1 }), { entries: [
+    { sequence: 7, action: 'rename', itemId: child, revision: 2, title: 'Visible', kind: 'task' },
+  ] });
+  const parents = store.activity('parents')!;
+  assert.deepEqual(parents.entries.map(e => e.action), ['create', 'edit-row', 'create-row', 'create']);
+  assert.doesNotMatch(JSON.stringify(parents), /coverage-child|https:|link|Visible/);
+  const both = store.activity('both')!;
+  assert.equal(both.entries.length, 8);
+  assert.deepEqual(both.entries.filter(e => e.action === 'promote-row'), [
+    { sequence: 5, action: 'promote-row', itemId: 'one', rowId: addRow.rowId, childId: child, revision: 3 },
+  ]);
+  store.apply({ action: 'remove-placement', operation: 'hide', spaceId: 'both', itemId: child, revision: 1 });
+  assert.deepEqual(store.activity('both'), parents);
+  assert.deepEqual(store.activity('both', { before: both.entries[0].sequence }), parents);
+  store.apply({ action: 'add-placement', operation: 'restore', spaceId: 'both', itemId: child, revision: 2 });
+  assert.deepEqual(store.activity('both'), both);
+});
+
+test('activity rechecks nested folds per page and keeps the folded card visible', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  store.apply({ ...create, kind: 'task' });
+  store.apply(addRow);
+  store.apply(editRow);
+  store.apply(promoteRow);
+  const parentId = promoteRow.childId;
+  store.apply({ ...addRow, operation: 'nested', parentId, rowId: 'nested', title: 'Hidden' });
+  store.apply({ ...promoteRow, operation: 'nested-child', parentId, rowId: 'nested', childId: 'leaf', revision: 1 });
+  task(store, 'consumer');
+  store.apply({ ...addDependency, dependsOn: 'leaf' });
+  store.apply({ action: 'rename', operation: 'rename', id: 'one', title: 'Root', revision: 1 });
+  activitySpace(store, 'tree', 'one', parentId, 'leaf', 'consumer');
+  const expanded = store.activity('tree')!;
+  const first = store.activity('tree', { limit: 1 })!;
+  const layout = {
+    action: 'update-placement', operation: 'fold', spaceId: 'tree', itemId: 'one', revision: 1,
+    folded: true, bookmarked: false, position: null,
+  } as const;
+  store.apply(layout);
+  const folded = store.activity('tree')!;
+  assert.deepEqual(folded.entries.map(e => e.sequence), [9, 7, 3, 2, 1]);
+  assert.deepEqual(store.activity('tree', { before: first.nextBefore, limit: 4 }), { entries: folded.entries.slice(1) });
+  store.apply({ ...layout, operation: 'unfold', revision: 2, folded: false });
+  assert.deepEqual(store.activity('tree'), expanded);
+});

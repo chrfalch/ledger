@@ -58,6 +58,54 @@ Both endpoints must be placed in the space and visible after folding.
 Empty fields are omitted. Hiding an endpoint preserves the stored dependency.
 The loopback API reports cycles without sending the milestone chain to the browser.
 
+## Space activity
+
+`PlanningStore.activity(spaceId, { limit, before })` reads one page of planning
+events, newest first. Omit the options for the latest 50 entries. An unknown
+space returns `undefined`. A known space with no matching events returns
+`{ entries: [] }`.
+
+```ts
+const latest = store.activity('canvas', { limit: 20 });
+if (latest?.nextBefore !== undefined) {
+  const older = store.activity('canvas', { limit: 20, before: latest.nextBefore });
+}
+```
+
+`limit` accepts integers from 1 to 100. `before` is an exclusive positive
+safe integer. Only pages with more visible events include `nextBefore`.
+It is the last returned SQLite event sequence. Appending events or retrying
+a command leaves the older page boundary intact. Sequences are fixture-wide
+and can have gaps. The journal records order only, with no timestamps or actors.
+
+Each `ActivityEntry` carries `sequence`, `action`, `itemId` and the resulting
+`revision` of the item, row or dependency pair that changed.
+
+| Action | Meaning of `itemId` | Additional fields |
+| --- | --- | --- |
+| `create`, `rename`, `promote` | Idea or task | Recorded `kind` and `title` |
+| `create-row`, `edit-row` | Owning task | `rowId`, recorded `title` and `completed` |
+| `promote-row` | Owning task | `rowId` and `childId` |
+| `add-dependency`, `remove-dependency` | Waiting task | `dependsOn` |
+
+Each page uses the space's current placements and folds in one read
+transaction. A folded card remains visible and hides its placed descendants.
+Row creation and edits belong to the visible parent. A promotion appears
+once when both parent and child are visible. Dependency changes also require
+both endpoints, even for a removed pair. A child's own renames can appear
+without its parent and omit all inherited fields.
+
+Shared items bring their earlier history into each space, including changes
+before placement. Removing a placement hides that history. Re-adding it
+restores the history. Refresh from the newest page after visibility changes
+because pages share no snapshot. The query reads the current space view
+on each call and applies the page limit to matching events.
+
+Space and placement commands, operations, raw requests and results, and
+link fields are excluded. Titles are literal planning text. A link-only row
+edit still appears as an edit without its URL. This fixture query provides
+no historical layout reconstruction, execution history, HTTP route or UI.
+
 ## Fixture schema
 
 Create a fresh schema 4 fixture with `PlanningStore.create(path)` and
