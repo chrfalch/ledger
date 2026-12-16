@@ -14,6 +14,59 @@ import './styles.css';
 type Problem = { message: string; retry?: () => void };
 const describe = (error: unknown) => error instanceof Error ? error.message : 'Request failed';
 
+const stateTitle = (state: string) => state[0].toUpperCase() + state.slice(1);
+
+function StatePicker({ value, change, disabled }: {
+  value: StateFilter; change: (next: StateFilter) => void; disabled: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const picker = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const hidden = cardStates.filter(state => !value.includes(state));
+  const summary = !hidden.length ? 'All states' : hidden.length === 1 ? 'Except ' + stateTitle(hidden[0])
+    : value.length === 1 ? stateTitle(value[0]) : value.length + ' of ' + cardStates.length;
+
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: Event) => {
+      if (!picker.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+    };
+  }, [open]);
+
+  function close() {
+    setOpen(false);
+    trigger.current?.focus();
+  }
+
+  return <div className="state-filter" ref={picker} onKeyDown={e => {
+    if (e.key === 'Escape' && open) { e.preventDefault(); close(); }
+  }}>
+    Task state
+    <button className="state-trigger" ref={trigger} disabled={disabled} aria-expanded={open}
+      aria-label={'Task state: ' + summary} onClick={() => setOpen(!open)}>{summary} ▾</button>
+    {open && <fieldset disabled={disabled}>
+      <legend className="sr-only">Visible states</legend>
+      <div>
+        <button onClick={() => change(cardStates)}>Select all</button>
+        <button onClick={() => change([])}>Select none</button>
+      </div>
+      {cardStates.map(state => <label key={state}>
+        <input type="checkbox" checked={value.includes(state)} onChange={e =>
+          change(cardStates.filter(s => s === state ? e.target.checked : value.includes(s)))} />
+        {stateTitle(state)}
+      </label>)}
+    </fieldset>}
+    <button disabled={!hidden.length || disabled} aria-label="Clear task state filter"
+      onClick={() => { change(cardStates); close(); }}>Clear</button>
+  </div>;
+}
+
 function App() {
   const [{ spaces, view, viewTag }, setData] = useState<Awaited<ReturnType<typeof load>>>({
     spaces: [], view: undefined, viewTag: undefined,
@@ -26,8 +79,7 @@ function App() {
   const drawerOpen = activityOpen || machinesOpen;
   const board = useRef<HTMLDivElement>(null);
   const jump = useRef<(id: string) => void>(null);
-  const [filter, setFilter] = useState<StateFilter>('all');
-  const filterSelect = useRef<HTMLSelectElement>(null);
+  const [filter, setFilter] = useState<StateFilter>(cardStates);
   const [focusId, setFocusId] = useState<string>();
   const [busy, setBusy] = useState(true);
   const [gesturing, setGesturing] = useState(false);
@@ -55,7 +107,7 @@ function App() {
       setData(snapshot);
       // Only switch spaces or focus a local creation by remounting React Flow.
       if (focus || snapshot.view?.space.id !== space?.id) {
-        setFilter('all');
+        setFilter(cardStates);
         setFocusId(focus);
       }
       if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
@@ -213,19 +265,7 @@ function App() {
           {space && <button className="primary" disabled={disabled} onClick={() => setPanel({ type: 'add' })}><Icon name="add" />Add item</button>}
         </header>
         {entries.length > 0 && <div className="legend">
-          <div className="state-filter">
-            <label htmlFor="task-state">Task state</label>
-            <select id="task-state" ref={filterSelect} value={filter} disabled={disabled || gesturing || drawerOpen}
-              onChange={event => setFilter(event.target.value as StateFilter)}>
-              <option value="all">All states</option>
-              {cardStates.map(state => <option key={state} value={state}>{state[0].toUpperCase() + state.slice(1)}</option>)}
-            </select>
-            <button disabled={filter === 'all' || disabled || gesturing || drawerOpen}
-              aria-label="Clear task state filter" onClick={() => {
-                setFilter('all');
-                filterSelect.current?.focus();
-              }}>Clear</button>
-          </div>
+          <StatePicker key={space?.id} value={filter} change={setFilter} disabled={disabled || gesturing || drawerOpen} />
           {entries.length - ideas >= 2 && <>
             <span>Parent to child</span>
             <span>Drag prerequisite → waiting task</span>

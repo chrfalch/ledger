@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { publish } from './timeline.js';
 import { Lab } from './coordinator.js';
 import { serveLab } from './server.js';
 import type { Plan, Principal } from './types.js';
@@ -28,7 +29,23 @@ for (const role of ['operator', 'parent', 'worker', 'reader'] as const) {
   credentials.set(randomBytes(32).toString('hex'), { role, installation });
 }
 const { run, operation, revision } = plan;
-const server = await serveLab((who, command) => lab.execute(who, command), credentials, { run, operation, revision });
+const target = process.env.LEDGER_LAB_TIMELINE;
+function refreshTimeline() {
+  if (!target) return;
+  const { directory, space, item } = JSON.parse(target);
+  const history = lab.execute({ role: 'reader', installation: 'projection' },
+    { run, operation, revision, action: 'history' });
+  publish(directory, space, item, history);
+}
+refreshTimeline();
+const server = await serveLab((who, command) => {
+  const result = lab.execute(who, command);
+  // A projection error must never lose a committed one-use permit.
+  if (command.request) {
+    try { refreshTimeline(); } catch { console.error('Canvas timeline stale. Check destination and resume to rebuild.'); }
+  }
+  return result;
+}, credentials, { run, operation, revision });
 const session = join(dir, 'session-' + randomBytes(8).toString('hex'));
 mkdirSync(session);
 for (const [token, { role }] of credentials) {

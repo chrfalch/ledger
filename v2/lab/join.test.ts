@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -28,7 +28,8 @@ test('lab CLI and disposable Git worker deliver to a restarted parent and reader
   writeFileSync(file, JSON.stringify(plan));
   const db = join(dir, 'authority');
   const serve = (...args: string[]) => spawn(process.execPath, ['--import', 'tsx', 'v2/lab/main.ts', ...args],
-    { stdio: ['ignore', 'pipe', 'inherit'] });
+    { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env,
+      LEDGER_LAB_TIMELINE: JSON.stringify({ directory: dir, space: 'demo', item: 'card' }) } });
   let host = serve('init', db, file);
   t.after(() => { host.kill(); rmSync(dir, { recursive: true, force: true }); });
   const session = async () => JSON.parse(String((await once(host.stdout, 'data'))[0])).session as string;
@@ -70,6 +71,14 @@ test('lab CLI and disposable Git worker deliver to a restarted parent and reader
   assert.equal(send('parent', 'review').review?.digest, evidence.digest);
   send('parent', 'decide', { choice: 'accept', digest: evidence.digest, reason: 'Fixture reviewed' });
   const view = send('reader', 'history');
+  const raw = readFileSync(join(dir, 'demo/card.json'), 'utf8');
+  const timeline = JSON.parse(raw);
+  assert.equal(timeline.run, plan.run);
+  assert.equal(timeline.events.length, 8);
+  assert.equal(timeline.events.at(-1).state, 'accepted');
+  assert.equal(timeline.events.at(-2).commit, git('rev-parse', 'HEAD'));
+  assert.ok(!raw.includes(thread));
+  assert.doesNotMatch(raw, /Testing|Fixture reviewed|Passed|account|reason|diff --git/);
   assert.equal(view.state, 'accepted');
   assert.equal(view.events?.length, 8);
   assert.ok(!JSON.stringify(view).includes('diff --git'));

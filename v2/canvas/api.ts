@@ -81,3 +81,8 @@ export function prerequisite(action: 'add-dependency' | 'remove-dependency',
   const revision = revisions && Object.hasOwn(revisions, dependsOn) ? revisions[dependsOn] : 0;
   return { action, operation: uuid(), taskId: task.item.id, dependsOn, revision };
 }
+
+export async function loadExecution(space: string, item: string, signal: AbortSignal) {
+  const path = `/api/spaces/${encodeURIComponent(space)}/items/${encodeURIComponent(item)}/execution`;
+  return (await request<import('../lab/timeline.js').Timeline | null>(path, { signal })).data;
+}

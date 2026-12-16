@@ -21,7 +21,7 @@ type CardNode = Node<Entry & Actions & { titles: Map<string, string> }, 'card'>;
 
 export const cardStates = ['idea', 'planned', 'working', 'review', 'blocked', 'verified'] as const;
 type CardState = typeof cardStates[number];
-export type StateFilter = CardState | 'all';
+export type StateFilter = readonly CardState[];
 
 function cardState({ item, updates }: Entry): CardState {
   if (item.kind === 'idea') return 'idea';
@@ -264,8 +264,8 @@ export function Canvas({ board, entries, filter, focusId, jump, setGesturing, ..
   }
   const titles = useMemo(() => new Map(entries.map(({ item }) => [item.id, item.title])), [entries]);
   // Keep the complete layout so filtering never repositions siblings or loses children.
-  const filtered = filter !== 'all';
-  const matches = filtered ? cards.filter(({ entry }) => cardState(entry) === filter) : cards;
+  const filtered = filter.length !== cardStates.length;
+  const matches = filtered ? cards.filter(({ entry }) => filter.includes(cardState(entry))) : cards;
   const nodes: CardNode[] = matches.map(({ entry, position, height }) => ({
     id: entry.item.id, type: 'card', data: { ...entry, ...actions, titles },
     // Controlled nodes need measured dimensions to retain their handle bounds
@@ -297,7 +297,7 @@ export function Canvas({ board, entries, filter, focusId, jump, setGesturing, ..
 
 
   if (!nodes.length) return <div className="empty" role="status">
-    No visible cards match “{filter}”. Clear the filter to see all cards.
+    {filter.length ? 'No visible cards match the selected states.' : 'No states selected.'} Clear the filter to see all cards.
   </div>;
 
   const hovered = hover && edges.find(edge => edge.id === hover.id);
@@ -306,7 +306,7 @@ export function Canvas({ board, entries, filter, focusId, jump, setGesturing, ..
     Math.abs(position.x - cards[0].position.x) < 40 && Math.abs(position.y - cards[0].position.y) <= 340);
   const initial = compact && !filtered ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : fit;
   return (
-    <ReactFlow<CardNode> key={filter} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={initial}
+    <ReactFlow<CardNode> key={filter.join(',')} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={initial}
       onInit={flow => {
         jump.current = id => {
           const node = flow.getNode(id);

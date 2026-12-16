@@ -223,8 +223,21 @@ test('item history endpoint returns allowlisted revisions for placed items witho
   t.after(() => rm(directory, { recursive: true, force: true }));
   const store = openFixture(directory);
   t.after(() => store.close());
-  const { server, url } = await startFixtureServer(store, directory);
+  const { server, url } = await startFixtureServer(store, directory, 0, undefined, undefined, directory);
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+
+  const file = join(directory, 'canvas/shared-layout.json');
+  const endpoint = url + '/api/spaces/canvas/items/shared-layout/execution';
+  assert.equal(await (await fetch(endpoint)).json(), null);
+  await mkdir(join(directory, 'canvas'));
+  await writeFile(file, JSON.stringify({ run: '12121212-1234-5678-9012-121212121212', token: 'private',
+    events: [{ sequence: 1, at: 10, source: 'worker', action: 'progress', state: 'claimed',
+      label: 'private', reason: 'private', commit: 'private' }] }));
+  const projection = await (await fetch(endpoint)).text();
+  assert.match(projection, /Worker reported progress/);
+  assert.doesNotMatch(projection, /private/);
+  await writeFile(file, '{}');
+  assert.equal((await fetch(endpoint)).status, 503);
 
   // Rename and promote an idea; layout, row, and dependency edits must not appear in item history.
   store.apply({ action: 'rename', operation: 'rename-inbox', id: 'inbox', revision: 1, title: 'Triage inbox notes' });
@@ -278,6 +291,8 @@ test('item history endpoint returns allowlisted revisions for placed items witho
     revision: placed.revision,
   });
   for (const path of [
+    '/api/spaces/canvas/items/private-parent/execution',
+    '/api/spaces/canvas/items/public-child/execution',
     '/api/spaces/canvas/items/private-parent/history',
     '/api/spaces/canvas/items/baseline/history',
     '/api/spaces/canvas/items/public-child/history',

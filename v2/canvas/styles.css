@@ -383,8 +383,18 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
-.state-filter { display: flex; align-items: center; gap: 6px; color: var(--text); }
-.state-filter select { padding: 5px 8px; }
+.state-filter { position: relative; display: flex; align-items: center; gap: 6px; color: var(--text); }
+.state-filter fieldset {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 12;
+  min-width: 204px; max-height: 50dvh; overflow: auto; margin: 0; padding: 6px;
+  border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow);
+}
+.state-filter fieldset div { display: flex; justify-content: space-between; border-bottom: 1px solid var(--border); }
+.state-filter label { display: flex; align-items: center; min-height: 36px; padding: 0 8px; border-radius: 6px; cursor: pointer; }
+.state-filter label:hover { background: var(--muted-bg); }
+.state-filter input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.state-filter .state-trigger { color: var(--text); border: 1px solid var(--border-strong); }
+.state-filter button:disabled { opacity: 0.55; }
 .state-filter button { width: auto; padding: 0 8px; color: var(--accent); }
 .legend span::before { content: ''; width: 22px; border-top: 2px solid var(--accent); }
 .legend span:last-child::before { border-top: 2px dashed var(--dependency); }

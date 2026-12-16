@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
-import { readFile, realpath } from 'node:fs/promises';
+import { open, readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
+import { constants } from 'node:fs';
+import { project } from '../lab/timeline.js';
 import { readFleet } from './fleet.js';
 import { applyFixtureCommand, type FixtureCommand } from './commands.js';
 
@@ -91,7 +93,7 @@ async function serveStatic(path: string, root: string, response: ServerResponse)
 }
 
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
-  serve?: { host: string; login: string }, fleetFile?: string) {
+  serve?: { host: string; login: string }, fleetFile?: string, timelines?: string) {
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
     throw Error('Expected Tailscale Serve hostname with port and login');
   }
@@ -145,6 +147,25 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
           throw new RequestError(409, 'Space view changed');
         }
         return json(response, 200, page);
+      }
+      const execution = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/execution$/.exec(path);
+      if (execution) {
+        const [, spaceId, itemId] = execution;
+        const placement = store.getPlacement(spaceId, itemId);
+        if (!placement || 'removed' in placement) throw new RequestError(404, 'Unknown item');
+        if (!timelines) return json(response, 200, null);
+        try {
+          const file = await open(resolve(timelines, spaceId, itemId + '.json'),
+            constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          try {
+            const stat = await file.stat();
+            if (!stat.isFile() || stat.size > 1024 * 1024) throw Error();
+            return json(response, 200, project(JSON.parse(await file.readFile('utf8'))));
+          } finally { await file.close(); }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return json(response, 200, null);
+          throw new RequestError(503, 'Execution history unavailable');
+        }
       }
       const history = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/history$/.exec(path);
       if (history) {

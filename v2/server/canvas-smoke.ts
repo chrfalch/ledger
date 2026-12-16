@@ -1,6 +1,6 @@
 // Run the built app over HTTP against a disposable database with no API mocks.
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run as plan } from '../client/cli.js';
@@ -43,6 +43,10 @@ try {
   });
   const directory = await mkdtemp(join(tmpdir(), 'ledger-canvas-smoke-'));
   const fleetFile = join(directory, 'fleet.json');
+  const timelines = join(directory, 'timelines');
+  await mkdir(join(timelines, 'release'), { recursive: true });
+  const timeline = join(timelines, 'release/shared-layout.json');
+  await writeFile(timeline, JSON.stringify({ run: '12121212-1234-5678-9012-121212121212', events: [] }));
   let fleetReads = 0;
   page.on('request', request => {
     if (new URL(request.url()).pathname === '/api/fleet') fleetReads++;
@@ -58,7 +62,7 @@ try {
   async function run(check: (store: ReturnType<typeof openFixture>) => Promise<void>) {
     const store = openFixture(directory);
     try {
-      const { server, url } = await startFixtureServer(store, 'v2/canvas/dist', 0, undefined, fleetFile);
+      const { server, url } = await startFixtureServer(store, 'v2/canvas/dist', 0, undefined, fleetFile, timelines);
       try {
         await page.goto(url);
         await check(store);
@@ -126,6 +130,10 @@ try {
       assert.equal(await card.getByText(title).count(), 1);
       assert.equal(await page.getByText('Check persistence', { exact: true }).count(), 0);
       await card.locator('.content').click();
+      await page.getByText('Execution · Approved · 0 events').click();
+      await writeFile(timeline, JSON.stringify({ run: '12121212-1234-5678-9012-121212121212',
+        events: [{ sequence: 1, at: Date.now(), source: 'operator', action: 'preflight', state: 'approved' }] }));
+      await page.getByText('Worker checks confirmed').waitFor();
       await historyRegion.getByText('r2').waitFor();
       await historyRegion.getByText('Verify independent layouts for shared items').waitFor();
       assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r2', 'r1']);

@@ -74,6 +74,7 @@ try {
       }
       return route.fulfill({ json: store.activity(path.split('/').at(-2)!) });
     }
+    if (path.endsWith('/execution')) return route.fulfill({ json: null });
     if (path.startsWith('/api/spaces/')) return route.fulfill({
       headers: { 'X-Ledger-View': 'test-view' }, json: store.view(path.split('/').at(-1)!),
     });
@@ -362,27 +363,34 @@ try {
   await grandchild.waitFor();
   assert.equal(await page.locator('.card').count(), 4);
 
-  const filter = page.getByRole('combobox', { name: 'Task state' });
+  const filter = page.getByRole('button', { name: /^Task state:/ });
+  const picker = page.getByRole('group', { name: 'Visible states' });
+  const stateToggle = (name: string) => picker.getByRole('checkbox', { name, exact: true });
+  async function selectOnly(state: string) {
+    if (await filter.getAttribute('aria-expanded') !== 'true') await filter.click();
+    await button('Select none').click();
+    await stateToggle(state[0].toUpperCase() + state.slice(1)).check();
+  }
   const clearFilter = button('Clear task state filter');
   store.report({ itemId: parentId, spaceId: 'research', revision: 0, agent: 'Neon', stage: 'Review', note: 'Ready' });
   await button('Refresh').click();
   await parent.locator('[data-state="review"]').waitFor();
   const beforeFilter = commands.length;
   const research = store.view('research');
-  await filter.selectOption('planned');
+  await selectOnly('planned');
   await parent.waitFor({ state: 'detached' });
   await grandchild.waitFor();
   await edge.waitFor({ state: 'attached' });
   assert.equal(await page.locator('.card').count(), 3);
   assert.equal(await edge.count(), 1);
   assert.ok(await button('Auto layout').isDisabled());
-  await filter.selectOption('blocked');
+  await selectOnly('blocked');
   await page.getByRole('status').filter({ hasText: 'No visible cards match' }).waitFor();
   assert.equal(await page.locator('.card').count(), 0);
   assert.equal(await edge.count(), 0);
   await clearFilter.click();
   await edge.nth(2).waitFor({ state: 'attached' });
-  assert.equal(await filter.inputValue(), 'all');
+  assert.equal(await filter.getAttribute('aria-label'), 'Task state: All states');
   assert.equal(await page.locator('.card').count(), 4);
   assert.equal(commands.length, beforeFilter);
   assert.deepEqual(store.view('research'), research);
@@ -418,17 +426,29 @@ try {
   await button('State review').click();
   await node('st-blocked').waitFor();
 
+  await filter.click();
+  await stateToggle('Verified').uncheck();
+  await node('st-verified').waitFor({ state: 'detached' });
+  assert.equal(await filter.getAttribute('aria-label'), 'Task state: Except Verified');
+  assert.equal(await page.locator('.card').count(), 6);
+  await stateToggle('Blocked').uncheck();
+  assert.equal(await page.locator('.card').count(), 5);
+  await page.keyboard.press('Escape');
+  assert.equal(await filter.getAttribute('aria-expanded'), 'false');
+  await filter.click();
+  await button('Select all').click();
+  assert.equal(await page.locator('.card').count(), 7);
   for (const state of ['idea', 'working', 'review', 'blocked', 'verified']) {
-    await filter.selectOption(state);
+    await selectOnly(state);
     await node('st-' + state).waitFor();
     assert.equal(await page.locator('.card').count(), 1);
     assert.equal(await edge.count(), 0);
   }
-  await filter.selectOption('planned');
+  await selectOnly('planned');
   await page.locator('[data-id="dependency:st-checked:st-open"]').waitFor({ state: 'attached' });
   assert.equal(await page.locator('.card').count(), 2);
   assert.equal(await edge.count(), 1);
-  await filter.selectOption('all');
+  await clearFilter.click();
   await edge.nth(1).waitFor({ state: 'attached' });
   assert.equal(await page.locator('.card').count(), stateItems.length);
   await hoverLine('[data-id="dependency:st-checked:st-open"]', 'Open planned task waits for Task with checked checklist');
@@ -613,6 +633,10 @@ try {
 
   // Phone viewport (390x844, both themes): folded & unfolded cards fit cleanly with no overflow.
   await page.setViewportSize({ width: 390, height: 844 });
+  await filter.click();
+  const popup = await picker.boundingBox();
+  assert.ok(popup && popup.x >= 0 && popup.x + popup.width <= 390 && popup.y + popup.height <= 844);
+  await page.keyboard.press('Escape');
   await button('Fit to view').click();
   for (const theme of ['light', 'dark'] as const) {
     await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);

@@ -1,0 +1,7 @@
+.execution { font-size: 13px; border-block: 1px solid var(--border); padding: 12px 0; }
+.execution summary { cursor: pointer; font-weight: 600; }
+.execution > small { display: block; margin-top: 8px; }
+.execution ol { margin: 10px 0 0; padding: 0; }
+.execution li { display: grid; grid-template-columns: 9ch 1fr; gap: 10px; padding: 5px 0; }
+.execution time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.execution li small { display: block; text-transform: capitalize; }

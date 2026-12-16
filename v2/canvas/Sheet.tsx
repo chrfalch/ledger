@@ -1,3 +1,4 @@
+import { Execution } from './Execution';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { FixtureCommand } from '../server/commands.js';
 import type { Item, SpaceView } from '../core/planning.js';
@@ -220,6 +221,8 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
             <Icon name="branch" />Parent · {parent.title}
           </button>}
         </div>}
+        {panel.type === 'details' && space && item?.kind === 'task' &&
+          <Execution key={JSON.stringify([space.id, item.id])} spaceId={space.id} itemId={item.id} />}
         {!row && entry?.updates && <section className="reports" aria-label="Progress reports">
           <h4>Progress reports</h4>
           {entry.updates.map(update => <div key={update.revision}>

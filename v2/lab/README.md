@@ -60,3 +60,22 @@ confirm both agents have stopped and reconcile local changes before
 retiring the lab. Preserve the local branch and redacted history. Do not
 restart from a missing or restored database. There is no replication,
 automated termination, automatic T3 launch, publication or merge.
+
+### Optional execution history on the development canvas
+
+Set `LEDGER_LAB_TIMELINE` for both `init` and `resume` to associate one lab run
+with an existing task in a specific space. For example, for a canvas started
+with `--fixture-dir /tmp/demo` use
+
+```sh
+export LEDGER_LAB_TIMELINE='{"directory":"/tmp/demo/timelines","space":"release","item":"shared-layout"}'
+```
+
+The lab replaces the task's latest snapshot on startup and after writes.
+Assign only one active publisher per destination. A failed update leaves
+the last snapshot in place. Resume with the same setting to rebuild it.
+The task sheet refreshes every two seconds while open. The canvas reads
+only the run ID, event sequence, time, role, action, state and delivery commit.
+Labels come from a fixed vocabulary. Reasons, patches, plans, credentials
+and thread IDs stay out of the projection. Removing a placement hides its
+timeline. This display grants no lab access and cannot authorize work.
