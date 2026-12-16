@@ -142,7 +142,7 @@ header {
   background: transparent;
   color: var(--text);
   width: 100%;
-  height: 100%;
+  height: 130px;
   padding: 14px 15px;
   flex-direction: column;
   align-items: start;
@@ -175,7 +175,7 @@ header {
   overflow: hidden;
 }
 .card code { font: 11.5px ui-monospace, monospace; color: var(--muted); max-width: 100%; margin-top: auto; }
-.folded .content, .folded .content:hover:enabled { flex-direction: row; align-items: center; padding-right: 74px; }
+.folded .content, .folded .content:hover:enabled { height: 100%; flex-direction: row; align-items: center; padding-right: 74px; }
 .folded .card-actions { top: 9px; }
 .folded strong { font-size: 13px; }
 
@@ -215,6 +215,7 @@ dd { text-align: right; overflow-wrap: anywhere; }
   color: var(--danger);
   overflow-wrap: anywhere;
 }
+.sheet [role=alert] { position: sticky; top: 0; z-index: 1; }
 [role=alert] span { margin-right: auto; }
 [role=alert] button { color: inherit; }
 
@@ -239,7 +240,6 @@ dd { text-align: right; overflow-wrap: anywhere; }
 
 .surface .react-flow { --xy-edge-stroke: var(--accent); --xy-edge-stroke-width: 2; }
 .card .react-flow__handle { visibility: hidden; }
-.card:not(.folded) .content { height: 130px; }
 .progress { font-variant-numeric: tabular-nums; letter-spacing: 0; }
 .subtasks { margin: 0 9px; box-shadow: 0 -1px var(--border); font-size: 12px; }
 .rows { max-height: 128px; overflow: auto; overscroll-behavior: contain; }
@@ -256,3 +256,37 @@ dd { text-align: right; overflow-wrap: anywhere; }
 .parent svg { vertical-align: middle; }
 .sheet p { overflow-wrap: anywhere; }
 .sheet a { color: var(--accent); }
+
+main { --dependency: light-dark(#a04409, #fbbf77); }
+.legend, .legend span { display: flex; align-items: center; gap: 6px; }
+.legend {
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 7px 16px;
+  color: var(--muted);
+  font-size: 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.legend span::before { content: ''; width: 22px; border-top: 2px solid var(--accent); }
+.legend span:last-child::before { border-top: 2px dashed var(--dependency); }
+.card .port {
+  visibility: visible;
+  display: grid;
+  place-content: center;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--dependency);
+  background: var(--surface);
+  color: var(--surface);
+  font: bold 14px/1 system-ui;
+}
+.card .port.source, .card .port.valid { background: var(--dependency); }
+.card .port:hover, .card .port.valid { box-shadow: 0 0 0 4px color-mix(in srgb, var(--dependency) 20%, transparent); }
+.dependency .react-flow__edge-path { stroke: var(--dependency); stroke-dasharray: 6 4; }
+.react-flow__edge.dependency { cursor: pointer; }
+.prerequisites { border-top: 1px solid var(--border); padding-top: 10px; }
+.prerequisites legend { padding: 0 8px 0 0; font-weight: 650; }
+.prerequisites select { width: 100%; text-overflow: ellipsis; }
+.prerequisite { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
+.prerequisite code { display: block; color: var(--muted); font-size: 11px; }

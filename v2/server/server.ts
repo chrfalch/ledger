@@ -1,7 +1,7 @@
 import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
-import type { Command, PlanningStore } from '../core/planning.js';
+import { PlanningGraphError, type Command, type PlanningStore } from '../core/planning.js';
 
 const loopback = '127.0.0.1';
 const bodyLimit = 16 * 1024;
@@ -108,6 +108,8 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       result = store.apply(command);
     } catch (error) {
       if (!(error instanceof Error) || 'code' in error) throw error;
+      // The validator's witness may include tasks outside the current space.
+      if (error instanceof PlanningGraphError) throw new RequestError(400, 'This change would create a cycle');
       const message = error.message;
       const status = message.startsWith('Unknown ') ? 404 :
         /^(Stale revision|Operation reused|.* already exists)/.test(message) ? 409 : 400;

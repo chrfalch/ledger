@@ -52,9 +52,11 @@ implicit waits. Planning row completion records progress. The fixture has no
 verified terminal completion evidence to release dependency waits.
 
 In `view(spaceId)`, a waiting task entry includes sorted `dependencyIds` for
-its active prerequisites with active placements in the same space. The field
-is omitted when none are visible. Removing a placement hides the link in that
-space while retaining the dependency in the graph.
+active prerequisites and a `dependencyRevisions` map keyed by prerequisite ID
+for both active and removed pairs. Missing keys start at revision zero.
+Both endpoints must be placed in the space and visible after folding.
+Empty fields are omitted. Hiding an endpoint preserves the stored dependency.
+The loopback API reports cycles without sending the milestone chain to the browser.
 
 ## Fixture schema
 

@@ -492,16 +492,21 @@ test('space views show only active dependency targets also placed in the same sp
   place('both', alpha.id);
   store.apply({ ...addDependency, operation: 'add-alpha', dependsOn: alpha.id });
   assert.deepEqual(entry('both', consumer.id)?.dependencyIds, [alpha.id, target.id]);
+  assert.deepEqual(entry('both', consumer.id)?.dependencyRevisions, { alpha: 1, target: 1 });
+  assert.equal(entry('consumer-only', consumer.id)?.dependencyRevisions, undefined);
   assert.equal(entry('consumer-only', consumer.id)?.dependencyIds, undefined);
   assert.equal(entry('target-only', target.id)?.dependencyIds, undefined);
   store.apply({
     operation: 'hide-target', action: 'remove-placement', spaceId: 'both', itemId: target.id, revision: placement.revision,
   });
   assert.deepEqual(entry('both', consumer.id)?.dependencyIds, [alpha.id]);
+  assert.deepEqual(entry('both', consumer.id)?.dependencyRevisions, { alpha: 1 });
   assert.deepEqual(store.getDependency(consumer.id, target.id), added);
   store.apply({ operation: 'show-target', action: 'add-placement', spaceId: 'both', itemId: target.id, revision: 2 });
   store.apply(removeDependency);
   assert.deepEqual(entry('both', consumer.id)?.dependencyIds, [alpha.id]);
+  assert.deepEqual(entry('both', consumer.id)?.dependencyRevisions, { alpha: 1, target: 2 });
+  assert.equal(entry('consumer-only', consumer.id)?.dependencyRevisions, undefined);
   assert.deepEqual(entry('both', consumer.id)?.item, consumer);
 });
 

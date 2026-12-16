@@ -1,6 +1,9 @@
 import { closeSync, openSync } from 'node:fs';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
+import { visibleTaskIds } from './visibility.js';
 import { validateGraph, type DependencyEdge } from '../graph/index.js';
+
+export class PlanningGraphError extends Error {}
 
 export type Item = {
   id: string; kind: 'idea' | 'task'; title: string; revision: number;
@@ -19,7 +22,13 @@ export type Placement = PlacementKey & Layout & { revision: number };
 export type RemovedPlacement = PlacementKey & { revision: number; removed: true };
 export type Dependency = DependencyEdge & { revision: number; removed?: never };
 export type RemovedDependency = DependencyEdge & { revision: number; removed: true };
-type SpaceEntry = { item: Item; placement: Placement; rows?: InlineRow[]; dependencyIds?: string[] };
+type SpaceEntry = {
+  item: Item;
+  placement: Placement;
+  rows?: InlineRow[];
+  dependencyIds?: string[];
+  dependencyRevisions?: Record<string, number>;
+};
 export type SpaceView = { space: Space; entries: SpaceEntry[] };
 
 export type ItemCommand = { operation: string; id: string } & (
@@ -479,7 +488,7 @@ export class PlanningStore {
     const result = validateGraph({ tasks, dependencies });
     if (!result.ok) {
       const issues = [...result.errors.map(error => error.message), ...result.cycles.map(cycle => cycle.summary)];
-      throw Error(`Invalid planning graph. ${issues.join(' ')}`);
+      throw new PlanningGraphError(`Invalid planning graph. ${issues.join(' ')}`);
     }
   }
 
@@ -521,10 +530,10 @@ export class PlanningStore {
              r.title AS rowTitle, r.link, r.completed, r.childId IS NOT NULL AS promoted,
              child.itemId AS childId, parent.itemId AS originParentId,
              origin.id AS originId, origin.link AS originLink, origin.completed AS originCompleted,
-             (SELECT json_group_array(d.dependsOn ORDER BY d.dependsOn)
+             (SELECT json_group_array(json_array(d.dependsOn, d.revision, d.removed) ORDER BY d.dependsOn)
               FROM dependencies d JOIN placements target
                 ON target.spaceId=s.id AND target.itemId=d.dependsOn AND target.removed=0
-              WHERE d.taskId=i.id AND d.removed=0) AS dependencyIds
+              WHERE d.taskId=i.id) AS dependencies
       FROM spaces s
       LEFT JOIN placements p ON p.spaceId=s.id AND p.removed=0
       LEFT JOIN items i ON i.id=p.itemId
@@ -538,19 +547,32 @@ export class PlanningStore {
     if (!first) return undefined;
     const space: Space = { id: spaceId, title: first.spaceTitle as string, revision: first.spaceRevision as number };
     const entries = new Map<string, SpaceEntry>();
+    const dependencies = new Map<string, string>();
     for (const row of rows) {
       if (row.itemId === null) continue;
       const id = row.itemId as string;
       let entry = entries.get(id);
       if (!entry) {
         entry = { item: itemFromRow(row), placement: placementFromRow(row) };
-        const dependencyIds = JSON.parse(row.dependencyIds as string) as string[];
-        if (dependencyIds.length) entry.dependencyIds = dependencyIds;
+        if (row.dependencies !== '[]') dependencies.set(id, row.dependencies as string);
         entries.set(id, entry);
       }
       if (row.rowId !== null) (entry.rows ??= []).push(inlineRowFromRow(row));
     }
-    return { space, entries: [...entries.values()] };
+    const view = { space, entries: [...entries.values()] };
+    const visible = visibleTaskIds(view.entries);
+    for (const [id, json] of dependencies) {
+      if (!visible.has(id)) continue;
+      const entry = entries.get(id)!;
+      const pairs = JSON.parse(json) as [string, number, number][];
+      const scoped = pairs.filter(([target]) => visible.has(target));
+      if (!scoped.length) continue;
+      // Removed pairs still need their last revision for a subsequent add.
+      entry.dependencyRevisions = Object.fromEntries(scoped.map(([target, revision]) => [target, revision]));
+      const active = scoped.filter(([, , removed]) => !removed).map(([target]) => target);
+      if (active.length) entry.dependencyIds = active;
+    }
+    return view;
   }
 
   // Removed placements retain their last revision so re-adds can reject stale writes.

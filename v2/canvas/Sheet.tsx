@@ -1,12 +1,55 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Command, Item, SpaceView } from '../core/planning.js';
-import { newItem, uuid } from './api';
+import { visibleTaskIds } from '../core/visibility.js';
+import { newItem, prerequisite, uuid } from './api';
 import { Icon } from './icons';
 
 export type Panel = { type: 'add' | 'create-space' | 'rename-space' }
   | { type: 'details'; id: string }
   | { type: 'row'; id: string; rowId?: string };
 type Entry = SpaceView['entries'][number];
+
+function Prerequisites({ entry, entries, disabled, save }: {
+  entry: Entry;
+  entries: Entry[];
+  disabled: boolean;
+  save: (commands: Command[]) => void;
+}) {
+  const [choice, setChoice] = useState('');
+  const visible = visibleTaskIds(entries);
+  if (!visible.has(entry.item.id)) return null;
+  const others = entries.filter(e => e.item.id !== entry.item.id && visible.has(e.item.id));
+  const active = (e: Entry) => entry.dependencyIds?.includes(e.item.id);
+  const waitingFor = others.filter(active);
+  const choices = others.filter(e => !active(e));
+  const selected = choices.find(e => e.item.id === choice);
+  return (
+    <fieldset className="prerequisites" disabled={disabled}>
+      <legend>Prerequisites</legend>
+      <p>This task waits for its prerequisites. Edits apply across spaces and keep parent links intact.</p>
+      <div role="status">
+        {waitingFor.length ? waitingFor.map(({ item }) =>
+          <div className="prerequisite" key={item.id}>
+            <span>{item.title}<code>{item.id}</code></span>
+            <button className="danger" aria-label={`Remove prerequisite ${item.title} (${item.id})`}
+              onClick={() => save([prerequisite('remove-dependency', entry, item.id)])}>Remove</button>
+          </div>) : 'No visible prerequisites.'}
+      </div>
+      {choices.length > 0 && <>
+        <label>Choose a prerequisite
+          <select value={selected ? choice : ''} onChange={event => setChoice(event.target.value)}>
+            <option value="" disabled>Select a visible task</option>
+            {choices.map(({ item }) => <option key={item.id} value={item.id}>{item.title} · {item.id}</option>)}
+          </select>
+        </label>
+        <button className="secondary" disabled={!selected} onClick={() => {
+          if (selected) save([prerequisite('add-dependency', entry, selected.item.id)]);
+          setChoice('');
+        }}>Add prerequisite</button>
+      </>}
+    </fieldset>
+  );
+}
 
 export function Sheet({ panel, view, entry, close, disabled, save, notice, visit }: {
   panel: Panel;
@@ -112,6 +155,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
           </fieldset>
         </form>
         {!editingRow && item && placement && space && <>
+          {item.kind === 'task' && <Prerequisites entry={entry!} entries={view!.entries} disabled={disabled} save={save} />}
           <dl>
             {item.completed !== undefined && <><dt>Progress</dt><dd>{item.completed ? 'Completed' : 'Open'}</dd></>}
             {item.link && <><dt>Link</dt><dd><a href={item.link} rel="noreferrer" target="_blank">{item.link}</a></dd></>}
