@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { publicEncrypt, randomBytes, type KeyObject } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Hub } from './hub.js';
@@ -147,8 +147,13 @@ async function dispatch(hub: Hub, actor: string, request: IncomingMessage) {
   throw new RequestError(404, 'Unknown fixture route');
 }
 
+export type Pilot = {
+  port: number; host: string; login: string; recipient: string; key: KeyObject;
+  seen: (actor: string) => void;
+};
+
 // The caller owns the synthetic Hub and enrolls its installations separately.
-export async function startInboxHttpFixture(hub: Hub, installations: readonly string[]) {
+export async function startInboxHttpFixture(hub: Hub, installations: readonly string[], pilot?: Pilot) {
   const credentials = new Map<string, string>();
   const actors = new Map<string, string>();
   for (const installation of installations) {
@@ -159,15 +164,43 @@ export async function startInboxHttpFixture(hub: Hub, installations: readonly st
     actors.set(token, installation);
   }
 
+  const wrapped = pilot && publicEncrypt({ key: pilot.key, oaepHash: 'sha256' },
+    Buffer.from(credentials.get(pilot.recipient)!)).toString('base64');
   const server = createServer({
     maxHeaderSize: 8_192, headersTimeout: 5_000,
     requestTimeout: 10_000, connectionsCheckingInterval: 1_000,
   }, async (request, response) => {
     try {
+      if (pilot) {
+        if (request.headers.host !== pilot.host || request.headers['tailscale-user-login'] !== pilot.login ||
+            request.headers.origin) throw new RequestError(403, 'Invalid pilot origin');
+        if (request.method === 'GET' && request.url === '/board/pair') {
+          return reply(response, 200, { wrapped, installation: pilot.recipient });
+        }
+      }
       const token = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(request.headers.authorization ?? '')?.[1];
       const actor = token && actors.get(token);
       if (!actor) throw new RequestError(401, 'Invalid fixture credential');
-      reply(response, 200, await dispatch(hub, actor, request));
+      if (request.method === 'GET' && request.url === '/board/events') {
+        let first = hub.pendingPage(actor, 0, 1);
+        response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+        const tick = () => {
+          if (!response.write(first.items.length ? 'event: pending\ndata: fetch\n\n' : ': connected\n\n')) response.end();
+        };
+        pilot?.seen(actor);
+        tick();
+        const timer = setInterval(() => {
+          try {
+            first = hub.pendingPage(actor, 0, 1);
+            tick();
+          } catch { response.end(); }
+        }, 2000);
+        response.once('close', () => clearInterval(timer));
+        return;
+      }
+      const result = await dispatch(hub, actor, request);
+      pilot?.seen(actor);
+      reply(response, 200, result);
     } catch (error) {
       if (error instanceof RequestError) reply(response, error.status, { error: error.message });
       else if (error instanceof InboxError) reply(response, inboxStatus[error.kind], { error: error.message });
@@ -178,7 +211,7 @@ export async function startInboxHttpFixture(hub: Hub, installations: readonly st
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, loopback, () => {
+    server.listen(pilot?.port ?? 0, loopback, () => {
       server.off('error', reject);
       resolve();
     });

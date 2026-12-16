@@ -1,4 +1,5 @@
-import { request } from 'node:http';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { checkLabel, type Address, type Grant, type Note, type Receipt, type Status } from './note.js';
 import type { InboxTransport, Page } from './transport.js';
 
@@ -14,8 +15,8 @@ export class InboxHttpClient implements InboxTransport {
   private readonly origin: URL;
 
   constructor(url: string, private readonly installation: string, private readonly credential: string) {
-    if (!/^http:\/\/127\.0\.0\.1:[0-9]+\/?$/.test(url)) {
-      throw new Error('Expected a loopback inbox fixture URL');
+    if (!/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net:[0-9]+\/?$/.test(url) && !/^http:\/\/127\.0\.0\.1:[0-9]+\/?$/.test(url)) {
+      throw new Error('Expected a loopback inbox fixture URL or a Tailscale HTTPS origin');
     }
     this.origin = new URL(url);
     checkLabel(installation);
@@ -26,6 +27,7 @@ export class InboxHttpClient implements InboxTransport {
     if (actor !== this.installation) throw new Error('Wrong client installation');
     const body = value === undefined ? undefined : JSON.stringify(value);
     return new Promise((resolve, reject) => {
+      const request = this.origin.protocol === 'https:' ? httpsRequest : httpRequest;
       const req = request(this.origin, {
         path,
         method: body === undefined ? 'GET' : 'POST',
