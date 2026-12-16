@@ -166,19 +166,10 @@ export function selectionFixture() {
         // Only the original create-row result qualifies, even if the caller
         // knows a newer revision containing somebody else's edits or links.
         if (rowId !== grant.rowId || revision !== 1) deny();
-        const { child } = store.apply({
+        const { child } = store.promoteAndPlace({
           action: 'promote-row', operation: `${grant.namespace}-${operation}`,
           parentId, rowId, revision, childId: grant.childId,
-        });
-        // Separate commits. A retry may be finishing an interrupted placement.
-        authorizeEdit(token, edit);
-        // An existing placement (even a tombstone) can only replay or
-        // conflict at revision zero. Don't reveal later child edits on replay.
-        if (!store.getPlacement(spaceId, child.id) && store.get(child.id)?.revision !== child.revision) deny();
-        store.apply({
-          action: 'add-placement', operation: grant.placementOperation,
-          itemId: child.id, spaceId, revision: 0,
-        });
+        }, spaceId, grant.placementOperation);
         return { childId: child.id, revision: child.revision };
       } catch {
         // Graph and storage errors may name unselected items.

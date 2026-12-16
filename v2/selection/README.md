@@ -70,13 +70,12 @@ operation IDs up front. The store checks canonical inputs and returns the
 original receipt on replay. A second operation cannot create another row or
 child. Replaying a completed promotion never restores a removed placement.
 
-Promotion and placement are separate store commits. An interruption can
-leave a promoted child unplaced. A retry can finish placement while the grant,
-destination and unplaced child are still current. Otherwise the operator
-must inspect the synthetic store. Revocation stops future writes and cannot
-undo a commit. These tests simulate lost replies within one synchronous
-process. They do not prove crash recovery or atomic authorisation across
-concurrent writers.
+The synthetic channel commits promotion and placement in one SQLite
+transaction. A failed placement leaves the original inline row intact.
+Both receipts bind the destination and both operations. Expiry or
+revocation after a lost reply blocks retries while preserving the placed
+child. These tests cover synchronous fixture calls. They do not establish
+durable grants or authorisation across concurrent writers.
 
 ## What S1 still needs
 

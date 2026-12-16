@@ -152,19 +152,20 @@ test('a concurrent private row edit blocks promotion even with a guessed current
 test('lost replies after each commit recover one row, one child and one placement', t => {
   const { store, channel, space, edit, promotionRequest, rows } = setup(t);
   const apply = store.apply.bind(store);
-  const lost = new Set(['create-row', 'promote-row', 'add-placement']);
   t.mock.method(store, 'apply', (command: Command) => {
-    const result = apply(command);
-    if (lost.delete(command.action)) throw Error('Private store detail');
-    return result;
-  });
+    apply(command);
+    throw Error('Lost creation reply');
+  }, { times: 1 });
   assert.throws(promotionRequest, denied);
   const request = promotionRequest();
+  const promote = store.promoteAndPlace.bind(store);
+  t.mock.method(store, 'promoteAndPlace', (...args: Parameters<typeof promote>) => {
+    promote(...args);
+    throw Error('Lost promotion reply');
+  }, { times: 1 });
   assert.throws(() => channel.promoteRow(edit, request), denied);
   assert.equal(rows()![0].promoted, true);
-  assert.equal(store.view(space.id)!.entries.length, 1);
-  assert.throws(() => channel.promoteRow(edit, request), denied);
-  assert.equal(lost.size, 0);
+  assert.equal(store.view(space.id)!.entries.length, 2);
   const result = channel.promoteRow(edit, request);
   assert.deepEqual(promotionRequest(), request);
   assert.deepEqual(channel.promoteRow(edit, request), result);
@@ -180,21 +181,22 @@ test('lost replies after each commit recover one row, one child and one placemen
   assert.deepEqual(store.getPlacement(space.id, result.childId), removed);
 });
 
-test('a retry cannot publish a changed child after an interrupted promotion', t => {
-  const { store, channel, space, edit, promotionRequest } = setup(t);
+test('failed placement rolls back promotion and both receipts before a retry', t => {
+  const { store, channel, space, edit, promotionRequest, rows } = setup(t);
   const request = promotionRequest();
-  const apply = store.apply.bind(store);
-  t.mock.method(store, 'apply', (command: Command) => {
-    const result = apply(command);
-    if (command.action === 'promote-row') {
-      apply({ action: 'rename', operation: 'rename', id: command.childId, revision: 1, title: 'Private' });
-      throw Error('Lost promotion reply');
-    }
-    return result;
+  const promote = store.promoteAndPlace.bind(store);
+  let childId = '';
+  t.mock.method(store, 'promoteAndPlace', (command: Parameters<typeof promote>[0], _: string, operation: string) => {
+    childId = command.childId;
+    return promote(command, 'missing', operation);
   }, { times: 1 });
   assert.throws(() => channel.promoteRow(edit, request), denied);
-  assert.throws(() => channel.promoteRow(edit, request), denied);
-  assert.equal(store.view(space.id)!.entries.length, 1);
+  assert.ok(childId);
+  assert.equal(store.get(childId), undefined);
+  assert.deepEqual(store.history(childId), []);
+  assert.equal(rows()![0].promoted, false);
+  const child = channel.promoteRow(edit, request);
+  assert.equal(store.getPlacement(space.id, child.childId)?.revision, 1);
 });
 
 test('revocation, expiry, replacement and reset block both new writes and replay', t => {
@@ -214,17 +216,17 @@ test('revocation, expiry, replacement and reset block both new writes and replay
   }
 });
 
-test('revocation after promotion stops placement and retry', t => {
-  const { hub, store, channel, pairing, space, edit, promotionRequest, rows } = setup(t);
+test('expiry after a lost promotion reply denies retry and preserves the placed child', t => {
+  const { hub, store, channel, space, edit, promotionRequest, rows } = setup(t);
   const request = promotionRequest();
-  const apply = store.apply.bind(store);
-  t.mock.method(store, 'apply', (command: Command) => {
-    const result = apply(command);
-    if (command.action === 'promote-row') hub.revoke(pairing);
-    return result;
-  });
+  const promote = store.promoteAndPlace.bind(store);
+  t.mock.method(store, 'promoteAndPlace', (...args: Parameters<typeof promote>) => {
+    promote(...args);
+    throw Error('Lost reply');
+  }, { times: 1 });
   assert.throws(() => channel.promoteRow(edit, request), denied);
+  hub.advance(300_000);
   assert.throws(() => channel.promoteRow(edit, request), denied);
   assert.equal(rows()![0].promoted, true);
-  assert.equal(store.view(space.id)!.entries.length, 1);
+  assert.equal(store.view(space.id)!.entries.length, 2);
 });
