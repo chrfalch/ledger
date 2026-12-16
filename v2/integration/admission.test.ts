@@ -1,3 +1,4 @@
+import { createInProcessTransport, evaluateTaskBudget, extractUsageRecord, HubMeterStore, LocalMeterJournal } from '../meter/index.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -51,4 +52,47 @@ test('two machines compete for one account, then recover and hand off without a 
   hub.reconcile(first.operation, first.installation, 'finished', 'fixture-receipt', (_, pin) => pool.release(pin));
   assert.equal(pool.isPinned(winner.pin!), false);
   assert.equal(hub.reserve(second, inspect, reserve).pin?.instance, 'b-local');
+});
+
+test('late usage at pickup blocks continuation without leaking the subscription', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ledger-budget-'));
+  const db = new DatabaseSync(join(dir, 'hub.sqlite'));
+  const meter = HubMeterStore.memory();
+  const worker = LocalMeterJournal.memory('installation');
+  t.after(() => { worker.close(); meter.close(); db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const hub = ExecutionJournal.create(db, new FixtureWitness(join(dir, 'witness.sqlite')));
+  const registry = SubscriptionRegistry.create(db);
+  const binding = { provider: 'test', machine: 'host', subscription: 'shared', instance: 'local' };
+  registry.register({ id: 'shared', provider: 'test', slots: 1 });
+  registry.bind(binding);
+  registry.report({ ...binding, remaining: 80, at: 100 }, 100);
+  const start = { task: 'task', caller: 'cli', operation: 'next', session: 'new', host: 'host',
+    installation: 'installation', parentRun: null, repo: 'fixture', model: null, provider: null, runtime: null };
+  hub.register(start, { provider: 'test', model: 'small', runtime: 'approval-required', policyRevision: 'v1' });
+  async function observe(messageId: string) {
+    worker.recordUsage(extractUsageRecord({
+      provider: 'openai', model: 'fixture', transcriptId: 'old', messageId, observedAt: 100,
+      attribution: { taskId: 'task', installation: 'installation', sessionId: 'old', runId: 'run',
+        attemptId: 'original', workflowVersion: 'v1' }, usage: { input_tokens: 30, output_tokens: 20 },
+    }));
+    await worker.uploadPending(createInProcessTransport(meter));
+  }
+  const inspect = () => {
+    const result = evaluateTaskBudget({ report: meter.report(start.task),
+      policy: { tokens: { limitTokens: 100, providerEnforceable: true, enforcement: 'hard' } } });
+    return result.dispatchAllowed
+      ? { kind: 'ready' as const, policyRevision: 'v1', hostLimit: 1, outside: 0, validUntil: Date.now() + 10000 }
+      : { kind: 'deferred' as const, reason: result.tokens!.status };
+  };
+  await observe('a');
+  const assignment = hub.reserve(start, inspect, () => registry.reserveNew({
+    machine: 'host', provider: 'test', session: 'new', now: 100, maxAgeMs: 10 }));
+  assert.equal(assignment.state, 'queued');
+  await observe('b');
+  const result = hub.pickup(start.operation, start.installation, inspect);
+  assert.equal(result.picked, false);
+  assert.equal(result.op.detail, 'exceeded');
+  assert.ok(registry.isPinned(assignment.pin!));
+  hub.reconcile(start.operation, start.installation, 'unused', 'never-dispatched', (_, pin) => registry.release(pin));
+  assert.equal(registry.isPinned(assignment.pin!), false);
 });
