@@ -198,6 +198,7 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
   jump: RefObject<((id: string) => void) | null>;
   setGesturing: (active: boolean) => void;
 }) {
+  const [hover, setHover] = useState<{ id: string; x: number; y: number }>();
   const [drag, setDrag] = useState<{ id: string; position: Position }>();
   const [compact] = useState(() => matchMedia('(max-width: 680px)').matches);
   const cards = useMemo(() => layout(entries, compact), [entries, compact]);
@@ -282,6 +283,7 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
   }
 
 
+  const hovered = hover && edges.find(edge => edge.id === hover.id);
   // Start at a readable scale on phones. Fit to view still shows every card.
   const nearby = nodes.filter(({ position }) =>
     Math.abs(position.x - cards[0].position.x) < 40 && Math.abs(position.y - cards[0].position.y) <= 340);
@@ -297,7 +299,7 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
       snapToGrid snapGrid={[20, 20]}
       nodesDraggable={!pending && !actions.busy} nodesFocusable={false} nodesConnectable={!actions.busy}
       edgeTypes={edgeTypes} connectOnClick={false}
-      onMoveStart={() => setGesturing(true)} onMoveEnd={() => setGesturing(false)}
+      onMoveStart={() => { setHover(undefined); setGesturing(true); }} onMoveEnd={() => setGesturing(false)}
       onConnectStart={() => setGesturing(true)} onConnectEnd={() => setGesturing(false)}
       connectionLineStyle={{ stroke: 'var(--dependency)', strokeWidth: 2, strokeDasharray: '6 4' }}
       isValidConnection={({ source, target, sourceHandle, targetHandle }) =>
@@ -307,7 +309,12 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
         const task = visible.get(target)?.data;
         if (task && !actions.busy) void actions.save([prerequisite('add-dependency', task, source)]);
       }}
+      onEdgeMouseEnter={(event, edge) => {
+        if (!event.buttons) setHover({ id: edge.id, x: event.clientX, y: event.clientY });
+      }}
+      onEdgeMouseLeave={() => setHover(undefined)}
       onEdgeClick={(_, edge) => {
+        setHover(undefined);
         if (edge.type === 'dependency' && !actions.busy) actions.open(edge.target);
       }}
       elementsSelectable={false} deleteKeyCode={null} minZoom={0.01} maxZoom={2}
@@ -319,6 +326,17 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
         await actions.save([update(data.placement, { position })]);
         setDrag(undefined);
       }}>
+      {hover && hovered && (
+        <div role="tooltip" className="edge-tip" style={{
+          left: `clamp(8px, ${hover.x - 140}px, 100vw - 288px)`,
+          ...(hover.y < window.innerHeight / 2
+            ? { top: hover.y + 14 } : { bottom: window.innerHeight - hover.y + 14 }),
+        }}>
+          <strong>{hovered.type === 'dependency' ? 'Prerequisite' : 'Parent and child'}</strong>
+          {hovered.ariaLabel}
+          {hovered.type === 'dependency' && <small>Click to open the waiting task</small>}
+        </div>
+      )}
       <Background gap={20} size={1} color="var(--dots)" />
       <Zoom arrange={arrange} refit={refit} busy={pending || actions.busy} failed={failed}
         undo={canUndo && undo ? async () => {

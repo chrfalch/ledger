@@ -531,3 +531,22 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .sheet .reports .chip.report { margin-left: 0; vertical-align: middle; }
 .sheet .reports time { margin-left: 8px; color: var(--muted); font-size: 11px; vertical-align: middle; }
 .sheet .reports p { margin: 6px 0 0; font-size: 13.5px; color: var(--text); overflow-wrap: anywhere; }
+
+.edge-tip {
+  position: fixed;
+  z-index: 20;
+  pointer-events: none;
+  width: min(280px, 100vw - 16px);
+  max-height: calc(50vh - 22px);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  padding: 10px 12px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  box-shadow: var(--shadow);
+}
+.edge-tip strong, .edge-tip small { display: block; }
+.edge-tip strong { color: var(--accent); margin-bottom: 3px; }
+.edge-tip small { color: var(--muted); margin-top: 4px; }
