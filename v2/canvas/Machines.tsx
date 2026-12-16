@@ -21,7 +21,7 @@ export function Machines({ close }: { close: () => void }) {
     async function poll() {
       try {
         if (document.hidden) return;
-        const fleet = await loadFleet(signal);
+        const fleet = await loadFleet(AbortSignal.any([signal, AbortSignal.timeout(8000)]));
         if (!signal.aborted) setFeed({ fleet, now: Date.now() });
       } catch {
         if (!signal.aborted) setFeed('error');
@@ -62,17 +62,18 @@ function Snapshot({ fleet: { machines, events }, now }: { fleet: Fleet; now: num
       {machines.map(({ id, lastSeen, capabilities, runningTasks, subscriptionRemaining }) => {
         const elapsed = now - lastSeen;
         const stale = elapsed > 60_000;
+        const current = !stale && elapsed >= -1000;
         return <li key={id}>
           <div className="machine-line">
             <strong>{id}</strong>
-            <span className={stale ? 'stale' : undefined}>
-              {stale && 'Stale · '}{age(elapsed)}
+            <span className={current ? undefined : 'stale'}>
+              {stale ? 'Stale · ' : current ? 'Reporting · ' : ''}{age(elapsed)}
             </span>
           </div>
           <p>{capabilities.length ? capabilities.join(' · ') : 'No capabilities reported'}</p>
           <div className="machine-metrics">
-            <span>Running tasks <b>{runningTasks ?? 'Unknown'}</b></span>
-            <span>Subscription left <b>{subscriptionRemaining === null ? 'Unknown' : subscriptionRemaining + '%'}</b></span>
+            <span>Running tasks <b>{current && runningTasks !== null ? runningTasks : 'Unknown'}</b></span>
+            <span>Subscription left <b>{!current || subscriptionRemaining === null ? 'Unknown' : subscriptionRemaining + '%'}</b></span>
           </div>
         </li>;
       })}

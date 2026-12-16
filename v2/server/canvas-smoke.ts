@@ -394,6 +394,20 @@ try {
       assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
       await page.clock.fastForward(60000);
       await machines.first().getByText('Stale · 1m ago').waitFor();
+      assert.match(await machines.first().innerText(), /Running tasks Unknown\s+Subscription left Unknown/);
+      const recovered = await page.evaluate(() => Date.now());
+      await writeFile(fleetFile, JSON.stringify({
+        machines: [
+          { id: 'desk', lastSeen: recovered, capabilities: ['build'], runningTasks: 2, subscriptionRemaining: 81 },
+          { id: 'lab', lastSeen: recovered + 60000, capabilities: [], runningTasks: 0, subscriptionRemaining: 100 },
+        ],
+        events: [],
+      }));
+      await page.clock.fastForward(3000);
+      await machines.first().getByText(/Reporting ·/).waitFor();
+      assert.match(await machines.first().innerText(), /Running tasks 2\s+Subscription left 81%/);
+      assert.match(await machines.last().innerText(), /Clock ahead/);
+      assert.match(await machines.last().innerText(), /Running tasks Unknown\s+Subscription left Unknown/);
       await writeFile(fleetFile, '{"private":');
       await page.clock.fastForward(3000);
       await panel.getByText('Machine feed unavailable. Retrying…').waitFor();
