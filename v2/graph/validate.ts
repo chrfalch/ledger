@@ -86,12 +86,7 @@ export function isValidTaskId(id: string): boolean {
 
 function isCompleted(task: GraphTask): boolean {
   const state = task.state ?? 'open';
-  return state === 'done' || state === 'retired';
-}
-
-function isLanded(task: GraphTask): boolean {
-  const state = task.state ?? 'open';
-  return state === 'landed' || state === 'done' || state === 'retired';
+  return state === 'done' || (state === 'retired' && task.retirementOutcome === 'completed');
 }
 
 interface IndexedGraph {
@@ -201,7 +196,7 @@ function indexAndCheckStructure(input: GraphInput): IndexedGraph {
       validEndpoints = false;
     }
 
-    if (!validEndpoints || edge.satisfied === true) continue;
+    if (!validEndpoints) continue;
 
     const dedupKey = `${edge.taskId}\0${edge.dependsOn}`;
     if (!seenDependencies.has(dedupKey)) {
@@ -572,6 +567,18 @@ function buildMilestoneGraphFromIndexed(
     return parent !== undefined && (parent.delivery ?? 'none') === 'single-pr' && task.required !== false;
   };
 
+  function matchesScope(task: GraphTask, parent: GraphTask): boolean {
+    return !!parent.runId && !!parent.integrationRef &&
+      (task.runId === undefined || task.runId === parent.runId) &&
+      (task.integrationRef === undefined || task.integrationRef === parent.integrationRef);
+  }
+
+  function isLanded(task: GraphTask): boolean {
+    if (isCompleted(task)) return true;
+    const parent = validParentOf(task);
+    return task.state === 'landed' && parent?.delivery === 'single-pr' && matchesScope(task, parent);
+  }
+
   const sharesSinglePrIntegrationScope = (consumer: GraphTask, dependency: GraphTask): boolean => {
     if (consumer.id === dependency.id) return false;
     const consumerParent = validParentOf(consumer);
@@ -582,11 +589,7 @@ function buildMilestoneGraphFromIndexed(
     if ((consumerParent.delivery ?? 'none') !== 'single-pr') return false;
     if (dependency.required === false) return false;
 
-    const consumerRef = consumer.integrationRef ?? consumerParent.integrationRef ?? null;
-    const dependencyRef = dependency.integrationRef ?? dependencyParent.integrationRef ?? null;
-    const consumerRun = consumer.runId ?? consumerParent.runId ?? null;
-    const dependencyRun = dependency.runId ?? dependencyParent.runId ?? null;
-    return consumerRef === dependencyRef && consumerRun === dependencyRun;
+    return matchesScope(consumer, consumerParent) && matchesScope(dependency, dependencyParent);
   };
 
   // Ensure baseline milestones exist for every indexed task and wire lifecycle/hierarchy edges.

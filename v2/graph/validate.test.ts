@@ -38,7 +38,7 @@ describe('v2/graph stable IDs and structural validation', () => {
 
     const dag: GraphInput = {
       tasks: [
-        { id: 'feat-1', delivery: 'single-pr', title: 'Single PR parent' },
+        { id: 'feat-1', delivery: 'single-pr', runId: 'run', integrationRef: 'ref', title: 'Single PR parent' },
         { id: 'c1', parentId: 'feat-1' },
         { id: 'c2', parentId: 'feat-1' },
         { id: 'c3', parentId: 'feat-1' },
@@ -75,7 +75,7 @@ describe('v2/graph stable IDs and structural validation', () => {
     // Archived original task and revived task share the same title/slug, distinct stable IDs.
     const graph: GraphInput = {
       tasks: [
-        { id: 'task-original-1', title: 'export-invoices', state: 'retired' },
+        { id: 'task-original-1', title: 'export-invoices', state: 'retired', retirementOutcome: 'completed' },
         { id: 'task-revived-2', title: 'export-invoices', state: 'open' },
         { id: 'consumer', title: 'downstream' },
       ],
@@ -221,7 +221,7 @@ describe('v2/graph explicit dependency and mixed parent/dependency cycles', () =
 
     const singlePrSelf = validateGraph({
       tasks: [
-        { id: 'p', delivery: 'single-pr' },
+        { id: 'p', delivery: 'single-pr', runId: 'run', integrationRef: 'ref' },
         { id: 'a1', parentId: 'p' },
       ],
       dependencies: [{ taskId: 'a1', dependsOn: 'a1' }],
@@ -255,7 +255,7 @@ describe('v2/graph explicit dependency and mixed parent/dependency cycles', () =
   test('rejects mutual sibling dependency cycle under single-PR parent', () => {
     const result = validateGraph({
       tasks: [
-        { id: 'p', delivery: 'single-pr' },
+        { id: 'p', delivery: 'single-pr', runId: 'run', integrationRef: 'ref' },
         { id: 'a1', parentId: 'p' },
         { id: 'a2', parentId: 'p' },
       ],
@@ -345,7 +345,7 @@ describe('v2/graph implicit single-PR external consumer wait (LLP 0009)', () => 
   test('rejects canonical LLP 0009 cycle: B waits for A1, A2 waits for B under single-PR parent P', () => {
     const graph: GraphInput = {
       tasks: [
-        { id: 'P', delivery: 'single-pr' },
+        { id: 'P', delivery: 'single-pr', runId: 'run', integrationRef: 'ref' },
         { id: 'A1', parentId: 'P' },
         { id: 'A2', parentId: 'P' },
         { id: 'B' },
@@ -467,7 +467,7 @@ describe('v2/graph implicit single-PR external consumer wait (LLP 0009)', () => 
     // A1 already landed, NOT done: external consumer B still waits on A1 completion -> STILL a cycle!
     const a1Landed = validateGraph({
       tasks: [
-        { id: 'P', delivery: 'single-pr' },
+        { id: 'P', delivery: 'single-pr', runId: 'run', integrationRef: 'ref' },
         { id: 'A1', parentId: 'P', state: 'landed' },
         { id: 'A2', parentId: 'P', state: 'open' },
         { id: 'B', state: 'open' },
@@ -485,8 +485,8 @@ describe('v2/graph implicit single-PR external consumer wait (LLP 0009)', () => 
     for (const state of ['done', 'retired'] as const) {
       const a1Finished = validateGraph({
         tasks: [
-          { id: 'P', delivery: 'single-pr' },
-          { id: 'A1', parentId: 'P', state },
+          { id: 'P', delivery: 'single-pr', runId: 'run', integrationRef: 'ref' },
+          { id: 'A1', parentId: 'P', state, retirementOutcome: 'completed' },
           { id: 'A2', parentId: 'P', state: 'open' },
           { id: 'B', state: 'open' },
         ],
@@ -501,7 +501,7 @@ describe('v2/graph implicit single-PR external consumer wait (LLP 0009)', () => 
     // A2 already landed: P no longer waits on A2 to land -> acyclic!
     const a2Landed = validateGraph({
       tasks: [
-        { id: 'P', delivery: 'single-pr' },
+        { id: 'P', delivery: 'single-pr', runId: 'run', integrationRef: 'ref' },
         { id: 'A1', parentId: 'P', state: 'open' },
         { id: 'A2', parentId: 'P', state: 'landed' },
         { id: 'B', state: 'open' },
@@ -516,7 +516,7 @@ describe('v2/graph implicit single-PR external consumer wait (LLP 0009)', () => 
     // A2 optional (required: false): P merge does not wait on A2 -> acyclic!
     const a2Optional = validateGraph({
       tasks: [
-        { id: 'P', delivery: 'single-pr' },
+        { id: 'P', delivery: 'single-pr', runId: 'run', integrationRef: 'ref' },
         { id: 'A1', parentId: 'P' },
         { id: 'A2', parentId: 'P', required: false },
         { id: 'B' },
@@ -528,29 +528,38 @@ describe('v2/graph implicit single-PR external consumer wait (LLP 0009)', () => 
     });
     assert.equal(a2Optional.ok, true);
 
-    // Explicit satisfied flag removes the edge.
-    const edgeSatisfied = validateGraph({
-      tasks: [
-        { id: 'P', delivery: 'single-pr' },
-        { id: 'A1', parentId: 'P' },
-        { id: 'A2', parentId: 'P' },
-        { id: 'B' },
-      ],
-      dependencies: [
-        { taskId: 'B', dependsOn: 'A1', satisfied: true },
-        { taskId: 'A2', dependsOn: 'B' },
-      ],
-    });
-    assert.equal(edgeSatisfied.ok, true);
+    // An archived prerequisite must still block unless completion was verified.
+    for (const retirementOutcome of ['abandoned', 'unknown', undefined] as const) {
+      const edge = { taskId: 'B', dependsOn: 'A1', satisfied: true };
+      const blocked = validateGraph({
+        tasks: [{ id: 'A1', state: 'retired', retirementOutcome }, { id: 'B' }],
+        dependencies: [edge],
+      });
+      assert.ok(blocked.milestones.edges.some(e => e.from.taskId === 'B' && e.to.taskId === 'A1'));
+    }
+  });
+
+  test('missing or stale integration scope cannot release a sibling', () => {
+    for (const runId of [undefined, 'new-run']) {
+      const graph = validateGraph({
+        tasks: [
+          { id: 'P', delivery: 'single-pr', runId, integrationRef: 'ref' },
+          { id: 'A', parentId: 'P', state: 'landed', runId: runId && 'old-run' },
+          { id: 'B', parentId: 'P', runId: runId && 'old-run' },
+        ],
+        dependencies: [{ taskId: 'B', dependsOn: 'A' }],
+      });
+      assert.ok(graph.milestones.edges.some(e => e.from.taskId === 'B' && e.to.id === 'A:complete'));
+    }
   });
 
   test('detects cross-parent deadlock between two single-PR parents (even when one child landed)', () => {
     const graph: GraphInput = {
       tasks: [
-        { id: 'P', delivery: 'single-pr' },
+        { id: 'P', delivery: 'single-pr', runId: 'run', integrationRef: 'ref' },
         { id: 'P1', parentId: 'P' },
         { id: 'P2', parentId: 'P' },
-        { id: 'Q', delivery: 'single-pr' },
+        { id: 'Q', delivery: 'single-pr', runId: 'run', integrationRef: 'ref' },
         { id: 'Q1', parentId: 'Q', state: 'landed' },
         { id: 'Q2', parentId: 'Q' },
       ],
@@ -582,11 +591,11 @@ describe('v2/graph implicit single-PR external consumer wait (LLP 0009)', () => 
   });
 
   test('detects multi-hop external consumer chain under single-PR and handles empty single-PR parent', () => {
-    assert.equal(validateGraph({ tasks: [{ id: 'empty-pr', delivery: 'single-pr' }] }).ok, true);
+    assert.equal(validateGraph({ tasks: [{ id: 'empty-pr', delivery: 'single-pr', runId: 'run', integrationRef: 'ref' }] }).ok, true);
 
     const multiHop = validateGraph({
       tasks: [
-        { id: 'P', delivery: 'single-pr' },
+        { id: 'P', delivery: 'single-pr', runId: 'run', integrationRef: 'ref' },
         { id: 'A1', parentId: 'P' },
         { id: 'A2', parentId: 'P' },
         { id: 'B1' },
@@ -635,7 +644,7 @@ describe('v2/graph scale and stack safety', () => {
 describe('v2/graph determinism and purity', () => {
   test('produces identical results across permutations of tasks and dependencies and never mutates input', () => {
     const tasks: GraphTask[] = [
-      { id: 'P', delivery: 'single-pr' },
+      { id: 'P', delivery: 'single-pr', runId: 'run', integrationRef: 'ref' },
       { id: 'A1', parentId: 'P' },
       { id: 'A2', parentId: 'P' },
       { id: 'B' },

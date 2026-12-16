@@ -6,7 +6,7 @@ export type DeliveryMode = 'none' | 'single-pr' | 'stack' | 'merged';
  * Completion state used to prune already satisfied waits (LLP 0009).
  * - 'open': neither landed nor completed
  * - 'landed': landed on integration ref (satisfies same-ref sibling waits only)
- * - 'done' | 'retired': completed (satisfies both sibling and external waits)
+ * - 'done': verified completion. Retirement alone carries no completion evidence.
  */
 export type TaskCompletionState = 'open' | 'landed' | 'done' | 'retired';
 
@@ -31,6 +31,8 @@ export interface GraphTask {
   readonly runId?: string | null;
   /** Current satisfaction state. Defaults to 'open'. */
   readonly state?: TaskCompletionState;
+  /** Supplied by the authority from verified archive evidence. Missing means unknown. */
+  readonly retirementOutcome?: 'completed' | 'abandoned' | 'unknown';
   /**
    * Whether this child is required for its parent's wrap-up/merge/completion.
    * Defaults to true.
@@ -43,8 +45,6 @@ export interface DependencyEdge {
   readonly taskId: TaskId;
   /** Stable ID of the required (prerequisite) task. */
   readonly dependsOn: TaskId;
-  /** When true, this wait is already satisfied and excluded from validation. */
-  readonly satisfied?: boolean;
 }
 
 export interface GraphInput {
