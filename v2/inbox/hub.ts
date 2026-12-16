@@ -20,7 +20,15 @@ const schema = `
   ) STRICT;
 `;
 
-type Message = Status & {
+export const hubOwner = 'hub-v1';
+export const restoreMarker = 'hub_restore';
+
+export function hubIsFrozen(db: DatabaseSync) {
+  return db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?")
+    .get(restoreMarker) !== undefined;
+}
+
+export type Message = Status & {
   sender: string;
   installation: string;
   body: string | null;
@@ -55,13 +63,18 @@ function grant({ id, digest, installation, expiresAt, token }: Message): Grant {
 // The caller authenticates the installation before calling the hub.
 export class Hub {
   constructor(private db: DatabaseSync, private now: () => number) {
-    initialize(db, 'hub-v1', schema);
+    initialize(db, hubOwner, schema);
+  }
+
+  private requireReady() {
+    if (hubIsFrozen(this.db)) throw new InboxError('conflict', 'Hub is frozen for restore');
   }
 
   enroll({ host, installation }: Address) {
     checkLabel(host);
     checkLabel(installation);
     transaction(this.db, () => {
+      this.requireReady();
       this.db.prepare('UPDATE directory SET active = 0 WHERE host = ?').run(host);
       this.db.prepare('INSERT INTO directory VALUES (?, ?, 1)').run(installation, host);
     });
@@ -75,6 +88,7 @@ export class Hub {
   }
 
   resolve(actor: string, host: string): Address {
+    this.requireReady();
     this.host(actor);
     const row = this.db.prepare('SELECT installation FROM directory WHERE active = 1 AND host = ?')
       .get(host);
@@ -86,6 +100,7 @@ export class Hub {
   // commit its expiry transition, so return undefined on a missed deadline.
   private run<T>(actor: string, work: (host: string, now: number) => T): T {
     return transaction(this.db, () => {
+      this.requireReady();
       const host = this.host(actor);
       const now = this.now();
       this.db.prepare(`UPDATE messages SET

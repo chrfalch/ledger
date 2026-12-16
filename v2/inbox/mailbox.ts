@@ -28,6 +28,8 @@ type Entry = {
   uploaded: number;
 };
 
+export type ReceiverEvidence = Omit<Entry, 'uploaded'> & { inboxBody: string | null };
+
 export class Mailbox {
   private readonly actor: string;
   private readonly host: string;
@@ -72,6 +74,18 @@ export class Mailbox {
   inbox(): Note[] {
     return this.db.prepare('SELECT body FROM inbox ORDER BY rowid').all()
       .map(row => JSON.parse(String(row.body)));
+  }
+
+  // Call only after stopping mailbox workers. Include receipts already uploaded.
+  restoreEvidence() {
+    return transaction(this.db, () => ({
+      address: { host: this.host, installation: this.actor },
+      outbox: this.outbox(),
+      journal: this.db.prepare(`SELECT journal.id, journal.body, digest, installation, token,
+        expiresAt, outcome, inbox.body AS inboxBody
+        FROM journal LEFT JOIN inbox ON journal.id = inbox.id ORDER BY journal.rowid`)
+        .all() as ReceiverEvidence[],
+    }));
   }
 
   private entry(id: string) {
