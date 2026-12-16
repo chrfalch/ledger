@@ -230,3 +230,166 @@ test('refuses existing schema 1 planning fixtures without upgrading them', t => 
     ['events', 'items']);
   assert.equal(db.prepare('SELECT title FROM items WHERE id=?').get('one')?.title, 'Measure startup');
 });
+
+const addRow = {
+  action: 'create-row', operation: 'add-first', parentId: 'one', rowId: 'row-z',
+  title: 'Add coverage', revision: 0, link: 'https://example.org/coverage',
+} as const;
+const editRow = {
+  action: 'edit-row', operation: 'complete-first', parentId: addRow.parentId, rowId: addRow.rowId,
+  revision: 1, title: 'Add startup coverage', completed: true,
+} as const;
+const promoteRow = {
+  action: 'promote-row', operation: 'promote-first', parentId: addRow.parentId, rowId: addRow.rowId,
+  revision: 2, childId: 'coverage-child',
+} as const;
+
+test('inline rows keep insertion order, check revisions, and replay across connections', t => {
+  const path = file(t);
+  const store = PlanningStore.create(path);
+  t.after(() => store.close());
+  const other = PlanningStore.open(path);
+  t.after(() => other.close());
+  assert.throws(() => store.apply(addRow), /parent task/);
+  store.apply(create);
+  assert.throws(() => store.apply(addRow), /parent task/);
+  const task = store.apply({ operation: 'task', id: create.id, action: 'promote', revision: 1 });
+  const space = store.apply({ operation: 'canvas', action: 'create-space', spaceId: 'canvas', title: 'Canvas' });
+  const placement = store.apply({
+    operation: 'place', action: 'add-placement', spaceId: space.id, itemId: task.id, revision: 0,
+  });
+  assert.throws(() => store.apply({ ...addRow, revision: 1 }), /Stale/);
+  assert.throws(() => store.apply({ ...addRow, link: 'javascript:alert(1)' }), /Invalid link/);
+  const first = store.apply(addRow);
+  assert.deepEqual(first, {
+    parentId: task.id, rowId: addRow.rowId, title: addRow.title, link: addRow.link,
+    position: 1, revision: 1, completed: false, promoted: false,
+  });
+  const second = other.apply({
+    ...addRow, operation: 'add-second', rowId: 'row-a', title: 'Write notes', link: null, completed: true,
+  });
+  assert.equal(second.position, 2);
+  assert.equal(second.completed, true);
+  assert.equal(second.link, null);
+  assert.throws(() => store.apply({ ...addRow, operation: 'duplicate' }), /Stale/);
+  assert.throws(() => store.apply({ ...addRow, operation: 'duplicate', revision: 1 }), /already exists/);
+  const edited = other.apply(editRow);
+  assert.deepEqual(edited, { ...first, revision: 2, title: editRow.title, completed: true });
+  assert.throws(() => store.apply({ ...editRow, operation: 'stale', completed: false }), /Stale/);
+  assert.throws(() => store.apply({ ...editRow, title: 'Different' }), /reused/);
+  assert.deepEqual(store.apply({ ...addRow, completed: false }), first);
+  assert.deepEqual(store.apply(editRow), edited);
+  assert.deepEqual(store.view(space.id), { space, entries: [{ item: task, placement, rows: [edited, second] }] });
+  assert.deepEqual(store.history(task.id).map(item => item.revision), [1, 2]);
+});
+
+test('promotion carries progress into a new task and persists the original row and replay', t => {
+  const path = file(t);
+  const store = PlanningStore.create(path);
+  store.apply({ ...create, kind: 'task' });
+  store.apply({ operation: 'canvas', action: 'create-space', spaceId: 'canvas', title: 'Canvas' });
+  store.apply({ operation: 'place-parent', action: 'add-placement', spaceId: 'canvas', itemId: create.id, revision: 0 });
+  store.apply(addRow);
+  const edited = store.apply(editRow);
+  assert.throws(() => store.apply({ ...promoteRow, childId: create.id }), /already exists/);
+  assert.throws(() => store.apply({ ...promoteRow, revision: 1 }), /Stale/);
+  const promotion = store.apply(promoteRow);
+  assert.deepEqual(promotion, {
+    row: { ...edited, revision: 3, promoted: true, childId: promoteRow.childId },
+    child: {
+      id: promoteRow.childId, kind: 'task', title: edited.title, revision: 1,
+      parentId: create.id, sourceRowId: edited.rowId, link: edited.link, completed: true,
+    },
+  });
+  const renamed = store.apply({
+    operation: 'rename-child', action: 'rename', id: promotion.child.id, title: 'Expand coverage', revision: 1,
+  });
+  store.apply({
+    operation: 'place-child', action: 'add-placement', spaceId: 'canvas', itemId: renamed.id, revision: 0,
+  });
+  store.close();
+
+  const reopened = PlanningStore.open(path);
+  t.after(() => reopened.close());
+  assert.deepEqual(reopened.get(promotion.child.id), { ...promotion.child, title: 'Expand coverage', revision: 2 });
+  assert.deepEqual(reopened.history(promotion.child.id), [promotion.child, renamed]);
+  assert.deepEqual(reopened.view('canvas')?.entries.find(entry => entry.item.id === create.id)?.rows, [promotion.row]);
+  assert.deepEqual(reopened.apply(promoteRow), promotion);
+  assert.throws(() => reopened.apply({ ...promoteRow, childId: 'different' }), /reused/);
+  assert.throws(() => reopened.apply({ ...promoteRow, operation: 'again', childId: 'different' }), /Stale/);
+  assert.throws(() => reopened.apply({ ...promoteRow, operation: 'again', childId: 'different', revision: 3 }), /promoted/);
+  assert.throws(() => reopened.apply({ ...editRow, operation: 'edit-promoted', revision: 3, completed: false }), /promoted/);
+  assert.equal(reopened.get('different'), undefined);
+});
+
+test('promotion rolls back child and row together if the journal append fails', t => {
+  const path = file(t);
+  const store = PlanningStore.create(path);
+  t.after(() => store.close());
+  store.apply({ ...create, kind: 'task' });
+  store.apply(addRow);
+  store.apply(editRow);
+  const db = new DatabaseSync(path);
+  t.after(() => db.close());
+  db.exec("CREATE TRIGGER fault BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'fault'); END");
+  assert.throws(() => store.apply(promoteRow), /fault/);
+  assert.equal(store.get(promoteRow.childId), undefined);
+  assert.deepEqual(store.history(promoteRow.childId), []);
+  db.exec('DROP TRIGGER fault');
+  const promotion = store.apply(promoteRow);
+  assert.equal(promotion.row.revision, 3);
+  assert.equal(promotion.child.completed, true);
+});
+
+test('space views only expose connections between active placements', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  const parent = store.apply({ ...create, kind: 'task' });
+  const place = (spaceId: string, itemId: string) => store.apply({
+    operation: `place-${spaceId}-${itemId}`, action: 'add-placement', spaceId, itemId, revision: 0,
+  });
+  for (const spaceId of ['both', 'parent-only', 'child-only']) {
+    store.apply({ operation: spaceId, action: 'create-space', spaceId, title: spaceId });
+  }
+  place('both', parent.id);
+  place('parent-only', parent.id);
+  store.apply(addRow);
+  store.apply(editRow);
+  const { row, child } = store.apply(promoteRow);
+  assert.equal(store.getPlacement('both', child.id), undefined);
+  const childPlacement = place('both', child.id);
+  place('child-only', child.id);
+  const entries = (spaceId: string) => store.view(spaceId)?.entries ?? [];
+  assert.deepEqual(entries('both').find(entry => entry.item.id === parent.id)?.rows, [row]);
+  assert.deepEqual(entries('both').find(entry => entry.item.id === child.id)?.item, child);
+  assert.equal(entries('parent-only').length, 1);
+  const { childId, ...source } = row;
+  assert.deepEqual(entries('parent-only')[0].rows, [source]);
+  assert.ok(!JSON.stringify(entries('parent-only')).includes(childId!));
+  assert.equal(entries('child-only').length, 1);
+  assert.deepEqual(entries('child-only')[0].item, {
+    id: child.id, title: child.title, kind: child.kind, revision: child.revision, link: child.link, completed: true,
+  });
+  store.apply({
+    operation: 'remove-child', action: 'remove-placement', spaceId: 'both', itemId: child.id,
+    revision: childPlacement.revision,
+  });
+  assert.deepEqual(entries('both')[0].rows, [source]);
+  assert.deepEqual(store.get(child.id), child);
+});
+
+test('the row schema guard leaves placement-era fixtures untouched', t => {
+  const path = file(t);
+  const db = new DatabaseSync(path);
+  t.after(() => db.close());
+  db.exec(`
+    PRAGMA application_id = 0x4c563250;
+    PRAGMA user_version = 2;
+    CREATE TABLE items (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, revision INTEGER NOT NULL) STRICT;
+    INSERT INTO items VALUES ('one', 'task', 'Measure startup', 1);
+  `);
+  assert.throws(() => PlanningStore.open(path), /fixture/);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2);
+  assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='inline_rows'").get(), undefined);
+  assert.equal(db.prepare('SELECT title FROM items WHERE id=?').get('one')?.title, 'Measure startup');
+});

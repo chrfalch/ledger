@@ -96,3 +96,38 @@ test('loopback fixture serves planning data, validates requests, and persists co
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('HTTP promotion survives a lost response and links only in the selected space', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ledger-row-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = openFixture(directory);
+  t.after(() => store.close());
+  const { server, url } = await startFixtureServer(store, directory);
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const send = (command: object) => fetch(url + '/api/commands', {
+    method: 'POST', headers: { 'X-Ledger-Fixture': '1', 'Content-Type': 'application/json', Origin: url },
+    body: JSON.stringify(command),
+  });
+  const parentId = 'shared-layout';
+  const rowId = 'test-layout';
+  const childId = 'layout-child';
+  const create = { action: 'create-row', operation: 'row', parentId, rowId, revision: 0, title: 'Verify layout' };
+  assert.equal((await send(create)).status, 200);
+  const promote = { action: 'promote-row', operation: 'promote', parentId, rowId, revision: 1, childId };
+  const lost = await send(promote);
+  await lost.body?.cancel();
+  const retry = await send(promote);
+  assert.equal(retry.status, 200);
+  assert.equal((await retry.json() as { child: { id: string } }).child.id, childId);
+  assert.equal((await send({ ...promote, operation: 'second' })).status, 409);
+  assert.equal((await send({
+    action: 'add-placement', operation: 'place', spaceId: 'canvas', itemId: childId, revision: 0,
+  })).status, 200);
+  for (const space of ['canvas', 'release']) {
+    const view = await (await fetch(url + '/api/spaces/' + space)).json() as SpaceView;
+    const row = view.entries.find(entry => entry.item.id === parentId)?.rows?.[0];
+    assert.equal(row?.promoted, true);
+    assert.equal(row?.childId, space === 'canvas' ? childId : undefined);
+    assert.equal(view.entries.filter(entry => entry.item.id === childId).length, space === 'canvas' ? 1 : 0);
+  }
+});
