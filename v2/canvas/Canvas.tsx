@@ -266,6 +266,7 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
           if (node) void flow.setCenter(node.position.x + width / 2, node.position.y + node.height! / 2, { zoom: 1 });
         };
       }}
+      snapToGrid snapGrid={[20, 20]}
       nodesDraggable={!pending && !actions.busy} nodesFocusable={false} nodesConnectable={!actions.busy}
       edgeTypes={edgeTypes} connectOnClick={false}
       onMoveStart={() => setGesturing(true)} onMoveEnd={() => setGesturing(false)}

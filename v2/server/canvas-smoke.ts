@@ -230,6 +230,11 @@ try {
         });
       }
       assert.notDeepEqual(placements(), before);
+      for (const { position } of placements()) {
+        if (!position) continue;
+        assert.equal(position.x % 320, 0);
+        assert.equal(position.y % 20, 0);
+      }
       await button('Undo layout').waitFor();
       await page.locator('.react-flow__node.draggable').first().waitFor();
       const path = dependency.locator('.react-flow__edge-path');
@@ -245,6 +250,8 @@ try {
       await page.mouse.up();
       await ready();
       await path.waitFor({ state: 'attached' });
+      const snapped = placements().find(p => p.itemId === 'shared-layout')!.position!;
+      assert.ok(snapped.x % 20 === 0 && snapped.y % 20 === 0);
 
       await card.locator('.content').click();
       await add('keyboard');

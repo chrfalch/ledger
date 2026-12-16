@@ -4,6 +4,32 @@ import { width } from './layout';
 
 type Vertex = { id: string; height: number; parent?: string; dependencies?: string[]; band: number };
 const elk = new ELK();
+const pitch = 320;
+const roundUp = (height: number) => Math.ceil(height / 20) * 20;
+
+// Give ELK identical cells so a folded card cannot shift its neighbours.
+// Preserve layer order, then reclaim vertical space using real row heights.
+function align(nodes: ElkNode[], heights: Map<string, number>) {
+  const rows = new Map<number, Map<number, string>>();
+  let columns = 0;
+  for (const node of [...nodes].sort((a, b) => a.x! - b.x!)) {
+    const rank = Math.round(node.y! / pitch);
+    const row = rows.get(rank) ?? new Map<number, string>();
+    let column = Math.round(node.x! / pitch);
+    while (row.has(column)) column++;
+    row.set(column, node.id);
+    rows.set(rank, row);
+    columns = Math.max(columns, column + 1);
+  }
+  const points = new Map<string, Position>();
+  let height = 0;
+  for (const [, row] of [...rows].sort(([a], [b]) => a - b)) {
+    if (height) height += 60;
+    for (const [column, id] of row) points.set(id, { x: column * pitch, y: height });
+    height += roundUp(Math.max(...[...row.values()].map(id => heights.get(id)!)));
+  }
+  return { points, height, columns };
+}
 
 // Keep linked cards together. Compare ELK orientations and grid widths in
 // board coordinates before committing a single set of draggable positions.
@@ -19,7 +45,7 @@ export async function layered(vertices: Vertex[], w: number, h: number) {
       linked.add(id);
     }
   }
-  const children = vertices.filter(v => linked.has(v.id)).map(({ id, height }) => ({ id, height, width }));
+  const children = vertices.filter(v => linked.has(v.id)).map(({ id }) => ({ id, height: width, width }));
   const loose = vertices.filter(v => !linked.has(v.id));
   const bands = [0, 1, 2, 3].map(b => loose.filter(v => v.band === b)).filter(b => b.length);
   let best = -Infinity;
@@ -32,31 +58,32 @@ export async function layered(vertices: Vertex[], w: number, h: number) {
         'elk.aspectRatio': String(w / h),
         'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
         'elk.layered.nodePlacement.bk.fixedAlignment': 'BALANCED',
-        'elk.spacing.nodeNode': '32', 'elk.layered.spacing.nodeNodeBetweenLayers': '68',
-        'elk.spacing.componentComponent': '44',
+        'elk.spacing.nodeNode': '56', 'elk.layered.spacing.nodeNodeBetweenLayers': '56',
+        'elk.spacing.componentComponent': '56', 'elk.padding': '[top=0,left=0,bottom=0,right=0]',
       },
     }) : undefined;
-    const gap = 24;
+    const aligned = align(graph?.children ?? [], new Map(vertices.map(v => [v.id, v.height])));
     for (let cols = 1; cols <= Math.max(1, ...bands.map(b => b.length)); cols++) {
-      const gridWidth = bands.length ? cols * (width + gap) - gap : 0;
-      const totalWidth = Math.max(graph?.width ?? 0, gridWidth);
-      let y = graph?.height ?? 0;
+      const columns = Math.max(aligned.columns, cols);
+      const totalWidth = (columns - 1) * pitch + width;
+      let y = aligned.height;
       const grid = new Map<string, Position>();
+      const offset = (count: number) => Math.floor((columns - count) / 2) * pitch;
       for (const band of bands) {
-        if (y) y += 56;
+        if (y) y += 60;
         for (let i = 0; i < band.length; i += cols) {
           const row = band.slice(i, i + cols);
-          row.forEach(({ id }, j) => grid.set(id, { x: (totalWidth - gridWidth) / 2 + j * (width + gap), y }));
-          y += Math.max(...row.map(v => v.height)) + gap;
+          row.forEach(({ id }, j) => grid.set(id, { x: offset(cols) + j * pitch, y }));
+          y += roundUp(Math.max(...row.map(v => v.height))) + 40;
         }
-        y -= gap;
+        y -= 40;
       }
       const scale = Math.min(w / totalWidth, h / y);
       if (scale <= best) continue;
       best = scale;
       positions = grid;
-      for (const node of graph?.children ?? []) {
-        positions.set(node.id, { x: node.x! + (totalWidth - graph!.width!) / 2, y: node.y! });
+      for (const [id, point] of aligned.points) {
+        positions.set(id, { x: point.x + offset(aligned.columns), y: point.y });
       }
     }
   }
