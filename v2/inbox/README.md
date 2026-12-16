@@ -77,10 +77,42 @@ with a fresh HTTP listener and exercise paging, concurrent reconnects and
 recovery after expiry. The separate in-process tests cover local transaction
 rollback and corrupt grant replies.
 
-Remaining pilot work includes production enrollment and transport,
-notifications, retention and restore fencing, and tests across two machines
-with disconnects and process restarts. Power-loss durability and clock
-synchronization remain unverified.
 The fixture has no deployment, CLI, hook or execution integration. The hub
 drops terminal bodies and retains identities and results. Local fixtures
 retain their data until discarded.
+
+## Stale hub restore fixture
+
+The in-process restore tests take SQLite snapshots before acceptance, after
+acceptance, after grant and after acknowledgement. They close the original hub
+and reopen the durable sender and receiver files before restoring the copy.
+
+1. Stop the original hub and quiesce mailbox workers. Open the offline
+   snapshot and call `freezeHubForRestore(db)` before starting any Hub calls.
+   The persisted marker survives reopening. Hub submissions, attempts,
+   acknowledgements and enrollment changes are frozen, as are reads that
+   would advance expiry.
+2. Call `reconcileHubRestore(db, enrollments, mailboxes)` with an independently
+   verified current enrollment list and the complete original mailbox files.
+   Reconciliation compares the snapshot with saved outbox requests and
+   acceptances, receiver journals, inbox rows and receipts, including receipts
+   already uploaded.
+3. The same transaction restores the rows and clears the freeze. Any missing
+   or conflicting evidence rolls back the transaction and keeps the whole
+   fixture frozen, including retries for IDs absent from the snapshot.
+
+The original deadline is preserved. Intact receiver history with no attempt
+journal lets untouched mail return to the queue or expire at that deadline.
+A proven receipt restores its outcome and original token. A proven grant
+with a journal but without a receipt becomes `unknown` even before the
+deadline. The mailbox can then reconcile it using that token. An outstanding
+grant lookup without a recoverable token and a lost acceptance reply without
+snapshot proof both keep the fixture frozen.
+
+The caller must establish that the original hub and workers have stopped and
+that the mailbox files cover the snapshot interval. A valid fixture marker
+alone cannot distinguish an intact mailbox from one that lost history.
+Enrollment changes keep the fixture frozen for manual reconciliation. This
+trial covers one offline restore with synthetic data. Generation fencing,
+authenticated evidence collection, retention, multi-machine recovery,
+power-loss durability and clock synchronization remain unverified.
