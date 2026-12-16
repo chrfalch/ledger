@@ -7,7 +7,11 @@ import { openFixture } from './fixture.js';
 import { startFixtureServer } from './server.js';
 
 const { values } = parseArgs({
-  options: { 'serve-host': { type: 'string' }, 'serve-login': { type: 'string' }, 'fixture-dir': { type: 'string' }, port: { type: 'string', default: '0' } },
+  options: {
+    'serve-host': { type: 'string' }, 'serve-login': { type: 'string' },
+    'fixture-dir': { type: 'string' }, 'fleet-file': { type: 'string' },
+    port: { type: 'string', default: '0' },
+  },
 });
 const port = Number(values.port);
 if (!/^\d+$/.test(values.port) || port > 65535) throw Error('Expected a port between 0 and 65535');
@@ -21,7 +25,7 @@ const directory = values['fixture-dir'] === undefined ?
 const store = openFixture(directory);
 try {
   const { server, url } = await startFixtureServer(store, fileURLToPath(new URL('../canvas/dist/', import.meta.url)), port,
-    host && login ? { host, login } : undefined);
+    host && login ? { host, login } : undefined, values['fleet-file']);
   console.log(`Fixture server listening at ${url}\nFixture directory: ${directory}`);
   const stop = () => { server.close(() => store.close()); };
   process.once('SIGINT', stop);

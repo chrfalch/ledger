@@ -1,4 +1,5 @@
 const paths = {
+  machines: 'M4 4h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm8 12v4m-4 0h8',
   activity: 'M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5m4-1v5l3 2',
   space: 'M12 3 2 8l10 5 10-5-10-5ZM2 12l10 5 10-5M2 16l10 5 10-5',
   bookmark: 'M6 21V5q0-2 2-2h8q2 0 2 2v16l-6-4-6 4Z',

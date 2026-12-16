@@ -42,6 +42,7 @@ test('loopback fixture serves planning data, validates requests, and persists co
     const result = { id: 'shared-layout', kind: 'task', revision: 2, title: 'Review layout' };
 
     await run(async url => {
+      assert.deepEqual(await (await fetch(url + '/api/fleet')).json(), { machines: [], events: [] });
       const spaces = await (await fetch(url + '/api/spaces')).json() as Space[];
       assert.deepEqual(spaces.map(space => space.id), ['canvas', 'release']);
       const views = await Promise.all(spaces.map(async space =>
@@ -386,4 +387,46 @@ test('Serve mode requires the configured host and login, and same-origin browser
   assert.equal(await call('owner', undefined, true), 403);
   assert.equal(await call('owner', 'https://other.example.ts.net', true), 403);
   assert.equal(await call('owner', 'https://' + host, true), 200);
+});
+
+test('fleet GET rereads a fixed file and exposes only validated machine and delivery fields', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ledger-fleet-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = openFixture(directory);
+  t.after(() => store.close());
+  const file = join(directory, 'private-fleet.json');
+  const { server, url } = await startFixtureServer(store, directory, 0, undefined, file);
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const path = url + '/api/fleet';
+  const empty = { machines: [], events: [] };
+  assert.deepEqual(await (await fetch(path)).json(), empty);
+  assert.equal((await fetch(path, { method: 'POST' })).status, 404);
+  assert.equal((await fetch(path + '?file=other')).status, 404);
+  assert.equal((await fetch(path, { headers: { Origin: 'https://other.example' } })).status, 403);
+
+  const machine = { id: 'lab', lastSeen: Date.now(), capabilities: ['build'], runningTasks: 0, subscriptionRemaining: 12.5 };
+  const event = { id: 'n1', at: Date.now(), from: 'lab', to: 'desk', state: 'queued' };
+  await writeFile(file, JSON.stringify({
+    token: 'hidden', machines: [{ ...machine, secret: 'hidden' }],
+    events: [{ ...event, body: 'hidden', payload: { text: 'hidden' }, token: 'hidden' }],
+  }));
+  const response = await fetch(path);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await response.json(), { machines: [machine], events: [event] });
+
+  for (const invalid of [
+    '{"secret":"hidden"', '{}', JSON.stringify({ ...empty, events: [null] }),
+    ...[{ id: '' }, { capabilities: [{ secret: 'hidden' }] }, { lastSeen: -1 }, { runningTasks: -1 },
+      { runningTasks: 0.2 }, { subscriptionRemaining: 101 }, { subscriptionRemaining: undefined }]
+      .map(fields => JSON.stringify({ ...empty, machines: [{ ...machine, ...fields }] })),
+    ...[{ at: 'now' }, { from: { secret: 'hidden' } }, { to: null }, { state: 'hidden' }]
+      .map(fields => JSON.stringify({ ...empty, events: [{ ...event, ...fields }] })),
+  ]) {
+    await writeFile(file, invalid);
+    const failed = await fetch(path);
+    assert.equal(failed.status, 503);
+    assert.deepEqual(await failed.json(), { error: 'Machine feed unavailable' });
+  }
+  await writeFile(file, JSON.stringify(empty));
+  assert.deepEqual(await (await fetch(path)).json(), empty);
 });

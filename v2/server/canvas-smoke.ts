@@ -1,6 +1,6 @@
 // Run the built app over HTTP against a disposable database with no API mocks.
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run as plan } from '../client/cli.js';
@@ -19,8 +19,13 @@ try {
   const historyRequests: string[] = [];
   const activityRequests: string[] = [];
   let staleViews = 0;
+  let fleetErrors = 0;
   page.on('response', response => {
     const pathname = new URL(response.url()).pathname;
+    if (pathname === '/api/fleet' && response.status() === 503) {
+      fleetErrors++;
+      return;
+    }
     if (pathname === '/api/commands') actions.push(response.request().postDataJSON().action);
     if (pathname.endsWith('/activity')) {
       activityRequests.push(response.url());
@@ -37,6 +42,11 @@ try {
     if (response.status() >= 400) errors.push(response.status() + ' ' + response.url());
   });
   const directory = await mkdtemp(join(tmpdir(), 'ledger-canvas-smoke-'));
+  const fleetFile = join(directory, 'fleet.json');
+  let fleetReads = 0;
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/fleet') fleetReads++;
+  });
   const card = page.locator('[data-id="shared-layout"]');
   const title = 'Review shared canvas placement';
   const rowTitle = 'Test on a smaller screen';
@@ -48,7 +58,7 @@ try {
   async function run(check: (store: ReturnType<typeof openFixture>) => Promise<void>) {
     const store = openFixture(directory);
     try {
-      const { server, url } = await startFixtureServer(store, 'v2/canvas/dist');
+      const { server, url } = await startFixtureServer(store, 'v2/canvas/dist', 0, undefined, fleetFile);
       try {
         await page.goto(url);
         await check(store);
@@ -330,6 +340,53 @@ try {
       await rows.first().getByText('Promoted subtask to child task').waitFor();
       assert.equal(await rows.filter({ hasText: 'Promoted subtask to child task' }).count(), 1);
       assert.match(await rows.first().innerText(), /Run CI/);
+    });
+    await page.clock.install();
+    await run(async () => {
+      await ready();
+      assert.equal(fleetReads, 0);
+      const toggle = button('Machines');
+      const panel = page.getByRole('complementary', { name: 'Machines' });
+      await toggle.press('Enter');
+      await panel.getByText('No machine feed yet.').waitFor();
+      const now = await page.evaluate(() => Date.now());
+      await writeFile(fleetFile, JSON.stringify({
+        machines: [
+          { id: 'desk', lastSeen: now, capabilities: ['build', 'test'], runningTasks: 0, subscriptionRemaining: 0 },
+          { id: 'lab', lastSeen: now - 120000, capabilities: [], runningTasks: null, subscriptionRemaining: null },
+        ],
+        events: [
+          { id: 'old', at: now - 65000, from: 'desk', to: 'lab', state: 'queued', body: 'private' },
+          { id: 'new', at: now, from: 'lab', to: 'desk', state: 'delivered', token: 'private' },
+        ],
+      }));
+      await page.clock.fastForward(3000);
+      await panel.getByText('build · test').waitFor();
+      const machines = panel.locator('ul li');
+      assert.match(await machines.first().innerText(), /Running tasks 0\s+Subscription left 0%/);
+      assert.match(await machines.last().innerText(), /Stale · 2m ago/);
+      assert.match(await machines.last().innerText(), /Running tasks Unknown\s+Subscription left Unknown/);
+      assert.match(await panel.locator('ol li').first().innerText(), /lab → desk\s+delivered/);
+      assert.doesNotMatch(await panel.innerText(), /private/);
+      assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
+      await page.clock.fastForward(60000);
+      await machines.first().getByText('Stale · 1m ago').waitFor();
+      await writeFile(fleetFile, '{"private":');
+      await page.clock.fastForward(3000);
+      await panel.getByText('Machine feed unavailable. Retrying…').waitFor();
+      assert.doesNotMatch(await panel.innerText(), /private|desk/);
+      assert.ok(fleetErrors > 0);
+      await rm(fleetFile);
+      await page.clock.fastForward(3000);
+      await panel.getByText('No machine feed yet.').waitFor();
+      await page.keyboard.press('Escape');
+      await panel.waitFor({ state: 'detached' });
+      assert.ok(await toggle.evaluate(el => el === document.activeElement));
+      const before = fleetReads;
+      const resumed = page.waitForResponse('**/api/spaces');
+      await page.clock.fastForward(5000);
+      await resumed;
+      assert.equal(fleetReads, before);
     });
     assert.equal(staleViews, 1);
     assert.deepEqual(rejections, [400, 409]);

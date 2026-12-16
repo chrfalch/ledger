@@ -1,0 +1,89 @@
+import { useEffect, useState } from 'react';
+import type { Fleet } from '../server/fleet.js';
+import { loadFleet } from './api';
+import { Icon } from './icons';
+
+function age(ms: number) {
+  if (ms < -1000) return 'Clock ahead';
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return seconds + 's ago';
+  if (seconds < 3600) return Math.floor(seconds / 60) + 'm ago';
+  if (seconds < 86400) return Math.floor(seconds / 3600) + 'h ago';
+  return Math.floor(seconds / 86400) + 'd ago';
+}
+
+export function Machines({ close }: { close: () => void }) {
+  const [feed, setFeed] = useState<{ fleet: Fleet; now: number } | 'error'>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number;
+    async function poll() {
+      try {
+        if (document.hidden) return;
+        const fleet = await loadFleet(signal);
+        if (!signal.aborted) setFeed({ fleet, now: Date.now() });
+      } catch {
+        if (!signal.aborted) setFeed('error');
+      } finally {
+        if (!signal.aborted) timer = window.setTimeout(poll, 2000);
+      }
+    }
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, []);
+
+  return <aside className="drawer machines" aria-labelledby="machines-heading"
+    onKeyDown={event => { if (event.key === 'Escape') close(); }}>
+    <header>
+      <div>
+        <h2 id="machines-heading">Machines</h2>
+        <p>Last seen · Stale after 60s</p>
+      </div>
+      <button autoFocus title="Close machines" onClick={close}><Icon name="close" /></button>
+    </header>
+    <div className="drawer-body">
+      {!feed ? <p role="status">Loading machines…</p> :
+        feed === 'error' ? <p role="status">Machine feed unavailable. Retrying…</p> :
+        <Snapshot {...feed} />}
+    </div>
+  </aside>;
+}
+
+function Snapshot({ fleet: { machines, events }, now }: { fleet: Fleet; now: number }) {
+  const recent = events.toSorted((a, b) => b.at - a.at).slice(0, 8);
+  if (!machines.length && !recent.length) return <p role="status">No machine feed yet.</p>;
+  return <>
+    {!machines.length && <p>No machines reported.</p>}
+    <ul>
+      {machines.map(({ id, lastSeen, capabilities, runningTasks, subscriptionRemaining }) => {
+        const elapsed = now - lastSeen;
+        const stale = elapsed > 60_000;
+        return <li key={id}>
+          <div className="machine-line">
+            <strong>{id}</strong>
+            <span className={stale ? 'stale' : undefined}>
+              {stale && 'Stale · '}{age(elapsed)}
+            </span>
+          </div>
+          <p>{capabilities.length ? capabilities.join(' · ') : 'No capabilities reported'}</p>
+          <div className="machine-metrics">
+            <span>Running tasks <b>{runningTasks ?? 'Unknown'}</b></span>
+            <span>Subscription left <b>{subscriptionRemaining === null ? 'Unknown' : subscriptionRemaining + '%'}</b></span>
+          </div>
+        </li>;
+      })}
+    </ul>
+    <h3>Recent activity</h3>
+    {!recent.length && <p>No recent activity.</p>}
+    <ol>
+      {recent.map(({ id, at, from, to, state }) => <li className="machine-line" key={`${id}:${at}:${state}`}>
+        <span>{from} → {to}</span>
+        <span><b>{state}</b> · {age(now - at)}</span>
+      </li>)}
+    </ol>
+  </>;
+}
