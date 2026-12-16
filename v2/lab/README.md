@@ -74,8 +74,15 @@ export LEDGER_LAB_TIMELINE='{"directory":"/tmp/demo/timelines","space":"release"
 The lab replaces the task's latest snapshot on startup and after writes.
 Assign only one active publisher per destination. A failed update leaves
 the last snapshot in place. Resume with the same setting to rebuild it.
-The task sheet refreshes every two seconds while open. The canvas reads
-only the run ID, event sequence, time, role, action, state and delivery commit.
-Labels come from a fixed vocabulary. Reasons, patches, plans, credentials
-and thread IDs stay out of the projection. Removing a placement hides its
+The task sheet refreshes every two seconds while open. The basic snapshot contains
+the run ID, event sequence, time, role, action, state and delivery commit.
+Set an optional `"context":{"parentName":"Mini 1","workerName":"Mini 2"}`
+inside the same JSON to publish the planned environment UUIDs, provider,
+model and claimed T3 launch thread ID. These are run-level assignments,
+not independent proof of the runtime. Only enable this for a trusted canvas.
+
+For `progress`, `blocked` and `decide`, an optional `data.publicNote` shares
+one plain-text line up to 320 UTF-8 bytes with canvas readers. Review this
+text before sending. Never include secrets, transcripts or private paths.
+The private reason, patch, full plan and credentials stay out of the projection. Removing a placement hides its
 timeline. This display grants no lab access and cannot authorize work.

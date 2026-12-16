@@ -132,7 +132,18 @@ try {
       await card.locator('.content').click();
       await page.getByText('Execution · Approved · 0 events').click();
       await writeFile(timeline, JSON.stringify({ run: '12121212-1234-5678-9012-121212121212',
-        events: [{ sequence: 1, at: Date.now(), source: 'operator', action: 'preflight', state: 'approved' }] }));
+        context: { parentName: 'Mini 1', workerName: 'Mini 2', provider: 'codex', model: 'astra',
+          parent: '12121212-1234-5678-9012-121212121212', worker: '34343434-1234-5678-9012-121212121212',
+          thread: 'mcp:launch:' + 'a'.repeat(64) },
+        events: [{ sequence: 1, at: Date.now(), source: 'operator', action: 'preflight', state: 'approved' },
+          { sequence: 2, at: Date.now(), source: 'worker', action: 'progress', state: 'claimed',
+            reason: 'private text', publicNote: 'Checked layouts' }] }));
+      await page.getByText('Checked layouts').waitFor();
+      assert.doesNotMatch(await page.locator('.execution').innerText(), /private text/);
+      await button('Mini 2 · astra').click();
+      await page.locator('.execution-machine').getByText('34343434-1234-5678-9012-121212121212').waitFor();
+      assert.equal(await page.locator('.execution a').getAttribute('href'),
+        't3-thread://v2/34343434-1234-5678-9012-121212121212/mcp:launch:' + 'a'.repeat(64));
       await page.getByText('Worker checks confirmed').waitFor();
       await historyRegion.getByText('r2').waitFor();
       await historyRegion.getByText('Verify independent layouts for shared items').waitFor();

@@ -53,7 +53,7 @@ test('lab CLI and disposable Git worker deliver to a restarted parent and reader
   const thread = randomUUID();
   send('parent', 'record-dispatch', { thread });
   send('worker', 'claim', { thread });
-  send('worker', 'progress', { thread, reason: 'Testing' });
+  send('worker', 'progress', { thread, reason: 'Testing', publicNote: 'Checking the label' });
   writeFileSync(join(root, plan.paths[0]), "import assert from 'node:assert/strict';\nassert.equal(' Ready '.trim(), 'Ready');\n");
   const output = execFileSync(process.execPath, ['--test', '--test-reporter=tap'], {
     cwd: root, encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined },
@@ -77,6 +77,8 @@ test('lab CLI and disposable Git worker deliver to a restarted parent and reader
   assert.equal(timeline.events.length, 8);
   assert.equal(timeline.events.at(-1).state, 'accepted');
   assert.equal(timeline.events.at(-2).commit, git('rev-parse', 'HEAD'));
+  assert.equal(timeline.events[5].publicNote, 'Checking the label');
+  assert.equal(timeline.context, undefined);
   assert.ok(!raw.includes(thread));
   assert.doesNotMatch(raw, /Testing|Fixture reviewed|Passed|account|reason|diff --git/);
   assert.equal(view.state, 'accepted');

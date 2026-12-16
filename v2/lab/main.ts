@@ -32,10 +32,10 @@ const { run, operation, revision } = plan;
 const target = process.env.LEDGER_LAB_TIMELINE;
 function refreshTimeline() {
   if (!target) return;
-  const { directory, space, item } = JSON.parse(target);
+  const { directory, space, item, context } = JSON.parse(target);
   const history = lab.execute({ role: 'reader', installation: 'projection' },
     { run, operation, revision, action: 'history' });
-  publish(directory, space, item, history);
+  publish(directory, space, item, history, context);
 }
 refreshTimeline();
 const server = await serveLab((who, command) => {

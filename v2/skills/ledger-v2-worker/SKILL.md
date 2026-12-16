@@ -94,3 +94,11 @@ claimed by another thread.
    metering gaps; never invent numbers. Confirm `state` is `review`, then return
    the local commit SHA, changed paths, patch digest, test summary and usage or
    gaps and stop.
+
+### Canvas updates
+
+For `progress` and `blocked`, include a separate `data.publicNote` when you can safely
+share a milestone, blocker or decision with canvas readers. Use one line
+of at most 320 UTF-8 bytes. Summarize the result in your own words. Omit
+the field if uncertain. Keep private reasons, paths, credentials, raw
+output and conversation text out of this field.

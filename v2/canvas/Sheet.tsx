@@ -222,7 +222,8 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
           </button>}
         </div>}
         {panel.type === 'details' && space && item?.kind === 'task' &&
-          <Execution key={JSON.stringify([space.id, item.id])} spaceId={space.id} itemId={item.id} />}
+          <Execution key={JSON.stringify([space.id, item.id])} spaceId={space.id} itemId={item.id}
+            parent={parent || undefined} visit={visit} />}
         {!row && entry?.updates && <section className="reports" aria-label="Progress reports">
           <h4>Progress reports</h4>
           {entry.updates.map(update => <div key={update.revision}>

@@ -48,3 +48,11 @@ or choose `escalate` and explain the issue. If evidence cannot be fetched
 or bound to a digest, stop and alert the operator. On uncertainty reread
 state and pending work. Preserve any existing decision. Report the recorded
 outcome without merging or editing status manually.
+
+### Canvas updates
+
+For `decide`, include a separate `data.publicNote` when you can safely
+share a milestone, blocker or decision with canvas readers. Use one line
+of at most 320 UTF-8 bytes. Summarize the result in your own words. Omit
+the field if uncertain. Keep private reasons, paths, credentials, raw
+output and conversation text out of this field.

@@ -4,4 +4,12 @@
 .execution ol { margin: 10px 0 0; padding: 0; }
 .execution li { display: grid; grid-template-columns: 9ch 1fr; gap: 10px; padding: 5px 0; }
 .execution time { color: var(--muted); font-variant-numeric: tabular-nums; }
-.execution li small { display: block; text-transform: capitalize; }
+.execution { line-height: 1.45; overflow-wrap: anywhere; }
+.execution-links { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0; }
+.execution button, .execution a { color: var(--working); cursor: pointer; text-align: left; font: inherit; display: inline; padding: 0; border: none; background: transparent; min-height: 0; }
+.execution button:hover, .execution a:hover { text-decoration: underline; }
+.execution-source { font-size: 12px; font-weight: 600; color: var(--muted); }
+.execution-ids, .execution-machine { font-size: 12px; color: var(--muted); margin-top: 8px; }
+.execution-machine { background: var(--muted-bg); padding: 8px; border-radius: 6px; }
+.execution-machine code { display: block; }
+.execution code { white-space: normal; overflow-wrap: anywhere; }

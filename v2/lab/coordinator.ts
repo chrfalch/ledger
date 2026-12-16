@@ -164,6 +164,11 @@ export class Lab {
       default: throw Error('Unknown command');
     }
     const event: Event = { sequence: ++s.version, at: now, source, action, reason, state: s.state, next: next[s.state] };
+    if (data.publicNote !== undefined) {
+      check(['progress', 'blocked', 'decide'].includes(action));
+      event.publicNote = text(data.publicNote, 320);
+      check(!/[\u0000-\u001f\u007f]/.test(event.publicNote));
+    }
     this.db.prepare('UPDATE lab_run SET body=? WHERE id=1').run(JSON.stringify(s));
     this.db.prepare('INSERT INTO lab_log VALUES(?,?,?,?)').run(s.version, request, digest, JSON.stringify(event));
     return { ...status(), ...(action === 'consume' ? { permit: true } : {}) };

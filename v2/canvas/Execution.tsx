@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
 import { loadExecution } from './api';
 import type { Timeline } from '../lab/timeline.js';
+import { threadUrl } from '../../web/src/threadlink';
 import './execution.css';
 
-export function Execution({ spaceId, itemId }: { spaceId: string; itemId: string }) {
+export function Execution({ spaceId, itemId, parent, visit }: {
+  spaceId: string; itemId: string; parent?: { id: string; title: string }; visit: (id: string) => void;
+}) {
+  const [machine, setMachine] = useState<{ sequence: number; role: 'parent' | 'worker' }>();
   const [timeline, setTimeline] = useState<Timeline | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -27,16 +31,51 @@ export function Execution({ spaceId, itemId }: { spaceId: string; itemId: string
 
   if (failed) return <small>Execution history unavailable. Retrying…</small>;
   if (!timeline) return null;
-  const { events } = timeline;
+  const { events, context } = timeline;
+  const link = context?.thread && threadUrl({ thread: context.thread, environment: context.worker });
+  const actor = (sequence: number, role: 'parent' | 'worker') => context ?
+    <button type="button" aria-expanded={machine?.sequence === sequence && machine.role === role}
+      onClick={() => setMachine(machine?.sequence === sequence && machine.role === role ? undefined : { sequence, role })}>
+      {role === 'parent' ? context.parentName : context.workerName} · {role === 'parent' ? 'Parent' : context.model}
+    </button> : role === 'parent' ? 'Parent' : 'Worker';
   const state = events.at(-1)?.state ?? 'approved';
   return <details className="execution">
     <summary>Execution · {state[0].toUpperCase() + state.slice(1)} · {events.length} {events.length === 1 ? 'event' : 'events'}</summary>
     <small>Run {timeline.run.slice(0, 8)} · Local time</small>
+    <div className="execution-links">
+      {parent && <button type="button" onClick={() => visit(parent.id)}>Parent · {parent.title}</button>}
+      {link && <a href={link}>Open worker in T3 ↗</a>}
+    </div>
+    <details className="execution-ids">
+      <summary>Technical IDs</summary>
+      <div>Run <code>{timeline.run}</code></div>
+      <div>Task <code>{itemId}</code></div>
+      {parent && <div>Parent task <code>{parent.id}</code></div>}
+      {context && <>
+        <div>{context.parentName} <code>{context.parent}</code></div>
+        <div>{context.workerName} <code>{context.worker}</code></div>
+        {context.thread && <div>Worker thread <code>{context.thread}</code></div>}
+      </>}
+    </details>
     <ol>{events.map(event => {
       const date = new Date(event.at);
       return <li key={event.sequence}>
         <time dateTime={date.toISOString()} title={date.toLocaleString()}>{date.toLocaleTimeString([], { hour12: false })}</time>
-        <span><small>{event.source}</small>{event.label}{event.commit && <> <code>{event.commit.slice(0, 8)}</code></>}</span>
+        <div>
+          <div className="execution-source">
+            {event.source === 'parent' || event.source === 'worker' ? actor(event.sequence, event.source) :
+              event.source === 'operator' ? 'Operator' : 'Ledger'}
+            {event.action === 'record-dispatch' && <> → {actor(event.sequence, 'worker')}</>}
+            {['deliver', 'blocked'].includes(event.action) && <> → {actor(event.sequence, 'parent')}</>}
+          </div>
+          {context && machine?.sequence === event.sequence && <div className="execution-machine" role="status">
+            {machine.role === 'parent' ? context.parentName : context.workerName + ' · ' + context.provider + ' · ' + context.model}
+            <code>{context[machine.role]}</code>
+          </div>}
+          {event.action === 'progress' && event.publicNote ? null : event.label}
+          {event.commit && <> <code title={event.commit}>{event.commit.slice(0, 8)}</code></>}
+          {event.publicNote && <div>{event.publicNote}</div>}
+        </div>
       </li>;
     })}</ol>
   </details>;
