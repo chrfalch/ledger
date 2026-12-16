@@ -48,6 +48,7 @@ function fixture(t: TestContext) {
       await f.sender.send(hub, note.id);
       return note;
     },
+    receiverDb: () => files.get('receiver')!,
     snapshot() {
       hubDb.prepare('VACUUM INTO ?').run(join(directory, 'snapshot'));
     },
@@ -259,4 +260,19 @@ test('conflicting grant evidence rolls back an earlier reconstructed acceptance'
   assert.equal(restored.db.prepare('SELECT id FROM messages WHERE id = ?').get(absent.id), undefined);
   assert.equal(restored.db.prepare('SELECT token FROM messages').get()?.token, 'different');
   assertFrozen(restored.hub, absent);
+});
+
+test('an inbox row surviving a lost journal cannot be restored as untouched mail', async t => {
+  const f = fixture(t);
+  const note = await f.queue();
+  f.snapshot();
+  await f.receiver.receive(f.hub, note);
+  await f.receiver.flush(f.hub);
+  // Simulate restoring only one of the receiver's tables in the disposable file.
+  f.receiverDb().exec('PRAGMA foreign_keys=OFF; DELETE FROM journal; PRAGMA foreign_keys=ON');
+  f.advance(day);
+  const restored = f.restore();
+  assert.throws(restored.reconcile, /Missing receiver journal/);
+  assertFrozen(restored.hub, note);
+  assert.deepEqual(f.receiver.inbox(), [note]);
 });
