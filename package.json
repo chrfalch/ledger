@@ -17,7 +17,10 @@
     "test:full": "tsx --test tests/*.test.ts web/src/*.test.ts docs/graph-demo/*.test.ts",
     "typecheck": "tsc --noEmit && tsc -p web --noEmit",
     "test:v2": "tsx --test \"v2/**/*.test.ts\"",
-    "typecheck:v2": "tsc -p v2 --noEmit"
+    "typecheck:v2": "tsc -p v2 --noEmit && tsc -p v2/canvas --noEmit",
+    "build:v2": "vite build v2/canvas",
+    "canvas:v2": "npm run build:v2 && tsx v2/server/main.ts",
+    "smoke:v2": "npm run build:v2 && tsx v2/canvas/smoke.ts && tsx v2/server/canvas-smoke.ts"
   },
   "dependencies": {
     "@clack/prompts": "^1.8.1",
