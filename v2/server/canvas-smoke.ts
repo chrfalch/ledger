@@ -201,8 +201,8 @@ try {
       await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.arrange')?.disabled);
       await dependency.locator('.react-flow__edge-path').waitFor({ state: 'attached' });
       assert.match((await dependency.locator('.react-flow__edge-path').getAttribute('d'))!, /C/);
-      assert.equal(await tangent(), 'vertical');
-      assert.ok((await keyboard.boundingBox())!.y > (await card.boundingBox())!.y);
+      assert.equal(await tangent(), 'horizontal');
+      assert.ok((await keyboard.boundingBox())!.x > (await card.boundingBox())!.x);
       const pane = page.locator('.react-flow__pane');
       const box = (await pane.boundingBox())!;
       await page.mouse.move(box.x + 10, box.y + 10);
@@ -221,6 +221,7 @@ try {
         await page.setViewportSize(size);
         await button('Auto layout').click();
         await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.arrange')?.disabled);
+        assert.equal(await tangent(), size.width === 360 ? 'vertical' : 'horizontal');
         await page.waitForFunction(() => {
           const board = document.querySelector('.react-flow')!.getBoundingClientRect();
           const bottom = document.querySelector('.zoom')!.getBoundingClientRect().top;

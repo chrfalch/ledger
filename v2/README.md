@@ -122,7 +122,10 @@ releasing the loopback port to another application.
 
 Choose **Auto layout** once to arrange and fit the visible cards in the
 current space. ELK places linked cards by dependency and parent links.
-For larger graphs the canvas compares horizontal and vertical drawings.
+The canvas compares horizontal and vertical drawings against the usable
+graph area, leaving room for zoom controls. Long chains can wrap at layer
+boundaries, reversing direction at each turn to keep neighbours close.
+A straight layout wins when wrapping would barely improve the fit.
 Loose cards form separate groups for fully checked, partially checked and
 unchecked tasks, then ideas. The grid width depends on the available area
 and card sizes. Positions save together across devices. Cards stay draggable.

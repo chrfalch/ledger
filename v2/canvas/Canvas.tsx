@@ -187,7 +187,7 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
   const canUndo = undo && undo.moves.every(m => entries.some(e =>
     e.item.id === m.itemId && e.placement.revision === m.revision));
   async function arrange() {
-    const element = board.current;
+    const element = board.current?.querySelector<HTMLElement>('.react-flow');
     if (!element || pending || actions.busy) return;
     setPending(true);
     setFailed(false);
@@ -200,7 +200,7 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
         const band = item.kind === 'idea' ? 3 : !checked ? 2 : checked === rows.length ? 0 : 1;
         return { id: item.id, height, parent: item.parentId, dependencies: dependencyIds, band };
       }), Math.max(1, element.clientWidth - 2 * x), Math.max(1, element.clientHeight - top - bottom));
-      if (!active.current || board.current !== element) return;
+      if (!active.current || !board.current?.contains(element)) return;
       const moves: Arrangement['moves'] = [];
       const previous: Arrangement['moves'] = [];
       for (const { entry: { placement: p } } of cards) {
