@@ -1,11 +1,13 @@
 import type { Command, InlineRow, Item, Layout, Placement, Space, SpaceView } from '../core/planning.js';
 
 export class Rejected extends Error {}
+export type ItemHistoryEntry = Pick<Item, 'revision' | 'kind' | 'title'>;
 
-async function request<T>(path: string, command?: Command): Promise<T> {
+async function request<T>(path: string, command?: Command, signal?: AbortSignal): Promise<T> {
+  const timeout = AbortSignal.timeout(15000);
   const response = await fetch(path, {
     cache: 'no-store',
-    signal: AbortSignal.timeout(15000),
+    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     ...(command && {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Ledger-Fixture': '1' },
@@ -26,6 +28,14 @@ export async function load(spaceId?: string) {
   const id = spaceId ?? remembered?.id ?? spaces[0]?.id;
   const view = id ? await request<SpaceView>(`/api/spaces/${encodeURIComponent(id)}`) : undefined;
   return { spaces, view };
+}
+
+export function loadHistory(spaceId: string, itemId: string, signal?: AbortSignal) {
+  return request<ItemHistoryEntry[]>(
+    `/api/spaces/${encodeURIComponent(spaceId)}/items/${encodeURIComponent(itemId)}/history`,
+    undefined,
+    signal,
+  );
 }
 
 export const send = (command: Command) => request<unknown>('/api/commands', command);

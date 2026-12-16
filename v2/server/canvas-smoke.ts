@@ -14,8 +14,11 @@ try {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   const rejections: number[] = [];
+  const historyRequests: string[] = [];
   page.on('response', response => {
-    if (response.url().endsWith('/api/commands') && [400, 409].includes(response.status())) {
+    const pathname = new URL(response.url()).pathname;
+    if (pathname.endsWith('/history')) historyRequests.push(pathname);
+    if (pathname === '/api/commands' && [400, 409].includes(response.status())) {
       rejections.push(response.status());
       return;
     }
@@ -28,6 +31,7 @@ try {
   const child = page.locator('.card strong').filter({ hasText: rowTitle });
   const edge = page.locator('.react-flow__edge-path');
   const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const ready = () => page.locator('.app[aria-busy=false]').waitFor();
 
   async function run(check: (store: ReturnType<typeof openFixture>) => Promise<void>) {
     const store = openFixture(directory);
@@ -77,6 +81,10 @@ try {
       await edge.waitFor({ state: 'attached' });
       await card.getByTitle(/Open child/).click();
       await page.getByRole('dialog').getByText('Completed').waitFor();
+      const historyRegion = page.getByRole('region', { name: 'History' });
+      await historyRegion.getByText('Created as task').waitFor();
+      assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r1']);
+      assert.doesNotMatch(await historyRegion.innerText(), /shared-layout|Completed/);
       await button('Close').click();
       await button('v2 release planning').click();
       await card.getByTitle('Remove bookmark').waitFor();
@@ -85,13 +93,28 @@ try {
       assert.equal(await edge.count(), 0);
       assert.equal(await card.getByText(title).count(), 1);
       assert.equal(await page.getByText('Check persistence', { exact: true }).count(), 0);
+      await card.locator('.content').click();
+      await historyRegion.getByText('r2').waitFor();
+      await historyRegion.getByText('Verify independent layouts for shared items').waitFor();
+      assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r2', 'r1']);
+      await button('Close').click();
+      const handoff = page.locator('[data-id="handoff"]');
+      await handoff.locator('.content').click();
+      await button('Promote to task').click();
+      await ready();
+      await handoff.locator('.content').click();
+      await historyRegion.getByText('Promoted from idea to task').waitFor();
+      assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r2', 'r1']);
+      await button('Close').click();
+      assert.ok(historyRequests.includes('/api/spaces/release/items/shared-layout/history'));
+      assert.ok(historyRequests.includes('/api/spaces/release/items/handoff/history'));
+      assert.ok(!historyRequests.some(path => path.includes('/baseline/') || path.includes('/inbox/')));
     });
     const keyboard = page.locator('[data-id="keyboard"]');
     const dependency = page.locator('.react-flow__edge.dependency');
     const choose = page.getByLabel('Choose a prerequisite');
     const remove = button(`Remove prerequisite ${title} (shared-layout)`);
     const pair = { taskId: 'keyboard', dependsOn: 'shared-layout' };
-    const ready = () => page.locator('.app[aria-busy=false]').waitFor();
     async function add(id: string) {
       await choose.selectOption(id);
       await button('Add prerequisite').press('Enter');

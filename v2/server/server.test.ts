@@ -152,3 +152,82 @@ test('a cycle through an unplaced task never exposes its path to the canvas', as
   assert.deepEqual(await rejected.json(), { error: 'This change would create a cycle' });
   assert.equal(store.getDependency('shared-layout', 'keyboard'), undefined);
 });
+
+test('item history endpoint returns allowlisted revisions for placed items without linked private data', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ledger-history-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = openFixture(directory);
+  t.after(() => store.close());
+  const { server, url } = await startFixtureServer(store, directory);
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+
+  // Rename and promote an idea; layout, row, and dependency edits must not appear in item history.
+  store.apply({ action: 'rename', operation: 'rename-inbox', id: 'inbox', revision: 1, title: 'Triage inbox notes' });
+  store.apply({ action: 'promote', operation: 'promote-inbox', id: 'inbox', revision: 2 });
+  store.apply({
+    action: 'update-placement', operation: 'move-inbox', spaceId: 'canvas', itemId: 'inbox', revision: 2,
+    position: { x: 40, y: 60 }, folded: true, bookmarked: true,
+  });
+  store.apply({ action: 'create-row', operation: 'inbox-row', parentId: 'inbox', rowId: 'row-1', revision: 0, title: 'Step' });
+  store.apply({ action: 'add-dependency', operation: 'inbox-dep', taskId: 'inbox', dependsOn: 'keyboard', revision: 0 });
+
+  const inboxHistory = await fetch(url + '/api/spaces/canvas/items/inbox/history');
+  assert.equal(inboxHistory.status, 200);
+  assert.deepEqual(await inboxHistory.json(), [
+    { revision: 1, kind: 'idea', title: 'Preview captured inbox notes before promotion' },
+    { revision: 2, kind: 'idea', title: 'Triage inbox notes' },
+    { revision: 3, kind: 'task', title: 'Triage inbox notes' },
+  ]);
+
+  // Promoted child placed without its parent must omit parentId, sourceRowId, link, and completed.
+  const secretParent = store.apply({
+    action: 'create', operation: 'secret-parent', id: 'private-parent', kind: 'task', title: 'Private parent',
+  });
+  store.apply({
+    action: 'create-row', operation: 'secret-row', parentId: secretParent.id, rowId: 'private-origin-row',
+    revision: 0, title: 'Initial child', link: 'https://example.invalid/private-thread', completed: true,
+  });
+  store.apply({
+    action: 'promote-row', operation: 'promote-secret', parentId: secretParent.id, rowId: 'private-origin-row',
+    revision: 1, childId: 'public-child',
+  });
+  store.apply({
+    action: 'rename', operation: 'rename-child', id: 'public-child', revision: 1, title: 'Public child',
+  });
+  const placed = store.apply({
+    action: 'add-placement', operation: 'place-child', spaceId: 'canvas', itemId: 'public-child', revision: 0,
+  });
+
+  const childResponse = await fetch(url + '/api/spaces/canvas/items/public-child/history');
+  assert.equal(childResponse.status, 200);
+  const childText = await childResponse.text();
+  assert.doesNotMatch(childText, /private-parent|private-origin-row|private-thread|parentId|sourceRowId|link|completed/);
+  assert.deepEqual(JSON.parse(childText), [
+    { revision: 1, kind: 'task', title: 'Initial child' },
+    { revision: 2, kind: 'task', title: 'Public child' },
+  ]);
+
+  // Unplaced, cross-space, removed, unknown, invalid, and non-GET requests are rejected.
+  store.apply({
+    action: 'remove-placement', operation: 'remove-child', spaceId: 'canvas', itemId: 'public-child',
+    revision: placed.revision,
+  });
+  for (const path of [
+    '/api/spaces/canvas/items/private-parent/history',
+    '/api/spaces/canvas/items/baseline/history',
+    '/api/spaces/canvas/items/public-child/history',
+    '/api/spaces/canvas/items/missing/history',
+    '/api/spaces/missing/items/inbox/history',
+    '/api/spaces/canvas/items/inbox/history?extra=1',
+  ]) {
+    const response = await fetch(url + path);
+    assert.equal(response.status, 404, path);
+    assert.equal(typeof (await response.json()).error, 'string');
+  }
+  assert.equal((await fetch(url + '/api/spaces/canvas/items/inbox/history', {
+    method: 'POST', headers: { 'X-Ledger-Fixture': '1', 'Content-Type': 'application/json' }, body: '{}',
+  })).status, 404);
+  assert.equal((await fetch(url + '/api/spaces/canvas/items/inbox/history', {
+    headers: { Origin: 'http://evil.example' },
+  })).status, 403);
+});

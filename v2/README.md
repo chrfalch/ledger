@@ -17,6 +17,11 @@ This server has no user authentication or production execution route.
 Rename the shared card in Canvas workshop, fold it, then switch to v2
 release planning. The title follows the task. Folding, position and
 bookmarks belong to each space. Removing a card preserves its task.
+Open any card to see its read-only **History** section: it loads only
+the selected item's recorded revisions (`revision`, `kind`, `title`) from
+`GET /api/spaces/:spaceId/items/:itemId/history`, showing title and
+promotion changes without timestamps, unsupported events or linked
+origin/attachment fields.
 
 Drag the arrow on the right of a prerequisite to the circle on the left
 of the task that waits for it. Dashed arrows point to waiting tasks. Solid
