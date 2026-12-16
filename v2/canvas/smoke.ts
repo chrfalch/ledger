@@ -362,6 +362,31 @@ try {
   await grandchild.waitFor();
   assert.equal(await page.locator('.card').count(), 4);
 
+  const filter = page.getByRole('combobox', { name: 'Task state' });
+  const clearFilter = button('Clear task state filter');
+  store.report({ itemId: parentId, spaceId: 'research', revision: 0, agent: 'Neon', stage: 'Review', note: 'Ready' });
+  await button('Refresh').click();
+  await parent.locator('[data-state="review"]').waitFor();
+  const beforeFilter = commands.length;
+  const research = store.view('research');
+  await filter.selectOption('planned');
+  await parent.waitFor({ state: 'detached' });
+  await grandchild.waitFor();
+  await edge.waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.card').count(), 3);
+  assert.equal(await edge.count(), 1);
+  assert.ok(await button('Auto layout').isDisabled());
+  await filter.selectOption('blocked');
+  await page.getByRole('status').filter({ hasText: 'No visible cards match' }).waitFor();
+  assert.equal(await page.locator('.card').count(), 0);
+  assert.equal(await edge.count(), 0);
+  await clearFilter.click();
+  await edge.nth(2).waitFor({ state: 'attached' });
+  assert.equal(await filter.inputValue(), 'all');
+  assert.equal(await page.locator('.card').count(), 4);
+  assert.equal(commands.length, beforeFilter);
+  assert.deepEqual(store.view('research'), research);
+
   // Visual vocabulary: v1 state colors, checklist independence, contrast, folded & phone layout.
   store.apply({ action: 'create-space', operation: 'states-space', spaceId: 'states', title: 'State review' });
   const stateItems = [
@@ -393,6 +418,19 @@ try {
   await button('State review').click();
   await node('st-blocked').waitFor();
 
+  for (const state of ['idea', 'working', 'review', 'blocked', 'verified']) {
+    await filter.selectOption(state);
+    await node('st-' + state).waitFor();
+    assert.equal(await page.locator('.card').count(), 1);
+    assert.equal(await edge.count(), 0);
+  }
+  await filter.selectOption('planned');
+  await page.locator('[data-id="dependency:st-checked:st-open"]').waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.card').count(), 2);
+  assert.equal(await edge.count(), 1);
+  await filter.selectOption('all');
+  await edge.nth(1).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('.card').count(), stateItems.length);
   await hoverLine('[data-id="dependency:st-checked:st-open"]', 'Open planned task waits for Task with checked checklist');
   // Checklist completion must stay distinct from report states (partial or full checklist stays 'planned').
   assert.equal(await node('st-idea').locator('.card').getAttribute('data-state'), 'idea');

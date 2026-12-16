@@ -383,6 +383,9 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
+.state-filter { display: flex; align-items: center; gap: 6px; color: var(--text); }
+.state-filter select { padding: 5px 8px; }
+.state-filter button { width: auto; padding: 0 8px; color: var(--accent); }
 .legend span::before { content: ''; width: 22px; border-top: 2px solid var(--accent); }
 .legend span:last-child::before { border-top: 2px dashed var(--dependency); }
 .card .port {

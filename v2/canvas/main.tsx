@@ -4,7 +4,7 @@ import type { FixtureCommand } from '../server/commands.js';
 import { load, Rejected, send } from './api';
 import { ThemeSwitch } from '../../web/src/theme.tsx';
 import { Activity } from './Activity';
-import { Canvas } from './Canvas';
+import { Canvas, cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
 import { Machines } from './Machines';
 import { Sheet, type Panel } from './Sheet';
@@ -26,6 +26,8 @@ function App() {
   const drawerOpen = activityOpen || machinesOpen;
   const board = useRef<HTMLDivElement>(null);
   const jump = useRef<(id: string) => void>(null);
+  const [filter, setFilter] = useState<StateFilter>('all');
+  const filterSelect = useRef<HTMLSelectElement>(null);
   const [focusId, setFocusId] = useState<string>();
   const [busy, setBusy] = useState(true);
   const [gesturing, setGesturing] = useState(false);
@@ -52,7 +54,10 @@ function App() {
       if (snapshot.view) history.replaceState(null, '', '#' + snapshot.view.space.id);
       setData(snapshot);
       // Only switch spaces or focus a local creation by remounting React Flow.
-      if (focus || snapshot.view?.space.id !== space?.id) setFocusId(focus);
+      if (focus || snapshot.view?.space.id !== space?.id) {
+        setFilter('all');
+        setFocusId(focus);
+      }
       if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
     } catch (error) {
       setProblem({ message: `Could not load the canvas. ${describe(error)}`, retry: () => refresh(id, focus, keepDetails) });
@@ -207,9 +212,24 @@ function App() {
           </button>}
           {space && <button className="primary" disabled={disabled} onClick={() => setPanel({ type: 'add' })}><Icon name="add" />Add item</button>}
         </header>
-        {entries.length - ideas >= 2 && <div className="legend">
-          <span>Parent to child</span>
-          <span>Drag prerequisite → waiting task</span>
+        {entries.length > 0 && <div className="legend">
+          <div className="state-filter">
+            <label htmlFor="task-state">Task state</label>
+            <select id="task-state" ref={filterSelect} value={filter} disabled={disabled || gesturing || drawerOpen}
+              onChange={event => setFilter(event.target.value as StateFilter)}>
+              <option value="all">All states</option>
+              {cardStates.map(state => <option key={state} value={state}>{state[0].toUpperCase() + state.slice(1)}</option>)}
+            </select>
+            <button disabled={filter === 'all' || disabled || gesturing || drawerOpen}
+              aria-label="Clear task state filter" onClick={() => {
+                setFilter('all');
+                filterSelect.current?.focus();
+              }}>Clear</button>
+          </div>
+          {entries.length - ideas >= 2 && <>
+            <span>Parent to child</span>
+            <span>Drag prerequisite → waiting task</span>
+          </>}
         </div>}
         {(!panel || drawerOpen) && notice}
         <div className="surface" onClick={event => {
@@ -225,7 +245,7 @@ function App() {
               requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
             }} />}
           <div className="board" ref={board} inert={drawerOpen}>
-            {entries.length ? <Canvas board={board} key={space!.id + ':' + focusId} entries={entries} focusId={focusId} jump={jump}
+            {entries.length ? <Canvas filter={filter} board={board} key={space!.id + ':' + focusId} entries={entries} focusId={focusId} jump={jump}
               setGesturing={setGesturing}
               busy={disabled} open={open} save={save} visit={visit}
               editRow={(id, rowId) => setPanel({ type: 'row', id, rowId })} /> :

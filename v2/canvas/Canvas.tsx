@@ -19,7 +19,15 @@ type Actions = {
 };
 type CardNode = Node<Entry & Actions & { titles: Map<string, string> }, 'card'>;
 
-type CardState = 'idea' | 'planned' | 'working' | 'review' | 'blocked' | 'verified';
+export const cardStates = ['idea', 'planned', 'working', 'review', 'blocked', 'verified'] as const;
+type CardState = typeof cardStates[number];
+export type StateFilter = CardState | 'all';
+
+function cardState({ item, updates }: Entry): CardState {
+  if (item.kind === 'idea') return 'idea';
+  return updates?.[0] ? stageState[updates[0].stage] : 'planned';
+}
+
 const stageState: Record<NonNullable<Entry['updates']>[number]['stage'], CardState> = {
   Working: 'working',
   Review: 'review',
@@ -68,7 +76,7 @@ function Card({ data, id, height }: NodeProps<CardNode>) {
   const done = rows.filter(row => row.completed).length;
   const allChecked = rows.length > 0 && done === rows.length;
   const needs = data.dependencyIds?.length ?? 0;
-  const state: CardState = item.kind === 'idea' ? 'idea' : latest ? stageState[latest.stage] : 'planned';
+  const state = cardState(data);
   const bookmark = bookmarked ? 'Remove bookmark' : 'Bookmark';
   const foldLabel = folded ? 'Unfold' : 'Fold';
   const prereqNames = data.dependencyIds?.map(depId => data.titles.get(depId) ?? depId).join(', ');
@@ -191,9 +199,10 @@ function Zoom({ arrange, undo, busy, failed, refit }: {
   );
 }
 
-export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions }: Actions & {
+export function Canvas({ board, entries, filter, focusId, jump, setGesturing, ...actions }: Actions & {
   board: RefObject<HTMLDivElement | null>;
   entries: Entry[];
+  filter: StateFilter;
   focusId?: string;
   jump: RefObject<((id: string) => void) | null>;
   setGesturing: (active: boolean) => void;
@@ -254,7 +263,10 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
     }
   }
   const titles = useMemo(() => new Map(entries.map(({ item }) => [item.id, item.title])), [entries]);
-  const nodes: CardNode[] = cards.map(({ entry, position, height }) => ({
+  // Keep the complete layout so filtering never repositions siblings or loses children.
+  const filtered = filter !== 'all';
+  const matches = filtered ? cards.filter(({ entry }) => cardState(entry) === filter) : cards;
+  const nodes: CardNode[] = matches.map(({ entry, position, height }) => ({
     id: entry.item.id, type: 'card', data: { ...entry, ...actions, titles },
     // Controlled nodes need measured dimensions to retain their handle bounds
     // when a drag replaces the node objects on each pointer move.
@@ -267,9 +279,10 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
   const edges: Edge[] = [];
   for (const to of nodes) {
     const { id, data: { item, dependencyIds } } = to;
-    if (item.parentId) edges.push({
-      id: `parent:${id}`, source: item.parentId, target: id, ...anchors(visible.get(item.parentId)!, to),
-      ariaLabel: `${titles.get(item.parentId)} is parent of ${item.title}`, type: 'parent',
+    const parent = item.parentId && visible.get(item.parentId);
+    if (parent) edges.push({
+      id: `parent:${id}`, source: parent.id, target: id, ...anchors(parent, to),
+      ariaLabel: `${parent.data.item.title} is parent of ${item.title}`, type: 'parent',
     });
     for (const source of dependencyIds ?? []) {
       const from = visible.get(source);
@@ -283,13 +296,17 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
   }
 
 
+  if (!nodes.length) return <div className="empty" role="status">
+    No visible cards match “{filter}”. Clear the filter to see all cards.
+  </div>;
+
   const hovered = hover && edges.find(edge => edge.id === hover.id);
   // Start at a readable scale on phones. Fit to view still shows every card.
   const nearby = nodes.filter(({ position }) =>
     Math.abs(position.x - cards[0].position.x) < 40 && Math.abs(position.y - cards[0].position.y) <= 340);
-  const initial = compact ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : fit;
+  const initial = compact && !filtered ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : fit;
   return (
-    <ReactFlow<CardNode> nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={initial}
+    <ReactFlow<CardNode> key={filter} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={initial}
       onInit={flow => {
         jump.current = id => {
           const node = flow.getNode(id);
@@ -297,7 +314,7 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
         };
       }}
       snapToGrid snapGrid={[20, 20]}
-      nodesDraggable={!pending && !actions.busy} nodesFocusable={false} nodesConnectable={!actions.busy}
+      nodesDraggable={!filtered && !pending && !actions.busy} nodesFocusable={false} nodesConnectable={!actions.busy}
       edgeTypes={edgeTypes} connectOnClick={false}
       onMoveStart={() => { setHover(undefined); setGesturing(true); }} onMoveEnd={() => setGesturing(false)}
       onConnectStart={() => setGesturing(true)} onConnectEnd={() => setGesturing(false)}
@@ -338,7 +355,7 @@ export function Canvas({ board, entries, focusId, jump, setGesturing, ...actions
         </div>
       )}
       <Background gap={20} size={1} color="var(--dots)" />
-      <Zoom arrange={arrange} refit={refit} busy={pending || actions.busy} failed={failed}
+      <Zoom arrange={arrange} refit={refit} busy={filtered || pending || actions.busy} failed={failed}
         undo={canUndo && undo ? async () => {
           if (!await actions.save([undo])) return;
           setUndo(undefined);
