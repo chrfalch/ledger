@@ -1,4 +1,6 @@
-# Inline subtasks
+# Planning store
+
+## Inline subtasks
 
 Send row commands through `PlanningStore.apply`. Each command includes a
 caller-generated `operation`, the owning task's `parentId`, a stable `rowId`,
@@ -28,6 +30,34 @@ when the child has an active placement in that space. A promoted child
 entry includes the parent and source row IDs only when its parent is
 placed there. Promotion has no execution effects.
 
-Create a fresh schema 3 fixture with `PlanningStore.create(path)` and
+## Dependencies
+
+Send `add-dependency` and `remove-dependency` through `PlanningStore.apply`.
+Both commands take `operation`, `taskId` (the waiting task), `dependsOn`
+(its prerequisite), and the expected `revision`. Both endpoints must be
+existing task IDs. Titles, ideas and inline row IDs cannot serve as endpoints.
+
+Each directed pair has its own revision. Add a new pair at revision `0`.
+Remove an active pair at its current revision, and use the returned removal
+revision to re-add it. Every successful write increments the pair's revision.
+`getDependency(taskId, dependsOn)` returns the current pair, with `removed: true`
+after removal, or `undefined` for an unused pair. Retrying the same operation
+and inputs returns the original result. Dependency edits leave item revisions,
+item history and placement revisions intact.
+
+Dependency edits and row promotions validate the whole task graph within the
+write transaction, including dependencies across spaces and the parent links
+created by promotion. A rejected cycle reports the milestone chain and any
+implicit waits. Planning row completion records progress. The fixture has no
+verified terminal completion evidence to release dependency waits.
+
+In `view(spaceId)`, a waiting task entry includes sorted `dependencyIds` for
+its active prerequisites with active placements in the same space. The field
+is omitted when none are visible. Removing a placement hides the link in that
+space while retaining the dependency in the graph.
+
+## Fixture schema
+
+Create a fresh schema 4 fixture with `PlanningStore.create(path)` and
 reopen it with `PlanningStore.open(path)`. The fixture guard rejects
 earlier schema versions and leaves their files intact.

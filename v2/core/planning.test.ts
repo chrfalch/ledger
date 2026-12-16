@@ -393,3 +393,160 @@ test('the row schema guard leaves placement-era fixtures untouched', t => {
   assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='inline_rows'").get(), undefined);
   assert.equal(db.prepare('SELECT title FROM items WHERE id=?').get('one')?.title, 'Measure startup');
 });
+
+const addDependency = {
+  operation: 'add-edge', action: 'add-dependency', taskId: 'consumer', dependsOn: 'target', revision: 0,
+} as const;
+const removeDependency = { ...addDependency, operation: 'remove-edge', action: 'remove-dependency', revision: 1 } as const;
+
+function task(store: PlanningStore, id: string) {
+  return store.apply({ operation: `task-${id}`, action: 'create', id, kind: 'task', title: 'Shared title' });
+}
+
+test('dependency revisions and original operation results survive removal, re-add and reopen', t => {
+  const path = file(t);
+  const store = PlanningStore.create(path);
+  const consumer = task(store, addDependency.taskId);
+  const target = task(store, addDependency.dependsOn);
+  const other = PlanningStore.open(path);
+  const added = other.apply(addDependency);
+  assert.deepEqual(added, { taskId: consumer.id, dependsOn: target.id, revision: 1 });
+  assert.throws(() => store.apply({ ...addDependency, operation: 'stale-add' }), /Stale revision/);
+  assert.throws(() => store.apply({ ...addDependency, operation: 'duplicate', revision: 1 }), /already exists/);
+  assert.throws(() => store.apply({ ...addDependency, dependsOn: 'other' }), /reused/);
+  const removed = store.apply(removeDependency);
+  assert.deepEqual(removed, { ...added, revision: 2, removed: true });
+  assert.throws(() => other.apply({ ...removeDependency, operation: 'stale-remove' }), /Stale revision/);
+  other.close();
+  store.close();
+
+  const reopened = PlanningStore.open(path);
+  t.after(() => reopened.close());
+  assert.deepEqual(reopened.getDependency(consumer.id, target.id), removed);
+  assert.throws(() => reopened.apply({ ...addDependency, operation: 'stale-readd' }), /Stale revision/);
+  const readded = reopened.apply({ ...addDependency, operation: 'readd', revision: removed.revision });
+  assert.deepEqual(readded, { ...added, revision: 3 });
+  assert.throws(() => reopened.apply({ ...removeDependency, operation: 'stale-after-readd' }), /Stale revision/);
+  assert.deepEqual(reopened.apply(addDependency), added);
+  assert.deepEqual(reopened.apply(removeDependency), removed);
+  assert.deepEqual(reopened.getDependency(consumer.id, target.id), readded);
+  const renamed = reopened.apply({ operation: 'rename-consumer', action: 'rename', id: consumer.id, title: 'Renamed', revision: 1 });
+  assert.deepEqual(reopened.history(consumer.id), [consumer, renamed]);
+  assert.deepEqual(reopened.history(target.id), [target]);
+});
+
+test('dependency writes roll back when their event append fails and can be retried', t => {
+  const path = file(t);
+  const store = PlanningStore.create(path);
+  t.after(() => store.close());
+  const { taskId, dependsOn } = addDependency;
+  task(store, taskId);
+  task(store, dependsOn);
+  const db = new DatabaseSync(path);
+  t.after(() => db.close());
+  const fault = "CREATE TRIGGER fault BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'fault'); END";
+  db.exec(fault);
+  assert.throws(() => store.apply(addDependency), /fault/);
+  assert.equal(store.getDependency(taskId, dependsOn), undefined);
+  db.exec('DROP TRIGGER fault');
+  const added = store.apply(addDependency);
+  db.exec(fault);
+  assert.throws(() => store.apply(removeDependency), /fault/);
+  assert.deepEqual(store.getDependency(taskId, dependsOn), added);
+  db.exec('DROP TRIGGER fault');
+  assert.equal(store.apply(removeDependency).removed, true);
+});
+
+test('dependencies require task IDs and reject self-dependencies', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  const consumer = task(store, addDependency.taskId);
+  const idea = store.apply(create);
+  assert.throws(() => store.apply({ ...addDependency, taskId: idea.id }), /consumer task "one"/);
+  assert.throws(() => store.apply({ ...addDependency, dependsOn: idea.id }), /target task "one"/);
+  assert.throws(() => store.apply(addDependency), /target task "target"/);
+  assert.throws(() => store.apply({ ...addDependency, dependsOn: consumer.title }), /Invalid ID/);
+  assert.throws(() => store.apply({ ...addDependency, dependsOn: consumer.id }), /Dependency cycle: consumer:ready -> consumer:ready/);
+  assert.equal(store.getDependency(consumer.id, consumer.id), undefined);
+});
+
+test('space views show only active dependency targets also placed in the same space', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  const consumer = task(store, addDependency.taskId);
+  const target = task(store, addDependency.dependsOn);
+  const alpha = task(store, 'alpha');
+  for (const spaceId of ['both', 'consumer-only', 'target-only']) {
+    store.apply({ operation: spaceId, action: 'create-space', spaceId, title: spaceId });
+  }
+  const place = (spaceId: string, itemId: string) => store.apply({
+    operation: `place-${spaceId}-${itemId}`, action: 'add-placement', spaceId, itemId, revision: 0,
+  });
+  place('both', consumer.id);
+  place('consumer-only', consumer.id);
+  place('target-only', target.id);
+  const added = store.apply(addDependency);
+  const entry = (spaceId: string, id: string) => store.view(spaceId)?.entries.find(entry => entry.item.id === id);
+  assert.equal(entry('both', consumer.id)?.dependencyIds, undefined);
+  const placement = place('both', target.id);
+  place('both', alpha.id);
+  store.apply({ ...addDependency, operation: 'add-alpha', dependsOn: alpha.id });
+  assert.deepEqual(entry('both', consumer.id)?.dependencyIds, [alpha.id, target.id]);
+  assert.equal(entry('consumer-only', consumer.id)?.dependencyIds, undefined);
+  assert.equal(entry('target-only', target.id)?.dependencyIds, undefined);
+  store.apply({
+    operation: 'hide-target', action: 'remove-placement', spaceId: 'both', itemId: target.id, revision: placement.revision,
+  });
+  assert.deepEqual(entry('both', consumer.id)?.dependencyIds, [alpha.id]);
+  assert.deepEqual(store.getDependency(consumer.id, target.id), added);
+  store.apply({ operation: 'show-target', action: 'add-placement', spaceId: 'both', itemId: target.id, revision: 2 });
+  store.apply(removeDependency);
+  assert.deepEqual(entry('both', consumer.id)?.dependencyIds, [alpha.id]);
+  assert.deepEqual(entry('both', consumer.id)?.item, consumer);
+});
+
+test('cycle validation uses promoted parent links across spaces and rolls back rejected edges', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  const parent = task(store, addRow.parentId);
+  const external = task(store, 'external');
+  store.apply(addRow);
+  store.apply(editRow);
+  const { child } = store.apply(promoteRow);
+  for (const spaceId of ['parent-space', 'external-space']) {
+    store.apply({ operation: spaceId, action: 'create-space', spaceId, title: spaceId });
+  }
+  for (const [spaceId, itemId] of [['parent-space', parent.id], ['parent-space', child.id], ['external-space', external.id]]) {
+    store.apply({ operation: `place-${itemId}`, action: 'add-placement', spaceId, itemId, revision: 0 });
+  }
+  const externalWait = store.apply({ ...addDependency, taskId: external.id, dependsOn: child.id });
+  const parentWait = { ...addDependency, operation: 'parent-wait', taskId: parent.id, dependsOn: external.id };
+  assert.throws(() => store.apply(parentWait), {
+    message: /Parent\/dependency cycle: .*coverage-child:ready -> one:ready \[parent-readiness: .*one:ready -> external:complete/,
+  });
+  assert.equal(store.getDependency(parent.id, external.id), undefined);
+  assert.deepEqual(store.getDependency(external.id, child.id), externalWait);
+  assert.deepEqual(store.history(child.id), [child]);
+  const removed = store.apply({ ...removeDependency, taskId: external.id, dependsOn: child.id });
+  assert.equal(store.apply(parentWait).revision, 1);
+  assert.throws(() => store.apply({
+    ...addDependency, operation: 'readd-external-wait', taskId: external.id, dependsOn: child.id, revision: removed.revision,
+  }), /Parent\/dependency cycle/);
+  assert.deepEqual(store.getDependency(external.id, child.id), removed);
+});
+
+test('the dependency schema guard leaves row-era fixtures untouched', t => {
+  const path = file(t);
+  const db = new DatabaseSync(path);
+  t.after(() => db.close());
+  db.exec(`
+    PRAGMA application_id = 0x4c563250;
+    PRAGMA user_version = 3;
+    CREATE TABLE inline_rows (id TEXT PRIMARY KEY, title TEXT NOT NULL) STRICT;
+    INSERT INTO inline_rows VALUES ('row-z', 'Add coverage');
+  `);
+  assert.throws(() => PlanningStore.open(path), /fixture/);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 3);
+  assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='dependencies'").get(), undefined);
+  assert.equal(db.prepare('SELECT title FROM inline_rows WHERE id=?').get('row-z')?.title, 'Add coverage');
+});
