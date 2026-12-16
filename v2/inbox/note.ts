@@ -28,17 +28,25 @@ export type Grant = Pick<Status, 'id' | 'digest' | 'expiresAt'> & {
 export type Receipt = Grant & { outcome: Outcome };
 
 export const day = 86_400_000;
+export const maxTextBytes = 16_384;
+
+export class InboxError extends Error {
+  constructor(readonly kind: 'invalid' | 'forbidden' | 'missing' | 'conflict' | 'too-large', message: string) {
+    super(message);
+  }
+}
 
 function exact(value: object, keys: string[]) {
-  if (!value || Object.keys(value).length !== keys.length ||
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).length !== keys.length ||
       !keys.every(key => Object.hasOwn(value, key))) {
-    throw new Error('Invalid note fields');
+    throw new InboxError('invalid', 'Invalid note fields');
   }
 }
 
 export function checkLabel(value: string) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9._-]{1,128}$/.test(value)) {
-    throw new Error('Invalid host or ID');
+    throw new InboxError('invalid', 'Invalid host or ID');
   }
 }
 
@@ -49,13 +57,14 @@ export function encode(note: Note) {
   exact(note.to, ['host', 'installation']);
   exact(note.payload, ['text']);
   const { version, type, id, createdAt, from, to, payload: { text } } = note;
-  if (version !== 1 || type !== 'machine.note') throw new Error('Unsupported note');
+  if (version !== 1 || type !== 'machine.note') throw new InboxError('invalid', 'Unsupported note');
   for (const value of [id, from.host, to.host, to.installation]) checkLabel(value);
   if (typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt)) ||
       createdAt.replace(/(T\d\d:\d\d:\d\d)Z$/, '$1.000Z') !== new Date(createdAt).toISOString()) {
-    throw new Error('Invalid timestamp');
+    throw new InboxError('invalid', 'Invalid timestamp');
   }
-  if (typeof text !== 'string' || Buffer.byteLength(text) > 16_384) throw new Error('Invalid text');
+  if (typeof text !== 'string') throw new InboxError('invalid', 'Invalid text');
+  if (Buffer.byteLength(text) > maxTextBytes) throw new InboxError('too-large', 'Note text too large');
   const body = JSON.stringify({
     version, type, id, createdAt, from: { host: from.host },
     to: { host: to.host, installation: to.installation }, payload: { text },

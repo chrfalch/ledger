@@ -1,0 +1,129 @@
+import { readFile, realpath } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { resolve } from 'node:path';
+import type { Command, PlanningStore } from '../core/planning.js';
+
+const loopback = '127.0.0.1';
+const bodyLimit = 16 * 1024;
+const assetTypes = new Map([
+  ['js', 'text/javascript'],
+  ['css', 'text/css'],
+  ['png', 'image/png'],
+  ['webp', 'image/webp'],
+  ['svg', 'image/svg+xml'],
+  ['woff2', 'font/woff2'],
+]);
+
+class RequestError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+function json(response: ServerResponse, status: number, data: unknown) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify(data));
+}
+
+async function readCommand(request: IncomingMessage): Promise<Command> {
+  if (Number(request.headers['content-length']) > bodyLimit) {
+    throw new RequestError(413, 'Command body too large');
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  // Keep the socket open long enough to send a 413 if a streamed body exceeds the limit.
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    const buffer = chunk as Buffer;
+    size += buffer.length;
+    if (size > bodyLimit) throw new RequestError(413, 'Command body too large');
+    chunks.push(buffer);
+  }
+  try {
+    const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error();
+    return value as Command;
+  } catch {
+    throw new RequestError(400, 'Expected a JSON command object');
+  }
+}
+
+async function serveStatic(path: string, root: string, response: ServerResponse) {
+  const asset = /^\/assets\/([a-zA-Z0-9_-]+\.([a-z0-9]+))$/.exec(path);
+  const index = path === '/' || path === '/index.html';
+  const type = index ? 'text/html; charset=utf-8' : asset && assetTypes.get(asset[2]);
+  if (!type) throw new RequestError(404, 'Not found');
+  let data: Buffer;
+  try {
+    const directory = await realpath(root);
+    const file = resolve(directory, index ? 'index.html' : path.slice(1));
+    if (await realpath(file) !== file) throw new RequestError(404, 'Not found');
+    data = await readFile(file);
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      throw new RequestError(404, 'Not found');
+    }
+    throw error;
+  }
+  response.writeHead(200, { 'Content-Type': type });
+  response.end(data);
+}
+
+export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0) {
+  const server = createServer({ requestTimeout: 10_000, headersTimeout: 5_000 }, (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    void handle(request, response).catch((error: unknown) => {
+      response.setHeader('Connection', 'close');
+      if (error instanceof RequestError) json(response, error.status, { error: error.message });
+      else json(response, 500, { error: 'Fixture server error' });
+    });
+  });
+
+  async function handle(request: IncomingMessage, response: ServerResponse) {
+    const host = `${loopback}:${request.socket.localPort}`;
+    const origins = request.headersDistinct.origin;
+    if (request.headersDistinct.host?.length !== 1 || request.headers.host !== host ||
+        (origins && (origins.length !== 1 || origins[0] !== `http://${host}`))) {
+      throw new RequestError(403, 'Invalid host or origin');
+    }
+    const path = request.url ?? '';
+    if (request.method === 'GET') {
+      if (path === '/api/spaces') return json(response, 200, store.listSpaces());
+      const space = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
+      if (space) {
+        const view = store.view(space[1]);
+        if (!view) throw new RequestError(404, 'Unknown space');
+        return json(response, 200, view);
+      }
+      return serveStatic(path, staticRoot, response);
+    }
+    if (request.method !== 'POST' || path !== '/api/commands') throw new RequestError(404, 'Not found');
+    const fixture = request.headersDistinct['x-ledger-fixture'];
+    if (fixture?.length !== 1 || fixture[0] !== '1') throw new RequestError(403, 'Expected fixture header');
+    const contentType = request.headersDistinct['content-type'];
+    if (contentType?.length !== 1 || !/^application\/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?$/i.test(contentType[0])) {
+      throw new RequestError(415, 'Expected application/json');
+    }
+    const command = await readCommand(request);
+    let result;
+    try {
+      result = store.apply(command);
+    } catch (error) {
+      if (!(error instanceof Error) || 'code' in error) throw error;
+      const message = error.message;
+      const status = message.startsWith('Unknown ') ? 404 :
+        /^(Stale revision|Operation reused|.* already exists)/.test(message) ? 409 : 400;
+      throw new RequestError(status, message);
+    }
+    json(response, 200, result);
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, loopback, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw Error('Expected loopback listener');
+  return { server, url: `http://${loopback}:${address.port}` };
+}
