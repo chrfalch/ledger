@@ -54,7 +54,10 @@ selections and private data. This trial grants no task execution rights.
 | W1a | — | Probe remote launch provenance and requested runtime-mode enforcement on two opted-in machines (gate for R2). See experiments below. |
 | W1b | — | Probe queue-only wake during an open question and applied-answer consumption proof on real adapters (gate for O1). See experiments below. |
 | R1 | F1, B1 | Replay captured B1 decisions through the v2 resolver and picker without effects. Explain every divergence and compare the same workflows against a smaller v1 fix. |
-| R2 | R1, P1, W1a, C1 | Add enrolment, durable operations, off-host recovery journal (verified before ack or effect release), execution grants, placement, target-side account checks and core metering (local transcript extraction and durable upload). On fresh disposable fixtures, prove one start through CLI and canvas, race CLI and canvas, and interrupt pickup; compare arrival, manual steps and recovery against v1 and a smaller v1 fix. |
+| R2a | F1 | Rehearse exclusive task and capacity reservations, retry identity and restart recovery against a second disposable database. |
+| R2b | R1 placement fixtures | Reserve a logical subscription once across hosts. Keep one account per session and reconsider it only at an authorised fresh session. |
+| R2c | B1 | Replay synthetic usage, deduplicate retries, preserve unknown prices and enforce task budgets in isolation. |
+| R2 | R1, R2a, R2b, R2c, P1, W1a, C1, C2 | Add enrolment, durable operations, off-host recovery journal (verified before ack or effect release), execution grants, placement, target-side account checks and core metering (local transcript extraction and durable upload). On fresh disposable fixtures, prove one start through CLI and canvas, race CLI and canvas, and interrupt pickup; compare arrival, manual steps and recovery against v1 and a smaller v1 fix. |
 | O1 | R2, C2, W1b | Extend R2 metering across one time-boxed research child through delegates, checkpoint-bound context reset, question, applied answer and parent wake. Verify message-level usage deduplication and replay history and usage reports on a second device while the worker is offline. |
 | O2 | O1 | Exercise parallel trees, priority-then-enqueue ordering, capacity recovery, budgets, permission changes, workflow versions and recovery under contention. |
 | D1 | — | Probe actual forge merge enforcement on a disposable repo as specified in LLP 0009. Keep unsupported routes off. Gates protected merges only, not draft or restore trials. |
@@ -70,6 +73,22 @@ protected merges off while continuing draft trials (D2a) and restore or
 migration rehearsals (M1). No implementation may substitute an agent's
 assertion for a protected decision. No merge to main follows
 automatically from finishing this list.
+
+### Joining the R2 experiments
+
+Develop R2a–c in parallel with synthetic inputs. Keep the parent blocked
+until the real execution checks pass. A local second database can simulate
+a missing acknowledgement but cannot prove survival of a lost host.
+
+At admission, check the budget and reserve the task, machine capacity and
+subscription in one SQLite transaction. Race two eligible tasks for the
+last shared subscription slot. The loser must retain no task or capacity
+claim. Inject a failure immediately after reserving the subscription and
+verify that a retry can still use the slot. Replaying the winner after a
+lost reply must return the original pin even if other accounts now rank
+higher. Do not release work until the recovery journal covers the pin.
+Record usage for the admitted session and its attempts even if the worker
+later fails. Recheck the remaining budget before authorising more work.
 
 ## Module boundaries and data
 

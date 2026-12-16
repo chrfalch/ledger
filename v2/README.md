@@ -5,6 +5,10 @@ Keep implementation branches based on `feature/ledger-v2`. The integration
 PR stays in draft. The lab has no access to the installed CLI or task store
 through its API. Use synthetic inputs and a private temporary directory.
 
+Use `npm run test:v2:fast` while iterating. It skips the slow two-host Git
+baseline replay. Run `npm run test:v2` for full verification, including
+that replay, and `npm run smoke:v2` for the canvas.
+
 ## Try the planning canvas
 
 Run `npm run canvas:v2` from the repository root. Open the printed

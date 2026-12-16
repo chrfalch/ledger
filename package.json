@@ -17,6 +17,7 @@
     "test:full": "tsx --test tests/*.test.ts web/src/*.test.ts docs/graph-demo/*.test.ts",
     "typecheck": "tsc --noEmit && tsc -p web --noEmit",
     "test:v2": "tsx --test \"v2/**/*.test.ts\"",
+    "test:v2:fast": "tsx --test --test-skip-pattern='^captures full B1 baseline' \"v2/**/*.test.ts\"",
     "typecheck:v2": "tsc -p v2 --noEmit && tsc -p v2/canvas --noEmit",
     "build:v2": "vite build v2/canvas",
     "canvas:v2": "npm run build:v2 && tsx v2/server/main.ts",
