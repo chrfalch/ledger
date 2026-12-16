@@ -29,6 +29,7 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   let failLoad = true;
   let failHistory = true;
+  let failActivity = true;
   let dropPlacement = false;
   let dropPromotion = false;
   const commands: FixtureCommand[] = [];
@@ -57,7 +58,17 @@ try {
         json: store.history(itemId).map(({ revision, kind, title }) => ({ revision, kind, title })),
       });
     }
-    if (path.startsWith('/api/spaces/')) return route.fulfill({ json: store.view(path.split('/').at(-1)!) });
+    if (path.endsWith('/activity')) {
+      assert.equal(request.headers()['x-ledger-view'], 'test-view');
+      if (failActivity) {
+        failActivity = false;
+        return route.fulfill({ status: 503, json: { error: 'Activity unavailable' } });
+      }
+      return route.fulfill({ json: store.activity(path.split('/').at(-2)!) });
+    }
+    if (path.startsWith('/api/spaces/')) return route.fulfill({
+      headers: { 'X-Ledger-View': 'test-view' }, json: store.view(path.split('/').at(-1)!),
+    });
     if (path === '/api/commands') {
       assert.equal(request.method(), 'POST');
       assert.equal(request.headers()['x-ledger-fixture'], '1');
@@ -161,6 +172,13 @@ try {
   await button('Remove from space').click();
   await button('Confirm removal').click();
   await button('Add an idea or task').waitFor();
+  await button('Activity').press('Enter');
+  await page.getByText('Could not load activity.').waitFor();
+  await button('Retry').press('Enter');
+  await page.getByText('No recorded changes for the visible cards.').waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('complementary').waitFor({ state: 'detached' });
+  assert.ok(await button('Activity').evaluate(el => el === document.activeElement));
   assert.equal(store.view('design')!.entries.find(e => e.item.id === 'navigation')!.item.title, 'My change');
   await button('Add item').click();
   await button('task').click();
@@ -248,6 +266,13 @@ try {
   await dialog.getByText('Parent · Retry safely').click();
   await dialog.getByRole('heading', { name: 'Retry safely' }).waitFor();
   await button('Close').click();
+
+  await button('Activity').click();
+  const activity = page.getByRole('complementary', { name: 'Space activity' });
+  await activity.getByText('Promoted subtask to child task').waitFor();
+  assert.doesNotMatch(await activity.innerText(), /example\.invalid|https?:/);
+  assert.equal(await activity.getByRole('link').count(), 0);
+  await button('Close activity').click();
 
   await page.setViewportSize({ width: 1280, height: 780 });
   await page.emulateMedia({ colorScheme: 'light' });

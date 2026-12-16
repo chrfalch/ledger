@@ -1,14 +1,18 @@
-import type { Command, InlineRow, Item, Layout, Placement, Space, SpaceView } from '../core/planning.js';
+import type { ActivityPage, Command, InlineRow, Item, Layout, Placement, Space, SpaceView } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 
 export class Rejected extends Error {}
 export type ItemHistoryEntry = Pick<Item, 'revision' | 'kind' | 'title'>;
 
-async function request<T>(path: string, command?: FixtureCommand, signal?: AbortSignal): Promise<T> {
+async function request<T>(path: string, options: {
+  command?: FixtureCommand; signal?: AbortSignal; viewTag?: string;
+} = {}) {
+  const { command, signal, viewTag } = options;
   const timeout = AbortSignal.timeout(15000);
   const response = await fetch(path, {
     cache: 'no-store',
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+    headers: viewTag ? { 'X-Ledger-View': viewTag } : undefined,
     ...(command && {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Ledger-Fixture': '1' },
@@ -20,26 +24,35 @@ async function request<T>(path: string, command?: FixtureCommand, signal?: Abort
   // rejection should allow a new operation instead of replaying the old one.
   if (response.status >= 500) throw new Error(data.error || 'Fixture unavailable');
   if (!response.ok) throw new Rejected(data.error || `Request failed (${response.status})`);
-  return data;
+  return { data: data as T, viewTag: response.headers.get('X-Ledger-View') };
 }
 
 export async function load(spaceId?: string) {
-  const spaces = await request<Space[]>('/api/spaces');
+  const { data: spaces } = await request<Space[]>('/api/spaces');
   const remembered = spaces.find(space => space.id === location.hash.slice(1));
   const id = spaceId ?? remembered?.id ?? spaces[0]?.id;
-  const view = id ? await request<SpaceView>(`/api/spaces/${encodeURIComponent(id)}`) : undefined;
-  return { spaces, view };
+  const result = id ? await request<SpaceView>(`/api/spaces/${encodeURIComponent(id)}`) : undefined;
+  return { spaces, view: result?.data, viewTag: result?.viewTag };
 }
 
-export function loadHistory(spaceId: string, itemId: string, signal?: AbortSignal) {
-  return request<ItemHistoryEntry[]>(
-    `/api/spaces/${encodeURIComponent(spaceId)}/items/${encodeURIComponent(itemId)}/history`,
-    undefined,
-    signal,
+export async function loadActivity(spaceId: string, viewTag: string, signal: AbortSignal, before?: number) {
+  const query = new URLSearchParams({ limit: '12' });
+  if (before !== undefined) query.set('before', String(before));
+  const result = await request<ActivityPage>(
+    `/api/spaces/${encodeURIComponent(spaceId)}/activity?${query}`, { signal, viewTag },
   );
+  return result.data;
 }
 
-export const send = (command: FixtureCommand) => request<unknown>('/api/commands', command);
+export async function loadHistory(spaceId: string, itemId: string, signal?: AbortSignal) {
+  const result = await request<ItemHistoryEntry[]>(
+    `/api/spaces/${encodeURIComponent(spaceId)}/items/${encodeURIComponent(itemId)}/history`,
+    { signal },
+  );
+  return result.data;
+}
+
+export const send = (command: FixtureCommand) => request<unknown>('/api/commands', { command });
 export const uuid = () => crypto.randomUUID();
 
 function place(spaceId: string, itemId: string): Command {

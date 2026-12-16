@@ -23,6 +23,24 @@ the selected item's recorded revisions (`revision`, `kind`, `title`) from
 promotion changes without timestamps, unsupported events or linked
 origin/attachment fields.
 
+Open **Activity** in the toolbar for the newest recorded changes to
+visible cards. Each entry uses the card's current name. Earlier names
+and subtask details come from the recorded change. Select a change to
+center and focus its card, or press Escape to close the panel. **Load older**
+appends up to 12 more changes. Switching spaces or refreshing clears the
+panel. A folded card stays visible while its descendants drop out.
+
+`GET /api/spaces/:spaceId/activity?limit=12&before=42` returns the
+[planning activity page](core/README.md#space-activity). Both parameters
+are optional. Use `nextBefore` as the exclusive cursor for the next page.
+The server accepts a limit of 1–100 (default 50) and a positive safe
+integer cursor. Invalid, duplicate or unknown parameters return HTTP 400.
+An unknown space returns 404. The canvas echoes the space GET's
+`X-Ledger-View` header on each page request. A mismatch returns 409,
+clears the list and offers a canvas refresh. There is no background polling.
+The journal supplies order only. Activity omits timestamps, links, layout
+edits and execution events.
+
 Use **Promote to child task** on an inline subtask to place it below
 its parent in the active space. Other spaces show **Outside space**.
 The canvas sends one `promote-and-place` command to `POST /api/commands`.

@@ -1,4 +1,5 @@
 const paths = {
+  activity: 'M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5m4-1v5l3 2',
   space: 'M12 3 2 8l10 5 10-5-10-5ZM2 12l10 5 10-5M2 16l10 5 10-5',
   bookmark: 'M6 21V5q0-2 2-2h8q2 0 2 2v16l-6-4-6 4Z',
   idea: 'M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9H9Zm1 4h4',

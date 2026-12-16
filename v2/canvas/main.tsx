@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { FixtureCommand } from '../server/commands.js';
 import { load, Rejected, send } from './api';
+import { Activity } from './Activity';
 import { Canvas } from './Canvas';
 import { Icon } from './icons';
 import { Sheet, type Panel } from './Sheet';
@@ -12,8 +13,12 @@ type Problem = { message: string; retry?: () => void };
 const describe = (error: unknown) => error instanceof Error ? error.message : 'Request failed';
 
 function App() {
-  const [{ spaces, view }, setData] = useState<Awaited<ReturnType<typeof load>>>({ spaces: [], view: undefined });
-  const [panel, setPanel] = useState<Panel>();
+  const [{ spaces, view, viewTag }, setData] = useState<Awaited<ReturnType<typeof load>>>({
+    spaces: [], view: undefined, viewTag: undefined,
+  });
+  const [panel, setPanel] = useState<Panel | { type: 'activity' }>();
+  const activityButton = useRef<HTMLButtonElement>(null);
+  const activityOpen = panel?.type === 'activity';
   const jump = useRef<(id: string) => void>(null);
   const [focusId, setFocusId] = useState<string>();
   const [busy, setBusy] = useState(true);
@@ -32,6 +37,7 @@ function App() {
   }
 
   async function refresh(id?: string, focus?: string, keepDetails?: string) {
+    if (activityOpen) setPanel(undefined);
     setBusy(true);
     setProblem(undefined);
     try {
@@ -141,27 +147,44 @@ function App() {
             </div>
           </>}
           <button className="refresh" title="Refresh" disabled={busy} onClick={() => refresh(space?.id)}><Icon name="refresh" /></button>
+          {space && <button ref={activityButton} className="activity-toggle" title="Activity" aria-label="Activity"
+            aria-expanded={activityOpen} disabled={disabled || !viewTag}
+            onClick={() => setPanel(activityOpen ? undefined : { type: 'activity' })}>
+            <Icon name="activity" /><span>Activity</span>
+          </button>}
           {space && <button className="primary" disabled={disabled} onClick={() => setPanel({ type: 'add' })}><Icon name="add" />Add item</button>}
         </header>
         {entries.length - ideas >= 2 && <div className="legend">
           <span>Parent to child</span>
           <span>Drag prerequisite → waiting task</span>
         </div>}
-        {!panel && notice}
-        <div className="surface">
-          {entries.length ? <Canvas key={space!.id + ':' + entries.length} entries={entries} focusId={focusId} jump={jump}
-            busy={disabled} open={open} save={save} visit={visit}
-            editRow={(id, rowId) => setPanel({ type: 'row', id, rowId })} /> :
-            <div className="empty">
-              <Icon name="space" />
-              <h2>{busy ? 'Loading canvas…' : space ? 'This space is empty' : 'No space open'}</h2>
-              {!disabled && <button className="secondary" onClick={() => setPanel({ type: space ? 'add' : 'create-space' })}>
-                {space ? 'Add an idea or task' : 'Create a space'}
-              </button>}
-            </div>}
+        {(!panel || activityOpen) && notice}
+        <div className="surface" onClick={event => {
+          if (activityOpen && event.target === event.currentTarget) setPanel(undefined);
+        }}>
+          {activityOpen && view && viewTag && <Activity key={viewTag} view={view} viewTag={viewTag}
+            close={() => { setPanel(undefined); activityButton.current?.focus(); }}
+            refresh={() => refresh(view.space.id)}
+            jump={id => {
+              setPanel(undefined);
+              jump.current?.(id);
+              requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
+            }} />}
+          <div className="board" inert={activityOpen}>
+            {entries.length ? <Canvas key={space!.id + ':' + entries.length} entries={entries} focusId={focusId} jump={jump}
+              busy={disabled} open={open} save={save} visit={visit}
+              editRow={(id, rowId) => setPanel({ type: 'row', id, rowId })} /> :
+              <div className="empty">
+                <Icon name="space" />
+                <h2>{busy ? 'Loading canvas…' : space ? 'This space is empty' : 'No space open'}</h2>
+                {!disabled && <button className="secondary" onClick={() => setPanel({ type: space ? 'add' : 'create-space' })}>
+                  {space ? 'Add an idea or task' : 'Create a space'}
+                </button>}
+              </div>}
+          </div>
         </div>
       </main>
-      {panel && <Sheet key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
+      {panel && !activityOpen && <Sheet key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
         notice={notice} visit={visit} close={() => { if (!busy) setPanel(undefined); }} save={save} />}
     </div>
   );

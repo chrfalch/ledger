@@ -16,9 +16,18 @@ try {
   const rejections: number[] = [];
   const actions: string[] = [];
   const historyRequests: string[] = [];
+  const activityRequests: string[] = [];
+  let staleViews = 0;
   page.on('response', response => {
     const pathname = new URL(response.url()).pathname;
     if (pathname === '/api/commands') actions.push(response.request().postDataJSON().action);
+    if (pathname.endsWith('/activity')) {
+      activityRequests.push(response.url());
+      if (response.status() === 409) {
+        staleViews++;
+        return;
+      }
+    }
     if (pathname.endsWith('/history')) historyRequests.push(pathname);
     if (pathname === '/api/commands' && [400, 409].includes(response.status())) {
       rejections.push(response.status());
@@ -196,6 +205,65 @@ try {
       await dependency.waitFor({ state: 'attached' });
       assert.equal(await edge.count(), 2);
     });
+    await run(async store => {
+      await keyboard.waitFor();
+      assert.deepEqual(activityRequests, []);
+      const toggle = button('Activity');
+      const activity = page.getByRole('complementary', { name: 'Space activity' });
+      const rows = activity.locator('li');
+      const task = store.get('keyboard')!.title;
+      const events = store.activity('canvas')!.entries;
+      assert.ok(events.length > 12);
+      await toggle.press('Enter');
+      await button('Load older').waitFor();
+      assert.equal(await rows.count(), 12);
+      assert.equal(await rows.first().locator('strong').innerText(), task);
+      assert.match(await rows.first().innerText(), /Added prerequisite\s+Test on a smaller screen/);
+      assert.match(await rows.nth(1).innerText(), /Removed prerequisite\s+Review shared canvas placement/);
+      assert.match(await activity.innerText(), /Promoted subtask to child task/);
+      assert.match(await activity.innerText(), /Edited subtask\s+Test on a smaller screen · Done/);
+      assert.doesNotMatch(await activity.innerText(), /shared-layout|Compare placement|https?:/);
+      await button('Load older').press('Enter');
+      await rows.nth(12).locator('button:focus').waitFor();
+      assert.equal(await rows.count(), events.length);
+      assert.equal(new URL(activityRequests[1]).searchParams.get('before'), String(events[11].sequence));
+      assert.equal(await button('Load older').count(), 0);
+      await page.keyboard.press('Escape');
+      await activity.waitFor({ state: 'detached' });
+      assert.ok(await toggle.evaluate(el => el === document.activeElement));
+
+      await toggle.click();
+      await button('Load older').waitFor();
+      const placement = store.getPlacement('canvas', 'shared-layout')!;
+      assert.ok(!('removed' in placement));
+      store.apply({ ...placement, action: 'update-placement', operation: 'remote-fold', folded: true });
+      await button('Load older').click();
+      await activity.getByText(/space has changed/).waitFor();
+      assert.equal(await rows.count(), 0);
+      await button('Refresh canvas').click();
+      await card.getByTitle('Unfold').waitFor();
+      await toggle.click();
+      await rows.first().waitFor();
+      assert.doesNotMatch(await activity.innerText(), /Promoted subtask to child task|Added prerequisite\s+Test on a smaller screen/);
+      await button('v2 release planning').click();
+      await activity.waitFor({ state: 'detached' });
+      await card.getByTitle('Remove bookmark').waitFor();
+
+      await page.setViewportSize({ width: 360, height: 640 });
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await toggle.press('Enter');
+      await activity.getByText('Promoted idea to task').waitFor();
+      assert.doesNotMatch(await activity.innerText(), /keyboard navigation|Check persistence|prerequisite/);
+      assert.ok(await activity.evaluate(el => el.scrollWidth <= el.clientWidth &&
+        el.getBoundingClientRect().right <= innerWidth && el.getBoundingClientRect().bottom <= innerHeight));
+      await rows.first().locator('button').press('Enter');
+      const focused = page.locator('[data-id="handoff"] .content:focus');
+      await focused.waitFor();
+      const box = (await focused.boundingBox())!;
+      assert.ok(box.x >= 0 && box.x + box.width <= 360 && box.y >= 0 && box.y + box.height <= 640);
+      assert.equal(await activity.count(), 0);
+    });
+    assert.equal(staleViews, 1);
     assert.deepEqual(rejections, [400, 409]);
     assert.deepEqual(errors, []);
   } finally {

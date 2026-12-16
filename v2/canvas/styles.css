@@ -224,7 +224,7 @@ dd { text-align: right; overflow-wrap: anywhere; }
 }
 @media (max-width: 680px) {
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  nav { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 8px 12px; gap: 6px; }
+  nav { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: center; padding: 8px 12px; gap: 6px; }
   .brand { height: 32px; padding: 0; font-size: 16px; }
   .brand svg { width: 21px; }
   nav small { grid-area: 1 / 2; margin: 0; justify-self: end; }
@@ -307,3 +307,65 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .history .snapshot { grid-column: 2; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .history-error { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--danger); }
 .history-error span { overflow-wrap: anywhere; }
+
+.activity-toggle { margin-right: 6px; min-height: 35px; padding: 0 10px; color: var(--text); }
+.activity-toggle[aria-expanded=true], .activity-toggle[aria-expanded=true]:enabled:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+.board { height: 100%; }
+.board[inert] { opacity: 0.55; }
+.activity {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  width: min(404px, 100%);
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  box-shadow: -6px 0 20px rgb(16 24 40 / 7%);
+}
+.activity header { justify-content: space-between; padding: 14px 20px; }
+.activity header p { font-size: 12px; margin-top: 2px; }
+.activity-body { overflow: auto; overscroll-behavior: contain; padding: 8px 10px 18px; }
+.activity ol { list-style: none; padding: 0; margin: 0; }
+.activity li { position: relative; }
+.activity li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  top: 43px;
+  bottom: -13px;
+  left: 25px;
+  border-left: 1px solid var(--border);
+  pointer-events: none;
+}
+.activity li button {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  gap: 12px;
+  width: 100%;
+  padding: 13px 10px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.activity-icon {
+  align-self: start;
+  display: grid;
+  place-items: center;
+  height: 30px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--kind) 10%, var(--surface));
+}
+.activity li button > svg { color: var(--muted); }
+.activity-copy { display: grid; gap: 3px; font-weight: 400; }
+.activity-copy strong { color: var(--text); font-size: 14px; font-weight: 620; }
+.activity-detail { color: var(--text); padding-left: 9px; border-left: 2px solid var(--dots); }
+.activity-footer { display: grid; gap: 10px; text-align: center; margin: 8px 10px; }
+@media (max-width: 680px) {
+  .activity-toggle span { display: none; }
+  .activity-toggle, .refresh { margin-right: 0; padding: 0 7px; }
+  .activity { width: 100%; border: 0; box-shadow: none; }
+  .activity-body { padding-bottom: max(18px, env(safe-area-inset-bottom)); }
+}

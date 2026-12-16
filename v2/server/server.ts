@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
-import { PlanningGraphError, type PlanningStore } from '../core/planning.js';
+import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
 import { applyFixtureCommand, type FixtureCommand } from './commands.js';
 
 const loopback = '127.0.0.1';
@@ -17,6 +18,26 @@ const assetTypes = new Map([
 
 class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
+}
+
+function activityQuery(search?: string) {
+  const query: ActivityQuery = {};
+  for (const pair of search?.split('&') ?? []) {
+    const match = /^(limit|before)=([1-9][0-9]*)$/.exec(pair);
+    if (!match) throw new RequestError(400, 'Invalid activity query');
+    const key = match[1] as keyof ActivityQuery;
+    const value = Number(match[2]);
+    if (key in query || !Number.isSafeInteger(value) || (key === 'limit' && value > 100)) {
+      throw new RequestError(400, 'Invalid activity ' + key);
+    }
+    query[key] = value;
+  }
+  return query;
+}
+
+// The space revision alone doesn't change when a card is folded or removed.
+function viewTag(view: SpaceView) {
+  return createHash('sha256').update(JSON.stringify(view)).digest('hex');
 }
 
 function json(response: ServerResponse, status: number, data: unknown) {
@@ -92,7 +113,19 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (space) {
         const view = store.view(space[1]);
         if (!view) throw new RequestError(404, 'Unknown space');
+        response.setHeader('X-Ledger-View', viewTag(view));
         return json(response, 200, view);
+      }
+      const activity = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/activity(?:\?(.*))?$/.exec(path);
+      if (activity) {
+        const [, spaceId, search] = activity;
+        const page = store.activity(spaceId, activityQuery(search));
+        if (!page) throw new RequestError(404, 'Unknown space');
+        const expected = request.headers['x-ledger-view'];
+        if (expected !== undefined && expected !== viewTag(store.view(spaceId)!)) {
+          throw new RequestError(409, 'Space view changed');
+        }
+        return json(response, 200, page);
       }
       const history = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/history$/.exec(path);
       if (history) {
