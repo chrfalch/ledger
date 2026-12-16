@@ -416,3 +416,6 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .placement-options .machine-advice { margin: 0; overflow-wrap: anywhere; }
 .placement-options p { font-size: 12px; }
 .placement-options .machine-advice p { margin-top: 6px; }
+.start-preview { display: grid; gap: 8px; overflow-wrap: anywhere; min-width: 0; }
+.start-preview h4 { margin: 4px 0 0; }
+.start-preview pre { white-space: pre-wrap; font: inherit; background: var(--muted-bg); padding: 10px; border-radius: 8px; margin: 0; max-height: 180px; overflow: auto; }

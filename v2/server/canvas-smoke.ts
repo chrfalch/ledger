@@ -460,6 +460,12 @@ try {
       assert.equal(await preview.locator('strong').innerText(), 'lab');
       await preview.getByLabel('Node runtime').selectOption('runtime.node26');
       assert.equal(await preview.locator('strong').innerText(), 'No suggestion yet');
+      const start = preview.getByRole('region', { name: 'Start preview' });
+      assert.ok((await start.locator('pre').innerText()).startsWith(title));
+      await start.getByText(/Launch disabled/).waitFor();
+      await preview.getByRole('button', { name: 'Save requirements' }).click();
+      await preview.getByText(/Shared across spaces/).waitFor();
+      await page.evaluate(() => localStorage.removeItem('ledger.placement.shared-layout'));
       await button('Close').click();
       await openPreview();
       assert.equal(await preview.getByLabel('Local checkout').inputValue(), 'repo.org.app');

@@ -1,34 +1,41 @@
 import { useState } from 'react';
+import type { SpaceView } from '../core/planning.js';
+import { requirements } from '../core/requirements.js';
 import { advise, capabilityName } from '../placement/advice.js';
+import type { FixtureCommand } from '../server/commands.js';
+import { uuid } from './api';
 import { useFleet } from './Machines';
 
-function Preview({ id }: { id: string }) {
+type Props = {
+  entry: SpaceView['entries'][number];
+  disabled: boolean;
+  save: (commands: FixtureCommand[]) => void;
+};
+
+function Preview({ entry, disabled, save }: Props) {
+  const { item, rows = [], dependencyIds = [] } = entry;
   const feed = useFleet();
-  const key = 'ledger.placement.' + id;
-  const [required, setRequired] = useState<string[]>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(key) ?? '[]');
-      if (Array.isArray(saved) && saved.every(v => typeof v === 'string')) return saved;
-    } catch { /* Browser storage may be unavailable. */ }
-    return [];
+  const key = 'ledger.placement.' + item.id;
+  // Legacy preferences are drafts until the operator explicitly shares them.
+  const [required, setRequired] = useState(() => {
+    if (item.requirements) return item.requirements;
+    try { return requirements(JSON.parse(localStorage.getItem(key) ?? '[]')); }
+    catch { return []; }
   });
-  const [temporary, setTemporary] = useState(false);
-  function change(next: string[]) {
-    setRequired(next);
-    try { localStorage.setItem(key, JSON.stringify(next)); }
-    catch { setTemporary(true); }
-  }
-  if (!feed || feed === 'error') return <p role="status">{feed ? 'Fleet unavailable. Retrying…' : 'Checking machines…'}</p>;
-  const machines = feed.fleet.machines;
-  const advice = advise(machines, feed.now, required);
+  const dirty = JSON.stringify(required) !== JSON.stringify(item.requirements ?? []);
+  const canSave = dirty || item.requirements === undefined;
+  const machines = feed && feed !== 'error' ? feed.fleet.machines : [];
+  const advice = feed && feed !== 'error' ? advise(machines, feed.now, required) : undefined;
   const labels = [...new Set([...required, ...machines.flatMap(m => m.capabilities)])].sort();
-  return <fieldset className="placement-options">
+  const open = rows.filter(r => !r.promoted && !r.completed);
+  const prompt = [item.title, ...open.map(row => '- ' + row.title)].join('\n');
+  return <fieldset className="placement-options" disabled={disabled}>
     {['repo.', 'runtime.node'].map(prefix => {
       const options = labels.filter(c => c.startsWith(prefix));
       return <label key={prefix}>{prefix === 'repo.' ? 'Local checkout' : 'Node runtime'}
         <select value={required.find(c => c.startsWith(prefix)) ?? ''} onChange={e => {
           const rest = required.filter(c => !c.startsWith(prefix));
-          change(e.target.value ? [...rest, e.target.value] : rest);
+          setRequired(requirements(e.target.value ? [...rest, e.target.value] : rest));
         }}>
           <option value="">No requirement</option>
           {options.map(c => <option value={c} key={c}>{capabilityName(c)}</option>)}
@@ -36,22 +43,37 @@ function Preview({ id }: { id: string }) {
       </label>;
     })}
     <label className="tool-option"><input type="checkbox" checked={required.includes('tool.xcode')}
-      onChange={e => change(e.target.checked ? [...required, 'tool.xcode'] : required.filter(c => c !== 'tool.xcode'))} />
+      onChange={e => setRequired(requirements(e.target.checked ? [...required, 'tool.xcode'] : required.filter(c => c !== 'tool.xcode')))} />
       Require Xcode</label>
-    <div className="machine-advice" role="status">
-      <strong>{advice.picks.join(' or ') || 'No suggestion yet'}</strong>
-      <p>{advice.reason}</p>
-      {advice.rows.map(row => <p key={row.id}><b>{row.id}</b> · {row.reason ??
-        (row.load + ' active ' + (row.load === 1 ? 'run' : 'runs') + ' · ' + row.quota + '% Codex left')}</p>)}
-    </div>
-    <p>{temporary ? 'Temporary choices.' : 'Choices saved for this task in this browser.'} Preview only. No launch or push access check.</p>
+    <p>{dirty ? 'Unsaved draft. Saving changes this task in every space.' :
+      item.requirements ? 'Shared across spaces · revision ' + item.revision : 'No shared requirements yet.'}</p>
+    <button className="secondary" disabled={!canSave} onClick={() => save([{
+      action: 'set-requirements', operation: uuid(), id: item.id, revision: item.revision, requirements: required,
+    }])}>Save requirements</button>
+    <section className="start-preview" aria-label="Start preview">
+      <h4>Start preview · {dirty ? 'Draft' : 'Revision ' + item.revision}</h4>
+      <p>Proposed defaults · New T3 thread · Codex · Astra 6.3 · High · Approval required</p>
+      <div className="machine-advice" role="status">
+        <strong>{advice?.picks.join(' or ') || 'No suggestion yet'}</strong>
+        <p>{advice?.reason ?? (feed === 'error' ? 'Fleet unavailable. Retrying…' : 'Checking machines…')}</p>
+        {advice?.rows.map(row => <p key={row.id}><b>{row.id}</b> · {row.reason ??
+          (row.load + ' active ' + (row.load === 1 ? 'run' : 'runs') + ' · ' + row.quota + '% Codex left')}</p>)}
+      </div>
+      <p>Requirements · {required.map(capabilityName).join(' · ') || 'None selected'}</p>
+      <h4>Proposed first message</h4>
+      <pre>{prompt}</pre>
+      {dependencyIds.length > 0 && <p>Visible prerequisites to verify: {dependencyIds.join(', ')}.</p>}
+      {!required.some(c => c.startsWith('repo.')) && <p>No target repository selected.</p>}
+      {advice && advice.picks.length > 1 && <p>Target machine undecided.</p>}
+      <p>Launch disabled. All prerequisites, target account, runtime permissions and capacity still need verification. No work is reserved.</p>
+    </section>
   </fieldset>;
 }
 
-export function PlacementPreview({ id }: { id: string }) {
+export function PlacementPreview(props: Props) {
   const [open, setOpen] = useState(false);
   return <details className="task-placement" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>Where to run this task · Codex</summary>
-    {open && <Preview id={id} />}
+    {open && <Preview key={props.entry.item.revision} {...props} />}
   </details>;
 }

@@ -24,6 +24,7 @@ export function workspace(store: PlanningStore, spaceId: string, action: string,
     case 'edit-row':
       entry(command.parentId);
       break;
+    case 'set-requirements':
     case 'rename':
     case 'promote':
       entry(command.id);

@@ -1,3 +1,4 @@
+import { requirements } from './requirements.js';
 import { createHash } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
@@ -7,6 +8,7 @@ import { validateGraph, type DependencyEdge } from '../graph/index.js';
 export class PlanningGraphError extends Error {}
 
 export type Item = {
+  requirements?: string[];
   id: string; kind: 'idea' | 'task'; title: string; revision: number;
   parentId?: string; sourceRowId?: string; link?: string | null; completed?: boolean;
 };
@@ -33,6 +35,7 @@ type SpaceEntry = {
 export type SpaceView = { space: Space; entries: SpaceEntry[] };
 
 export type ActivityEntry = { sequence: number; itemId: string; revision: number } & (
+  | { action: 'set-requirements' }
   | { action: 'create' | 'rename' | 'promote'; kind: Item['kind']; title: string }
   | { action: 'create-row' | 'edit-row'; rowId: string; title: string; completed: boolean }
   | { action: 'promote-row'; rowId: string; childId: string }
@@ -43,6 +46,7 @@ export type ActivityPage = { entries: ActivityEntry[]; nextBefore?: number };
 
 export type ItemCommand = { operation: string; id: string } & (
   | { action: 'create'; kind: Item['kind']; title: string }
+  | { action: 'set-requirements'; revision: number; requirements: string[] }
   | { action: 'rename'; revision: number; title: string }
   | { action: 'promote'; revision: number }
 );
@@ -77,6 +81,9 @@ function canonical(input: Command): Command {
   let command: Command;
   switch (action) {
     case 'create': command = { operation, id: input.id, action, kind: input.kind, title: input.title }; break;
+    case 'set-requirements':
+      command = { operation, id: input.id, action, revision: input.revision, requirements: requirements(input.requirements) };
+      break;
     case 'rename': command = { operation, id: input.id, action, revision: input.revision, title: input.title }; break;
     case 'promote': command = { operation, id: input.id, action, revision: input.revision }; break;
     case 'create-space': command = { operation, spaceId: input.spaceId, action, title: input.title }; break;
@@ -166,6 +173,7 @@ function activityFromRow(row: Record<string, SQLOutputValue>): ActivityEntry {
   };
   const { action } = row;
   switch (action) {
+    case 'set-requirements': return { ...event, action };
     case 'create':
     case 'rename':
     case 'promote':
@@ -213,6 +221,7 @@ function itemFromRow(row: Record<string, SQLOutputValue>): Item {
     kind: row.kind as Item['kind'],
     title: row.title as string,
     revision: row.itemRevision as number,
+    ...(row.requirements == null ? {} : { requirements: requirements(JSON.parse(String(row.requirements))) }),
     ...(row.originId === null ? {} : { link: row.originLink as string | null, completed: row.originCompleted === 1 }),
     ...(row.originParentId === null ? {} : { parentId: row.originParentId as string, sourceRowId: row.originId as string }),
   };
@@ -442,7 +451,10 @@ export class PlanningStore {
     if (command.action === 'promote' && before.kind !== 'idea') throw Error('Expected an idea');
     const item = { ...before, revision: before.revision + 1 };
     if (command.action === 'rename') item.title = command.title;
-    else item.kind = 'task';
+    else if (command.action === 'set-requirements') {
+      if (before.kind !== 'task') throw Error('Expected a task');
+      item.requirements = command.requirements;
+    } else item.kind = 'task';
     this.#db.prepare('UPDATE items SET kind=?, title=?, revision=? WHERE id=?')
       .run(item.kind, item.title, item.revision, id);
     return item;
@@ -575,6 +587,10 @@ export class PlanningStore {
   get(id: string): Item | undefined {
     const row = this.#db.prepare(`
       SELECT i.id AS itemId, i.kind, i.title, i.revision AS itemRevision,
+             (SELECT json_extract(e.result, '$.requirements') FROM events e
+               WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
+                 AND json_extract(e.request, '$.action')='set-requirements'
+               ORDER BY e.revision DESC LIMIT 1) AS requirements,
              origin.id AS originId, origin.parentId AS originParentId,
              origin.link AS originLink, origin.completed AS originCompleted
       FROM items i LEFT JOIN inline_rows origin ON origin.childId=i.id WHERE i.id=?
@@ -635,6 +651,10 @@ export class PlanningStore {
     const rows = this.#db.prepare(`
       SELECT s.id AS spaceId, s.title AS spaceTitle, s.revision AS spaceRevision,
              i.id AS itemId, i.kind, i.title, i.revision AS itemRevision,
+             (SELECT json_extract(e.result, '$.requirements') FROM events e
+               WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
+                 AND json_extract(e.request, '$.action')='set-requirements'
+               ORDER BY e.revision DESC LIMIT 1) AS requirements,
              p.revision, p.x, p.y, p.folded, p.bookmarked,
              r.id AS rowId, r.parentId, r.position, r.revision AS rowRevision,
              r.title AS rowTitle, r.link, r.completed, r.childId IS NOT NULL AS promoted,

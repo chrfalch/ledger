@@ -892,3 +892,36 @@ test('arrange commits all placements together and binds retries to the complete 
   assert.deepEqual(store.arrange('draw', 's', moves), saved);
   assert.throws(() => store.arrange('draw', 's', moves.slice(0, 1)), /reused/);
 });
+
+test('requirements follow a shared task across spaces, edits, replay and restart', t => {
+  const path = file(t);
+  const store = PlanningStore.create(path);
+  store.apply(create);
+  const update = { action: 'set-requirements', operation: 'requirements', id: 'one', revision: 1,
+    requirements: ['tool.xcode', 'repo.org.app'] } as const;
+  const command = { ...update, requirements: [...update.requirements] };
+  assert.throws(() => store.apply(command), /Expected a task/);
+  store.apply({ action: 'promote', id: 'one', revision: 1, operation: 'promote' });
+  for (const spaceId of ['a1', 'b1']) {
+    store.apply({ action: 'create-space', operation: spaceId, spaceId, title: spaceId });
+    store.apply({ action: 'add-placement', operation: spaceId + 'add', spaceId, itemId: 'one', revision: 0 });
+  }
+  const save = { ...command, revision: 2 };
+  for (const invalid of [['runtime.node22', 'runtime.node26'], ['repo.foo.bar', 'repo.other.bar'], ['tool.shell'], ['../secret']]) {
+    assert.throws(() => store.apply({ ...save, requirements: invalid }), /requirement/);
+  }
+  const result = store.apply(save);
+  assert.throws(() => store.apply({ ...save, operation: 'stale' }), /Stale/);
+  assert.throws(() => store.apply({ ...save, requirements: [] }), /reused/);
+  store.apply({ action: 'rename', id: 'one', revision: 3, title: 'New name', operation: 'rename' });
+  store.close();
+  const reopened = PlanningStore.open(path);
+  t.after(() => reopened.close());
+  assert.deepEqual(reopened.apply(save), result);
+  for (const space of ['a1', 'b1']) {
+    assert.deepEqual(reopened.view(space)!.entries[0].item.requirements, ['repo.org.app', 'tool.xcode']);
+    assert.equal(reopened.activity(space)!.entries.filter(e => e.action === 'set-requirements').length, 1);
+  }
+  reopened.apply({ ...save, operation: 'clear', revision: 4, requirements: [] });
+  assert.deepEqual(reopened.get('one')!.requirements, []);
+});

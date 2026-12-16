@@ -62,8 +62,18 @@ Open a task's details and expand **Where to run this task · Codex**.
 Choose a local checkout, the worker's Node major version and optionally
 Xcode. Each selected requirement must appear in the same fresh report.
 A saved requirement remains selected even when no machine reports it.
-These preferences live in browser storage keyed by task ID, across spaces
-on that origin. They do not edit the shared plan or authorize execution.
+Choose **Save requirements** to share the selection across every space
+containing the task. Old browser choices are private drafts until saved.
+A shared empty list overrides old browser preferences. The task revision
+guards against stale saves. Reopen task details to load another device's
+edits. The local planning command accepts `set-requirements` with the task
+ID, revision, operation ID and a requirements array.
+
+The start preview uses the saved title and open, unpromoted inline rows.
+It proposes a new Codex thread using Astra 6.3 High with approval required.
+It shows the current machine suggestions and visible prerequisites only.
+The preview cannot verify other prerequisites, claim a slot, confer
+approval, send messages or create a thread.
 
 For the metrics-enabled reporter and hub, set `LEDGER_CHECKOUTS` to a JSON
 object mapping lowercase GitHub owner/repository names to absolute local

@@ -100,7 +100,7 @@ function App() {
         await send(command);
         completed++;
       }
-      const keepDetails = 'taskId' in first && panel?.type === 'details' ? panel.id : undefined;
+      const keepDetails = ('taskId' in first || first.action === 'set-requirements') && panel?.type === 'details' ? panel.id : undefined;
       if (!keepDetails) setPanel(undefined);
       await refresh(id, first.action === 'create-and-place' ? first.id : 'childId' in first ? first.childId : undefined, keepDetails);
       return true;

@@ -249,7 +249,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
         </form>
         {!editingRow && item && placement && space && <>
           <CopyForT3 key={item.revision} spaceId={space.id} item={item} />
-          {item.kind === 'task' && <PlacementPreview id={item.id} />}
+          {item.kind === 'task' && <PlacementPreview entry={entry!} disabled={disabled} save={save} />}
           {item.kind === 'task' && <Prerequisites entry={entry!} entries={view!.entries} disabled={disabled} save={save} />}
           <dl>
             {item.completed !== undefined && <><dt>Progress</dt><dd>{item.completed ? 'Completed' : 'Open'}</dd></>}
