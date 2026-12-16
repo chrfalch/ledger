@@ -116,3 +116,48 @@ Enrollment changes keep the fixture frozen for manual reconciliation. This
 trial covers one offline restore with synthetic data. Generation fencing,
 authenticated evidence collection, retention, multi-machine recovery,
 power-loss durability and clock synchronization remain unverified.
+
+## Two-machine rehearsal
+
+On 2026-12-16 M5 Pro 1 queued one synthetic note before M5 Pro 2 connected.
+The receiver exited after committing the note and pending receipt. A new
+process reopened the same database and reconnected twice. The inbox stayed
+at one row, pending receipts fell from one to zero and the hub reported
+`delivered` for the original ID on replay. The MacBook independently read
+all three recorded states over HTTPS. This exercised receiver process loss.
+Power loss, a network partition during a write and hub restore on separate
+machines remain open.
+
+To repeat with disposable data, build on each machine from the same revision
+into an empty private directory and run the remaining steps from there.
+
+```sh
+d=$(mktemp -d)
+node_modules/.bin/esbuild v2/inbox/pilot.ts --bundle --platform=node --format=esm --outfile="$d/pilot.mjs"
+cd "$d"
+umask 077
+```
+
+1. On the receiver generate a temporary RSA key with
+   `openssl genrsa -out key.pem 3072` and export its public half with
+   `openssl rsa -in key.pem -pubout -outform DER -out receiver.der`.
+   Transfer only receiver.der to the hub over a trusted channel and verify
+   matching SHA-256 fingerprints. Keep key.pem local.
+2. Set ORIGIN on both machines to the hub's exact private HTTPS origin
+   including an unused Serve port, for example `https://mini.example.ts.net:8445`.
+   Set LOGIN to the receiver's Tailscale login on the hub. Run
+   `node pilot.mjs hub "$ORIGIN" "$LOGIN"`. Once queued, use a second shell
+   to map that unused port with
+   `tailscale serve --bg --https=8445 http://127.0.0.1:7423`.
+   Keep the hub trusted locally. Serve headers alone cannot authenticate
+   local processes. The hub wraps the random receiver credential with the
+   pinned RSA key using OAEP SHA-256.
+3. Run `node pilot.mjs receive "$ORIGIN"` and then
+   `node pilot.mjs recover "$ORIGIN"` on the receiver in the same directory.
+   Compare IDs and counts above. The authenticated event stream only signals
+   pending work. The recipient fetches its own page to obtain the note.
+4. Remove the temporary mapping with `tailscale serve --https=8445 off`
+   even on failure. Stop any remaining pilot process and discard the
+   temporary keys and fixtures. Only fleet.json is needed for the canvas.
+   Its sampled events may skip brief transitions. No task counts or
+   subscription levels are inferred from message activity.

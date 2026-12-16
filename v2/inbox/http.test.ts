@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync, privateDecrypt } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -421,4 +422,64 @@ test('HTTP bounds encoded bodies and decoded UTF-8 text independently', async t 
   assert.equal((await f.raw(path, padded(attempt, 16_385), f.token(b))).status, 413);
   assert.equal((await f.ok<Status>(b, `${messages}/${exactControl.id}`)).state, 'queued');
   assert.equal((await f.raw(path, padded(attempt, 16_384), f.token(b))).status, 200);
+});
+
+test('event stream hints are private to the current installation and contain no note data', async t => {
+  const f = await fixture(t);
+  await f.ok(sender.installation, messages, f.note('private-id', 'private body'));
+  const path = '/board/events';
+  assert.equal((await f.call(undefined, path)).status, 401);
+  for (const [actor, expected] of [[receiver, 'event: pending\ndata: fetch\n\n'], [stranger, ': connected\n\n']] as const) {
+    const response = await fetch(f.http.url + path, {
+      headers: f.headers(f.token(actor.installation)), signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(response.headers.get('content-type'), 'text/event-stream');
+    const stream = response.body!.getReader();
+    try {
+      let frame = '';
+      while (!frame.includes('\n\n')) {
+        const chunk = await stream.read();
+        assert.ok(!chunk.done);
+        frame += new TextDecoder().decode(chunk.value);
+      }
+      assert.equal(frame, expected);
+    } finally { await stream.cancel(); }
+  }
+  f.hub.enroll(replacement);
+  assert.equal((await f.call(receiver.installation, path)).status, 403);
+});
+
+test('pilot checks Serve identity and wraps only the intended receiver credential', async t => {
+  const f = await fixture(t);
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const host = 'mini.example.ts.net:8445';
+  const login = 'fixture';
+  const server = await startInboxHttpFixture(f.hub, [receiver.installation], {
+    host, login, recipient: receiver.installation, key: publicKey, port: 0, seen() {},
+  });
+  t.after(() => server.close());
+  function pair(extra: Record<string, string> = {}) {
+    return new Promise<{ status: number; body: string }>((resolve, reject) => {
+      request(server.url + '/board/pair', {
+        headers: { host, 'tailscale-user-login': login, ...extra },
+      }, res => {
+        let body = '';
+        res.on('data', data => { body += data; });
+        res.on('end', () => resolve({ status: res.statusCode!, body }));
+      }).on('error', reject).end();
+    });
+  }
+  assert.equal((await pair({ host: 'elsewhere' })).status, 403);
+  assert.equal((await pair({ 'tailscale-user-login': 'other' })).status, 403);
+  assert.equal((await pair({ origin: 'https://' + host })).status, 403);
+  const { status, body } = await pair();
+  assert.equal(status, 200);
+  const { installation, wrapped } = JSON.parse(body);
+  assert.equal(installation, receiver.installation);
+  const secret = server.credentials.get(receiver.installation)!;
+  assert.ok(!body.includes(secret));
+  assert.equal(privateDecrypt({ key: privateKey, oaepHash: 'sha256' }, Buffer.from(wrapped, 'base64')).toString(), secret);
+  for (const url of ['http://' + host, 'https://' + host + '/extra', 'https://mini.example.ts.net.invalid:8445']) {
+    assert.throws(() => new InboxHttpClient(url, installation, secret), /origin/);
+  }
 });

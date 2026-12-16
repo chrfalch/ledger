@@ -79,8 +79,11 @@ Both close their browsers and servers on exit.
   replies. [Snapshot recovery](inbox/README.md) now covers four points
   from before acceptance through acknowledgement. Stop the old hub and
   workers first. Missing or conflicting journal evidence keeps the
-  disposable hub frozen. Live enrollment, production fencing and
-  two-machine recovery remain unverified.
+  disposable hub frozen. A [two-machine rehearsal](inbox/README.md#two-machine-rehearsal)
+  verified pickup and receipt recovery over Tailscale. Pass `--fleet-file`
+  with the path to the pilot's `fleet.json` to show last sightings and note
+  transitions in Machines. The file is a snapshot once the pilot exits.
+  Persistent enrollment and production fencing remain open.
 
 ## 2026-12-16 · First planning fixture
 

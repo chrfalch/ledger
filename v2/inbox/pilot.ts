@@ -78,7 +78,14 @@ if (mode === 'hub') {
   assert.equal(stream.status, 200);
   const reader = stream.body!.getReader();
   try {
-    const frame = new TextDecoder().decode((await reader.read()).value);
+    assert.equal(stream.headers.get('content-type'), 'text/event-stream');
+    let frame = '';
+    while (!frame.includes('\n\n')) {
+      const { done, value } = await reader.read();
+      assert.ok(!done, 'Incomplete event frame');
+      frame += new TextDecoder().decode(value);
+      assert.ok(frame.length <= 1024);
+    }
     if (mode === 'receive') {
       assert.match(frame, /event: pending/);
       const page = await client.pendingPage(installation, 0, 100);
