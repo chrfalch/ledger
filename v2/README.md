@@ -18,6 +18,13 @@ Rename the shared card in Canvas workshop, fold it, then switch to v2
 release planning. The title follows the task. Folding, position and
 bookmarks belong to each space. Removing a card preserves its task.
 
+Drag the arrow on the right of a prerequisite to the circle on the left
+of the task that waits for it. Dashed arrows point to waiting tasks. Solid
+lines connect parents to children. To edit with a keyboard, open the
+waiting task and use **Prerequisites** to add or remove a visible task.
+Clicking a dashed arrow also opens that sheet. Changes apply across spaces.
+Folding hides links to descendants until you unfold the branch.
+
 Run `npm run smoke:v2` with Playwright Chromium installed. The first
 test simulates network faults. The second serves the built app on an
 ephemeral port and verifies the same disk fixture after a server restart.
@@ -28,7 +35,8 @@ Both close their browsers and servers on exit.
 - F2 persists layout, ordered rows, promotion and cycle-checked task
   dependencies. Add, edit or complete a subtask on a task card. Promote the row to a
   connected child in the active space. Folding hides descendants without
-  removing their placements. Dependency editing is still API-only.
+  removing their placements. C1 supports prerequisite edits on the canvas
+  and in task details.
 - B1 and R1 matched 14 synthetic placement cases. Account selection on
   the target and admission under real contention still need R2 proof.
 - P1 exercises authenticated HTTP over loopback with restart and lost

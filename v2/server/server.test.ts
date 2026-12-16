@@ -131,3 +131,24 @@ test('HTTP promotion survives a lost response and links only in the selected spa
     assert.equal(view.entries.filter(entry => entry.item.id === childId).length, space === 'canvas' ? 1 : 0);
   }
 });
+
+test('a cycle through an unplaced task never exposes its path to the canvas', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ledger-cycle-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = openFixture(directory);
+  t.after(() => store.close());
+  const { server, url } = await startFixtureServer(store, directory);
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const edge = { action: 'add-dependency', revision: 0 } as const;
+  store.apply({ ...edge, operation: 'first', taskId: 'keyboard', dependsOn: 'baseline' });
+  store.apply({ ...edge, operation: 'second', taskId: 'baseline', dependsOn: 'shared-layout' });
+  const view = await fetch(url + '/api/spaces/canvas');
+  assert.doesNotMatch(await view.text(), /baseline|dependencyIds|dependencyRevisions/);
+  const rejected = await fetch(url + '/api/commands', {
+    method: 'POST', headers: { 'X-Ledger-Fixture': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...edge, operation: 'third', taskId: 'shared-layout', dependsOn: 'keyboard' }),
+  });
+  assert.equal(rejected.status, 400);
+  assert.deepEqual(await rejected.json(), { error: 'This change would create a cycle' });
+  assert.equal(store.getDependency('shared-layout', 'keyboard'), undefined);
+});

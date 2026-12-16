@@ -54,3 +54,10 @@ export function newItem(spaceId: string, kind: Item['kind'], title: string): Com
 export function update(placement: Placement, changes: Partial<Layout>): Command {
   return { action: 'update-placement', operation: uuid(), ...placement, ...changes };
 }
+
+export function prerequisite(action: 'add-dependency' | 'remove-dependency',
+  task: SpaceView['entries'][number], dependsOn: string): Command {
+  const revisions = task.dependencyRevisions;
+  const revision = revisions && Object.hasOwn(revisions, dependsOn) ? revisions[dependsOn] : 0;
+  return { action, operation: uuid(), taskId: task.item.id, dependsOn, revision };
+}

@@ -31,7 +31,7 @@ function App() {
     open(id);
   }
 
-  async function refresh(id?: string, focus?: string) {
+  async function refresh(id?: string, focus?: string, keepDetails?: string) {
     setBusy(true);
     setProblem(undefined);
     try {
@@ -39,9 +39,9 @@ function App() {
       if (snapshot.view) history.replaceState(null, '', '#' + snapshot.view.space.id);
       setData(snapshot);
       setFocusId(focus);
-      setPanel(undefined);
+      if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
     } catch (error) {
-      setProblem({ message: `Could not load the canvas. ${describe(error)}`, retry: () => refresh(id, focus) });
+      setProblem({ message: `Could not load the canvas. ${describe(error)}`, retry: () => refresh(id, focus, keepDetails) });
     } finally {
       setBusy(false);
     }
@@ -60,8 +60,9 @@ function App() {
         await send(command);
         completed++;
       }
-      setPanel(undefined);
-      await refresh(id, first.action === 'create' ? first.id : first.action === 'promote-row' ? first.childId : undefined);
+      const keepDetails = 'taskId' in first && panel?.type === 'details' ? panel.id : undefined;
+      if (!keepDetails) setPanel(undefined);
+      await refresh(id, first.action === 'create' ? first.id : first.action === 'promote-row' ? first.childId : undefined, keepDetails);
     } catch (error) {
       if (error instanceof Rejected && !completed) {
         // Refresh on conflict, but keep the draft and require an explicit new submission.
@@ -143,6 +144,10 @@ function App() {
           <button className="refresh" title="Refresh" disabled={busy} onClick={() => refresh(space?.id)}><Icon name="refresh" /></button>
           {space && <button className="primary" disabled={disabled} onClick={() => setPanel({ type: 'add' })}><Icon name="add" />Add item</button>}
         </header>
+        {entries.length - ideas >= 2 && <div className="legend">
+          <span>Parent to child</span>
+          <span>Drag prerequisite → waiting task</span>
+        </div>}
         {!panel && notice}
         <div className="surface">
           {entries.length ? <Canvas key={space!.id + ':' + entries.length} entries={entries} focusId={focusId} jump={jump}

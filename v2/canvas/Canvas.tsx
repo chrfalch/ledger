@@ -1,7 +1,10 @@
-import { Background, Handle, Position as Side, ReactFlow, useReactFlow, useViewport, type Node, type NodeProps } from '@xyflow/react';
+import {
+  Background, BaseEdge, getSmoothStepPath, Handle, MarkerType, Position as Side, ReactFlow,
+  useReactFlow, useViewport, type Edge, type EdgeProps, type Node, type NodeProps,
+} from '@xyflow/react';
 import { useMemo, useState, type RefObject } from 'react';
 import type { Command, Position, SpaceView } from '../core/planning.js';
-import { promoteRow, update, uuid } from './api';
+import { prerequisite, promoteRow, update, uuid } from './api';
 import { layout, width } from './layout';
 import { Icon } from './icons';
 
@@ -15,7 +18,7 @@ type Actions = {
 };
 type CardNode = Node<Entry & Actions & { titles: Map<string, string> }, 'card'>;
 
-const fit = { padding: 0.2, maxZoom: 1.12 };
+const fit = { padding: 32, maxZoom: 1.12 };
 
 function Subtasks({ rows = [], placement, item, busy, editRow, visit, save, titles }: CardNode['data']) {
   return (
@@ -52,8 +55,14 @@ function Card({ data }: NodeProps<CardNode>) {
   const bookmark = bookmarked ? 'Remove bookmark' : 'Bookmark';
   return (
     <article className={`card ${item.kind} ${folded ? 'folded' : ''}`}>
-      <Handle type="target" position={Side.Top} />
-      <Handle type="source" position={Side.Bottom} />
+      <Handle id="parent" type="target" position={Side.Top} isConnectable={false} />
+      <Handle id="children" type="source" position={Side.Bottom} isConnectable={false} />
+      {item.kind === 'task' && <>
+        <Handle id="waits" className="port" type="target" position={Side.Left} isConnectableStart={false}
+          title="Drop a prerequisite here" />
+        <Handle id="prerequisite" className="port" type="source" position={Side.Right} isConnectableEnd={false}
+          title="Drag to the left port of a task that waits for this one">→</Handle>
+      </>}
       <button className="content" disabled={busy} onClick={() => open(item.id)} title={item.title}>
         <span className="kind"><Icon name={item.kind} />{!folded && item.kind}
           {!folded && item.completed && ' · Done'}
@@ -76,6 +85,16 @@ function Card({ data }: NodeProps<CardNode>) {
 }
 
 const nodeTypes = { card: Card };
+
+function DependencyEdge(props: EdgeProps<Edge<{ above: number }>>) {
+  // Route backwards connections above the cards instead of through their titles.
+  const [path] = getSmoothStepPath({
+    ...props, offset: 14, centerY: props.sourceX >= props.targetX ? props.data?.above : undefined,
+  });
+  return <BaseEdge path={path} markerEnd={props.markerEnd} />;
+}
+
+const edgeTypes = { dependency: DependencyEdge };
 
 function Zoom() {
   const { zoom } = useViewport();
@@ -105,10 +124,24 @@ export function Canvas({ entries, focusId, jump, ...actions }: Actions & {
     position: drag?.id === entry.item.id ? drag.position : position,
     zIndex: drag?.id === entry.item.id ? 1 : 0,
   }));
-  const edges = cards.flatMap(({ entry: { item } }) => item.parentId ? [{
-    id: `parent:${item.id}`, source: item.parentId, target: item.id,
-    ariaLabel: `${titles.get(item.parentId)} is parent of ${item.title}`, type: 'smoothstep',
-  }] : []);
+  const visible = new Map(nodes.map(node => [node.id, node]));
+  const edges: Edge[] = [];
+  for (const { id, data: { item, dependencyIds }, position } of nodes) {
+    if (item.parentId) edges.push({
+      id: `parent:${id}`, source: item.parentId, target: id, sourceHandle: 'children', targetHandle: 'parent',
+      ariaLabel: `${titles.get(item.parentId)} is parent of ${item.title}`, type: 'smoothstep',
+    });
+    for (const source of dependencyIds ?? []) {
+      const from = visible.get(source);
+      if (!from) continue;
+      edges.push({
+        id: `dependency:${source}:${id}`, source, target: id, sourceHandle: 'prerequisite', targetHandle: 'waits',
+        type: 'dependency', className: 'dependency', ariaLabel: `${item.title} waits for ${from.data.item.title}`,
+        data: { above: Math.min(from.position.y, position.y) - 20 },
+        markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--dependency)', width: 16, height: 16 },
+      });
+    }
+  }
 
   // Start at a readable scale on phones. Fit to view still shows every card.
   const nearby = nodes.filter(({ position }) =>
@@ -122,7 +155,19 @@ export function Canvas({ entries, focusId, jump, ...actions }: Actions & {
           if (node) void flow.setCenter(node.position.x + width / 2, node.position.y + node.height! / 2, { zoom: 1 });
         };
       }}
-      nodesDraggable={!actions.busy} nodesFocusable={false} nodesConnectable={false}
+      nodesDraggable={!actions.busy} nodesFocusable={false} nodesConnectable={!actions.busy}
+      edgeTypes={edgeTypes} connectOnClick={false}
+      connectionLineStyle={{ stroke: 'var(--dependency)', strokeWidth: 2, strokeDasharray: '6 4' }}
+      isValidConnection={({ source, target, sourceHandle, targetHandle }) =>
+        !actions.busy && sourceHandle === 'prerequisite' && targetHandle === 'waits' &&
+        source !== target && !visible.get(target)?.data.dependencyIds?.includes(source)}
+      onConnect={({ source, target }) => {
+        const task = visible.get(target)?.data;
+        if (task && !actions.busy) void actions.save([prerequisite('add-dependency', task, source)]);
+      }}
+      onEdgeClick={(_, edge) => {
+        if (edge.type === 'dependency' && !actions.busy) actions.open(edge.target);
+      }}
       elementsSelectable={false} deleteKeyCode={null} minZoom={0.1} maxZoom={2}
       proOptions={{ hideAttribution: true }}
       onNodeDrag={(_, { id, position }) => setDrag({ id, position })}
