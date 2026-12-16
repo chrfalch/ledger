@@ -200,7 +200,8 @@ fieldset { min-width: 0; display: grid; gap: 12px; border: 0; padding: 0; margin
 .kinds button { flex: 1; text-transform: capitalize; }
 .kinds button[aria-pressed=true] { background: var(--surface); box-shadow: var(--shadow); color: var(--text); }
 label { display: grid; gap: 7px; font-weight: 600; }
-input, select { min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); font-weight: 400; }
+.copy-reference { display: grid; gap: 7px; }
+input, select, textarea { min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: inherit; font-weight: 400; }
 dl, .remove { border-top: 1px solid var(--border); padding-top: 20px; }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 12px 16px; }
 dd { text-align: right; overflow-wrap: anywhere; }

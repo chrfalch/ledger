@@ -22,6 +22,7 @@ function App() {
   const jump = useRef<(id: string) => void>(null);
   const [focusId, setFocusId] = useState<string>();
   const [busy, setBusy] = useState(true);
+  const [gesturing, setGesturing] = useState(false);
   const [problem, setProblem] = useState<Problem>();
   const space = view?.space;
   const entries = view?.entries ?? [];
@@ -44,7 +45,8 @@ function App() {
       const snapshot = await load(id);
       if (snapshot.view) history.replaceState(null, '', '#' + snapshot.view.space.id);
       setData(snapshot);
-      setFocusId(focus);
+      // Only switch spaces or focus a local creation by remounting React Flow.
+      if (focus || snapshot.view?.space.id !== space?.id) setFocusId(focus);
       if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
     } catch (error) {
       setProblem({ message: `Could not load the canvas. ${describe(error)}`, retry: () => refresh(id, focus, keepDetails) });
@@ -54,6 +56,32 @@ function App() {
   }
 
   useEffect(() => { void refresh(); }, []);
+
+  useEffect(() => {
+    if (disabled || panel || gesturing) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number;
+    async function poll() {
+      try {
+        if (document.hidden) return;
+        const next = await load(space?.id, signal);
+        if (signal.aborted || document.hidden) return;
+        if (next.viewTag !== viewTag || JSON.stringify(next.spaces) !== JSON.stringify(spaces)) {
+          setData(next);
+        }
+      } catch {
+        // Keep the last good view and retry quietly on the next tick.
+      } finally {
+        if (!signal.aborted) timer = window.setTimeout(poll, 2000);
+      }
+    }
+    timer = window.setTimeout(poll, 2000);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [disabled, panel, gesturing, space?.id, viewTag, spaces]);
 
   async function save(commands: FixtureCommand[]) {
     setBusy(true);
@@ -171,7 +199,8 @@ function App() {
               requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
             }} />}
           <div className="board" inert={activityOpen}>
-            {entries.length ? <Canvas key={space!.id + ':' + entries.length} entries={entries} focusId={focusId} jump={jump}
+            {entries.length ? <Canvas key={space!.id + ':' + focusId} entries={entries} focusId={focusId} jump={jump}
+              setGesturing={setGesturing}
               busy={disabled} open={open} save={save} visit={visit}
               editRow={(id, rowId) => setPanel({ type: 'row', id, rowId })} /> :
               <div className="empty">

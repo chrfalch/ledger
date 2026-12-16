@@ -10,6 +10,31 @@ export type Panel = { type: 'add' | 'create-space' | 'rename-space' }
   | { type: 'row'; id: string; rowId?: string };
 type Entry = SpaceView['entries'][number];
 
+function CopyForT3({ spaceId, item }: { spaceId: string; item: Item }) {
+  const [status, setStatus] = useState<'copied' | 'manual'>();
+  const reference = [
+    `Space ID: ${spaceId}`, `Item ID: ${item.id}`,
+    `Title: ${JSON.stringify(item.title)}`, `Item revision: ${item.revision}`,
+  ].join('\n');
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(reference);
+      setStatus('copied');
+    } catch {
+      setStatus('manual');
+    }
+  }
+
+  return <div className="copy-reference">
+    <button type="button" className="secondary" onClick={copy}>Copy for T3</button>
+    <p role="status">{status === 'copied' ? 'Reference copied.' : status === 'manual' ?
+      'Clipboard unavailable. Copy the reference below.' : 'Copies a reference only. Grants no permission to edit.'}</p>
+    {status === 'manual' && <textarea aria-label="T3 reference" readOnly rows={5} value={reference}
+      autoFocus onFocus={event => event.target.select()} />}
+  </div>;
+}
+
 function Prerequisites({ entry, entries, disabled, save }: {
   entry: Entry;
   entries: Entry[];
@@ -222,6 +247,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
           </fieldset>
         </form>
         {!editingRow && item && placement && space && <>
+          <CopyForT3 key={item.revision} spaceId={space.id} item={item} />
           {item.kind === 'task' && <Prerequisites entry={entry!} entries={view!.entries} disabled={disabled} save={save} />}
           <dl>
             {item.completed !== undefined && <><dt>Progress</dt><dd>{item.completed ? 'Completed' : 'Open'}</dd></>}

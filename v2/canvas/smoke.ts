@@ -24,6 +24,7 @@ store.apply({ action: 'add-placement', operation: 'shared', itemId: 'navigation'
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 780 } });
+  await page.clock.install();
   page.setDefaultTimeout(4000);
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -34,10 +35,17 @@ try {
   let dropPromotion = false;
   const commands: FixtureCommand[] = [];
   const historyRequests: string[] = [];
+  let spaceReads = 0;
+  async function expectPollingPaused() {
+    const before = spaceReads;
+    await page.clock.fastForward(3000);
+    assert.equal(spaceReads, before);
+  }
   await page.route('**/*', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (path === '/api/spaces') {
+      spaceReads++;
       if (failLoad) {
         failLoad = false;
         return route.fulfill({ status: 503, json: { error: 'Fixture unavailable' } });
@@ -122,6 +130,7 @@ try {
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   await page.mouse.move(start.x + 65, start.y + 80, { steps: 12 });
+  await expectPollingPaused();
   await page.mouse.up();
   await ready();
   const moved = store.getPlacement('design', 'navigation')!;
@@ -151,6 +160,7 @@ try {
   await historyRegion.getByText('Explore a compact sidebar').waitFor();
   await page.getByLabel('Title', { exact: true }).fill('My change');
   store.apply({ action: 'rename', id: 'navigation', operation: 'remote', title: 'Newer title', revision: 1 });
+  await expectPollingPaused();
   await button('Save name').click();
   await page.getByText(/Stale revision/).waitFor();
   assert.equal(await page.locator('dialog h3').textContent(), 'Newer title');
@@ -176,6 +186,7 @@ try {
   await page.getByText('Could not load activity.').waitFor();
   await button('Retry').press('Enter');
   await page.getByText('No recorded changes for the visible cards.').waitFor();
+  await expectPollingPaused();
   await page.keyboard.press('Escape');
   await page.getByRole('complementary').waitFor({ state: 'detached' });
   assert.ok(await button('Activity').evaluate(el => el === document.activeElement));
