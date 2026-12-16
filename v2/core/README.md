@@ -58,6 +58,45 @@ Both endpoints must be placed in the space and visible after folding.
 Empty fields are omitted. Hiding an endpoint preserves the stored dependency.
 The loopback API reports cycles without sending the milestone chain to the browser.
 
+## Atomic placement
+
+Use `createAndPlace` or `promoteAndPlace` to commit an item creation or inline
+row promotion together with its initial space placement in one SQLite write
+transaction:
+
+```ts
+store.createAndPlace(
+  input: Extract<ItemCommand, { action: 'create' }>,
+  spaceId: string,
+  placementOperation: string,
+): Item
+
+store.promoteAndPlace(
+  input: Extract<RowCommand, { action: 'promote-row' }>,
+  spaceId: string,
+  placementOperation: string,
+): RowPromotion
+```
+
+`createAndPlace` creates an `idea` or `task` at revision `1` and adds its
+revision-`1` placement in `spaceId`, returning the created `Item`. If either
+write fails—for example, an unknown `spaceId`, a duplicate item ID, or a reused
+operation ID—the entire transaction rolls back and leaves no item, placement, or
+event behind.
+
+Both methods record two event receipts that each bind the complete pair
+(`operation`, inputs, `spaceId`, and `placementOperation`). Retrying with the
+exact same inputs replays the original result without overwriting later edits or
+resurrecting a removed placement. Retrying with a different destination,
+different operation IDs, or standalone `apply` calls reusing either operation ID
+fails. Standalone `apply` for `create`, `promote-row`, and `add-placement`
+retains its separate receipt semantics and cannot be replayed through
+`createAndPlace` or `promoteAndPlace`.
+
+In `activity(spaceId)`, a paired `createAndPlace` appears once as a normal
+`create` entry for the visible item, without exposing placement events or paired
+receipt metadata.
+
 ## Space activity
 
 `PlanningStore.activity(spaceId, { limit, before })` reads one page of planning

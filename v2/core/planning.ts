@@ -345,22 +345,37 @@ export class PlanningStore {
     return this.#transaction(() => this.#record(command));
   }
 
-  promoteAndPlace(input: Extract<RowCommand, { action: 'promote-row' }>, spaceId: string, placementOperation: string) {
+  createAndPlace(input: Extract<ItemCommand, { action: 'create' }>, spaceId: string, placementOperation: string): Item {
+    const creation = canonical(input);
+    if (creation.action !== 'create') throw Error('Expected creation');
+    return this.#applyAndPlace(creation, creation.id, spaceId, placementOperation) as Item;
+  }
+
+  promoteAndPlace(input: Extract<RowCommand, { action: 'promote-row' }>, spaceId: string, placementOperation: string): RowPromotion {
     const promotion = canonical(input);
     if (promotion.action !== 'promote-row') throw Error('Expected promotion');
+    return this.#applyAndPlace(promotion, promotion.childId, spaceId, placementOperation) as RowPromotion;
+  }
+
+  #applyAndPlace(
+    command: Extract<ItemCommand, { action: 'create' }> | Extract<RowCommand, { action: 'promote-row' }>,
+    itemId: string,
+    spaceId: string,
+    placementOperation: string,
+  ): Result {
     const placement = canonical({
-      action: 'add-placement', operation: placementOperation, itemId: promotion.childId, spaceId, revision: 0,
+      action: 'add-placement', operation: placementOperation, itemId, spaceId, revision: 0,
     });
     return this.#transaction(() => {
-      const result = this.#record(promotion, placement) as RowPromotion;
-      this.#record(placement, promotion);
+      const result = this.#record(command, placement);
+      this.#record(placement, command);
       return result;
     });
   }
 
   #record(command: Command, paired?: Command): Result {
     // Both receipts bind the complete pair so a retry cannot change the destination
-    // or reuse a standalone promotion to publish an existing child.
+    // or reuse a standalone create or promotion to place an existing item.
     const request = JSON.stringify(paired ? { ...command, paired } : command);
     const { operation } = command;
     const prior = this.#db.prepare('SELECT request, result FROM events WHERE operation=?').get(operation);
