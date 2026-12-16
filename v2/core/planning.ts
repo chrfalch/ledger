@@ -1,5 +1,6 @@
 import { closeSync, openSync } from 'node:fs';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
+import { validateGraph, type DependencyEdge } from '../graph/index.js';
 
 export type Item = {
   id: string; kind: 'idea' | 'task'; title: string; revision: number;
@@ -16,7 +17,9 @@ export type Layout = { position: Position | null; folded: boolean; bookmarked: b
 type PlacementKey = { spaceId: string; itemId: string };
 export type Placement = PlacementKey & Layout & { revision: number };
 export type RemovedPlacement = PlacementKey & { revision: number; removed: true };
-type SpaceEntry = { item: Item; placement: Placement; rows?: InlineRow[] };
+export type Dependency = DependencyEdge & { revision: number; removed?: never };
+export type RemovedDependency = DependencyEdge & { revision: number; removed: true };
+type SpaceEntry = { item: Item; placement: Placement; rows?: InlineRow[]; dependencyIds?: string[] };
 export type SpaceView = { space: Space; entries: SpaceEntry[] };
 
 export type ItemCommand = { operation: string; id: string } & (
@@ -43,8 +46,12 @@ export type RowCommand = RowEdit & (
   | ({ action: 'edit-row' } & Partial<RowFields>)
   | { action: 'promote-row'; childId: string }
 );
-export type Command = ItemCommand | SpaceCommand | PlacementCommand | RowCommand;
-type Result = Item | Space | Placement | RemovedPlacement | InlineRow | RowPromotion;
+export type DependencyCommand = DependencyEdge & { operation: string; revision: number } & (
+  | { action: 'add-dependency' }
+  | { action: 'remove-dependency' }
+);
+export type Command = ItemCommand | SpaceCommand | PlacementCommand | RowCommand | DependencyCommand;
+type Result = Item | Space | Placement | RemovedPlacement | InlineRow | RowPromotion | Dependency | RemovedDependency;
 
 function canonical(input: Command): Command {
   const { operation, action } = input;
@@ -86,6 +93,10 @@ function canonical(input: Command): Command {
     case 'promote-row':
       command = { operation, action, parentId: input.parentId, rowId: input.rowId, revision: input.revision, childId: input.childId };
       break;
+    case 'add-dependency':
+    case 'remove-dependency':
+      command = { operation, action, taskId: input.taskId, dependsOn: input.dependsOn, revision: input.revision };
+      break;
     default: throw Error('Invalid action');
   }
   if (Object.keys(input).some(key => !Object.hasOwn(command, key))) throw Error('Unexpected field');
@@ -95,6 +106,7 @@ function canonical(input: Command): Command {
   if ('itemId' in command) ids.push(command.itemId);
   if ('rowId' in command) ids.push(command.parentId, command.rowId);
   if ('childId' in command) ids.push(command.childId);
+  if ('taskId' in command) ids.push(command.taskId, command.dependsOn);
   for (const value of ids) {
     if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(value)) throw Error('Invalid ID');
   }
@@ -110,8 +122,8 @@ function canonical(input: Command): Command {
     throw Error('Invalid completion');
   }
   if (command.action === 'create' && command.kind !== 'idea' && command.kind !== 'task') throw Error('Invalid kind');
-  if ('revision' in command && (!Number.isSafeInteger(command.revision) ||
-      command.revision < (action === 'add-placement' || action === 'create-row' ? 0 : 1))) {
+  const firstRevision = action === 'add-placement' || action === 'create-row' || action === 'add-dependency' ? 0 : 1;
+  if ('revision' in command && (!Number.isSafeInteger(command.revision) || command.revision < firstRevision)) {
     throw Error('Invalid revision');
   }
   return command;
@@ -163,7 +175,7 @@ function itemFromRow(row: Record<string, SQLOutputValue>): Item {
   };
 }
 
-const fixtureVersion = 3;
+const fixtureVersion = 4;
 
 // Synthetic planning fixtures only. No binding to the installed Ledger home.
 export class PlanningStore {
@@ -228,18 +240,28 @@ export class PlanningStore {
             UNIQUE (parentId, position), UNIQUE (parentId, id),
             CHECK (parentId != childId)
           ) STRICT;
+          CREATE TABLE dependencies (
+            taskId TEXT NOT NULL REFERENCES items(id),
+            dependsOn TEXT NOT NULL REFERENCES items(id),
+            revision INTEGER NOT NULL, removed INTEGER NOT NULL CHECK (removed IN (0, 1)),
+            PRIMARY KEY (taskId, dependsOn)
+          ) STRICT;
           CREATE TABLE events (
             sequence INTEGER PRIMARY KEY, operation TEXT UNIQUE NOT NULL,
             item TEXT REFERENCES items(id), space TEXT REFERENCES spaces(id),
-            rowId TEXT, revision INTEGER NOT NULL,
+            rowId TEXT, dependsOn TEXT, revision INTEGER NOT NULL,
             request TEXT NOT NULL, result TEXT NOT NULL,
             CHECK (item IS NOT NULL OR space IS NOT NULL),
             CHECK (rowId IS NULL OR (space IS NULL AND item IS NOT NULL)),
+            CHECK (dependsOn IS NULL OR (space IS NULL AND rowId IS NULL AND item IS NOT NULL)),
             FOREIGN KEY (space, item) REFERENCES placements(spaceId, itemId),
-            FOREIGN KEY (item, rowId) REFERENCES inline_rows(parentId, id)
+            FOREIGN KEY (item, rowId) REFERENCES inline_rows(parentId, id),
+            FOREIGN KEY (item, dependsOn) REFERENCES dependencies(taskId, dependsOn)
           ) STRICT;
-          CREATE UNIQUE INDEX item_event_revision ON events(item, revision) WHERE space IS NULL AND rowId IS NULL;
+          CREATE UNIQUE INDEX item_event_revision ON events(item, revision)
+            WHERE space IS NULL AND rowId IS NULL AND dependsOn IS NULL;
           CREATE UNIQUE INDEX row_event_revision ON events(rowId, revision) WHERE rowId IS NOT NULL;
+          CREATE UNIQUE INDEX dependency_event_revision ON events(item, dependsOn, revision) WHERE dependsOn IS NOT NULL;
           CREATE UNIQUE INDEX space_event_revision ON events(space, revision) WHERE item IS NULL;
           CREATE UNIQUE INDEX placement_event_revision ON events(space, item, revision)
             WHERE space IS NOT NULL AND item IS NOT NULL;
@@ -272,6 +294,9 @@ export class PlanningStore {
   apply(input: Extract<RowCommand, { action: 'promote-row' }>): RowPromotion;
   apply(input: Exclude<RowCommand, { action: 'promote-row' }>): InlineRow;
   apply(input: RowCommand): InlineRow | RowPromotion;
+  apply(input: Extract<DependencyCommand, { action: 'add-dependency' }>): Dependency;
+  apply(input: Extract<DependencyCommand, { action: 'remove-dependency' }>): RemovedDependency;
+  apply(input: DependencyCommand): Dependency | RemovedDependency;
   apply(input: Command): Result;
   apply(input: Command): Result {
     const command = canonical(input);
@@ -286,6 +311,7 @@ export class PlanningStore {
       let item: string | null = null;
       let space: string | null = null;
       let rowId: string | null = null;
+      let dependsOn: string | null = null;
       let result: Result;
       if ('id' in command) {
         item = command.id;
@@ -298,12 +324,16 @@ export class PlanningStore {
         item = command.parentId;
         rowId = command.rowId;
         result = this.#applyRow(command);
+      } else if ('taskId' in command) {
+        item = command.taskId;
+        dependsOn = command.dependsOn;
+        result = this.#applyDependency(command);
       } else {
         space = command.spaceId;
         result = this.#applySpace(command);
       }
-      this.#db.prepare('INSERT INTO events(operation,item,space,rowId,revision,request,result) VALUES (?,?,?,?,?,?,?)')
-        .run(operation, item, space, rowId, 'row' in result ? result.row.revision : result.revision,
+      this.#db.prepare('INSERT INTO events(operation,item,space,rowId,dependsOn,revision,request,result) VALUES (?,?,?,?,?,?,?,?)')
+        .run(operation, item, space, rowId, dependsOn, 'row' in result ? result.row.revision : result.revision,
           request, JSON.stringify(result));
       return result;
     });
@@ -404,6 +434,7 @@ export class PlanningStore {
       const { title, link, completed } = before;
       const item = this.#applyItem({ action: 'create', operation: command.operation, id: childId, kind: 'task', title });
       this.#db.prepare('UPDATE inline_rows SET childId=?, revision=? WHERE id=?').run(childId, revision, rowId);
+      this.#validateGraph();
       return {
         row: { ...before, revision, promoted: true, childId },
         child: { ...item, parentId, sourceRowId: rowId, link, completed },
@@ -413,6 +444,43 @@ export class PlanningStore {
     this.#db.prepare('UPDATE inline_rows SET title=?, link=?, completed=?, revision=? WHERE id=?')
       .run(title, link, Number(completed), revision, rowId);
     return { ...before, title, link, completed, revision };
+  }
+
+  #applyDependency(command: DependencyCommand): Dependency | RemovedDependency {
+    const { taskId, dependsOn } = command;
+    const before = this.getDependency(taskId, dependsOn);
+    if ((before?.revision ?? 0) !== command.revision) throw Error('Stale revision');
+    const revision = command.revision + 1;
+    const removed = command.action === 'remove-dependency';
+    const active = before && !before.removed;
+    if (removed && !active) throw Error('Unknown dependency');
+    if (!removed && active) throw Error('Dependency already exists');
+    if (!before) {
+      if (this.get(taskId)?.kind !== 'task') throw Error(`Expected dependency consumer task "${taskId}"`);
+      if (this.get(dependsOn)?.kind !== 'task') throw Error(`Expected dependency target task "${dependsOn}"`);
+    }
+    this.#db.prepare(`
+      INSERT INTO dependencies (taskId, dependsOn, revision, removed) VALUES (?,?,?,?)
+      ON CONFLICT (taskId, dependsOn) DO UPDATE SET revision=excluded.revision, removed=excluded.removed
+    `).run(taskId, dependsOn, revision, Number(removed));
+    this.#validateGraph();
+    const dependency = { taskId, dependsOn, revision };
+    return removed ? { ...dependency, removed: true } : dependency;
+  }
+
+  #validateGraph() {
+    // Row completion records planning progress. Graph satisfaction needs verified completion.
+    const tasks = this.#db.prepare(`
+      SELECT i.id, r.parentId FROM items i
+      LEFT JOIN inline_rows r ON r.childId=i.id WHERE i.kind='task'
+    `).all().map(row => ({ id: row.id as string, parentId: row.parentId as string | null }));
+    const dependencies = this.#db.prepare('SELECT taskId, dependsOn FROM dependencies WHERE removed=0')
+      .all().map(row => ({ taskId: row.taskId as string, dependsOn: row.dependsOn as string }));
+    const result = validateGraph({ tasks, dependencies });
+    if (!result.ok) {
+      const issues = [...result.errors.map(error => error.message), ...result.cycles.map(cycle => cycle.summary)];
+      throw Error(`Invalid planning graph. ${issues.join(' ')}`);
+    }
   }
 
   get(id: string): Item | undefined {
@@ -428,7 +496,7 @@ export class PlanningStore {
   history(id: string): Item[] {
     // The final event for a promoted row is also the child's creation event.
     return this.#db.prepare(`
-      SELECT result, sequence FROM events WHERE item=? AND space IS NULL AND rowId IS NULL
+      SELECT result, sequence FROM events WHERE item=? AND space IS NULL AND rowId IS NULL AND dependsOn IS NULL
       UNION ALL
       SELECT e.result, e.sequence FROM inline_rows r
       JOIN events e ON e.rowId=r.id AND e.revision=r.revision WHERE r.childId=?
@@ -452,7 +520,11 @@ export class PlanningStore {
              r.id AS rowId, r.parentId, r.position, r.revision AS rowRevision,
              r.title AS rowTitle, r.link, r.completed, r.childId IS NOT NULL AS promoted,
              child.itemId AS childId, parent.itemId AS originParentId,
-             origin.id AS originId, origin.link AS originLink, origin.completed AS originCompleted
+             origin.id AS originId, origin.link AS originLink, origin.completed AS originCompleted,
+             (SELECT json_group_array(d.dependsOn ORDER BY d.dependsOn)
+              FROM dependencies d JOIN placements target
+                ON target.spaceId=s.id AND target.itemId=d.dependsOn AND target.removed=0
+              WHERE d.taskId=i.id AND d.removed=0) AS dependencyIds
       FROM spaces s
       LEFT JOIN placements p ON p.spaceId=s.id AND p.removed=0
       LEFT JOIN items i ON i.id=p.itemId
@@ -472,6 +544,8 @@ export class PlanningStore {
       let entry = entries.get(id);
       if (!entry) {
         entry = { item: itemFromRow(row), placement: placementFromRow(row) };
+        const dependencyIds = JSON.parse(row.dependencyIds as string) as string[];
+        if (dependencyIds.length) entry.dependencyIds = dependencyIds;
         entries.set(id, entry);
       }
       if (row.rowId !== null) (entry.rows ??= []).push(inlineRowFromRow(row));
@@ -488,6 +562,14 @@ export class PlanningStore {
     if (!row) return undefined;
     if (row.removed === 1) return { spaceId, itemId, revision: row.revision as number, removed: true };
     return placementFromRow(row);
+  }
+
+  getDependency(taskId: string, dependsOn: string): Dependency | RemovedDependency | undefined {
+    const row = this.#db.prepare('SELECT revision, removed FROM dependencies WHERE taskId=? AND dependsOn=?')
+      .get(taskId, dependsOn);
+    if (!row) return undefined;
+    const dependency = { taskId, dependsOn, revision: row.revision as number };
+    return row.removed === 1 ? { ...dependency, removed: true } : dependency;
   }
 
   close() { this.#db.close(); }
