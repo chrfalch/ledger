@@ -5,7 +5,7 @@
 **Systems:** visualiser, ledger CLI, ledger serve, ledger store, ledger-t3 mod
 **Author:** Codex, from the operator interview
 **Date:** 2026-12-16
-**Related:** LLP 0001, LLP 0002, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0009
+**Related:** LLP 0001, LLP 0002, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0009, LLP 0011
 
 ## A day with Ledger
 
@@ -80,11 +80,15 @@ these objects before it helps with real work.
 ## Talk in T3, act on the canvas
 
 Use the visualiser in T3's integrated browser or alongside T3 in a
-separate browser. Any compatible T3 agent can take the planning role
+separate browser. In the personal fleet pilot, a selection tells the
+agent what to work on. Assume every participating agent can read the
+whole pilot workspace. Keep private and unrelated material out of it.
+Sharing context alone never authorises edits or execution.
+
+For isolated production use, any compatible T3 agent should be able to plan
 through MCP. Several threads may work on different selections. The
 operator chooses what each one sees. The rest of the canvas is off
-limits, including indirectly linked content. Sharing context alone
-never authorises edits or execution.
+limits, including indirectly linked content.
 
 The planning conversation can begin without a task, repo or tree. Pick a
 model, research freely, interview, then create the agreed tasks. Launch a
@@ -109,7 +113,8 @@ until Monday” without programming a scheduler.
 | Eligible machines, agents, concurrency and account weighting | Ledger applies configured capabilities, available capacity, subscriptions and task constraints. |
 | Delivery permissions and identity | The operator defines repository policy and approves exceptions explicitly. |
 | Scope, goals, budget, priority and permission to reshape the tree | The operator and planning agent agree these per task. |
-| Breakdown, retries and one PR or a stack | The orchestrator chooses within the agreed scope and repository rules. |
+| Scheduling and recovery | Ledger tracks prerequisites, reserves capacity, retries known deferrals and records when the parent needs to act. An uncertain launch holds its claim until reconciled. |
+| Breakdown, changes of approach and delivery shape | The parent chooses within the agreed scope and repository rules. |
 | Questions | The parent handles what it can. Escalate decisions beyond its authority with options and a recommendation. |
 
 For example, Ledger development may permit autonomous merges. Library and
@@ -178,7 +183,24 @@ expand its permissions. Make feedback fast with deterministic tests of
 the common paths and separate real adapter checks. Measure suite time
 before choosing numerical targets.
 
-## First useful demonstration
+## First demonstration on the trusted fleet
+
+The proposed T1–T4 pilot in [LLP 0011](0011-ledger-v2-implementation.plan.md)
+uses one scoped Ledger change on a disposable feature branch. On M5 Pro 1
+the T3 parent uses its orchestration skill to request an assignment from
+Ledger and delegate through T3. On M5 Pro 2 the child uses its worker skill
+to claim that assignment, report progress, test the change and commit
+locally. Stop there. No push, PR or merge is in scope.
+
+I should be able to close the browser and come back to see the assignment,
+child reports, local commit ID, test result and parent's decision without
+anyone copying status into the board. Ledger keeps that history in SQLite.
+The parent can recover the review patch after a restart, judge the
+result and escalate a scope change to me. Label
+agent reports clearly wherever independent verification is unavailable.
+Skills guide trusted participants and grant no additional permissions.
+
+## Later demonstration with isolated access
 
 Open a bookmarked tree. Select two tasks and ask a T3 agent to add a
 test subtask. See it appear, promote it and verify another thread cannot

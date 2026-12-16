@@ -6,7 +6,7 @@
 **Author:** Codex
 **Date:** 2026-12-15
 **Updated:** 2026-12-16
-**Related:** LLP 0000, LLP 0001, LLP 0002, LLP 0003, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0010
+**Related:** LLP 0000, LLP 0001, LLP 0002, LLP 0003, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0010, LLP 0011
 
 ## Proposal
 
@@ -39,6 +39,86 @@ This is a proposal for a selective rewrite. It authorises no deployment,
 data conversion, cancellation or removal. The first experiment remains
 the inbox pilot in [LLP 0008](0008-message-board.rfc.md). A successful
 pilot proves delivery to an inbox. Thread execution needs separate proof.
+
+## Trusted fleet experiment
+
+Try the hybrid design first on one disposable Ledger feature with two
+opted-in machines. [LLP 0011](0011-ledger-v2-implementation.plan.md)
+defines the four workstreams. This experiment asks whether a real T3
+parent and child can finish scoped work while Ledger keeps the plan
+moving and explains every transition on the canvas.
+
+**Trust boundary.** Trust the operator, both hosts, T3 and participating
+agents to follow the agreed procedure. Assume each agent can see the
+whole lab and exercise its local OS privileges. Use a fresh SQLite
+namespace, disposable checkout and separate lab credentials. Expose
+only the lab to participating sessions. If the hosts cannot keep
+sensitive material out of reach, use a separate account or host before
+running. Pair each installation through a trusted operator channel.
+Authenticate requests over an encrypted connection and bind each run
+role to its enrolled installation. A thread ID is useful for navigation.
+It does not authenticate a caller.
+
+The rest of this RFC specifies the production contract. Only this lab
+may use cooperative agent reports in place of independent T3 launch,
+session, account and runtime evidence. Label those fields **reported**
+or **unknown**. Do not promise selection isolation, charge a particular
+subscription on assumption, or run work requiring a proven sandbox or
+account. The lab uses local durable commits and stops on loss of the
+authority. Never resume a lost or rolled-back database as a new writer.
+Reconcile outstanding effects manually before starting another trial.
+The lab cannot qualify production recovery, private sharing, protected
+actions or cutover. Never fall back to it when a production check fails.
+
+### One feature, one parent, one worker
+
+1. The operator approves a fixed plan outside the agent session. Pin
+   the repository, base, allowed changes, local branch, installations,
+   parent, budget, deadline and permitted delivery. Limit the trial to
+   tests and a local commit. Exclude publication, impersonation, merge,
+   deletion and changes to privileges. Changing scope needs new consent.
+2. For this one fixed worker, evaluate readiness on request. Allow
+   explicit retry after a known capacity deferral. Atomically reserve
+   the task and available capacity, persist the operation and record
+   one dispatch permit. Bind retries to the same request and plan.
+3. The parent consumes that permit through Ledger before invoking native
+   T3 delegation once. Consumption commits before the call. A duplicate
+   caller gets status only. A lost reply or crash in this window holds
+   the reservation as uncertain, even if no call occurred. Reconcile
+   against the existing operation. Never infer failure from silence.
+4. The worker presents its assignment to Ledger before touching the
+   checkout. Conditionally claim once against the active installation,
+   plan, operation and deadline. Reject a second worker or stale
+   generation. Recheck authority at each transition. A matching claim
+   can establish reported arrival during reply loss. A late parent
+   receipt cannot regress it. Stop new effects on disconnection,
+   revocation or expiry. Retain unresolved claims until the old writer
+   is known to have stopped.
+5. The worker reports progress, usage coverage, tests and the exact
+   local commit. The parent reviews evidence, decides within scope and
+   escalates exceptions. Persist its first decision per review revision.
+   Hold ambiguous results for reconciliation. Keep delivery,
+   acceptance and cleanup distinct.
+
+Reuse the SQLite task service and pending work records. Commit each
+transition, ordered event and next obligation together. Deduplicate by
+operation and event ID, reject conflicting replays and resume pending
+work on reconnect. Let the parent pull pending decisions on return
+or handle a native completion notification. A notification is only a
+hint. If no parent is available, show the pending decision and wait.
+Do not send arbitrary text into a waiting question. Render the same
+events on the lab canvas without a second reporting step. Keep private
+prompts, credentials and raw transcripts out of the projection.
+
+Ledger enforces its own state transitions. The trusted worker checks
+its local files, commands and runtime. This cooperation cannot confine
+a process with wider host access. Use the single lab command contract
+in LLP 0011 for both skills and the read-only card history.
+
+Skills describe how to use this interface. Hooks can remind agents or
+catch mistakes. Run with hooks disabled to prove that Ledger itself
+rejects invalid transitions. Avoid a second scheduler, a new chat
+surface or a T3-specific task schema.
 
 ## What counts as success
 

@@ -9,7 +9,8 @@
 
 Plan Ledger's remaining work on its own canvas. Open a space, create ideas
 and tasks, move and fold branches, and ask a T3 thread to edit a selected
-plan. Reopen it from disk. Keep real execution on v1 during this trial.
+plan. Reopen it from disk. Keep production work on v1. Only the trusted
+lab below may run a real feature before the production gates pass.
 Use [the working model](0010-ledger-v2-vision.explainer.md) for outcomes
 and [the RFC](0009-ledger-v2.rfc.md) for the production gates.
 
@@ -40,6 +41,94 @@ and an intervening edit. Record any manual steps. Treat the entire fixture
 as accessible to the trusted client. S1 remains required for isolated
 selections and private data. This trial grants no task execution rights.
 
+## Trusted personal fleet lab
+
+Run one bounded feature on two trusted M5s. Keep a separate SQLite
+database and canvas on M5 Pro 1. Stage a disposable Ledger checkout
+on M5 Pro 2 with no push destination. Treat all lab content as visible
+to both agents. Keep private data, v1 and production credentials out.
+This lab accepts trusted reports and local durability. It proves neither
+isolated selection nor independently verified execution or recovery
+after hub loss. The production gates below remain unchanged.
+
+Start all four tracks in parallel against the same example plan. The
+operator approves a single run outside the agent session. Pin the task,
+revision, parent and worker installations, base SHA, local branch, allowed
+paths, test commands, model, account choice, deadline and budget. For
+example, add a tested canvas status filter. Give each enrolled machine
+only its role's commands over an authenticated channel. Skills describe
+the sequence. Ledger checks command scope and revision even without
+hooks. Local file and command limits rely on worker cooperation.
+
+**Before dispatch.** The earlier [T3 probe](../v2/arrival/README.md)
+reported read-only access and restricted networking. In a separate
+setup session using the intended worker project, provider and mode,
+verify the checkout root, clean base and absence of a push destination.
+Prove authenticated lab connectivity, editing, the approved test command
+and a local commit on a scratch branch. Use a fresh clean trial branch
+from the pinned base. Record the result and configuration. Refuse permit
+consumption on missing, stale or mismatched evidence. Recheck the actual
+worker context on arrival and report a mismatch without starting work.
+Never elevate permissions automatically.
+
+| Track | Deliverable and exit test |
+|---|---|
+| T1 · Parent skill | Read the approved plan, request admission and consume a one-use dispatch permit before calling native T3 delegation once. On child completion or manual resume, read outstanding reviews, inspect the diff and test results, then record acceptance or escalation once. |
+| T2 · Worker skill | Claim the assigned operation before editing. Check checkout, account and remaining budget. Stop on mismatch. Report progress, run the approved tests and return the local commit SHA, review patch, changed paths, results and usage gaps. Never push, open a PR, merge or delegate further. |
+| T3 · Ledger coordination | In one SQLite transaction per transition record state, history and pending work. Reserve capacity before dispatch. Replay identical operations, reject changed inputs and competing claims. Project events onto the canvas with source labels distinguishing Ledger decisions from agent reports. |
+| T4 · Trial harness | First inject faults with recorded adapters. Join T1–T3 for a separately approved live run. Close the browser during work, reopen from another device and trace one dispatch, one claim, child progress, delivery and the parent decision without manual status edits. |
+
+### Shared lab interface
+
+Build one authenticated lab API with a thin CLI for the two skills.
+Use one fixed worker and one reservation. The operator provisions the
+approved plan and may revoke it. Derive roles from enrolled credentials.
+Use the following operations in all four tracks.
+
+| Caller | Operations | Contract |
+|---|---|---|
+| Parent | `admit`, `consume`, `record-dispatch` | Return a reservation or known deferral. Only the first successful consume permits native delegation. Record returned identifiers as reported evidence. |
+| Assigned worker | `claim`, `progress`, `deliver`, `blocked` | Bind one claimant to the active assignment. Require that claim for further reports. Delivery opens one pending review. |
+| Parent | `pending`, `review`, `decide` | List unresolved reviews, fetch evidence for one revision, then accept or escalate once. Preserve the winner on replay. |
+| Participants and read-only canvas | `run`, `history` | Read current state and ordered events after a sequence number, including source, time, reason and next action. Exclude patch bodies. |
+
+Each write carries run and operation IDs, plan revision, expected state
+revision and a unique request ID. Check role and run access before
+returning stored results. Look up identical retries before checking
+state revision. Never repeat a consumed permit. Reject changed payloads
+under an existing ID. On stale state reread the run before deciding.
+A worker claim can precede the parent's dispatch report. Accept late
+matching metadata without rolling back the claim or delivery.
+
+For this small change, require one commit directly on the pinned base.
+Store a UTF-8 text patch of at most 256 KiB with its digest, base,
+commit ID and test summary in the same SQLite transaction as delivery.
+Allow only approved paths. Exclude secrets, binary files and transcripts.
+Escalate unsupported evidence. The parent can inspect the reported patch
+without access to the worker checkout. Drop the completion notification,
+restart the parent, fetch the same patch via pending review and verify
+one decision. A missing or corrupt patch blocks acceptance.
+
+Add a read-only run history to the lab task card. Reloading the view
+must reconstruct it from SQLite. Leave planning Activity and the fleet
+heartbeat endpoint unchanged. Defer streaming, automatic capacity scans,
+account ranking and multi-step synthesis. Explicit retry of a known
+deferral and refresh on reopen suffice for this first trial.
+
+Race two callers for the permit. Lose the reply after consumption or
+delegation. A replay returns status only. Hold uncertain capacity, expose
+the operation ID and require reconciliation before releasing it. Retry
+only known pre-dispatch deferrals within limits. Test a stale worker,
+revocation and a parent restart after delivery. Native completion can
+prompt review, but the durable pending record survives missed signals.
+A scope change needs new operator approval.
+
+On stop, disable admission, revoke lab access, confirm writers stopped
+and reconcile outstanding operations. Preserve the branch and a redacted
+run history for inspection before discarding the lab. Record elapsed
+time, interventions, duplicate attempts and unavailable evidence.
+A local commit does not mark the feature merged or satisfy R2 or O1.
+
 ## Work breakdown
 
 | ID | Needs | Work and exit test |
@@ -66,7 +155,7 @@ selections and private data. This trial grants no task execution rights.
 | M1 | D2a | Compare v1 outcomes and rehearse whole-store import (with explicit archived terminal outcomes), off-host journal and snapshot restore, offline-worker reconciliation and reverse migration against the full RFC matrix before any cutover decision (protected-merge cutover additionally requires D2b). |
 
 Run B1, S1, P1, W1a, W1b, D1 and design review independently of F1.
-Implement selection grants in C2 before any T3 sharing or R2 execution.
+Implement selection grants in C2 before isolated T3 sharing or R2 execution.
 An unavailable adapter blocks only its dependent routes. Keep direct
 canvas editing usable. D1 gates protected merges only; if it fails, keep
 protected merges off while continuing draft trials (D2a) and restore or
@@ -110,14 +199,14 @@ enabling shared execution. A simulated pickup never counts as arrival.
 | Interrupted pickup | Stop before pickup and separately lose the launch reply after acceptance | Original operation, authenticated creation and arrival evidence, no second launch |
 | W1a | Delay visibility and present a decoy thread quoting the marker | Verified effective runtime restrictions and unique launch correlation independent of prompt text |
 
-For the live trial use one harmless read-only task in a disposable
+For the R2 live trial use one harmless read-only task in a disposable
 checkout. Record operation, installation, attempt and receipt IDs without
 credentials or transcript content. If provenance is inconclusive, retain
 the claim and show uncertainty. This passes the duplicate-prevention check
 but leaves the milestone open. Require exactly one verified arrival for
 each successful run, including recovery, before advancing to O1.
 
-### Hybrid orchestration trial
+### Hybrid orchestration fixture
 
 Use a trusted parent to plan two steps, research and synthesis. At
 registration pin the plan revision, deadline and whether synthesis needs
@@ -191,7 +280,8 @@ independently of tool arguments. Test read-only filtering first, then
 version-checked edits, stale selection, live revocation, indirect links
 and broader integrated and separate browser bypass attempts. Record
 adapter versions and actual outcomes. If confinement fails, disable
-isolated sharing, use synthetic fixtures only and report the gap.
+isolated sharing and report the gap. Keep S1 on synthetic fixtures.
+The trusted lab shares its whole disposable workspace.
 
 **P1.** Run the isolated LLP 0008 inbox pilot on two opted-in machines
 before shared v2 execution. Verify installation binding, inbox delivery,
