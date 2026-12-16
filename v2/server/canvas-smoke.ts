@@ -118,6 +118,17 @@ try {
       await historyRegion.getByText('r2').waitFor();
       await historyRegion.getByText('Verify independent layouts for shared items').waitFor();
       assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r2', 'r1']);
+      const draft = page.getByLabel('Title', { exact: true });
+      await draft.fill('Unsubmitted draft');
+      const reference = `Space ID: release\nItem ID: shared-layout\nTitle: "${title}"\nItem revision: 2`;
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
+      await button('Copy for T3').click();
+      await page.getByText('Reference copied.').waitFor();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), reference);
+      await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+      await button('Copy for T3').click();
+      assert.equal(await page.getByLabel('T3 reference').inputValue(), reference);
+      assert.equal(await draft.inputValue(), 'Unsubmitted draft');
       await button('Close').click();
       const handoff = page.locator('[data-id="handoff"]');
       await handoff.locator('.content').click();
@@ -265,16 +276,20 @@ try {
       assert.equal(await activity.count(), 0);
 
       // A trusted external planner edits the open space through the HTTP API.
+      const viewport = () => page.locator('.react-flow__viewport').evaluate(el => getComputedStyle(el).transform);
+      const before = await viewport();
       const args = ['--url', new URL(page.url()).origin];
       await plan([...args, 'add-row', 'release', 'shared-layout', '--row', 'ci',
         '--title', 'Run CI', '--operation', 'add-ci']);
+      await card.getByRole('checkbox', { name: 'Run CI' }).waitFor();
       const promote = [...args, 'promote', 'release', 'shared-layout', '--row', 'ci',
         '--revision', '1', '--child', 'ci-task', '--operation', 'promote-ci', '--placement-operation', 'place-ci'];
       await plan(promote);
       await plan(promote);
       await plan([...args, 'verify', 'release', 'shared-layout', '--row', 'ci', '--child', 'ci-task']);
-      await button('Refresh').click();
       await page.locator('[data-id="ci-task"] strong').filter({ hasText: 'Run CI' }).waitFor();
+      assert.equal(await viewport(), before);
+      assert.equal(await page.getByLabel('Space', { exact: true }).inputValue(), 'release');
       await toggle.click();
       await rows.first().getByText('Promoted subtask to child task').waitFor();
       assert.equal(await rows.filter({ hasText: 'Promoted subtask to child task' }).count(), 1);

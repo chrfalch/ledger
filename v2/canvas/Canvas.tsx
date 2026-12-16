@@ -110,10 +110,11 @@ function Zoom() {
   );
 }
 
-export function Canvas({ entries, focusId, jump, ...actions }: Actions & {
+export function Canvas({ entries, focusId, jump, setGesturing, ...actions }: Actions & {
   entries: Entry[];
   focusId?: string;
   jump: RefObject<((id: string) => void) | null>;
+  setGesturing: (active: boolean) => void;
 }) {
   const [drag, setDrag] = useState<{ id: string; position: Position }>();
   const [compact] = useState(() => matchMedia('(max-width: 680px)').matches);
@@ -158,6 +159,8 @@ export function Canvas({ entries, focusId, jump, ...actions }: Actions & {
       }}
       nodesDraggable={!actions.busy} nodesFocusable={false} nodesConnectable={!actions.busy}
       edgeTypes={edgeTypes} connectOnClick={false}
+      onMoveStart={() => setGesturing(true)} onMoveEnd={() => setGesturing(false)}
+      onConnectStart={() => setGesturing(true)} onConnectEnd={() => setGesturing(false)}
       connectionLineStyle={{ stroke: 'var(--dependency)', strokeWidth: 2, strokeDasharray: '6 4' }}
       isValidConnection={({ source, target, sourceHandle, targetHandle }) =>
         !actions.busy && sourceHandle === 'prerequisite' && targetHandle === 'waits' &&
@@ -171,8 +174,10 @@ export function Canvas({ entries, focusId, jump, ...actions }: Actions & {
       }}
       elementsSelectable={false} deleteKeyCode={null} minZoom={0.1} maxZoom={2}
       proOptions={{ hideAttribution: true }}
+      onNodeDragStart={() => setGesturing(true)}
       onNodeDrag={(_, { id, position }) => setDrag({ id, position })}
       onNodeDragStop={async (_, { data, position }) => {
+        setGesturing(false);
         await actions.save([update(data.placement, { position })]);
         setDrag(undefined);
       }}>
