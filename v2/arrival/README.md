@@ -64,3 +64,14 @@ a trustworthy live lookup, independent enforcement and account evidence,
 and the interrupted two-machine experiment in [LLP 0011](../../llp/0011-ledger-v2-implementation.plan.md).
 Production execution also requires admission, atomic capacity reservation,
 target-side subscription checks and the off-host recovery barrier.
+
+## Two-machine follow-up on 2026-12-16
+
+An independent read-only Codex delegation to M5 Pro 2 on T3 0.1.16
+reported the requested approval-required mode, read-only sandbox and
+restricted network. It could identify MCP creation and the provider
+instance. The public record did not expose the client request ID,
+independent enforcement evidence or a verified subscription. This was
+a capability probe outside Ledger. Do not retry an uncertain launch
+based on this result. The [interrupted pickup trial](../pickup-trial/README.md)
+uses synthetic authorities only.
