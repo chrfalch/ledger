@@ -1,7 +1,8 @@
 import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
-import { PlanningGraphError, type Command, type PlanningStore } from '../core/planning.js';
+import { PlanningGraphError, type PlanningStore } from '../core/planning.js';
+import { applyFixtureCommand, type FixtureCommand } from './commands.js';
 
 const loopback = '127.0.0.1';
 const bodyLimit = 16 * 1024;
@@ -23,7 +24,7 @@ function json(response: ServerResponse, status: number, data: unknown) {
   response.end(JSON.stringify(data));
 }
 
-async function readCommand(request: IncomingMessage): Promise<Command> {
+async function readCommand(request: IncomingMessage): Promise<FixtureCommand> {
   if (Number(request.headers['content-length']) > bodyLimit) {
     throw new RequestError(413, 'Command body too large');
   }
@@ -39,7 +40,7 @@ async function readCommand(request: IncomingMessage): Promise<Command> {
   try {
     const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error();
-    return value as Command;
+    return value as FixtureCommand;
   } catch {
     throw new RequestError(400, 'Expected a JSON command object');
   }
@@ -115,7 +116,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     const command = await readCommand(request);
     let result;
     try {
-      result = store.apply(command);
+      result = applyFixtureCommand(store, command);
     } catch (error) {
       if (!(error instanceof Error) || 'code' in error) throw error;
       // The validator's witness may include tasks outside the current space.

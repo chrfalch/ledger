@@ -2,7 +2,8 @@
 // Playwright intercepts all requests. No server, installed store or CLI.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { PlanningStore, type Command } from '../core/planning.js';
+import { PlanningStore } from '../core/planning.js';
+import { applyFixtureCommand, type FixtureCommand } from '../server/commands.js';
 
 const store = PlanningStore.memory();
 for (const spaceId of ['design', 'research']) {
@@ -30,7 +31,7 @@ try {
   let failHistory = true;
   let dropPlacement = false;
   let dropPromotion = false;
-  const commands: Command[] = [];
+  const commands: FixtureCommand[] = [];
   const historyRequests: string[] = [];
   await page.route('**/*', async route => {
     const request = route.request();
@@ -64,8 +65,8 @@ try {
       const command = request.postDataJSON();
       commands.push(command);
       try {
-        const json = store.apply(command);
-        if (command.action === 'promote-row' && dropPromotion) {
+        const json = applyFixtureCommand(store, command);
+        if (command.action === 'promote-and-place' && dropPromotion) {
           dropPromotion = false;
           return route.fulfill({ status: 503, json: { error: 'Lost promotion response' } });
         }
@@ -219,19 +220,17 @@ try {
   assert.equal(await parent.getByRole('link').getAttribute('href'), link);
   assert.equal(store.get(parentId)!.revision, 1);
   const original = store.getPlacement('research', parentId);
-  dropPromotion = dropPlacement = true;
+  dropPromotion = true;
   const startIndex = commands.length;
   await parent.getByTitle('Promote to child task').click();
   await page.getByText(/Lost promotion response/).waitFor();
-  await button('Retry').click();
-  await page.getByText(/placement unconfirmed/).waitFor();
+  const promotion = commands[startIndex];
+  assert.ok(promotion.action === 'promote-and-place');
+  assert.equal(promotion.spaceId, 'research');
+  assert.ok(store.getPlacement('research', promotion.childId));
   await button('Retry').click();
   await ready();
-  const [promotion, , placement] = commands.slice(startIndex);
-  assert.ok(promotion.action === 'promote-row' && placement.action === 'add-placement');
-  assert.deepEqual(commands.slice(startIndex), [promotion, promotion, placement, promotion, placement]);
-  assert.equal(placement.itemId, promotion.childId);
-  assert.equal(placement.spaceId, 'research');
+  assert.deepEqual(commands.slice(startIndex), [promotion, promotion]);
   assert.equal(store.view('research')!.entries.length, 2);
   assert.deepEqual(store.getPlacement('research', parentId), original);
   const child = node(promotion.childId);

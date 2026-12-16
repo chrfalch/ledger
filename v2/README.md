@@ -23,6 +23,15 @@ the selected item's recorded revisions (`revision`, `kind`, `title`) from
 promotion changes without timestamps, unsupported events or linked
 origin/attachment fields.
 
+Use **Promote to child task** on an inline subtask to place it below
+its parent in the active space. Other spaces show **Outside space**.
+The canvas sends one `promote-and-place` command to `POST /api/commands`.
+Promotion and placement commit together. **Retry** resends the same
+child ID, destination and both operation IDs. Changing the destination
+on replay returns HTTP 409. The child uses automatic layout until you
+drag it. A retry preserves later moves. Standalone `promote-row` still
+creates a child without placing it.
+
 Drag the arrow on the right of a prerequisite to the circle on the left
 of the task that waits for it. Dashed arrows point to waiting tasks. Solid
 lines connect parents to children. To edit with a keyboard, open the

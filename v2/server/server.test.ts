@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import type { Space, SpaceView } from '../core/planning.js';
 import { openFixture } from './fixture.js';
 import { startFixtureServer } from './server.js';
@@ -97,7 +97,7 @@ test('loopback fixture serves planning data, validates requests, and persists co
   }
 });
 
-test('HTTP promotion survives a lost response and links only in the selected space', async t => {
+async function rowFixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'ledger-row-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const store = openFixture(directory);
@@ -114,12 +114,61 @@ test('HTTP promotion survives a lost response and links only in the selected spa
   const create = { action: 'create-row', operation: 'row', parentId, rowId, revision: 0, title: 'Verify layout' };
   assert.equal((await send(create)).status, 200);
   const promote = { action: 'promote-row', operation: 'promote', parentId, rowId, revision: 1, childId };
+  const pair = { ...promote, action: 'promote-and-place', spaceId: 'canvas', placementOperation: 'place' };
+  return { store, url, send, parentId, childId, promote, pair };
+}
+
+test('HTTP promotion rolls back the row, child and receipts if placement fails', async t => {
+  const { store, send, pair, childId } = await rowFixture(t);
+  const before = store.view('canvas');
+  assert.equal((await send({ ...pair, placementOperation: undefined })).status, 400);
+  assert.equal((await send({ ...pair, extra: true })).status, 400);
+  assert.equal((await send({ ...pair, spaceId: 'missing' })).status, 404);
+  assert.equal((await send({ ...pair, placementOperation: 'row' })).status, 409);
+  assert.deepEqual(store.view('canvas'), before);
+  assert.equal(store.get(childId), undefined);
+  assert.equal(store.getPlacement('canvas', childId), undefined);
+  assert.equal((await send(pair)).status, 200);
+});
+
+test('HTTP promotion replays the pair after a lost reply and binds both operations to the destination', async t => {
+  const { store, send, pair, childId, promote, parentId } = await rowFixture(t);
+  const parent = store.getPlacement('canvas', parentId);
+  const lost = await send(pair);
+  assert.equal(lost.status, 200);
+  await lost.body?.cancel();
+  const placement = { spaceId: 'canvas', itemId: childId, revision: 1, position: null, folded: false, bookmarked: false };
+  assert.deepEqual(store.getPlacement('canvas', childId), placement);
+  const pinned = store.apply({
+    ...placement, action: 'update-placement', operation: 'move', position: { x: 72, y: 345 },
+  });
+
+  const retry = await send(pair);
+  assert.equal(retry.status, 200);
+  const row = store.view('canvas')!.entries.find(e => e.item.id === parentId)!.rows![0];
+  assert.equal(row.revision, 2);
+  assert.deepEqual(await retry.json(), { row, child: store.get(childId) });
+  assert.equal((await send({ ...pair, spaceId: 'release' })).status, 409);
+  assert.equal((await send({ ...pair, placementOperation: 'other' })).status, 409);
+  assert.equal((await send(promote)).status, 409);
+  assert.equal((await send({
+    action: 'add-placement', operation: pair.placementOperation, spaceId: 'canvas', itemId: childId, revision: 0,
+  })).status, 409);
+  assert.deepEqual(store.getPlacement('canvas', parentId), parent);
+  assert.deepEqual(store.getPlacement('canvas', childId), pinned);
+  assert.equal(store.getPlacement('release', childId), undefined);
+});
+
+test('standalone HTTP promotion remains replayable and separate from placement', async t => {
+  const { store, url, send, parentId, childId, promote, pair } = await rowFixture(t);
   const lost = await send(promote);
   await lost.body?.cancel();
   const retry = await send(promote);
   assert.equal(retry.status, 200);
   assert.equal((await retry.json() as { child: { id: string } }).child.id, childId);
   assert.equal((await send({ ...promote, operation: 'second' })).status, 409);
+  assert.equal((await send(pair)).status, 409);
+  assert.equal(store.getPlacement('canvas', childId), undefined);
   assert.equal((await send({
     action: 'add-placement', operation: 'place', spaceId: 'canvas', itemId: childId, revision: 0,
   })).status, 200);

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { Command } from '../core/planning.js';
+import type { FixtureCommand } from '../server/commands.js';
 import { load, Rejected, send } from './api';
 import { Canvas } from './Canvas';
 import { Icon } from './icons';
@@ -49,7 +49,7 @@ function App() {
 
   useEffect(() => { void refresh(); }, []);
 
-  async function save(commands: Command[]) {
+  async function save(commands: FixtureCommand[]) {
     setBusy(true);
     setProblem(undefined);
     const first = commands[0];
@@ -62,7 +62,7 @@ function App() {
       }
       const keepDetails = 'taskId' in first && panel?.type === 'details' ? panel.id : undefined;
       if (!keepDetails) setPanel(undefined);
-      await refresh(id, first.action === 'create' ? first.id : first.action === 'promote-row' ? first.childId : undefined, keepDetails);
+      await refresh(id, first.action === 'create' ? first.id : 'childId' in first ? first.childId : undefined, keepDetails);
     } catch (error) {
       if (error instanceof Rejected && !completed) {
         // Refresh on conflict, but keep the draft and require an explicit new submission.
@@ -78,8 +78,7 @@ function App() {
           setProblem({ message: `${error.message}. Refresh failed. ${describe(readError)}`, retry: () => refresh(space?.id) });
         }
       } else {
-        // A response can be lost after commit. Replay the exact IDs, including
-        // both steps of creation or promotion, so a retry never creates a duplicate item.
+        // Replay the original commands, including both operation IDs for a promotion.
         const reason = completed ? 'Item created, placement unconfirmed.' : 'Save unconfirmed.';
         setProblem({ message: `${reason} ${describe(error)}`, retry: () => save(commands) });
       }

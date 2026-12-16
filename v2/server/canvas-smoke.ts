@@ -14,9 +14,11 @@ try {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   const rejections: number[] = [];
+  const actions: string[] = [];
   const historyRequests: string[] = [];
   page.on('response', response => {
     const pathname = new URL(response.url()).pathname;
+    if (pathname === '/api/commands') actions.push(response.request().postDataJSON().action);
     if (pathname.endsWith('/history')) historyRequests.push(pathname);
     if (pathname === '/api/commands' && [400, 409].includes(response.status())) {
       rejections.push(response.status());
@@ -49,7 +51,7 @@ try {
   }
 
   try {
-    await run(async () => {
+    await run(async store => {
       await card.locator('.content').click();
       await page.getByLabel('Title', { exact: true }).fill(title);
       await button('Save name').click();
@@ -60,9 +62,18 @@ try {
       await dialog.getByRole('button', { name: 'Add subtask' }).click();
       await card.getByRole('checkbox', { name: rowTitle }).click();
       await card.getByText('1/1').waitFor();
+      const start = actions.length;
       await card.getByTitle('Promote to child task').click();
       await child.waitFor();
       await edge.waitFor({ state: 'attached' });
+      assert.deepEqual(actions.slice(start), ['promote-and-place']);
+      const promoted = store.view('canvas')!.entries.find(e => e.item.title === rowTitle)!;
+      assert.equal(promoted.item.parentId, 'shared-layout');
+      assert.equal(promoted.placement.position, null);
+      assert.equal(store.getPlacement('release', promoted.item.id), undefined);
+      const parentBox = (await card.boundingBox())!;
+      const childBox = (await page.locator(`[data-id="${promoted.item.id}"]`).boundingBox())!;
+      assert.ok(childBox.y >= parentBox.y + parentBox.height);
       await card.getByTitle('Fold', { exact: true }).click();
       await child.waitFor({ state: 'detached' });
       await card.getByTitle('Unfold').waitFor();
