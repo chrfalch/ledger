@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { checkLabel, day, encode, initialize, transaction } from './note.js';
+import { checkLabel, day, encode, InboxError, initialize, transaction } from './note.js';
 import type { Address, Grant, Note, Receipt, Status } from './note.js';
 
 const schema = `
@@ -26,6 +26,24 @@ type Message = Status & {
   token: string | null;
 };
 
+export const maxPageSize = 100;
+type ListRow = { cursor: number; value: string };
+type Page<T> = { items: T[]; next: number | null };
+
+function page<T>(rows: ListRow[], limit: number, decode: (value: string) => T): Page<T> {
+  return {
+    items: rows.slice(0, limit).map(row => decode(row.value)),
+    next: rows.length > limit ? rows[limit - 1].cursor : null,
+  };
+}
+
+function checkPage(after: number, limit: number) {
+  if (!Number.isSafeInteger(after) || after < 0 ||
+      !Number.isInteger(limit) || limit < 1 || limit > maxPageSize) {
+    throw new InboxError('invalid', 'Invalid page');
+  }
+}
+
 function status({ id, digest, acceptedAt, expiresAt, state }: Message): Status {
   return { id, digest, acceptedAt, expiresAt, state };
 }
@@ -35,7 +53,7 @@ function grant({ id, digest, installation, expiresAt, token }: Message): Grant {
   return { id, digest, installation, expiresAt, token };
 }
 
-// The caller supplies the authenticated installation in this in-process trial.
+// The caller authenticates the installation before calling the hub.
 export class Hub {
   constructor(private db: DatabaseSync, private now: () => number) {
     initialize(db, 'hub-v1', schema);
@@ -53,7 +71,7 @@ export class Hub {
   private host(installation: string): string {
     const row = this.db.prepare('SELECT host FROM directory WHERE active = 1 AND installation = ?')
       .get(installation);
-    if (!row) throw new Error('Inactive installation');
+    if (!row) throw new InboxError('forbidden', 'Inactive installation');
     return String(row.host);
   }
 
@@ -61,7 +79,7 @@ export class Hub {
     this.host(actor);
     const row = this.db.prepare('SELECT installation FROM directory WHERE active = 1 AND host = ?')
       .get(host);
-    if (!row) throw new Error('Unknown host');
+    if (!row) throw new InboxError('missing', 'Unknown host');
     return { host, installation: String(row.installation) };
   }
 
@@ -85,7 +103,7 @@ export class Hub {
 
   private addressed(actor: string, id: string) {
     const row = this.find(id);
-    if (row?.installation !== actor) throw new Error('Wrong recipient');
+    if (row?.installation !== actor) throw new InboxError('forbidden', 'Wrong recipient');
     return row;
   }
 
@@ -94,13 +112,15 @@ export class Hub {
     return this.run(actor, (host, now) => {
       const known = this.find(note.id);
       if (known) {
-        if (known.sender !== actor || known.digest !== digest) throw new Error('ID conflict');
+        if (known.sender !== actor || known.digest !== digest) throw new InboxError('conflict', 'ID conflict');
         return status(known);
       }
-      if (note.from.host !== host) throw new Error('Wrong sender');
-      if (this.host(note.to.installation) !== note.to.host) throw new Error('Wrong binding');
+      if (note.from.host !== host) throw new InboxError('forbidden', 'Wrong sender');
+      if (this.host(note.to.installation) !== note.to.host) throw new InboxError('forbidden', 'Wrong binding');
       const created = Date.parse(note.createdAt);
-      if (created < now - day || created > now + 300_000) throw new Error('Outside creation window');
+      if (created < now - day || created > now + 300_000) {
+        throw new InboxError('invalid', 'Outside creation window');
+      }
       this.db.prepare(`INSERT INTO messages
         (id, digest, body, sender, installation, acceptedAt, expiresAt, state)
         VALUES (?, ?, ?, ?, ?, ?, ?, 'queued')`)
@@ -112,27 +132,44 @@ export class Hub {
   status(actor: string, id: string): Status {
     return this.run(actor, () => {
       const row = this.find(id);
-      if (!row || (actor !== row.sender && actor !== row.installation)) throw new Error('No access');
+      if (!row || (actor !== row.sender && actor !== row.installation)) {
+        throw new InboxError('forbidden', 'No access');
+      }
       return status(row);
     });
   }
 
+  private list(actor: string, view: 'pending' | 'unresolved', after = 0, limit = -1): ListRow[] {
+    const column = view === 'pending' ? 'body' : 'id';
+    const condition = view === 'pending' ? "state = 'queued'" : "state IN ('attempting','unknown')";
+    return this.run(actor, () => this.db.prepare(`
+      SELECT rowid AS cursor, ${column} AS value FROM messages
+      WHERE installation = ? AND rowid > ? AND ${condition} ORDER BY rowid LIMIT ?
+    `).all(actor, after, limit) as ListRow[]);
+  }
+
   pending(actor: string): Note[] {
-    return this.run(actor, () => this.db.prepare(
-      "SELECT body FROM messages WHERE installation = ? AND state = 'queued' ORDER BY rowid")
-      .all(actor).map(row => JSON.parse(String(row.body))));
+    return this.list(actor, 'pending').map(row => JSON.parse(row.value));
   }
 
   unresolved(actor: string): string[] {
-    return this.run(actor, () => this.db.prepare(
-      "SELECT id FROM messages WHERE installation = ? AND state IN ('attempting','unknown')")
-      .all(actor).map(row => String(row.id)));
+    return this.list(actor, 'unresolved').map(row => row.value);
+  }
+
+  pendingPage(actor: string, after: number, limit: number): Page<Note> {
+    checkPage(after, limit);
+    return page(this.list(actor, 'pending', after, limit + 1), limit, JSON.parse);
+  }
+
+  unresolvedPage(actor: string, after: number, limit: number): Page<string> {
+    checkPage(after, limit);
+    return page(this.list(actor, 'unresolved', after, limit + 1), limit, value => value);
   }
 
   attempt(actor: string, id: string, digest: string): Grant | undefined {
     return this.run(actor, () => {
       const row = this.addressed(actor, id);
-      if (row.digest !== digest) throw new Error('Wrong digest');
+      if (row.digest !== digest) throw new InboxError('conflict', 'Wrong digest');
       if (row.state === 'attempting') return grant(row);
       if (row.state !== 'queued') return undefined;
       const token = randomUUID();
@@ -155,9 +192,13 @@ export class Hub {
       const { outcome, token, digest, installation, expiresAt } = receipt;
       if (!row.token || row.token !== token || row.digest !== digest ||
           installation !== actor || expiresAt !== row.expiresAt ||
-          !['delivered', 'denied', 'failed'].includes(outcome)) throw new Error('Invalid receipt');
+          !['delivered', 'denied', 'failed'].includes(outcome)) {
+        throw new InboxError('conflict', 'Invalid receipt');
+      }
       if (row.state === outcome) return status(row);
-      if (row.state !== 'attempting' && row.state !== 'unknown') throw new Error('Receipt conflict');
+      if (row.state !== 'attempting' && row.state !== 'unknown') {
+        throw new InboxError('conflict', 'Receipt conflict');
+      }
       this.db.prepare('UPDATE messages SET state = ?, body = NULL WHERE id = ?').run(outcome, row.id);
       return status({ ...row, state: outcome });
     });
