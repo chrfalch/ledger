@@ -27,9 +27,11 @@ try {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   let failLoad = true;
+  let failHistory = true;
   let dropPlacement = false;
   let dropPromotion = false;
   const commands: Command[] = [];
+  const historyRequests: string[] = [];
   await page.route('**/*', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -39,6 +41,20 @@ try {
         return route.fulfill({ status: 503, json: { error: 'Fixture unavailable' } });
       }
       return route.fulfill({ json: store.listSpaces() });
+    }
+    const history = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/history$/.exec(path);
+    if (history) {
+      const [, spaceId, itemId] = history;
+      historyRequests.push(`${spaceId}/${itemId}`);
+      if (failHistory) {
+        failHistory = false;
+        return route.fulfill({ status: 503, json: { error: 'History unavailable' } });
+      }
+      const placement = store.getPlacement(spaceId, itemId);
+      if (!placement || 'removed' in placement) return route.fulfill({ status: 404, json: { error: 'Unknown item' } });
+      return route.fulfill({
+        json: store.history(itemId).map(({ revision, kind, title }) => ({ revision, kind, title })),
+      });
     }
     if (path.startsWith('/api/spaces/')) return route.fulfill({ json: store.view(path.split('/').at(-1)!) });
     if (path === '/api/commands') {
@@ -114,19 +130,33 @@ try {
   await button('Research').click();
   await card.getByTitle('Bookmark').waitFor();
   await card.getByTitle('Fold', { exact: true }).waitFor();
+  assert.deepEqual(historyRequests, []);
   await card.locator('.content').click();
+  const historyRegion = page.getByRole('region', { name: 'History' });
+  await historyRegion.getByText(/History unavailable/).waitFor();
+  await historyRegion.getByRole('button', { name: 'Retry' }).click();
+  await historyRegion.getByText('Created as idea').waitFor();
+  await historyRegion.getByText('Explore a compact sidebar').waitFor();
   await page.getByLabel('Title', { exact: true }).fill('My change');
   store.apply({ action: 'rename', id: 'navigation', operation: 'remote', title: 'Newer title', revision: 1 });
   await button('Save name').click();
   await page.getByText(/Stale revision/).waitFor();
   assert.equal(await page.locator('dialog h3').textContent(), 'Newer title');
   assert.equal(await page.locator('input').inputValue(), 'My change');
+  await historyRegion.getByText('r2').waitFor();
+  await historyRegion.getByText('Newer title').waitFor();
   await button('Save name').click();
   await card.getByText('My change').click();
+  await historyRegion.getByText('r3').waitFor();
+  await historyRegion.getByText('My change').waitFor();
   await button('Promote to task').click();
   await ready();
   assert.equal(store.get('navigation')?.kind, 'task');
   await card.locator('.content').click();
+  await historyRegion.getByText('r4').waitFor();
+  await historyRegion.getByText('Promoted from idea to task').waitFor();
+  assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r4', 'r3', 'r2', 'r1']);
+  assert.ok(historyRequests.every(entry => entry === 'research/navigation'));
   await button('Remove from space').click();
   await button('Confirm removal').click();
   await button('Add an idea or task').waitFor();
@@ -213,6 +243,9 @@ try {
   await parent.getByTitle(/Open child/).click();
   await dialog.getByText('Completed').waitFor();
   assert.equal(await dialog.getByRole('link').getAttribute('href'), link);
+  await historyRegion.getByText('Created as task').waitFor();
+  assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r1']);
+  assert.doesNotMatch(await historyRegion.innerText(), /example\.invalid|Retry safely|Completed/);
   await dialog.getByText('Parent · Retry safely').click();
   await dialog.getByRole('heading', { name: 'Retry safely' }).waitFor();
   await button('Close').click();

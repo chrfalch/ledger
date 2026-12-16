@@ -93,6 +93,16 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (!view) throw new RequestError(404, 'Unknown space');
         return json(response, 200, view);
       }
+      const history = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/history$/.exec(path);
+      if (history) {
+        const [, spaceId, itemId] = history;
+        const placement = store.getPlacement(spaceId, itemId);
+        if (!placement || 'removed' in placement) throw new RequestError(404, 'Unknown item');
+        const entries = store.history(itemId);
+        if (!entries.length) throw new RequestError(404, 'Unknown item');
+        // Never spread store results; promoted child history carries origin and link fields.
+        return json(response, 200, entries.map(({ revision, kind, title }) => ({ revision, kind, title })));
+      }
       return serveStatic(path, staticRoot, response);
     }
     if (request.method !== 'POST' || path !== '/api/commands') throw new RequestError(404, 'Not found');
