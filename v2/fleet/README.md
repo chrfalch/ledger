@@ -28,7 +28,7 @@ JSON to 4096 bytes. Example synthetic report
   Persist the sequence before sending. Never reset it on restart.
 - The last three fields are optional, defaulting to `[]`, `null`, `null`
   on **each** report. Use only synthetic or explicitly opted-in data.
-  Capabilities are up to 16 distinct strings matching `^[A-Za-z][A-Za-z0-9._ -]{0,47}$`.
+  Capabilities are up to 16 distinct strings matching `^[a-z][a-z0-9._-]{0,47}$`.
   Running tasks is null or an integer from 0 to 10000. Subscription remaining
   is null or a finite percentage from 0 to 100. No extra fields.
 - Success is HTTP 200 with JSON `{"machine":"m5-1","sequence":1,"receivedAt":1800000000123}`.
@@ -54,15 +54,17 @@ npm run typecheck:v2
 umask 077
 d=$(mktemp -d)
 node_modules/.bin/esbuild v2/fleet/main.ts --bundle --platform=node --format=esm --outfile="$d/hub.mjs"
-node "$d/hub.mjs" enroll "$d" m5-1 pilot@example.test 3600 "$d/first.json"
-node "$d/hub.mjs" enroll "$d" m5-2 pilot@example.test 3600 "$d/second.json"
-node "$d/hub.mjs" serve "$d" hub.example.ts.net:8445 7424
+host=hub.example.ts.net:8445
+node "$d/hub.mjs" enroll "$d" m5-1 pilot@example.test 3600 "$host" "$d/first.json"
+node "$d/hub.mjs" enroll "$d" m5-2 pilot@example.test 3600 "$host" "$d/second.json"
+node "$d/hub.mjs" serve "$d" "$host" 7424
 ```
 
 Substitute the exact Serve host and permitted login for each installation.
-Enrollment lasts 1–86400 seconds. Each new mode-0600 credential file contains
-`machine`, `installation`, `token` and `expiresAt` (Unix milliseconds). Transfer
-each privately only to its own sender, then remove the hub-side copy.
+Omit the port for HTTPS on 443. Enrollment lasts 1–86400 seconds. Each new
+mode-0600 reporter config contains `origin`, `machine`, `installation` and
+`token`. Verify the private origin and transfer each config only to its own
+sender over a trusted channel, then remove the hub-side copy.
 Keep the installation IDs printed by enrollment for local revocation.
 Never commit the fixtures, pass tokens on the command line or send credentials
 over plaintext outside loopback. Use a dedicated tailnet-only HTTPS Serve

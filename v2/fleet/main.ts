@@ -2,7 +2,7 @@ import { lstatSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { HeartbeatHub } from './hub.js';
-import { startHeartbeatServer } from './http.js';
+import { serveOrigin, startHeartbeatServer } from './http.js';
 
 process.umask(0o077);
 const [action, directory, ...args] = process.argv.slice(2);
@@ -13,16 +13,17 @@ if (action !== 'enroll' && !lstatSync(database).isFile()) throw Error('Missing e
 const db = new DatabaseSync(database);
 try {
   const hub = new HeartbeatHub(db);
-  if (action === 'enroll' && args.length === 4) {
-    const [machine, login, seconds, file] = args;
-    const credential = hub.enroll(machine, login, Number(seconds));
+  if (action === 'enroll' && args.length === 5) {
+    const [machine, login, seconds, host, file] = args;
+    const origin = serveOrigin(host);
+    const { installation, token, expiresAt } = hub.enroll(machine, login, Number(seconds));
     try {
-      writeFileSync(file, JSON.stringify(credential) + '\n', { flag: 'wx', mode: 0o600 });
+      writeFileSync(file, JSON.stringify({ origin, machine, installation, token }) + '\n', { flag: 'wx', mode: 0o600 });
     } catch (error) {
-      hub.revoke(credential.installation);
+      hub.revoke(installation);
       throw error;
     }
-    console.log('Enrolled', machine, credential.installation);
+    console.log('Enrolled', machine, installation, 'until', new Date(expiresAt).toISOString());
   } else if (action === 'revoke' && args.length === 1) {
     if (!hub.revoke(args[0])) throw Error('Unknown installation');
   } else if (action === 'serve' && args.length === 2 && /^[1-9]\d{0,4}$/.test(args[1])) {

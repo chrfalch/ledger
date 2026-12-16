@@ -26,7 +26,7 @@ function heartbeat(value: unknown) {
       !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(installation) ||
       !integer(sequence) || sequence === 0 || !integer(sentAt) ||
       !Array.isArray(capabilities) || capabilities.length > 16 ||
-      !capabilities.every(item => typeof item === 'string' && /^[A-Za-z][A-Za-z0-9._ -]{0,47}$/.test(item)) ||
+      !capabilities.every(item => typeof item === 'string' && /^[a-z][a-z0-9._-]{0,47}$/.test(item)) ||
       new Set(capabilities).size !== capabilities.length ||
       !(runningTasks === null || (integer(runningTasks) && runningTasks <= 10000)) ||
       !(subscriptionRemaining === null || (typeof subscriptionRemaining === 'number' &&

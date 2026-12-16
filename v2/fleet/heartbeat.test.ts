@@ -67,7 +67,7 @@ test('two machines, opt-in fields and pilot events survive atomic projection and
   const { send, report, file, second } = f;
   const previous = await open(file);
   t.after(() => previous.close());
-  const metrics = { capabilities: ['machine.note', 'Codex quota'], runningTasks: 0, subscriptionRemaining: 42.5 };
+  const metrics = { capabilities: ['machine.note', 'codex.quota'], runningTasks: 0, subscriptionRemaining: 42.5 };
   const other = { ...report, machine: second.machine, installation: second.installation };
   const replies = await Promise.all([send({ ...report, ...metrics }),
     send(other, { authorization: 'Bearer ' + second.token })]);
@@ -128,7 +128,7 @@ test('bounded streamed input, exact schema and UTF-8 only', async t => {
   assert.equal((await send(report, { 'content-type': 'text/plain' })).status, 415);
   for (const value of [null, [], Buffer.from([0xff]), Buffer.from('{'), { extra: true }, { sequence: 0 },
     { sequence: 2 ** 53 }, { sentAt: 'now' }, { installation: 'invalid' }, { machine: 'm5-3' },
-    { capabilities: ['a', 'a'] }, { capabilities: ['\n'] }, { capabilities: ['a'.repeat(49)] },
+    { capabilities: ['a', 'a'] }, { capabilities: ['Free text'] }, { capabilities: ['\n'] }, { capabilities: ['a'.repeat(49)] },
     { capabilities: Array.from({ length: 17 }, (_, i) => 'x' + i) }, { runningTasks: -1 },
     { runningTasks: 0.1 }, { runningTasks: 10001 }, { subscriptionRemaining: 101 },
     { subscriptionRemaining: -1 }, { subscriptionRemaining: '0' }]) {

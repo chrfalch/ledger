@@ -41,10 +41,14 @@ async function receive(hub: HeartbeatHub, host: string, request: IncomingMessage
   return hub.accept(logins[0], token, await body(request));
 }
 
-export async function startHeartbeatServer(hub: HeartbeatHub, file: string, host: string, port = 0) {
-  const match = /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net(?::([1-9][0-9]{0,4}))?$/.exec(host);
-  if (!match || Number(match[1]) > 65535) throw Error('Expected a Tailscale Serve host');
+export function serveOrigin(host: string) {
+  const match = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){2}ts\.net(?::([1-9]\d{0,4}))?$/.exec(host);
+  if (!match || match[1] === '443' || Number(match[1]) > 65535) throw Error('Expected a Tailscale Serve host');
+  return 'https://' + host;
+}
 
+export async function startHeartbeatServer(hub: HeartbeatHub, file: string, host: string, port = 0) {
+  serveOrigin(host);
   // Take over the stopped pilot's snapshot. Keep only validated event fields.
   const { events } = await readFleet(file);
   let lastMachines = '';
