@@ -706,3 +706,174 @@ test('activity rechecks nested folds per page and keeps the folded card visible'
   store.apply({ ...layout, operation: 'unfold', revision: 2, folded: false });
   assert.deepEqual(store.activity('tree'), expanded);
 });
+
+test('createAndPlace commits ideas and tasks atomically and rolls back failed placement writes', t => {
+  const path = file(t);
+  const store = PlanningStore.create(path);
+  t.after(() => store.close());
+  const canvas = store.apply({ action: 'create-space', operation: 'space-canvas', spaceId: 'canvas', title: 'Canvas' });
+  const createIdea = { action: 'create', operation: 'create-idea', id: 'idea-1', kind: 'idea', title: 'Draft idea' } as const;
+  const createTask = { action: 'create', operation: 'create-task', id: 'task-1', kind: 'task', title: 'Ship task' } as const;
+
+  assert.throws(() => store.createAndPlace(
+    { action: 'rename', operation: 'bad', id: 'idea-1', revision: 1, title: 'No' } as unknown as typeof createIdea,
+    'canvas', 'place-bad',
+  ), /Expected creation/);
+  assert.throws(() => store.createAndPlace(
+    { ...createIdea, extra: true } as unknown as typeof createIdea, 'canvas', 'place-bad',
+  ), /Unexpected field/);
+  assert.throws(() => store.createAndPlace(createIdea, 'bad space', 'place-bad'), /Invalid ID/);
+  assert.throws(() => store.createAndPlace(createIdea, 'canvas', ''), /Invalid ID/);
+
+  // Unknown space, reused placement operation, and colliding operation IDs must roll back the item.
+  assert.throws(() => store.createAndPlace(createIdea, 'missing', 'place-idea'), /Unknown space/);
+  assert.throws(() => store.createAndPlace(createIdea, 'canvas', 'space-canvas'), /reused/);
+  assert.throws(() => store.createAndPlace(createIdea, 'canvas', createIdea.operation), /reused/);
+  assert.equal(store.get(createIdea.id), undefined);
+  assert.deepEqual(store.history(createIdea.id), []);
+  assert.equal(store.getPlacement('missing', createIdea.id), undefined);
+  assert.equal(store.getPlacement('canvas', createIdea.id), undefined);
+  assert.deepEqual(store.view('canvas'), { space: canvas, entries: [] });
+
+  // A SQLite fault on the second (placement) event rolls back item, placement, and creation event.
+  const db = new DatabaseSync(path);
+  t.after(() => db.close());
+  db.exec("CREATE TRIGGER fault BEFORE INSERT ON events WHEN NEW.space IS NOT NULL BEGIN SELECT RAISE(ABORT,'fault'); END");
+  assert.throws(() => store.createAndPlace(createIdea, 'canvas', 'place-idea'), /fault/);
+  assert.throws(() => store.createAndPlace(createTask, 'canvas', 'place-task'), /fault/);
+  assert.equal(store.get(createIdea.id), undefined);
+  assert.equal(store.get(createTask.id), undefined);
+  assert.deepEqual(store.history(createIdea.id), []);
+  assert.deepEqual(store.history(createTask.id), []);
+  assert.equal(store.getPlacement('canvas', createIdea.id), undefined);
+  assert.equal(store.getPlacement('canvas', createTask.id), undefined);
+  assert.deepEqual(store.view('canvas'), { space: canvas, entries: [] });
+  db.exec('DROP TRIGGER fault');
+
+  // After clearing the fault, the same operation IDs commit both idea and task cleanly.
+  const idea = store.createAndPlace(createIdea, 'canvas', 'place-idea');
+  const createdTask = store.createAndPlace(createTask, 'canvas', 'place-task');
+  assert.deepEqual(idea, { id: 'idea-1', kind: 'idea', title: 'Draft idea', revision: 1 });
+  assert.deepEqual(createdTask, { id: 'task-1', kind: 'task', title: 'Ship task', revision: 1 });
+  const ideaPlacement = { spaceId: 'canvas', itemId: idea.id, revision: 1, position: null, folded: false, bookmarked: false };
+  const taskPlacement = { spaceId: 'canvas', itemId: createdTask.id, revision: 1, position: null, folded: false, bookmarked: false };
+  assert.deepEqual(store.getPlacement('canvas', idea.id), ideaPlacement);
+  assert.deepEqual(store.getPlacement('canvas', createdTask.id), taskPlacement);
+  assert.deepEqual(store.view('canvas'), {
+    space: canvas,
+    entries: [{ item: idea, placement: ideaPlacement }, { item: createdTask, placement: taskPlacement }],
+  });
+  assert.deepEqual(store.history(idea.id), [idea]);
+  assert.deepEqual(store.history(createdTask.id), [createdTask]);
+});
+
+test('createAndPlace binds destination and operation IDs and keeps standalone receipts separate', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  store.apply({ action: 'create-space', operation: 'space-canvas', spaceId: 'canvas', title: 'Canvas' });
+  store.apply({ action: 'create-space', operation: 'space-other', spaceId: 'other', title: 'Other' });
+  const createIdea = { action: 'create', operation: 'create-idea', id: 'idea-1', kind: 'idea', title: 'Draft idea' } as const;
+  const idea = store.createAndPlace(createIdea, 'canvas', 'place-idea');
+  const promoted = store.apply({ action: 'promote', operation: 'promote-idea', id: idea.id, revision: 1 });
+  const moved = store.apply({
+    action: 'update-placement', operation: 'move-idea', spaceId: 'canvas', itemId: idea.id, revision: 1,
+    position: { x: 40, y: 90 }, folded: true, bookmarked: true,
+  });
+
+  // Exact replay returns the original revision-1 item and preserves later item and placement edits.
+  assert.deepEqual(store.createAndPlace(createIdea, 'canvas', 'place-idea'), idea);
+  assert.deepEqual(store.get(idea.id), promoted);
+  assert.deepEqual(store.getPlacement('canvas', idea.id), moved);
+
+  // Changed destination, placement operation, creation operation, or payload must be rejected.
+  assert.throws(() => store.createAndPlace(createIdea, 'other', 'place-idea'), /reused/);
+  assert.throws(() => store.createAndPlace(createIdea, 'canvas', 'other-place'), /reused/);
+  assert.throws(() => store.createAndPlace({ ...createIdea, operation: 'other-create' }, 'canvas', 'place-idea'), /exists/);
+  assert.throws(() => store.createAndPlace({ ...createIdea, operation: 'other-create', id: 'idea-2' }, 'canvas', 'place-idea'), /reused/);
+  assert.throws(() => store.createAndPlace({ ...createIdea, title: 'Changed' }, 'canvas', 'place-idea'), /reused/);
+  assert.throws(() => store.createAndPlace({ ...createIdea, kind: 'task' }, 'canvas', 'place-idea'), /reused/);
+  assert.equal(store.get('idea-2'), undefined);
+  assert.equal(store.getPlacement('other', idea.id), undefined);
+
+  // Paired receipts conflict with standalone apply on either operation ID.
+  assert.throws(() => store.apply(createIdea), /reused/);
+  assert.throws(() => store.apply({
+    action: 'add-placement', operation: 'place-idea', spaceId: 'canvas', itemId: idea.id, revision: 0,
+  }), /reused/);
+
+  // Standalone create and add-placement keep their own replay semantics and conflict with createAndPlace.
+  const standalone = { action: 'create', operation: 'standalone-task', id: 'task-standalone', kind: 'task', title: 'Solo' } as const;
+  const solo = store.apply(standalone);
+  assert.deepEqual(store.apply(standalone), solo);
+  assert.throws(() => store.createAndPlace(standalone, 'canvas', 'place-solo'), /reused/);
+  assert.throws(() => store.createAndPlace({ ...standalone, operation: 'fresh-solo' }, 'canvas', 'place-solo'), /exists/);
+  assert.equal(store.getPlacement('canvas', solo.id), undefined);
+  const placeSolo = {
+    action: 'add-placement', operation: 'place-solo', spaceId: 'canvas', itemId: solo.id, revision: 0,
+  } as const;
+  const soloPlacement = store.apply(placeSolo);
+  assert.throws(() => store.createAndPlace(standalone, 'canvas', 'place-solo'), /reused/);
+  assert.deepEqual(store.apply(standalone), solo);
+  assert.deepEqual(store.apply(placeSolo), soloPlacement);
+});
+
+test('createAndPlace replay does not resurrect removed placements and preserves activity across reopen', t => {
+  const path = file(t);
+  const store = PlanningStore.create(path);
+  store.apply({ action: 'create-space', operation: 'space-canvas', spaceId: 'canvas', title: 'Canvas' });
+  store.apply({ action: 'create-space', operation: 'space-other', spaceId: 'other', title: 'Other' });
+  const createIdea = { action: 'create', operation: 'op-idea', id: 'idea-1', kind: 'idea', title: 'Capture thought' } as const;
+  const createTask = { action: 'create', operation: 'op-task', id: 'task-1', kind: 'task', title: 'Build feature' } as const;
+  const createRemoved = { action: 'create', operation: 'op-removed', id: 'task-removed', kind: 'task', title: 'Temporary' } as const;
+
+  assert.throws(() => store.createAndPlace(createIdea, 'missing', 'place-idea'), /Unknown space/);
+  const idea = store.createAndPlace(createIdea, 'canvas', 'place-idea');
+  const createdTask = store.createAndPlace(createTask, 'canvas', 'place-task');
+  const toRemove = store.createAndPlace(createRemoved, 'canvas', 'place-removed');
+  store.apply({ action: 'rename', operation: 'rename-idea', id: idea.id, revision: 1, title: 'Refined thought' });
+  const removed = store.apply({
+    action: 'remove-placement', operation: 'remove-task', spaceId: 'canvas', itemId: toRemove.id, revision: 1,
+  });
+  store.close();
+
+  const reopened = PlanningStore.open(path);
+  t.after(() => reopened.close());
+
+  // Replaying after reopen returns original items without resurrecting the removed placement.
+  assert.deepEqual(reopened.createAndPlace(createIdea, 'canvas', 'place-idea'), idea);
+  assert.deepEqual(reopened.createAndPlace(createTask, 'canvas', 'place-task'), createdTask);
+  assert.deepEqual(reopened.createAndPlace(createRemoved, 'canvas', 'place-removed'), toRemove);
+  assert.deepEqual(reopened.getPlacement('canvas', toRemove.id), removed);
+  assert.deepEqual(reopened.view('canvas')!.entries.map(e => e.item.id), [idea.id, createdTask.id]);
+  assert.throws(() => reopened.createAndPlace(createRemoved, 'other', 'place-removed'), /reused/);
+  assert.throws(() => reopened.createAndPlace(createRemoved, 'canvas', 'retry-place'), /reused/);
+  assert.throws(() => reopened.createAndPlace({ ...createRemoved, operation: 'retry-create' }, 'canvas', 'place-removed'), /exists/);
+  assert.deepEqual(reopened.getPlacement('canvas', toRemove.id), removed);
+
+  // Activity shows each paired create once for visible items, excludes placements/removed items, and pages cleanly.
+  const expected = [
+    { sequence: 9, action: 'rename', itemId: idea.id, revision: 2, kind: 'idea', title: 'Refined thought' },
+    { sequence: 5, action: 'create', itemId: createdTask.id, revision: 1, kind: 'task', title: 'Build feature' },
+    { sequence: 3, action: 'create', itemId: idea.id, revision: 1, kind: 'idea', title: 'Capture thought' },
+  ];
+  const activity = reopened.activity('canvas');
+  assert.deepEqual(activity, { entries: expected });
+  assert.doesNotMatch(JSON.stringify(activity), /paired|place-idea|place-task|task-removed/);
+  const firstPage = reopened.activity('canvas', { limit: 2 })!;
+  assert.deepEqual(firstPage, { entries: expected.slice(0, 2), nextBefore: expected[1].sequence });
+  assert.deepEqual(reopened.activity('canvas', { limit: 2, before: firstPage.nextBefore }), { entries: expected.slice(2) });
+
+  // Explicit re-add restores placement at the next revision and brings its create event back into activity.
+  const readded = reopened.apply({
+    action: 'add-placement', operation: 'readd-removed', spaceId: 'canvas', itemId: toRemove.id, revision: removed.revision,
+  });
+  assert.equal(readded.revision, 3);
+  assert.deepEqual(reopened.activity('canvas'), { entries: [
+    expected[0],
+    { sequence: 7, action: 'create', itemId: toRemove.id, revision: 1, kind: 'task', title: 'Temporary' },
+    expected[1],
+    expected[2],
+  ] });
+  reopened.apply({ action: 'add-placement', operation: 'share-task', spaceId: 'other', itemId: createdTask.id, revision: 0 });
+  assert.deepEqual(reopened.activity('other'), { entries: [expected[1]] });
+});
