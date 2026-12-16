@@ -20,6 +20,26 @@ open a v1 database as a fixture. Track work by the IDs below in PRs until
 the canvas can hold the plan. Record test commands, unresolved evidence
 and the next dependency at each handoff.
 
+## First T3 planning trial
+
+Keep the conversation in T3. Ledger exposes the same typed planning
+operations to every client. Keep provider names, thread discovery, prompt
+conventions and hook installation outside the planning store.
+
+Start on one trusted machine with a disposable synthetic space. Give T3
+a skill for reading the current plan, proposing a change, applying it on
+request and checking the result. Use rules to keep the agent within the
+chosen scope and hooks where supported to catch mistakes before a write.
+Run the same trial without hooks. Ledger must still reject stale revisions,
+cycles and conflicting retries. A skill or hook cannot establish identity
+or grant authority.
+
+Ask T3 to add a CI subtask and promote it to a child. Refresh the canvas
+and verify the new child and its activity. Repeat with a lost response
+and an intervening edit. Record any manual steps. Treat the entire fixture
+as accessible to the trusted client. S1 remains required for isolated
+selections and private data. This trial grants no task execution rights.
+
 ## Work breakdown
 
 | ID | Needs | Work and exit test |
