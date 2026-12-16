@@ -1,0 +1,163 @@
+import { useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { Command } from '../core/planning.js';
+import { load, Rejected, send, update } from './api';
+import { Canvas } from './Canvas';
+import { Icon } from './icons';
+import { Sheet, type Panel } from './Sheet';
+import '@xyflow/react/dist/style.css';
+import './styles.css';
+
+type Problem = { message: string; retry?: () => void };
+const describe = (error: unknown) => error instanceof Error ? error.message : 'Request failed';
+
+function App() {
+  const [{ spaces, view }, setData] = useState<Awaited<ReturnType<typeof load>>>({ spaces: [], view: undefined });
+  const [panel, setPanel] = useState<Panel>();
+  const jump = useRef<(id: string) => void>(null);
+  const [focusId, setFocusId] = useState<string>();
+  const [busy, setBusy] = useState(true);
+  const [problem, setProblem] = useState<Problem>();
+  const space = view?.space;
+  const entries = view?.entries ?? [];
+  const bookmarks = entries.filter(entry => entry.placement.bookmarked);
+  const ideas = entries.filter(entry => entry.item.kind === 'idea').length;
+  const selected = panel?.type === 'details' ? entries.find(entry => entry.item.id === panel.id) : undefined;
+  const disabled = busy || !!problem?.retry;
+  const open = (id: string) => setPanel({ type: 'details', id });
+
+  function openBookmark(id: string) {
+    jump.current?.(id);
+    open(id);
+  }
+
+  async function refresh(id?: string, focus?: string) {
+    setBusy(true);
+    setProblem(undefined);
+    try {
+      const snapshot = await load(id);
+      if (snapshot.view) history.replaceState(null, '', '#' + snapshot.view.space.id);
+      setData(snapshot);
+      setFocusId(focus);
+      setPanel(undefined);
+    } catch (error) {
+      setProblem({ message: `Could not load the canvas. ${describe(error)}`, retry: () => refresh(id, focus) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => { void refresh(); }, []);
+
+  async function save(commands: Command[]) {
+    setBusy(true);
+    setProblem(undefined);
+    const first = commands[0];
+    const id = first.action === 'create-space' ? first.spaceId : space?.id;
+    let completed = 0;
+    try {
+      for (const command of commands) {
+        await send(command);
+        completed++;
+      }
+      setPanel(undefined);
+      await refresh(id, first.action === 'create' ? first.id : undefined);
+    } catch (error) {
+      if (error instanceof Rejected && !completed) {
+        // Refresh on conflict, but keep the draft and require an explicit new submission.
+        try {
+          const latest = await load(space?.id);
+          setData(latest);
+          if (selected && !latest.view?.entries.some(e => e.item.id === selected.item.id)) setPanel(undefined);
+          setProblem({ message: `${error.message}. Review the latest version before trying again.` });
+        } catch (readError) {
+          setProblem({ message: `${error.message}. Refresh failed. ${describe(readError)}`, retry: () => refresh(space?.id) });
+        }
+      } else {
+        // A response can be lost after commit. Replay the exact IDs, including
+        // both steps of creation, so a retry never creates a duplicate item.
+        const reason = completed ? 'Item created, placement unconfirmed.' : 'Save unconfirmed.';
+        setProblem({ message: `${reason} ${describe(error)}`, retry: () => save(commands) });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const notice = problem && <div role="alert">
+    <span>{problem.message}</span>
+    {problem.retry && <button onClick={problem.retry}>Retry</button>}
+    <button title="Dismiss" onClick={() => setProblem(undefined)}><Icon name="close" /></button>
+  </div>;
+
+  return (
+    <div className="app" aria-busy={busy}>
+      <nav aria-label="Planning">
+        <div className="brand">
+          <svg width="25" height="25" viewBox="0 0 28 28" aria-hidden="true">
+            <rect width="28" height="28" rx="7" fill="#4f46e5" />
+            <path d="M8 6v15h13M13 6v10h8" fill="none" stroke="white" strokeWidth="2.5" />
+          </svg>
+          Ledger
+        </div>
+        <section>
+          <div className="section-title">
+            <h2>Spaces</h2>
+            <select aria-label="Space" disabled={disabled || !space} value={space?.id ?? ''}
+              onChange={event => refresh(event.target.value)}>
+              {spaces.map(s => <option key={s.id} value={s.id}>{s.title}</option>)}
+            </select>
+            <button title="New space" disabled={disabled} onClick={() => setPanel({ type: 'create-space' })}><Icon name="add" /></button>
+          </div>
+          {spaces.map(s => <button className="nav-row" key={s.id} disabled={disabled}
+            aria-current={space?.id === s.id} onClick={() => refresh(s.id)}>
+            <Icon name="space" /><span>{s.title}</span>
+          </button>)}
+        </section>
+        <section className="bookmarks">
+          <h2>Bookmarks</h2>
+          {bookmarks.map(({ item }) => <button key={item.id} className={`nav-row ${item.kind}`} disabled={disabled}
+            onClick={() => openBookmark(item.id)}><Icon name={item.kind} /><span>{item.title}</span></button>)}
+          {!bookmarks.length && <p>Bookmark a card to find it here.</p>}
+          <select aria-label="Bookmarks" value="" disabled={disabled || !bookmarks.length}
+            onChange={event => openBookmark(event.target.value)}>
+            <option value="" disabled>Bookmarks ({bookmarks.length})</option>
+            {bookmarks.map(({ item }) => <option key={item.id} value={item.id}>{item.title}</option>)}
+          </select>
+        </section>
+        <small>Synthetic fixture</small>
+      </nav>
+      <main>
+        <header>
+          <h1>{space?.title ?? 'Planning canvas'}</h1>
+          {space && <>
+            <button title="Rename space" disabled={disabled} onClick={() => setPanel({ type: 'rename-space' })}><Icon name="edit" /></button>
+            <div className="counts">
+              <span className="idea"><Icon name="idea" />{ideas} {ideas === 1 ? 'idea' : 'ideas'}</span>
+              <span className="task"><Icon name="task" />{entries.length - ideas} {entries.length - ideas === 1 ? 'task' : 'tasks'}</span>
+            </div>
+          </>}
+          <button className="refresh" title="Refresh" disabled={busy} onClick={() => refresh(space?.id)}><Icon name="refresh" /></button>
+          {space && <button className="primary" disabled={disabled} onClick={() => setPanel({ type: 'add' })}><Icon name="add" />Add item</button>}
+        </header>
+        {!panel && notice}
+        <div className="surface">
+          {entries.length ? <Canvas key={space!.id + ':' + entries.length} entries={entries} focusId={focusId} jump={jump}
+            busy={disabled} open={open}
+            change={(placement, changes) => save([update(placement, changes)])} /> :
+            <div className="empty">
+              <Icon name="space" />
+              <h2>{busy ? 'Loading canvas…' : space ? 'This space is empty' : 'No space open'}</h2>
+              {!disabled && <button className="secondary" onClick={() => setPanel({ type: space ? 'add' : 'create-space' })}>
+                {space ? 'Add an idea or task' : 'Create a space'}
+              </button>}
+            </div>}
+        </div>
+      </main>
+      {panel && <Sheet panel={panel} view={view} entry={selected} disabled={disabled}
+        notice={notice} close={() => { if (!busy) setPanel(undefined); }} save={save} />}
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(<App />);
