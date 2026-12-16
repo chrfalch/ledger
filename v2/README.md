@@ -26,8 +26,9 @@ Both close their browsers and servers on exit.
 ## 2026-12-16 · Integration checkpoint
 
 - F2 persists layout, ordered rows, promotion and cycle-checked task
-  dependencies. The first canvas exposes item and space edits. Row and
-  dependency controls are separate UI work.
+  dependencies. Add, edit or complete a subtask on a task card. Promote the row to a
+  connected child in the active space. Folding hides descendants without
+  removing their placements. Dependency editing is still API-only.
 - B1 and R1 matched 14 synthetic placement cases. Account selection on
   the target and admission under real contention still need R2 proof.
 - P1 exercises authenticated HTTP over loopback with restart and lost

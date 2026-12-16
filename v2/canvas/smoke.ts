@@ -2,7 +2,7 @@
 // Playwright intercepts all requests. No server, installed store or CLI.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { PlanningStore } from '../core/planning.js';
+import { PlanningStore, type Command } from '../core/planning.js';
 
 const store = PlanningStore.memory();
 for (const spaceId of ['design', 'research']) {
@@ -28,6 +28,8 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   let failLoad = true;
   let dropPlacement = false;
+  let dropPromotion = false;
+  const commands: Command[] = [];
   await page.route('**/*', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -44,8 +46,13 @@ try {
       assert.equal(request.headers()['x-ledger-fixture'], '1');
       assert.equal(request.headers()['content-type'], 'application/json');
       const command = request.postDataJSON();
+      commands.push(command);
       try {
         const json = store.apply(command);
+        if (command.action === 'promote-row' && dropPromotion) {
+          dropPromotion = false;
+          return route.fulfill({ status: 503, json: { error: 'Lost promotion response' } });
+        }
         if (command.action === 'add-placement' && dropPlacement) {
           dropPlacement = false;
           return route.abort();
@@ -152,6 +159,118 @@ try {
   await page.getByRole('heading', { name: 'Updated plan' }).waitFor();
   await page.reload();
   await page.getByRole('heading', { name: 'Updated plan' }).waitFor();
+
+  // Edit a shared task. Only the new child's active space gets a placement.
+  const parentId = store.view('research')!.entries[0].item.id;
+  const other = store.apply({ action: 'add-placement', operation: 'other', spaceId: 'design', itemId: parentId, revision: 0 });
+  const node = (id: string) => page.locator(`.react-flow__node[data-id="${id}"]`);
+  const parent = node(parentId);
+  const dialog = page.getByRole('dialog');
+  const title = dialog.getByLabel('Title', { exact: true });
+  const link = 'https://example.invalid/plan';
+  await page.getByLabel('Space', { exact: true }).selectOption('research');
+  await parent.getByText('Add subtask').click();
+  await title.fill('Check spacing');
+  await dialog.getByLabel('Link (optional)').fill('https://example.invalid/draft');
+  await dialog.getByRole('button', { name: 'Add subtask' }).click();
+  await parent.getByText('Check spacing').click();
+  await title.fill('Check spacing on phones');
+  const row = store.view('research')!.entries[0].rows![0];
+  store.apply({ action: 'edit-row', operation: 'remote-row', parentId, rowId: row.rowId, revision: 1, title: 'New scope', link });
+  await button('Save subtask').click();
+  await dialog.getByText(/Stale revision/).waitFor();
+  assert.equal(await dialog.locator('h3').textContent(), 'New scope');
+  assert.equal(await title.inputValue(), 'Check spacing on phones');
+  assert.equal(await dialog.getByLabel('Link (optional)').inputValue(), link);
+  await button('Save subtask').click();
+  await parent.getByRole('checkbox', { name: 'Check spacing on phones' }).click();
+  await parent.getByText('1/1').waitFor();
+  assert.ok(await parent.getByRole('checkbox').isChecked());
+  assert.equal(await parent.getByRole('link').getAttribute('href'), link);
+  assert.equal(store.get(parentId)!.revision, 1);
+  const original = store.getPlacement('research', parentId);
+  dropPromotion = dropPlacement = true;
+  const startIndex = commands.length;
+  await parent.getByTitle('Promote to child task').click();
+  await page.getByText(/Lost promotion response/).waitFor();
+  await button('Retry').click();
+  await page.getByText(/placement unconfirmed/).waitFor();
+  await button('Retry').click();
+  await ready();
+  const [promotion, , placement] = commands.slice(startIndex);
+  assert.ok(promotion.action === 'promote-row' && placement.action === 'add-placement');
+  assert.deepEqual(commands.slice(startIndex), [promotion, promotion, placement, promotion, placement]);
+  assert.equal(placement.itemId, promotion.childId);
+  assert.equal(placement.spaceId, 'research');
+  assert.equal(store.view('research')!.entries.length, 2);
+  assert.deepEqual(store.getPlacement('research', parentId), original);
+  const child = node(promotion.childId);
+  const edge = page.locator('.react-flow__edge-path');
+  await edge.waitFor({ state: 'attached' });
+  await child.getByText('Check spacing on phones').waitFor();
+  assert.equal(await parent.getByRole('checkbox').count(), 0);
+  assert.equal(await parent.getByTitle('Promote to child task').count(), 0);
+  await parent.getByTitle(/Open child/).click();
+  await dialog.getByText('Completed').waitFor();
+  assert.equal(await dialog.getByRole('link').getAttribute('href'), link);
+  await dialog.getByText('Parent · Retry safely').click();
+  await dialog.getByRole('heading', { name: 'Retry safely' }).waitFor();
+  await button('Close').click();
+
+  await page.setViewportSize({ width: 1280, height: 780 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.reload();
+  await edge.waitFor({ state: 'attached' });
+  const childBox = (await child.boundingBox())!;
+  await page.mouse.move(childBox.x + 40, childBox.y + 25);
+  await page.mouse.down();
+  await page.mouse.move(childBox.x + 230, childBox.y + 40, { steps: 10 });
+  await page.mouse.up();
+  await ready();
+  const pinned = store.getPlacement('research', promotion.childId)!;
+  assert.ok(!('removed' in pinned) && pinned.position);
+  assert.deepEqual(store.getPlacement('research', parentId), original);
+  assert.equal(store.get(promotion.childId)!.parentId, parentId);
+  await parent.getByTitle('Fold', { exact: true }).click();
+  await child.waitFor({ state: 'detached' });
+  await page.reload();
+  await parent.getByText('1/1').waitFor();
+  assert.equal(await edge.count(), 0);
+  assert.equal(await child.count(), 0);
+  assert.equal(await parent.locator('.row').count(), 0);
+  await button('Design studio').click();
+  await parent.getByText('Outside space').waitFor();
+  assert.equal(await child.count(), 0);
+  assert.equal(await edge.count(), 0);
+  assert.equal(await parent.getByTitle('Promote to child task').count(), 0);
+  assert.deepEqual(store.getPlacement('design', parentId), other);
+  assert.equal(store.getPlacement('design', promotion.childId), undefined);
+  await button('Research').click();
+  await parent.getByTitle('Unfold').click();
+  await edge.waitFor({ state: 'attached' });
+  await child.waitFor();
+  assert.deepEqual(store.getPlacement('research', promotion.childId), pinned);
+  // Multiple branches stay distinct and a folded ancestor hides all levels.
+  for (const [owner, name] of [[parent, 'Check tablet'], [child, 'Check landscape']] as const) {
+    await owner.getByText('Add subtask').click();
+    await title.fill(name);
+    await dialog.getByRole('button', { name: 'Add subtask' }).click();
+    await owner.getByTitle('Promote to child task').click();
+    await ready();
+  }
+  await edge.nth(2).waitFor({ state: 'attached' });
+  const grandchild = page.locator('.card strong').filter({ hasText: 'Check landscape' });
+  await child.getByTitle('Fold', { exact: true }).click();
+  await edge.nth(2).waitFor({ state: 'detached' });
+  await parent.getByTitle('Fold', { exact: true }).click();
+  await child.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('.card').count(), 1);
+  await parent.getByTitle('Unfold').click();
+  await child.getByTitle('Unfold').waitFor();
+  assert.equal(await page.locator('.card').count(), 3);
+  await child.getByTitle('Unfold').click();
+  await grandchild.waitFor();
+  assert.equal(await page.locator('.card').count(), 4);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
