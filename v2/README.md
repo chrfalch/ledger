@@ -139,10 +139,11 @@ recalculate or **Fit to view** to adjust zoom only. Scroll horizontally to pan a
 switch beside Ledger to cycle through System, Light and Dark.
 
 Card chips show the item kind, checked rows and visible prerequisites.
-Teal marks a task with no checked rows, indigo marks partial checklist
-progress, and muted cards with green accents have every row checked.
-Ideas are violet. These are planning cues only. A checked row records a
-manual flag and does not confirm delivery, a merge or an agent run.
+The latest coordinator report determines the task color. Working is
+periwinkle, Review is amber, Blocked has a dashed red outline and Verified
+has a muted green accent. Tasks without reports stay teal and ideas stay
+violet. Checking a row updates the checklist count independently of the
+reported state. Neither signal confirms delivery or a merge.
 
 ### Coordinator updates
 

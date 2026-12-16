@@ -19,6 +19,14 @@ type Actions = {
 };
 type CardNode = Node<Entry & Actions & { titles: Map<string, string> }, 'card'>;
 
+type CardState = 'idea' | 'planned' | 'working' | 'review' | 'blocked' | 'verified';
+const stageState: Record<NonNullable<Entry['updates']>[number]['stage'], CardState> = {
+  Working: 'working',
+  Review: 'review',
+  Blocked: 'blocked',
+  Verified: 'verified',
+};
+
 const fit = { padding: 32, maxZoom: 1.12 };
 const autoFit = { padding: { x: 16, top: 16, bottom: 76 }, maxZoom: 1 };
 
@@ -41,7 +49,7 @@ function Subtasks({ rows = [], placement, item, busy, editRow, visit, save, titl
                   title={`Edit subtask · ${title}`}><span>{title}</span></button>
               </>}
             {link && <a href={link} target="_blank" rel="noreferrer" title={link} aria-label={`Link for ${title}`}><Icon name="link" /></a>}
-            {!row.promoted && <button title="Promote to child task" disabled={busy}
+            {!row.promoted && <button aria-label="Promote to child task" title="Promote to child task" disabled={busy}
               onClick={() => save([promoteRow(placement.spaceId, row)])}><Icon name="promote" /></button>}
           </div>;
         })}
@@ -58,12 +66,23 @@ function Card({ data, id, height }: NodeProps<CardNode>) {
   const { folded, bookmarked } = placement;
   const latest = data.updates?.[0];
   const done = rows.filter(row => row.completed).length;
+  const allChecked = rows.length > 0 && done === rows.length;
   const needs = data.dependencyIds?.length ?? 0;
-  const state = item.kind === 'idea' ? 'idea' : done && done === rows.length
-    ? 'complete' : done ? 'partial' : 'planned';
+  const state: CardState = item.kind === 'idea' ? 'idea' : latest ? stageState[latest.stage] : 'planned';
   const bookmark = bookmarked ? 'Remove bookmark' : 'Bookmark';
+  const foldLabel = folded ? 'Unfold' : 'Fold';
+  const prereqNames = data.dependencyIds?.map(depId => data.titles.get(depId) ?? depId).join(', ');
+  const summaryParts = [
+    item.title,
+    latest ? `${latest.stage} (${latest.agent})` : item.kind === 'idea' ? 'Idea' : 'Task',
+  ];
+  if (rows.length > 0) summaryParts.push(`${done} of ${rows.length} subtasks checked`);
+  if (needs > 0) summaryParts.push(`${needs} ${needs === 1 ? 'prerequisite' : 'prerequisites'}`);
+  const cardLabel = summaryParts.join(' · ');
+  const showProgress = rows.length > 0 && (!folded || !latest);
+  const showNeeds = needs > 0 && (!folded || (!latest && rows.length === 0));
   return (
-    <article className={`card ${state} ${item.kind} ${folded ? 'folded' : ''}`}>
+    <article className={`card state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
       <Handle id="up" type="source" position={Side.Top} isConnectable={false} />
       <Handle id="below" type="target" position={Side.Bottom} isConnectable={false} />
       <Handle id="left" type="source" position={Side.Left} isConnectable={false} />
@@ -76,17 +95,22 @@ function Card({ data, id, height }: NodeProps<CardNode>) {
         <Handle id="prerequisite" className="port" type="source" position={Side.Right} isConnectableEnd={false}
           title="Drag to the left port of a task that waits for this one">→</Handle>
       </>}
-      <button id={'card-' + item.id} className="content" disabled={busy} onClick={() => open(item.id)} title={item.title}>
+      <button id={'card-' + item.id} className="content" disabled={busy} onClick={() => open(item.id)}
+        title={latest ? `${item.title}\n${latest.stage} · ${latest.agent}: ${latest.note}` : item.title}>
         {!folded && <code>{item.id}</code>}
         <strong>{item.title}</strong>
         <span className="chips">
-          {latest && <span className={'chip report ' + latest.stage} title={latest.note}>
-            {latest.stage}{!folded && ' · ' + latest.agent}
+          {showProgress && <span className={`chip progress${allChecked ? ' all-checked' : ''}`}
+            title={`${done} of ${rows.length} subtasks checked (checklist)`}>
+            {done}/{rows.length}{!folded && !latest ? ' checked' : <span className="sr-only"> subtasks checked</span>}
           </span>}
-          {(!latest || !folded) && rows.length > 0 && <span className="chip progress" title="Subtasks completed">{done}/{rows.length} checked</span>}
-          {!folded && needs > 0 && <span className="chip needs"
-            title={data.dependencyIds!.map(id => data.titles.get(id)).join(', ')}>
-            {latest ? '↳ ' + needs : needs + (needs === 1 ? ' prereq' : ' prereqs')}
+          {showNeeds && <span className="chip needs"
+            title={prereqNames ? `Waits for: ${prereqNames}` : `${needs} ${needs === 1 ? 'prerequisite' : 'prerequisites'}`}>
+            {!folded && !latest ? `${needs} ${needs === 1 ? 'prereq' : 'prereqs'}` :
+              <><span aria-hidden="true">↳</span>{needs}<span className="sr-only"> {needs === 1 ? 'prerequisite' : 'prerequisites'}</span></>}
+          </span>}
+          {latest && <span className={'chip report ' + latest.stage} title={`${latest.stage} · ${latest.agent}: ${latest.note}`}>
+            <span className="chip-text">{latest.stage}{!folded && ' · ' + latest.agent}</span>
           </span>}
           {!latest && !folded && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
         </span>
@@ -95,7 +119,7 @@ function Card({ data, id, height }: NodeProps<CardNode>) {
       <div className="card-actions nodrag">
         <button disabled={busy} aria-label={bookmark} title={bookmark} aria-pressed={bookmarked}
           onClick={() => save([update(placement, { bookmarked: !bookmarked })])}><Icon name="bookmark" /></button>
-        <button disabled={busy} title={folded ? 'Unfold' : 'Fold'} aria-expanded={!folded}
+        <button disabled={busy} aria-label={foldLabel} title={foldLabel} aria-expanded={!folded}
           onClick={() => save([update(placement, { folded: !folded })])}><Icon name={folded ? 'unfold' : 'fold'} /></button>
       </div>
     </article>
@@ -154,15 +178,15 @@ function Zoom({ arrange, undo, busy, failed, refit }: {
   }, [getViewport, setViewport]);
   return (
     <div ref={controls} className="zoom" role="group" aria-label="Canvas zoom">
-      <button title="Zoom out" onClick={() => zoomOut()}><Icon name="minus" /></button>
+      <button aria-label="Zoom out" title="Zoom out" onClick={() => zoomOut()}><Icon name="minus" /></button>
       <output>{Math.round(zoom * 100)}%</output>
-      <button title="Zoom in" onClick={() => zoomIn()}><Icon name="add" /></button>
+      <button aria-label="Zoom in" title="Zoom in" onClick={() => zoomIn()}><Icon name="add" /></button>
       <button className="arrange" disabled={busy || fitted !== refit} onClick={arrange}
         title="Arrange visible cards to fit this window and save their positions">
         {failed ? 'Retry layout' : 'Auto layout'}
       </button>
       {undo && <button aria-label="Undo layout" title="Undo layout" disabled={busy || fitted !== refit} onClick={undo}>↶</button>}
-      <button title="Fit to view" onClick={() => fitView(refit ? autoFit : fit)}><Icon name="fit" /></button>
+      <button aria-label="Fit to view" title="Fit to view" onClick={() => fitView(refit ? autoFit : fit)}><Icon name="fit" /></button>
     </div>
   );
 }

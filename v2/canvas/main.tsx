@@ -143,7 +143,7 @@ function App() {
   const notice = problem && <div role="alert">
     <span>{problem.message}</span>
     {problem.retry && <button onClick={problem.retry}>Retry</button>}
-    <button title="Dismiss" onClick={() => setProblem(undefined)}><Icon name="close" /></button>
+    <button aria-label="Dismiss" title="Dismiss" onClick={() => setProblem(undefined)}><Icon name="close" /></button>
   </div>;
 
   return (
@@ -164,7 +164,7 @@ function App() {
               onChange={event => refresh(event.target.value)}>
               {spaces.map(s => <option key={s.id} value={s.id}>{s.title}</option>)}
             </select>
-            <button title="New space" disabled={disabled} onClick={() => setPanel({ type: 'create-space' })}><Icon name="add" /></button>
+            <button aria-label="New space" title="New space" disabled={disabled} onClick={() => setPanel({ type: 'create-space' })}><Icon name="add" /></button>
           </div>
           {spaces.map(s => <button className="nav-row" key={s.id} disabled={disabled}
             aria-current={space?.id === s.id} onClick={() => refresh(s.id)}>
@@ -188,13 +188,13 @@ function App() {
         <header>
           <h1>{space?.title ?? 'Planning canvas'}</h1>
           {space && <>
-            <button title="Rename space" disabled={disabled} onClick={() => setPanel({ type: 'rename-space' })}><Icon name="edit" /></button>
+            <button aria-label="Rename space" title="Rename space" disabled={disabled} onClick={() => setPanel({ type: 'rename-space' })}><Icon name="edit" /></button>
             <div className="counts">
               <span className="idea"><Icon name="idea" />{ideas} {ideas === 1 ? 'idea' : 'ideas'}</span>
               <span className="task"><Icon name="task" />{entries.length - ideas} {entries.length - ideas === 1 ? 'task' : 'tasks'}</span>
             </div>
           </>}
-          <button className="refresh" title="Refresh" disabled={busy} onClick={() => refresh(space?.id)}><Icon name="refresh" /></button>
+          <button className="refresh" aria-label="Refresh" title="Refresh" disabled={busy} onClick={() => refresh(space?.id)}><Icon name="refresh" /></button>
           <button ref={machinesButton} className="drawer-toggle" title="Machines" aria-label="Machines"
             aria-expanded={machinesOpen} disabled={disabled}
             onClick={() => setPanel(machinesOpen ? undefined : { type: 'machines' })}>

@@ -345,6 +345,230 @@ try {
   await child.getByTitle('Unfold').click();
   await grandchild.waitFor();
   assert.equal(await page.locator('.card').count(), 4);
+
+  // Visual vocabulary: v1 state colors, checklist independence, contrast, folded & phone layout.
+  store.apply({ action: 'create-space', operation: 'states-space', spaceId: 'states', title: 'State review' });
+  const stateItems = [
+    ['st-idea', 'Explore visual vocabulary', 'idea'],
+    ['st-open', 'Open planned task', 'task'],
+    ['st-checked', 'Task with checked checklist', 'task'],
+    ['st-working', 'Working task with long agent and chips', 'task'],
+    ['st-review', 'Task awaiting operator review', 'task'],
+    ['st-blocked', 'Blocked task held on issue', 'task'],
+    ['st-verified', 'Verified completed task', 'task'],
+  ] as const;
+  for (const [id, itemTitle, kind] of stateItems) {
+    store.apply({ action: 'create', operation: 'mk-' + id, id, title: itemTitle, kind });
+    store.apply({ action: 'add-placement', operation: 'pl-' + id, itemId: id, spaceId: 'states', revision: 0 });
+  }
+  store.apply({ action: 'create-row', operation: 'r-chk-1', parentId: 'st-checked', rowId: 'chk-1', revision: 0, title: 'Step one', completed: true });
+  store.apply({ action: 'create-row', operation: 'r-chk-2', parentId: 'st-checked', rowId: 'chk-2', revision: 0, title: 'Step two', completed: false });
+  store.apply({ action: 'create-row', operation: 'r-wrk-1', parentId: 'st-working', rowId: 'wrk-1', revision: 0, title: 'Subtask A', completed: true });
+  store.apply({ action: 'create-row', operation: 'r-wrk-2', parentId: 'st-working', rowId: 'wrk-2', revision: 0, title: 'Subtask B', completed: true });
+  store.apply({ action: 'add-dependency', operation: 'dep-open', taskId: 'st-open', dependsOn: 'st-checked', revision: 0 });
+  store.apply({ action: 'add-dependency', operation: 'dep-wrk', taskId: 'st-working', dependsOn: 'st-open', revision: 0 });
+  store.report({ itemId: 'st-working', spaceId: 'states', revision: 0, agent: 'CoordinatorLongAgentName', stage: 'Working', note: 'Active implementation' });
+  store.report({ itemId: 'st-review', spaceId: 'states', revision: 0, agent: 'Neon', stage: 'Review', note: 'Ready for operator review' });
+  store.report({ itemId: 'st-blocked', spaceId: 'states', revision: 0, agent: 'Codex', stage: 'Blocked', note: 'Waiting on upstream fix' });
+  store.report({ itemId: 'st-verified', spaceId: 'states', revision: 0, agent: 'Neon', stage: 'Verified', note: 'Checks passed' });
+
+  await button('Refresh').click();
+  await ready();
+  await button('State review').click();
+  await node('st-blocked').waitFor();
+
+  // Checklist completion must stay distinct from report states (partial or full checklist stays 'planned').
+  assert.equal(await node('st-idea').locator('.card').getAttribute('data-state'), 'idea');
+  assert.equal(await node('st-open').locator('.card').getAttribute('data-state'), 'planned');
+  assert.equal(await node('st-checked').locator('.card').getAttribute('data-state'), 'planned');
+  assert.equal(await node('st-working').locator('.card').getAttribute('data-state'), 'working');
+  assert.equal(await node('st-review').locator('.card').getAttribute('data-state'), 'review');
+  assert.equal(await node('st-blocked').locator('.card').getAttribute('data-state'), 'blocked');
+  assert.equal(await node('st-verified').locator('.card').getAttribute('data-state'), 'verified');
+
+  // Check the second row on st-checked -> 2/2 checked, still 'planned' (not 'verified' or 'working').
+  await node('st-checked').getByRole('checkbox', { name: 'Step two' }).click();
+  await node('st-checked').getByText('2/2 checked').waitFor();
+  assert.equal(await node('st-checked').locator('.card').getAttribute('data-state'), 'planned');
+  assert.equal(await node('st-checked').locator('.chip.progress.all-checked').count(), 1);
+
+  // Accessible labels on cards, compact chips, and icon-only buttons.
+  const workingLabel = await node('st-working').locator('.card').getAttribute('aria-label');
+  assert.match(workingLabel!, /Working \(CoordinatorLongAgentName\)/);
+  assert.match(workingLabel!, /2 of 2 subtasks checked/);
+  assert.match(workingLabel!, /1 prerequisite/);
+  assert.equal(await node('st-blocked').getByRole('button', { name: 'Fold', exact: true }).count(), 1);
+  assert.equal(await node('st-working').locator('.chip.needs').textContent(), '↳1 prerequisite');
+
+  function luminance([r, g, b]: [number, number, number]) {
+    const ch = (v: number) => {
+      const c = v / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+  }
+  function contrastRatio(fg: [number, number, number], bg: [number, number, number]) {
+    const [hi, lo] = [luminance(fg), luminance(bg)].sort((a, b) => b - a);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+  async function inspectVisuals() {
+    const raw = await page.evaluate(ids => {
+      const ctx = document.createElement('canvas').getContext('2d')!;
+      const cards: Record<string, {
+        bg: [number, number, number];
+        border: [number, number, number];
+        borderStyle: string;
+        boxShadow: string;
+        chips: { cls: string; fg: [number, number, number]; bg: [number, number, number]; fitsCard: boolean }[];
+        chipsClearActions: boolean;
+      }> = {};
+      ctx.fillStyle = getComputedStyle(document.querySelector('header')!).backgroundColor;
+      ctx.fillRect(0, 0, 1, 1);
+      const sd = ctx.getImageData(0, 0, 1, 1).data;
+      const surface: [number, number, number] = [sd[0], sd[1], sd[2]];
+      for (const id of ids) {
+        const el = document.querySelector<HTMLElement>(`[data-id="${id}"] .card`)!;
+        const cs = getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        const [bg, border] = [cs.backgroundColor, cs.borderTopColor].map(css => {
+          ctx.clearRect(0, 0, 1, 1);
+          ctx.fillStyle = css;
+          ctx.fillRect(0, 0, 1, 1);
+          const d = ctx.getImageData(0, 0, 1, 1).data;
+          return [d[0], d[1], d[2]] as [number, number, number];
+        });
+        const chips = Array.from(el.querySelectorAll<HTMLElement>('.chip'), chip => {
+          const ccs = getComputedStyle(chip);
+          const crect = chip.getBoundingClientRect();
+          const [fg, cbg] = [ccs.color, ccs.backgroundColor].map(css => {
+            ctx.clearRect(0, 0, 1, 1);
+            ctx.fillStyle = css;
+            ctx.fillRect(0, 0, 1, 1);
+            const d = ctx.getImageData(0, 0, 1, 1).data;
+            return [d[0], d[1], d[2]] as [number, number, number];
+          });
+          return {
+            cls: chip.className,
+            fg,
+            bg: cbg,
+            fitsCard: crect.left >= rect.left - 0.5 && crect.right <= rect.right + 0.5,
+          };
+        });
+        const actionsRect = el.querySelector<HTMLElement>('.card-actions')!.getBoundingClientRect();
+        const chipsRect = el.querySelector<HTMLElement>('.chips')?.getBoundingClientRect();
+        cards[id] = {
+          bg,
+          border,
+          borderStyle: cs.borderTopStyle,
+          boxShadow: cs.boxShadow,
+          chips,
+          chipsClearActions: !chipsRect || !el.classList.contains('folded') || chipsRect.right <= actionsRect.left + 0.5,
+        };
+      }
+      return { surface, cards };
+    }, ['st-idea', 'st-open', 'st-checked', 'st-working', 'st-review', 'st-blocked', 'st-verified']);
+    const enrich = (id: string) => ({
+      ...raw.cards[id],
+      chips: raw.cards[id].chips.map(c => ({ ...c, contrast: contrastRatio(c.fg, c.bg) })),
+    });
+    return {
+      surface: raw.surface,
+      idea: enrich('st-idea'),
+      open: enrich('st-open'),
+      checked: enrich('st-checked'),
+      working: enrich('st-working'),
+      review: enrich('st-review'),
+      blocked: enrich('st-blocked'),
+      verified: enrich('st-verified'),
+    };
+  }
+
+  // Verify both light and dark themes on desktop (clear hover/focus from the checkbox click first).
+  await page.mouse.move(1, 1);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  for (const theme of ['light', 'dark'] as const) {
+    await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+    const v = await inspectVisuals();
+    // Blocked is RED + dashed + unwashed (v1 vocabulary).
+    assert.equal(v.blocked.borderStyle, 'dashed', `${theme}: blocked border must be dashed`);
+    assert.ok(v.blocked.border[0] > v.blocked.border[1] + 40 && v.blocked.border[0] > v.blocked.border[2] + 40,
+      `${theme}: blocked border must be red, got ${v.blocked.border}`);
+    assert.deepEqual(v.blocked.bg, v.surface, `${theme}: blocked card should stay unwashed like v1`);
+    const blockedChip = v.blocked.chips.find(c => c.cls.includes('Blocked'))!;
+    assert.ok(blockedChip.fg[0] > blockedChip.fg[1] + 50 && blockedChip.fg[0] > blockedChip.fg[2] + 50,
+      `${theme}: blocked chip text must be red, got ${blockedChip.fg}`);
+    // Working is periwinkle/indigo (blue-dominant) and solid, distinct from checked planned task.
+    assert.equal(v.working.borderStyle, 'solid', `${theme}: working border must be solid`);
+    assert.ok(v.working.border[2] > v.working.border[0] + 20 && v.working.border[2] > v.working.border[1] + 20,
+      `${theme}: working border must be periwinkle/indigo, got ${v.working.border}`);
+    assert.deepEqual(v.checked.bg, v.open.bg, `${theme}: 2/2 checked task keeps planned surface`);
+    assert.deepEqual(v.checked.border, v.open.border, `${theme}: 2/2 checked task keeps planned border`);
+    assert.notDeepEqual(v.working.bg, v.checked.bg, `${theme}: working card distinct from checked task`);
+    assert.notDeepEqual(v.review.bg, v.working.bg, `${theme}: review card distinct from working`);
+    assert.notDeepEqual(v.review.bg, v.idea.bg, `${theme}: review card distinct from idea`);
+    // Verified recedes with no shadow like v1 done.
+    assert.equal(v.verified.boxShadow, 'none', `${theme}: verified card should have no shadow`);
+    assert.notDeepEqual(v.verified.bg, v.checked.bg, `${theme}: verified card distinct from checked planned task`);
+    // Every chip across all cards reaches WCAG AA (>= 4.5:1) and fits cleanly inside its card.
+    for (const [name, info] of Object.entries(v)) {
+      if (name === 'surface' || !('chips' in info)) continue;
+      for (const chip of info.chips) {
+        assert.ok(chip.contrast >= 4.5, `${theme} ${name} (${chip.cls}) contrast ${chip.contrast.toFixed(2)} < 4.5`);
+        assert.ok(chip.fitsCard, `${theme} ${name} (${chip.cls}) overflows card`);
+      }
+    }
+  }
+
+  // Fold blocked & working cards: preserve live badge, red/periwinkle state, 52px geometry, no overlap.
+  await node('st-blocked').getByRole('button', { name: 'Fold', exact: true }).click();
+  await ready();
+  await node('st-working').getByRole('button', { name: 'Fold', exact: true }).click();
+  await ready();
+  await button('Fit to view').click();
+  for (const theme of ['light', 'dark'] as const) {
+    await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+    const v = await inspectVisuals();
+    assert.equal(v.blocked.borderStyle, 'dashed', `${theme}: folded blocked stays dashed`);
+    assert.ok(v.blocked.chips.some(c => c.cls.includes('Blocked')), `${theme}: folded blocked keeps live badge`);
+    assert.ok(v.working.chips.some(c => c.cls.includes('Working')), `${theme}: folded working keeps live badge`);
+    assert.ok(v.blocked.chipsClearActions, `${theme}: folded blocked chip must not overlap actions`);
+    assert.ok(v.working.chipsClearActions, `${theme}: folded working chip must not overlap actions`);
+  }
+  assert.equal(await node('st-blocked').evaluate(el => Math.round(el.getBoundingClientRect().height /
+    new DOMMatrix(getComputedStyle(document.querySelector('.react-flow__viewport')!).transform).a)), 52);
+
+  // Details sheet progress report chips keep v1 state contrast & colors.
+  await node('st-blocked').locator('.content').click();
+  const sheetBlocked = await page.locator('.sheet .reports .chip.report.Blocked').evaluate(el => {
+    const ctx = document.createElement('canvas').getContext('2d')!;
+    const cs = getComputedStyle(el);
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = cs.color;
+    ctx.fillRect(0, 0, 1, 1);
+    const fg = Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)) as [number, number, number];
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = cs.backgroundColor;
+    ctx.fillRect(0, 0, 1, 1);
+    const bg = Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)) as [number, number, number];
+    return { fg, bg };
+  });
+  assert.ok(sheetBlocked.fg[0] > sheetBlocked.fg[1] + 50 && sheetBlocked.fg[0] > sheetBlocked.fg[2] + 50);
+  assert.ok(contrastRatio(sheetBlocked.fg, sheetBlocked.bg) >= 4.5);
+  await button('Close').click();
+
+  // Phone viewport (390x844, both themes): folded & unfolded cards fit cleanly with no overflow.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button('Fit to view').click();
+  for (const theme of ['light', 'dark'] as const) {
+    await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+    const phoneOk = await page.evaluate(() => {
+      const zoom = document.querySelector<HTMLElement>('.zoom')!.getBoundingClientRect();
+      return zoom.left >= 0 && zoom.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth;
+    });
+    assert.ok(phoneOk, `${theme}: phone layout should fit viewport without horizontal overflow`);
+  }
+  await page.evaluate(() => { delete document.documentElement.dataset.theme; });
+
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

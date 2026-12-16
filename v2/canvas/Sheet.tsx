@@ -209,7 +209,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
       <div className="sheet">
         <header>
           <h2 id="heading">{heading}</h2>
-          <button title="Close" onClick={close}><Icon name="close" /></button>
+          <button aria-label="Close" title="Close" onClick={close}><Icon name="close" /></button>
         </header>
         {notice}
         {item && <div className={item.kind}>
@@ -223,7 +223,9 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
         {!row && entry?.updates && <section className="reports" aria-label="Progress reports">
           <h4>Progress reports</h4>
           {entry.updates.map(update => <div key={update.revision}>
-            <span className={'chip report ' + update.stage}>{update.stage} · {update.agent}</span>
+            <span className={'chip report ' + update.stage}>
+              <span className="chip-text">{update.stage} · {update.agent}</span>
+            </span>
             <time dateTime={new Date(update.at).toISOString()}>{new Date(update.at).toLocaleString()}</time>
             <p>{update.note}</p>
           </div>)}
