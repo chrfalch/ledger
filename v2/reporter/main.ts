@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path';
 import { readConfig } from './config.js';
-import { workerSampler } from '../telemetry/index.js';
+import { pilotSampler } from '../telemetry/index.js';
 import { runReporter } from './index.js';
 
 process.umask(0o077);
@@ -14,7 +14,7 @@ try {
   if (!path || process.argv.length !== (metrics ? 4 : 3)) throw Error();
   await runReporter({
     config: readConfig(path),
-    sample: metrics ? workerSampler() : undefined,
+    sample: metrics ? pilotSampler() : undefined,
     database: join(dirname(path), 'heartbeat.sqlite'),
     signal: controller.signal,
     onFailure: reason => console.error('Heartbeat failed', reason),

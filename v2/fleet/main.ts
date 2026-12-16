@@ -2,7 +2,7 @@ import { lstatSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { readConfig } from '../reporter/config.js';
-import { workerSampler } from '../telemetry/index.js';
+import { pilotSampler } from '../telemetry/index.js';
 import { runLocalReporter } from './local.js';
 import { HeartbeatHub } from './hub.js';
 import { serveOrigin, startHeartbeatServer } from './http.js';
@@ -37,7 +37,7 @@ try {
     const controller = new AbortController();
     const local = config && runLocalReporter(hub, {
       config, database: join(directory, 'local-counter.sqlite'), signal: controller.signal,
-      sample: workerSampler(), onFailure: reason => console.error('Local heartbeat failed', reason),
+      sample: pilotSampler(), onFailure: reason => console.error('Local heartbeat failed', reason),
     }).catch(() => console.error('Local reporter stopped. Check enrollment and counter storage.'));
     await new Promise<void>(resolve => {
       process.once('SIGINT', () => resolve());

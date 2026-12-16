@@ -1,3 +1,4 @@
+import { tools } from './tools.js';
 import { execFile, spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -130,4 +131,16 @@ function aggregate(value: unknown, subscriptionRemaining: number | null, now: nu
     }
   }
   return { runningTasks, subscriptionRemaining, capabilities };
+}
+
+// Enable checkout and tool evidence separately from activity collection.
+export function pilotSampler() {
+  const measure = workerSampler();
+  const config = process.env.LEDGER_CHECKOUTS;
+  if (!config) return measure;
+  return async () => {
+    const [sample, evidence] = await Promise.all([measure(), tools(config).catch(() => [])]);
+    sample.capabilities.push(...evidence);
+    return sample;
+  };
 }
