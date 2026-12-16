@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { checkLabel, day, encode, InboxError, initialize, transaction } from './note.js';
 import type { Address, Grant, Note, Receipt, Status } from './note.js';
+import { maxPageSize, type Page } from './transport.js';
 
 const schema = `
   CREATE TABLE directory (
@@ -26,9 +27,7 @@ type Message = Status & {
   token: string | null;
 };
 
-export const maxPageSize = 100;
 type ListRow = { cursor: number; value: string };
-type Page<T> = { items: T[]; next: number | null };
 
 function page<T>(rows: ListRow[], limit: number, decode: (value: string) => T): Page<T> {
   return {

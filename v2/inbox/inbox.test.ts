@@ -40,9 +40,9 @@ function fixture(t: TestContext) {
       f.close();
       Object.assign(f, connect());
     },
-    queue() {
-      const id = f.sender.prepare(f.hub, b.host, text);
-      f.sender.send(f.hub, id);
+    async queue() {
+      const id = await f.sender.prepare(f.hub, b.host, text);
+      await f.sender.send(f.hub, id);
       return f.hub.pending(b.installation).find(note => note.id === id)!;
     },
     state(id: string) { return f.hub.status(a.installation, id).state; },
@@ -55,18 +55,18 @@ function fixture(t: TestContext) {
   return f;
 }
 
-test('lost acceptance reply replays the bound request after restart and age cutoff', t => {
+test('lost acceptance reply replays the bound request after restart and age cutoff', async t => {
   const f = fixture(t);
-  assert.throws(() => f.sender.prepare(f.hub, 'missing', text), /Unknown host/);
+  await assert.rejects(() => f.sender.prepare(f.hub, 'missing', text), /Unknown host/);
   assert.deepEqual(f.sender.outbox(), []);
-  const id = f.sender.prepare(f.hub, b.host, text);
+  const id = await f.sender.prepare(f.hub, b.host, text);
   const [{ note }] = f.sender.outbox();
   f.advance(2_000);
   const accepted = f.hub.post(a.installation, note); // reply never reaches outbox
   f.restart();
   assert.deepEqual(f.sender.outbox(), [{ note, acceptance: null }]);
   f.advance(day - 1);
-  assert.deepEqual(f.sender.send(f.hub, id), accepted);
+  assert.deepEqual(await f.sender.send(f.hub, id), accepted);
   assert.deepEqual(f.hub.pending(b.installation), [note]);
   assert.throws(() => f.hub.post(other.installation, note), /ID conflict/);
   assert.throws(() => f.hub.post(a.installation, { ...note, payload: { text: 'new' } }), /ID conflict/);
@@ -79,28 +79,28 @@ test('lost acceptance reply replays the bound request after restart and age cuto
   assert.throws(() => f.hub.status('a2', id), /No access/);
 });
 
-test('replacement before submission or after acceptance never inherits the request', t => {
+test('replacement before submission or after acceptance never inherits the request', async t => {
   const f = fixture(t);
-  const dropped = f.sender.prepare(f.hub, b.host, text);
-  const accepted = f.queue();
+  const dropped = await f.sender.prepare(f.hub, b.host, text);
+  const accepted = await f.queue();
   f.hub.enroll(replacement);
   f.restart();
-  assert.throws(() => f.sender.send(f.hub, dropped), /Inactive/);
-  assert.equal(f.sender.send(f.hub, accepted.id).state, 'queued');
+  await assert.rejects(() => f.sender.send(f.hub, dropped), /Inactive/);
+  assert.equal((await f.sender.send(f.hub, accepted.id)).state, 'queued');
   assert.deepEqual(f.hub.pending(replacement.installation), []);
   assert.throws(() => f.hub.enroll(b), /UNIQUE/);
   for (const actor of [b.installation, replacement.installation]) {
     assert.throws(() => f.hub.attempt(actor, accepted.id, encode(accepted).digest));
     assert.throws(() => f.hub.status(actor, accepted.id));
   }
-  const fresh = f.sender.prepare(f.hub, b.host, text);
-  f.sender.send(f.hub, fresh);
+  const fresh = await f.sender.prepare(f.hub, b.host, text);
+  await f.sender.send(f.hub, fresh);
   assert.deepEqual(f.hub.pending(replacement.installation).map(note => note.id), [fresh]);
 });
 
-test('only valid notes and host addresses enter the hub and receiver', t => {
+test('only valid notes and host addresses enter the hub and receiver', async t => {
   const f = fixture(t);
-  f.sender.prepare(f.hub, b.host, text);
+  await f.sender.prepare(f.hub, b.host, text);
   const [{ note }] = f.sender.outbox();
   for (const bad of [
     { ...note, version: 2 },
@@ -111,7 +111,7 @@ test('only valid notes and host addresses enter the hub and receiver', t => {
     { ...note, payload: { text: '🧪'.repeat(4096) + '!' } },
   ]) {
     assert.throws(() => f.hub.post(a.installation, bad as Note));
-    assert.throws(() => f.receiver.receive(f.hub, bad as Note));
+    await assert.rejects(() => f.receiver.receive(f.hub, bad as Note));
   }
   assert.throws(() => f.hub.post(a.installation, { ...note, from: { host: 'fake' } }), /sender/);
   assert.throws(() => f.hub.post(a.installation, { ...note, to: { ...b, host: 'fake' } }), /binding/);
@@ -119,17 +119,17 @@ test('only valid notes and host addresses enter the hub and receiver', t => {
   assert.throws(() => f.hub.post(a.installation, { ...note, createdAt: future }), /creation window/);
   assert.deepEqual(f.hub.pending(b.installation), []);
   for (const value of ['🧪'.repeat(4096), '\u0000'.repeat(16384)]) {
-    const id = f.sender.prepare(f.hub, b.host, value);
-    f.sender.send(f.hub, id);
+    const id = await f.sender.prepare(f.hub, b.host, value);
+    await f.sender.send(f.hub, id);
   }
-  f.receiver.reconnect(f.hub);
+  await f.receiver.reconnect(f.hub);
   assert.deepEqual(f.receiver.inbox().map(n => Buffer.byteLength(n.payload.text)), [16384, 16384]);
 });
 
-test('deadline wins at equality, or one grant wins just before it', t => {
+test('deadline wins at equality, or one grant wins just before it', async t => {
   const f = fixture(t);
-  const first = f.queue();
-  const second = f.queue();
+  const first = await f.queue();
+  const second = await f.queue();
   const attempt = (note: Note) => f.hub.attempt(b.installation, note.id, encode(note).digest);
   f.advance(day - 1);
   assert.equal(f.state(first.id), 'queued');
@@ -155,22 +155,22 @@ test('deadline wins at equality, or one grant wins just before it', t => {
   assert.equal(f.hub.acknowledge(b.installation, receipt).state, 'denied');
 });
 
-test('a journal failure prevents the grant request', t => {
+test('a journal failure prevents the grant request', async t => {
   const f = fixture(t);
-  const note = f.queue();
+  const note = await f.queue();
   f.receiverDb.exec(`CREATE TEMP TRIGGER stop BEFORE INSERT ON journal
     BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`);
-  assert.throws(() => f.receiver.receive(f.hub, note), /journal unavailable/);
+  await assert.rejects(() => f.receiver.receive(f.hub, note), /journal unavailable/);
   assert.equal(f.state(note.id), 'queued');
   f.restart();
-  f.receiver.reconnect(f.hub);
+  await f.receiver.reconnect(f.hub);
   assert.equal(f.state(note.id), 'delivered');
 });
 
-test('disconnect after local commit, reopen past deadline and correct unknown exactly once', t => {
+test('disconnect after local commit, reopen past deadline and correct unknown exactly once', async t => {
   const f = fixture(t);
-  const note = f.queue();
-  f.receiver.receive(f.hub, note);
+  const note = await f.queue();
+  await f.receiver.receive(f.hub, note);
   const [receipt] = f.receiver.pendingReceipts();
   assert.equal(receipt.outcome, 'delivered');
   f.restart();
@@ -178,81 +178,81 @@ test('disconnect after local commit, reopen past deadline and correct unknown ex
   assert.equal(f.state(note.id), 'unknown');
   assert.deepEqual(f.hub.pending(b.installation), []);
   assert.deepEqual(f.receiver.pendingReceipts(), [receipt]);
-  f.receiver.reconnect(f.hub);
-  f.receiver.receive(f.hub, note);
-  f.receiver.reconnect(f.hub);
+  await f.receiver.reconnect(f.hub);
+  await f.receiver.receive(f.hub, note);
+  await f.receiver.reconnect(f.hub);
   assert.equal(f.state(note.id), 'delivered');
   assert.deepEqual(f.receiver.inbox(), [note]);
   assert.deepEqual(f.receiver.pendingReceipts(), []);
   assert.equal(f.hubDb.prepare('SELECT body FROM messages').get()?.body, null);
-  assert.equal(f.sender.send(f.hub, note.id).state, 'delivered');
+  assert.equal((await f.sender.send(f.hub, note.id)).state, 'delivered');
 });
 
-test('failure writing receipt rolls back inbox, leaving a durable grant and proof of failure', t => {
+test('failure writing receipt rolls back inbox, leaving a durable grant and proof of failure', async t => {
   const f = fixture(t);
-  const note = f.queue();
+  const note = await f.queue();
   f.receiverDb.exec(`CREATE TEMP TRIGGER stop BEFORE UPDATE OF outcome ON journal
     WHEN EXISTS(SELECT 1 FROM inbox)
     BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END`);
-  assert.throws(() => f.receiver.receive(f.hub, note), /receipt unavailable/);
+  await assert.rejects(() => f.receiver.receive(f.hub, note), /receipt unavailable/);
   f.restart();
   assert.deepEqual(f.receiver.inbox(), []);
   assert.deepEqual(f.receiver.pendingReceipts(), []);
   const token = f.hub.lookup(b.installation, note.id)!.token;
   assert.equal(f.receiverDb.prepare('SELECT token FROM journal').get()?.token, token);
   f.advance(day);
-  f.receiver.reconnect(f.hub);
+  await f.receiver.reconnect(f.hub);
   assert.equal(f.state(note.id), 'failed');
   assert.deepEqual(f.receiver.inbox(), []);
 });
 
 for (const late of [false, true]) {
-  test(`grant reply lost, recover ${late ? 'after' : 'before'} deadline without pending mail`, t => {
+  test(`grant reply lost, recover ${late ? 'after' : 'before'} deadline without pending mail`, async t => {
     const f = fixture(t);
-    const note = f.queue();
+    const note = await f.queue();
     const attempt = f.hub.attempt.bind(f.hub);
     t.mock.method(f.hub, 'attempt', (...args: Parameters<Hub['attempt']>) => {
       attempt(...args);
       throw new Error('lost grant');
     });
-    assert.throws(() => f.receiver.receive(f.hub, note), /lost grant/);
+    await assert.rejects(() => f.receiver.receive(f.hub, note), /lost grant/);
     f.restart();
     assert.equal(f.receiverDb.prepare('SELECT token FROM journal').get()?.token, null);
     if (late) f.advance(day);
     assert.equal(f.state(note.id), late ? 'unknown' : 'attempting');
     assert.deepEqual(f.hub.pending(b.installation), []);
-    f.receiver.reconnect(f.hub);
+    await f.receiver.reconnect(f.hub);
     assert.equal(f.state(note.id), late ? 'failed' : 'delivered');
     assert.deepEqual(f.receiver.inbox(), late ? [] : [note]);
   });
 }
 
-test('missing history cannot turn a stale fetch into evidence of non-delivery', t => {
+test('missing history cannot turn a stale fetch into evidence of non-delivery', async t => {
   const f = fixture(t);
-  const note = f.queue();
-  f.receiver.receive(f.hub, note);
+  const note = await f.queue();
+  await f.receiver.receive(f.hub, note);
   const empty = new DatabaseSync(':memory:');
   t.after(() => empty.close());
   const lost = new Mailbox(empty, b, f.now);
-  lost.receive(f.hub, note);
+  await lost.receive(f.hub, note);
   f.advance(day);
-  lost.reconnect(f.hub);
+  await lost.reconnect(f.hub);
   assert.equal(f.state(note.id), 'unknown');
   assert.deepEqual(lost.inbox(), []);
-  f.receiver.flush(f.hub);
+  await f.receiver.flush(f.hub);
   assert.equal(f.state(note.id), 'delivered');
 });
 
-test('lost final response retries the same receipt and rejects conflicting evidence', t => {
+test('lost final response retries the same receipt and rejects conflicting evidence', async t => {
   const f = fixture(t);
-  const note = f.queue();
-  f.receiver.receive(f.hub, note);
+  const note = await f.queue();
+  await f.receiver.receive(f.hub, note);
   const [receipt] = f.receiver.pendingReceipts();
   const delivered = f.hub.acknowledge(b.installation, receipt);
   f.restart();
   f.advance(day);
   assert.deepEqual(f.receiver.pendingReceipts(), [receipt]);
-  f.receiver.flush(f.hub);
+  await f.receiver.flush(f.hub);
   assert.deepEqual(f.receiver.pendingReceipts(), []);
   assert.deepEqual(f.hub.acknowledge(b.installation, receipt), delivered);
   assert.throws(() => f.hub.acknowledge(other.installation, receipt), /recipient/);
@@ -263,7 +263,7 @@ test('lost final response retries the same receipt and rejects conflicting evide
   assert.deepEqual(f.receiver.inbox(), [note]);
 });
 
-test('reject unrelated databases and rebinding local history', t => {
+test('reject unrelated databases and rebinding local history', async t => {
   const f = fixture(t);
   assert.throws(() => new Mailbox(f.receiverDb, replacement, f.now), /Wrong inbox fixture/);
   const db = new DatabaseSync(':memory:');
@@ -273,9 +273,9 @@ test('reject unrelated databases and rebinding local history', t => {
   assert.deepEqual(db.prepare('SELECT name FROM sqlite_schema').all().map(row => row.name), ['unrelated']);
 });
 
-test('a delayed grant is evidence only after hub expiry even with a slow receiver clock', t => {
+test('a delayed grant is evidence only after hub expiry even with a slow receiver clock', async t => {
   const f = fixture(t);
-  const note = f.queue();
+  const note = await f.queue();
   const beforeDeadline = f.now();
   const slow = new Mailbox(f.receiverDb, b, () => beforeDeadline);
   const attempt = f.hub.attempt.bind(f.hub);
@@ -284,43 +284,43 @@ test('a delayed grant is evidence only after hub expiry even with a slow receive
     f.advance(day);
     return grant;
   });
-  slow.receive(f.hub, note);
+  await slow.receive(f.hub, note);
   assert.equal(f.state(note.id), 'unknown');
   assert.deepEqual(slow.inbox(), []);
-  slow.flush(f.hub);
+  await slow.flush(f.hub);
   assert.equal(f.state(note.id), 'failed');
 });
 
-test('a mismatched grant cannot be saved or used, but a matching lookup can recover', t => {
+test('a mismatched grant cannot be saved or used, but a matching lookup can recover', async t => {
   const f = fixture(t);
-  const note = f.queue();
+  const note = await f.queue();
   const attempt = f.hub.attempt.bind(f.hub);
   t.mock.method(f.hub, 'attempt', (...args: Parameters<Hub['attempt']>) => {
     return { ...attempt(...args), digest: 'wrong' };
   });
-  assert.throws(() => f.receiver.receive(f.hub, note), /match journal/);
+  await assert.rejects(() => f.receiver.receive(f.hub, note), /match journal/);
   assert.deepEqual(f.receiver.inbox(), []);
   assert.equal(f.receiverDb.prepare('SELECT token FROM journal').get()?.token, null);
   f.restart();
-  f.receiver.reconnect(f.hub);
+  await f.receiver.reconnect(f.hub);
   assert.deepEqual(f.receiver.inbox(), [note]);
   assert.equal(f.state(note.id), 'delivered');
 });
 
 for (const field of ['token', 'expiresAt'] as const) {
-  test(`a corrupt ${field} in the initial grant does not poison recovery`, t => {
+  test(`a corrupt ${field} in the initial grant does not poison recovery`, async t => {
     const f = fixture(t);
-    const note = f.queue();
+    const note = await f.queue();
     const attempt = f.hub.attempt.bind(f.hub);
     t.mock.method(f.hub, 'attempt', (...args: Parameters<Hub['attempt']>) => {
       const grant = attempt(...args)!;
       return { ...grant, [field]: field === 'token' ? 'wrong' : grant.expiresAt + day };
     });
-    assert.throws(() => f.receiver.receive(f.hub, note), /match hub/);
+    await assert.rejects(() => f.receiver.receive(f.hub, note), /match hub/);
     assert.deepEqual(f.receiver.inbox(), []);
     assert.equal(f.receiverDb.prepare('SELECT token FROM journal').get()?.token, null);
     f.restart();
-    f.receiver.reconnect(f.hub);
+    await f.receiver.reconnect(f.hub);
     assert.deepEqual(f.receiver.inbox(), [note]);
     assert.equal(f.state(note.id), 'delivered');
   });
