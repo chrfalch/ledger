@@ -104,3 +104,13 @@ repository root. Use a Node build with built-in SQLite enabled.
   enforcement, replay under the same caller after a lost response, and
   pending-question behaviour on isolated machines before enabling launches.
   The capability survey sent no live launches or wakes.
+
+## Optional trusted Tailscale Serve trial
+
+Run the fixture on a dedicated loopback port with both
+`--serve-host <machine.tailnet.ts.net:port>` and `--serve-login <login>`.
+Point a separate tailnet-only HTTPS Serve route at that port. Leave the
+v1 route intact. This mode checks the forwarded host, login and browser
+origin. It trusts the local host because local processes can supply the
+same headers. Use only sample plans. Disable the Serve route before
+releasing the loopback port to another application.

@@ -359,3 +359,31 @@ test('HTTP activity pages exclude hidden endpoints, raw commands and links, and 
   store.apply({ action: 'remove-placement', operation: 'remove', itemId: childId, spaceId: 'canvas', revision: 1 });
   assert.doesNotMatch(JSON.stringify(await read()), /layout-child|Child step|promote-row|dependency/);
 });
+
+test('Serve mode requires the configured host and login, and same-origin browser writes', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ledger-serve-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = openFixture(directory);
+  t.after(() => store.close());
+  const host = 'lab.example.ts.net:8444';
+  const { server, url } = await startFixtureServer(store, directory, 0, { host, login: 'owner' });
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  function call(login?: string, origin?: string, post = false, domain = host) {
+    return new Promise<number | undefined>((resolve, reject) => {
+      const req = request(url + (post ? '/api/commands' : '/api/spaces'), {
+        method: post ? 'POST' : 'GET',
+        headers: { Host: domain, ...(login && { 'Tailscale-User-Login': login }), ...(origin && { Origin: origin }),
+          'X-Ledger-Fixture': '1', 'Content-Type': 'application/json' },
+      }, res => { res.resume(); resolve(res.statusCode); });
+      req.on('error', reject);
+      req.end(post ? JSON.stringify({ action: 'create-space', operation: 'create', spaceId: 'demo', title: 'Demo' }) : undefined);
+    });
+  }
+  assert.equal(await call(), 403);
+  assert.equal(await call('other'), 403);
+  assert.equal(await call('owner', undefined, false, 'other.example.ts.net:8444'), 403);
+  assert.equal(await call('owner'), 200);
+  assert.equal(await call('owner', undefined, true), 403);
+  assert.equal(await call('owner', 'https://other.example.ts.net', true), 403);
+  assert.equal(await call('owner', 'https://' + host, true), 200);
+});
