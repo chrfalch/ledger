@@ -88,7 +88,11 @@ async function serveStatic(path: string, root: string, response: ServerResponse)
   response.end(data);
 }
 
-export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0) {
+export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
+  serve?: { host: string; login: string }) {
+  if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
+    throw Error('Expected Tailscale Serve hostname with port and login');
+  }
   const server = createServer({ requestTimeout: 10_000, headersTimeout: 5_000 }, (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -100,10 +104,19 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
   });
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
-    const host = `${loopback}:${request.socket.localPort}`;
+    const host = serve?.host ?? `${loopback}:${request.socket.localPort}`;
+    const origin = `${serve ? 'https' : 'http'}://${host}`;
+    if (serve) {
+      const logins = request.headersDistinct['tailscale-user-login'];
+      if (logins?.length !== 1 || logins[0] !== serve.login ||
+          (request.method === 'POST' && !request.headers.origin)) {
+        throw new RequestError(403, 'Expected authorised Tailscale Serve request');
+      }
+      response.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+    }
     const origins = request.headersDistinct.origin;
     if (request.headersDistinct.host?.length !== 1 || request.headers.host !== host ||
-        (origins && (origins.length !== 1 || origins[0] !== `http://${host}`))) {
+        (origins && (origins.length !== 1 || origins[0] !== origin))) {
       throw new RequestError(403, 'Invalid host or origin');
     }
     const path = request.url ?? '';
