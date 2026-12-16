@@ -1,4 +1,4 @@
-import { canonicalJson } from './capture.js';
+import { canonicalJson, scenarioDigest } from './capture.js';
 import type {
   CapturedPlacement,
   ExpectedDivergenceRule,
@@ -43,7 +43,7 @@ function classifyDivergence(
   rules: readonly ExpectedDivergenceRule[],
 ): PlacementDivergence {
   const rule = rules.find(
-    (entry) => entry.field === field && (entry.matches === undefined || entry.matches(baseline, candidate)),
+    (entry) => entry.field === field && entry.explanation.trim().length > 0 && (entry.matches === undefined || entry.matches(baseline, candidate)),
   );
   if (rule !== undefined) {
     return { field, baseline, candidate, classification: 'expected', explanation: rule.explanation };
@@ -106,12 +106,19 @@ export function comparePlacementSuite(
   expectedRulesByScenario: Readonly<Record<string, readonly ExpectedDivergenceRule[]>> = {},
 ): PlacementSuiteComparison {
   const byId = new Map(scenarios.map((scenario) => [scenario.id, scenario]));
+  if (!baseline.length || baseline.length !== scenarios.length || byId.size !== scenarios.length ||
+      new Set(baseline.map(item => item.scenarioId)).size !== baseline.length) {
+    throw new Error('Expected one capture per unique scenario and a nonempty suite.');
+  }
   const results: ScenarioComparison[] = [];
 
   for (const captured of baseline) {
     const scenario = byId.get(captured.scenarioId);
     if (scenario === undefined) {
       throw new Error(`Captured baseline references unknown scenario ${JSON.stringify(captured.scenarioId)}.`);
+    }
+    if (scenarioDigest(scenario) !== captured.inputDigest) {
+      throw new Error(`Inputs changed for ${captured.scenarioId}. Recapture before comparing.`);
     }
     const candidate = evaluate(scenario);
     const rules = expectedRulesByScenario[captured.scenarioId] ?? [];

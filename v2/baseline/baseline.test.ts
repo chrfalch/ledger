@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
@@ -27,6 +28,9 @@ test('captures deterministic v1 placement decisions across the fixture suite wit
   const first = capturePlacementSuite(V1_PLACEMENT_FIXTURES);
   const second = capturePlacementSuite(V1_PLACEMENT_FIXTURES);
 
+  // Pin the original decisions as well as the inputs. Two fresh runs alone miss v1 drift.
+  assert.equal(createHash('sha256').update(canonicalJson(first.captures)).digest('hex'),
+    'ccd57e560bab9cf58b46adc8cdee7d13f663136c3124c7c007b0e4464a12387f');
   assert.equal(first.baselineRevision, V1_BASELINE_REVISION);
   assert.equal(first.scenarioCount, V1_PLACEMENT_FIXTURES.length);
   assert.equal(canonicalJson(first.captures), canonicalJson(second.captures));
@@ -316,4 +320,14 @@ test('shadow placement comparator passes on parity, flags unexplained diffs, and
   const statusDiff = comparePlacement(localBaseline, noMachineBaseline);
   assert.equal(statusDiff.ok, false);
   assert.ok(statusDiff.divergences.some(({ field, classification }) => field === 'status' && classification === 'unexpected'));
+});
+
+test('shadow comparison refuses empty, duplicate, partial and modified fixture sets', () => {
+  const [one, two] = V1_PLACEMENT_FIXTURES;
+  const capture = capturePlacement(one);
+  const evaluate = () => capture.decision;
+  assert.throws(() => comparePlacementSuite([], [], evaluate), /nonempty/);
+  assert.throws(() => comparePlacementSuite([capture], [one, two], evaluate), /unique/);
+  assert.throws(() => comparePlacementSuite([capture, capture], [one, two], evaluate), /unique/);
+  assert.throws(() => comparePlacementSuite([capture], [{ ...one, thisHost: 'changed' }], evaluate), /Inputs changed/);
 });
