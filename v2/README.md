@@ -5,6 +5,34 @@ Keep implementation branches based on `feature/ledger-v2`. The integration
 PR stays in draft. The lab has no access to the installed CLI or task store
 through its API. Use synthetic inputs and a private temporary directory.
 
+## Try the planning canvas
+
+Run `npm run canvas:v2` from the repository root. Open the printed
+loopback URL. Each launch creates a fresh private temporary directory.
+To reopen the same schema 4 fixture, keep its directory and run
+`npm run canvas:v2 -- --fixture-dir /path/to/fixture`. Older schemas
+are rejected. Stop the process with Ctrl+C. Use synthetic tasks only.
+This server has no user authentication or production execution route.
+
+Rename the shared card in Canvas workshop, fold it, then switch to v2
+release planning. The title follows the task. Folding, position and
+bookmarks belong to each space. Removing a card preserves its task.
+
+Run `npm run smoke:v2` with Playwright Chromium installed. The first
+test simulates network faults. The second serves the built app on an
+ephemeral port and verifies the same disk fixture after a server restart.
+Both close their browsers and servers on exit.
+
+## 2026-12-16 · Integration checkpoint
+
+- F2 persists layout, ordered rows, promotion and cycle-checked task
+  dependencies. The first canvas exposes item and space edits. Row and
+  dependency controls are separate UI work.
+- B1 and R1 matched 14 synthetic placement cases. Account selection on
+  the target and admission under real contention still need R2 proof.
+- P1 exercises authenticated HTTP over loopback with restart and lost
+  replies. No live credentials, two-machine transport or restore proof.
+
 ## 2026-12-16 · First planning fixture
 
 Run `npm run test:v2`, `npm run typecheck:v2` and `npm run llp` from the
@@ -27,6 +55,3 @@ repository root. Use a Node build with built-in SQLite enabled.
   enforcement, replay under the same caller after a lost response, and
   pending-question behaviour on isolated machines before enabling launches.
   The capability survey sent no live launches or wakes.
-
-Next connect F2 placements and graph validation to transactional edits.
-Keep independent inbox and v1 comparison fixtures outside the planning DB.
