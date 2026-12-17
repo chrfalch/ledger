@@ -327,7 +327,7 @@ try {
   await parent.getByTitle('Fold', { exact: true }).click();
   await child.waitFor({ state: 'detached' });
   await page.reload();
-  await parent.getByText('1/1').waitFor();
+  await parent.getByText('0/1 verified').waitFor();
   assert.equal(await edge.count(), 0);
   assert.equal(await child.count(), 0);
   assert.equal(await parent.locator('.row').count(), 0);

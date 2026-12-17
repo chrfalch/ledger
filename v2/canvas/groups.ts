@@ -1,3 +1,4 @@
+import { displayStage } from '../core/parent-progress.js';
 import type { SpaceView, Position } from '../core/planning.js';
 import { width } from './layout.js';
 
@@ -5,7 +6,7 @@ type Entry = SpaceView['entries'][number];
 export type CardBox = { entry: Entry; position: Position; height: number };
 export const stages = ['Verified', 'Working', 'Review', 'Planned', 'Blocked', 'Ideas'];
 export function stage(entry: Entry) {
-  return stages.indexOf(entry.item.kind === 'idea' ? 'Ideas' : entry.updates?.[0]?.stage ?? 'Planned');
+  return stages.indexOf(entry.item.kind === 'idea' ? 'Ideas' : displayStage(entry) ?? 'Planned');
 }
 
 export function structure(cards: CardBox[]) {

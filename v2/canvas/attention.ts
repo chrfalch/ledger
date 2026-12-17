@@ -1,3 +1,4 @@
+import { displayStage } from '../core/parent-progress.js';
 import { useEffect, useRef, type RefObject } from 'react';
 import type { SpaceView } from '../core/planning.js';
 
@@ -28,7 +29,7 @@ export function useAttention(entries: Entries, cue: string | null | undefined,
     for (const e of entries) {
       const before = old.get(e.item.id);
       if (!before) changes.set(e.item.id, 1);
-      else if (before.updates?.[0]?.stage !== e.updates?.[0]?.stage) changes.set(e.item.id, 2);
+      else if (displayStage(before) !== displayStage(e)) changes.set(e.item.id, 2);
       else if (JSON.stringify({ ...before, placement: null }) !== JSON.stringify({ ...e, placement: null }))
         changes.set(e.item.id, 1);
     }

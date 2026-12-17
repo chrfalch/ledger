@@ -564,6 +564,33 @@ try {
     });
     await run(async store => {
       await page.setViewportSize({ width: 1280, height: 800 });
+      const spaceId = 'rollup';
+      store.apply({ action: 'create-space', operation: 'rollup-space', spaceId, title: 'Container progress' });
+      store.createAndPlace({ action: 'create', id: 'container', title: 'Parent', kind: 'task', operation: 'container' }, spaceId, 'place-container');
+      for (const id of ['left', 'right']) {
+        store.apply({ action: 'create-row', parentId: 'container', title: id, rowId: id, revision: 0, operation: 'row-' + id });
+        store.promoteAndPlace({ action: 'promote-row', parentId: 'container', rowId: id,
+          childId: id, revision: 1, operation: 'child-' + id }, spaceId, 'place-' + id);
+        store.report({ itemId: id, spaceId, revision: 0, agent: 'Test', stage: 'Verified', note: 'Checked' });
+      }
+      await button('Refresh').click();
+      await button('Container progress').click();
+      await button('Auto layout').click();
+      const parent = page.locator('[data-id="container"] .card');
+      await parent.getByText('2/2 verified').waitFor();
+      assert.equal(await parent.getAttribute('data-state'), 'verified');
+      await parent.getByTitle('Fold', { exact: true }).click();
+      await parent.getByTitle('Unfold', { exact: true }).waitFor();
+      await parent.getByText('2/2 verified').waitFor();
+      store.report({ itemId: 'left', spaceId, revision: 1, agent: 'Test', stage: 'Blocked', note: 'Reopened' });
+      await parent.getByText('1/2 verified').waitFor();
+      assert.equal(await parent.getAttribute('data-state'), 'blocked');
+      store.report({ itemId: 'left', spaceId, revision: 2, agent: 'Test', stage: 'Verified', note: 'Fixed' });
+      store.report({ itemId: 'container', spaceId, revision: 0, agent: 'Test', stage: 'Review', note: 'Parent approval pending' });
+      await page.locator('[data-id="container"] .state-review').getByText('2/2 verified').waitFor();
+    });
+    await run(async store => {
+      await page.setViewportSize({ width: 1280, height: 800 });
       const spaceId = 'nested';
       store.apply({ action: 'create-space', operation: 'nested-space', spaceId, title: 'Nested tasks' });
       store.createAndPlace({ action: 'create', id: 'group', title: 'Feature', kind: 'task', operation: 'group' }, spaceId, 'place-group');
@@ -576,7 +603,7 @@ try {
       await button('Nested tasks').click();
       await button('Auto layout').click();
       const frame = page.locator('.card.nest');
-      await frame.getByText('2 inside').waitFor();
+      await frame.getByText('0/2 verified').waitFor();
       await frame.getByRole('checkbox', { name: 'inline' }).waitFor();
       await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.arrange')?.disabled);
       const positions = () => store.view(spaceId)!.entries.map(e => e.placement.position!);

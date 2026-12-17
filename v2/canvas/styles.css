@@ -593,3 +593,9 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 
 .app[data-collapsed="true"] { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 .app nav[hidden] { display: none; }
+
+/* Keep the child count legible beside the compact state symbol. */
+.folded .chips:has(.child-progress) { max-width: 66%; gap: 3px; }
+.folded .child-progress { flex-shrink: 0; }
+.folded .child-progress ~ .report { padding-inline: 4px; }
+.folded .child-progress ~ .report .chip-text { display: none; }

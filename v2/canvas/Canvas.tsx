@@ -1,3 +1,4 @@
+import { displayStage } from '../core/parent-progress';
 import {
   Background, BaseEdge, getBezierPath, Handle, MarkerType, Position as Side, ReactFlow,
   useReactFlow, useUpdateNodeInternals, useViewport, type Edge, type EdgeProps, type Node, type NodeProps,
@@ -26,9 +27,10 @@ export const cardStates = ['idea', 'planned', 'working', 'review', 'blocked', 'v
 type CardState = typeof cardStates[number];
 export type StateFilter = readonly CardState[];
 
-export function cardState({ item, updates }: Entry): CardState {
-  if (item.kind === 'idea') return 'idea';
-  return updates?.[0] ? stageState[updates[0].stage] : 'planned';
+export function cardState(entry: Entry): CardState {
+  if (entry.item.kind === 'idea') return 'idea';
+  const stage = displayStage(entry);
+  return stage ? stageState[stage] : 'planned';
 }
 
 const stageState: Record<NonNullable<Entry['updates']>[number]['stage'], CardState> = {
@@ -76,9 +78,14 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const { item, placement, open, save, busy, rows = [] } = data;
   const { bookmarked } = placement;
   const folded = !data.focused && (placement.folded || !!data.autoFolded);
-  const latest = data.updates?.[0];
-  const done = rows.filter(row => row.completed).length;
-  const allChecked = rows.length > 0 && done === rows.length;
+  const progress = data.childrenProgress;
+  const count = progress && `${progress.verified}/${progress.total} verified`;
+  const latest = data.updates?.[0] ?? (progress?.inherited && {
+    stage: progress.inherited, agent: 'Children', note: count,
+  });
+  const checklist = rows.filter(row => !row.promoted);
+  const done = checklist.filter(row => row.completed).length;
+  const allChecked = checklist.length > 0 && done === checklist.length;
   const needs = data.dependencyIds?.length ?? 0;
   const state = cardState(data);
   const bookmark = bookmarked ? 'Remove bookmark' : 'Bookmark';
@@ -88,10 +95,11 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
     item.title,
     latest ? `${latest.stage} (${latest.agent})` : item.kind === 'idea' ? 'Idea' : 'Task',
   ];
-  if (rows.length > 0) summaryParts.push(`${done} of ${rows.length} subtasks checked`);
+  if (count) summaryParts.push(count);
+  if (checklist.length) summaryParts.push(`${done} of ${checklist.length} subtasks checked`);
   if (needs > 0) summaryParts.push(`${needs} ${needs === 1 ? 'prerequisite' : 'prerequisites'}`);
   const cardLabel = summaryParts.join(' · ');
-  const showProgress = !data.group && rows.length > 0 && (!folded || !latest);
+  const showProgress = !data.group && checklist.length > 0 && (!folded || (!latest && !progress));
   const showNeeds = needs > 0 && (!folded || (!latest && rows.length === 0));
   return (
     <article className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
@@ -116,10 +124,12 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         {!folded && !data.group && <code>{item.id}</code>}
         <strong>{item.title}</strong>
         <span className="chips">
-          {data.group && <span className="chip progress">{data.group} inside</span>}
+          {progress && <span className="chip progress child-progress" title={count}>
+            {count}
+          </span>}
           {showProgress && <span className={`chip progress${allChecked ? ' all-checked' : ''}`}
-            title={`${done} of ${rows.length} subtasks checked (checklist)`}>
-            {done}/{rows.length}{!folded && !latest ? ' checked' : <span className="sr-only"> subtasks checked</span>}
+            title={`${done} of ${checklist.length} subtasks checked (checklist)`}>
+            {done}/{checklist.length}{!folded && !latest ? ' checked' : <span className="sr-only"> subtasks checked</span>}
           </span>}
           {showNeeds && <span className="chip needs"
             title={prereqNames ? `Waits for: ${prereqNames}` : `${needs} ${needs === 1 ? 'prerequisite' : 'prerequisites'}`}>
@@ -127,7 +137,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
               <><span aria-hidden="true">↳</span>{needs}<span className="sr-only"> {needs === 1 ? 'prerequisite' : 'prerequisites'}</span></>}
           </span>}
           {latest && <span className={'chip report ' + latest.stage} title={`${latest.stage} · ${latest.agent}: ${latest.note}`}>
-            <span className="chip-text">{latest.stage}{!folded && ' · ' + latest.agent}</span>
+            <span className="chip-text">{latest.stage}{!folded && !progress?.inherited && ' · ' + latest.agent}</span>
           </span>}
           {!latest && !folded && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
         </span>

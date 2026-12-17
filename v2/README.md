@@ -143,6 +143,11 @@ the original placements without writing any layout changes.
 Root cards and frames form vertical sections in this order — Verified, Working,
 Review, Planned, Blocked, Ideas. Checklist counts do not set the stage.
 Parents with 2–30 visible children group them inside a collapsible frame.
+The verification count covers direct children even when folded or filtered.
+A parent with only promoted rows, no requirements and no report of its own
+inherits its children's display state. All children must be placed in the
+space and verified for it to turn green. Reopening a child updates the
+parent. This display rule never records a report or releases dependencies.
 Layout works from inner frames outward. External dependencies attach to
 the frame border. Drag a header to move its visible branch together.
 Frames are inferred from saved positions. Moving a child outside the

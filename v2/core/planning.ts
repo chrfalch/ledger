@@ -1,3 +1,4 @@
+import { parentProgress } from './parent-progress.js';
 import { report, recent, type Report, type Update } from './progress.js';
 import { requirements } from './requirements.js';
 import { createHash } from 'node:crypto';
@@ -28,6 +29,7 @@ export type Dependency = DependencyEdge & { revision: number; removed?: never };
 export type RemovedDependency = DependencyEdge & { revision: number; removed: true };
 type SpaceEntry = {
   updates?: Update[];
+  childrenProgress?: { verified: number; total: number; inherited?: Update['stage'] };
   item: Item;
   placement: Placement;
   rows?: InlineRow[];
@@ -695,7 +697,9 @@ export class PlanningStore {
     }
     const view = { space, entries: [...entries.values()] };
     const visible = visibleTaskIds(view.entries);
-    for (const [id, updates] of recent(this.#db, spaceId, visible)) entries.get(id)!.updates = updates;
+    const reports = recent(this.#db, spaceId, new Set(entries.keys()));
+    parentProgress(view.entries, reports, visible);
+    for (const [id, updates] of reports) if (visible.has(id)) entries.get(id)!.updates = updates;
     for (const [id, json] of dependencies) {
       if (!visible.has(id)) continue;
       const entry = entries.get(id)!;
