@@ -584,7 +584,7 @@ try {
       await frame.getByRole('checkbox', { name: 'inline' }).waitFor();
       assert.equal(await titleSize(), originalSize);
       const headingSize = await frame.locator('.stage-heading').evaluate(el => parseFloat(getComputedStyle(el).fontSize));
-      assert.ok(headingSize < parseFloat(originalSize), 'Section headers stay smaller than card titles at low zoom');
+      assert.ok(headingSize > parseFloat(originalSize) && headingSize <= 24, 'Distant headings get a bounded boost');
       assert.deepEqual(positions(), after);
     });
     assert.equal(staleViews, 1);
