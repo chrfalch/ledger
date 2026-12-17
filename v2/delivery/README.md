@@ -30,6 +30,27 @@ It checks child inclusion after a squash, binds operator consent to a dry
 run and tests both Keep and Retire. A returning owner resumes interrupted
 cleanup and the parent reconciles child reports before archival.
 
-All retirement state, including the owner journal, lives in memory.
-The tests interrupt individual steps within one process. They neither
-prove recovery across process loss nor remove real worktrees or branches.
+The owner journal defaults to in-memory SQLite. Pass a dedicated disk
+connection to reopen it after interruption. Tests reconstruct the owner
+after archiving, removing a worktree, deleting a branch or losing an
+acknowledgement. The hub and Git state remain synthetic and in memory.
+The tests do not cover a machine crash between an effect and its checkpoint.
+
+## Execution filter trial
+
+[Draft #370](https://github.com/chrfalch/ledger/pull/370) combined source
+matching from M5-2 and controls on M5-1. T3 dispatched both agents. The
+parent transferred the matching code from the reply, integrated both
+commits, ran typechecking, three matching tests and Chromium smoke tests
+on an export of `98efa0d`, then opened the draft against the v2 branch.
+
+The parent sent its diff and test log over SSH to temporary storage on
+M5-2, checked both hashes, retrieved both files and removed the remote
+copy. The files passed checksum verification after removal and the local
+evidence store returned both after reopening. This is a transfer check.
+Both SQLite copies remained on M5-1 and both machines stayed online.
+
+No operator intervention was requested between dispatch and draft creation.
+Manual source transfer and board reporting were still required. The run
+did not exercise automatic publication, independent worker attestation or
+a matched v1 comparison.

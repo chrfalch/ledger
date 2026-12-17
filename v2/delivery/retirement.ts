@@ -4,6 +4,7 @@
 // @ref LLP 0011#work-breakdown
 
 import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 
 export type TaskRole = 'child' | 'parent';
 export type RetirementChoice = 'retire' | 'keep';
@@ -684,13 +685,34 @@ export class RetirementHub {
 // Synthetic worker owner with offline transitions, effect journaling, crash resume and lost-reply replay.
 export class RetirementOwnerNode {
   #online = true;
-  readonly #journals = new Map<string, LocalEffectJournal>();
+  readonly #db: DatabaseSync;
   readonly #clockMs: () => number;
 
-  constructor(readonly ownerId: string, nowMs?: () => number) { this.#clockMs = nowMs ?? (() => 1_700_000_000_000); }
+  // Supply a dedicated, caller-owned fixture connection to survive owner restarts.
+  constructor(readonly ownerId: string, nowMs?: () => number, db = new DatabaseSync(':memory:')) {
+    this.#clockMs = nowMs ?? (() => 1_700_000_000_000);
+    this.#db = db;
+    db.exec(`PRAGMA synchronous = FULL;
+      CREATE TABLE IF NOT EXISTS retirement_journal (
+        owner TEXT NOT NULL, operation TEXT NOT NULL, entry TEXT NOT NULL,
+        PRIMARY KEY (owner, operation)
+      ) STRICT`);
+  }
+
+  #checkpoint(j: LocalEffectJournal) {
+    this.#db.prepare(`INSERT INTO retirement_journal (owner, operation, entry) VALUES (?, ?, ?)
+      ON CONFLICT(owner, operation) DO UPDATE SET entry = excluded.entry`)
+      .run(this.ownerId, j.operationId, JSON.stringify(j));
+  }
+
+  getJournal(operationId: string): LocalEffectJournal | null {
+    const row = this.#db.prepare('SELECT entry FROM retirement_journal WHERE owner = ? AND operation = ?')
+      .get(this.ownerId, operationId);
+    return row ? JSON.parse(String(row.entry)) : null;
+  }
+
   get online() { return this.#online; }
   setOnline(hub: RetirementHub, online: boolean) { this.#online = online; hub.setOwnerPresence(this.ownerId, online); }
-  getJournal(operationId: string) { const j = this.#journals.get(operationId); return j ? { ...j } : null; }
 
   runDryRun(hub: RetirementHub, runId: string, taskId: string) {
     if (!this.#online) return { ok: false as const, reason: 'owner-offline' };
@@ -707,13 +729,13 @@ export class RetirementOwnerNode {
     if (!rep.ok) return { ok: false, status: 'blocked', reason: rep.reason };
 
     const operationId = `retire:${runId}:${taskId}:r${auth.decision.planRevision}`;
-    const journal = this.#journals.get(operationId) ?? {
+    const journal = this.getJournal(operationId) ?? {
       operationId, runId, taskId, ownerId: this.ownerId, ownerGeneration: snap.ownerGeneration,
       planRevision: auth.decision.planRevision, branchRef: auth.task.branchRef,
       expectedBranchTip: auth.decision.expectedBranchTip!, worktreePath: auth.task.worktreePath,
       report, archived: null, worktreeRemoved: false, branchDeleted: false, hubAcknowledged: false,
     };
-    this.#journals.set(operationId, journal);
+    this.#checkpoint(journal);
     return this.#continueJournaledRetirement(hub, journal, auth.task, auth.confirmedMerge, faults);
   }
 
@@ -728,8 +750,10 @@ export class RetirementOwnerNode {
     }
 
     const resumedRetirements: ExecutionStepResult[] = [];
-    for (const j of this.#journals.values()) {
-      if (j.hubAcknowledged) continue;
+    const pending = this.#db.prepare(`SELECT entry FROM retirement_journal
+      WHERE owner = ? AND json_extract(entry, '$.hubAcknowledged') = 0`).all(this.ownerId);
+    for (const row of pending) {
+      const j: LocalEffectJournal = JSON.parse(String(row.entry));
       const snap = hub.getTaskSnapshot(j.runId, j.taskId);
       if (snap.ownerId !== this.ownerId || snap.ownerGeneration !== j.ownerGeneration || snap.cleanupState === 'kept') continue;
       resumedRetirements.push(this.#resumeJournal(hub, j));
@@ -750,12 +774,9 @@ export class RetirementOwnerNode {
   #resumeJournal(hub: RetirementHub, j: LocalEffectJournal): ExecutionStepResult {
     if (j.archived && j.worktreeRemoved && j.branchDeleted) return this.#sendAck(hub, j);
     const auth = hub.verifyExecutionAuthorisation({ runId: j.runId, taskId: j.taskId, ownerId: this.ownerId, ownerGeneration: j.ownerGeneration });
-    if (!auth.ok) {
-      if (j.archived && j.branchDeleted && auth.reason === 'branch-missing') {
-        if (!j.worktreeRemoved) { hub.repo.removeWorktree(j.worktreePath); j.worktreeRemoved = true; }
-        return this.#sendAck(hub, j);
-      }
-      return { ok: false, status: 'blocked', reason: auth.reason, operationId: j.operationId };
+    if (!auth.ok) return { ok: false, status: 'blocked', reason: auth.reason, operationId: j.operationId };
+    if (auth.decision.planRevision !== j.planRevision) {
+      return { ok: false, status: 'blocked', reason: 'stale-dry-run-plan', operationId: j.operationId };
     }
     return this.#continueJournaledRetirement(hub, j, auth.task, auth.confirmedMerge);
   }
@@ -775,18 +796,21 @@ export class RetirementOwnerNode {
         archivedAtMs: this.#clockMs(),
       });
       j.archived = { archiveRevision: m.archiveRevision, archiveDigest: m.archiveDigest };
+      this.#checkpoint(j);
       if (faults?.failAfterStep === 'archive-evidence') return { ok: false, status: 'interrupted', reason: 'interrupted-after-archive-evidence', operationId: j.operationId };
     }
     if (!j.worktreeRemoved) {
       if (hub.repo.getWorktree(j.worktreePath)?.dirty) return { ok: false, status: 'blocked', reason: 'dirty-worktree', operationId: j.operationId };
       hub.repo.removeWorktree(j.worktreePath);
       j.worktreeRemoved = true;
+      this.#checkpoint(j);
       if (faults?.failAfterStep === 'remove-worktree') return { ok: false, status: 'interrupted', reason: 'interrupted-after-remove-worktree', operationId: j.operationId };
     }
     if (!j.branchDeleted) {
       const del = hub.repo.deleteBranchIfTipEquals(j.branchRef, j.expectedBranchTip);
       if (!del.ok) return { ok: false, status: 'blocked', reason: del.reason, operationId: j.operationId };
       j.branchDeleted = true;
+      this.#checkpoint(j);
       if (faults?.failAfterStep === 'delete-branch') return { ok: false, status: 'interrupted', reason: 'interrupted-after-delete-branch', operationId: j.operationId };
     }
     return this.#sendAck(hub, j, faults?.dropHubAckReply);
@@ -801,6 +825,7 @@ export class RetirementOwnerNode {
     if (!ack.ok) return { ok: false, status: 'blocked', reason: ack.reason, operationId: j.operationId };
     if (dropReply) return { ok: false, status: 'ack-reply-lost', reason: 'hub-ack-reply-lost', operationId: j.operationId };
     j.hubAcknowledged = true;
+    this.#checkpoint(j);
     return { ok: true, status: 'retired', operationId: j.operationId, archiveRevision: ack.archiveRevision, archiveDigest: ack.archiveDigest, replayed: ack.replayed };
   }
 }

@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import {
   RetirementHub,
@@ -29,7 +33,7 @@ function failReason(res: { readonly ok: true } | { readonly ok: false; readonly 
   return res.reason;
 }
 
-function makeFixture() {
+function makeFixture(child1Db?: DatabaseSync) {
   let now = 1_700_000_000_000;
   const tick = () => (now += 1000);
   const repo = new SyntheticGitRepo('repo-disposable-1');
@@ -39,7 +43,7 @@ function makeFixture() {
   archiveStore.grantReaderAccess('reader-device-2');
 
   const parentOwner = new RetirementOwnerNode('owner-a', tick);
-  const child1Owner = new RetirementOwnerNode('owner-b', tick);
+  const child1Owner = new RetirementOwnerNode('owner-b', tick, child1Db);
   const child2Owner = new RetirementOwnerNode('owner-c', tick);
 
   const evParent = archiveStore.putEvidence({ artifactId: 'ev-parent', runId: 'run-d2a', taskId: 'parent-1', combinedDiff: '+parent combined diff', testSummary: 'all passed' });
@@ -336,6 +340,18 @@ test('recovery edge cases: ownership transfer invalidates prior approval, mid-cr
   assert.equal(failReason(blocked.resumedRetirements[0]), 'dirty-worktree');
   assert.equal(repo.branchDeleteCount, 0);
 
+  // A new approval cannot authorise the interrupted operation from an older plan.
+  repo.getWorktree('/synthetic/wt/child-1')!.dirty = false;
+  const newer = ownerD.runDryRun(hub, 'run-d2a', 'child-1');
+  assert.ok(newer.ok);
+  assert.ok(hub.recordDecision({
+    requestId: 'c1-d3', interface: 'browser', actor: OP, runId: 'run-d2a', taskId: 'child-1',
+    dryRunPlanId: newer.plan.dryRunPlanId, planRevision: newer.plan.planRevision, choice: 'retire',
+  }).ok);
+  assert.equal(failReason(ownerD.reconcile(hub).resumedRetirements[0]), 'stale-dry-run-plan');
+  assert.equal(repo.worktreeRemoveCount, 0);
+  assert.equal(repo.branchDeleteCount, 0);
+
   repo.getWorktree('/synthetic/wt/child-2')!.dirty = true;
   const dry2 = child2Owner.runDryRun(hub, 'run-d2a', 'child-2');
   if (!dry2.ok) assert.fail('dry2');
@@ -345,9 +361,18 @@ test('recovery edge cases: ownership transfer invalidates prior approval, mid-cr
   assert.equal(repo.getBranchTip('refs/heads/feat/child-2'), CHILD2_SHA);
 });
 
-for (const failAfterStep of ['remove-worktree', 'delete-branch'] as const) {
-  test(`reconcile after ${failAfterStep} performs each removal exactly once`, () => {
-    const { repo, hub, child1Owner, confirmedMerge } = makeFixture();
+for (const step of ['archive-evidence', 'remove-worktree', 'delete-branch', 'lost-ack'] as const) {
+  test(`reopening the owner after ${step} resumes only unfinished retirement steps`, t => {
+    const dir = mkdtempSync(join(tmpdir(), 'retirement-'));
+    const file = join(dir, 'owner.sqlite');
+    let db = new DatabaseSync(file);
+    t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+    function reopen() {
+      db.close();
+      db = new DatabaseSync(file);
+      return new RetirementOwnerNode('owner-b', undefined, db);
+    }
+    const { repo, hub, child1Owner, confirmedMerge } = makeFixture(db);
     hub.recordConfirmedMerge(confirmedMerge);
     child1Owner.reconcile(hub);
     const dry = child1Owner.runDryRun(hub, 'run-d2a', 'child-1');
@@ -357,12 +382,25 @@ for (const failAfterStep of ['remove-worktree', 'delete-branch'] as const) {
       dryRunPlanId: dry.plan.dryRunPlanId, planRevision: dry.plan.planRevision, choice: 'retire',
     }).ok);
     const result = child1Owner.executeApprovedRetirement(
-      hub, 'run-d2a', 'child-1', summaryReport('child-1'), { failAfterStep },
+      hub, 'run-d2a', 'child-1', summaryReport('child-1'),
+      step === 'lost-ack' ? { dropHubAckReply: true } : { failAfterStep: step },
     );
-    assert.equal(result.status, 'interrupted');
-    assert.equal(repo.branchDeleteCount, failAfterStep === 'delete-branch' ? 1 : 0);
-    assert.ok(child1Owner.reconcile(hub).resumedRetirements[0]?.ok);
-    child1Owner.reconcile(hub);
+    assert.equal(result.status, step === 'lost-ack' ? 'ack-reply-lost' : 'interrupted');
+    assert.ok(result.operationId);
+    const owner = reopen();
+    const journal = owner.getJournal(result.operationId);
+    assert.ok(journal?.archived);
+    assert.equal(journal.worktreeRemoved, step !== 'archive-evidence');
+    assert.equal(journal.branchDeleted, step === 'delete-branch' || step === 'lost-ack');
+    assert.equal(journal.hubAcknowledged, false);
+    assert.equal(repo.worktreeRemoveCount, Number(journal.worktreeRemoved));
+    assert.equal(repo.branchDeleteCount, Number(journal.branchDeleted));
+    assert.deepEqual(owner.reconcile(hub).resumedRetirements, [{
+      ok: true, status: 'retired', operationId: result.operationId, ...journal.archived, replayed: step === 'lost-ack',
+    }]);
+    const finished = reopen();
+    assert.equal(finished.getJournal(result.operationId)?.hubAcknowledged, true);
+    assert.deepEqual(finished.reconcile(hub).resumedRetirements, []);
     assert.equal(hub.getTaskSnapshot('run-d2a', 'child-1').cleanupState, 'retired');
     assert.equal(repo.worktreeRemoveCount, 1);
     assert.equal(repo.branchDeleteCount, 1);
