@@ -1,15 +1,28 @@
 import { useEffect, useState } from 'react';
 import { loadExecution } from './api';
+import { filterExecution } from './execution-filter';
 import type { Timeline } from '../lab/timeline.js';
 import { threadUrl } from '../../web/src/threadlink';
 import './execution.css';
 
+const SOURCES = [
+  { value: 'all', label: 'All sources' },
+  { value: 'parent', label: 'Parent' },
+  { value: 'worker', label: 'Worker' },
+  { value: 'operator', label: 'Operator' },
+  { value: 'ledger', label: 'Ledger' },
+] as const;
+
+type SourceFilter = (typeof SOURCES)[number]['value'];
+
 export function Execution({ spaceId, itemId, parent, visit }: {
   spaceId: string; itemId: string; parent?: { id: string; title: string }; visit: (id: string) => void;
 }) {
+  const [source, setSource] = useState<SourceFilter>('all');
   const [machine, setMachine] = useState<{ sequence: number; role: 'parent' | 'worker' }>();
   const [timeline, setTimeline] = useState<Timeline | null>(null);
   const [failed, setFailed] = useState(false);
+
   useEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
@@ -32,6 +45,8 @@ export function Execution({ spaceId, itemId, parent, visit }: {
   if (failed) return <small>Execution history unavailable. Retrying…</small>;
   if (!timeline) return null;
   const { events, context } = timeline;
+  const visible = filterExecution(events, source);
+  const selectedSource = SOURCES.find(option => option.value === source) ?? SOURCES[0];
   const link = context?.thread && threadUrl({ thread: context.thread, environment: context.worker });
   const actor = (sequence: number, role: 'parent' | 'worker') => context ?
     <button type="button" aria-expanded={machine?.sequence === sequence && machine.role === role}
@@ -57,7 +72,22 @@ export function Execution({ spaceId, itemId, parent, visit }: {
         {context.thread && <div>Worker thread <code>{context.thread}</code></div>}
       </>}
     </details>
-    <ol>{events.map(event => {
+    <div className="execution-filter">
+      <select
+        aria-label="Execution source"
+        value={source}
+        onChange={event => {
+          setSource(event.target.value as SourceFilter);
+          setMachine(undefined);
+        }}
+      >
+        {SOURCES.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+      <span className="execution-count" aria-live="polite" aria-atomic="true">
+        Showing {visible.length} of {events.length} {events.length === 1 ? 'event' : 'events'}
+      </span>
+    </div>
+    {visible.length ? <ol>{visible.map(event => {
       const date = new Date(event.at);
       return <li key={event.sequence}>
         <time dateTime={date.toISOString()} title={date.toLocaleString()}>{date.toLocaleTimeString([], { hour12: false })}</time>
@@ -77,6 +107,11 @@ export function Execution({ spaceId, itemId, parent, visit }: {
           {event.publicNote && <div>{event.publicNote}</div>}
         </div>
       </li>;
-    })}</ol>
+    })}</ol> : <div className="execution-empty">
+      <p role="status">
+        {source === 'all' ? 'No execution events yet.' : `No ${selectedSource.label.toLowerCase()} events in this run.`}
+      </p>
+      {source !== 'all' && <button type="button" onClick={() => { setSource('all'); setMachine(undefined); }}>Show all</button>}
+    </div>}
   </details>;
 }
