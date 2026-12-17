@@ -260,11 +260,6 @@ try {
       assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
       await page.getByRole('button', { name: /Theme: Dark/ }).click();
       await button('Auto layout').click();
-      await button('Undo layout').click();
-      await button('Undo layout').waitFor({ state: 'detached' });
-      assert.deepEqual(placements().map(p => p.position), before.map(p => p.position));
-      await button('Auto layout').click();
-      await button('Undo layout').waitFor();
       await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.arrange')?.disabled);
       await dependency.locator('.react-flow__edge-path').waitFor({ state: 'attached' });
       assert.match((await dependency.locator('.react-flow__edge-path').getAttribute('d'))!, /C/);
@@ -303,7 +298,6 @@ try {
         assert.equal(position.x % 320, 0);
         assert.equal(position.y % 20, 0);
       }
-      await button('Undo layout').waitFor();
       await page.locator('.react-flow__node.draggable').first().waitFor();
       const path = dependency.locator('.react-flow__edge-path');
       const original = await path.getAttribute('d');
@@ -639,7 +633,8 @@ try {
       await button('Refresh').click();
       await button('Wrap test').click();
       await button('Auto layout').click();
-      await button('Undo layout').waitFor();
+      await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
+      assert.equal(await button('Undo layout').count(), 0);
       const outline = await page.locator('.stage-heading').evaluate(el => {
         const style = getComputedStyle(el, '::after');
         return [style.borderTopStyle, style.borderRadius, style.backgroundColor];
@@ -648,14 +643,38 @@ try {
       const snapshot = store.view(spaceId);
       const columns = () => new Set(Array.from(document.querySelectorAll('.react-flow__node'),
         n => Math.round(n.getBoundingClientRect().left))).size;
-      await page.waitForFunction(columns);
+      const positions = () => page.locator('.react-flow__node').evaluateAll(nodes =>
+        nodes.map(n => [n.getAttribute('data-id'), (n as HTMLElement).style.transform]));
+      const initial = await positions();
+      const beforeZoom = await page.locator('.zoom output').innerText();
       for (let i = 0; i < 4; i++) await button('Zoom out').click();
-      await page.waitForFunction(() => new Set(Array.from(document.querySelectorAll('.react-flow__node'),
-        n => Math.round(n.getBoundingClientRect().left))).size > 5);
+      await page.waitForTimeout(500);
+      assert.notEqual(await page.locator('.zoom output').innerText(), beforeZoom);
+      assert.deepEqual(await positions(), initial);
+      const viewParam = () => new URLSearchParams(location.hash.split('?')[1]).get('view');
+      const savedCamera = await page.evaluate(viewParam);
+      assert.ok(savedCamera);
+      await page.reload();
+      await page.locator('.zoom output').waitFor();
+      await page.waitForTimeout(350);
+      assert.equal(await page.evaluate(viewParam), savedCamera);
       await page.setViewportSize({ width: 760, height: 800 });
-      await page.waitForFunction(() => new Set(Array.from(document.querySelectorAll('.react-flow__node'),
-        n => Math.round(n.getBoundingClientRect().left))).size <= 4);
+      await page.waitForTimeout(350);
+      assert.deepEqual(await positions(), initial);
+      await page.setViewportSize({ width: 1280, height: 800 });
       assert.deepEqual(store.view(spaceId), snapshot);
+      await button('Auto layout').click();
+      await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
+      assert.ok(await page.evaluate(columns) > 5);
+      await button('Task state: All states').click();
+      await page.getByRole('checkbox', { name: 'Verified' }).uncheck();
+      await page.keyboard.press('Escape');
+      await page.waitForURL(url => url.hash.includes('states='));
+      await page.reload();
+      await button('Task state: Except Verified').waitFor();
+      await page.goBack();
+      await button('Task state: All states').waitFor();
+
     });
     await run(async store => {
       await page.setViewportSize({ width: 1280, height: 800 });
@@ -782,7 +801,11 @@ try {
       await linkedTitle.waitFor();
       assert.equal(await linkedTitle.inputValue(), 'second');
       await button('Close').click();
-      await page.waitForURL('**/#nested');
+      await page.waitForURL(url => url.hash.startsWith('#nested?') && !url.hash.includes('task='));
+      await page.goBack();
+      await linkedTitle.waitFor();
+      await page.goForward();
+      await linkedTitle.waitFor({ state: 'detached' });
       await page.goto(new URL('/#nested?task=missing', link).href);
       await page.getByText('This task is unavailable in the linked space.').waitFor();
       assert.deepEqual(positions(), after);
@@ -809,8 +832,10 @@ try {
           Math.max(...cards.map(c => c.bottom)) > board.bottom && cards[0].width > 150;
       });
       await checkWidth();
-      await button('Undo layout').waitFor();
+      await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
+      assert.equal(await button('Undo layout').count(), 0);
       await page.reload();
+      await ready();
       await checkWidth();
       await button('Fit to view').click();
       await page.waitForFunction(() => {

@@ -156,10 +156,16 @@ New children in a single-level group can trigger a temporary reflow.
 The canvas also shifts overlapping rows for display without writing the
 adjusted positions back on load. Choose **Auto layout** again to regroup. The grid width depends on the available area
 and card sizes. Positions save together across devices. Cards stay draggable.
-Use **Undo layout** before moving a changed card or leaving the view.
-Resizing never rearranges the board. Choose **Auto layout** again to
+Zooming or resizing never rearranges the board. Choose **Auto layout** again to
 recalculate or **Fit to view** to adjust zoom only. Scroll horizontally to pan and vertically to zoom. Use the theme
 switch beside Ledger to cycle through System, Light and Dark.
+
+Copy the address bar URL to share the current space, camera (pan and zoom),
+state filters, sidebar, related-task focus and open task or drawer. Back and
+Forward revisit those views. Camera movements replace the current history
+entry so that a wheel gesture does not add dozens of steps. The URL points
+to live data. It carries neither a snapshot of the cards nor editing drafts.
+The shorter `#SPACE?task=ITEM` links still work.
 
 Zooming keeps card details and inline rows visible. Fold cards to hide their
 details. Links follow smooth curves and fade behind parent containers.

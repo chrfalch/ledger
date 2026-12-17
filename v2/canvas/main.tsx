@@ -1,3 +1,5 @@
+import { cameraValue, readRoute } from './navigation';
+import type { Viewport } from '@xyflow/react';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { FixtureCommand } from '../server/commands.js';
@@ -120,12 +122,29 @@ function App() {
     open(id);
   }
 
-  async function refresh(id?: string, focus?: string, keepDetails?: string, linked?: string) {
+  const [restored, setRestored] = useState<{ epoch: number; camera?: Viewport }>({ epoch: 0 });
+  const navigating = useRef(false);
+  const currentHash = useRef('');
+  const dirty = useRef(false);
+  useEffect(() => { dirty.current = false; }, [panel]);
+  function recordCamera(camera: Viewport) {
+    if (navigating.current || location.hash !== currentHash.current || !space) return;
+    const { params } = readRoute();
+    params.set('view', cameraValue(camera));
+    const hash = '#' + space.id + '?' + params;
+    if (hash !== currentHash.current) {
+      history.replaceState(null, '', hash);
+      currentHash.current = hash;
+    }
+  }
+
+  async function refresh(id?: string, focus?: string, keepDetails?: string, linked?: string, route?: ReturnType<typeof readRoute>) {
     if (drawerOpen) setPanel(undefined);
     setBusy(true);
     setProblem(undefined);
     try {
       const snapshot = await load(linked === undefined ? id : undefined);
+      if (route && route.space !== readRoute().space) return;
       if (linked !== undefined) {
         if (snapshot.view && snapshot.view.space.id === id && snapshot.view.entries.some(e => e.item.id === linked)) {
           open(linked);
@@ -143,35 +162,71 @@ function App() {
         setFocusId(focus);
       }
       if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
+      if (route) {
+        const params = route.params;
+        const states = params.get('states')?.split(',');
+        setFilter(states && (states[0] === '' || states.some(v => cardStates.some(s => s === v)))
+          ? cardStates.filter(s => states.includes(s)) : cardStates);
+        const target = params.get('related');
+        setRelated(snapshot.view?.entries.find(e => e.item.id === target)?.item.id);
+        if (params.has('sidebar')) setCollapsed(params.get('sidebar') === 'closed');
+        const drawer = params.get('panel');
+        if (!linked && (drawer === 'machines' || drawer === 'activity')) setPanel({ type: drawer });
+        setFocusId(keepDetails);
+        setRestored(prev => ({ epoch: prev.epoch + 1, camera: route.camera }));
+      } else if (focus || snapshot.view?.space.id !== space?.id) {
+        setRestored(prev => ({ epoch: prev.epoch }));
+      }
     } catch (error) {
-      setProblem({ message: `Could not load the canvas. ${describe(error)}`, retry: () => refresh(id, focus, keepDetails, linked) });
+      setProblem({ message: `Could not load the canvas. ${describe(error)}`, retry: () => refresh(id, focus, keepDetails, linked, route) });
     } finally {
       setBusy(false);
     }
   }
 
   function followLink() {
-    const [id, query] = location.hash.slice(1).split('?');
-    const linked = new URLSearchParams(query).get('task') ?? undefined;
-    void refresh(linked === undefined ? undefined : id, undefined, undefined, linked);
+    const route = readRoute();
+    navigating.current = true;
+    const linked = route.params.get('task') ?? undefined;
+    void refresh(linked === undefined ? undefined : route.space, undefined, undefined, linked, route);
   }
 
   useEffect(() => { followLink(); }, []);
   const detailId = panel?.type === 'details' ? selected?.item.id : undefined;
+  const drawer = drawerOpen ? panel.type : undefined;
   useEffect(() => {
     if (!space) return;
-    const hash = '#' + space.id + (detailId ? '?' + new URLSearchParams({ task: detailId }) : '');
-    history.replaceState(null, '', hash);
+    const restoring = navigating.current;
+    navigating.current = false;
+    const old = readRoute();
+    const params = new URLSearchParams();
+    if (detailId) params.set('task', detailId);
+    if (filter.length !== cardStates.length) params.set('states', filter.join(','));
+    if (related) params.set('related', related);
+    if (drawer) params.set('panel', drawer);
+    params.set('sidebar', collapsed ? 'closed' : 'open');
+    const sameGraph = old.space === space.id && old.params.get('states') === params.get('states')
+      && old.params.get('related') === params.get('related');
+    if (sameGraph && old.camera) params.set('view', cameraValue(old.camera));
+    const hash = '#' + space.id + '?' + params;
+    if (location.hash !== hash) {
+      if (restoring || !currentHash.current) history.replaceState(null, '', hash);
+      else history.pushState(null, '', hash);
+    }
+    currentHash.current = hash;
+  }, [space?.id, detailId, filter, collapsed, related, drawer, restored.epoch]);
+
+  useEffect(() => {
     function navigate() {
-      // Never discard an in-progress edit for a fragment navigation.
-      if (panel || busy || gesturing) {
-        history.replaceState(null, '', hash);
+      if (location.hash === currentHash.current) return;
+      if (busy || gesturing || dirty.current || (panel && !drawerOpen && panel.type !== 'details')) {
+        history.replaceState(null, '', currentHash.current);
         setProblem({ message: 'Finish the current action or close the panel before following a task link.' });
       } else followLink();
     }
     window.addEventListener('hashchange', navigate);
     return () => window.removeEventListener('hashchange', navigate);
-  }, [space?.id, detailId, panel, busy, gesturing]);
+  }, [panel, busy, gesturing, drawerOpen, space?.id]);
 
   useEffect(() => {
     if (disabled || (panel && panel.type !== 'details') || gesturing) return;
@@ -262,7 +317,7 @@ function App() {
   </div> : hidden && <p role="status">{hidden}</p>;
 
   return (
-    <div className="app" data-collapsed={collapsed} aria-busy={busy}>
+    <div onInputCapture={event => { if ((event.target as Element).closest('dialog')) dirty.current = true; }} className="app" data-collapsed={collapsed} aria-busy={busy}>
       <nav aria-label="Planning" id="planning-sidebar" hidden={collapsed}>
         <div className="brand">
           <svg width="25" height="25" viewBox="0 0 28 28" aria-hidden="true">
@@ -327,7 +382,7 @@ function App() {
           {space && <button className="primary" disabled={disabled} onClick={() => setPanel({ type: 'add' })}><Icon name="add" />Add item</button>}
         </header>
         {entries.length > 0 && <div className="legend">
-          <StatePicker key={space?.id} value={filter} change={next => { setRelated(undefined); setFilter(next); }} disabled={disabled || gesturing || drawerOpen} />
+          <StatePicker key={space?.id} value={filter} change={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }} disabled={disabled || gesturing || drawerOpen} />
           {entries.length - ideas >= 2 && <>
             <span>Parent to child</span>
             <span>Drag prerequisite → waiting task</span>
@@ -347,7 +402,7 @@ function App() {
               requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
             }} />}
           <div className="board" ref={board} inert={drawerOpen}>
-            {entries.length ? <Canvas cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId} entries={entries} focusId={focusId} jump={jump}
+            {entries.length ? <Canvas camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} focusId={focusId} jump={jump}
               setGesturing={setGesturing}
               busy={disabled} open={open} save={save} visit={visit}
               editRow={(id, rowId) => setPanel({ type: 'row', id, rowId })} /> :

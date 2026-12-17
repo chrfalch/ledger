@@ -1,7 +1,7 @@
 import { displayStage } from '../core/parent-progress';
 import {
   Background, BaseEdge, getBezierPath, Handle, MarkerType, Position as Side, ReactFlow,
-  useReactFlow, useUpdateNodeInternals, useViewport, type Edge, type EdgeProps, type Node, type NodeProps,
+  useReactFlow, useUpdateNodeInternals, useViewport, type Viewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { Position, SpaceView } from '../core/planning.js';
@@ -179,11 +179,17 @@ function anchors(from: CardNode, to: CardNode) {
     : { sourceHandle: 'up', targetHandle: 'below' };
 }
 
-function Zoom({ onWidth, readFromTop, temporary, related, clearRelated, arrange, undo, busy, failed, refit }: {
-  onWidth: (width: number) => void; related?: string; clearRelated: () => void;
-  readFromTop: boolean; temporary: boolean; arrange: (zoom: number) => void; undo?: () => void; busy: boolean; failed: boolean; refit: number;
+function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRelated, arrange, busy, failed, refit }: {
+  related?: string; clearRelated: () => void;
+  recordCamera: (camera: Viewport) => void; restored: boolean; readFromTop: boolean; temporary: boolean; arrange: (zoom: number) => void; busy: boolean; failed: boolean; refit: number;
 }) {
-  const { zoom } = useViewport();
+  const { x, y, zoom } = useViewport();
+  const report = useRef(recordCamera);
+  useEffect(() => { report.current = recordCamera; });
+  useEffect(() => {
+    const timer = window.setTimeout(() => report.current({ x, y, zoom }), 100);
+    return () => clearTimeout(timer);
+  }, [x, y, zoom, related]);
   const { zoomIn, zoomOut, fitView, getViewport, setViewport, getNodes, getNodesBounds } = useReactFlow();
   const controls = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -191,29 +197,16 @@ function Zoom({ onWidth, readFromTop, temporary, related, clearRelated, arrange,
     // Boost distant headings, capped at 1.6 times the card title size.
     flow?.style.setProperty('--stage-size', Math.min(24, Math.max(14, 7 / zoom)) + 'px');
   }, [zoom]);
-  useEffect(() => {
-    const flow = controls.current?.closest<HTMLElement>('.react-flow');
-    if (!flow || related) return;
-    let timer: number;
-    const measure = () => {
-      clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        const available = (flow.clientWidth - 2 * autoFit.padding.x) / zoom;
-        onWidth(Math.max(width, Math.floor(available / 20) * 20));
-      }, 180);
-    };
-    const observer = new ResizeObserver(measure);
-    observer.observe(flow);
-    measure();
-    return () => { observer.disconnect(); clearTimeout(timer); };
-  }, [zoom, related, onWidth]);
   const previous = useRef<ReturnType<typeof getViewport> | null>(null);
+  const initialRelated = useRef(restored ? related : undefined);
   useEffect(() => {
     if (related) {
+      if (initialRelated.current === related) return;
       previous.current ??= getViewport();
       const frame = requestAnimationFrame(() => void fitView(autoFit));
       return () => cancelAnimationFrame(frame);
     }
+    initialRelated.current = undefined;
     if (previous.current) {
       void setViewport(previous.current);
       previous.current = null;
@@ -234,7 +227,7 @@ function Zoom({ onWidth, readFromTop, temporary, related, clearRelated, arrange,
         x: (flow.clientWidth - bounds.width * scale) / 2 - bounds.x * scale,
         y: Math.max(top, 54 * scale) - bounds.y * scale, zoom: scale,
       }) : fitView(autoFit);
-      void fitted.then(() => setFitted(refit));
+      void fitted.then(() => { report.current(getViewport()); setFitted(refit); });
     });
     return () => cancelAnimationFrame(frame);
   }, [refit, initialTop, fitView, getNodes, getNodesBounds, setViewport]);
@@ -264,15 +257,15 @@ function Zoom({ onWidth, readFromTop, temporary, related, clearRelated, arrange,
         title={temporary ? 'Fit matching cards without saving positions' : 'Arrange visible cards to fit this window and save their positions'}>
         {failed ? 'Retry layout' : 'Auto layout'}
       </button>}
-      {!related && undo && <button aria-label="Undo layout" title="Undo layout" disabled={busy || fitted !== refit} onClick={undo}>↶</button>}
       <button aria-label="Fit to view" title="Fit to view" onClick={() => fitView(refit ? autoFit : fit)}><Icon name="fit" /></button>
     </div>
   );
 }
 
-export function Canvas({ cue, related, clearRelated, board, entries, filter, focusId, jump, setGesturing, ...actions }: Actions & {
+export function Canvas({ camera, recordCamera, cue, related, clearRelated, board, entries, filter, focusId, jump, setGesturing, ...actions }: Actions & {
   related?: string; clearRelated: () => void;
   board: RefObject<HTMLDivElement | null>;
+  camera?: Viewport; recordCamera: (camera: Viewport) => void;
   cue?: string | null;
   entries: Entry[];
   filter: StateFilter;
@@ -283,7 +276,6 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
   const [hover, setHover] = useState<{ id: string; x: number; y: number }>();
   const [drag, setDrag] = useState<{ id: string; position: Position }>();
   const [compact] = useState(() => matchMedia('(max-width: 680px)').matches);
-  const alignPreview = useRef<(points: Map<string, Position>) => void>(() => {});
   const focusCard = useRef<((id: string, reduced: boolean) => void) | null>(null);
   useAttention(entries, cue, board, focusCard);
   // Only fold verified leaves present on entry. Keep saved placements intact.
@@ -302,13 +294,9 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const [worldWidth, setWorldWidth] = useState(0);
-  const [responsive, setResponsive] = useState(false);
   const [refit, setRefit] = useState(0);
   type Arrangement = Extract<FixtureCommand, { action: 'arrange' }>;
-  const [undo, setUndo] = useState<Arrangement>();
   const spaceId = entries[0].placement.spaceId;
-  const canUndo = undo && undo.moves.every(m => entries.some(e =>
-    e.item.id === m.itemId && e.placement.revision === m.revision));
   async function arrange(zoom: number) {
     const element = board.current?.querySelector<HTMLElement>('.react-flow');
     if (!element || pending || actions.busy) return;
@@ -319,25 +307,20 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
       const { x, top, bottom } = autoFit.padding;
       const { arrangeTree } = await import('./layered');
       const available = Math.max(width, (element.clientWidth - 2 * x) / zoom);
-      setWorldWidth(available);
       const positions = await arrangeTree(cards, available, Math.max(1, element.clientHeight - top - bottom));
       if (!active.current || !board.current?.contains(element)) return;
       const moves: Arrangement['moves'] = [];
-      const previous: Arrangement['moves'] = [];
       for (const { entry: { placement: p } } of cards) {
         const position = positions.get(p.itemId);
         if (!position) throw Error('Incomplete layout');
         if (p.position?.x === position.x && p.position.y === position.y) continue;
         const common = { itemId: p.itemId, folded: p.folded, bookmarked: p.bookmarked };
         moves.push({ ...common, revision: p.revision, position });
-        previous.push({ ...common, revision: p.revision + 1, position: p.position });
       }
       if (moves.length) {
         const saved = await actions.save([{ action: 'arrange', operation: uuid(), spaceId, moves }]);
         if (!saved) return;
-        setUndo({ action: 'arrange', operation: uuid(), spaceId, moves: previous });
       }
-      setResponsive(true);
       setRefit(n => n + 1);
     } catch {
       setFailed(true);
@@ -356,7 +339,7 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
   const [retry, setRetry] = useState(0);
   const [preview, setPreview] = useState<{ key: string; points?: Map<string, Position> }>();
   // Ignore polling updates that do not affect geometry, preserving manual zoom and pan.
-  const key = (filtered || responsive) && !focus && subset.length ? JSON.stringify([retry, filter, subset.map(({ entry: e, height }) =>
+  const key = filtered && !focus && subset.length ? JSON.stringify([retry, filter, subset.map(({ entry: e, height }) =>
     [e.item.id, e.item.parentId, e.dependencyIds, cardState(e), height, e.rows?.map(r => r.childId)])]) : '';
   useEffect(() => {
     if (!key || !board.current) {
@@ -370,7 +353,6 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
       arrangeTree(subset, worldWidth || Math.max(1, clientWidth - 2 * x), Math.max(1, clientHeight - top - bottom))
     ).then(points => {
       if (cancelled) return;
-      if (preview?.key === key && preview.points && !drag) alignPreview.current(points);
       setPreview({ key, points });
     }).catch(() => {
       if (!cancelled) setPreview({ key });
@@ -456,21 +438,8 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
   const widthFirst = nodes.length > 5 && (!compact || filtered);
   const initial = compact && !filtered ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : filtered ? autoFit : fit;
   return (
-    <ReactFlow<CardNode> key={filtered && points ? key : filter.join(',')} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView={!widthFirst} fitViewOptions={initial}
+    <ReactFlow<CardNode> key={filtered && points ? key : filter.join(',')} nodes={nodes} edges={edges} nodeTypes={nodeTypes} defaultViewport={camera} fitView={!camera && !widthFirst} fitViewOptions={initial}
       onInit={flow => {
-        alignPreview.current = points => {
-          const current = flow.getNodes();
-          const viewport = flow.getViewport();
-          const top = -viewport.y / viewport.zoom;
-          const changed = current.some(n => points.get(n.id)?.x !== n.position.x);
-          if (!changed) return;
-          // Keep the first row in view when rows above it wrap differently.
-          const anchor = current.filter(n => !owner.has(n.id) && points.has(n.id))
-            .sort((a, b) => Math.abs(a.position.y - top) - Math.abs(b.position.y - top))[0];
-          const delta = anchor ? anchor.position.y - points.get(anchor.id)!.y : 0;
-          void flow.setViewport({ ...viewport, x: autoFit.padding.x,
-            y: Math.min(Math.max(autoFit.padding.top, 54 * viewport.zoom), viewport.y + delta * viewport.zoom) });
-        };
         focusCard.current = (id, reduced) => {
           void flow.fitView({ ...autoFit, nodes: [{ id }], duration: reduced ? 0 : 350 });
         };
@@ -482,7 +451,7 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
       snapToGrid snapGrid={[20, 20]}
       nodesDraggable={!focus && !filtered && !pending && !actions.busy} nodesFocusable={false} nodesConnectable={!focus && !actions.busy}
       edgeTypes={edgeTypes} connectOnClick={false}
-      onMoveStart={() => { setHover(undefined); setGesturing(true); }} onMoveEnd={() => setGesturing(false)}
+      onMoveStart={() => { setHover(undefined); setGesturing(true); }} onMoveEnd={(_, viewport) => { setGesturing(false); recordCamera(viewport); }}
       onConnectStart={() => setGesturing(true)} onConnectEnd={() => setGesturing(false)}
       connectionLineStyle={{ stroke: 'var(--dependency)', strokeWidth: 2, strokeDasharray: '6 4' }}
       isValidConnection={({ source, target, sourceHandle, targetHandle }) =>
@@ -512,15 +481,15 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
         const parent = owner.get(id);
         const anchor = parent && cards.some(c => owner.get(c.entry.item.id) === parent &&
           !c.entry.placement.position);
-        if (responsive || boxes.has(id) || anchor) {
+        if (boxes.has(id) || anchor) {
           const moves = cards.flatMap(c => {
             const point = shifted(c.entry.item.id, c.position, { id, position });
-            if (!responsive && point === c.position && !(anchor &&
+            if (point === c.position && !(anchor &&
               (c.entry.item.id === parent || owner.get(c.entry.item.id) === parent))) return [];
             const { itemId, revision, folded, bookmarked } = c.entry.placement;
             return [{ itemId, revision, folded, bookmarked, position: point }];
           });
-          if (await actions.save([{ action: 'arrange', operation: uuid(), spaceId, moves }])) setResponsive(false);
+          await actions.save([{ action: 'arrange', operation: uuid(), spaceId, moves }]);
         } else await actions.save([update(data.placement, { position })]);
         setDrag(undefined);
       }}>
@@ -536,15 +505,12 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
         </div>
       )}
       <Background gap={20} size={1} color="var(--dots)" />
-      <Zoom onWidth={setWorldWidth} readFromTop={widthFirst} related={focus?.item.id} clearRelated={clearRelated} arrange={filtered ? () => setRetry(n => n + 1) : arrange}
+      <Zoom recordCamera={recordCamera} restored={!!camera} readFromTop={!camera && widthFirst} related={focus?.item.id} clearRelated={clearRelated} arrange={filtered ? zoom => {
+        setWorldWidth(Math.max(width, ((board.current?.clientWidth ?? width) - 2 * autoFit.padding.x) / zoom));
+        setRetry(n => n + 1);
+      } : arrange}
         refit={filtered ? 0 : refit} busy={!!key && preview?.key !== key || pending || actions.busy}
-        failed={filtered ? preview?.key === key && !points : failed} temporary={filtered}
-        undo={!filtered && canUndo && undo ? async () => {
-          if (!await actions.save([undo])) return;
-          setResponsive(false);
-          setUndo(undefined);
-          setRefit(n => n + 1);
-        } : undefined} />
+        failed={filtered ? preview?.key === key && !points : failed} temporary={filtered} />
     </ReactFlow>
   );
 }
