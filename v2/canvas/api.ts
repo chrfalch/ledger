@@ -36,7 +36,7 @@ async function request<T>(path: string, options: {
 
 export async function load(spaceId?: string, signal?: AbortSignal) {
   const { data: spaces } = await request<Space[]>('/api/spaces', { signal });
-  const remembered = spaces.find(space => space.id === location.hash.slice(1));
+  const remembered = spaces.find(space => space.id === location.hash.slice(1).split('?')[0]);
   const id = spaceId ?? remembered?.id ?? spaces[0]?.id;
   const result = id ? await request<SpaceView>(`/api/spaces/${encodeURIComponent(id)}`, { signal }) : undefined;
   return { spaces, view: result?.data, viewTag: result?.viewTag };

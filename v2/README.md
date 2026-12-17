@@ -186,3 +186,10 @@ canvas and open details poll every two seconds. Reports do not change plan
 revisions or appear in the planning Activity list. There is no HTTP write
 route for reports. The first local report adds a progress table to the v2
 fixture. Keep credentials, transcripts and sensitive details out of notes.
+
+### Links to canvas tasks
+
+Open a card and copy the browser address to share its detail sheet.
+The fragment `#SPACE?task=ITEM` uses the space and item IDs. Opening a
+link checks membership in the named space. Closing the sheet returns
+to the space URL. The link carries no credentials or permission grants.

@@ -100,13 +100,21 @@ function App() {
     open(id);
   }
 
-  async function refresh(id?: string, focus?: string, keepDetails?: string) {
+  async function refresh(id?: string, focus?: string, keepDetails?: string, linked?: string) {
     if (drawerOpen) setPanel(undefined);
     setBusy(true);
     setProblem(undefined);
     try {
-      const snapshot = await load(id);
-      if (snapshot.view) history.replaceState(null, '', '#' + snapshot.view.space.id);
+      const snapshot = await load(linked === undefined ? id : undefined);
+      if (linked !== undefined) {
+        if (snapshot.view && snapshot.view.space.id === id && snapshot.view.entries.some(e => e.item.id === linked)) {
+          open(linked);
+          keepDetails = linked;
+          focus = linked;
+        } else {
+          setProblem({ message: 'This task is unavailable in the linked space.' });
+        }
+      }
       setData(snapshot);
       // Only switch spaces or focus a local creation by remounting React Flow.
       if (focus || snapshot.view?.space.id !== space?.id) {
@@ -116,13 +124,34 @@ function App() {
       }
       if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
     } catch (error) {
-      setProblem({ message: `Could not load the canvas. ${describe(error)}`, retry: () => refresh(id, focus, keepDetails) });
+      setProblem({ message: `Could not load the canvas. ${describe(error)}`, retry: () => refresh(id, focus, keepDetails, linked) });
     } finally {
       setBusy(false);
     }
   }
 
-  useEffect(() => { void refresh(); }, []);
+  function followLink() {
+    const [id, query] = location.hash.slice(1).split('?');
+    const linked = new URLSearchParams(query).get('task') ?? undefined;
+    void refresh(linked === undefined ? undefined : id, undefined, undefined, linked);
+  }
+
+  useEffect(() => { followLink(); }, []);
+  const detailId = panel?.type === 'details' ? selected?.item.id : undefined;
+  useEffect(() => {
+    if (!space) return;
+    const hash = '#' + space.id + (detailId ? '?' + new URLSearchParams({ task: detailId }) : '');
+    history.replaceState(null, '', hash);
+    function navigate() {
+      // Never discard an in-progress edit for a fragment navigation.
+      if (panel || busy || gesturing) {
+        history.replaceState(null, '', hash);
+        setProblem({ message: 'Finish the current action or close the panel before following a task link.' });
+      } else followLink();
+    }
+    window.addEventListener('hashchange', navigate);
+    return () => window.removeEventListener('hashchange', navigate);
+  }, [space?.id, detailId, panel, busy, gesturing]);
 
   useEffect(() => {
     if (disabled || (panel && panel.type !== 'details') || gesturing) return;

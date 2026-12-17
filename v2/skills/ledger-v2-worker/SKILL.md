@@ -102,3 +102,16 @@ share a milestone, blocker or decision with canvas readers. Use one line
 of at most 320 UTF-8 bytes. Summarize the result in your own words. Omit
 the field if uncertain. Keep private reasons, paths, credentials, raw
 output and conversation text out of this field.
+
+## Task links in operator updates
+
+In progress updates and final replies, link each named canvas workstream
+to its own card on first mention. Link the parent too when discussing the
+whole feature. Use short descriptive Markdown link text, for example
+`[Budget checks](<canvas-url>#ledger-v2?task=<item-id>)`. Use the operator's
+canvas URL without a fragment, the actual space ID and the URL-encoded
+item ID from the assignment or verified placement. Pass the links to
+delegated agents with their assignments. A link grants no access.
+Never guess IDs, include credentials or substitute a worker's localhost
+address. If the mapping is unavailable, flag it to the parent. Keep
+machine-readable payloads and public notes in their existing formats.
