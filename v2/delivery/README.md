@@ -22,3 +22,14 @@ A missing receipt leaves an uncertain attempt unresolved. The fixture has
 no automatic retry for publication. Real credential delegation, protected
 refs, off-host encrypted storage and independent forge receipts still need
 qualification. A draft alone never authorises a merge or cleanup.
+
+## Retirement after a confirmed merge
+
+The separate retirement rehearsal starts with synthetic merge evidence.
+It checks child inclusion after a squash, binds operator consent to a dry
+run and tests both Keep and Retire. A returning owner resumes interrupted
+cleanup and the parent reconciles child reports before archival.
+
+All retirement state, including the owner journal, lives in memory.
+The tests interrupt individual steps within one process. They neither
+prove recovery across process loss nor remove real worktrees or branches.
