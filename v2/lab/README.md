@@ -71,9 +71,13 @@ with `--fixture-dir /tmp/demo` use
 export LEDGER_LAB_TIMELINE='{"directory":"/tmp/demo/timelines","space":"release","item":"shared-layout"}'
 ```
 
-The lab replaces the task's latest snapshot on startup and after writes.
-Assign only one active publisher per destination. A failed update leaves
-the last snapshot in place. Resume with the same setting to rebuild it.
+The lab publishes on startup and after writes. The task sheet shows the run
+with the newest first event, keeping the current run on ties. Older runs
+can still append events to their own snapshots. Use
+`readRunTimeline(directory, space, item, run)` to read a specific run.
+A per-item SQLite writer lock serializes publishers and releases on process
+exit. Each snapshot is replaced independently. Resume with the same setting
+to refresh the sheet after an interrupted publication.
 The task sheet refreshes every two seconds while open. The basic snapshot contains
 the run ID, event sequence, time, role, action, state and delivery commit.
 Set an optional `"context":{"parentName":"Mini 1","workerName":"Mini 2"}`

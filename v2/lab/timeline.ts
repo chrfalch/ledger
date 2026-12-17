@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import type { Result } from './types.js';
 
@@ -46,8 +47,45 @@ export function project(input: { run: string; events: unknown[]; context?: Conte
 }
 export type Timeline = ReturnType<typeof project>;
 
+function paths(directory: string, space: string, item: string) {
+  if (![space, item].every(id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id))) throw Error('Invalid canvas destination');
+  const folder = join(directory, space);
+  const archive = join(folder, item + '.runs');
+  return { latest: join(folder, item + '.json'), archive, file: (run: string) => {
+    if (typeof run !== 'string' || !uuid.test(run)) throw Error('Invalid run');
+    return join(archive, run.toLowerCase() + '.json');
+  } };
+}
+
+function readSnapshot(file: string): Timeline | undefined {
+  try {
+    return project(JSON.parse(readFileSync(file, 'utf8')));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+function writeSnapshot(file: string, timeline: Timeline) {
+  const temp = file + '.' + randomUUID();
+  writeFileSync(temp, JSON.stringify(timeline), { flag: 'wx', mode: 0o600 });
+  try {
+    renameSync(temp, file);
+  } catch (error) {
+    unlinkSync(temp);
+    throw error;
+  }
+}
+
+export function readRunTimeline(directory: string, space: string, item: string, run: string): Timeline | undefined {
+  const { file, latest } = paths(directory, space, item);
+  const saved = readSnapshot(file(run));
+  if (saved && saved.run.toLowerCase() !== run.toLowerCase()) throw Error('Mismatched timeline run');
+  if (saved) return saved;
+  const current = readSnapshot(latest);
+  if (current?.run.toLowerCase() === run.toLowerCase()) return current;
+}
+
 export function publish(directory: string, space: string, item: string, history: Result, names?: Names) {
-  if (![space,item].every(id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id))) throw Error('Invalid canvas destination');
   const { parent, worker, provider, model, run } = history.plan;
   if (!history.events) throw Error('Missing history');
   const thread = history.events.find(e => e.action === 'claim')?.reason;
@@ -56,9 +94,31 @@ export function publish(directory: string, space: string, item: string, history:
   const output = project({ run, context, events: history.events.map(e => ({
     ...e, commit: e.action === 'deliver' ? e.reason.split(' ')[0] : undefined,
   })) });
-  const folder = join(directory, space);
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const temp = join(folder, randomUUID());
-  writeFileSync(temp, JSON.stringify(output), { flag: 'wx', mode: 0o600 });
-  renameSync(temp, join(folder, item + '.json'));
+  const { latest, archive, file } = paths(directory, space, item);
+  mkdirSync(archive, { recursive: true, mode: 0o700 });
+  // SQLite releases this per-item writer lock even if the publisher dies.
+  // Snapshot files still use independent atomic renames.
+  const lock = new DatabaseSync(join(archive, 'publisher.sqlite'));
+  try {
+    lock.exec('PRAGMA busy_timeout = 500; BEGIN IMMEDIATE');
+    const current = readSnapshot(latest);
+    const same = current && file(current.run) === file(run);
+    // Re-project legacy data before archiving it. Never copy the raw file.
+    if (current && !same) {
+      const previous = readSnapshot(file(current.run));
+      if (!previous || previous.events.length < current.events.length) writeSnapshot(file(current.run), current);
+    }
+    const saved = readRunTimeline(directory, space, item, run);
+    let best = saved && saved.events.length > output.events.length ? saved : output;
+    if (same && current.events.length > best.events.length) best = current;
+    writeSnapshot(file(run), best);
+
+    // Init has no events. Keep the incumbent on ties until a later start
+    // is known. A resumed run's last update says nothing about its age.
+    if (!current || same || (best.events[0]?.at ?? -1) > (current.events[0]?.at ?? -1)) {
+      writeSnapshot(latest, best);
+    }
+  } finally {
+    lock.close();
+  }
 }
