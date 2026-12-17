@@ -18,6 +18,11 @@ To reopen the same schema 4 fixture, keep its directory and run
 are rejected. Stop the process with Ctrl+C. Use synthetic tasks only.
 This server has no user authentication or production execution route.
 
+Use the magnifying glass or Cmd/Ctrl+K to search the active space by title,
+ID or inline subtask. Use the arrow keys and Enter to open a result or
+Escape to cancel. Visible matches are centered. Hidden matches open in
+the details sheet without changing saved folds, positions or state filters.
+
 Rename the shared card in Canvas workshop, fold it, then switch to v2
 release planning. The title follows the task. Folding, position and
 bookmarks belong to each space. Removing a card preserves its task.

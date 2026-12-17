@@ -4,7 +4,9 @@ import type { FixtureCommand } from '../server/commands.js';
 import { load, Rejected, send } from './api';
 import { ThemeSwitch } from '../../web/src/theme.tsx';
 import { Activity } from './Activity';
-import { Canvas, cardStates, type StateFilter } from './Canvas';
+import { Search } from './Search';
+import { visibleTaskIds } from '../core/visibility.js';
+import { Canvas, cardState, cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
 import { Machines } from './Machines';
 import { Sheet, type Panel } from './Sheet';
@@ -197,11 +199,14 @@ function App() {
     }
   }
 
-  const notice = problem && <div role="alert">
+  const hidden = panel?.type === 'details' && selected && (
+    !filter.includes(cardState(selected)) ? 'Hidden by the current task state filter.' :
+    selected.item.kind === 'task' && !visibleTaskIds(entries).has(selected.item.id) ? 'Inside a folded branch.' : undefined);
+  const notice = problem ? <div role="alert">
     <span>{problem.message}</span>
     {problem.retry && <button onClick={problem.retry}>Retry</button>}
     <button aria-label="Dismiss" title="Dismiss" onClick={() => setProblem(undefined)}><Icon name="close" /></button>
-  </div>;
+  </div> : hidden && <p role="status">{hidden}</p>;
 
   return (
     <div className="app" aria-busy={busy}>
@@ -257,6 +262,8 @@ function App() {
             onClick={() => setPanel(machinesOpen ? undefined : { type: 'machines' })}>
             <Icon name="machines" /><span>Machines</span>
           </button>
+          {space && <Search key={space.id} entries={entries} onPick={visit}
+            disabled={disabled || gesturing || !!panel} />}
           {space && <button ref={activityButton} className="drawer-toggle" title="Activity" aria-label="Activity"
             aria-expanded={activityOpen} disabled={disabled || !viewTag}
             onClick={() => setPanel(activityOpen ? undefined : { type: 'activity' })}>

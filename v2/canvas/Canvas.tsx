@@ -23,7 +23,7 @@ export const cardStates = ['idea', 'planned', 'working', 'review', 'blocked', 'v
 type CardState = typeof cardStates[number];
 export type StateFilter = readonly CardState[];
 
-function cardState({ item, updates }: Entry): CardState {
+export function cardState({ item, updates }: Entry): CardState {
   if (item.kind === 'idea') return 'idea';
   return updates?.[0] ? stageState[updates[0].stage] : 'planned';
 }

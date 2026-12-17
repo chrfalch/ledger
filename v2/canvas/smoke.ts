@@ -435,6 +435,13 @@ try {
   assert.equal(await page.locator('.card').count(), 5);
   await page.keyboard.press('Escape');
   assert.equal(await filter.getAttribute('aria-expanded'), 'false');
+  await button('Search tasks').click();
+  const query = page.getByRole('combobox', { name: 'Search tasks and ideas' });
+  await query.fill('st-verified');
+  await page.getByRole('option', { name: /Verified completed task/ }).click();
+  await page.getByText('Hidden by the current task state filter.').waitFor();
+  await button('Close').click();
+  assert.equal(await page.locator('.card').count(), 5);
   await filter.click();
   await button('Select all').click();
   assert.equal(await page.locator('.card').count(), 7);
@@ -637,6 +644,16 @@ try {
   const popup = await picker.boundingBox();
   assert.ok(popup && popup.x >= 0 && popup.x + popup.width <= 390 && popup.y + popup.height <= 844);
   await page.keyboard.press('Escape');
+  await button('Search tasks').click();
+  await query.fill('st-');
+  const searchDialog = page.getByRole('dialog', { name: 'Search tasks and ideas' });
+  assert.ok(await searchDialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
+  await query.press('ArrowDown');
+  assert.equal(await query.getAttribute('aria-activedescendant'), 'result-1');
+  await query.fill('subtask b');
+  await searchDialog.getByText('Subtask · Subtask B').waitFor();
+  await query.press('Escape');
+  await searchDialog.waitFor({ state: 'detached' });
   await button('Fit to view').click();
   for (const theme of ['light', 'dark'] as const) {
     await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);

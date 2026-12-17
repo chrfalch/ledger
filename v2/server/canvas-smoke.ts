@@ -102,6 +102,18 @@ try {
       await card.getByTitle('Fold', { exact: true }).click();
       await child.waitFor({ state: 'detached' });
       await card.getByTitle('Unfold').waitFor();
+      const beforeSearch = actions.length;
+      await page.keyboard.press('Control+k');
+      const query = page.getByRole('combobox', { name: 'Search tasks and ideas' });
+      await query.fill('Missing result xyzzy');
+      await page.getByText('No results found').waitFor();
+      await query.fill('smaller screen');
+      await query.press('Enter');
+      await page.getByText('Inside a folded branch.').waitFor();
+      assert.equal(await page.getByLabel('Title', { exact: true }).inputValue(), rowTitle);
+      await button('Close').click();
+      await card.getByTitle('Unfold').waitFor();
+      assert.equal(actions.length, beforeSearch);
       await button('Add item').click();
       await button('task').click();
       await page.getByLabel('Title', { exact: true }).fill('Check persistence');
