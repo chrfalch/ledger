@@ -563,3 +563,18 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .edge-tip strong, .edge-tip small { display: block; }
 .edge-tip strong { color: var(--accent); margin-bottom: 3px; }
 .edge-tip small { color: var(--muted); margin-top: 4px; }
+
+.card.nest { background: color-mix(in srgb, var(--area) 4%, transparent); box-shadow: none; }
+.card.nest .content, .card.nest .content:hover:enabled {
+  height: 58px; background: var(--wash); border-radius: 10px 10px 0 0;
+  flex-direction: row; align-items: center; padding: 0 111px 0 14px; gap: 12px;
+}
+.card.nest .content strong { flex: 1; min-width: 0; }
+.card.nest .chips { width: auto; max-width: 49%; margin: 0; }
+.card.nest .card-actions { top: 12px; }
+.card.nest .subtasks { background: var(--surface); }
+.stage-heading {
+  position: absolute; left: 0; bottom: calc(100% + 8px); pointer-events: none;
+  font-size: 13px; font-weight: 650; letter-spacing: .09em; text-transform: uppercase;
+  color: var(--area); white-space: nowrap;
+}

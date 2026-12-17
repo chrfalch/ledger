@@ -135,8 +135,14 @@ The canvas compares horizontal and vertical drawings against the usable
 graph area, leaving room for zoom controls. Long chains can wrap at layer
 boundaries, reversing direction at each turn to keep neighbours close.
 A straight layout wins when wrapping would barely improve the fit.
-Loose cards form separate groups for fully checked, partially checked and
-unchecked tasks, then ideas. The grid width depends on the available area
+Independent cards form vertical sections in this order — Verified, Working,
+Review, Planned, Blocked, Ideas. Checklist counts do not set the stage.
+Parents with 2–30 visible children group them inside a collapsible frame.
+Layout works from inner frames outward. External dependencies attach to
+the frame border. Drag a header to move its visible branch together.
+Frames are inferred from saved positions. Moving a child outside the
+frame or placing unrelated work inside can restore separate cards.
+Choose **Auto layout** again to regroup. The grid width depends on the available area
 and card sizes. Positions save together across devices. Cards stay draggable.
 Use **Undo layout** before moving a changed card or leaving the view.
 Resizing never rearranges the board. Choose **Auto layout** again to

@@ -2,7 +2,7 @@ import ELK, { type ElkNode, type ElkExtendedEdge } from 'elkjs/lib/elk.bundled.j
 import type { Position } from '../core/planning.js';
 import { width } from './layout.js';
 
-type Vertex = { id: string; height: number; parent?: string; dependencies?: string[]; band: number };
+type Vertex = { id: string; height: number; width?: number; parent?: string; dependencies?: string[]; band: number };
 const elk = new ELK();
 const pitch = 320;
 const roundUp = (height: number) => Math.ceil(height / 20) * 20;
@@ -88,7 +88,8 @@ export async function layered(vertices: Vertex[], w: number, h: number) {
   }
   const children = vertices.filter(v => linked.has(v.id)).map(({ id }) => ({ id, height: width, width }));
   const loose = vertices.filter(v => !linked.has(v.id));
-  const bands = [0, 1, 2, 3].map(b => loose.filter(v => v.band === b)).filter(b => b.length);
+  const bands = [0, 1, 2, 3, 4, 5].map(b => loose.filter(v => v.band === b)).filter(b => b.length);
+  const widths = new Map(vertices.map(v => [v.id, v.width ?? width]));
   let best = -Infinity;
   let positions = new Map<string, Position>();
   for (const direction of children.length > 1 ? ['DOWN', 'RIGHT'] : ['DOWN']) {
@@ -109,7 +110,7 @@ export async function layered(vertices: Vertex[], w: number, h: number) {
       const aligned = align(nodes, heights);
       for (let cols = 1; cols <= Math.max(1, ...bands.map(b => b.length)); cols++) {
         const columns = Math.max(aligned.columns, cols);
-        const totalWidth = (columns - 1) * pitch + width;
+
         let y = aligned.height;
         const grid = new Map<string, Position>();
         const offset = (count: number) => Math.floor((columns - count) / 2) * pitch;
@@ -122,16 +123,77 @@ export async function layered(vertices: Vertex[], w: number, h: number) {
           }
           y -= 40;
         }
+        for (const [id, point] of aligned.points) {
+          grid.set(id, { x: point.x + offset(aligned.columns), y: point.y });
+        }
+        // Expand only columns containing a wider group.
+        const spans = Array<number>(columns).fill(pitch);
+        for (const [id, p] of grid) spans[p.x / pitch] = Math.max(spans[p.x / pitch], roundUp(widths.get(id)! + 56));
+        let totalWidth = 0;
+        const starts = spans.map(span => { const x = totalWidth; totalWidth += span; return x; });
+        totalWidth -= 56;
         // Keep the straightforward drawing for marginal gains.
         const scale = Math.min(w / totalWidth, h / y) * (nodes === original ? 1 : 0.94);
         if (scale <= best) continue;
         best = scale;
         positions = grid;
-        for (const [id, point] of aligned.points) {
-          positions.set(id, { x: point.x + offset(aligned.columns), y: point.y });
-        }
+        for (const p of positions.values()) p.x = starts[p.x / pitch];
       }
     }
   }
   return positions;
+}
+
+import { stage, structure, type CardBox } from './groups.js';
+
+// Lay out the direct members of each frame first. A dependency crossing
+// a boundary constrains the two enclosing boxes at their common level.
+export async function arrangeTree(cards: CardBox[], w: number, h: number) {
+  const { byId, groups, header } = structure(cards);
+  const members = new Set([...groups.values()].flat());
+  async function pack(ids: string[], nested: boolean) {
+    const local = new Map<string, Position>();
+    const sizes = new Map<string, { width: number; height: number; points: Map<string, Position> }>();
+    const holder = new Map<string, string>();
+    for (const id of ids) {
+      const kids = groups.get(id);
+      holder.set(id, id);
+      if (!kids) {
+        sizes.set(id, { width, height: byId.get(id)!.height, points: new Map() });
+        continue;
+      }
+      const child = await pack(kids, true);
+      const inset = roundUp(header(id).height) + 20;
+      for (const [key, pos] of child.points) {
+        holder.set(key, id);
+        pos.x += 20;
+        pos.y += inset;
+      }
+      sizes.set(id, { width: child.width + 40, height: child.height + inset + 20, points: child.points });
+    }
+    const deps = new Map<string, Set<string>>();
+    for (const [key, id] of holder) {
+      const entry = byId.get(key)!.entry;
+      for (const dep of [entry.item.parentId, ...entry.dependencyIds ?? []]) {
+        const from = dep && holder.get(dep);
+        if (!from || from === id) continue;
+        if (!deps.has(id)) deps.set(id, new Set());
+        deps.get(id)!.add(from);
+      }
+    }
+    const positions = await layered(ids.map(id => ({
+      id, ...sizes.get(id)!, dependencies: [...deps.get(id) ?? []],
+      band: nested ? 0 : stage(byId.get(id)!.entry),
+    })), w, h);
+    let right = 0, bottom = 0;
+    for (const [id, pos] of positions) {
+      const size = sizes.get(id)!;
+      local.set(id, pos);
+      right = Math.max(right, pos.x + size.width);
+      bottom = Math.max(bottom, pos.y + size.height);
+      for (const [child, p] of size.points) local.set(child, { x: pos.x + p.x, y: pos.y + p.y });
+    }
+    return { width: right, height: bottom, points: local };
+  }
+  return (await pack([...byId.keys()].filter(id => !members.has(id)), false)).points;
 }

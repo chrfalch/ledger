@@ -15,3 +15,27 @@ for (const [w, h, columns, rows] of [[1400, 680, 4, 3], [360, 800, 2, 6]]) {
     if (i) assert.equal(Math.abs(point.x - ordered[i - 1].x) + Math.abs(point.y - ordered[i - 1].y), 320);
   }
 }
+
+import { arrangeTree } from './layered';
+import { boundary, frames, stage, type CardBox } from './groups';
+
+function box(id: string, parentId?: string, dependencyIds?: string[]): CardBox {
+  return { entry: { item: { id, parentId, title: id, kind: 'task', revision: 1 }, dependencyIds,
+    placement: { itemId: id, spaceId: 'test', folded: false, bookmarked: false, position: null, revision: 1 } },
+    height: 164, position: { x: 0, y: 0 } };
+}
+const tree = [box('root'), box('parent','root'), box('a','parent'), box('b','parent',['a']),
+  box('other','root'), box('outside', undefined, ['b']), box('verified'), box('working'), box('planned')];
+tree[6].entry.updates = [{ stage: 'Verified', agent: 'test', at: 0, revision: 1, note: 'ok' }];
+tree[7].entry.updates = [{ stage: 'Working', agent: 'test', at: 0, revision: 1, note: 'ok' }];
+assert.equal(stage(tree[8].entry), 3);
+for (const [w,h] of [[1400,700],[360,700]]) {
+  const positions = await arrangeTree(tree, w, h);
+  const { boxes, owner } = frames(tree.map(c => ({ ...c, position: positions.get(c.entry.item.id)! })));
+  assert.equal(boxes.size, 2);
+  assert.deepEqual(boundary('a', 'b', owner), ['a','b']);
+  assert.deepEqual(boundary('b','outside',owner), ['root','outside']);
+  assert.deepEqual(boundary('b','other',owner), ['parent','other']);
+  assert.ok(positions.get('verified')!.y < positions.get('working')!.y);
+  assert.ok(positions.get('working')!.y < positions.get('planned')!.y);
+}

@@ -7,6 +7,7 @@ import type { Position, SpaceView } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { prerequisite, promoteRow, update, uuid } from './api';
 import { layout, width } from './layout';
+import { boundary, frames, stage, stages } from './groups';
 import { Icon } from './icons';
 
 type Entry = SpaceView['entries'][number];
@@ -17,7 +18,7 @@ type Actions = {
   editRow: (id: string, rowId?: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<Entry & Actions & { titles: Map<string, string> }, 'card'>;
+type CardNode = Node<Entry & Actions & { titles: Map<string, string>; group?: number; heading?: string }, 'card'>;
 
 export const cardStates = ['idea', 'planned', 'working', 'review', 'blocked', 'verified'] as const;
 type CardState = typeof cardStates[number];
@@ -36,7 +37,7 @@ const stageState: Record<NonNullable<Entry['updates']>[number]['stage'], CardSta
 };
 
 const fit = { padding: 32, maxZoom: 1.12 };
-const autoFit = { padding: { x: 16, top: 16, bottom: 76 }, maxZoom: 1 };
+const autoFit = { padding: { x: 16, top: 38, bottom: 76 }, maxZoom: 1 };
 
 function Subtasks({ rows = [], placement, item, busy, editRow, visit, save, titles }: CardNode['data']) {
   return (
@@ -67,9 +68,9 @@ function Subtasks({ rows = [], placement, item, busy, editRow, visit, save, titl
   );
 }
 
-function Card({ data, id, height }: NodeProps<CardNode>) {
+function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const refreshHandles = useUpdateNodeInternals();
-  useEffect(() => { refreshHandles(id); }, [refreshHandles, id, height, data.item.kind]);
+  useEffect(() => { refreshHandles(id); }, [refreshHandles, id, height, cardWidth, data.item.kind, data.group]);
   const { item, placement, open, save, busy, rows = [] } = data;
   const { folded, bookmarked } = placement;
   const latest = data.updates?.[0];
@@ -87,10 +88,11 @@ function Card({ data, id, height }: NodeProps<CardNode>) {
   if (rows.length > 0) summaryParts.push(`${done} of ${rows.length} subtasks checked`);
   if (needs > 0) summaryParts.push(`${needs} ${needs === 1 ? 'prerequisite' : 'prerequisites'}`);
   const cardLabel = summaryParts.join(' · ');
-  const showProgress = rows.length > 0 && (!folded || !latest);
+  const showProgress = !data.group && rows.length > 0 && (!folded || !latest);
   const showNeeds = needs > 0 && (!folded || (!latest && rows.length === 0));
   return (
-    <article className={`card state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
+    <article className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
+      {data.heading && <div className="stage-heading">{data.heading}</div>}
       <Handle id="up" type="source" position={Side.Top} isConnectable={false} />
       <Handle id="below" type="target" position={Side.Bottom} isConnectable={false} />
       <Handle id="left" type="source" position={Side.Left} isConnectable={false} />
@@ -105,9 +107,10 @@ function Card({ data, id, height }: NodeProps<CardNode>) {
       </>}
       <button id={'card-' + item.id} className="content" disabled={busy} onClick={() => open(item.id)}
         title={latest ? `${item.title}\n${latest.stage} · ${latest.agent}: ${latest.note}` : item.title}>
-        {!folded && <code>{item.id}</code>}
+        {!folded && !data.group && <code>{item.id}</code>}
         <strong>{item.title}</strong>
         <span className="chips">
+          {data.group && <span className="chip progress">{data.group} inside</span>}
           {showProgress && <span className={`chip progress${allChecked ? ' all-checked' : ''}`}
             title={`${done} of ${rows.length} subtasks checked (checklist)`}>
             {done}/{rows.length}{!folded && !latest ? ' checked' : <span className="sr-only"> subtasks checked</span>}
@@ -123,8 +126,9 @@ function Card({ data, id, height }: NodeProps<CardNode>) {
           {!latest && !folded && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
         </span>
       </button>
-      {!folded && item.kind === 'task' && <Subtasks {...data} />}
+      {!folded && item.kind === 'task' && (!data.group || rows.length > 0) && <Subtasks {...data} />}
       <div className="card-actions nodrag">
+        {data.group && !rows.length && <button title="Add subtask" aria-label="Add subtask" disabled={busy} onClick={() => data.editRow(id)}><Icon name="add" /></button>}
         <button disabled={busy} aria-label={bookmark} title={bookmark} aria-pressed={bookmarked}
           onClick={() => save([update(placement, { bookmarked: !bookmarked })])}><Icon name="bookmark" /></button>
         <button disabled={busy} aria-label={foldLabel} title={foldLabel} aria-expanded={!folded}
@@ -145,10 +149,11 @@ const edgeTypes = { dependency: Curve, parent: Curve };
 
 // Use the facing sides for neighbours. Prefer vertical links across ELK layers.
 function anchors(from: CardNode, to: CardNode) {
-  const dx = to.position.x - from.position.x;
-  const dy = to.position.y - from.position.y;
-  const gapY = dy >= 0 ? dy - from.height! : -dy - to.height!;
-  if (Math.abs(dx) >= width && (gapY < 0 || Math.abs(dx) - width > gapY + width / 2)) {
+  const dx = to.position.x + to.width! / 2 - from.position.x - from.width! / 2;
+  const dy = to.position.y + to.height! / 2 - from.position.y - from.height! / 2;
+  const gapY = Math.abs(dy) - (from.height! + to.height!) / 2;
+  const gapX = Math.abs(dx) - (from.width! + to.width!) / 2;
+  if (gapX >= 0 && (gapY < 0 || gapX > gapY + width / 2)) {
     return dx > 0 ? { sourceHandle: 'prerequisite', targetHandle: 'waits' }
       : { sourceHandle: 'left', targetHandle: 'right' };
   }
@@ -232,12 +237,8 @@ export function Canvas({ board, entries, filter, focusId, jump, setGesturing, ..
     setGesturing(true);
     try {
       const { x, top, bottom } = autoFit.padding;
-      const { layered } = await import('./layered');
-      const positions = await layered(cards.map(({ entry: { item, dependencyIds, rows = [] }, height }) => {
-        const checked = rows.filter(r => r.completed).length;
-        const band = item.kind === 'idea' ? 3 : !checked ? 2 : checked === rows.length ? 0 : 1;
-        return { id: item.id, height, parent: item.parentId, dependencies: dependencyIds, band };
-      }), Math.max(1, element.clientWidth - 2 * x), Math.max(1, element.clientHeight - top - bottom));
+      const { arrangeTree } = await import('./layered');
+      const positions = await arrangeTree(cards, Math.max(1, element.clientWidth - 2 * x), Math.max(1, element.clientHeight - top - bottom));
       if (!active.current || !board.current?.contains(element)) return;
       const moves: Arrangement['moves'] = [];
       const previous: Arrangement['moves'] = [];
@@ -266,29 +267,67 @@ export function Canvas({ board, entries, filter, focusId, jump, setGesturing, ..
   // Keep the complete layout so filtering never repositions siblings or loses children.
   const filtered = filter.length !== cardStates.length;
   const matches = filtered ? cards.filter(({ entry }) => filter.includes(cardState(entry))) : cards;
-  const nodes: CardNode[] = matches.map(({ entry, position, height }) => ({
-    id: entry.item.id, type: 'card', data: { ...entry, ...actions, titles },
-    // Controlled nodes need measured dimensions to retain their handle bounds
-    // when a drag replaces the node objects on each pointer move.
-    width, height, measured: { width, height },
-    position: drag?.id === entry.item.id ? drag.position : position,
-    dragging: drag?.id === entry.item.id,
-    zIndex: drag?.id === entry.item.id ? 1 : 0,
-  }));
+  const { boxes, owner } = useMemo(() => frames(cards), [cards]);
+  const linked = new Set<string>();
+  const rootOf = (id: string) => {
+    while (owner.has(id)) id = owner.get(id)!;
+    return id;
+  };
+  for (const { entry } of cards) {
+    const root = rootOf(entry.item.id);
+    for (const dep of [entry.item.parentId, ...entry.dependencyIds ?? []]) {
+      if (dep && root !== rootOf(dep)) { linked.add(root); linked.add(rootOf(dep)); }
+    }
+  }
+  const headings = new Map<string, string>();
+  if (!filtered && cards.every(c => c.entry.placement.position)) {
+    const loose = cards.filter(c => !owner.has(c.entry.item.id) && !linked.has(c.entry.item.id));
+    for (const [index, label] of stages.entries()) {
+      const band = loose.filter(c => stage(c.entry) === index).sort((a,b) => a.position.y - b.position.y || a.position.x - b.position.x);
+      if (!band.length) continue;
+      const first = band[0];
+      if (!cards.some(c => c.position.y < first.position.y && c.position.y + (boxes.get(c.entry.item.id)?.height ?? c.height) > first.position.y - 32 &&
+        c.position.x < first.position.x + width && c.position.x + (boxes.get(c.entry.item.id)?.width ?? width) > first.position.x))
+        headings.set(first.entry.item.id, label + ' · ' + band.length);
+    }
+  }
+  function shifted(id: string, position: Position, move = drag) {
+    if (!move) return position;
+    while (id !== move.id && owner.has(id)) id = owner.get(id)!;
+    if (id !== move.id) return position;
+    const origin = cards.find(c => c.entry.item.id === id)?.position;
+    return origin ? { x: position.x + move.position.x - origin.x, y: position.y + move.position.y - origin.y } : position;
+  }
+  const nodes: CardNode[] = matches.map(({ entry, position, height }) => {
+    const id = entry.item.id;
+    const frame = boxes.get(id);
+    const size = { width: frame?.width ?? width, height: frame?.height ?? height };
+    let depth = 0;
+    for (let at = id; owner.has(at); at = owner.get(at)!) depth++;
+    return {
+      id, type: 'card', data: { ...entry, ...actions, titles, group: frame?.count,
+        rows: frame ? frame.rows : entry.rows, heading: headings.get(id) },
+      ...size, measured: size, position: shifted(id, position), dragging: drag?.id === id,
+      zIndex: depth + (drag?.id === id && !frame ? 100 : 0),
+    };
+  });
   const visible = new Map(nodes.map(node => [node.id, node]));
   const edges: Edge[] = [];
   for (const to of nodes) {
     const { id, data: { item, dependencyIds } } = to;
     const parent = item.parentId && visible.get(item.parentId);
-    if (parent) edges.push({
+    if (parent && !owner.has(id)) edges.push({
       id: `parent:${id}`, source: parent.id, target: id, ...anchors(parent, to),
       ariaLabel: `${parent.data.item.title} is parent of ${item.title}`, type: 'parent',
     });
     for (const source of dependencyIds ?? []) {
       const from = visible.get(source);
       if (!from) continue;
+      const [a,b] = boundary(source, id, owner);
+      const start = visible.get(a) ?? from;
+      const end = visible.get(b) ?? to;
       edges.push({
-        id: `dependency:${source}:${id}`, source, target: id, ...anchors(from, to),
+        id: `dependency:${source}:${id}`, source: start.id, target: end.id, data: { task: id }, ...anchors(start, end),
         type: 'dependency', className: 'dependency', ariaLabel: `${item.title} waits for ${from.data.item.title}`,
         markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--dependency)', width: 16, height: 16 },
       });
@@ -310,7 +349,7 @@ export function Canvas({ board, entries, filter, focusId, jump, setGesturing, ..
       onInit={flow => {
         jump.current = id => {
           const node = flow.getNode(id);
-          if (node) void flow.setCenter(node.position.x + width / 2, node.position.y + node.height! / 2, { zoom: 1 });
+          if (node) void flow.setCenter(node.position.x + node.width! / 2, node.position.y + node.height! / 2, { zoom: 1 });
         };
       }}
       snapToGrid snapGrid={[20, 20]}
@@ -332,7 +371,7 @@ export function Canvas({ board, entries, filter, focusId, jump, setGesturing, ..
       onEdgeMouseLeave={() => setHover(undefined)}
       onEdgeClick={(_, edge) => {
         setHover(undefined);
-        if (edge.type === 'dependency' && !actions.busy) actions.open(edge.target);
+        if (edge.type === 'dependency' && !actions.busy) actions.open(String(edge.data?.task ?? edge.target));
       }}
       elementsSelectable={false} deleteKeyCode={null} minZoom={0.01} maxZoom={2}
       proOptions={{ hideAttribution: true }}
@@ -340,7 +379,16 @@ export function Canvas({ board, entries, filter, focusId, jump, setGesturing, ..
       onNodeDrag={(_, { id, position }) => setDrag({ id, position })}
       onNodeDragStop={async (_, { data, position }) => {
         setGesturing(false);
-        await actions.save([update(data.placement, { position })]);
+        const id = data.item.id;
+        if (boxes.has(id)) {
+          const moves = cards.flatMap(c => {
+            const point = shifted(c.entry.item.id, c.position, { id, position });
+            if (point === c.position) return [];
+            const { itemId, revision, folded, bookmarked } = c.entry.placement;
+            return [{ itemId, revision, folded, bookmarked, position: point }];
+          });
+          await actions.save([{ action: 'arrange', operation: uuid(), spaceId, moves }]);
+        } else await actions.save([update(data.placement, { position })]);
         setDrag(undefined);
       }}>
       {hover && hovered && (

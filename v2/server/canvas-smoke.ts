@@ -529,6 +529,44 @@ try {
       assert.ok(await preview.getByLabel('Require Xcode').isChecked());
       await button('Close').click();
     });
+    await run(async store => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const spaceId = 'nested';
+      store.apply({ action: 'create-space', operation: 'nested-space', spaceId, title: 'Nested tasks' });
+      store.createAndPlace({ action: 'create', id: 'group', title: 'Feature', kind: 'task', operation: 'group' }, spaceId, 'place-group');
+      for (const id of ['first', 'second', 'inline']) {
+        store.apply({ action: 'create-row', parentId: 'group', title: id, rowId: id, revision: 0, operation: 'row-' + id });
+        if (id !== 'inline') store.promoteAndPlace({ action: 'promote-row', parentId: 'group', rowId: id,
+          childId: id, revision: 1, operation: 'child-' + id }, spaceId, 'place-' + id);
+      }
+      await button('Refresh').click();
+      await button('Nested tasks').click();
+      await button('Auto layout').click();
+      const frame = page.locator('.card.nest');
+      await frame.getByText('2 inside').waitFor();
+      await frame.getByRole('checkbox', { name: 'inline' }).waitFor();
+      await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.arrange')?.disabled);
+      const positions = () => store.view(spaceId)!.entries.map(e => e.placement.position!);
+      const before = positions();
+      const header = (await frame.locator('.content').boundingBox())!;
+      await page.mouse.move(header.x + 64, header.y + 25);
+      await page.mouse.down();
+      await page.mouse.move(header.x + 144, header.y + 65, { steps: 8 });
+      await page.mouse.up();
+      await ready();
+      const after = positions();
+      assert.notDeepEqual(after, before);
+      for (let i = 1; i < after.length; i++) {
+        assert.equal(after[i].x - before[i].x, after[0].x - before[0].x);
+        assert.equal(after[i].y - before[i].y, after[0].y - before[0].y);
+      }
+      await frame.getByTitle('Fold', { exact: true }).click();
+      await button('Unfold').click();
+      await frame.waitFor();
+      await page.reload();
+      await frame.waitFor();
+      assert.deepEqual(positions(), after);
+    });
     assert.equal(staleViews, 1);
     assert.deepEqual(rejections, [400, 409]);
     assert.deepEqual(errors, []);
