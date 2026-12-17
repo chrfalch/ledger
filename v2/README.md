@@ -151,8 +151,8 @@ Resizing never rearranges the board. Choose **Auto layout** again to
 recalculate or **Fit to view** to adjust zoom only. Scroll horizontally to pan and vertically to zoom. Use the theme
 switch beside Ledger to cycle through System, Light and Dark.
 
-At overview scale cards emphasize titles and status. Zoom in to edit rows
-or connect ports. Links follow smooth curves behind intervening cards.
+Zooming keeps card details and inline rows visible. Fold cards to hide their
+details. Links follow smooth curves and fade behind parent containers.
 Open a task and choose **Focus on related tasks** to see its parent, direct
 children, prerequisites and dependents within the active filter. **Back to
 graph** restores the prior viewport. Focus never rearranges saved positions.

@@ -12,7 +12,6 @@ import { Machines } from './Machines';
 import { Sheet, type Panel } from './Sheet';
 import '@xyflow/react/dist/style.css';
 import './styles.css';
-import './overview.css';
 
 type Problem = { message: string; retry?: () => void };
 const describe = (error: unknown) => error instanceof Error ? error.message : 'Request failed';

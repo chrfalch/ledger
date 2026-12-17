@@ -177,7 +177,6 @@ function Zoom({ related, clearRelated, arrange, undo, busy, failed, refit }: {
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
     // Scale independently of the card text, bounded by the gap on saved layouts.
     flow?.style.setProperty('--stage-size', Math.max(12, 14 / zoom) + 'px');
-    if (flow) flow.dataset.overview = zoom < 0.30 ? 'tiny' : zoom < 0.52 ? 'compact' : 'detail';
   }, [zoom]);
   const previous = useRef<ReturnType<typeof getViewport> | null>(null);
   useEffect(() => {

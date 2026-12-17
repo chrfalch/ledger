@@ -577,6 +577,13 @@ try {
       await page.reload();
       await frame.waitFor();
       assert.deepEqual(positions(), after);
+      const titleSize = () => frame.locator('.content strong').evaluate(el => getComputedStyle(el).fontSize);
+      const originalSize = await titleSize();
+      for (let i = 0; i < 10; i++) await button('Zoom out').click();
+      await page.waitForFunction(() => new DOMMatrix(getComputedStyle(document.querySelector('.react-flow__viewport')!).transform).a < 0.3);
+      await frame.getByRole('checkbox', { name: 'inline' }).waitFor();
+      assert.equal(await titleSize(), originalSize);
+      assert.deepEqual(positions(), after);
     });
     assert.equal(staleViews, 1);
     assert.deepEqual(rejections, [400, 409]);

@@ -564,7 +564,8 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .edge-tip strong { color: var(--accent); margin-bottom: 3px; }
 .edge-tip small { color: var(--muted); margin-top: 4px; }
 
-.card.nest { background: color-mix(in srgb, var(--area) 4%, transparent); box-shadow: none; }
+.focus-root .card { outline: 4px solid var(--area); outline-offset: 5px; }
+.card.nest { background: color-mix(in srgb, var(--area) 4%, color-mix(in srgb, var(--bg) 88%, transparent)); box-shadow: none; }
 .card.nest .content, .card.nest .content:hover:enabled {
   height: 58px; background: var(--wash); border-radius: 10px 10px 0 0;
   flex-direction: row; align-items: center; padding: 0 111px 0 14px; gap: 12px;
