@@ -646,6 +646,35 @@ try {
       assert.ok(headingSize > parseFloat(originalSize) && headingSize <= 24, 'Distant headings get a bounded boost');
       assert.deepEqual(positions(), after);
     });
+    await run(async store => {
+      const spaceId = 'vertical';
+      store.apply({ action: 'create-space', operation: 'vertical-space', spaceId, title: 'Vertical' });
+      for (let i = 0; i < 30; i++) {
+        const id = 'vertical-' + i;
+        store.createAndPlace({ action: 'create', id, title: id, kind: 'task', operation: id }, spaceId, 'place-' + id);
+      }
+      await ready();
+      await button('Refresh').click();
+      await button('Vertical').click();
+      await page.locator('[data-id="vertical-0"]').waitFor();
+      await button('Auto layout').click();
+      const checkWidth = () => page.waitForFunction(() => {
+        const board = document.querySelector('.react-flow')!.getBoundingClientRect();
+        const cards = Array.from(document.querySelectorAll('.card'), c => c.getBoundingClientRect());
+        return cards.length === 30 && cards.every(c => c.left >= board.left && c.right <= board.right) &&
+          Math.min(...cards.map(c => c.top)) >= board.top &&
+          Math.max(...cards.map(c => c.bottom)) > board.bottom && cards[0].width > 150;
+      });
+      await checkWidth();
+      await button('Undo layout').waitFor();
+      await page.reload();
+      await checkWidth();
+      await button('Fit to view').click();
+      await page.waitForFunction(() => {
+        const board = document.querySelector('.react-flow')!.getBoundingClientRect();
+        return Array.from(document.querySelectorAll('.card')).every(c => c.getBoundingClientRect().bottom <= board.bottom);
+      });
+    });
     assert.equal(staleViews, 1);
     assert.deepEqual(rejections, [400, 409]);
     assert.deepEqual(errors, []);

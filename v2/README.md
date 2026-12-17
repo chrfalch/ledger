@@ -129,8 +129,10 @@ releasing the loopback port to another application.
 
 ## Layout and navigation
 
-Choose **Auto layout** once to arrange and fit the visible cards in the
-current space. ELK places linked cards by dependency and parent links.
+Choose **Auto layout** to arrange visible cards in rows of up to five,
+including inside parent frames. Large desktop graphs open at the top
+and fit the available width. Pan down for subsequent rows or choose
+**Fit to view** for the entire graph. ELK places linked cards by dependency and parent links.
 The canvas compares horizontal and vertical drawings against the usable
 graph area, leaving room for zoom controls. Long chains can wrap at layer
 boundaries, reversing direction at each turn to keep neighbours close.

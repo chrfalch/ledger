@@ -80,6 +80,11 @@ to implementation. Keep Kanban available as a secondary view. The current
 dense text list is a low priority. A freeform canvas need not ship all
 these objects before it helps with real work.
 
+Automatic layout wraps at five cards per row or fewer on narrow displays.
+Apply the same limit inside parent groups. Prefer a readable view starting
+at the top and fitting the available width, even when more work continues
+below the viewport. Keep an explicit control to fit the entire graph.
+
 ### Show me where work is happening
 
 Use one short halo in the card's state colour. Pulse once for a new card or

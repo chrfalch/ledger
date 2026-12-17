@@ -167,12 +167,12 @@ function anchors(from: CardNode, to: CardNode) {
     : { sourceHandle: 'up', targetHandle: 'below' };
 }
 
-function Zoom({ temporary, related, clearRelated, arrange, undo, busy, failed, refit }: {
+function Zoom({ readFromTop, temporary, related, clearRelated, arrange, undo, busy, failed, refit }: {
   related?: string; clearRelated: () => void;
-  temporary: boolean; arrange: () => void; undo?: () => void; busy: boolean; failed: boolean; refit: number;
+  readFromTop: boolean; temporary: boolean; arrange: () => void; undo?: () => void; busy: boolean; failed: boolean; refit: number;
 }) {
   const { zoom } = useViewport();
-  const { zoomIn, zoomOut, fitView, getViewport, setViewport } = useReactFlow();
+  const { zoomIn, zoomOut, fitView, getViewport, setViewport, getNodes, getNodesBounds } = useReactFlow();
   const controls = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
@@ -192,11 +192,24 @@ function Zoom({ temporary, related, clearRelated, arrange, undo, busy, failed, r
     }
   }, [related, getViewport, setViewport, fitView]);
   const [fitted, setFitted] = useState(0);
+  const [initialTop] = useState(readFromTop);
   useEffect(() => {
-    if (!refit) return;
-    const frame = requestAnimationFrame(() => { void fitView(autoFit).then(() => setFitted(refit)); });
+    if (!refit && !initialTop) return;
+    const frame = requestAnimationFrame(() => {
+      const flow = controls.current?.closest<HTMLElement>('.react-flow');
+      if (!flow) return;
+      const bounds = getNodesBounds(getNodes());
+      const { x, top, bottom } = autoFit.padding;
+      const scale = Math.min(1, (flow.clientWidth - 2 * x) / bounds.width);
+      const tall = bounds.height * scale > flow.clientHeight - top - bottom;
+      const fitted = tall && (initialTop || getNodes().length > 5) ? setViewport({
+        x: (flow.clientWidth - bounds.width * scale) / 2 - bounds.x * scale,
+        y: Math.max(top, 54 * scale) - bounds.y * scale, zoom: scale,
+      }) : fitView(autoFit);
+      void fitted.then(() => setFitted(refit));
+    });
     return () => cancelAnimationFrame(frame);
-  }, [refit, fitView]);
+  }, [refit, initialTop, fitView, getNodes, getNodesBounds, setViewport]);
   useEffect(() => {
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
     if (!flow) return;
@@ -340,7 +353,7 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
     const included = new Set([focus.item.parentId, ...focus.dependencyIds ?? []]);
     const neighbors = entries.filter(e => e !== focus && filter.includes(cardState(e)) &&
       (included.has(e.item.id) || e.item.parentId === related || e.dependencyIds?.includes(focus.item.id)));
-    const cols = compact ? 1 : Math.ceil(Math.sqrt(neighbors.length + 1));
+    const cols = compact ? 1 : Math.min(5, Math.ceil(Math.sqrt(neighbors.length + 1)));
     return [focus, ...neighbors].map((entry, i) => ({
       entry, height: expandedHeight(entry),
       position: { x: i % cols * 320, y: Math.floor(i / cols) * 350 },
@@ -404,9 +417,10 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
   // Start at a readable scale on phones. Fit to view still shows every card.
   const nearby = nodes.filter(({ position }) =>
     Math.abs(position.x - cards[0].position.x) < 40 && Math.abs(position.y - cards[0].position.y) <= 340);
+  const widthFirst = nodes.length > 5 && (!compact || filtered);
   const initial = compact && !filtered ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : filtered ? autoFit : fit;
   return (
-    <ReactFlow<CardNode> key={points ? key : filter.join(',')} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={initial}
+    <ReactFlow<CardNode> key={points ? key : filter.join(',')} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView={!widthFirst} fitViewOptions={initial}
       onInit={flow => {
         focusCard.current = (id, reduced) => {
           void flow.fitView({ ...autoFit, nodes: [{ id }], duration: reduced ? 0 : 350 });
@@ -473,7 +487,7 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
         </div>
       )}
       <Background gap={20} size={1} color="var(--dots)" />
-      <Zoom related={focus?.item.id} clearRelated={clearRelated} arrange={filtered ? () => setRetry(n => n + 1) : arrange}
+      <Zoom readFromTop={widthFirst} related={focus?.item.id} clearRelated={clearRelated} arrange={filtered ? () => setRetry(n => n + 1) : arrange}
         refit={filtered ? 0 : refit} busy={!!key && preview?.key !== key || pending || actions.busy}
         failed={filtered ? preview?.key === key && !points : failed} temporary={filtered}
         undo={!filtered && canUndo && undo ? async () => {

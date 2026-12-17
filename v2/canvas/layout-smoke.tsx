@@ -68,3 +68,15 @@ assert.equal(frames(repaired).boxes.get('p')?.count, 2);
 assert.deepEqual(repaired[3].position, added[3].position);
 assert.equal(added[2].entry.placement.position, null);
 assert.ok(repaired[0].position.y > repaired[3].height);
+
+for (const nested of [false, true]) {
+  const cards = Array.from({ length: 13 }, (_, i) => box('wide' + i, nested ? 'frame' : undefined));
+  const points = await arrangeTree(nested ? [box('frame'), ...cards] : cards, 3400, 600);
+  const rows = new Map<number, number>();
+  for (const { entry } of cards) {
+    const { y } = points.get(entry.item.id)!;
+    rows.set(y, (rows.get(y) ?? 0) + 1);
+  }
+  assert.equal(Math.max(...rows.values()), 5);
+  assert.equal(rows.size, 3);
+}

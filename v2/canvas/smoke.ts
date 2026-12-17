@@ -458,6 +458,7 @@ try {
     assert.equal(await edge.count(), 0);
   }
   await selectOnly('planned');
+  await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
   await page.locator('[data-id="dependency:st-checked:st-open"]').waitFor({ state: 'attached' });
   assert.equal(await page.locator('.card').count(), 2);
   assert.equal(await edge.count(), 1);

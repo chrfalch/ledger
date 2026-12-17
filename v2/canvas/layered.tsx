@@ -5,6 +5,7 @@ import { width } from './layout.js';
 type Vertex = { id: string; height: number; width?: number; parent?: string; dependencies?: string[]; band: number };
 const elk = new ELK();
 const pitch = 320;
+const maxColumns = 5;
 const roundUp = (height: number) => Math.ceil(height / 20) * 20;
 
 // Give ELK identical cells so a folded card cannot shift its neighbours.
@@ -49,6 +50,7 @@ function* drawings(nodes: ElkNode[], down: boolean) {
   for (let strips = 2; strips <= Math.min(16, layers.length); strips++) {
     lengths.add(Math.ceil(layers.length / strips));
   }
+  if (!down) lengths.add(maxColumns);
   for (const length of lengths) {
     const wrapped: ElkNode[] = [];
     let offset = 0;
@@ -108,7 +110,8 @@ export async function layered(vertices: Vertex[], w: number, h: number) {
     const heights = new Map(vertices.map(v => [v.id, v.height]));
     for (const nodes of drawings(original, direction === 'DOWN')) {
       const aligned = align(nodes, heights);
-      for (let cols = 1; cols <= Math.max(1, ...bands.map(b => b.length)); cols++) {
+      if (aligned.columns > maxColumns) continue;
+      for (let cols = 1; cols <= Math.min(maxColumns, Math.max(1, ...bands.map(b => b.length))); cols++) {
         const columns = Math.max(aligned.columns, cols);
 
         let y = aligned.height;
@@ -141,6 +144,11 @@ export async function layered(vertices: Vertex[], w: number, h: number) {
       }
     }
   }
+  // Wide parallel layers can exceed the cap in every ELK orientation.
+  if (!positions.size && vertices.length) {
+    const order = new Map(vertices.map((v, i) => [v.id, { x: i * pitch, y: 0 }]));
+    return stageRows(vertices, order, w, h, true);
+  }
   return positions;
 }
 
@@ -149,13 +157,16 @@ import { stage, stages, structure, type CardBox } from './groups.js';
 // Keep ELK's reading order within each stage. Reflow only the outer
 // boxes, measuring full frame widths so a wide tree needn't reserve a
 // mostly empty column in every other stage.
-function stageRows(vertices: Vertex[], drawing: Map<string, Position>, w: number, h: number) {
+function stageRows(vertices: Vertex[], drawing: Map<string, Position>, w: number, h: number, force = false) {
   const bands = stages.map((_, i) => vertices.filter(v => v.band === i)).filter(b => b.length);
   // Retain ELK's viewport-dependent orientation when its original drawing
   // already separates the stages in order.
   const stageGap = 160;
   let bottom = -Infinity;
-  if (bands.every(band => {
+  const span = (v: Vertex) => roundUp((v.width ?? width) + 56);
+  const min = Math.max(...vertices.map(span));
+  const cap = Math.max(min, maxColumns * pitch);
+  if (!force && vertices.every(v => drawing.get(v.id)!.x + span(v) <= cap) && bands.every(band => {
     const top = Math.min(...band.map(v => drawing.get(v.id)!.y));
     if (top < bottom + 32) return false;
     bottom = Math.max(...band.map(v => drawing.get(v.id)!.y + v.height));
@@ -178,9 +189,7 @@ function stageRows(vertices: Vertex[], drawing: Map<string, Position>, w: number
     const p = drawing.get(a.id)!, q = drawing.get(b.id)!;
     return p.y - q.y || p.x - q.x;
   });
-  const span = (v: Vertex) => roundUp((v.width ?? width) + 56);
-  const min = Math.max(...vertices.map(span));
-  const max = Math.max(...bands.map(b => b.reduce((total, v) => total + span(v), 0)));
+  const max = cap;
   let best = -Infinity, result = drawing;
   for (let limit = min; ; limit = Math.min(max, limit + Math.max(pitch, roundUp((max - min) / 64)))) {
     const points = new Map<string, Position>();
@@ -245,7 +254,7 @@ export async function arrangeTree(cards: CardBox[], w: number, h: number) {
       band: nested ? 0 : stage(byId.get(id)!.entry),
     }));
     const drawing = await layered(vertices, w, h);
-    const positions = nested ? drawing : stageRows(vertices, drawing, w, h);
+    const positions = stageRows(vertices, drawing, w, h);
     let right = 0, bottom = 0;
     for (const [id, pos] of positions) {
       const size = sizes.get(id)!;

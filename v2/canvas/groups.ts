@@ -115,7 +115,7 @@ export function accommodate(cards: CardBox[], compact: boolean) {
   for (const id of candidates) {
     const parent = lookup.get(id)!;
     const children = groups.get(id)!.map(key => lookup.get(key)!);
-    const cols = compact ? 2 : Math.ceil(Math.sqrt(children.length));
+    const cols = compact ? 2 : Math.min(5, Math.ceil(Math.sqrt(children.length)));
     let y = Math.ceil(header(id).height / 20) * 20 + 20;
     for (let i = 0; i < children.length; i += cols) {
       const line = children.slice(i, i + cols);
