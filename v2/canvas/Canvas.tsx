@@ -95,7 +95,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   return (
     <article className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
       {data.heading && <div className="stage-heading" role="heading" aria-level={3}
-        style={{ width: data.heading.span, fontSize: `min(var(--stage-size, 16px), ${data.heading.clearance / 2.35}px)` }}>
+        style={{ width: data.heading.span, fontSize: Math.min(12, data.heading.clearance / 2.35) }}>
         {data.heading.label} <span>{data.heading.count}</span>
       </div>}
       <Handle id="up" type="source" position={Side.Top} isConnectable={false} />
@@ -173,11 +173,6 @@ function Zoom({ temporary, related, clearRelated, arrange, undo, busy, failed, r
   const { zoom } = useViewport();
   const { zoomIn, zoomOut, fitView, getViewport, setViewport } = useReactFlow();
   const controls = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const flow = controls.current?.closest<HTMLElement>('.react-flow');
-    // Scale independently of the card text, bounded by the gap on saved layouts.
-    flow?.style.setProperty('--stage-size', Math.max(11, 11 / zoom) + 'px');
-  }, [zoom]);
   const previous = useRef<ReturnType<typeof getViewport> | null>(null);
   useEffect(() => {
     if (related) {
