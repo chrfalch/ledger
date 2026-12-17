@@ -101,3 +101,14 @@ its reservation until recovery, confirmed non-use or the job deadline.
 This fixture checks observed consumption at admission and pickup. It cannot
 reserve future spend across concurrent jobs, interrupt a running worker or
 prove that a provider enforces a requested hard cap.
+
+### Two-child administration replay
+
+Run `node --import tsx v2/orchestration/replay-admin.ts`. The scripted
+replay counted 20 explicit bookkeeping actions in v1 and 10 in v2. The
+resumed v2 parent reads execution status and planning context separately.
+Both runs found the second child after restart and showed both deliveries
+once. The verdict remains unknown. This comparison covers the selected
+scripts only. V1 attached evidence while v2 recorded review markers.
+Verify durable review evidence and observe real agent turns and operator
+interventions before treating the difference as a workflow improvement.
