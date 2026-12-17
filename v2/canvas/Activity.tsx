@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ActivityEntry, ActivityPage, SpaceView } from '../core/planning.js';
 import { visibleTaskIds } from '../core/visibility.js';
+import { isNewActivity, readCheckpoint, resetCheckpoint, writeCheckpoint } from './activity-checkpoint';
 import { loadActivity, Rejected } from './api';
 import { Icon } from './icons';
+import './activity.css';
 
 function relatedId(event: ActivityEntry) {
   if ('childId' in event) return event.childId;
@@ -45,16 +47,70 @@ export function Activity({ view, viewTag, close, jump, refresh }: {
     return new Map(view.entries.filter(({ item }) => item.kind === 'idea' || visible.has(item.id))
       .map(({ item }) => [item.id, item]));
   }, [view]);
+  const spaceId = view.space.id;
   const [feed, setFeed] = useState<Feed>({ status: 'loading', entries: [] });
+  // Activity remounts with the space view tag. Opening it only reads storage.
+  const [checkpoint, setCheckpoint] = useState(() => readCheckpoint(spaceId));
+  const [checkpointNotice, setCheckpointNotice] = useState<{ text: string; error?: boolean }>();
   const list = useRef<HTMLOListElement>(null);
   const message = useRef<HTMLParagraphElement>(null);
+  const markButton = useRef<HTMLButtonElement>(null);
+  const resetButton = useRef<HTMLButtonElement>(null);
+  const checkpointStatus = useRef<HTMLParagraphElement>(null);
+  const pendingFocus = useRef<'reset' | 'mark' | undefined>(undefined);
   const { status, entries, nextBefore } = feed;
+
+  // Pages arrive newest first. A folded or unloaded event has no visible boundary.
+  const newestSequence = entries[0]?.sequence;
+  const checkedIndex = checkpoint === null ? -1 : entries.findIndex(event => event.sequence === checkpoint);
+  const hasNew = newestSequence !== undefined && isNewActivity(newestSequence, checkpoint);
+  const canMarkChecked = status === 'ready'
+    && newestSequence !== undefined
+    && (checkpoint === null || newestSequence > checkpoint);
+
+  function markChecked() {
+    if (status !== 'ready' || newestSequence === undefined) return;
+    if (checkpoint !== null && newestSequence <= checkpoint) return;
+    const saved = writeCheckpoint(spaceId, newestSequence);
+    if (saved === null) {
+      setCheckpointNotice({ text: 'Could not save checkpoint in this browser.', error: true });
+      return;
+    }
+    if (document.activeElement === markButton.current) pendingFocus.current = 'reset';
+    setCheckpoint(saved);
+    setCheckpointNotice({ text: saved > newestSequence
+      ? 'A newer checkpoint is already saved.' : 'Marked visible activity as checked.' });
+  }
+
+  function clearCheckpoint() {
+    if (checkpoint === null) return;
+    if (!resetCheckpoint(spaceId)) {
+      setCheckpointNotice({ text: 'Could not reset checkpoint in this browser.', error: true });
+      return;
+    }
+    if (document.activeElement === resetButton.current) pendingFocus.current = 'mark';
+    setCheckpoint(null);
+    setCheckpointNotice({ text: 'Checkpoint reset.' });
+  }
+
+  useEffect(() => {
+    const target = pendingFocus.current;
+    if (!target) return;
+    pendingFocus.current = undefined;
+    if (target === 'reset') {
+      resetButton.current?.focus({ preventScroll: true });
+    } else if (markButton.current && !markButton.current.disabled) {
+      markButton.current.focus({ preventScroll: true });
+    } else {
+      checkpointStatus.current?.focus({ preventScroll: true });
+    }
+  }, [checkpoint]);
 
   useEffect(() => {
     if (status !== 'loading') return;
     const controller = new AbortController();
     const { signal } = controller;
-    void loadActivity(view.space.id, viewTag, signal, nextBefore).then(page => {
+    void loadActivity(spaceId, viewTag, signal, nextBefore).then(page => {
       if (signal.aborted) return;
       if (page.entries.some(event => {
         const other = relatedId(event);
@@ -69,12 +125,14 @@ export function Activity({ view, viewTag, close, jump, refresh }: {
       setFeed(error instanceof Rejected ? { status: 'stale', entries: [] } : { ...feed, status: 'error' });
     });
     return () => controller.abort();
-  }, [feed, view, viewTag, cards]);
+  }, [feed, spaceId, viewTag, cards]);
 
   // Retry and Load older disappear while pending. Keep keyboard focus in the panel.
   const focusIndex = useRef<number | undefined>(undefined);
   function loadMore() {
     focusIndex.current = entries.length;
+    pendingFocus.current = undefined;
+    setCheckpointNotice(current => current?.error ? current : undefined);
     message.current?.focus();
     setFeed({ ...feed, status: 'loading' });
   }
@@ -87,6 +145,21 @@ export function Activity({ view, viewTag, close, jump, refresh }: {
     }
   }, [status]);
 
+  const checkpointSummary = checkpointNotice?.text ?? (
+    checkpoint === null
+      ? 'Mark the latest change in this space on this browser.'
+      : status === 'ready' && entries.length > 0
+        ? hasNew
+          ? 'New changes since your last check.'
+          : 'No new changes in the loaded activity.'
+        : 'Checkpoint active for this space.'
+  );
+  const boundary = (
+    <div className="activity-boundary" role="separator" aria-label="Checked up to here">
+      <span>Checked up to here</span>
+    </div>
+  );
+
   return <aside className="drawer activity" aria-labelledby="activity-heading"
     onKeyDown={event => { if (event.key === 'Escape') close(); }}>
     <header>
@@ -96,18 +169,45 @@ export function Activity({ view, viewTag, close, jump, refresh }: {
       </div>
       <button autoFocus title="Close activity" onClick={close}><Icon name="close" /></button>
     </header>
+    <div className="activity-controls">
+      <div className="activity-control-actions">
+        <button ref={markButton} type="button" className="secondary" disabled={!canMarkChecked} onClick={markChecked}>
+          Mark as checked
+        </button>
+        {checkpoint !== null && <button ref={resetButton} type="button" className="secondary" onClick={clearCheckpoint}>
+          Reset checkpoint
+        </button>}
+      </div>
+      <p ref={checkpointStatus} className={checkpointNotice?.error ? 'activity-checkpoint-status error' : 'activity-checkpoint-status'}
+        role="status" tabIndex={-1}>
+        {checkpointSummary}
+      </p>
+    </div>
     <div className="drawer-body">
+      {checkedIndex === 0 && boundary}
       {entries.length > 0 && <ol ref={list}>
-        {entries.map(event => {
+        {entries.map((event, index) => {
           const item = cards.get(event.itemId)!;
           const related = relatedId(event);
           const [action, detail] = describe(event, item.title, related && cards.get(related)?.title);
-          return <li key={event.sequence}>
+          const isNew = isNewActivity(event.sequence, checkpoint);
+          const atBoundary = checkedIndex > 0 && index === checkedIndex;
+          const beforeBoundary = checkedIndex > 0 && index === checkedIndex - 1;
+          const classes = [
+            isNew && 'activity-new',
+            atBoundary && 'activity-at-checkpoint',
+            beforeBoundary && 'activity-before-checkpoint',
+          ].filter(Boolean).join(' ') || undefined;
+          return <li key={event.sequence} className={classes}>
+            {atBoundary && boundary}
             <button className={item.kind} onClick={() => jump(item.id)} title={`Jump to ${item.title}`}
-              aria-label={`Jump to ${item.title} · ${action}${detail ? ` · ${detail}` : ''}`}>
+              aria-label={`${isNew ? 'New · ' : ''}Jump to ${item.title} · ${action}${detail ? ` · ${detail}` : ''}`}>
               <span className="activity-icon"><Icon name={item.kind} /></span>
               <span className="activity-copy">
-                <strong>{item.title}</strong>
+                <span className="activity-heading">
+                  <strong>{item.title}</strong>
+                  {isNew && <span className="activity-new-badge">New</span>}
+                </span>
                 <span>{action}</span>
                 {detail && <span className="activity-detail">{detail}</span>}
               </span>
