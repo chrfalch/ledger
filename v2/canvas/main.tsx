@@ -89,8 +89,8 @@ function App() {
     try { localStorage.setItem('ledger.v2.sidebar', collapsed ? 'closed' : 'open'); }
     catch { /* The toggle still works when device storage is unavailable. */ }
   }, [collapsed]);
-  const [{ spaces, view, viewTag }, setData] = useState<Awaited<ReturnType<typeof load>>>({
-    spaces: [], view: undefined, viewTag: undefined,
+  const [{ spaces, view, viewTag, cue }, setData] = useState<Awaited<ReturnType<typeof load>>>({
+    spaces: [], view: undefined, viewTag: undefined, cue: undefined,
   });
   const [panel, setPanel] = useState<Panel | { type: 'activity' } | { type: 'machines' }>();
   const activityButton = useRef<HTMLButtonElement>(null);
@@ -193,7 +193,7 @@ function App() {
           });
           return;
         }
-        if (next.viewTag !== viewTag || JSON.stringify(next.spaces) !== JSON.stringify(spaces)) {
+        if (next.cue !== cue || next.viewTag !== viewTag || JSON.stringify(next.spaces) !== JSON.stringify(spaces)) {
           setData(next);
         }
       } catch {
@@ -207,7 +207,7 @@ function App() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [disabled, panel, gesturing, space?.id, viewTag, spaces]);
+  }, [disabled, panel, gesturing, space?.id, viewTag, spaces, cue]);
 
   async function save(commands: FixtureCommand[]) {
     setBusy(true);
@@ -344,7 +344,7 @@ function App() {
               requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
             }} />}
           <div className="board" ref={board} inert={drawerOpen}>
-            {entries.length ? <Canvas related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId} entries={entries} focusId={focusId} jump={jump}
+            {entries.length ? <Canvas cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId} entries={entries} focusId={focusId} jump={jump}
               setGesturing={setGesturing}
               busy={disabled} open={open} save={save} visit={visit}
               editRow={(id, rowId) => setPanel({ type: 'row', id, rowId })} /> :

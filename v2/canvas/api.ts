@@ -31,7 +31,7 @@ async function request<T>(path: string, options: {
   // rejection should allow a new operation instead of replaying the old one.
   if (response.status >= 500) throw new Error(data.error || 'Fixture unavailable');
   if (!response.ok) throw new Rejected(data.error || `Request failed (${response.status})`);
-  return { data: data as T, viewTag: response.headers.get('X-Ledger-View') };
+  return { data: data as T, viewTag: response.headers.get('X-Ledger-View'), cue: response.headers.get('X-Ledger-Attention') };
 }
 
 export async function load(spaceId?: string, signal?: AbortSignal) {
@@ -39,7 +39,7 @@ export async function load(spaceId?: string, signal?: AbortSignal) {
   const remembered = spaces.find(space => space.id === location.hash.slice(1).split('?')[0]);
   const id = spaceId ?? remembered?.id ?? spaces[0]?.id;
   const result = id ? await request<SpaceView>(`/api/spaces/${encodeURIComponent(id)}`, { signal }) : undefined;
-  return { spaces, view: result?.data, viewTag: result?.viewTag };
+  return { spaces, view: result?.data, viewTag: result?.viewTag, cue: result?.cue };
 }
 
 export async function loadFleet(signal: AbortSignal) {

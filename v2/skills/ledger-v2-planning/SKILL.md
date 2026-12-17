@@ -78,3 +78,11 @@ delegated agents with their assignments. A link grants no access.
 Never guess IDs, include credentials or substitute a worker's localhost
 address. If the mapping is unavailable, flag it to the parent. Keep
 machine-readable payloads and public notes in their existing formats.
+
+## Point to a canvas task
+
+On the trusted host use `"$plan" highlight ITEM_ID` to point out a card
+or parent. Use `"$plan" focus ITEM_ID` only for an explicit request to
+move the operator's view. Verify the ID with `show` first. Keep including
+the task link. Cues go to open views of this space, expire in ten seconds
+and may be missed. The latest cue replaces the previous one.

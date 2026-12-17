@@ -9,6 +9,7 @@ import { prerequisite, promoteRow, update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
 import { stageHeadings, type StageHeading } from './headings';
 import { accommodate, boundary, frames } from './groups';
+import { useAttention } from './attention';
 import { Icon } from './icons';
 
 type Entry = SpaceView['entries'][number];
@@ -19,7 +20,7 @@ type Actions = {
   editRow: (id: string, rowId?: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<Entry & Actions & { titles: Map<string, string>; group?: number; heading?: StageHeading; focused?: boolean }, 'card'>;
+type CardNode = Node<Entry & Actions & { titles: Map<string, string>; group?: number; heading?: StageHeading; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
 export const cardStates = ['idea', 'planned', 'working', 'review', 'blocked', 'verified'] as const;
 type CardState = typeof cardStates[number];
@@ -74,7 +75,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   useEffect(() => { refreshHandles(id); }, [refreshHandles, id, height, cardWidth, data.item.kind, data.group]);
   const { item, placement, open, save, busy, rows = [] } = data;
   const { bookmarked } = placement;
-  const folded = !data.focused && placement.folded;
+  const folded = !data.focused && (placement.folded || !!data.autoFolded);
   const latest = data.updates?.[0];
   const done = rows.filter(row => row.completed).length;
   const allChecked = rows.length > 0 && done === rows.length;
@@ -137,7 +138,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         <button disabled={busy} aria-label={bookmark} title={bookmark} aria-pressed={bookmarked}
           onClick={() => save([update(placement, { bookmarked: !bookmarked })])}><Icon name="bookmark" /></button>
         {!data.focused && <button disabled={busy} aria-label={foldLabel} title={foldLabel} aria-expanded={!folded}
-          onClick={() => save([update(placement, { folded: !folded })])}><Icon name={folded ? 'unfold' : 'fold'} /></button>}
+          onClick={() => data.autoFolded ? data.expand?.() : save([update(placement, { folded: !folded })])}><Icon name={folded ? 'unfold' : 'fold'} /></button>}
       </div>
     </article>
   );
@@ -228,9 +229,10 @@ function Zoom({ temporary, related, clearRelated, arrange, undo, busy, failed, r
   );
 }
 
-export function Canvas({ related, clearRelated, board, entries, filter, focusId, jump, setGesturing, ...actions }: Actions & {
+export function Canvas({ cue, related, clearRelated, board, entries, filter, focusId, jump, setGesturing, ...actions }: Actions & {
   related?: string; clearRelated: () => void;
   board: RefObject<HTMLDivElement | null>;
+  cue?: string | null;
   entries: Entry[];
   filter: StateFilter;
   focusId?: string;
@@ -240,7 +242,16 @@ export function Canvas({ related, clearRelated, board, entries, filter, focusId,
   const [hover, setHover] = useState<{ id: string; x: number; y: number }>();
   const [drag, setDrag] = useState<{ id: string; position: Position }>();
   const [compact] = useState(() => matchMedia('(max-width: 680px)').matches);
-  const allCards = useMemo(() => accommodate(layout(entries, compact), compact), [entries, compact]);
+  const focusCard = useRef<((id: string, reduced: boolean) => void) | null>(null);
+  useAttention(entries, cue, board, focusCard);
+  // Only fold verified leaves present on entry. Keep saved placements intact.
+  const [initiallyFolded, setInitiallyFolded] = useState(() => new Set(entries
+    .filter(e => cardState(e) === 'verified' && !e.placement.folded && !e.rows?.some(r => r.childId))
+    .map(e => e.item.id)));
+  const autoFold = (e: Entry) => initiallyFolded.has(e.item.id) && cardState(e) === 'verified'
+    && !e.placement.folded && !e.rows?.some(r => r.childId);
+  const allCards = useMemo(() => accommodate(layout(entries, compact).map(c =>
+    autoFold(c.entry) ? { ...c, height: 52 } : c), compact), [entries, compact, initiallyFolded]);
   const active = useRef(false);
   useEffect(() => {
     active.current = true;
@@ -351,6 +362,11 @@ export function Canvas({ related, clearRelated, board, entries, filter, focusId,
     for (let at = id; owner.has(at); at = owner.get(at)!) depth++;
     return {
       id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, focused: !!focus, group: frame?.count,
+        autoFolded: autoFold(entry), expand: () => setInitiallyFolded(ids => {
+          const next = new Set(ids);
+          next.delete(id);
+          return next;
+        }),
         rows: frame ? frame.rows : entry.rows, heading: headings.get(id) },
       ...size, measured: size, position: shifted(id, position), dragging: drag?.id === id,
       zIndex: depth + (drag?.id === id && !frame ? 100 : 0),
@@ -392,6 +408,9 @@ export function Canvas({ related, clearRelated, board, entries, filter, focusId,
   return (
     <ReactFlow<CardNode> key={points ? key : filter.join(',')} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={initial}
       onInit={flow => {
+        focusCard.current = (id, reduced) => {
+          void flow.fitView({ ...autoFit, nodes: [{ id }], duration: reduced ? 0 : 350 });
+        };
         jump.current = id => {
           const node = flow.getNode(id);
           if (node) void flow.setCenter(node.position.x + node.width! / 2, node.position.y + node.height! / 2, { zoom: 1 });

@@ -1,3 +1,4 @@
+import { attentionHeader } from './attention.js';
 import { createHash } from 'node:crypto';
 import { open, readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -93,7 +94,7 @@ async function serveStatic(path: string, root: string, response: ServerResponse)
 }
 
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
-  serve?: { host: string; login: string }, fleetFile?: string, timelines?: string) {
+  serve?: { host: string; login: string }, fleetFile?: string, timelines?: string, attentionFile?: string) {
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
     throw Error('Expected Tailscale Serve hostname with port and login');
   }
@@ -134,6 +135,8 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (space) {
         const view = store.view(space[1]);
         if (!view) throw new RequestError(404, 'Unknown space');
+        const cue = attentionFile && attentionHeader(attentionFile, view);
+        if (cue) response.setHeader('X-Ledger-Attention', cue);
         response.setHeader('X-Ledger-View', viewTag(view));
         return json(response, 200, view);
       }

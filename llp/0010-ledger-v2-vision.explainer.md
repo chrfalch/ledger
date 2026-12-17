@@ -80,6 +80,26 @@ to implementation. Keep Kanban available as a secondary view. The current
 dense text list is a low priority. A freeform canvas need not ship all
 these objects before it helps with real work.
 
+### Show me where work is happening
+
+Use one short halo in the card's state colour. Pulse once for a new card or
+content update, twice for a stage change and three times for an agent cue.
+Outline a parent frame as one unit. For a hidden child use the nearest
+visible ancestor. Coalesce simultaneous signals on one frame. Respect
+reduced motion with a steady temporary outline and immediate navigation.
+
+An agent can **highlight** a card in the current space without moving
+the viewport. Only explicit **focus** may pan and fit the requested card
+or group. Keep filters, folds and saved positions intact. Neither action
+grants permission, launches work or adds history. In the trusted pilot,
+an idle open canvas reads the most recent cue on its usual refresh. Cues
+expire after ten seconds. Missing a cue must never affect task execution.
+
+Initially fold verified leaf tasks for a quieter overview. Keep parents
+available so outstanding work remains visible. This default is local to
+the view. Opening a compact card must not change shared placements.
+A report of verification is still separate from task completion.
+
 ## Talk in T3, act on the canvas
 
 Use the visualiser in T3's integrated browser or alongside T3 in a

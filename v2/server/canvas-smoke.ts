@@ -1,4 +1,5 @@
 // Run the built app over HTTP against a disposable database with no API mocks.
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -62,7 +63,7 @@ try {
   async function run(check: (store: ReturnType<typeof openFixture>) => Promise<void>) {
     const store = openFixture(directory);
     try {
-      const { server, url } = await startFixtureServer(store, 'v2/canvas/dist', 0, undefined, fleetFile, timelines);
+      const { server, url } = await startFixtureServer(store, 'v2/canvas/dist', 0, undefined, fleetFile, timelines, join(directory, 'planning.sqlite.attention'));
       try {
         await page.goto(url);
         await check(store);
@@ -595,6 +596,40 @@ try {
       await button('Open sidebar').click();
       assert.equal(await mainWidth(), originalWidth);
       assert.deepEqual(positions(), after);
+      const cue = (action: string, id: string) => execFileSync(process.execPath, [
+        '--import', 'tsx', 'v2/client/local.ts', join(directory, 'planning.sqlite'), spaceId, action, id,
+      ]);
+      const pulse = (id: string, count: number) => page.waitForFunction(([id, count]) =>
+        document.querySelector(`[data-id="${id}"] .card`)?.getAnimations().some(a =>
+          a.id === 'attention' && a.effect?.getTiming().iterations === count), [id, count]);
+      const camera = () => page.locator('.react-flow__viewport').evaluate(el => el.style.transform);
+      await frame.waitFor();
+      const originalCamera = await camera();
+      const activity = store.activity(spaceId);
+      cue('highlight', 'group');
+      await pulse('group', 3);
+      assert.equal(await camera(), originalCamera);
+      cue('focus', 'first');
+      await pulse('first', 3);
+      await page.waitForFunction(old => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform !== old, originalCamera);
+      assert.deepEqual(store.activity(spaceId), activity);
+      store.report({ itemId: 'second', spaceId, revision: 0, agent: 'Test', stage: 'Verified', note: 'Checked' });
+      await pulse('second', 2);
+      store.report({ itemId: 'second', spaceId, revision: 1, agent: 'Test', stage: 'Verified', note: 'Checked again' });
+      await pulse('second', 1);
+      await page.reload();
+      const second = page.locator('[data-id="second"] .card');
+      await second.getByTitle('Unfold', { exact: true }).click();
+      await second.getByTitle('Fold', { exact: true }).waitFor();
+      assert.equal(store.view(spaceId)!.entries.find(e => e.item.id === 'second')!.placement.folded, false);
+      await frame.getByTitle('Fold', { exact: true }).click();
+      await second.waitFor({ state: 'detached' });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      cue('highlight', 'second');
+      await pulse('group', 1);
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await page.locator('[data-id="group"]').getByTitle('Unfold', { exact: true }).click();
+      await second.waitFor();
       const link = new URL('/#nested?task=second', page.url()).href;
       await page.goto(link);
       const linkedTitle = page.getByLabel('Title', { exact: true });
