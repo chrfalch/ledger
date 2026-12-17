@@ -12,3 +12,26 @@ does not prove that every replica was discovered or authorise cutover.
 
 The inventory classifies archives and resolves references without importing
 records. It leaves the live store, writer permissions and v2 authority unchanged.
+
+## Round-trip rehearsal
+
+The same command runs a disposable import into the SQLite planning store.
+The test derives IDs from the original place, repository and entry name,
+checks the rendered task and dependency projection, then publishes the
+closed database by rename. An interrupted import leaves only a staging
+file. An abandoned prerequisite blocks publication.
+
+The recovery case backs up the closed database and keeps original v1 bytes
+separately for metadata outside the canvas model. It accepts one new
+backlog task, loses the working database, restores the older snapshot and
+replays the journal twice. Reverse export checks the frozen view and pending
+effect count before writing to a fresh directory. The v1 reader then checks
+the new task, dependency bindings, aliases and evidence against the expected
+state. Original records must match byte for byte.
+
+This test supports one known change to the baseline, a new bare client
+task. Archived outcomes stay in the retained records. The canvas does
+not grant execution rights or restore live claims. The fixture has no
+workers, uses a local backup and an in-process expected view, and simulates
+the outstanding-effect count. It does not establish off-host recovery,
+writer exclusion, arbitrary reverse conversion or cutover readiness.
