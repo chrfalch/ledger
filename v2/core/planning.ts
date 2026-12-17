@@ -1,3 +1,4 @@
+import { description, validateLink, type Description } from './description.js';
 import { parentProgress } from './parent-progress.js';
 import { report, recent, type Report, type Update } from './progress.js';
 import { requirements } from './requirements.js';
@@ -10,6 +11,7 @@ import { validateGraph, type DependencyEdge } from '../graph/index.js';
 export class PlanningGraphError extends Error {}
 
 export type Item = {
+  description?: Description;
   requirements?: string[];
   id: string; kind: 'idea' | 'task'; title: string; revision: number;
   parentId?: string; sourceRowId?: string; link?: string | null; completed?: boolean;
@@ -19,7 +21,7 @@ export type InlineRow = {
   title: string; link: string | null; completed: boolean; promoted: boolean; childId?: string;
 };
 export type RowPromotion = { row: InlineRow; child: Item };
-export type Space = { id: string; title: string; revision: number };
+export type Space = { repositories?: string[]; id: string; title: string; revision: number };
 export type Position = { x: number; y: number };
 export type Layout = { position: Position | null; folded: boolean; bookmarked: boolean };
 type PlacementKey = { spaceId: string; itemId: string };
@@ -39,6 +41,7 @@ type SpaceEntry = {
 export type SpaceView = { space: Space; entries: SpaceEntry[] };
 
 export type ActivityEntry = { sequence: number; itemId: string; revision: number } & (
+  | { action: 'set-description' }
   | { action: 'set-requirements' }
   | { action: 'create' | 'rename' | 'promote'; kind: Item['kind']; title: string }
   | { action: 'create-row' | 'edit-row'; rowId: string; title: string; completed: boolean }
@@ -49,12 +52,13 @@ export type ActivityQuery = { before?: number; limit?: number };
 export type ActivityPage = { entries: ActivityEntry[]; nextBefore?: number };
 
 export type ItemCommand = { operation: string; id: string } & (
-  | { action: 'create'; kind: Item['kind']; title: string }
+  | { action: 'create'; kind: Item['kind']; title: string; description?: Description }
+  | { action: 'set-description'; revision: number; description: Description }
   | { action: 'set-requirements'; revision: number; requirements: string[] }
   | { action: 'rename'; revision: number; title: string }
   | { action: 'promote'; revision: number }
 );
-export type SpaceCommand = { operation: string; spaceId: string; title: string } & (
+export type SpaceCommand = { repositories?: string[]; operation: string; spaceId: string; title: string } & (
   | { action: 'create-space' }
   | { action: 'rename-space'; revision: number }
 );
@@ -84,7 +88,11 @@ function canonical(input: Command): Command {
   const { operation, action } = input;
   let command: Command;
   switch (action) {
-    case 'create': command = { operation, id: input.id, action, kind: input.kind, title: input.title }; break;
+    case 'create': command = { operation, id: input.id, action, kind: input.kind, title: input.title,
+      ...(input.description === undefined ? {} : { description: description(input.description) }) }; break;
+    case 'set-description':
+      command = { operation, id: input.id, action, revision: input.revision, description: description(input.description) };
+      break;
     case 'set-requirements':
       command = { operation, id: input.id, action, revision: input.revision, requirements: requirements(input.requirements) };
       break;
@@ -129,6 +137,12 @@ function canonical(input: Command): Command {
       break;
     default: throw Error('Invalid action');
   }
+  if ((input.action === 'create-space' || input.action === 'rename-space') && input.repositories !== undefined) {
+    const repos = input.repositories;
+    if (!Array.isArray(repos) || repos.length > 64 || repos.some(r => typeof r !== 'string' ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(r))) throw Error('Invalid repository');
+    (command as SpaceCommand).repositories = [...new Set(repos)];
+  }
   if (Object.keys(input).some(key => !Object.hasOwn(command, key))) throw Error('Unexpected field');
   const ids = [operation];
   if ('id' in command) ids.push(command.id);
@@ -143,10 +157,7 @@ function canonical(input: Command): Command {
   if ('title' in command && !(action === 'edit-row' && command.title === undefined) && (typeof command.title !== 'string' ||
       !command.title.trim() || /[\uD800-\uDFFF]/u.test(command.title) || command.title.includes('\0'))) throw Error('Invalid title');
   if ('link' in command && command.link !== undefined && command.link !== null) {
-    const link = command.link;
-    if (typeof link !== 'string' || /[\uD800-\uDFFF\s\u0000-\u001f\u007f]/u.test(link)) throw Error('Invalid link');
-    const url = URL.parse(link);
-    if (!url || !['https:', 'http:', 't3-thread:'].includes(url.protocol)) throw Error('Invalid link');
+    validateLink(command.link);
   }
   if ('completed' in command && command.completed !== undefined && typeof command.completed !== 'boolean') {
     throw Error('Invalid completion');
@@ -177,6 +188,7 @@ function activityFromRow(row: Record<string, SQLOutputValue>): ActivityEntry {
   };
   const { action } = row;
   switch (action) {
+    case 'set-description':
     case 'set-requirements': return { ...event, action };
     case 'create':
     case 'rename':
@@ -225,11 +237,19 @@ function itemFromRow(row: Record<string, SQLOutputValue>): Item {
     kind: row.kind as Item['kind'],
     title: row.title as string,
     revision: row.itemRevision as number,
+    ...(row.description == null ? {} : { description: JSON.parse(String(row.description)) as Description }),
     ...(row.requirements == null ? {} : { requirements: requirements(JSON.parse(String(row.requirements))) }),
     ...(row.originId === null ? {} : { link: row.originLink as string | null, completed: row.originCompleted === 1 }),
     ...(row.originParentId === null ? {} : { parentId: row.originParentId as string, sourceRowId: row.originId as string }),
   };
 }
+
+// Like requirements, descriptions live in the existing SQLite item event stream.
+// Older fixtures have no matching event and retain their original item shape.
+const descriptionColumn = `(SELECT json_extract(e.result, '$.description') FROM events e
+  WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
+    AND json_extract(e.request, '$.action') IN ('create','set-description')
+  ORDER BY e.revision DESC LIMIT 1) AS description`;
 
 const fixtureVersion = 4;
 
@@ -446,7 +466,8 @@ export class PlanningStore {
     const before = this.get(id);
     if (command.action === 'create') {
       if (before) throw Error('Item already exists');
-      const item = { id, kind: command.kind, title: command.title, revision: 1 };
+      const item = { id, kind: command.kind, title: command.title, revision: 1,
+        ...(command.description ? { description: command.description } : {}) };
       this.#db.prepare('INSERT INTO items VALUES (?,?,?,?)').run(id, item.kind, item.title, item.revision);
       return item;
     }
@@ -455,6 +476,7 @@ export class PlanningStore {
     if (command.action === 'promote' && before.kind !== 'idea') throw Error('Expected an idea');
     const item = { ...before, revision: before.revision + 1 };
     if (command.action === 'rename') item.title = command.title;
+    else if (command.action === 'set-description') item.description = command.description;
     else if (command.action === 'set-requirements') {
       if (before.kind !== 'task') throw Error('Expected a task');
       item.requirements = command.requirements;
@@ -464,19 +486,27 @@ export class PlanningStore {
     return item;
   }
 
+  #repositories(id: string, supplied?: string[]) {
+    const raw = supplied === undefined && this.#db.prepare(
+      "SELECT json_extract(result, '$.repositories') AS repos FROM events WHERE space=? AND item IS NULL ORDER BY revision DESC LIMIT 1"
+    ).get(id)?.repos;
+    const repositories = supplied ?? (typeof raw === 'string' ? JSON.parse(raw) as string[] : []);
+    return repositories.length ? { repositories } : {};
+  }
+
   #applySpace(command: SpaceCommand): Space {
     const { spaceId: id, title } = command;
     const before = this.#db.prepare('SELECT revision FROM spaces WHERE id=?').get(id);
     if (command.action === 'create-space') {
       if (before) throw Error('Space already exists');
       this.#db.prepare('INSERT INTO spaces VALUES (?,?,1)').run(id, title);
-      return { id, title, revision: 1 };
+      return { id, title, revision: 1, ...this.#repositories(id, command.repositories) };
     }
     if (!before) throw Error('Unknown space');
     if (before.revision !== command.revision) throw Error('Stale revision');
     const revision = command.revision + 1;
     this.#db.prepare('UPDATE spaces SET title=?, revision=? WHERE id=?').run(title, revision, id);
-    return { id, title, revision };
+    return { id, title, revision, ...this.#repositories(id, command.repositories) };
   }
 
   #applyPlacement(command: PlacementCommand): Placement | RemovedPlacement {
@@ -591,6 +621,7 @@ export class PlanningStore {
   get(id: string): Item | undefined {
     const row = this.#db.prepare(`
       SELECT i.id AS itemId, i.kind, i.title, i.revision AS itemRevision,
+             ${descriptionColumn},
              (SELECT json_extract(e.result, '$.requirements') FROM events e
                WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
                  AND json_extract(e.request, '$.action')='set-requirements'
@@ -648,7 +679,7 @@ export class PlanningStore {
 
   listSpaces(): Space[] {
     return this.#db.prepare('SELECT id, title, revision FROM spaces ORDER BY id').all()
-      .map(row => ({ ...row }) as Space);
+      .map(row => ({ ...row, ...this.#repositories(row.id as string) }) as Space);
   }
 
   report(input: Report) { return this.#transaction(() => report(this.#db, input)); }
@@ -657,6 +688,7 @@ export class PlanningStore {
     const rows = this.#db.prepare(`
       SELECT s.id AS spaceId, s.title AS spaceTitle, s.revision AS spaceRevision,
              i.id AS itemId, i.kind, i.title, i.revision AS itemRevision,
+             ${descriptionColumn},
              (SELECT json_extract(e.result, '$.requirements') FROM events e
                WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
                  AND json_extract(e.request, '$.action')='set-requirements'
@@ -681,7 +713,7 @@ export class PlanningStore {
     `).all(spaceId);
     const first = rows[0];
     if (!first) return undefined;
-    const space: Space = { id: spaceId, title: first.spaceTitle as string, revision: first.spaceRevision as number };
+    const space: Space = { ...this.#repositories(spaceId), id: spaceId, title: first.spaceTitle as string, revision: first.spaceRevision as number };
     const entries = new Map<string, SpaceEntry>();
     const dependencies = new Map<string, string>();
     for (const row of rows) {
@@ -697,6 +729,9 @@ export class PlanningStore {
     }
     const view = { space, entries: [...entries.values()] };
     const visible = visibleTaskIds(view.entries);
+    for (const { item } of view.entries) {
+      if (item.kind === 'task' && !visible.has(item.id)) delete item.description;
+    }
     const reports = recent(this.#db, spaceId, new Set(entries.keys()));
     parentProgress(view.entries, reports, visible);
     for (const [id, updates] of reports) if (visible.has(id)) entries.get(id)!.updates = updates;

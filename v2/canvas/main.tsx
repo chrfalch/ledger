@@ -9,6 +9,7 @@ import { visibleTaskIds } from '../core/visibility.js';
 import { Canvas, cardState, cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
 import { Machines } from './Machines';
+import { ShareItem } from './ShareItem';
 import { Sheet, type Panel } from './Sheet';
 import '@xyflow/react/dist/style.css';
 import './styles.css';
@@ -220,7 +221,9 @@ function App() {
         await send(command);
         completed++;
       }
-      const keepDetails = ('taskId' in first || first.action === 'set-requirements') && panel?.type === 'details' ? panel.id : undefined;
+      const keepDetails = panel?.type === 'details' && ('taskId' in first ||
+        first.action === 'set-requirements' || first.action === 'set-description' ||
+        first.action === 'add-placement') ? panel.id : undefined;
       if (!keepDetails) setPanel(undefined);
       await refresh(id, first.action === 'create-and-place' ? first.id : 'childId' in first ? first.childId : undefined, keepDetails);
       return true;
@@ -359,7 +362,10 @@ function App() {
         </div>
       </main>
       {panel && !drawerOpen && <Sheet key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
-        notice={notice} visit={visit} showRelated={id => {
+        notice={<>{notice}
+          {panel.type === 'details' && space && <ShareItem spaces={spaces} source={space.id}
+            itemId={panel.id} disabled={disabled} save={save} />}
+        </>} visit={visit} showRelated={id => {
           setPanel(undefined);
           setRelated(id);
         }} close={() => { if (!busy) setPanel(undefined); }} save={save} />}

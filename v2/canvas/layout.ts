@@ -8,6 +8,7 @@ const rowHeight = 32;
 const visibleRows = 4;
 
 export function expandedHeight({ item, rows }: Entry) {
+  if (item.kind === 'idea' && item.description?.context) return 188;
   return 132 + (item.kind === 'task' ? rowHeight * (1 + Math.min(rows?.length ?? 0, visibleRows)) : 0);
 }
 

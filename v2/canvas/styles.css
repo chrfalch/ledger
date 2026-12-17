@@ -587,8 +587,10 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
   background: color-mix(in srgb, var(--area) 15%, var(--bg));
 }
 .stage-heading::after {
-  content: ''; flex: 1; height: .08em;
-  background: color-mix(in srgb, var(--area) 35%, var(--border));
+  content: ''; position: absolute; inset: -.45em -14px auto;
+  height: calc(100% + 1em + var(--band-height) + 14px);
+  border: 1.5px solid color-mix(in srgb, var(--area) 65%, var(--border-strong)); border-radius: 12px;
+  background: transparent; pointer-events: none;
 }
 
 .app[data-collapsed="true"] { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
@@ -599,3 +601,10 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .folded .child-progress { flex-shrink: 0; }
 .folded .child-progress ~ .report { padding-inline: 4px; }
 .folded .child-progress ~ .report .chip-text { display: none; }
+
+.card.idea .content:has(.idea-note) { height: 100%; }
+.idea-note {
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  font-size: 13px; line-height: 1.3; white-space: pre-wrap; overflow-wrap: anywhere;
+  overflow: hidden; font-weight: 400; opacity: .85;
+}

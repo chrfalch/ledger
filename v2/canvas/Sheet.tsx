@@ -1,3 +1,4 @@
+import { DescriptionEditor } from './Description';
 import { Execution } from './Execution';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { FixtureCommand } from '../server/commands.js';
@@ -164,6 +165,10 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
   const parent = item?.parentId && view?.entries.find(e => e.item.id === item.parentId)?.item;
   const initialTitle = editingRow ? row?.title : panel.type === 'rename-space' ? space!.title : item?.title;
   // On conflict, keep edited fields and pick up fresh values for untouched ones.
+  const [note, setNote] = useState('');
+  const initialRepos = panel.type === 'rename-space' ? space!.repositories?.join(', ') ?? '' : '';
+  const [repoText, setRepoText] = useState(initialRepos);
+  const repositories = repoText.split(',').map(r => r.trim()).filter(Boolean);
   const [draftTitle, setTitle] = useState<string>();
   const [draftLink, setLink] = useState<string>();
   const title = draftTitle ?? initialTitle ?? '';
@@ -187,11 +192,13 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
     if (!name || disabled) return;
     switch (panel.type) {
       case 'add':
-        return save([newItem(space!.id, kind, name)]);
+        return save([{ ...newItem(space!.id, kind, name), ...(note.trim() ? {
+          description: { context: note.trim(), goal: '', acceptanceCriteria: '', links: [] },
+        } : {}) }]);
       case 'create-space':
-        return save([{ action: 'create-space', operation: uuid(), spaceId: uuid(), title: name }]);
+        return save([{ action: 'create-space', repositories, operation: uuid(), spaceId: uuid(), title: name }]);
       case 'rename-space':
-        return save([{ action: 'rename-space', operation: uuid(), spaceId: space!.id, revision: space!.revision, title: name }]);
+        return save([{ action: 'rename-space', repositories, operation: uuid(), spaceId: space!.id, revision: space!.revision, title: name }]);
       case 'row': {
         const fields = { operation: uuid(), parentId: panel.id, title: name, link: link.trim() || null };
         if (panel.rowId) {
@@ -248,12 +255,21 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
               <input required value={title} placeholder={panel.type === 'add' ? `Give your ${kind} a title` : ''}
                 onChange={event => setTitle(event.target.value)} />
             </label>
+            {panel.type === 'add' && <label>Note (optional)
+              <textarea rows={3} value={note} onChange={event => setNote(event.target.value)}
+                placeholder="What should you remember?" />
+            </label>}
+            {panel.type.endsWith('space') && <label>Repositories (optional)
+              <input value={repoText} onChange={event => setRepoText(event.target.value)}
+                placeholder="expo/expo, facebook/react-native" />
+              <small>Comma-separated owner/repo names. Planning context only.</small>
+            </label>}
             {editingRow && <label>Link (optional)
               <input type="url" value={link} placeholder="https:// or t3-thread://" onChange={event => setLink(event.target.value)} />
             </label>}
             {item && <p>{editingRow ? 'Subtask edits apply in every space.' : 'Renaming or promoting this item changes it in every space.'}</p>}
             <button className="primary" disabled={!title.trim() ||
-              (title.trim() === initialTitle && link.trim() === (row?.link ?? ''))}>
+              (title.trim() === initialTitle && repoText === initialRepos && link.trim() === (row?.link ?? ''))}>
               {editingRow ? (row ? 'Save subtask' : 'Add subtask') :
                 item || panel.type === 'rename-space' ? 'Save name' : panel.type === 'add' ? `Add ${kind}` : 'Create space'}
             </button>
@@ -265,6 +281,8 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
           </fieldset>
         </form>
         {!editingRow && item && placement && space && <>
+          {(item.kind === 'idea' || visibleTaskIds(view!.entries).has(item.id)) &&
+            <DescriptionEditor key={item.id} item={item} disabled={disabled} save={save} />}
           <CopyForT3 key={item.revision} spaceId={space.id} item={item} />
           {item.kind === 'task' && <PlacementPreview entry={entry!} disabled={disabled} save={save} />}
           {item.kind === 'task' && <Prerequisites entry={entry!} entries={view!.entries} disabled={disabled} save={save} />}

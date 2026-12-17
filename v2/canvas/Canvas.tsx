@@ -104,7 +104,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   return (
     <article className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
       {data.heading && <div className="stage-heading" role="heading" aria-level={3}
-        style={{ width: data.heading.span, fontSize: `min(var(--stage-size, 14px), ${data.heading.clearance / 2.35}px)` }}>
+        style={{ left: data.heading.offset - 1, width: data.heading.span, '--band-height': data.heading.height + 'px', fontSize: `min(var(--stage-size, 14px), ${data.heading.clearance / 2.35}px)` } as React.CSSProperties}>
         {data.heading.label} <span>{data.heading.count}</span>
       </div>}
       <Handle id="up" type="source" position={Side.Top} isConnectable={false} />
@@ -123,6 +123,8 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         title={latest ? `${item.title}\n${latest.stage} · ${latest.agent}: ${latest.note}` : item.title}>
         {!folded && !data.group && <code>{item.id}</code>}
         <strong>{item.title}</strong>
+        {!folded && item.kind === 'idea' && item.description?.context &&
+          <span className="idea-note">{item.description.context}</span>}
         <span className="chips">
           {progress && <span className="chip progress child-progress" title={count}>
             {count}
@@ -177,9 +179,9 @@ function anchors(from: CardNode, to: CardNode) {
     : { sourceHandle: 'up', targetHandle: 'below' };
 }
 
-function Zoom({ readFromTop, temporary, related, clearRelated, arrange, undo, busy, failed, refit }: {
-  related?: string; clearRelated: () => void;
-  readFromTop: boolean; temporary: boolean; arrange: () => void; undo?: () => void; busy: boolean; failed: boolean; refit: number;
+function Zoom({ onWidth, readFromTop, temporary, related, clearRelated, arrange, undo, busy, failed, refit }: {
+  onWidth: (width: number) => void; related?: string; clearRelated: () => void;
+  readFromTop: boolean; temporary: boolean; arrange: (zoom: number) => void; undo?: () => void; busy: boolean; failed: boolean; refit: number;
 }) {
   const { zoom } = useViewport();
   const { zoomIn, zoomOut, fitView, getViewport, setViewport, getNodes, getNodesBounds } = useReactFlow();
@@ -189,6 +191,22 @@ function Zoom({ readFromTop, temporary, related, clearRelated, arrange, undo, bu
     // Boost distant headings, capped at 1.6 times the card title size.
     flow?.style.setProperty('--stage-size', Math.min(24, Math.max(14, 7 / zoom)) + 'px');
   }, [zoom]);
+  useEffect(() => {
+    const flow = controls.current?.closest<HTMLElement>('.react-flow');
+    if (!flow || related) return;
+    let timer: number;
+    const measure = () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const available = (flow.clientWidth - 2 * autoFit.padding.x) / zoom;
+        onWidth(Math.max(width, Math.floor(available / 20) * 20));
+      }, 180);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(flow);
+    measure();
+    return () => { observer.disconnect(); clearTimeout(timer); };
+  }, [zoom, related, onWidth]);
   const previous = useRef<ReturnType<typeof getViewport> | null>(null);
   useEffect(() => {
     if (related) {
@@ -242,7 +260,7 @@ function Zoom({ readFromTop, temporary, related, clearRelated, arrange, undo, bu
       <output>{Math.round(zoom * 100)}%</output>
       <button aria-label="Zoom in" title="Zoom in" onClick={() => zoomIn()}><Icon name="add" /></button>
       {related ? <button className="arrange" onClick={clearRelated}>Back to graph</button> :
-      <button className="arrange"  disabled={busy || fitted !== refit} onClick={arrange}
+      <button className="arrange"  disabled={busy || fitted !== refit} onClick={() => arrange(getViewport().zoom)}
         title={temporary ? 'Fit matching cards without saving positions' : 'Arrange visible cards to fit this window and save their positions'}>
         {failed ? 'Retry layout' : 'Auto layout'}
       </button>}
@@ -265,6 +283,7 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
   const [hover, setHover] = useState<{ id: string; x: number; y: number }>();
   const [drag, setDrag] = useState<{ id: string; position: Position }>();
   const [compact] = useState(() => matchMedia('(max-width: 680px)').matches);
+  const alignPreview = useRef<(points: Map<string, Position>) => void>(() => {});
   const focusCard = useRef<((id: string, reduced: boolean) => void) | null>(null);
   useAttention(entries, cue, board, focusCard);
   // Only fold verified leaves present on entry. Keep saved placements intact.
@@ -282,13 +301,15 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
   }, []);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [worldWidth, setWorldWidth] = useState(0);
+  const [responsive, setResponsive] = useState(false);
   const [refit, setRefit] = useState(0);
   type Arrangement = Extract<FixtureCommand, { action: 'arrange' }>;
   const [undo, setUndo] = useState<Arrangement>();
   const spaceId = entries[0].placement.spaceId;
   const canUndo = undo && undo.moves.every(m => entries.some(e =>
     e.item.id === m.itemId && e.placement.revision === m.revision));
-  async function arrange() {
+  async function arrange(zoom: number) {
     const element = board.current?.querySelector<HTMLElement>('.react-flow');
     if (!element || pending || actions.busy) return;
     setPending(true);
@@ -297,7 +318,9 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
     try {
       const { x, top, bottom } = autoFit.padding;
       const { arrangeTree } = await import('./layered');
-      const positions = await arrangeTree(cards, Math.max(1, element.clientWidth - 2 * x), Math.max(1, element.clientHeight - top - bottom));
+      const available = Math.max(width, (element.clientWidth - 2 * x) / zoom);
+      setWorldWidth(available);
+      const positions = await arrangeTree(cards, available, Math.max(1, element.clientHeight - top - bottom));
       if (!active.current || !board.current?.contains(element)) return;
       const moves: Arrangement['moves'] = [];
       const previous: Arrangement['moves'] = [];
@@ -314,6 +337,7 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
         if (!saved) return;
         setUndo({ action: 'arrange', operation: uuid(), spaceId, moves: previous });
       }
+      setResponsive(true);
       setRefit(n => n + 1);
     } catch {
       setFailed(true);
@@ -332,7 +356,7 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
   const [retry, setRetry] = useState(0);
   const [preview, setPreview] = useState<{ key: string; points?: Map<string, Position> }>();
   // Ignore polling updates that do not affect geometry, preserving manual zoom and pan.
-  const key = filtered && !focus && subset.length ? JSON.stringify([retry, filter, subset.map(({ entry: e, height }) =>
+  const key = (filtered || responsive) && !focus && subset.length ? JSON.stringify([retry, filter, subset.map(({ entry: e, height }) =>
     [e.item.id, e.item.parentId, e.dependencyIds, cardState(e), height, e.rows?.map(r => r.childId)])]) : '';
   useEffect(() => {
     if (!key || !board.current) {
@@ -343,14 +367,16 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
     const { x, top, bottom } = autoFit.padding;
     let cancelled = false;
     void import('./layered').then(({ arrangeTree }) =>
-      arrangeTree(subset, Math.max(1, clientWidth - 2 * x), Math.max(1, clientHeight - top - bottom))
+      arrangeTree(subset, worldWidth || Math.max(1, clientWidth - 2 * x), Math.max(1, clientHeight - top - bottom))
     ).then(points => {
-      if (!cancelled) setPreview({ key, points });
+      if (cancelled) return;
+      if (preview?.key === key && preview.points && !drag) alignPreview.current(points);
+      setPreview({ key, points });
     }).catch(() => {
       if (!cancelled) setPreview({ key });
     });
     return () => { cancelled = true; };
-  }, [key, board]);
+  }, [key, board, worldWidth]);
   const points = preview?.key === key ? preview.points : undefined;
   const cards = useMemo(() => points ? subset.map(c => ({
     ...c, position: points.get(c.entry.item.id) ?? c.position,
@@ -430,8 +456,21 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
   const widthFirst = nodes.length > 5 && (!compact || filtered);
   const initial = compact && !filtered ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : filtered ? autoFit : fit;
   return (
-    <ReactFlow<CardNode> key={points ? key : filter.join(',')} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView={!widthFirst} fitViewOptions={initial}
+    <ReactFlow<CardNode> key={filtered && points ? key : filter.join(',')} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView={!widthFirst} fitViewOptions={initial}
       onInit={flow => {
+        alignPreview.current = points => {
+          const current = flow.getNodes();
+          const viewport = flow.getViewport();
+          const top = -viewport.y / viewport.zoom;
+          const changed = current.some(n => points.get(n.id)?.x !== n.position.x);
+          if (!changed) return;
+          // Keep the first row in view when rows above it wrap differently.
+          const anchor = current.filter(n => !owner.has(n.id) && points.has(n.id))
+            .sort((a, b) => Math.abs(a.position.y - top) - Math.abs(b.position.y - top))[0];
+          const delta = anchor ? anchor.position.y - points.get(anchor.id)!.y : 0;
+          void flow.setViewport({ ...viewport, x: autoFit.padding.x,
+            y: Math.min(Math.max(autoFit.padding.top, 54 * viewport.zoom), viewport.y + delta * viewport.zoom) });
+        };
         focusCard.current = (id, reduced) => {
           void flow.fitView({ ...autoFit, nodes: [{ id }], duration: reduced ? 0 : 350 });
         };
@@ -473,15 +512,15 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
         const parent = owner.get(id);
         const anchor = parent && cards.some(c => owner.get(c.entry.item.id) === parent &&
           !c.entry.placement.position);
-        if (boxes.has(id) || anchor) {
+        if (responsive || boxes.has(id) || anchor) {
           const moves = cards.flatMap(c => {
             const point = shifted(c.entry.item.id, c.position, { id, position });
-            if (point === c.position && !(anchor &&
+            if (!responsive && point === c.position && !(anchor &&
               (c.entry.item.id === parent || owner.get(c.entry.item.id) === parent))) return [];
             const { itemId, revision, folded, bookmarked } = c.entry.placement;
             return [{ itemId, revision, folded, bookmarked, position: point }];
           });
-          await actions.save([{ action: 'arrange', operation: uuid(), spaceId, moves }]);
+          if (await actions.save([{ action: 'arrange', operation: uuid(), spaceId, moves }])) setResponsive(false);
         } else await actions.save([update(data.placement, { position })]);
         setDrag(undefined);
       }}>
@@ -497,11 +536,12 @@ export function Canvas({ cue, related, clearRelated, board, entries, filter, foc
         </div>
       )}
       <Background gap={20} size={1} color="var(--dots)" />
-      <Zoom readFromTop={widthFirst} related={focus?.item.id} clearRelated={clearRelated} arrange={filtered ? () => setRetry(n => n + 1) : arrange}
+      <Zoom onWidth={setWorldWidth} readFromTop={widthFirst} related={focus?.item.id} clearRelated={clearRelated} arrange={filtered ? () => setRetry(n => n + 1) : arrange}
         refit={filtered ? 0 : refit} busy={!!key && preview?.key !== key || pending || actions.busy}
         failed={filtered ? preview?.key === key && !points : failed} temporary={filtered}
         undo={!filtered && canUndo && undo ? async () => {
           if (!await actions.save([undo])) return;
+          setResponsive(false);
           setUndo(undefined);
           setRefit(n => n + 1);
         } : undefined} />

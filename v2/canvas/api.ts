@@ -92,3 +92,15 @@ export async function loadExecution(space: string, item: string, signal: AbortSi
   const path = `/api/spaces/${encodeURIComponent(space)}/items/${encodeURIComponent(item)}/execution`;
   return (await request<import('../lab/timeline.js').Timeline | null>(path, { signal })).data;
 }
+
+export type SpacePlacement = { spaceId: string; revision: number; placed: boolean };
+
+export async function loadPlacements(spaceId: string, itemId: string, signal: AbortSignal) {
+  const path = `/api/spaces/${encodeURIComponent(spaceId)}/items/${encodeURIComponent(itemId)}/placements`;
+  return (await request<SpacePlacement[]>(path, { signal })).data;
+}
+
+export function shareItem(itemId: string, target: SpacePlacement): FixtureCommand {
+  // A removed placement retains its revision, even though it is absent from the canvas.
+  return { action: 'add-placement', operation: uuid(), itemId, spaceId: target.spaceId, revision: target.revision };
+}

@@ -1,0 +1,61 @@
+import { useState } from 'react';
+import { description } from '../core/description.js';
+import type { Item } from '../core/planning.js';
+import type { FixtureCommand } from '../server/commands.js';
+import { uuid } from './api';
+import './description.css';
+
+const fields = [
+  ['context', 'Context', 4],
+  ['goal', 'Goal', 2],
+  ['acceptanceCriteria', 'Acceptance criteria', 3],
+  ['links', 'Links (one per line)', 2],
+] as const;
+
+function values(item: Item) {
+  const { context = '', goal = '', acceptanceCriteria = '', links = [] } = item.description ?? {};
+  return { context, goal, acceptanceCriteria, links: links.join('\n') };
+}
+
+export function DescriptionEditor({ item, disabled, save }: {
+  item: Item;
+  disabled: boolean;
+  save: (commands: FixtureCommand[]) => void;
+}) {
+  const [draft, setDraft] = useState<{ revision: number; fields: ReturnType<typeof values> }>();
+  const current = values(item);
+  const input = draft?.fields ?? current;
+  let next: ReturnType<typeof description> | undefined;
+  let error;
+  try {
+    next = description({ ...input, links: input.links.split('\n').map(link => link.trim()).filter(Boolean) });
+  } catch (cause) {
+    error = cause instanceof Error && cause.message === 'Invalid link'
+      ? 'Use one http://, https:// or t3-thread:// link per line.' : 'Check the description text and keep it within 15 KiB.';
+  }
+  const dirty = !next || next.context !== current.context || next.goal !== current.goal ||
+    next.acceptanceCriteria !== current.acceptanceCriteria || next.links.join('\n') !== current.links;
+  if (draft && draft.revision !== item.revision && !dirty) setDraft(undefined);
+  const stale = dirty && draft && draft.revision !== item.revision;
+  return <fieldset className="description-editor" disabled={disabled}>
+    <legend>Description</legend>
+    <p>Shared across spaces · revision {item.revision}</p>
+    {fields.map(([key, label, rows]) => <label key={key}>{label}
+      <textarea rows={rows} value={input[key]} onChange={event => setDraft({
+        revision: draft?.revision ?? item.revision, fields: { ...input, [key]: event.target.value },
+      })} />
+    </label>)}
+    {error && <p role="alert">{error}</p>}
+    {stale && <div role="alert">
+      <p>This item changed. Compare your draft with the saved description before editing again.</p>
+      <pre>{fields.map(([key, label]) => label + '\n' + current[key]).join('\n\n')}</pre>
+      <button type="button" className="secondary" onClick={() => setDraft({ revision: item.revision, fields: input })}>
+        Keep draft for revision {item.revision}
+      </button>
+    </div>}
+    <button type="button" className="primary" disabled={!dirty || !!stale || !next}
+      onClick={() => next && save([{ action: 'set-description', operation: uuid(), id: item.id,
+        revision: item.revision, description: next }])}>Save description</button>
+    {dirty && <button type="button" className="secondary" onClick={() => setDraft(undefined)}>Discard draft</button>}
+  </fieldset>;
+}

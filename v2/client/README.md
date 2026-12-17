@@ -82,6 +82,83 @@ has no authenticated instance identifier and cannot distinguish identical
 fixtures or prevent the server changing between requests. Only the service
 enforces row revisions and operation replay at commit time.
 
-Run `node --import tsx --test v2/client/cli.test.ts` for isolated HTTP trials,
-including dropped replies and an intervening edit. Run `npm run test:v2`
-and `npm run typecheck:v2` for integration.
+Run `node --import tsx --test v2/client/*.test.ts` for isolated HTTP and local
+CLI trials, including dropped replies, wrapper compatibility, revision guards,
+task tree operations and an intervening edit. Run `npm run test:v2` and
+`npm run typecheck:v2` for integration.
+
+## Trusted local CLI (`v2/client/local.ts`)
+
+For trusted local planning directly against a SQLite v2 store (without HTTP or
+browser credentials), use `v2/client/local.ts` or its bundled `plan.mjs`
+entrypoint via the existing `plan` wrapper. This CLI is **planning only**:
+launch, dispatch, start, claim and execution actions are explicitly rejected.
+
+### Wrapper compatibility and arbitrary spaces
+
+The installed `plan` wrapper passes the database path and default space
+(`ledger-v2`) followed by user arguments:
+
+```sh
+#!/bin/sh
+exec "/path/to/node" "$HOME/Library/Application Support/Ledger-v2-canvas/plan.mjs" \
+  "$HOME/Library/Application Support/Ledger-v2-canvas/data/planning.sqlite" ledger-v2 "$@"
+```
+
+Existing commands (`list`, `show ID`, `activity`, `apply JSON`, `report JSON`,
+`highlight ID`, `focus ID`) continue to work unchanged. To work across
+arbitrary spaces without changing the wrapper:
+
+- `"$plan" spaces` lists all spaces with IDs, titles, revisions, item counts
+  and copyable space links (even if the default space is absent).
+- `"$plan" --space <space-id-or-name> ...` (or `-s`, before or after the
+  command) resolves the target space by exact ID, case-insensitive ID, exact
+  title or unique substring. Ambiguous matches fail with the candidate list.
+- `"$plan" --canvas-url <url> ...` (or `LEDGER_V2_CANVAS_URL`) appends full
+  copyable `url` and `markdown` task links alongside `#SPACE?task=ITEM`
+  fragments. Existing `#...` fragments on the base URL are stripped and URLs
+  containing credentials are rejected.
+
+### Inspecting, creating and updating task trees
+
+- `find QUERY` searches item IDs, item titles and inline rows in the target space.
+- `show ID_OR_NAME` and `link ID_OR_NAME` resolve a placed item by ID or
+  unambiguous title and return its metadata and copyable task links.
+- `tree [ID_OR_NAME]` returns the full space forest or a single task's subtree
+  with ancestors, nested promoted children, inline rows, all current revisions,
+  dependencies, updates and copyable task links.
+- `create-tree JSON|-` creates a new root tree (`root`) or attaches inline rows
+  and promoted children under an existing placed task (`parentId`, optional
+  `parentRevision` and `spaceRevision` guards). Supply a fresh UUID `operation`;
+  omitted item/row IDs and sub-operation keys derive deterministically from
+  `operation`, so exact retries replay idempotently without duplicating cards.
+- `update-tree JSON|-` applies an ordered `operations` array (`rename`,
+  `promote`, `set-requirements`, `set-description`, `create-row`, `edit-row`,
+  `promote-and-place`, `add-child`, `add-dependency`, `remove-dependency`,
+  `update-placement`, `add-placement`, `remove-placement`) with strict revision
+  guards and optional `spaceRevision` / `rootRevision`. Pre-validation checks
+  revisions, space membership, graph cycles and field validity before committing
+  any step while preserving exact replay of committed operations.
+- `apply JSON|-` supports single raw planning commands including `create-space`,
+  `rename-space`, `add-placement`, `remove-placement`, `arrange` and item/row/
+  dependency commands.
+
+### Install / update instructions
+
+Never touch live SQLite data while updating the CLI or skill. From the
+repository root:
+
+1. Rebuild `plan.mjs` atomically (keeps the existing `plan` wrapper intact):
+
+   ```sh
+   install_dir="$HOME/Library/Application Support/Ledger-v2-canvas"
+   npx esbuild v2/client/local.ts --bundle --platform=node --format=esm \
+     --packages=external --outfile="$install_dir/plan.mjs.tmp"
+   chmod 600 "$install_dir/plan.mjs.tmp"
+   mv "$install_dir/plan.mjs.tmp" "$install_dir/plan.mjs"
+   ```
+
+   Verify read-only with `"$plan" --help` and `"$plan" spaces`.
+2. Sync `v2/skills/ledger-v2-planning/` (`SKILL.md` and `agents/openai.yaml`)
+   into your agent runtime's installed skills directory (such as
+   `~/.codex/skills/ledger-v2-planning` or `~/.claude/skills/ledger-v2-planning`).

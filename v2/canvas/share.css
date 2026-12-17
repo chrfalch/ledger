@@ -1,0 +1,13 @@
+.share-item summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.share-item p { margin-top: 8px; }
+.share-item ul { padding: 0; margin: 10px 0 0; }
+.share-item li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--border);
+  padding: 6px 0;
+  color: var(--muted);
+}
+.share-item li span { color: var(--text); overflow-wrap: anywhere; }

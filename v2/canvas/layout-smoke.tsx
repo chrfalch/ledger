@@ -5,7 +5,7 @@ import { layered } from './layered';
 const chain = Array.from({ length: 12 }, (_, i) => ({
   id: String(i), parent: i ? String(i - 1) : undefined, height: 250, band: 0,
 }));
-for (const [w, h, columns, rows] of [[1400, 680, 4, 3], [360, 800, 2, 6]]) {
+for (const [w, h, columns, rows] of [[1400, 680, 4, 3], [360, 800, 1, 12]]) {
   const points = await layered(chain, w, h);
   const ordered = chain.map(v => points.get(v.id)!);
   assert.equal(new Set(ordered.map(p => p.x)).size, columns);
@@ -77,6 +77,15 @@ for (const nested of [false, true]) {
     const { y } = points.get(entry.item.id)!;
     rows.set(y, (rows.get(y) ?? 0) + 1);
   }
-  assert.equal(Math.max(...rows.values()), 5);
-  assert.equal(rows.size, 3);
+  assert.equal(Math.max(...rows.values()), 10);
+  assert.equal(rows.size, 2);
+}
+
+for (const [zoom, columns] of [[2, 2], [1, 4], [.5, 8]]) {
+  const cards = Array.from({ length: 16 }, (_, i) => box('zoom' + i));
+  const points = await arrangeTree(cards, 1280 / zoom, 600);
+  const placed = cards.map(c => ({ ...c, position: points.get(c.entry.item.id)! }));
+  const band = stageHeadings(placed, new Map(), new Map()).values().next().value!;
+  assert.equal(band.span, columns * 320 - 56);
+  assert.equal(band.height, Math.max(...placed.map(c => c.position.y + c.height)));
 }

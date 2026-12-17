@@ -17,7 +17,15 @@ export function applyFixtureCommand(store: PlanningStore, command: FixtureComman
     const { spaceId, placementOperation, ...creation } = command;
     return store.createAndPlace({ ...creation, action: 'create' }, spaceId, placementOperation);
   }
-  if (command.action !== 'promote-and-place') return store.apply(command);
+  if (command.action !== 'promote-and-place') {
+    const result = store.apply(command);
+    // An unscoped rename or promotion must not return existing notes.
+    if (command.action !== 'set-description' && 'description' in result) {
+      const { description: _, ...receipt } = result;
+      return receipt;
+    }
+    return result;
+  }
   // Leave all other fields for the store's strict promotion validation.
   const { spaceId, placementOperation, ...promotion } = command;
   return store.promoteAndPlace({ ...promotion, action: 'promote-row' }, spaceId, placementOperation);

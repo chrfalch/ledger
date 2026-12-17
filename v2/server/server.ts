@@ -170,6 +170,16 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
           throw new RequestError(503, 'Execution history unavailable');
         }
       }
+      const placements = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/placements$/.exec(path);
+      if (placements) {
+        const [, spaceId, itemId] = placements;
+        const placement = store.getPlacement(spaceId, itemId);
+        if (!placement || 'removed' in placement) throw new RequestError(404, 'Unknown item');
+        return json(response, 200, store.listSpaces().map(({ id }) => {
+          const current = store.getPlacement(id, itemId);
+          return { spaceId: id, revision: current?.revision ?? 0, placed: !!current && !('removed' in current) };
+        }));
+      }
       const history = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/history$/.exec(path);
       if (history) {
         const [, spaceId, itemId] = history;

@@ -16,6 +16,7 @@ function describe(event: ActivityEntry, current: string, related?: string): [str
     case 'create':
       return [`Created ${event.kind}`, event.title !== current ? event.title : undefined];
     case 'set-requirements': return ['Updated start requirements'];
+    case 'set-description': return ['Updated description'];
     case 'rename':
       return event.title === current ? [`Renamed ${event.kind}`] : ['Renamed to', event.title];
     case 'promote':

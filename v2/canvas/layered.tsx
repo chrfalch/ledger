@@ -5,7 +5,9 @@ import { width } from './layout.js';
 type Vertex = { id: string; height: number; width?: number; parent?: string; dependencies?: string[]; band: number };
 const elk = new ELK();
 const pitch = 320;
-const maxColumns = 5;
+export function columnsFor(graphWidth: number, zoom = 1) {
+  return Math.max(1, Math.floor((graphWidth / zoom + 56) / pitch));
+}
 const roundUp = (height: number) => Math.ceil(height / 20) * 20;
 
 // Give ELK identical cells so a folded card cannot shift its neighbours.
@@ -34,7 +36,7 @@ function align(nodes: ElkNode[], heights: Map<string, number>) {
 
 // Bend the drawing at layer boundaries. Alternate the direction of each
 // strip so consecutive layers meet at the turn instead of crossing the board.
-function* drawings(nodes: ElkNode[], down: boolean) {
+function* drawings(nodes: ElkNode[], down: boolean, maxColumns: number) {
   yield nodes;
   const along = (n: ElkNode) => down ? n.y! : n.x!;
   const across = (n: ElkNode) => down ? n.x! : n.y!;
@@ -77,6 +79,7 @@ function* drawings(nodes: ElkNode[], down: boolean) {
 // Keep linked cards together. Compare ELK orientations and grid widths in
 // board coordinates before committing a single set of draggable positions.
 export async function layered(vertices: Vertex[], w: number, h: number) {
+  const maxColumns = Math.min(vertices.length || 1, columnsFor(w));
   const edges: ElkExtendedEdge[] = [];
   const ids = new Set(vertices.map(v => v.id));
   const linked = new Set<string>();
@@ -108,7 +111,7 @@ export async function layered(vertices: Vertex[], w: number, h: number) {
     }) : undefined;
     const original = graph?.children ?? [];
     const heights = new Map(vertices.map(v => [v.id, v.height]));
-    for (const nodes of drawings(original, direction === 'DOWN')) {
+    for (const nodes of drawings(original, direction === 'DOWN', maxColumns)) {
       const aligned = align(nodes, heights);
       if (aligned.columns > maxColumns) continue;
       for (let cols = 1; cols <= Math.min(maxColumns, Math.max(1, ...bands.map(b => b.length))); cols++) {
@@ -147,7 +150,7 @@ export async function layered(vertices: Vertex[], w: number, h: number) {
   // Wide parallel layers can exceed the cap in every ELK orientation.
   if (!positions.size && vertices.length) {
     const order = new Map(vertices.map((v, i) => [v.id, { x: i * pitch, y: 0 }]));
-    return stageRows(vertices, order, w, h, true);
+    return stageRows(vertices, order, w);
   }
   return positions;
 }
@@ -157,61 +160,32 @@ import { stage, stages, structure, type CardBox } from './groups.js';
 // Keep ELK's reading order within each stage. Reflow only the outer
 // boxes, measuring full frame widths so a wide tree needn't reserve a
 // mostly empty column in every other stage.
-function stageRows(vertices: Vertex[], drawing: Map<string, Position>, w: number, h: number, force = false) {
+function stageRows(vertices: Vertex[], drawing: Map<string, Position>, w: number) {
   const bands = stages.map((_, i) => vertices.filter(v => v.band === i)).filter(b => b.length);
-  // Retain ELK's viewport-dependent orientation when its original drawing
-  // already separates the stages in order.
   const stageGap = 160;
-  let bottom = -Infinity;
   const span = (v: Vertex) => roundUp((v.width ?? width) + 56);
   const min = Math.max(...vertices.map(span));
-  const cap = Math.max(min, maxColumns * pitch);
-  if (!force && vertices.every(v => drawing.get(v.id)!.x + span(v) <= cap) && bands.every(band => {
-    const top = Math.min(...band.map(v => drawing.get(v.id)!.y));
-    if (top < bottom + 32) return false;
-    bottom = Math.max(...band.map(v => drawing.get(v.id)!.y + v.height));
-    return true;
-  })) {
-    // Keep the orientation of an already ordered drawing, adding room
-    // for the heading without moving cards within a section.
-    const right = Math.max(...vertices.map(v => drawing.get(v.id)!.x + (v.width ?? width)));
-    const scale = Math.min(w / right, h / bottom);
-    const gap = Math.min(stageGap, roundUp(36 / scale));
-    let next = -Infinity;
-    for (const band of bands) {
-      const shift = Math.max(0, next - Math.min(...band.map(v => drawing.get(v.id)!.y)));
-      for (const v of band) drawing.get(v.id)!.y += shift;
-      next = Math.max(...band.map(v => drawing.get(v.id)!.y + roundUp(v.height))) + gap;
-    }
-    return drawing;
-  }
+  const cap = Math.max(min, Math.floor((w + 56) / 20) * 20);
   for (const band of bands) band.sort((a, b) => {
     const p = drawing.get(a.id)!, q = drawing.get(b.id)!;
     return p.y - q.y || p.x - q.x;
   });
-  const max = cap;
-  let best = -Infinity, result = drawing;
-  for (let limit = min; ; limit = Math.min(max, limit + Math.max(pitch, roundUp((max - min) / 64)))) {
-    const points = new Map<string, Position>();
-    let right = 0, y = 0;
-    for (const band of bands) {
-      let x = 0, height = 0;
-      for (const v of band) {
-        if (x + span(v) > limit) {
-          y += height + 60;
-          x = height = 0;
-        }
-        points.set(v.id, { x, y });
-        x += span(v);
-        right = Math.max(right, x - 56);
-        height = Math.max(height, roundUp(v.height));
+  const points = new Map<string, Position>();
+  let y = 0;
+  for (const band of bands) {
+    let x = 0, height = 0;
+    for (const v of band) {
+      if (x + span(v) > cap) {
+        y += height + 60;
+        x = height = 0;
       }
-      y += height + stageGap;
+      points.set(v.id, { x, y });
+      x += span(v);
+      height = Math.max(height, roundUp(v.height));
     }
-    const scale = Math.min(w / right, h / (y - stageGap));
-    if (scale > best) { best = scale; result = points; }
-    if (limit === max) return result;
+    y += height + stageGap;
   }
+  return points;
 }
 
 // Lay out the direct members of each frame first. A dependency crossing
@@ -219,7 +193,7 @@ function stageRows(vertices: Vertex[], drawing: Map<string, Position>, w: number
 export async function arrangeTree(cards: CardBox[], w: number, h: number) {
   const { byId, groups, header } = structure(cards);
   const members = new Set([...groups.values()].flat());
-  async function pack(ids: string[], nested: boolean) {
+  async function pack(ids: string[], nested: boolean, available = w) {
     const local = new Map<string, Position>();
     const sizes = new Map<string, { width: number; height: number; points: Map<string, Position> }>();
     const holder = new Map<string, string>();
@@ -230,7 +204,7 @@ export async function arrangeTree(cards: CardBox[], w: number, h: number) {
         sizes.set(id, { width, height: byId.get(id)!.height, points: new Map() });
         continue;
       }
-      const child = await pack(kids, true);
+      const child = await pack(kids, true, Math.max(width, available - 40));
       const inset = roundUp(header(id).height) + 20;
       for (const [key, pos] of child.points) {
         holder.set(key, id);
@@ -253,8 +227,8 @@ export async function arrangeTree(cards: CardBox[], w: number, h: number) {
       id, ...sizes.get(id)!, dependencies: [...deps.get(id) ?? []],
       band: nested ? 0 : stage(byId.get(id)!.entry),
     }));
-    const drawing = await layered(vertices, w, h);
-    const positions = stageRows(vertices, drawing, w, h);
+    const drawing = await layered(vertices, available, h);
+    const positions = stageRows(vertices, drawing, available);
     let right = 0, bottom = 0;
     for (const [id, pos] of positions) {
       const size = sizes.get(id)!;

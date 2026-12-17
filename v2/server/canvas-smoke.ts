@@ -630,6 +630,35 @@ try {
     });
     await run(async store => {
       await page.setViewportSize({ width: 1280, height: 800 });
+      const spaceId = 'wrap';
+      store.apply({ action: 'create-space', operation: 'wrap-space', spaceId, title: 'Wrap test' });
+      for (let i = 0; i < 20; i++) {
+        const id = 'wrap-' + i;
+        store.createAndPlace({ action: 'create', id, title: id, kind: 'task', operation: id }, spaceId, 'place-' + id);
+      }
+      await button('Refresh').click();
+      await button('Wrap test').click();
+      await button('Auto layout').click();
+      await button('Undo layout').waitFor();
+      const outline = await page.locator('.stage-heading').evaluate(el => {
+        const style = getComputedStyle(el, '::after');
+        return [style.borderTopStyle, style.borderRadius, style.backgroundColor];
+      });
+      assert.deepEqual(outline, ['solid', '12px', 'rgba(0, 0, 0, 0)']);
+      const snapshot = store.view(spaceId);
+      const columns = () => new Set(Array.from(document.querySelectorAll('.react-flow__node'),
+        n => Math.round(n.getBoundingClientRect().left))).size;
+      await page.waitForFunction(columns);
+      for (let i = 0; i < 4; i++) await button('Zoom out').click();
+      await page.waitForFunction(() => new Set(Array.from(document.querySelectorAll('.react-flow__node'),
+        n => Math.round(n.getBoundingClientRect().left))).size > 5);
+      await page.setViewportSize({ width: 760, height: 800 });
+      await page.waitForFunction(() => new Set(Array.from(document.querySelectorAll('.react-flow__node'),
+        n => Math.round(n.getBoundingClientRect().left))).size <= 4);
+      assert.deepEqual(store.view(spaceId), snapshot);
+    });
+    await run(async store => {
+      await page.setViewportSize({ width: 1280, height: 800 });
       const spaceId = 'rollup';
       store.apply({ action: 'create-space', operation: 'rollup-space', spaceId, title: 'Container progress' });
       store.createAndPlace({ action: 'create', id: 'container', title: 'Parent', kind: 'task', operation: 'container' }, spaceId, 'place-container');

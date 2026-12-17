@@ -1,48 +1,343 @@
-import type { PlanningStore } from '../core/planning.js';
+import { readFileSync } from 'node:fs';
+import { PlanningStore } from '../core/planning.js';
+import { signal } from '../server/attention.js';
 import { applyFixtureCommand, type FixtureCommand } from '../server/commands.js';
+import {
+  assertNoLaunchAction,
+  createTree,
+  findItems,
+  formatTaskLink,
+  inspectTree,
+  itemLinkInfo,
+  listSpaces,
+  normalizeCanvasUrl,
+  resolveItem,
+  resolveSpace,
+  updateTree,
+} from './tree.js';
+
+export {
+  createTree,
+  findItems,
+  formatSpaceLink,
+  formatTaskLink,
+  inspectTree,
+  itemLinkInfo,
+  listSpaces,
+  normalizeCanvasUrl,
+  resolveItem,
+  resolveSpace,
+  updateTree,
+} from './tree.js';
+
+export type WorkspaceOptions = {
+  canvasUrl?: string;
+  limit?: number;
+  before?: number;
+};
+
+export const localUsage = `Usage:
+  "$plan" [--space SPACE_ID_OR_NAME] [--canvas-url URL] COMMAND [ARG]
+  node --import tsx v2/client/local.ts DATABASE [DEFAULT_SPACE] [OPTIONS] COMMAND [ARG]
+
+Options:
+  --space, -s SPACE     Target space by ID or title (overrides wrapper default)
+  --canvas-url URL      Base canvas URL for full copyable links (or LEDGER_V2_CANVAS_URL)
+  --limit N             Activity page size (1-100, activity only)
+  --before SEQ          Activity cursor sequence (activity only)
+  --help, -h            Show this help
+
+Commands (planning only — no task launches or execution):
+  spaces                List all spaces with IDs, titles, revisions and links
+  list                  List placed items in the target space
+  find QUERY            Search items and inline rows in the target space
+  show ID_OR_NAME       Inspect one item by ID or unambiguous title
+  tree [ID_OR_NAME]     Inspect the space forest or a task subtree with revisions and links
+  link ID_OR_NAME       Print copyable task links for an item (and direct children)
+  activity              Show recent visible activity in the target space
+  create-tree JSON|-    Create a new task tree or attach rows/children under an existing task
+  update-tree JSON|-    Apply revision-guarded tree edits (pre-validated, replay-safe)
+  apply JSON|-          Apply one low-level planning command
+  report JSON|-         Record a space-scoped coordinator observation
+  highlight ID_OR_NAME  Pulse an item on open canvas views of the target space
+  focus ID_OR_NAME      Move open canvas views to an item (explicit request only)`;
+
+function parseJsonObject(raw: string, label: string) {
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw Error(`Expected a JSON object for ${label}`);
+  }
+  return parsed;
+}
 
 // Convenience for a trusted local operator. The OS account can access the entire lab.
-export function workspace(store: PlanningStore, spaceId: string, action: string, arg?: string) {
-  const view = store.view(spaceId);
-  if (!view) throw Error('Unknown workspace');
-  const entry = (id: string) => {
+export function workspace(
+  store: PlanningStore,
+  spaceRef: string,
+  action: string,
+  arg?: string,
+  options: WorkspaceOptions = {},
+) {
+  assertNoLaunchAction(action);
+  const canvasUrl = normalizeCanvasUrl(options.canvasUrl);
+
+  if (action === 'spaces') {
+    if (arg !== undefined) throw Error('Unexpected argument for spaces');
+    return listSpaces(store, canvasUrl);
+  }
+
+  if (action === 'apply') {
+    if (!arg) throw Error('Expected apply JSON');
+    const command = parseJsonObject(arg, 'apply') as FixtureCommand;
+    if (typeof command.action !== 'string') throw Error('Expected command action');
+    assertNoLaunchAction(command.action);
+    if (command.action === 'create-space') {
+      return applyFixtureCommand(store, command);
+    }
+    const space = resolveSpace(store, spaceRef);
+    const view = store.view(space.id)!;
+    const entry = (id: string) => {
+      const match = view.entries.find(e => e.item.id === id);
+      if (!match) throw Error('Select an item placed in this workspace');
+      return match;
+    };
+    if ('spaceId' in command && command.spaceId !== space.id) throw Error('Wrong workspace');
+    switch (command.action) {
+      case 'create-and-place':
+      case 'rename-space':
+        break;
+      case 'promote-and-place':
+      case 'create-row':
+      case 'edit-row':
+        entry(command.parentId);
+        break;
+      case 'set-requirements':
+      case 'set-description':
+      case 'rename':
+      case 'promote':
+        entry(command.id);
+        break;
+      case 'add-placement':
+        if (!store.get(command.itemId)) throw Error('Unknown item');
+        break;
+      case 'update-placement':
+      case 'remove-placement':
+        entry(command.itemId);
+        break;
+      case 'arrange':
+        if (!Array.isArray(command.moves) || !command.moves.length) throw Error('Expected placements');
+        for (const move of command.moves) entry(move.itemId);
+        break;
+      case 'add-dependency':
+      case 'remove-dependency':
+        entry(command.taskId);
+        entry(command.dependsOn);
+        break;
+      default:
+        throw Error('Unsupported planning operation');
+    }
+    return applyFixtureCommand(store, command);
+  }
+
+  const space = resolveSpace(store, spaceRef);
+  const view = store.view(space.id)!;
+  const exactEntry = (id: string) => {
     const match = view.entries.find(e => e.item.id === id);
     if (!match) throw Error('Select an item placed in this workspace');
     return match;
   };
-  if (action === 'list') return view.entries.map(({ item }) => ({ id: item.id, title: item.title, revision: item.revision }));
-  if (action === 'show' && arg) return entry(arg);
-  if (action === 'activity') return store.activity(spaceId, { limit: 15 });
-  if (action === 'report' && arg) {
-    const data = JSON.parse(arg);
-    entry(data.itemId);
-    return store.report({ ...data, spaceId });
+
+  if (action === 'list') {
+    if (arg !== undefined) throw Error('Unexpected argument for list');
+    return view.entries.map(({ item }) => ({
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      revision: item.revision,
+      ...(item.parentId ? { parentId: item.parentId } : {}),
+      link: formatTaskLink(space.id, item.id, item.title, canvasUrl),
+    }));
   }
-  if (action !== 'apply' || !arg) throw Error('Expected list, show ID, activity or apply JSON');
-  const command: FixtureCommand = JSON.parse(arg);
-  if ('spaceId' in command && command.spaceId !== spaceId) throw Error('Wrong workspace');
-  switch (command.action) {
-    case 'create-and-place':
-      break;
-    case 'promote-and-place':
-    case 'create-row':
-    case 'edit-row':
-      entry(command.parentId);
-      break;
-    case 'set-requirements':
-    case 'rename':
-    case 'promote':
-      entry(command.id);
-      break;
-    case 'update-placement':
-      entry(command.itemId);
-      break;
-    case 'add-dependency':
-    case 'remove-dependency':
-      entry(command.taskId);
-      entry(command.dependsOn);
-      break;
-    default: throw Error('Unsupported planning operation');
+  if (action === 'find') {
+    if (!arg) throw Error('Expected a search query');
+    return findItems(store, space.id, arg, canvasUrl);
   }
-  return applyFixtureCommand(store, command);
+  if (action === 'show') {
+    if (!arg) throw Error('Expected an item ID or name');
+    const match = resolveItem(view, arg);
+    return {
+      ...match,
+      space: view.space,
+      link: formatTaskLink(space.id, match.item.id, match.item.title, canvasUrl),
+    };
+  }
+  if (action === 'tree') {
+    return inspectTree(store, space.id, arg, canvasUrl);
+  }
+  if (action === 'link') {
+    if (!arg) throw Error('Expected an item ID or name');
+    return itemLinkInfo(store, space.id, arg, canvasUrl);
+  }
+  if (action === 'activity') {
+    if (arg !== undefined) throw Error('Unexpected argument for activity');
+    return store.activity(space.id, {
+      limit: options.limit ?? 15,
+      ...(options.before !== undefined ? { before: options.before } : {}),
+    });
+  }
+  if (action === 'report') {
+    if (!arg) throw Error('Expected report JSON');
+    const data = parseJsonObject(arg, 'report');
+    exactEntry(data.itemId);
+    return store.report({ ...data, spaceId: space.id });
+  }
+  if (action === 'create-tree') {
+    if (!arg) throw Error('Expected create-tree JSON');
+    return createTree(store, space.id, parseJsonObject(arg, 'create-tree'), canvasUrl);
+  }
+  if (action === 'update-tree') {
+    if (!arg) throw Error('Expected update-tree JSON');
+    return updateTree(store, space.id, parseJsonObject(arg, 'update-tree'), canvasUrl);
+  }
+  throw Error(
+    'Expected spaces, list, find, show, tree, link, activity, create-tree, update-tree, apply or report',
+  );
+}
+
+function parsePositiveInt(raw: string, flag: string, max = Number.MAX_SAFE_INTEGER): number {
+  if (!/^[1-9][0-9]*$/.test(raw)) throw Error(`Expected a positive integer for ${flag}`);
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value > max) throw Error(`Out of range value for ${flag}`);
+  return value;
+}
+
+export type LocalRunResult = { help: string } | { data: unknown };
+
+export function runLocal(
+  argv: string[],
+  env: NodeJS.ProcessEnv = process.env,
+  readStdin: () => string = () => readFileSync(0, 'utf8'),
+): LocalRunResult {
+  if (!argv.length || (argv.length === 1 && ['--help', '-h', 'help'].includes(argv[0]))) {
+    return { help: localUsage };
+  }
+  const file = argv[0];
+  if (argv.length === 1) throw Error('Expected DATABASE SPACE ACTION [ARG]');
+  if (argv.length === 2 && ['--help', '-h', 'help'].includes(argv[1])) {
+    return { help: localUsage };
+  }
+
+  let defaultSpace: string | undefined;
+  let rest: string[];
+  if (argv[1].startsWith('-') || (argv[1] === 'spaces' && (argv.length === 2 || argv[2].startsWith('-')))) {
+    defaultSpace = undefined;
+    rest = argv.slice(1);
+  } else {
+    defaultSpace = argv[1];
+    rest = argv.slice(2);
+  }
+
+  let spaceOverride: string | undefined;
+  let canvasUrlFlag: string | undefined;
+  let limit: number | undefined;
+  let before: number | undefined;
+  const positionals: string[] = [];
+  let stopFlags = false;
+
+  for (let i = 0; i < rest.length; i++) {
+    const token = rest[i];
+    if (!stopFlags && token === '--') {
+      stopFlags = true;
+      continue;
+    }
+    if (!stopFlags && (token === '--help' || token === '-h')) {
+      return { help: localUsage };
+    }
+    if (!stopFlags && (token === '--space' || token === '-s' || token.startsWith('--space='))) {
+      if (spaceOverride !== undefined) throw Error('Duplicate --space option');
+      const value = token.startsWith('--space=') ? token.slice('--space='.length) : rest[++i];
+      if (value === undefined || !value.trim()) throw Error('Expected a space ID or name after --space');
+      spaceOverride = value;
+      continue;
+    }
+    if (!stopFlags && (token === '--canvas-url' || token.startsWith('--canvas-url='))) {
+      if (canvasUrlFlag !== undefined) throw Error('Duplicate --canvas-url option');
+      const value = token.startsWith('--canvas-url=') ? token.slice('--canvas-url='.length) : rest[++i];
+      if (value === undefined || !value.trim()) throw Error('Expected a URL after --canvas-url');
+      canvasUrlFlag = value;
+      continue;
+    }
+    if (!stopFlags && (token === '--limit' || token.startsWith('--limit='))) {
+      if (limit !== undefined) throw Error('Duplicate --limit option');
+      const value = token.startsWith('--limit=') ? token.slice('--limit='.length) : rest[++i];
+      if (value === undefined) throw Error('Expected a number after --limit');
+      limit = parsePositiveInt(value, '--limit', 100);
+      continue;
+    }
+    if (!stopFlags && (token === '--before' || token.startsWith('--before='))) {
+      if (before !== undefined) throw Error('Duplicate --before option');
+      const value = token.startsWith('--before=') ? token.slice('--before='.length) : rest[++i];
+      if (value === undefined) throw Error('Expected a sequence number after --before');
+      before = parsePositiveInt(value, '--before');
+      continue;
+    }
+    if (!stopFlags && token.startsWith('--')) {
+      throw Error(`Unknown option: ${token}`);
+    }
+    positionals.push(token);
+  }
+
+  const [action, ...args] = positionals;
+  if (!action) throw Error('Expected DATABASE SPACE ACTION [ARG]');
+  if (action === 'help' && args.length === 0) return { help: localUsage };
+  assertNoLaunchAction(action);
+
+  if ((limit !== undefined || before !== undefined) && action !== 'activity') {
+    throw Error('--limit and --before are only supported with activity');
+  }
+
+  const canvasUrl = normalizeCanvasUrl(canvasUrlFlag ?? env.LEDGER_V2_CANVAS_URL);
+  const targetSpace = spaceOverride ?? defaultSpace;
+
+  const noArgActions = new Set(['spaces', 'list', 'activity']);
+  const oneArgActions = new Set([
+    'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus',
+  ]);
+  const jsonActions = new Set(['apply', 'create-tree', 'update-tree', 'report']);
+
+  if (noArgActions.has(action) && args.length > 0) {
+    throw Error(`Unexpected argument for ${action}`);
+  }
+  if (action === 'tree' && args.length > 1) {
+    throw Error('Expected at most one item ID or name for tree');
+  }
+  if (oneArgActions.has(action) && args.length !== 1) {
+    throw Error(`Expected one argument for ${action}`);
+  }
+  if (!noArgActions.has(action) && !oneArgActions.has(action) && action !== 'tree') {
+    throw Error(
+      `Unknown action "${action}". Expected spaces, list, find, show, tree, link, activity, create-tree, update-tree, apply, report, highlight or focus`,
+    );
+  }
+
+  let arg = args[0];
+  if (jsonActions.has(action) && arg === '-') {
+    arg = readStdin();
+  }
+
+  const store = PlanningStore.open(file);
+  try {
+    if (action === 'highlight' || action === 'focus') {
+      if (!targetSpace || !arg) throw Error('Expected a space and item ID');
+      const space = resolveSpace(store, targetSpace);
+      const view = store.view(space.id)!;
+      const entry = resolveItem(view, arg);
+      return { data: signal(file + '.attention', view, action, entry.item.id) };
+    }
+    return {
+      data: workspace(store, targetSpace ?? '', action, arg, { canvasUrl, limit, before }),
+    };
+  } finally {
+    store.close();
+  }
 }

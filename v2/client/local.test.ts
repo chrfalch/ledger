@@ -1,0 +1,441 @@
+import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { promisify } from 'node:util';
+import { PlanningStore } from '../core/planning.js';
+import {
+  createTree,
+  findItems,
+  formatTaskLink,
+  inspectTree,
+  listSpaces,
+  resolveItem,
+  resolveSpace,
+  runLocal,
+  updateTree,
+  workspace,
+} from './workspace.js';
+
+const execFileAsync = promisify(execFile);
+
+function seedMultiSpace(store: PlanningStore) {
+  store.apply({ action: 'create-space', operation: 'sp-alpha', spaceId: 'alpha-space', title: 'Alpha Ops' });
+  store.apply({ action: 'create-space', operation: 'sp-beta', spaceId: 'beta-space', title: 'Beta Launchpad' });
+  store.apply({ action: 'create-space', operation: 'sp-dup1', spaceId: 'ops-west', title: 'Shared Ops' });
+  store.apply({ action: 'create-space', operation: 'sp-dup2', spaceId: 'ops-east', title: 'Shared Ops' });
+
+  store.createAndPlace(
+    { action: 'create', operation: 'c-epic', id: 'A9EF613B-176E-43BD-85C2-1F4AE61091E4', kind: 'task', title: 'E3 · Manage task trees' },
+    'alpha-space',
+    'p-epic',
+  );
+  store.apply({
+    action: 'create-row',
+    operation: 'r-1',
+    parentId: 'A9EF613B-176E-43BD-85C2-1F4AE61091E4',
+    rowId: 'row-cli',
+    revision: 0,
+    title: 'Upgrade trusted CLI',
+  });
+  store.promoteAndPlace(
+    {
+      action: 'promote-row',
+      operation: 'pr-1',
+      parentId: 'A9EF613B-176E-43BD-85C2-1F4AE61091E4',
+      rowId: 'row-cli',
+      revision: 1,
+      childId: 'task-cli',
+    },
+    'alpha-space',
+    'pp-1',
+  );
+  store.apply({
+    action: 'create-row',
+    operation: 'r-2',
+    parentId: 'A9EF613B-176E-43BD-85C2-1F4AE61091E4',
+    rowId: 'row-docs',
+    revision: 0,
+    title: 'Document install steps',
+  });
+  store.createAndPlace(
+    { action: 'create', operation: 'c-idea', id: 'idea-notes', kind: 'idea', title: 'Draft [v2] planning notes' },
+    'alpha-space',
+    'p-idea',
+  );
+  store.createAndPlace(
+    { action: 'create', operation: 'c-beta', id: 'beta-root', kind: 'task', title: 'Beta milestone' },
+    'beta-space',
+    'p-beta',
+  );
+}
+
+test('list spaces and resolve spaces or items by ID, case-insensitive ID, exact title or unique substring', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  seedMultiSpace(store);
+
+  const spaces = listSpaces(store, 'https://mac-mini.example.ts.net:8444/#ignored?task=123');
+  assert.equal(spaces.length, 4);
+  const alpha = spaces.find(s => s.id === 'alpha-space')!;
+  assert.equal(alpha.itemCount, 3);
+  assert.equal(alpha.link.fragment, '#alpha-space');
+  assert.equal(alpha.link.url, 'https://mac-mini.example.ts.net:8444/#alpha-space');
+  assert.equal(alpha.link.markdown, '[Alpha Ops](https://mac-mini.example.ts.net:8444/#alpha-space)');
+
+  assert.equal(resolveSpace(store, 'alpha-space').id, 'alpha-space');
+  assert.equal(resolveSpace(store, 'ALPHA-SPACE').id, 'alpha-space');
+  assert.equal(resolveSpace(store, 'Alpha Ops').id, 'alpha-space');
+  assert.equal(resolveSpace(store, 'Launchpad').id, 'beta-space');
+  assert.throws(() => resolveSpace(store, 'Shared Ops'), /Ambiguous workspace.*ops-east.*ops-west/);
+  assert.throws(() => resolveSpace(store, 'Ops'), /Ambiguous workspace/);
+  assert.throws(() => resolveSpace(store, 'missing'), /Unknown workspace/);
+
+  const view = store.view('alpha-space')!;
+  assert.equal(resolveItem(view, 'A9EF613B-176E-43BD-85C2-1F4AE61091E4').item.id, 'A9EF613B-176E-43BD-85C2-1F4AE61091E4');
+  assert.equal(resolveItem(view, 'a9ef613b-176e-43bd-85c2-1f4ae61091e4').item.id, 'A9EF613B-176E-43BD-85C2-1F4AE61091E4');
+  assert.equal(resolveItem(view, 'Upgrade trusted CLI').item.id, 'task-cli');
+  assert.equal(resolveItem(view, 'Manage task trees').item.id, 'A9EF613B-176E-43BD-85C2-1F4AE61091E4');
+  assert.throws(() => resolveItem(view, 'missing-card'), /placed/);
+
+  // Ambiguous item titles must fail with candidate details instead of guessing.
+  store.createAndPlace(
+    { action: 'create', operation: 'c-dup-title', id: 'task-cli-2', kind: 'task', title: 'Upgrade trusted CLI docs' },
+    'alpha-space',
+    'p-dup-title',
+  );
+  assert.throws(() => resolveItem(store.view('alpha-space')!, 'trusted CLI'), /Ambiguous item.*task-cli.*task-cli-2/);
+
+  const found = findItems(store, 'Alpha Ops', 'install', 'https://canvas.example/');
+  assert.equal(found.matches.length, 1);
+  assert.equal(found.matches[0].id, 'A9EF613B-176E-43BD-85C2-1F4AE61091E4');
+  assert.deepEqual(found.matches[0].matchedOn, ['row']);
+  assert.equal(found.matches[0].matchedRows?.[0].rowId, 'row-docs');
+  assert.equal(found.matches[0].link.url, 'https://canvas.example/#alpha-space?task=A9EF613B-176E-43BD-85C2-1F4AE61091E4');
+});
+
+test('copyable task links escape Markdown brackets, strip fragments and reject credentials', t => {
+  const link = formatTaskLink(
+    'alpha-space',
+    'idea-notes',
+    'Draft [v2] planning notes',
+    'https://host.ts.net:8444/#other?task=old',
+  );
+  assert.equal(link.fragment, '#alpha-space?task=idea-notes');
+  assert.equal(link.url, 'https://host.ts.net:8444/#alpha-space?task=idea-notes');
+  assert.equal(link.markdown, '[Draft \\[v2\\] planning notes](https://host.ts.net:8444/#alpha-space?task=idea-notes)');
+
+  const fragmentOnly = formatTaskLink('alpha-space', 'idea-notes', 'Draft');
+  assert.deepEqual(fragmentOnly, { spaceId: 'alpha-space', itemId: 'idea-notes', fragment: '#alpha-space?task=idea-notes' });
+
+  assert.throws(() => formatTaskLink('alpha-space', 'idea-notes', 'x', 'https://user:pass@host.ts.net/'), /credentials/);
+  assert.throws(() => formatTaskLink('alpha-space', 'idea-notes', 'x', 'javascript:alert(1)'), /http\(s\)/);
+  assert.throws(() => formatTaskLink('alpha-space', 'idea-notes', 'x', 'file:///tmp/x'), /http\(s\)/);
+});
+
+test('inspect tree returns forest, subtree with ancestors, revisions and copyable links', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  seedMultiSpace(store);
+
+  const forest = inspectTree(store, 'Alpha Ops', undefined, 'https://host.ts.net:8444/');
+  assert.equal(forest.space.id, 'alpha-space');
+  assert.equal(forest.nodeCount, 3);
+  assert.equal(forest.roots?.length, 2);
+  const epic = forest.roots!.find(n => n.id === 'A9EF613B-176E-43BD-85C2-1F4AE61091E4')!;
+  assert.equal(epic.children.length, 1);
+  assert.equal(epic.children[0].id, 'task-cli');
+  assert.equal(epic.rows.length, 2);
+  assert.equal(epic.link.url, 'https://host.ts.net:8444/#alpha-space?task=A9EF613B-176E-43BD-85C2-1F4AE61091E4');
+
+  const childView = inspectTree(store, 'alpha-space', 'Upgrade trusted CLI', 'https://host.ts.net:8444/');
+  assert.equal(childView.root?.id, 'task-cli');
+  assert.equal(childView.ancestors?.length, 1);
+  assert.equal(childView.ancestors?.[0].id, 'A9EF613B-176E-43BD-85C2-1F4AE61091E4');
+});
+
+test('create-tree builds nested trees with ref dependencies, guards parentRevision, replays idempotently and rejects cycles before writes', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  seedMultiSpace(store);
+
+  const spec = {
+    operation: 'op-create-tree-1',
+    spaceRevision: 1,
+    root: {
+      ref: 'root',
+      title: 'Feature rollout',
+      requirements: ['runtime.node22'],
+      bookmarked: true,
+      rows: [{ title: 'Kickoff note' }],
+      children: [
+        {
+          ref: 'step1',
+          title: 'Build core',
+          rows: [{ title: 'Unit tests', completed: true }],
+          children: [{ ref: 'leaf', title: 'Benchmark core' }],
+        },
+        {
+          ref: 'step2',
+          title: 'Wire CLI',
+          dependsOn: ['step1', 'task-cli'],
+        },
+      ],
+    },
+  };
+
+  const created = createTree(store, 'Alpha Ops', spec, 'https://host.ts.net:8444/');
+  assert.equal(created.created.length, 4);
+  assert.equal(created.tree.title, 'Feature rollout');
+  assert.deepEqual(created.tree.requirements, ['runtime.node22']);
+  assert.equal(created.tree.placement.bookmarked, true);
+  assert.equal(created.tree.children.length, 2);
+  assert.equal(created.tree.children[0].children[0].title, 'Benchmark core');
+  const step1Id = created.created.find(c => c.ref === 'step1')!.id;
+  const step2Node = created.tree.children[1];
+  assert.deepEqual(step2Node.dependencyIds, [step1Id, 'task-cli'].sort());
+  assert.ok(step2Node.link.markdown?.includes('#alpha-space?task=' + step2Node.id));
+
+  // Exact replay with same operation produces identical IDs without duplicating cards or rows.
+  const countBeforeReplay = store.view('alpha-space')!.entries.length;
+  const replayed = createTree(store, 'alpha-space', spec, 'https://host.ts.net:8444/');
+  assert.equal(store.view('alpha-space')!.entries.length, countBeforeReplay);
+  assert.deepEqual(replayed.created.map(c => c.id), created.created.map(c => c.id));
+
+  // Reusing the same operation with different inputs fails.
+  assert.throws(
+    () => createTree(store, 'alpha-space', { ...spec, root: { ...spec.root, title: 'Mutated title' } }),
+    /Operation reused/,
+  );
+
+  // Dependency cycle is rejected BEFORE writing any node.
+  const beforeCycle = store.view('alpha-space')!.entries.length;
+  assert.throws(() => createTree(store, 'alpha-space', {
+    operation: 'op-cycle-tree',
+    root: {
+      title: 'Cyclic root',
+      children: [
+        { ref: 'a', title: 'Task A', dependsOn: ['b'] },
+        { ref: 'b', title: 'Task B', dependsOn: ['a'] },
+      ],
+    },
+  }), /Invalid planning graph/);
+  assert.equal(store.view('alpha-space')!.entries.length, beforeCycle);
+
+  // Attaching under an existing parent enforces parentRevision guard.
+  assert.throws(() => createTree(store, 'alpha-space', {
+    operation: 'op-attach-stale',
+    parentId: 'task-cli',
+    parentRevision: 99,
+    children: [{ title: 'Should not exist' }],
+  }), /Stale revision/);
+  assert.equal(store.view('alpha-space')!.entries.length, beforeCycle);
+
+  const attached = createTree(store, 'alpha-space', {
+    operation: 'op-attach-ok',
+    parentId: 'task-cli',
+    parentRevision: 1,
+    rows: [{ title: 'Inline check' }],
+    children: [{ title: 'Sub-CLI task' }],
+  });
+  assert.equal(attached.tree.id, 'task-cli');
+  assert.equal(attached.tree.children.length, 1);
+  assert.equal(attached.tree.rows.length, 2);
+});
+
+test('update-tree enforces revision guards before partial writes, supports cross-space placement, replays safely and blocks launches', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  seedMultiSpace(store);
+
+  // Multi-step batch where step 2 has a stale revision must NOT apply step 1.
+  assert.throws(() => updateTree(store, 'alpha-space', {
+    operation: 'op-stale-batch',
+    operations: [
+      { action: 'rename', id: 'task-cli', revision: 1, title: 'Should roll back' },
+      { action: 'edit-row', parentId: 'A9EF613B-176E-43BD-85C2-1F4AE61091E4', rowId: 'row-docs', revision: 9, completed: true },
+    ],
+  }), /Stale revision/);
+  assert.equal(store.get('task-cli')?.title, 'Upgrade trusted CLI');
+
+  // Multi-step valid update: rename, promote idea, edit row, add-child, wire dependency, update layout.
+  const updateSpec = {
+    operation: 'op-update-1',
+    spaceRevision: 1,
+    rootId: 'A9EF613B-176E-43BD-85C2-1F4AE61091E4',
+    rootRevision: 1,
+    operations: [
+      { action: 'rename', id: 'task-cli', revision: 1, title: 'Upgrade trusted local CLI' },
+      { action: 'promote', id: 'idea-notes', revision: 1 },
+      { action: 'edit-row', parentId: 'A9EF613B-176E-43BD-85C2-1F4AE61091E4', rowId: 'row-docs', revision: 1, completed: true },
+      { action: 'add-child', parentId: 'A9EF613B-176E-43BD-85C2-1F4AE61091E4', ref: 'verify', title: 'Run focused tests' },
+      { action: 'add-dependency', taskId: 'verify', dependsOn: 'task-cli', revision: 0 },
+      { action: 'update-placement', itemId: 'task-cli', revision: 1, position: { x: 100, y: 200 }, folded: false, bookmarked: true },
+    ],
+  };
+
+  const updated = updateTree(store, 'Alpha Ops', updateSpec, 'https://host.ts.net:8444/');
+  assert.equal(updated.applied, 7); // add-child emits create-row + promote-and-place
+  assert.equal(store.get('task-cli')?.title, 'Upgrade trusted local CLI');
+  assert.equal(store.get('idea-notes')?.kind, 'task');
+  assert.equal(updated.tree?.children.length, 2);
+  assert.equal(updated.tree?.rows.find(r => r.rowId === 'row-docs')?.completed, true);
+
+  // Exact replay of the full update-tree succeeds idempotently.
+  const replayed = updateTree(store, 'alpha-space', updateSpec);
+  assert.equal(replayed.applied, 7);
+  assert.equal(store.get('task-cli')?.revision, 2);
+
+  // Place a shared item from alpha-space into beta-space, then remove it and replay removal safely.
+  const shared = updateTree(store, 'Beta Launchpad', {
+    operation: 'op-share-1',
+    operations: [{ action: 'add-placement', itemId: 'task-cli', revision: 0 }],
+  });
+  assert.equal(shared.applied, 1);
+  assert.ok(store.view('beta-space')!.entries.some(e => e.item.id === 'task-cli'));
+
+  const removeSpec = {
+    operation: 'op-unshare-1',
+    operations: [{ action: 'remove-placement', itemId: 'task-cli', revision: 1 }],
+  };
+  updateTree(store, 'beta-space', removeSpec);
+  assert.ok(!store.view('beta-space')!.entries.some(e => e.item.id === 'task-cli'));
+  // Exact replay of remove-placement succeeds idempotently.
+  updateTree(store, 'beta-space', removeSpec);
+
+  // Launch/execution actions are explicitly forbidden everywhere.
+  for (const forbidden of ['launch', 'dispatch', 'start', 'execute', 'claim', 'wake']) {
+    assert.throws(() => workspace(store, 'alpha-space', forbidden), /does not launch or execute/);
+    assert.throws(
+      () => workspace(store, 'alpha-space', 'apply', JSON.stringify({ action: forbidden, operation: 'op-x' })),
+      /does not launch or execute/,
+    );
+    assert.throws(
+      () => updateTree(store, 'alpha-space', { operation: 'op-bad', operations: [{ action: forbidden }] }),
+      /does not launch or execute/,
+    );
+  }
+});
+
+test('bundled plan.mjs stays compatible with existing plan wrapper across arbitrary spaces, stdin and attention cues', async (t: TestContext) => {
+  const dir = await mkdtemp(join(tmpdir(), 'ledger-v2-e3-'));
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+
+  const dbPath = join(dir, 'planning.sqlite');
+  const store = PlanningStore.create(dbPath);
+  store.apply({ action: 'create-space', operation: 'sp-default', spaceId: 'ledger-v2', title: 'Ledger v2 development' });
+  seedMultiSpace(store);
+  store.createAndPlace(
+    { action: 'create', operation: 'c-def', id: 'llp11-E3', kind: 'task', title: 'E3 · Manage task trees from T3' },
+    'ledger-v2',
+    'p-def',
+  );
+  store.close();
+
+  // Bundle v2/client/local.ts exactly as documented in install/update instructions.
+  const bundlePath = join(dir, 'plan.mjs');
+  execFileSync(join(process.cwd(), 'node_modules/.bin/esbuild'), [
+    'v2/client/local.ts',
+    '--bundle',
+    '--platform=node',
+    '--format=esm',
+    '--packages=external',
+    `--outfile=${bundlePath}`,
+  ], { stdio: 'pipe' });
+
+  // Create a wrapper script matching the existing installed Ledger-v2-canvas/plan wrapper.
+  const wrapperPath = join(dir, 'plan');
+  await writeFile(
+    wrapperPath,
+    `#!/bin/sh\nexec "${process.execPath}" "${bundlePath}" "${dbPath}" ledger-v2 "$@"\n`,
+    { mode: 0o700 },
+  );
+  await chmod(wrapperPath, 0o700);
+
+  const runWrapper = async (args: string[], opts?: { env?: Record<string, string>; input?: string }) => {
+    const env = { ...process.env, ...opts?.env };
+    if (opts?.input !== undefined) {
+      const stdout = execFileSync(wrapperPath, args, { encoding: 'utf8', env, input: opts.input });
+      return JSON.parse(stdout);
+    }
+    const { stdout } = await execFileAsync(wrapperPath, args, { env });
+    return JSON.parse(stdout);
+  };
+
+  // Existing wrapper default space (ledger-v2) works unchanged.
+  const defaultShow = await runWrapper(['show', 'llp11-E3']);
+  assert.equal(defaultShow.item.id, 'llp11-E3');
+  assert.equal(defaultShow.item.kind, 'task');
+  assert.equal(defaultShow.space.id, 'ledger-v2');
+  assert.equal(defaultShow.link.fragment, '#ledger-v2?task=llp11-E3');
+
+  // Existing coordinator report command still works and updates show().updates[0].revision.
+  const reportRev = await runWrapper([
+    'report',
+    JSON.stringify({ itemId: 'llp11-E3', revision: 0, agent: 'Test', stage: 'Working', note: 'Checking E3' }),
+  ]);
+  assert.equal(reportRev, 1);
+  const afterReport = await runWrapper(['show', 'llp11-E3']);
+  assert.equal(afterReport.updates?.[0]?.revision, 1);
+
+  // List all spaces via existing wrapper.
+  const allSpaces = await runWrapper(['spaces']);
+  assert.ok(allSpaces.some((s: { id: string }) => s.id === 'alpha-space'));
+  assert.ok(allSpaces.some((s: { id: string }) => s.id === 'ledger-v2'));
+
+  // Override default space by title and produce copyable links via LEDGER_V2_CANVAS_URL.
+  const linkResult = await runWrapper(
+    ['--space', 'Alpha Ops', 'link', 'Manage task trees'],
+    { env: { LEDGER_V2_CANVAS_URL: 'https://mac-mini.ts.net:8444/#ledger-v2?task=ignored' } },
+  );
+  assert.equal(linkResult.spaceId, 'alpha-space');
+  assert.equal(linkResult.url, 'https://mac-mini.ts.net:8444/#alpha-space?task=A9EF613B-176E-43BD-85C2-1F4AE61091E4');
+  assert.equal(linkResult.children.length, 1);
+
+  // Create a tree in another space using stdin ("-") via existing wrapper.
+  const createdViaStdin = await runWrapper(
+    ['--space', 'beta-space', '--canvas-url', 'https://mac-mini.ts.net:8444/', 'create-tree', '-'],
+    {
+      input: JSON.stringify({
+        operation: 'op-stdin-1',
+        parentId: 'beta-root',
+        parentRevision: 1,
+        children: [{ title: 'Beta child via stdin' }],
+      }),
+    },
+  );
+  assert.equal(createdViaStdin.space.id, 'beta-space');
+  assert.equal(createdViaStdin.tree.children[0].title, 'Beta child via stdin');
+
+  // Attention cue works across arbitrary spaces and resolves by name.
+  const cue = await runWrapper(['--space', 'Alpha Ops', 'highlight', 'Upgrade trusted CLI']);
+  assert.equal(cue.space, 'alpha-space');
+  assert.equal(cue.action, 'highlight');
+  assert.equal(cue.id, 'task-cli');
+  const savedCue = JSON.parse(await readFile(dbPath + '.attention', 'utf8'));
+  assert.equal(savedCue.id, 'task-cli');
+  assert.equal(savedCue.space, 'alpha-space');
+
+  // --help exits 0 without touching DB.
+  const { stdout: helpOut } = await execFileAsync(wrapperPath, ['--help']);
+  assert.match(helpOut, /planning only/);
+
+  // Forbidden launch action exits 1 with structured JSON error on stderr.
+  await assert.rejects(
+    execFileAsync(wrapperPath, ['launch', 'llp11-E3']),
+    (err: unknown) => {
+      assert.ok(err instanceof Error && 'stderr' in err && 'code' in err);
+      assert.equal((err as { code: number }).code, 1);
+      const parsed = JSON.parse(String((err as { stderr: string }).stderr));
+      assert.match(parsed.error, /does not launch or execute/);
+      return true;
+    },
+  );
+
+  // Direct runLocal without default space also supports `spaces`.
+  const directSpaces = runLocal([dbPath, 'spaces']);
+  assert.ok('data' in directSpaces && Array.isArray(directSpaces.data));
+  assert.equal(directSpaces.data.length, 5);
+});
