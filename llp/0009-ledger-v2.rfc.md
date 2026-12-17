@@ -132,9 +132,16 @@ minimum safety and compatibility contract.
 |---|---|
 | Start the intended task | Successful arrivals in the right checkout per request, time to arrival, duplicate or misdirected threads |
 | Finish without babysitting | Manual retries, pasted commands, repeated questions and operator interventions per completed workflow |
+| Reduce agent administration | Count avoidable steps across the parent and all workers per completed workflow. Include finding ready work, rebuilding context, copying IDs, polling for completion and duplicating status updates. |
 | Recover after interruption | Time to a verified outcome, stranded operations and cases requiring manual repair after disconnect or restart |
 | Coordinate children | Missed questions, duplicate child launches and time from child completion to the parent's next valid action |
 | Understand what happened | Can the operator find the owner, thread, current state and next safe action without reading logs? |
+
+For orchestration, require fewer agent steps than v1 without increasing
+operator intervention or losing review evidence. Count a step whenever an
+agent must explicitly perform a bookkeeping action, even inside a batch.
+Exclude implementation, substantive review and required approvals. A
+missing observation is unknown, never zero.
 
 Before a trial, name the user problem and the improvement expected for
 that route. Record failures and unresolved attempts alongside successes.

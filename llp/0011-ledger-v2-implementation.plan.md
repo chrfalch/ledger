@@ -148,7 +148,7 @@ A local commit does not mark the feature merged or satisfy R2 or O1.
 | R2c | B1 | Replay synthetic usage, deduplicate retries, preserve unknown prices and enforce task budgets in isolation. |
 | R2 | R1, R2a, R2b, R2c, P1, W1a, C1, C2 | Add enrolment, durable operations, off-host recovery journal (verified before ack or effect release), execution grants, placement, target-side account checks and core metering (local transcript extraction and durable upload). On fresh disposable fixtures, prove one start through CLI and canvas, race CLI and canvas, and interrupt pickup; compare arrival, manual steps and recovery against v1 and a smaller v1 fix. |
 | O1 | R2, C2, W1b | Extend R2 metering across one time-boxed research child through delegates, checkpoint-bound context reset, question, applied answer and parent wake. Verify message-level usage deduplication and replay history and usage reports on a second device while the worker is offline. |
-| O2 | O1 | Exercise parallel trees, priority-then-enqueue ordering, capacity recovery, budgets, permission changes, workflow versions and recovery under contention. |
+| O2 | O1 | Exercise parallel trees, priority-then-enqueue ordering, capacity recovery, budgets, permission changes, workflow versions and recovery under contention. Compare agent administration using the trial below. |
 | D1 | — | Probe actual forge merge enforcement on a disposable repo as specified in LLP 0009. Keep unsupported routes off. Gates protected merges only, not draft or restore trials. |
 | D2a | O2 | Verify delegated draft publication, single-PR landing, remote evidence durability and operator-approved retirement on disposable repos with protected merges disabled. |
 | D2b | D2a, D1 | Verify protected single-PR merge under D1-proven forge enforcement, then independently qualify stack and merged modes. |
@@ -226,6 +226,17 @@ research receipt. It tests admission only. A real worker must recheck
 budget and authority at pickup. Live event wiring, operator approval,
 parent replacement, T3 delivery and off-host recovery remain separate
 gates. No production execution rule changes in this experiment.
+
+### O2 agent administration trial
+
+Replay the same two-child feature in v1 and v2, including a parent restart
+after one child finishes. Record each explicit bookkeeping action by role
+and category using [LLP 0009](0009-ledger-v2.rfc.md#what-counts-as-success).
+Check that the resumed parent can obtain the next eligible task and its
+context, and that the board reflects both deliveries without duplicate
+reports. Publish both counts, operator interventions and any missing
+observations. Keep the manually coordinated canvas search run as a v2
+reference. It does not establish the v1 baseline.
 
 ## Module boundaries and data
 

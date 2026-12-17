@@ -41,7 +41,10 @@ A clean installation knows nothing about the operator's repositories,
 accounts, machines, agent names or preferred review process.
 
 Judge v2 by successful work with fewer interruptions, reliable recovery,
-fast tests and understandable decisions. The early code reduction estimate
+fast tests and understandable decisions. Agents should spend less effort
+finding ready work, reconstructing context and keeping the board current.
+Ledger should supply the next eligible task with its context and reflect
+execution on the canvas without a second reporting step. The early code reduction estimate
 has served its purpose. Preserve useful v1 behaviour even where a rewrite
 would look simpler on paper.
 
