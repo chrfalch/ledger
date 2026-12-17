@@ -1,3 +1,4 @@
+import { rank, type Job } from '../orchestration/rank.js';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Reservation } from '../subscriptions/pick.js';
@@ -11,7 +12,9 @@ export type Start = {
   parentRun: string | null; session: string | null;
   provider: string | null; model: string | null; runtime: string | null;
 };
+export type Scheduled = { start: Start; settings: Settings; job: Job };
 export type Operation = {
+  schedule?: { batch: string; sequence: number; job: Job };
   start: Start; digest: string; settings: Settings; pin: Reservation | null;
   state: 'registered' | 'refused' | 'queued' | 'uncertain' | 'unused' | 'finished';
   detail: string | null;
@@ -22,7 +25,7 @@ export type Inspection =
   | { kind: 'ready'; policyRevision: string; validUntil: number;
       hostLimit: number; outside: number; parentLimit?: number };
 type Inspect = (operation: Operation) => Inspection;
-type Reserve = (db: DatabaseSync, start: Start, settings: Settings) => Reservation;
+type Reserve = (db: DatabaseSync, start: Start, settings: Settings) => Reservation | { kind: 'blocked'; reason: string };
 type Release = (db: DatabaseSync, pin: Reservation) => boolean;
 
 const live = "state IN ('queued','uncertain')";
@@ -91,24 +94,76 @@ export class ExecutionJournal {
 
   register(input: Start, defaults: Settings) {
     const { start, digest } = identity(input);
+    return this.barrier.run(() => this.registerOne(start, digest, defaults));
+  }
+
+  private registerOne(start: Start, digest: string, defaults: Settings, schedule?: Operation['schedule']) {
+    const prior = this.find(start.operation);
+    if (prior) {
+      if (prior.digest !== digest || prior.schedule?.batch !== schedule?.batch) throw Error('Conflicting start');
+      return prior;
+    }
+    const settings = {
+      provider: label(start.provider ?? defaults.provider),
+      model: label(start.model ?? defaults.model),
+      runtime: label(start.runtime ?? defaults.runtime),
+      policyRevision: label(defaults.policyRevision),
+    };
+    return this.save({ start, digest, settings, state: 'registered', pin: null, detail: null, ...(schedule && { schedule }) });
+  }
+
+  // One approved tree per submission. Array order is the enqueue order.
+  schedule(input: readonly Scheduled[]) {
+    const rows = structuredClone(input).map(({ start, settings, job }) => ({
+      ...identity(start),
+      settings: { provider: settings.provider, model: settings.model, runtime: settings.runtime,
+        policyRevision: settings.policyRevision },
+      job: { operation: job.operation, dependsOn: job.dependsOn, priority: job.priority,
+        priorityUntil: job.priorityUntil, deadline: job.deadline },
+    }));
+    rank(rows.map(row => row.job), Date.now());
+    if (!rows.length || !rows[0].start.parentRun || rows.some(({ start, job }) =>
+      start.operation !== job.operation || start.parentRun !== rows[0].start.parentRun ||
+      start.caller !== rows[0].start.caller)) throw Error('Invalid scheduled tree');
+    const batch = createHash('sha256').update(JSON.stringify(rows)).digest('hex');
     return this.barrier.run(() => {
-      const prior = this.find(start.operation);
-      if (prior) {
-        if (prior.digest !== digest) throw Error('Conflicting start');
-        return prior;
+      const offset = Number(this.db.prepare('SELECT count(*) AS n FROM starts').get()!.n);
+      return rows.map(({ start, digest, settings, job }, index) =>
+        this.registerOne(start, digest, settings, { batch, sequence: offset + index, job }));
+    });
+  }
+
+  // Trusted fixture coordinator only. Scan every tree under the same writer
+  // lock so a lower priority admission cannot take the final slot first.
+  scan(inspect: Inspect, reserveSubscription?: Reserve, release?: Release) {
+    return this.barrier.run(() => {
+      const jobs = this.db.prepare('SELECT snapshot FROM starts').all()
+        .flatMap(row => (JSON.parse(String(row.snapshot)) as Operation).schedule ?? [])
+        .sort((a, b) => a.sequence - b.sequence).map(s => s.job);
+      const ordered = rank(jobs, Date.now());
+      // A queued permit can expire before pickup. Never release uncertain work.
+      for (const job of ordered) {
+        const op = this.find(job.operation)!;
+        if (op.state === 'queued' && Date.now() >= job.deadline) {
+          if (op.pin && release?.(this.db, { ...op.pin }) !== true) throw Error('Pin release failed');
+          this.save({ ...op, state: 'unused', detail: 'Expired before pickup' });
+        }
       }
-      const settings = {
-        provider: label(start.provider ?? defaults.provider),
-        model: label(start.model ?? defaults.model),
-        runtime: label(start.runtime ?? defaults.runtime),
-        policyRevision: label(defaults.policyRevision),
-      };
-      return this.save({ start, digest, settings, state: 'registered', pin: null, detail: null });
+      return ordered.map(job => {
+        const op = this.find(job.operation)!;
+        if (op.state !== 'registered') return op;
+        if (Date.now() >= job.deadline)
+          return this.save({ ...op, state: 'refused', detail: 'Deadline reached' });
+        const waiting = job.dependsOn.filter(id => this.find(id)!.state !== 'finished');
+        if (waiting.length) return { ...op, detail: 'Waiting for ' + waiting.join(', ') };
+        return this.admit(op, inspect, op.start.session === null ? undefined : reserveSubscription);
+      });
     });
   }
 
   // Exclude this operation at pickup. Outside load already excludes all hub reservations.
   private blocked(op: Operation, inspection: Inspection) {
+    if (op.schedule && Date.now() >= op.schedule.job.deadline) return 'Deadline reached';
     if (inspection.kind !== 'ready') return label(inspection.reason);
     const { operation, host, parentRun } = op.start;
     if (inspection.policyRevision !== op.settings.policyRevision ||
@@ -125,25 +180,32 @@ export class ExecutionJournal {
     return this.barrier.run(() => {
       const op = this.find(start.operation);
       if (!op || op.digest !== digest) throw Error('Unknown or conflicting start');
-      if (op.state !== 'registered') return op;
-      const owner = this.db.prepare(`SELECT operation FROM starts WHERE ${live} AND task=?`).get(start.task);
-      if (owner) return { ...op, detail: 'Task reserved', owner: String(owner.operation) };
-      const inspection = inspect(structuredClone(op));
-      const detail = this.blocked(op, inspection);
-      if (inspection.kind === 'refused') return this.save({ ...op, state: 'refused', detail: inspection.reason });
-      if (detail) return { ...op, detail };
-
-      if (start.session !== null) {
-        if (!reserveSubscription) throw Error('Subscription reservation required');
-        const pin = reserveSubscription(this.db, structuredClone(start), { ...op.settings });
-        if (pin.session !== start.session || pin.provider !== op.settings.provider || pin.machine !== start.host) {
-          throw Error('Wrong subscription pin');
-        }
-        op.pin = { session: pin.session, provider: pin.provider, machine: pin.machine,
-          instance: label(pin.instance), subscription: label(pin.subscription) };
-      } else if (reserveSubscription) throw Error('Missing subscription session');
-      return this.save({ ...op, state: 'queued' });
+      if (op.schedule) throw Error('Scheduled operations require a queue scan');
+      return this.admit(op, inspect, reserveSubscription);
     });
+  }
+
+  private admit(op: Operation, inspect: Inspect, reserveSubscription?: Reserve) {
+    const { start } = op;
+    if (op.state !== 'registered') return op;
+    const owner = this.db.prepare(`SELECT operation FROM starts WHERE ${live} AND task=?`).get(start.task);
+    if (owner) return { ...op, detail: 'Task reserved', owner: String(owner.operation) };
+    const inspection = inspect(structuredClone(op));
+    const detail = this.blocked(op, inspection);
+    if (inspection.kind === 'refused') return this.save({ ...op, state: 'refused', detail: inspection.reason });
+    if (detail) return { ...op, detail };
+
+    if (start.session !== null) {
+      if (!reserveSubscription) throw Error('Subscription reservation required');
+      const pin = reserveSubscription(this.db, structuredClone(start), { ...op.settings });
+      if ('kind' in pin) return { ...op, detail: label(pin.reason) };
+      if (pin.session !== start.session || pin.provider !== op.settings.provider || pin.machine !== start.host) {
+        throw Error('Wrong subscription pin');
+      }
+      op.pin = { session: pin.session, provider: pin.provider, machine: pin.machine,
+        instance: label(pin.instance), subscription: label(pin.subscription) };
+    } else if (reserveSubscription) throw Error('Missing subscription session');
+    return this.save({ ...op, state: 'queued' });
   }
 
   private assigned(operation: string, installation: string) {
