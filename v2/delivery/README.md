@@ -1,0 +1,24 @@
+# Draft delivery rehearsal
+
+Run `node --import tsx --test v2/delivery/*.test.ts` from the repository root.
+For the end-to-end example alone, run `node --import tsx --test v2/delivery/combined.test.ts`.
+
+The [LLP 0011](../../llp/0011-ledger-v2-implementation.plan.md) D2a rehearsal
+uses a temporary Git repository and local SQLite files. It never contacts a
+forge or uses a real account.
+
+1. A trusted local writer creates a run-specific integration ref. The first
+   child loses its push reply. Recovery checks the ref before the second
+   child builds on the first.
+2. The reviewer checks out the combined commit detached and runs both tests.
+   The evidence store copies the diff and test output to a separate local
+   replica before publishing the manifest.
+3. The draft helper checks the grant, current refs and review evidence.
+   The simulated forge accepts the draft but drops the response. After the
+   checkout disappears, the reviewer can still read the evidence and
+   reconcile the same draft number twice without creating another draft.
+
+A missing receipt leaves an uncertain attempt unresolved. The fixture has
+no automatic retry for publication. Real credential delegation, protected
+refs, off-host encrypted storage and independent forge receipts still need
+qualification. A draft alone never authorises a merge or cleanup.
