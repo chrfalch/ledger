@@ -398,19 +398,6 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .state-filter button { width: auto; padding: 0 8px; color: var(--accent); }
 .legend span::before { content: ''; width: 22px; border-top: 2px solid var(--accent); }
 .legend span:last-child::before { border-top: 2px dashed var(--dependency); }
-.card .port {
-  visibility: visible;
-  display: grid;
-  place-content: center;
-  width: 18px;
-  height: 18px;
-  border: 2px solid var(--dependency);
-  background: var(--surface);
-  color: var(--surface);
-  font: bold 14px/1 system-ui;
-}
-.card .port.source, .card .port.valid { background: var(--dependency); }
-.card .port:hover, .card .port.valid { box-shadow: 0 0 0 4px color-mix(in srgb, var(--dependency) 20%, transparent); }
 .dependency .react-flow__edge-path { stroke: var(--dependency); stroke-dasharray: 6 4; }
 .react-flow__edge.dependency { cursor: pointer; }
 .prerequisites { border-top: 1px solid var(--border); padding-top: 10px; }

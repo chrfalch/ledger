@@ -385,7 +385,7 @@ function App() {
           <StatePicker key={space?.id} value={filter} change={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }} disabled={disabled || gesturing || drawerOpen} />
           {entries.length - ideas >= 2 && <>
             <span>Parent to child</span>
-            <span>Drag prerequisite → waiting task</span>
+            <span>Prerequisite → waiting task</span>
           </>}
         </div>}
         {(!panel || drawerOpen) && notice}

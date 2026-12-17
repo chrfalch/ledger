@@ -6,7 +6,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { Position, SpaceView } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
-import { prerequisite, promoteRow, update, uuid } from './api';
+import { promoteRow, update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
 import { stageHeadings, type StageHeading } from './headings';
 import { accommodate, boundary, frames } from './groups';
@@ -113,12 +113,8 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
       <Handle id="right" type="target" position={Side.Right} isConnectable={false} />
       <Handle id="parent" type="target" position={Side.Top} isConnectable={false} />
       <Handle id="children" type="source" position={Side.Bottom} isConnectable={false} />
-      {item.kind === 'task' && <>
-        <Handle id="waits" className="port" type="target" position={Side.Left} isConnectableStart={false}
-          title="Drop a prerequisite here" />
-        <Handle id="prerequisite" className="port" type="source" position={Side.Right} isConnectableEnd={false}
-          title="Drag to the left port of a task that waits for this one">→</Handle>
-      </>}
+      <Handle id="waits" type="target" position={Side.Left} isConnectable={false} />
+      <Handle id="prerequisite" type="source" position={Side.Right} isConnectable={false} />
       <button id={'card-' + item.id} className="content" disabled={busy} onClick={() => open(item.id)}
         title={latest ? `${item.title}\n${latest.stage} · ${latest.agent}: ${latest.note}` : item.title}>
         {!folded && !data.group && <code>{item.id}</code>}
@@ -235,14 +231,19 @@ function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRe
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
     if (!flow) return;
     const pan = (event: WheelEvent) => {
-      if (event.ctrlKey || event.metaKey) return;
-      if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
-      const distance = event.deltaX;
-      const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? flow.clientWidth : 1;
+      // React Flow handles Ctrl-wheel zoom at the pointer.
+      if (event.ctrlKey && event.deltaY) return;
+      const rows = event.target instanceof Element ? event.target.closest('.nowheel') : null;
+      if (rows && rows.scrollHeight > rows.clientHeight && Math.abs(event.deltaY) > Math.abs(event.deltaX)) return;
+      const unit = (size: number) => event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? size : 1;
       event.preventDefault();
       event.stopPropagation();
       const viewport = getViewport();
-      void setViewport({ ...viewport, x: viewport.x - distance * scale });
+      void setViewport({
+        x: viewport.x - event.deltaX * unit(flow.clientWidth),
+        y: viewport.y - event.deltaY * unit(flow.clientHeight),
+        zoom: viewport.zoom,
+      });
     };
     flow.addEventListener('wheel', pan, { passive: false, capture: true });
     return () => flow.removeEventListener('wheel', pan, true);
@@ -449,18 +450,9 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
         };
       }}
       snapToGrid snapGrid={[20, 20]}
-      nodesDraggable={!focus && !filtered && !pending && !actions.busy} nodesFocusable={false} nodesConnectable={!focus && !actions.busy}
-      edgeTypes={edgeTypes} connectOnClick={false}
+      nodesDraggable={!focus && !filtered && !pending && !actions.busy} nodesFocusable={false} nodesConnectable={false}
+      edgeTypes={edgeTypes}
       onMoveStart={() => { setHover(undefined); setGesturing(true); }} onMoveEnd={(_, viewport) => { setGesturing(false); recordCamera(viewport); }}
-      onConnectStart={() => setGesturing(true)} onConnectEnd={() => setGesturing(false)}
-      connectionLineStyle={{ stroke: 'var(--dependency)', strokeWidth: 2, strokeDasharray: '6 4' }}
-      isValidConnection={({ source, target, sourceHandle, targetHandle }) =>
-        !actions.busy && sourceHandle === 'prerequisite' && targetHandle === 'waits' &&
-        source !== target && !visible.get(target)?.data.dependencyIds?.includes(source)}
-      onConnect={({ source, target }) => {
-        const task = visible.get(target)?.data;
-        if (task && !actions.busy) void actions.save([prerequisite('add-dependency', task, source)]);
-      }}
       onEdgeMouseEnter={(event, edge) => {
         if (!event.buttons) setHover({ id: edge.id, x: event.clientX, y: event.clientY });
       }}

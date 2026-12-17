@@ -63,10 +63,8 @@ on replay returns HTTP 409. The child uses automatic layout until you
 drag it. A retry preserves later moves. Standalone `promote-row` still
 creates a child without placing it.
 
-Drag the arrow on the right of a prerequisite to the circle on the left
-of the task that waits for it. Dashed arrows point to waiting tasks. Solid
-lines connect parents to children. To edit with a keyboard, open the
-waiting task and use **Prerequisites** to add or remove a visible task.
+Dashed arrows point to waiting tasks. Solid lines connect parents to
+children. Open the waiting task and use **Prerequisites** to add or remove a visible task.
 Clicking a dashed arrow also opens that sheet. Changes apply across spaces.
 Folding hides links to descendants until you unfold the branch.
 
@@ -80,8 +78,7 @@ Both close their browsers and servers on exit.
 - F2 persists layout, ordered rows, promotion and cycle-checked task
   dependencies. Add, edit or complete a subtask on a task card. Promote the row to a
   connected child in the active space. Folding hides descendants without
-  removing their placements. C1 supports prerequisite edits on the canvas
-  and in task details.
+  removing their placements. Edit prerequisites in task details.
 - B1 and R1 matched 14 synthetic placement cases. Account selection on
   the target and admission under real contention still need R2 proof.
 - P1 exercises authenticated HTTP over loopback with restart and lost
@@ -157,7 +154,7 @@ The canvas also shifts overlapping rows for display without writing the
 adjusted positions back on load. Choose **Auto layout** again to regroup. The grid width depends on the available area
 and card sizes. Positions save together across devices. Cards stay draggable.
 Zooming or resizing never rearranges the board. Choose **Auto layout** again to
-recalculate or **Fit to view** to adjust zoom only. Scroll horizontally to pan and vertically to zoom. Use the theme
+recalculate or **Fit to view** to adjust zoom only. Scroll in either direction to pan. Hold Ctrl and scroll up or down to zoom at the pointer. Use the theme
 switch beside Ledger to cycle through System, Light and Dark.
 
 Copy the address bar URL to share the current space, camera (pan and zoom),

@@ -230,12 +230,11 @@ try {
       await keyboard.waitFor();
       const placements = () => store.view('canvas')!.entries.map(e => e.placement);
       const before = placements();
-      assert.equal(await page.locator('.idea .port').count(), 0);
-      await card.locator('.port.source').hover();
-      await page.mouse.down();
-      const target = (await keyboard.locator('.port.target').boundingBox())!;
-      await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 12 });
-      await page.mouse.up();
+      assert.equal(await page.locator('.card .react-flow__handle:visible, .card .port').count(), 0);
+      await keyboard.locator('.content').click();
+      await add('shared-layout');
+      await remove.waitFor();
+      await button('Close').click();
       await dependency.waitFor({ state: 'attached' });
       assert.equal(await dependency.getAttribute('aria-label'), `${store.get('keyboard')!.title} waits for ${title}`);
       assert.ok(await dependency.locator('.react-flow__edge-path').getAttribute('marker-end'));
@@ -276,7 +275,19 @@ try {
       assert.equal(await zoom.innerText(), initialZoom);
       await page.mouse.wheel(-80, 0);
       await page.waitForFunction(x => document.querySelector('[data-id="shared-layout"]')!.getBoundingClientRect().x > x - 5, left);
+      const top = (await card.boundingBox())!.y;
       await page.mouse.wheel(0, 100);
+      await page.waitForFunction(y => document.querySelector('[data-id="shared-layout"]')!.getBoundingClientRect().y < y - 90, top);
+      assert.equal(await zoom.innerText(), initialZoom);
+      await page.mouse.wheel(50, -50);
+      await page.waitForFunction(([x, y]) => {
+        const rect = document.querySelector('[data-id="shared-layout"]')!.getBoundingClientRect();
+        return Math.abs(rect.x - x + 50) < 2 && Math.abs(rect.y - y + 50) < 2;
+      }, [left, top]);
+      assert.equal(await zoom.innerText(), initialZoom);
+      await page.keyboard.down('Control');
+      await page.mouse.wheel(0, 10);
+      await page.keyboard.up('Control');
       await page.waitForFunction(z => document.querySelector('.zoom output')!.textContent !== z, initialZoom);
       const screen = page.viewportSize()!;
       for (const size of [{ width: 360, height: 640 }, screen]) {
