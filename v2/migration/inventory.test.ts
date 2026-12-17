@@ -1,6 +1,7 @@
+import { reconcileLocalFiles } from './reconcile.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -97,4 +98,52 @@ test('rejects nested symlinks and missing remote evidence', t => {
   assert.throws(() => inventoryV1Fixture({ ...fixture, remotePath: root }), /remote tip/);
   symlinkSync(root, path.join(storeRoot, 'backlog'));
   assert.throws(() => inventoryV1Fixture(fixture), /Symlink/);
+});
+
+test('recover offline backlog, edits and local files before accepting a newly frozen snapshot', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'm1-return-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const remote = path.join(root, 'remote.git'), source = path.join(root, 'source'), former = path.join(root, 'former');
+  git(root, 'init', '--bare', remote);
+  git(root, 'clone', remote, source);
+  function commit(dir: string, name: string) {
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-m', name);
+  }
+  writeTask(source, 'backlog', REPO, 'original', 'original');
+  commit(source, 'original');
+  git(source, 'push', 'origin', 'HEAD');
+  git(root, 'clone', remote, former);
+  const aliasesFile = path.join(root, 'local.json'), evidenceDir = path.join(root, 'proof');
+  mkdirSync(evidenceDir);
+  const proof = path.join(evidenceDir, 'result.txt');
+  writeFileSync(proof, 'only copy');
+  writeFileSync(aliasesFile, JSON.stringify({ [OLD_REPO]: REPO }));
+  const returning = { id: 'former', path: former, writerExcluded: true, aliasesFile, evidenceDir, available: false };
+  const input = { fixtureRoot: root, storeRoot: source, remotePath: remote,
+    replicas: [{ id: 'source', path: source, writerExcluded: true }, returning] };
+  writeTask(former, 'backlog', REPO, 'local', 'local');
+  commit(former, 'push failed');
+  writeTask(former, 'backlog', REPO, 'original', 'original', { loc: ['- depends on: local'] });
+  assert.throws(() => reconcileLocalFiles(input), /freeze/);
+  returning.available = true;
+  assert.throws(() => reconcileLocalFiles(input), /freeze/);
+  commit(former, 'preserve pending edit');
+  git(former, 'push', 'origin', 'HEAD');
+  assert.throws(() => reconcileLocalFiles(input), /freeze/);
+  git(source, 'pull', '--ff-only', 'origin', 'HEAD');
+  const result = reconcileLocalFiles(input);
+  assert.deepEqual(result.inventory.tasks.map(t => t.slug).sort(), ['local', 'original']);
+  assert.equal(result.inventory.dependencies[0].targetId, 'backlog:' + REPO + ':local');
+  assert.equal(result.inventory.aliases[OLD_REPO], REPO);
+  const recovered = path.join(result.evidenceDir, 'result.txt');
+  assert.equal(readFileSync(recovered, 'utf8'), 'only copy');
+  assert.equal(result.inventory.activationBlocked, false);
+  writeFileSync(proof, 'different');
+  assert.throws(() => reconcileLocalFiles({ ...input, evidenceDir: result.evidenceDir }), /Conflicting evidence/);
+  assert.equal(readFileSync(recovered, 'utf8'), 'only copy');
+  writeFileSync(aliasesFile, JSON.stringify({ [OLD_REPO]: 'github.com/other/app' }));
+  assert.throws(() => reconcileLocalFiles({ ...input, aliasesFile: result.aliasesFile }), /Conflicting repository/);
+  writeFileSync(aliasesFile, '{');
+  assert.throws(() => reconcileLocalFiles(input), SyntaxError);
 });

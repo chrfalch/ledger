@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileStoreAt, readFileAliases } from '../../tools/ledger/file-store.js';
+import { fileStoreAt } from '../../tools/ledger/file-store.js';
+import { checkedAliases } from '../../tools/ledger/store.js';
 import { FLEET_FILE } from '../../tools/ledger/fleet.js';
 import type { Dependency } from '../../tools/ledger/format.js';
 import { parseArchiveName } from '../../tools/ledger/paths.js';
@@ -35,7 +36,7 @@ function resolveSafe(target: string): string {
   return path.join(realpathSync(cur), ...tail);
 }
 
-function assertDisposable(fixtureRoot: string, target: string, label: string): string {
+export function assertDisposable(fixtureRoot: string, target: string, label: string): string {
   const tmp = realpathSync(tmpdir()), root = resolveSafe(fixtureRoot), resolved = resolveSafe(target);
   if (root === tmp || !root.startsWith(`${tmp}${path.sep}`)) throw new Error(`fixtureRoot must be disposable under ${tmp}`);
   if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) throw new Error(`${label} escapes disposable fixtureRoot`);
@@ -49,14 +50,24 @@ export function classifyArchivedOutcome(record: TaskRecord): { outcome: Archived
   return done ? { outcome: 'completed', reason: 'status-done' } : { outcome: 'unknown', reason: record.lost ? 'lost-task' : 'unproven-legacy-archive' };
 }
 
+function strictAliases(file: string, required: boolean) {
+  if (!required && !existsSync(file)) return new Map<string, string>();
+  const raw = JSON.parse(readFileSync(file, 'utf8'));
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('Invalid alias file');
+  const { aliases, problem } = checkedAliases(Object.entries(raw));
+  if (problem) throw Error(problem);
+  return aliases;
+}
+
 function walkDigests(root: string): Record<string, string> {
   if (!existsSync(root) || !lstatSync(root).isDirectory()) return {};
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   const visit = (dir: string): void => {
     for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) visit(full);
       else if (e.isFile()) out[path.relative(root, full).split(path.sep).join('/')] = createHash('sha256').update(readFileSync(full)).digest('hex');
+      else throw Error('Unsupported evidence entry');
     }
   };
   visit(root); return out;
@@ -105,7 +116,7 @@ export function inventoryV1Fixture(input: InventoryInput): MigrationInventory {
   const evidenceDir = assertDisposable(root, input.evidenceDir ?? path.join(storeRoot, 'evidence'), 'evidenceDir');
   const remotePath = input.remotePath === undefined ? undefined : assertDisposable(root, input.remotePath, 'remotePath');
   const store = fileStoreAt({ backlog: path.join(storeRoot, 'backlog'), active: path.join(storeRoot, 'active'), archive: path.join(storeRoot, 'archive'), evidence: evidenceDir, registry: path.join(storeRoot, 'registry.json'), aliases: aliasesFile, labels: path.join(storeRoot, 'labels'), hosts: path.join(storeRoot, 'hosts'), fleet: path.join(storeRoot, FLEET_FILE), meter: path.join(storeRoot, 'meter') });
-  const aliasMap = store.aliases.read();
+  const aliasMap = strictAliases(aliasesFile, input.aliasesFile !== undefined);
   const canonical = (repo: string): string => { let cur = repo; for (const seen = new Set<string>(); aliasMap.has(cur) && !seen.has(cur); cur = aliasMap.get(cur)!) seen.add(cur); return cur; };
   const tasks: InventoryTask[] = [], unreadable: string[] = [], hiddenMarkdown: string[] = [];
   for (const place of PLACES) for (const repo of store[place].repos()) {
@@ -127,6 +138,7 @@ export function inventoryV1Fixture(input: InventoryInput): MigrationInventory {
     const flag: DependencyFlag | undefined = w.place === 'archive' && !satisfied ? (w.outcome === 'abandoned' ? 'archived-abandoned' : 'archived-unknown') : undefined;
     return { consumerId: c.id, originalRef: ref, targetRepo, status: 'resolved', targetId: w.id, targetPlace: w.place, ...(w.outcome ? { targetOutcome: w.outcome } : {}), satisfied, blocksAdmission: flag !== undefined, ...(flag ? { flag } : {}) };
   }));
+  if (input.evidenceDir && !lstatSync(evidenceDir).isDirectory()) throw Error('Invalid evidence directory');
   const evidenceDigests = walkDigests(evidenceDir);
   const remote = remotePath ? gitRead(remotePath, ['rev-parse', '--verify', 'HEAD']) : undefined;
   const frozenTip = input.frozenRemoteTip ?? remote?.stdout;
@@ -134,8 +146,9 @@ export function inventoryV1Fixture(input: InventoryInput): MigrationInventory {
   if (frozenTip !== undefined && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(frozenTip)) throw Error('Invalid frozen remote tip');
   const knownIds = new Set<string>([...input.replicas.map((r) => r.id), ...store.hosts.list().map((h) => h.host), ...Object.keys((store.fleet.read()?.dispatch.hosts as Record<string, unknown> | undefined) ?? {}), ...tasks.flatMap((t) => [t.host, t.movedFrom, t.startHost].filter((h): h is string => Boolean(h && h !== 'unknown host')))]);
   const specById = new Map(input.replicas.map((r) => [r.id, r]));
+  if (specById.size !== input.replicas.length) throw Error('Duplicate replica identity');
   const replicas: ReplicaInventory[] = [...knownIds].sort().map((id) => {
-    const spec = specById.get(id), reasons = new Set<ReplicaFlag>(), uniqueAliases: Record<string, string> = {}, uniqueEvidence: Record<string, string> = {};
+    const spec = specById.get(id), reasons = new Set<ReplicaFlag>(), uniqueAliases: Record<string, string> = {}, uniqueEvidence: Record<string, string> = Object.create(null);
     let head: string | undefined, localOnlyCommits = 0, dirtyPaths: string[] = [];
     if (!frozenTip) reasons.add('unavailable');
     if (!spec || spec.writerExcluded !== true) reasons.add('exclusion-unproven');
@@ -156,11 +169,13 @@ export function inventoryV1Fixture(input: InventoryInput): MigrationInventory {
         else if (frozenTip && head !== frozenTip) reasons.add('behind-remote');
       }
       if (spec.aliasesFile) {
-        for (const [k, v] of readFileAliases(assertDisposable(root, spec.aliasesFile, `replica-aliases:${id}`))) if (aliasMap.get(k) !== v) uniqueAliases[k] = v;
+        for (const [k, v] of strictAliases(assertDisposable(root, spec.aliasesFile, `replica-aliases:${id}`), true)) if (aliasMap.get(k) !== v) uniqueAliases[k] = v;
         if (Object.keys(uniqueAliases).length > 0) reasons.add('unique-aliases');
       }
       if (spec.evidenceDir) {
-        for (const [f, d] of Object.entries(walkDigests(assertDisposable(root, spec.evidenceDir, `replica-evidence:${id}`)))) if (evidenceDigests[f] !== d) uniqueEvidence[f] = d;
+        const dir = assertDisposable(root, spec.evidenceDir, `replica-evidence:${id}`);
+        if (!lstatSync(dir).isDirectory()) throw Error('Invalid replica evidence directory');
+        for (const [f, d] of Object.entries(walkDigests(dir))) if (evidenceDigests[f] !== d) uniqueEvidence[f] = d;
         if (Object.keys(uniqueEvidence).length > 0) reasons.add('unique-evidence');
       }
     }

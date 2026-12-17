@@ -49,3 +49,18 @@ trial retrieves both, replays twice and compares the entire space view.
 The controller retains key material and expected hashes in memory. This
 tests database loss only. SSH checksums do not prove power-loss durability.
 The trial does not supply key escrow, continuous replication or failover.
+
+## Returning replicas
+
+Use `reconcileLocalFiles` on a frozen, disposable inventory. Include the
+source checkout among the replicas. Declare every local alias file and
+evidence directory explicitly. Omission means the replica has none.
+The caller first preserves pending edits in Git, resolves divergence and
+brings every clone to the same frozen tip. The rehearsal exercises this
+with a returning former writer and a failed push.
+
+The helper writes a fresh candidate directory beneath the fixture root.
+It combines aliases and evidence, checks digests, then reruns inventory
+against the pinned tip. Conflicting files, alias cycles or remaining
+blockers prevent acceptance. The caller owns cleanup of a successful
+candidate. The helper never pushes, modifies the sources or enables v2.
