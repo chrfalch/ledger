@@ -250,6 +250,8 @@ try {
       await page.locator('.focus-root').waitFor();
       assert.equal(await page.locator('.card').count(), 2);
       assert.equal(await page.locator('.react-flow__node.draggable').count(), 0);
+      await keyboard.locator('.content').click();
+      await button('Close').click();
       await button('Back to graph').click();
       await page.locator('.card.idea').waitFor();
       await page.waitForFunction(saved => document.querySelector<HTMLElement>('.react-flow__viewport')?.style.transform === saved, beforeFocus);
@@ -356,7 +358,7 @@ try {
 
     await run(async store => {
       await dependency.waitFor({ state: 'attached' });
-      await dependency.locator('.react-flow__edge-interaction').click();
+      await keyboard.locator('.content').click();
       await remove.press('Enter');
       await dependency.waitFor({ state: 'detached' });
       assert.deepEqual(store.getDependency('keyboard', 'shared-layout'), { ...pair, revision: 2, removed: true });
@@ -718,6 +720,7 @@ try {
       await button('Refresh').click();
       await button('Container progress').click();
       await button('Auto layout').click();
+      await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
       const parent = page.locator('[data-id="container"] .card');
       await parent.getByText('2/2 verified').waitFor();
       assert.equal(await parent.getAttribute('data-state'), 'verified');

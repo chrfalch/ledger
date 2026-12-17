@@ -383,10 +383,6 @@ function App() {
         </header>
         {entries.length > 0 && <div className="legend">
           <StatePicker key={space?.id} value={filter} change={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }} disabled={disabled || gesturing || drawerOpen} />
-          {entries.length - ideas >= 2 && <>
-            <span>Parent to child</span>
-            <span>Prerequisite → waiting task</span>
-          </>}
         </div>}
         {(!panel || drawerOpen) && notice}
         <div className="surface" onClick={event => {

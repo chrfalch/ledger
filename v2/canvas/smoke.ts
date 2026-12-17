@@ -294,6 +294,14 @@ try {
     await page.mouse.move(point.x, point.y);
     await tip.waitFor({ timeout: 3000 });
     assert.ok((await tip.innerText()).includes(description));
+    await page.mouse.click(point.x, point.y);
+    await page.mouse.move(1, 1);
+    assert.ok(await tip.isVisible());
+    await page.mouse.click(point.x, point.y);
+    await tip.waitFor({ state: 'hidden' });
+    await page.mouse.click(point.x, point.y);
+    await tip.waitFor();
+    await page.mouse.click(1, 1);
     await page.mouse.move(1, 1);
     await tip.waitFor({ state: 'hidden' });
   }
@@ -456,6 +464,9 @@ try {
   assert.equal(await page.locator('.card').count(), 5);
   await page.keyboard.press('Escape');
   assert.equal(await filter.getAttribute('aria-expanded'), 'false');
+  await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
+  await node('st-open').locator('.content').click({timeout: 1800});
+  await button('Close').click();
   await button('Search tasks').click();
   const query = page.getByRole('combobox', { name: 'Search tasks and ideas' });
   await query.fill('st-verified');

@@ -65,7 +65,7 @@ creates a child without placing it.
 
 Dashed arrows point to waiting tasks. Solid lines connect parents to
 children. Open the waiting task and use **Prerequisites** to add or remove a visible task.
-Clicking a dashed arrow also opens that sheet. Changes apply across spaces.
+Hover to inspect a line, or tap to pin its tooltip. Tap again or outside to dismiss. Changes apply across spaces.
 Folding hides links to descendants until you unfold the branch.
 
 Run `npm run smoke:v2` with Playwright Chromium installed. The first

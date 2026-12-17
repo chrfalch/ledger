@@ -374,7 +374,7 @@ dd { text-align: right; overflow-wrap: anywhere; }
 .sheet a { color: var(--accent); }
 
 main { --dependency: light-dark(#a04409, #fbbf77); }
-.legend, .legend span { display: flex; align-items: center; gap: 6px; }
+.legend { display: flex; align-items: center; gap: 6px; }
 .legend {
   flex-wrap: wrap;
   gap: 4px 16px;
@@ -397,10 +397,9 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .state-filter .state-trigger { color: var(--text); border: 1px solid var(--border-strong); }
 .state-filter button:disabled { opacity: 0.55; }
 .state-filter button { width: auto; padding: 0 8px; color: var(--accent); }
-.legend span::before { content: ''; width: 22px; border-top: 2px solid var(--accent); }
-.legend span:last-child::before { border-top: 2px dashed var(--dependency); }
 .dependency .react-flow__edge-path { stroke: var(--dependency); stroke-dasharray: 6 4; }
-.react-flow__edge.dependency { cursor: pointer; }
+.react-flow__edge-interaction { cursor: pointer; vector-effect: non-scaling-stroke; }
+@media (pointer: coarse) { .react-flow__edge-interaction { stroke-width: 28px; } }
 .prerequisites { border-top: 1px solid var(--border); padding-top: 10px; }
 .prerequisites legend { padding: 0 8px 0 0; font-weight: 650; }
 .prerequisites select { width: 100%; text-overflow: ellipsis; }
@@ -490,6 +489,8 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .zoom .arrange { width: auto; padding: 0 9px; font-size: 12px; white-space: nowrap; }
 .zoom .arrange[aria-pressed=true] { color: var(--accent); background: var(--muted-bg); }
 
+/* React Flow disables pointer events on non-draggable, non-connectable nodes. */
+.react-flow__node .card { pointer-events: auto; }
 .react-flow__node:not(.draggable) .card .content { cursor: pointer; }
 .react-flow { overscroll-behavior-x: contain; }
 

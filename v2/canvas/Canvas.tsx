@@ -274,7 +274,20 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
   jump: RefObject<((id: string) => void) | null>;
   setGesturing: (active: boolean) => void;
 }) {
-  const [hover, setHover] = useState<{ id: string; x: number; y: number }>();
+  const [hover, setHover] = useState<{ id: string; x: number; y: number; pinned?: boolean }>();
+  useEffect(() => {
+    if (!hover?.pinned) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!(event.target instanceof Element && event.target.closest('.react-flow__edge'))) setHover(undefined);
+    };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setHover(undefined); };
+    document.addEventListener('pointerdown', dismiss, true);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss, true);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [hover?.pinned]);
   const [drag, setDrag] = useState<{ id: string; position: Position }>();
   const [compact] = useState(() => matchMedia('(max-width: 680px)').matches);
   const focusCard = useRef<((id: string, reduced: boolean) => void) | null>(null);
@@ -454,12 +467,12 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
       edgeTypes={edgeTypes}
       onMoveStart={() => { setHover(undefined); setGesturing(true); }} onMoveEnd={(_, viewport) => { setGesturing(false); recordCamera(viewport); }}
       onEdgeMouseEnter={(event, edge) => {
-        if (!event.buttons) setHover({ id: edge.id, x: event.clientX, y: event.clientY });
+        if (!hover?.pinned && !event.buttons) setHover({ id: edge.id, x: event.clientX, y: event.clientY });
       }}
-      onEdgeMouseLeave={() => setHover(undefined)}
-      onEdgeClick={(_, edge) => {
-        setHover(undefined);
-        if (edge.type === 'dependency' && !actions.busy) actions.open(String(edge.data?.task ?? edge.target));
+      onEdgeMouseLeave={() => setHover(current => current?.pinned ? current : undefined)}
+      onEdgeClick={(event, edge) => {
+        const { clientX: x, clientY: y } = event;
+        setHover(current => current?.pinned && current.id === edge.id ? undefined : { id: edge.id, x, y, pinned: true });
       }}
       elementsSelectable={false} deleteKeyCode={null} minZoom={0.01} maxZoom={2}
       proOptions={{ hideAttribution: true }}
@@ -493,7 +506,6 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
         }}>
           <strong>{hovered.type === 'dependency' ? 'Prerequisite' : 'Parent and child'}</strong>
           {hovered.ariaLabel}
-          {hovered.type === 'dependency' && <small>Click to open the waiting task</small>}
         </div>
       )}
       <Background gap={20} size={1} color="var(--dots)" />
