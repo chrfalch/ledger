@@ -1,3 +1,4 @@
+import { readWorktree } from '../worktrees/report.js';
 import { attentionHeader } from './attention.js';
 import { createHash } from 'node:crypto';
 import { open, readFile, realpath } from 'node:fs/promises';
@@ -94,7 +95,7 @@ async function serveStatic(path: string, root: string, response: ServerResponse)
 }
 
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
-  serve?: { host: string; login: string }, fleetFile?: string, timelines?: string, attentionFile?: string) {
+  serve?: { host: string; login: string }, fleetFile?: string, timelines?: string, attentionFile?: string, worktrees?: string) {
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
     throw Error('Expected Tailscale Serve hostname with port and login');
   }
@@ -150,6 +151,18 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
           throw new RequestError(409, 'Space view changed');
         }
         return json(response, 200, page);
+      }
+      const worktree = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/worktree$/.exec(path);
+      if (worktree) {
+        const [, spaceId, itemId] = worktree;
+        const placement = store.getPlacement(spaceId, itemId);
+        if (!placement || 'removed' in placement) throw new RequestError(404, 'Unknown item');
+        if (!worktrees) return json(response, 200, null);
+        try { return json(response, 200, await readWorktree(worktrees, spaceId, itemId)); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return json(response, 200, null);
+          throw new RequestError(503, 'Worktree status unavailable');
+        }
       }
       const execution = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/execution$/.exec(path);
       if (execution) {

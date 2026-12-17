@@ -1,0 +1,92 @@
+.sheet .worktree {
+  border-top: 1px solid var(--border);
+  padding: 12px 0 0;
+  display: grid;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.sheet .worktree-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sheet .worktree h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.sheet .worktree-state {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.sheet .worktree-state.clean {
+  color: color-mix(in srgb, var(--green) 80%, var(--text));
+  background: light-dark(
+    color-mix(in srgb, var(--green) 12%, var(--surface)),
+    color-mix(in srgb, var(--green) 18%, var(--surface))
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 35%, transparent);
+}
+
+.sheet .worktree-state.dirty {
+  color: color-mix(in srgb, var(--amber) 82%, var(--text));
+  background: light-dark(
+    color-mix(in srgb, var(--amber) 14%, var(--surface)),
+    color-mix(in srgb, var(--amber) 20%, var(--surface))
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--amber) 40%, transparent);
+}
+
+.sheet .worktree dl {
+  border-top: 0;
+  padding-top: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 5px 12px;
+  font-size: 12px;
+}
+
+.sheet .worktree dt {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.sheet .worktree dd {
+  text-align: right;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet .worktree code {
+  font: 11.5px/1.35 ui-monospace, monospace;
+  background: var(--muted-bg);
+  padding: 1px 5px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+
+.sheet .worktree .worktree-path {
+  display: inline-block;
+  max-width: 100%;
+  text-align: left;
+}
+
+.sheet .worktree-unavailable,
+.sheet .worktree-note {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}
