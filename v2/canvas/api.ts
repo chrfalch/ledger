@@ -20,7 +20,13 @@ async function request<T>(path: string, options: {
       body: JSON.stringify(command),
     }),
   });
-  const data = await response.json();
+  const data = await response.json().catch((error: unknown) => {
+    if (!(error instanceof SyntaxError)) throw error;
+    // A proxy can return an empty body or HTML while the service restarts.
+    // Keep writes retryable with their original operation ID.
+    if (response.status >= 500) throw new Error(`Canvas service unavailable (HTTP ${response.status}). Try again shortly.`);
+    throw new Error(`Unexpected canvas response (HTTP ${response.status}).`);
+  });
   // A server error can arrive after a write committed. Only a definite
   // rejection should allow a new operation instead of replaying the old one.
   if (response.status >= 500) throw new Error(data.error || 'Fixture unavailable');

@@ -29,7 +29,7 @@ try {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   let failLoad = true;
-  let failHistory = true;
+  let historyFailures = 2;
   let failActivity = true;
   let dropCreation = false;
   let dropPromotion = false;
@@ -56,8 +56,8 @@ try {
     if (history) {
       const [, spaceId, itemId] = history;
       historyRequests.push(`${spaceId}/${itemId}`);
-      if (failHistory) {
-        failHistory = false;
+      if (historyFailures > 0) {
+        if (--historyFailures === 1) return route.fulfill({ status: 502, body: '' });
         return route.fulfill({ status: 503, json: { error: 'History unavailable' } });
       }
       const placement = store.getPlacement(spaceId, itemId);
@@ -155,6 +155,8 @@ try {
   assert.deepEqual(historyRequests, []);
   await card.locator('.content').click();
   const historyRegion = page.getByRole('region', { name: 'History' });
+  await historyRegion.getByText('Canvas service unavailable (HTTP 502)', { exact: false }).waitFor();
+  await historyRegion.getByRole('button', { name: 'Retry' }).click();
   await historyRegion.getByText(/History unavailable/).waitFor();
   await historyRegion.getByRole('button', { name: 'Retry' }).click();
   await historyRegion.getByText('Created as idea').waitFor();
