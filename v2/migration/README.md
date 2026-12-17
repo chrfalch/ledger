@@ -64,3 +64,27 @@ It combines aliases and evidence, checks digests, then reruns inventory
 against the pinned tip. Conflicting files, alias cycles or remaining
 blockers prevent acceptance. The caller owns cleanup of a successful
 candidate. The helper never pushes, modifies the sources or enables v2.
+
+## Workflow comparison for a one-time migration
+
+Run `node --import tsx v2/migration/outcomes.ts` on the development checkout.
+It recaptures the pinned B1 baseline, checks R1 drift and prints one JSON row
+per scenario. The command exits unsuccessfully on a failed assertion. A
+successful run only validates the rehearsal.
+
+Seven cases exercise parts of the SQLite admission and pickup path. The
+target refusal is injected, expiry uses explicit cancellation, and the
+restart before launch occurs before pickup. Withheld proof simulates an
+unresolved outcome without advancing a real deadline. Reconcile a lost
+reply before repeating pickup. The recording adapter cannot start T3.
+Invalid account settings have placement-only coverage. Local arrival,
+in-place start, runtime-mode refusal and missing T3 lack equivalent v2
+local adapter trials.
+
+An agent can coordinate a single migration using the inventory, comparison
+and recovery checks. Record the frozen revision, every writer and local
+file source, unresolved differences, and the verified restore point.
+Keep the source intact until reverse export and recovery have been checked.
+These fixtures do not implement a live importer. Live launch recovery,
+subscription identity, full record fidelity and any required protected
+merge routes remain separate decisions before switching writers.
