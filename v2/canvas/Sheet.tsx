@@ -145,7 +145,8 @@ function History({ spaceId, itemId, revision }: { spaceId: string; itemId: strin
   );
 }
 
-export function Sheet({ panel, view, entry, close, disabled, save, notice, visit }: {
+export function Sheet({ panel, view, entry, close, disabled, save, notice, visit, showRelated }: {
+  showRelated: (id: string) => void;
   panel: Panel;
   view?: SpaceView;
   entry?: Entry;
@@ -217,6 +218,8 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
           <span className="kind"><Icon name={item.kind} />{item.kind}</span>
           <h3>{row?.title ?? item.title}</h3>
           {row && <p>{item.title}{row.link && <> · {row.link}</>}</p>}
+          {!editingRow && item.kind === 'task' && <button className="secondary" disabled={disabled}
+            onClick={() => showRelated(item.id)}><Icon name="branch" />Focus on related tasks</button>}
           {!editingRow && parent && <button className="parent" disabled={disabled} onClick={() => visit(parent.id)}>
             <Icon name="branch" />Parent · {parent.title}
           </button>}

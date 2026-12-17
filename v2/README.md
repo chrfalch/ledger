@@ -135,19 +135,27 @@ The canvas compares horizontal and vertical drawings against the usable
 graph area, leaving room for zoom controls. Long chains can wrap at layer
 boundaries, reversing direction at each turn to keep neighbours close.
 A straight layout wins when wrapping would barely improve the fit.
-Independent cards form vertical sections in this order — Verified, Working,
+Root cards and frames form vertical sections in this order — Verified, Working,
 Review, Planned, Blocked, Ideas. Checklist counts do not set the stage.
 Parents with 2–30 visible children group them inside a collapsible frame.
 Layout works from inner frames outward. External dependencies attach to
 the frame border. Drag a header to move its visible branch together.
 Frames are inferred from saved positions. Moving a child outside the
 frame or placing unrelated work inside can restore separate cards.
-Choose **Auto layout** again to regroup. The grid width depends on the available area
+New children in a single-level group can trigger a temporary reflow.
+The canvas also shifts overlapping rows for display without writing the
+adjusted positions back on load. Choose **Auto layout** again to regroup. The grid width depends on the available area
 and card sizes. Positions save together across devices. Cards stay draggable.
 Use **Undo layout** before moving a changed card or leaving the view.
 Resizing never rearranges the board. Choose **Auto layout** again to
 recalculate or **Fit to view** to adjust zoom only. Scroll horizontally to pan and vertically to zoom. Use the theme
 switch beside Ledger to cycle through System, Light and Dark.
+
+At overview scale cards emphasize titles and status. Zoom in to edit rows
+or connect ports. Links detour around cards when a clear path is available.
+Open a task and choose **Focus on related tasks** to see its parent, direct
+children, prerequisites and dependents within the active filter. **Back to
+graph** restores the prior viewport. Focus never rearranges saved positions.
 
 Card chips show the item kind, checked rows and visible prerequisites.
 The latest coordinator report determines the task color. Working is

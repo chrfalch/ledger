@@ -144,7 +144,52 @@ export async function layered(vertices: Vertex[], w: number, h: number) {
   return positions;
 }
 
-import { stage, structure, type CardBox } from './groups.js';
+import { stage, stages, structure, type CardBox } from './groups.js';
+
+// Keep ELK's reading order within each stage. Reflow only the outer
+// boxes, measuring full frame widths so a wide tree needn't reserve a
+// mostly empty column in every other stage.
+function stageRows(vertices: Vertex[], drawing: Map<string, Position>, w: number, h: number) {
+  const bands = stages.map((_, i) => vertices.filter(v => v.band === i)).filter(b => b.length);
+  // Retain ELK's viewport-dependent orientation when its original drawing
+  // already separates the stages in order.
+  let bottom = -Infinity;
+  if (bands.every(band => {
+    const top = Math.min(...band.map(v => drawing.get(v.id)!.y));
+    if (top < bottom + 32) return false;
+    bottom = Math.max(...band.map(v => drawing.get(v.id)!.y + v.height));
+    return true;
+  })) return drawing;
+  for (const band of bands) band.sort((a, b) => {
+    const p = drawing.get(a.id)!, q = drawing.get(b.id)!;
+    return p.y - q.y || p.x - q.x;
+  });
+  const span = (v: Vertex) => roundUp((v.width ?? width) + 56);
+  const min = Math.max(...vertices.map(span));
+  const max = Math.max(...bands.map(b => b.reduce((total, v) => total + span(v), 0)));
+  let best = -Infinity, result = drawing;
+  for (let limit = min; ; limit = Math.min(max, limit + Math.max(pitch, roundUp((max - min) / 64)))) {
+    const points = new Map<string, Position>();
+    let right = 0, y = 0;
+    for (const band of bands) {
+      let x = 0, height = 0;
+      for (const v of band) {
+        if (x + span(v) > limit) {
+          y += height + 60;
+          x = height = 0;
+        }
+        points.set(v.id, { x, y });
+        x += span(v);
+        right = Math.max(right, x - 56);
+        height = Math.max(height, roundUp(v.height));
+      }
+      y += height + 100;
+    }
+    const scale = Math.min(w / right, h / (y - 100));
+    if (scale > best) { best = scale; result = points; }
+    if (limit === max) return result;
+  }
+}
 
 // Lay out the direct members of each frame first. A dependency crossing
 // a boundary constrains the two enclosing boxes at their common level.
@@ -181,10 +226,12 @@ export async function arrangeTree(cards: CardBox[], w: number, h: number) {
         deps.get(id)!.add(from);
       }
     }
-    const positions = await layered(ids.map(id => ({
+    const vertices = ids.map(id => ({
       id, ...sizes.get(id)!, dependencies: [...deps.get(id) ?? []],
       band: nested ? 0 : stage(byId.get(id)!.entry),
-    })), w, h);
+    }));
+    const drawing = await layered(vertices, w, h);
+    const positions = nested ? drawing : stageRows(vertices, drawing, w, h);
     let right = 0, bottom = 0;
     for (const [id, pos] of positions) {
       const size = sizes.get(id)!;

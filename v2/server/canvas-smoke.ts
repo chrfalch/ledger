@@ -221,6 +221,17 @@ try {
       assert.deepEqual(store.getDependency('keyboard', 'shared-layout'), { ...pair, revision: 1 });
       assert.deepEqual(placements(), before);
       await keyboard.getByText('1 prereq').waitFor();
+      const camera = () => page.locator('.react-flow__viewport').evaluate(el => el.style.transform);
+      const beforeFocus = await camera();
+      await keyboard.locator('.content').click();
+      await button('Focus on related tasks').click();
+      await page.locator('.focus-root').waitFor();
+      assert.equal(await page.locator('.card').count(), 2);
+      assert.equal(await page.locator('.react-flow__node.draggable').count(), 0);
+      await button('Back to graph').click();
+      await page.locator('.card.idea').waitFor();
+      await page.waitForFunction(saved => document.querySelector<HTMLElement>('.react-flow__viewport')?.style.transform === saved, beforeFocus);
+      assert.deepEqual(placements(), before);
       await page.getByRole('button', { name: /Theme: System/ }).click();
       await page.getByRole('button', { name: /Theme: Light/ }).click();
       assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');

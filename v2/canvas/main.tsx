@@ -12,6 +12,7 @@ import { Machines } from './Machines';
 import { Sheet, type Panel } from './Sheet';
 import '@xyflow/react/dist/style.css';
 import './styles.css';
+import './overview.css';
 
 type Problem = { message: string; retry?: () => void };
 const describe = (error: unknown) => error instanceof Error ? error.message : 'Request failed';
@@ -82,6 +83,7 @@ function App() {
   const board = useRef<HTMLDivElement>(null);
   const jump = useRef<(id: string) => void>(null);
   const [filter, setFilter] = useState<StateFilter>(cardStates);
+  const [related, setRelated] = useState<string>();
   const [focusId, setFocusId] = useState<string>();
   const [busy, setBusy] = useState(true);
   const [gesturing, setGesturing] = useState(false);
@@ -109,6 +111,7 @@ function App() {
       setData(snapshot);
       // Only switch spaces or focus a local creation by remounting React Flow.
       if (focus || snapshot.view?.space.id !== space?.id) {
+        setRelated(undefined);
         setFilter(cardStates);
         setFocusId(focus);
       }
@@ -272,7 +275,7 @@ function App() {
           {space && <button className="primary" disabled={disabled} onClick={() => setPanel({ type: 'add' })}><Icon name="add" />Add item</button>}
         </header>
         {entries.length > 0 && <div className="legend">
-          <StatePicker key={space?.id} value={filter} change={setFilter} disabled={disabled || gesturing || drawerOpen} />
+          <StatePicker key={space?.id} value={filter} change={next => { setRelated(undefined); setFilter(next); }} disabled={disabled || gesturing || drawerOpen} />
           {entries.length - ideas >= 2 && <>
             <span>Parent to child</span>
             <span>Drag prerequisite → waiting task</span>
@@ -292,7 +295,7 @@ function App() {
               requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
             }} />}
           <div className="board" ref={board} inert={drawerOpen}>
-            {entries.length ? <Canvas filter={filter} board={board} key={space!.id + ':' + focusId} entries={entries} focusId={focusId} jump={jump}
+            {entries.length ? <Canvas related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId} entries={entries} focusId={focusId} jump={jump}
               setGesturing={setGesturing}
               busy={disabled} open={open} save={save} visit={visit}
               editRow={(id, rowId) => setPanel({ type: 'row', id, rowId })} /> :
@@ -307,7 +310,10 @@ function App() {
         </div>
       </main>
       {panel && !drawerOpen && <Sheet key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
-        notice={notice} visit={visit} close={() => { if (!busy) setPanel(undefined); }} save={save} />}
+        notice={notice} visit={visit} showRelated={id => {
+          setPanel(undefined);
+          setRelated(id);
+        }} close={() => { if (!busy) setPanel(undefined); }} save={save} />}
     </div>
   );
 }

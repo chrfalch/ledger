@@ -64,3 +64,69 @@ export function frames(cards: CardBox[]) {
   }
   return { boxes, owner };
 }
+
+// A new child has no saved coordinates. Keep intact frames and manual
+// layouts, repacking only incomplete sibling sets or colliding headers.
+// The projection is transient until the operator explicitly saves a layout.
+export function accommodate(cards: CardBox[], compact: boolean) {
+  const { byId, groups, header } = structure(cards);
+  const nested = new Set(cards.map(c => c.entry.item.parentId));
+  const candidates = new Set<string>();
+  for (const [id, ids] of groups) {
+    const parent = byId.get(id)!;
+    if (parent.entry.item.parentId || ids.some(child => nested.has(child))) continue;
+    if (ids.some(child => {
+      const c = byId.get(child)!;
+      return !c.entry.placement.position || (c.position.x >= parent.position.x + 12 &&
+        c.position.x < parent.position.x + width && c.position.y >= parent.position.y &&
+        c.position.y < parent.position.y + header(id).height + 8);
+    })) candidates.add(id);
+  }
+  const result = cards.map(c => ({ ...c, position: { ...c.position } }));
+  const lookup = new Map(result.map(c => [c.entry.item.id, c]));
+  const fixed = result.filter(c => !candidates.has(c.entry.item.parentId ?? c.entry.item.id));
+  const { boxes, owner } = frames(fixed);
+  type Rect = Position & { width: number; height: number };
+  const taken: Rect[] = [];
+  function place(position: Position, w: number, h: number) {
+    const { x } = position;
+    let { y } = position;
+    for (const r of taken) {
+      if (x < r.x + r.width && x + w > r.x && y < r.y + r.height && y + h > r.y)
+        y = r.y + r.height + 40;
+    }
+    taken.push({ x, y, width: w, height: h });
+    taken.sort((a,b) => a.y - b.y);
+    return y;
+  }
+  // A saved frame moves as one rectangle if another card grew over it.
+  const offsets = new Map<string, number>();
+  for (const card of [...fixed].sort((a,b) => a.position.y - b.position.y)) {
+    const id = card.entry.item.id;
+    if (owner.has(id)) continue;
+    const size = boxes.get(id);
+    offsets.set(id, place(card.position, size?.width ?? width, size?.height ?? card.height) - card.position.y);
+  }
+  for (const card of fixed) {
+    let root = card.entry.item.id;
+    while (owner.has(root)) root = owner.get(root)!;
+    card.position.y += offsets.get(root)!;
+  }
+  for (const id of candidates) {
+    const parent = lookup.get(id)!;
+    const children = groups.get(id)!.map(key => lookup.get(key)!);
+    const cols = compact ? 2 : Math.ceil(Math.sqrt(children.length));
+    let y = Math.ceil(header(id).height / 20) * 20 + 20;
+    for (let i = 0; i < children.length; i += cols) {
+      const line = children.slice(i, i + cols);
+      line.forEach((child,j) => { child.position = { x: 20 + j * 320, y }; });
+      y += Math.max(...line.map(c => c.height)) + 40;
+    }
+    parent.position.y = place(parent.position, (cols - 1) * 320 + width + 40, y - 20);
+    for (const child of children) {
+      child.position.x += parent.position.x;
+      child.position.y += parent.position.y;
+    }
+  }
+  return result;
+}

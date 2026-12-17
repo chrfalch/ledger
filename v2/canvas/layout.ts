@@ -7,7 +7,7 @@ const stride = width + gap;
 const rowHeight = 32;
 const visibleRows = 4;
 
-function expandedHeight({ item, rows }: Entry) {
+export function expandedHeight({ item, rows }: Entry) {
   return 132 + (item.kind === 'task' ? rowHeight * (1 + Math.min(rows?.length ?? 0, visibleRows)) : 0);
 }
 

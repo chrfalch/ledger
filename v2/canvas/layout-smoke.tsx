@@ -39,3 +39,29 @@ for (const [w,h] of [[1400,700],[360,700]]) {
   assert.ok(positions.get('verified')!.y < positions.get('working')!.y);
   assert.ok(positions.get('working')!.y < positions.get('planned')!.y);
 }
+
+import { stageHeadings } from './headings';
+
+tree[7].entry.dependencyIds = ['verified'];
+tree[0].entry.dependencyIds = ['working'];
+for (const [w, h] of [[1400, 700], [360, 700]]) {
+  const positions = await arrangeTree(tree, w, h);
+  const placed = tree.map(c => ({ ...c, position: positions.get(c.entry.item.id)! }));
+  const { boxes, owner } = frames(placed);
+  assert.equal(boxes.size, 2);
+  assert.deepEqual([...stageHeadings(placed, boxes, owner).values()], ['Verified · 1', 'Working · 1', 'Planned · 3']);
+  assert.ok(placed[7].position.y + placed[7].height + 32 <= placed[0].position.y);
+  // A manual move into another band must suppress both misleading labels.
+  placed[7].position.y = placed[6].position.y;
+  assert.deepEqual([...stageHeadings(placed, boxes, owner).values()], ['Planned · 3']);
+}
+
+import { accommodate } from './groups';
+const added = [box('p'), box('old','p'), box('new','p'), box('neighbor')];
+added[1].position = { x: 20, y: 80 };
+added[3].position = { x: 320, y: 0 };
+const repaired = accommodate(added, false);
+assert.equal(frames(repaired).boxes.get('p')?.count, 2);
+assert.deepEqual(repaired[3].position, added[3].position);
+assert.equal(added[2].entry.placement.position, null);
+assert.ok(repaired[0].position.y > repaired[3].height);
